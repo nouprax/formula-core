@@ -314,6 +314,17 @@ impl<'a> Parser<'a> {
                     self.eat_command(name);
                     items.extend(implication(name).unwrap_or_default());
                 }
+                Some('\\') if MODULAR.iter().any(|c| self.at_command(c)) => {
+                    // Spliced into this list, so their penalties are break
+                    // points and \bmod is a binary operator here.
+                    let name = MODULAR
+                        .into_iter()
+                        .find(|c| self.at_command(c))
+                        .unwrap_or("bmod");
+                    self.eat_command(name);
+                    let mut expansion = self.modular(name)?;
+                    items.append(&mut expansion);
+                }
                 Some('\\') if infix_command(&self.src[self.pos..]).is_some() => {
                     // Plain TeX's generalized fractions split the group:
                     // `{a \over b}`.
@@ -334,7 +345,8 @@ impl<'a> Parser<'a> {
                     }
                     let thickness = if name.starts_with("above") {
                         Some(self.read_dimen()?)
-                    } else if name.starts_with("atop") || open.is_some() || close.is_some() {
+                    } else if name.starts_with("atop") || !name.starts_with("over") {
+                        // \atop forms and \choose, \brace, \brack.
                         Some(0.0)
                     } else {
                         None
@@ -422,6 +434,64 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses one atom: a character, a group, or a command with its arguments.
+    /// The expansion of `\bmod`, `\pmod`, `\pod` or `\mod` (amsmath).
+    fn modular(&mut self, name: &str) -> Result<Vec<Node>, Error> {
+        if name == "bmod" {
+            // \nonscript\mskip-\medmuskip\mkern5mu\mathbin{mod}\penalty900
+            // \mkern5mu\nonscript\mskip-\medmuskip
+            let Node::Atom { body, .. } = upright_word("mod") else {
+                unreachable!()
+            };
+            return Ok(vec![
+                nonscript_medmuskip(),
+                Node::Space(5.0 / 18.0),
+                Node::Atom {
+                    class: AtomClass::Bin,
+                    body,
+                },
+                Node::Penalty(900),
+                Node::Space(5.0 / 18.0),
+                nonscript_medmuskip(),
+            ]);
+        }
+        let arg = self.parse_atom()?;
+        // \allowbreak\if@display\mkern18mu\else\mkern8mu (12mu for \mod)\fi
+        let lead = |other: f32| {
+            Node::Choice(Box::new([
+                Node::Space(1.0),
+                Node::Space(other / 18.0),
+                Node::Space(other / 18.0),
+                Node::Space(other / 18.0),
+            ]))
+        };
+        let paren = |ch: char, class: AtomClass| Node::Symbol { ch, class };
+        Ok(match name {
+            "mod" => vec![
+                Node::Penalty(0),
+                lead(12.0),
+                upright_word("mod"),
+                Node::Space(6.0 / 18.0),
+                arg,
+            ],
+            "pmod" => vec![
+                Node::Penalty(0),
+                lead(8.0),
+                paren('(', AtomClass::Open),
+                upright_word("mod"),
+                Node::Space(6.0 / 18.0),
+                arg,
+                paren(')', AtomClass::Close),
+            ],
+            _ => vec![
+                Node::Penalty(0),
+                lead(8.0),
+                paren('(', AtomClass::Open),
+                arg,
+                paren(')', AtomClass::Close),
+            ],
+        })
+    }
+
     fn parse_atom(&mut self) -> Result<Node, Error> {
         self.skip_ws();
         let start = self.pos;
@@ -703,55 +773,7 @@ impl<'a> Parser<'a> {
                     align,
                 })
             }
-            "bmod" => {
-                // amsmath: \mkern5mu\mathbin{mod}\penalty900\mkern5mu, with the
-                // binary-operator space taken back by \nonscript.
-                Ok(Node::Row(vec![
-                    Node::Space(5.0 / 18.0),
-                    upright_word("mod"),
-                    Node::Penalty(900),
-                    Node::Space(5.0 / 18.0),
-                ]))
-            }
-            "pod" | "pmod" | "mod" => {
-                let arg = self.parse_atom()?;
-                // \if@display\mkern18mu\else\mkern8mu (12mu for \mod)\fi
-                let lead = |other: f32| {
-                    Node::Choice(Box::new([
-                        Node::Space(1.0),
-                        Node::Space(other / 18.0),
-                        Node::Space(other / 18.0),
-                        Node::Space(other / 18.0),
-                    ]))
-                };
-                let paren = |ch: char, class: AtomClass| Node::Symbol { ch, class };
-                let items = match name {
-                    "mod" => vec![
-                        Node::Penalty(0),
-                        lead(12.0),
-                        upright_word("mod"),
-                        Node::Space(6.0 / 18.0),
-                        arg,
-                    ],
-                    "pmod" => vec![
-                        Node::Penalty(0),
-                        lead(8.0),
-                        paren('(', AtomClass::Open),
-                        upright_word("mod"),
-                        Node::Space(6.0 / 18.0),
-                        arg,
-                        paren(')', AtomClass::Close),
-                    ],
-                    _ => vec![
-                        Node::Penalty(0),
-                        lead(8.0),
-                        paren('(', AtomClass::Open),
-                        arg,
-                        paren(')', AtomClass::Close),
-                    ],
-                };
-                Ok(Node::Row(items))
-            }
+            "bmod" | "pod" | "pmod" | "mod" => Ok(Node::Row(self.modular(name)?)),
             "root" => {
                 // Plain TeX's `\root n \of x`.
                 let at = self.pos;
@@ -1901,6 +1923,21 @@ fn frame(body: Node, padding: f32, rule: f32) -> Node {
 }
 
 /// A word in upright letters, as an Ord atom (`mod`).
+/// amsmath's modular-arithmetic commands, expanded in place.
+const MODULAR: [&str; 4] = ["bmod", "pmod", "pod", "mod"];
+
+/// `\nonscript\mskip-\medmuskip`: takes back a binary operator's space,
+/// which script styles do not have.
+fn nonscript_medmuskip() -> Node {
+    let back = Node::Space(-4.0 / 18.0);
+    Node::Choice(Box::new([
+        back.clone(),
+        back,
+        Node::Space(0.0),
+        Node::Space(0.0),
+    ]))
+}
+
 fn upright_word(word: &str) -> Node {
     Node::Atom {
         class: AtomClass::Ord,
@@ -2849,6 +2886,10 @@ mod tests {
         assert_eq!(frac(r"{n \brace k}").open, Some('{'));
         assert_eq!(frac(r"{x \atop y}").thickness, Some(0.0));
         assert_eq!(frac(r"{x \above 2pt y}").thickness, Some(0.2));
+        // \overwithdelims keeps the bar; \atopwithdelims drops it.
+        let g = frac(r"{a \overwithdelims ( ) b}");
+        assert_eq!((g.open, g.close, g.thickness), (Some('('), Some(')'), None));
+        assert_eq!(frac(r"{a \atopwithdelims ( ) b}").thickness, Some(0.0));
         let g = frac(r"{x \abovewithdelims [ ] 1pt y}");
         assert_eq!(
             (g.open, g.close, g.thickness),
@@ -2951,11 +2992,18 @@ mod tests {
 
     #[test]
     fn parses_mod_boxes_and_small_commands() {
-        // \pmod: \allowbreak, the display/text space, (mod n).
-        let Node::Row(items) = &row(r"\pmod{n}")[0] else {
-            panic!("a row")
-        };
+        // \pmod: \allowbreak, the display/text space, (mod n), in the list.
+        let items = row(r"\pmod{n}");
         assert!(matches!(items[0], Node::Penalty(0)));
+        // \bmod is a binary operator; as an argument it stays one node.
+        assert!(row(r"a\bmod b").iter().any(|n| matches!(
+            n,
+            Node::Atom {
+                class: AtomClass::Bin,
+                ..
+            }
+        )));
+        assert!(matches!(&row(r"x^\pmod n")[0], Node::Scripts { .. }));
         assert!(matches!(&items[1], Node::Choice(c) if c[0] == Node::Space(1.0)));
         assert!(matches!(
             &row(r"\boxed{x}")[0],
