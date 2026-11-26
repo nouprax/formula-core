@@ -144,6 +144,25 @@ pub enum Node {
         class: AtomClass,
     },
     GenFrac(Box<GenFrac>),
+    /// `\phantom`, `\hphantom`, `\vphantom` (and `\mathstrut`): the body's
+    /// width (`h`) and/or height and depth (`v`), drawing nothing.
+    Phantom {
+        body: Box<Node>,
+        h: bool,
+        v: bool,
+    },
+    /// `\smash` (`\smash[t]`, `\smash[b]`): draws the body but reports no
+    /// height (`top`) and/or depth (`bottom`).
+    Smash {
+        body: Box<Node>,
+        top: bool,
+        bottom: bool,
+    },
+    /// `\strut`: an invisible rule of the given height and depth, in em.
+    Strut {
+        height: f32,
+        depth: f32,
+    },
     /// A large operator (`\sum`, `\int`) or an operator name (`\lim`, `\sin`).
     Operator {
         op: Operator,
@@ -183,9 +202,13 @@ impl Node {
             Node::Operator { .. } | Node::Brace { .. } => Some(AtomClass::Op),
             Node::Stack { class, .. } => Some(*class),
             Node::GenFrac(_) => Some(AtomClass::Inner),
-            Node::Root { .. } | Node::Accent { .. } | Node::Overline(_) | Node::Underline(_) => {
-                Some(AtomClass::Ord)
-            }
+            Node::Root { .. }
+            | Node::Phantom { .. }
+            | Node::Smash { .. }
+            | Node::Strut { .. }
+            | Node::Accent { .. }
+            | Node::Overline(_)
+            | Node::Underline(_) => Some(AtomClass::Ord),
             Node::Frac { .. } | Node::Delimited { .. } => Some(AtomClass::Inner),
             // In TeX a braced group is an Ord atom, and so is a radical.
             Node::Row(_) | Node::Sqrt(_) | Node::Array(_) => Some(AtomClass::Ord),

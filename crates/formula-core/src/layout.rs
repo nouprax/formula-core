@@ -94,8 +94,10 @@ pub fn layout(node: &Node, font: &dyn MathFont, style: Style) -> DisplayList {
     DisplayList {
         version: IR_VERSION,
         width: b.width,
-        ascent: b.ascent,
-        descent: b.descent,
+        // Smashed material is drawn but not counted in the box; the list's
+        // bounds still cover it so renderers do not clip it.
+        ascent: b.ascent.max(-b.ink_v.0),
+        descent: b.descent.max(b.ink_v.1),
         ink_left: b.ink.0.min(0.0),
         ink_right: b.ink.1.max(b.width),
         items: b.items,
@@ -113,11 +115,21 @@ struct LBox {
     /// Horizontal ink extent `(left, right)` relative to the origin. Can lie
     /// outside `[0, width]`, e.g. for italic glyphs that overhang.
     ink: (f32, f32),
+    /// Vertical ink extent `(top, bottom)`, downwards from the baseline. It
+    /// only differs from `(-ascent, descent)` where `\smash` or a phantom
+    /// made the reported size differ from what is drawn.
+    ink_v: (f32, f32),
     items: Vec<Item>,
 }
 
 impl LBox {
     fn append(&mut self, mut other: LBox, dx: f32, dy: f32) {
+        if !other.items.is_empty() {
+            self.ink_v = (
+                self.ink_v.0.min(other.ink_v.0 + dy),
+                self.ink_v.1.max(other.ink_v.1 + dy),
+            );
+        }
         self.ink = (
             self.ink.0.min(other.ink.0 + dx),
             self.ink.1.max(other.ink.1 + dx),
@@ -135,6 +147,7 @@ impl LBox {
         }
         self.ascent += r;
         self.descent -= r;
+        self.ink_v = (self.ink_v.0 - r, self.ink_v.1 - r);
     }
 }
 
@@ -196,6 +209,33 @@ impl Ctx<'_> {
                 stretchy,
             } => self.accent(*accent, body, *stretchy, style),
             Node::Overline(body) => self.overline(body, style),
+            Node::Phantom { body, h, v } => {
+                let b = self.node(body, style);
+                LBox {
+                    width: if *h { b.width } else { 0.0 },
+                    ascent: if *v { b.ascent } else { 0.0 },
+                    descent: if *v { b.descent } else { 0.0 },
+                    ..LBox::default()
+                }
+            }
+            Node::Smash { body, top, bottom } => {
+                let mut b = self.node(body, style);
+                if *top {
+                    b.ascent = 0.0;
+                }
+                if *bottom {
+                    b.descent = 0.0;
+                }
+                b
+            }
+            Node::Strut { height, depth } => {
+                let s = self.scale(style);
+                LBox {
+                    ascent: height * s,
+                    descent: depth * s,
+                    ..LBox::default()
+                }
+            }
             Node::Underline(body) => self.underline(body, style),
             Node::Brace { body, over } => self.brace(body, *over, style),
             Node::Stack {
@@ -233,6 +273,7 @@ impl Ctx<'_> {
             descent: m.descent * scale,
             italic: m.italic_correction * scale,
             ink: (m.ink_left * scale, m.ink_right * scale),
+            ink_v: (-m.ink_top * scale, -m.ink_bottom * scale),
             items: vec![Item::Glyph(Glyph {
                 font: 0,
                 glyph_id: m.glyph_id,
@@ -382,6 +423,7 @@ impl Ctx<'_> {
             descent: base.descent,
             italic: 0.0,
             ink: (0.0, 0.0),
+            ink_v: (0.0, 0.0),
             items: Vec::new(),
         };
         out.append(base, 0.0, 0.0);
@@ -492,6 +534,7 @@ impl Ctx<'_> {
             descent: den_shift + d.descent,
             italic: 0.0,
             ink: (pad, pad + inner),
+            ink_v: (-rule_top, -rule_top + t),
             items: vec![Item::Rule(Rule {
                 x: pad,
                 y: -rule_top,
@@ -557,6 +600,7 @@ impl Ctx<'_> {
             descent: inner.descent.max(radical.descent - lift),
             italic: 0.0,
             ink: (surd_w, surd_w + inner.width),
+            ink_v: (-rule_top, -rule_top + t),
             items: vec![Item::Rule(Rule {
                 x: surd_w,
                 y: -rule_top,
@@ -663,6 +707,7 @@ impl Ctx<'_> {
             descent: inner.descent,
             italic: 0.0,
             ink: (0.0, inner.width),
+            ink_v: (-rule_top, -rule_top + t),
             items: vec![Item::Rule(Rule {
                 x: 0.0,
                 y: -rule_top,
@@ -687,6 +732,7 @@ impl Ctx<'_> {
             descent: rule_top + t + c.underbar_extra_descender * s,
             italic: 0.0,
             ink: (0.0, inner.width),
+            ink_v: (rule_top, rule_top + t),
             items: vec![Item::Rule(Rule {
                 x: 0.0,
                 y: rule_top,
@@ -801,6 +847,7 @@ impl Ctx<'_> {
             descent: op_descent,
             italic: 0.0,
             ink: (0.0, 0.0),
+            ink_v: (0.0, 0.0),
             items: Vec::new(),
         };
         let op_x = (width - op.width) / 2.0;
@@ -1656,6 +1703,63 @@ mod tests {
         fn horizontal_assembly(&self, ch: char) -> Option<GlyphAssembly> {
             self.vertical_assembly(ch)
         }
+    }
+
+    /// The top of the first rule (radical overbar, overline) in `dl`.
+    fn rule_top(dl: &DisplayList) -> f32 {
+        rule(dl).y
+    }
+
+    #[test]
+    fn radicals_follow_their_content_unless_given_a_strut() {
+        // TeXbook chapter 18: \sqrt{a}, \sqrt{d} and \sqrt{y} differ.
+        // (StubFont: a is 0.45 tall, d 0.70, y 0.45 tall and 0.20 deep.)
+        let plain: Vec<DisplayList> = ["a", "d", "y"]
+            .iter()
+            .map(|c| lay(&format!(r"\sqrt{{{c}}}"), Style::Text))
+            .collect();
+        assert!(
+            rule_top(&plain[1]) < rule_top(&plain[0]),
+            "d is taller than a"
+        );
+        assert!(plain[2].descent > plain[0].descent, "y is deeper than a");
+        // \mathstrut makes them all as tall and deep as a parenthesis.
+        let strut: Vec<DisplayList> = ["a", "d", "y"]
+            .iter()
+            .map(|c| lay(&format!(r"\sqrt{{\mathstrut {c}}}"), Style::Text))
+            .collect();
+        for dl in &strut[1..] {
+            assert_eq!(rule_top(dl), rule_top(&strut[0]));
+            assert_eq!(dl.descent, strut[0].descent);
+        }
+    }
+
+    #[test]
+    fn vphantom_and_smash_adjust_heights_without_drawing() {
+        // \vphantom{b} lifts the overline over `a` to where it is over `b`.
+        let phantom = lay(r"\overline{\vphantom{b}a}", Style::Text);
+        assert_eq!(
+            rule_top(&phantom),
+            rule_top(&lay(r"\overline{b}", Style::Text))
+        );
+        assert_eq!(glyphs(&phantom).len(), 1, "the phantom draws nothing");
+        // \smash[b]{y} hides y's depth from the radical, which then matches
+        // \sqrt{a}; the list's bounds still cover the drawn descender.
+        let smashed = lay(r"\sqrt{\smash[b]{y}}", Style::Text);
+        let a = lay(r"\sqrt{a}", Style::Text);
+        assert_eq!(rule_top(&smashed), rule_top(&a));
+        assert_eq!(find(&smashed, '√')[0].scale, find(&a, '√')[0].scale);
+        assert!(smashed.descent >= 0.2 - 1e-5, "descender not clipped");
+        // \hphantom keeps only the width.
+        let gap = lay(r"\hphantom{ab}", Style::Text);
+        assert!((gap.width - lay("ab", Style::Text).width).abs() < 1e-5);
+        assert_eq!((gap.ascent, gap.descent, gap.items.len()), (0.0, 0.0, 0));
+    }
+
+    #[test]
+    fn strut_has_baselineskip_height_and_depth() {
+        let dl = lay(r"\strut", Style::Text);
+        assert_eq!((dl.ascent, dl.descent, dl.width), (0.84, 0.36, 0.0));
     }
 
     #[test]

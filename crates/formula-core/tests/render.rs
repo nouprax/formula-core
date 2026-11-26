@@ -340,6 +340,67 @@ fn stacks() {
     );
 }
 
+/// The tops of the rules (radical overbars, overlines), in order.
+fn rule_tops(dl: &DisplayList) -> Vec<f32> {
+    dl.items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Rule(r) => Some(r.y),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn radical_heights_follow_content() {
+    // Knuth's example (TeXbook chapter 18): each radical is sized to its own
+    // content, so the overbars are at different heights. This is TeX's
+    // behavior, not a bug; `radical_heights_with_struts` shows the fix.
+    let dl = check(
+        "radical_heights",
+        r"\sqrt{a} + \sqrt{d} + \sqrt{y}",
+        Style::Text,
+    );
+    let tops = rule_tops(&dl);
+    assert_eq!(tops.len(), 3);
+    assert!(tops[1] < tops[0], "d is taller than a");
+}
+
+#[test]
+fn radical_heights_with_struts() {
+    // \mathstrut gives every radical a parenthesis' height and depth.
+    let dl = check(
+        "radical_heights_with_struts",
+        r"\sqrt{\mathstrut a} + \sqrt{\mathstrut d} + \sqrt{\mathstrut y}",
+        Style::Text,
+    );
+    let tops = rule_tops(&dl);
+    assert_eq!(tops.len(), 3);
+    assert!(tops.iter().all(|t| *t == tops[0]), "{tops:?}");
+}
+
+#[test]
+fn phantom_and_smash() {
+    // \vphantom raises the overline over `a` to the one over `b`; \smash[b]
+    // keeps y's descender from deepening its radical; \hphantom leaves space.
+    let dl = check(
+        "phantom_and_smash",
+        r"\overline{\vphantom{b} a} + \overline{b}, \quad \sqrt{\smash[b]{y}} + \sqrt{a}, \quad a \hphantom{bc} d",
+        Style::Text,
+    );
+    let tops = rule_tops(&dl);
+    assert_eq!(tops.len(), 4);
+    assert_eq!(tops[0], tops[1], "overlines aligned");
+    // y and a are equally tall, but a dips 0.011 em below the baseline
+    // (overshoot) while the smashed y has no depth at all, so the radicals
+    // agree only up to half of that. (The unit tests check exact alignment
+    // with a test font.)
+    assert!(
+        (tops[2] - tops[3]).abs() < 0.01,
+        "radicals aligned: {tops:?}"
+    );
+}
+
 #[test]
 fn parse_error() {
     // Errors carry a byte offset into the source for highlighting.

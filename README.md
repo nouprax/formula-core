@@ -81,6 +81,10 @@ Early. Working end to end:
   (rules 9, 10), `\overbrace` / `\underbrace` with labels, `\overset` /
   `\underset` / `\stackrel`, `\sqrt[n]{x}`, and `\binom`, `\dfrac`,
   `\tfrac`, `\genfrac` (rule 15)
+- Height adjustments: `\phantom`, `\hphantom`, `\vphantom`, `\mathstrut`,
+  `\strut` and `\smash` / `\smash[t]` / `\smash[b]`. As in TeX, radicals,
+  overlines and accents follow their own content (`\sqrt{a} + \sqrt{d} +
+  \sqrt{y}` differ); these commands align them.
 - Layout from the font's `MATH` table, outline-based SVG output, and all four
   bindings
 

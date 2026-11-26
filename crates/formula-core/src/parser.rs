@@ -307,6 +307,57 @@ impl<'a> Parser<'a> {
                 })))
             }
             "genfrac" => self.parse_genfrac(),
+            "phantom" | "hphantom" | "vphantom" => Ok(Node::Phantom {
+                body: Box::new(self.parse_atom()?),
+                h: name != "vphantom",
+                v: name != "hphantom",
+            }),
+            // \vphantom{(}: as tall and deep as a parenthesis.
+            "mathstrut" => Ok(Node::Phantom {
+                body: Box::new(Node::Symbol {
+                    ch: '(',
+                    class: AtomClass::Open,
+                }),
+                h: false,
+                v: true,
+            }),
+            // LaTeX: 70% / 30% of \baselineskip (12pt for a 10pt font).
+            "strut" => Ok(Node::Strut {
+                height: 0.84,
+                depth: 0.36,
+            }),
+            "smash" => {
+                let before = self.pos;
+                self.skip_ws();
+                let (top, bottom) = if self.peek() == Some('[') {
+                    self.bump();
+                    let at = self.pos;
+                    let Some(len) = self.src[at..].find(']') else {
+                        return Err(Error::parse("unclosed '[': expected ']'", at));
+                    };
+                    let which = self.src[at..at + len].trim();
+                    self.pos = at + len + 1;
+                    match which {
+                        "t" => (true, false),
+                        "b" => (false, true),
+                        "tb" | "bt" | "" => (true, true),
+                        other => {
+                            return Err(Error::parse(
+                                format!("invalid \\smash option '{other}'"),
+                                at,
+                            ));
+                        }
+                    }
+                } else {
+                    self.pos = before;
+                    (true, true)
+                };
+                Ok(Node::Smash {
+                    body: Box::new(self.parse_atom()?),
+                    top,
+                    bottom,
+                })
+            }
             "begin" => self.parse_environment(),
             "left" => {
                 let open = self.parse_delimiter()?;
@@ -1072,6 +1123,40 @@ mod tests {
             panic!("{items:?}")
         };
         assert!(matches!(**base, Node::Brace { over: true, .. }) && sup.is_some());
+    }
+
+    #[test]
+    fn parses_phantoms_struts_and_smash() {
+        let items = row(r"\phantom{x} \hphantom{x} \vphantom{x} \mathstrut \strut");
+        let flags: Vec<(bool, bool)> = items[..4]
+            .iter()
+            .map(|n| match n {
+                Node::Phantom { h, v, .. } => (*h, *v),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            flags,
+            [(true, true), (true, false), (false, true), (false, true)]
+        );
+        assert_eq!(
+            items[4],
+            Node::Strut {
+                height: 0.84,
+                depth: 0.36
+            }
+        );
+        let smash = |src: &str| match &row(src)[0] {
+            Node::Smash { top, bottom, .. } => (*top, *bottom),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(smash(r"\smash{y}"), (true, true));
+        assert_eq!(smash(r"\smash[t]{y}"), (true, false));
+        assert_eq!(smash(r"\smash[b]{y}"), (false, true));
+        assert_eq!(
+            parse(r"\smash[x]{y}"),
+            Err(Error::parse(r"invalid \smash option 'x'", 7))
+        );
     }
 
     #[test]
