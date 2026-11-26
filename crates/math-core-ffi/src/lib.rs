@@ -34,6 +34,8 @@ pub struct McMetrics {
     pub width: f32,
     pub ascent: f32,
     pub descent: f32,
+    pub ink_left: f32,
+    pub ink_right: f32,
 }
 
 #[repr(C)]
@@ -161,6 +163,8 @@ pub unsafe extern "C" fn mc_display_list_metrics(dl: *const McDisplayList) -> Mc
         width: dl.width,
         ascent: dl.ascent,
         descent: dl.descent,
+        ink_left: dl.ink_left,
+        ink_right: dl.ink_right,
     }
 }
 
@@ -234,7 +238,9 @@ mod tests {
             assert!(mc_display_list_item(dl, 0, &mut item));
             assert_eq!(item.kind, McItemKind::Rule);
             assert!(!mc_display_list_item(dl, n, &mut item));
-            assert!(mc_display_list_metrics(dl).width > 0.0);
+            let m = mc_display_list_metrics(dl);
+            assert!(m.width > 0.0);
+            assert!(m.ink_left <= 0.0 && m.ink_right >= m.width);
             let mut len = 0;
             let data = mc_bundled_font_data(&mut len);
             assert!(len > 100_000);

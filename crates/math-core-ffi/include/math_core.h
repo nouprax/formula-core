@@ -29,11 +29,16 @@ typedef enum McItemKind {
 } McItemKind;
 
 /* All lengths are in em of the base font size. Origin is the left end of the
- * baseline; y grows downwards. */
+ * baseline; y grows downwards. `width` is the advance (where following text
+ * starts); the ink spans [ink_left, ink_right] x [-ascent, descent], with
+ * ink_left <= 0 and ink_right >= width. Size views from the ink bounds:
+ * italic glyphs can overhang their advance. */
 typedef struct McMetrics {
     float width;
     float ascent;
     float descent;
+    float ink_left;
+    float ink_right;
 } McMetrics;
 
 /* Glyph: (x, y) is the baseline origin, width/height are 0.

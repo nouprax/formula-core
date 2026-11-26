@@ -14,7 +14,8 @@ use crate::font::{MathFont, PathCmd};
 pub fn to_svg(dl: &DisplayList, font: &dyn MathFont, font_size_px: f32) -> String {
     let fs = font_size_px;
     let pad = 0.1 * fs;
-    let w = dl.width * fs + 2.0 * pad;
+    // Size from the ink bounds: italic glyphs can overhang the advance width.
+    let w = (dl.ink_right - dl.ink_left) * fs + 2.0 * pad;
     let h = (dl.ascent + dl.descent) * fs + 2.0 * pad;
 
     let mut defs: BTreeMap<u16, Option<String>> = BTreeMap::new();
@@ -39,7 +40,8 @@ pub fn to_svg(dl: &DisplayList, font: &dyn MathFont, font_size_px: f32) -> Strin
     out.push_str("</defs>\n");
     let _ = writeln!(
         out,
-        r#"<g transform="translate({pad:.2} {:.2})">"#,
+        r#"<g transform="translate({:.2} {:.2})">"#,
+        pad - dl.ink_left * fs,
         pad + dl.ascent * fs
     );
     for item in &dl.items {
@@ -127,5 +129,26 @@ mod tests {
         // `x` is used twice but defined once.
         assert_eq!(svg.matches("<path").count(), 3);
         assert_eq!(svg.matches("<use").count(), 4);
+    }
+
+    #[cfg(feature = "bundled-font")]
+    #[test]
+    fn viewport_includes_italic_overhang() {
+        let font = crate::bundled_font();
+        let dl = render_latex("V", font, &RenderOptions::default()).unwrap();
+        assert!(
+            dl.ink_right > dl.width + 0.1,
+            "italic V overhangs its advance"
+        );
+        let svg = to_svg(&dl, font, 100.0);
+        let width: f32 = svg
+            .split("width=\"")
+            .nth(1)
+            .and_then(|s| s.split('"').next())
+            .and_then(|s| s.parse().ok())
+            .unwrap();
+        // 0.1 em of padding on each side of the ink.
+        let expected = (dl.ink_right - dl.ink_left + 0.2) * 100.0;
+        assert!((width - expected).abs() < 0.01, "{width} vs {expected}");
     }
 }

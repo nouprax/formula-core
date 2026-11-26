@@ -108,8 +108,12 @@ impl<'a> OpenTypeMathFont<'a> {
             .face
             .glyph_hor_advance(gid)
             .map_or(0.0, |a| f32::from(a) * s);
-        let (ascent, descent) = self.face.glyph_bounding_box(gid).map_or((0.0, 0.0), |b| {
+        let bbox = self.face.glyph_bounding_box(gid);
+        let (ascent, descent) = bbox.map_or((0.0, 0.0), |b| {
             (f32::from(b.y_max) * s, -f32::from(b.y_min) * s)
+        });
+        let (ink_left, ink_right) = bbox.map_or((0.0, 0.0), |b| {
+            (f32::from(b.x_min) * s, f32::from(b.x_max) * s)
         });
         let italic_correction = self
             .face
@@ -125,6 +129,8 @@ impl<'a> OpenTypeMathFont<'a> {
             ascent: ascent.max(0.0),
             descent: descent.max(0.0),
             italic_correction,
+            ink_left,
+            ink_right,
         }
     }
 }
@@ -255,6 +261,13 @@ mod tests {
             top < -0.6 && top > -0.8,
             "digit top is above the baseline: {top}"
         );
+    }
+
+    #[test]
+    fn italic_capital_ink_extends_past_its_advance() {
+        let v = bundled_font().glyph('\u{1D449}').unwrap();
+        assert!((v.advance - 0.583).abs() < 1e-3);
+        assert!((v.ink_right - 0.769).abs() < 1e-3);
     }
 
     #[test]

@@ -13,6 +13,10 @@ pub struct GlyphMetrics {
     pub ascent: f32,
     pub descent: f32,
     pub italic_correction: f32,
+    /// Horizontal ink extent (bounding-box x-min / x-max). Italic glyphs can
+    /// extend past `advance`, so this is needed to avoid clipping.
+    pub ink_left: f32,
+    pub ink_right: f32,
 }
 
 /// The subset of OpenType `MATH` table constants used by layout, in em.
@@ -134,6 +138,8 @@ impl MathFont for StubFont {
             ascent,
             descent,
             italic_correction,
+            ink_left: 0.0,
+            ink_right: advance + italic_correction,
         })
     }
 

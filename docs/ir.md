@@ -10,10 +10,16 @@ Rust definition: `crates/math-core/src/display.rs`. Any breaking change bumps
   points or pixels.
 * The origin is the **left end of the baseline**. `x` grows right, `y` grows
   **down**, so content above the baseline has negative `y`.
-* The formula occupies `x ∈ [0, width]`, `y ∈ [-ascent, descent]`.
+* `width` is the **advance**: where text following the formula starts.
+* Everything drawn lies within `x ∈ [ink_left, ink_right]`,
+  `y ∈ [-ascent, descent]`, where `ink_left <= 0` and `ink_right >= width`.
+  Italic glyphs can overhang their advance (italic *V* in Latin Modern Math
+  advances 0.583 em but its ink reaches 0.769 em), so **size views, images
+  and clip rects from the ink bounds**, not from `width`.
 
 To place a formula inline with text, align its baseline with the text
-baseline; reserve `ascent` above and `descent` below.
+baseline, advance by `width`, and reserve `ascent` above and `descent` below.
+Allow the ink to overflow the advance box rather than clipping it.
 
 ## Items
 
@@ -43,6 +49,7 @@ The WASM build returns the IR as JSON via `renderJson`:
 ```json
 {
   "version": 1, "width": 0.74, "ascent": 1.127, "descent": 0.686,
+  "ink_left": 0.0, "ink_right": 0.74,
   "items": [
     { "kind": "rule",  "x": 0.12, "y": -0.27, "width": 0.5, "height": 0.04 },
     { "kind": "glyph", "font": 0, "glyph_id": 97, "codepoint": "a",

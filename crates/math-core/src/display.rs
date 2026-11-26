@@ -10,7 +10,10 @@
 //! * The origin is the **left end of the baseline** of the formula.
 //! * `x` grows to the right, `y` grows **downwards**. Anything above the
 //!   baseline therefore has a negative `y`.
-//! * The formula occupies `x ∈ [0, width]`, `y ∈ [-ascent, descent]`.
+//! * The formula advances by `width` (where following text starts); its ink
+//!   lies within `x ∈ [ink_left, ink_right]`, `y ∈ [-ascent, descent]`, with
+//!   `ink_left <= 0` and `ink_right >= width`. Italic glyphs can overhang their
+//!   advance, so size views and images from the ink bounds.
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -32,6 +35,10 @@ pub struct DisplayList {
     pub ascent: f32,
     /// Distance from the baseline to the bottom of the ink box (positive).
     pub descent: f32,
+    /// Left edge of everything drawn; `<= 0`.
+    pub ink_left: f32,
+    /// Right edge of everything drawn; `>= width`.
+    pub ink_right: f32,
     /// Drawing commands, in painting order.
     pub items: Vec<Item>,
 }

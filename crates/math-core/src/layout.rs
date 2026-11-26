@@ -50,6 +50,8 @@ pub fn layout(node: &Node, font: &dyn MathFont, style: Style) -> DisplayList {
         width: b.width,
         ascent: b.ascent,
         descent: b.descent,
+        ink_left: b.ink.0.min(0.0),
+        ink_right: b.ink.1.max(b.width),
         items: b.items,
     }
 }
@@ -62,11 +64,18 @@ struct LBox {
     descent: f32,
     /// Italic correction of the box's last glyph, used to place superscripts.
     italic: f32,
+    /// Horizontal ink extent `(left, right)` relative to the origin. Can lie
+    /// outside `[0, width]`, e.g. for italic glyphs that overhang.
+    ink: (f32, f32),
     items: Vec<Item>,
 }
 
 impl LBox {
     fn append(&mut self, mut other: LBox, dx: f32, dy: f32) {
+        self.ink = (
+            self.ink.0.min(other.ink.0 + dx),
+            self.ink.1.max(other.ink.1 + dx),
+        );
         for item in &mut other.items {
             item.translate(dx, dy);
         }
@@ -120,6 +129,7 @@ impl Ctx<'_> {
             ascent: m.ascent * scale,
             descent: m.descent * scale,
             italic: m.italic_correction * scale,
+            ink: (m.ink_left * scale, m.ink_right * scale),
             items: vec![Item::Glyph(Glyph {
                 font: 0,
                 glyph_id: m.glyph_id,
@@ -189,6 +199,7 @@ impl Ctx<'_> {
             ascent: base.ascent,
             descent: base.descent,
             italic: 0.0,
+            ink: (0.0, 0.0),
             items: Vec::new(),
         };
         out.append(base, 0.0, 0.0);
@@ -253,6 +264,7 @@ impl Ctx<'_> {
             ascent: num_shift + n.ascent,
             descent: den_shift + d.descent,
             italic: 0.0,
+            ink: (pad, pad + inner),
             items: vec![Item::Rule(Rule {
                 x: pad,
                 y: -rule_top,
@@ -308,6 +320,7 @@ impl Ctx<'_> {
             ascent: rule_top + c.radical_extra_ascender * s,
             descent: inner.descent.max(radical.descent - lift),
             italic: 0.0,
+            ink: (surd_w, surd_w + inner.width),
             items: vec![Item::Rule(Rule {
                 x: surd_w,
                 y: -rule_top,
@@ -440,6 +453,18 @@ mod tests {
         let d = lay(r"\frac{a}{b}", Style::Display);
         let t = lay(r"\frac{a}{b}", Style::Text);
         assert!(d.ascent + d.descent > t.ascent + t.descent);
+    }
+
+    #[test]
+    fn ink_bounds_cover_italic_overhang() {
+        // StubFont: italic V has advance 0.72 and italic correction 0.05.
+        let dl = lay("V", Style::Text);
+        assert!((dl.width - 0.72).abs() < 1e-5);
+        assert!((dl.ink_right - 0.77).abs() < 1e-5);
+        assert_eq!(dl.ink_left, 0.0);
+        // Ink never shrinks the advance box.
+        let dl = lay("a", Style::Text);
+        assert!(dl.ink_right >= dl.width);
     }
 
     #[test]

@@ -32,12 +32,16 @@ pub enum DisplayItem {
 }
 
 /// Lengths in em; origin at the left end of the baseline; y grows downwards.
+/// `width` is the advance; the ink spans `[ink_left, ink_right]` horizontally
+/// (italic glyphs can overhang the advance), so size views from those.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct DisplayList {
     pub version: u32,
     pub width: f32,
     pub ascent: f32,
     pub descent: f32,
+    pub ink_left: f32,
+    pub ink_right: f32,
     pub items: Vec<DisplayItem>,
 }
 
@@ -81,6 +85,8 @@ pub fn render_latex(latex: String, style: MathStyle) -> Result<DisplayList, Math
         width: dl.width,
         ascent: dl.ascent,
         descent: dl.descent,
+        ink_left: dl.ink_left,
+        ink_right: dl.ink_right,
         items: dl
             .items
             .into_iter()
