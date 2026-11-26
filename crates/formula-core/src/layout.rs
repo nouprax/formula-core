@@ -105,10 +105,11 @@ pub(crate) fn finish(b: LBox) -> DisplayList {
     }
 }
 
-/// The glyph id and scale of a box that is one glyph at its origin.
-fn single_glyph(b: &LBox) -> Option<(u16, f32)> {
+/// The glyph of a box that is one glyph at its left edge; it may sit off
+/// the baseline (an operator centered on the axis).
+fn single_glyph(b: &LBox) -> Option<&Glyph> {
     match b.items.as_slice() {
-        [Item::Glyph(g)] if g.x == 0.0 && g.y == 0.0 => Some((g.glyph_id, g.scale)),
+        [Item::Glyph(g)] if g.x == 0.0 => Some(g),
         _ => None,
     }
 }
@@ -353,11 +354,17 @@ impl<'a> Ctx<'a> {
             Corner::TopLeft => Corner::BottomRight,
             Corner::BottomLeft => Corner::TopRight,
         };
-        let kern = |b: &LBox, corner: Corner, h: f32| {
-            single_glyph(b).map_or(0.0, |(id, k)| k * self.font.math_kern(id, corner, h / k))
+        // Kerns apply only between two glyphs, as in XeTeX.
+        let (Some(b), Some(s)) = (single_glyph(base), single_glyph(script)) else {
+            return 0.0;
+        };
+        // `h` is up from the box's baseline; the glyph's baseline is `g.y`
+        // below it, and its kern heights are in its own unscaled em.
+        let kern = |g: &Glyph, corner: Corner, h: f32| {
+            g.scale * self.font.math_kern(g.glyph_id, corner, (h + g.y) / g.scale)
         };
         at.iter()
-            .map(|&h| kern(base, corner, h) + kern(script, opposite, h - shift))
+            .map(|&h| kern(b, corner, h) + kern(s, opposite, h - shift))
             .fold(f32::INFINITY, f32::min)
     }
 
@@ -2137,7 +2144,11 @@ mod tests {
     }
 
     fn kern_font(ssty: bool) -> KernFont {
-        let base = glyphs(&lay("V", Style::Text))[0].glyph_id;
+        kern_font_on("V", ssty)
+    }
+
+    fn kern_font_on(base: &str, ssty: bool) -> KernFont {
+        let base = glyphs(&lay(base, Style::Text))[0].glyph_id;
         KernFont {
             stub: StubFont::default(),
             base,
@@ -2170,6 +2181,32 @@ mod tests {
         // Other bases and scripts on boxes are not kerned.
         assert_eq!(x_of("W^1", &font), x_of("W^1", &StubFont::default()));
         assert_eq!(x_of("{VV}_1", &font), x_of("{VV}_1", &StubFont::default()));
+        // Both must be single glyphs: a box base does not take the script's
+        // own kern, and a box script does not take the base's.
+        assert_eq!(x_of("{VV}^2", &font), x_of("{VV}^2", &StubFont::default()));
+        assert_eq!(
+            x_of(r"V^{\frac12}", &font),
+            x_of(r"V^{\frac12}", &StubFont::default())
+        );
+    }
+
+    #[test]
+    fn math_kerns_apply_to_operators_centered_on_the_axis() {
+        // \bigcup is moved onto the axis, so its glyph is not at the box's
+        // baseline; its kerns are still looked up in the glyph's own heights.
+        // The subscript's top is below 0.2 em in the glyph's coordinates.
+        let font = kern_font_on(r"\bigcup", false);
+        let x_of = |font: &dyn MathFont| -> Vec<f32> {
+            glyphs(&layout(&parse(r"\bigcup_0").unwrap(), font, Style::Text))
+                .iter()
+                .map(|g| g.x)
+                .collect()
+        };
+        let (plain, kerned) = (x_of(&StubFont::default()), x_of(&font));
+        assert!(
+            (kerned[1] - plain[1] + 0.15).abs() < 1e-5,
+            "{plain:?} {kerned:?}"
+        );
     }
 
     #[test]
