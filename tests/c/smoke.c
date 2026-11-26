@@ -31,8 +31,9 @@ int main(void) {
     if (fc_render_latex_segments("a + b = c", NULL, &segs) != FC_STATUS_OK) return 1;
     printf("segments:");
     for (size_t i = 0; i < fc_segments_count(segs); i++)
-        printf(" [width %.3f, penalty %d]", fc_display_list_metrics(fc_segments_list(segs, i)).width,
-               fc_segments_penalty(segs, i));
+        printf(" [width %.3f, penalty %d, glue %.3f]",
+               fc_display_list_metrics(fc_segments_list(segs, i)).width, fc_segments_penalty(segs, i),
+               fc_segments_glue_after(segs, i));
     printf("\n");
     fc_segments_free(segs);
 

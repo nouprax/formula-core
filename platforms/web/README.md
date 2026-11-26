@@ -29,4 +29,6 @@ Line breaking: `renderJson(latex, true, maxWidth, overflow)` breaks or
 scales displayed formulas (`overflow` is `"linebreak"`, `"scale"` or
 `"overflow"`, as in MathJax 4). `renderSegmentsJson(latex)` cuts in-line
 math into segments; render each as its own `inline-block` so the browser
-wraps between them.
+wraps between them. Separate them with a space sized to `glue_after` em
+(e.g. via `word-spacing`): the browser keeps it within a line and drops it
+at a line end.

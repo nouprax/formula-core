@@ -90,10 +90,15 @@ WASM: `renderSegmentsJson`) cuts a formula where TeX allows a break:
 - unless the next item is another relation or an explicit penalty.
 
 Each segment is its own display list. All segments share the formula's
-baseline. A segment carries the penalty for breaking after it: 10000 never
-(the last segment), -10000 always.
+baseline. A segment carries the penalty for breaking after it (10000 never,
+for the last segment; -10000 always) and `glue_after`, the space in em
+between it and the next segment (0 for the last). The space at a break is
+not part of either display list.
 
 Place the segments as consecutive inline objects, aligned on their
-baselines. The space after a break is included at the end of the segment
-before it, so it disappears at a line end.
+baselines, with a breakable space of `glue_after` em between each and the
+next. Keep it when both stay on one line; drop it at a line end, as TeX
+discards glue at a break. Text engines already do this for a space
+character, so a space whose width is adjusted to `glue_after` (letter
+spacing, kerning or `word-spacing`) works.
 

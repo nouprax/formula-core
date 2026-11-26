@@ -21,4 +21,5 @@ Line breaking: pass an `FcRenderOptions` with `max_width` (em) to
 `fc_render_latex` for displayed formulas. For in-line formulas,
 `fc_render_latex_segments` returns segments to place as separate inline
 objects (e.g. DirectWrite inline objects) so the text layout can wrap
-between them.
+between them. Separate them with a space of `fc_segments_glue_after` em,
+which the layout keeps within a line and drops at a line end.

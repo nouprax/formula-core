@@ -64,6 +64,10 @@ pub struct Segment {
     /// The penalty for breaking the line after this segment: 10000 (never)
     /// for the last one, -10000 (always) for a forced break.
     pub penalty: i32,
+    /// The space (em) between this segment and the next: keep it when the
+    /// next segment follows on the same line, drop it when the line breaks
+    /// here, as TeX discards glue at a break. 0 for the last segment.
+    pub glue_after: f32,
 }
 
 /// The top-level items of a formula.
@@ -139,21 +143,19 @@ pub fn segments(node: &Node, font: &dyn MathFont, style: Style) -> Vec<Segment> 
         out.push((current, NO_BREAK));
     }
 
-    // The space after a break belongs to the segment before it: it shows
-    // when the host keeps the segments on one line, and is invisible at the
-    // end of a line when it breaks there.
+    // The space at a break is not part of either segment: it is reported as
+    // the earlier segment's discardable glue.
     let mut lists: Vec<Segment> = Vec::with_capacity(out.len());
     let mut iter = out.into_iter().peekable();
     while let Some((pieces, penalty)) = iter.next() {
-        let trailing = iter
+        let glue_after = iter
             .peek()
             .and_then(|(next, _)| next.first())
             .map_or(0.0, |p| p.space_before);
-        let mut b = join(pieces, 0.0);
-        b.width += trailing;
         lists.push(Segment {
-            list: finish(b),
+            list: finish(join(pieces, 0.0)),
             penalty,
+            glue_after,
         });
     }
     lists
@@ -330,7 +332,26 @@ fn break_display(ctx: &Ctx, items: &[Node], style: Style, max_width: Option<f32>
         // plain \qquad.
         if wanted > limit / 2.0 { QQUAD } else { wanted }
     };
-    let line_width = |s: usize, e: usize| indent(s) + end_x(e) - x[s];
+    // Each candidate start's indent, and the first forced break after each
+    // piece, computed once so the search below does constant work per line.
+    let indents: Vec<f32> = (0..n)
+        .map(|s| {
+            if s == 0 || before[s].is_some() {
+                indent(s)
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let mut next_forced = vec![n; n + 1];
+    for i in (1..n).rev() {
+        next_forced[i] = if before[i].is_some_and(|p| p <= FORCE_BREAK) {
+            i
+        } else {
+            next_forced[i + 1]
+        };
+    }
+    let line_width = |s: usize, e: usize| indents[s] + end_x(e) - x[s];
 
     // TeX's paragraph algorithm over the break candidates.
     let starts: Vec<usize> = std::iter::once(0)
@@ -347,7 +368,7 @@ fn break_display(ctx: &Ctx, items: &[Node], style: Style, max_width: Option<f32>
         }
         for &e in ends.iter().filter(|&&e| e > s) {
             // A line cannot run past a forced break.
-            if (s + 1..e).any(|i| before[i].is_some_and(|p| p <= FORCE_BREAK)) {
+            if next_forced[s + 1] < e {
                 break;
             }
             let w = line_width(s, e);
@@ -374,6 +395,11 @@ fn break_display(ctx: &Ctx, items: &[Node], style: Style, max_width: Option<f32>
             if total < best[e].0 {
                 best[e] = (total, s);
             }
+            // Longer lines from here are only more overfull: like TeX, keep
+            // the first overfull line as a last resort and stop.
+            if slack < 0.0 {
+                break;
+            }
         }
     }
 
@@ -386,7 +412,7 @@ fn break_display(ctx: &Ctx, items: &[Node], style: Style, max_width: Option<f32>
     }
     cuts.reverse();
 
-    let indents: Vec<f32> = cuts.windows(2).map(|w| indent(w[0])).collect();
+    let indents: Vec<f32> = cuts.windows(2).map(|w| indents[w[0]]).collect();
     let mut groups: Vec<Vec<Piece>> = Vec::new();
     let mut rest = pieces.into_iter();
     for w in cuts.windows(2) {
@@ -500,12 +526,19 @@ mod tests {
     fn inline_segments_add_up_to_the_unbroken_formula() {
         let whole =
             crate::layout::layout(&parse("a+b=c").unwrap(), &StubFont::default(), Style::Text);
-        let total: f32 = segs("a+b=c").iter().map(|s| s.list.width).sum();
+        let parts = segs("a+b=c");
+        let total: f32 = parts.iter().map(|s| s.list.width + s.glue_after).sum();
         assert!(
             (total - whole.width).abs() < 1e-5,
             "{total} vs {}",
             whole.width
         );
+        // The space after `+` and `=` is glue, not part of the segments.
+        let glue: Vec<f32> = parts.iter().map(|s| s.glue_after).collect();
+        assert!(glue[0] > 0.0 && glue[1] > 0.0 && glue[2] == 0.0, "{glue:?}");
+        // After `+` it is \medmuskip (4/18 em), after `=` \thickmuskip (5/18).
+        assert!((glue[0] - 4.0 / 18.0).abs() < 1e-5, "{glue:?}");
+        assert!((glue[1] - 5.0 / 18.0).abs() < 1e-5, "{glue:?}");
     }
 
     #[test]
@@ -573,6 +606,21 @@ mod tests {
             lines(&display(r"a \goodbreak + b", None, Overflow::Linebreak)).len(),
             1
         );
+    }
+
+    #[test]
+    fn long_displays_break_in_near_linear_time() {
+        // A 2000-term sum: every line fits, and the search does constant work
+        // per candidate line (it took seconds when each line rescanned for
+        // forced breaks).
+        let terms: Vec<String> = (0..2000).map(|i| format!("a_{{{i}}}")).collect();
+        let src = format!("x = {}", terms.join(" + "));
+        let start = std::time::Instant::now();
+        let dl = display(&src, Some(6.0), Overflow::Linebreak);
+        let elapsed = start.elapsed();
+        assert!(dl.width <= 6.0 + 1e-4);
+        assert!(lines(&dl).len() > 100);
+        assert!(elapsed.as_secs_f32() < 2.0, "{elapsed:?}");
     }
 
     #[test]

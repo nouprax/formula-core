@@ -86,12 +86,14 @@ pub struct RenderOptions {
     pub overflow: Overflow,
 }
 
-/// A piece of an in-line formula, and the penalty for breaking the line
-/// after it (TeX's scale: 10000 never, -10000 always).
+/// A piece of an in-line formula, the penalty for breaking the line after it
+/// (TeX's scale: 10000 never, -10000 always), and the space (em) before the
+/// next segment, to keep on the same line and drop at a break.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct Segment {
     pub list: DisplayList,
     pub penalty: i32,
+    pub glue_after: f32,
 }
 
 fn core_options(options: &RenderOptions) -> formula_core::RenderOptions {
@@ -149,6 +151,7 @@ pub fn render_latex_segments(
         .map(|s| Segment {
             list: convert(s.list),
             penalty: s.penalty,
+            glue_after: s.glue_after,
         })
         .collect())
 }

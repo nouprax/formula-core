@@ -63,7 +63,7 @@ pub fn render_json(
 }
 
 /// Cuts an in-line formula where TeX allows a line break; returns JSON
-/// `[{list, penalty}, ...]` for the page to place as separate inline boxes.
+/// `[{list, penalty, glue_after}, ...]` for the page to place as separate inline boxes.
 #[wasm_bindgen(js_name = renderSegmentsJson)]
 pub fn render_segments_json(latex: &str) -> Result<String, JsError> {
     let options = options(false, None, None)?;

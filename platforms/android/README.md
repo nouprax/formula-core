@@ -25,4 +25,6 @@ Renderer plan:
 Line breaking: pass `RenderOptions(style, maxWidth, overflow)` with the view
 width in em for displayed formulas. For in-line formulas use
 `renderLatexSegments` and add one `ReplacementSpan` per segment, so
-`StaticLayout` can wrap between them.
+`StaticLayout` can wrap between them. Separate them with a space sized to
+`glueAfter` em (e.g. with `ScaleXSpan` or letter spacing): the layout keeps it
+within a line and drops it at a line end.

@@ -29,4 +29,6 @@ Renderer plan:
 Line breaking: pass `RenderOptions(style:maxWidth:overflow:)` with the view
 width in em for displayed formulas. For in-line formulas use
 `renderLatexSegments` and add one `NSTextAttachment` per segment, so
-TextKit can wrap between them.
+TextKit can wrap between them. Separate them with a space sized to
+`glueAfter` em (e.g. with the `.kern` attribute): TextKit keeps it within a
+line and drops it at a line end.

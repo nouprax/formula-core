@@ -122,7 +122,7 @@ pub struct FcRenderOptions {
 }
 
 /// Several draw lists: the segments of an in-line formula.
-pub struct FcSegments(Vec<(FcDisplayList, i32)>);
+pub struct FcSegments(Vec<(FcDisplayList, i32, f32)>);
 
 fn to_options(options: *const FcRenderOptions) -> RenderOptions {
     // SAFETY: caller contract (NULL or a valid pointer).
@@ -226,7 +226,7 @@ pub unsafe extern "C" fn fc_render_latex_segments(
         Ok(segments) => {
             let segments = segments
                 .into_iter()
-                .map(|s| (FcDisplayList(s.list), s.penalty))
+                .map(|s| (FcDisplayList(s.list), s.penalty, s.glue_after))
                 .collect();
             *out = Box::into_raw(Box::new(FcSegments(segments)));
             FcStatus::Ok
@@ -259,7 +259,7 @@ pub unsafe extern "C" fn fc_segments_list(
     // SAFETY: caller contract.
     unsafe { segments.as_ref() }
         .and_then(|s| s.0.get(index))
-        .map_or(ptr::null(), |(list, _)| list as *const FcDisplayList)
+        .map_or(ptr::null(), |(list, ..)| list as *const FcDisplayList)
 }
 
 /// The penalty for breaking after segment `index` (TeX's scale: 10000 never,
@@ -272,7 +272,21 @@ pub unsafe extern "C" fn fc_segments_penalty(segments: *const FcSegments, index:
     // SAFETY: caller contract.
     unsafe { segments.as_ref() }
         .and_then(|s| s.0.get(index))
-        .map_or(10000, |(_, penalty)| *penalty)
+        .map_or(10000, |(_, penalty, _)| *penalty)
+}
+
+/// The space (em) between segment `index` and the next: keep it when the
+/// next segment follows on the same line, drop it at a line break there.
+/// 0 for the last segment or if out of range.
+///
+/// # Safety
+/// `segments` must be a live segment list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_segments_glue_after(segments: *const FcSegments, index: usize) -> f32 {
+    // SAFETY: caller contract.
+    unsafe { segments.as_ref() }
+        .and_then(|s| s.0.get(index))
+        .map_or(0.0, |(.., glue)| *glue)
 }
 
 /// # Safety
@@ -421,6 +435,9 @@ mod tests {
             let penalties: Vec<i32> = (0..3).map(|i| fc_segments_penalty(segs, i)).collect();
             assert_eq!(penalties, [700, 500, 10000]);
             assert!(fc_draw_list_ok(fc_segments_list(segs, 0)));
+            assert!(fc_segments_glue_after(segs, 0) > 0.0);
+            assert_eq!(fc_segments_glue_after(segs, 2), 0.0);
+            assert_eq!(fc_segments_glue_after(segs, 3), 0.0);
             assert!(fc_segments_list(segs, 3).is_null());
             fc_segments_free(segs);
 
