@@ -37,10 +37,17 @@ pub struct MathConstants {
     pub fraction_denom_display_style_gap_min: f32,
     pub superscript_shift_up: f32,
     pub superscript_bottom_min: f32,
+    pub superscript_baseline_drop_max: f32,
     pub subscript_shift_down: f32,
     pub subscript_top_max: f32,
+    pub subscript_baseline_drop_min: f32,
     pub sub_superscript_gap_min: f32,
     pub space_after_script: f32,
+    pub display_operator_min_height: f32,
+    pub upper_limit_gap_min: f32,
+    pub upper_limit_baseline_rise_min: f32,
+    pub lower_limit_gap_min: f32,
+    pub lower_limit_baseline_drop_min: f32,
     pub radical_vertical_gap: f32,
     pub radical_display_style_vertical_gap: f32,
     pub radical_rule_thickness: f32,
@@ -65,10 +72,17 @@ impl Default for MathConstants {
             fraction_denom_display_style_gap_min: 0.120,
             superscript_shift_up: 0.363,
             superscript_bottom_min: 0.108,
+            superscript_baseline_drop_max: 0.250,
             subscript_shift_down: 0.247,
             subscript_top_max: 0.344,
+            subscript_baseline_drop_min: 0.200,
             sub_superscript_gap_min: 0.160,
             space_after_script: 0.056,
+            display_operator_min_height: 1.300,
+            upper_limit_gap_min: 0.200,
+            upper_limit_baseline_rise_min: 0.111,
+            lower_limit_gap_min: 0.167,
+            lower_limit_baseline_drop_min: 0.600,
             radical_vertical_gap: 0.050,
             radical_display_style_vertical_gap: 0.148,
             radical_rule_thickness: 0.040,
@@ -88,6 +102,29 @@ pub enum PathCmd {
     Close,
 }
 
+/// One part of a [`GlyphAssembly`], in em at scale 1.0.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlyphPart {
+    pub glyph: GlyphMetrics,
+    /// Length of the part along the stretch direction.
+    pub full_advance: f32,
+    /// Length of the connector at the start (bottom, for vertical assemblies).
+    pub start_connector: f32,
+    /// Length of the connector at the end (top, for vertical assemblies).
+    pub end_connector: f32,
+    /// Whether the part may be repeated to reach a larger size.
+    pub extender: bool,
+}
+
+/// How to build an arbitrarily large glyph from parts (OpenType
+/// `GlyphAssembly`). Vertical parts are listed bottom to top.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlyphAssembly {
+    pub parts: Vec<GlyphPart>,
+    /// Minimum overlap between consecutive parts, in em.
+    pub min_connector_overlap: f32,
+}
+
 pub trait MathFont {
     /// Looks up the glyph for `ch`. `None` means the font cannot render it.
     fn glyph(&self, ch: char) -> Option<GlyphMetrics>;
@@ -98,6 +135,12 @@ pub trait MathFont {
     /// `MATH` table's `MathVariants`). Empty if the font has none.
     fn vertical_variants(&self, _ch: char) -> Vec<GlyphMetrics> {
         Vec::new()
+    }
+
+    /// How to assemble `ch` from parts when it must be taller than its
+    /// largest variant. `None` if the font has no assembly for it.
+    fn vertical_assembly(&self, _ch: char) -> Option<GlyphAssembly> {
+        None
     }
 
     /// The outline of a glyph, if the font can provide it.

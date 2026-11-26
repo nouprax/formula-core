@@ -1,6 +1,7 @@
 //! Character and control-sequence tables.
 
 use crate::ast::AtomClass::{self, *};
+use crate::ast::Limits;
 
 /// Maps a letter to its Mathematical Italic codepoint, as TeX sets variables
 /// in italic (Latin letters and lowercase Greek). Other characters are
@@ -124,11 +125,6 @@ pub fn symbol_command(name: &str) -> Option<(char, AtomClass)> {
         "to" | "rightarrow" => ('→', Rel),
         "leftarrow" => ('←', Rel),
         "Rightarrow" => ('⇒', Rel),
-        // Large operators
-        "sum" => ('∑', Op),
-        "prod" => ('∏', Op),
-        "int" => ('∫', Op),
-        "oint" => ('∮', Op),
         // Misc
         "infty" => ('∞', Ord),
         "partial" => ('∂', Ord),
@@ -143,6 +139,80 @@ pub fn symbol_command(name: &str) -> Option<(char, AtomClass)> {
         "langle" => ('⟨', Open),
         "rangle" => ('⟩', Close),
         "|" => ('‖', Ord),
+        _ => return None,
+    })
+}
+
+/// Large operators, with where their scripts go by default.
+pub fn large_operator(name: &str) -> Option<(char, Limits)> {
+    use Limits::*;
+    Some(match name {
+        "sum" => ('∑', Display),
+        "prod" => ('∏', Display),
+        "coprod" => ('∐', Display),
+        "bigcup" => ('⋃', Display),
+        "bigcap" => ('⋂', Display),
+        "bigvee" => ('⋁', Display),
+        "bigwedge" => ('⋀', Display),
+        "bigoplus" => ('⨁', Display),
+        "bigotimes" => ('⨂', Display),
+        "bigodot" => ('⨀', Display),
+        "biguplus" => ('⨄', Display),
+        "bigsqcup" => ('⨆', Display),
+        "int" => ('∫', Never),
+        "iint" => ('∬', Never),
+        "iiint" => ('∭', Never),
+        "oint" => ('∮', Never),
+        "oiint" => ('∯', Never),
+        _ => return None,
+    })
+}
+
+/// Operator names set in upright letters (`\lim`, `\sin`, ...), with where
+/// their scripts go by default.
+pub fn operator_name(name: &str) -> Option<Limits> {
+    Some(match name {
+        "lim" | "liminf" | "limsup" | "max" | "min" | "sup" | "inf" | "det" | "gcd" | "Pr" => {
+            Limits::Display
+        }
+        "arg" | "deg" | "dim" | "exp" | "hom" | "ker" | "lg" | "ln" | "log" | "sin" | "cos"
+        | "tan" | "cot" | "sec" | "csc" | "sinh" | "cosh" | "tanh" | "coth" | "arcsin"
+        | "arccos" | "arctan" => Limits::Never,
+        _ => return None,
+    })
+}
+
+/// Delimiters given as a control sequence after `\left`, `\right` or `\big`.
+pub fn delimiter_command(name: &str) -> Option<char> {
+    Some(match name {
+        "{" | "lbrace" => '{',
+        "}" | "rbrace" => '}',
+        "langle" => '⟨',
+        "rangle" => '⟩',
+        "|" | "Vert" | "lVert" | "rVert" => '‖',
+        "vert" | "lvert" | "rvert" => '|',
+        "lfloor" => '⌊',
+        "rfloor" => '⌋',
+        "lceil" => '⌈',
+        "rceil" => '⌉',
+        "backslash" => '\\',
+        "uparrow" => '↑',
+        "downarrow" => '↓',
+        "updownarrow" => '↕',
+        "Uparrow" => '⇑',
+        "Downarrow" => '⇓',
+        "Updownarrow" => '⇕',
+        _ => return None,
+    })
+}
+
+/// Delimiters given as a literal character; `None` for the null delimiter `.`.
+pub fn delimiter_char(c: char) -> Option<Option<char>> {
+    Some(match c {
+        '.' => None,
+        '<' => Some('⟨'),
+        '>' => Some('⟩'),
+        '(' | ')' | '[' | ']' | '|' | '/' => Some(c),
         _ => return None,
     })
 }
