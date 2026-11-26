@@ -337,17 +337,18 @@ impl Ctx<'_> {
         if let (Some(p), Some(b), Some(up), Some(down)) =
             (&sup, &sub, sup_shift.as_mut(), sub_shift.as_mut())
         {
-            // Rule 18e: keep a minimum gap by lowering the subscript, then
-            // raise both scripts if the superscript bottom ends up too low.
+            // Rule 18e (tex.web §759): only when the scripts are too close,
+            // lower the subscript to the minimum gap, then raise both if the
+            // superscript bottom is too low.
             let gap = (*up - p.descent) - (b.ascent - *down);
             let min = c.sub_superscript_gap_min * s;
             if gap < min {
                 *down += min - gap;
-            }
-            let psi = c.superscript_bottom_max_with_subscript * s - (*up - p.descent);
-            if psi > 0.0 {
-                *up += psi;
-                *down -= psi;
+                let psi = c.superscript_bottom_max_with_subscript * s - (*up - p.descent);
+                if psi > 0.0 {
+                    *up += psi;
+                    *down -= psi;
+                }
             }
         }
 
@@ -1248,6 +1249,20 @@ mod tests {
         let one = find(&dl, '1')[0];
         let gap = bottom - (0.65 * 0.7 - one.y);
         assert!(gap >= c.sub_superscript_gap_min - 1e-5, "gap {gap}");
+    }
+
+    #[test]
+    fn rule_18e_leaves_well_separated_scripts_alone() {
+        // In a cramped radicand the scripts of x_i^a are already 0.221 apart
+        // (minimum 0.16), so the superscript keeps its cramped shift.
+        let c = MathConstants::default();
+        let dl = lay(r"\sqrt{x_i^a}", Style::Text);
+        let a = find(&dl, '\u{1D44E}')[0];
+        assert!(
+            (-a.y - c.superscript_shift_up_cramped).abs() < 1e-5,
+            "{}",
+            -a.y
+        );
     }
 
     #[test]
