@@ -75,22 +75,28 @@ Early. Working end to end:
   characters (rule 17), superscript/subscript adjustment (rule 18e),
   `\bigopspacing5` around limits, and `\displaystyle` / `\textstyle` /
   `\scriptstyle` / `\scriptscriptstyle`
+- Accents (`\hat`, `\bar`, `\vec`, `\dot`, `\tilde`, ...) placed at the font's
+  attachment points (rule 12), wide accents (`\widehat`, `\widetilde`) and
+  stretchy arrows (`\overrightarrow`, ...), `\overline` / `\underline`
+  (rules 9, 10), `\overbrace` / `\underbrace` with labels, `\overset` /
+  `\underset` / `\stackrel`, `\sqrt[n]{x}`, and `\binom`, `\dfrac`,
+  `\tfrac`, `\genfrac` (rule 15)
+- Height adjustments: `\phantom`, `\hphantom`, `\vphantom`, `\mathstrut`,
+  `\strut` and `\smash` / `\smash[t]` / `\smash[b]`. As in TeX, radicals,
+  overlines and accents follow their own content (`\sqrt{a} + \sqrt{d} +
+  \sqrt{y}` differ); these commands align them.
 - Layout from the font's `MATH` table, outline-based SVG output, and all four
   bindings
 
 Next steps, roughly in order:
 
-1. The rest of Appendix G: accents (`\hat`, `\vec`, `\widehat`, ...,
-   rule 12), `\overline` / `\underline`, `\overbrace` / `\underbrace`,
-   `\overset` / `\underset`, `\sqrt[n]{x}`, `\binom`, `\dfrac`, `\tfrac`,
-   `\genfrac`.
-2. Math kerning (`MathKernInfo`), line breaking and equation numbering.
-3. Font styles (`\mathrm`, `\mathbf`, `\mathbb`, `\mathcal`, ...), `\text`
+1. Math kerning (`MathKernInfo`), line breaking and equation numbering.
+2. Font styles (`\mathrm`, `\mathbf`, `\mathbb`, `\mathcal`, ...), `\text`
    and the full LaTeX symbol set (amsmath, amssymb).
-4. Physics notation (`physics` macros, `siunitx` units).
-5. Chemistry: an mhchem (`\ce{...}`) parser. Biology needs are covered by
+3. Physics notation (`physics` macros, `siunitx` units).
+4. Chemistry: an mhchem (`\ce{...}`) parser. Biology needs are covered by
    the math, chemistry and units support.
-6. Platform renderers and accessibility.
+5. Platform renderers and accessibility.
 
 ## License
 

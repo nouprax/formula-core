@@ -80,6 +80,19 @@ pub struct Array {
     pub extra_gaps: Vec<f32>,
 }
 
+/// `\genfrac` and the fractions derived from it (`\dfrac`, `\binom`, ...).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GenFrac {
+    pub num: Node,
+    pub den: Node,
+    /// Rule thickness in em; `None` for the font's, `Some(0.0)` for no rule.
+    pub thickness: Option<f32>,
+    /// Style override (`\dfrac`, `\tfrac`); `None` follows the context.
+    pub style: Option<Style>,
+    pub open: Option<char>,
+    pub close: Option<char>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node {
     Symbol {
@@ -100,6 +113,56 @@ pub enum Node {
         den: Box<Node>,
     },
     Sqrt(Box<Node>),
+    /// `\sqrt[degree]{radicand}`.
+    Root {
+        degree: Box<Node>,
+        radicand: Box<Node>,
+    },
+    /// An accent over `body` (TeX rule 12): `\hat` uses the accent as is,
+    /// `\widehat` (`stretchy`) a size variant as wide as the body.
+    Accent {
+        accent: char,
+        body: Box<Node>,
+        stretchy: bool,
+    },
+    /// `\overline` (rule 9).
+    Overline(Box<Node>),
+    /// `\underline` (rule 10).
+    Underline(Box<Node>),
+    /// `\overbrace` / `\underbrace`: a brace stretched to the body's width;
+    /// scripts on it are placed as limits.
+    Brace {
+        body: Box<Node>,
+        over: bool,
+    },
+    /// `\overset`, `\underset`, `\stackrel`: a base with material centered
+    /// above or below it, spaced as `class`.
+    Stack {
+        base: Box<Node>,
+        over: Option<Box<Node>>,
+        under: Option<Box<Node>>,
+        class: AtomClass,
+    },
+    GenFrac(Box<GenFrac>),
+    /// `\phantom`, `\hphantom`, `\vphantom` (and `\mathstrut`): the body's
+    /// width (`h`) and/or height and depth (`v`), drawing nothing.
+    Phantom {
+        body: Box<Node>,
+        h: bool,
+        v: bool,
+    },
+    /// `\smash` (`\smash[t]`, `\smash[b]`): draws the body but reports no
+    /// height (`top`) and/or depth (`bottom`).
+    Smash {
+        body: Box<Node>,
+        top: bool,
+        bottom: bool,
+    },
+    /// `\strut`: an invisible rule of the given height and depth, in em.
+    Strut {
+        height: f32,
+        depth: f32,
+    },
     /// A large operator (`\sum`, `\int`) or an operator name (`\lim`, `\sin`).
     Operator {
         op: Operator,
@@ -136,7 +199,16 @@ impl Node {
             Node::Symbol { class, .. } | Node::SizedDelimiter { class, .. } => Some(*class),
             Node::Space(_) | Node::Middle(_) | Node::StyleSwitch(_) => None,
             Node::Scripts { base, .. } => base.class(),
-            Node::Operator { .. } => Some(AtomClass::Op),
+            Node::Operator { .. } | Node::Brace { .. } => Some(AtomClass::Op),
+            Node::Stack { class, .. } => Some(*class),
+            Node::GenFrac(_) => Some(AtomClass::Inner),
+            Node::Root { .. }
+            | Node::Phantom { .. }
+            | Node::Smash { .. }
+            | Node::Strut { .. }
+            | Node::Accent { .. }
+            | Node::Overline(_)
+            | Node::Underline(_) => Some(AtomClass::Ord),
             Node::Frac { .. } | Node::Delimited { .. } => Some(AtomClass::Inner),
             // In TeX a braced group is an Ord atom, and so is a radical.
             Node::Row(_) | Node::Sqrt(_) | Node::Array(_) => Some(AtomClass::Ord),

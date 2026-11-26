@@ -216,3 +216,28 @@ pub fn delimiter_char(c: char) -> Option<Option<char>> {
         _ => return None,
     })
 }
+
+/// Accent commands: the combining accent character, and whether it stretches
+/// to the width of its body (`\\widehat`) or keeps its size (`\\hat`).
+pub fn accent_command(name: &str) -> Option<(char, bool)> {
+    Some(match name {
+        "hat" => ('\u{0302}', false),
+        "check" => ('\u{030C}', false),
+        "tilde" => ('\u{0303}', false),
+        "acute" => ('\u{0301}', false),
+        "grave" => ('\u{0300}', false),
+        "dot" => ('\u{0307}', false),
+        "ddot" => ('\u{0308}', false),
+        "breve" => ('\u{0306}', false),
+        "bar" => ('\u{0304}', false),
+        "vec" => ('\u{20D7}', false),
+        "mathring" => ('\u{030A}', false),
+        "widehat" => ('\u{0302}', true),
+        "widetilde" => ('\u{0303}', true),
+        "widecheck" => ('\u{030C}', true),
+        "overrightarrow" => ('\u{20D7}', true),
+        "overleftarrow" => ('\u{20D6}', true),
+        "overleftrightarrow" => ('\u{20E1}', true),
+        _ => return None,
+    })
+}

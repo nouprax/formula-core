@@ -6,7 +6,7 @@
 //! `\operatorname`), spacing commands and the symbol tables in
 //! [`crate::symbols`].
 
-use crate::ast::{Array, AtomClass, ColumnAlign, Limits, Node, Operator, Style};
+use crate::ast::{Array, AtomClass, ColumnAlign, GenFrac, Limits, Node, Operator, Style};
 use crate::error::Error;
 use crate::symbols;
 
@@ -27,6 +27,8 @@ enum End {
     Right,
     /// A cell of an environment, ended by `&`, `\\` or `\end` (not consumed).
     Cell,
+    /// An optional `[...]` argument, ended by `]` (consumed).
+    Bracket,
 }
 
 struct Parser<'a> {
@@ -34,7 +36,7 @@ struct Parser<'a> {
     pos: usize,
 }
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
     fn peek(&self) -> Option<char> {
         self.src[self.pos..].chars().next()
     }
@@ -82,7 +84,12 @@ impl Parser<'_> {
                         End::Brace => Err(Error::parse("unclosed group: expected '}'", at)),
                         End::Right => Err(Error::parse(r"missing \right", at)),
                         End::Cell => Err(Error::parse(r"missing \end", at)),
+                        End::Bracket => Err(Error::parse("missing ']'", at)),
                     };
+                }
+                Some(']') if end == End::Bracket => {
+                    self.bump();
+                    return Ok(items);
                 }
                 Some('&') => {
                     return match end {
@@ -188,7 +195,23 @@ impl Parser<'_> {
         let start = self.pos;
         match self.bump() {
             None => Err(Error::parse("expected an argument", start)),
-            Some('{') => Ok(Node::Row(self.parse_row(End::Brace)?)),
+            Some('{') => {
+                let mut items = self.parse_row(End::Brace)?;
+                // As in TeX (tex.web §1186), a group holding a single Ord
+                // character is that character, so `\hat{f}` and `{x}^2`
+                // behave like `\hat f` and `x^2`. Other single atoms stay
+                // grouped, which is how `{=}` acts as an Ord.
+                if let [
+                    Node::Symbol {
+                        class: AtomClass::Ord,
+                        ..
+                    },
+                ] = items.as_slice()
+                {
+                    return Ok(items.remove(0));
+                }
+                Ok(Node::Row(items))
+            }
             Some('\\') => self.parse_command(start),
             Some(c @ ('}' | '^' | '_')) => Err(Error::parse(format!("unexpected '{c}'"), start)),
             Some(c) => {
@@ -199,7 +222,7 @@ impl Parser<'_> {
     }
 
     /// Reads a command name after `\`: a run of letters, or one other character.
-    fn command_name(&mut self, start: usize) -> Result<&str, Error> {
+    fn command_name(&mut self, start: usize) -> Result<&'a str, Error> {
         let src = self.src;
         let name_start = self.pos;
         while self.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
@@ -219,7 +242,122 @@ impl Parser<'_> {
                 let den = Box::new(self.parse_atom()?);
                 Ok(Node::Frac { num, den })
             }
-            "sqrt" => Ok(Node::Sqrt(Box::new(self.parse_atom()?))),
+            "sqrt" => {
+                let before = self.pos;
+                self.skip_ws();
+                if self.peek() == Some('[') {
+                    self.bump();
+                    let degree = Box::new(Node::Row(self.parse_row(End::Bracket)?));
+                    let radicand = Box::new(self.parse_atom()?);
+                    Ok(Node::Root { degree, radicand })
+                } else {
+                    self.pos = before;
+                    Ok(Node::Sqrt(Box::new(self.parse_atom()?)))
+                }
+            }
+            "overline" => Ok(Node::Overline(Box::new(self.parse_atom()?))),
+            "underline" => Ok(Node::Underline(Box::new(self.parse_atom()?))),
+            "overbrace" | "underbrace" => Ok(Node::Brace {
+                body: Box::new(self.parse_atom()?),
+                over: name == "overbrace",
+            }),
+            "overset" | "underset" | "stackrel" => {
+                let script = Box::new(self.parse_atom()?);
+                let base = self.parse_atom()?;
+                // amsmath gives \overset the class of what its base contains
+                // (\binrel@), so `\overset{def}{=}` is a relation;
+                // \stackrel is always one.
+                let class = if name == "stackrel" {
+                    AtomClass::Rel
+                } else {
+                    match &base {
+                        Node::Row(items) if items.len() == 1 => items[0].class(),
+                        other => other.class(),
+                    }
+                    .unwrap_or(AtomClass::Ord)
+                };
+                let (over, under) = if name == "underset" {
+                    (None, Some(script))
+                } else {
+                    (Some(script), None)
+                };
+                Ok(Node::Stack {
+                    base: Box::new(base),
+                    over,
+                    under,
+                    class,
+                })
+            }
+            "dfrac" | "tfrac" | "binom" | "dbinom" | "tbinom" => {
+                let num = self.parse_atom()?;
+                let den = self.parse_atom()?;
+                let style = match name {
+                    "dfrac" | "dbinom" => Some(Style::Display),
+                    "tfrac" | "tbinom" => Some(Style::Text),
+                    _ => None,
+                };
+                let binom = name.ends_with("binom");
+                Ok(Node::GenFrac(Box::new(GenFrac {
+                    num,
+                    den,
+                    thickness: binom.then_some(0.0),
+                    style,
+                    open: binom.then_some('('),
+                    close: binom.then_some(')'),
+                })))
+            }
+            "genfrac" => self.parse_genfrac(),
+            "phantom" | "hphantom" | "vphantom" => Ok(Node::Phantom {
+                body: Box::new(self.parse_atom()?),
+                h: name != "vphantom",
+                v: name != "hphantom",
+            }),
+            // \vphantom{(}: as tall and deep as a parenthesis.
+            "mathstrut" => Ok(Node::Phantom {
+                body: Box::new(Node::Symbol {
+                    ch: '(',
+                    class: AtomClass::Open,
+                }),
+                h: false,
+                v: true,
+            }),
+            // LaTeX: 70% / 30% of \baselineskip (12pt for a 10pt font).
+            "strut" => Ok(Node::Strut {
+                height: 0.84,
+                depth: 0.36,
+            }),
+            "smash" => {
+                let before = self.pos;
+                self.skip_ws();
+                let (top, bottom) = if self.peek() == Some('[') {
+                    self.bump();
+                    let at = self.pos;
+                    let Some(len) = self.src[at..].find(']') else {
+                        return Err(Error::parse("unclosed '[': expected ']'", at));
+                    };
+                    let which = self.src[at..at + len].trim();
+                    self.pos = at + len + 1;
+                    match which {
+                        "t" => (true, false),
+                        "b" => (false, true),
+                        "tb" | "bt" | "" => (true, true),
+                        other => {
+                            return Err(Error::parse(
+                                format!("invalid \\smash option '{other}'"),
+                                at,
+                            ));
+                        }
+                    }
+                } else {
+                    self.pos = before;
+                    (true, true)
+                };
+                Ok(Node::Smash {
+                    body: Box::new(self.parse_atom()?),
+                    top,
+                    bottom,
+                })
+            }
             "begin" => self.parse_environment(),
             "left" => {
                 let open = self.parse_delimiter()?;
@@ -258,6 +396,12 @@ impl Parser<'_> {
                     Ok(Node::Operator {
                         op: Operator::Name(name.to_string()),
                         limits,
+                    })
+                } else if let Some((accent, stretchy)) = symbols::accent_command(name) {
+                    Ok(Node::Accent {
+                        accent,
+                        body: Box::new(self.parse_atom()?),
+                        stretchy,
                     })
                 } else if let Some(em) = symbols::space_command(name) {
                     Ok(Node::Space(em))
@@ -469,6 +613,76 @@ impl Parser<'_> {
         };
         let text = self.src[start..start + len].trim();
         self.pos = start + len + 1;
+        dimen(text, start)
+    }
+
+    /// Parses `\genfrac{left}{right}{thickness}{style}{num}{den}` after `\genfrac`.
+    fn parse_genfrac(&mut self) -> Result<Node, Error> {
+        let text_arg = |p: &mut Self| -> Result<(String, usize), Error> {
+            p.skip_ws();
+            let at = p.pos + 1;
+            Ok((p.parse_text_arg()?, at))
+        };
+        let (open, at) = text_arg(self)?;
+        let open = delimiter_text(&open, at)?;
+        let (close, at) = text_arg(self)?;
+        let close = delimiter_text(&close, at)?;
+        let (thickness, at) = text_arg(self)?;
+        let thickness = if thickness.is_empty() {
+            None
+        } else {
+            Some(dimen(&thickness, at)?)
+        };
+        let (style, at) = text_arg(self)?;
+        let style = match style.as_str() {
+            "" => None,
+            "0" => Some(Style::Display),
+            "1" => Some(Style::Text),
+            "2" => Some(Style::Script),
+            "3" => Some(Style::ScriptScript),
+            other => {
+                return Err(Error::parse(
+                    format!("invalid \\genfrac style '{other}'"),
+                    at,
+                ));
+            }
+        };
+        let num = self.parse_atom()?;
+        let den = self.parse_atom()?;
+        Ok(Node::GenFrac(Box::new(GenFrac {
+            num,
+            den,
+            thickness,
+            style,
+            open,
+            close,
+        })))
+    }
+}
+
+/// A delimiter written as plain text (a `\genfrac` argument); empty or `.`
+/// is the null delimiter.
+fn delimiter_text(text: &str, at: usize) -> Result<Option<char>, Error> {
+    let text = text.trim();
+    let found = if text.is_empty() {
+        Some(None)
+    } else if let Some(name) = text.strip_prefix('\\') {
+        symbols::delimiter_command(name).map(Some)
+    } else {
+        let mut chars = text.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) => symbols::delimiter_char(c),
+            _ => None,
+        }
+    };
+    found.ok_or_else(|| Error::parse(format!("'{text}' is not a delimiter"), at))
+}
+
+/// Converts a TeX dimension such as `2pt` or `-0.5em` to em, relative to a
+/// 10pt font.
+fn dimen(text: &str, start: usize) -> Result<f32, Error> {
+    let text = text.trim();
+    {
         let unit_at = text
             .find(|c: char| c.is_ascii_alphabetic())
             .unwrap_or(text.len());
@@ -490,7 +704,9 @@ impl Parser<'_> {
         };
         Ok(number * em_per_unit)
     }
+}
 
+impl Parser<'_> {
     /// Parses a `{...}` argument as plain text (no nesting), e.g. for `\operatorname`.
     fn parse_text_arg(&mut self) -> Result<String, Error> {
         self.skip_ws();
@@ -498,10 +714,20 @@ impl Parser<'_> {
         if self.bump() != Some('{') {
             return Err(Error::parse("expected '{'", start));
         }
+        // Escapes (`\}`) and nested braces stay part of the text.
         let text_start = self.pos;
+        let mut depth = 0;
         while let Some(c) = self.bump() {
-            if c == '}' {
-                return Ok(self.src[text_start..self.pos - 1].trim().to_string());
+            match c {
+                '\\' => {
+                    self.bump();
+                }
+                '{' => depth += 1,
+                '}' if depth == 0 => {
+                    return Ok(self.src[text_start..self.pos - 1].trim().to_string());
+                }
+                '}' => depth -= 1,
+                _ => {}
             }
         }
         Err(Error::parse("unclosed group: expected '}'", self.pos))
@@ -887,6 +1113,141 @@ mod tests {
         assert_eq!(items[0], Node::StyleSwitch(Style::Display));
         assert!(matches!(&items[1], Node::Scripts { base, .. } if **base == Node::Row(vec![])));
         assert!(parse(r"\textstyles").is_err(), "not a style command");
+    }
+
+    #[test]
+    fn parses_accents_and_over_under_constructs() {
+        let items = row(r"\hat x \widehat{xy} \overline a \underline b \overbrace{c}^{d}");
+        assert_eq!(
+            items[0],
+            Node::Accent {
+                accent: '\u{0302}',
+                body: Box::new(sym('\u{1D465}', AtomClass::Ord)),
+                stretchy: false,
+            }
+        );
+        assert!(matches!(&items[1], Node::Accent { stretchy: true, .. }));
+        assert!(matches!(&items[2], Node::Overline(_)));
+        assert!(matches!(&items[3], Node::Underline(_)));
+        let Node::Scripts { base, sup, .. } = &items[4] else {
+            panic!("{items:?}")
+        };
+        assert!(matches!(**base, Node::Brace { over: true, .. }) && sup.is_some());
+    }
+
+    #[test]
+    fn text_arguments_keep_escapes_and_nested_braces() {
+        let Node::GenFrac(g) = &row(r"\genfrac{\{}{\}}{0pt}{}{a}{b}")[0] else {
+            panic!()
+        };
+        assert_eq!((g.open, g.close), (Some('{'), Some('}')));
+        let Node::Operator { op, .. } = &row(r"\operatorname{a{b}c}")[0] else {
+            panic!()
+        };
+        assert_eq!(*op, Operator::Name("a{b}c".into()));
+    }
+
+    #[test]
+    fn parses_phantoms_struts_and_smash() {
+        let items = row(r"\phantom{x} \hphantom{x} \vphantom{x} \mathstrut \strut");
+        let flags: Vec<(bool, bool)> = items[..4]
+            .iter()
+            .map(|n| match n {
+                Node::Phantom { h, v, .. } => (*h, *v),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            flags,
+            [(true, true), (true, false), (false, true), (false, true)]
+        );
+        assert_eq!(
+            items[4],
+            Node::Strut {
+                height: 0.84,
+                depth: 0.36
+            }
+        );
+        let smash = |src: &str| match &row(src)[0] {
+            Node::Smash { top, bottom, .. } => (*top, *bottom),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(smash(r"\smash{y}"), (true, true));
+        assert_eq!(smash(r"\smash[t]{y}"), (true, false));
+        assert_eq!(smash(r"\smash[b]{y}"), (false, true));
+        assert_eq!(
+            parse(r"\smash[x]{y}"),
+            Err(Error::parse(r"invalid \smash option 'x'", 7))
+        );
+    }
+
+    #[test]
+    fn single_ord_groups_are_their_character() {
+        assert_eq!(parse(r"\hat{f}"), parse(r"\hat f"));
+        assert_eq!(parse("{x}^2"), parse("x^2"));
+        // Other single atoms stay grouped, so `{=}` is an Ord.
+        assert_eq!(row("{=}")[0], Node::Row(vec![sym('=', AtomClass::Rel)]));
+        assert!(matches!(&row("{xy}")[0], Node::Row(items) if items.len() == 2));
+    }
+
+    #[test]
+    fn parses_roots_with_an_optional_degree() {
+        assert!(matches!(&row(r"\sqrt x")[0], Node::Sqrt(_)));
+        let Node::Root { degree, radicand } = &row(r"\sqrt[3]{x}")[0] else {
+            panic!()
+        };
+        assert_eq!(**degree, Node::Row(vec![sym('3', AtomClass::Ord)]));
+        assert_eq!(**radicand, sym('\u{1D465}', AtomClass::Ord));
+        // A `]` inside braces does not end the degree.
+        let Node::Root { degree, .. } = &row(r"\sqrt[{]}]{x}")[0] else {
+            panic!()
+        };
+        assert!(matches!(&**degree, Node::Row(items) if items.len() == 1));
+        assert_eq!(parse(r"\sqrt[3"), Err(Error::parse("missing ']'", 7)));
+    }
+
+    #[test]
+    fn stacks_take_the_class_of_their_base() {
+        let class = |src: &str| match &row(src)[0] {
+            Node::Stack { class, .. } => *class,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(class(r"\overset{def}{=}"), AtomClass::Rel);
+        assert_eq!(class(r"\underset{x}{+}"), AtomClass::Bin);
+        assert_eq!(class(r"\overset{a}{bc}"), AtomClass::Ord);
+        assert_eq!(class(r"\stackrel{?}{x}"), AtomClass::Rel);
+    }
+
+    #[test]
+    fn parses_generalized_fractions() {
+        let gf = |src: &str| match row(src).into_iter().next() {
+            Some(Node::GenFrac(g)) => *g,
+            other => panic!("{other:?}"),
+        };
+        let g = gf(r"\binom{n}{k}");
+        assert_eq!(
+            (g.thickness, g.style, g.open, g.close),
+            (Some(0.0), None, Some('('), Some(')'))
+        );
+        assert_eq!(gf(r"\dbinom{n}{k}").style, Some(Style::Display));
+        assert_eq!(gf(r"\tfrac12").style, Some(Style::Text));
+        let g = gf(r"\genfrac{\langle}{]}{2pt}{0}{a}{b}");
+        assert_eq!((g.open, g.close), (Some('⟨'), Some(']')));
+        assert!((g.thickness.unwrap() - 0.2).abs() < 1e-6);
+        assert_eq!(g.style, Some(Style::Display));
+        let g = gf(r"\genfrac{}{}{}{}{a}{b}");
+        assert_eq!(
+            (g.open, g.close, g.thickness, g.style),
+            (None, None, None, None)
+        );
+        assert_eq!(
+            parse(r"\genfrac{x}{}{}{}{a}{b}"),
+            Err(Error::parse("'x' is not a delimiter", 9))
+        );
+        assert_eq!(
+            parse(r"\genfrac{}{}{}{7}{a}{b}"),
+            Err(Error::parse(r"invalid \genfrac style '7'", 15))
+        );
     }
 
     #[test]

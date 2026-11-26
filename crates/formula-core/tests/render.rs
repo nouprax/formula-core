@@ -274,6 +274,159 @@ fn middle() {
 }
 
 #[test]
+fn accents() {
+    // Accents align with each letter's attachment point, so they lean with
+    // italic letters, and rise over tall ones (TeX rule 12).
+    check(
+        "accents",
+        r"\hat{x} + \hat{f} + \tilde{A} + \bar{y} + \vec{v} + \dot{x} + \ddot{x} + \check{c} + \breve{u} + \acute{a} + \grave{a} + \mathring{A}",
+        Style::Text,
+    );
+}
+
+#[test]
+fn braced_accent_uses_the_glyph_attachment() {
+    // `\hat{f}` is `\hat f`: the accent leans with the italic f.
+    let render = |src| render_latex(src, bundled_font(), &RenderOptions::default()).unwrap();
+    assert_eq!(render(r"\hat{f}"), render(r"\hat f"));
+}
+
+#[test]
+fn accented_scripts() {
+    // Scripts on an accented letter sit where they would without the accent
+    // (tex.web §742): the hat does not push the 2 up, the g does not push
+    // the i down.
+    let dl = check(
+        "accented_scripts",
+        r"\hat{x}^2 + x^2, \quad \hat{g}_i + g_i, \quad \vec{v}_k^2",
+        Style::Text,
+    );
+    let ys = |ch: char| -> Vec<f32> {
+        dl.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) if g.codepoint == ch => Some(g.y),
+                _ => None,
+            })
+            .collect()
+    };
+    let twos = ys('2');
+    assert_eq!(twos[0], twos[1]);
+    let is = ys('\u{1D456}');
+    assert_eq!(is[0], is[1]);
+}
+
+#[test]
+fn wide_accents() {
+    // Fixed-size wide accents take the widest variant that is not wider than
+    // the base (TeX rule 12), so they never overhang it on the left.
+    let hat = render_latex(r"\widehat{xyz}", bundled_font(), &RenderOptions::default()).unwrap();
+    assert!(hat.ink_left >= 0.0, "{}", hat.ink_left);
+    check(
+        "wide_accents",
+        r"\widehat{xyz} + \widetilde{AB} + \overrightarrow{AB} + \overleftarrow{PQR} + \overleftrightarrow{XY}",
+        Style::Text,
+    );
+}
+
+#[test]
+fn over_and_under() {
+    check(
+        "over_and_under",
+        r"\overline{a + b} = \bar a + \bar b, \quad \underline{x_1 + x_2}, \quad \overbrace{a + b + \cdots + z}^{26} \quad \underbrace{1 + 1 + \cdots + 1}_{n}",
+        Style::Display,
+    );
+}
+
+#[test]
+fn roots() {
+    check(
+        "roots",
+        r"\sqrt[3]{x} + \sqrt[n]{1 + x^2} + \sqrt[10]{y}",
+        Style::Display,
+    );
+}
+
+#[test]
+fn binomials_and_fractions() {
+    check(
+        "binomials_and_fractions",
+        r"\binom{n}{k} = \frac{n!}{k!(n-k)!}, \quad \tbinom{n}{2}, \quad \dfrac{1}{2} \tfrac{1}{2}, \quad \genfrac{[}{]}{0pt}{}{a}{b}",
+        Style::Display,
+    );
+}
+
+#[test]
+fn stacks() {
+    check(
+        "stacks",
+        r"X \overset{def}{=} Y \stackrel{?}{=} Z, \quad \underset{x \in S}{\max} f(x)",
+        Style::Display,
+    );
+}
+
+/// The tops of the rules (radical overbars, overlines), in order.
+fn rule_tops(dl: &DisplayList) -> Vec<f32> {
+    dl.items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Rule(r) => Some(r.y),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn radical_heights_follow_content() {
+    // Knuth's example (TeXbook chapter 18): each radical is sized to its own
+    // content, so the overbars are at different heights. This is TeX's
+    // behavior, not a bug; `radical_heights_with_struts` shows the fix.
+    let dl = check(
+        "radical_heights",
+        r"\sqrt{a} + \sqrt{d} + \sqrt{y}",
+        Style::Text,
+    );
+    let tops = rule_tops(&dl);
+    assert_eq!(tops.len(), 3);
+    assert!(tops[1] < tops[0], "d is taller than a");
+}
+
+#[test]
+fn radical_heights_with_struts() {
+    // \mathstrut gives every radical a parenthesis' height and depth.
+    let dl = check(
+        "radical_heights_with_struts",
+        r"\sqrt{\mathstrut a} + \sqrt{\mathstrut d} + \sqrt{\mathstrut y}",
+        Style::Text,
+    );
+    let tops = rule_tops(&dl);
+    assert_eq!(tops.len(), 3);
+    assert!(tops.iter().all(|t| *t == tops[0]), "{tops:?}");
+}
+
+#[test]
+fn phantom_and_smash() {
+    // \vphantom raises the overline over `a` to the one over `b`; \smash[b]
+    // keeps y's descender from deepening its radical; \hphantom leaves space.
+    let dl = check(
+        "phantom_and_smash",
+        r"\overline{\vphantom{b} a} + \overline{b}, \quad \sqrt{\smash[b]{y}} + \sqrt{a}, \quad a \hphantom{bc} d",
+        Style::Text,
+    );
+    let tops = rule_tops(&dl);
+    assert_eq!(tops.len(), 4);
+    assert_eq!(tops[0], tops[1], "overlines aligned");
+    // y and a are equally tall, but a dips 0.011 em below the baseline
+    // (overshoot) while the smashed y has no depth at all, so the radicals
+    // agree only up to half of that. (The unit tests check exact alignment
+    // with a test font.)
+    assert!(
+        (tops[2] - tops[3]).abs() < 0.01,
+        "radicals aligned: {tops:?}"
+    );
+}
+
+#[test]
 fn parse_error() {
     // Errors carry a byte offset into the source for highlighting.
     let err = render_latex(r"\frac{a}", bundled_font(), &RenderOptions::default()).unwrap_err();

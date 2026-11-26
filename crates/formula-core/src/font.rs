@@ -17,6 +17,26 @@ pub struct GlyphMetrics {
     /// extend past `advance`, so this is needed to avoid clipping.
     pub ink_left: f32,
     pub ink_right: f32,
+    /// Bottom and top of the ink, upwards from the baseline. Unlike
+    /// `descent` / `ascent` they are not clamped at the baseline, so an
+    /// over-brace drawn above it has a positive bottom.
+    pub ink_bottom: f32,
+    pub ink_top: f32,
+    /// Where accents attach horizontally (OpenType `MathTopAccentAttachment`);
+    /// `None` means the middle of the glyph.
+    pub top_accent: Option<f32>,
+}
+
+impl GlyphMetrics {
+    /// The horizontal accent attachment point: the font's, or the middle of
+    /// the advance (of the ink for zero-width combining marks).
+    pub fn accent_attachment(&self) -> f32 {
+        self.top_accent.unwrap_or(if self.advance > 0.0 {
+            self.advance / 2.0
+        } else {
+            (self.ink_left + self.ink_right) / 2.0
+        })
+    }
 }
 
 /// The subset of OpenType `MATH` table constants used by layout, in em.
@@ -54,6 +74,25 @@ pub struct MathConstants {
     pub radical_display_style_vertical_gap: f32,
     pub radical_rule_thickness: f32,
     pub radical_extra_ascender: f32,
+    pub radical_kern_before_degree: f32,
+    pub radical_kern_after_degree: f32,
+    /// `RadicalDegreeBottomRaisePercent` as a fraction (0.6 for 60%).
+    pub radical_degree_bottom_raise: f32,
+    pub accent_base_height: f32,
+    pub overbar_vertical_gap: f32,
+    pub overbar_rule_thickness: f32,
+    pub overbar_extra_ascender: f32,
+    pub underbar_vertical_gap: f32,
+    pub underbar_rule_thickness: f32,
+    pub underbar_extra_descender: f32,
+    pub stack_top_shift_up: f32,
+    pub stack_top_display_style_shift_up: f32,
+    pub stack_bottom_shift_down: f32,
+    pub stack_bottom_display_style_shift_down: f32,
+    pub stack_gap_min: f32,
+    pub stack_display_style_gap_min: f32,
+    pub stretch_stack_gap_above_min: f32,
+    pub stretch_stack_gap_below_min: f32,
 }
 
 impl Default for MathConstants {
@@ -91,6 +130,24 @@ impl Default for MathConstants {
             radical_display_style_vertical_gap: 0.148,
             radical_rule_thickness: 0.040,
             radical_extra_ascender: 0.040,
+            radical_kern_before_degree: 0.278,
+            radical_kern_after_degree: -0.556,
+            radical_degree_bottom_raise: 0.60,
+            accent_base_height: 0.450,
+            overbar_vertical_gap: 0.120,
+            overbar_rule_thickness: 0.040,
+            overbar_extra_ascender: 0.040,
+            underbar_vertical_gap: 0.120,
+            underbar_rule_thickness: 0.040,
+            underbar_extra_descender: 0.040,
+            stack_top_shift_up: 0.444,
+            stack_top_display_style_shift_up: 0.677,
+            stack_bottom_shift_down: 0.345,
+            stack_bottom_display_style_shift_down: 0.686,
+            stack_gap_min: 0.120,
+            stack_display_style_gap_min: 0.280,
+            stretch_stack_gap_above_min: 0.200,
+            stretch_stack_gap_below_min: 0.167,
         }
     }
 }
@@ -147,6 +204,17 @@ pub trait MathFont {
         None
     }
 
+    /// Pre-built horizontal size variants of `ch` (wide accents, braces,
+    /// arrows), narrowest first. Empty if the font has none.
+    fn horizontal_variants(&self, _ch: char) -> Vec<GlyphMetrics> {
+        Vec::new()
+    }
+
+    /// Horizontal glyph assembly for `ch`, parts listed left to right.
+    fn horizontal_assembly(&self, _ch: char) -> Option<GlyphAssembly> {
+        None
+    }
+
     /// The outline of a glyph, if the font can provide it.
     fn glyph_outline(&self, _glyph_id: u16) -> Option<Vec<PathCmd>> {
         None
@@ -187,6 +255,9 @@ impl MathFont for StubFont {
             italic_correction,
             ink_left: 0.0,
             ink_right: advance + italic_correction,
+            ink_bottom: -descent,
+            ink_top: ascent,
+            top_accent: None,
         })
     }
 
