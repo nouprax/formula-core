@@ -1,5 +1,5 @@
 [package]
-name = "math-core"
+name = "formula-core"
 description = "Platform-independent math formula layout engine producing a display-list IR"
 version.workspace = true
 edition.workspace = true

@@ -1,6 +1,6 @@
 [package]
-name = "math-core-ffi"
-description = "Stable C ABI for math-core (Windows, and any C/C++ host)"
+name = "formula-core-ffi"
+description = "Stable C ABI for formula-core (Windows, and any C/C++ host)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,8 +8,8 @@ repository.workspace = true
 license.workspace = true
 
 [lib]
-name = "math_core_ffi"
+name = "formula_core_ffi"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
-math-core.workspace = true
+formula-core.workspace = true

@@ -9,12 +9,12 @@
 //! After an intentional layout change, review the diff and regenerate:
 //!
 //! ```text
-//! MATH_CORE_UPDATE_SNAPSHOTS=1 cargo test -p math-core --test render
+//! FORMULA_CORE_UPDATE_SNAPSHOTS=1 cargo test -p formula-core --test render
 //! ```
 
 use std::path::PathBuf;
 
-use math_core::{DisplayList, Item, RenderOptions, Style, bundled_font, render_latex, svg};
+use formula_core::{DisplayList, Item, RenderOptions, Style, bundled_font, render_latex, svg};
 
 /// Renders `latex` and checks the SVG against `tests/snapshots/<name>.svg`.
 fn check(name: &str, latex: &str, style: Style) -> DisplayList {
@@ -33,19 +33,19 @@ fn check(name: &str, latex: &str, style: Style) -> DisplayList {
     ]
     .iter()
     .collect();
-    if std::env::var_os("MATH_CORE_UPDATE_SNAPSHOTS").is_some() {
+    if std::env::var_os("FORMULA_CORE_UPDATE_SNAPSHOTS").is_some() {
         std::fs::write(&file, &actual).unwrap();
     } else {
         let expected = std::fs::read_to_string(&file).unwrap_or_else(|_| {
             panic!(
-                "missing snapshot {}; run with MATH_CORE_UPDATE_SNAPSHOTS=1",
+                "missing snapshot {}; run with FORMULA_CORE_UPDATE_SNAPSHOTS=1",
                 file.display()
             )
         });
         assert!(
             actual == expected,
             "{name}: rendering of {latex:?} changed; review it and rerun with \
-             MATH_CORE_UPDATE_SNAPSHOTS=1 if the change is intended"
+             FORMULA_CORE_UPDATE_SNAPSHOTS=1 if the change is intended"
         );
     }
     dl
@@ -120,7 +120,7 @@ fn parse_error() {
     let err = render_latex(r"\frac{a}", bundled_font(), &RenderOptions::default()).unwrap_err();
     assert_eq!(
         err,
-        math_core::Error::Parse {
+        formula_core::Error::Parse {
             message: "expected an argument".into(),
             offset: 8
         }

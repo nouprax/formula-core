@@ -9,7 +9,7 @@ rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin x
 ```
 
 ```bash
-for t in aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin; do cargo build -p math-core-uniffi --release --target $t; done
+for t in aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin; do cargo build -p formula-core-uniffi --release --target $t; done
 ```
 
 Package the static libraries plus `bindings/swift/*FFI.h` and the modulemap as

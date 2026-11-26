@@ -1,7 +1,7 @@
-# math-core
+# formula-core
 
-A platform-independent math formula engine written in Rust. It parses LaTeX,
-lays it out with TeX rules driven by an OpenType `MATH` font, and emits a flat
+A platform-independent formula engine written in Rust, for math, physics and
+(planned) chemistry notation. It parses LaTeX, lays it out with TeX rules driven by an OpenType `MATH` font, and emits a flat
 **display list IR** (positioned glyph ids and rules). Each platform only paints
 that list with its native graphics stack, so layout is identical everywhere and
 nothing runs in JavaScript.
@@ -18,10 +18,10 @@ LaTeX ──► parser ──► AST ──► layout ──► DisplayList (IR)
 
 | Crate | Purpose | Consumers |
 |---|---|---|
-| `crates/math-core` | Parser, layout, IR, debug SVG | everything |
-| `crates/math-core-ffi` | Stable C ABI + `include/math_core.h` | Windows, any C/C++ host |
-| `crates/math-core-uniffi` | Generated Swift and Kotlin APIs | iOS, macOS, Android |
-| `crates/math-core-wasm` | `wasm-bindgen` entry points | Web |
+| `crates/formula-core` | Parser, layout, IR, debug SVG | everything |
+| `crates/formula-core-ffi` | Stable C ABI + `include/formula_core.h` | Windows, any C/C++ host |
+| `crates/formula-core-uniffi` | Generated Swift and Kotlin APIs | iOS, macOS, Android |
+| `crates/formula-core-wasm` | `wasm-bindgen` entry points | Web |
 
 The default font is **Latin Modern Math** (the Computer Modern look of
 LaTeX), bundled in [`fonts/latin-modern-math`](fonts/latin-modern-math). Each
@@ -38,14 +38,14 @@ cargo test --workspace
 ```
 
 Usage examples live in the end-to-end tests,
-[`crates/math-core/tests/render.rs`](crates/math-core/tests/render.rs). Each
+[`crates/formula-core/tests/render.rs`](crates/formula-core/tests/render.rs). Each
 case renders a formula through the public API and compares it with an SVG
-snapshot in [`crates/math-core/tests/snapshots/`](crates/math-core/tests/snapshots),
+snapshot in [`crates/formula-core/tests/snapshots/`](crates/formula-core/tests/snapshots),
 so the snapshots double as a gallery. After an intentional layout change,
 review the diff and regenerate them:
 
 ```bash
-MATH_CORE_UPDATE_SNAPSHOTS=1 cargo test -p math-core --test render
+FORMULA_CORE_UPDATE_SNAPSHOTS=1 cargo test -p formula-core --test render
 ```
 
 ```bash

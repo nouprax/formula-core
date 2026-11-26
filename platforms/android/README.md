@@ -10,7 +10,7 @@ rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-and
 ```
 
 ```bash
-cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o android/src/main/jniLibs build -p math-core-uniffi --release
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o android/src/main/jniLibs build -p formula-core-uniffi --release
 ```
 
 Renderer plan:

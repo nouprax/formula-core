@@ -1,21 +1,21 @@
-//! Stable C ABI over `math-core`. The matching header is `include/math_core.h`.
+//! Stable C ABI over `formula-core`. The matching header is `include/formula_core.h`.
 //!
-//! Ownership: `mc_render_latex` returns a heap-allocated `McDisplayList` that
-//! the caller must release with `mc_display_list_free`. Error messages are
-//! stored per thread and stay valid until the next `mc_*` call on that thread.
+//! Ownership: `fc_render_latex` returns a heap-allocated `FcDisplayList` that
+//! the caller must release with `fc_display_list_free`. Error messages are
+//! stored per thread and stay valid until the next `fc_*` call on that thread.
 
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char};
 use std::ptr;
 
-use math_core::{DisplayList, Item, RenderOptions, Style};
+use formula_core::{DisplayList, Item, RenderOptions, Style};
 
 /// Opaque handle to a laid-out formula.
-pub struct McDisplayList(DisplayList);
+pub struct FcDisplayList(DisplayList);
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum McStatus {
+pub enum FcStatus {
     Ok = 0,
     InvalidArgument = 1,
     ParseError = 2,
@@ -23,14 +23,14 @@ pub enum McStatus {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum McStyle {
+pub enum FcStyle {
     Text = 0,
     Display = 1,
 }
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct McMetrics {
+pub struct FcMetrics {
     pub width: f32,
     pub ascent: f32,
     pub descent: f32,
@@ -40,7 +40,7 @@ pub struct McMetrics {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum McItemKind {
+pub enum FcItemKind {
     Glyph = 0,
     Rule = 1,
 }
@@ -50,8 +50,8 @@ pub enum McItemKind {
 /// the glyph fields are zero.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct McItem {
-    pub kind: McItemKind,
+pub struct FcItem {
+    pub kind: FcItemKind,
     pub font: u16,
     pub glyph_id: u16,
     pub codepoint: u32,
@@ -76,8 +76,8 @@ fn clear_error() {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn mc_ir_version() -> u32 {
-    math_core::IR_VERSION
+pub extern "C" fn fc_ir_version() -> u32 {
+    formula_core::IR_VERSION
 }
 
 /// The bundled math font (OpenType data). Renderers load it to draw the
@@ -86,8 +86,8 @@ pub extern "C" fn mc_ir_version() -> u32 {
 /// # Safety
 /// `len` must be NULL or a valid pointer.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn mc_bundled_font_data(len: *mut usize) -> *const u8 {
-    let data = math_core::BUNDLED_FONT_DATA;
+pub unsafe extern "C" fn fc_bundled_font_data(len: *mut usize) -> *const u8 {
+    let data = formula_core::BUNDLED_FONT_DATA;
     // SAFETY: caller contract.
     if let Some(len) = unsafe { len.as_mut() } {
         *len = data.len();
@@ -97,7 +97,7 @@ pub unsafe extern "C" fn mc_bundled_font_data(len: *mut usize) -> *const u8 {
 
 /// Returns the last error message on this thread, or NULL if there is none.
 #[unsafe(no_mangle)]
-pub extern "C" fn mc_last_error_message() -> *const c_char {
+pub extern "C" fn fc_last_error_message() -> *const c_char {
     LAST_ERROR.with(|e| e.borrow().as_ref().map_or(ptr::null(), |s| s.as_ptr()))
 }
 
@@ -106,47 +106,47 @@ pub extern "C" fn mc_last_error_message() -> *const c_char {
 /// # Safety
 /// `latex` must be a valid NUL-terminated string and `out` a valid pointer.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn mc_render_latex(
+pub unsafe extern "C" fn fc_render_latex(
     latex: *const c_char,
-    style: McStyle,
-    out: *mut *mut McDisplayList,
-) -> McStatus {
+    style: FcStyle,
+    out: *mut *mut FcDisplayList,
+) -> FcStatus {
     clear_error();
     if latex.is_null() || out.is_null() {
         set_error("null argument".into());
-        return McStatus::InvalidArgument;
+        return FcStatus::InvalidArgument;
     }
     // SAFETY: checked non-null above; validity is the caller's contract.
     let (src, out) = unsafe { (CStr::from_ptr(latex), &mut *out) };
     *out = ptr::null_mut();
     let Ok(src) = src.to_str() else {
         set_error("input is not valid UTF-8".into());
-        return McStatus::InvalidArgument;
+        return FcStatus::InvalidArgument;
     };
     let options = RenderOptions {
         style: match style {
-            McStyle::Text => Style::Text,
-            McStyle::Display => Style::Display,
+            FcStyle::Text => Style::Text,
+            FcStyle::Display => Style::Display,
         },
     };
-    match math_core::render_latex(src, math_core::bundled_font(), &options) {
+    match formula_core::render_latex(src, formula_core::bundled_font(), &options) {
         Ok(dl) => {
-            *out = Box::into_raw(Box::new(McDisplayList(dl)));
-            McStatus::Ok
+            *out = Box::into_raw(Box::new(FcDisplayList(dl)));
+            FcStatus::Ok
         }
         Err(e) => {
             set_error(e.to_string());
-            McStatus::ParseError
+            FcStatus::ParseError
         }
     }
 }
 
 /// # Safety
-/// `dl` must be NULL or a pointer returned by `mc_render_latex` that has not been freed.
+/// `dl` must be NULL or a pointer returned by `fc_render_latex` that has not been freed.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn mc_display_list_free(dl: *mut McDisplayList) {
+pub unsafe extern "C" fn fc_display_list_free(dl: *mut FcDisplayList) {
     if !dl.is_null() {
-        // SAFETY: allocated by Box::into_raw in mc_render_latex.
+        // SAFETY: allocated by Box::into_raw in fc_render_latex.
         drop(unsafe { Box::from_raw(dl) });
     }
 }
@@ -154,12 +154,12 @@ pub unsafe extern "C" fn mc_display_list_free(dl: *mut McDisplayList) {
 /// # Safety
 /// `dl` must be a live display list.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn mc_display_list_metrics(dl: *const McDisplayList) -> McMetrics {
+pub unsafe extern "C" fn fc_display_list_metrics(dl: *const FcDisplayList) -> FcMetrics {
     // SAFETY: caller contract.
-    let Some(McDisplayList(dl)) = (unsafe { dl.as_ref() }) else {
-        return McMetrics::default();
+    let Some(FcDisplayList(dl)) = (unsafe { dl.as_ref() }) else {
+        return FcMetrics::default();
     };
-    McMetrics {
+    FcMetrics {
         width: dl.width,
         ascent: dl.ascent,
         descent: dl.descent,
@@ -171,7 +171,7 @@ pub unsafe extern "C" fn mc_display_list_metrics(dl: *const McDisplayList) -> Mc
 /// # Safety
 /// `dl` must be a live display list.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn mc_display_list_item_count(dl: *const McDisplayList) -> usize {
+pub unsafe extern "C" fn fc_display_list_item_count(dl: *const FcDisplayList) -> usize {
     // SAFETY: caller contract.
     unsafe { dl.as_ref() }.map_or(0, |d| d.0.items.len())
 }
@@ -181,13 +181,13 @@ pub unsafe extern "C" fn mc_display_list_item_count(dl: *const McDisplayList) ->
 /// # Safety
 /// `dl` must be a live display list and `out` a valid pointer.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn mc_display_list_item(
-    dl: *const McDisplayList,
+pub unsafe extern "C" fn fc_display_list_item(
+    dl: *const FcDisplayList,
     index: usize,
-    out: *mut McItem,
+    out: *mut FcItem,
 ) -> bool {
     // SAFETY: caller contract.
-    let (Some(McDisplayList(dl)), Some(out)) = (unsafe { dl.as_ref() }, unsafe { out.as_mut() })
+    let (Some(FcDisplayList(dl)), Some(out)) = (unsafe { dl.as_ref() }, unsafe { out.as_mut() })
     else {
         return false;
     };
@@ -195,8 +195,8 @@ pub unsafe extern "C" fn mc_display_list_item(
         return false;
     };
     *out = match item {
-        Item::Glyph(g) => McItem {
-            kind: McItemKind::Glyph,
+        Item::Glyph(g) => FcItem {
+            kind: FcItemKind::Glyph,
             font: g.font,
             glyph_id: g.glyph_id,
             codepoint: g.codepoint.into(),
@@ -206,8 +206,8 @@ pub unsafe extern "C" fn mc_display_list_item(
             width: 0.0,
             height: 0.0,
         },
-        Item::Rule(r) => McItem {
-            kind: McItemKind::Rule,
+        Item::Rule(r) => FcItem {
+            kind: FcItemKind::Rule,
             font: 0,
             glyph_id: 0,
             codepoint: 0,
@@ -229,23 +229,23 @@ mod tests {
     fn round_trip() {
         unsafe {
             let mut dl = ptr::null_mut();
-            let st = mc_render_latex(c"\\frac{a}{b}".as_ptr(), McStyle::Display, &mut dl);
-            assert_eq!(st, McStatus::Ok);
-            assert!(mc_last_error_message().is_null());
-            let n = mc_display_list_item_count(dl);
+            let st = fc_render_latex(c"\\frac{a}{b}".as_ptr(), FcStyle::Display, &mut dl);
+            assert_eq!(st, FcStatus::Ok);
+            assert!(fc_last_error_message().is_null());
+            let n = fc_display_list_item_count(dl);
             assert_eq!(n, 3);
-            let mut item = std::mem::zeroed::<McItem>();
-            assert!(mc_display_list_item(dl, 0, &mut item));
-            assert_eq!(item.kind, McItemKind::Rule);
-            assert!(!mc_display_list_item(dl, n, &mut item));
-            let m = mc_display_list_metrics(dl);
+            let mut item = std::mem::zeroed::<FcItem>();
+            assert!(fc_display_list_item(dl, 0, &mut item));
+            assert_eq!(item.kind, FcItemKind::Rule);
+            assert!(!fc_display_list_item(dl, n, &mut item));
+            let m = fc_display_list_metrics(dl);
             assert!(m.width > 0.0);
             assert!(m.ink_left <= 0.0 && m.ink_right >= m.width);
             let mut len = 0;
-            let data = mc_bundled_font_data(&mut len);
+            let data = fc_bundled_font_data(&mut len);
             assert!(len > 100_000);
             assert_eq!(std::slice::from_raw_parts(data, 4), b"OTTO");
-            mc_display_list_free(dl);
+            fc_display_list_free(dl);
         }
     }
 
@@ -253,10 +253,10 @@ mod tests {
     fn reports_parse_errors() {
         unsafe {
             let mut dl = ptr::null_mut();
-            let st = mc_render_latex(c"\\nope".as_ptr(), McStyle::Text, &mut dl);
-            assert_eq!(st, McStatus::ParseError);
+            let st = fc_render_latex(c"\\nope".as_ptr(), FcStyle::Text, &mut dl);
+            assert_eq!(st, FcStatus::ParseError);
             assert!(dl.is_null());
-            let msg = CStr::from_ptr(mc_last_error_message()).to_str().unwrap();
+            let msg = CStr::from_ptr(fc_last_error_message()).to_str().unwrap();
             assert!(msg.contains("unknown command"));
         }
     }

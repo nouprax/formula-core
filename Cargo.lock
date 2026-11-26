@@ -222,6 +222,39 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
+name = "formula-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "ttf-parser",
+]
+
+[[package]]
+name = "formula-core-ffi"
+version = "0.1.0"
+dependencies = [
+ "formula-core",
+]
+
+[[package]]
+name = "formula-core-uniffi"
+version = "0.1.0"
+dependencies = [
+ "formula-core",
+ "thiserror",
+ "uniffi",
+]
+
+[[package]]
+name = "formula-core-wasm"
+version = "0.1.0"
+dependencies = [
+ "formula-core",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "fs-err"
 version = "3.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -305,39 +338,6 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
-
-[[package]]
-name = "math-core"
-version = "0.1.0"
-dependencies = [
- "serde",
- "ttf-parser",
-]
-
-[[package]]
-name = "math-core-ffi"
-version = "0.1.0"
-dependencies = [
- "math-core",
-]
-
-[[package]]
-name = "math-core-uniffi"
-version = "0.1.0"
-dependencies = [
- "math-core",
- "thiserror",
- "uniffi",
-]
-
-[[package]]
-name = "math-core-wasm"
-version = "0.1.0"
-dependencies = [
- "math-core",
- "serde_json",
- "wasm-bindgen",
-]
 
 [[package]]
 name = "memchr"

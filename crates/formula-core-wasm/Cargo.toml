@@ -1,6 +1,6 @@
 [package]
-name = "math-core-wasm"
-description = "WebAssembly build of math-core for the web"
+name = "formula-core-wasm"
+description = "WebAssembly build of formula-core for the web"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,6 @@ license.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-math-core = { workspace = true, features = ["serde"] }
+formula-core = { workspace = true, features = ["serde"] }
 serde_json.workspace = true
 wasm-bindgen.workspace = true
