@@ -63,23 +63,98 @@ pub fn bundled_font_data() -> Vec<u8> {
     formula_core::BUNDLED_FONT_DATA.to_vec()
 }
 
-#[uniffi::export]
-pub fn render_latex(latex: String, style: MathStyle) -> Result<DisplayList, MathError> {
-    let options = formula_core::RenderOptions {
-        style: match style {
+/// What to do with a formula wider than `max_width` (MathJax 4's
+/// `displayOverflow`).
+#[derive(Debug, Clone, Copy, Default, uniffi::Enum)]
+pub enum Overflow {
+    /// Break it into lines (TeXbook chapter 19).
+    #[default]
+    Linebreak,
+    /// Scale it down to fit.
+    Scale,
+    /// Leave it as it is (the host may scroll it).
+    Overflow,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RenderOptions {
+    pub style: MathStyle,
+    /// Available width in em; `None` for unlimited (only forced breaks such
+    /// as `\\` apply).
+    #[uniffi(default = None)]
+    pub max_width: Option<f32>,
+    pub overflow: Overflow,
+}
+
+/// A piece of an in-line formula, and the penalty for breaking the line
+/// after it (TeX's scale: 10000 never, -10000 always).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct Segment {
+    pub list: DisplayList,
+    pub penalty: i32,
+}
+
+fn core_options(options: &RenderOptions) -> formula_core::RenderOptions {
+    formula_core::RenderOptions {
+        style: match options.style {
             MathStyle::Text => formula_core::Style::Text,
             MathStyle::Display => formula_core::Style::Display,
         },
-    };
-    let dl = formula_core::render_latex(&latex, formula_core::bundled_font(), &options).map_err(
-        |e| match e {
-            formula_core::Error::Parse { message, offset } => MathError::Parse {
-                message,
-                offset: offset as u64,
-            },
+        max_width: options.max_width,
+        overflow: match options.overflow {
+            Overflow::Linebreak => formula_core::Overflow::Linebreak,
+            Overflow::Scale => formula_core::Overflow::Scale,
+            Overflow::Overflow => formula_core::Overflow::Overflow,
         },
-    )?;
-    Ok(DisplayList {
+    }
+}
+
+fn error(e: formula_core::Error) -> MathError {
+    match e {
+        formula_core::Error::Parse { message, offset } => MathError::Parse {
+            message,
+            offset: offset as u64,
+        },
+    }
+}
+
+/// Parses and lays out `latex`; wider than `options.max_width` it is broken
+/// into lines or scaled, per `options.overflow`.
+#[uniffi::export]
+pub fn render_latex(latex: String, options: RenderOptions) -> Result<DisplayList, MathError> {
+    formula_core::render_latex(
+        &latex,
+        formula_core::bundled_font(),
+        &core_options(&options),
+    )
+    .map(convert)
+    .map_err(error)
+}
+
+/// Cuts an in-line formula where TeX allows a line break, for the host's
+/// text engine to wrap (e.g. one text attachment per segment).
+#[uniffi::export]
+pub fn render_latex_segments(
+    latex: String,
+    options: RenderOptions,
+) -> Result<Vec<Segment>, MathError> {
+    let segments = formula_core::render_latex_segments(
+        &latex,
+        formula_core::bundled_font(),
+        &core_options(&options),
+    )
+    .map_err(error)?;
+    Ok(segments
+        .into_iter()
+        .map(|s| Segment {
+            list: convert(s.list),
+            penalty: s.penalty,
+        })
+        .collect())
+}
+
+fn convert(dl: formula_core::DisplayList) -> DisplayList {
+    DisplayList {
         version: dl.version,
         width: dl.width,
         ascent: dl.ascent,
@@ -106,5 +181,5 @@ pub fn render_latex(latex: String, style: MathStyle) -> Result<DisplayList, Math
                 },
             })
             .collect(),
-    })
+    }
 }

@@ -57,3 +57,43 @@ The WASM build returns the IR as JSON via `renderJson`:
   ]
 }
 ```
+
+## Line breaking
+
+Line breaking follows The TeXbook; the feature set follows MathJax 4.
+
+**Displayed formulas** (`RenderOptions::max_width`, in em, with
+`overflow`):
+
+- `Linebreak` (default) breaks a formula wider than `max_width` into lines
+  of one display list, following TeXbook chapter 19:
+  - Breaks fall *before* a top-level relation (`\relpenalty` 500) or binary
+    operator (`\binoppenalty` 700), plus 500 per level of unclosed
+    parentheses.
+  - A continued line starting with a relation aligns under the first
+    relation. One starting with a binary operator is indented a `\qquad`
+    further.
+  - Breaks are chosen with TeX's paragraph algorithm, ragged right.
+  - Lines are `\baselineskip` (or `\lineskip`) apart plus `\jot`.
+- `Scale` shrinks the formula to `max_width` instead of breaking it.
+- `Overflow` leaves the formula as is; the host may scroll it.
+
+A top-level `\\` (or `\break`) always breaks, aligning the relations of
+the lines as `aligned` would. `\allowbreak`, `\nobreak`, `\goodbreak`,
+`\badbreak` and `\penalty n` adjust or add break points.
+
+**In-line formulas** are wrapped by the host's text engine together with
+the surrounding text. `render_latex_segments` (C: `fc_render_latex_segments`,
+WASM: `renderSegmentsJson`) cuts a formula where TeX allows a break:
+
+- after a top-level relation (penalty 500) or binary operator (700),
+- unless the next item is another relation or an explicit penalty.
+
+Each segment is its own display list. All segments share the formula's
+baseline. A segment carries the penalty for breaking after it: 10000 never
+(the last segment), -10000 always.
+
+Place the segments as consecutive inline objects, aligned on their
+baselines. The space after a break is included at the end of the segment
+before it, so it disappears at a line end.
+

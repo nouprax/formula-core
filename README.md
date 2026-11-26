@@ -81,6 +81,12 @@ Early. Working end to end:
   (rules 9, 10), `\overbrace` / `\underbrace` with labels, `\overset` /
   `\underset` / `\stackrel`, `\sqrt[n]{x}`, and `\binom`, `\dfrac`,
   `\tfrac`, `\genfrac` (rule 15)
+- Line breaking following The TeXbook, with MathJax 4's feature set:
+  displayed formulas wider than `max_width` break before relations and
+  operators with TeX's paragraph algorithm (chapter 19 layout), or scale to
+  fit; in-line formulas are cut into segments at TeX's break points for the
+  host's text engine; `\\`, `\allowbreak`, `\nobreak`, `\goodbreak`,
+  `\badbreak`, `\penalty`. See [`docs/ir.md`](docs/ir.md#line-breaking).
 - Height adjustments: `\phantom`, `\hphantom`, `\vphantom`, `\mathstrut`,
   `\strut` and `\smash` / `\smash[t]` / `\smash[b]`. As in TeX, radicals,
   overlines and accents follow their own content (`\sqrt{a} + \sqrt{d} +
@@ -90,7 +96,8 @@ Early. Working end to end:
 
 Next steps, roughly in order:
 
-1. Math kerning (`MathKernInfo`), line breaking and equation numbering.
+1. Math kerning (`MathKernInfo`) and equation numbering (`\tag`, numbered
+   environments).
 2. Font styles (`\mathrm`, `\mathbf`, `\mathbb`, `\mathcal`, ...), `\text`
    and the full LaTeX symbol set (amsmath, amssymb).
 3. Physics notation (`physics` macros, `siunitx` units).

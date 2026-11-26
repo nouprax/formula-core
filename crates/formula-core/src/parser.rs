@@ -98,10 +98,16 @@ impl<'a> Parser<'a> {
                     };
                 }
                 Some('\\') if self.at_command("\\") => {
-                    return match end {
-                        End::Cell => Ok(items),
-                        _ => Err(Error::parse(r"'\\' outside an environment", at)),
-                    };
+                    match end {
+                        End::Cell => return Ok(items),
+                        // At the top level, `\\` forces a line break (as in
+                        // MathJax); elsewhere it is an error, as in LaTeX.
+                        End::Input => {
+                            self.eat_command("\\");
+                            items.push(Node::Penalty(FORCE_BREAK));
+                        }
+                        _ => return Err(Error::parse(r"'\\' outside an environment", at)),
+                    }
                 }
                 Some('\\') if self.at_command("end") => {
                     return match end {
@@ -307,6 +313,33 @@ impl<'a> Parser<'a> {
                 })))
             }
             "genfrac" => self.parse_genfrac(),
+            // Line-break control (TeXbook chapter 14; MathJax 4's set).
+            "allowbreak" => Ok(Node::Penalty(0)),
+            "nobreak" => Ok(Node::Penalty(NO_BREAK)),
+            "break" | "newline" => Ok(Node::Penalty(FORCE_BREAK)),
+            "goodbreak" => Ok(Node::Penalty(-500)),
+            "badbreak" => Ok(Node::Penalty(500)),
+            "penalty" => {
+                // TeX syntax `\penalty-500`, also accepted as `\penalty{-500}`.
+                self.skip_ws();
+                let at = self.pos;
+                let text = if self.peek() == Some('{') {
+                    self.parse_text_arg()?
+                } else {
+                    let rest = &self.src[self.pos..];
+                    let len = rest
+                        .char_indices()
+                        .find(|&(i, c)| !(c.is_ascii_digit() || (i == 0 && (c == '-' || c == '+'))))
+                        .map_or(rest.len(), |(i, _)| i);
+                    self.pos += len;
+                    rest[..len].to_string()
+                };
+                let value: i32 = text
+                    .trim()
+                    .parse()
+                    .map_err(|_| Error::parse(format!("invalid penalty '{text}'"), at))?;
+                Ok(Node::Penalty(value.clamp(FORCE_BREAK, NO_BREAK)))
+            }
             "phantom" | "hphantom" | "vphantom" => Ok(Node::Phantom {
                 body: Box::new(self.parse_atom()?),
                 h: name != "vphantom",
@@ -734,6 +767,11 @@ impl Parser<'_> {
     }
 }
 
+/// TeX's infinite penalty: never break here.
+pub const NO_BREAK: i32 = 10000;
+/// TeX's minus-infinite penalty: always break here.
+pub const FORCE_BREAK: i32 = -10000;
+
 /// `\displaystyle` and friends at the start of `rest`.
 fn style_command(rest: &str) -> Option<(&'static str, Style)> {
     let rest = rest.strip_prefix('\\')?;
@@ -1074,9 +1112,11 @@ mod tests {
             parse("a & b"),
             Err(Error::parse("'&' outside an environment", 2))
         );
+        // At the top level `\\` is a forced line break; inside a group it is
+        // an error, as in LaTeX.
         assert_eq!(
-            parse(r"a \\ b"),
-            Err(Error::parse(r"'\\' outside an environment", 2))
+            parse(r"{a \\ b}"),
+            Err(Error::parse(r"'\\' outside an environment", 3))
         );
         assert_eq!(
             parse(r"a \end{matrix}"),

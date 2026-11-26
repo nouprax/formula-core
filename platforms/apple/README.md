@@ -25,3 +25,8 @@ Renderer plan:
   a bottom-up CoreGraphics context.
 * Inline in text with an `NSTextAttachment` whose bounds use `ascent`/`descent`;
   SwiftUI via `Canvas`.
+
+Line breaking: pass `RenderOptions(style:maxWidth:overflow:)` with the view
+width in em for displayed formulas. For in-line formulas use
+`renderLatexSegments` and add one `NSTextAttachment` per segment, so
+TextKit can wrap between them.

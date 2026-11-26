@@ -16,3 +16,9 @@ Renderer plan:
 * Draw `Glyph` items with `ID2D1RenderTarget::DrawGlyphRun`, batching
   consecutive glyphs of the same scale into one `DWRITE_GLYPH_RUN`.
 * Draw `Rule` items with `FillRectangle`.
+
+Line breaking: pass an `FcRenderOptions` with `max_width` (em) to
+`fc_render_latex` for displayed formulas. For in-line formulas,
+`fc_render_latex_segments` returns segments to place as separate inline
+objects (e.g. DirectWrite inline objects) so the text layout can wrap
+between them.

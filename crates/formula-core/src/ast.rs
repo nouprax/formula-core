@@ -158,6 +158,10 @@ pub enum Node {
         top: bool,
         bottom: bool,
     },
+    /// A TeX penalty between atoms: where a line may (or must, or must not)
+    /// break. `\allowbreak` is 0, `\nobreak` 10000 (never), `\break` and a
+    /// top-level `\\` -10000 (always).
+    Penalty(i32),
     /// `\strut`: an invisible rule of the given height and depth, in em.
     Strut {
         height: f32,
@@ -197,7 +201,7 @@ impl Node {
     pub fn class(&self) -> Option<AtomClass> {
         match self {
             Node::Symbol { class, .. } | Node::SizedDelimiter { class, .. } => Some(*class),
-            Node::Space(_) | Node::Middle(_) | Node::StyleSwitch(_) => None,
+            Node::Space(_) | Node::Middle(_) | Node::StyleSwitch(_) | Node::Penalty(_) => None,
             Node::Scripts { base, .. } => base.class(),
             Node::Operator { .. } | Node::Brace { .. } => Some(AtomClass::Op),
             Node::Stack { class, .. } => Some(*class),

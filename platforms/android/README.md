@@ -21,3 +21,8 @@ Renderer plan:
   back to glyph outlines exported from the core as paths.
 * Draw `Rule` items with `Canvas.drawRect`.
 * Inline in text with a `ReplacementSpan`; Compose via `Canvas`.
+
+Line breaking: pass `RenderOptions(style, maxWidth, overflow)` with the view
+width in em for displayed formulas. For in-line formulas use
+`renderLatexSegments` and add one `ReplacementSpan` per segment, so
+`StaticLayout` can wrap between them.
