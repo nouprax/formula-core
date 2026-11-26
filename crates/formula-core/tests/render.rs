@@ -1,7 +1,7 @@
 //! End-to-end rendering tests, which double as usage examples.
 //!
-//! Each case parses a formula, lays it out with the bundled Latin Modern Math
-//! font and renders it to SVG through the public API only, exactly as an
+//! Each case parses a formula, lays it out with the bundled New Computer
+//! Modern Math font and renders it to SVG through the public API only, exactly as an
 //! application would. The output is compared byte for byte with
 //! `tests/snapshots/<name>.svg`, so the snapshots also show what each case
 //! looks like (GitHub previews them).
@@ -805,6 +805,37 @@ fn operators_and_atoms() {
         "operators_and_atoms",
         r"\mathop{\mathrm{Res}}\limits_{z=0} f \quad a \mathbin{\#} b \mathrel{\#} c \quad x_1 + \dots + x_n, \ x_1, \dots, x_n \quad \injlim_{i} A_i \iff \liminf_{n} a_n",
         Style::Display,
+    );
+}
+
+#[test]
+fn math_kerning() {
+    // The font's cut-in kerns (OpenType MathKernInfo): a subscript tucks
+    // under the bottom right of an italic capital.
+    let dl = check("math_kerning", r"F_n + P_i + V_a + T_x + Y_0", Style::Text);
+    // F_n: the subscript starts left of F's advance by the font's 0.11 em
+    // kern (the subscript's own corner adds nothing here).
+    let glyphs: Vec<(char, f32)> = dl
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) => Some((g.codepoint, g.x)),
+            _ => None,
+        })
+        .collect();
+    let f = bundled_font().glyph('\u{1D439}').unwrap();
+    let n_x = glyphs[1].1;
+    assert!((n_x - (f.advance - 0.11)).abs() < 1e-4, "{glyphs:?}");
+}
+
+#[test]
+fn symbols_the_previous_font_lacked() {
+    // Every MathJax symbol has a glyph in New Computer Modern Math, including
+    // those Latin Modern Math lacked.
+    check(
+        "symbols_the_previous_font_lacked",
+        r"\bigstar \digamma \pitchfork \subseteqq \supsetneqq \precapprox \circledS \Finv \Game \blacklozenge \square \blacktriangleright \diagup \dashrightarrow \doublebarwedge \lmoustache",
+        Style::Text,
     );
 }
 

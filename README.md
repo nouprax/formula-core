@@ -23,8 +23,9 @@ LaTeX ──► parser ──► AST ──► layout ──► DisplayList (IR)
 | `crates/formula-core-uniffi` | Generated Swift and Kotlin APIs | iOS, macOS, Android |
 | `crates/formula-core-wasm` | `wasm-bindgen` entry points | Web |
 
-The default font is **Latin Modern Math** (the Computer Modern look of
-LaTeX), bundled in [`fonts/latin-modern-math`](fonts/latin-modern-math). Each
+The default font is **New Computer Modern Math** (the Computer Modern look of
+LaTeX, extended to all of MathJax's symbols), bundled in
+[`fonts/new-computer-modern-math`](fonts/new-computer-modern-math). Each
 binding exposes its bytes (`bundled_font_data`) so renderers draw from the
 same font the layout used.
 
@@ -61,9 +62,8 @@ Early. Working end to end:
   letters, binary operators, relations, arrows, negated relations,
   delimiters, `\not`, `\dots`), generated from MathJax's tables by
   `scripts/gen-symbols.py`. Atom classes come from LaTeX, amssymb and plain
-  TeX where they define the command, so spacing follows TeX. Latin Modern
-  Math has no glyph for 16 of them (e.g. `\bigstar`, `\digamma`,
-  `\pitchfork`); they show the replacement glyph.
+  TeX where they define the command, so spacing follows TeX. The bundled
+  font has a glyph for every one.
 - Math alphabets: `\mathrm`, `\mathit`, `\mathbf`, `\mathbfit`, `\mathbb`,
   `\mathcal`, `\mathscr`, `\mathfrak`, `\mathsf`, `\mathtt` and their
   bold / `\sym...` forms, `\Bbb`, `\frak`, `\boldsymbol`, and the switches
@@ -91,10 +91,10 @@ Early. Working end to end:
   `\bigopspacing5` around limits, and `\displaystyle` / `\textstyle` /
   `\scriptstyle` / `\scriptscriptstyle`
 - Script sizes as in TeX: script and scriptscript styles use the font's
-  optical script designs (OpenType `ssty`, Latin Modern's equivalents of
-  cmmi7 / cmmi5), and scripts are kerned into the base's corners where the
-  font has cut-in kerns (OpenType `MathKernInfo`, applied as XeTeX does;
-  Latin Modern Math has none, so only other fonts show it)
+  optical script designs (OpenType `ssty`, the equivalents of cmmi7 /
+  cmmi5), and scripts are kerned into the base's corners with the font's
+  cut-in kerns (OpenType `MathKernInfo`, applied as XeTeX does: `F_n` tucks
+  the subscript under the F)
 - Accents (`\hat`, `\bar`, `\vec`, `\dot`, `\tilde`, ...) placed at the font's
   attachment points (rule 12), wide accents (`\widehat`, `\widetilde`) and
   stretchy arrows (`\overrightarrow`, ...), `\overline` / `\underline`
@@ -132,9 +132,10 @@ Next steps, roughly in order:
 
 ## License
 
-The code is licensed under the [MIT License](LICENSE). The bundled Latin
-Modern Math font is distributed unmodified under the GUST Font License; see
-[`fonts/latin-modern-math/GUST-FONT-LICENSE.txt`](fonts/latin-modern-math/GUST-FONT-LICENSE.txt).
+The code is licensed under the [MIT License](LICENSE). The bundled New
+Computer Modern Math font is distributed unmodified under the GUST Font
+License; see
+[`fonts/new-computer-modern-math/GUST-FONT-LICENSE.txt`](fonts/new-computer-modern-math/GUST-FONT-LICENSE.txt).
 
 The symbol tables in `crates/formula-core/src/symbol_table.rs` are generated
 from [MathJax](https://github.com/mathjax/MathJax-src) (Apache License 2.0)

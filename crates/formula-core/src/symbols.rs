@@ -168,27 +168,6 @@ mod tests {
     use crate::font::MathFont;
     use crate::parser::parse;
 
-    /// Symbols whose MathJax character Latin Modern Math has no glyph for,
-    /// nor a stand-in: they render as the font's replacement glyph.
-    const NOT_IN_LATIN_MODERN: [&str; 16] = [
-        "Finv",
-        "Game",
-        "bigstar",
-        "blacklozenge",
-        "circledS",
-        "dashleftarrow",
-        "dashrightarrow",
-        "diagdown",
-        "diagup",
-        "digamma",
-        "doublebarwedge",
-        "lmoustache",
-        "pitchfork",
-        "rmoustache",
-        "subseteqq",
-        "supseteqq",
-    ];
-
     #[test]
     fn tables_are_sorted_for_binary_search() {
         assert!(SYMBOLS.windows(2).all(|w| w[0].0 < w[1].0));
@@ -201,6 +180,7 @@ mod tests {
     #[test]
     fn every_command_parses_and_has_a_glyph() {
         let font = crate::bundled_font();
+        // The bundled font covers every symbol MathJax defines.
         let mut missing = Vec::new();
         for (name, ch, ..) in SYMBOLS {
             parse(&format!("\\{name}")).unwrap_or_else(|e| panic!("\\{name}: {e}"));
@@ -219,14 +199,6 @@ mod tests {
         for (_, negated) in NOT_REMAP {
             assert!(font.glyph(*negated).is_some(), "{negated}");
         }
-        // The precedence relations of amssymb with approx / neqq are missing
-        // too; the list above names one of each family.
-        missing.retain(|n| {
-            !NOT_IN_LATIN_MODERN.contains(n)
-                && !n.starts_with("prec")
-                && !n.starts_with("succ")
-                && !n.ends_with("neqq")
-        });
         assert!(missing.is_empty(), "no glyph for {missing:?}");
     }
 

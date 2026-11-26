@@ -147,27 +147,12 @@ ITALIC_GREEK_UPPER = {chr(0x391 + i): chr(0x1D6E2 + i) for i in range(25) if i !
 ITALIC_OTHER = {"\u0131": "\U0001D6A4", "\u0237": "\U0001D6A5"}
 DOUBLE_STRUCK = {"k": "\U0001D55C"}
 
-# Characters Latin Modern Math has no glyph for, and the one used instead:
-# unicode-math's choice for the command where the font has it (squares,
-# white triangles), else the full-size form of a small triangle.
-SUBSTITUTES = {
-    "\u25FB": "\u25A1",  # square, Box
-    "\u25FC": "\u25A0",  # blacksquare
-    "\u25C3": "\u25C1",  # triangleleft
-    "\u25B9": "\u25B7",  # triangleright
-    "\u25B4": "\u25B2",  # blacktriangle
-    "\u25BE": "\u25BC",  # blacktriangledown
-    "\u25C2": "\u25C0",  # blacktriangleleft
-    "\u25B8": "\u25B6",  # blacktriangleright
-}
-
 symbols = {}  # name -> (char, class, kind, source)
 large = {}  # name -> (char, limits)
 delimiters = {}  # name -> char
 
 
 def add(name, ch, cls, kind, source):
-    ch = SUBSTITUTES.get(ch, ch)
     if name not in symbols:
         symbols[name] = (ch, cls, kind, source)
 

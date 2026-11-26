@@ -9,8 +9,8 @@ pub enum Variant {
     Italic,
     Bold,
     BoldItalic,
-    /// Also `\mathcal`: Unicode has one script alphabet, and Latin Modern
-    /// Math draws it with TeX's calligraphic shapes.
+    /// Also `\mathcal`: Unicode has one script alphabet, and the bundled
+    /// font draws it with TeX's calligraphic shapes.
     Script,
     BoldScript,
     Fraktur,

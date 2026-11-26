@@ -9,7 +9,7 @@ license.workspace = true
 
 [features]
 default = ["bundled-font"]
-# Embeds Latin Modern Math (~720 KB) and exposes `bundled_font()`.
+# Embeds New Computer Modern Math (~1.3 MB) and exposes `bundled_font()`.
 bundled-font = []
 serde = ["dep:serde"]
 
