@@ -15,7 +15,7 @@
 //!   `(\linepenalty + badness)² ± penalty²`.
 
 use crate::Style;
-use crate::ast::{AtomClass, Node};
+use crate::ast::{AtomClass, EquationKind, Node};
 use crate::display::DisplayList;
 use crate::font::MathFont;
 use crate::layout::{Ctx, Elem, LBox, Ms, Piece, finish};
@@ -74,6 +74,15 @@ pub struct Segment {
 fn top_level(node: &Node) -> &[Node] {
     match node {
         Node::Row(items) => items,
+        // An in-line formula with `\tag` or `\label` breaks like any other.
+        Node::Equations(eq)
+            if matches!(eq.kind, EquationKind::Display | EquationKind::Equation) =>
+        {
+            match eq.body.as_slice() {
+                [Node::Row(items)] => items,
+                body => body,
+            }
+        }
         other => std::slice::from_ref(other),
     }
 }
@@ -98,7 +107,10 @@ fn join(pieces: Vec<Piece>, x: f32) -> LBox {
 
 /// Splits an in-line formula at its allowed breaks (tex.web §761).
 pub fn segments(node: &Node, font: &dyn MathFont, style: Style) -> Vec<Segment> {
-    let ctx = Ctx::new(font);
+    segments_with(&Ctx::new(font), node, style)
+}
+
+pub(crate) fn segments_with(ctx: &Ctx, node: &Node, style: Style) -> Vec<Segment> {
     let (elems, _) = ctx.elems(top_level(node), Ms::new(style));
 
     // For each piece, the penalty for breaking right after it (if allowed).
@@ -170,40 +182,73 @@ pub fn layout_display(
     max_width: Option<f32>,
     overflow: Overflow,
 ) -> DisplayList {
-    let ctx = Ctx::new(font);
+    display_lines(&Ctx::new(font), node, style, max_width, overflow).0
+}
+
+/// [`layout_display`], also returning the baseline of each line (down from
+/// the first's).
+pub(crate) fn display_lines(
+    ctx: &Ctx,
+    node: &Node,
+    style: Style,
+    max_width: Option<f32>,
+    overflow: Overflow,
+) -> (DisplayList, Vec<f32>) {
     let items = top_level(node);
     let forced = items
         .iter()
         .any(|n| matches!(n, Node::Penalty(p) if *p <= FORCE_BREAK));
-    let natural = crate::layout::layout(node, font, style);
+    let natural = finish(ctx.node(node, Ms::new(style)));
     let too_wide = max_width.is_some_and(|w| natural.width > w);
+    let broken = |max_width| {
+        let (b, baselines) = break_display(ctx, items, style, max_width);
+        (finish(b), baselines)
+    };
     match overflow {
-        _ if !too_wide && !forced => natural,
-        Overflow::Overflow if !forced => natural,
+        _ if !too_wide && !forced => (natural, vec![0.0]),
+        Overflow::Overflow if !forced => (natural, vec![0.0]),
+        // Nothing can be scaled to a width of zero or less.
+        Overflow::Scale if max_width.is_some_and(|w| w <= 0.0) && !forced => (natural, vec![0.0]),
         Overflow::Scale if !forced => {
             let w = max_width.unwrap_or(natural.width);
             let k = w / natural.width;
-            scale(natural, k)
+            (scale(natural, k), vec![0.0])
         }
         // Forced breaks always apply; with Scale or Overflow the lines are
         // otherwise kept whole.
         Overflow::Scale | Overflow::Overflow => {
-            let lines = break_display(&ctx, items, style, None);
-            let list = finish(lines);
+            let (list, baselines) = broken(None);
             match (overflow, max_width) {
-                (Overflow::Scale, Some(w)) if list.width > w => {
+                (Overflow::Scale, Some(w)) if list.width > w && w > 0.0 => {
                     let k = w / list.width;
-                    scale(list, k)
+                    (scale(list, k), baselines.iter().map(|b| b * k).collect())
                 }
-                _ => list,
+                _ => (list, baselines),
             }
         }
-        Overflow::Linebreak => finish(break_display(&ctx, items, style, max_width)),
+        Overflow::Linebreak => broken(max_width),
+    }
+}
+
+/// The distance between two baselines, the upper line `prev_depth` deep and
+/// the lower `height` high: \baselineskip, unless they would come closer
+/// than \lineskiplimit (0), then \lineskip between them (TeXbook ch. 12).
+pub(crate) fn baseline_distance(prev_depth: f32, height: f32) -> f32 {
+    if BASELINE_SKIP - prev_depth - height >= 0.0 {
+        BASELINE_SKIP
+    } else {
+        prev_depth + height + LINE_SKIP
     }
 }
 
 /// Scales a draw list by `k` (for [`Overflow::Scale`]).
-fn scale(mut list: DisplayList, k: f32) -> DisplayList {
+pub(crate) fn scale(mut list: DisplayList, k: f32) -> DisplayList {
+    for link in &mut list.links {
+        link.x *= k;
+        link.y *= k;
+        link.width *= k;
+        link.height *= k;
+    }
     use crate::display::Item;
     for item in &mut list.items {
         match item {
@@ -230,7 +275,12 @@ fn scale(mut list: DisplayList, k: f32) -> DisplayList {
 
 /// Chooses breaks before top-level relations and binary operators and stacks
 /// the lines (TeXbook chapters 14 and 19).
-fn break_display(ctx: &Ctx, items: &[Node], style: Style, max_width: Option<f32>) -> LBox {
+fn break_display(
+    ctx: &Ctx,
+    items: &[Node],
+    style: Style,
+    max_width: Option<f32>,
+) -> (LBox, Vec<f32>) {
     let (elems, _) = ctx.elems(items, Ms::new(style));
 
     // Pieces, and for each the penalty for breaking before it (if allowed).
@@ -269,7 +319,7 @@ fn break_display(ctx: &Ctx, items: &[Node], style: Style, max_width: Option<f32>
     }
     let n = pieces.len();
     if n == 0 {
-        return LBox::default();
+        return (LBox::default(), vec![0.0]);
     }
 
     // Without a width only forced breaks apply.
@@ -429,24 +479,21 @@ fn break_display(ctx: &Ctx, items: &[Node], style: Style, max_width: Option<f32>
     // than \lineskiplimit (0), then \lineskip; plus \jot, as in `align`.
     let mut out = LBox::default();
     let mut baseline = 0.0;
+    let mut baselines = Vec::new();
     let mut prev_descent: Option<f32> = None;
     for line in lines {
         if let Some(d) = prev_descent {
-            let skip = if BASELINE_SKIP - d - line.ascent >= 0.0 {
-                BASELINE_SKIP
-            } else {
-                d + line.ascent + LINE_SKIP
-            };
-            baseline += skip + JOT;
+            baseline += baseline_distance(d, line.ascent) + JOT;
         } else {
             out.ascent = line.ascent;
         }
         prev_descent = Some(line.descent);
         out.width = out.width.max(line.width);
         out.descent = baseline + line.descent;
+        baselines.push(baseline);
         out.append(line, 0.0, baseline);
     }
-    out
+    (out, baselines)
 }
 
 #[cfg(test)]
@@ -506,6 +553,12 @@ mod tests {
         assert_eq!(penalties("{a+b}=c"), [500, 10000]);
         // A unary minus is not a binary operator.
         assert_eq!(penalties("-a"), [10000]);
+    }
+
+    #[test]
+    fn tags_do_not_stop_inline_breaks() {
+        // In-line math has no equation numbers; the formula still breaks.
+        assert_eq!(penalties(r"a+b \tag{1}"), [700, 10000]);
     }
 
     #[test]

@@ -42,6 +42,17 @@ their own; for those, `codepoint` is the base character.
 Letters are emitted as Unicode Mathematical Italic (e.g. *x* is U+1D465), as
 in `unicode-math`.
 
+## Tags and links
+
+Besides `items`, a display list describes what some of its glyphs are. Both
+lists are empty for most formulas; renderers that only paint can ignore
+them.
+
+| Entry | Fields | Meaning |
+|---|---|---|
+| `tags` | `text`, `number`, `reference`, `label`, `x`, `y`, `width` | An equation number or `\tag`, already drawn by `items`. `(x, y)` is the left end of its baseline. `text` is what is shown (`(3)`), `reference` what `\ref` shows (`3`), `number` the automatic number (none for a `\tag`), `label` the equation's `\label`. |
+| `links` | `label`, `defined`, `x`, `y`, `width`, `height` | A `\ref` or `\eqref`, whose area has its top-left corner at `(x, y)`. Make it a link to the equation labelled `label`. `defined` is false for an unknown label, shown as `???`. |
+
 ## JSON form
 
 The WASM build returns the IR as JSON via `renderJson`:
@@ -54,7 +65,8 @@ The WASM build returns the IR as JSON via `renderJson`:
     { "kind": "rule",  "x": 0.12, "y": -0.27, "width": 0.5, "height": 0.04 },
     { "kind": "glyph", "font": 0, "glyph_id": 97, "codepoint": "a",
       "x": 0.12, "y": -0.677, "scale": 1.0 }
-  ]
+  ],
+  "tags": [], "links": []
 }
 ```
 
@@ -102,3 +114,52 @@ discards glue at a break. Text engines already do this for a space
 character, so a space whose width is adjusted to `glue_after` (letter
 spacing, kerning or `word-spacing`) works.
 
+## Equation numbers
+
+The commands and options follow MathJax 4; placement follows TeX's
+`\eqno` and `\leqno` (tex.web §1199–1205).
+
+- `RenderOptions::tags` chooses which displays are numbered, as MathJax's
+  `tags`:
+  - `None` (default): only `\tag`.
+  - `Ams`: the unstarred `equation`, `align`, `gather` and `multline`.
+  - `All`: also every display without an environment.
+- `\tag{…}` sets a tag shown in parentheses, and `\tag*{…}` one shown as is.
+  `$…$` in a tag is math. `\notag` and `\nonumber` drop the number;
+  `\label{…}` names the equation for `\ref` and `\eqref`.
+- `align` and `gather` number each row; `equation` and `multline` number the
+  whole display. In-line formulas have no numbers.
+- `tag_side` puts the numbers in the right (default) or left margin.
+
+A numbered display takes the whole `max_width`, so the host places it at
+the start of the line rather than centering it:
+
+- The number sits flush with the margin, on the equation's baseline. For an
+  `align` or `gather` row it is on that row; for `multline`, on the last line
+  (the first, on the left); for a broken equation, on its first line, as
+  MathJax's default `tagAlign`.
+- The equation fits beside the number if a quad is left between them; line
+  breaking leaves that room. It is then centered. If that leaves less than
+  the number's width between them, it is centered in the space the number
+  leaves instead, which, as in TeX, can bring it as close as half a quad.
+- If the equation still does not fit beside the number, the number goes on a
+  line of its own: below the equation on the right, above it on the left.
+- Numbers count in the height and depth of their row, so tall ones (with
+  `$…$` math) push neighbouring rows apart.
+- Without `max_width`, the line is just wide enough for the equation, a quad
+  and the number, the equation at its start (after the number, on the
+  left).
+
+Numbering continues across formulas:
+
+- `equation_counter` is the number of equations before a formula; the first
+  automatic number is one more.
+- `labels` maps labels defined elsewhere to their `reference`, for `\ref`
+  and `\eqref`.
+- The `tags` of each result give the numbers used and the labels defined.
+
+`render_document` (C: `fc_render_document`, WASM: `renderDocumentJson`) does
+this for a page of formulas, as MathJax does. It renders them in order,
+continues the numbering and collects the labels. Formulas that refer to a
+later label are laid out again once all labels are known. A label defined
+twice is an error for the formula that repeats it.

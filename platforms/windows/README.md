@@ -23,3 +23,11 @@ Line breaking: pass an `FcRenderOptions` with `max_width` (em) to
 objects (e.g. DirectWrite inline objects) so the text layout can wrap
 between them. Separate them with a space of `fc_segments_glue_after` em,
 which the layout keeps within a line and drops at a line end.
+
+Equation numbers: set `tags` (and `tag_side`, `equation_counter`, `labels`)
+in `FcRenderOptions`. A numbered display is as wide as `max_width`: draw it
+at the start of the line instead of centering it. `fc_display_list_tag` gives
+each number's position and label, and `fc_display_list_link` the `\ref` /
+`\eqref` areas to make clickable. For a whole document,
+`fc_render_document` numbers the formulas in order and resolves references,
+even to later equations.

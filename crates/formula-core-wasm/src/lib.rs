@@ -2,6 +2,58 @@
 
 use wasm_bindgen::prelude::*;
 
+use serde_json::Value;
+
+fn js_error(e: impl std::fmt::Display) -> JsError {
+    JsError::new(&e.to_string())
+}
+
+/// Equation numbering from JSON, every field optional:
+/// `{"tags": "none" | "ams" | "all", "tagSide": "right" | "left",
+/// "equationCounter": 0, "labels": {"name": "reference", ...}}`, as
+/// MathJax 4's `tags` and `tagSide`.
+fn numbering(
+    json: Option<String>,
+    options: &mut formula_core::RenderOptions,
+) -> Result<(), JsError> {
+    let Some(json) = json else { return Ok(()) };
+    let value: Value = serde_json::from_str(&json).map_err(js_error)?;
+    let field = |name: &str| value.get(name).filter(|v| !v.is_null());
+    if let Some(tags) = field("tags") {
+        options.tags = match tags.as_str() {
+            Some("none") => formula_core::TagMode::None,
+            Some("ams") => formula_core::TagMode::Ams,
+            Some("all") => formula_core::TagMode::All,
+            _ => return Err(JsError::new(&format!("unknown tags {tags}"))),
+        };
+    }
+    if let Some(side) = field("tagSide") {
+        options.tag_side = match side.as_str() {
+            Some("right") => formula_core::TagSide::Right,
+            Some("left") => formula_core::TagSide::Left,
+            _ => return Err(JsError::new(&format!("unknown tagSide {side}"))),
+        };
+    }
+    if let Some(counter) = field("equationCounter") {
+        options.equation_counter = counter
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| JsError::new("equationCounter must be a whole number"))?;
+    }
+    if let Some(labels) = field("labels") {
+        let labels = labels
+            .as_object()
+            .ok_or_else(|| JsError::new("labels must be an object"))?;
+        for (name, reference) in labels {
+            let reference = reference
+                .as_str()
+                .ok_or_else(|| JsError::new("label references must be strings"))?;
+            options.labels.insert(name.clone(), reference.to_string());
+        }
+    }
+    Ok(())
+}
+
 /// Render options from JS arguments. `overflow` is `"linebreak"` (default),
 /// `"scale"` or `"overflow"`, as in MathJax 4's `displayOverflow`.
 fn options(
@@ -23,6 +75,7 @@ fn options(
         },
         max_width,
         overflow,
+        ..Default::default()
     })
 }
 
@@ -31,10 +84,11 @@ fn render(
     display: bool,
     max_width: Option<f32>,
     overflow: Option<String>,
+    numbering_json: Option<String>,
 ) -> Result<formula_core::DisplayList, JsError> {
-    let options = options(display, max_width, overflow)?;
-    formula_core::render_latex(latex, formula_core::bundled_font(), &options)
-        .map_err(|e| JsError::new(&e.to_string()))
+    let mut options = options(display, max_width, overflow)?;
+    numbering(numbering_json, &mut options)?;
+    formula_core::render_latex(latex, formula_core::bundled_font(), &options).map_err(js_error)
 }
 
 #[wasm_bindgen(js_name = irVersion)]
@@ -50,27 +104,72 @@ pub fn bundled_font_data() -> Vec<u8> {
 }
 
 /// Returns the display list as JSON (see docs/ir.md). `maxWidth` (em) and
-/// `overflow` control line breaking.
+/// `overflow` control line breaking; `numbering` is a JSON object of
+/// equation numbering options (see `numbering`).
 #[wasm_bindgen(js_name = renderJson)]
 pub fn render_json(
     latex: &str,
     display: bool,
     max_width: Option<f32>,
     overflow: Option<String>,
+    numbering: Option<String>,
 ) -> Result<String, JsError> {
-    let dl = render(latex, display, max_width, overflow)?;
-    serde_json::to_string(&dl).map_err(|e| JsError::new(&e.to_string()))
+    let dl = render(latex, display, max_width, overflow, numbering)?;
+    serde_json::to_string(&dl).map_err(js_error)
 }
 
 /// Cuts an in-line formula where TeX allows a line break; returns JSON
-/// `[{list, penalty, glue_after}, ...]` for the page to place as separate inline boxes.
+/// `[{list, penalty, glue_after}, ...]` for the page to place as separate
+/// inline boxes. `numbering` supplies the labels `\ref` can show.
 #[wasm_bindgen(js_name = renderSegmentsJson)]
-pub fn render_segments_json(latex: &str) -> Result<String, JsError> {
-    let options = options(false, None, None)?;
+pub fn render_segments_json(latex: &str, numbering: Option<String>) -> Result<String, JsError> {
+    let mut options = options(false, None, None)?;
+    self::numbering(numbering, &mut options)?;
     let segments =
         formula_core::render_latex_segments(latex, formula_core::bundled_font(), &options)
-            .map_err(|e| JsError::new(&e.to_string()))?;
-    serde_json::to_string(&segments).map_err(|e| JsError::new(&e.to_string()))
+            .map_err(js_error)?;
+    serde_json::to_string(&segments).map_err(js_error)
+}
+
+/// Renders the formulas of a page in order, as MathJax does: numbers
+/// continue from one to the next and `\ref` sees every `\label`.
+/// `formulas` is JSON `[{"latex": "...", "display": true}, ...]`; returns
+/// JSON `[{"list": {...}} or {"error": "..."}, ...]`.
+#[wasm_bindgen(js_name = renderDocumentJson)]
+pub fn render_document_json(
+    formulas: &str,
+    max_width: Option<f32>,
+    overflow: Option<String>,
+    numbering: Option<String>,
+) -> Result<String, JsError> {
+    let formulas: Value = serde_json::from_str(formulas).map_err(js_error)?;
+    let formulas = formulas
+        .as_array()
+        .ok_or_else(|| JsError::new("formulas must be an array"))?;
+    let mut sources = Vec::with_capacity(formulas.len());
+    for f in formulas {
+        let latex = f
+            .get("latex")
+            .and_then(Value::as_str)
+            .ok_or_else(|| JsError::new("each formula needs a latex string"))?;
+        let style = if f.get("display").and_then(Value::as_bool).unwrap_or(false) {
+            formula_core::Style::Display
+        } else {
+            formula_core::Style::Text
+        };
+        sources.push((latex, style));
+    }
+    let mut options = options(false, max_width, overflow)?;
+    self::numbering(numbering, &mut options)?;
+    let results: Vec<Value> =
+        formula_core::render_document(&sources, formula_core::bundled_font(), &options)
+            .into_iter()
+            .map(|r| match r {
+                Ok(list) => serde_json::json!({ "list": list }),
+                Err(e) => serde_json::json!({ "error": e.to_string() }),
+            })
+            .collect();
+    serde_json::to_string(&results).map_err(js_error)
 }
 
 /// Returns an SVG string drawn from the bundled font's outlines.
@@ -81,9 +180,10 @@ pub fn render_svg(
     font_size_px: f32,
     max_width: Option<f32>,
     overflow: Option<String>,
+    numbering: Option<String>,
 ) -> Result<String, JsError> {
     Ok(formula_core::svg::to_svg(
-        &render(latex, display, max_width, overflow)?,
+        &render(latex, display, max_width, overflow, numbering)?,
         formula_core::bundled_font(),
         font_size_px,
     ))

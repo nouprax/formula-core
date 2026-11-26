@@ -43,12 +43,47 @@ pub struct DisplayList {
     pub ink_left: f32,
     pub ink_right: f32,
     pub items: Vec<DisplayItem>,
+    /// Equation numbers and tags; their glyphs are among `items`.
+    pub tags: Vec<EquationTag>,
+    /// `\ref` / `\eqref` areas, for the host to make clickable.
+    pub links: Vec<Link>,
+}
+
+/// An equation number or `\tag`, already drawn by the items; `(x, y)` is
+/// the left end of its baseline.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct EquationTag {
+    /// As shown, e.g. `(3)`.
+    pub text: String,
+    /// The automatic number, or `None` for a `\tag`.
+    pub number: Option<u32>,
+    /// As `\ref` shows it, e.g. `3`.
+    pub reference: String,
+    pub label: Option<String>,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+}
+
+/// A `\ref` or `\eqref` area; `(x, y)` is its top-left corner. `defined` is
+/// false for an unknown label, shown as `???`.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct Link {
+    pub label: String,
+    pub defined: bool,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
 }
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum MathError {
     #[error("parse error at byte {offset}: {message}")]
     Parse { message: String, offset: u64 },
+    /// `render_document`: a `\label` defined twice.
+    #[error("label '{label}' multiply defined")]
+    DuplicateLabel { label: String },
 }
 
 #[uniffi::export]
@@ -76,14 +111,41 @@ pub enum Overflow {
     Overflow,
 }
 
+/// Which displays get automatic equation numbers (MathJax's `tags`).
+#[derive(Debug, Clone, Copy, Default, uniffi::Enum)]
+pub enum TagMode {
+    /// Only explicit `\tag`s.
+    #[default]
+    None,
+    /// The unstarred amsmath environments.
+    Ams,
+    /// Also every display without an environment.
+    All,
+}
+
+#[derive(Debug, Clone, Copy, Default, uniffi::Enum)]
+pub enum TagSide {
+    #[default]
+    Right,
+    Left,
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct RenderOptions {
     pub style: MathStyle,
     /// Available width in em; `None` for unlimited (only forced breaks such
-    /// as `\\` apply).
+    /// as `\\` apply). Displays with equation numbers take the whole width.
     #[uniffi(default = None)]
     pub max_width: Option<f32>,
     pub overflow: Overflow,
+    pub tags: TagMode,
+    pub tag_side: TagSide,
+    /// Equations before this formula: the first automatic number is one more.
+    #[uniffi(default = 0)]
+    pub equation_counter: u32,
+    /// Labels defined elsewhere, and what `\ref` shows for them.
+    #[uniffi(default)]
+    pub labels: std::collections::HashMap<String, String>,
 }
 
 /// A piece of an in-line formula, the penalty for breaking the line after it
@@ -96,18 +158,37 @@ pub struct Segment {
     pub glue_after: f32,
 }
 
+fn style(style: MathStyle) -> formula_core::Style {
+    match style {
+        MathStyle::Text => formula_core::Style::Text,
+        MathStyle::Display => formula_core::Style::Display,
+    }
+}
+
 fn core_options(options: &RenderOptions) -> formula_core::RenderOptions {
     formula_core::RenderOptions {
-        style: match options.style {
-            MathStyle::Text => formula_core::Style::Text,
-            MathStyle::Display => formula_core::Style::Display,
-        },
+        style: style(options.style),
         max_width: options.max_width,
         overflow: match options.overflow {
             Overflow::Linebreak => formula_core::Overflow::Linebreak,
             Overflow::Scale => formula_core::Overflow::Scale,
             Overflow::Overflow => formula_core::Overflow::Overflow,
         },
+        tags: match options.tags {
+            TagMode::None => formula_core::TagMode::None,
+            TagMode::Ams => formula_core::TagMode::Ams,
+            TagMode::All => formula_core::TagMode::All,
+        },
+        tag_side: match options.tag_side {
+            TagSide::Right => formula_core::TagSide::Right,
+            TagSide::Left => formula_core::TagSide::Left,
+        },
+        equation_counter: options.equation_counter,
+        labels: options
+            .labels
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
     }
 }
 
@@ -117,7 +198,51 @@ fn error(e: formula_core::Error) -> MathError {
             message,
             offset: offset as u64,
         },
+        formula_core::Error::DuplicateLabel(label) => MathError::DuplicateLabel { label },
     }
+}
+
+/// One formula of [`render_document`]: laid out, or why not.
+#[derive(Debug, Clone, uniffi::Enum)]
+pub enum DocumentFormula {
+    Rendered { list: DisplayList },
+    Failed { message: String },
+}
+
+/// A formula of a document and its style.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DocumentInput {
+    pub latex: String,
+    pub style: MathStyle,
+}
+
+/// Renders formulas in order, as a document: automatic numbers continue from
+/// one to the next and `\ref` sees every `\label`, even a later one.
+/// `options.style` is not used.
+#[uniffi::export]
+pub fn render_document(
+    formulas: Vec<DocumentInput>,
+    options: RenderOptions,
+) -> Vec<DocumentFormula> {
+    let sources: Vec<(&str, formula_core::Style)> = formulas
+        .iter()
+        .map(|f| (f.latex.as_str(), style(f.style)))
+        .collect();
+    formula_core::render_document(
+        &sources,
+        formula_core::bundled_font(),
+        &core_options(&options),
+    )
+    .into_iter()
+    .map(|r| match r {
+        Ok(list) => DocumentFormula::Rendered {
+            list: convert(list),
+        },
+        Err(e) => DocumentFormula::Failed {
+            message: e.to_string(),
+        },
+    })
+    .collect()
 }
 
 /// Parses and lays out `latex`; wider than `options.max_width` it is broken
@@ -182,6 +307,31 @@ fn convert(dl: formula_core::DisplayList) -> DisplayList {
                     width: r.width,
                     height: r.height,
                 },
+            })
+            .collect(),
+        tags: dl
+            .tags
+            .into_iter()
+            .map(|t| EquationTag {
+                text: t.text,
+                number: t.number,
+                reference: t.reference,
+                label: t.label,
+                x: t.x,
+                y: t.y,
+                width: t.width,
+            })
+            .collect(),
+        links: dl
+            .links
+            .into_iter()
+            .map(|l| Link {
+                label: l.label,
+                defined: l.defined,
+                x: l.x,
+                y: l.y,
+                width: l.width,
+                height: l.height,
             })
             .collect(),
     }

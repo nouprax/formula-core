@@ -153,6 +153,8 @@ mod tests {
                 y: 0.0,
                 scale: 1.0,
             })],
+            tags: Vec::new(),
+            links: Vec::new(),
         };
         assert!(dl.ink_right > dl.width + 0.1);
         let svg = to_svg(&dl, font, 100.0);

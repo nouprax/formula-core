@@ -14,6 +14,7 @@
 
 pub mod ast;
 pub mod display;
+pub mod equations;
 pub mod error;
 pub mod font;
 pub mod layout;
@@ -24,7 +25,8 @@ pub mod svg;
 mod symbols;
 
 pub use ast::{Array, ColumnAlign, GenFrac, Limits, Operator, Style};
-pub use display::{DisplayList, FontId, Glyph, IR_VERSION, Item, Rule};
+pub use display::{DisplayList, FontId, Glyph, IR_VERSION, Item, Link, Rule, Tag};
+pub use equations::{TagMode, TagSide};
 pub use error::Error;
 pub use font::{
     Corner, GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants, MathFont, PathCmd, StubFont,
@@ -34,13 +36,27 @@ pub use linebreak::{Overflow, Segment};
 pub use opentype::{BUNDLED_FONT_DATA, bundled_font};
 pub use opentype::{FontError, OpenTypeMathFont};
 
+use std::collections::BTreeMap;
+
 #[derive(Debug, Clone, Default)]
 pub struct RenderOptions {
     pub style: Style,
     /// Available width in em. A wider formula is handled per `overflow`;
     /// `None` means unlimited (only forced breaks such as `\\` apply).
+    /// Displays with equation numbers take this whole width, the numbers
+    /// at its margin.
     pub max_width: Option<f32>,
     pub overflow: Overflow,
+    /// Which displays get automatic equation numbers.
+    pub tags: TagMode,
+    /// Which margin equation numbers and tags go in.
+    pub tag_side: TagSide,
+    /// The number of equations before this formula, like LaTeX's equation
+    /// counter: the first automatic number is one more.
+    pub equation_counter: u32,
+    /// Labels defined elsewhere and what `\ref` shows for them (the
+    /// [`Tag::reference`] of the equation that defines them).
+    pub labels: BTreeMap<String, String>,
 }
 
 /// Parses and lays out a LaTeX math expression. Wider than
@@ -51,14 +67,87 @@ pub fn render_latex(
     font: &dyn MathFont,
     options: &RenderOptions,
 ) -> Result<DisplayList, Error> {
+    render(latex, font, options).map(|(list, _)| list)
+}
+
+/// [`render_latex`], also returning the labels referred to but not known.
+fn render(
+    latex: &str,
+    font: &dyn MathFont,
+    options: &RenderOptions,
+) -> Result<(DisplayList, std::collections::BTreeSet<String>), Error> {
     let ast = parser::parse(latex)?;
-    Ok(linebreak::layout_display(
+    if options.style == Style::Display {
+        return Ok(equations::display(&ast, font, options));
+    }
+    // In-line formulas have no equation numbers.
+    let ctx = layout::Ctx::with_labels(font, &options.labels);
+    let (list, _) = linebreak::display_lines(
+        &ctx,
         &ast,
-        font,
         options.style,
         options.max_width,
         options.overflow,
-    ))
+    );
+    Ok((list, ctx.take_missing()))
+}
+
+/// Renders the formulas of a document, each displayed or in-line, in order,
+/// as MathJax typesets a page (`options.style` is not used):
+/// automatic numbers continue from one formula to the next, starting after
+/// `options.equation_counter`, and `\ref` / `\eqref` see every formula's
+/// `\label`, even one defined further on (such formulas are laid out a
+/// second time, keeping their own numbers). A label defined twice is an
+/// error for the formula that defines it again.
+pub fn render_document(
+    formulas: &[(&str, Style)],
+    font: &dyn MathFont,
+    options: &RenderOptions,
+) -> Vec<Result<DisplayList, Error>> {
+    let mut labels = options.labels.clone();
+    let mut counter = options.equation_counter;
+    let mut counters = Vec::with_capacity(formulas.len());
+    let mut results = Vec::with_capacity(formulas.len());
+    // Whether each formula referred to a label not yet defined.
+    let mut forward = Vec::with_capacity(formulas.len());
+    for &(latex, style) in formulas {
+        let opts = RenderOptions {
+            style,
+            equation_counter: counter,
+            labels: labels.clone(),
+            ..options.clone()
+        };
+        counters.push(counter);
+        let rendered = render(latex, font, &opts);
+        forward.push(matches!(&rendered, Ok((_, missing)) if !missing.is_empty()));
+        let result = rendered.and_then(|(list, _)| {
+            let defined = equations::defined_labels(&list);
+            if let Some(label) = defined.keys().find(|l| labels.contains_key(*l)) {
+                return Err(Error::DuplicateLabel(label.clone()));
+            }
+            labels.extend(defined);
+            counter += list.tags.iter().filter(|t| t.number.is_some()).count() as u32;
+            Ok(list)
+        });
+        results.push(result);
+    }
+    // Forward references: lay those formulas out again, now that every
+    // label is known.
+    for (i, &(latex, style)) in formulas.iter().enumerate() {
+        // Including references drawn nowhere (in a \phantom), which still
+        // size the formula.
+        if results[i].is_err() || !forward[i] {
+            continue;
+        }
+        let opts = RenderOptions {
+            style,
+            equation_counter: counters[i],
+            labels: labels.clone(),
+            ..options.clone()
+        };
+        results[i] = render_latex(latex, font, &opts);
+    }
+    results
 }
 
 /// Parses an in-line LaTeX math expression and cuts it where TeX allows a
@@ -71,5 +160,6 @@ pub fn render_latex_segments(
     options: &RenderOptions,
 ) -> Result<Vec<Segment>, Error> {
     let ast = parser::parse(latex)?;
-    Ok(linebreak::segments(&ast, font, options.style))
+    let ctx = layout::Ctx::with_labels(font, &options.labels);
+    Ok(linebreak::segments_with(&ctx, &ast, options.style))
 }

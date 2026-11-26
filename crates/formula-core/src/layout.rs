@@ -1,9 +1,14 @@
 //! TeX-style math layout (simplified TeXbook Appendix G) driven by OpenType
 //! `MATH` constants. Produces a [`DisplayList`].
 
-use crate::ast::{Array, AtomClass, ColumnAlign, GenFrac, Limits, Node, Operator, Style};
-use crate::display::{DisplayList, Glyph, IR_VERSION, Item, Rule};
+use crate::ast::{
+    Array, AtomClass, ColumnAlign, EquationKind, GenFrac, Limits, Node, Operator, Style,
+};
+use std::collections::BTreeMap;
+
+use crate::display::{DisplayList, Glyph, IR_VERSION, Item, Link, Rule};
 use crate::font::{Corner, GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants, MathFont};
+use crate::parser::TextPart;
 
 /// A TeX style together with whether it is cramped (TeXbook p. 140).
 /// Cramped styles raise superscripts less; they apply to subscripts,
@@ -102,6 +107,8 @@ pub(crate) fn finish(b: LBox) -> DisplayList {
         ink_left: b.ink.0.min(0.0),
         ink_right: b.ink.1.max(b.width),
         items: b.items,
+        tags: Vec::new(),
+        links: b.links,
     }
 }
 
@@ -130,6 +137,8 @@ pub(crate) struct LBox {
     /// made the reported size differ from what is drawn.
     ink_v: (f32, f32),
     items: Vec<Item>,
+    /// `\ref` areas, positioned like `items`.
+    links: Vec<Link>,
 }
 
 impl LBox {
@@ -148,12 +157,20 @@ impl LBox {
             item.translate(dx, dy);
         }
         self.items.append(&mut other.items);
+        for link in &mut other.links {
+            link.x += dx;
+            link.y += dy;
+        }
+        self.links.append(&mut other.links);
     }
 
     /// Moves the box's content up by `r` (down if negative).
     fn raise(&mut self, r: f32) {
         for item in &mut self.items {
             item.translate(0.0, -r);
+        }
+        for link in &mut self.links {
+            link.y -= r;
         }
         self.ascent += r;
         self.descent -= r;
@@ -178,6 +195,24 @@ pub(crate) enum Elem {
 pub(crate) struct Ctx<'a> {
     font: &'a dyn MathFont,
     c: &'a MathConstants,
+    /// Known equation labels and their tags, for `\ref` and `\eqref`.
+    labels: Option<&'a BTreeMap<String, String>>,
+    /// Whether a reference's tag is being laid out: a tag can contain
+    /// `$\ref{...}$`, even of itself, so references inside it are not
+    /// expanded again.
+    in_reference: std::cell::Cell<bool>,
+    /// Labels referred to but not known, whether or not the reference is
+    /// drawn (it may be in a `\phantom`).
+    missing: std::cell::RefCell<std::collections::BTreeSet<String>>,
+}
+
+/// A row of a laid-out array: its baseline (down from the array's), and its
+/// height and depth (at least a strut's).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RowExtent {
+    pub(crate) baseline: f32,
+    pub(crate) ascent: f32,
+    pub(crate) descent: f32,
 }
 
 impl<'a> Ctx<'a> {
@@ -185,7 +220,103 @@ impl<'a> Ctx<'a> {
         Ctx {
             font,
             c: font.constants(),
+            labels: None,
+            in_reference: std::cell::Cell::new(false),
+            missing: Default::default(),
         }
+    }
+
+    pub(crate) fn with_labels(
+        font: &'a dyn MathFont,
+        labels: &'a BTreeMap<String, String>,
+    ) -> Self {
+        Ctx {
+            labels: Some(labels),
+            ..Ctx::new(font)
+        }
+    }
+
+    /// Text, as in a `\tag`: upright glyphs, spaces as the font's space,
+    /// and `$...$` as in-line math.
+    pub(crate) fn text(&self, text: &str, style: Ms) -> LBox {
+        let s = self.scale(style);
+        let math_style = Ms {
+            level: if style.level == Style::Display {
+                Style::Text
+            } else {
+                style.level
+            },
+            cramped: style.cramped,
+        };
+        let mut out = LBox::default();
+        for part in crate::parser::text_parts(text) {
+            let b = match part {
+                TextPart::Text(t) => self.plain_text(&t, s),
+                TextPart::Math(m) => match crate::parser::parse(m) {
+                    Ok(node) => self.node(&node, math_style),
+                    Err(_) => self.plain_text(m, s),
+                },
+            };
+            out.ascent = out.ascent.max(b.ascent);
+            out.descent = out.descent.max(b.descent);
+            let (x, w) = (out.width, b.width);
+            out.append(b, x, 0.0);
+            out.width += w;
+        }
+        out
+    }
+
+    fn plain_text(&self, text: &str, s: f32) -> LBox {
+        let mut out = LBox::default();
+        for ch in text.chars() {
+            if ch.is_whitespace() {
+                out.width += self.font.glyph(' ').map_or(0.25, |m| m.advance) * s;
+                continue;
+            }
+            let b = self.glyph_scaled(ch, s);
+            out.ascent = out.ascent.max(b.ascent);
+            out.descent = out.descent.max(b.descent);
+            let (x, w) = (out.width, b.width);
+            out.append(b, x, 0.0);
+            out.width += w;
+        }
+        out
+    }
+
+    /// The labels referred to so far that were not known.
+    pub(crate) fn take_missing(&self) -> std::collections::BTreeSet<String> {
+        self.missing.take()
+    }
+
+    /// `\ref` / `\eqref`: the label's tag, `???` if unknown, marked as a
+    /// link.
+    fn reference(&self, label: &str, eq: bool, style: Ms) -> LBox {
+        let known = self
+            .labels
+            .filter(|_| !self.in_reference.get())
+            .and_then(|l| l.get(label));
+        if known.is_none() && !self.in_reference.get() {
+            self.missing.borrow_mut().insert(label.to_string());
+        }
+        let text = match known {
+            Some(tag) if eq => format!("({tag})"),
+            Some(tag) => tag.clone(),
+            None => "???".to_string(),
+        };
+        let outer = self.in_reference.replace(true);
+        let mut b = self.text(&text, style);
+        self.in_reference.set(outer);
+        // Only the outermost reference is a link.
+        b.links.clear();
+        b.links.push(Link {
+            label: label.to_string(),
+            defined: known.is_some(),
+            x: 0.0,
+            y: -b.ascent,
+            width: b.width,
+            height: b.ascent + b.descent,
+        });
+        b
     }
 
     pub(crate) fn scale(&self, style: Ms) -> f32 {
@@ -196,7 +327,7 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn node(&self, node: &Node, style: Ms) -> LBox {
+    pub(crate) fn node(&self, node: &Node, style: Ms) -> LBox {
         match node {
             Node::Symbol { ch, .. } => {
                 // Rule 17: a character without scripts includes its italic
@@ -206,6 +337,17 @@ impl<'a> Ctx<'a> {
                 b.italic = 0.0;
                 b
             }
+            Node::Text(text) => self.text(text, style),
+            Node::Ref { label, eq } => self.reference(label, *eq, style),
+            // Laid out with their tags by `equations`; elsewhere (in-line)
+            // only the body.
+            Node::Equations(eq) => match eq.kind {
+                EquationKind::Display | EquationKind::Equation => self.row(&eq.body, style),
+                _ => match eq.body.as_slice() {
+                    [Node::Array(array)] => self.array(array, style),
+                    other => self.row(other, style),
+                },
+            },
             // Handled by `row`; on its own it is empty.
             Node::StyleSwitch(_) => LBox::default(),
             Node::Space(em) => LBox {
@@ -301,6 +443,7 @@ impl<'a> Ctx<'a> {
 
     fn glyph_box(&self, m: GlyphMetrics, ch: char, scale: f32) -> LBox {
         LBox {
+            links: Vec::new(),
             width: m.advance * scale,
             ascent: m.ascent * scale,
             descent: m.descent * scale,
@@ -541,6 +684,7 @@ impl<'a> Ctx<'a> {
             sub_x += self.script_kern(&base, b, Corner::BottomRight, at, -down);
         }
         let mut out = LBox {
+            links: Vec::new(),
             width: base.width,
             ascent: base.ascent,
             descent: base.descent,
@@ -652,6 +796,7 @@ impl<'a> Ctx<'a> {
         }
 
         let mut out = LBox {
+            links: Vec::new(),
             width: inner + 2.0 * pad,
             ascent: num_shift + n.ascent,
             descent: den_shift + d.descent,
@@ -718,6 +863,7 @@ impl<'a> Ctx<'a> {
         let surd_w = radical.width;
 
         let mut out = LBox {
+            links: Vec::new(),
             width: surd_w + inner.width,
             ascent: rule_top + c.radical_extra_ascender * s,
             descent: inner.descent.max(radical.descent - lift),
@@ -875,6 +1021,7 @@ impl<'a> Ctx<'a> {
         let t = c.overbar_rule_thickness * s;
         let rule_top = inner.ascent + c.overbar_vertical_gap * s + t;
         let mut out = LBox {
+            links: Vec::new(),
             width: inner.width,
             ascent: rule_top + c.overbar_extra_ascender * s,
             descent: inner.descent,
@@ -900,6 +1047,7 @@ impl<'a> Ctx<'a> {
         let t = c.underbar_rule_thickness * s;
         let rule_top = inner.descent + c.underbar_vertical_gap * s;
         let mut out = LBox {
+            links: Vec::new(),
             width: inner.width,
             ascent: inner.ascent,
             descent: rule_top + t + c.underbar_extra_descender * s,
@@ -1015,6 +1163,7 @@ impl<'a> Ctx<'a> {
             .max(sub.as_ref().map_or(0.0, |b| b.width));
         let (op_ascent, op_descent, italic) = (op.ascent, op.descent, op.italic);
         let mut out = LBox {
+            links: Vec::new(),
             width,
             ascent: op_ascent,
             descent: op_descent,
@@ -1102,6 +1251,11 @@ impl<'a> Ctx<'a> {
     /// wide as their widest cell, rows at least as tall as a strut, the whole
     /// grid centered on the axis of the surrounding style.
     fn array(&self, array: &Array, style: Ms) -> LBox {
+        self.array_rows(array, style).0
+    }
+
+    /// An array, and where its rows are.
+    pub(crate) fn array_rows(&self, array: &Array, style: Ms) -> (LBox, Vec<RowExtent>) {
         let cell_style = Ms::new(array.style);
         let s = self.scale(cell_style);
         let cells: Vec<Vec<LBox>> = array
@@ -1191,7 +1345,16 @@ impl<'a> Ctx<'a> {
                 out.append(cell, column_x[j] + dx, baselines[i] - top_edge - top);
             }
         }
-        out
+        let rows = baselines
+            .iter()
+            .zip(&extents)
+            .map(|(b, &(ascent, descent))| RowExtent {
+                baseline: b - top_edge - top,
+                ascent,
+                descent,
+            })
+            .collect();
+        (out, rows)
     }
 
     /// A delimiter at least `target` tall, centered on the axis. `None` is
@@ -1938,10 +2101,7 @@ mod tests {
     #[test]
     fn horizontal_assembly_reaches_the_target_width() {
         let font = AssemblyFont(StubFont::default());
-        let ctx = Ctx {
-            font: &font,
-            c: font.constants(),
-        };
+        let ctx = Ctx::new(&font);
         let st = ctx.stretch_horizontal('x', 4.5, 1.0);
         assert_eq!(st.b.items.len(), 5);
         assert!((st.b.width - 4.5).abs() < 1e-5);
@@ -2079,10 +2239,7 @@ mod tests {
     #[test]
     fn assembly_repeats_extenders_and_spreads_the_overlap() {
         let font = AssemblyFont(StubFont::default());
-        let ctx = Ctx {
-            font: &font,
-            c: font.constants(),
-        };
+        let ctx = Ctx::new(&font);
         // Two extenders reach at most 4 - 3 × 0.1 = 3.7 < 4.5; three reach 4.6.
         let b = ctx.stretch('(', 4.5, 1.0);
         assert_eq!(b.items.len(), 5);

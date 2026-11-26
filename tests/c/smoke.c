@@ -3,7 +3,7 @@
 
 int main(void) {
     FcDisplayList *dl = NULL;
-    FcRenderOptions display = {FC_STYLE_DISPLAY, 0.0f, FC_OVERFLOW_LINEBREAK};
+    FcRenderOptions display = {.style = FC_STYLE_DISPLAY, .overflow = FC_OVERFLOW_LINEBREAK};
     if (fc_render_latex("x^2 + \\frac{a}{b}", &display, &dl) != FC_STATUS_OK) {
         fprintf(stderr, "error: %s\n", fc_last_error_message());
         return 1;
@@ -36,6 +36,30 @@ int main(void) {
                fc_segments_glue_after(segs, i));
     printf("\n");
     fc_segments_free(segs);
+
+    /* Equation numbers across a document; the \eqref comes first. */
+    FcRenderOptions numbered = {.style = FC_STYLE_DISPLAY, .max_width = 20.0f,
+                                .tags = FC_TAG_MODE_AMS};
+    const char *doc_src[] = {
+        "x = \\eqref{mm}",
+        "\\begin{equation} v = \\frac{V[S]}{K + [S]} \\label{mm} \\end{equation}",
+    };
+    const FcStyle doc_styles[] = {FC_STYLE_TEXT, FC_STYLE_DISPLAY};
+    FcDocument *doc = NULL;
+    if (fc_render_document(doc_src, doc_styles, 2, &numbered, &doc) != FC_STATUS_OK) return 1;
+    for (size_t i = 0; i < fc_document_count(doc); i++) {
+        const FcDisplayList *list = fc_document_list(doc, i);
+        if (list == NULL) return 1;
+        FcTag tag;
+        FcLink link;
+        if (fc_display_list_tag(list, 0, &tag))
+            printf("formula %zu: tag %s (label %s) at x=%.3f\n", i, tag.text,
+                   tag.label ? tag.label : "-", tag.x);
+        if (fc_display_list_link(list, 0, &link))
+            printf("formula %zu: link to %s, %s\n", i, link.label,
+                   link.defined ? "defined" : "undefined");
+    }
+    fc_document_free(doc);
 
     if (fc_render_latex("\\nope", NULL, &dl) != FC_STATUS_PARSE_ERROR || dl != NULL) return 1;
     printf("expected error: %s\n", fc_last_error_message());

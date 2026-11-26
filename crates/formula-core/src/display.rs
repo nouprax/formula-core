@@ -41,6 +41,44 @@ pub struct DisplayList {
     pub ink_right: f32,
     /// Drawing commands, in painting order.
     pub items: Vec<Item>,
+    /// Equation numbers and tags. Their glyphs are among `items`; this says
+    /// what they are, for accessibility, links and numbering across formulas.
+    pub tags: Vec<Tag>,
+    /// Areas that refer to an equation (`\ref`, `\eqref`), for the host to
+    /// make clickable.
+    pub links: Vec<Link>,
+}
+
+/// An equation number or `\tag`, already drawn by the display list's items.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct Tag {
+    /// The text shown, e.g. `(3)`.
+    pub text: String,
+    /// The automatic equation number, or `None` for a `\tag`.
+    pub number: Option<u32>,
+    /// The tag as `\ref` shows it (`3`, or the text of a `\tag`).
+    pub reference: String,
+    /// The equation's `\label`, if it has one.
+    pub label: Option<String>,
+    /// Left end of the tag's baseline.
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+}
+
+/// A `\ref` or `\eqref`: the area (top-left `(x, y)`) showing the tag of
+/// the equation labelled `label`.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct Link {
+    pub label: String,
+    /// Whether the label was known; if not, `???` is shown, as in LaTeX.
+    pub defined: bool,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]

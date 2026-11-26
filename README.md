@@ -92,6 +92,12 @@ Early. Working end to end:
   fit; in-line formulas are cut into segments at TeX's break points for the
   host's text engine; `\\`, `\allowbreak`, `\nobreak`, `\goodbreak`,
   `\badbreak`, `\penalty`. See [`docs/ir.md`](docs/ir.md#line-breaking).
+- Equation numbers with MathJax 4's commands, placed as TeX places
+  `\eqno` / `\leqno`: `equation`, `align`, `gather`, `multline` (and
+  starred), `\tag`, `\tag*`, `\notag`, `\nonumber`, `\label`, `\ref`,
+  `\eqref`; numbering modes none / ams / all, numbers on either side, and
+  numbering and references across a document. See
+  [`docs/ir.md`](docs/ir.md#equation-numbers).
 - Height adjustments: `\phantom`, `\hphantom`, `\vphantom`, `\mathstrut`,
   `\strut` and `\smash` / `\smash[t]` / `\smash[b]`. As in TeX, radicals,
   overlines and accents follow their own content (`\sqrt{a} + \sqrt{d} +
@@ -101,13 +107,12 @@ Early. Working end to end:
 
 Next steps, roughly in order:
 
-1. Equation numbering (`\tag`, numbered environments).
-2. Font styles (`\mathrm`, `\mathbf`, `\mathbb`, `\mathcal`, ...), `\text`
+1. Font styles (`\mathrm`, `\mathbf`, `\mathbb`, `\mathcal`, ...), `\text`
    and the full LaTeX symbol set (amsmath, amssymb).
-3. Physics notation (`physics` macros, `siunitx` units).
-4. Chemistry: an mhchem (`\ce{...}`) parser. Biology needs are covered by
+2. Physics notation (`physics` macros, `siunitx` units).
+3. Chemistry: an mhchem (`\ce{...}`) parser. Biology needs are covered by
    the math, chemistry and units support.
-5. Platform renderers and accessibility.
+4. Platform renderers and accessibility.
 
 ## License
 

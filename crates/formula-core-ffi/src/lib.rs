@@ -8,10 +8,39 @@ use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char};
 use std::ptr;
 
-use formula_core::{DisplayList, Item, Overflow, RenderOptions, Style};
+use formula_core::{DisplayList, Error, Item, Overflow, RenderOptions, Style, TagMode, TagSide};
 
-/// Opaque handle to a laid-out formula.
-pub struct FcDisplayList(DisplayList);
+/// Opaque handle to a laid-out formula. Keeps C copies of the strings of
+/// its tags and links, which accessors hand out.
+pub struct FcDisplayList {
+    list: DisplayList,
+    /// Per tag: text, reference, label.
+    tags: Vec<(CString, CString, Option<CString>)>,
+    links: Vec<CString>,
+}
+
+/// A C copy of `s`; NUL bytes, which C strings cannot hold, are dropped.
+fn c_string(s: &str) -> CString {
+    CString::new(s.replace('\0', "")).unwrap_or_default()
+}
+
+impl FcDisplayList {
+    fn new(list: DisplayList) -> Self {
+        let tags = list
+            .tags
+            .iter()
+            .map(|t| {
+                (
+                    c_string(&t.text),
+                    c_string(&t.reference),
+                    t.label.as_deref().map(c_string),
+                )
+            })
+            .collect();
+        let links = list.links.iter().map(|l| c_string(&l.label)).collect();
+        FcDisplayList { list, tags, links }
+    }
+}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +48,8 @@ pub enum FcStatus {
     Ok = 0,
     InvalidArgument = 1,
     ParseError = 2,
+    /// `fc_render_document`: a `\label` defined twice.
+    DuplicateLabel = 3,
 }
 
 #[repr(C)]
@@ -112,24 +143,99 @@ pub enum FcOverflow {
     Overflow = 2,
 }
 
-/// Render options. `max_width` is in em; zero or less means unlimited.
+/// Which displays get automatic equation numbers.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FcTagMode {
+    /// Only explicit `\tag`s.
+    None = 0,
+    /// The unstarred amsmath environments.
+    Ams = 1,
+    /// Also every display without an environment.
+    All = 2,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FcTagSide {
+    Right = 0,
+    Left = 1,
+}
+
+/// A label defined elsewhere, and what `\ref` shows for it.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FcLabel {
+    pub name: *const c_char,
+    pub reference: *const c_char,
+}
+
+/// Render options. `max_width` is in em; zero or less means unlimited.
+/// `labels` points to `label_count` labels, or is NULL.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
 pub struct FcRenderOptions {
     pub style: FcStyle,
     pub max_width: f32,
     pub overflow: FcOverflow,
+    pub tags: FcTagMode,
+    pub tag_side: FcTagSide,
+    pub equation_counter: u32,
+    pub labels: *const FcLabel,
+    pub label_count: usize,
+}
+
+/// An equation number or tag. The strings are owned by the display list.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FcTag {
+    pub text: *const c_char,
+    pub reference: *const c_char,
+    /// NULL if the equation has no `\label`.
+    pub label: *const c_char,
+    pub has_number: bool,
+    pub number: u32,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+}
+
+/// A `\ref` or `\eqref` area; `(x, y)` is its top-left corner. The label
+/// is owned by the display list.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FcLink {
+    pub label: *const c_char,
+    pub defined: bool,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
 }
 
 /// Several draw lists: the segments of an in-line formula.
 pub struct FcSegments(Vec<(FcDisplayList, i32, f32)>);
 
-fn to_options(options: *const FcRenderOptions) -> RenderOptions {
+/// Reads the options.
+///
+/// # Safety
+/// `options` must be NULL or valid, its `labels` NULL or `label_count` valid
+/// entries of NUL-terminated strings.
+unsafe fn to_options(options: *const FcRenderOptions) -> Result<RenderOptions, FcStatus> {
     // SAFETY: caller contract (NULL or a valid pointer).
     let Some(o) = (unsafe { options.as_ref() }) else {
-        return RenderOptions::default();
+        return Ok(RenderOptions::default());
     };
-    RenderOptions {
+    let mut labels = std::collections::BTreeMap::new();
+    if !o.labels.is_null() {
+        // SAFETY: caller contract.
+        for label in unsafe { std::slice::from_raw_parts(o.labels, o.label_count) } {
+            // SAFETY: caller contract.
+            let (name, reference) = unsafe { (source(label.name)?, source(label.reference)?) };
+            labels.insert(name.to_string(), reference.to_string());
+        }
+    }
+    Ok(RenderOptions {
         style: match o.style {
             FcStyle::Text => Style::Text,
             FcStyle::Display => Style::Display,
@@ -140,6 +246,24 @@ fn to_options(options: *const FcRenderOptions) -> RenderOptions {
             FcOverflow::Scale => Overflow::Scale,
             FcOverflow::Overflow => Overflow::Overflow,
         },
+        tags: match o.tags {
+            FcTagMode::None => TagMode::None,
+            FcTagMode::Ams => TagMode::Ams,
+            FcTagMode::All => TagMode::All,
+        },
+        tag_side: match o.tag_side {
+            FcTagSide::Right => TagSide::Right,
+            FcTagSide::Left => TagSide::Left,
+        },
+        equation_counter: o.equation_counter,
+        labels,
+    })
+}
+
+fn status(e: &Error) -> FcStatus {
+    match e {
+        Error::DuplicateLabel(_) => FcStatus::DuplicateLabel,
+        _ => FcStatus::ParseError,
     }
 }
 
@@ -183,14 +307,19 @@ pub unsafe extern "C" fn fc_render_latex(
         Ok(src) => src,
         Err(status) => return status,
     };
-    match formula_core::render_latex(src, formula_core::bundled_font(), &to_options(options)) {
+    // SAFETY: caller contract.
+    let options = match unsafe { to_options(options) } {
+        Ok(options) => options,
+        Err(status) => return status,
+    };
+    match formula_core::render_latex(src, formula_core::bundled_font(), &options) {
         Ok(dl) => {
-            *out = Box::into_raw(Box::new(FcDisplayList(dl)));
+            *out = Box::into_raw(Box::new(FcDisplayList::new(dl)));
             FcStatus::Ok
         }
         Err(e) => {
             set_error(e.to_string());
-            FcStatus::ParseError
+            status(&e)
         }
     }
 }
@@ -218,15 +347,16 @@ pub unsafe extern "C" fn fc_render_latex_segments(
         Ok(src) => src,
         Err(status) => return status,
     };
-    match formula_core::render_latex_segments(
-        src,
-        formula_core::bundled_font(),
-        &to_options(options),
-    ) {
+    // SAFETY: caller contract.
+    let options = match unsafe { to_options(options) } {
+        Ok(options) => options,
+        Err(status) => return status,
+    };
+    match formula_core::render_latex_segments(src, formula_core::bundled_font(), &options) {
         Ok(segments) => {
             let segments = segments
                 .into_iter()
-                .map(|s| (FcDisplayList(s.list), s.penalty, s.glue_after))
+                .map(|s| (FcDisplayList::new(s.list), s.penalty, s.glue_after))
                 .collect();
             *out = Box::into_raw(Box::new(FcSegments(segments)));
             FcStatus::Ok
@@ -315,7 +445,7 @@ pub unsafe extern "C" fn fc_display_list_free(dl: *mut FcDisplayList) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fc_display_list_metrics(dl: *const FcDisplayList) -> FcMetrics {
     // SAFETY: caller contract.
-    let Some(FcDisplayList(dl)) = (unsafe { dl.as_ref() }) else {
+    let Some(FcDisplayList { list: dl, .. }) = (unsafe { dl.as_ref() }) else {
         return FcMetrics::default();
     };
     FcMetrics {
@@ -332,7 +462,7 @@ pub unsafe extern "C" fn fc_display_list_metrics(dl: *const FcDisplayList) -> Fc
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fc_display_list_item_count(dl: *const FcDisplayList) -> usize {
     // SAFETY: caller contract.
-    unsafe { dl.as_ref() }.map_or(0, |d| d.0.items.len())
+    unsafe { dl.as_ref() }.map_or(0, |d| d.list.items.len())
 }
 
 /// Copies item `index` into `out`. Returns false if `index` is out of range.
@@ -346,7 +476,8 @@ pub unsafe extern "C" fn fc_display_list_item(
     out: *mut FcItem,
 ) -> bool {
     // SAFETY: caller contract.
-    let (Some(FcDisplayList(dl)), Some(out)) = (unsafe { dl.as_ref() }, unsafe { out.as_mut() })
+    let (Some(FcDisplayList { list: dl, .. }), Some(out)) =
+        (unsafe { dl.as_ref() }, unsafe { out.as_mut() })
     else {
         return false;
     };
@@ -380,6 +511,219 @@ pub unsafe extern "C" fn fc_display_list_item(
     true
 }
 
+/// # Safety
+/// `dl` must be a live display list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_display_list_tag_count(dl: *const FcDisplayList) -> usize {
+    // SAFETY: caller contract.
+    unsafe { dl.as_ref() }.map_or(0, |d| d.list.tags.len())
+}
+
+/// Copies tag `index` into `out`; its strings live as long as `dl`. Returns
+/// false if `index` is out of range.
+///
+/// # Safety
+/// `dl` must be a live display list and `out` a valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_display_list_tag(
+    dl: *const FcDisplayList,
+    index: usize,
+    out: *mut FcTag,
+) -> bool {
+    // SAFETY: caller contract.
+    let (Some(dl), Some(out)) = (unsafe { dl.as_ref() }, unsafe { out.as_mut() }) else {
+        return false;
+    };
+    let (Some(t), Some((text, reference, label))) = (dl.list.tags.get(index), dl.tags.get(index))
+    else {
+        return false;
+    };
+    *out = FcTag {
+        text: text.as_ptr(),
+        reference: reference.as_ptr(),
+        label: label.as_ref().map_or(ptr::null(), |l| l.as_ptr()),
+        has_number: t.number.is_some(),
+        number: t.number.unwrap_or(0),
+        x: t.x,
+        y: t.y,
+        width: t.width,
+    };
+    true
+}
+
+/// # Safety
+/// `dl` must be a live display list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_display_list_link_count(dl: *const FcDisplayList) -> usize {
+    // SAFETY: caller contract.
+    unsafe { dl.as_ref() }.map_or(0, |d| d.list.links.len())
+}
+
+/// Copies link `index` into `out`; its label lives as long as `dl`. Returns
+/// false if `index` is out of range.
+///
+/// # Safety
+/// `dl` must be a live display list and `out` a valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_display_list_link(
+    dl: *const FcDisplayList,
+    index: usize,
+    out: *mut FcLink,
+) -> bool {
+    // SAFETY: caller contract.
+    let (Some(dl), Some(out)) = (unsafe { dl.as_ref() }, unsafe { out.as_mut() }) else {
+        return false;
+    };
+    let (Some(l), Some(label)) = (dl.list.links.get(index), dl.links.get(index)) else {
+        return false;
+    };
+    *out = FcLink {
+        label: label.as_ptr(),
+        defined: l.defined,
+        x: l.x,
+        y: l.y,
+        width: l.width,
+        height: l.height,
+    };
+    true
+}
+
+/// The formulas of a document, each laid out or failed.
+pub struct FcDocument(Vec<Result<FcDisplayList, (FcStatus, CString)>>);
+
+/// Renders `count` formulas in order, as a document: numbers continue from
+/// one to the next and `\ref` sees every `\label`. `styles` gives each
+/// formula's style, or is NULL for `options.style` throughout. Release the
+/// result with `fc_document_free`; each formula's status is
+/// `fc_document_status`.
+///
+/// # Safety
+/// `latex` must point to `count` valid NUL-terminated strings, `styles` be
+/// NULL or point to `count` styles, `options` be NULL or valid, and `out` a
+/// valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_render_document(
+    latex: *const *const c_char,
+    styles: *const FcStyle,
+    count: usize,
+    options: *const FcRenderOptions,
+    out: *mut *mut FcDocument,
+) -> FcStatus {
+    clear_error();
+    // SAFETY: caller contract.
+    let Some(out) = (unsafe { out.as_mut() }) else {
+        set_error("null argument".into());
+        return FcStatus::InvalidArgument;
+    };
+    *out = ptr::null_mut();
+    if latex.is_null() && count > 0 {
+        set_error("null argument".into());
+        return FcStatus::InvalidArgument;
+    }
+    let pointers = if count == 0 {
+        &[][..]
+    } else {
+        // SAFETY: caller contract.
+        unsafe { std::slice::from_raw_parts(latex, count) }
+    };
+    // SAFETY: caller contract.
+    let options = match unsafe { to_options(options) } {
+        Ok(options) => options,
+        Err(status) => return status,
+    };
+    let mut sources = Vec::with_capacity(count);
+    for (i, &p) in pointers.iter().enumerate() {
+        let style = if styles.is_null() {
+            options.style
+        } else {
+            // SAFETY: caller contract: `count` styles.
+            match unsafe { *styles.add(i) } {
+                FcStyle::Text => Style::Text,
+                FcStyle::Display => Style::Display,
+            }
+        };
+        // SAFETY: caller contract.
+        match unsafe { source(p) } {
+            Ok(src) => sources.push((src, style)),
+            Err(status) => return status,
+        }
+    }
+    let results = formula_core::render_document(&sources, formula_core::bundled_font(), &options)
+        .into_iter()
+        .map(|r| {
+            r.map(FcDisplayList::new)
+                .map_err(|e| (status(&e), c_string(&e.to_string())))
+        })
+        .collect();
+    *out = Box::into_raw(Box::new(FcDocument(results)));
+    FcStatus::Ok
+}
+
+/// # Safety
+/// `doc` must be a live document.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_document_count(doc: *const FcDocument) -> usize {
+    // SAFETY: caller contract.
+    unsafe { doc.as_ref() }.map_or(0, |d| d.0.len())
+}
+
+/// Formula `index`: OK, or why it failed (`fc_document_error`).
+/// `InvalidArgument` if out of range.
+///
+/// # Safety
+/// `doc` must be a live document.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_document_status(doc: *const FcDocument, index: usize) -> FcStatus {
+    // SAFETY: caller contract.
+    match unsafe { doc.as_ref() }.and_then(|d| d.0.get(index)) {
+        Some(Ok(_)) => FcStatus::Ok,
+        Some(Err((status, _))) => *status,
+        None => FcStatus::InvalidArgument,
+    }
+}
+
+/// The display list of formula `index`, owned by `doc` (do not free it), or
+/// NULL if it failed or is out of range.
+///
+/// # Safety
+/// `doc` must be a live document.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_document_list(
+    doc: *const FcDocument,
+    index: usize,
+) -> *const FcDisplayList {
+    // SAFETY: caller contract.
+    match unsafe { doc.as_ref() }.and_then(|d| d.0.get(index)) {
+        Some(Ok(list)) => list as *const FcDisplayList,
+        _ => ptr::null(),
+    }
+}
+
+/// The error message of formula `index`, owned by `doc`, or NULL if it was
+/// laid out.
+///
+/// # Safety
+/// `doc` must be a live document.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_document_error(doc: *const FcDocument, index: usize) -> *const c_char {
+    // SAFETY: caller contract.
+    match unsafe { doc.as_ref() }.and_then(|d| d.0.get(index)) {
+        Some(Err((_, message))) => message.as_ptr(),
+        _ => ptr::null(),
+    }
+}
+
+/// # Safety
+/// `doc` must be NULL or a pointer from `fc_render_document` that has not
+/// been freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_document_free(doc: *mut FcDocument) {
+    if !doc.is_null() {
+        // SAFETY: allocated by Box::into_raw in fc_render_document.
+        drop(unsafe { Box::from_raw(doc) });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -390,8 +734,7 @@ mod tests {
             let mut dl = ptr::null_mut();
             let display = FcRenderOptions {
                 style: FcStyle::Display,
-                max_width: 0.0,
-                overflow: FcOverflow::Linebreak,
+                ..OPTIONS
             };
             let st = fc_render_latex(c"\\frac{a}{b}".as_ptr(), &display, &mut dl);
             assert_eq!(st, FcStatus::Ok);
@@ -447,8 +790,7 @@ mod tests {
             let src = c"a = b + c + d + e + f".as_ptr();
             let wide = FcRenderOptions {
                 style: FcStyle::Display,
-                max_width: 0.0,
-                overflow: FcOverflow::Linebreak,
+                ..OPTIONS
             };
             let narrow = FcRenderOptions {
                 max_width: 4.0,
@@ -460,6 +802,78 @@ mod tests {
             assert!(m2.width < m1.width && m2.descent > m1.descent);
             fc_display_list_free(one);
             fc_display_list_free(two);
+        }
+    }
+
+    const OPTIONS: FcRenderOptions = FcRenderOptions {
+        style: FcStyle::Text,
+        max_width: 0.0,
+        overflow: FcOverflow::Linebreak,
+        tags: FcTagMode::None,
+        tag_side: FcTagSide::Right,
+        equation_counter: 0,
+        labels: ptr::null(),
+        label_count: 0,
+    };
+
+    #[test]
+    fn equation_numbers_and_references() {
+        unsafe {
+            let label = FcLabel {
+                name: c"earlier".as_ptr(),
+                reference: c"7".as_ptr(),
+            };
+            let options = FcRenderOptions {
+                style: FcStyle::Display,
+                max_width: 20.0,
+                tags: FcTagMode::Ams,
+                equation_counter: 2,
+                labels: &label,
+                label_count: 1,
+                ..OPTIONS
+            };
+            let mut dl = ptr::null_mut();
+            let src = c"\\begin{equation} x = \\eqref{earlier} \\label{here} \\end{equation}";
+            assert_eq!(
+                fc_render_latex(src.as_ptr(), &options, &mut dl),
+                FcStatus::Ok
+            );
+            assert_eq!(fc_display_list_tag_count(dl), 1);
+            let mut tag = std::mem::zeroed::<FcTag>();
+            assert!(fc_display_list_tag(dl, 0, &mut tag));
+            assert!(tag.has_number && tag.number == 3);
+            assert_eq!(CStr::from_ptr(tag.text).to_str(), Ok("(3)"));
+            assert_eq!(CStr::from_ptr(tag.reference).to_str(), Ok("3"));
+            assert_eq!(CStr::from_ptr(tag.label).to_str(), Ok("here"));
+            assert!(!fc_display_list_tag(dl, 1, &mut tag));
+            let mut link = std::mem::zeroed::<FcLink>();
+            assert_eq!(fc_display_list_link_count(dl), 1);
+            assert!(fc_display_list_link(dl, 0, &mut link));
+            assert!(link.defined && link.width > 0.0);
+            assert_eq!(CStr::from_ptr(link.label).to_str(), Ok("earlier"));
+            fc_display_list_free(dl);
+
+            // A document: the reference comes first, the label later.
+            let sources = [
+                c"\\eqref{b}".as_ptr(),
+                c"y \\tag{B} \\label{b}".as_ptr(),
+                c"z \\tag{C} \\label{b}".as_ptr(),
+            ];
+            let mut doc = ptr::null_mut();
+            assert_eq!(
+                fc_render_document(sources.as_ptr(), ptr::null(), 3, &options, &mut doc),
+                FcStatus::Ok
+            );
+            assert_eq!(fc_document_count(doc), 3);
+            let first = fc_document_list(doc, 0);
+            assert!(fc_display_list_link(first, 0, &mut link) && link.defined);
+            assert_eq!(fc_document_status(doc, 2), FcStatus::DuplicateLabel);
+            assert!(fc_document_list(doc, 2).is_null());
+            let msg = CStr::from_ptr(fc_document_error(doc, 2)).to_str().unwrap();
+            assert!(msg.contains("multiply defined"), "{msg}");
+            assert!(fc_document_error(doc, 0).is_null());
+            assert_eq!(fc_document_status(doc, 3), FcStatus::InvalidArgument);
+            fc_document_free(doc);
         }
     }
 
