@@ -46,6 +46,13 @@ pub fn classify_char(c: char) -> (char, AtomClass, Kind) {
 pub fn styled(c: char, kind: Kind, font: Option<Variant>, bold: bool) -> char {
     use Variant::*;
     let v = match kind {
+        // A math alphabet leaves fixed-family symbols alone, but
+        // \boldsymbol makes bold those Unicode has bold forms of: ∇
+        // (upright, as TeX's) and ∂ (italic, as TeX's).
+        Kind::Fixed if bold => {
+            let v = if c == '\u{2202}' { BoldItalic } else { Bold };
+            return crate::variants::styled(c, v);
+        }
         Kind::Fixed => return c,
         Kind::Letter => font.unwrap_or(Italic),
         Kind::Digit | Kind::Variable => font.unwrap_or(Normal),

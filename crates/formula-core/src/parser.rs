@@ -2073,8 +2073,10 @@ mod tests {
         assert_eq!(chars(r"\symbf{x} \mathnormal{x}"), "𝐱𝑥");
         // Font switches last to the end of the group.
         assert_eq!(chars(r"{\bf x} x \rm y"), "𝐱𝑥y");
-        // Symbols other than letters keep their shape.
-        assert_eq!(chars(r"\mathbf{+}"), "+");
+        // Symbols other than letters keep their shape; \boldsymbol makes
+        // bold those Unicode has bold forms of.
+        assert_eq!(chars(r"\mathbf{+\nabla\partial}"), "+∇∂");
+        assert_eq!(chars(r"\boldsymbol{+\nabla\partial}"), "+𝛁𝝏");
     }
 
     #[test]
