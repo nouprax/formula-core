@@ -54,21 +54,31 @@ scripts/gen-bindings.sh
 
 ## Status
 
-Early. Working end to end: a LaTeX subset (`^`, `_`, `\frac`, `\sqrt`,
-Greek letters, common operators and relations, spacing commands), math
-italic letters, TeX inter-atom spacing, script/fraction/radical layout from
-the font's `MATH` table (including radical size variants), outline-based
-SVG output, and all four bindings.
+Early. Working end to end:
+
+- LaTeX: `^`, `_`, `\frac`, `\sqrt`, Greek letters, common operators and
+  relations, spacing commands
+- Delimiters: `\left ... \right` (including `\left.`) stretched with the
+  font's size variants and glyph assembly, and `\big`, `\Big`, `\bigg`,
+  `\Bigg` with `l` / `r` / `m` suffixes
+- Large operators (`\sum`, `\prod`, `\int`, `\oint`, `\bigcup`, ...) with
+  display-size variants, limits above and below in display style, and
+  `\limits` / `\nolimits`
+- Operator names (`\lim`, `\max`, `\sin`, `\log`, ...) and
+  `\operatorname` / `\operatorname*`
+- Math italic letters and the full TeX inter-atom spacing table
+- Layout from the font's `MATH` table, outline-based SVG output, and all four
+  bindings
 
 Next steps, roughly in order:
 
-1. Stretchy delimiters (`\left` / `\right`) and glyph assembly for very tall
-   radicals and delimiters.
-2. Display-style operators and limits (`\sum`, `\prod`, `\int`).
-3. Math kerning (`MathKernInfo`), cramped styles, matrices and environments,
-   accents, `\text`, `\mathrm` and other font styles.
-4. Platform renderers, semantic groups for hit testing and accessibility, and
-   line breaking for long equations.
+1. Matrices and environments (`matrix`, `pmatrix`, `cases`, `aligned`),
+   accents, `\text`, `\mathrm` and other font styles, `\middle`.
+2. The full LaTeX symbol set (amsmath, amssymb).
+3. Physics notation (`physics` macros, `siunitx` units).
+4. Chemistry: an mhchem (`\ce{...}`) parser.
+5. Math kerning (`MathKernInfo`), cramped styles, platform renderers,
+   accessibility, and line breaking for long equations.
 
 ## License
 

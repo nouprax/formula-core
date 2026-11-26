@@ -22,9 +22,12 @@ pub mod parser;
 pub mod svg;
 mod symbols;
 
+pub use ast::{Limits, Operator};
 pub use display::{DisplayList, FontId, Glyph, IR_VERSION, Item, Rule};
 pub use error::Error;
-pub use font::{GlyphMetrics, MathConstants, MathFont, PathCmd, StubFont};
+pub use font::{
+    GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants, MathFont, PathCmd, StubFont,
+};
 pub use layout::Style;
 #[cfg(feature = "bundled-font")]
 pub use opentype::{BUNDLED_FONT_DATA, bundled_font};

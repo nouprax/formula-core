@@ -4,7 +4,7 @@ use std::fmt;
 
 use ttf_parser::{Face, GlyphId, OutlineBuilder, math};
 
-use crate::font::{GlyphMetrics, MathConstants, MathFont, PathCmd};
+use crate::font::{GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants, MathFont, PathCmd};
 
 /// The bundled font: Latin Modern Math 1.959 (GUST Font License, see
 /// `fonts/latin-modern-math/`).
@@ -86,10 +86,17 @@ impl<'a> OpenTypeMathFont<'a> {
             fraction_denom_display_style_gap_min: v(c.fraction_denom_display_style_gap_min()),
             superscript_shift_up: v(c.superscript_shift_up()),
             superscript_bottom_min: v(c.superscript_bottom_min()),
+            superscript_baseline_drop_max: v(c.superscript_baseline_drop_max()),
             subscript_shift_down: v(c.subscript_shift_down()),
             subscript_top_max: v(c.subscript_top_max()),
+            subscript_baseline_drop_min: v(c.subscript_baseline_drop_min()),
             sub_superscript_gap_min: v(c.sub_superscript_gap_min()),
             space_after_script: v(c.space_after_script()),
+            display_operator_min_height: f32::from(c.display_operator_min_height()) * scale,
+            upper_limit_gap_min: v(c.upper_limit_gap_min()),
+            upper_limit_baseline_rise_min: v(c.upper_limit_baseline_rise_min()),
+            lower_limit_gap_min: v(c.lower_limit_gap_min()),
+            lower_limit_baseline_drop_min: v(c.lower_limit_baseline_drop_min()),
             radical_vertical_gap: v(c.radical_vertical_gap()),
             radical_display_style_vertical_gap: v(c.radical_display_style_vertical_gap()),
             radical_rule_thickness: v(c.radical_rule_thickness()),
@@ -160,6 +167,27 @@ impl MathFont for OpenTypeMathFont<'_> {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    fn vertical_assembly(&self, ch: char) -> Option<GlyphAssembly> {
+        let gid = self.face.glyph_index(ch)?;
+        let variants = self.face.tables().math?.variants?;
+        let assembly = variants.vertical_constructions.get(gid)?.assembly?;
+        let s = self.scale;
+        Some(GlyphAssembly {
+            parts: assembly
+                .parts
+                .into_iter()
+                .map(|p| GlyphPart {
+                    glyph: self.metrics(p.glyph_id),
+                    full_advance: f32::from(p.full_advance) * s,
+                    start_connector: f32::from(p.start_connector_length) * s,
+                    end_connector: f32::from(p.end_connector_length) * s,
+                    extender: p.part_flags.extender(),
+                })
+                .collect(),
+            min_connector_overlap: f32::from(variants.min_connector_overlap) * s,
+        })
     }
 
     fn glyph_outline(&self, glyph_id: u16) -> Option<Vec<PathCmd>> {
@@ -242,6 +270,20 @@ mod tests {
         assert!(v.len() > 3);
         let h = |m: &GlyphMetrics| m.ascent + m.descent;
         assert!(v.windows(2).all(|w| h(&w[1]) > h(&w[0])));
+    }
+
+    #[test]
+    fn parenthesis_has_an_assembly_with_an_extender() {
+        let a = bundled_font()
+            .vertical_assembly('(')
+            .expect("assembly for (");
+        assert_eq!(a.parts.len(), 3);
+        assert_eq!(
+            a.parts.iter().map(|p| p.extender).collect::<Vec<_>>(),
+            [false, true, false]
+        );
+        assert!((a.min_connector_overlap - 0.020).abs() < 1e-6);
+        assert!(bundled_font().vertical_assembly('⟨').is_none());
     }
 
     #[test]

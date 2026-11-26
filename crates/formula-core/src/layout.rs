@@ -1,9 +1,9 @@
 //! TeX-style math layout (simplified TeXbook Appendix G) driven by OpenType
 //! `MATH` constants. Produces a [`DisplayList`].
 
-use crate::ast::{AtomClass, Node};
+use crate::ast::{AtomClass, Limits, Node, Operator};
 use crate::display::{DisplayList, Glyph, IR_VERSION, Item, Rule};
-use crate::font::{GlyphMetrics, MathConstants, MathFont};
+use crate::font::{GlyphAssembly, GlyphMetrics, MathConstants, MathFont};
 
 /// TeX math styles. Cramped variants are not modelled yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -81,6 +81,15 @@ impl LBox {
         }
         self.items.append(&mut other.items);
     }
+
+    /// Moves the box's content up by `r` (down if negative).
+    fn raise(&mut self, r: f32) {
+        for item in &mut self.items {
+            item.translate(0.0, -r);
+        }
+        self.ascent += r;
+        self.descent -= r;
+    }
 }
 
 struct Ctx<'a> {
@@ -106,10 +115,27 @@ impl Ctx<'_> {
             },
             Node::Row(items) => self.row(items, style),
             Node::Scripts { base, sup, sub } => {
-                self.scripts(base, sup.as_deref(), sub.as_deref(), style)
+                let limits = match base.as_ref() {
+                    Node::Operator { limits, .. } => match limits {
+                        Limits::Always => true,
+                        Limits::Never => false,
+                        Limits::Display => style == Style::Display,
+                    },
+                    _ => false,
+                };
+                if limits {
+                    self.limits(base, sup.as_deref(), sub.as_deref(), style)
+                } else {
+                    self.scripts(base, sup.as_deref(), sub.as_deref(), style)
+                }
             }
             Node::Frac { num, den } => self.frac(num, den, style),
             Node::Sqrt(body) => self.sqrt(body, style),
+            Node::Operator { op, .. } => self.operator(op, style),
+            Node::Delimited { open, body, close } => self.delimited(*open, body, *close, style),
+            Node::SizedDelimiter { delim, height, .. } => {
+                self.delimiter(*delim, height * self.scale(style), style)
+            }
         }
     }
 
@@ -171,16 +197,50 @@ impl Ctx<'_> {
     fn scripts(&self, base: &Node, sup: Option<&Node>, sub: Option<&Node>, style: Style) -> LBox {
         let c = self.c;
         let s = self.scale(style);
+        // TeX rule 18a: scripts on a box (not a single character) are placed
+        // relative to the box's own height and depth. Operator names such as
+        // `log` are treated like characters: with the font's
+        // SubscriptBaselineDropMin (0.2 em in Latin Modern, versus TeX's
+        // 0.05 em) `\log_2` would get a far too low subscript.
+        let char_base = matches!(
+            base,
+            Node::Symbol { .. }
+                | Node::Operator {
+                    op: Operator::Name(_),
+                    ..
+                }
+        );
+        // OpenType large operators (integrals) already include their slant in
+        // the advance; the italic correction instead moves the subscript left.
+        let large_op = matches!(
+            base,
+            Node::Operator {
+                op: Operator::Large(_),
+                ..
+            }
+        );
         let base = self.node(base, style);
         let sup = sup.map(|n| self.node(n, style.script()));
         let sub = sub.map(|n| self.node(n, style.script()));
+        let (min_up, min_down) = if char_base {
+            (0.0, 0.0)
+        } else {
+            (
+                base.ascent - c.superscript_baseline_drop_max * s,
+                base.descent + c.subscript_baseline_drop_min * s,
+            )
+        };
 
-        let mut sup_shift = sup
-            .as_ref()
-            .map(|b| (c.superscript_shift_up * s).max(b.descent + c.superscript_bottom_min * s));
-        let mut sub_shift = sub
-            .as_ref()
-            .map(|b| (c.subscript_shift_down * s).max(b.ascent - c.subscript_top_max * s));
+        let mut sup_shift = sup.as_ref().map(|b| {
+            (c.superscript_shift_up * s)
+                .max(min_up)
+                .max(b.descent + c.superscript_bottom_min * s)
+        });
+        let mut sub_shift = sub.as_ref().map(|b| {
+            (c.subscript_shift_down * s)
+                .max(min_down)
+                .max(b.ascent - c.subscript_top_max * s)
+        });
 
         if let (Some(p), Some(b), Some(up), Some(down)) =
             (&sup, &sub, sup_shift.as_mut(), sub_shift.as_mut())
@@ -193,7 +253,11 @@ impl Ctx<'_> {
         }
 
         let x = base.width;
-        let italic = base.italic;
+        let (sup_x, sub_x) = if large_op {
+            (x, x - base.italic)
+        } else {
+            (x + base.italic, x)
+        };
         let mut out = LBox {
             width: base.width,
             ascent: base.ascent,
@@ -206,13 +270,13 @@ impl Ctx<'_> {
         let mut right = x;
         if let (Some(b), Some(up)) = (sup, sup_shift) {
             out.ascent = out.ascent.max(up + b.ascent);
-            right = right.max(x + italic + b.width);
-            out.append(b, x + italic, -up);
+            right = right.max(sup_x + b.width);
+            out.append(b, sup_x, -up);
         }
         if let (Some(b), Some(down)) = (sub, sub_shift) {
             out.descent = out.descent.max(down + b.descent);
-            right = right.max(x + b.width);
-            out.append(b, x, down);
+            right = right.max(sub_x + b.width);
+            out.append(b, sub_x, down);
         }
         out.width = right + c.space_after_script * s;
         out
@@ -289,25 +353,8 @@ impl Ctx<'_> {
             c.radical_vertical_gap
         } * s;
 
-        // Pick the smallest pre-built size variant tall enough for the body;
-        // fall back to scaling the largest one.
-        // TODO: MATH glyph assembly for radicals taller than every variant.
         let needed = inner.ascent + inner.descent + gap + t;
-        let mut candidates = self.font.vertical_variants('√');
-        if candidates.is_empty() {
-            candidates.extend(self.font.glyph('√'));
-        }
-        let height = |m: &GlyphMetrics| (m.ascent + m.descent) * s;
-        let radical = match candidates.iter().find(|m| height(m) >= needed) {
-            Some(m) => self.glyph_box(*m, '√', s),
-            None => match candidates.last() {
-                Some(m) => {
-                    let k = needed / height(m).max(f32::EPSILON);
-                    self.glyph_box(*m, '√', s * k)
-                }
-                None => LBox::default(),
-            },
-        };
+        let radical = self.stretch('√', needed, s);
         // Extra height of the surd is split evenly above and below the body.
         let gap = gap + ((radical.ascent + radical.descent) - needed).max(0.0) / 2.0;
         let rule_top = inner.ascent + gap + t;
@@ -330,6 +377,226 @@ impl Ctx<'_> {
         };
         out.append(radical, 0.0, -lift);
         out.append(inner, surd_w, 0.0);
+        out
+    }
+
+    /// Centers a box vertically on the math axis, as TeX does for large
+    /// operators and delimiters.
+    fn center_on_axis(&self, b: &mut LBox, s: f32) {
+        let axis = self.c.axis_height * s;
+        b.raise(axis - (b.ascent - b.descent) / 2.0);
+    }
+
+    fn operator(&self, op: &Operator, style: Style) -> LBox {
+        let s = self.scale(style);
+        match op {
+            Operator::Large(ch) => {
+                let mut b = if style == Style::Display {
+                    // Display style uses the first size variant that is at
+                    // least DisplayOperatorMinHeight tall.
+                    let min = self.c.display_operator_min_height * s;
+                    let variants = self.font.vertical_variants(*ch);
+                    match variants
+                        .iter()
+                        .find(|m| (m.ascent + m.descent) * s >= min)
+                        .or(variants.last())
+                    {
+                        Some(m) => self.glyph_box(*m, *ch, s),
+                        None => self.glyph(*ch, style),
+                    }
+                } else {
+                    self.glyph(*ch, style)
+                };
+                self.center_on_axis(&mut b, s);
+                b
+            }
+            Operator::Name(name) => {
+                // Upright letters, set as one unit without inter-letter spacing.
+                let mut out = LBox::default();
+                for ch in name.chars() {
+                    let b = self.glyph_scaled(ch, s);
+                    out.ascent = out.ascent.max(b.ascent);
+                    out.descent = out.descent.max(b.descent);
+                    let (x, w) = (out.width, b.width);
+                    out.append(b, x, 0.0);
+                    out.width += w;
+                }
+                out
+            }
+        }
+    }
+
+    /// Places scripts above and below an operator (TeX rule 13a).
+    fn limits(&self, base: &Node, sup: Option<&Node>, sub: Option<&Node>, style: Style) -> LBox {
+        let c = self.c;
+        let s = self.scale(style);
+        let op = self.node(base, style);
+        let sup = sup.map(|n| self.node(n, style.script()));
+        let sub = sub.map(|n| self.node(n, style.script()));
+
+        let width = op
+            .width
+            .max(sup.as_ref().map_or(0.0, |b| b.width))
+            .max(sub.as_ref().map_or(0.0, |b| b.width));
+        let (op_ascent, op_descent, italic) = (op.ascent, op.descent, op.italic);
+        let mut out = LBox {
+            width,
+            ascent: op_ascent,
+            descent: op_descent,
+            italic: 0.0,
+            ink: (0.0, 0.0),
+            items: Vec::new(),
+        };
+        let op_x = (width - op.width) / 2.0;
+        out.append(op, op_x, 0.0);
+        // Slanted operators (integrals) shift the upper limit right and the
+        // lower limit left by half the italic correction.
+        if let Some(b) = sup {
+            let rise =
+                (c.upper_limit_gap_min * s + b.descent).max(c.upper_limit_baseline_rise_min * s);
+            let baseline = op_ascent + rise;
+            out.ascent = out.ascent.max(baseline + b.ascent);
+            let x = (width - b.width) / 2.0 + italic / 2.0;
+            out.append(b, x, -baseline);
+        }
+        if let Some(b) = sub {
+            let drop =
+                (c.lower_limit_gap_min * s + b.ascent).max(c.lower_limit_baseline_drop_min * s);
+            let baseline = op_descent + drop;
+            out.descent = out.descent.max(baseline + b.descent);
+            let x = (width - b.width) / 2.0 - italic / 2.0;
+            out.append(b, x, baseline);
+        }
+        out
+    }
+
+    /// `\left ... \right`: both delimiters cover the body, centered on the
+    /// axis (TeX rule 19).
+    fn delimited(
+        &self,
+        open: Option<char>,
+        body: &[Node],
+        close: Option<char>,
+        style: Style,
+    ) -> LBox {
+        let s = self.scale(style);
+        let inner = self.row(body, style);
+        let axis = self.c.axis_height * s;
+        let delta = (inner.ascent - axis).max(inner.descent + axis);
+        // \delimiterfactor = 901, \delimitershortfall = 5pt (0.5 em).
+        let target = (2.0 * delta * 0.901).max(2.0 * delta - 0.5 * s);
+        let left = self.delimiter(open, target, style);
+        let right = self.delimiter(close, target, style);
+
+        let mut out = LBox::default();
+        for b in [left, inner, right] {
+            out.ascent = out.ascent.max(b.ascent);
+            out.descent = out.descent.max(b.descent);
+            let (x, w) = (out.width, b.width);
+            out.append(b, x, 0.0);
+            out.width += w;
+        }
+        out
+    }
+
+    /// A delimiter at least `target` tall, centered on the axis. `None` is
+    /// the null delimiter, which is empty space.
+    fn delimiter(&self, delim: Option<char>, target: f32, style: Style) -> LBox {
+        let s = self.scale(style);
+        match delim {
+            None => LBox {
+                width: 0.12 * s,
+                ..LBox::default()
+            },
+            Some(ch) => {
+                let mut b = self.stretch(ch, target, s);
+                self.center_on_axis(&mut b, s);
+                b
+            }
+        }
+    }
+
+    /// `ch` at least `target` tall: the smallest size variant that fits, else
+    /// a glyph assembly, else the largest variant scaled up. The result sits
+    /// on the baseline as the glyph does.
+    fn stretch(&self, ch: char, target: f32, s: f32) -> LBox {
+        let mut candidates = self.font.vertical_variants(ch);
+        if candidates.is_empty() {
+            candidates.extend(self.font.glyph(ch));
+        }
+        let height = |m: &GlyphMetrics| (m.ascent + m.descent) * s;
+        if let Some(m) = candidates.iter().find(|m| height(m) >= target) {
+            return self.glyph_box(*m, ch, s);
+        }
+        if let Some(assembly) = self.font.vertical_assembly(ch) {
+            return self.assemble(&assembly, ch, target, s);
+        }
+        match candidates.last() {
+            Some(m) => {
+                let k = (target / height(m).max(f32::EPSILON)).max(1.0);
+                self.glyph_box(*m, ch, s * k)
+            }
+            None => self.glyph_scaled(ch, s),
+        }
+    }
+
+    /// Stacks glyph parts bottom to top to reach `target` (OpenType
+    /// GlyphAssembly): repeat extenders as few times as possible, then spread
+    /// the overlaps evenly. The result's bottom is on the baseline.
+    fn assemble(&self, assembly: &GlyphAssembly, ch: char, target: f32, s: f32) -> LBox {
+        let parts = &assembly.parts;
+        let min_overlap = assembly.min_connector_overlap * s;
+        let advance = |p: &crate::font::GlyphPart| p.full_advance * s;
+        let sum = |extender: bool| -> (f32, usize) {
+            parts
+                .iter()
+                .filter(|p| p.extender == extender)
+                .fold((0.0, 0), |(a, n), p| (a + advance(p), n + 1))
+        };
+        let (fixed, n_fixed) = sum(false);
+        let (ext, n_ext) = sum(true);
+        let mut repeats = 1;
+        if n_ext > 0 {
+            let max_height = |r: usize| {
+                let count = n_fixed + r * n_ext;
+                fixed + r as f32 * ext - count.saturating_sub(1) as f32 * min_overlap
+            };
+            while max_height(repeats) < target && repeats < 1000 {
+                repeats += 1;
+            }
+        }
+        let seq: Vec<_> = parts
+            .iter()
+            .flat_map(|p| std::iter::repeat_n(p, if p.extender { repeats } else { 1 }))
+            .collect();
+        if seq.is_empty() {
+            return LBox::default();
+        }
+
+        let total: f32 = seq.iter().map(|p| advance(p)).sum();
+        let joins = seq.len() - 1;
+        let overlap = if joins == 0 {
+            0.0
+        } else {
+            let max_overlap = seq
+                .windows(2)
+                .map(|w| w[0].end_connector.min(w[1].start_connector) * s)
+                .fold(f32::INFINITY, f32::min);
+            ((total - target) / joins as f32).clamp(min_overlap, max_overlap.max(min_overlap))
+        };
+
+        let mut out = LBox::default();
+        let mut bottom = 0.0;
+        for p in &seq {
+            let g = self.glyph_box(p.glyph, ch, s);
+            // Put the part's ink bottom at `bottom` above the baseline.
+            let lift = bottom + g.descent;
+            out.width = out.width.max(g.width);
+            out.append(g, 0.0, -lift);
+            bottom += advance(p) - overlap;
+        }
+        out.ascent = total - joins as f32 * overlap;
+        out.descent = 0.0;
         out
     }
 }
@@ -359,16 +626,27 @@ fn effective_classes(nodes: &[Node]) -> Vec<Option<AtomClass>> {
     classes
 }
 
-/// TeX inter-atom spacing in mu (1/18 em), TeXbook chapter 18.
+/// TeX inter-atom spacing in mu (1/18 em), TeXbook chapter 18, table on
+/// p. 170. Medium and thick spaces, and thin spaces next to Punct and Inner,
+/// are dropped in script styles.
 fn spacing_mu(left: AtomClass, right: AtomClass, style: Style) -> f32 {
     use AtomClass::*;
-    let tight = style.is_script();
-    match (left, right) {
-        (Ord, Op) | (Op, Ord) | (Op, Op) | (Close, Op) => 3.0,
-        (Ord | Close, Bin) | (Bin, Ord | Op | Open) if !tight => 4.0,
-        (Ord | Op | Close, Rel) | (Rel, Ord | Op | Open) if !tight => 5.0,
-        (Punct, Ord | Op | Rel | Open | Close | Punct) if !tight => 3.0,
-        _ => 0.0,
+    const THIN: f32 = 3.0;
+    const MEDIUM: f32 = 4.0;
+    const THICK: f32 = 5.0;
+    // (space, applies in script styles too)
+    let (space, always) = match (left, right) {
+        (Ord, Op) | (Op, Ord) | (Op, Op) | (Close, Op) | (Inner, Op) => (THIN, true),
+        (Ord | Op | Close | Inner, Inner) | (Inner, Ord | Open | Punct) => (THIN, false),
+        (Punct, Ord | Op | Rel | Open | Close | Punct | Inner) => (THIN, false),
+        (Ord | Close | Inner, Bin) | (Bin, Ord | Op | Open | Inner) => (MEDIUM, false),
+        (Ord | Op | Close | Inner, Rel) | (Rel, Ord | Op | Open | Inner) => (THICK, false),
+        _ => (0.0, true),
+    };
+    if always || !style.is_script() {
+        space
+    } else {
+        0.0
     }
 }
 
@@ -474,5 +752,175 @@ mod tests {
         assert!(dl.ascent > body.ascent);
         assert!(dl.descent >= body.descent);
         assert!(dl.width > body.width);
+    }
+
+    fn find(dl: &DisplayList, ch: char) -> Vec<&Glyph> {
+        glyphs(dl)
+            .into_iter()
+            .filter(|g| g.codepoint == ch)
+            .collect()
+    }
+
+    #[test]
+    fn limits_go_above_and_below_in_display_style() {
+        let dl = lay(r"\sum_{i}^{n}", Style::Display);
+        let g = glyphs(&dl);
+        let (op, sup, sub) = (g[0], g[1], g[2]);
+        assert_eq!(op.codepoint, '∑');
+        // StubFont: ∑ is 1.0 wide, 0.75 up and 0.25 down; scripts are 0.7 × 0.5 wide.
+        assert!(sup.y < op.y - 0.75, "upper limit above the operator");
+        assert!(sub.y > op.y + 0.25, "lower limit below the operator");
+        assert!((sup.x - (1.0 - 0.35) / 2.0).abs() < 1e-5, "centered");
+        assert!((sub.x - (1.0 - 0.35) / 2.0).abs() < 1e-5, "centered");
+    }
+
+    #[test]
+    fn text_style_and_nolimits_put_scripts_at_the_side() {
+        for (src, style) in [
+            (r"\sum_{i}^{n}", Style::Text),
+            (r"\sum\nolimits_{i}^{n}", Style::Display),
+            (r"\int_{a}^{b}", Style::Display),
+        ] {
+            let dl = lay(src, style);
+            let g = glyphs(&dl);
+            assert!(
+                g[1].x >= g[0].x + 0.5,
+                "{src}: superscript beside the operator"
+            );
+        }
+        let dl = lay(r"\int\limits_{a}^{b}", Style::Text);
+        let g = glyphs(&dl);
+        assert!(
+            g[1].y < g[0].y - 0.8,
+            "\\limits forces limits in text style"
+        );
+    }
+
+    #[test]
+    fn operators_are_centered_on_the_axis() {
+        let dl = lay(r"\prod", Style::Text);
+        let op = glyphs(&dl)[0];
+        // StubFont ∏: 0.75 up, 0.25 down; its center must sit on the axis (0.25).
+        let center = -op.y + (0.75 - 0.25) / 2.0;
+        assert!((center - 0.25).abs() < 1e-5);
+    }
+
+    #[test]
+    fn operator_names_are_upright_and_spaced_like_operators() {
+        let dl = lay(r"\sin x", Style::Text);
+        let g = glyphs(&dl);
+        let name: String = g[..3].iter().map(|g| g.codepoint).collect();
+        assert_eq!(name, "sin", "upright, not math italic");
+        assert!(
+            (g[3].x - (1.5 + 3.0 / 18.0)).abs() < 1e-5,
+            "thin space after Op"
+        );
+    }
+
+    #[test]
+    fn delimiters_cover_the_body_and_center_on_the_axis() {
+        let dl = lay(r"\left( \frac{a}{b} \right)", Style::Display);
+        let body = lay(r"\frac{a}{b}", Style::Display);
+        let open = find(&dl, '(')[0];
+        let close = find(&dl, ')')[0];
+        assert_eq!(open.scale, close.scale);
+        // StubFont parentheses are 1.0 tall at scale 1 and get scaled up.
+        let delta = (body.ascent - 0.25).max(body.descent + 0.25);
+        assert!(open.scale >= 2.0 * delta * 0.901 - 1e-5, "covers the body");
+        let center = -open.y + (0.75 - 0.25) / 2.0 * open.scale;
+        assert!((center - 0.25).abs() < 1e-5, "centered on the axis");
+        assert!(dl.ascent >= body.ascent && dl.descent >= body.descent);
+    }
+
+    #[test]
+    fn small_bodies_keep_normal_size_delimiters() {
+        let dl = lay(r"\left( x \right)", Style::Text);
+        assert_eq!(find(&dl, '(')[0].scale, 1.0);
+    }
+
+    #[test]
+    fn null_delimiter_is_an_empty_space() {
+        let dl = lay(r"\left. x \right)", Style::Text);
+        let g = glyphs(&dl);
+        assert!((g[0].x - 0.12).abs() < 1e-5);
+    }
+
+    #[test]
+    fn delimited_groups_are_inner_atoms() {
+        // Ord followed by Inner gets a thin space.
+        let dl = lay(r"a \left( b \right)", Style::Text);
+        assert!((find(&dl, '(')[0].x - (0.5 + 3.0 / 18.0)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn big_delimiters_have_fixed_sizes() {
+        for (cmd, height) in [("big", 1.2), ("Big", 1.8), ("bigg", 2.4), ("Bigg", 3.0)] {
+            let dl = lay(&format!(r"\{cmd}("), Style::Text);
+            // StubFont parentheses are 1.0 tall, so the scale is the height.
+            assert!((glyphs(&dl)[0].scale - height).abs() < 1e-5, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn scripts_on_a_box_follow_its_height() {
+        let boxed = lay(r"\left( \frac{a}{b} \right)", Style::Display);
+        let dl = lay(r"\left( \frac{a}{b} \right)^2", Style::Display);
+        let sup = find(&dl, '2')[0];
+        let drop_max = MathConstants::default().superscript_baseline_drop_max;
+        assert!(-sup.y >= boxed.ascent - drop_max - 1e-5);
+    }
+
+    /// StubFont plus a three-part assembly (bottom, extender, top) for every
+    /// character, each part 1.0 long with 0.3 connectors.
+    struct AssemblyFont(StubFont);
+
+    impl MathFont for AssemblyFont {
+        fn glyph(&self, ch: char) -> Option<GlyphMetrics> {
+            self.0.glyph(ch)
+        }
+
+        fn constants(&self) -> &MathConstants {
+            self.0.constants()
+        }
+
+        fn vertical_assembly(&self, ch: char) -> Option<GlyphAssembly> {
+            let part = |extender| crate::font::GlyphPart {
+                glyph: self.0.glyph(ch).unwrap(),
+                full_advance: 1.0,
+                start_connector: 0.3,
+                end_connector: 0.3,
+                extender,
+            };
+            Some(GlyphAssembly {
+                parts: vec![part(false), part(true), part(false)],
+                min_connector_overlap: 0.1,
+            })
+        }
+    }
+
+    #[test]
+    fn assembly_repeats_extenders_and_spreads_the_overlap() {
+        let font = AssemblyFont(StubFont::default());
+        let ctx = Ctx {
+            font: &font,
+            c: font.constants(),
+        };
+        // Two extenders reach at most 4 - 3 × 0.1 = 3.7 < 4.5; three reach 4.6.
+        let b = ctx.stretch('(', 4.5, 1.0);
+        assert_eq!(b.items.len(), 5);
+        // The overlap (5 - 4.5) / 4 = 0.125 lies within [0.1, 0.3], so the
+        // height is exact.
+        assert!((b.ascent + b.descent - 4.5).abs() < 1e-5);
+        let ys: Vec<f32> = b
+            .items
+            .iter()
+            .map(|i| match i {
+                Item::Glyph(g) => g.y,
+                Item::Rule(_) => unreachable!(),
+            })
+            .collect();
+        assert!(ys.windows(2).all(|w| w[1] < w[0]), "stacked bottom to top");
+        // The bottom part's ink (0.25 below its baseline) starts at the baseline.
+        assert!((ys[0] + 0.25).abs() < 1e-5);
     }
 }

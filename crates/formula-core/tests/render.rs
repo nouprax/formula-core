@@ -14,7 +14,9 @@
 
 use std::path::PathBuf;
 
-use formula_core::{DisplayList, Item, RenderOptions, Style, bundled_font, render_latex, svg};
+use formula_core::{
+    DisplayList, Item, MathFont, RenderOptions, Style, bundled_font, render_latex, svg,
+};
 
 /// Renders `latex` and checks the SVG against `tests/snapshots/<name>.svg`.
 fn check(name: &str, latex: &str, style: Style) -> DisplayList {
@@ -112,6 +114,105 @@ fn italic_overhang() {
     // Italic V draws past its advance width; the ink bounds must cover it.
     let dl = check("italic_overhang", "a + V", Style::Text);
     assert!(dl.ink_right > dl.width);
+}
+
+fn count(dl: &DisplayList, ch: char) -> usize {
+    dl.items
+        .iter()
+        .filter(|i| matches!(i, Item::Glyph(g) if g.codepoint == ch))
+        .count()
+}
+
+#[test]
+fn delimiters() {
+    // \left and \right grow with their content and are centered on the math axis.
+    check(
+        "delimiters",
+        r"\left( \frac{a}{b} \right) + \left[ \frac{1}{1+\frac{1}{x}} \right] + \left\langle a, b \right\rangle",
+        Style::Display,
+    );
+}
+
+#[test]
+fn tall_delimiters() {
+    // Taller than the font's largest parenthesis: built from a glyph assembly.
+    let dl = check(
+        "tall_delimiters",
+        r"\left( \frac{\frac{\frac{\frac{a}{b}}{c}}{d}}{e} \right.",
+        Style::Display,
+    );
+    assert!(count(&dl, '(') > 1, "assembled from several parts");
+}
+
+#[test]
+fn big_delimiters() {
+    check(
+        "big_delimiters",
+        r"\Bigg( \bigg[ \Big\{ \big( x \big) \Big\} \bigg] \Bigg)",
+        Style::Text,
+    );
+}
+
+#[test]
+fn sum_with_limits() {
+    // In display style the limits go above and below a larger operator.
+    let dl = check(
+        "sum_with_limits",
+        r"\sum_{i=1}^{n} i = \frac{n(n+1)}{2}",
+        Style::Display,
+    );
+    let sum = dl.items.iter().find_map(|i| match i {
+        Item::Glyph(g) if g.codepoint == '∑' => Some(g),
+        _ => None,
+    });
+    assert!(sum.is_some_and(|g| g.glyph_id != bundled_font().glyph('∑').unwrap().glyph_id));
+}
+
+#[test]
+fn sum_inline() {
+    // In text style the same scripts sit beside a normal-size operator.
+    check(
+        "sum_inline",
+        r"\sum_{i=1}^{n} i = \frac{n(n+1)}{2}",
+        Style::Text,
+    );
+}
+
+#[test]
+fn integral() {
+    // Integrals keep their scripts at the side, even in display style.
+    let dl = check(
+        "integral",
+        r"\int_0^\infty e^{-x^2} \, dx = \frac{\sqrt{\pi}}{2}",
+        Style::Display,
+    );
+    // The slanted integral sign puts its subscript further left than its
+    // superscript (OpenType italic correction on large operators).
+    let x_of = |ch| {
+        dl.items.iter().find_map(|i| match i {
+            Item::Glyph(g) if g.codepoint == ch => Some(g.x),
+            _ => None,
+        })
+    };
+    assert!(x_of('0').unwrap() < x_of('∞').unwrap() - 0.3);
+}
+
+#[test]
+fn limit() {
+    check(
+        "limit",
+        r"\lim_{x \to 0} \frac{\sin x}{x} = 1",
+        Style::Display,
+    );
+}
+
+#[test]
+fn operator_names() {
+    check(
+        "operator_names",
+        r"\log_2 x + \operatorname{tr} A \leq \max_{i} a_i",
+        Style::Text,
+    );
 }
 
 #[test]
