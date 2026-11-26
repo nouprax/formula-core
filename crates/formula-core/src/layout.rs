@@ -448,7 +448,9 @@ impl Ctx<'_> {
             return out;
         }
 
-        let t = thickness.unwrap_or(c.fraction_rule_thickness) * s;
+        // An explicit thickness (`\genfrac{}{}{2pt}...`) is absolute; only
+        // the font's default scales with the style.
+        let t = thickness.unwrap_or(c.fraction_rule_thickness * s);
         let axis = c.axis_height * s;
         let (mut num_shift, mut den_shift, gap_n, gap_d) = if display {
             (
@@ -596,7 +598,9 @@ impl Ctx<'_> {
         let s = self.scale(style);
         let (base, base_attach) = match body {
             Node::Symbol { ch, .. } => {
-                let b = self.glyph(*ch, style.cramp());
+                // TeX's clean_box keeps the character's italic correction in
+                // its width (rule 17); the attachment comes from the glyph.
+                let b = self.node(body, style.cramp());
                 let attach = self
                     .font
                     .glyph(*ch)
@@ -1772,6 +1776,13 @@ mod tests {
         assert_eq!(glyphs(&lay(r"\dfrac{a}{b}", Style::Text))[0].scale, 1.0);
         let dl = lay(r"\genfrac{}{}{2pt}{}{a}{b}", Style::Text);
         assert!((rule(&dl).height - 0.2).abs() < 1e-5);
+        // An explicit thickness is absolute: 2pt even in script style.
+        let dl = lay(r"\genfrac{}{}{2pt}{2}{a}{b}", Style::Text);
+        assert!((rule(&dl).height - 0.2).abs() < 1e-5);
+        // The font's default thickness does scale.
+        let dl = lay(r"\genfrac{}{}{}{2}{a}{b}", Style::Text);
+        let c = MathConstants::default();
+        assert!((rule(&dl).height - c.fraction_rule_thickness * 0.7).abs() < 1e-5);
     }
 
     #[test]

@@ -195,7 +195,23 @@ impl<'a> Parser<'a> {
         let start = self.pos;
         match self.bump() {
             None => Err(Error::parse("expected an argument", start)),
-            Some('{') => Ok(Node::Row(self.parse_row(End::Brace)?)),
+            Some('{') => {
+                let mut items = self.parse_row(End::Brace)?;
+                // As in TeX (tex.web §1186), a group holding a single Ord
+                // character is that character, so `\hat{f}` and `{x}^2`
+                // behave like `\hat f` and `x^2`. Other single atoms stay
+                // grouped, which is how `{=}` acts as an Ord.
+                if let [
+                    Node::Symbol {
+                        class: AtomClass::Ord,
+                        ..
+                    },
+                ] = items.as_slice()
+                {
+                    return Ok(items.remove(0));
+                }
+                Ok(Node::Row(items))
+            }
             Some('\\') => self.parse_command(start),
             Some(c @ ('}' | '^' | '_')) => Err(Error::parse(format!("unexpected '{c}'"), start)),
             Some(c) => {
@@ -1059,16 +1075,22 @@ mod tests {
     }
 
     #[test]
+    fn single_ord_groups_are_their_character() {
+        assert_eq!(parse(r"\hat{f}"), parse(r"\hat f"));
+        assert_eq!(parse("{x}^2"), parse("x^2"));
+        // Other single atoms stay grouped, so `{=}` is an Ord.
+        assert_eq!(row("{=}")[0], Node::Row(vec![sym('=', AtomClass::Rel)]));
+        assert!(matches!(&row("{xy}")[0], Node::Row(items) if items.len() == 2));
+    }
+
+    #[test]
     fn parses_roots_with_an_optional_degree() {
         assert!(matches!(&row(r"\sqrt x")[0], Node::Sqrt(_)));
         let Node::Root { degree, radicand } = &row(r"\sqrt[3]{x}")[0] else {
             panic!()
         };
         assert_eq!(**degree, Node::Row(vec![sym('3', AtomClass::Ord)]));
-        assert_eq!(
-            **radicand,
-            Node::Row(vec![sym('\u{1D465}', AtomClass::Ord)])
-        );
+        assert_eq!(**radicand, sym('\u{1D465}', AtomClass::Ord));
         // A `]` inside braces does not end the degree.
         let Node::Root { degree, .. } = &row(r"\sqrt[{]}]{x}")[0] else {
             panic!()

@@ -285,6 +285,13 @@ fn accents() {
 }
 
 #[test]
+fn braced_accent_uses_the_glyph_attachment() {
+    // `\hat{f}` is `\hat f`: the accent leans with the italic f.
+    let render = |src| render_latex(src, bundled_font(), &RenderOptions::default()).unwrap();
+    assert_eq!(render(r"\hat{f}"), render(r"\hat f"));
+}
+
+#[test]
 fn wide_accents() {
     // Fixed-size wide accents take the widest variant that is not wider than
     // the base (TeX rule 12), so they never overhang it on the left.
