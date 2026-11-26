@@ -1,4 +1,4 @@
-//! `math-core`: a platform-independent math formula layout engine.
+//! `formula-core`: a platform-independent math formula layout engine.
 //!
 //! Pipeline: LaTeX → [`parser`] → [`ast::Node`] → [`layout`] → [`DisplayList`].
 //!
@@ -7,8 +7,8 @@
 //! DirectWrite, Canvas2D/WebGPU) only draw it; they never measure text.
 //!
 //! ```
-//! let font = math_core::bundled_font();
-//! let dl = math_core::render_latex(r"\frac{a+b}{2}", font, &Default::default()).unwrap();
+//! let font = formula_core::bundled_font();
+//! let dl = formula_core::render_latex(r"\frac{a+b}{2}", font, &Default::default()).unwrap();
 //! assert!(dl.width > 0.0);
 //! ```
 

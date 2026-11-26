@@ -1,7 +1,7 @@
 # Display list IR (version 1)
 
-The display list is the contract between `math-core` and platform renderers.
-Rust definition: `crates/math-core/src/display.rs`. Any breaking change bumps
+The display list is the contract between `formula-core` and platform renderers.
+Rust definition: `crates/formula-core/src/display.rs`. Any breaking change bumps
 `IR_VERSION`.
 
 ## Coordinates
