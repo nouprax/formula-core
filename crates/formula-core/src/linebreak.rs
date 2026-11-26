@@ -361,12 +361,13 @@ fn break_display(ctx: &Ctx, items: &[Node], style: Style, max_width: Option<f32>
     best[0] = (0.0, 0);
     let mut ends: Vec<usize> = starts.iter().skip(1).copied().collect();
     ends.push(n);
-    for &s in &starts {
+    // `ends[k..]` are the candidates after `starts[k]`.
+    for (k, &s) in starts.iter().enumerate() {
         let (base, _) = best[s];
         if !base.is_finite() {
             continue;
         }
-        for &e in ends.iter().filter(|&&e| e > s) {
+        for &e in &ends[k..] {
             // A line cannot run past a forced break.
             if next_forced[s + 1] < e {
                 break;
