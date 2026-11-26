@@ -935,3 +935,39 @@ fn multline_scales_into_very_narrow_lines() {
         assert!(dl.ink_left >= -1e-3, "{width}: ink from {}", dl.ink_left);
     }
 }
+
+#[test]
+fn labels_inside_aligned_name_the_equation() {
+    // As in MathJax: \label (and a no-op \notag) may sit in a nested
+    // environment and apply to the enclosing equation; only \tag may not.
+    let dl = render_latex(
+        r"\begin{equation}\begin{aligned} x &= y \label{a} \notag \end{aligned}\end{equation}",
+        bundled_font(),
+        &numbered(10.0),
+    )
+    .unwrap();
+    assert_eq!(dl.tags[0].label.as_deref(), Some("a"));
+    assert_eq!(dl.tags[0].text, "(1)");
+}
+
+#[test]
+fn forward_references_in_phantoms_are_resolved() {
+    // A reference that draws nothing still sizes its formula: it is laid
+    // out again once the label is known.
+    let options = numbered(10.0);
+    let doc = render_document(
+        &[
+            (r"\hphantom{\ref{a}}x", Style::Text),
+            (r"y \tag{1} \label{a}", Style::Display),
+        ],
+        bundled_font(),
+        &options,
+    );
+    let resolved = RenderOptions {
+        style: Style::Text,
+        labels: [("a".to_string(), "1".to_string())].into(),
+        ..options
+    };
+    let expected = render_latex(r"\hphantom{\ref{a}}x", bundled_font(), &resolved).unwrap();
+    assert_eq!(doc[0].as_ref().unwrap().width, expected.width);
+}

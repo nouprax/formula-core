@@ -201,6 +201,9 @@ pub(crate) struct Ctx<'a> {
     /// `$\ref{...}$`, even of itself, so references inside it are not
     /// expanded again.
     in_reference: std::cell::Cell<bool>,
+    /// Labels referred to but not known, whether or not the reference is
+    /// drawn (it may be in a `\phantom`).
+    missing: std::cell::RefCell<std::collections::BTreeSet<String>>,
 }
 
 /// A row of a laid-out array: its baseline (down from the array's), and its
@@ -219,6 +222,7 @@ impl<'a> Ctx<'a> {
             c: font.constants(),
             labels: None,
             in_reference: std::cell::Cell::new(false),
+            missing: Default::default(),
         }
     }
 
@@ -279,6 +283,11 @@ impl<'a> Ctx<'a> {
         out
     }
 
+    /// The labels referred to so far that were not known.
+    pub(crate) fn take_missing(&self) -> std::collections::BTreeSet<String> {
+        self.missing.take()
+    }
+
     /// `\ref` / `\eqref`: the label's tag, `???` if unknown, marked as a
     /// link.
     fn reference(&self, label: &str, eq: bool, style: Ms) -> LBox {
@@ -286,6 +295,9 @@ impl<'a> Ctx<'a> {
             .labels
             .filter(|_| !self.in_reference.get())
             .and_then(|l| l.get(label));
+        if known.is_none() && !self.in_reference.get() {
+            self.missing.borrow_mut().insert(label.to_string());
+        }
         let text = match known {
             Some(tag) if eq => format!("({tag})"),
             Some(tag) => tag.clone(),

@@ -155,10 +155,15 @@ impl<'a> Parser<'a> {
             self.tag.tag = Some((text, star));
             self.tag.no_tag = false;
         } else if self.eat_command("notag") || self.eat_command("nonumber") {
-            not_allowed(self, "notag")?;
-            self.tag.no_tag = true;
+            // In a nested environment (`aligned`) it marks that environment's
+            // own, never shown, tag, so it has no effect: MathJax's notag()
+            // sets noTag on the innermost environment.
+            if self.untaggable.is_none() {
+                self.tag.no_tag = true;
+            }
         } else if self.eat_command("label") {
-            not_allowed(self, "label")?;
+            // Allowed anywhere: as in MathJax, whose label survives nested
+            // environments, it names the enclosing equation.
             let label = self.parse_text_arg()?;
             if label.is_empty() {
                 return Ok(());

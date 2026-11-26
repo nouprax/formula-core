@@ -11,7 +11,7 @@
 //! gets the tag on a line of its own, below (above for tags on the left).
 //! Tags are part of their row's height and depth.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::RenderOptions;
 use crate::ast::{EquationKind, Equations, Node, Style, TagSpec};
@@ -95,8 +95,13 @@ fn assign(eq: &Equations, mode: TagMode, counter: &mut u32) -> Vec<Option<Assign
         .collect()
 }
 
-/// Lays out a displayed formula with its equation numbers and tags.
-pub(crate) fn display(node: &Node, font: &dyn MathFont, options: &RenderOptions) -> DisplayList {
+/// Lays out a displayed formula with its equation numbers and tags, and
+/// returns the labels it refers to that are not known.
+pub(crate) fn display(
+    node: &Node,
+    font: &dyn MathFont,
+    options: &RenderOptions,
+) -> (DisplayList, BTreeSet<String>) {
     // With `tags: all`, a plain display is numbered as an equation.
     let all;
     let eq = match node {
@@ -119,7 +124,7 @@ pub(crate) fn display(node: &Node, font: &dyn MathFont, options: &RenderOptions)
                 options.max_width,
                 options.overflow,
             );
-            return list;
+            return (list, ctx.take_missing());
         }
     };
 
@@ -145,7 +150,7 @@ pub(crate) fn display(node: &Node, font: &dyn MathFont, options: &RenderOptions)
         options,
         left: options.tag_side == TagSide::Left,
     };
-    match (eq.kind, eq.body.as_slice()) {
+    let list = match (eq.kind, eq.body.as_slice()) {
         (EquationKind::Align | EquationKind::Gather, [Node::Array(array)]) => {
             layout.rows(array, tag_lists)
         }
@@ -159,7 +164,8 @@ pub(crate) fn display(node: &Node, font: &dyn MathFont, options: &RenderOptions)
             };
             layout.single(&row, tag_lists.into_iter().next().flatten())
         }
-    }
+    };
+    (list, ctx.take_missing())
 }
 
 struct Placement<'a> {

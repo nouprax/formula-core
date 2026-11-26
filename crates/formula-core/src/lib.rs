@@ -67,6 +67,15 @@ pub fn render_latex(
     font: &dyn MathFont,
     options: &RenderOptions,
 ) -> Result<DisplayList, Error> {
+    render(latex, font, options).map(|(list, _)| list)
+}
+
+/// [`render_latex`], also returning the labels referred to but not known.
+fn render(
+    latex: &str,
+    font: &dyn MathFont,
+    options: &RenderOptions,
+) -> Result<(DisplayList, std::collections::BTreeSet<String>), Error> {
     let ast = parser::parse(latex)?;
     if options.style == Style::Display {
         return Ok(equations::display(&ast, font, options));
@@ -80,7 +89,7 @@ pub fn render_latex(
         options.max_width,
         options.overflow,
     );
-    Ok(list)
+    Ok((list, ctx.take_missing()))
 }
 
 /// Renders the formulas of a document, each displayed or in-line, in order,
@@ -99,6 +108,8 @@ pub fn render_document(
     let mut counter = options.equation_counter;
     let mut counters = Vec::with_capacity(formulas.len());
     let mut results = Vec::with_capacity(formulas.len());
+    // Whether each formula referred to a label not yet defined.
+    let mut forward = Vec::with_capacity(formulas.len());
     for &(latex, style) in formulas {
         let opts = RenderOptions {
             style,
@@ -107,7 +118,9 @@ pub fn render_document(
             ..options.clone()
         };
         counters.push(counter);
-        let result = render_latex(latex, font, &opts).and_then(|list| {
+        let rendered = render(latex, font, &opts);
+        forward.push(matches!(&rendered, Ok((_, missing)) if !missing.is_empty()));
+        let result = rendered.and_then(|(list, _)| {
             let defined = equations::defined_labels(&list);
             if let Some(label) = defined.keys().find(|l| labels.contains_key(*l)) {
                 return Err(Error::DuplicateLabel(label.clone()));
@@ -121,7 +134,9 @@ pub fn render_document(
     // Forward references: lay those formulas out again, now that every
     // label is known.
     for (i, &(latex, style)) in formulas.iter().enumerate() {
-        if !matches!(&results[i], Ok(list) if list.links.iter().any(|l| !l.defined)) {
+        // Including references drawn nowhere (in a \phantom), which still
+        // size the formula.
+        if results[i].is_err() || !forward[i] {
             continue;
         }
         let opts = RenderOptions {
