@@ -59,8 +59,59 @@ pub enum Style {
     ScriptScript,
 }
 
+/// How a rule is drawn: `\hline` and `|` are solid, `\hdashline` and `:`
+/// (arydshln) dashed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineStyle {
+    Solid,
+    Dashed,
+}
+
+/// TeX's interline glue: consecutive rows are `baselineskip` apart,
+/// baseline to baseline, unless that leaves less than `lineskiplimit`
+/// between them; then they are `lineskip` apart, bottom to top. In em of
+/// the text size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Interline {
+    pub baselineskip: f32,
+    pub lineskip: f32,
+    pub lineskiplimit: f32,
+}
+
+impl Interline {
+    /// No glue: rows touch (LaTeX's arrays, whose rows have struts).
+    pub const NONE: Interline = Interline {
+        baselineskip: 0.0,
+        lineskip: 0.0,
+        lineskiplimit: 0.0,
+    };
+    /// Plain TeX's `\normalbaselines` (12pt, 1pt and 0pt at 10pt).
+    pub const NORMAL: Interline = Interline {
+        baselineskip: 1.2,
+        lineskip: 0.1,
+        lineskiplimit: 0.0,
+    };
+    /// `\normalbaselines` after `\openup\jot` (3pt more each), as in
+    /// displayed alignments.
+    pub const OPENUP: Interline = Interline {
+        baselineskip: 1.5,
+        lineskip: 0.4,
+        lineskiplimit: 0.3,
+    };
+
+    /// The distance between the baselines of a row `prev_depth` deep and
+    /// the next one, `height` high.
+    pub fn distance(&self, prev_depth: f32, height: f32) -> f32 {
+        if self.baselineskip - prev_depth - height >= self.lineskiplimit {
+            self.baselineskip
+        } else {
+            prev_depth + height + self.lineskip
+        }
+    }
+}
+
 /// A grid of cells: the body of `matrix`, `cases`, `aligned`, `array`, ...
-/// All lengths are in em at the cell style's size.
+/// Horizontal lengths are in em at the cell style's size.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Array {
     /// Cells, row by row; each cell is a [`Node::Row`].
@@ -75,13 +126,38 @@ pub struct Array {
     /// The style cells are set in, whatever style surrounds the array:
     /// display for `aligned`, text for `matrix`, script for `smallmatrix`.
     pub style: Style,
-    /// Baseline-to-baseline distance of normal rows (`\baselineskip` ×
-    /// `\arraystretch`); rows get struts of 70% / 30% of it.
-    pub row_height: f32,
-    /// Extra space between all rows (`\jot` in `aligned`).
-    pub row_gap: f32,
+    /// Least height and depth of each row (a strut), in em of the text
+    /// size: LaTeX's `\arraystretch` times 70% and 30% of `\baselineskip`.
+    pub strut: (f32, f32),
+    /// The glue between rows.
+    pub interline: Interline,
+    /// Plain TeX's `\matrix`: a `\mathstrut` row before the first row and
+    /// after the last, each followed by `\kern-\baselineskip`, so the
+    /// grid is at least as tall as a parenthesis.
+    pub mathstrut: bool,
     /// Extra space after each row, from `\\[<dimen>]`.
     pub extra_gaps: Vec<f32>,
+    /// Horizontal rules above row `i` at index `i`, and below the last row
+    /// at index `rows.len()` (`\hline`, `\hdashline`); several are
+    /// `\doublerulesep` apart. Missing entries have none.
+    pub hlines: Vec<Vec<LineStyle>>,
+    /// Vertical rules before column `j` at index `j`, and after the last
+    /// column at index `columns` (`|` and `:` in `array`).
+    pub vlines: Vec<Vec<LineStyle>>,
+    /// Where the grid's baseline is (`[t]`, `[c]`, `[b]` of `aligned`).
+    pub position: Position,
+}
+
+/// The vertical position of a grid, as amsmath's `[t]`, `[c]` and `[b]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Position {
+    /// On the first row's baseline (`\vtop`).
+    Top,
+    /// Centered on the math axis (`\vcenter`).
+    #[default]
+    Center,
+    /// On the last row's baseline (`\vbox`).
+    Bottom,
 }
 
 /// `\tag`, `\notag` and `\label` of one equation: a display, or one row of
@@ -125,6 +201,31 @@ pub struct Equations {
     pub body: Vec<Node>,
     /// One per row for `Align` and `Gather`, else exactly one.
     pub tags: Vec<TagSpec>,
+    /// How `Align` spreads its column pairs across the display width.
+    pub spacing: PairSpacing,
+    /// Tags go in the left margin whatever the options say (`\leqalignno`).
+    pub tags_left: bool,
+    /// `Multline`: lines moved by `\shoveleft` / `\shoveright`.
+    pub shoves: Vec<Option<ColumnAlign>>,
+}
+
+/// How amsmath places the column pairs of an alignment in the display
+/// width (`\measure@`, by `\xatlevel@`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PairSpacing {
+    /// Not column pairs: the grid is centered as a whole, as TeX centers
+    /// an equation beside its `\eqno` (`gather`, `eqnarray`,
+    /// `\eqalignno`).
+    #[default]
+    Natural,
+    /// Pairs side by side, centered (`alignat`).
+    Fixed,
+    /// The space left over shared equally by the margins and the gaps
+    /// between pairs, each at least `\minalignsep`: `align`, `xalignat`.
+    Spread,
+    /// Flush with both margins, the space shared by the gaps between
+    /// pairs: `flalign`, `xxalignat`.
+    Flush,
 }
 
 /// `\genfrac` and the fractions derived from it (`\dfrac`, `\binom`, ...).

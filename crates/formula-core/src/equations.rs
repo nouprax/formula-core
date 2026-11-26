@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::RenderOptions;
-use crate::ast::{EquationKind, Equations, Node, Style, TagSpec};
+use crate::ast::{Array, ColumnAlign, EquationKind, Equations, Node, PairSpacing, Style, TagSpec};
 use crate::display::{DisplayList, IR_VERSION, Tag};
 use crate::font::MathFont;
 use crate::layout::{Ctx, Ms, finish};
@@ -112,6 +112,9 @@ pub(crate) fn display(
                 numbered: false,
                 body: vec![other.clone()],
                 tags: vec![TagSpec::default()],
+                spacing: PairSpacing::Natural,
+                tags_left: false,
+                shoves: Vec::new(),
             };
             &all
         }
@@ -148,14 +151,19 @@ pub(crate) fn display(
     let layout = Placement {
         ctx: &ctx,
         options,
-        left: options.tag_side == TagSide::Left,
+        left: options.tag_side == TagSide::Left || eq.tags_left,
     };
     let list = match (eq.kind, eq.body.as_slice()) {
+        (EquationKind::Align, [Node::Array(array)])
+            if options.max_width.is_some() && eq.spacing != PairSpacing::Natural =>
+        {
+            layout.align_rows(array, eq.spacing, tag_lists)
+        }
         (EquationKind::Align | EquationKind::Gather, [Node::Array(array)]) => {
             layout.rows(array, tag_lists)
         }
         (EquationKind::Multline, [Node::Array(array)]) => {
-            layout.multline(array, tag_lists.into_iter().next().flatten())
+            layout.multline(array, &eq.shoves, tag_lists.into_iter().next().flatten())
         }
         (_, body) => {
             let row = match body {
@@ -312,12 +320,108 @@ impl Placement<'_> {
         }
     }
 
-    /// `align` and `gather`: a tag per row, on its baseline.
-    fn rows(
+    /// `align` and its relatives with a display width: the column pairs
+    /// placed as amsmath places them (see [`align_shift`]), a tag per row
+    /// at the margin, or on a line of its own if the row leaves no room.
+    fn align_rows(
         &self,
-        array: &crate::ast::Array,
+        array: &Array,
+        spacing: PairSpacing,
         tags: Vec<Option<(DisplayList, &Assigned)>>,
     ) -> DisplayList {
+        let o = self.options;
+        let z = o.max_width.unwrap_or_default();
+        let ms = Ms::new(Style::Display);
+        let (cells, widths) = self.ctx.array_cells(array);
+        let fields: Vec<Vec<f32>> = cells
+            .iter()
+            .map(|row| row.iter().map(|c| c.width).collect())
+            .collect();
+        let pairs = widths.len().div_ceil(2);
+        let total: f32 = widths.iter().sum();
+        let min_sep = if matches!(spacing, PairSpacing::Natural | PairSpacing::Fixed) {
+            0.0
+        } else {
+            MIN_ALIGN_SEP
+        };
+        // With Overflow::Scale, the content shrinks to fit at its tightest
+        // beside the widest tag. Tags are not scaled.
+        let e = tags
+            .iter()
+            .flatten()
+            .map(|(l, _)| l.width)
+            .fold(0.0, f32::max);
+        let tightest = total + pairs.saturating_sub(1) as f32 * min_sep;
+        let k = if e > 0.0 {
+            self.fit(tightest, z - e - 2.0 * MIN_TAG_SEP)
+        } else {
+            self.fit(tightest, z)
+        };
+        let tag_widths: Vec<Option<f32>> = tags
+            .iter()
+            .map(|t| t.as_ref().map(|(l, _)| l.width / k))
+            .collect();
+        let placed = align_shift(spacing, z / k, &widths, &fields, &tag_widths, self.left);
+
+        let mut spaced = array.clone();
+        spaced.column_gaps = (0..widths.len().saturating_sub(1).max(1))
+            .map(|j| if j % 2 == 0 { 0.0 } else { placed.sep })
+            .collect();
+        let (_, rows) = self.ctx.array_rows(&spaced, ms);
+        // Room between the rows for tags on lines of their own, or taller
+        // or deeper than their rows.
+        let n = rows.len();
+        spaced.extra_gaps.resize(n, 0.0);
+        let mut mins = vec![(0.0, 0.0); n];
+        let mut offsets = vec![0.0; n];
+        for (i, row) in rows.iter().enumerate() {
+            let Some((t, _)) = &tags[i] else { continue };
+            let (ta, td) = (t.ascent, t.descent);
+            let (ra, rd) = (row.ascent * k, row.descent * k);
+            if placed.own_line[i] && self.left {
+                let skip = baseline_distance(td, ra);
+                offsets[i] = -skip;
+                if i > 0 {
+                    spaced.extra_gaps[i - 1] += (skip - ra + ta) / k;
+                }
+            } else if placed.own_line[i] {
+                let skip = baseline_distance(rd, ta);
+                offsets[i] = skip;
+                spaced.extra_gaps[i] += (skip - rd + td) / k;
+            } else {
+                // Beside its row, the tag is part of it.
+                mins[i] = (ta / k, td / k);
+            }
+        }
+        let (b, rows) = self.ctx.array_rows_with(&spaced, ms, &mins);
+        let content = scale(finish(b), k);
+        let mut out = empty(z.max(content.width + placed.shift * k));
+        put(&mut out, content, placed.shift * k, 0.0);
+        for ((row, offset), tag) in rows.iter().zip(offsets).zip(tags) {
+            let Some(tag) = tag else { continue };
+            let tag_x = if self.left { 0.0 } else { z - tag.0.width };
+            put_tag(&mut out, tag, tag_x, row.baseline * k + offset);
+        }
+        out
+    }
+
+    /// Where amsmath's `\shoveleft` starts a `multline` line, `{}#1`,
+    /// relative to the margin: half the space the `{}` adds to the left
+    /// (\hskip.5\wd\@ne \hskip-.5\wdz@).
+    fn shove_left_fix(&self, line: &Node) -> f32 {
+        let ms = Ms::new(Style::Display);
+        let plain = match line {
+            Node::Row(items) => match items.split_first() {
+                Some((Node::Row(empty), rest)) if empty.is_empty() => Node::Row(rest.to_vec()),
+                _ => return 0.0,
+            },
+            _ => return 0.0,
+        };
+        (self.ctx.node(&plain, ms).width - self.ctx.node(line, ms).width) / 2.0
+    }
+
+    /// `align` and `gather`: a tag per row, on its baseline.
+    fn rows(&self, array: &Array, tags: Vec<Option<(DisplayList, &Assigned)>>) -> DisplayList {
         let o = self.options;
         let ms = Ms::new(Style::Display);
         let (b, rows) = self.ctx.array_rows(array, ms);
@@ -354,6 +458,7 @@ impl Placement<'_> {
         let n = rows.len();
         let mut spaced = array.clone();
         spaced.extra_gaps.resize(n, 0.0);
+        let mut mins = vec![(0.0, 0.0); n];
         let mut offsets = vec![0.0; n];
         for (i, row) in rows.iter().enumerate() {
             if tags[i].is_none() {
@@ -372,21 +477,18 @@ impl Placement<'_> {
                 offsets[i] = skip;
                 spaced.extra_gaps[i] += (skip - rd + td) / k;
             } else {
-                if i > 0 {
-                    spaced.extra_gaps[i - 1] += (ta - ra).max(0.0) / k;
-                }
-                if i + 1 < n {
-                    spaced.extra_gaps[i] += (td - rd).max(0.0) / k;
-                }
+                // Beside its row, the tag is part of it.
+                mins[i] = (ta / k, td / k);
             }
         }
         let moved = spaced
             .extra_gaps
             .iter()
             .zip(array.extra_gaps.iter().chain(std::iter::repeat(&0.0)))
-            .any(|(a, b)| a != b);
+            .any(|(a, b)| a != b)
+            || mins.iter().any(|m| *m != (0.0, 0.0));
         let (b, rows) = if moved {
-            self.ctx.array_rows(&spaced, ms)
+            self.ctx.array_rows_with(&spaced, ms, &mins)
         } else {
             (b, rows)
         };
@@ -409,7 +511,8 @@ impl Placement<'_> {
     /// last line (the first for tags on the left).
     fn multline(
         &self,
-        array: &crate::ast::Array,
+        array: &Array,
+        shoves: &[Option<ColumnAlign>],
         tag: Option<(DisplayList, &Assigned)>,
     ) -> DisplayList {
         let o = self.options;
@@ -468,22 +571,12 @@ impl Placement<'_> {
         if k < 1.0 {
             lines = lines.into_iter().map(|l| scale(l, k)).collect();
         }
-        // A tag taller (deeper) than its line pushes the line before (after)
-        // it away, as in `align`.
-        let (_, mut rows) = self.ctx.array_rows(array, ms);
+        // A tag beside its line is part of it, as in `align`.
+        let mut mins = vec![(0.0, 0.0); n];
         if let (Some((t, _)), false) = (&tag, own_line) {
-            let mut spaced = array.clone();
-            spaced.extra_gaps.resize(n, 0.0);
-            let push = if self.left {
-                (n > 1).then(|| (0, t.descent - rows[0].descent * k))
-            } else {
-                (n > 1).then(|| (n - 2, t.ascent - rows[n - 1].ascent * k))
-            };
-            if let Some((index, by)) = push.filter(|(_, by)| *by > 0.0) {
-                spaced.extra_gaps[index] += by / k;
-                rows = self.ctx.array_rows(&spaced, ms).1;
-            }
+            mins[tagged] = (t.ascent / k, t.descent / k);
         }
+        let (_, rows) = self.ctx.array_rows_with(array, ms, &mins);
         let need = lines
             .iter()
             .enumerate()
@@ -493,9 +586,14 @@ impl Placement<'_> {
         let mut out = empty(z);
         for (i, (line, row)) in lines.into_iter().zip(&rows).enumerate() {
             let w = line.width;
-            let x = match i {
-                0 => lead,
-                i if i == n - 1 => z - trail - w,
+            let x = match (shoves.get(i).copied().flatten(), i) {
+                // amsmath's \shoveleft sets the line as `{}#1` would be
+                // set, half the difference to the left: \hskip.5\wd\@ne
+                // \hskip-.5\wdz@.
+                (Some(ColumnAlign::Left), _) => lead + self.shove_left_fix(&array.rows[i][0]) * k,
+                (Some(ColumnAlign::Right), _) => z - trail - w,
+                (_, 0) => lead,
+                (_, i) if i == n - 1 => z - trail - w,
                 _ => (z - w) / 2.0,
             };
             put(&mut out, line, x.max(0.0), row.baseline * k);
@@ -512,6 +610,173 @@ impl Placement<'_> {
             put_tag(&mut out, tag, x, y);
         }
         out
+    }
+}
+
+/// amsmath's \mintagsep: the least space between an equation and its tag
+/// in an alignment, half a quad.
+const MIN_TAG_SEP: f32 = 0.5;
+/// amsmath's \minalignsep (10pt).
+const MIN_ALIGN_SEP: f32 = 1.0;
+
+/// Where amsmath puts an alignment in a display `z` wide.
+struct AlignShift {
+    /// Space before the first column (\eqnshift@).
+    shift: f32,
+    /// Space between column pairs (\alignsep@).
+    sep: f32,
+    /// For each row, whether its tag goes on a line of its own.
+    own_line: Vec<bool>,
+}
+
+/// amsmath's \measure@ and \calc@shift@align for a display `z` wide:
+/// `widths` are the columns' widths, `fields` the widths of each row's
+/// cells, `tags` the width of each row's tag.
+fn align_shift(
+    spacing: PairSpacing,
+    z: f32,
+    widths: &[f32],
+    fields: &[Vec<f32>],
+    tags: &[Option<f32>],
+    left: bool,
+) -> AlignShift {
+    // \maxfields@, rounded up to whole pairs; flalign with one pair is
+    // alignat (\xatlevel@ 0).
+    let max_fields = widths.len().div_ceil(2) * 2;
+    let spacing = match spacing {
+        PairSpacing::Flush if max_fields < 3 => PairSpacing::Fixed,
+        other => other,
+    };
+    let flush = spacing == PairSpacing::Flush;
+    let pairs = max_fields / 2;
+    let total: f32 = widths.iter().sum();
+    let room = z - total;
+    // \@tempcnta and \@tempcntb: the shares of the spare room, and the
+    // gaps between pairs.
+    let (min_sep, gaps, shares, mut shift, mut sep) = match spacing {
+        PairSpacing::Natural | PairSpacing::Fixed => (0.0, 0, 2, room / 2.0, 0.0),
+        PairSpacing::Spread => {
+            let shares = pairs + 1;
+            let s = room / shares as f32;
+            (MIN_ALIGN_SEP, pairs - 1, shares, s, s)
+        }
+        PairSpacing::Flush => (
+            MIN_ALIGN_SEP,
+            pairs - 1,
+            pairs - 1,
+            0.0,
+            room / (pairs - 1) as f32,
+        ),
+    };
+    if sep < min_sep {
+        sep = min_sep;
+        if shift > 0.0 {
+            shift = (room - gaps as f32 * sep) / 2.0;
+        }
+    }
+    shift = shift.max(0.0);
+
+    let mut own_line = vec![false; fields.len()];
+    for r in (0..fields.len()).rev() {
+        let Some(tag) = tags.get(r).copied().flatten() else {
+            continue;
+        };
+        let row = &fields[r];
+        let (mut shares, mut gaps) = (shares as i64, gaps as i64);
+        let divide = |d: f32, shares: i64| if shares > 0 { d / shares as f32 } else { 0.0 };
+        // The least room the tag needs: \mintagsep, twice except for flalign.
+        let extra_sep = if flush {
+            MIN_TAG_SEP
+        } else {
+            2.0 * MIN_TAG_SEP
+        };
+        if left {
+            // \x@lcalc@width: the empty space before the first field, and
+            // the gaps before it.
+            let mut indent = 0.0;
+            let mut before = 0;
+            for (k, &f) in row.iter().enumerate() {
+                if f > 0.0 {
+                    if k % 2 == 0 {
+                        indent += widths[k] - f;
+                    }
+                    before = (k as i64) / 2;
+                    break;
+                }
+                indent += widths[k];
+            }
+            shares -= before;
+            gaps -= before;
+            let width = total - indent + tag;
+            if min_sep * gaps as f32 + extra_sep + width > z {
+                own_line[r] = true;
+                continue;
+            }
+            let margin = sep * before as f32 + shift + indent;
+            if margin < 2.0 * tag {
+                let mut d = z - width - if flush { MIN_TAG_SEP } else { 0.0 };
+                d = divide(d, shares);
+                if d < min_sep {
+                    sep = min_sep;
+                    d = (z - width - gaps as f32 * sep) / 2.0;
+                } else if d < sep {
+                    sep = d;
+                }
+                if flush {
+                    d = MIN_TAG_SEP;
+                }
+                d += tag - indent - before as f32 * sep;
+                if d > shift {
+                    shift = d;
+                }
+            }
+        } else {
+            // \x@rcalc@width: the width up to the end of the last field.
+            let (mut width, mut pending) = (0.0, 0.0);
+            for (k, &f) in row.iter().enumerate() {
+                if f > 0.0 {
+                    width += pending;
+                    if k % 2 == 0 {
+                        width += widths[k];
+                        pending = 0.0;
+                    } else {
+                        width += f;
+                        pending = widths[k] - f;
+                    }
+                } else {
+                    pending += widths[k];
+                }
+            }
+            let used = (row.len().max(1) as i64 - 1) / 2;
+            if gaps > used {
+                shares -= gaps - used;
+                gaps = used;
+            }
+            let width = width + tag;
+            if min_sep * gaps as f32 + extra_sep + width > z {
+                own_line[r] = true;
+                continue;
+            }
+            if shift + width + gaps as f32 * sep + tag > z {
+                let d = divide(z - width - if flush { MIN_TAG_SEP } else { 0.0 }, shares);
+                if d < min_sep {
+                    sep = min_sep;
+                    shift = (z - width - gaps as f32 * sep) / 2.0;
+                } else {
+                    if d < shift {
+                        shift = d.max(0.0);
+                    }
+                    if d < sep {
+                        sep = d;
+                    }
+                }
+            }
+        }
+    }
+    AlignShift {
+        shift,
+        sep,
+        own_line,
     }
 }
 

@@ -2,7 +2,8 @@
 //! `MATH` constants. Produces a [`DisplayList`].
 
 use crate::ast::{
-    Array, AtomClass, ColumnAlign, EquationKind, GenFrac, Limits, Node, Operator, Style,
+    Array, AtomClass, ColumnAlign, EquationKind, GenFrac, Limits, LineStyle, Node, Operator,
+    Position, Style,
 };
 use std::collections::BTreeMap;
 
@@ -1527,16 +1528,14 @@ impl<'a> Ctx<'a> {
         self.array_rows(array, style).0
     }
 
-    /// An array, and where its rows are.
-    pub(crate) fn array_rows(&self, array: &Array, style: Ms) -> (LBox, Vec<RowExtent>) {
+    /// The cells of an array, laid out, and the width of each column.
+    pub(crate) fn array_cells(&self, array: &Array) -> (Vec<Vec<LBox>>, Vec<f32>) {
         let cell_style = Ms::new(array.style);
-        let s = self.scale(cell_style);
         let cells: Vec<Vec<LBox>> = array
             .rows
             .iter()
             .map(|row| row.iter().map(|cell| self.node(cell, cell_style)).collect())
             .collect();
-
         let columns = cells.iter().map(Vec::len).max().unwrap_or(0);
         let mut widths = vec![0.0f32; columns];
         for row in &cells {
@@ -1544,6 +1543,32 @@ impl<'a> Ctx<'a> {
                 widths[j] = widths[j].max(cell.width);
             }
         }
+        (cells, widths)
+    }
+
+    /// An array, and where its rows are.
+    ///
+    /// Rows are spaced by TeX's interline glue (or touch, with struts, as
+    /// in LaTeX's arrays), plus `\\[<dimen>]`. Rules follow LaTeX: `\hline`
+    /// adds its thickness between two rows (with no interline glue across
+    /// it, as after any rule) and spans the whole width; a `|` is centered
+    /// on its column boundary and takes no width; rules of a kind repeated
+    /// are \doublerulesep apart, center to center.
+    pub(crate) fn array_rows(&self, array: &Array, style: Ms) -> (LBox, Vec<RowExtent>) {
+        self.array_rows_with(array, style, &[])
+    }
+
+    /// An array whose row `i` is at least `mins[i]` high and deep (a tag
+    /// beside it).
+    pub(crate) fn array_rows_with(
+        &self,
+        array: &Array,
+        style: Ms,
+        mins: &[(f32, f32)],
+    ) -> (LBox, Vec<RowExtent>) {
+        let s = self.scale(Ms::new(array.style));
+        let (cells, widths) = self.array_cells(array);
+        let columns = widths.len();
         let gap = |j: usize| {
             array
                 .column_gaps
@@ -1553,36 +1578,91 @@ impl<'a> Ctx<'a> {
                 .unwrap_or(0.0)
                 * s
         };
+        let vlines = |j: usize| array.vlines.get(j).map_or(0, Vec::len);
+        // The extra width of `n` rules at one boundary.
+        let extra = |n: usize| n.saturating_sub(1) as f32 * DOUBLE_RULE_SEP;
+
+        // Columns, and the center of the first rule at each boundary.
         let mut column_x = Vec::with_capacity(columns);
-        let mut x = array.edge * s;
+        let mut rule_x = Vec::with_capacity(columns + 1);
+        rule_x.push(0.0);
+        let mut x = extra(vlines(0)) + array.edge * s;
         for (j, w) in widths.iter().enumerate() {
             if j > 0 {
-                x += gap(j - 1);
+                rule_x.push(x + gap(j - 1) / 2.0);
+                x += gap(j - 1) + extra(vlines(j));
             }
             column_x.push(x);
             x += w;
         }
-        let width = x + array.edge * s;
+        x += array.edge * s;
+        rule_x.push(x);
+        let width = x + extra(vlines(columns));
 
         // Row heights and depths, at least those of a strut.
-        let strut = (0.7 * array.row_height * s, 0.3 * array.row_height * s);
         let extents: Vec<(f32, f32)> = cells
             .iter()
-            .map(|row| {
+            .enumerate()
+            .map(|(i, row)| {
+                let least = mins.get(i).map_or(array.strut, |&(h, d)| {
+                    (h.max(array.strut.0), d.max(array.strut.1))
+                });
                 row.iter()
-                    .fold(strut, |(h, d), c| (h.max(c.ascent), d.max(c.descent)))
+                    .fold(least, |(h, d), c| (h.max(c.ascent), d.max(c.descent)))
             })
             .collect();
-        // Baselines measured down from the top of the grid.
+        let hlines = |i: usize| array.hlines.get(i).map_or(&[][..], Vec::as_slice);
+        let rules_height = |n: usize| {
+            if n == 0 { 0.0 } else { RULE_WIDTH + extra(n) }
+        };
+        // `\mathstrut` rows before and after (plain TeX's `\matrix`).
+        let strut = self.glyph('(', Ms::new(Style::Text));
+        let (strut_h, strut_d) = (strut.ascent, strut.descent);
+        let interline = &array.interline;
+
+        // Baselines and horizontal rules, measured down from the top.
         let mut baselines = Vec::with_capacity(extents.len());
+        let mut rules_y = Vec::new();
         let mut v = 0.0;
-        for (i, (h, _)) in extents.iter().enumerate() {
+        for (i, &(h, _)) in extents.iter().enumerate() {
+            let lines = hlines(i);
             if i > 0 {
-                let gap = array.row_gap + array.extra_gaps.get(i - 1).copied().unwrap_or(0.0);
-                v += extents[i - 1].1 + gap * s;
+                let (b, d) = (baselines[i - 1], extents[i - 1].1);
+                let skip = array.extra_gaps.get(i - 1).copied().unwrap_or(0.0);
+                if lines.is_empty() {
+                    v = b + interline.distance(d, h) + skip;
+                    baselines.push(v);
+                    continue;
+                }
+                v = b + d + skip;
             }
-            v += h;
-            baselines.push(v);
+            if !lines.is_empty() {
+                rules_y.push((v, lines));
+                v += rules_height(lines.len());
+                baselines.push(v + h);
+            } else if array.mathstrut {
+                // \mathstrut\crcr\noalign{\kern-\baselineskip}
+                let b = v + strut_h;
+                baselines.push(b + interline.distance(strut_d, h) - interline.baselineskip);
+            } else {
+                baselines.push(v + h);
+            }
+        }
+        let n = extents.len();
+        let mut bottom = match (n, baselines.last()) {
+            (0, _) | (_, None) => 0.0,
+            (_, Some(&b)) => {
+                let d = extents[n - 1].1;
+                if array.mathstrut && hlines(n).is_empty() {
+                    b + interline.distance(d, strut_h) + strut_d - interline.baselineskip
+                } else {
+                    b + d
+                }
+            }
+        };
+        if !hlines(n).is_empty() {
+            rules_y.push((bottom, hlines(n)));
+            bottom += rules_height(hlines(n).len());
         }
         // Negative row spacing (`\\[-2em]`) can move a row above or below
         // its neighbours, so bound the grid by every row.
@@ -1595,11 +1675,16 @@ impl<'a> Ctx<'a> {
             .iter()
             .zip(&extents)
             .map(|(b, (_, d))| b + d)
-            .fold(f32::NEG_INFINITY, f32::max)
+            .fold(bottom, f32::max)
             .max(top_edge);
         let total = bottom_edge - top_edge;
         // Distance from the grid's top edge down to the formula baseline.
-        let top = self.c.axis_height * self.scale(style) + total / 2.0;
+        let top = match array.position {
+            Position::Center => self.c.axis_height * self.scale(style) + total / 2.0,
+            Position::Top => baselines.first().map_or(0.0, |b| b - top_edge),
+            Position::Bottom => baselines.last().map_or(0.0, |b| b - top_edge),
+        };
+        let y = |v: f32| v - top_edge - top;
 
         let mut out = LBox {
             width,
@@ -1615,14 +1700,38 @@ impl<'a> Ctx<'a> {
                     ColumnAlign::Center => slack / 2.0,
                     ColumnAlign::Right => slack,
                 };
-                out.append(cell, column_x[j] + dx, baselines[i] - top_edge - top);
+                out.append(cell, column_x[j] + dx, y(baselines[i]));
+            }
+        }
+        for (v, lines) in rules_y {
+            for (k, line) in lines.iter().enumerate() {
+                let top = y(v) + k as f32 * DOUBLE_RULE_SEP;
+                dashes(&mut out, *line, 0.0, width, |out, from, len| {
+                    out.append(rule(from, top, len, RULE_WIDTH), 0.0, 0.0);
+                });
+            }
+        }
+        let (grid_top, grid_bottom) = (y(top_edge), y(bottom_edge));
+        for (j, &center) in rule_x.iter().enumerate() {
+            let lines = array.vlines.get(j).map_or(&[][..], Vec::as_slice);
+            for (k, line) in lines.iter().enumerate() {
+                let x = center + k as f32 * DOUBLE_RULE_SEP - RULE_WIDTH / 2.0;
+                dashes(
+                    &mut out,
+                    *line,
+                    grid_top,
+                    grid_bottom - grid_top,
+                    |out, from, len| {
+                        out.append(rule(x, from, RULE_WIDTH, len), 0.0, 0.0);
+                    },
+                );
             }
         }
         let rows = baselines
             .iter()
             .zip(&extents)
             .map(|(b, &(ascent, descent))| RowExtent {
-                baseline: b - top_edge - top,
+                baseline: y(*b),
                 ascent,
                 descent,
             })
@@ -1814,6 +1923,61 @@ fn assembly_plan(assembly: &GlyphAssembly, target: f32, s: f32) -> (Vec<&GlyphPa
         ((total - target) / joins as f32).clamp(min_overlap, max_overlap.max(min_overlap))
     };
     (seq, overlap)
+}
+
+/// LaTeX's \arrayrulewidth (0.4pt) and \doublerulesep (2pt).
+const RULE_WIDTH: f32 = 0.04;
+const DOUBLE_RULE_SEP: f32 = 0.2;
+/// arydshln's \dashlinedash and \dashlinegap (4pt each).
+const DASH: f32 = 0.4;
+const DASH_GAP: f32 = 0.4;
+
+/// A box holding one rule, its top-left corner at `(x, y)`.
+fn rule(x: f32, y: f32, width: f32, height: f32) -> LBox {
+    LBox {
+        ink: (x, x + width),
+        ink_v: (y, y + height),
+        items: vec![Item::Rule(Rule {
+            x,
+            y,
+            width,
+            height,
+        })],
+        ..LBox::default()
+    }
+}
+
+/// Draws a line `len` long from `start` with `draw(out, from, len)` for
+/// each piece: one for a solid line; dashes as arydshln's default drawing
+/// mode lays them out, half a dash at each end and whole dashes between,
+/// spread evenly (`\xleaders`).
+fn dashes(
+    out: &mut LBox,
+    style: LineStyle,
+    start: f32,
+    len: f32,
+    mut draw: impl FnMut(&mut LBox, f32, f32),
+) {
+    if style == LineStyle::Solid || len <= DASH {
+        draw(out, start, len);
+        return;
+    }
+    let period = DASH + DASH_GAP;
+    draw(out, start, DASH / 2.0);
+    let middle = len - DASH - DASH_GAP;
+    let n = if middle > 0.0 {
+        (middle / period).floor()
+    } else {
+        0.0
+    };
+    let spare = (middle - n * period).max(0.0) / (n + 1.0);
+    for i in 0..n as usize {
+        let i = i as f32;
+        let x =
+            start + DASH / 2.0 + DASH_GAP / 2.0 + (i + 1.0) * spare + i * period + DASH_GAP / 2.0;
+        draw(out, x, DASH);
+    }
+    draw(out, start + len - DASH / 2.0, DASH / 2.0);
 }
 
 /// TeX's `\bigopspacing5` (ξ13 of cmex10): clear space above an upper and
