@@ -2,9 +2,12 @@
 
 use std::fmt;
 
-use ttf_parser::{Face, GlyphId, OutlineBuilder, math};
+use ttf_parser::gsub::{SingleSubstitution, SubstitutionSubtable};
+use ttf_parser::{Face, GlyphId, OutlineBuilder, Tag, math};
 
-use crate::font::{GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants, MathFont, PathCmd};
+use crate::font::{
+    Corner, GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants, MathFont, PathCmd, kern_at,
+};
 
 /// The bundled font: Latin Modern Math 1.959 (GUST Font License, see
 /// `fonts/latin-modern-math/`).
@@ -174,6 +177,53 @@ impl<'a> OpenTypeMathFont<'a> {
         }
     }
 
+    /// The `ssty` substitute of `gid` for script `level` (1 or 2): the
+    /// alternate at index `level - 1` (the last one if there are fewer), or
+    /// a single substitution.
+    fn script_alternate(&self, gid: GlyphId, level: u8) -> Option<GlyphId> {
+        let gsub = self.face.tables().gsub?;
+        let feature = gsub
+            .features
+            .into_iter()
+            .find(|f| f.tag == Tag::from_bytes(b"ssty"))?;
+        for index in feature.lookup_indices {
+            let Some(lookup) = gsub.lookups.get(index) else {
+                continue;
+            };
+            for subtable in lookup.subtables.into_iter::<SubstitutionSubtable>() {
+                match subtable {
+                    SubstitutionSubtable::Alternate(a) => {
+                        if let Some(set) = a.coverage.get(gid).and_then(|i| a.alternate_sets.get(i))
+                        {
+                            let n = set.alternates.len();
+                            if n > 0 {
+                                return set.alternates.get(u16::from(level - 1).min(n - 1));
+                            }
+                        }
+                    }
+                    SubstitutionSubtable::Single(SingleSubstitution::Format1 {
+                        coverage,
+                        delta,
+                    }) => {
+                        if coverage.contains(gid) {
+                            return Some(GlyphId(gid.0.wrapping_add_signed(delta)));
+                        }
+                    }
+                    SubstitutionSubtable::Single(SingleSubstitution::Format2 {
+                        coverage,
+                        substitutes,
+                    }) => {
+                        if let Some(g) = coverage.get(gid).and_then(|i| substitutes.get(i)) {
+                            return Some(g);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        None
+    }
+
     fn construction(&self, ch: char, horizontal: bool) -> Option<math::GlyphConstruction<'_>> {
         let gid = self.face.glyph_index(ch)?;
         let variants = self.face.tables().math?.variants?;
@@ -219,6 +269,44 @@ impl<'a> OpenTypeMathFont<'a> {
 impl MathFont for OpenTypeMathFont<'_> {
     fn glyph(&self, ch: char) -> Option<GlyphMetrics> {
         self.face.glyph_index(ch).map(|gid| self.metrics(gid))
+    }
+
+    fn script_glyph(&self, ch: char, level: u8) -> Option<GlyphMetrics> {
+        let gid = self.face.glyph_index(ch)?;
+        let gid = if level == 0 {
+            gid
+        } else {
+            self.script_alternate(gid, level.min(2)).unwrap_or(gid)
+        };
+        Some(self.metrics(gid))
+    }
+
+    fn math_kern(&self, glyph_id: u16, corner: Corner, height: f32) -> f32 {
+        let info = self
+            .face
+            .tables()
+            .math
+            .and_then(|m| m.glyph_info)
+            .and_then(|gi| gi.kern_infos)
+            .and_then(|k| k.get(GlyphId(glyph_id)));
+        let Some(info) = info else { return 0.0 };
+        let kern = match corner {
+            Corner::TopRight => info.top_right,
+            Corner::TopLeft => info.top_left,
+            Corner::BottomRight => info.bottom_right,
+            Corner::BottomLeft => info.bottom_left,
+        };
+        let Some(kern) = kern else { return 0.0 };
+        let s = self.scale;
+        let heights: Vec<f32> = (0..kern.count())
+            .filter_map(|i| kern.height(i))
+            .map(|v| f32::from(v.value) * s)
+            .collect();
+        let kerns: Vec<f32> = (0..=kern.count())
+            .filter_map(|i| kern.kern(i))
+            .map(|v| f32::from(v.value) * s)
+            .collect();
+        kern_at(&heights, &kerns, height)
     }
 
     fn constants(&self) -> &MathConstants {
@@ -313,6 +401,43 @@ mod tests {
             italic_f.italic_correction > 0.0,
             "italic f has an italic correction"
         );
+    }
+
+    #[test]
+    fn script_styles_use_the_ssty_optical_sizes() {
+        // Latin Modern Math's ssty alternates are the 7 pt and 5 pt designs
+        // (TeX's cmmi7, cmmi5): wider, so they read well when scaled down.
+        let f = bundled_font();
+        let x = '\u{1D465}';
+        let [text, script, scriptscript] = [0, 1, 2].map(|l| f.script_glyph(x, l).unwrap());
+        assert_eq!(text, f.glyph(x).unwrap());
+        assert_ne!(script.glyph_id, text.glyph_id);
+        assert_ne!(scriptscript.glyph_id, script.glyph_id);
+        assert!(text.advance < script.advance && script.advance < scriptscript.advance);
+        // Levels past scriptscript keep the last alternate; glyphs without
+        // one (here `+`) are unchanged.
+        assert_eq!(f.script_glyph(x, 3), Some(scriptscript));
+        assert_eq!(f.script_glyph('+', 1), f.glyph('+'));
+    }
+
+    #[test]
+    fn math_kern_is_zero_without_a_kern_table() {
+        // Latin Modern Math has no MathKernInfo; other fonts' kerns are read
+        // the same way as its other MATH tables.
+        let f = bundled_font();
+        let v = f.glyph('\u{1D449}').unwrap();
+        assert_eq!(f.math_kern(v.glyph_id, Corner::TopRight, 0.5), 0.0);
+    }
+
+    #[test]
+    fn kern_heights_split_the_kern_values() {
+        let (heights, kerns) = ([0.2, 0.5], [-0.3, -0.2, -0.1]);
+        assert_eq!(kern_at(&heights, &kerns, 0.0), -0.3);
+        assert_eq!(kern_at(&heights, &kerns, 0.2), -0.3);
+        assert_eq!(kern_at(&heights, &kerns, 0.3), -0.2);
+        assert_eq!(kern_at(&heights, &kerns, 0.9), -0.1);
+        assert_eq!(kern_at(&[], &[0.05], 1.0), 0.05);
+        assert_eq!(kern_at(&[], &[], 1.0), 0.0);
     }
 
     #[test]

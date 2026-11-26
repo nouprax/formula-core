@@ -27,7 +27,7 @@ pub use ast::{Array, ColumnAlign, GenFrac, Limits, Operator, Style};
 pub use display::{DisplayList, FontId, Glyph, IR_VERSION, Item, Rule};
 pub use error::Error;
 pub use font::{
-    GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants, MathFont, PathCmd, StubFont,
+    Corner, GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants, MathFont, PathCmd, StubFont,
 };
 pub use linebreak::{Overflow, Segment};
 #[cfg(feature = "bundled-font")]

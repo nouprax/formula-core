@@ -75,6 +75,11 @@ Early. Working end to end:
   characters (rule 17), superscript/subscript adjustment (rule 18e),
   `\bigopspacing5` around limits, and `\displaystyle` / `\textstyle` /
   `\scriptstyle` / `\scriptscriptstyle`
+- Script sizes as in TeX: script and scriptscript styles use the font's
+  optical script designs (OpenType `ssty`, Latin Modern's equivalents of
+  cmmi7 / cmmi5), and scripts are kerned into the base's corners where the
+  font has cut-in kerns (OpenType `MathKernInfo`, applied as XeTeX does;
+  Latin Modern Math has none, so only other fonts show it)
 - Accents (`\hat`, `\bar`, `\vec`, `\dot`, `\tilde`, ...) placed at the font's
   attachment points (rule 12), wide accents (`\widehat`, `\widetilde`) and
   stretchy arrows (`\overrightarrow`, ...), `\overline` / `\underline`
@@ -96,8 +101,7 @@ Early. Working end to end:
 
 Next steps, roughly in order:
 
-1. Math kerning (`MathKernInfo`) and equation numbering (`\tag`, numbered
-   environments).
+1. Equation numbering (`\tag`, numbered environments).
 2. Font styles (`\mathrm`, `\mathbf`, `\mathbb`, `\mathcal`, ...), `\text`
    and the full LaTeX symbol set (amsmath, amssymb).
 3. Physics notation (`physics` macros, `siunitx` units).

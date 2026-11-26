@@ -186,9 +186,40 @@ pub struct GlyphAssembly {
     pub min_connector_overlap: f32,
 }
 
+/// A corner of a glyph, for cut-in kerning (OpenType `MathKernInfo`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Corner {
+    TopRight,
+    TopLeft,
+    BottomRight,
+    BottomLeft,
+}
+
+/// The kern at `height` from a `MathKern` table: `kerns[i]` applies between
+/// `heights[i - 1]` and `heights[i]`, so `kerns` has one more entry.
+pub fn kern_at(heights: &[f32], kerns: &[f32], height: f32) -> f32 {
+    let i = heights.iter().take_while(|&&h| height > h).count();
+    kerns.get(i).or(kerns.last()).copied().unwrap_or(0.0)
+}
+
 pub trait MathFont {
     /// Looks up the glyph for `ch`. `None` means the font cannot render it.
     fn glyph(&self, ch: char) -> Option<GlyphMetrics>;
+
+    /// The glyph for `ch` in a script style: `level` 1 for script, 2 for
+    /// scriptscript (OpenType `ssty`). Fonts with optical script sizes, as
+    /// TeX's cmmi7 and cmmi5, return their alternates; the default is the
+    /// text glyph.
+    fn script_glyph(&self, ch: char, _level: u8) -> Option<GlyphMetrics> {
+        self.glyph(ch)
+    }
+
+    /// How much to move a script towards glyph `glyph_id` (negative) or away
+    /// from it at `corner`, at `height` em above the baseline (OpenType
+    /// `MathKernInfo`), in em at scale 1. 0 if the font has no kern there.
+    fn math_kern(&self, _glyph_id: u16, _corner: Corner, _height: f32) -> f32 {
+        0.0
+    }
 
     fn constants(&self) -> &MathConstants;
 
