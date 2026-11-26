@@ -34,6 +34,48 @@ pub enum Limits {
     Never,
 }
 
+/// Horizontal alignment of an array column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColumnAlign {
+    Left,
+    Center,
+    Right,
+}
+
+/// The style array cells are set in, whatever style surrounds the array.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CellStyle {
+    /// `aligned`, `gathered`.
+    Display,
+    /// `matrix`, `cases`, `array`.
+    Text,
+    /// `smallmatrix`.
+    Script,
+}
+
+/// A grid of cells: the body of `matrix`, `cases`, `aligned`, `array`, ...
+/// All lengths are in em at the cell style's size.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Array {
+    /// Cells, row by row; each cell is a [`Node::Row`].
+    pub rows: Vec<Vec<Node>>,
+    /// Alignment of each column; columns beyond the list are centered.
+    pub columns: Vec<ColumnAlign>,
+    /// Space between column `j` and `j + 1` at index `j`; the last entry
+    /// repeats for further columns.
+    pub column_gaps: Vec<f32>,
+    /// Space before the first and after the last column.
+    pub edge: f32,
+    pub style: CellStyle,
+    /// Baseline-to-baseline distance of normal rows (`\baselineskip` ×
+    /// `\arraystretch`); rows get struts of 70% / 30% of it.
+    pub row_height: f32,
+    /// Extra space between all rows (`\jot` in `aligned`).
+    pub row_gap: f32,
+    /// Extra space after each row, from `\\[<dimen>]`.
+    pub extra_gaps: Vec<f32>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node {
     Symbol {
@@ -66,6 +108,10 @@ pub enum Node {
         body: Vec<Node>,
         close: Option<char>,
     },
+    /// `\middle|` inside `\left ... \right`: grows with the outer delimiters.
+    Middle(Option<char>),
+    /// An environment's grid of cells, centered on the math axis.
+    Array(Box<Array>),
     /// `\big(` and friends: a delimiter of a fixed total height, in em.
     SizedDelimiter {
         delim: Option<char>,
@@ -80,12 +126,12 @@ impl Node {
     pub fn class(&self) -> Option<AtomClass> {
         match self {
             Node::Symbol { class, .. } | Node::SizedDelimiter { class, .. } => Some(*class),
-            Node::Space(_) => None,
+            Node::Space(_) | Node::Middle(_) => None,
             Node::Scripts { base, .. } => base.class(),
             Node::Operator { .. } => Some(AtomClass::Op),
             Node::Frac { .. } | Node::Delimited { .. } => Some(AtomClass::Inner),
             // In TeX a braced group is an Ord atom, and so is a radical.
-            Node::Row(_) | Node::Sqrt(_) => Some(AtomClass::Ord),
+            Node::Row(_) | Node::Sqrt(_) | Node::Array(_) => Some(AtomClass::Ord),
         }
     }
 }

@@ -6,7 +6,7 @@
 //! `\operatorname`), spacing commands and the symbol tables in
 //! [`crate::symbols`].
 
-use crate::ast::{AtomClass, Limits, Node, Operator};
+use crate::ast::{Array, AtomClass, CellStyle, ColumnAlign, Limits, Node, Operator};
 use crate::error::Error;
 use crate::symbols;
 
@@ -25,6 +25,8 @@ enum End {
     Brace,
     /// A `\right` closing a `\left` (not consumed).
     Right,
+    /// A cell of an environment, ended by `&`, `\\` or `\end` (not consumed).
+    Cell,
 }
 
 struct Parser<'a> {
@@ -49,12 +51,14 @@ impl Parser<'_> {
         }
     }
 
-    /// Whether the input continues with the control word `\name`.
+    /// Whether the input continues with the control sequence `\name`. A
+    /// control word must not be followed by another letter.
     fn at_command(&self, name: &str) -> bool {
+        let word = name.starts_with(|c: char| c.is_ascii_alphabetic());
         let rest = &self.src[self.pos..];
         rest.strip_prefix('\\')
             .and_then(|r| r.strip_prefix(name))
-            .is_some_and(|after| !after.starts_with(|c: char| c.is_ascii_alphabetic()))
+            .is_some_and(|after| !word || !after.starts_with(|c: char| c.is_ascii_alphabetic()))
     }
 
     fn eat_command(&mut self, name: &str) -> bool {
@@ -77,7 +81,33 @@ impl Parser<'_> {
                         End::Input => Ok(items),
                         End::Brace => Err(Error::parse("unclosed group: expected '}'", at)),
                         End::Right => Err(Error::parse(r"missing \right", at)),
+                        End::Cell => Err(Error::parse(r"missing \end", at)),
                     };
+                }
+                Some('&') => {
+                    return match end {
+                        End::Cell => Ok(items),
+                        _ => Err(Error::parse("'&' outside an environment", at)),
+                    };
+                }
+                Some('\\') if self.at_command("\\") => {
+                    return match end {
+                        End::Cell => Ok(items),
+                        _ => Err(Error::parse(r"'\\' outside an environment", at)),
+                    };
+                }
+                Some('\\') if self.at_command("end") => {
+                    return match end {
+                        End::Cell => Ok(items),
+                        _ => Err(Error::parse(r"\end without a matching \begin", at)),
+                    };
+                }
+                Some('\\') if self.at_command("middle") => {
+                    if end != End::Right {
+                        return Err(Error::parse(r"\middle outside \left ... \right", at));
+                    }
+                    self.eat_command("middle");
+                    items.push(Node::Middle(self.parse_delimiter()?));
                 }
                 Some('}') if end == End::Brace => {
                     self.bump();
@@ -175,6 +205,7 @@ impl Parser<'_> {
                 Ok(Node::Frac { num, den })
             }
             "sqrt" => Ok(Node::Sqrt(Box::new(self.parse_atom()?))),
+            "begin" => self.parse_environment(),
             "left" => {
                 let open = self.parse_delimiter()?;
                 let body = self.parse_row(End::Right)?;
@@ -240,6 +271,209 @@ impl Parser<'_> {
             Some(c) => symbols::delimiter_char(c)
                 .ok_or_else(|| Error::parse(format!("'{c}' is not a delimiter"), start)),
         }
+    }
+
+    /// Parses `\begin{name} ... \end{name}` after `\begin`.
+    fn parse_environment(&mut self) -> Result<Node, Error> {
+        let name_at = self.pos;
+        let name = self.parse_text_arg()?;
+        let spec = if name == "array" {
+            let at = self.pos;
+            Some((self.parse_text_arg()?, at))
+        } else {
+            None
+        };
+
+        let mut rows: Vec<Vec<Node>> = Vec::new();
+        let mut extra_gaps = Vec::new();
+        let mut row = Vec::new();
+        loop {
+            row.push(Node::Row(self.parse_row(End::Cell)?));
+            if self.peek() == Some('&') {
+                self.bump();
+            } else if self.eat_command("\\") {
+                extra_gaps.push(self.parse_optional_dimen()?);
+                rows.push(std::mem::take(&mut row));
+            } else {
+                let at = self.pos;
+                self.eat_command("end");
+                let end_name = self.parse_text_arg()?;
+                if end_name != name {
+                    return Err(Error::parse(
+                        format!(r"\begin{{{name}}} ended by \end{{{end_name}}}"),
+                        at,
+                    ));
+                }
+                rows.push(row);
+                break;
+            }
+        }
+        // A trailing `\\` does not start a new row.
+        if rows.len() > 1 && rows.last() == Some(&vec![Node::Row(Vec::new())]) {
+            rows.pop();
+        }
+        extra_gaps.resize(rows.len(), 0.0);
+        let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+
+        let array =
+            |rows, aligns: Vec<ColumnAlign>, column_gaps, edge, style, row_height, row_gap| Array {
+                rows,
+                columns: aligns,
+                column_gaps,
+                edge,
+                style,
+                row_height,
+                row_gap,
+                extra_gaps: extra_gaps.clone(),
+            };
+        // \baselineskip is 1.2 em; matrices use \arraycolsep = 5pt on each side.
+        let matrix = |rows| array(rows, vec![], vec![1.0], 0.0, CellStyle::Text, 1.2, 0.0);
+        let (open, close, body) = match name.as_str() {
+            "matrix" => (None, None, matrix(rows)),
+            "pmatrix" => (Some('('), Some(')'), matrix(rows)),
+            "bmatrix" => (Some('['), Some(']'), matrix(rows)),
+            "Bmatrix" => (Some('{'), Some('}'), matrix(rows)),
+            "vmatrix" => (Some('|'), Some('|'), matrix(rows)),
+            "Vmatrix" => (Some('‖'), Some('‖'), matrix(rows)),
+            "smallmatrix" => (
+                None,
+                None,
+                array(rows, vec![], vec![0.5], 0.0, CellStyle::Script, 1.2, 0.0),
+            ),
+            // amsmath: \left\{ with two left-aligned columns, \quad apart,
+            // and \arraystretch 1.2.
+            "cases" => (
+                Some('{'),
+                None,
+                array(
+                    rows,
+                    vec![ColumnAlign::Left; 2],
+                    vec![1.0],
+                    0.0,
+                    CellStyle::Text,
+                    1.44,
+                    0.0,
+                ),
+            ),
+            // Alternating right/left columns; \jot = 3pt between rows. Each
+            // left-aligned cell starts with an empty Ord, so `&=` keeps the
+            // space before the relation.
+            "aligned" => {
+                let rows = rows
+                    .into_iter()
+                    .map(|row| {
+                        row.into_iter()
+                            .enumerate()
+                            .map(|(j, cell)| match cell {
+                                Node::Row(mut items) if j % 2 == 1 => {
+                                    items.insert(0, Node::Row(Vec::new()));
+                                    Node::Row(items)
+                                }
+                                other => other,
+                            })
+                            .collect()
+                    })
+                    .collect();
+                let aligns = (0..columns)
+                    .map(|j| {
+                        if j % 2 == 0 {
+                            ColumnAlign::Right
+                        } else {
+                            ColumnAlign::Left
+                        }
+                    })
+                    .collect();
+                let gaps = (0..columns.saturating_sub(1))
+                    .map(|j| if j % 2 == 0 { 0.0 } else { 1.0 })
+                    .collect();
+                (
+                    None,
+                    None,
+                    array(rows, aligns, gaps, 0.0, CellStyle::Display, 1.2, 0.3),
+                )
+            }
+            "gathered" => (
+                None,
+                None,
+                array(rows, vec![], vec![0.0], 0.0, CellStyle::Display, 1.2, 0.3),
+            ),
+            "array" => {
+                let (spec, at) = spec.unwrap_or_default();
+                let mut aligns = Vec::new();
+                for c in spec.chars() {
+                    match c {
+                        'l' => aligns.push(ColumnAlign::Left),
+                        'c' => aligns.push(ColumnAlign::Center),
+                        'r' => aligns.push(ColumnAlign::Right),
+                        '|' | ' ' => {}
+                        _ => {
+                            return Err(Error::parse(
+                                format!("unsupported array column '{c}'"),
+                                at,
+                            ));
+                        }
+                    }
+                }
+                (
+                    None,
+                    None,
+                    array(rows, aligns, vec![1.0], 0.5, CellStyle::Text, 1.2, 0.0),
+                )
+            }
+            _ => {
+                return Err(Error::parse(
+                    format!("unknown environment '{name}'"),
+                    name_at,
+                ));
+            }
+        };
+        let node = Node::Array(Box::new(body));
+        Ok(if open.is_some() || close.is_some() {
+            Node::Delimited {
+                open,
+                body: vec![node],
+                close,
+            }
+        } else {
+            node
+        })
+    }
+
+    /// Parses an optional `[<dimen>]` after `\\`, in em; 0 if absent.
+    fn parse_optional_dimen(&mut self) -> Result<f32, Error> {
+        let before = self.pos;
+        self.skip_ws();
+        if self.peek() != Some('[') {
+            self.pos = before;
+            return Ok(0.0);
+        }
+        self.bump();
+        let start = self.pos;
+        let Some(len) = self.src[start..].find(']') else {
+            return Err(Error::parse("unclosed '[': expected ']'", start));
+        };
+        let text = self.src[start..start + len].trim();
+        self.pos = start + len + 1;
+        let unit_at = text
+            .find(|c: char| c.is_ascii_alphabetic())
+            .unwrap_or(text.len());
+        let (number, unit) = text.split_at(unit_at);
+        let number: f32 = number
+            .trim()
+            .parse()
+            .map_err(|_| Error::parse(format!("invalid dimension '{text}'"), start))?;
+        // Relative to a 10pt font: 1em = 10pt.
+        let em_per_unit = match unit.trim() {
+            "em" => 1.0,
+            "ex" => 0.431,
+            "pt" => 0.1,
+            "mm" => 0.2845,
+            "cm" => 2.845,
+            "in" => 7.227,
+            "mu" => 1.0 / 18.0,
+            _ => return Err(Error::parse(format!("invalid dimension '{text}'"), start)),
+        };
+        Ok(number * em_per_unit)
     }
 
     /// Parses a `{...}` argument as plain text (no nesting), e.g. for `\operatorname`.
@@ -478,6 +712,127 @@ mod tests {
                 op: Operator::Large('∫'),
                 limits: Limits::Always
             }
+        );
+    }
+
+    fn array(node: &Node) -> &Array {
+        match node {
+            Node::Array(a) => a,
+            Node::Delimited { body, .. } => array(&body[0]),
+            other => panic!("not an array: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_environment_cells_and_rows() {
+        let items = row(r"\begin{pmatrix} a & b \\ c & d \\ \end{pmatrix}");
+        let Node::Delimited { open, close, .. } = &items[0] else {
+            panic!("{items:?}")
+        };
+        assert_eq!((*open, *close), (Some('('), Some(')')));
+        let a = array(&items[0]);
+        assert_eq!(a.rows.len(), 2, "a trailing \\\\ does not add a row");
+        assert!(a.rows.iter().all(|r| r.len() == 2));
+        assert_eq!(
+            a.rows[1][0],
+            Node::Row(vec![sym('\u{1D450}', AtomClass::Ord)])
+        );
+        assert_eq!(a.style, CellStyle::Text);
+    }
+
+    #[test]
+    fn environments_choose_delimiters_and_alignment() {
+        let delims = |src: &str| match &row(src)[0] {
+            Node::Delimited { open, close, .. } => (*open, *close),
+            _ => (None, None),
+        };
+        let x = |env: &str| format!(r"\begin{{{env}}} x \end{{{env}}}");
+        assert_eq!(delims(&x("matrix")), (None, None));
+        assert_eq!(delims(&x("bmatrix")), (Some('['), Some(']')));
+        assert_eq!(delims(&x("Bmatrix")), (Some('{'), Some('}')));
+        assert_eq!(delims(&x("vmatrix")), (Some('|'), Some('|')));
+        assert_eq!(delims(&x("Vmatrix")), (Some('‖'), Some('‖')));
+        assert_eq!(delims(&x("cases")), (Some('{'), None));
+        assert_eq!(array(&row(&x("smallmatrix"))[0]).style, CellStyle::Script);
+
+        let a = array(&row(r"\begin{array}{l|cr} a & b & c \end{array}")[0]).clone();
+        use ColumnAlign::*;
+        assert_eq!(a.columns, [Left, Center, Right]);
+        let a = array(&row(r"\begin{aligned} x &= 1 & y &= 2 \end{aligned}")[0]).clone();
+        assert_eq!(a.columns, [Right, Left, Right, Left]);
+        assert_eq!(a.column_gaps, [0.0, 1.0, 0.0]);
+        assert_eq!(a.style, CellStyle::Display);
+        // Left-aligned cells start with an empty Ord so `=` keeps its space.
+        let Node::Row(cell) = &a.rows[0][1] else {
+            panic!()
+        };
+        assert_eq!(cell[0], Node::Row(vec![]));
+        assert_eq!(cell[1], sym('=', AtomClass::Rel));
+    }
+
+    #[test]
+    fn parses_row_spacing_dimensions() {
+        let a =
+            array(&row(r"\begin{matrix} a \\[6pt] b \\[-0.5em] c \\ d \end{matrix}")[0]).clone();
+        assert_eq!(a.rows.len(), 4);
+        let expect = [0.6, -0.5, 0.0, 0.0];
+        for (got, want) in a.extra_gaps.iter().zip(expect) {
+            assert!((got - want).abs() < 1e-6, "{:?}", a.extra_gaps);
+        }
+        // `\\` followed by a bracketed cell, as in LaTeX, is read as a dimension.
+        assert_eq!(
+            parse(r"\begin{matrix} a \\ [x] \end{matrix}"),
+            Err(Error::parse("invalid dimension 'x'", 21))
+        );
+    }
+
+    #[test]
+    fn parses_middle_inside_left_right() {
+        let items = row(r"\left\{ x \middle| x > 0 \right\}");
+        let Node::Delimited { body, .. } = &items[0] else {
+            panic!()
+        };
+        assert_eq!(body[1], Node::Middle(Some('|')));
+    }
+
+    #[test]
+    fn reports_environment_errors() {
+        assert_eq!(
+            parse(r"\begin{matrix} a"),
+            Err(Error::parse(r"missing \end", 16))
+        );
+        assert_eq!(
+            parse(r"\begin{matrix} a \end{pmatrix}"),
+            Err(Error::parse(r"\begin{matrix} ended by \end{pmatrix}", 17))
+        );
+        assert_eq!(
+            parse(r"\begin{foo} a \end{foo}"),
+            Err(Error::parse("unknown environment 'foo'", 6))
+        );
+        assert_eq!(
+            parse(r"\begin{array}{lx} a \end{array}"),
+            Err(Error::parse("unsupported array column 'x'", 13))
+        );
+        assert_eq!(
+            parse("a & b"),
+            Err(Error::parse("'&' outside an environment", 2))
+        );
+        assert_eq!(
+            parse(r"a \\ b"),
+            Err(Error::parse(r"'\\' outside an environment", 2))
+        );
+        assert_eq!(
+            parse(r"a \end{matrix}"),
+            Err(Error::parse(r"\end without a matching \begin", 2))
+        );
+        assert_eq!(
+            parse(r"a \middle| b"),
+            Err(Error::parse(r"\middle outside \left ... \right", 2))
+        );
+        // `&` inside a braced group of a cell is not a cell separator.
+        assert_eq!(
+            parse(r"\begin{matrix} {a & b} \end{matrix}"),
+            Err(Error::parse("'&' outside an environment", 18))
         );
     }
 

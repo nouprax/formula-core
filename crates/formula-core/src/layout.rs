@@ -1,7 +1,7 @@
 //! TeX-style math layout (simplified TeXbook Appendix G) driven by OpenType
 //! `MATH` constants. Produces a [`DisplayList`].
 
-use crate::ast::{AtomClass, Limits, Node, Operator};
+use crate::ast::{Array, AtomClass, CellStyle, ColumnAlign, Limits, Node, Operator};
 use crate::display::{DisplayList, Glyph, IR_VERSION, Item, Rule};
 use crate::font::{GlyphAssembly, GlyphMetrics, MathConstants, MathFont};
 
@@ -133,6 +133,10 @@ impl Ctx<'_> {
             Node::Sqrt(body) => self.sqrt(body, style),
             Node::Operator { op, .. } => self.operator(op, style),
             Node::Delimited { open, body, close } => self.delimited(*open, body, *close, style),
+            // Outside \left ... \right (which lays it out itself) it has
+            // nothing to grow with.
+            Node::Middle(delim) => self.delimiter(*delim, 0.0, style),
+            Node::Array(array) => self.array(array, style),
             Node::SizedDelimiter { delim, height, .. } => {
                 self.delimiter(*delim, height * self.scale(style), style)
             }
@@ -195,8 +199,6 @@ impl Ctx<'_> {
     }
 
     fn scripts(&self, base: &Node, sup: Option<&Node>, sub: Option<&Node>, style: Style) -> LBox {
-        let c = self.c;
-        let s = self.scale(style);
         // TeX rule 18a: scripts on a box (not a single character) are placed
         // relative to the box's own height and depth. Operator names such as
         // `log` are treated like characters: with the font's
@@ -220,6 +222,21 @@ impl Ctx<'_> {
             }
         );
         let base = self.node(base, style);
+        self.attach_scripts(base, char_base, large_op, sup, sub, style)
+    }
+
+    /// Attaches scripts to an already built base box (TeX rule 18).
+    fn attach_scripts(
+        &self,
+        base: LBox,
+        char_base: bool,
+        large_op: bool,
+        sup: Option<&Node>,
+        sub: Option<&Node>,
+        style: Style,
+    ) -> LBox {
+        let c = self.c;
+        let s = self.scale(style);
         let sup = sup.map(|n| self.node(n, style.script()));
         let sub = sub.map(|n| self.node(n, style.script()));
         let (min_up, min_down) = if char_base {
@@ -480,21 +497,140 @@ impl Ctx<'_> {
         style: Style,
     ) -> LBox {
         let s = self.scale(style);
-        let inner = self.row(body, style);
+        // \middle delimiters (possibly with scripts, as in `\middle|_x`) split
+        // the body into segments laid out separately.
+        let segments: Vec<LBox> = body
+            .split(|n| middle_of(n).is_some())
+            .map(|segment| self.row(segment, style))
+            .collect();
+        let middles: Vec<_> = body.iter().filter_map(middle_of).collect();
+        let ascent = segments.iter().map(|b| b.ascent).fold(0.0, f32::max);
+        let descent = segments.iter().map(|b| b.descent).fold(0.0, f32::max);
         let axis = self.c.axis_height * s;
-        let delta = (inner.ascent - axis).max(inner.descent + axis);
+        let delta = (ascent - axis).max(descent + axis);
         // \delimiterfactor = 901, \delimitershortfall = 5pt (0.5 em).
         let target = (2.0 * delta * 0.901).max(2.0 * delta - 0.5 * s);
-        let left = self.delimiter(open, target, style);
-        let right = self.delimiter(close, target, style);
+
+        let mut pieces = vec![self.delimiter(open, target, style)];
+        let mut segments = segments.into_iter();
+        pieces.extend(segments.next());
+        for ((delim, sup, sub), segment) in middles.into_iter().zip(segments) {
+            let mut middle = self.delimiter(delim, target, style);
+            if sup.is_some() || sub.is_some() {
+                middle = self.attach_scripts(middle, false, false, sup, sub, style);
+            }
+            pieces.push(middle);
+            pieces.push(segment);
+        }
+        pieces.push(self.delimiter(close, target, style));
 
         let mut out = LBox::default();
-        for b in [left, inner, right] {
+        for b in pieces {
             out.ascent = out.ascent.max(b.ascent);
             out.descent = out.descent.max(b.descent);
             let (x, w) = (out.width, b.width);
             out.append(b, x, 0.0);
             out.width += w;
+        }
+        out
+    }
+
+    /// An environment's grid (TeX's `\halign` inside `\vcenter`): columns as
+    /// wide as their widest cell, rows at least as tall as a strut, the whole
+    /// grid centered on the axis of the surrounding style.
+    fn array(&self, array: &Array, style: Style) -> LBox {
+        let cell_style = match array.style {
+            CellStyle::Display => Style::Display,
+            CellStyle::Text => Style::Text,
+            CellStyle::Script => Style::Script,
+        };
+        let s = self.scale(cell_style);
+        let cells: Vec<Vec<LBox>> = array
+            .rows
+            .iter()
+            .map(|row| row.iter().map(|cell| self.node(cell, cell_style)).collect())
+            .collect();
+
+        let columns = cells.iter().map(Vec::len).max().unwrap_or(0);
+        let mut widths = vec![0.0f32; columns];
+        for row in &cells {
+            for (j, cell) in row.iter().enumerate() {
+                widths[j] = widths[j].max(cell.width);
+            }
+        }
+        let gap = |j: usize| {
+            array
+                .column_gaps
+                .get(j)
+                .or(array.column_gaps.last())
+                .copied()
+                .unwrap_or(0.0)
+                * s
+        };
+        let mut column_x = Vec::with_capacity(columns);
+        let mut x = array.edge * s;
+        for (j, w) in widths.iter().enumerate() {
+            if j > 0 {
+                x += gap(j - 1);
+            }
+            column_x.push(x);
+            x += w;
+        }
+        let width = x + array.edge * s;
+
+        // Row heights and depths, at least those of a strut.
+        let strut = (0.7 * array.row_height * s, 0.3 * array.row_height * s);
+        let extents: Vec<(f32, f32)> = cells
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .fold(strut, |(h, d), c| (h.max(c.ascent), d.max(c.descent)))
+            })
+            .collect();
+        // Baselines measured down from the top of the grid.
+        let mut baselines = Vec::with_capacity(extents.len());
+        let mut v = 0.0;
+        for (i, (h, _)) in extents.iter().enumerate() {
+            if i > 0 {
+                let gap = array.row_gap + array.extra_gaps.get(i - 1).copied().unwrap_or(0.0);
+                v += extents[i - 1].1 + gap * s;
+            }
+            v += h;
+            baselines.push(v);
+        }
+        // Negative row spacing (`\\[-2em]`) can move a row above or below
+        // its neighbours, so bound the grid by every row.
+        let top_edge = baselines
+            .iter()
+            .zip(&extents)
+            .map(|(b, (h, _))| b - h)
+            .fold(0.0, f32::min);
+        let bottom_edge = baselines
+            .iter()
+            .zip(&extents)
+            .map(|(b, (_, d))| b + d)
+            .fold(f32::NEG_INFINITY, f32::max)
+            .max(top_edge);
+        let total = bottom_edge - top_edge;
+        // Distance from the grid's top edge down to the formula baseline.
+        let top = self.c.axis_height * self.scale(style) + total / 2.0;
+
+        let mut out = LBox {
+            width,
+            ascent: top,
+            descent: total - top,
+            ..LBox::default()
+        };
+        for (i, row) in cells.into_iter().enumerate() {
+            for (j, cell) in row.into_iter().enumerate() {
+                let slack = widths[j] - cell.width;
+                let dx = match array.columns.get(j).copied().unwrap_or(ColumnAlign::Center) {
+                    ColumnAlign::Left => 0.0,
+                    ColumnAlign::Center => slack / 2.0,
+                    ColumnAlign::Right => slack,
+                };
+                out.append(cell, column_x[j] + dx, baselines[i] - top_edge - top);
+            }
         }
         out
     }
@@ -598,6 +734,21 @@ impl Ctx<'_> {
         out.ascent = total - joins as f32 * overlap;
         out.descent = 0.0;
         out
+    }
+}
+
+/// A `\middle` delimiter, possibly with scripts (`\middle|_x`): the
+/// delimiter and its superscript and subscript.
+type Middle<'a> = (Option<char>, Option<&'a Node>, Option<&'a Node>);
+
+fn middle_of(n: &Node) -> Option<Middle<'_>> {
+    match n {
+        Node::Middle(delim) => Some((*delim, None, None)),
+        Node::Scripts { base, sup, sub } => match base.as_ref() {
+            Node::Middle(delim) => Some((*delim, sup.as_deref(), sub.as_deref())),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -868,6 +1019,96 @@ mod tests {
         let sup = find(&dl, '2')[0];
         let drop_max = MathConstants::default().superscript_baseline_drop_max;
         assert!(-sup.y >= boxed.ascent - drop_max - 1e-5);
+    }
+
+    #[test]
+    fn array_columns_align_and_rows_stack_on_struts() {
+        let dl = lay(
+            r"\begin{array}{lcr} a & a & a \\ aa & aa & aa \end{array}",
+            Style::Text,
+        );
+        let g = glyphs(&dl);
+        // StubFont 'a' is 0.5 wide: columns are 1.0 wide, 1.0 apart, with
+        // 0.5 at each edge.
+        assert!((dl.width - 6.0).abs() < 1e-5);
+        let xs: Vec<f32> = g[..3].iter().map(|g| g.x).collect();
+        for (x, want) in xs.iter().zip([0.5, 2.75, 5.0]) {
+            assert!((x - want).abs() < 1e-5, "{xs:?}");
+        }
+        // Rows are strut-sized: 0.7 × 1.2 above and 0.3 × 1.2 below.
+        assert!((g[3].y - g[0].y - 1.2).abs() < 1e-5);
+    }
+
+    #[test]
+    fn arrays_are_centered_on_the_axis() {
+        let dl = lay(r"\begin{matrix} a \\ b \\ c \end{matrix}", Style::Text);
+        assert!(((dl.ascent - dl.descent) / 2.0 - 0.25).abs() < 1e-5);
+    }
+
+    #[test]
+    fn row_spacing_adds_extra_gaps() {
+        let dl = lay(r"\begin{matrix} a \\[1em] a \end{matrix}", Style::Text);
+        let g = glyphs(&dl);
+        assert!((g[1].y - g[0].y - 2.2).abs() < 1e-5);
+    }
+
+    #[test]
+    fn aligned_keeps_the_space_before_relations() {
+        let dl = lay(r"\begin{aligned} a &= b \end{aligned}", Style::Display);
+        let eq = find(&dl, '=')[0];
+        // Column 0 is 0.5 wide; then a thick space (5 mu) after the empty Ord.
+        assert!((eq.x - (0.5 + 5.0 / 18.0)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn middle_delimiters_match_the_outer_ones() {
+        let dl = lay(r"\left( \frac{a}{b} \middle| c \right)", Style::Display);
+        let open = find(&dl, '(')[0];
+        let mid = find(&dl, '|')[0];
+        // StubFont: '(' is 0.75 up / 0.25 down, '|' is 0.68 up / 0 down, so
+        // equal heights need different scales.
+        assert!(open.scale > 1.0);
+        assert!(
+            (open.scale * 1.0 - mid.scale * 0.68).abs() < 1e-5,
+            "same height"
+        );
+        // Both centered on the axis.
+        let center = |g: &Glyph, up: f32, down: f32| -g.y + (up - down) / 2.0 * g.scale;
+        assert!((center(open, 0.75, 0.25) - 0.25).abs() < 1e-5);
+        assert!((center(mid, 0.68, 0.0) - 0.25).abs() < 1e-5);
+        assert!(mid.x > open.x && mid.x < find(&dl, ')')[0].x);
+    }
+
+    #[test]
+    fn negative_row_spacing_keeps_every_row_inside_the_bounds() {
+        let dl = lay(r"\begin{matrix} a \\[-2em] b \end{matrix}", Style::Text);
+        let g = glyphs(&dl);
+        assert!(g[1].y < g[0].y, "the second row moved above the first");
+        for m in g {
+            // StubFont letters are 0.45 up, 0 down.
+            assert!(-m.y + 0.45 <= dl.ascent + 1e-5, "{m:?} above {}", dl.ascent);
+            assert!(m.y <= dl.descent + 1e-5, "{m:?} below {}", dl.descent);
+        }
+        assert!(
+            ((dl.ascent - dl.descent) / 2.0 - 0.25).abs() < 1e-5,
+            "centered"
+        );
+    }
+
+    #[test]
+    fn middle_with_scripts_still_stretches() {
+        let dl = lay(r"\left( \frac{a}{b} \middle|_x c \right)", Style::Display);
+        let open = find(&dl, '(')[0];
+        let mid = find(&dl, '|')[0];
+        assert!(
+            (open.scale * 1.0 - mid.scale * 0.68).abs() < 1e-5,
+            "same height"
+        );
+        let x = find(&dl, '\u{1D465}')[0];
+        assert!(
+            x.x > mid.x && x.y > 0.0,
+            "subscript after and below the bar"
+        );
     }
 
     /// StubFont plus a three-part assembly (bottom, extender, top) for every

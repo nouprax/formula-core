@@ -216,6 +216,63 @@ fn operator_names() {
 }
 
 #[test]
+fn matrices() {
+    check(
+        "matrices",
+        r"\begin{pmatrix} a & b \\ c & d \end{pmatrix} \begin{bmatrix} 1 & 0 & 0 \\ 0 & 1 & 0 \\ 0 & 0 & 1 \end{bmatrix} = \begin{vmatrix} a & b \\ c & d \end{vmatrix}",
+        Style::Display,
+    );
+}
+
+#[test]
+fn small_matrix() {
+    check(
+        "small_matrix",
+        r"A = \left( \begin{smallmatrix} a & b \\ c & d \end{smallmatrix} \right)",
+        Style::Text,
+    );
+}
+
+#[test]
+fn cases() {
+    check(
+        "cases",
+        r"|x| = \begin{cases} x & x \geq 0 \\ -x & x < 0 \end{cases}",
+        Style::Display,
+    );
+}
+
+#[test]
+fn aligned() {
+    // Relations line up across rows; `&=` keeps the space before `=`.
+    check(
+        "aligned",
+        r"\begin{aligned} (a+b)^2 &= a^2 + 2ab + b^2 \\ &\leq 2(a^2 + b^2) \end{aligned}",
+        Style::Display,
+    );
+}
+
+#[test]
+fn array() {
+    check(
+        "array",
+        r"\begin{array}{lcr} a & b+c & d \\[4pt] ee & f & g+h \end{array}",
+        Style::Display,
+    );
+}
+
+#[test]
+fn middle() {
+    // \middle grows with \left and \right.
+    let dl = check(
+        "middle",
+        r"\left\{ \frac{a}{b} \;\middle|\; a, b > 0 \right\}",
+        Style::Display,
+    );
+    assert_eq!(count(&dl, '|'), 1);
+}
+
+#[test]
 fn parse_error() {
     // Errors carry a byte offset into the source for highlighting.
     let err = render_latex(r"\frac{a}", bundled_font(), &RenderOptions::default()).unwrap_err();

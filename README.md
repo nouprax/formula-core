@@ -58,9 +58,12 @@ Early. Working end to end:
 
 - LaTeX: `^`, `_`, `\frac`, `\sqrt`, Greek letters, common operators and
   relations, spacing commands
-- Delimiters: `\left ... \right` (including `\left.`) stretched with the
-  font's size variants and glyph assembly, and `\big`, `\Big`, `\bigg`,
-  `\Bigg` with `l` / `r` / `m` suffixes
+- Delimiters: `\left ... \middle ... \right` (including `\left.`)
+  stretched with the font's size variants and glyph assembly, and `\big`,
+  `\Big`, `\bigg`, `\Bigg` with `l` / `r` / `m` suffixes
+- Environments: `matrix`, `pmatrix`, `bmatrix`, `Bmatrix`, `vmatrix`,
+  `Vmatrix`, `smallmatrix`, `cases`, `aligned`, `gathered` and
+  `array{lcr}`, with `\\[<dimen>]` row spacing
 - Large operators (`\sum`, `\prod`, `\int`, `\oint`, `\bigcup`, ...) with
   display-size variants, limits above and below in display style, and
   `\limits` / `\nolimits`
@@ -72,8 +75,8 @@ Early. Working end to end:
 
 Next steps, roughly in order:
 
-1. Matrices and environments (`matrix`, `pmatrix`, `cases`, `aligned`),
-   accents, `\text`, `\mathrm` and other font styles, `\middle`.
+1. Accents (`\hat`, `\vec`, `\bar`, ...), `\text`, and font styles
+   (`\mathrm`, `\mathbf`, `\mathbb`, `\mathcal`, ...).
 2. The full LaTeX symbol set (amsmath, amssymb).
 3. Physics notation (`physics` macros, `siunitx` units).
 4. Chemistry: an mhchem (`\ce{...}`) parser.
