@@ -142,7 +142,7 @@ pub(crate) fn display(
         .iter()
         .map(|t| {
             t.as_ref()
-                .map(|t| (finish(ctx.text(&t.text, Ms::new(Style::Text))), t))
+                .map(|t| (finish(ctx.text(&t.text, None, Ms::new(Style::Text))), t))
         })
         .collect();
     let layout = Placement {

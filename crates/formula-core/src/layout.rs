@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use crate::display::{DisplayList, Glyph, IR_VERSION, Item, Link, Rule};
 use crate::font::{Corner, GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants, MathFont};
 use crate::parser::TextPart;
+use crate::variants::Variant;
 
 /// A TeX style together with whether it is cramped (TeXbook p. 140).
 /// Cramped styles raise superscripts less; they apply to subscripts,
@@ -236,9 +237,10 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// Text, as in a `\tag`: upright glyphs, spaces as the font's space,
-    /// and `$...$` as in-line math.
-    pub(crate) fn text(&self, text: &str, style: Ms) -> LBox {
+    /// Text, as in `\text` or a `\tag`: upright glyphs (letters and digits
+    /// in `variant` if given), spaces as the font's space, and `$...$` as
+    /// in-line math.
+    pub(crate) fn text(&self, text: &str, variant: Option<Variant>, style: Ms) -> LBox {
         let s = self.scale(style);
         let math_style = Ms {
             level: if style.level == Style::Display {
@@ -251,10 +253,10 @@ impl<'a> Ctx<'a> {
         let mut out = LBox::default();
         for part in crate::parser::text_parts(text) {
             let b = match part {
-                TextPart::Text(t) => self.plain_text(&t, s),
+                TextPart::Text(t) => self.plain_text(&t, variant, s),
                 TextPart::Math(m) => match crate::parser::parse(m) {
                     Ok(node) => self.node(&node, math_style),
-                    Err(_) => self.plain_text(m, s),
+                    Err(_) => self.plain_text(m, None, s),
                 },
             };
             out.ascent = out.ascent.max(b.ascent);
@@ -266,13 +268,14 @@ impl<'a> Ctx<'a> {
         out
     }
 
-    fn plain_text(&self, text: &str, s: f32) -> LBox {
+    fn plain_text(&self, text: &str, variant: Option<Variant>, s: f32) -> LBox {
         let mut out = LBox::default();
         for ch in text.chars() {
             if ch.is_whitespace() {
                 out.width += self.font.glyph(' ').map_or(0.25, |m| m.advance) * s;
                 continue;
             }
+            let ch = variant.map_or(ch, |v| crate::variants::styled(ch, v));
             let b = self.glyph_scaled(ch, s);
             out.ascent = out.ascent.max(b.ascent);
             out.descent = out.descent.max(b.descent);
@@ -304,7 +307,7 @@ impl<'a> Ctx<'a> {
             None => "???".to_string(),
         };
         let outer = self.in_reference.replace(true);
-        let mut b = self.text(&text, style);
+        let mut b = self.text(&text, None, style);
         self.in_reference.set(outer);
         // Only the outermost reference is a link.
         b.links.clear();
@@ -337,7 +340,8 @@ impl<'a> Ctx<'a> {
                 b.italic = 0.0;
                 b
             }
-            Node::Text(text) => self.text(text, style),
+            Node::Text { text, variant } => self.text(text, *variant, style),
+            Node::Atom { body, .. } => self.node(body, style),
             Node::Ref { label, eq } => self.reference(label, *eq, style),
             // Laid out with their tags by `equations`; elsewhere (in-line)
             // only the body.
@@ -1127,10 +1131,26 @@ impl<'a> Ctx<'a> {
                 self.center_on_axis(&mut b, s);
                 b
             }
+            // TeX rule 13: centered on the axis, without a larger size.
+            Operator::Small(ch) => {
+                let mut b = self.glyph(*ch, style);
+                self.center_on_axis(&mut b, s);
+                b
+            }
+            // TeX rule 13: a single character is a large operator.
+            Operator::Body(body) => match body.as_ref() {
+                Node::Symbol { ch, .. } => self.operator(&Operator::Large(*ch), style),
+                other => self.node(other, style),
+            },
             Operator::Name(name) => {
                 // Upright letters, set as one unit without inter-letter spacing.
                 let mut out = LBox::default();
                 for ch in name.chars() {
+                    // `\liminf` is "lim inf" with a thin space, as `\,`.
+                    if ch == '\u{2009}' {
+                        out.width += 3.0 / 18.0 * s;
+                        continue;
+                    }
                     let b = self.glyph(ch, style);
                     out.ascent = out.ascent.max(b.ascent);
                     out.descent = out.descent.max(b.descent);

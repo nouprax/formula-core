@@ -757,6 +757,58 @@ fn references_across_a_document() {
 }
 
 #[test]
+fn math_alphabets() {
+    // \mathbb, \mathcal, ... map letters to the Mathematical Alphanumeric
+    // Symbols; as in TeX, they change letters, digits and capital Greek, and
+    // only \boldsymbol makes lowercase Greek bold.
+    let dl = check(
+        "math_alphabets",
+        r"\mathbb{R}^n \mathcal{L} \mathfrak{g} \mathbf{v} \mathsf{T} \mathtt{x} \mathrm{d}x \mathbf{\Gamma\alpha} \boldsymbol{\alpha x 2}",
+        Style::Text,
+    );
+    let chars: String = dl
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) => Some(g.codepoint),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(chars, "ℝ𝑛ℒ𝔤𝐯𝖳𝚡d𝑥𝚪𝛼𝜶𝒙𝟐");
+}
+
+#[test]
+fn text_in_math() {
+    // \text keeps its spaces and takes $...$ math; \textbf and friends.
+    check(
+        "text_in_math",
+        r"f(x) = \begin{cases} 1 & \text{if } x > 0 \text{ and $x$ is odd} \\ 0 & \textit{otherwise} \end{cases}",
+        Style::Display,
+    );
+}
+
+#[test]
+fn amssymb_relations_and_negations() {
+    // A sample of the AMS symbol set, and \not over relations.
+    check(
+        "amssymb_relations_and_negations",
+        r"a \leqslant b \lesssim c \prec d \sqsubseteq e \vDash f \twoheadrightarrow g \curvearrowright h, \quad x \not= y \not\in A \not\equiv B \nleq C \subsetneq D",
+        Style::Text,
+    );
+}
+
+#[test]
+fn operators_and_atoms() {
+    // \mathop takes \limits; \mathbin and \mathrel set their class; \dots is
+    // centered before a binary operator.
+    check(
+        "operators_and_atoms",
+        r"\mathop{\mathrm{Res}}\limits_{z=0} f \quad a \mathbin{\#} b \mathrel{\#} c \quad x_1 + \dots + x_n, \ x_1, \dots, x_n \quad \injlim_{i} A_i \iff \liminf_{n} a_n",
+        Style::Display,
+    );
+}
+
+#[test]
 fn parse_error() {
     // Errors carry a byte offset into the source for highlighting.
     let err = render_latex(r"\frac{a}", bundled_font(), &RenderOptions::default()).unwrap_err();
@@ -970,4 +1022,33 @@ fn forward_references_in_phantoms_are_resolved() {
     };
     let expected = render_latex(r"\hphantom{\ref{a}}x", bundled_font(), &resolved).unwrap();
     assert_eq!(doc[0].as_ref().unwrap().width, expected.width);
+}
+
+#[test]
+fn small_operators_keep_their_size_and_take_limits() {
+    // \smallint is an Op atom that is not large: in display style it keeps
+    // the text-size glyph that \int replaces with a display variant, and it
+    // takes \limits.
+    let display = RenderOptions {
+        style: Style::Display,
+        ..Default::default()
+    };
+    let glyph_id = |src: &str| {
+        let dl = render_latex(src, bundled_font(), &display).unwrap();
+        dl.items
+            .iter()
+            .find_map(|i| match i {
+                Item::Glyph(g) if g.codepoint == '∫' => Some(g.glyph_id),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let text_size = bundled_font().glyph('∫').unwrap().glyph_id;
+    assert_eq!(glyph_id(r"\smallint"), text_size);
+    assert_ne!(glyph_id(r"\int"), text_size);
+    let dl = render_latex(r"\smallint\limits_0^1 f", bundled_font(), &display).unwrap();
+    assert!(
+        dl.ascent > 0.8 && dl.descent > 0.3,
+        "limits above and below"
+    );
 }
