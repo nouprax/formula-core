@@ -133,13 +133,28 @@ mod tests {
 
     #[cfg(feature = "bundled-font")]
     #[test]
-    fn viewport_includes_italic_overhang() {
+    fn viewport_includes_ink_beyond_the_advance() {
+        use crate::{DisplayList, Glyph, IR_VERSION, Item, MathFont};
+        // Italic V's ink (0.769 em) extends past its advance (0.583 em).
         let font = crate::bundled_font();
-        let dl = render_latex("V", font, &RenderOptions::default()).unwrap();
-        assert!(
-            dl.ink_right > dl.width + 0.1,
-            "italic V overhangs its advance"
-        );
+        let v = font.glyph('\u{1D449}').unwrap();
+        let dl = DisplayList {
+            version: IR_VERSION,
+            width: v.advance,
+            ascent: v.ascent,
+            descent: v.descent,
+            ink_left: 0.0,
+            ink_right: v.ink_right,
+            items: vec![Item::Glyph(Glyph {
+                font: 0,
+                glyph_id: v.glyph_id,
+                codepoint: '\u{1D449}',
+                x: 0.0,
+                y: 0.0,
+                scale: 1.0,
+            })],
+        };
+        assert!(dl.ink_right > dl.width + 0.1);
         let svg = to_svg(&dl, font, 100.0);
         let width: f32 = svg
             .split("width=\"")

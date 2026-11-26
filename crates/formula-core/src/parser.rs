@@ -6,7 +6,7 @@
 //! `\operatorname`), spacing commands and the symbol tables in
 //! [`crate::symbols`].
 
-use crate::ast::{Array, AtomClass, CellStyle, ColumnAlign, Limits, Node, Operator};
+use crate::ast::{Array, AtomClass, ColumnAlign, Limits, Node, Operator, Style};
 use crate::error::Error;
 use crate::symbols;
 
@@ -102,6 +102,13 @@ impl Parser<'_> {
                         _ => Err(Error::parse(r"\end without a matching \begin", at)),
                     };
                 }
+                Some('\\') if style_command(&self.src[self.pos..]).is_some() => {
+                    // Like TeX, a style switch applies to the rest of the
+                    // group; it stays an item of this list.
+                    let (name, style) = style_command(&self.src[self.pos..]).unwrap();
+                    self.eat_command(name);
+                    items.push(Node::StyleSwitch(style));
+                }
                 Some('\\') if self.at_command("middle") => {
                     if end != End::Right {
                         return Err(Error::parse(r"\middle outside \left ... \right", at));
@@ -146,7 +153,15 @@ impl Parser<'_> {
                 Some(c @ ('^' | '_')) => {
                     self.bump();
                     let arg = Box::new(self.parse_atom()?);
-                    let base = items.pop().unwrap_or(Node::Row(Vec::new()));
+                    // Scripts right after a style switch have an empty base.
+                    let base = match items.pop() {
+                        Some(switch @ Node::StyleSwitch(_)) => {
+                            items.push(switch);
+                            Node::Row(Vec::new())
+                        }
+                        Some(node) => node,
+                        None => Node::Row(Vec::new()),
+                    };
                     let (base, mut sup, mut sub) = match base {
                         Node::Scripts { base, sup, sub } => (base, sup, sub),
                         other => (Box::new(other), None, None),
@@ -327,7 +342,7 @@ impl Parser<'_> {
                 extra_gaps: extra_gaps.clone(),
             };
         // \baselineskip is 1.2 em; matrices use \arraycolsep = 5pt on each side.
-        let matrix = |rows| array(rows, vec![], vec![1.0], 0.0, CellStyle::Text, 1.2, 0.0);
+        let matrix = |rows| array(rows, vec![], vec![1.0], 0.0, Style::Text, 1.2, 0.0);
         let (open, close, body) = match name.as_str() {
             "matrix" => (None, None, matrix(rows)),
             "pmatrix" => (Some('('), Some(')'), matrix(rows)),
@@ -338,7 +353,7 @@ impl Parser<'_> {
             "smallmatrix" => (
                 None,
                 None,
-                array(rows, vec![], vec![0.5], 0.0, CellStyle::Script, 1.2, 0.0),
+                array(rows, vec![], vec![0.5], 0.0, Style::Script, 1.2, 0.0),
             ),
             // amsmath: \left\{ with two left-aligned columns, \quad apart,
             // and \arraystretch 1.2.
@@ -350,7 +365,7 @@ impl Parser<'_> {
                     vec![ColumnAlign::Left; 2],
                     vec![1.0],
                     0.0,
-                    CellStyle::Text,
+                    Style::Text,
                     1.44,
                     0.0,
                 ),
@@ -389,13 +404,13 @@ impl Parser<'_> {
                 (
                     None,
                     None,
-                    array(rows, aligns, gaps, 0.0, CellStyle::Display, 1.2, 0.3),
+                    array(rows, aligns, gaps, 0.0, Style::Display, 1.2, 0.3),
                 )
             }
             "gathered" => (
                 None,
                 None,
-                array(rows, vec![], vec![0.0], 0.0, CellStyle::Display, 1.2, 0.3),
+                array(rows, vec![], vec![0.0], 0.0, Style::Display, 1.2, 0.3),
             ),
             "array" => {
                 let (spec, at) = spec.unwrap_or_default();
@@ -417,7 +432,7 @@ impl Parser<'_> {
                 (
                     None,
                     None,
-                    array(rows, aligns, vec![1.0], 0.5, CellStyle::Text, 1.2, 0.0),
+                    array(rows, aligns, vec![1.0], 0.5, Style::Text, 1.2, 0.0),
                 )
             }
             _ => {
@@ -491,6 +506,22 @@ impl Parser<'_> {
         }
         Err(Error::parse("unclosed group: expected '}'", self.pos))
     }
+}
+
+/// `\displaystyle` and friends at the start of `rest`.
+fn style_command(rest: &str) -> Option<(&'static str, Style)> {
+    let rest = rest.strip_prefix('\\')?;
+    [
+        ("displaystyle", Style::Display),
+        ("textstyle", Style::Text),
+        ("scriptstyle", Style::Script),
+        ("scriptscriptstyle", Style::ScriptScript),
+    ]
+    .into_iter()
+    .find(|(name, _)| {
+        rest.strip_prefix(name)
+            .is_some_and(|after| !after.starts_with(|c: char| c.is_ascii_alphabetic()))
+    })
 }
 
 /// `\big` and friends: total delimiter height in em, and the atom class the
@@ -737,7 +768,7 @@ mod tests {
             a.rows[1][0],
             Node::Row(vec![sym('\u{1D450}', AtomClass::Ord)])
         );
-        assert_eq!(a.style, CellStyle::Text);
+        assert_eq!(a.style, Style::Text);
     }
 
     #[test]
@@ -753,7 +784,7 @@ mod tests {
         assert_eq!(delims(&x("vmatrix")), (Some('|'), Some('|')));
         assert_eq!(delims(&x("Vmatrix")), (Some('‖'), Some('‖')));
         assert_eq!(delims(&x("cases")), (Some('{'), None));
-        assert_eq!(array(&row(&x("smallmatrix"))[0]).style, CellStyle::Script);
+        assert_eq!(array(&row(&x("smallmatrix"))[0]).style, Style::Script);
 
         let a = array(&row(r"\begin{array}{l|cr} a & b & c \end{array}")[0]).clone();
         use ColumnAlign::*;
@@ -761,7 +792,7 @@ mod tests {
         let a = array(&row(r"\begin{aligned} x &= 1 & y &= 2 \end{aligned}")[0]).clone();
         assert_eq!(a.columns, [Right, Left, Right, Left]);
         assert_eq!(a.column_gaps, [0.0, 1.0, 0.0]);
-        assert_eq!(a.style, CellStyle::Display);
+        assert_eq!(a.style, Style::Display);
         // Left-aligned cells start with an empty Ord so `=` keeps its space.
         let Node::Row(cell) = &a.rows[0][1] else {
             panic!()
@@ -834,6 +865,28 @@ mod tests {
             parse(r"\begin{matrix} {a & b} \end{matrix}"),
             Err(Error::parse("'&' outside an environment", 18))
         );
+    }
+
+    #[test]
+    fn style_switches_take_the_rest_of_the_group() {
+        let items = row(r"a {\scriptstyle b c} d");
+        assert_eq!(items.len(), 3);
+        assert_eq!(
+            items[1],
+            Node::Row(vec![
+                Node::StyleSwitch(Style::Script),
+                sym('\u{1D44F}', AtomClass::Ord),
+                sym('\u{1D450}', AtomClass::Ord),
+            ])
+        );
+        // Inside \left ... \right the switch stays in the delimited body.
+        let items = row(r"\left( \displaystyle x \right) y");
+        assert_eq!(items.len(), 2);
+        // Scripts right after a switch get an empty base.
+        let items = row(r"\displaystyle ^2");
+        assert_eq!(items[0], Node::StyleSwitch(Style::Display));
+        assert!(matches!(&items[1], Node::Scripts { base, .. } if **base == Node::Row(vec![])));
+        assert!(parse(r"\textstyles").is_err(), "not a style command");
     }
 
     #[test]

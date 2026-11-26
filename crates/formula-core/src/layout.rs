@@ -1,40 +1,86 @@
 //! TeX-style math layout (simplified TeXbook Appendix G) driven by OpenType
 //! `MATH` constants. Produces a [`DisplayList`].
 
-use crate::ast::{Array, AtomClass, CellStyle, ColumnAlign, Limits, Node, Operator};
+use crate::ast::{Array, AtomClass, ColumnAlign, Limits, Node, Operator, Style};
 use crate::display::{DisplayList, Glyph, IR_VERSION, Item, Rule};
 use crate::font::{GlyphAssembly, GlyphMetrics, MathConstants, MathFont};
 
-/// TeX math styles. Cramped variants are not modelled yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Style {
-    /// Display (block) math, e.g. `$$...$$`.
-    Display,
-    /// Inline math, e.g. `$...$`.
-    #[default]
-    Text,
-    Script,
-    ScriptScript,
+/// A TeX style together with whether it is cramped (TeXbook p. 140).
+/// Cramped styles raise superscripts less; they apply to subscripts,
+/// denominators, radicands and everything inside them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Ms {
+    level: Style,
+    cramped: bool,
 }
 
-impl Style {
-    fn script(self) -> Style {
-        match self {
+impl Ms {
+    fn new(level: Style) -> Ms {
+        Ms {
+            level,
+            cramped: false,
+        }
+    }
+
+    fn smaller(self) -> Style {
+        match self.level {
             Style::Display | Style::Text => Style::Script,
             Style::Script | Style::ScriptScript => Style::ScriptScript,
         }
     }
 
-    /// Style of a fraction's numerator and denominator.
-    fn fraction(self) -> Style {
-        match self {
-            Style::Display => Style::Text,
-            other => other.script(),
+    /// Superscripts and upper limits keep the crampedness.
+    fn sup(self) -> Ms {
+        Ms {
+            level: self.smaller(),
+            cramped: self.cramped,
         }
     }
 
+    /// Subscripts and lower limits are cramped.
+    fn sub(self) -> Ms {
+        Ms {
+            level: self.smaller(),
+            cramped: true,
+        }
+    }
+
+    fn fraction_level(self) -> Style {
+        match self.level {
+            Style::Display => Style::Text,
+            _ => self.smaller(),
+        }
+    }
+
+    /// Numerators keep the crampedness.
+    fn num(self) -> Ms {
+        Ms {
+            level: self.fraction_level(),
+            cramped: self.cramped,
+        }
+    }
+
+    /// Denominators are cramped.
+    fn den(self) -> Ms {
+        Ms {
+            level: self.fraction_level(),
+            cramped: true,
+        }
+    }
+
+    fn cramp(self) -> Ms {
+        Ms {
+            cramped: true,
+            ..self
+        }
+    }
+
+    fn is_display(self) -> bool {
+        self.level == Style::Display
+    }
+
     fn is_script(self) -> bool {
-        matches!(self, Style::Script | Style::ScriptScript)
+        matches!(self.level, Style::Script | Style::ScriptScript)
     }
 }
 
@@ -44,7 +90,7 @@ pub fn layout(node: &Node, font: &dyn MathFont, style: Style) -> DisplayList {
         font,
         c: font.constants(),
     };
-    let b = ctx.node(node, style);
+    let b = ctx.node(node, Ms::new(style));
     DisplayList {
         version: IR_VERSION,
         width: b.width,
@@ -98,17 +144,26 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    fn scale(&self, style: Style) -> f32 {
-        match style {
+    fn scale(&self, style: Ms) -> f32 {
+        match style.level {
             Style::Display | Style::Text => 1.0,
             Style::Script => self.c.script_percent_scale_down,
             Style::ScriptScript => self.c.script_script_percent_scale_down,
         }
     }
 
-    fn node(&self, node: &Node, style: Style) -> LBox {
+    fn node(&self, node: &Node, style: Ms) -> LBox {
         match node {
-            Node::Symbol { ch, .. } => self.glyph(*ch, style),
+            Node::Symbol { ch, .. } => {
+                // Rule 17: a character without scripts includes its italic
+                // correction in its width (scripts use it instead, rule 18).
+                let mut b = self.glyph(*ch, style);
+                b.width += b.italic;
+                b.italic = 0.0;
+                b
+            }
+            // Handled by `row`; on its own it is empty.
+            Node::StyleSwitch(_) => LBox::default(),
             Node::Space(em) => LBox {
                 width: em * self.scale(style),
                 ..LBox::default()
@@ -119,7 +174,7 @@ impl Ctx<'_> {
                     Node::Operator { limits, .. } => match limits {
                         Limits::Always => true,
                         Limits::Never => false,
-                        Limits::Display => style == Style::Display,
+                        Limits::Display => style.is_display(),
                     },
                     _ => false,
                 };
@@ -171,18 +226,29 @@ impl Ctx<'_> {
         }
     }
 
-    fn glyph(&self, ch: char, style: Style) -> LBox {
+    fn glyph(&self, ch: char, style: Ms) -> LBox {
         self.glyph_scaled(ch, self.scale(style))
     }
 
-    fn row(&self, nodes: &[Node], style: Style) -> LBox {
+    fn row(&self, nodes: &[Node], style: Ms) -> LBox {
+        self.row_with_style(nodes, style).0
+    }
+
+    /// Lays out a list, following its style switches; also returns the style
+    /// in effect at the end of the list.
+    fn row_with_style(&self, nodes: &[Node], style: Ms) -> (LBox, Ms) {
         let classes = effective_classes(nodes);
-        let mu = self.scale(style) / 18.0;
+        let mut style = style;
         let mut out = LBox::default();
         let mut prev: Option<AtomClass> = None;
         for (node, class) in nodes.iter().zip(classes) {
+            if let Node::StyleSwitch(level) = node {
+                // Not cramped, as in TeX; the spacing context carries on.
+                style = Ms::new(*level);
+                continue;
+            }
             if let (Some(l), Some(r)) = (prev, class) {
-                out.width += spacing_mu(l, r, style) * mu;
+                out.width += spacing_mu(l, r, style) * self.scale(style) / 18.0;
             }
             let b = self.node(node, style);
             out.ascent = out.ascent.max(b.ascent);
@@ -195,10 +261,10 @@ impl Ctx<'_> {
                 prev = class;
             }
         }
-        out
+        (out, style)
     }
 
-    fn scripts(&self, base: &Node, sup: Option<&Node>, sub: Option<&Node>, style: Style) -> LBox {
+    fn scripts(&self, base: &Node, sup: Option<&Node>, sub: Option<&Node>, style: Ms) -> LBox {
         // TeX rule 18a: scripts on a box (not a single character) are placed
         // relative to the box's own height and depth. Operator names such as
         // `log` are treated like characters: with the font's
@@ -221,7 +287,10 @@ impl Ctx<'_> {
                 ..
             }
         );
-        let base = self.node(base, style);
+        let base = match base {
+            Node::Symbol { ch, .. } => self.glyph(*ch, style),
+            other => self.node(other, style),
+        };
         self.attach_scripts(base, char_base, large_op, sup, sub, style)
     }
 
@@ -233,12 +302,12 @@ impl Ctx<'_> {
         large_op: bool,
         sup: Option<&Node>,
         sub: Option<&Node>,
-        style: Style,
+        style: Ms,
     ) -> LBox {
         let c = self.c;
         let s = self.scale(style);
-        let sup = sup.map(|n| self.node(n, style.script()));
-        let sub = sub.map(|n| self.node(n, style.script()));
+        let sup = sup.map(|n| self.node(n, style.sup()));
+        let sub = sub.map(|n| self.node(n, style.sub()));
         let (min_up, min_down) = if char_base {
             (0.0, 0.0)
         } else {
@@ -248,8 +317,14 @@ impl Ctx<'_> {
             )
         };
 
+        // Rule 18c: cramped styles raise superscripts less (TeX's sup3).
+        let shift_up = if style.cramped {
+            c.superscript_shift_up_cramped
+        } else {
+            c.superscript_shift_up
+        };
         let mut sup_shift = sup.as_ref().map(|b| {
-            (c.superscript_shift_up * s)
+            (shift_up * s)
                 .max(min_up)
                 .max(b.descent + c.superscript_bottom_min * s)
         });
@@ -262,10 +337,18 @@ impl Ctx<'_> {
         if let (Some(p), Some(b), Some(up), Some(down)) =
             (&sup, &sub, sup_shift.as_mut(), sub_shift.as_mut())
         {
+            // Rule 18e (tex.web §759): only when the scripts are too close,
+            // lower the subscript to the minimum gap, then raise both if the
+            // superscript bottom is too low.
             let gap = (*up - p.descent) - (b.ascent - *down);
             let min = c.sub_superscript_gap_min * s;
             if gap < min {
                 *down += min - gap;
+                let psi = c.superscript_bottom_max_with_subscript * s - (*up - p.descent);
+                if psi > 0.0 {
+                    *up += psi;
+                    *down -= psi;
+                }
             }
         }
 
@@ -299,12 +382,12 @@ impl Ctx<'_> {
         out
     }
 
-    fn frac(&self, num: &Node, den: &Node, style: Style) -> LBox {
+    fn frac(&self, num: &Node, den: &Node, style: Ms) -> LBox {
         let c = self.c;
         let s = self.scale(style);
-        let display = style == Style::Display;
-        let n = self.node(num, style.fraction());
-        let d = self.node(den, style.fraction());
+        let display = style.is_display();
+        let n = self.node(num, style.num());
+        let d = self.node(den, style.den());
 
         let t = c.fraction_rule_thickness * s;
         let axis = c.axis_height * s;
@@ -359,12 +442,13 @@ impl Ctx<'_> {
         out
     }
 
-    fn sqrt(&self, body: &Node, style: Style) -> LBox {
+    fn sqrt(&self, body: &Node, style: Ms) -> LBox {
         let c = self.c;
         let s = self.scale(style);
-        let inner = self.node(body, style);
+        // Rule 11: the radicand is set in the cramped style.
+        let inner = self.node(body, style.cramp());
         let t = c.radical_rule_thickness * s;
-        let gap = if style == Style::Display {
+        let gap = if style.is_display() {
             c.radical_display_style_vertical_gap
         } else {
             c.radical_vertical_gap
@@ -404,11 +488,11 @@ impl Ctx<'_> {
         b.raise(axis - (b.ascent - b.descent) / 2.0);
     }
 
-    fn operator(&self, op: &Operator, style: Style) -> LBox {
+    fn operator(&self, op: &Operator, style: Ms) -> LBox {
         let s = self.scale(style);
         match op {
             Operator::Large(ch) => {
-                let mut b = if style == Style::Display {
+                let mut b = if style.is_display() {
                     // Display style uses the first size variant that is at
                     // least DisplayOperatorMinHeight tall.
                     let min = self.c.display_operator_min_height * s;
@@ -444,12 +528,12 @@ impl Ctx<'_> {
     }
 
     /// Places scripts above and below an operator (TeX rule 13a).
-    fn limits(&self, base: &Node, sup: Option<&Node>, sub: Option<&Node>, style: Style) -> LBox {
+    fn limits(&self, base: &Node, sup: Option<&Node>, sub: Option<&Node>, style: Ms) -> LBox {
         let c = self.c;
         let s = self.scale(style);
         let op = self.node(base, style);
-        let sup = sup.map(|n| self.node(n, style.script()));
-        let sub = sub.map(|n| self.node(n, style.script()));
+        let sup = sup.map(|n| self.node(n, style.sup()));
+        let sub = sub.map(|n| self.node(n, style.sub()));
 
         let width = op
             .width
@@ -472,7 +556,8 @@ impl Ctx<'_> {
             let rise =
                 (c.upper_limit_gap_min * s + b.descent).max(c.upper_limit_baseline_rise_min * s);
             let baseline = op_ascent + rise;
-            out.ascent = out.ascent.max(baseline + b.ascent);
+            // Plus TeX's \bigopspacing5 of clear space above the limit.
+            out.ascent = out.ascent.max(baseline + b.ascent + BIG_OP_SPACING5 * s);
             let x = (width - b.width) / 2.0 + italic / 2.0;
             out.append(b, x, -baseline);
         }
@@ -480,7 +565,7 @@ impl Ctx<'_> {
             let drop =
                 (c.lower_limit_gap_min * s + b.ascent).max(c.lower_limit_baseline_drop_min * s);
             let baseline = op_descent + drop;
-            out.descent = out.descent.max(baseline + b.descent);
+            out.descent = out.descent.max(baseline + b.descent + BIG_OP_SPACING5 * s);
             let x = (width - b.width) / 2.0 - italic / 2.0;
             out.append(b, x, baseline);
         }
@@ -489,20 +574,22 @@ impl Ctx<'_> {
 
     /// `\left ... \right`: both delimiters cover the body, centered on the
     /// axis (TeX rule 19).
-    fn delimited(
-        &self,
-        open: Option<char>,
-        body: &[Node],
-        close: Option<char>,
-        style: Style,
-    ) -> LBox {
+    fn delimited(&self, open: Option<char>, body: &[Node], close: Option<char>, style: Ms) -> LBox {
         let s = self.scale(style);
         // \middle delimiters (possibly with scripts, as in `\middle|_x`) split
         // the body into segments laid out separately.
-        let segments: Vec<LBox> = body
-            .split(|n| middle_of(n).is_some())
-            .map(|segment| self.row(segment, style))
-            .collect();
+        // Style switches carry over from one segment to the next.
+        let mut segments = Vec::new();
+        let mut middle_styles = Vec::new();
+        let mut current = style;
+        for (i, segment) in body.split(|n| middle_of(n).is_some()).enumerate() {
+            if i > 0 {
+                middle_styles.push(current);
+            }
+            let (b, end) = self.row_with_style(segment, current);
+            segments.push(b);
+            current = end;
+        }
         let middles: Vec<_> = body.iter().filter_map(middle_of).collect();
         let ascent = segments.iter().map(|b| b.ascent).fold(0.0, f32::max);
         let descent = segments.iter().map(|b| b.descent).fold(0.0, f32::max);
@@ -514,15 +601,16 @@ impl Ctx<'_> {
         let mut pieces = vec![self.delimiter(open, target, style)];
         let mut segments = segments.into_iter();
         pieces.extend(segments.next());
-        for ((delim, sup, sub), segment) in middles.into_iter().zip(segments) {
-            let mut middle = self.delimiter(delim, target, style);
+        let middles = middles.into_iter().zip(middle_styles);
+        for (((delim, sup, sub), at), segment) in middles.zip(segments) {
+            let mut middle = self.delimiter(delim, target, at);
             if sup.is_some() || sub.is_some() {
-                middle = self.attach_scripts(middle, false, false, sup, sub, style);
+                middle = self.attach_scripts(middle, false, false, sup, sub, at);
             }
             pieces.push(middle);
             pieces.push(segment);
         }
-        pieces.push(self.delimiter(close, target, style));
+        pieces.push(self.delimiter(close, target, current));
 
         let mut out = LBox::default();
         for b in pieces {
@@ -538,12 +626,8 @@ impl Ctx<'_> {
     /// An environment's grid (TeX's `\halign` inside `\vcenter`): columns as
     /// wide as their widest cell, rows at least as tall as a strut, the whole
     /// grid centered on the axis of the surrounding style.
-    fn array(&self, array: &Array, style: Style) -> LBox {
-        let cell_style = match array.style {
-            CellStyle::Display => Style::Display,
-            CellStyle::Text => Style::Text,
-            CellStyle::Script => Style::Script,
-        };
+    fn array(&self, array: &Array, style: Ms) -> LBox {
+        let cell_style = Ms::new(array.style);
         let s = self.scale(cell_style);
         let cells: Vec<Vec<LBox>> = array
             .rows
@@ -637,7 +721,7 @@ impl Ctx<'_> {
 
     /// A delimiter at least `target` tall, centered on the axis. `None` is
     /// the null delimiter, which is empty space.
-    fn delimiter(&self, delim: Option<char>, target: f32, style: Style) -> LBox {
+    fn delimiter(&self, delim: Option<char>, target: f32, style: Ms) -> LBox {
         let s = self.scale(style);
         match delim {
             None => LBox {
@@ -752,6 +836,10 @@ fn middle_of(n: &Node) -> Option<Middle<'_>> {
     }
 }
 
+/// TeX's `\bigopspacing5` (ξ13 of cmex10): clear space above an upper and
+/// below a lower limit. OpenType MATH has no equivalent constant.
+const BIG_OP_SPACING5: f32 = 0.1;
+
 /// Applies TeX rule 5/6: a Bin atom becomes Ord when it cannot be binary
 /// (at the start, or after/before an operator, relation, open or punctuation).
 fn effective_classes(nodes: &[Node]) -> Vec<Option<AtomClass>> {
@@ -780,7 +868,7 @@ fn effective_classes(nodes: &[Node]) -> Vec<Option<AtomClass>> {
 /// TeX inter-atom spacing in mu (1/18 em), TeXbook chapter 18, table on
 /// p. 170. Medium and thick spaces, and thin spaces next to Punct and Inner,
 /// are dropped in script styles.
-fn spacing_mu(left: AtomClass, right: AtomClass, style: Style) -> f32 {
+fn spacing_mu(left: AtomClass, right: AtomClass, style: Ms) -> f32 {
     use AtomClass::*;
     const THIN: f32 = 3.0;
     const MEDIUM: f32 = 4.0;
@@ -826,8 +914,9 @@ mod tests {
         let dl = lay("a+b", Style::Text);
         let g = glyphs(&dl);
         let mu = 1.0 / 18.0;
-        assert!((g[1].x - (0.5 + 4.0 * mu)).abs() < 1e-5);
-        assert!((dl.width - (0.5 + 0.78 + 0.5 + 8.0 * mu)).abs() < 1e-5);
+        // StubFont: 'a' and 'b' are 0.5 wide plus 0.03 and 0.05 italic correction (rule 17).
+        assert!((g[1].x - (0.53 + 4.0 * mu)).abs() < 1e-5);
+        assert!((dl.width - (0.53 + 0.78 + 0.55 + 8.0 * mu)).abs() < 1e-5);
     }
 
     #[test]
@@ -885,15 +974,29 @@ mod tests {
     }
 
     #[test]
-    fn ink_bounds_cover_italic_overhang() {
-        // StubFont: italic V has advance 0.72 and italic correction 0.05.
-        let dl = lay("V", Style::Text);
-        assert!((dl.width - 0.72).abs() < 1e-5);
-        assert!((dl.ink_right - 0.77).abs() < 1e-5);
+    fn ink_bounds_cover_overhang() {
+        // StubFont: ∫ is 0.55 wide and its ink reaches 0.70 (operators do not
+        // get rule 17's italic correction).
+        let dl = lay(r"\int", Style::Text);
+        assert!((dl.width - 0.55).abs() < 1e-5);
+        assert!((dl.ink_right - 0.70).abs() < 1e-5);
         assert_eq!(dl.ink_left, 0.0);
         // Ink never shrinks the advance box.
         let dl = lay("a", Style::Text);
         assert!(dl.ink_right >= dl.width);
+    }
+
+    #[test]
+    fn rule_17_adds_italic_correction_to_bare_characters_only() {
+        // StubFont 'f' is 0.5 wide with a 0.05 italic correction.
+        let bare = lay("f", Style::Text);
+        assert!((bare.width - 0.55).abs() < 1e-5);
+        // With a superscript the correction places the script instead.
+        let dl = lay("f^2", Style::Text);
+        assert!((find(&dl, '2')[0].x - 0.55).abs() < 1e-5);
+        // With a subscript it is not added: the subscript starts at 0.5.
+        let dl = lay("f_2", Style::Text);
+        assert!((find(&dl, '2')[0].x - 0.5).abs() < 1e-5);
     }
 
     #[test]
@@ -921,8 +1024,10 @@ mod tests {
         // StubFont: ∑ is 1.0 wide, 0.75 up and 0.25 down; scripts are 0.7 × 0.5 wide.
         assert!(sup.y < op.y - 0.75, "upper limit above the operator");
         assert!(sub.y > op.y + 0.25, "lower limit below the operator");
-        assert!((sup.x - (1.0 - 0.35) / 2.0).abs() < 1e-5, "centered");
-        assert!((sub.x - (1.0 - 0.35) / 2.0).abs() < 1e-5, "centered");
+        // Script letters are 0.7 × 0.53 wide, including rule 17's italic correction.
+        let w = 0.7 * 0.53;
+        assert!((sup.x - (1.0 - w) / 2.0).abs() < 1e-5, "centered");
+        assert!((sub.x - (1.0 - w) / 2.0).abs() < 1e-5, "centered");
     }
 
     #[test]
@@ -1000,7 +1105,7 @@ mod tests {
     fn delimited_groups_are_inner_atoms() {
         // Ord followed by Inner gets a thin space.
         let dl = lay(r"a \left( b \right)", Style::Text);
-        assert!((find(&dl, '(')[0].x - (0.5 + 3.0 / 18.0)).abs() < 1e-5);
+        assert!((find(&dl, '(')[0].x - (0.53 + 3.0 / 18.0)).abs() < 1e-5);
     }
 
     #[test]
@@ -1028,11 +1133,11 @@ mod tests {
             Style::Text,
         );
         let g = glyphs(&dl);
-        // StubFont 'a' is 0.5 wide: columns are 1.0 wide, 1.0 apart, with
-        // 0.5 at each edge.
-        assert!((dl.width - 6.0).abs() < 1e-5);
+        // StubFont 'a' is 0.53 wide with its italic correction: columns are
+        // 1.06 wide, 1.0 apart, with 0.5 at each edge.
+        assert!((dl.width - 6.18).abs() < 1e-5);
         let xs: Vec<f32> = g[..3].iter().map(|g| g.x).collect();
-        for (x, want) in xs.iter().zip([0.5, 2.75, 5.0]) {
+        for (x, want) in xs.iter().zip([0.5, 2.825, 5.15]) {
             assert!((x - want).abs() < 1e-5, "{xs:?}");
         }
         // Rows are strut-sized: 0.7 × 1.2 above and 0.3 × 1.2 below.
@@ -1056,8 +1161,8 @@ mod tests {
     fn aligned_keeps_the_space_before_relations() {
         let dl = lay(r"\begin{aligned} a &= b \end{aligned}", Style::Display);
         let eq = find(&dl, '=')[0];
-        // Column 0 is 0.5 wide; then a thick space (5 mu) after the empty Ord.
-        assert!((eq.x - (0.5 + 5.0 / 18.0)).abs() < 1e-5);
+        // Column 0 is 0.53 wide; then a thick space (5 mu) after the empty Ord.
+        assert!((eq.x - (0.53 + 5.0 / 18.0)).abs() < 1e-5);
     }
 
     #[test]
@@ -1109,6 +1214,92 @@ mod tests {
             x.x > mid.x && x.y > 0.0,
             "subscript after and below the bar"
         );
+    }
+
+    #[test]
+    fn cramped_styles_raise_superscripts_less() {
+        let c = MathConstants::default();
+        let normal = lay("x^2", Style::Text);
+        assert!((find(&normal, '2')[0].y + c.superscript_shift_up).abs() < 1e-5);
+        // Radicands (rule 11) and denominators (rule 15) are cramped.
+        let root = lay(r"\sqrt{x^2}", Style::Text);
+        assert!((find(&root, '2')[0].y + c.superscript_shift_up_cramped).abs() < 1e-5);
+        let frac = lay(r"\frac{1}{x^2}", Style::Display);
+        let (x, two) = (find(&frac, '\u{1D465}')[0], find(&frac, '2')[0]);
+        assert!((two.y - x.y + c.superscript_shift_up_cramped).abs() < 1e-5);
+        // Numerators are not.
+        let frac = lay(r"\frac{x^2}{1}", Style::Display);
+        let (x, two) = (find(&frac, '\u{1D465}')[0], find(&frac, '2')[0]);
+        assert!((two.y - x.y + c.superscript_shift_up).abs() < 1e-5);
+        // Subscripts are cramped, so a superscript inside one is lower.
+        let sub = lay("x_{a^2}", Style::Text);
+        let (a, two) = (find(&sub, '\u{1D44E}')[0], find(&sub, '2')[0]);
+        assert!((two.y - a.y + c.superscript_shift_up_cramped * 0.7).abs() < 1e-5);
+    }
+
+    #[test]
+    fn rule_18e_raises_a_low_superscript_above_a_subscript() {
+        // StubFont 'g' descends 0.2 (0.14 at script size), so the superscript
+        // bottom would sit below SuperscriptBottomMaxWithSubscript.
+        let c = MathConstants::default();
+        let dl = lay("x_1^g", Style::Text);
+        let g = find(&dl, '\u{1D454}')[0];
+        let bottom = -g.y - 0.2 * 0.7;
+        assert!((bottom - c.superscript_bottom_max_with_subscript).abs() < 1e-5);
+        let one = find(&dl, '1')[0];
+        let gap = bottom - (0.65 * 0.7 - one.y);
+        assert!(gap >= c.sub_superscript_gap_min - 1e-5, "gap {gap}");
+    }
+
+    #[test]
+    fn rule_18e_leaves_well_separated_scripts_alone() {
+        // In a cramped radicand the scripts of x_i^a are already 0.221 apart
+        // (minimum 0.16), so the superscript keeps its cramped shift.
+        let c = MathConstants::default();
+        let dl = lay(r"\sqrt{x_i^a}", Style::Text);
+        let a = find(&dl, '\u{1D44E}')[0];
+        assert!(
+            (-a.y - c.superscript_shift_up_cramped).abs() < 1e-5,
+            "{}",
+            -a.y
+        );
+    }
+
+    #[test]
+    fn limits_get_big_op_spacing_outside() {
+        let dl = lay(r"\sum^{n}", Style::Display);
+        let n = find(&dl, '\u{1D45B}')[0];
+        // StubFont 'n' rises 0.45 at scale 1.
+        assert!((dl.ascent - (-n.y + 0.45 * 0.7 + 0.1)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn style_switches_keep_the_spacing_context() {
+        // A redundant switch changes nothing: `+` stays binary.
+        let plain = lay("a+b", Style::Text);
+        let switched = lay(r"a\textstyle+b", Style::Text);
+        assert_eq!(plain, switched);
+    }
+
+    #[test]
+    fn middle_after_a_style_switch_still_stretches() {
+        let plain = lay(r"\left(\frac{a}{b}\middle|c\right)", Style::Text);
+        let switched = lay(r"\left(\textstyle\frac{a}{b}\middle|c\right)", Style::Text);
+        assert_eq!(plain, switched);
+        assert!(find(&switched, '|')[0].scale > 1.0);
+        // A switch before \middle carries into the next segment.
+        let dl = lay(r"\left( a \scriptstyle b \middle| c \right)", Style::Text);
+        assert_eq!(find(&dl, '\u{1D450}')[0].scale, 0.7);
+    }
+
+    #[test]
+    fn style_switches_change_the_rest_of_the_group() {
+        let dl = lay(r"\displaystyle \sum_{i}^{n}", Style::Text);
+        let g = glyphs(&dl);
+        assert!(g[1].y < g[0].y - 0.75, "display style puts limits above");
+        let dl = lay(r"a {\scriptstyle b} c", Style::Text);
+        let scales: Vec<f32> = glyphs(&dl).iter().map(|g| g.scale).collect();
+        assert_eq!(scales, [1.0, 0.7, 1.0]);
     }
 
     /// StubFont plus a three-part assembly (bottom, extender, top) for every

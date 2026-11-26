@@ -42,15 +42,17 @@ pub enum ColumnAlign {
     Right,
 }
 
-/// The style array cells are set in, whatever style surrounds the array.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CellStyle {
-    /// `aligned`, `gathered`.
+/// TeX math styles (TeXbook chapter 17). Cramped variants are chosen by
+/// layout from the context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Style {
+    /// Display (block) math, e.g. `$$...$$`.
     Display,
-    /// `matrix`, `cases`, `array`.
+    /// Inline math, e.g. `$...$`.
+    #[default]
     Text,
-    /// `smallmatrix`.
     Script,
+    ScriptScript,
 }
 
 /// A grid of cells: the body of `matrix`, `cases`, `aligned`, `array`, ...
@@ -66,7 +68,9 @@ pub struct Array {
     pub column_gaps: Vec<f32>,
     /// Space before the first and after the last column.
     pub edge: f32,
-    pub style: CellStyle,
+    /// The style cells are set in, whatever style surrounds the array:
+    /// display for `aligned`, text for `matrix`, script for `smallmatrix`.
+    pub style: Style,
     /// Baseline-to-baseline distance of normal rows (`\baselineskip` ×
     /// `\arraystretch`); rows get struts of 70% / 30% of it.
     pub row_height: f32,
@@ -110,6 +114,10 @@ pub enum Node {
     },
     /// `\middle|` inside `\left ... \right`: grows with the outer delimiters.
     Middle(Option<char>),
+    /// `\displaystyle` and friends: the following items of the same list are
+    /// set in this style. Like TeX's style nodes it stays inline, so spacing
+    /// and `\middle` see the surrounding atoms.
+    StyleSwitch(Style),
     /// An environment's grid of cells, centered on the math axis.
     Array(Box<Array>),
     /// `\big(` and friends: a delimiter of a fixed total height, in em.
@@ -126,7 +134,7 @@ impl Node {
     pub fn class(&self) -> Option<AtomClass> {
         match self {
             Node::Symbol { class, .. } | Node::SizedDelimiter { class, .. } => Some(*class),
-            Node::Space(_) | Node::Middle(_) => None,
+            Node::Space(_) | Node::Middle(_) | Node::StyleSwitch(_) => None,
             Node::Scripts { base, .. } => base.class(),
             Node::Operator { .. } => Some(AtomClass::Op),
             Node::Frac { .. } | Node::Delimited { .. } => Some(AtomClass::Inner),

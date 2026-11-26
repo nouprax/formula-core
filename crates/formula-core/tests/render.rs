@@ -111,9 +111,10 @@ fn euler_identity() {
 
 #[test]
 fn italic_overhang() {
-    // Italic V draws past its advance width; the ink bounds must cover it.
+    // Italic V draws past its advance width. Rule 17 adds its italic
+    // correction, and the ink bounds cover whatever still sticks out.
     let dl = check("italic_overhang", "a + V", Style::Text);
-    assert!(dl.ink_right > dl.width);
+    assert!(dl.ink_right >= dl.width);
 }
 
 fn count(dl: &DisplayList, ch: char) -> usize {
