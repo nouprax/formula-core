@@ -250,6 +250,20 @@ impl<'a> Parser<'a> {
                     self.eat_command(name);
                     self.font = font;
                 }
+                Some('\\')
+                    if ["iff", "implies", "impliedby"]
+                        .iter()
+                        .any(|c| self.at_command(c)) =>
+                {
+                    // `\;\Longleftrightarrow\;` in this list, so the arrow
+                    // keeps its relation spacing and is a break point.
+                    let name = ["iff", "implies", "impliedby"]
+                        .into_iter()
+                        .find(|c| self.at_command(c))
+                        .unwrap_or("iff");
+                    self.eat_command(name);
+                    items.extend(implication(name).unwrap_or_default());
+                }
                 Some('\\') if self.at_command("middle") => {
                     if end != End::Right {
                         return Err(Error::parse(r"\middle outside \left ... \right", at));
@@ -583,23 +597,12 @@ impl<'a> Parser<'a> {
                     class: AtomClass::Inner,
                 })
             }
-            "iff" | "implies" | "impliedby" => {
-                // \;\Longleftrightarrow\; and friends.
-                let ch = match name {
-                    "iff" => '\u{27FA}',
-                    "implies" => '\u{27F9}',
-                    _ => '\u{27F8}',
-                };
-                let thick = symbols::space_command(";").unwrap_or(5.0 / 18.0);
-                Ok(Node::Row(vec![
-                    Node::Space(thick),
-                    Node::Symbol {
-                        ch,
-                        class: AtomClass::Rel,
-                    },
-                    Node::Space(thick),
-                ]))
-            }
+            // In a list these are expanded by `parse_row_items`; as an
+            // argument they are a relation atom.
+            "iff" | "implies" | "impliedby" => Ok(Node::Atom {
+                class: AtomClass::Rel,
+                body: Box::new(Node::Row(implication(name).unwrap_or_default())),
+            }),
             "ref" | "eqref" => {
                 let label = self.parse_text_arg()?;
                 Ok(Node::Ref {
@@ -1050,26 +1053,28 @@ fn dimen(text: &str, start: usize) -> Result<f32, Error> {
 }
 
 impl Parser<'_> {
-    /// The class of the atom that follows, without consuming it.
+    /// The class of the next token, without consuming or parsing it: a
+    /// character or a symbol command. A group is an Ord atom; anything else
+    /// is unknown.
     fn next_class(&self) -> Option<AtomClass> {
-        let mut ahead = Parser {
-            src: &self.src[self.pos..],
-            pos: 0,
-            nest: 1,
-            tag: TagSpec::default(),
-            untaggable: None,
-            equations_at: None,
-            font: None,
-            bold: false,
-        };
-        ahead.skip_ws();
-        if ahead
-            .peek()
-            .is_none_or(|c| matches!(c, '}' | '&' | '^' | '_'))
-        {
-            return None;
+        let rest = self.src[self.pos..].trim_start();
+        let mut chars = rest.chars();
+        match chars.next()? {
+            '{' => Some(AtomClass::Ord),
+            '\\' => {
+                let after = &rest[1..];
+                let len = after
+                    .find(|c: char| !c.is_ascii_alphabetic())
+                    .unwrap_or(after.len())
+                    .max(after.chars().next().map_or(0, char::len_utf8));
+                let name = &after[..len.min(after.len())];
+                symbols::symbol_command(name)
+                    .map(|(_, class, _)| class)
+                    .or_else(|| symbols::large_operator(name).map(|_| AtomClass::Op))
+            }
+            '}' | '&' | '^' | '_' => None,
+            c => Some(symbols::classify_char(c).1),
         }
-        ahead.parse_atom().ok().and_then(|n| n.class())
     }
 
     /// Parses an argument as text, spaces included: a `{...}` group (nested
@@ -1256,6 +1261,25 @@ pub(crate) fn text_parts(text: &str) -> Vec<TextPart<'_>> {
 pub const NO_BREAK: i32 = 10000;
 /// TeX's minus-infinite penalty: always break here.
 pub const FORCE_BREAK: i32 = -10000;
+
+/// `\iff`, `\implies` and `\impliedby`: `\;`, the long arrow, `\;`.
+fn implication(name: &str) -> Option<Vec<Node>> {
+    let ch = match name {
+        "iff" => '\u{27FA}',
+        "implies" => '\u{27F9}',
+        "impliedby" => '\u{27F8}',
+        _ => return None,
+    };
+    let thick = symbols::space_command(";")?;
+    Some(vec![
+        Node::Space(thick),
+        Node::Symbol {
+            ch,
+            class: AtomClass::Rel,
+        },
+        Node::Space(thick),
+    ])
+}
 
 /// Math alphabet commands taking an argument (`\mathbf{x}`), and their
 /// font; `None` is TeX's default (`\mathnormal`). As in MathJax, the
@@ -2095,5 +2119,28 @@ mod tests {
             }
         ));
         assert_eq!(chars(r"\dots + \dots, \dots"), "⋯+…,…");
+    }
+
+    #[test]
+    fn dots_looks_ahead_without_parsing_twice() {
+        // Each \dots only peeks at the next token, so nesting stays linear.
+        let src = format!("{}x{}", r"\dots{".repeat(200), "}".repeat(200));
+        let start = std::time::Instant::now();
+        parse(&src).unwrap();
+        assert!(start.elapsed().as_secs_f32() < 1.0, "{:?}", start.elapsed());
+        // A group is an Ord atom: low dots.
+        assert_eq!(chars(r"\dots{+}"), "…+");
+        // Only before a binary operator or relation are they centered, as in
+        // MathJax (the `\sum` is an operator node, not collected here).
+        assert_eq!(chars(r"\dots\leq \dots\sum \dots\alpha"), "⋯≤……𝛼");
+    }
+
+    #[test]
+    fn implications_are_relations_in_the_list() {
+        // \iff is \;\Longleftrightarrow\; in the enclosing list, so the arrow
+        // keeps its relation spacing and is a break point.
+        assert_eq!(row(r"a \iff b"), row(r"a \;\Longleftrightarrow\; b"));
+        assert_eq!(row(r"\implies"), row(r"\;\Longrightarrow\;"));
+        assert_eq!(row(r"\impliedby"), row(r"\;\Longleftarrow\;"));
     }
 }
