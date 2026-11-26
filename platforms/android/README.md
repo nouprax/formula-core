@@ -10,12 +10,13 @@ rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-and
 ```
 
 ```bash
-cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o android/src/main/jniLibs build -p mathcore-uniffi --release
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o android/src/main/jniLibs build -p math-core-uniffi --release
 ```
 
 Renderer plan:
 
-* Load the bundled font with `Typeface.Builder` / `Font.Builder`.
+* Load the bundled font (`bundledFontData()`) with `Font.Builder` /
+  `Typeface.CustomFallbackBuilder`.
 * Draw `Glyph` items with `Canvas.drawGlyphs` (API 31+); on older APIs fall
   back to glyph outlines exported from the core as paths.
 * Draw `Rule` items with `Canvas.drawRect`.

@@ -1,0 +1,18 @@
+[package]
+name = "math-core"
+description = "Platform-independent math formula layout engine producing a display-list IR"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[features]
+default = ["bundled-font"]
+# Embeds Latin Modern Math (~720 KB) and exposes `bundled_font()`.
+bundled-font = []
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { workspace = true, optional = true }
+ttf-parser = { version = "0.25.1", default-features = false, features = ["std", "opentype-layout"] }

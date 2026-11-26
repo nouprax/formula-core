@@ -1,0 +1,280 @@
+//! [`MathFont`] backed by an OpenType font with a `MATH` table.
+
+use std::fmt;
+
+use ttf_parser::{Face, GlyphId, OutlineBuilder, math};
+
+use crate::font::{GlyphMetrics, MathConstants, MathFont, PathCmd};
+
+/// The bundled font: Latin Modern Math 1.959 (GUST Font License, see
+/// `fonts/latin-modern-math/`).
+#[cfg(feature = "bundled-font")]
+pub static BUNDLED_FONT_DATA: &[u8] =
+    include_bytes!("../../../fonts/latin-modern-math/latinmodern-math.otf");
+
+/// The bundled Latin Modern Math font, parsed once on first use.
+#[cfg(feature = "bundled-font")]
+pub fn bundled_font() -> &'static OpenTypeMathFont<'static> {
+    static FONT: std::sync::OnceLock<OpenTypeMathFont<'static>> = std::sync::OnceLock::new();
+    FONT.get_or_init(|| {
+        OpenTypeMathFont::from_bytes(BUNDLED_FONT_DATA).expect("bundled font is a valid math font")
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FontError {
+    /// The data is not a parsable OpenType/TrueType font.
+    Invalid,
+    /// The font has no `MATH` table (or no `MathConstants`).
+    NoMathTable,
+}
+
+impl fmt::Display for FontError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            FontError::Invalid => "not a valid OpenType font",
+            FontError::NoMathTable => "font has no OpenType MATH table",
+        })
+    }
+}
+
+impl std::error::Error for FontError {}
+
+pub struct OpenTypeMathFont<'a> {
+    face: Face<'a>,
+    /// 1 / unitsPerEm: converts font units to em.
+    scale: f32,
+    constants: MathConstants,
+}
+
+impl fmt::Debug for OpenTypeMathFont<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenTypeMathFont")
+            .field("units_per_em", &self.face.units_per_em())
+            .field("glyphs", &self.face.number_of_glyphs())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> OpenTypeMathFont<'a> {
+    pub fn from_bytes(data: &'a [u8]) -> Result<Self, FontError> {
+        let face = Face::parse(data, 0).map_err(|_| FontError::Invalid)?;
+        let scale = 1.0 / f32::from(face.units_per_em());
+        let c = face
+            .tables()
+            .math
+            .and_then(|m| m.constants)
+            .ok_or(FontError::NoMathTable)?;
+        let v = |m: math::MathValue| f32::from(m.value) * scale;
+        let constants = MathConstants {
+            script_percent_scale_down: f32::from(c.script_percent_scale_down()) / 100.0,
+            script_script_percent_scale_down: f32::from(c.script_script_percent_scale_down())
+                / 100.0,
+            axis_height: v(c.axis_height()),
+            fraction_rule_thickness: v(c.fraction_rule_thickness()),
+            fraction_numerator_shift_up: v(c.fraction_numerator_shift_up()),
+            fraction_numerator_display_style_shift_up: v(
+                c.fraction_numerator_display_style_shift_up()
+            ),
+            fraction_denominator_shift_down: v(c.fraction_denominator_shift_down()),
+            fraction_denominator_display_style_shift_down: v(
+                c.fraction_denominator_display_style_shift_down()
+            ),
+            fraction_numerator_gap_min: v(c.fraction_numerator_gap_min()),
+            fraction_num_display_style_gap_min: v(c.fraction_num_display_style_gap_min()),
+            fraction_denominator_gap_min: v(c.fraction_denominator_gap_min()),
+            fraction_denom_display_style_gap_min: v(c.fraction_denom_display_style_gap_min()),
+            superscript_shift_up: v(c.superscript_shift_up()),
+            superscript_bottom_min: v(c.superscript_bottom_min()),
+            subscript_shift_down: v(c.subscript_shift_down()),
+            subscript_top_max: v(c.subscript_top_max()),
+            sub_superscript_gap_min: v(c.sub_superscript_gap_min()),
+            space_after_script: v(c.space_after_script()),
+            radical_vertical_gap: v(c.radical_vertical_gap()),
+            radical_display_style_vertical_gap: v(c.radical_display_style_vertical_gap()),
+            radical_rule_thickness: v(c.radical_rule_thickness()),
+            radical_extra_ascender: v(c.radical_extra_ascender()),
+        };
+        Ok(Self {
+            face,
+            scale,
+            constants,
+        })
+    }
+
+    fn metrics(&self, gid: GlyphId) -> GlyphMetrics {
+        let s = self.scale;
+        let advance = self
+            .face
+            .glyph_hor_advance(gid)
+            .map_or(0.0, |a| f32::from(a) * s);
+        let bbox = self.face.glyph_bounding_box(gid);
+        let (ascent, descent) = bbox.map_or((0.0, 0.0), |b| {
+            (f32::from(b.y_max) * s, -f32::from(b.y_min) * s)
+        });
+        let (ink_left, ink_right) = bbox.map_or((0.0, 0.0), |b| {
+            (f32::from(b.x_min) * s, f32::from(b.x_max) * s)
+        });
+        let italic_correction = self
+            .face
+            .tables()
+            .math
+            .and_then(|m| m.glyph_info)
+            .and_then(|gi| gi.italic_corrections)
+            .and_then(|ic| ic.get(gid))
+            .map_or(0.0, |v| f32::from(v.value) * s);
+        GlyphMetrics {
+            glyph_id: gid.0,
+            advance,
+            ascent: ascent.max(0.0),
+            descent: descent.max(0.0),
+            italic_correction,
+            ink_left,
+            ink_right,
+        }
+    }
+}
+
+impl MathFont for OpenTypeMathFont<'_> {
+    fn glyph(&self, ch: char) -> Option<GlyphMetrics> {
+        self.face.glyph_index(ch).map(|gid| self.metrics(gid))
+    }
+
+    fn constants(&self) -> &MathConstants {
+        &self.constants
+    }
+
+    fn vertical_variants(&self, ch: char) -> Vec<GlyphMetrics> {
+        let Some(gid) = self.face.glyph_index(ch) else {
+            return Vec::new();
+        };
+        self.face
+            .tables()
+            .math
+            .and_then(|m| m.variants)
+            .and_then(|v| v.vertical_constructions.get(gid))
+            .map(|c| {
+                c.variants
+                    .into_iter()
+                    .map(|v| self.metrics(v.variant_glyph))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn glyph_outline(&self, glyph_id: u16) -> Option<Vec<PathCmd>> {
+        let mut sink = Sink {
+            s: self.scale,
+            cmds: Vec::new(),
+        };
+        self.face.outline_glyph(GlyphId(glyph_id), &mut sink)?;
+        Some(sink.cmds)
+    }
+}
+
+/// Converts font-unit, y-up outlines into em, y-down [`PathCmd`]s.
+struct Sink {
+    s: f32,
+    cmds: Vec<PathCmd>,
+}
+
+impl OutlineBuilder for Sink {
+    fn move_to(&mut self, x: f32, y: f32) {
+        let s = self.s;
+        self.cmds.push(PathCmd::MoveTo(x * s, -y * s));
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        let s = self.s;
+        self.cmds.push(PathCmd::LineTo(x * s, -y * s));
+    }
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        let s = self.s;
+        self.cmds
+            .push(PathCmd::QuadTo(x1 * s, -y1 * s, x * s, -y * s));
+    }
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        let s = self.s;
+        self.cmds.push(PathCmd::CubicTo(
+            x1 * s,
+            -y1 * s,
+            x2 * s,
+            -y2 * s,
+            x * s,
+            -y * s,
+        ));
+    }
+    fn close(&mut self) {
+        self.cmds.push(PathCmd::Close);
+    }
+}
+
+#[cfg(all(test, feature = "bundled-font"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_bundled_math_constants() {
+        let c = bundled_font().constants();
+        // Latin Modern Math values (1000 units per em).
+        assert_eq!(c.script_percent_scale_down, 0.70);
+        assert_eq!(c.script_script_percent_scale_down, 0.50);
+        assert!((c.axis_height - 0.250).abs() < 1e-6);
+        assert!((c.fraction_rule_thickness - 0.040).abs() < 1e-6);
+    }
+
+    #[test]
+    fn maps_math_italic_letters_with_italic_correction() {
+        let f = bundled_font();
+        let x = f.glyph('\u{1D465}').expect("math italic x");
+        assert!(x.advance > 0.4 && x.advance < 0.7);
+        let upright = f.glyph('x').unwrap();
+        assert_ne!(x.glyph_id, upright.glyph_id);
+        let italic_f = f.glyph('\u{1D453}').unwrap();
+        assert!(
+            italic_f.italic_correction > 0.0,
+            "italic f has an italic correction"
+        );
+    }
+
+    #[test]
+    fn radical_has_growing_variants() {
+        let v = bundled_font().vertical_variants('√');
+        assert!(v.len() > 3);
+        let h = |m: &GlyphMetrics| m.ascent + m.descent;
+        assert!(v.windows(2).all(|w| h(&w[1]) > h(&w[0])));
+    }
+
+    #[test]
+    fn outlines_are_in_em_and_y_down() {
+        let f = bundled_font();
+        let one = f.glyph('1').unwrap();
+        let path = f.glyph_outline(one.glyph_id).unwrap();
+        let ys: Vec<f32> = path
+            .iter()
+            .filter_map(|c| match c {
+                PathCmd::MoveTo(_, y) | PathCmd::LineTo(_, y) => Some(*y),
+                _ => None,
+            })
+            .collect();
+        let top = ys.iter().cloned().fold(f32::INFINITY, f32::min);
+        assert!(
+            top < -0.6 && top > -0.8,
+            "digit top is above the baseline: {top}"
+        );
+    }
+
+    #[test]
+    fn italic_capital_ink_extends_past_its_advance() {
+        let v = bundled_font().glyph('\u{1D449}').unwrap();
+        assert!((v.advance - 0.583).abs() < 1e-3);
+        assert!((v.ink_right - 0.769).abs() < 1e-3);
+    }
+
+    #[test]
+    fn rejects_non_fonts() {
+        assert_eq!(
+            OpenTypeMathFont::from_bytes(b"not a font").unwrap_err(),
+            FontError::Invalid
+        );
+    }
+}

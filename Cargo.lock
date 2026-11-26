@@ -307,33 +307,34 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
-name = "mathcore"
+name = "math-core"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "ttf-parser",
 ]
 
 [[package]]
-name = "mathcore-ffi"
+name = "math-core-ffi"
 version = "0.1.0"
 dependencies = [
- "mathcore",
+ "math-core",
 ]
 
 [[package]]
-name = "mathcore-uniffi"
+name = "math-core-uniffi"
 version = "0.1.0"
 dependencies = [
- "mathcore",
+ "math-core",
  "thiserror",
  "uniffi",
 ]
 
 [[package]]
-name = "mathcore-wasm"
+name = "math-core-wasm"
 version = "0.1.0"
 dependencies = [
- "mathcore",
+ "math-core",
  "serde_json",
  "wasm-bindgen",
 ]
@@ -650,6 +651,12 @@ name = "toml_writer"
 version = "1.2.0+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
+
+[[package]]
+name = "ttf-parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
 name = "unicode-ident"

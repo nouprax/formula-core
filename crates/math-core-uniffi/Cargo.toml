@@ -1,0 +1,25 @@
+[package]
+name = "math-core-uniffi"
+description = "Swift (iOS/macOS) and Kotlin (Android) bindings for math-core via UniFFI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[lib]
+name = "math_core_uniffi"
+crate-type = ["cdylib", "staticlib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["cli"]
+
+[features]
+cli = ["uniffi/cli"]
+
+[dependencies]
+math-core.workspace = true
+thiserror.workspace = true
+uniffi.workspace = true
