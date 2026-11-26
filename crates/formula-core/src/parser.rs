@@ -97,7 +97,13 @@ impl Parser<'_> {
                         self.eat_command("nolimits");
                         Limits::Never
                     };
-                    match items.last_mut() {
+                    // As in TeX, the modifier applies to the last operator
+                    // even if scripts are already attached (`\int_0\limits^1`).
+                    let last = match items.last_mut() {
+                        Some(Node::Scripts { base, .. }) => Some(base.as_mut()),
+                        other => other,
+                    };
+                    match last {
                         Some(Node::Operator { limits: l, .. }) => *l = limits,
                         _ => {
                             return Err(Error::parse(
@@ -420,6 +426,43 @@ mod tests {
                 (Operator::Name("tr".into()), Never),
                 (Operator::Name("argmax".into()), Display),
             ]
+        );
+    }
+
+    #[test]
+    fn limits_modifiers_apply_after_scripts_too() {
+        for src in [r"\int_0\limits^1", r"\int_0^1\limits", r"\int\limits_0^1"] {
+            let items = row(src);
+            assert_eq!(items.len(), 1, "{src}");
+            let Node::Scripts { base, sup, sub } = &items[0] else {
+                panic!("{src}: {items:?}")
+            };
+            assert!(sup.is_some() && sub.is_some(), "{src}");
+            assert_eq!(
+                **base,
+                Node::Operator {
+                    op: Operator::Large('∫'),
+                    limits: Limits::Always
+                },
+                "{src}"
+            );
+        }
+        let Node::Scripts { base, .. } = &row(r"\sum_{i=1}^n\nolimits")[0] else {
+            panic!()
+        };
+        assert!(matches!(
+            **base,
+            Node::Operator {
+                limits: Limits::Never,
+                ..
+            }
+        ));
+        assert_eq!(
+            parse(r"x^2\limits"),
+            Err(Error::parse(
+                r"\limits and \nolimits must follow an operator",
+                3
+            ))
         );
     }
 
