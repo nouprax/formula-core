@@ -103,12 +103,11 @@ impl Parser<'_> {
                     };
                 }
                 Some('\\') if style_command(&self.src[self.pos..]).is_some() => {
-                    // Like TeX, a style switch applies to the rest of the group.
+                    // Like TeX, a style switch applies to the rest of the
+                    // group; it stays an item of this list.
                     let (name, style) = style_command(&self.src[self.pos..]).unwrap();
                     self.eat_command(name);
-                    let body = self.parse_row(end)?;
-                    items.push(Node::Styled { style, body });
-                    return Ok(items);
+                    items.push(Node::StyleSwitch(style));
                 }
                 Some('\\') if self.at_command("middle") => {
                     if end != End::Right {
@@ -154,7 +153,15 @@ impl Parser<'_> {
                 Some(c @ ('^' | '_')) => {
                     self.bump();
                     let arg = Box::new(self.parse_atom()?);
-                    let base = items.pop().unwrap_or(Node::Row(Vec::new()));
+                    // Scripts right after a style switch have an empty base.
+                    let base = match items.pop() {
+                        Some(switch @ Node::StyleSwitch(_)) => {
+                            items.push(switch);
+                            Node::Row(Vec::new())
+                        }
+                        Some(node) => node,
+                        None => Node::Row(Vec::new()),
+                    };
                     let (base, mut sup, mut sub) = match base {
                         Node::Scripts { base, sup, sub } => (base, sup, sub),
                         other => (Box::new(other), None, None),
@@ -866,17 +873,19 @@ mod tests {
         assert_eq!(items.len(), 3);
         assert_eq!(
             items[1],
-            Node::Row(vec![Node::Styled {
-                style: Style::Script,
-                body: vec![
-                    sym('\u{1D44F}', AtomClass::Ord),
-                    sym('\u{1D450}', AtomClass::Ord)
-                ],
-            }])
+            Node::Row(vec![
+                Node::StyleSwitch(Style::Script),
+                sym('\u{1D44F}', AtomClass::Ord),
+                sym('\u{1D450}', AtomClass::Ord),
+            ])
         );
-        // Inside \left ... \right the switch stops at \right.
+        // Inside \left ... \right the switch stays in the delimited body.
         let items = row(r"\left( \displaystyle x \right) y");
         assert_eq!(items.len(), 2);
+        // Scripts right after a switch get an empty base.
+        let items = row(r"\displaystyle ^2");
+        assert_eq!(items[0], Node::StyleSwitch(Style::Display));
+        assert!(matches!(&items[1], Node::Scripts { base, .. } if **base == Node::Row(vec![])));
         assert!(parse(r"\textstyles").is_err(), "not a style command");
     }
 

@@ -162,8 +162,8 @@ impl Ctx<'_> {
                 b.italic = 0.0;
                 b
             }
-            // A style switch: the rest of the group, not cramped (as in TeX).
-            Node::Styled { style: level, body } => self.row(body, Ms::new(*level)),
+            // Handled by `row`; on its own it is empty.
+            Node::StyleSwitch(_) => LBox::default(),
             Node::Space(em) => LBox {
                 width: em * self.scale(style),
                 ..LBox::default()
@@ -231,13 +231,24 @@ impl Ctx<'_> {
     }
 
     fn row(&self, nodes: &[Node], style: Ms) -> LBox {
+        self.row_with_style(nodes, style).0
+    }
+
+    /// Lays out a list, following its style switches; also returns the style
+    /// in effect at the end of the list.
+    fn row_with_style(&self, nodes: &[Node], style: Ms) -> (LBox, Ms) {
         let classes = effective_classes(nodes);
-        let mu = self.scale(style) / 18.0;
+        let mut style = style;
         let mut out = LBox::default();
         let mut prev: Option<AtomClass> = None;
         for (node, class) in nodes.iter().zip(classes) {
+            if let Node::StyleSwitch(level) = node {
+                // Not cramped, as in TeX; the spacing context carries on.
+                style = Ms::new(*level);
+                continue;
+            }
             if let (Some(l), Some(r)) = (prev, class) {
-                out.width += spacing_mu(l, r, style) * mu;
+                out.width += spacing_mu(l, r, style) * self.scale(style) / 18.0;
             }
             let b = self.node(node, style);
             out.ascent = out.ascent.max(b.ascent);
@@ -250,7 +261,7 @@ impl Ctx<'_> {
                 prev = class;
             }
         }
-        out
+        (out, style)
     }
 
     fn scripts(&self, base: &Node, sup: Option<&Node>, sub: Option<&Node>, style: Ms) -> LBox {
@@ -566,10 +577,18 @@ impl Ctx<'_> {
         let s = self.scale(style);
         // \middle delimiters (possibly with scripts, as in `\middle|_x`) split
         // the body into segments laid out separately.
-        let segments: Vec<LBox> = body
-            .split(|n| middle_of(n).is_some())
-            .map(|segment| self.row(segment, style))
-            .collect();
+        // Style switches carry over from one segment to the next.
+        let mut segments = Vec::new();
+        let mut middle_styles = Vec::new();
+        let mut current = style;
+        for (i, segment) in body.split(|n| middle_of(n).is_some()).enumerate() {
+            if i > 0 {
+                middle_styles.push(current);
+            }
+            let (b, end) = self.row_with_style(segment, current);
+            segments.push(b);
+            current = end;
+        }
         let middles: Vec<_> = body.iter().filter_map(middle_of).collect();
         let ascent = segments.iter().map(|b| b.ascent).fold(0.0, f32::max);
         let descent = segments.iter().map(|b| b.descent).fold(0.0, f32::max);
@@ -581,15 +600,16 @@ impl Ctx<'_> {
         let mut pieces = vec![self.delimiter(open, target, style)];
         let mut segments = segments.into_iter();
         pieces.extend(segments.next());
-        for ((delim, sup, sub), segment) in middles.into_iter().zip(segments) {
-            let mut middle = self.delimiter(delim, target, style);
+        let middles = middles.into_iter().zip(middle_styles);
+        for (((delim, sup, sub), at), segment) in middles.zip(segments) {
+            let mut middle = self.delimiter(delim, target, at);
             if sup.is_some() || sub.is_some() {
-                middle = self.attach_scripts(middle, false, false, sup, sub, style);
+                middle = self.attach_scripts(middle, false, false, sup, sub, at);
             }
             pieces.push(middle);
             pieces.push(segment);
         }
-        pieces.push(self.delimiter(close, target, style));
+        pieces.push(self.delimiter(close, target, current));
 
         let mut out = LBox::default();
         for b in pieces {
@@ -1236,6 +1256,25 @@ mod tests {
         let n = find(&dl, '\u{1D45B}')[0];
         // StubFont 'n' rises 0.45 at scale 1.
         assert!((dl.ascent - (-n.y + 0.45 * 0.7 + 0.1)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn style_switches_keep_the_spacing_context() {
+        // A redundant switch changes nothing: `+` stays binary.
+        let plain = lay("a+b", Style::Text);
+        let switched = lay(r"a\textstyle+b", Style::Text);
+        assert_eq!(plain, switched);
+    }
+
+    #[test]
+    fn middle_after_a_style_switch_still_stretches() {
+        let plain = lay(r"\left(\frac{a}{b}\middle|c\right)", Style::Text);
+        let switched = lay(r"\left(\textstyle\frac{a}{b}\middle|c\right)", Style::Text);
+        assert_eq!(plain, switched);
+        assert!(find(&switched, '|')[0].scale > 1.0);
+        // A switch before \middle carries into the next segment.
+        let dl = lay(r"\left( a \scriptstyle b \middle| c \right)", Style::Text);
+        assert_eq!(find(&dl, '\u{1D450}')[0].scale, 0.7);
     }
 
     #[test]

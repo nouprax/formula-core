@@ -114,11 +114,10 @@ pub enum Node {
     },
     /// `\middle|` inside `\left ... \right`: grows with the outer delimiters.
     Middle(Option<char>),
-    /// `\displaystyle` and friends: the rest of the group in another style.
-    Styled {
-        style: Style,
-        body: Vec<Node>,
-    },
+    /// `\displaystyle` and friends: the following items of the same list are
+    /// set in this style. Like TeX's style nodes it stays inline, so spacing
+    /// and `\middle` see the surrounding atoms.
+    StyleSwitch(Style),
     /// An environment's grid of cells, centered on the math axis.
     Array(Box<Array>),
     /// `\big(` and friends: a delimiter of a fixed total height, in em.
@@ -135,8 +134,7 @@ impl Node {
     pub fn class(&self) -> Option<AtomClass> {
         match self {
             Node::Symbol { class, .. } | Node::SizedDelimiter { class, .. } => Some(*class),
-            Node::Space(_) | Node::Middle(_) => None,
-            Node::Styled { body, .. } => body.iter().find_map(Node::class),
+            Node::Space(_) | Node::Middle(_) | Node::StyleSwitch(_) => None,
             Node::Scripts { base, .. } => base.class(),
             Node::Operator { .. } => Some(AtomClass::Op),
             Node::Frac { .. } | Node::Delimited { .. } => Some(AtomClass::Inner),
