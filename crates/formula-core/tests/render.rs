@@ -840,6 +840,48 @@ fn symbols_the_previous_font_lacked() {
 }
 
 #[test]
+fn extensible_arrows() {
+    // amsmath's \xrightarrow / \xleftarrow: the arrow stretches to its
+    // script-style labels, which sit above and below it as limits.
+    let dl = check(
+        "extensible_arrows",
+        r"A \xrightarrow{f} B \xleftarrow[g \circ h]{\text{a long label}} C \xrightarrow[\alpha]{} D",
+        Style::Display,
+    );
+    assert!(dl.width > 6.0);
+}
+
+#[test]
+fn continued_and_tex_fractions() {
+    // \cfrac keeps every level in display style (amsmath), with \cfrac[l]
+    // flushing the numerator left; plain TeX's infix \over, \choose, ...
+    check(
+        "continued_and_tex_fractions",
+        r"a_0 + \cfrac{1}{a_1 + \cfrac{1}{a_2 + \cfrac[l]{1}{a_3}}} \quad {a \over b} {n \choose k} {x \atop y} {a \above 1pt b} {n \brack k} {n \brace k}",
+        Style::Display,
+    );
+}
+
+#[test]
+fn modular_arithmetic() {
+    // amsmath's spacing: \pmod and \pod after 18mu in display style.
+    check(
+        "modular_arithmetic",
+        r"a \equiv b \pmod{n}, \quad a \bmod n, \quad x \equiv y \mod{m}, \quad z \pod{p}",
+        Style::Display,
+    );
+}
+
+#[test]
+fn boxes_stacks_and_roots() {
+    check(
+        "boxes_stacks_and_roots",
+        r"\boxed{E = mc^2} \quad \fbox{text} \quad \overunderset{a}{b}{=} \quad \buildrel \rm def \over = \quad \sideset{_1^2}{_3^4}\sum_{n} \quad \sum_{\substack{0<i<m\\0<j<n}} P(i,j) \quad \overparen{abc} \quad \underrightarrow{xy} \quad \varliminf_{n} \quad \idotsint \quad \root 3 \of x \quad \sqrt[\uproot{4}\leftroot{-2} 3]{y} \quad \TeX \quad \LaTeX",
+        Style::Display,
+    );
+}
+
+#[test]
 fn parse_error() {
     // Errors carry a byte offset into the source for highlighting.
     let err = render_latex(r"\frac{a}", bundled_font(), &RenderOptions::default()).unwrap_err();

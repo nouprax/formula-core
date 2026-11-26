@@ -362,7 +362,9 @@ impl<'a> Ctx<'a> {
             Node::Scripts { base, sup, sub } => {
                 let limits = match base.as_ref() {
                     // Labels on \overbrace / \underbrace go above / below.
-                    Node::Brace { .. } => true,
+                    Node::Brace { limits, .. } => *limits,
+                    // As TeX's \displaylimits.
+                    Node::SideSet(_) => style.is_display(),
                     Node::Operator { limits, .. } => match limits {
                         Limits::Always => true,
                         Limits::Never => false,
@@ -376,7 +378,7 @@ impl<'a> Ctx<'a> {
                     self.scripts(base, sup.as_deref(), sub.as_deref(), style)
                 }
             }
-            Node::Frac { num, den } => self.frac(num, den, style, None, true),
+            Node::Frac { num, den } => self.frac(num, den, style, None, true, ColumnAlign::Center),
             Node::GenFrac(g) => self.genfrac(g, style),
             Node::Sqrt(body) => self.sqrt(body, None, style),
             Node::Root { degree, radicand } => self.sqrt(radicand, Some(degree), style),
@@ -416,7 +418,85 @@ impl<'a> Ctx<'a> {
                 }
             }
             Node::Underline(body) => self.underline(body, style),
-            Node::Brace { body, over } => self.brace(body, *over, style),
+            Node::Brace {
+                body,
+                over,
+                ch,
+                limits,
+            } => self.brace(body, *over, *ch, *limits, style),
+            Node::XArrow {
+                ch,
+                over,
+                under,
+                kerns,
+            } => self.xarrow(*ch, over.as_deref(), under.as_deref(), *kerns, style),
+            Node::Choice(choices) => {
+                let i = match style.level {
+                    Style::Display => 0,
+                    Style::Text => 1,
+                    Style::Script => 2,
+                    Style::ScriptScript => 3,
+                };
+                self.node(&choices[i], style)
+            }
+            Node::Shift { dx, dy, body } => {
+                let s = self.scale(style);
+                let (dx, dy) = (dx * s, dy * s);
+                let b = self.node(body, style);
+                let mut out = LBox {
+                    width: b.width,
+                    ascent: (b.ascent + dy).max(0.0),
+                    descent: (b.descent - dy).max(0.0),
+                    ..LBox::default()
+                };
+                out.append(b, dx, -dy);
+                out
+            }
+            Node::Lap { left, body } => {
+                let b = self.node(body, style);
+                let mut out = LBox {
+                    ascent: b.ascent,
+                    descent: b.descent,
+                    ..LBox::default()
+                };
+                let x = if *left { -b.width } else { 0.0 };
+                out.append(b, x, 0.0);
+                out
+            }
+            Node::Frame {
+                body,
+                padding,
+                rule,
+                width,
+                align,
+            } => self.frame(body, *padding, *rule, *width, *align, style),
+            Node::Rule {
+                width,
+                height,
+                depth,
+                visible,
+            } => {
+                let s = self.scale(style);
+                let (w, h, d) = (width * s, height * s, depth * s);
+                let mut out = LBox {
+                    width: w,
+                    ascent: h.max(0.0),
+                    descent: d.max(0.0),
+                    ..LBox::default()
+                };
+                if *visible && w > 0.0 && h + d > 0.0 {
+                    out.ink = (0.0, w);
+                    out.ink_v = (-h, d);
+                    out.items.push(Item::Rule(Rule {
+                        x: 0.0,
+                        y: -h,
+                        width: w,
+                        height: h + d,
+                    }));
+                }
+                out
+            }
+            Node::SideSet(set) => self.sideset(set, style),
             Node::Stack {
                 base, over, under, ..
             } => {
@@ -717,7 +797,15 @@ impl<'a> Ctx<'a> {
     /// A fraction (rule 15). `thickness` overrides the rule thickness (em);
     /// zero gives a stack without a rule (`\binom`). `pad` adds TeX's
     /// `\nulldelimiterspace` on each side, used when there are no delimiters.
-    fn frac(&self, num: &Node, den: &Node, style: Ms, thickness: Option<f32>, pad: bool) -> LBox {
+    fn frac(
+        &self,
+        num: &Node,
+        den: &Node,
+        style: Ms,
+        thickness: Option<f32>,
+        pad: bool,
+        num_align: ColumnAlign,
+    ) -> LBox {
         let c = self.c;
         let s = self.scale(style);
         let display = style.is_display();
@@ -756,7 +844,14 @@ impl<'a> Ctx<'a> {
                 descent: down + d.descent,
                 ..LBox::default()
             };
-            let (nx, dx) = (pad + (inner - n.width) / 2.0, pad + (inner - d.width) / 2.0);
+            let num_slack = inner - n.width;
+            let nx = pad
+                + match num_align {
+                    ColumnAlign::Left => 0.0,
+                    ColumnAlign::Center => num_slack / 2.0,
+                    ColumnAlign::Right => num_slack,
+                };
+            let dx = pad + (inner - d.width) / 2.0;
             out.append(n, nx, -up);
             out.append(d, dx, down);
             return out;
@@ -815,7 +910,14 @@ impl<'a> Ctx<'a> {
                 height: t,
             })],
         };
-        let (nx, dx) = (pad + (inner - n.width) / 2.0, pad + (inner - d.width) / 2.0);
+        let num_slack = inner - n.width;
+        let nx = pad
+            + match num_align {
+                ColumnAlign::Left => 0.0,
+                ColumnAlign::Center => num_slack / 2.0,
+                ColumnAlign::Right => num_slack,
+            };
+        let dx = pad + (inner - d.width) / 2.0;
         out.append(n, nx, -num_shift);
         out.append(d, dx, den_shift);
         out
@@ -826,7 +928,7 @@ impl<'a> Ctx<'a> {
     fn genfrac(&self, g: &GenFrac, style: Ms) -> LBox {
         let style = g.style.map_or(style, Ms::new);
         let delimited = g.open.is_some() || g.close.is_some();
-        let core = self.frac(&g.num, &g.den, style, g.thickness, !delimited);
+        let core = self.frac(&g.num, &g.den, style, g.thickness, !delimited, g.num_align);
         if !delimited {
             return core;
         }
@@ -1072,11 +1174,14 @@ impl<'a> Ctx<'a> {
 
     /// `\overbrace` / `\underbrace`: a horizontal brace stretched to the
     /// body's width, a StretchStack gap away from it.
-    fn brace(&self, body: &Node, over: bool, style: Ms) -> LBox {
+    /// Braces and parens stand a stretch-stack gap from the body; arrows
+    /// (`\underrightarrow`, not limits) touch it, as amsmath's
+    /// `\nointerlineskip`.
+    fn brace(&self, body: &Node, over: bool, ch: char, limits: bool, style: Ms) -> LBox {
         let c = self.c;
         let s = self.scale(style);
         let base = self.node(body, style);
-        let brace = self.stretch_horizontal(if over { '⏞' } else { '⏟' }, base.width, s);
+        let brace = self.stretch_horizontal(ch, base.width, s);
         let brace_w = brace.b.ink.1 - brace.b.ink.0;
         let width = base.width.max(brace_w);
         let brace_x = (width - brace_w) / 2.0 - brace.b.ink.0;
@@ -1090,14 +1195,162 @@ impl<'a> Ctx<'a> {
         out.append(base, base_x, 0.0);
         if over {
             // The brace's ink bottom a gap above the body.
-            let lift = out.ascent + c.stretch_stack_gap_below_min * s - brace.bottom;
+            let gap = if limits {
+                c.stretch_stack_gap_below_min * s
+            } else {
+                0.0
+            };
+            let lift = out.ascent + gap - brace.bottom;
             out.ascent = out.ascent.max(lift + brace.top);
             out.append(brace.b, brace_x, -lift);
         } else {
             // The brace's ink top a gap below the body.
-            let drop = out.descent + c.stretch_stack_gap_above_min * s + brace.top;
+            let gap = if limits {
+                c.stretch_stack_gap_above_min * s
+            } else {
+                0.0
+            };
+            let drop = out.descent + gap + brace.top;
             out.descent = out.descent.max(drop - brace.bottom);
             out.append(brace.b, brace_x, drop);
+        }
+        out
+    }
+
+    /// amsmath's `\ext@arrow`: the arrow stretched to its script-style
+    /// labels (each measured with `kerns[2]` mu before and `kerns[3]` after),
+    /// which are set above and below it as limits with `kerns[0]` and
+    /// `kerns[1]` mu around them.
+    fn xarrow(
+        &self,
+        ch: char,
+        over: Option<&Node>,
+        under: Option<&Node>,
+        kerns: [f32; 4],
+        style: Ms,
+    ) -> LBox {
+        let s = self.scale(style);
+        let label_style = Ms {
+            level: Style::Script,
+            cramped: style.cramped,
+        };
+        let ls = self.scale(label_style);
+        let measure = |n: Option<&Node>| {
+            n.map_or(0.0, |n| {
+                self.node(n, label_style).width + (kerns[2] + kerns[3]) / 18.0 * ls
+            })
+        };
+        let natural = self.font.glyph(ch).map_or(0.0, |m| m.advance * s);
+        let width = natural.max(measure(over)).max(measure(under));
+        let arrow = self.stretch_horizontal(ch, width, s).b;
+        let mut op = LBox {
+            width,
+            ascent: arrow.ascent,
+            descent: arrow.descent,
+            ..LBox::default()
+        };
+        let x = (width - arrow.width) / 2.0;
+        op.append(arrow, x, 0.0);
+        let padded = |n: &Node| {
+            Node::Row(vec![
+                Node::Space(kerns[0] / 18.0),
+                n.clone(),
+                Node::Space(kerns[1] / 18.0),
+            ])
+        };
+        let (over, under) = (over.map(padded), under.map(padded));
+        self.limits_box(op, over.as_ref(), under.as_ref(), style)
+    }
+
+    /// `\fbox`, `\boxed`, `\framebox`, `\makebox`.
+    fn frame(
+        &self,
+        body: &Node,
+        padding: f32,
+        rule: f32,
+        width: Option<f32>,
+        align: ColumnAlign,
+        style: Ms,
+    ) -> LBox {
+        let s = self.scale(style);
+        let (p, r) = (padding * s, rule * s);
+        let inner = self.node(body, style);
+        let w = width.map_or(inner.width, |w| w * s);
+        let total = w + 2.0 * (p + r);
+        let (ascent, descent) = (inner.ascent + p + r, inner.descent + p + r);
+        let mut out = LBox {
+            width: total,
+            ascent,
+            descent,
+            ..LBox::default()
+        };
+        if r > 0.0 {
+            out.ink = (0.0, total);
+            out.ink_v = (-ascent, descent);
+            for (x, y, rw, rh) in [
+                (0.0, -ascent, total, r),
+                (0.0, descent - r, total, r),
+                (0.0, -ascent, r, ascent + descent),
+                (total - r, -ascent, r, ascent + descent),
+            ] {
+                out.items.push(Item::Rule(Rule {
+                    x,
+                    y,
+                    width: rw,
+                    height: rh,
+                }));
+            }
+        }
+        let slack = w - inner.width;
+        let dx = match align {
+            ColumnAlign::Left => 0.0,
+            ColumnAlign::Center => slack / 2.0,
+            ColumnAlign::Right => slack,
+        };
+        out.append(inner, r + p + dx, 0.0);
+        out
+    }
+
+    /// `\sideset{_a^b}{_c^d}\sum`: the scripts before the operator at the
+    /// heights they would have after it, then the operator with its own.
+    fn sideset(&self, set: &crate::ast::SideSet, style: Ms) -> LBox {
+        let base = self.node(&set.base, style);
+        let phantom = LBox {
+            ascent: base.ascent,
+            descent: base.descent,
+            ..LBox::default()
+        };
+        let pre = if set.pre_sub.is_some() || set.pre_sup.is_some() {
+            self.attach_scripts(
+                phantom,
+                false,
+                true,
+                set.pre_sup.as_ref(),
+                set.pre_sub.as_ref(),
+                style,
+            )
+        } else {
+            LBox::default()
+        };
+        let post = if set.post_sub.is_some() || set.post_sup.is_some() {
+            self.attach_scripts(
+                base,
+                false,
+                true,
+                set.post_sup.as_ref(),
+                set.post_sub.as_ref(),
+                style,
+            )
+        } else {
+            base
+        };
+        let mut out = LBox::default();
+        for b in [pre, post] {
+            out.ascent = out.ascent.max(b.ascent);
+            out.descent = out.descent.max(b.descent);
+            let (x, w) = (out.width, b.width);
+            out.append(b, x, 0.0);
+            out.width += w;
         }
         out
     }
@@ -2405,5 +2658,60 @@ mod tests {
         // Operator names in scripts too.
         let dl = layout(&parse(r"a_{\max}").unwrap(), &font, Style::Text);
         assert!(glyphs(&dl)[1..].iter().all(|g| g.glyph_id >= 0x100));
+    }
+
+    #[test]
+    fn extensible_arrows_stretch_to_their_labels() {
+        // amsmath: the arrow is as wide as the widest label plus 5mu and 9mu
+        // (script size), and the labels are limits above and below it.
+        let plain = lay(r"\xrightarrow{}", Style::Text);
+        let short = lay(r"\xrightarrow{a}", Style::Text);
+        let long = lay(r"\xrightarrow{aaaaaaaaaa}", Style::Text);
+        let label = lay("aaaaaaaaaa", Style::Script).width;
+        assert!(
+            long.width >= label + 14.0 / 18.0 * 0.7 - 1e-4,
+            "{}",
+            long.width
+        );
+        assert!(short.width >= plain.width - 1e-4);
+        assert!(long.ascent > plain.ascent, "the label is above");
+        let under = lay(r"\xleftarrow[b]{}", Style::Text);
+        assert!(under.descent > plain.descent, "the label is below");
+    }
+
+    #[test]
+    fn frames_choices_laps_rules_and_shifts() {
+        // \fbox: 3pt of padding and a 0.4pt rule on every side.
+        let inner = lay("x", Style::Text);
+        let boxed = lay(r"\boxed{x}", Style::Text);
+        assert!((boxed.width - (inner.width + 2.0 * 0.34)).abs() < 1e-4);
+        let rules = boxed
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Rule(_)))
+            .count();
+        assert_eq!(rules, 4);
+        // \makebox has no frame and takes its width.
+        let made = lay(r"\makebox[3em]{x}", Style::Text);
+        assert!((made.width - 3.0).abs() < 1e-4);
+        assert!(made.items.iter().all(|i| matches!(i, Item::Glyph(_))));
+        // \mathchoice picks by style.
+        let choice = r"\mathchoice{a}{b}{c}{d}";
+        let first = |dl: &DisplayList| glyphs(dl)[0].codepoint;
+        assert_eq!(first(&lay(choice, Style::Display)), '\u{1D44E}');
+        assert_eq!(first(&lay(choice, Style::Text)), '\u{1D44F}');
+        let script = lay(&format!("x^{{{choice}}}"), Style::Text);
+        assert_eq!(glyphs(&script)[1].codepoint, '\u{1D450}');
+        // \rlap and \llap take no width.
+        assert!(lay(r"\rlap{xyz}", Style::Text).width.abs() < 1e-6);
+        let llap = lay(r"\llap{x}", Style::Text);
+        assert!(glyphs(&llap)[0].x < 0.0);
+        // \rule draws its box; \Space only takes its size.
+        let rule = lay(r"\rule{1em}{0.5em}", Style::Text);
+        assert!((rule.width - 1.0).abs() < 1e-6 && (rule.ascent - 0.5).abs() < 1e-6);
+        assert!(lay(r"\Space{1em}{1em}{1em}", Style::Text).items.is_empty());
+        // \raise moves the box up.
+        let raised = lay(r"\raise.5em{x}", Style::Text);
+        assert!((glyphs(&raised)[0].y + 0.5).abs() < 1e-6);
     }
 }
