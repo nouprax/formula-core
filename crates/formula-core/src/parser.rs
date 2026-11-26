@@ -1489,7 +1489,9 @@ impl<'a> Parser<'a> {
             RowsEnd::Env(_) => End::Cell,
             RowsEnd::Brace => End::BraceCell,
         };
+        // A nested grid (in a shoved line) has rows of its own.
         let outer = self.multline_nest.take();
+        let outer_shove = self.shove.take();
         let mut out = Rows::default();
         let result = loop {
             out.hlines.push(self.parse_hlines());
@@ -1556,6 +1558,7 @@ impl<'a> Parser<'a> {
             }
         };
         self.multline_nest = outer;
+        self.shove = outer_shove;
         result?;
         // A trailing `\\` does not start a new row; rules after it go below
         // the last row.
@@ -3633,6 +3636,14 @@ mod tests {
             pos(r"\begin{alignedat}{1} a & b \end{alignedat}"),
             Position::Center
         );
+        // A grid inside a shoved line keeps the shove.
+        let Node::Equations(eq) =
+            parse(r"\begin{multline*}a\\\shoveleft{\begin{matrix}b\end{matrix}}\\c\end{multline*}")
+                .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(eq.shoves, [None, Some(ColumnAlign::Left), None]);
         // Plain TeX's \cases has its second column in text mode.
         let cases = row(r"\cases{1 & if $x$ \cr}");
         let Node::Delimited { body, .. } = &cases[0] else {
