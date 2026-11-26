@@ -1475,3 +1475,43 @@ fn latex_math_environments() {
         Style::Text,
     );
 }
+
+#[test]
+fn shoved_lines_fit_beside_tags() {
+    // A shoved line keeps the room amsmath reserves for the number
+    // (\hskip\tagwidth@ \hskip\multlinetaggap), and scaling makes it fit.
+    for (side, shove) in [(TagSide::Left, "shoveleft"), (TagSide::Right, "shoveright")] {
+        let options = RenderOptions {
+            style: Style::Display,
+            max_width: Some(12.0),
+            overflow: Overflow::Scale,
+            tags: TagMode::Ams,
+            tag_side: side,
+            ..Default::default()
+        };
+        let src = format!(
+            r"\begin{{multline}} a \\ \{shove}{{{}}} \\ c \end{{multline}}",
+            "b".repeat(30)
+        );
+        let dl = render_latex(&src, bundled_font(), &options).unwrap();
+        assert!(
+            dl.ink_right <= 12.0 + 1e-3 && dl.ink_left >= -1e-3,
+            "{shove}: {} {}",
+            dl.ink_left,
+            dl.ink_right
+        );
+        // And it does not overlap the number.
+        let tag = &dl.tags[0];
+        let bs = glyph_xs(&dl, '𝑏');
+        if side == TagSide::Left {
+            assert!(
+                bs[0] >= tag.x + tag.width,
+                "{shove}: {} {}",
+                bs[0],
+                tag.x + tag.width
+            );
+        } else {
+            assert!(*bs.last().unwrap() <= tag.x, "{shove}");
+        }
+    }
+}

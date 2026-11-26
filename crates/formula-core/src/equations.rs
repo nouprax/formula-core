@@ -542,11 +542,22 @@ impl Placement<'_> {
         } else {
             gap
         };
-        let margins = |i: usize, lead: f32, trail: f32| match i {
-            0 if n == 1 => lead + trail,
-            0 => lead + gap,
-            i if i == n - 1 => gap + trail,
-            _ => 2.0 * gap,
+        // A line's margins: the first starts at `lead`, the last ends at
+        // `trail`; a shoved line takes theirs on its side, as amsmath's
+        // \shoveleft and \shoveright reserve the number's room too.
+        let margins = |i: usize, lead: f32, trail: f32| {
+            let shove = shoves.get(i).copied().flatten();
+            let left = if i == 0 || shove == Some(ColumnAlign::Left) {
+                lead
+            } else {
+                gap
+            };
+            let right = if i == n - 1 || shove == Some(ColumnAlign::Right) {
+                trail
+            } else {
+                gap
+            };
+            left + right
         };
         // The tagged line, if it does not fit beside the tag (scaling makes
         // it fit, unless the tag leaves no room at all).
