@@ -430,15 +430,7 @@ impl<'a> Ctx<'a> {
                 under,
                 kerns,
             } => self.xarrow(*ch, over.as_deref(), under.as_deref(), *kerns, style),
-            Node::Choice(choices) => {
-                let i = match style.level {
-                    Style::Display => 0,
-                    Style::Text => 1,
-                    Style::Script => 2,
-                    Style::ScriptScript => 3,
-                };
-                self.node(&choices[i], style)
-            }
+            Node::Choice(choices) => self.node(chosen(choices, style), style),
             Node::Shift { dx, dy, body } => {
                 let s = self.scale(style);
                 let (dx, dy) = (dx * s, dy * s);
@@ -620,6 +612,13 @@ impl<'a> Ctx<'a> {
     /// Lays out each atom of a list on its own, with the space before it,
     /// keeping explicit penalties: the row, before it is joined into a line.
     pub(crate) fn elems(&self, nodes: &[Node], style: Ms) -> (Vec<Elem>, Ms) {
+        let resolved;
+        let nodes = if nodes.iter().any(|n| matches!(n, Node::Choice(_))) {
+            resolved = resolve_choices(nodes, style);
+            &resolved[..]
+        } else {
+            nodes
+        };
         let classes = effective_classes(nodes);
         let mut style = style;
         let mut out = Vec::with_capacity(nodes.len());
@@ -1820,6 +1819,42 @@ fn assembly_plan(assembly: &GlyphAssembly, target: f32, s: f32) -> (Vec<&GlyphPa
 /// TeX's `\bigopspacing5` (ξ13 of cmex10): clear space above an upper and
 /// below a lower limit. OpenType MATH has no equivalent constant.
 const BIG_OP_SPACING5: f32 = 0.1;
+
+/// The branch of a `\mathchoice` for `style`.
+fn chosen(choices: &[Node; 4], style: Ms) -> &Node {
+    &choices[match style.level {
+        Style::Display => 0,
+        Style::Text => 1,
+        Style::Script => 2,
+        Style::ScriptScript => 3,
+    }]
+}
+
+/// Replaces each `\mathchoice` in a list by the items of the branch for the
+/// style in effect there, as TeX splices the chosen list into the
+/// surrounding one (tex.web §731), so its atoms take part in the spacing
+/// and line breaking of the list.
+fn resolve_choices(nodes: &[Node], style: Ms) -> Vec<Node> {
+    fn walk(nodes: &[Node], style: &mut Ms, out: &mut Vec<Node>) {
+        for node in nodes {
+            match node {
+                Node::StyleSwitch(level) => {
+                    *style = Ms::new(*level);
+                    out.push(node.clone());
+                }
+                Node::Choice(choices) => match chosen(choices, *style) {
+                    Node::Row(items) => walk(items, style, out),
+                    other => walk(std::slice::from_ref(other), style, out),
+                },
+                other => out.push(other.clone()),
+            }
+        }
+    }
+    let mut style = style;
+    let mut out = Vec::with_capacity(nodes.len());
+    walk(nodes, &mut style, &mut out);
+    out
+}
 
 /// Applies TeX rule 5/6: a Bin atom becomes Ord when it cannot be binary
 /// (at the start, or after/before an operator, relation, open or punctuation).
