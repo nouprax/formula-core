@@ -1,0 +1,423 @@
+//! Equation numbers and tags.
+//!
+//! The commands and environments are those MathJax 4 offers (`tags` option,
+//! `\tag`, `\tag*`, `\notag`, `\nonumber`, `\label`, `\ref`, `\eqref`,
+//! `equation`, `align`, `gather`, `multline`). Placement follows TeX's
+//! `\eqno` / `\leqno` (tex.web §1199–1205): the tag sits at the margin on
+//! the equation's baseline, a \quad at least from the equation, which is
+//! centered unless that brings it too close to the tag; an equation that
+//! does not fit beside its tag gets the tag on a line of its own, below
+//! (above for tags on the left).
+
+use std::collections::BTreeMap;
+
+use crate::RenderOptions;
+use crate::ast::{EquationKind, Equations, Node, Style, TagSpec};
+use crate::display::{DisplayList, IR_VERSION, Tag};
+use crate::font::MathFont;
+use crate::layout::{Ctx, Ms, finish};
+use crate::linebreak::{baseline_distance, display_lines};
+
+/// Which displays get automatic equation numbers (MathJax's `tags`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum TagMode {
+    /// Only explicit `\tag`s.
+    #[default]
+    None,
+    /// The unstarred amsmath environments (`equation`, `align`, `gather`,
+    /// `multline`), as LaTeX numbers them.
+    Ams,
+    /// Also every display without an environment.
+    All,
+}
+
+/// Which margin equation tags go in (MathJax's `tagSide`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum TagSide {
+    /// `\eqno`, LaTeX's default.
+    #[default]
+    Right,
+    /// `\leqno`, LaTeX's `leqno` option.
+    Left,
+}
+
+/// TeX's space between an equation and its number: a quad of the text font.
+const QUAD: f32 = 1.0;
+/// The margin of `multline`'s first and last lines (amsmath's
+/// \multlinegap, MathJax's `multlineIndent`).
+const MULTLINE_GAP: f32 = 1.0;
+
+/// The tag one equation gets.
+struct Assigned {
+    /// What is shown, e.g. `(3)`.
+    text: String,
+    /// What `\ref` shows, e.g. `3`.
+    reference: String,
+    number: Option<u32>,
+    label: Option<String>,
+}
+
+/// Numbers the equations of `eq`, counting on from `counter`.
+fn assign(eq: &Equations, mode: TagMode, counter: &mut u32) -> Vec<Option<Assigned>> {
+    let auto = match mode {
+        TagMode::None => false,
+        TagMode::Ams => eq.numbered,
+        TagMode::All => eq.numbered || eq.kind == EquationKind::Display,
+    };
+    eq.tags
+        .iter()
+        .map(|spec: &TagSpec| {
+            if spec.no_tag {
+                return None;
+            }
+            let (text, reference, number) = match &spec.tag {
+                Some((tag, true)) => (tag.clone(), tag.clone(), None),
+                Some((tag, false)) => (format!("({tag})"), tag.clone(), None),
+                None if auto => {
+                    *counter += 1;
+                    let n = *counter;
+                    (format!("({n})"), n.to_string(), Some(n))
+                }
+                // As in LaTeX, a label without a tag defines nothing.
+                None => return None,
+            };
+            Some(Assigned {
+                text,
+                reference,
+                number,
+                label: spec.label.clone(),
+            })
+        })
+        .collect()
+}
+
+/// Lays out a displayed formula with its equation numbers and tags.
+pub(crate) fn display(node: &Node, font: &dyn MathFont, options: &RenderOptions) -> DisplayList {
+    // With `tags: all`, a plain display is numbered as an equation.
+    let all;
+    let eq = match node {
+        Node::Equations(eq) => eq.as_ref(),
+        other if options.tags == TagMode::All => {
+            all = Equations {
+                kind: EquationKind::Display,
+                numbered: false,
+                body: vec![other.clone()],
+                tags: vec![TagSpec::default()],
+            };
+            &all
+        }
+        other => {
+            let ctx = Ctx::with_labels(font, &options.labels);
+            let (list, _) = display_lines(
+                &ctx,
+                other,
+                Style::Display,
+                options.max_width,
+                options.overflow,
+            );
+            return list;
+        }
+    };
+
+    let mut counter = options.equation_counter;
+    let tags = assign(eq, options.tags, &mut counter);
+    // `\ref` sees the host's labels and this formula's own.
+    let mut labels = options.labels.clone();
+    for t in tags.iter().flatten() {
+        if let Some(label) = &t.label {
+            labels.insert(label.clone(), t.reference.clone());
+        }
+    }
+    let ctx = Ctx::with_labels(font, &labels);
+    let tag_lists: Vec<Option<(DisplayList, &Assigned)>> = tags
+        .iter()
+        .map(|t| {
+            t.as_ref()
+                .map(|t| (finish(ctx.text(&t.text, Ms::new(Style::Text))), t))
+        })
+        .collect();
+    let layout = Placement {
+        ctx: &ctx,
+        options,
+        left: options.tag_side == TagSide::Left,
+    };
+    match (eq.kind, eq.body.as_slice()) {
+        (EquationKind::Align | EquationKind::Gather, [Node::Array(array)]) => {
+            layout.rows(array, tag_lists)
+        }
+        (EquationKind::Multline, [Node::Array(array)]) => {
+            layout.multline(array, tag_lists.into_iter().next().flatten())
+        }
+        (_, body) => {
+            let row = match body {
+                [one] => one.clone(),
+                many => Node::Row(many.to_vec()),
+            };
+            layout.single(&row, tag_lists.into_iter().next().flatten())
+        }
+    }
+}
+
+struct Placement<'a> {
+    ctx: &'a Ctx<'a>,
+    options: &'a RenderOptions,
+    left: bool,
+}
+
+/// An empty list `width` wide.
+fn empty(width: f32) -> DisplayList {
+    DisplayList {
+        version: IR_VERSION,
+        width,
+        ascent: 0.0,
+        descent: 0.0,
+        ink_left: 0.0,
+        ink_right: width,
+        items: Vec::new(),
+        tags: Vec::new(),
+        links: Vec::new(),
+    }
+}
+
+/// Draws `part` into `out` with its origin at `(dx, dy)`.
+fn put(out: &mut DisplayList, mut part: DisplayList, dx: f32, dy: f32) {
+    for item in &mut part.items {
+        item.translate(dx, dy);
+    }
+    for link in &mut part.links {
+        link.x += dx;
+        link.y += dy;
+    }
+    out.ascent = out.ascent.max(part.ascent - dy);
+    out.descent = out.descent.max(part.descent + dy);
+    out.ink_left = out.ink_left.min(part.ink_left + dx);
+    out.ink_right = out.ink_right.max(part.ink_right + dx);
+    out.items.append(&mut part.items);
+    out.links.append(&mut part.links);
+}
+
+/// Draws a tag at `(x, y)` and records it.
+fn put_tag(out: &mut DisplayList, (list, t): (DisplayList, &Assigned), x: f32, y: f32) {
+    out.tags.push(Tag {
+        text: t.text.clone(),
+        number: t.number,
+        reference: t.reference.clone(),
+        label: t.label.clone(),
+        x,
+        y,
+        width: list.width,
+    });
+    put(out, list, x, y);
+}
+
+/// TeX's displacement of an equation `w` wide in a line `z` wide next to a
+/// tag `e` wide (tex.web §1202): centered, unless that leaves less than `e`
+/// between them; then centered in the space the tag leaves.
+fn displacement(z: f32, w: f32, e: f32) -> f32 {
+    let d = (z - w) / 2.0;
+    let d = if e > 0.0 && d < 2.0 * e {
+        (z - w - e) / 2.0
+    } else {
+        d
+    };
+    d.max(0.0)
+}
+
+/// Rounding slack when comparing widths.
+const EPS: f32 = 1e-4;
+
+impl Placement<'_> {
+    /// Where the equation starts for displacement `d`: `\leqno` mirrors it.
+    fn start(&self, z: f32, w: f32, d: f32) -> f32 {
+        if self.left { (z - w - d).max(0.0) } else { d }
+    }
+
+    /// `equation`, or a display with `\tag`: one tag on the first line's
+    /// baseline. Line breaking leaves room for the tag; if the equation
+    /// still does not fit beside it, the tag gets a line of its own.
+    fn single(&self, body: &Node, tag: Option<(DisplayList, &Assigned)>) -> DisplayList {
+        let o = self.options;
+        let lines = |width| display_lines(self.ctx, body, Style::Display, width, o.overflow);
+        let Some(tag) = tag else {
+            return lines(o.max_width).0;
+        };
+        let e = tag.0.width;
+        let q = e + QUAD;
+        let (mut content, mut baselines) = lines(o.max_width.map(|z| z - q));
+        let own_line = o.max_width.is_some_and(|z| content.width + q > z + EPS);
+        if own_line {
+            (content, baselines) = lines(o.max_width);
+        }
+        let w = content.width;
+        let z = o.max_width.unwrap_or(w + q);
+        let d = displacement(z, w, if own_line { 0.0 } else { e });
+        let (tag_ascent, tag_descent) = (tag.0.ascent, tag.0.descent);
+        let mut out = empty(z);
+        let x = if own_line { d } else { self.start(z, w, d) };
+        let (first_ascent, last, last_depth) = {
+            let last = baselines.last().copied().unwrap_or(0.0);
+            (content.ascent, last, content.descent - last)
+        };
+        put(&mut out, content, x, 0.0);
+        let (tag_x, tag_y) = match (self.left, own_line) {
+            (false, false) => (z - e, 0.0),
+            (true, false) => (0.0, 0.0),
+            // On a line of its own: below the last line, flush right, or
+            // above the first, flush left.
+            (false, true) => (z - e, last + baseline_distance(last_depth, tag_ascent)),
+            (true, true) => (0.0, -baseline_distance(tag_descent, first_ascent)),
+        };
+        put_tag(&mut out, tag, tag_x, tag_y);
+        out
+    }
+
+    /// `align` and `gather`: a tag per row, on its baseline.
+    fn rows(
+        &self,
+        array: &crate::ast::Array,
+        tags: Vec<Option<(DisplayList, &Assigned)>>,
+    ) -> DisplayList {
+        let ms = Ms::new(Style::Display);
+        let (b, rows) = self.ctx.array_rows(array, ms);
+        if tags.iter().all(Option::is_none) {
+            return finish(b);
+        }
+        let e = tags
+            .iter()
+            .flatten()
+            .map(|(l, _)| l.width)
+            .fold(0.0, f32::max);
+        let q = e + QUAD;
+        let natural = b.width;
+        let own_line = self
+            .options
+            .max_width
+            .is_some_and(|z| natural + q > z + EPS);
+        // Tags on lines of their own need room between the rows.
+        let (b, rows, offsets) = if own_line {
+            let mut array = array.clone();
+            array.extra_gaps.resize(rows.len(), 0.0);
+            let mut offsets = vec![0.0; rows.len()];
+            for (i, (row, tag)) in rows.iter().zip(&tags).enumerate() {
+                let Some((t, _)) = tag else { continue };
+                if self.left {
+                    let skip = baseline_distance(t.descent, row.ascent);
+                    offsets[i] = -skip;
+                    if i > 0 {
+                        array.extra_gaps[i - 1] += skip - row.ascent + t.ascent;
+                    }
+                } else {
+                    let skip = baseline_distance(row.descent, t.ascent);
+                    offsets[i] = skip;
+                    array.extra_gaps[i] += skip - row.descent + t.descent;
+                }
+            }
+            let (b, rows) = self.ctx.array_rows(&array, ms);
+            (b, rows, offsets)
+        } else {
+            let n = rows.len();
+            (b, rows, vec![0.0; n])
+        };
+        let content = finish(b);
+        let w = content.width;
+        let z = self.options.max_width.unwrap_or(w + q);
+        let d = displacement(z, w, if own_line { 0.0 } else { e });
+        let x = if own_line { d } else { self.start(z, w, d) };
+        let mut out = empty(z);
+        put(&mut out, content, x, 0.0);
+        for ((row, offset), tag) in rows.iter().zip(offsets).zip(tags) {
+            let Some(tag) = tag else { continue };
+            let tag_x = if self.left { 0.0 } else { z - tag.0.width };
+            put_tag(&mut out, tag, tag_x, row.baseline + offset);
+        }
+        out
+    }
+
+    /// `multline`: the first line flush left, the last flush right (a
+    /// \multlinegap from the margins), the others centered; the tag on the
+    /// last line (the first for tags on the left).
+    fn multline(
+        &self,
+        array: &crate::ast::Array,
+        tag: Option<(DisplayList, &Assigned)>,
+    ) -> DisplayList {
+        let ms = Ms::new(Style::Display);
+        let (_, rows) = self.ctx.array_rows(array, ms);
+        let lines: Vec<DisplayList> = array
+            .rows
+            .iter()
+            .map(|row| finish(self.ctx.node(&row[0], ms)))
+            .collect();
+        let n = lines.len();
+        let e = tag.as_ref().map_or(0.0, |(l, _)| l.width);
+        let q = e + QUAD;
+        let has_tag = tag.is_some();
+        // Space before the first line and after the last.
+        let lead = if has_tag && self.left {
+            q.max(MULTLINE_GAP)
+        } else {
+            MULTLINE_GAP
+        };
+        let trail = if has_tag && !self.left {
+            q.max(MULTLINE_GAP)
+        } else {
+            MULTLINE_GAP
+        };
+        let need = lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| match i {
+                0 if n == 1 => lead + l.width + trail,
+                0 => lead + l.width + MULTLINE_GAP,
+                i if i == n - 1 => MULTLINE_GAP + l.width + trail,
+                _ => l.width + 2.0 * MULTLINE_GAP,
+            })
+            .fold(0.0, f32::max);
+        let z = self.options.max_width.unwrap_or(need);
+        // The tagged line, if it does not fit beside the tag.
+        let tagged = if self.left { 0 } else { n - 1 };
+        let own_line = has_tag && lines[tagged].width + q + MULTLINE_GAP > z + EPS;
+        let (lead, trail) = if own_line {
+            (MULTLINE_GAP, MULTLINE_GAP)
+        } else {
+            (lead, trail)
+        };
+        let mut out = empty(z);
+        for (i, (line, row)) in lines.into_iter().zip(&rows).enumerate() {
+            let w = line.width;
+            let x = match i {
+                0 => lead,
+                i if i == n - 1 => z - trail - w,
+                _ => (z - w) / 2.0,
+            };
+            put(&mut out, line, x.max(0.0), row.baseline);
+        }
+        if let Some(tag) = tag {
+            let row = rows[tagged];
+            let (x, y) = match (self.left, own_line) {
+                (false, false) => (z - e, row.baseline),
+                (true, false) => (0.0, row.baseline),
+                (false, true) => (
+                    z - e,
+                    row.baseline + baseline_distance(row.descent, tag.0.ascent),
+                ),
+                (true, true) => (
+                    0.0,
+                    row.baseline - baseline_distance(tag.0.descent, row.ascent),
+                ),
+            };
+            put_tag(&mut out, tag, x, y);
+        }
+        out
+    }
+}
+
+/// The labels a laid-out formula defines, and what `\ref` shows for them.
+pub(crate) fn defined_labels(list: &DisplayList) -> BTreeMap<String, String> {
+    list.tags
+        .iter()
+        .filter_map(|t| t.label.clone().map(|l| (l, t.reference.clone())))
+        .collect()
+}

@@ -16,6 +16,7 @@ typedef enum FcStatus {
     FC_STATUS_OK = 0,
     FC_STATUS_INVALID_ARGUMENT = 1,
     FC_STATUS_PARSE_ERROR = 2,
+    FC_STATUS_DUPLICATE_LABEL = 3, /* fc_render_document: a \label defined twice */
 } FcStatus;
 
 typedef enum FcStyle {
@@ -29,13 +30,66 @@ typedef enum FcOverflow {
     FC_OVERFLOW_OVERFLOW = 2,  /* leave as is; the host may scroll */
 } FcOverflow;
 
+/* Which displays get automatic equation numbers. */
+typedef enum FcTagMode {
+    FC_TAG_MODE_NONE = 0, /* only explicit \tag */
+    FC_TAG_MODE_AMS = 1,  /* the unstarred amsmath environments */
+    FC_TAG_MODE_ALL = 2,  /* also every display without an environment */
+} FcTagMode;
+
+typedef enum FcTagSide {
+    FC_TAG_SIDE_RIGHT = 0,
+    FC_TAG_SIDE_LEFT = 1,
+} FcTagSide;
+
+/* A label defined elsewhere and what \ref shows for it (an FcTag's
+ * reference). */
+typedef struct FcLabel {
+    const char *name;
+    const char *reference;
+} FcLabel;
+
 /* max_width is in em; zero or less means unlimited (only forced breaks such
- * as `\\` apply). */
+ * as `\\` apply). Displays with equation numbers take the whole width, the
+ * numbers at its margin. equation_counter is the number of equations before
+ * this formula: the first automatic number is one more. labels may be NULL. */
 typedef struct FcRenderOptions {
     FcStyle style;
     float max_width;
     FcOverflow overflow;
+    FcTagMode tags;
+    FcTagSide tag_side;
+    uint32_t equation_counter;
+    const FcLabel *labels;
+    size_t label_count;
 } FcRenderOptions;
+
+/* An equation number or tag, already drawn by the items: (x, y) is the left
+ * end of its baseline. Strings are owned by the display list; label is NULL
+ * without a \label. */
+typedef struct FcTag {
+    const char *text;      /* as shown, e.g. "(3)" */
+    const char *reference; /* as \ref shows it, e.g. "3" */
+    const char *label;
+    bool has_number;       /* false for a \tag */
+    uint32_t number;
+    float x;
+    float y;
+    float width;
+} FcTag;
+
+/* A \ref or \eqref area, (x, y) its top-left corner. defined is false for
+ * an unknown label, shown as ???. The label is owned by the display list. */
+typedef struct FcLink {
+    const char *label;
+    bool defined;
+    float x;
+    float y;
+    float width;
+    float height;
+} FcLink;
+
+typedef struct FcDocument FcDocument;
 
 typedef struct FcSegments FcSegments;
 
@@ -104,6 +158,25 @@ void fc_display_list_free(FcDisplayList *dl);
 FcMetrics fc_display_list_metrics(const FcDisplayList *dl);
 size_t fc_display_list_item_count(const FcDisplayList *dl);
 bool fc_display_list_item(const FcDisplayList *dl, size_t index, FcItem *out);
+size_t fc_display_list_tag_count(const FcDisplayList *dl);
+bool fc_display_list_tag(const FcDisplayList *dl, size_t index, FcTag *out);
+size_t fc_display_list_link_count(const FcDisplayList *dl);
+bool fc_display_list_link(const FcDisplayList *dl, size_t index, FcLink *out);
+
+/* Renders formulas in order, as a document: automatic numbers continue from
+ * one to the next and \ref sees every \label, even a later one. styles gives
+ * each formula's style, or is NULL for options->style throughout. On success
+ * *out receives a document to release with fc_document_free. */
+FcStatus fc_render_document(const char *const *latex_utf8, const FcStyle *styles, size_t count,
+                            const FcRenderOptions *options, FcDocument **out);
+size_t fc_document_count(const FcDocument *doc);
+/* FC_STATUS_OK, or why formula index failed. */
+FcStatus fc_document_status(const FcDocument *doc, size_t index);
+/* Owned by doc: do not free. NULL if the formula failed. */
+const FcDisplayList *fc_document_list(const FcDocument *doc, size_t index);
+/* Owned by doc. NULL if the formula was laid out. */
+const char *fc_document_error(const FcDocument *doc, size_t index);
+void fc_document_free(FcDocument *doc);
 
 #ifdef __cplusplus
 }

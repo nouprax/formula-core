@@ -6,13 +6,45 @@
 //! `\operatorname`), spacing commands and the symbol tables in
 //! [`crate::symbols`].
 
-use crate::ast::{Array, AtomClass, ColumnAlign, GenFrac, Limits, Node, Operator, Style};
+use crate::ast::{
+    Array, AtomClass, ColumnAlign, EquationKind, Equations, GenFrac, Limits, Node, Operator, Style,
+    TagSpec,
+};
 use crate::error::Error;
 use crate::symbols;
 
 pub fn parse(src: &str) -> Result<Node, Error> {
-    let mut p = Parser { src, pos: 0 };
-    let items = p.parse_row(End::Input)?;
+    let mut p = Parser {
+        src,
+        pos: 0,
+        nest: 0,
+        tag: TagSpec::default(),
+        untaggable: None,
+        equations_at: None,
+    };
+    let mut items = p.parse_row(End::Input)?;
+    // A numbered environment is the whole formula; its rows carry the tags.
+    if let Some(at) = p.equations_at {
+        if items.len() != 1 {
+            return Err(Error::parse(
+                "a numbered environment must be the whole formula",
+                at,
+            ));
+        }
+        if p.tag != TagSpec::default() {
+            return Err(outside_tag(at));
+        }
+        return Ok(items.remove(0));
+    }
+    // `\tag` or `\label` on a plain display.
+    if p.tag != TagSpec::default() {
+        return Ok(Node::Equations(Box::new(Equations {
+            kind: EquationKind::Display,
+            numbered: false,
+            body: vec![Node::Row(items)],
+            tags: vec![p.tag],
+        })));
+    }
     Ok(Node::Row(items))
 }
 
@@ -34,6 +66,14 @@ enum End {
 struct Parser<'a> {
     src: &'a str,
     pos: usize,
+    /// How many rows deep the parser is below the top level.
+    nest: u32,
+    /// `\tag`, `\notag` and `\label` of the current equation.
+    tag: TagSpec,
+    /// The innermost environment that cannot take tags (`aligned`, ...).
+    untaggable: Option<String>,
+    /// Where a numbered environment starts, if the formula has one.
+    equations_at: Option<usize>,
 }
 
 impl<'a> Parser<'a> {
@@ -73,6 +113,64 @@ impl<'a> Parser<'a> {
 
     /// Parses a sequence of atoms up to `end`.
     fn parse_row(&mut self, end: End) -> Result<Vec<Node>, Error> {
+        let nested = end != End::Input;
+        self.nest += u32::from(nested);
+        let row = self.parse_row_items(end);
+        self.nest -= u32::from(nested);
+        row
+    }
+
+    /// Records `\tag`, `\notag`, `\nonumber` or `\label` at `at`.
+    fn parse_tag_command(&mut self, at: usize) -> Result<(), Error> {
+        let not_allowed = |p: &Self, cmd: &str| -> Result<(), Error> {
+            match &p.untaggable {
+                Some(env) => Err(Error::parse(
+                    format!(r"\{cmd} not allowed in {env} environment"),
+                    at,
+                )),
+                None => Ok(()),
+            }
+        };
+        if self.eat_command("tag") {
+            not_allowed(self, "tag")?;
+            if self.tag.tag.is_some() {
+                return Err(Error::parse(r"multiple \tag", at));
+            }
+            let star = self.peek() == Some('*');
+            if star {
+                self.bump();
+            }
+            let arg_at = self.pos;
+            let text = self.parse_text_arg()?;
+            for part in text_parts(&text) {
+                if let TextPart::Math(math) = part {
+                    parse(math).map_err(|e| match e {
+                        Error::Parse { message, .. } => Error::parse(message, arg_at),
+                        other => other,
+                    })?;
+                }
+            }
+            // As in amsmath and MathJax, a later \notag does not cancel it.
+            self.tag.tag = Some((text, star));
+            self.tag.no_tag = false;
+        } else if self.eat_command("notag") || self.eat_command("nonumber") {
+            not_allowed(self, "notag")?;
+            self.tag.no_tag = true;
+        } else if self.eat_command("label") {
+            not_allowed(self, "label")?;
+            let label = self.parse_text_arg()?;
+            if label.is_empty() {
+                return Ok(());
+            }
+            if self.tag.label.is_some() {
+                return Err(Error::parse(r"multiple \label", at));
+            }
+            self.tag.label = Some(label);
+        }
+        Ok(())
+    }
+
+    fn parse_row_items(&mut self, end: End) -> Result<Vec<Node>, Error> {
         let mut items: Vec<Node> = Vec::new();
         loop {
             self.skip_ws();
@@ -121,6 +219,13 @@ impl<'a> Parser<'a> {
                     let (name, style) = style_command(&self.src[self.pos..]).unwrap();
                     self.eat_command(name);
                     items.push(Node::StyleSwitch(style));
+                }
+                Some('\\')
+                    if ["tag", "notag", "nonumber", "label"]
+                        .iter()
+                        .any(|c| self.at_command(c)) =>
+                {
+                    self.parse_tag_command(at)?;
                 }
                 Some('\\') if self.at_command("middle") => {
                     if end != End::Right {
@@ -399,6 +504,13 @@ impl<'a> Parser<'a> {
                 let close = self.parse_delimiter()?;
                 Ok(Node::Delimited { open, body, close })
             }
+            "ref" | "eqref" => {
+                let label = self.parse_text_arg()?;
+                Ok(Node::Ref {
+                    label,
+                    eq: name == "eqref",
+                })
+            }
             "operatorname" => {
                 let limits = if self.peek() == Some('*') {
                     self.bump();
@@ -475,8 +587,33 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        // The amsmath display environments, numbered unless starred.
+        let equations = match name.strip_suffix('*').unwrap_or(&name) {
+            "equation" => Some(EquationKind::Equation),
+            "align" => Some(EquationKind::Align),
+            "gather" => Some(EquationKind::Gather),
+            "multline" => Some(EquationKind::Multline),
+            _ => None,
+        };
+        let per_row_tags = matches!(equations, Some(EquationKind::Align | EquationKind::Gather));
+        let outer_untaggable = self.untaggable.take();
+        if equations.is_some() {
+            if self.nest > 0 || outer_untaggable.is_some() {
+                return Err(Error::parse(
+                    format!(r"\begin{{{name}}} must be at the top level"),
+                    name_at,
+                ));
+            }
+            if self.tag != TagSpec::default() {
+                return Err(outside_tag(name_at));
+            }
+            self.equations_at = Some(name_at);
+        } else {
+            self.untaggable = Some(name.clone());
+        }
 
         let mut rows: Vec<Vec<Node>> = Vec::new();
+        let mut row_tags: Vec<TagSpec> = Vec::new();
         let mut extra_gaps = Vec::new();
         let mut row = Vec::new();
         loop {
@@ -486,6 +623,9 @@ impl<'a> Parser<'a> {
             } else if self.eat_command("\\") {
                 extra_gaps.push(self.parse_optional_dimen()?);
                 rows.push(std::mem::take(&mut row));
+                if per_row_tags {
+                    row_tags.push(std::mem::take(&mut self.tag));
+                }
             } else {
                 let at = self.pos;
                 self.eat_command("end");
@@ -497,15 +637,32 @@ impl<'a> Parser<'a> {
                     ));
                 }
                 rows.push(row);
+                if per_row_tags {
+                    row_tags.push(std::mem::take(&mut self.tag));
+                }
                 break;
             }
         }
+        self.untaggable = outer_untaggable;
         // A trailing `\\` does not start a new row.
-        if rows.len() > 1 && rows.last() == Some(&vec![Node::Row(Vec::new())]) {
+        if rows.len() > 1
+            && rows.last() == Some(&vec![Node::Row(Vec::new())])
+            && row_tags.last().is_none_or(|t| *t == TagSpec::default())
+        {
             rows.pop();
+            row_tags.pop();
+        }
+        if let Some(kind) = equations {
+            return self.equations(
+                kind,
+                !name.ends_with('*'),
+                rows,
+                row_tags,
+                extra_gaps,
+                name_at,
+            );
         }
         extra_gaps.resize(rows.len(), 0.0);
-        let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
 
         let array =
             |rows, aligns: Vec<ColumnAlign>, column_gaps, edge, style, row_height, row_gap| Array {
@@ -550,45 +707,8 @@ impl<'a> Parser<'a> {
             // Alternating right/left columns; \jot = 3pt between rows. Each
             // left-aligned cell starts with an empty Ord, so `&=` keeps the
             // space before the relation.
-            "aligned" => {
-                let rows = rows
-                    .into_iter()
-                    .map(|row| {
-                        row.into_iter()
-                            .enumerate()
-                            .map(|(j, cell)| match cell {
-                                Node::Row(mut items) if j % 2 == 1 => {
-                                    items.insert(0, Node::Row(Vec::new()));
-                                    Node::Row(items)
-                                }
-                                other => other,
-                            })
-                            .collect()
-                    })
-                    .collect();
-                let aligns = (0..columns)
-                    .map(|j| {
-                        if j % 2 == 0 {
-                            ColumnAlign::Right
-                        } else {
-                            ColumnAlign::Left
-                        }
-                    })
-                    .collect();
-                let gaps = (0..columns.saturating_sub(1))
-                    .map(|j| if j % 2 == 0 { 0.0 } else { 1.0 })
-                    .collect();
-                (
-                    None,
-                    None,
-                    array(rows, aligns, gaps, 0.0, Style::Display, 1.2, 0.3),
-                )
-            }
-            "gathered" => (
-                None,
-                None,
-                array(rows, vec![], vec![0.0], 0.0, Style::Display, 1.2, 0.3),
-            ),
+            "aligned" => (None, None, aligned(rows, extra_gaps)),
+            "gathered" => (None, None, gathered(rows, extra_gaps)),
             "array" => {
                 let (spec, at) = spec.unwrap_or_default();
                 let mut aligns = Vec::new();
@@ -629,6 +749,79 @@ impl<'a> Parser<'a> {
         } else {
             node
         })
+    }
+
+    /// Builds a numbered display environment from its rows.
+    fn equations(
+        &mut self,
+        kind: EquationKind,
+        numbered: bool,
+        rows: Vec<Vec<Node>>,
+        row_tags: Vec<TagSpec>,
+        extra_gaps: Vec<f32>,
+        at: usize,
+    ) -> Result<Node, Error> {
+        let one_column = |what: &str| -> Result<Vec<Node>, Error> {
+            rows.iter()
+                .map(|row| match row.as_slice() {
+                    [cell] => Ok(cell.clone()),
+                    _ => Err(Error::parse(
+                        format!("the rows of {what} must have exactly one column"),
+                        at,
+                    )),
+                })
+                .collect()
+        };
+        let (body, tags) = match kind {
+            EquationKind::Equation | EquationKind::Display => {
+                // Lines split by `\\` are forced line breaks, as at the top level.
+                let mut items = Vec::new();
+                for (i, line) in one_column("equation")?.into_iter().enumerate() {
+                    if i > 0 {
+                        items.push(Node::Penalty(FORCE_BREAK));
+                    }
+                    match line {
+                        Node::Row(mut row) => items.append(&mut row),
+                        other => items.push(other),
+                    }
+                }
+                (vec![Node::Row(items)], vec![std::mem::take(&mut self.tag)])
+            }
+            EquationKind::Multline => {
+                let lines = one_column("multline")?;
+                let lines = lines.into_iter().map(|l| vec![l]).collect();
+                let array = gathered(lines, extra_gaps);
+                (
+                    vec![Node::Array(Box::new(array))],
+                    vec![std::mem::take(&mut self.tag)],
+                )
+            }
+            EquationKind::Align => (
+                vec![Node::Array(Box::new(aligned(rows, extra_gaps)))],
+                row_tags,
+            ),
+            EquationKind::Gather => (
+                vec![Node::Array(Box::new(gathered(rows, extra_gaps)))],
+                row_tags,
+            ),
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        if let Some(label) = tags
+            .iter()
+            .filter_map(|t| t.label.as_ref())
+            .find(|l| !seen.insert(*l))
+        {
+            return Err(Error::parse(
+                format!("label '{label}' multiply defined"),
+                at,
+            ));
+        }
+        Ok(Node::Equations(Box::new(Equations {
+            kind,
+            numbered,
+            body,
+            tags,
+        })))
     }
 
     /// Parses an optional `[<dimen>]` after `\\`, in em; 0 if absent.
@@ -765,6 +958,115 @@ impl Parser<'_> {
         }
         Err(Error::parse("unclosed group: expected '}'", self.pos))
     }
+}
+
+/// `aligned` (and `align`): alternating right/left columns, \jot (3pt)
+/// between rows. Each left-aligned cell starts with an empty Ord, so `&=`
+/// keeps the space before the relation.
+fn aligned(rows: Vec<Vec<Node>>, extra_gaps: Vec<f32>) -> Array {
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let rows = rows
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .enumerate()
+                .map(|(j, cell)| match cell {
+                    Node::Row(mut items) if j % 2 == 1 => {
+                        items.insert(0, Node::Row(Vec::new()));
+                        Node::Row(items)
+                    }
+                    other => other,
+                })
+                .collect()
+        })
+        .collect();
+    Array {
+        rows,
+        columns: (0..columns)
+            .map(|j| {
+                if j % 2 == 0 {
+                    ColumnAlign::Right
+                } else {
+                    ColumnAlign::Left
+                }
+            })
+            .collect(),
+        column_gaps: (0..columns.saturating_sub(1))
+            .map(|j| if j % 2 == 0 { 0.0 } else { 1.0 })
+            .collect(),
+        edge: 0.0,
+        style: Style::Display,
+        row_height: 1.2,
+        row_gap: 0.3,
+        extra_gaps,
+    }
+}
+
+/// `gathered` (and `gather`, `multline`): centered rows, \jot apart.
+fn gathered(rows: Vec<Vec<Node>>, extra_gaps: Vec<f32>) -> Array {
+    Array {
+        rows,
+        columns: vec![],
+        column_gaps: vec![0.0],
+        edge: 0.0,
+        style: Style::Display,
+        row_height: 1.2,
+        row_gap: 0.3,
+        extra_gaps,
+    }
+}
+
+fn outside_tag(at: usize) -> Error {
+    Error::parse(
+        r"\tag, \notag and \label must be inside the environment",
+        at,
+    )
+}
+
+/// A piece of text-mode material, as in `\tag{...}`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum TextPart<'a> {
+    /// Text, with `\$`-style escapes resolved.
+    Text(String),
+    /// The source of a `$...$` formula.
+    Math(&'a str),
+}
+
+/// Splits text at `$...$` formulas. An unclosed `$` runs to the end.
+pub(crate) fn text_parts(text: &str) -> Vec<TextPart<'_>> {
+    let mut parts = Vec::new();
+    let mut plain = String::new();
+    let mut chars = text.char_indices();
+    while let Some((i, ch)) = chars.next() {
+        match ch {
+            '\\' => plain.extend(chars.next().map(|(_, c)| c)),
+            '$' => {
+                let start = i + 1;
+                let mut end = text.len();
+                while let Some((j, c)) = chars.next() {
+                    match c {
+                        '\\' => {
+                            chars.next();
+                        }
+                        '$' => {
+                            end = j;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                if !plain.is_empty() {
+                    parts.push(TextPart::Text(std::mem::take(&mut plain)));
+                }
+                parts.push(TextPart::Math(&text[start..end]));
+            }
+            c => plain.push(c),
+        }
+    }
+    if !plain.is_empty() {
+        parts.push(TextPart::Text(plain));
+    }
+    parts
 }
 
 /// TeX's infinite penalty: never break here.
@@ -1325,5 +1627,147 @@ mod tests {
                 1
             ))
         );
+    }
+
+    fn equations(node: Node) -> Equations {
+        match node {
+            Node::Equations(eq) => *eq,
+            other => panic!("not numbered: {other:?}"),
+        }
+    }
+
+    fn spec(tag: Option<(&str, bool)>, no_tag: bool, label: Option<&str>) -> TagSpec {
+        TagSpec {
+            tag: tag.map(|(t, star)| (t.to_string(), star)),
+            no_tag,
+            label: label.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn parses_tags_and_labels_on_a_display() {
+        let eq = equations(parse(r"x \tag{A} \label{a}").unwrap());
+        assert_eq!(eq.kind, EquationKind::Display);
+        assert!(!eq.numbered);
+        assert_eq!(eq.tags, [spec(Some(("A", false)), false, Some("a"))]);
+        assert_eq!(eq.body, [Node::Row(row("x"))]);
+        // \tag* is shown as is; \notag after \tag keeps the tag, as in
+        // MathJax, and before it is overridden.
+        let eq = equations(parse(r"x \tag*{A} \notag").unwrap());
+        assert_eq!(eq.tags, [spec(Some(("A", true)), true, None)]);
+        let eq = equations(parse(r"x \nonumber \tag{A}").unwrap());
+        assert_eq!(eq.tags, [spec(Some(("A", false)), false, None)]);
+        // Without any of them, a display is a plain row.
+        assert!(matches!(parse("x").unwrap(), Node::Row(_)));
+        // An empty \label is ignored.
+        assert!(matches!(parse(r"x \label{}").unwrap(), Node::Row(_)));
+    }
+
+    #[test]
+    fn parses_numbered_environments() {
+        let eq = equations(
+            parse(r"\begin{align} a &= b \label{one} \\ c &= d \notag \end{align}").unwrap(),
+        );
+        assert_eq!((eq.kind, eq.numbered), (EquationKind::Align, true));
+        assert_eq!(
+            eq.tags,
+            [spec(None, false, Some("one")), spec(None, true, None)]
+        );
+        let Node::Array(array) = &eq.body[0] else {
+            panic!("align body is an array")
+        };
+        assert_eq!(array.columns, [ColumnAlign::Right, ColumnAlign::Left]);
+
+        let eq = equations(parse(r"\begin{gather*} a \\ b \\ \end{gather*}").unwrap());
+        assert_eq!((eq.kind, eq.numbered), (EquationKind::Gather, false));
+        assert_eq!(eq.tags.len(), 2, "a trailing \\\\ adds no row");
+
+        // equation and multline have one tag for all their lines.
+        let eq = equations(parse(r"\begin{equation} a \\ b \tag{1} \end{equation}").unwrap());
+        assert_eq!(eq.tags, [spec(Some(("1", false)), false, None)]);
+        assert_eq!(
+            eq.body,
+            [Node::Row(vec![
+                sym('\u{1D44E}', AtomClass::Ord),
+                Node::Penalty(FORCE_BREAK),
+                sym('\u{1D44F}', AtomClass::Ord),
+            ])]
+        );
+        let eq = equations(parse(r"\begin{multline*} a \\ b \\ c \end{multline*}").unwrap());
+        assert_eq!((eq.kind, eq.numbered), (EquationKind::Multline, false));
+        let Node::Array(array) = &eq.body[0] else {
+            panic!("multline body is an array")
+        };
+        assert_eq!(array.rows.len(), 3);
+    }
+
+    #[test]
+    fn parses_references() {
+        assert_eq!(
+            row(r"\ref{a}\eqref{b}"),
+            [
+                Node::Ref {
+                    label: "a".into(),
+                    eq: false
+                },
+                Node::Ref {
+                    label: "b".into(),
+                    eq: true
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn splits_text_at_math() {
+        assert_eq!(
+            text_parts(r"a $x^2$ \$b$c"),
+            [
+                TextPart::Text("a ".into()),
+                TextPart::Math("x^2"),
+                TextPart::Text(" $b".into()),
+                TextPart::Math("c"),
+            ]
+        );
+    }
+
+    #[test]
+    fn reports_tag_errors() {
+        let err = |src: &str| match parse(src) {
+            Err(Error::Parse { message, .. }) => message,
+            other => panic!("{src}: {other:?}"),
+        };
+        assert_eq!(err(r"x \tag{1} \tag{2}"), r"multiple \tag");
+        assert_eq!(err(r"x \label{a} \label{b}"), r"multiple \label");
+        assert_eq!(
+            err(r"\begin{aligned} a \tag{1} \end{aligned}"),
+            r"\tag not allowed in aligned environment"
+        );
+        assert_eq!(
+            err(r"\begin{align} a \label{x} \\ b \label{x} \end{align}"),
+            "label 'x' multiply defined"
+        );
+        assert_eq!(
+            err(r"x + \begin{equation} y \end{equation}"),
+            "a numbered environment must be the whole formula"
+        );
+        assert_eq!(
+            err(r"{\begin{equation} y \end{equation}}"),
+            r"\begin{equation} must be at the top level"
+        );
+        assert_eq!(
+            err(r"\begin{pmatrix} \begin{gather} y \end{gather} \end{pmatrix}"),
+            r"\begin{gather} must be at the top level"
+        );
+        assert_eq!(
+            err(r"\tag{1} \begin{equation} y \end{equation}"),
+            r"\tag, \notag and \label must be inside the environment"
+        );
+        assert_eq!(
+            err(r"\begin{multline} a & b \end{multline}"),
+            "the rows of multline must have exactly one column"
+        );
+        // Math in a tag is checked too.
+        assert_eq!(err(r"x \tag{$\nope$}"), r"unknown command '\nope'");
     }
 }

@@ -15,8 +15,8 @@
 use std::path::PathBuf;
 
 use formula_core::{
-    DisplayList, Item, MathFont, Overflow, RenderOptions, Style, bundled_font, render_latex,
-    render_latex_segments, svg,
+    DisplayList, Item, MathFont, Overflow, RenderOptions, Style, TagMode, TagSide, bundled_font,
+    render_document, render_latex, render_latex_segments, svg,
 };
 
 /// Renders `latex` and checks the SVG against `tests/snapshots/<name>.svg`.
@@ -466,6 +466,7 @@ fn display_width(max_width: f32, overflow: Overflow) -> RenderOptions {
         style: Style::Display,
         max_width: Some(max_width),
         overflow,
+        ..Default::default()
     }
 }
 
@@ -535,6 +536,224 @@ fn inline_segments() {
     .unwrap();
     let penalties: Vec<i32> = segments.iter().map(|s| s.penalty).collect();
     assert_eq!(penalties, [700, 500, 0, 10000]);
+}
+
+/// Displays numbered as amsmath numbers them, `width` em wide.
+fn numbered(width: f32) -> RenderOptions {
+    RenderOptions {
+        style: Style::Display,
+        max_width: Some(width),
+        tags: TagMode::Ams,
+        ..Default::default()
+    }
+}
+
+/// The text, number and position of each tag.
+fn tags(dl: &DisplayList) -> Vec<(String, Option<u32>, f32, f32)> {
+    dl.tags
+        .iter()
+        .map(|t| (t.text.clone(), t.number, t.x + t.width, t.y))
+        .collect()
+}
+
+#[test]
+fn equation_numbers() {
+    // `equation` is numbered; the number sits at the right margin on the
+    // equation's baseline, which is centered in the line (TeX's \eqno).
+    let dl = check_with(
+        "equation_numbers",
+        r"\begin{equation} E = mc^2 \label{einstein} \end{equation}",
+        &numbered(16.0),
+    );
+    assert_eq!(dl.width, 16.0);
+    let t = &dl.tags[0];
+    assert_eq!((t.text.as_str(), t.number), ("(1)", Some(1)));
+    assert_eq!(
+        (t.label.as_deref(), t.reference.as_str()),
+        (Some("einstein"), "1")
+    );
+    assert!((t.x + t.width - 16.0).abs() < 1e-4 && t.y == 0.0);
+    // Starred, or with tags off, there is no number.
+    for (src, tags) in [
+        (r"\begin{equation*} E = mc^2 \end{equation*}", TagMode::Ams),
+        (r"\begin{equation} E = mc^2 \end{equation}", TagMode::None),
+    ] {
+        let options = RenderOptions {
+            tags,
+            ..numbered(16.0)
+        };
+        let dl = render_latex(src, bundled_font(), &options).unwrap();
+        assert!(dl.tags.is_empty(), "{src}");
+    }
+}
+
+#[test]
+fn align_numbers() {
+    // Logistic growth: one number per row, `\notag` skips one, `\tag`
+    // replaces one, and numbering continues from `equation_counter`.
+    let dl = check_with(
+        "align_numbers",
+        r"\begin{align}
+            \frac{dN}{dt} &= rN\left(1 - \frac{N}{K}\right) \label{logistic} \\
+            N(t) &= \frac{K}{1 + Ae^{-rt}} \notag \\
+            A &= \frac{K - N_0}{N_0} \tag{$*$}
+        \end{align}",
+        &RenderOptions {
+            equation_counter: 4,
+            ..numbered(20.0)
+        },
+    );
+    let t = tags(&dl);
+    assert_eq!(t.len(), 2);
+    assert_eq!((t[0].0.as_str(), t[0].1), ("(5)", Some(5)));
+    assert_eq!((t[1].0.as_str(), t[1].1), ("($*$)", None));
+    // Each on its row's baseline, flush right; the rows are far apart.
+    assert!(t.iter().all(|t| (t.2 - 20.0).abs() < 1e-4));
+    assert!(t[1].3 - t[0].3 > 2.0);
+}
+
+#[test]
+fn gather_numbers_on_the_left() {
+    // Lotka–Volterra, numbered in the left margin (LaTeX's leqno).
+    let dl = check_with(
+        "gather_numbers_on_the_left",
+        r"\begin{gather}
+            \frac{dx}{dt} = \alpha x - \beta xy \\
+            \frac{dy}{dt} = \delta xy - \gamma y
+        \end{gather}",
+        &RenderOptions {
+            tag_side: TagSide::Left,
+            ..numbered(16.0)
+        },
+    );
+    assert_eq!(dl.tags.len(), 2);
+    assert!(dl.tags.iter().all(|t| t.x == 0.0));
+    assert_eq!(dl.tags[1].text, "(2)");
+}
+
+#[test]
+fn multline_numbers() {
+    // The first line flush left, the last flush right with the number.
+    let dl = check_with(
+        "multline_numbers",
+        r"\begin{multline}
+            (a + b)^4 = a^4 + 4a^3b + 6a^2b^2 \\
+            + 4ab^3 + b^4
+        \end{multline}",
+        &numbered(14.0),
+    );
+    let t = tags(&dl);
+    assert_eq!(t.len(), 1);
+    // On the last line's baseline, below the formula's (the lines are
+    // centered on the axis).
+    assert!((t[0].2 - 14.0).abs() < 1e-4 && t[0].3 > 0.5, "{t:?}");
+}
+
+#[test]
+fn tags_and_their_own_line() {
+    // Nernst equation with a named tag. When it does not fit beside the
+    // equation, TeX puts the tag on a line of its own, below at the right.
+    let src = r"E = E^0 - \frac{RT}{zF} \ln Q \tag{Nernst}";
+    let beside = render_latex(src, bundled_font(), &numbered(20.0)).unwrap();
+    assert_eq!(tags(&beside)[0].3, 0.0);
+    let dl = check_with(
+        "tags_and_their_own_line",
+        src,
+        &RenderOptions {
+            overflow: Overflow::Overflow,
+            ..numbered(8.0)
+        },
+    );
+    let t = tags(&dl);
+    assert_eq!(t[0].0, "(Nernst)");
+    assert!(t[0].3 > 1.0, "below the equation: {t:?}");
+    // \tag* shows the tag as it is.
+    let dl = render_latex(r"x \tag*{[A]}", bundled_font(), &numbered(8.0)).unwrap();
+    assert_eq!(dl.tags[0].text, "[A]");
+}
+
+#[test]
+fn tags_all_numbers_every_display() {
+    let options = RenderOptions {
+        tags: TagMode::All,
+        ..numbered(10.0)
+    };
+    let dl = render_latex(r"p^2 + 2pq + q^2 = 1", bundled_font(), &options).unwrap();
+    assert_eq!(dl.tags[0].number, Some(1));
+    // Except starred environments and \notag.
+    for src in [r"\begin{gather*} x \end{gather*}", r"x \notag"] {
+        let dl = render_latex(src, bundled_font(), &options).unwrap();
+        assert!(dl.tags.is_empty(), "{src}");
+    }
+    // In-line math never has numbers.
+    let inline = RenderOptions {
+        style: Style::Text,
+        ..options
+    };
+    assert!(
+        render_latex(r"x \tag{1}", bundled_font(), &inline)
+            .unwrap()
+            .tags
+            .is_empty()
+    );
+}
+
+#[test]
+fn references_across_a_document() {
+    // As MathJax typesets a page: numbers continue across formulas, and
+    // \eqref works before and after the \label it refers to.
+    // Michaelis–Menten and Lineweaver–Burk; references in in-line math.
+    let formulas = [
+        (r"v = \eqref{mm}", Style::Text),
+        (
+            r"\begin{equation} v = \frac{V_{\max}[S]}{K_M + [S]} \label{mm} \end{equation}",
+            Style::Display,
+        ),
+        (
+            r"\begin{equation} \frac{1}{v} = \frac{K_M}{V_{\max}} \frac{1}{[S]} + \frac{1}{V_{\max}} \label{lb} \end{equation}",
+            Style::Display,
+        ),
+        (r"\ref{lb}, \eqref{nowhere}", Style::Text),
+    ];
+    let results = render_document(&formulas, bundled_font(), &numbered(20.0));
+    let lists: Vec<DisplayList> = results.into_iter().map(Result::unwrap).collect();
+    assert_eq!(lists[1].tags[0].text, "(1)");
+    assert_eq!(lists[2].tags[0].text, "(2)");
+    let links = |dl: &DisplayList| -> Vec<(String, bool)> {
+        dl.links
+            .iter()
+            .map(|l| (l.label.clone(), l.defined))
+            .collect()
+    };
+    assert_eq!(links(&lists[0]), [("mm".into(), true)]);
+    assert_eq!(
+        links(&lists[3]),
+        [("lb".into(), true), ("nowhere".into(), false)]
+    );
+    // The forward reference shows the number.
+    let digits: String = lists[0]
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) => Some(g.codepoint),
+            _ => None,
+        })
+        .collect();
+    assert!(digits.ends_with("(1)"), "{digits}");
+    // A label defined twice is an error for the second formula.
+    let twice = render_document(
+        &[
+            (r"x \tag{a} \label{s}", Style::Display),
+            (r"y \tag{b} \label{s}", Style::Display),
+        ],
+        bundled_font(),
+        &numbered(10.0),
+    );
+    assert!(twice[0].is_ok());
+    assert_eq!(
+        twice[1],
+        Err(formula_core::Error::DuplicateLabel("s".into()))
+    );
 }
 
 #[test]

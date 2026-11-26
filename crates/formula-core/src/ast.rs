@@ -80,6 +80,49 @@ pub struct Array {
     pub extra_gaps: Vec<f32>,
 }
 
+/// `\tag`, `\notag` and `\label` of one equation: a display, or one row of
+/// a numbered environment.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TagSpec {
+    /// `\tag{text}`, and whether it is shown as is (`\tag*`) rather than in
+    /// parentheses.
+    pub tag: Option<(String, bool)>,
+    /// `\notag` / `\nonumber`.
+    pub no_tag: bool,
+    /// `\label{name}`.
+    pub label: Option<String>,
+}
+
+/// The amsmath display environments that can number their equations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EquationKind {
+    /// A display without an environment, with `\tag` or `\label` on it.
+    Display,
+    /// `equation`: one equation.
+    Equation,
+    /// `align`: rows of alternately right- and left-aligned columns.
+    Align,
+    /// `gather`: centered rows.
+    Gather,
+    /// `multline`: one equation over several lines, the first flush left,
+    /// the last flush right, the others centered.
+    Multline,
+}
+
+/// A numbered display environment. `align` and `gather` have one tag per
+/// row; the others one for the whole display.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Equations {
+    pub kind: EquationKind,
+    /// Whether equations get automatic numbers (the unstarred environments).
+    pub numbered: bool,
+    /// `Display` and `Equation`: the formula. `Align` and `Gather`: an
+    /// [`Array`]. `Multline`: one [`Node::Row`] per line.
+    pub body: Vec<Node>,
+    /// One per row for `Align` and `Gather`, else exactly one.
+    pub tags: Vec<TagSpec>,
+}
+
 /// `\genfrac` and the fractions derived from it (`\dfrac`, `\binom`, ...).
 #[derive(Debug, Clone, PartialEq)]
 pub struct GenFrac {
@@ -193,6 +236,15 @@ pub enum Node {
         height: f32,
         class: AtomClass,
     },
+    /// Upright text, such as an equation tag.
+    Text(String),
+    /// `\ref{label}` (`eq: false`) or `\eqref{label}`: the label's tag.
+    Ref {
+        label: String,
+        eq: bool,
+    },
+    /// A numbered display environment; only at the top level.
+    Equations(Box<Equations>),
 }
 
 impl Node {
@@ -216,6 +268,7 @@ impl Node {
             Node::Frac { .. } | Node::Delimited { .. } => Some(AtomClass::Inner),
             // In TeX a braced group is an Ord atom, and so is a radical.
             Node::Row(_) | Node::Sqrt(_) | Node::Array(_) => Some(AtomClass::Ord),
+            Node::Text(_) | Node::Ref { .. } | Node::Equations(_) => Some(AtomClass::Ord),
         }
     }
 }

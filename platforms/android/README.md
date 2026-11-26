@@ -28,3 +28,11 @@ width in em for displayed formulas. For in-line formulas use
 `StaticLayout` can wrap between them. Separate them with a space sized to
 `glueAfter` em (e.g. with `ScaleXSpan` or letter spacing): the layout keeps it
 within a line and drops it at a line end.
+
+Equation numbers: set `tags` (and `tagSide`, `equationCounter`, `labels`) in
+`RenderOptions`. A numbered display is as wide as `maxWidth`: draw it at the
+start of the line instead of centering it. Its `tags` give each number's
+position and label; make each of its `links` (`\ref`, `\eqref`) a
+`ClickableSpan` over that area. For a whole document use `renderDocument`,
+which continues the numbering and resolves references, even to later
+equations.

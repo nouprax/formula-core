@@ -13,8 +13,10 @@ wasm-pack build crates/formula-core-wasm --target web --release
 ```
 
 Exports: `irVersion()`, `bundledFontData()`,
-`renderJson(latex, display, maxWidth?, overflow?)`, `renderSegmentsJson(latex)`,
-`renderSvg(latex, display, fontSizePx, maxWidth?, overflow?)`. The SVG already draws glyph outlines
+`renderJson(latex, display, maxWidth?, overflow?, numbering?)`,
+`renderSegmentsJson(latex, numbering?)`,
+`renderDocumentJson(formulas, maxWidth?, overflow?, numbering?)`,
+`renderSvg(latex, display, fontSizePx, maxWidth?, overflow?, numbering?)`. The SVG already draws glyph outlines
 from the bundled font.
 
 Renderer plan:
@@ -32,3 +34,13 @@ math into segments; render each as its own `inline-block` so the browser
 wraps between them. Separate them with a space sized to `glue_after` em
 (e.g. via `word-spacing`): the browser keeps it within a line and drops it
 at a line end.
+
+Equation numbers: pass a JSON `numbering` argument to `renderJson` or
+`renderSvg`, e.g. `{"tags": "ams", "tagSide": "right", "equationCounter": 0,
+"labels": {"eq:a": "1"}}`, as MathJax 4's `tags` and `tagSide`. A numbered
+display is as wide as `maxWidth`: place it at the start of the line instead
+of centering it. Turn each of its `links` into an `<a>` over that area, with
+an `id` on each tag's position as the target. For a page,
+`renderDocumentJson('[{"latex": "...", "display": true}, ...]', maxWidth,
+overflow, numbering)` numbers all formulas in order and resolves
+references, even to later equations.

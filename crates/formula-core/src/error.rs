@@ -4,6 +4,9 @@ use std::fmt;
 pub enum Error {
     /// The input could not be parsed. `offset` is a byte offset into the source.
     Parse { message: String, offset: usize },
+    /// [`crate::render_document`]: a `\label` already defined by an earlier
+    /// formula (or in `RenderOptions::labels`).
+    DuplicateLabel(String),
 }
 
 impl Error {
@@ -21,6 +24,7 @@ impl fmt::Display for Error {
             Error::Parse { message, offset } => {
                 write!(f, "parse error at byte {offset}: {message}")
             }
+            Error::DuplicateLabel(label) => write!(f, "label '{label}' multiply defined"),
         }
     }
 }
