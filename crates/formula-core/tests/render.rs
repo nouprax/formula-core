@@ -768,3 +768,42 @@ fn parse_error() {
         }
     );
 }
+
+#[test]
+fn self_referencing_tags_do_not_recurse() {
+    // A tag showing its own label, or two tags showing each other's: the
+    // reference inside a reference is not expanded again.
+    let options = numbered(20.0);
+    for src in [
+        r"x \tag{$\ref{a}$} \label{a}",
+        r"x \tag{$\ref{a}\ref{a}$} \label{a}",
+    ] {
+        let dl = render_latex(src, bundled_font(), &options).unwrap();
+        assert_eq!(dl.tags.len(), 1);
+    }
+    let doc = render_document(
+        &[
+            (r"x \tag{$\ref{b}$} \label{a}", Style::Display),
+            (r"y \tag{$\ref{a}$} \label{b}", Style::Display),
+        ],
+        bundled_font(),
+        &options,
+    );
+    assert!(doc.iter().all(Result::is_ok));
+}
+
+#[test]
+fn tags_wider_than_the_line_with_scaling() {
+    // Too narrow for the tag and a quad: the tag goes on its own line and the
+    // equation is scaled to the full width, never by a negative factor.
+    let options = RenderOptions {
+        overflow: Overflow::Scale,
+        ..numbered(1.0)
+    };
+    let dl = render_latex(r"x + y \tag{long}", bundled_font(), &options).unwrap();
+    assert!(dl.items.iter().all(|i| match i {
+        Item::Glyph(g) => g.scale > 0.0,
+        Item::Rule(r) => r.width >= 0.0,
+    }));
+    assert!(dl.tags[0].y > 0.5, "tag on its own line: {:?}", dl.tags);
+}

@@ -245,11 +245,21 @@ impl Placement<'_> {
         };
         let e = tag.0.width;
         let q = e + QUAD;
-        let (mut content, mut baselines) = lines(o.max_width.map(|z| z - q));
-        let own_line = o.max_width.is_some_and(|z| content.width + q > z + EPS);
+        // No room at all beside the tag: it goes on its own line at once,
+        // rather than breaking or scaling to a width of zero or less.
+        let beside = o.max_width.map(|z| z - q);
+        let (mut content, mut baselines, mut own_line) = match beside {
+            Some(w) if w <= EPS => (empty(0.0), Vec::new(), true),
+            _ => {
+                let (c, b) = lines(beside);
+                let own = o.max_width.is_some_and(|z| c.width + q > z + EPS);
+                (c, b, own)
+            }
+        };
         if own_line {
             (content, baselines) = lines(o.max_width);
         }
+        own_line = own_line && o.max_width.is_some();
         let w = content.width;
         let z = o.max_width.unwrap_or(w + q);
         let d = displacement(z, w, if own_line { 0.0 } else { e });

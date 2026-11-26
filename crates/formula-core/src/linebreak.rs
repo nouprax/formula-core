@@ -207,6 +207,8 @@ pub(crate) fn display_lines(
     match overflow {
         _ if !too_wide && !forced => (natural, vec![0.0]),
         Overflow::Overflow if !forced => (natural, vec![0.0]),
+        // Nothing can be scaled to a width of zero or less.
+        Overflow::Scale if max_width.is_some_and(|w| w <= 0.0) && !forced => (natural, vec![0.0]),
         Overflow::Scale if !forced => {
             let w = max_width.unwrap_or(natural.width);
             let k = w / natural.width;
@@ -217,7 +219,7 @@ pub(crate) fn display_lines(
         Overflow::Scale | Overflow::Overflow => {
             let (list, baselines) = broken(None);
             match (overflow, max_width) {
-                (Overflow::Scale, Some(w)) if list.width > w => {
+                (Overflow::Scale, Some(w)) if list.width > w && w > 0.0 => {
                     let k = w / list.width;
                     (scale(list, k), baselines.iter().map(|b| b * k).collect())
                 }

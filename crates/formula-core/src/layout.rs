@@ -197,6 +197,10 @@ pub(crate) struct Ctx<'a> {
     c: &'a MathConstants,
     /// Known equation labels and their tags, for `\ref` and `\eqref`.
     labels: Option<&'a BTreeMap<String, String>>,
+    /// Whether a reference's tag is being laid out: a tag can contain
+    /// `$\ref{...}$`, even of itself, so references inside it are not
+    /// expanded again.
+    in_reference: std::cell::Cell<bool>,
 }
 
 /// A row of a laid-out array: its baseline (down from the array's), and its
@@ -214,6 +218,7 @@ impl<'a> Ctx<'a> {
             font,
             c: font.constants(),
             labels: None,
+            in_reference: std::cell::Cell::new(false),
         }
     }
 
@@ -277,13 +282,20 @@ impl<'a> Ctx<'a> {
     /// `\ref` / `\eqref`: the label's tag, `???` if unknown, marked as a
     /// link.
     fn reference(&self, label: &str, eq: bool, style: Ms) -> LBox {
-        let known = self.labels.and_then(|l| l.get(label));
+        let known = self
+            .labels
+            .filter(|_| !self.in_reference.get())
+            .and_then(|l| l.get(label));
         let text = match known {
             Some(tag) if eq => format!("({tag})"),
             Some(tag) => tag.clone(),
             None => "???".to_string(),
         };
+        let outer = self.in_reference.replace(true);
         let mut b = self.text(&text, style);
+        self.in_reference.set(outer);
+        // Only the outermost reference is a link.
+        b.links.clear();
         b.links.push(Link {
             label: label.to_string(),
             defined: known.is_some(),
