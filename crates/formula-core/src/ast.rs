@@ -21,6 +21,8 @@ pub enum Operator {
     Large(char),
     /// An operator name set in upright letters, such as `lim` or `sin`.
     Name(String),
+    /// An operator symbol kept at its size in every style (`\smallint`).
+    Small(char),
     /// `\mathop{...}`: any material as an operator.
     Body(Box<Node>),
 }

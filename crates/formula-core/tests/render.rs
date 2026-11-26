@@ -1023,3 +1023,32 @@ fn forward_references_in_phantoms_are_resolved() {
     let expected = render_latex(r"\hphantom{\ref{a}}x", bundled_font(), &resolved).unwrap();
     assert_eq!(doc[0].as_ref().unwrap().width, expected.width);
 }
+
+#[test]
+fn small_operators_keep_their_size_and_take_limits() {
+    // \smallint is an Op atom that is not large: in display style it keeps
+    // the text-size glyph that \int replaces with a display variant, and it
+    // takes \limits.
+    let display = RenderOptions {
+        style: Style::Display,
+        ..Default::default()
+    };
+    let glyph_id = |src: &str| {
+        let dl = render_latex(src, bundled_font(), &display).unwrap();
+        dl.items
+            .iter()
+            .find_map(|i| match i {
+                Item::Glyph(g) if g.codepoint == '∫' => Some(g.glyph_id),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let text_size = bundled_font().glyph('∫').unwrap().glyph_id;
+    assert_eq!(glyph_id(r"\smallint"), text_size);
+    assert_ne!(glyph_id(r"\int"), text_size);
+    let dl = render_latex(r"\smallint\limits_0^1 f", bundled_font(), &display).unwrap();
+    assert!(
+        dl.ascent > 0.8 && dl.descent > 0.3,
+        "limits above and below"
+    );
+}

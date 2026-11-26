@@ -1131,6 +1131,12 @@ impl<'a> Ctx<'a> {
                 self.center_on_axis(&mut b, s);
                 b
             }
+            // TeX rule 13: centered on the axis, without a larger size.
+            Operator::Small(ch) => {
+                let mut b = self.glyph(*ch, style);
+                self.center_on_axis(&mut b, s);
+                b
+            }
             // TeX rule 13: a single character is a large operator.
             Operator::Body(body) => match body.as_ref() {
                 Node::Symbol { ch, .. } => self.operator(&Operator::Large(*ch), style),

@@ -651,6 +651,15 @@ impl<'a> Parser<'a> {
                     Ok(Node::Space(em))
                 } else if let Some((ch, class, kind)) = symbols::symbol_command(name) {
                     let ch = symbols::styled(ch, kind, self.font, self.bold);
+                    if class == AtomClass::Op {
+                        // An operator that is not large (`\smallint`): an Op
+                        // atom, so it takes `\limits` (TeX's default is
+                        // \displaylimits), but it keeps its size.
+                        return Ok(Node::Operator {
+                            op: Operator::Small(ch),
+                            limits: Limits::Display,
+                        });
+                    }
                     Ok(Node::Symbol { ch, class })
                 } else if let Some(font) = math_font(name) {
                     // `\mathbf{...}`: the argument in that font.
@@ -2121,6 +2130,14 @@ mod tests {
             }
         ));
         assert_eq!(chars(r"\dots + \dots, \dots"), "⋯+…,…");
+        // A small operator takes \limits.
+        assert!(matches!(
+            &row(r"\smallint\limits_0^1")[0],
+            Node::Scripts { base, .. } if matches!(
+                base.as_ref(),
+                Node::Operator { op: Operator::Small('∫'), limits: Limits::Always }
+            )
+        ));
     }
 
     #[test]
