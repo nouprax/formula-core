@@ -37,8 +37,15 @@ specified in [`docs/ir.md`](docs/ir.md).
 cargo test --workspace
 ```
 
+Usage examples live in the end-to-end tests,
+[`crates/math-core/tests/render.rs`](crates/math-core/tests/render.rs). Each
+case renders a formula through the public API and compares it with an SVG
+snapshot in [`crates/math-core/tests/snapshots/`](crates/math-core/tests/snapshots),
+so the snapshots double as a gallery. After an intentional layout change,
+review the diff and regenerate them:
+
 ```bash
-cargo run -p math-core --example svg -- '\frac{a+b}{2} = \sqrt{x_1^2}' > out.svg
+MATH_CORE_UPDATE_SNAPSHOTS=1 cargo test -p math-core --test render
 ```
 
 ```bash
