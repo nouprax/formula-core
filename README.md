@@ -56,8 +56,23 @@ scripts/gen-bindings.sh
 
 Early. Working end to end:
 
-- LaTeX: `^`, `_`, `\frac`, `\sqrt`, Greek letters, common operators and
-  relations, spacing commands
+- LaTeX: `^`, `_`, `\frac`, `\sqrt`, spacing commands
+- The symbol set of MathJax 4's base and AMS packages (Greek and Hebrew
+  letters, binary operators, relations, arrows, negated relations,
+  delimiters, `\not`, `\dots`), generated from MathJax's tables by
+  `scripts/gen-symbols.py`. Atom classes come from LaTeX, amssymb and plain
+  TeX where they define the command, so spacing follows TeX. Latin Modern
+  Math has no glyph for 16 of them (e.g. `\bigstar`, `\digamma`,
+  `\pitchfork`); they show the replacement glyph.
+- Math alphabets: `\mathrm`, `\mathit`, `\mathbf`, `\mathbfit`, `\mathbb`,
+  `\mathcal`, `\mathscr`, `\mathfrak`, `\mathsf`, `\mathtt` and their
+  bold / `\sym...` forms, `\Bbb`, `\frak`, `\boldsymbol`, and the switches
+  `\rm`, `\bf`, `\it`, `\cal`, `\sf`, `\tt`. As in TeX they change letters,
+  digits and capital Greek; only `\boldsymbol` makes lowercase Greek bold.
+- Text: `\text`, `\mbox`, `\textrm`, `\textit`, `\textbf`, `\textsf`,
+  `\texttt`, with `$...$` math inside; `\mathop`, `\mathbin`, `\mathrel`,
+  `\mathord`, `\mathopen`, `\mathclose`, `\mathpunct`, `\mathinner`;
+  `\iff`, `\implies`, `\impliedby`
 - Delimiters: `\left ... \middle ... \right` (including `\left.`)
   stretched with the font's size variants and glyph assembly, and `\big`,
   `\Big`, `\bigg`, `\Bigg` with `l` / `r` / `m` suffixes
@@ -69,7 +84,7 @@ Early. Working end to end:
   `\limits` / `\nolimits`
 - Operator names (`\lim`, `\max`, `\sin`, `\log`, ...) and
   `\operatorname` / `\operatorname*`
-- Math italic letters and the full TeX inter-atom spacing table
+- The full TeX inter-atom spacing table
 - TeXbook Appendix G details: cramped styles (radicands, denominators and
   subscripts raise superscripts less), italic correction after bare
   characters (rule 17), superscript/subscript adjustment (rule 18e),
@@ -107,8 +122,9 @@ Early. Working end to end:
 
 Next steps, roughly in order:
 
-1. Font styles (`\mathrm`, `\mathbf`, `\mathbb`, `\mathcal`, ...), `\text`
-   and the full LaTeX symbol set (amsmath, amssymb).
+1. The rest of MathJax's base and AMS macros: `\xrightarrow`, `\cfrac`,
+   `\sideset`, `\substack`, `\boxed`, `\pmod`, `\mathchoice`, `\color`,
+   ...
 2. Physics notation (`physics` macros, `siunitx` units).
 3. Chemistry: an mhchem (`\ce{...}`) parser. Biology needs are covered by
    the math, chemistry and units support.
@@ -119,3 +135,8 @@ Next steps, roughly in order:
 The code is licensed under the [MIT License](LICENSE). The bundled Latin
 Modern Math font is distributed unmodified under the GUST Font License; see
 [`fonts/latin-modern-math/GUST-FONT-LICENSE.txt`](fonts/latin-modern-math/GUST-FONT-LICENSE.txt).
+
+The symbol tables in `crates/formula-core/src/symbol_table.rs` are generated
+from [MathJax](https://github.com/mathjax/MathJax-src) (Apache License 2.0)
+and from the class definitions of LaTeX, the AMS fonts packages and plain
+TeX; see `scripts/gen-symbols.py`.

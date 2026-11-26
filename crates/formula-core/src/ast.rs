@@ -21,6 +21,8 @@ pub enum Operator {
     Large(char),
     /// An operator name set in upright letters, such as `lim` or `sin`.
     Name(String),
+    /// `\mathop{...}`: any material as an operator.
+    Body(Box<Node>),
 }
 
 /// Where the scripts of an operator go.
@@ -236,8 +238,12 @@ pub enum Node {
         height: f32,
         class: AtomClass,
     },
-    /// Upright text, such as an equation tag.
-    Text(String),
+    /// Text (`\text`, equation tags): upright, or in `variant`
+    /// (`\textbf`, ...), with `$...$` as in-line math.
+    Text {
+        text: String,
+        variant: Option<crate::variants::Variant>,
+    },
     /// `\ref{label}` (`eq: false`) or `\eqref{label}`: the label's tag.
     Ref {
         label: String,
@@ -245,6 +251,11 @@ pub enum Node {
     },
     /// A numbered display environment; only at the top level.
     Equations(Box<Equations>),
+    /// `\mathbin{...}`, `\mathrel{...}`, ...: `body` as an atom of `class`.
+    Atom {
+        class: AtomClass,
+        body: Box<Node>,
+    },
 }
 
 impl Node {
@@ -256,7 +267,7 @@ impl Node {
             Node::Space(_) | Node::Middle(_) | Node::StyleSwitch(_) | Node::Penalty(_) => None,
             Node::Scripts { base, .. } => base.class(),
             Node::Operator { .. } | Node::Brace { .. } => Some(AtomClass::Op),
-            Node::Stack { class, .. } => Some(*class),
+            Node::Stack { class, .. } | Node::Atom { class, .. } => Some(*class),
             Node::GenFrac(_) => Some(AtomClass::Inner),
             Node::Root { .. }
             | Node::Phantom { .. }
@@ -268,7 +279,7 @@ impl Node {
             Node::Frac { .. } | Node::Delimited { .. } => Some(AtomClass::Inner),
             // In TeX a braced group is an Ord atom, and so is a radical.
             Node::Row(_) | Node::Sqrt(_) | Node::Array(_) => Some(AtomClass::Ord),
-            Node::Text(_) | Node::Ref { .. } | Node::Equations(_) => Some(AtomClass::Ord),
+            Node::Text { .. } | Node::Ref { .. } | Node::Equations(_) => Some(AtomClass::Ord),
         }
     }
 }

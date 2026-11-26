@@ -3,8 +3,9 @@
 //! Supported: literal characters, `{...}` groups, `^` / `_`, `\frac`,
 //! `\sqrt`, `\left ... \right`, `\big`-style delimiters, large operators
 //! with `\limits` / `\nolimits`, operator names (`\lim`, `\sin`,
-//! `\operatorname`), spacing commands and the symbol tables in
-//! [`crate::symbols`].
+//! `\operatorname`), spacing commands, math alphabets (`\mathbf`, ...),
+//! text (`\text`, ...), environments, equation tags, and the symbol tables
+//! generated from MathJax (`symbol_table.rs`).
 
 use crate::ast::{
     Array, AtomClass, ColumnAlign, EquationKind, Equations, GenFrac, Limits, Node, Operator, Style,
@@ -12,6 +13,7 @@ use crate::ast::{
 };
 use crate::error::Error;
 use crate::symbols;
+use crate::variants::Variant;
 
 pub fn parse(src: &str) -> Result<Node, Error> {
     let mut p = Parser {
@@ -21,6 +23,8 @@ pub fn parse(src: &str) -> Result<Node, Error> {
         tag: TagSpec::default(),
         untaggable: None,
         equations_at: None,
+        font: None,
+        bold: false,
     };
     let mut items = p.parse_row(End::Input)?;
     // A numbered environment is the whole formula; its rows carry the tags.
@@ -74,6 +78,10 @@ struct Parser<'a> {
     untaggable: Option<String>,
     /// Where a numbered environment starts, if the formula has one.
     equations_at: Option<usize>,
+    /// The math font (`\mathbf`, `\bf`, ...); `None` is TeX's default.
+    font: Option<Variant>,
+    /// Inside `\boldsymbol`.
+    bold: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -115,7 +123,10 @@ impl<'a> Parser<'a> {
     fn parse_row(&mut self, end: End) -> Result<Vec<Node>, Error> {
         let nested = end != End::Input;
         self.nest += u32::from(nested);
+        // A font switch (`\bf`) lasts to the end of its group.
+        let font = (self.font, self.bold);
         let row = self.parse_row_items(end);
+        (self.font, self.bold) = font;
         self.nest -= u32::from(nested);
         row
     }
@@ -233,6 +244,12 @@ impl<'a> Parser<'a> {
                 {
                     self.parse_tag_command(at)?;
                 }
+                Some('\\') if font_switch(&self.src[self.pos..]).is_some() => {
+                    // `\bf` and friends: the rest of the group in that font.
+                    let (name, font) = font_switch(&self.src[self.pos..]).unwrap();
+                    self.eat_command(name);
+                    self.font = font;
+                }
                 Some('\\') if self.at_command("middle") => {
                     if end != End::Right {
                         return Err(Error::parse(r"\middle outside \left ... \right", at));
@@ -332,7 +349,8 @@ impl<'a> Parser<'a> {
             Some('\\') => self.parse_command(start),
             Some(c @ ('}' | '^' | '_')) => Err(Error::parse(format!("unexpected '{c}'"), start)),
             Some(c) => {
-                let (ch, class) = symbols::classify_char(c);
+                let (ch, class, kind) = symbols::classify_char(c);
+                let ch = symbols::styled(ch, kind, self.font, self.bold);
                 Ok(Node::Symbol { ch, class })
             }
         }
@@ -510,6 +528,78 @@ impl<'a> Parser<'a> {
                 let close = self.parse_delimiter()?;
                 Ok(Node::Delimited { open, body, close })
             }
+            "mathop" => Ok(Node::Operator {
+                op: Operator::Body(Box::new(self.parse_atom()?)),
+                limits: Limits::Display,
+            }),
+            "mathord" | "mathbin" | "mathrel" | "mathopen" | "mathclose" | "mathpunct"
+            | "mathinner" => {
+                let class = match name {
+                    "mathord" => AtomClass::Ord,
+                    "mathbin" => AtomClass::Bin,
+                    "mathrel" => AtomClass::Rel,
+                    "mathopen" => AtomClass::Open,
+                    "mathclose" => AtomClass::Close,
+                    "mathpunct" => AtomClass::Punct,
+                    _ => AtomClass::Inner,
+                };
+                Ok(Node::Atom {
+                    class,
+                    body: Box::new(self.parse_atom()?),
+                })
+            }
+            "not" => {
+                // A relation with a negated form (`\not=` is ≠); otherwise
+                // TeX's zero-width slash over the next atom.
+                let next = self.parse_atom()?;
+                if let Node::Symbol { ch, class } = next {
+                    if let Some(negated) = symbols::negated(ch) {
+                        return Ok(Node::Symbol { ch: negated, class });
+                    }
+                }
+                let class = next.class().unwrap_or(AtomClass::Rel);
+                Ok(Node::Atom {
+                    class,
+                    body: Box::new(Node::Row(vec![
+                        Node::Atom {
+                            class: AtomClass::Rel,
+                            body: Box::new(next),
+                        },
+                        Node::Symbol {
+                            ch: '\u{0338}',
+                            class: AtomClass::Rel,
+                        },
+                    ])),
+                })
+            }
+            "dots" => {
+                // amsmath: centered before a binary operator or relation.
+                let ch = match self.next_class() {
+                    Some(AtomClass::Bin | AtomClass::Rel) => '\u{22EF}',
+                    _ => '\u{2026}',
+                };
+                Ok(Node::Symbol {
+                    ch,
+                    class: AtomClass::Inner,
+                })
+            }
+            "iff" | "implies" | "impliedby" => {
+                // \;\Longleftrightarrow\; and friends.
+                let ch = match name {
+                    "iff" => '\u{27FA}',
+                    "implies" => '\u{27F9}',
+                    _ => '\u{27F8}',
+                };
+                let thick = symbols::space_command(";").unwrap_or(5.0 / 18.0);
+                Ok(Node::Row(vec![
+                    Node::Space(thick),
+                    Node::Symbol {
+                        ch,
+                        class: AtomClass::Rel,
+                    },
+                    Node::Space(thick),
+                ]))
+            }
             "ref" | "eqref" => {
                 let label = self.parse_text_arg()?;
                 Ok(Node::Ref {
@@ -543,9 +633,9 @@ impl<'a> Parser<'a> {
                         op: Operator::Large(ch),
                         limits,
                     })
-                } else if let Some(limits) = symbols::operator_name(name) {
+                } else if let Some((text, limits)) = symbols::operator_name(name) {
                     Ok(Node::Operator {
-                        op: Operator::Name(name.to_string()),
+                        op: Operator::Name(text.to_string()),
                         limits,
                     })
                 } else if let Some((accent, stretchy)) = symbols::accent_command(name) {
@@ -556,9 +646,30 @@ impl<'a> Parser<'a> {
                     })
                 } else if let Some(em) = symbols::space_command(name) {
                     Ok(Node::Space(em))
-                } else if let Some((ch, class)) = symbols::symbol_command(name) {
-                    let ch = symbols::math_italic(ch);
+                } else if let Some((ch, class, kind)) = symbols::symbol_command(name) {
+                    let ch = symbols::styled(ch, kind, self.font, self.bold);
                     Ok(Node::Symbol { ch, class })
+                } else if let Some(font) = math_font(name) {
+                    // `\mathbf{...}`: the argument in that font.
+                    let outer = self.font;
+                    self.font = font;
+                    let arg = self.parse_atom();
+                    self.font = outer;
+                    arg
+                } else if name == "boldsymbol" {
+                    let outer = self.bold;
+                    self.bold = true;
+                    let arg = self.parse_atom();
+                    self.bold = outer;
+                    arg
+                } else if let Some(variant) = text_command(name) {
+                    let text = self.parse_raw_arg()?;
+                    for part in text_parts(&text) {
+                        if let TextPart::Math(math) = part {
+                            parse(math)?;
+                        }
+                    }
+                    Ok(Node::Text { text, variant })
                 } else {
                     Err(Error::parse(format!("unknown command '\\{name}'"), start))
                 }
@@ -939,6 +1050,54 @@ fn dimen(text: &str, start: usize) -> Result<f32, Error> {
 }
 
 impl Parser<'_> {
+    /// The class of the atom that follows, without consuming it.
+    fn next_class(&self) -> Option<AtomClass> {
+        let mut ahead = Parser {
+            src: &self.src[self.pos..],
+            pos: 0,
+            nest: 1,
+            tag: TagSpec::default(),
+            untaggable: None,
+            equations_at: None,
+            font: None,
+            bold: false,
+        };
+        ahead.skip_ws();
+        if ahead
+            .peek()
+            .is_none_or(|c| matches!(c, '}' | '&' | '^' | '_'))
+        {
+            return None;
+        }
+        ahead.parse_atom().ok().and_then(|n| n.class())
+    }
+
+    /// Parses an argument as text, spaces included: a `{...}` group (nested
+    /// braces kept), or a single character.
+    fn parse_raw_arg(&mut self) -> Result<String, Error> {
+        self.skip_ws();
+        let start = self.pos;
+        match self.bump() {
+            Some('{') => {}
+            Some(c) => return Ok(c.to_string()),
+            None => return Err(Error::parse("expected an argument", start)),
+        }
+        let text_start = self.pos;
+        let mut depth = 0;
+        while let Some(c) = self.bump() {
+            match c {
+                '\\' => {
+                    self.bump();
+                }
+                '{' => depth += 1,
+                '}' if depth == 0 => return Ok(self.src[text_start..self.pos - 1].to_string()),
+                '}' => depth -= 1,
+                _ => {}
+            }
+        }
+        Err(Error::parse("unclosed group: expected '}'", self.pos))
+    }
+
     /// Parses a `{...}` argument as plain text (no nesting), e.g. for `\operatorname`.
     fn parse_text_arg(&mut self) -> Result<String, Error> {
         self.skip_ws();
@@ -1045,7 +1204,25 @@ pub(crate) fn text_parts(text: &str) -> Vec<TextPart<'_>> {
     let mut chars = text.char_indices();
     while let Some((i, ch)) = chars.next() {
         match ch {
-            '\\' => plain.extend(chars.next().map(|(_, c)| c)),
+            // `\$`, `\{`, `\ `: the character. Other commands (`\textbf`) are
+            // not text-mode commands we set; their name is dropped and their
+            // argument shown as text.
+            '\\' => match chars.next() {
+                Some((_, c)) if c.is_ascii_alphabetic() => {
+                    while chars
+                        .clone()
+                        .next()
+                        .is_some_and(|(_, c)| c.is_ascii_alphabetic())
+                    {
+                        chars.next();
+                    }
+                }
+                Some((_, c)) => plain.push(c),
+                None => {}
+            },
+            // Braces group, as in TeX; `~` is a (non-breaking) space.
+            '{' | '}' => {}
+            '~' => plain.push(' '),
             '$' => {
                 let start = i + 1;
                 let mut end = text.len();
@@ -1079,6 +1256,76 @@ pub(crate) fn text_parts(text: &str) -> Vec<TextPart<'_>> {
 pub const NO_BREAK: i32 = 10000;
 /// TeX's minus-infinite penalty: always break here.
 pub const FORCE_BREAK: i32 = -10000;
+
+/// Math alphabet commands taking an argument (`\mathbf{x}`), and their
+/// font; `None` is TeX's default (`\mathnormal`). As in MathJax, the
+/// `\sym...` forms of unicode-math are the same alphabets.
+fn math_font(name: &str) -> Option<Option<Variant>> {
+    use Variant::*;
+    let name = name
+        .strip_prefix("math")
+        .or_else(|| name.strip_prefix("sym"))
+        .or(match name {
+            "Bbb" => Some("bb"),
+            "frak" => Some("frak"),
+            _ => None,
+        })?;
+    Some(Some(match name {
+        "normal" => return Some(None),
+        "rm" | "up" => Normal,
+        "it" => Italic,
+        "bf" | "bfup" => Bold,
+        "bfit" => BoldItalic,
+        "bb" => DoubleStruck,
+        "frak" => Fraktur,
+        "bffrak" => BoldFraktur,
+        "scr" | "cal" => Script,
+        "bfscr" | "bfcal" => BoldScript,
+        "sf" | "sfup" => SansSerif,
+        "bfsf" | "bfsfup" => SansSerifBold,
+        "sfit" => SansSerifItalic,
+        "bfsfit" => SansSerifBoldItalic,
+        "tt" => Monospace,
+        _ => return None,
+    }))
+}
+
+/// Plain TeX's font switches (`\bf`, `\rm`, ...) at the start of `rest`:
+/// they set the rest of the group.
+fn font_switch(rest: &str) -> Option<(&'static str, Option<Variant>)> {
+    use Variant::*;
+    let rest = rest.strip_prefix('\\')?;
+    [
+        ("rm", Some(Normal)),
+        ("mit", Some(Italic)),
+        ("it", Some(Italic)),
+        ("bf", Some(Bold)),
+        ("cal", Some(Script)),
+        ("sf", Some(SansSerif)),
+        ("tt", Some(Monospace)),
+        // Old-style digits are not in the math font; digits stay upright.
+        ("oldstyle", Some(Normal)),
+    ]
+    .into_iter()
+    .find(|(name, _)| {
+        rest.strip_prefix(name)
+            .is_some_and(|after| !after.starts_with(|c: char| c.is_ascii_alphabetic()))
+    })
+}
+
+/// Text commands (`\text{...}`) and the alphabet of their letters and
+/// digits; `None` is upright.
+fn text_command(name: &str) -> Option<Option<Variant>> {
+    use Variant::*;
+    Some(match name {
+        "text" | "mbox" | "hbox" | "textrm" | "textup" | "textnormal" => None,
+        "textit" => Some(Italic),
+        "textbf" => Some(Bold),
+        "textsf" => Some(SansSerif),
+        "texttt" => Some(Monospace),
+        _ => return None,
+    })
+}
 
 /// `\displaystyle` and friends at the start of `rest`.
 fn style_command(rest: &str) -> Option<(&'static str, Style)> {
@@ -1775,5 +2022,78 @@ mod tests {
         );
         // Math in a tag is checked too.
         assert_eq!(err(r"x \tag{$\nope$}"), r"unknown command '\nope'");
+    }
+
+    fn chars(src: &str) -> String {
+        fn walk(n: &Node, out: &mut String) {
+            match n {
+                Node::Symbol { ch, .. } => out.push(*ch),
+                Node::Row(items) => items.iter().for_each(|i| walk(i, out)),
+                Node::Atom { body, .. } => walk(body, out),
+                _ => {}
+            }
+        }
+        let mut out = String::new();
+        walk(&parse(src).unwrap(), &mut out);
+        out
+    }
+
+    #[test]
+    fn math_fonts_follow_tex() {
+        // Letters, digits and capital Greek take the font; lowercase Greek
+        // stays italic except in \boldsymbol.
+        assert_eq!(chars(r"\mathbf{x2\Gamma\alpha}"), "𝐱𝟐𝚪𝛼");
+        assert_eq!(chars(r"\boldsymbol{x2\Gamma\alpha}"), "𝒙𝟐𝚪𝜶");
+        assert_eq!(chars(r"\mathit{\Gamma} \mathrm{x} \Bbb R \frak g"), "𝛤xℝ𝔤");
+        // \symbf is \mathbf; \mathnormal is the default.
+        assert_eq!(chars(r"\symbf{x} \mathnormal{x}"), "𝐱𝑥");
+        // Font switches last to the end of the group.
+        assert_eq!(chars(r"{\bf x} x \rm y"), "𝐱𝑥y");
+        // Symbols other than letters keep their shape.
+        assert_eq!(chars(r"\mathbf{+}"), "+");
+    }
+
+    #[test]
+    fn parses_text_commands() {
+        assert_eq!(
+            row(r"\text{ if $x$ }\textbf{b}"),
+            [
+                Node::Text {
+                    text: " if $x$ ".into(),
+                    variant: None
+                },
+                Node::Text {
+                    text: "b".into(),
+                    variant: Some(Variant::Bold)
+                }
+            ]
+        );
+        // Math inside text is checked.
+        assert!(parse(r"\text{a $\nope$}").is_err());
+        // Braces group; escapes are their character; ~ is a space.
+        assert_eq!(
+            text_parts(r"a{b}\{c\}~\textbf{d}"),
+            [TextPart::Text("ab{c} d".into())]
+        );
+    }
+
+    #[test]
+    fn parses_negations_atoms_and_dots() {
+        assert_eq!(chars(r"\not= \not\in \not<"), "≠∉≮");
+        // Without a negated form: TeX's slash over the atom, of its class.
+        let Node::Atom { class, .. } = &row(r"\not\models")[0] else {
+            panic!("an atom")
+        };
+        assert_eq!(*class, AtomClass::Rel);
+        assert_eq!(chars(r"\not\models"), "⊧\u{0338}");
+        assert_eq!(row(r"\mathbin{x}")[0].class(), Some(AtomClass::Bin));
+        assert!(matches!(
+            row(r"\mathop{x}")[0],
+            Node::Operator {
+                op: Operator::Body(_),
+                limits: Limits::Display
+            }
+        ));
+        assert_eq!(chars(r"\dots + \dots, \dots"), "⋯+…,…");
     }
 }

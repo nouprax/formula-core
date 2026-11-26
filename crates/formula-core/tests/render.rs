@@ -757,6 +757,58 @@ fn references_across_a_document() {
 }
 
 #[test]
+fn math_alphabets() {
+    // \mathbb, \mathcal, ... map letters to the Mathematical Alphanumeric
+    // Symbols; as in TeX, they change letters, digits and capital Greek, and
+    // only \boldsymbol makes lowercase Greek bold.
+    let dl = check(
+        "math_alphabets",
+        r"\mathbb{R}^n \mathcal{L} \mathfrak{g} \mathbf{v} \mathsf{T} \mathtt{x} \mathrm{d}x \mathbf{\Gamma\alpha} \boldsymbol{\alpha x 2}",
+        Style::Text,
+    );
+    let chars: String = dl
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) => Some(g.codepoint),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(chars, "ℝ𝑛ℒ𝔤𝐯𝖳𝚡d𝑥𝚪𝛼𝜶𝒙𝟐");
+}
+
+#[test]
+fn text_in_math() {
+    // \text keeps its spaces and takes $...$ math; \textbf and friends.
+    check(
+        "text_in_math",
+        r"f(x) = \begin{cases} 1 & \text{if } x > 0 \text{ and $x$ is odd} \\ 0 & \textit{otherwise} \end{cases}",
+        Style::Display,
+    );
+}
+
+#[test]
+fn amssymb_relations_and_negations() {
+    // A sample of the AMS symbol set, and \not over relations.
+    check(
+        "amssymb_relations_and_negations",
+        r"a \leqslant b \lesssim c \prec d \sqsubseteq e \vDash f \twoheadrightarrow g \curvearrowright h, \quad x \not= y \not\in A \not\equiv B \nleq C \subsetneq D",
+        Style::Text,
+    );
+}
+
+#[test]
+fn operators_and_atoms() {
+    // \mathop takes \limits; \mathbin and \mathrel set their class; \dots is
+    // centered before a binary operator.
+    check(
+        "operators_and_atoms",
+        r"\mathop{\mathrm{Res}}\limits_{z=0} f \quad a \mathbin{\#} b \mathrel{\#} c \quad x_1 + \dots + x_n, \ x_1, \dots, x_n \quad \injlim_{i} A_i \iff \liminf_{n} a_n",
+        Style::Display,
+    );
+}
+
+#[test]
 fn parse_error() {
     // Errors carry a byte offset into the source for highlighting.
     let err = render_latex(r"\frac{a}", bundled_font(), &RenderOptions::default()).unwrap_err();
