@@ -4,10 +4,12 @@
 //! `\tag`, `\tag*`, `\notag`, `\nonumber`, `\label`, `\ref`, `\eqref`,
 //! `equation`, `align`, `gather`, `multline`). Placement follows TeX's
 //! `\eqno` / `\leqno` (tex.web §1199–1205): the tag sits at the margin on
-//! the equation's baseline, a \quad at least from the equation, which is
-//! centered unless that brings it too close to the tag; an equation that
-//! does not fit beside its tag gets the tag on a line of its own, below
-//! (above for tags on the left).
+//! the equation's baseline. The equation fits beside it if a \quad is left
+//! between them; it is then centered, or, if that leaves less than the tag's
+//! width between them, centered in the space the tag leaves (which can bring
+//! it as close as half a quad). An equation that does not fit beside its tag
+//! gets the tag on a line of its own, below (above for tags on the left).
+//! Tags are part of their row's height and depth.
 
 use std::collections::BTreeMap;
 
@@ -229,9 +231,20 @@ fn displacement(z: f32, w: f32, e: f32) -> f32 {
 const EPS: f32 = 1e-4;
 
 impl Placement<'_> {
-    /// Where the equation starts for displacement `d`: `\leqno` mirrors it.
-    fn start(&self, z: f32, w: f32, d: f32) -> f32 {
-        if self.left { (z - w - d).max(0.0) } else { d }
+    /// Where an equation `w` wide starts in a line `z` wide next to a tag
+    /// `e` wide (0 when the tag has its own line). TeX's displacement, which
+    /// `\leqno` mirrors. Without a width there is nothing to center in: the
+    /// line is the equation, a quad and the tag.
+    fn start(&self, z: f32, w: f32, e: f32) -> f32 {
+        if self.options.max_width.is_none() {
+            return if self.left && e > 0.0 { e + QUAD } else { 0.0 };
+        }
+        let d = displacement(z, w, e);
+        if self.left && e > 0.0 {
+            (z - w - d).max(0.0)
+        } else {
+            d
+        }
     }
 
     /// `equation`, or a display with `\tag`: one tag on the first line's
@@ -262,10 +275,9 @@ impl Placement<'_> {
         own_line = own_line && o.max_width.is_some();
         let w = content.width;
         let z = o.max_width.unwrap_or(w + q);
-        let d = displacement(z, w, if own_line { 0.0 } else { e });
         let (tag_ascent, tag_descent) = (tag.0.ascent, tag.0.descent);
         let mut out = empty(z);
-        let x = if own_line { d } else { self.start(z, w, d) };
+        let x = self.start(z, w, if own_line { 0.0 } else { e });
         let (first_ascent, last, last_depth) = {
             let last = baselines.last().copied().unwrap_or(0.0);
             (content.ascent, last, content.descent - last)
@@ -327,14 +339,36 @@ impl Placement<'_> {
             let (b, rows) = self.ctx.array_rows(&array, ms);
             (b, rows, offsets)
         } else {
+            // Beside their rows, tags taller or deeper than the row's
+            // equation push the neighbouring rows away.
             let n = rows.len();
+            let extent = |i: usize| {
+                tags[i]
+                    .as_ref()
+                    .map_or((0.0, 0.0), |(t, _)| (t.ascent, t.descent))
+            };
+            let mut array = array.clone();
+            array.extra_gaps.resize(n, 0.0);
+            let mut moved = false;
+            for i in 1..n {
+                let above = (extent(i).0 - rows[i].ascent).max(0.0);
+                let below = (extent(i - 1).1 - rows[i - 1].descent).max(0.0);
+                if above + below > 0.0 {
+                    array.extra_gaps[i - 1] += above + below;
+                    moved = true;
+                }
+            }
+            let (b, rows) = if moved {
+                self.ctx.array_rows(&array, ms)
+            } else {
+                (b, rows)
+            };
             (b, rows, vec![0.0; n])
         };
         let content = finish(b);
         let w = content.width;
         let z = self.options.max_width.unwrap_or(w + q);
-        let d = displacement(z, w, if own_line { 0.0 } else { e });
-        let x = if own_line { d } else { self.start(z, w, d) };
+        let x = self.start(z, w, if own_line { 0.0 } else { e });
         let mut out = empty(z);
         put(&mut out, content, x, 0.0);
         for ((row, offset), tag) in rows.iter().zip(offsets).zip(tags) {
@@ -354,7 +388,23 @@ impl Placement<'_> {
         tag: Option<(DisplayList, &Assigned)>,
     ) -> DisplayList {
         let ms = Ms::new(Style::Display);
-        let (_, rows) = self.ctx.array_rows(array, ms);
+        let (_, mut rows) = self.ctx.array_rows(array, ms);
+        // A tag taller (deeper) than its line pushes the line before (after)
+        // it away, as in `align`.
+        if let Some((t, _)) = &tag {
+            let n = rows.len();
+            let mut array = array.clone();
+            array.extra_gaps.resize(n, 0.0);
+            let push = if self.left {
+                (n > 1).then(|| (0, t.descent - rows[0].descent))
+            } else {
+                (n > 1).then(|| (n - 2, t.ascent - rows[n - 1].ascent))
+            };
+            if let Some((gap, by)) = push.filter(|(_, by)| *by > 0.0) {
+                array.extra_gaps[gap] += by;
+                rows = self.ctx.array_rows(&array, ms).1;
+            }
+        }
         let lines: Vec<DisplayList> = array
             .rows
             .iter()

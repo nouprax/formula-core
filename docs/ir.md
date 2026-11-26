@@ -138,13 +138,17 @@ the start of the line rather than centering it:
   `align` or `gather` row it is on that row; for `multline`, on the last line
   (the first, on the left); for a broken equation, on its first line, as
   MathJax's default `tagAlign`.
-- The equation is centered. If that leaves less than the number's width
-  between them, it is centered in the space the number leaves instead.
-- Line breaking keeps at least a quad between the equation and its number.
-  If the equation still does not fit beside it, the number goes on a line of
-  its own: below the equation on the right, above it on the left.
+- The equation fits beside the number if a quad is left between them; line
+  breaking leaves that room. It is then centered. If that leaves less than
+  the number's width between them, it is centered in the space the number
+  leaves instead, which, as in TeX, can bring it as close as half a quad.
+- If the equation still does not fit beside the number, the number goes on a
+  line of its own: below the equation on the right, above it on the left.
+- Numbers count in the height and depth of their row, so tall ones (with
+  `$…$` math) push neighbouring rows apart.
 - Without `max_width`, the line is just wide enough for the equation, a quad
-  and the number.
+  and the number, the equation at its start (after the number, on the
+  left).
 
 Numbering continues across formulas:
 

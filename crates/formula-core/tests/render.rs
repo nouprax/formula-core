@@ -807,3 +807,64 @@ fn tags_wider_than_the_line_with_scaling() {
     }));
     assert!(dl.tags[0].y > 0.5, "tag on its own line: {:?}", dl.tags);
 }
+
+#[test]
+fn tall_tags_keep_their_rows_apart() {
+    // Rows are spaced for their tags too, not only for their equations.
+    let dl = render_latex(
+        r"\begin{gather} x \tag{$\dfrac{A}{B}$} \\ y \tag{$\dfrac{A}{B}$} \end{gather}",
+        bundled_font(),
+        &numbered(20.0),
+    )
+    .unwrap();
+    // The first tag's denominator B ends above the second tag's numerator A
+    // (math italic, both on their baselines, A about 0.7 em tall).
+    let font = bundled_font();
+    let ys = |ch: char| -> Vec<f32> {
+        dl.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) if g.codepoint == ch => Some(g.y),
+                _ => None,
+            })
+            .collect()
+    };
+    let (b, a) = (ys('\u{1D435}'), ys('\u{1D434}'));
+    let a_height = font.glyph('\u{1D434}').unwrap().ascent;
+    let b_depth = font.glyph('\u{1D435}').unwrap().descent;
+    assert!(
+        b[0] + b_depth < a[1] - a_height,
+        "B ends at {}, A starts at {}",
+        b[0] + b_depth,
+        a[1] - a_height
+    );
+}
+
+#[test]
+fn tags_without_a_width_follow_the_equation_after_a_quad() {
+    // With no width to center in, the line is the equation, a quad and the
+    // number, the equation at its start.
+    let options = RenderOptions {
+        max_width: None,
+        ..numbered(1.0)
+    };
+    let dl = render_latex(r"x \tag{1}", bundled_font(), &options).unwrap();
+    let x = dl
+        .items
+        .iter()
+        .find_map(|i| match i {
+            Item::Glyph(g) if g.codepoint == '\u{1D465}' => Some(g.x),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(x, 0.0);
+    let tag = &dl.tags[0];
+    assert!((tag.x + tag.width - dl.width).abs() < 1e-4);
+    // Left: the number, a quad, then the equation.
+    let left = RenderOptions {
+        tag_side: TagSide::Left,
+        ..options
+    };
+    let dl = render_latex(r"x \tag{1}", bundled_font(), &left).unwrap();
+    assert_eq!(dl.tags[0].x, 0.0);
+}
