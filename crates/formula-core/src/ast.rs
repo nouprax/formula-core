@@ -138,6 +138,8 @@ pub struct GenFrac {
     pub style: Option<Style>,
     pub open: Option<char>,
     pub close: Option<char>,
+    /// Where a numerator narrower than the fraction goes (`\cfrac[l]`).
+    pub num_align: ColumnAlign,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -176,11 +178,14 @@ pub enum Node {
     Overline(Box<Node>),
     /// `\underline` (rule 10).
     Underline(Box<Node>),
-    /// `\overbrace` / `\underbrace`: a brace stretched to the body's width;
-    /// scripts on it are placed as limits.
+    /// `\overbrace`, `\underparen`, `\underrightarrow`, ...: `ch` stretched
+    /// to the body's width above or below it. With `limits` (braces and
+    /// parens) it is an operator whose scripts go above and below.
     Brace {
         body: Box<Node>,
         over: bool,
+        ch: char,
+        limits: bool,
     },
     /// `\overset`, `\underset`, `\stackrel`: a base with material centered
     /// above or below it, spaced as `class`.
@@ -258,6 +263,60 @@ pub enum Node {
         class: AtomClass,
         body: Box<Node>,
     },
+    /// `\xrightarrow[under]{over}` (amsmath's `\ext@arrow`): `ch` stretched
+    /// under and over script-style labels, which get `kerns` mu before and
+    /// after them (left over, right over, left measure, right measure).
+    XArrow {
+        ch: char,
+        over: Option<Box<Node>>,
+        under: Option<Box<Node>>,
+        kerns: [f32; 4],
+    },
+    /// `\mathchoice`: one of four bodies by style (display, text, script,
+    /// scriptscript).
+    Choice(Box<[Node; 4]>),
+    /// `\raise`, `\lower`, `\uproot`, `\leftroot`: `body` moved right by `dx`
+    /// and up by `dy` (em), its box moving with it.
+    Shift {
+        dx: f32,
+        dy: f32,
+        body: Box<Node>,
+    },
+    /// `\llap` / `\rlap`: `body` with no width, sticking out left or right.
+    Lap {
+        left: bool,
+        body: Box<Node>,
+    },
+    /// `\fbox`, `\boxed`, `\framebox`, `\makebox`: `body` padded by `padding`
+    /// and framed by rules `rule` thick (none if 0), optionally `width` wide
+    /// with the body aligned in it.
+    Frame {
+        body: Box<Node>,
+        padding: f32,
+        rule: f32,
+        width: Option<f32>,
+        align: ColumnAlign,
+    },
+    /// `\rule`, `\Rule`, `\Space`: a box of the given size, filled if
+    /// `visible`.
+    Rule {
+        width: f32,
+        height: f32,
+        depth: f32,
+        visible: bool,
+    },
+    /// `\sideset{_a^b}{_c^d}\sum`: scripts before and after an operator.
+    SideSet(Box<SideSet>),
+}
+
+/// The scripts of `\sideset` around its operator.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SideSet {
+    pub base: Node,
+    pub pre_sub: Option<Node>,
+    pub pre_sup: Option<Node>,
+    pub post_sub: Option<Node>,
+    pub post_sup: Option<Node>,
 }
 
 impl Node {
@@ -268,7 +327,17 @@ impl Node {
             Node::Symbol { class, .. } | Node::SizedDelimiter { class, .. } => Some(*class),
             Node::Space(_) | Node::Middle(_) | Node::StyleSwitch(_) | Node::Penalty(_) => None,
             Node::Scripts { base, .. } => base.class(),
-            Node::Operator { .. } | Node::Brace { .. } => Some(AtomClass::Op),
+            Node::Operator { .. } | Node::SideSet(_) => Some(AtomClass::Op),
+            Node::Brace { limits, .. } => Some(if *limits {
+                AtomClass::Op
+            } else {
+                AtomClass::Ord
+            }),
+            Node::XArrow { .. } => Some(AtomClass::Rel),
+            Node::Choice(_) => None,
+            Node::Shift { .. } | Node::Lap { .. } | Node::Frame { .. } | Node::Rule { .. } => {
+                Some(AtomClass::Ord)
+            }
             Node::Stack { class, .. } | Node::Atom { class, .. } => Some(*class),
             Node::GenFrac(_) => Some(AtomClass::Inner),
             Node::Root { .. }

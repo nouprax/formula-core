@@ -70,9 +70,16 @@ pub fn space_command(name: &str) -> Option<f32> {
         ":" | ">" => 4.0 / 18.0,
         ";" => 5.0 / 18.0,
         "!" => -3.0 / 18.0,
-        " " => 0.25,
+        " " | "space" | "nobreakspace" => 0.25,
         "quad" => 1.0,
         "qquad" => 2.0,
+        "enspace" => 0.5,
+        "thinspace" => 3.0 / 18.0,
+        "negthinspace" => -3.0 / 18.0,
+        "negmedspace" => -4.0 / 18.0,
+        "negthickspace" => -5.0 / 18.0,
+        // Fill glue matters only in table cells; elsewhere it is empty.
+        "hfill" | "hfil" | "hfilll" => 0.0,
         _ => return None,
     })
 }

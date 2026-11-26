@@ -69,6 +69,17 @@ Early. Working end to end:
   bold / `\sym...` forms, `\Bbb`, `\frak`, `\boldsymbol`, and the switches
   `\rm`, `\bf`, `\it`, `\cal`, `\sf`, `\tt`. As in TeX they change letters,
   digits and capital Greek; only `\boldsymbol` makes lowercase Greek bold.
+- amsmath and plain TeX constructions, as amsmath and plain TeX define them:
+  `\xrightarrow` / `\xleftarrow` (`\ext@arrow`), `\cfrac[l|r]`, `\over`,
+  `\atop`, `\above`, `\choose`, `\brack`, `\brace` and the `withdelims`
+  forms, `\buildrel`, `\overunderset`, `\stackbin`, `\sideset`, `\substack`,
+  `\idotsint`, `\overparen` / `\underparen`, `\underrightarrow` and friends,
+  `\varliminf` / `\varlimsup` / `\varinjlim` / `\varprojlim`, `\bmod`,
+  `\pmod`, `\pod`, `\mod`, `\boxed`, `\fbox`, `\framebox`, `\makebox`,
+  `\root ... \of`, `\uproot` / `\leftroot` (in mu), `\hspace`, `\hskip`,
+  `\kern`, `\mskip`, `\mkern`, `\mspace` and the named spaces, `\raise`,
+  `\lower`, `\llap`, `\rlap`, `\mathchoice`, `\rule`, `\Rule`, `\Space`,
+  `\skew`, `\pmb`, `\TeX`, `\LaTeX`
 - Text: `\text`, `\mbox`, `\textrm`, `\textit`, `\textbf`, `\textsf`,
   `\texttt`, with `$...$` math inside; `\mathop`, `\mathbin`, `\mathrel`,
   `\mathord`, `\mathopen`, `\mathclose`, `\mathpunct`, `\mathinner`;
@@ -122,9 +133,11 @@ Early. Working end to end:
 
 Next steps, roughly in order:
 
-1. The rest of MathJax's base and AMS macros: `\xrightarrow`, `\cfrac`,
-   `\sideset`, `\substack`, `\boxed`, `\pmod`, `\mathchoice`, `\color`,
-   ...
+1. The rest of MathJax's base and AMS commands: the `alignat`, `flalign`,
+   `split`, `eqnarray` and `subarray` environments, plain TeX's `\matrix{...\cr}`
+   family, `\hline`, `\shoveleft`; font sizes (`\tiny` ... `\Huge`),
+   `\vcenter`, `\DeclareMathOperator`, `\*`. Then MathJax's extensions
+   (`\color`, `\cancel`, `\bbox`, ...).
 2. Physics notation (`physics` macros, `siunitx` units).
 3. Chemistry: an mhchem (`\ce{...}`) parser. Biology needs are covered by
    the math, chemistry and units support.
