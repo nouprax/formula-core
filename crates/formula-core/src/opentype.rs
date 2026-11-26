@@ -103,6 +103,24 @@ impl<'a> OpenTypeMathFont<'a> {
             radical_display_style_vertical_gap: v(c.radical_display_style_vertical_gap()),
             radical_rule_thickness: v(c.radical_rule_thickness()),
             radical_extra_ascender: v(c.radical_extra_ascender()),
+            radical_kern_before_degree: v(c.radical_kern_before_degree()),
+            radical_kern_after_degree: v(c.radical_kern_after_degree()),
+            radical_degree_bottom_raise: f32::from(c.radical_degree_bottom_raise_percent()) / 100.0,
+            accent_base_height: v(c.accent_base_height()),
+            overbar_vertical_gap: v(c.overbar_vertical_gap()),
+            overbar_rule_thickness: v(c.overbar_rule_thickness()),
+            overbar_extra_ascender: v(c.overbar_extra_ascender()),
+            underbar_vertical_gap: v(c.underbar_vertical_gap()),
+            underbar_rule_thickness: v(c.underbar_rule_thickness()),
+            underbar_extra_descender: v(c.underbar_extra_descender()),
+            stack_top_shift_up: v(c.stack_top_shift_up()),
+            stack_top_display_style_shift_up: v(c.stack_top_display_style_shift_up()),
+            stack_bottom_shift_down: v(c.stack_bottom_shift_down()),
+            stack_bottom_display_style_shift_down: v(c.stack_bottom_display_style_shift_down()),
+            stack_gap_min: v(c.stack_gap_min()),
+            stack_display_style_gap_min: v(c.stack_display_style_gap_min()),
+            stretch_stack_gap_above_min: v(c.stretch_stack_gap_above_min()),
+            stretch_stack_gap_below_min: v(c.stretch_stack_gap_below_min()),
         };
         Ok(Self {
             face,
@@ -124,6 +142,16 @@ impl<'a> OpenTypeMathFont<'a> {
         let (ink_left, ink_right) = bbox.map_or((0.0, 0.0), |b| {
             (f32::from(b.x_min) * s, f32::from(b.x_max) * s)
         });
+        let ink_bottom = bbox.map_or(0.0, |b| f32::from(b.y_min) * s);
+        let ink_top = bbox.map_or(0.0, |b| f32::from(b.y_max) * s);
+        let top_accent = self
+            .face
+            .tables()
+            .math
+            .and_then(|m| m.glyph_info)
+            .and_then(|gi| gi.top_accent_attachments)
+            .and_then(|ta| ta.get(gid))
+            .map(|v| f32::from(v.value) * s);
         let italic_correction = self
             .face
             .tables()
@@ -140,41 +168,25 @@ impl<'a> OpenTypeMathFont<'a> {
             italic_correction,
             ink_left,
             ink_right,
+            ink_bottom,
+            ink_top,
+            top_accent,
         }
     }
-}
 
-impl MathFont for OpenTypeMathFont<'_> {
-    fn glyph(&self, ch: char) -> Option<GlyphMetrics> {
-        self.face.glyph_index(ch).map(|gid| self.metrics(gid))
-    }
-
-    fn constants(&self) -> &MathConstants {
-        &self.constants
-    }
-
-    fn vertical_variants(&self, ch: char) -> Vec<GlyphMetrics> {
-        let Some(gid) = self.face.glyph_index(ch) else {
-            return Vec::new();
-        };
-        self.face
-            .tables()
-            .math
-            .and_then(|m| m.variants)
-            .and_then(|v| v.vertical_constructions.get(gid))
-            .map(|c| {
-                c.variants
-                    .into_iter()
-                    .map(|v| self.metrics(v.variant_glyph))
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    fn vertical_assembly(&self, ch: char) -> Option<GlyphAssembly> {
+    fn construction(&self, ch: char, horizontal: bool) -> Option<math::GlyphConstruction<'_>> {
         let gid = self.face.glyph_index(ch)?;
         let variants = self.face.tables().math?.variants?;
-        let assembly = variants.vertical_constructions.get(gid)?.assembly?;
+        if horizontal {
+            variants.horizontal_constructions.get(gid)
+        } else {
+            variants.vertical_constructions.get(gid)
+        }
+    }
+
+    fn assembly(&self, ch: char, horizontal: bool) -> Option<GlyphAssembly> {
+        let variants = self.face.tables().math?.variants?;
+        let assembly = self.construction(ch, horizontal)?.assembly?;
         let s = self.scale;
         Some(GlyphAssembly {
             parts: assembly
@@ -190,6 +202,43 @@ impl MathFont for OpenTypeMathFont<'_> {
                 .collect(),
             min_connector_overlap: f32::from(variants.min_connector_overlap) * s,
         })
+    }
+
+    fn variants(&self, ch: char, horizontal: bool) -> Vec<GlyphMetrics> {
+        self.construction(ch, horizontal)
+            .map(|c| {
+                c.variants
+                    .into_iter()
+                    .map(|v| self.metrics(v.variant_glyph))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+impl MathFont for OpenTypeMathFont<'_> {
+    fn glyph(&self, ch: char) -> Option<GlyphMetrics> {
+        self.face.glyph_index(ch).map(|gid| self.metrics(gid))
+    }
+
+    fn constants(&self) -> &MathConstants {
+        &self.constants
+    }
+
+    fn vertical_variants(&self, ch: char) -> Vec<GlyphMetrics> {
+        self.variants(ch, false)
+    }
+
+    fn vertical_assembly(&self, ch: char) -> Option<GlyphAssembly> {
+        self.assembly(ch, false)
+    }
+
+    fn horizontal_variants(&self, ch: char) -> Vec<GlyphMetrics> {
+        self.variants(ch, true)
+    }
+
+    fn horizontal_assembly(&self, ch: char) -> Option<GlyphAssembly> {
+        self.assembly(ch, true)
     }
 
     fn glyph_outline(&self, glyph_id: u16) -> Option<Vec<PathCmd>> {

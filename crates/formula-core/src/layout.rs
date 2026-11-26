@@ -1,9 +1,9 @@
 //! TeX-style math layout (simplified TeXbook Appendix G) driven by OpenType
 //! `MATH` constants. Produces a [`DisplayList`].
 
-use crate::ast::{Array, AtomClass, ColumnAlign, Limits, Node, Operator, Style};
+use crate::ast::{Array, AtomClass, ColumnAlign, GenFrac, Limits, Node, Operator, Style};
 use crate::display::{DisplayList, Glyph, IR_VERSION, Item, Rule};
-use crate::font::{GlyphAssembly, GlyphMetrics, MathConstants, MathFont};
+use crate::font::{GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants, MathFont};
 
 /// A TeX style together with whether it is cramped (TeXbook p. 140).
 /// Cramped styles raise superscripts less; they apply to subscripts,
@@ -171,6 +171,8 @@ impl Ctx<'_> {
             Node::Row(items) => self.row(items, style),
             Node::Scripts { base, sup, sub } => {
                 let limits = match base.as_ref() {
+                    // Labels on \overbrace / \underbrace go above / below.
+                    Node::Brace { .. } => true,
                     Node::Operator { limits, .. } => match limits {
                         Limits::Always => true,
                         Limits::Never => false,
@@ -184,8 +186,24 @@ impl Ctx<'_> {
                     self.scripts(base, sup.as_deref(), sub.as_deref(), style)
                 }
             }
-            Node::Frac { num, den } => self.frac(num, den, style),
-            Node::Sqrt(body) => self.sqrt(body, style),
+            Node::Frac { num, den } => self.frac(num, den, style, None, true),
+            Node::GenFrac(g) => self.genfrac(g, style),
+            Node::Sqrt(body) => self.sqrt(body, None, style),
+            Node::Root { degree, radicand } => self.sqrt(radicand, Some(degree), style),
+            Node::Accent {
+                accent,
+                body,
+                stretchy,
+            } => self.accent(*accent, body, *stretchy, style),
+            Node::Overline(body) => self.overline(body, style),
+            Node::Underline(body) => self.underline(body, style),
+            Node::Brace { body, over } => self.brace(body, *over, style),
+            Node::Stack {
+                base, over, under, ..
+            } => {
+                let base = self.node(base, style);
+                self.limits_box(base, over.as_deref(), under.as_deref(), style)
+            }
             Node::Operator { op, .. } => self.operator(op, style),
             Node::Delimited { open, body, close } => self.delimited(*open, body, *close, style),
             // Outside \left ... \right (which lays it out itself) it has
@@ -382,14 +400,55 @@ impl Ctx<'_> {
         out
     }
 
-    fn frac(&self, num: &Node, den: &Node, style: Ms) -> LBox {
+    /// A fraction (rule 15). `thickness` overrides the rule thickness (em);
+    /// zero gives a stack without a rule (`\binom`). `pad` adds TeX's
+    /// `\nulldelimiterspace` on each side, used when there are no delimiters.
+    fn frac(&self, num: &Node, den: &Node, style: Ms, thickness: Option<f32>, pad: bool) -> LBox {
         let c = self.c;
         let s = self.scale(style);
         let display = style.is_display();
         let n = self.node(num, style.num());
         let d = self.node(den, style.den());
+        let pad = if pad { 0.12 * s } else { 0.0 };
+        let inner = n.width.max(d.width);
 
-        let t = c.fraction_rule_thickness * s;
+        if thickness == Some(0.0) {
+            // Rule 15c: no rule; separate numerator and denominator by at
+            // least StackGapMin, moving both apart equally.
+            let (mut up, mut down, min) = if display {
+                (
+                    c.stack_top_display_style_shift_up,
+                    c.stack_bottom_display_style_shift_down,
+                    c.stack_display_style_gap_min,
+                )
+            } else {
+                (
+                    c.stack_top_shift_up,
+                    c.stack_bottom_shift_down,
+                    c.stack_gap_min,
+                )
+            };
+            up *= s;
+            down *= s;
+            let gap = (up - n.descent) - (d.ascent - down);
+            if gap < min * s {
+                let half = (min * s - gap) / 2.0;
+                up += half;
+                down += half;
+            }
+            let mut out = LBox {
+                width: inner + 2.0 * pad,
+                ascent: up + n.ascent,
+                descent: down + d.descent,
+                ..LBox::default()
+            };
+            let (nx, dx) = (pad + (inner - n.width) / 2.0, pad + (inner - d.width) / 2.0);
+            out.append(n, nx, -up);
+            out.append(d, dx, down);
+            return out;
+        }
+
+        let t = thickness.map_or(c.fraction_rule_thickness, |t| t) * s;
         let axis = c.axis_height * s;
         let (mut num_shift, mut den_shift, gap_n, gap_d) = if display {
             (
@@ -408,7 +467,12 @@ impl Ctx<'_> {
         };
         num_shift *= s;
         den_shift *= s;
-        let (gap_n, gap_d) = (gap_n * s, gap_d * s);
+        let (gap_n, gap_d) = match thickness {
+            // Rule 15d with a custom rule: 3θ in display style, θ otherwise.
+            Some(_) if display => (3.0 * t, 3.0 * t),
+            Some(_) => (t, t),
+            None => (gap_n * s, gap_d * s),
+        };
 
         // Heights measured upwards from the baseline.
         let rule_top = axis + t / 2.0;
@@ -420,9 +484,6 @@ impl Ctx<'_> {
             den_shift = gap_d + d.ascent - rule_bottom;
         }
 
-        // TeX's \nulldelimiterspace on each side.
-        let pad = 0.12 * s;
-        let inner = n.width.max(d.width);
         let mut out = LBox {
             width: inner + 2.0 * pad,
             ascent: num_shift + n.ascent,
@@ -442,7 +503,32 @@ impl Ctx<'_> {
         out
     }
 
-    fn sqrt(&self, body: &Node, style: Ms) -> LBox {
+    /// `\genfrac` and its shorthands: an optional style, rule thickness and
+    /// delimiters of TeX's `\delim1` / `\delim2` size (rule 15e).
+    fn genfrac(&self, g: &GenFrac, style: Ms) -> LBox {
+        let style = g.style.map_or(style, Ms::new);
+        let delimited = g.open.is_some() || g.close.is_some();
+        let core = self.frac(&g.num, &g.den, style, g.thickness, !delimited);
+        if !delimited {
+            return core;
+        }
+        let target = if style.is_display() { 2.39 } else { 1.01 } * self.scale(style);
+        let mut out = LBox::default();
+        for b in [
+            self.delimiter(g.open, target, style),
+            core,
+            self.delimiter(g.close, target, style),
+        ] {
+            out.ascent = out.ascent.max(b.ascent);
+            out.descent = out.descent.max(b.descent);
+            let (x, w) = (out.width, b.width);
+            out.append(b, x, 0.0);
+            out.width += w;
+        }
+        out
+    }
+
+    fn sqrt(&self, body: &Node, degree: Option<&Node>, style: Ms) -> LBox {
         let c = self.c;
         let s = self.scale(style);
         // Rule 11: the radicand is set in the cramped style.
@@ -478,6 +564,165 @@ impl Ctx<'_> {
         };
         out.append(radical, 0.0, -lift);
         out.append(inner, surd_w, 0.0);
+
+        let Some(degree) = degree else {
+            return out;
+        };
+        // Rule 11 with an index: the degree is in scriptscript style, its
+        // bottom raised by a percentage of the radical's height, kerned
+        // before and (negatively) after.
+        let deg = self.node(degree, Ms::new(Style::ScriptScript));
+        let before = c.radical_kern_before_degree * s;
+        let after = c.radical_kern_after_degree * s;
+        let raise = c.radical_degree_bottom_raise * (out.ascent + out.descent);
+        let up = raise - out.descent + deg.descent;
+        let radical_x = (before + deg.width + after).max(0.0);
+        let mut root = LBox {
+            width: radical_x + out.width,
+            ascent: out.ascent.max(up + deg.ascent),
+            descent: out.descent,
+            ..LBox::default()
+        };
+        root.append(deg, before, -up);
+        root.append(out, radical_x, 0.0);
+        root
+    }
+
+    /// An accent over `body` (rule 12): the nucleus is cramped, the accent's
+    /// attachment point is aligned with the base's (so accents on italic
+    /// letters lean right), and it is raised by however much the base is
+    /// taller than AccentBaseHeight.
+    fn accent(&self, accent: char, body: &Node, stretchy: bool, style: Ms) -> LBox {
+        let s = self.scale(style);
+        let (base, base_attach) = match body {
+            Node::Symbol { ch, .. } => {
+                let b = self.glyph(*ch, style.cramp());
+                let attach = self
+                    .font
+                    .glyph(*ch)
+                    .map_or(b.width / 2.0, |m| m.accent_attachment() * s);
+                (b, attach)
+            }
+            other => {
+                let b = self.node(other, style.cramp());
+                let attach = b.width / 2.0;
+                (b, attach)
+            }
+        };
+        let accent = if stretchy && self.font.horizontal_assembly(accent).is_none() {
+            // Rule 12: a wide accent made of fixed sizes (\widehat,
+            // \widetilde) takes the widest variant that is not wider than
+            // the base, so it never overhangs it.
+            let variants = self.font.horizontal_variants(accent);
+            let width = |m: &GlyphMetrics| (m.ink_right - m.ink_left) * s;
+            match variants
+                .iter()
+                .rev()
+                .find(|m| width(m) <= base.width)
+                .or(variants.first())
+            {
+                Some(m) => Stretched::glyph(self.glyph_box(*m, accent, s), m, s),
+                None => self.stretch_horizontal(accent, base.width, s),
+            }
+        } else if stretchy {
+            // Arrows can be assembled to exactly the base's width.
+            self.stretch_horizontal(accent, base.width, s)
+        } else {
+            match self.font.glyph(accent) {
+                Some(m) => Stretched::glyph(self.glyph_box(m, accent, s), &m, s),
+                None => Stretched::default(),
+            }
+        };
+        let lift = (base.ascent - self.c.accent_base_height * s).max(0.0);
+        let mut out = LBox {
+            width: base.width,
+            ascent: base.ascent.max(lift + accent.top),
+            descent: base.descent,
+            italic: base.italic,
+            ..LBox::default()
+        };
+        out.append(base, 0.0, 0.0);
+        out.append(accent.b, base_attach - accent.attach, -lift);
+        out
+    }
+
+    /// `\overline` (rule 9): the body is cramped; a rule a gap above it.
+    fn overline(&self, body: &Node, style: Ms) -> LBox {
+        let c = self.c;
+        let s = self.scale(style);
+        let inner = self.node(body, style.cramp());
+        let t = c.overbar_rule_thickness * s;
+        let rule_top = inner.ascent + c.overbar_vertical_gap * s + t;
+        let mut out = LBox {
+            width: inner.width,
+            ascent: rule_top + c.overbar_extra_ascender * s,
+            descent: inner.descent,
+            italic: 0.0,
+            ink: (0.0, inner.width),
+            items: vec![Item::Rule(Rule {
+                x: 0.0,
+                y: -rule_top,
+                width: inner.width,
+                height: t,
+            })],
+        };
+        out.append(inner, 0.0, 0.0);
+        out
+    }
+
+    /// `\underline` (rule 10): a rule a gap below the body.
+    fn underline(&self, body: &Node, style: Ms) -> LBox {
+        let c = self.c;
+        let s = self.scale(style);
+        let inner = self.node(body, style);
+        let t = c.underbar_rule_thickness * s;
+        let rule_top = inner.descent + c.underbar_vertical_gap * s;
+        let mut out = LBox {
+            width: inner.width,
+            ascent: inner.ascent,
+            descent: rule_top + t + c.underbar_extra_descender * s,
+            italic: 0.0,
+            ink: (0.0, inner.width),
+            items: vec![Item::Rule(Rule {
+                x: 0.0,
+                y: rule_top,
+                width: inner.width,
+                height: t,
+            })],
+        };
+        out.append(inner, 0.0, 0.0);
+        out
+    }
+
+    /// `\overbrace` / `\underbrace`: a horizontal brace stretched to the
+    /// body's width, a StretchStack gap away from it.
+    fn brace(&self, body: &Node, over: bool, style: Ms) -> LBox {
+        let c = self.c;
+        let s = self.scale(style);
+        let base = self.node(body, style);
+        let brace = self.stretch_horizontal(if over { '⏞' } else { '⏟' }, base.width, s);
+        let brace_w = brace.b.ink.1 - brace.b.ink.0;
+        let width = base.width.max(brace_w);
+        let brace_x = (width - brace_w) / 2.0 - brace.b.ink.0;
+        let base_x = (width - base.width) / 2.0;
+        let mut out = LBox {
+            width,
+            ascent: base.ascent,
+            descent: base.descent,
+            ..LBox::default()
+        };
+        out.append(base, base_x, 0.0);
+        if over {
+            // The brace's ink bottom a gap above the body.
+            let lift = out.ascent + c.stretch_stack_gap_below_min * s - brace.bottom;
+            out.ascent = out.ascent.max(lift + brace.top);
+            out.append(brace.b, brace_x, -lift);
+        } else {
+            // The brace's ink top a gap below the body.
+            let drop = out.descent + c.stretch_stack_gap_above_min * s + brace.top;
+            out.descent = out.descent.max(drop - brace.bottom);
+            out.append(brace.b, brace_x, drop);
+        }
         out
     }
 
@@ -529,9 +774,15 @@ impl Ctx<'_> {
 
     /// Places scripts above and below an operator (TeX rule 13a).
     fn limits(&self, base: &Node, sup: Option<&Node>, sub: Option<&Node>, style: Ms) -> LBox {
+        let op = self.node(base, style);
+        self.limits_box(op, sup, sub, style)
+    }
+
+    /// Centers `over` above and `under` below an already built box, as
+    /// limits (also used by `\overset`, `\underset` and brace labels).
+    fn limits_box(&self, op: LBox, sup: Option<&Node>, sub: Option<&Node>, style: Ms) -> LBox {
         let c = self.c;
         let s = self.scale(style);
-        let op = self.node(base, style);
         let sup = sup.map(|n| self.node(n, style.sup()));
         let sub = sub.map(|n| self.node(n, style.sub()));
 
@@ -764,47 +1015,10 @@ impl Ctx<'_> {
     /// GlyphAssembly): repeat extenders as few times as possible, then spread
     /// the overlaps evenly. The result's bottom is on the baseline.
     fn assemble(&self, assembly: &GlyphAssembly, ch: char, target: f32, s: f32) -> LBox {
-        let parts = &assembly.parts;
-        let min_overlap = assembly.min_connector_overlap * s;
-        let advance = |p: &crate::font::GlyphPart| p.full_advance * s;
-        let sum = |extender: bool| -> (f32, usize) {
-            parts
-                .iter()
-                .filter(|p| p.extender == extender)
-                .fold((0.0, 0), |(a, n), p| (a + advance(p), n + 1))
-        };
-        let (fixed, n_fixed) = sum(false);
-        let (ext, n_ext) = sum(true);
-        let mut repeats = 1;
-        if n_ext > 0 {
-            let max_height = |r: usize| {
-                let count = n_fixed + r * n_ext;
-                fixed + r as f32 * ext - count.saturating_sub(1) as f32 * min_overlap
-            };
-            while max_height(repeats) < target && repeats < 1000 {
-                repeats += 1;
-            }
-        }
-        let seq: Vec<_> = parts
-            .iter()
-            .flat_map(|p| std::iter::repeat_n(p, if p.extender { repeats } else { 1 }))
-            .collect();
+        let (seq, overlap) = assembly_plan(assembly, target, s);
         if seq.is_empty() {
             return LBox::default();
         }
-
-        let total: f32 = seq.iter().map(|p| advance(p)).sum();
-        let joins = seq.len() - 1;
-        let overlap = if joins == 0 {
-            0.0
-        } else {
-            let max_overlap = seq
-                .windows(2)
-                .map(|w| w[0].end_connector.min(w[1].start_connector) * s)
-                .fold(f32::INFINITY, f32::min);
-            ((total - target) / joins as f32).clamp(min_overlap, max_overlap.max(min_overlap))
-        };
-
         let mut out = LBox::default();
         let mut bottom = 0.0;
         for p in &seq {
@@ -813,11 +1027,51 @@ impl Ctx<'_> {
             let lift = bottom + g.descent;
             out.width = out.width.max(g.width);
             out.append(g, 0.0, -lift);
-            bottom += advance(p) - overlap;
+            bottom += p.full_advance * s - overlap;
         }
-        out.ascent = total - joins as f32 * overlap;
+        out.ascent = bottom + overlap;
         out.descent = 0.0;
         out
+    }
+
+    /// `ch` at least `target` wide: the narrowest horizontal variant that
+    /// fits, else a horizontal glyph assembly, else the widest variant.
+    fn stretch_horizontal(&self, ch: char, target: f32, s: f32) -> Stretched {
+        let mut candidates = self.font.horizontal_variants(ch);
+        if candidates.is_empty() {
+            candidates.extend(self.font.glyph(ch));
+        }
+        let width = |m: &GlyphMetrics| (m.ink_right - m.ink_left) * s;
+        let pick = |m: &GlyphMetrics| Stretched::glyph(self.glyph_box(*m, ch, s), m, s);
+        if let Some(m) = candidates.iter().find(|m| width(m) >= target) {
+            return pick(m);
+        }
+        if let Some(assembly) = self.font.horizontal_assembly(ch) {
+            let (seq, overlap) = assembly_plan(&assembly, target, s);
+            let mut out = LBox::default();
+            let (mut bottom, mut top) = (f32::INFINITY, f32::NEG_INFINITY);
+            let mut x = 0.0;
+            for p in &seq {
+                let g = self.glyph_box(p.glyph, ch, s);
+                bottom = bottom.min(p.glyph.ink_bottom * s);
+                top = top.max(p.glyph.ink_top * s);
+                out.ascent = out.ascent.max(g.ascent);
+                out.descent = out.descent.max(g.descent);
+                // Put the part's ink left edge at `x`.
+                let dx = x - g.ink.0;
+                out.append(g, dx, 0.0);
+                x += p.full_advance * s - overlap;
+            }
+            out.width = x + overlap;
+            let attach = (out.ink.0 + out.ink.1) / 2.0;
+            return Stretched {
+                b: out,
+                attach,
+                bottom: bottom.min(top),
+                top: top.max(bottom),
+            };
+        }
+        candidates.last().map(pick).unwrap_or_default()
     }
 }
 
@@ -834,6 +1088,72 @@ fn middle_of(n: &Node) -> Option<Middle<'_>> {
         },
         _ => None,
     }
+}
+
+/// A glyph or assembly built to a size, with what accents and braces need
+/// to place it: the accent attachment point and the ink's vertical extent
+/// (upwards from its baseline, not clamped there).
+#[derive(Default)]
+struct Stretched {
+    b: LBox,
+    attach: f32,
+    bottom: f32,
+    top: f32,
+}
+
+impl Stretched {
+    fn glyph(b: LBox, m: &GlyphMetrics, s: f32) -> Stretched {
+        Stretched {
+            b,
+            attach: m.accent_attachment() * s,
+            bottom: m.ink_bottom * s,
+            top: m.ink_top * s,
+        }
+    }
+}
+
+/// Plans a glyph assembly reaching `target` (OpenType GlyphAssembly): repeat
+/// extenders as few times as possible, then spread the overlap between parts
+/// evenly within the connector limits. Returns the parts in order and the
+/// overlap.
+fn assembly_plan(assembly: &GlyphAssembly, target: f32, s: f32) -> (Vec<&GlyphPart>, f32) {
+    let parts = &assembly.parts;
+    let min_overlap = assembly.min_connector_overlap * s;
+    let advance = |p: &GlyphPart| p.full_advance * s;
+    let sum = |extender: bool| -> (f32, usize) {
+        parts
+            .iter()
+            .filter(|p| p.extender == extender)
+            .fold((0.0, 0), |(a, n), p| (a + advance(p), n + 1))
+    };
+    let (fixed, n_fixed) = sum(false);
+    let (ext, n_ext) = sum(true);
+    let mut repeats = 1;
+    if n_ext > 0 {
+        let max_len = |r: usize| {
+            let count = n_fixed + r * n_ext;
+            fixed + r as f32 * ext - count.saturating_sub(1) as f32 * min_overlap
+        };
+        while max_len(repeats) < target && repeats < 1000 {
+            repeats += 1;
+        }
+    }
+    let seq: Vec<&GlyphPart> = parts
+        .iter()
+        .flat_map(|p| std::iter::repeat_n(p, if p.extender { repeats } else { 1 }))
+        .collect();
+    let total: f32 = seq.iter().map(|p| advance(p)).sum();
+    let joins = seq.len().saturating_sub(1);
+    let overlap = if joins == 0 {
+        0.0
+    } else {
+        let max_overlap = seq
+            .windows(2)
+            .map(|w| w[0].end_connector.min(w[1].start_connector) * s)
+            .fold(f32::INFINITY, f32::min);
+        ((total - target) / joins as f32).clamp(min_overlap, max_overlap.max(min_overlap))
+    };
+    (seq, overlap)
 }
 
 /// TeX's `\bigopspacing5` (ξ13 of cmex10): clear space above an upper and
@@ -1328,6 +1648,130 @@ mod tests {
                 min_connector_overlap: 0.1,
             })
         }
+
+        fn horizontal_assembly(&self, ch: char) -> Option<GlyphAssembly> {
+            self.vertical_assembly(ch)
+        }
+    }
+
+    #[test]
+    fn horizontal_assembly_reaches_the_target_width() {
+        let font = AssemblyFont(StubFont::default());
+        let ctx = Ctx {
+            font: &font,
+            c: font.constants(),
+        };
+        let st = ctx.stretch_horizontal('x', 4.5, 1.0);
+        assert_eq!(st.b.items.len(), 5);
+        assert!((st.b.width - 4.5).abs() < 1e-5);
+        let xs: Vec<f32> =
+            st.b.items
+                .iter()
+                .map(|i| match i {
+                    Item::Glyph(g) => g.x,
+                    Item::Rule(_) => unreachable!(),
+                })
+                .collect();
+        assert!(xs.windows(2).all(|w| w[1] > w[0]), "left to right: {xs:?}");
+        assert_eq!(xs[0], 0.0);
+    }
+
+    fn rule(dl: &DisplayList) -> &Rule {
+        dl.items
+            .iter()
+            .find_map(|i| match i {
+                Item::Rule(r) => Some(r),
+                _ => None,
+            })
+            .expect("a rule")
+    }
+
+    #[test]
+    fn accents_sit_on_short_bases_and_rise_with_tall_ones() {
+        // StubFont: 'a' is 0.45 tall and 0.5 wide, 'A' 0.68 tall; the accent
+        // is 0.6 wide and 0.68 tall, attached at its middle.
+        let c = MathConstants::default();
+        let low = lay(r"\hat a", Style::Text);
+        let acc = find(&low, '\u{0302}')[0];
+        assert_eq!(acc.y, 0.0, "no lift: 'a' is AccentBaseHeight tall");
+        assert!((acc.x - (0.25 - 0.3)).abs() < 1e-5, "attachments aligned");
+        let high = lay(r"\hat A", Style::Text);
+        let acc = find(&high, '\u{0302}')[0];
+        let lift = 0.68 - c.accent_base_height;
+        assert!((acc.y + lift).abs() < 1e-5);
+        assert!((high.ascent - (lift + 0.68)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn overline_and_underline_draw_rules_a_gap_away() {
+        let c = MathConstants::default();
+        let dl = lay(r"\overline{a}", Style::Text);
+        let gap = c.overbar_vertical_gap + c.overbar_rule_thickness;
+        assert!((rule(&dl).y + (0.45 + gap)).abs() < 1e-5);
+        assert!((dl.ascent - (0.45 + gap + c.overbar_extra_ascender)).abs() < 1e-5);
+        // StubFont 'g' descends 0.2.
+        let dl = lay(r"\underline{g}", Style::Text);
+        assert!((rule(&dl).y - (0.2 + c.underbar_vertical_gap)).abs() < 1e-5);
+        let depth = 0.2 + c.underbar_vertical_gap + c.underbar_rule_thickness;
+        assert!((dl.descent - (depth + c.underbar_extra_descender)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn braces_go_over_the_body_and_labels_over_the_brace() {
+        let c = MathConstants::default();
+        let dl = lay(r"\overbrace{a}^{b}", Style::Text);
+        let brace = find(&dl, '⏞')[0];
+        let label = find(&dl, '\u{1D44F}')[0];
+        // StubFont's brace has no ink below its baseline.
+        assert!((brace.y + (0.45 + c.stretch_stack_gap_below_min)).abs() < 1e-5);
+        assert!(label.y < brace.y - 0.68, "label above the brace");
+        let dl = lay(r"\underbrace{a}_{b}", Style::Text);
+        let brace = find(&dl, '⏟')[0];
+        let label = find(&dl, '\u{1D44F}')[0];
+        assert!(brace.y > 0.0 && label.y > brace.y);
+    }
+
+    #[test]
+    fn stacks_are_spaced_as_their_class() {
+        // \overset{d}{=} is a relation, so '=' sits where it does in X = Y.
+        let plain = lay("X = Y", Style::Text);
+        let stacked = lay(r"X \overset{d}{=} Y", Style::Text);
+        let eq = |dl: &DisplayList| find(dl, '=')[0].x;
+        assert!((eq(&plain) - eq(&stacked)).abs() < 1e-5);
+        assert!(find(&stacked, '\u{1D451}')[0].y < -0.58, "d above '='");
+    }
+
+    #[test]
+    fn roots_put_the_degree_before_the_surd() {
+        let c = MathConstants::default();
+        let plain = lay(r"\sqrt{x}", Style::Text);
+        let dl = lay(r"\sqrt[3]{x}", Style::Text);
+        let three = find(&dl, '3')[0];
+        assert_eq!(three.scale, 0.5, "scriptscript");
+        // 0.278 + 0.25 - 0.556 < 0, so the surd stays at 0 and the degree
+        // overlaps it.
+        assert!((three.x - c.radical_kern_before_degree).abs() < 1e-5);
+        assert_eq!(find(&dl, '√')[0].x, 0.0);
+        let raise = c.radical_degree_bottom_raise * (plain.ascent + plain.descent);
+        assert!((three.y + (raise - plain.descent)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn binomials_have_no_rule_and_fixed_size_delimiters() {
+        let dl = lay(r"\binom{a}{b}", Style::Text);
+        assert!(dl.items.iter().all(|i| !matches!(i, Item::Rule(_))));
+        // StubFont parentheses are 1.0 tall: \delim2 = 1.01, \delim1 = 2.39.
+        assert!((find(&dl, '(')[0].scale - 1.01).abs() < 1e-5);
+        let dl = lay(r"\binom{a}{b}", Style::Display);
+        assert!((find(&dl, '(')[0].scale - 2.39).abs() < 1e-5);
+    }
+
+    #[test]
+    fn dfrac_and_genfrac_override_style_and_rule() {
+        assert_eq!(glyphs(&lay(r"\frac{a}{b}", Style::Text))[0].scale, 0.7);
+        assert_eq!(glyphs(&lay(r"\dfrac{a}{b}", Style::Text))[0].scale, 1.0);
+        let dl = lay(r"\genfrac{}{}{2pt}{}{a}{b}", Style::Text);
+        assert!((rule(&dl).height - 0.2).abs() < 1e-5);
     }
 
     #[test]

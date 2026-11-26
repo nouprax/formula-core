@@ -22,7 +22,7 @@ pub mod parser;
 pub mod svg;
 mod symbols;
 
-pub use ast::{Array, ColumnAlign, Limits, Operator, Style};
+pub use ast::{Array, ColumnAlign, GenFrac, Limits, Operator, Style};
 pub use display::{DisplayList, FontId, Glyph, IR_VERSION, Item, Rule};
 pub use error::Error;
 pub use font::{

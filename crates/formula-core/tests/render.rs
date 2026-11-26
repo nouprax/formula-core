@@ -274,6 +274,66 @@ fn middle() {
 }
 
 #[test]
+fn accents() {
+    // Accents align with each letter's attachment point, so they lean with
+    // italic letters, and rise over tall ones (TeX rule 12).
+    check(
+        "accents",
+        r"\hat{x} + \hat{f} + \tilde{A} + \bar{y} + \vec{v} + \dot{x} + \ddot{x} + \check{c} + \breve{u} + \acute{a} + \grave{a} + \mathring{A}",
+        Style::Text,
+    );
+}
+
+#[test]
+fn wide_accents() {
+    // Fixed-size wide accents take the widest variant that is not wider than
+    // the base (TeX rule 12), so they never overhang it on the left.
+    let hat = render_latex(r"\widehat{xyz}", bundled_font(), &RenderOptions::default()).unwrap();
+    assert!(hat.ink_left >= 0.0, "{}", hat.ink_left);
+    check(
+        "wide_accents",
+        r"\widehat{xyz} + \widetilde{AB} + \overrightarrow{AB} + \overleftarrow{PQR} + \overleftrightarrow{XY}",
+        Style::Text,
+    );
+}
+
+#[test]
+fn over_and_under() {
+    check(
+        "over_and_under",
+        r"\overline{a + b} = \bar a + \bar b, \quad \underline{x_1 + x_2}, \quad \overbrace{a + b + \cdots + z}^{26} \quad \underbrace{1 + 1 + \cdots + 1}_{n}",
+        Style::Display,
+    );
+}
+
+#[test]
+fn roots() {
+    check(
+        "roots",
+        r"\sqrt[3]{x} + \sqrt[n]{1 + x^2} + \sqrt[10]{y}",
+        Style::Display,
+    );
+}
+
+#[test]
+fn binomials_and_fractions() {
+    check(
+        "binomials_and_fractions",
+        r"\binom{n}{k} = \frac{n!}{k!(n-k)!}, \quad \tbinom{n}{2}, \quad \dfrac{1}{2} \tfrac{1}{2}, \quad \genfrac{[}{]}{0pt}{}{a}{b}",
+        Style::Display,
+    );
+}
+
+#[test]
+fn stacks() {
+    check(
+        "stacks",
+        r"X \overset{def}{=} Y \stackrel{?}{=} Z, \quad \underset{x \in S}{\max} f(x)",
+        Style::Display,
+    );
+}
+
+#[test]
 fn parse_error() {
     // Errors carry a byte offset into the source for highlighting.
     let err = render_latex(r"\frac{a}", bundled_font(), &RenderOptions::default()).unwrap_err();
