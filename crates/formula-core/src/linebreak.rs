@@ -1,0 +1,636 @@
+//! Line breaking, following The TeXbook.
+//!
+//! * In-line formulas (chapter 14, tex.web §761) may break only at the top
+//!   level, *after* a relation (`\relpenalty` = 500) or a binary operator
+//!   (`\binoppenalty` = 700), unless the next item is another relation or an
+//!   explicit penalty. [`segments`] cuts a formula at those points so the
+//!   host's text engine can wrap it with the surrounding text, the way
+//!   MathJax 4 lets the browser wrap in-line math.
+//! * Displayed formulas (chapter 19) are broken *before* a relation or a
+//!   binary operator, so a continued line starts with it. A continued line
+//!   starting with a relation is aligned under the first relation; one
+//!   starting with a binary operator is indented a `\qquad` further. The
+//!   break points are chosen together with TeX's paragraph algorithm
+//!   (chapter 14): ragged right as in plain TeX's `\raggedright`, demerits
+//!   `(\linepenalty + badness)² ± penalty²`.
+
+use crate::Style;
+use crate::ast::{AtomClass, Node};
+use crate::display::DisplayList;
+use crate::font::MathFont;
+use crate::layout::{Ctx, Elem, LBox, Ms, Piece, finish};
+use crate::parser::{FORCE_BREAK, NO_BREAK};
+
+/// TeX's `\relpenalty` and `\binoppenalty` (plain TeX values).
+pub const REL_PENALTY: i32 = 500;
+pub const BINOP_PENALTY: i32 = 700;
+/// TeX's `\linepenalty`.
+const LINE_PENALTY: f32 = 10.0;
+/// The stretch of plain TeX's `\raggedright` (`\rightskip` 0pt plus 2em).
+const RAGGED_STRETCH: f32 = 2.0;
+/// `\qquad`: the extra indent of a continued line starting with a binary
+/// operator (TeXbook chapter 19).
+const QQUAD: f32 = 2.0;
+/// Extra penalty per level of unclosed parentheses before an automatic
+/// break: by typographic convention (and as MathJax does with its nesting
+/// penalty) a display is broken at the outer level when possible. TeX's own
+/// algorithm treats parentheses as ordinary atoms.
+const NEST_PENALTY: i32 = 500;
+/// TeX's `\baselineskip` (12pt), `\lineskip` (1pt) and `\jot` (3pt) for a
+/// 10pt font, in em.
+const BASELINE_SKIP: f32 = 1.2;
+const LINE_SKIP: f32 = 0.1;
+const JOT: f32 = 0.3;
+
+/// What to do with a displayed formula wider than the available width
+/// (MathJax 4's `displayOverflow`; scrolling is the host's
+/// [`Overflow::Overflow`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Overflow {
+    /// Break it into lines (TeXbook chapter 19).
+    #[default]
+    Linebreak,
+    /// Scale it down to fit.
+    Scale,
+    /// Leave it as it is.
+    Overflow,
+}
+
+/// A piece of an in-line formula between two allowed breaks.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Segment {
+    pub list: DisplayList,
+    /// The penalty for breaking the line after this segment: 10000 (never)
+    /// for the last one, -10000 (always) for a forced break.
+    pub penalty: i32,
+    /// The space (em) between this segment and the next: keep it when the
+    /// next segment follows on the same line, drop it when the line breaks
+    /// here, as TeX discards glue at a break. 0 for the last segment.
+    pub glue_after: f32,
+}
+
+/// The top-level items of a formula.
+fn top_level(node: &Node) -> &[Node] {
+    match node {
+        Node::Row(items) => items,
+        other => std::slice::from_ref(other),
+    }
+}
+
+/// Joins pieces into one line, starting at `x`; the space before the first
+/// piece is dropped, as TeX discards glue after a break.
+fn join(pieces: Vec<Piece>, x: f32) -> LBox {
+    let mut out = LBox::default();
+    out.width = x;
+    for (i, p) in pieces.into_iter().enumerate() {
+        if i > 0 {
+            out.width += p.space_before;
+        }
+        out.ascent = out.ascent.max(p.b.ascent);
+        out.descent = out.descent.max(p.b.descent);
+        let (at, w) = (out.width, p.b.width);
+        out.append(p.b, at, 0.0);
+        out.width += w;
+    }
+    out
+}
+
+/// Splits an in-line formula at its allowed breaks (tex.web §761).
+pub fn segments(node: &Node, font: &dyn MathFont, style: Style) -> Vec<Segment> {
+    let ctx = Ctx::new(font);
+    let (elems, _) = ctx.elems(top_level(node), Ms::new(style));
+
+    // For each piece, the penalty for breaking right after it (if allowed).
+    let mut pieces: Vec<(Piece, Option<i32>)> = Vec::new();
+    let mut iter = elems.into_iter().peekable();
+    while let Some(elem) = iter.next() {
+        match elem {
+            // An explicit penalty after a piece is a break point; TeX adds no
+            // automatic penalty before it. Several in a row: the lowest wins.
+            // One before the first piece has nothing to break.
+            Elem::Penalty(p) => {
+                if let Some(last) = pieces.last_mut() {
+                    last.1 = Some(last.1.map_or(p, |q| q.min(p)));
+                }
+            }
+            Elem::Piece(piece) => {
+                let auto = match (piece.class, iter.peek()) {
+                    // Not at the end, not before an explicit penalty, and
+                    // not between two relations.
+                    (Some(AtomClass::Rel), Some(Elem::Piece(next)))
+                        if next.class != Some(AtomClass::Rel) =>
+                    {
+                        Some(REL_PENALTY)
+                    }
+                    (Some(AtomClass::Bin), Some(Elem::Piece(_))) => Some(BINOP_PENALTY),
+                    _ => None,
+                };
+                pieces.push((piece, auto));
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut current: Vec<Piece> = Vec::new();
+    for (piece, penalty) in pieces {
+        current.push(piece);
+        if let Some(p) = penalty.filter(|p| *p < NO_BREAK) {
+            out.push((std::mem::take(&mut current), p));
+        }
+    }
+    if !current.is_empty() || out.is_empty() {
+        out.push((current, NO_BREAK));
+    }
+
+    // The space at a break is not part of either segment: it is reported as
+    // the earlier segment's discardable glue.
+    let mut lists: Vec<Segment> = Vec::with_capacity(out.len());
+    let mut iter = out.into_iter().peekable();
+    while let Some((pieces, penalty)) = iter.next() {
+        let glue_after = iter
+            .peek()
+            .and_then(|(next, _)| next.first())
+            .map_or(0.0, |p| p.space_before);
+        lists.push(Segment {
+            list: finish(join(pieces, 0.0)),
+            penalty,
+            glue_after,
+        });
+    }
+    lists
+}
+
+/// Lays out a displayed formula, breaking it to `max_width` (em) if needed.
+/// Without a width, only forced breaks (`\\`, `\break`) apply.
+pub fn layout_display(
+    node: &Node,
+    font: &dyn MathFont,
+    style: Style,
+    max_width: Option<f32>,
+    overflow: Overflow,
+) -> DisplayList {
+    let ctx = Ctx::new(font);
+    let items = top_level(node);
+    let forced = items
+        .iter()
+        .any(|n| matches!(n, Node::Penalty(p) if *p <= FORCE_BREAK));
+    let natural = crate::layout::layout(node, font, style);
+    let too_wide = max_width.is_some_and(|w| natural.width > w);
+    match overflow {
+        _ if !too_wide && !forced => natural,
+        Overflow::Overflow if !forced => natural,
+        Overflow::Scale if !forced => {
+            let w = max_width.unwrap_or(natural.width);
+            let k = w / natural.width;
+            scale(natural, k)
+        }
+        // Forced breaks always apply; with Scale or Overflow the lines are
+        // otherwise kept whole.
+        Overflow::Scale | Overflow::Overflow => {
+            let lines = break_display(&ctx, items, style, None);
+            let list = finish(lines);
+            match (overflow, max_width) {
+                (Overflow::Scale, Some(w)) if list.width > w => {
+                    let k = w / list.width;
+                    scale(list, k)
+                }
+                _ => list,
+            }
+        }
+        Overflow::Linebreak => finish(break_display(&ctx, items, style, max_width)),
+    }
+}
+
+/// Scales a draw list by `k` (for [`Overflow::Scale`]).
+fn scale(mut list: DisplayList, k: f32) -> DisplayList {
+    use crate::display::Item;
+    for item in &mut list.items {
+        match item {
+            Item::Glyph(g) => {
+                g.x *= k;
+                g.y *= k;
+                g.scale *= k;
+            }
+            Item::Rule(r) => {
+                r.x *= k;
+                r.y *= k;
+                r.width *= k;
+                r.height *= k;
+            }
+        }
+    }
+    list.width *= k;
+    list.ascent *= k;
+    list.descent *= k;
+    list.ink_left *= k;
+    list.ink_right *= k;
+    list
+}
+
+/// Chooses breaks before top-level relations and binary operators and stacks
+/// the lines (TeXbook chapters 14 and 19).
+fn break_display(ctx: &Ctx, items: &[Node], style: Style, max_width: Option<f32>) -> LBox {
+    let (elems, _) = ctx.elems(items, Ms::new(style));
+
+    // Pieces, and for each the penalty for breaking before it (if allowed).
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut before: Vec<Option<i32>> = Vec::new();
+    let mut explicit: Option<i32> = None;
+    let mut depth = 0;
+    for elem in elems {
+        match elem {
+            Elem::Penalty(p) => explicit = Some(explicit.map_or(p, |q| q.min(p))),
+            Elem::Piece(piece) => {
+                let prev = pieces.last().and_then(|p| p.class);
+                let nest = NEST_PENALTY * depth;
+                let auto = match piece.class {
+                    Some(AtomClass::Rel) if prev != Some(AtomClass::Rel) => {
+                        Some(REL_PENALTY + nest)
+                    }
+                    Some(AtomClass::Bin) => Some(BINOP_PENALTY + nest),
+                    _ => None,
+                };
+                match piece.class {
+                    Some(AtomClass::Open) => depth += 1,
+                    Some(AtomClass::Close) => depth = (depth - 1).max(0),
+                    _ => {}
+                }
+                let penalty = if pieces.is_empty() {
+                    None
+                } else {
+                    explicit.or(auto)
+                };
+                explicit = None;
+                before.push(penalty.filter(|p| *p < NO_BREAK));
+                pieces.push(piece);
+            }
+        }
+    }
+    let n = pieces.len();
+    if n == 0 {
+        return LBox::default();
+    }
+
+    // Without a width only forced breaks apply.
+    if max_width.is_none() {
+        for b in &mut before {
+            *b = b.filter(|p| *p <= FORCE_BREAK);
+        }
+    }
+
+    // Natural x of each piece on one line, and the first relation's.
+    let mut x = Vec::with_capacity(n);
+    let mut at = 0.0;
+    for (i, p) in pieces.iter().enumerate() {
+        if i > 0 {
+            at += p.space_before;
+        }
+        x.push(at);
+        at += p.b.width;
+    }
+    let end_x = |e: usize| x[e - 1] + pieces[e - 1].b.width;
+    let limit = max_width.unwrap_or(f32::INFINITY);
+    // Offset of the first relation from the start of the line beginning at
+    // piece `s`, if that line has one before the next forced break.
+    let own_relation = |s: usize| -> Option<f32> {
+        (s..n)
+            .take_while(|&i| i == s || !before[i].is_some_and(|p| p <= FORCE_BREAK))
+            .find(|&i| pieces[i].class == Some(AtomClass::Rel))
+            .map(|i| x[i] - x[s])
+    };
+    // The alignment column: the first relation's position, moved right if a
+    // line after a forced break has more before its own relation, as
+    // `aligned` would (the first line is then indented to match).
+    let first_rel = own_relation(0);
+    let rel_x = first_rel.map(|first| {
+        (1..n)
+            .filter(|&i| before[i].is_some_and(|p| p <= FORCE_BREAK))
+            .filter(|&i| !matches!(pieces[i].class, Some(AtomClass::Rel | AtomClass::Bin)))
+            .filter_map(own_relation)
+            .fold(first, f32::max)
+    });
+    // Indent of a continued line starting with piece `s` (chapter 19): a
+    // relation aligns under the first relation, a binary operator goes a
+    // \qquad further. A line after a forced break that starts with anything
+    // else aligns its own first relation, as in `aligned`, or starts flush.
+    let indent = |s: usize| -> f32 {
+        if s == 0 {
+            return match (rel_x, first_rel) {
+                (Some(col), Some(first)) => col - first,
+                _ => 0.0,
+            };
+        }
+        let wanted = match (rel_x, pieces[s].class) {
+            (Some(r), Some(AtomClass::Rel)) => r,
+            (Some(r), Some(AtomClass::Bin)) => r + QQUAD,
+            (None, Some(AtomClass::Rel | AtomClass::Bin)) => QQUAD,
+            (Some(r), _) => return own_relation(s).map_or(0.0, |own| (r - own).max(0.0)),
+            (None, _) => return 0.0,
+        };
+        // A relation far to the right would leave no room: fall back to a
+        // plain \qquad.
+        if wanted > limit / 2.0 { QQUAD } else { wanted }
+    };
+    // Each candidate start's indent, and the first forced break after each
+    // piece, computed once so the search below does constant work per line.
+    let indents: Vec<f32> = (0..n)
+        .map(|s| {
+            if s == 0 || before[s].is_some() {
+                indent(s)
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let mut next_forced = vec![n; n + 1];
+    for i in (1..n).rev() {
+        next_forced[i] = if before[i].is_some_and(|p| p <= FORCE_BREAK) {
+            i
+        } else {
+            next_forced[i + 1]
+        };
+    }
+    let line_width = |s: usize, e: usize| indents[s] + end_x(e) - x[s];
+
+    // TeX's paragraph algorithm over the break candidates.
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain((1..n).filter(|&i| before[i].is_some()))
+        .collect();
+    let mut best: Vec<(f64, usize)> = vec![(f64::INFINITY, 0); n + 1];
+    best[0] = (0.0, 0);
+    let mut ends: Vec<usize> = starts.iter().skip(1).copied().collect();
+    ends.push(n);
+    // `ends[k..]` are the candidates after `starts[k]`.
+    for (k, &s) in starts.iter().enumerate() {
+        let (base, _) = best[s];
+        if !base.is_finite() {
+            continue;
+        }
+        for &e in &ends[k..] {
+            // A line cannot run past a forced break.
+            if next_forced[s + 1] < e {
+                break;
+            }
+            let w = line_width(s, e);
+            let last = e == n;
+            let penalty = if last { 0 } else { before[e].unwrap_or(0) };
+            let slack = limit - w;
+            // The last line is set loose (\parfillskip); an overfull line has
+            // no badness, only the overfull cost below.
+            let badness = if last || !slack.is_finite() || slack < 0.0 {
+                0.0
+            } else {
+                (100.0 * (slack / RAGGED_STRETCH).powi(3)).min(10000.0)
+            };
+            let mut demerits = f64::from((LINE_PENALTY + badness).powi(2));
+            let p = f64::from(penalty);
+            if penalty > FORCE_BREAK {
+                demerits += if penalty >= 0 { p * p } else { -p * p };
+            }
+            // Overfull lines are a last resort.
+            if slack < 0.0 {
+                demerits += 1e9 * f64::from(-slack);
+            }
+            let total = base + demerits;
+            if total < best[e].0 {
+                best[e] = (total, s);
+            }
+            // Longer lines from here are only more overfull: like TeX, keep
+            // the first overfull line as a last resort and stop.
+            if slack < 0.0 {
+                break;
+            }
+        }
+    }
+
+    // Recover the lines.
+    let mut cuts = vec![n];
+    let mut e = n;
+    while e > 0 {
+        e = best[e].1;
+        cuts.push(e);
+    }
+    cuts.reverse();
+
+    let indents: Vec<f32> = cuts.windows(2).map(|w| indents[w[0]]).collect();
+    let mut groups: Vec<Vec<Piece>> = Vec::new();
+    let mut rest = pieces.into_iter();
+    for w in cuts.windows(2) {
+        groups.push(rest.by_ref().take(w[1] - w[0]).collect());
+    }
+    let lines: Vec<LBox> = groups
+        .into_iter()
+        .zip(indents)
+        .map(|(g, i)| join(g, i))
+        .collect();
+
+    // Stack the lines: \baselineskip apart unless they would come closer
+    // than \lineskiplimit (0), then \lineskip; plus \jot, as in `align`.
+    let mut out = LBox::default();
+    let mut baseline = 0.0;
+    let mut prev_descent: Option<f32> = None;
+    for line in lines {
+        if let Some(d) = prev_descent {
+            let skip = if BASELINE_SKIP - d - line.ascent >= 0.0 {
+                BASELINE_SKIP
+            } else {
+                d + line.ascent + LINE_SKIP
+            };
+            baseline += skip + JOT;
+        } else {
+            out.ascent = line.ascent;
+        }
+        prev_descent = Some(line.descent);
+        out.width = out.width.max(line.width);
+        out.descent = baseline + line.descent;
+        out.append(line, 0.0, baseline);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::display::Item;
+    use crate::font::StubFont;
+    use crate::parser::parse;
+
+    fn segs(src: &str) -> Vec<Segment> {
+        segments(&parse(src).unwrap(), &StubFont::default(), Style::Text)
+    }
+
+    fn penalties(src: &str) -> Vec<i32> {
+        segs(src).iter().map(|s| s.penalty).collect()
+    }
+
+    fn display(src: &str, width: Option<f32>, overflow: Overflow) -> DisplayList {
+        layout_display(
+            &parse(src).unwrap(),
+            &StubFont::default(),
+            Style::Display,
+            width,
+            overflow,
+        )
+    }
+
+    /// The glyphs of each line, grouped by baseline (scale-1 glyphs only).
+    fn lines(dl: &DisplayList) -> Vec<Vec<(char, f32)>> {
+        let mut out: Vec<(f32, Vec<(char, f32)>)> = Vec::new();
+        for item in &dl.items {
+            if let Item::Glyph(g) = item {
+                if g.scale != 1.0 {
+                    continue;
+                }
+                match out.iter_mut().find(|(y, _)| (*y - g.y).abs() < 1e-4) {
+                    Some((_, line)) => line.push((g.codepoint, g.x)),
+                    None => out.push((g.y, vec![(g.codepoint, g.x)])),
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out.into_iter()
+            .map(|(_, mut l)| {
+                l.sort_by(|a, b| a.1.total_cmp(&b.1));
+                l
+            })
+            .collect()
+    }
+
+    #[test]
+    fn inline_breaks_after_top_level_relations_and_operators() {
+        // tex.web §761: after Rel (500) and Bin (700); the last can't break.
+        assert_eq!(penalties("a+b=c"), [700, 500, 10000]);
+        // Not between two relations, not inside a group.
+        assert_eq!(penalties(r"a = \leq b"), [500, 10000]);
+        assert_eq!(penalties("{a+b}=c"), [500, 10000]);
+        // A unary minus is not a binary operator.
+        assert_eq!(penalties("-a"), [10000]);
+    }
+
+    #[test]
+    fn explicit_penalties_control_inline_breaks() {
+        assert_eq!(penalties(r"a \allowbreak b"), [0, 10000]);
+        // \nobreak right after an operator removes its break.
+        assert_eq!(penalties(r"a + \nobreak b"), [10000]);
+        assert_eq!(penalties(r"a \\ b"), [-10000, 10000]);
+        assert_eq!(penalties(r"a \goodbreak b \badbreak c"), [-500, 500, 10000]);
+        assert_eq!(
+            penalties(r"a \penalty-250 b \penalty{99} c"),
+            [-250, 99, 10000]
+        );
+        // A penalty before anything has nothing to break.
+        assert_eq!(penalties(r"\allowbreak a"), [10000]);
+    }
+
+    #[test]
+    fn inline_segments_add_up_to_the_unbroken_formula() {
+        let whole =
+            crate::layout::layout(&parse("a+b=c").unwrap(), &StubFont::default(), Style::Text);
+        let parts = segs("a+b=c");
+        let total: f32 = parts.iter().map(|s| s.list.width + s.glue_after).sum();
+        assert!(
+            (total - whole.width).abs() < 1e-5,
+            "{total} vs {}",
+            whole.width
+        );
+        // The space after `+` and `=` is glue, not part of the segments.
+        let glue: Vec<f32> = parts.iter().map(|s| s.glue_after).collect();
+        assert!(glue[0] > 0.0 && glue[1] > 0.0 && glue[2] == 0.0, "{glue:?}");
+        // After `+` it is \medmuskip (4/18 em), after `=` \thickmuskip (5/18).
+        assert!((glue[0] - 4.0 / 18.0).abs() < 1e-5, "{glue:?}");
+        assert!((glue[1] - 5.0 / 18.0).abs() < 1e-5, "{glue:?}");
+    }
+
+    #[test]
+    fn displays_that_fit_are_not_broken() {
+        let src = "a + b = c";
+        let natural =
+            crate::layout::layout(&parse(src).unwrap(), &StubFont::default(), Style::Display);
+        assert_eq!(display(src, Some(100.0), Overflow::Linebreak), natural);
+        assert_eq!(display(src, None, Overflow::Linebreak), natural);
+    }
+
+    #[test]
+    fn displays_break_before_operators_and_align_continuations() {
+        // TeXbook chapter 19: continued lines start with the operator; a
+        // relation aligns under the first relation, a binary operator goes
+        // a \qquad further.
+        // Wide enough that the first relation plus a \qquad is under half the
+        // width (beyond that the indent falls back to a plain \qquad).
+        let dl = display("a = b + c + d + e = f", Some(6.0), Overflow::Linebreak);
+        let lines = lines(&dl);
+        assert!(lines.len() > 1, "{lines:?}");
+        let first_eq = lines[0].iter().find(|(c, _)| *c == '=').unwrap().1;
+        for line in &lines[1..] {
+            let (op, x) = line[0];
+            assert!(op == '=' || op == '+', "line starts with {op}");
+            let want = if op == '=' {
+                first_eq
+            } else {
+                first_eq + QQUAD
+            };
+            assert!((x - want).abs() < 1e-4, "{op} at {x}, want {want}");
+        }
+        assert!(dl.width <= 6.0 + 1e-4);
+    }
+
+    #[test]
+    fn displays_prefer_breaking_outside_parentheses() {
+        // `x = (a + b)` (4.95 em) fits; breaking inside the parentheses would
+        // cost a nesting penalty on top of \binoppenalty and a third line.
+        let dl = display("x = (a + b) + c", Some(5.2), Overflow::Linebreak);
+        let lines = lines(&dl);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[1][0].0, '+');
+        assert!(lines[0].iter().any(|(c, _)| *c == ')'), "{lines:?}");
+    }
+
+    #[test]
+    fn forced_breaks_apply_without_a_width_and_align_relations() {
+        let eq = |l: &Vec<(char, f32)>| l.iter().find(|(c, _)| *c == '=').unwrap().1;
+        // Whichever side is wider, the relations line up.
+        for src in [r"aa = b \\ c = d", r"a = b \\ cc = d"] {
+            let dl = display(src, None, Overflow::Linebreak);
+            let rows = lines(&dl);
+            assert_eq!(rows.len(), 2, "{src}");
+            assert!(
+                (eq(&rows[0]) - eq(&rows[1])).abs() < 1e-4,
+                "{src}: {rows:?}"
+            );
+        }
+        let dl = display(r"a = b \\ cc = d", None, Overflow::Linebreak);
+        // Lines are at least \baselineskip + \jot apart.
+        assert!(dl.ascent + dl.descent >= BASELINE_SKIP + JOT);
+        // \goodbreak alone does not break when there is no width limit.
+        assert_eq!(
+            lines(&display(r"a \goodbreak + b", None, Overflow::Linebreak)).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn long_displays_break_in_near_linear_time() {
+        // A 2000-term sum: every line fits, and the search does constant work
+        // per candidate line (it took seconds when each line rescanned for
+        // forced breaks).
+        let terms: Vec<String> = (0..2000).map(|i| format!("a_{{{i}}}")).collect();
+        let src = format!("x = {}", terms.join(" + "));
+        let start = std::time::Instant::now();
+        let dl = display(&src, Some(6.0), Overflow::Linebreak);
+        let elapsed = start.elapsed();
+        assert!(dl.width <= 6.0 + 1e-4);
+        assert!(lines(&dl).len() > 100);
+        assert!(elapsed.as_secs_f32() < 2.0, "{elapsed:?}");
+    }
+
+    #[test]
+    fn overflow_modes() {
+        let src = "a + b + c + d";
+        let natural = display(src, None, Overflow::Linebreak);
+        let scaled = display(src, Some(natural.width / 2.0), Overflow::Scale);
+        assert!((scaled.width - natural.width / 2.0).abs() < 1e-4);
+        let kept = display(src, Some(1.0), Overflow::Overflow);
+        assert_eq!(kept, natural);
+    }
+}

@@ -15,15 +15,28 @@
 use std::path::PathBuf;
 
 use formula_core::{
-    DisplayList, Item, MathFont, RenderOptions, Style, bundled_font, render_latex, svg,
+    DisplayList, Item, MathFont, Overflow, RenderOptions, Style, bundled_font, render_latex,
+    render_latex_segments, svg,
 };
 
 /// Renders `latex` and checks the SVG against `tests/snapshots/<name>.svg`.
 fn check(name: &str, latex: &str, style: Style) -> DisplayList {
+    check_with(
+        name,
+        latex,
+        &RenderOptions {
+            style,
+            ..Default::default()
+        },
+    )
+}
+
+/// Like `check`, with all render options.
+fn check_with(name: &str, latex: &str, options: &RenderOptions) -> DisplayList {
     // 1. Pick a font. The bundled one is what every platform binding uses.
     let font = bundled_font();
     // 2. Parse and lay out. The result is the platform-independent display list.
-    let dl = render_latex(latex, font, &RenderOptions { style }).expect("valid LaTeX");
+    let dl = render_latex(latex, font, options).expect("valid LaTeX");
     // 3. Render it. Platforms draw `dl.items` natively; tests use SVG.
     let actual = svg::to_svg(&dl, font, 48.0);
 
@@ -424,6 +437,82 @@ fn phantom_and_smash() {
         (tops[2] - tops[3]).abs() < 0.01,
         "radicals aligned: {tops:?}"
     );
+}
+
+fn display_width(max_width: f32, overflow: Overflow) -> RenderOptions {
+    RenderOptions {
+        style: Style::Display,
+        max_width: Some(max_width),
+        overflow,
+    }
+}
+
+/// Baselines of the full-size glyphs, top to bottom.
+fn baselines(dl: &DisplayList) -> Vec<f32> {
+    let mut ys: Vec<f32> = dl
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) if g.scale == 1.0 => Some(g.y),
+            _ => None,
+        })
+        .collect();
+    ys.sort_by(f32::total_cmp);
+    ys.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+    ys
+}
+
+#[test]
+fn display_line_breaking() {
+    // TeXbook chapter 19: broken before operators, continued lines start
+    // with them, `+` lines indented a \qquad past the `=` column.
+    let dl = check_with(
+        "display_line_breaking",
+        r"(a+b)^4 = a^4 + 4a^3 b + 6a^2 b^2 + 4ab^3 + b^4",
+        &display_width(11.0, Overflow::Linebreak),
+    );
+    assert!(baselines(&dl).len() > 1);
+    assert!(dl.width <= 11.0);
+}
+
+#[test]
+fn forced_line_breaks() {
+    // A top-level `\\` breaks the display; the relations line up.
+    let dl = check(
+        "forced_line_breaks",
+        r"(a+b)^2 = a^2 + 2ab + b^2 \\ (a-b)^2 = a^2 - 2ab + b^2",
+        Style::Display,
+    );
+    assert_eq!(baselines(&dl).len(), 2);
+}
+
+#[test]
+fn display_scaled_to_fit() {
+    let dl = check_with(
+        "display_scaled_to_fit",
+        r"(a+b)^4 = a^4 + 4a^3 b + 6a^2 b^2 + 4ab^3 + b^4",
+        &display_width(9.0, Overflow::Scale),
+    );
+    assert!((dl.width - 9.0).abs() < 1e-4);
+    // Shrunk as a whole, not broken.
+    assert!(dl.items.iter().all(|i| match i {
+        Item::Glyph(g) => g.scale < 1.0,
+        Item::Rule(_) => true,
+    }));
+}
+
+#[test]
+fn inline_segments() {
+    // In-line math is cut after top-level relations and binary operators
+    // (TeXbook chapter 14) for the host's text engine to wrap.
+    let segments = render_latex_segments(
+        r"a + b = c \left( d + e \right) \allowbreak f",
+        bundled_font(),
+        &RenderOptions::default(),
+    )
+    .unwrap();
+    let penalties: Vec<i32> = segments.iter().map(|s| s.penalty).collect();
+    assert_eq!(penalties, [700, 500, 0, 10000]);
 }
 
 #[test]

@@ -9,13 +9,13 @@ use crate::font::{GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants, MathFon
 /// Cramped styles raise superscripts less; they apply to subscripts,
 /// denominators, radicands and everything inside them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Ms {
+pub(crate) struct Ms {
     level: Style,
     cramped: bool,
 }
 
 impl Ms {
-    fn new(level: Style) -> Ms {
+    pub(crate) fn new(level: Style) -> Ms {
         Ms {
             level,
             cramped: false,
@@ -86,11 +86,12 @@ impl Ms {
 
 /// Lays out `node` in `style`.
 pub fn layout(node: &Node, font: &dyn MathFont, style: Style) -> DisplayList {
-    let ctx = Ctx {
-        font,
-        c: font.constants(),
-    };
-    let b = ctx.node(node, Ms::new(style));
+    let ctx = Ctx::new(font);
+    finish(ctx.node(node, Ms::new(style)))
+}
+
+/// Turns a finished box into a draw list.
+pub(crate) fn finish(b: LBox) -> DisplayList {
     DisplayList {
         version: IR_VERSION,
         width: b.width,
@@ -106,10 +107,10 @@ pub fn layout(node: &Node, font: &dyn MathFont, style: Style) -> DisplayList {
 
 /// An intermediate box. Items are relative to the box's left baseline origin.
 #[derive(Debug, Default)]
-struct LBox {
-    width: f32,
-    ascent: f32,
-    descent: f32,
+pub(crate) struct LBox {
+    pub(crate) width: f32,
+    pub(crate) ascent: f32,
+    pub(crate) descent: f32,
     /// Italic correction of the box's last glyph, used to place superscripts.
     italic: f32,
     /// Horizontal ink extent `(left, right)` relative to the origin. Can lie
@@ -123,7 +124,7 @@ struct LBox {
 }
 
 impl LBox {
-    fn append(&mut self, mut other: LBox, dx: f32, dy: f32) {
+    pub(crate) fn append(&mut self, mut other: LBox, dx: f32, dy: f32) {
         if !other.items.is_empty() {
             self.ink_v = (
                 self.ink_v.0.min(other.ink_v.0 + dy),
@@ -151,13 +152,34 @@ impl LBox {
     }
 }
 
-struct Ctx<'a> {
+/// One atom of a list laid out as a row, with the inter-atom space before it
+/// (TeX rule 20) and its effective class.
+pub(crate) struct Piece {
+    pub(crate) b: LBox,
+    pub(crate) space_before: f32,
+    pub(crate) class: Option<AtomClass>,
+}
+
+/// An item of a laid-out list: an atom, or an explicit penalty.
+pub(crate) enum Elem {
+    Piece(Piece),
+    Penalty(i32),
+}
+
+pub(crate) struct Ctx<'a> {
     font: &'a dyn MathFont,
     c: &'a MathConstants,
 }
 
-impl Ctx<'_> {
-    fn scale(&self, style: Ms) -> f32 {
+impl<'a> Ctx<'a> {
+    pub(crate) fn new(font: &'a dyn MathFont) -> Self {
+        Ctx {
+            font,
+            c: font.constants(),
+        }
+    }
+
+    pub(crate) fn scale(&self, style: Ms) -> f32 {
         match style.level {
             Style::Display | Style::Text => 1.0,
             Style::Script => self.c.script_percent_scale_down,
@@ -228,6 +250,8 @@ impl Ctx<'_> {
                 }
                 b
             }
+            // Penalties only matter to line breaking; see `elems`.
+            Node::Penalty(_) => LBox::default(),
             Node::Strut { height, depth } => {
                 let s = self.scale(style);
                 LBox {
@@ -296,26 +320,50 @@ impl Ctx<'_> {
     /// Lays out a list, following its style switches; also returns the style
     /// in effect at the end of the list.
     fn row_with_style(&self, nodes: &[Node], style: Ms) -> (LBox, Ms) {
+        let (elems, style) = self.elems(nodes, style);
+        let mut out = LBox::default();
+        for elem in elems {
+            let Elem::Piece(p) = elem else { continue };
+            out.width += p.space_before;
+            out.ascent = out.ascent.max(p.b.ascent);
+            out.descent = out.descent.max(p.b.descent);
+            out.italic = p.b.italic;
+            let (x, w) = (out.width, p.b.width);
+            out.append(p.b, x, 0.0);
+            out.width += w;
+        }
+        (out, style)
+    }
+
+    /// Lays out each atom of a list on its own, with the space before it,
+    /// keeping explicit penalties: the row, before it is joined into a line.
+    pub(crate) fn elems(&self, nodes: &[Node], style: Ms) -> (Vec<Elem>, Ms) {
         let classes = effective_classes(nodes);
         let mut style = style;
-        let mut out = LBox::default();
+        let mut out = Vec::with_capacity(nodes.len());
         let mut prev: Option<AtomClass> = None;
         for (node, class) in nodes.iter().zip(classes) {
-            if let Node::StyleSwitch(level) = node {
-                // Not cramped, as in TeX; the spacing context carries on.
-                style = Ms::new(*level);
-                continue;
+            match node {
+                Node::StyleSwitch(level) => {
+                    // Not cramped, as in TeX; the spacing context carries on.
+                    style = Ms::new(*level);
+                    continue;
+                }
+                Node::Penalty(p) => {
+                    out.push(Elem::Penalty(*p));
+                    continue;
+                }
+                _ => {}
             }
-            if let (Some(l), Some(r)) = (prev, class) {
-                out.width += spacing_mu(l, r, style) * self.scale(style) / 18.0;
-            }
-            let b = self.node(node, style);
-            out.ascent = out.ascent.max(b.ascent);
-            out.descent = out.descent.max(b.descent);
-            out.italic = b.italic;
-            let (x, w) = (out.width, b.width);
-            out.append(b, x, 0.0);
-            out.width += w;
+            let space_before = match (prev, class) {
+                (Some(l), Some(r)) => spacing_mu(l, r, style) * self.scale(style) / 18.0,
+                _ => 0.0,
+            };
+            out.push(Elem::Piece(Piece {
+                b: self.node(node, style),
+                space_before,
+                class,
+            }));
             if class.is_some() {
                 prev = class;
             }

@@ -3,7 +3,8 @@
 
 int main(void) {
     FcDisplayList *dl = NULL;
-    if (fc_render_latex("x^2 + \\frac{a}{b}", FC_STYLE_DISPLAY, &dl) != FC_STATUS_OK) {
+    FcRenderOptions display = {FC_STYLE_DISPLAY, 0.0f, FC_OVERFLOW_LINEBREAK};
+    if (fc_render_latex("x^2 + \\frac{a}{b}", &display, &dl) != FC_STATUS_OK) {
         fprintf(stderr, "error: %s\n", fc_last_error_message());
         return 1;
     }
@@ -26,7 +27,17 @@ int main(void) {
     const uint8_t *font = fc_bundled_font_data(&font_len);
     printf("bundled font: %zu bytes, tag %.4s\n", font_len, (const char *)font);
 
-    if (fc_render_latex("\\nope", FC_STYLE_TEXT, &dl) != FC_STATUS_PARSE_ERROR || dl != NULL) return 1;
+    FcSegments *segs = NULL;
+    if (fc_render_latex_segments("a + b = c", NULL, &segs) != FC_STATUS_OK) return 1;
+    printf("segments:");
+    for (size_t i = 0; i < fc_segments_count(segs); i++)
+        printf(" [width %.3f, penalty %d, glue %.3f]",
+               fc_display_list_metrics(fc_segments_list(segs, i)).width, fc_segments_penalty(segs, i),
+               fc_segments_glue_after(segs, i));
+    printf("\n");
+    fc_segments_free(segs);
+
+    if (fc_render_latex("\\nope", NULL, &dl) != FC_STATUS_PARSE_ERROR || dl != NULL) return 1;
     printf("expected error: %s\n", fc_last_error_message());
     return 0;
 }
