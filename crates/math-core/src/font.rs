@@ -1,10 +1,9 @@
 //! Font abstraction used by layout.
 //!
-//! Layout only ever talks to a [`MathFont`]. The real implementation will read
-//! a bundled OpenType font with a `MATH` table (e.g. Latin Modern Math or
-//! STIX Two Math) inside the core, so every platform gets identical metrics.
-//! Until then, [`StubFont`] provides deterministic placeholder metrics so the
-//! pipeline can be built and tested end to end.
+//! Layout only ever talks to a [`MathFont`]. The production implementation is
+//! [`crate::OpenTypeMathFont`], which reads an OpenType font with a `MATH`
+//! table inside the core, so every platform gets identical metrics.
+//! [`StubFont`] provides simple deterministic metrics for unit tests.
 
 /// Metrics of a single glyph, in em at scale 1.0.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -74,17 +73,39 @@ impl Default for MathConstants {
     }
 }
 
+/// One outline command, in em with `y` growing downwards (same convention as
+/// the display list), relative to the glyph's baseline origin.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PathCmd {
+    MoveTo(f32, f32),
+    LineTo(f32, f32),
+    QuadTo(f32, f32, f32, f32),
+    CubicTo(f32, f32, f32, f32, f32, f32),
+    Close,
+}
+
 pub trait MathFont {
     /// Looks up the glyph for `ch`. `None` means the font cannot render it.
     fn glyph(&self, ch: char) -> Option<GlyphMetrics>;
+
     fn constants(&self) -> &MathConstants;
+
+    /// Pre-built vertical size variants of `ch`, smallest first (from the
+    /// `MATH` table's `MathVariants`). Empty if the font has none.
+    fn vertical_variants(&self, _ch: char) -> Vec<GlyphMetrics> {
+        Vec::new()
+    }
+
+    /// The outline of a glyph, if the font can provide it.
+    fn glyph_outline(&self, _glyph_id: u16) -> Option<Vec<PathCmd>> {
+        None
+    }
 }
 
-/// Placeholder font with approximate, deterministic metrics.
+/// Test font with approximate, deterministic metrics.
 ///
 /// Glyph ids are the low 16 bits of the codepoint, which is **not** what any
-/// real font uses; renderers must not rely on them. Replace with the
-/// OpenType-backed font before shipping.
+/// real font uses. Use [`crate::OpenTypeMathFont`] for real rendering.
 #[derive(Debug, Default)]
 pub struct StubFont {
     constants: MathConstants,
@@ -92,7 +113,7 @@ pub struct StubFont {
 
 impl MathFont for StubFont {
     fn glyph(&self, ch: char) -> Option<GlyphMetrics> {
-        let (advance, ascent, descent, italic_correction) = match ch {
+        let (advance, ascent, descent, italic_correction) = match crate::symbols::upright(ch) {
             '0'..='9' => (0.50, 0.65, 0.0, 0.0),
             'b' | 'd' | 'f' | 'h' | 'k' | 'l' | 't' => (0.50, 0.70, 0.0, 0.05),
             'g' | 'j' | 'p' | 'q' | 'y' => (0.50, 0.45, 0.20, 0.03),

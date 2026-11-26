@@ -1,14 +1,18 @@
 # Fonts
 
-The core will bundle one OpenType font with a `MATH` table and read all
+The core bundles one OpenType font with a `MATH` table and reads all layout
 metrics from it, so every platform lays out identically.
 
-Candidates (check each license before bundling):
+| Directory | Font | Version | License |
+|---|---|---|---|
+| `latin-modern-math/` | Latin Modern Math | 1.959 (2014-09-05), from CTAN `fonts/lm-math` | GUST Font License (LPPL 1.3c instance) |
 
-| Font | License |
-|---|---|
-| Latin Modern Math | GUST Font License |
-| STIX Two Math | SIL Open Font License 1.1 |
-| Libertinus Math | SIL Open Font License 1.1 |
+The font file is distributed **unmodified**, together with its license,
+README and manifest, as the GUST Font License asks. If we ever subset or
+otherwise modify it, the license requests that the font and its files be
+renamed.
 
-Until a font is added, the core uses `StubFont` (approximate metrics).
+The `bundled-font` Cargo feature (on by default) embeds it via
+`include_bytes!`. Any other OpenType math font can be used at runtime through
+`OpenTypeMathFont::from_bytes`, for example STIX Two Math or Libertinus Math
+(both SIL OFL 1.1).

@@ -1,6 +1,6 @@
-/* mathcore C API. Keep in sync with crates/mathcore-ffi/src/lib.rs. */
-#ifndef MATHCORE_H
-#define MATHCORE_H
+/* math-core C API. Keep in sync with crates/math-core-ffi/src/lib.rs. */
+#ifndef MATH_CORE_H
+#define MATH_CORE_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -52,6 +52,10 @@ typedef struct McItem {
 
 uint32_t mc_ir_version(void);
 
+/* The bundled math font (OpenType). Load it to draw the glyph ids of a display
+ * list. Static data: do not free. */
+const uint8_t *mc_bundled_font_data(size_t *len);
+
 /* Last error on the calling thread, or NULL. Valid until the next mc_* call. */
 const char *mc_last_error_message(void);
 
@@ -67,4 +71,4 @@ bool mc_display_list_item(const McDisplayList *dl, size_t index, McItem *out);
 }
 #endif
 
-#endif /* MATHCORE_H */
+#endif /* MATH_CORE_H */

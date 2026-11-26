@@ -1,13 +1,14 @@
 [package]
-name = "mathcore-uniffi"
-description = "Swift (iOS/macOS) and Kotlin (Android) bindings for mathcore via UniFFI"
+name = "math-core-uniffi"
+description = "Swift (iOS/macOS) and Kotlin (Android) bindings for math-core via UniFFI"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
+license.workspace = true
 
 [lib]
-name = "mathcore_uniffi"
+name = "math_core_uniffi"
 crate-type = ["cdylib", "staticlib", "lib"]
 
 [[bin]]
@@ -19,6 +20,6 @@ required-features = ["cli"]
 cli = ["uniffi/cli"]
 
 [dependencies]
-mathcore.workspace = true
+math-core.workspace = true
 thiserror.workspace = true
 uniffi.workspace = true

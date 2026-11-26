@@ -1,4 +1,4 @@
-//! Stable C ABI over `mathcore`. The matching header is `include/mathcore.h`.
+//! Stable C ABI over `math-core`. The matching header is `include/math_core.h`.
 //!
 //! Ownership: `mc_render_latex` returns a heap-allocated `McDisplayList` that
 //! the caller must release with `mc_display_list_free`. Error messages are
@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char};
 use std::ptr;
 
-use mathcore::{DisplayList, Item, RenderOptions, StubFont, Style};
+use math_core::{DisplayList, Item, RenderOptions, Style};
 
 /// Opaque handle to a laid-out formula.
 pub struct McDisplayList(DisplayList);
@@ -75,7 +75,22 @@ fn clear_error() {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn mc_ir_version() -> u32 {
-    mathcore::IR_VERSION
+    math_core::IR_VERSION
+}
+
+/// The bundled math font (OpenType data). Renderers load it to draw the
+/// glyph ids in a display list. The data is static and must not be freed.
+///
+/// # Safety
+/// `len` must be NULL or a valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mc_bundled_font_data(len: *mut usize) -> *const u8 {
+    let data = math_core::BUNDLED_FONT_DATA;
+    // SAFETY: caller contract.
+    if let Some(len) = unsafe { len.as_mut() } {
+        *len = data.len();
+    }
+    data.as_ptr()
 }
 
 /// Returns the last error message on this thread, or NULL if there is none.
@@ -112,7 +127,7 @@ pub unsafe extern "C" fn mc_render_latex(
             McStyle::Display => Style::Display,
         },
     };
-    match mathcore::render_latex(src, &StubFont::default(), &options) {
+    match math_core::render_latex(src, math_core::bundled_font(), &options) {
         Ok(dl) => {
             *out = Box::into_raw(Box::new(McDisplayList(dl)));
             McStatus::Ok
@@ -220,6 +235,10 @@ mod tests {
             assert_eq!(item.kind, McItemKind::Rule);
             assert!(!mc_display_list_item(dl, n, &mut item));
             assert!(mc_display_list_metrics(dl).width > 0.0);
+            let mut len = 0;
+            let data = mc_bundled_font_data(&mut len);
+            assert!(len > 100_000);
+            assert_eq!(std::slice::from_raw_parts(data, 4), b"OTTO");
             mc_display_list_free(dl);
         }
     }

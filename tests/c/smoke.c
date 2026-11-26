@@ -1,5 +1,5 @@
 #include <stdio.h>
-#include "mathcore.h"
+#include "math_core.h"
 
 int main(void) {
     McDisplayList *dl = NULL;
@@ -20,6 +20,10 @@ int main(void) {
             printf("  rule  at (%.3f, %.3f) %.3f x %.3f\n", it.x, it.y, it.width, it.height);
     }
     mc_display_list_free(dl);
+
+    size_t font_len = 0;
+    const uint8_t *font = mc_bundled_font_data(&font_len);
+    printf("bundled font: %zu bytes, tag %.4s\n", font_len, (const char *)font);
 
     if (mc_render_latex("\\nope", MC_STYLE_TEXT, &dl) != MC_STATUS_PARSE_ERROR || dl != NULL) return 1;
     printf("expected error: %s\n", mc_last_error_message());

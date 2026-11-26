@@ -3,7 +3,7 @@
 
 use crate::ast::{AtomClass, Node};
 use crate::display::{DisplayList, Glyph, IR_VERSION, Item, Rule};
-use crate::font::{MathConstants, MathFont};
+use crate::font::{GlyphMetrics, MathConstants, MathFont};
 
 /// TeX math styles. Cramped variants are not modelled yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -105,12 +105,16 @@ impl Ctx<'_> {
     }
 
     fn glyph_scaled(&self, ch: char, scale: f32) -> LBox {
-        let Some(m) = self.font.glyph(ch).or_else(|| self.font.glyph('\u{FFFD}')) else {
-            return LBox {
+        match self.font.glyph(ch).or_else(|| self.font.glyph('\u{FFFD}')) {
+            Some(m) => self.glyph_box(m, ch, scale),
+            None => LBox {
                 width: 0.5 * scale,
                 ..LBox::default()
-            };
-        };
+            },
+        }
+    }
+
+    fn glyph_box(&self, m: GlyphMetrics, ch: char, scale: f32) -> LBox {
         LBox {
             width: m.advance * scale,
             ascent: m.ascent * scale,
@@ -273,13 +277,28 @@ impl Ctx<'_> {
             c.radical_vertical_gap
         } * s;
 
-        // TODO: use MATH glyph variants / glyph assembly instead of scaling the surd.
+        // Pick the smallest pre-built size variant tall enough for the body;
+        // fall back to scaling the largest one.
+        // TODO: MATH glyph assembly for radicals taller than every variant.
+        let needed = inner.ascent + inner.descent + gap + t;
+        let mut candidates = self.font.vertical_variants('√');
+        if candidates.is_empty() {
+            candidates.extend(self.font.glyph('√'));
+        }
+        let height = |m: &GlyphMetrics| (m.ascent + m.descent) * s;
+        let radical = match candidates.iter().find(|m| height(m) >= needed) {
+            Some(m) => self.glyph_box(*m, '√', s),
+            None => match candidates.last() {
+                Some(m) => {
+                    let k = needed / height(m).max(f32::EPSILON);
+                    self.glyph_box(*m, '√', s * k)
+                }
+                None => LBox::default(),
+            },
+        };
+        // Extra height of the surd is split evenly above and below the body.
+        let gap = gap + ((radical.ascent + radical.descent) - needed).max(0.0) / 2.0;
         let rule_top = inner.ascent + gap + t;
-        let needed = rule_top + inner.descent;
-        let surd = self.font.glyph('√');
-        let natural = surd.map_or(1.0, |m| (m.ascent + m.descent) * s);
-        let k = (needed / natural).max(1.0);
-        let radical = self.glyph_scaled('√', s * k);
         // Align the top of the surd with the top of the overbar.
         let lift = rule_top - radical.ascent;
         let surd_w = radical.width;

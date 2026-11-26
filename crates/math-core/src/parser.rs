@@ -115,6 +115,7 @@ impl<'a> Parser<'a> {
                 if let Some(em) = symbols::space_command(name) {
                     Ok(Node::Space(em))
                 } else if let Some((ch, class)) = symbols::symbol_command(name) {
+                    let ch = symbols::math_italic(ch);
                     Ok(Node::Symbol { ch, class })
                 } else {
                     Err(Error::parse(format!("unknown command '\\{name}'"), start))
@@ -175,7 +176,12 @@ mod tests {
             panic!()
         };
         assert_eq!(items[1], sym('\u{2212}', AtomClass::Bin));
-        assert_eq!(items[2], sym('α', AtomClass::Ord));
+        assert_eq!(items[0], sym('\u{1D44E}', AtomClass::Ord), "math italic a");
+        assert_eq!(
+            items[2],
+            sym('\u{1D6FC}', AtomClass::Ord),
+            "math italic alpha"
+        );
         assert_eq!(items[3], sym('≤', AtomClass::Rel));
     }
 

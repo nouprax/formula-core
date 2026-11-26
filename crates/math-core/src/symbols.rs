@@ -2,8 +2,40 @@
 
 use crate::ast::AtomClass::{self, *};
 
+/// Maps a letter to its Mathematical Italic codepoint, as TeX sets variables
+/// in italic (Latin letters and lowercase Greek). Other characters are
+/// returned unchanged.
+pub fn math_italic(c: char) -> char {
+    let offset = |base: u32, first: char| char::from_u32(base + (c as u32 - first as u32));
+    let mapped = match c {
+        'h' => Some('\u{210E}'), // PLANCK CONSTANT occupies the italic h slot.
+        'a'..='z' => offset(0x1D44E, 'a'),
+        'A'..='Z' => offset(0x1D434, 'A'),
+        'α'..='ω' => offset(0x1D6FC, 'α'),
+        'ϵ' => Some('\u{1D716}'),
+        'ϑ' => Some('\u{1D717}'),
+        'ϕ' => Some('\u{1D719}'),
+        'ϱ' => Some('\u{1D71A}'),
+        'ϖ' => Some('\u{1D71B}'),
+        _ => None,
+    };
+    mapped.unwrap_or(c)
+}
+
+/// Inverse of [`math_italic`] for Latin letters (used by the test font).
+pub fn upright(c: char) -> char {
+    let back = |base: u32, first: char| char::from_u32(first as u32 + (c as u32 - base));
+    match c as u32 {
+        0x210E => 'h',
+        0x1D44E..=0x1D467 => back(0x1D44E, 'a').unwrap_or(c),
+        0x1D434..=0x1D44D => back(0x1D434, 'A').unwrap_or(c),
+        _ => c,
+    }
+}
+
 /// Classifies a literal input character, mapping ASCII operators to their
-/// proper math codepoints (e.g. `-` → U+2212 MINUS SIGN).
+/// proper math codepoints (e.g. `-` → U+2212 MINUS SIGN) and letters to
+/// math italic.
 pub fn classify_char(c: char) -> (char, AtomClass) {
     match c {
         '-' => ('\u{2212}', Bin),
@@ -13,7 +45,7 @@ pub fn classify_char(c: char) -> (char, AtomClass) {
         '(' | '[' => (c, Open),
         ')' | ']' => (c, Close),
         ',' | ';' => (c, Punct),
-        _ => (c, Ord),
+        _ => (math_italic(c), Ord),
     }
 }
 

@@ -18,10 +18,15 @@ LaTeX ──► parser ──► AST ──► layout ──► DisplayList (IR)
 
 | Crate | Purpose | Consumers |
 |---|---|---|
-| `crates/mathcore` | Parser, layout, IR, debug SVG | everything |
-| `crates/mathcore-ffi` | Stable C ABI + `include/mathcore.h` | Windows, any C/C++ host |
-| `crates/mathcore-uniffi` | Generated Swift and Kotlin APIs | iOS, macOS, Android |
-| `crates/mathcore-wasm` | `wasm-bindgen` entry points | Web |
+| `crates/math-core` | Parser, layout, IR, debug SVG | everything |
+| `crates/math-core-ffi` | Stable C ABI + `include/math_core.h` | Windows, any C/C++ host |
+| `crates/math-core-uniffi` | Generated Swift and Kotlin APIs | iOS, macOS, Android |
+| `crates/math-core-wasm` | `wasm-bindgen` entry points | Web |
+
+The default font is **Latin Modern Math** (the Computer Modern look of
+LaTeX), bundled in [`fonts/latin-modern-math`](fonts/latin-modern-math). Each
+binding exposes its bytes (`bundled_font_data`) so renderers draw from the
+same font the layout used.
 
 Platform integration notes live in [`platforms/`](platforms); the IR contract is
 specified in [`docs/ir.md`](docs/ir.md).
@@ -33,7 +38,7 @@ cargo test --workspace
 ```
 
 ```bash
-cargo run -p mathcore --example svg -- '\frac{a+b}{2} = \sqrt{x_1^2}' > out.svg
+cargo run -p math-core --example svg -- '\frac{a+b}{2} = \sqrt{x_1^2}' > out.svg
 ```
 
 ```bash
@@ -42,17 +47,24 @@ scripts/gen-bindings.sh
 
 ## Status
 
-Early skeleton. Working end to end: a LaTeX subset (`^`, `_`, `\frac`, `\sqrt`,
-Greek letters, common operators and relations, spacing commands), TeX
-inter-atom spacing, script/fraction/radical layout, and all four bindings.
+Early. Working end to end: a LaTeX subset (`^`, `_`, `\frac`, `\sqrt`,
+Greek letters, common operators and relations, spacing commands), math
+italic letters, TeX inter-atom spacing, script/fraction/radical layout from
+the font's `MATH` table (including radical size variants), outline-based
+SVG output, and all four bindings.
 
 Next steps, roughly in order:
 
-1. Replace `StubFont` with an OpenType-backed `MathFont` (via `ttf-parser`)
-   reading the `MATH` table of a bundled font (see [`fonts/`](fonts)).
-2. Stretchy delimiters (`\left` / `\right`) and radicals via MATH glyph
-   variants and glyph assembly.
-3. Display-style limits for large operators (`\sum`, `\prod`).
-4. Matrices and environments, accents, `\text`, `\mathrm` and other font styles.
-5. Platform renderers, semantic groups for hit testing and accessibility, and
+1. Stretchy delimiters (`\left` / `\right`) and glyph assembly for very tall
+   radicals and delimiters.
+2. Display-style operators and limits (`\sum`, `\prod`, `\int`).
+3. Math kerning (`MathKernInfo`), cramped styles, matrices and environments,
+   accents, `\text`, `\mathrm` and other font styles.
+4. Platform renderers, semantic groups for hit testing and accessibility, and
    line breaking for long equations.
+
+## License
+
+The code is licensed under the [MIT License](LICENSE). The bundled Latin
+Modern Math font is distributed unmodified under the GUST Font License; see
+[`fonts/latin-modern-math/GUST-FONT-LICENSE.txt`](fonts/latin-modern-math/GUST-FONT-LICENSE.txt).

@@ -1,8 +1,8 @@
 //! Renders a formula to a debug SVG on stdout.
 //!
-//! cargo run -p mathcore --example svg -- '\frac{a+b}{2}' [--text]
+//! cargo run -p math-core --example svg -- '\frac{a+b}{2}' [--text]
 
-use mathcore::{RenderOptions, StubFont, Style, render_latex, svg::to_svg};
+use math_core::{RenderOptions, Style, bundled_font, render_latex, svg::to_svg};
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -15,8 +15,9 @@ fn main() {
     } else {
         Style::Display
     };
-    match render_latex(&latex, &StubFont::default(), &RenderOptions { style }) {
-        Ok(dl) => print!("{}", to_svg(&dl, 48.0)),
+    let font = bundled_font();
+    match render_latex(&latex, font, &RenderOptions { style }) {
+        Ok(dl) => print!("{}", to_svg(&dl, font, 48.0)),
         Err(e) => {
             eprintln!("{e}");
             std::process::exit(1);

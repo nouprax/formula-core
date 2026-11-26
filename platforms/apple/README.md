@@ -9,7 +9,7 @@ rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin x
 ```
 
 ```bash
-for t in aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin; do cargo build -p mathcore-uniffi --release --target $t; done
+for t in aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin; do cargo build -p math-core-uniffi --release --target $t; done
 ```
 
 Package the static libraries plus `bindings/swift/*FFI.h` and the modulemap as
@@ -18,7 +18,8 @@ generated Swift file in a Swift package.
 
 Renderer plan:
 
-* Load the bundled math font with `CTFontManagerCreateFontDescriptorFromData`.
+* Load the bundled math font (`bundledFontData()`) with
+  `CTFontManagerCreateFontDescriptorFromData`.
 * Draw `Glyph` items with `CTFontDrawGlyphs` (batch consecutive glyphs of the
   same scale); draw `Rule` items with `CGContext.fill`. Flip `y` if drawing in
   a bottom-up CoreGraphics context.

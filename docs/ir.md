@@ -1,7 +1,7 @@
 # Display list IR (version 1)
 
-The display list is the contract between `mathcore` and platform renderers.
-Rust definition: `crates/mathcore/src/display.rs`. Any breaking change bumps
+The display list is the contract between `math-core` and platform renderers.
+Rust definition: `crates/math-core/src/display.rs`. Any breaking change bumps
 `IR_VERSION`.
 
 ## Coordinates
@@ -28,8 +28,13 @@ Renderers must draw by **glyph id**: `codepoint` is informational (debugging,
 accessibility, copy and paste) and must not be re-shaped. Consecutive glyphs
 with the same font and scale can be batched into one native glyph-run call.
 
-Font `0` is the bundled math font. While the core still uses `StubFont`,
-glyph ids are placeholders (low 16 bits of the codepoint).
+Font `0` is the bundled math font (Latin Modern Math), whose bytes every
+binding exposes as `bundled_font_data`. Glyph ids are real ids in that font,
+including size variants (e.g. taller radicals) that have no codepoint of
+their own; for those, `codepoint` is the base character.
+
+Letters are emitted as Unicode Mathematical Italic (e.g. *x* is U+1D465), as
+in `unicode-math`.
 
 ## JSON form
 

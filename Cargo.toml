@@ -1,10 +1,10 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/mathcore",
-    "crates/mathcore-ffi",
-    "crates/mathcore-uniffi",
-    "crates/mathcore-wasm",
+    "crates/math-core",
+    "crates/math-core-ffi",
+    "crates/math-core-uniffi",
+    "crates/math-core-wasm",
 ]
 
 [workspace.package]
@@ -12,9 +12,10 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 repository = "https://github.com/nouprax/math-core"
+license = "MIT"
 
 [workspace.dependencies]
-mathcore = { path = "crates/mathcore" }
+math-core = { path = "crates/math-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

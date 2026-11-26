@@ -1,6 +1,6 @@
 # Web
 
-Bindings: `crates/mathcore-wasm` via `wasm-bindgen`. Layout runs in WASM; the
+Bindings: `crates/math-core-wasm` via `wasm-bindgen`. Layout runs in WASM; the
 JavaScript side is only a thin paint loop, because WASM cannot reach the DOM
 or Canvas directly.
 
@@ -9,14 +9,16 @@ cargo install wasm-pack
 ```
 
 ```bash
-wasm-pack build crates/mathcore-wasm --target web --release
+wasm-pack build crates/math-core-wasm --target web --release
 ```
 
-Exports: `irVersion()`, `renderJson(latex, display)`, `renderSvg(latex, display, fontSizePx)`.
+Exports: `irVersion()`, `bundledFontData()`, `renderJson(latex, display)`,
+`renderSvg(latex, display, fontSizePx)`. The SVG already draws glyph outlines
+from the bundled font.
 
 Renderer plan:
 
-* Short term: `renderSvg` for debugging.
+* Short term: `renderSvg` (outline-based, independent of installed fonts).
 * Production: export glyph outlines from the core (it already parses the font)
   and draw them as `Path2D` on a canvas, or emit SVG `<path>` elements, so
   output does not depend on which fonts the browser has. A custom element
