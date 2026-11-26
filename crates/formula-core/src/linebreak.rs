@@ -242,7 +242,7 @@ pub(crate) fn baseline_distance(prev_depth: f32, height: f32) -> f32 {
 }
 
 /// Scales a draw list by `k` (for [`Overflow::Scale`]).
-fn scale(mut list: DisplayList, k: f32) -> DisplayList {
+pub(crate) fn scale(mut list: DisplayList, k: f32) -> DisplayList {
     for link in &mut list.links {
         link.x *= k;
         link.y *= k;

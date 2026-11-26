@@ -18,7 +18,7 @@ use crate::ast::{EquationKind, Equations, Node, Style, TagSpec};
 use crate::display::{DisplayList, IR_VERSION, Tag};
 use crate::font::MathFont;
 use crate::layout::{Ctx, Ms, finish};
-use crate::linebreak::{baseline_distance, display_lines};
+use crate::linebreak::{Overflow, baseline_distance, display_lines, scale};
 
 /// Which displays get automatic equation numbers (MathJax's `tags`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -295,16 +295,30 @@ impl Placement<'_> {
         out
     }
 
+    /// The factor to scale content `natural` wide by to fit `avail`, with
+    /// `Overflow::Scale` and a width; 1 otherwise.
+    fn fit(&self, natural: f32, avail: f32) -> f32 {
+        let scaling = self.options.overflow == Overflow::Scale && self.options.max_width.is_some();
+        if scaling && natural > avail && avail > EPS {
+            avail / natural
+        } else {
+            1.0
+        }
+    }
+
     /// `align` and `gather`: a tag per row, on its baseline.
     fn rows(
         &self,
         array: &crate::ast::Array,
         tags: Vec<Option<(DisplayList, &Assigned)>>,
     ) -> DisplayList {
+        let o = self.options;
         let ms = Ms::new(Style::Display);
         let (b, rows) = self.ctx.array_rows(array, ms);
+        let natural = b.width;
         if tags.iter().all(Option::is_none) {
-            return finish(b);
+            let k = o.max_width.map_or(1.0, |z| self.fit(natural, z));
+            return scale(finish(b), k);
         }
         let e = tags
             .iter()
@@ -312,69 +326,74 @@ impl Placement<'_> {
             .map(|(l, _)| l.width)
             .fold(0.0, f32::max);
         let q = e + QUAD;
-        let natural = b.width;
-        let own_line = self
-            .options
-            .max_width
-            .is_some_and(|z| natural + q > z + EPS);
-        // Tags on lines of their own need room between the rows.
-        let (b, rows, offsets) = if own_line {
-            let mut array = array.clone();
-            array.extra_gaps.resize(rows.len(), 0.0);
-            let mut offsets = vec![0.0; rows.len()];
-            for (i, (row, tag)) in rows.iter().zip(&tags).enumerate() {
-                let Some((t, _)) = tag else { continue };
-                if self.left {
-                    let skip = baseline_distance(t.descent, row.ascent);
-                    offsets[i] = -skip;
-                    if i > 0 {
-                        array.extra_gaps[i - 1] += skip - row.ascent + t.ascent;
-                    }
-                } else {
-                    let skip = baseline_distance(row.descent, t.ascent);
-                    offsets[i] = skip;
-                    array.extra_gaps[i] += skip - row.descent + t.descent;
-                }
-            }
-            let (b, rows) = self.ctx.array_rows(&array, ms);
-            (b, rows, offsets)
-        } else {
-            // Beside their rows, tags taller or deeper than the row's
-            // equation push the neighbouring rows away.
-            let n = rows.len();
-            let extent = |i: usize| {
-                tags[i]
-                    .as_ref()
-                    .map_or((0.0, 0.0), |(t, _)| (t.ascent, t.descent))
-            };
-            let mut array = array.clone();
-            array.extra_gaps.resize(n, 0.0);
-            let mut moved = false;
-            for i in 1..n {
-                let above = (extent(i).0 - rows[i].ascent).max(0.0);
-                let below = (extent(i - 1).1 - rows[i - 1].descent).max(0.0);
-                if above + below > 0.0 {
-                    array.extra_gaps[i - 1] += above + below;
-                    moved = true;
-                }
-            }
-            let (b, rows) = if moved {
-                self.ctx.array_rows(&array, ms)
+        // Scaling makes the equation fit beside its tags, unless they leave
+        // no room at all.
+        let own_line = o.max_width.is_some_and(|z| {
+            if o.overflow == Overflow::Scale {
+                z - q <= EPS
             } else {
-                (b, rows)
-            };
-            (b, rows, vec![0.0; n])
+                natural + q > z + EPS
+            }
+        });
+        let k = o
+            .max_width
+            .map_or(1.0, |z| self.fit(natural, if own_line { z } else { z - q }));
+        let extent = |i: usize| {
+            tags[i]
+                .as_ref()
+                .map_or((0.0, 0.0), |(t, _)| (t.ascent, t.descent))
         };
-        let content = finish(b);
+        // Room between the rows for the tags, which are not scaled: on lines
+        // of their own, or beside rows they are taller or deeper than.
+        let n = rows.len();
+        let mut spaced = array.clone();
+        spaced.extra_gaps.resize(n, 0.0);
+        let mut offsets = vec![0.0; n];
+        for (i, row) in rows.iter().enumerate() {
+            if tags[i].is_none() {
+                continue;
+            }
+            let (ta, td) = extent(i);
+            let (ra, rd) = (row.ascent * k, row.descent * k);
+            if own_line && self.left {
+                let skip = baseline_distance(td, ra);
+                offsets[i] = -skip;
+                if i > 0 {
+                    spaced.extra_gaps[i - 1] += (skip - ra + ta) / k;
+                }
+            } else if own_line {
+                let skip = baseline_distance(rd, ta);
+                offsets[i] = skip;
+                spaced.extra_gaps[i] += (skip - rd + td) / k;
+            } else {
+                if i > 0 {
+                    spaced.extra_gaps[i - 1] += (ta - ra).max(0.0) / k;
+                }
+                if i + 1 < n {
+                    spaced.extra_gaps[i] += (td - rd).max(0.0) / k;
+                }
+            }
+        }
+        let moved = spaced
+            .extra_gaps
+            .iter()
+            .zip(array.extra_gaps.iter().chain(std::iter::repeat(&0.0)))
+            .any(|(a, b)| a != b);
+        let (b, rows) = if moved {
+            self.ctx.array_rows(&spaced, ms)
+        } else {
+            (b, rows)
+        };
+        let content = scale(finish(b), k);
         let w = content.width;
-        let z = self.options.max_width.unwrap_or(w + q);
+        let z = o.max_width.unwrap_or(w + q);
         let x = self.start(z, w, if own_line { 0.0 } else { e });
         let mut out = empty(z);
         put(&mut out, content, x, 0.0);
         for ((row, offset), tag) in rows.iter().zip(offsets).zip(tags) {
             let Some(tag) = tag else { continue };
             let tag_x = if self.left { 0.0 } else { z - tag.0.width };
-            put_tag(&mut out, tag, tag_x, row.baseline + offset);
+            put_tag(&mut out, tag, tag_x, row.baseline * k + offset);
         }
         out
     }
@@ -387,25 +406,9 @@ impl Placement<'_> {
         array: &crate::ast::Array,
         tag: Option<(DisplayList, &Assigned)>,
     ) -> DisplayList {
+        let o = self.options;
         let ms = Ms::new(Style::Display);
-        let (_, mut rows) = self.ctx.array_rows(array, ms);
-        // A tag taller (deeper) than its line pushes the line before (after)
-        // it away, as in `align`.
-        if let Some((t, _)) = &tag {
-            let n = rows.len();
-            let mut array = array.clone();
-            array.extra_gaps.resize(n, 0.0);
-            let push = if self.left {
-                (n > 1).then(|| (0, t.descent - rows[0].descent))
-            } else {
-                (n > 1).then(|| (n - 2, t.ascent - rows[n - 1].ascent))
-            };
-            if let Some((gap, by)) = push.filter(|(_, by)| *by > 0.0) {
-                array.extra_gaps[gap] += by;
-                rows = self.ctx.array_rows(&array, ms).1;
-            }
-        }
-        let lines: Vec<DisplayList> = array
+        let mut lines: Vec<DisplayList> = array
             .rows
             .iter()
             .map(|row| finish(self.ctx.node(&row[0], ms)))
@@ -425,25 +428,61 @@ impl Placement<'_> {
         } else {
             MULTLINE_GAP
         };
-        let need = lines
-            .iter()
-            .enumerate()
-            .map(|(i, l)| match i {
-                0 if n == 1 => lead + l.width + trail,
-                0 => lead + l.width + MULTLINE_GAP,
-                i if i == n - 1 => MULTLINE_GAP + l.width + trail,
-                _ => l.width + 2.0 * MULTLINE_GAP,
-            })
-            .fold(0.0, f32::max);
-        let z = self.options.max_width.unwrap_or(need);
-        // The tagged line, if it does not fit beside the tag.
+        let margins = |i: usize, lead: f32, trail: f32| match i {
+            0 if n == 1 => lead + trail,
+            0 => lead + MULTLINE_GAP,
+            i if i == n - 1 => MULTLINE_GAP + trail,
+            _ => 2.0 * MULTLINE_GAP,
+        };
+        // The tagged line, if it does not fit beside the tag (scaling makes
+        // it fit, unless the tag leaves no room at all).
         let tagged = if self.left { 0 } else { n - 1 };
-        let own_line = has_tag && lines[tagged].width + q + MULTLINE_GAP > z + EPS;
+        let own_line = has_tag
+            && o.max_width.is_some_and(|z| {
+                let room = z - margins(tagged, lead, trail);
+                if o.overflow == Overflow::Scale {
+                    room <= EPS
+                } else {
+                    lines[tagged].width > room + EPS
+                }
+            });
         let (lead, trail) = if own_line {
             (MULTLINE_GAP, MULTLINE_GAP)
         } else {
             (lead, trail)
         };
+        // With Overflow::Scale, every line shrinks by the same factor until
+        // the widest fits between its margins.
+        let k = o.max_width.map_or(1.0, |z| {
+            (0..n)
+                .map(|i| self.fit(lines[i].width, z - margins(i, lead, trail)))
+                .fold(1.0, f32::min)
+        });
+        if k < 1.0 {
+            lines = lines.into_iter().map(|l| scale(l, k)).collect();
+        }
+        // A tag taller (deeper) than its line pushes the line before (after)
+        // it away, as in `align`.
+        let (_, mut rows) = self.ctx.array_rows(array, ms);
+        if let (Some((t, _)), false) = (&tag, own_line) {
+            let mut spaced = array.clone();
+            spaced.extra_gaps.resize(n, 0.0);
+            let push = if self.left {
+                (n > 1).then(|| (0, t.descent - rows[0].descent * k))
+            } else {
+                (n > 1).then(|| (n - 2, t.ascent - rows[n - 1].ascent * k))
+            };
+            if let Some((gap, by)) = push.filter(|(_, by)| *by > 0.0) {
+                spaced.extra_gaps[gap] += by / k;
+                rows = self.ctx.array_rows(&spaced, ms).1;
+            }
+        }
+        let need = lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| l.width + margins(i, lead, trail))
+            .fold(0.0, f32::max);
+        let z = o.max_width.unwrap_or(need);
         let mut out = empty(z);
         for (i, (line, row)) in lines.into_iter().zip(&rows).enumerate() {
             let w = line.width;
@@ -452,21 +491,16 @@ impl Placement<'_> {
                 i if i == n - 1 => z - trail - w,
                 _ => (z - w) / 2.0,
             };
-            put(&mut out, line, x.max(0.0), row.baseline);
+            put(&mut out, line, x.max(0.0), row.baseline * k);
         }
         if let Some(tag) = tag {
             let row = rows[tagged];
+            let (baseline, ascent, descent) = (row.baseline * k, row.ascent * k, row.descent * k);
             let (x, y) = match (self.left, own_line) {
-                (false, false) => (z - e, row.baseline),
-                (true, false) => (0.0, row.baseline),
-                (false, true) => (
-                    z - e,
-                    row.baseline + baseline_distance(row.descent, tag.0.ascent),
-                ),
-                (true, true) => (
-                    0.0,
-                    row.baseline - baseline_distance(tag.0.descent, row.ascent),
-                ),
+                (false, false) => (z - e, baseline),
+                (true, false) => (0.0, baseline),
+                (false, true) => (z - e, baseline + baseline_distance(descent, tag.0.ascent)),
+                (true, true) => (0.0, baseline - baseline_distance(tag.0.descent, ascent)),
             };
             put_tag(&mut out, tag, x, y);
         }

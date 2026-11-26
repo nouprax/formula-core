@@ -868,3 +868,43 @@ fn tags_without_a_width_follow_the_equation_after_a_quad() {
     let dl = render_latex(r"x \tag{1}", bundled_font(), &left).unwrap();
     assert_eq!(dl.tags[0].x, 0.0);
 }
+
+#[test]
+fn environments_scale_to_fit() {
+    // Overflow::Scale shrinks environments too, leaving room for the tags.
+    let scaled = |src: &str, width: f32| {
+        let options = RenderOptions {
+            overflow: Overflow::Scale,
+            ..numbered(width)
+        };
+        render_latex(src, bundled_font(), &options).unwrap()
+    };
+    let dl = scaled(r"\begin{gather*} abcdefghij \end{gather*}", 3.0);
+    assert!(dl.width <= 3.0 + 1e-4, "{}", dl.width);
+    for src in [
+        r"\begin{align} a + b + c + d + e + f &= g \end{align}",
+        r"\begin{gather} a + b + c + d + e + f + g \end{gather}",
+        r"\begin{multline} a + b + c + d \\ e + f + g + h + i + j \end{multline}",
+    ] {
+        let dl = scaled(src, 6.0);
+        assert!(dl.ink_right <= 6.0 + 1e-3, "{src}: ink to {}", dl.ink_right);
+        // The tag keeps its size, beside the equation.
+        let tag = &dl.tags[0];
+        assert!((tag.x + tag.width - 6.0).abs() < 1e-3, "{src}");
+        let glyphs = dl.items.iter().filter_map(|i| match i {
+            Item::Glyph(g) => Some(g),
+            _ => None,
+        });
+        assert!(glyphs.clone().any(|g| g.scale < 1.0), "{src}: not scaled");
+    }
+}
+
+#[test]
+fn notag_after_tag_removes_it_as_in_mathjax() {
+    // MathJax's getTag gives no tag while noTag is set, and \tag clears it:
+    // so the order decides, and a removed tag defines no label.
+    let options = numbered(10.0);
+    let tags = |src: &str| render_latex(src, bundled_font(), &options).unwrap().tags;
+    assert!(tags(r"x \tag{A} \notag \label{a}").is_empty());
+    assert_eq!(tags(r"x \notag \tag{A} \label{a}")[0].label.as_deref(), Some("a"));
+}

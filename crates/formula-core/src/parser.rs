@@ -150,7 +150,8 @@ impl<'a> Parser<'a> {
                     })?;
                 }
             }
-            // As in amsmath and MathJax, a later \notag does not cancel it.
+            // It clears an earlier \notag; a later one still removes it, as in
+            // MathJax (its `getTag` gives no tag while `noTag` is set).
             self.tag.tag = Some((text, star));
             self.tag.no_tag = false;
         } else if self.eat_command("notag") || self.eat_command("nonumber") {
@@ -1651,8 +1652,8 @@ mod tests {
         assert!(!eq.numbered);
         assert_eq!(eq.tags, [spec(Some(("A", false)), false, Some("a"))]);
         assert_eq!(eq.body, [Node::Row(row("x"))]);
-        // \tag* is shown as is; \notag after \tag keeps the tag, as in
-        // MathJax, and before it is overridden.
+        // \tag* is shown as is. \notag after \tag is recorded (and removes the
+        // tag when numbering); before it, \tag overrides it, as in MathJax.
         let eq = equations(parse(r"x \tag*{A} \notag").unwrap());
         assert_eq!(eq.tags, [spec(Some(("A", true)), true, None)]);
         let eq = equations(parse(r"x \nonumber \tag{A}").unwrap());
