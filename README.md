@@ -70,18 +70,27 @@ Early. Working end to end:
 - Operator names (`\lim`, `\max`, `\sin`, `\log`, ...) and
   `\operatorname` / `\operatorname*`
 - Math italic letters and the full TeX inter-atom spacing table
+- TeXbook Appendix G details: cramped styles (radicands, denominators and
+  subscripts raise superscripts less), italic correction after bare
+  characters (rule 17), superscript/subscript adjustment (rule 18e),
+  `\bigopspacing5` around limits, and `\displaystyle` / `\textstyle` /
+  `\scriptstyle` / `\scriptscriptstyle`
 - Layout from the font's `MATH` table, outline-based SVG output, and all four
   bindings
 
 Next steps, roughly in order:
 
-1. Accents (`\hat`, `\vec`, `\bar`, ...), `\text`, and font styles
-   (`\mathrm`, `\mathbf`, `\mathbb`, `\mathcal`, ...).
-2. The full LaTeX symbol set (amsmath, amssymb).
-3. Physics notation (`physics` macros, `siunitx` units).
-4. Chemistry: an mhchem (`\ce{...}`) parser.
-5. Math kerning (`MathKernInfo`), cramped styles, platform renderers,
-   accessibility, and line breaking for long equations.
+1. The rest of Appendix G: accents (`\hat`, `\vec`, `\widehat`, ...,
+   rule 12), `\overline` / `\underline`, `\overbrace` / `\underbrace`,
+   `\overset` / `\underset`, `\sqrt[n]{x}`, `\binom`, `\dfrac`, `\tfrac`,
+   `\genfrac`.
+2. Math kerning (`MathKernInfo`), line breaking and equation numbering.
+3. Font styles (`\mathrm`, `\mathbf`, `\mathbb`, `\mathcal`, ...), `\text`
+   and the full LaTeX symbol set (amsmath, amssymb).
+4. Physics notation (`physics` macros, `siunitx` units).
+5. Chemistry: an mhchem (`\ce{...}`) parser. Biology needs are covered by
+   the math, chemistry and units support.
+6. Platform renderers and accessibility.
 
 ## License
 

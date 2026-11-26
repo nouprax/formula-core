@@ -22,13 +22,12 @@ pub mod parser;
 pub mod svg;
 mod symbols;
 
-pub use ast::{Array, CellStyle, ColumnAlign, Limits, Operator};
+pub use ast::{Array, ColumnAlign, Limits, Operator, Style};
 pub use display::{DisplayList, FontId, Glyph, IR_VERSION, Item, Rule};
 pub use error::Error;
 pub use font::{
     GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants, MathFont, PathCmd, StubFont,
 };
-pub use layout::Style;
 #[cfg(feature = "bundled-font")]
 pub use opentype::{BUNDLED_FONT_DATA, bundled_font};
 pub use opentype::{FontError, OpenTypeMathFont};
