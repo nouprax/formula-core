@@ -3,7 +3,7 @@
 
 use crate::ast::{Array, AtomClass, ColumnAlign, GenFrac, Limits, Node, Operator, Style};
 use crate::display::{DisplayList, Glyph, IR_VERSION, Item, Rule};
-use crate::font::{GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants, MathFont};
+use crate::font::{Corner, GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants, MathFont};
 
 /// A TeX style together with whether it is cramped (TeXbook p. 140).
 /// Cramped styles raise superscripts less; they apply to subscripts,
@@ -102,6 +102,14 @@ pub(crate) fn finish(b: LBox) -> DisplayList {
         ink_left: b.ink.0.min(0.0),
         ink_right: b.ink.1.max(b.width),
         items: b.items,
+    }
+}
+
+/// The glyph id and scale of a box that is one glyph at its origin.
+fn single_glyph(b: &LBox) -> Option<(u16, f32)> {
+    match b.items.as_slice() {
+        [Item::Glyph(g)] if g.x == 0.0 && g.y == 0.0 => Some((g.glyph_id, g.scale)),
+        _ => None,
     }
 }
 
@@ -309,8 +317,48 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// The glyph for `ch` in `style`: script styles use the font's script
+    /// alternates (OpenType `ssty`), as TeX uses the 7 pt and 5 pt designs.
+    fn metrics(&self, ch: char, style: Ms) -> Option<GlyphMetrics> {
+        match style.level {
+            Style::Display | Style::Text => self.font.glyph(ch),
+            Style::Script => self.font.script_glyph(ch, 1),
+            Style::ScriptScript => self.font.script_glyph(ch, 2),
+        }
+    }
+
     fn glyph(&self, ch: char, style: Ms) -> LBox {
-        self.glyph_scaled(ch, self.scale(style))
+        let s = self.scale(style);
+        match self.metrics(ch, style) {
+            Some(m) => self.glyph_box(m, ch, s),
+            None => self.glyph_scaled(ch, s),
+        }
+    }
+
+    /// Cut-in kern (em) for a script at `corner` of `base`, both single
+    /// glyphs or not kerned (OpenType `MathKernInfo`, as XeTeX applies it).
+    /// The script's own opposite corner counts too. Each is measured at two
+    /// heights, `at` in the base's coordinates (y up); the smaller sum wins.
+    fn script_kern(
+        &self,
+        base: &LBox,
+        script: &LBox,
+        corner: Corner,
+        at: [f32; 2],
+        shift: f32,
+    ) -> f32 {
+        let opposite = match corner {
+            Corner::TopRight => Corner::BottomLeft,
+            Corner::BottomRight => Corner::TopLeft,
+            Corner::TopLeft => Corner::BottomRight,
+            Corner::BottomLeft => Corner::TopRight,
+        };
+        let kern = |b: &LBox, corner: Corner, h: f32| {
+            single_glyph(b).map_or(0.0, |(id, k)| k * self.font.math_kern(id, corner, h / k))
+        };
+        at.iter()
+            .map(|&h| kern(base, corner, h) + kern(script, opposite, h - shift))
+            .fold(f32::INFINITY, f32::min)
     }
 
     fn row(&self, nodes: &[Node], style: Ms) -> LBox {
@@ -470,11 +518,21 @@ impl<'a> Ctx<'a> {
         }
 
         let x = base.width;
-        let (sup_x, sub_x) = if large_op {
+        let (mut sup_x, mut sub_x) = if large_op {
             (x, x - base.italic)
         } else {
             (x + base.italic, x)
         };
+        // Cut-in kerning: a superscript is measured at the base's top and at
+        // its own bottom, a subscript at its own top and the base's bottom.
+        if let (Some(b), Some(up)) = (&sup, sup_shift) {
+            let at = [-base.ink_v.0, up - b.ink_v.1];
+            sup_x += self.script_kern(&base, b, Corner::TopRight, at, up);
+        }
+        if let (Some(b), Some(down)) = (&sub, sub_shift) {
+            let at = [-b.ink_v.0 - down, -base.ink_v.1];
+            sub_x += self.script_kern(&base, b, Corner::BottomRight, at, -down);
+        }
         let mut out = LBox {
             width: base.width,
             ascent: base.ascent,
@@ -704,8 +762,7 @@ impl<'a> Ctx<'a> {
                 // its width (rule 17); the attachment comes from the glyph.
                 let b = self.node(body, style.cramp());
                 let attach = self
-                    .font
-                    .glyph(*ch)
+                    .metrics(*ch, style)
                     .map_or(b.width / 2.0, |m| m.accent_attachment() * s);
                 (b, attach)
             }
@@ -796,8 +853,7 @@ impl<'a> Ctx<'a> {
         let glyph = self.glyph(ch, style);
         let (width, ascent) = (glyph.width, glyph.ascent);
         let attach = self
-            .font
-            .glyph(ch)
+            .metrics(ch, style)
             .map_or(width / 2.0, |m| m.accent_attachment() * s);
         let mut out = self.attach_scripts(glyph, true, false, sup, sub, style);
         self.put_accent(&mut out, accent, stretchy, width, ascent, attach, style);
@@ -920,7 +976,7 @@ impl<'a> Ctx<'a> {
                 // Upright letters, set as one unit without inter-letter spacing.
                 let mut out = LBox::default();
                 for ch in name.chars() {
-                    let b = self.glyph_scaled(ch, s);
+                    let b = self.glyph(ch, style);
                     out.ascent = out.ascent.max(b.ascent);
                     out.descent = out.descent.max(b.descent);
                     let (x, w) = (out.width, b.width);
@@ -2037,5 +2093,102 @@ mod tests {
         assert!(ys.windows(2).all(|w| w[1] < w[0]), "stacked bottom to top");
         // The bottom part's ink (0.25 below its baseline) starts at the baseline.
         assert!((ys[0] + 0.25).abs() < 1e-5);
+    }
+
+    /// StubFont with OpenType cut-in kerns on one base glyph and on script
+    /// `2`, and with wider script alternates when `ssty` is set.
+    struct KernFont {
+        stub: StubFont,
+        base: u16,
+        ssty: bool,
+    }
+
+    impl MathFont for KernFont {
+        fn glyph(&self, ch: char) -> Option<GlyphMetrics> {
+            self.stub.glyph(ch)
+        }
+
+        fn constants(&self) -> &MathConstants {
+            self.stub.constants()
+        }
+
+        fn script_glyph(&self, ch: char, level: u8) -> Option<GlyphMetrics> {
+            let mut m = self.stub.glyph(ch)?;
+            if self.ssty {
+                m.glyph_id = m.glyph_id.wrapping_add(u16::from(level) * 0x100);
+                m.advance *= 1.0 + 0.1 * f32::from(level);
+            }
+            Some(m)
+        }
+
+        fn math_kern(&self, glyph_id: u16, corner: Corner, height: f32) -> f32 {
+            use crate::font::kern_at;
+            match (glyph_id, corner) {
+                // Cut in at the top right above 0.5 em (a superscript moves
+                // in near the base's top), and at the bottom right below 0.2.
+                (id, Corner::TopRight) if id == self.base => kern_at(&[0.5], &[-0.1, 0.05], height),
+                (id, Corner::BottomRight) if id == self.base => {
+                    kern_at(&[0.2], &[-0.15, 0.0], height)
+                }
+                (id, Corner::BottomLeft) if id == u16::from(b'2') => -0.05,
+                _ => 0.0,
+            }
+        }
+    }
+
+    fn kern_font(ssty: bool) -> KernFont {
+        let base = glyphs(&lay("V", Style::Text))[0].glyph_id;
+        KernFont {
+            stub: StubFont::default(),
+            base,
+            ssty,
+        }
+    }
+
+    #[test]
+    fn math_kerns_move_scripts_into_the_corners_of_the_base() {
+        let font = kern_font(false);
+        let x_of = |src: &str, font: &dyn MathFont| -> Vec<f32> {
+            glyphs(&layout(&parse(src).unwrap(), font, Style::Text))
+                .iter()
+                .map(|g| g.x)
+                .collect()
+        };
+        // Superscript: measured at the base's top (0.68: +0.05) and at the
+        // superscript's bottom (below 0.5: -0.1); the smaller wins, plus the
+        // script's own bottom-left kern (-0.05 at scale 0.7).
+        let plain = x_of("V^2", &StubFont::default());
+        let kerned = x_of("V^2", &font);
+        assert!(
+            (kerned[1] - plain[1] - (-0.1 - 0.035)).abs() < 1e-5,
+            "{kerned:?}"
+        );
+        // Subscript: at the base's bottom (0: -0.15) and the subscript's top.
+        let plain = x_of("V_1", &StubFont::default());
+        let kerned = x_of("V_1", &font);
+        assert!((kerned[1] - plain[1] + 0.15).abs() < 1e-5, "{kerned:?}");
+        // Other bases and scripts on boxes are not kerned.
+        assert_eq!(x_of("W^1", &font), x_of("W^1", &StubFont::default()));
+        assert_eq!(x_of("{VV}_1", &font), x_of("{VV}_1", &StubFont::default()));
+    }
+
+    #[test]
+    fn script_styles_use_the_fonts_script_alternates() {
+        // Like TeX's cmmi7 and cmmi5: x^{x^x} uses three designs.
+        let font = kern_font(true);
+        let dl = layout(&parse("x^{x^x}").unwrap(), &font, Style::Text);
+        let ids: Vec<u16> = glyphs(&dl).iter().map(|g| g.glyph_id).collect();
+        let x = ids[0];
+        assert_eq!(ids, [x, x + 0x100, x + 0x200]);
+        // The alternates' own metrics are used: the superscript is wider.
+        let plain = layout(
+            &parse("x^{x^x}").unwrap(),
+            &StubFont::default(),
+            Style::Text,
+        );
+        assert!(dl.width > plain.width);
+        // Operator names in scripts too.
+        let dl = layout(&parse(r"a_{\max}").unwrap(), &font, Style::Text);
+        assert!(glyphs(&dl)[1..].iter().all(|g| g.glyph_id >= 0x100));
     }
 }

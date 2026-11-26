@@ -90,6 +90,28 @@ fn scripts() {
 }
 
 #[test]
+fn script_sizes() {
+    // Script and scriptscript styles use the font's 7 pt and 5 pt designs
+    // (OpenType ssty), as TeX sets them in cmmi7 and cmmi5: each level gets
+    // its own glyphs, not the text glyph scaled down.
+    let dl = check("script_sizes", r"x^{x^{x}} + 2^{2^{2}}", Style::Text);
+    let ids = |ch: char| -> Vec<u16> {
+        dl.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) if g.codepoint == ch => Some(g.glyph_id),
+                _ => None,
+            })
+            .collect()
+    };
+    for ch in ['\u{1D465}', '2'] {
+        let ids = ids(ch);
+        assert_eq!(ids.len(), 3);
+        assert!(ids[0] != ids[1] && ids[1] != ids[2], "{ch}: {ids:?}");
+    }
+}
+
+#[test]
 fn nested_radicals() {
     // Each level picks a larger size variant of the radical sign from the font.
     let dl = check("nested_radicals", r"\sqrt{\sqrt{\sqrt{x}}}", Style::Display);
