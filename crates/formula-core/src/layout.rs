@@ -324,6 +324,16 @@ impl Ctx<'_> {
     }
 
     fn scripts(&self, base: &Node, sup: Option<&Node>, sub: Option<&Node>, style: Ms) -> LBox {
+        if let Node::Accent {
+            accent,
+            body,
+            stretchy,
+        } = base
+        {
+            if let Node::Symbol { ch, .. } = body.as_ref() {
+                return self.accented_char_scripts(*accent, *ch, *stretchy, sup, sub, style);
+            }
+        }
         // TeX rule 18a: scripts on a box (not a single character) are placed
         // relative to the box's own height and depth. Operator names such as
         // `log` are treated like characters: with the font's
@@ -657,6 +667,41 @@ impl Ctx<'_> {
                 (b, attach)
             }
         };
+        let (base_width, base_ascent) = (base.width, base.ascent);
+        let mut out = LBox {
+            width: base.width,
+            ascent: base.ascent,
+            descent: base.descent,
+            italic: base.italic,
+            ..LBox::default()
+        };
+        out.append(base, 0.0, 0.0);
+        self.put_accent(
+            &mut out,
+            accent,
+            stretchy,
+            base_width,
+            base_ascent,
+            base_attach,
+            style,
+        );
+        out
+    }
+
+    /// Puts `accent` into `out` over a base `base_width` wide and
+    /// `base_ascent` tall whose attachment point is `base_attach`.
+    #[allow(clippy::too_many_arguments)]
+    fn put_accent(
+        &self,
+        out: &mut LBox,
+        accent: char,
+        stretchy: bool,
+        base_width: f32,
+        base_ascent: f32,
+        base_attach: f32,
+        style: Ms,
+    ) {
+        let s = self.scale(style);
         let accent = if stretchy && self.font.horizontal_assembly(accent).is_none() {
             // Rule 12: a wide accent made of fixed sizes (\widehat,
             // \widetilde) takes the widest variant that is not wider than
@@ -666,31 +711,48 @@ impl Ctx<'_> {
             match variants
                 .iter()
                 .rev()
-                .find(|m| width(m) <= base.width)
+                .find(|m| width(m) <= base_width)
                 .or(variants.first())
             {
                 Some(m) => Stretched::glyph(self.glyph_box(*m, accent, s), m, s),
-                None => self.stretch_horizontal(accent, base.width, s),
+                None => self.stretch_horizontal(accent, base_width, s),
             }
         } else if stretchy {
             // Arrows can be assembled to exactly the base's width.
-            self.stretch_horizontal(accent, base.width, s)
+            self.stretch_horizontal(accent, base_width, s)
         } else {
             match self.font.glyph(accent) {
                 Some(m) => Stretched::glyph(self.glyph_box(m, accent, s), &m, s),
                 None => Stretched::default(),
             }
         };
-        let lift = (base.ascent - self.c.accent_base_height * s).max(0.0);
-        let mut out = LBox {
-            width: base.width,
-            ascent: base.ascent.max(lift + accent.top),
-            descent: base.descent,
-            italic: base.italic,
-            ..LBox::default()
-        };
-        out.append(base, 0.0, 0.0);
+        let lift = (base_ascent - self.c.accent_base_height * s).max(0.0);
+        out.ascent = out.ascent.max(lift + accent.top);
         out.append(accent.b, base_attach - accent.attach, -lift);
+    }
+
+    /// Scripts on an accented single character (tex.web §742): they attach to
+    /// the character as if it had no accent, and the accent then goes over the
+    /// character, so neither the accent nor the character's italic correction
+    /// moves the scripts.
+    fn accented_char_scripts(
+        &self,
+        accent: char,
+        ch: char,
+        stretchy: bool,
+        sup: Option<&Node>,
+        sub: Option<&Node>,
+        style: Ms,
+    ) -> LBox {
+        let s = self.scale(style);
+        let glyph = self.glyph(ch, style);
+        let (width, ascent) = (glyph.width, glyph.ascent);
+        let attach = self
+            .font
+            .glyph(ch)
+            .map_or(width / 2.0, |m| m.accent_attachment() * s);
+        let mut out = self.attach_scripts(glyph, true, false, sup, sub, style);
+        self.put_accent(&mut out, accent, stretchy, width, ascent, attach, style);
         out
     }
 
@@ -1808,6 +1870,20 @@ mod tests {
         let lift = 0.68 - c.accent_base_height;
         assert!((acc.y + lift).abs() < 1e-5);
         assert!((high.ascent - (lift + 0.68)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn scripts_on_an_accented_character_ignore_the_accent() {
+        // tex.web §742: the scripts attach to the character itself.
+        let y = |src: &str, ch: char| find(&lay(src, Style::Text), ch)[0].y;
+        assert_eq!(y(r"\hat{x}^2", '2'), y("x^2", '2'));
+        assert_eq!(y(r"\hat{g}_i", '\u{1D456}'), y("g_i", '\u{1D456}'));
+        // ... and horizontally they sit where they would without the accent.
+        let x = |src: &str| find(&lay(src, Style::Text), '\u{1D456}')[0].x;
+        assert_eq!(x(r"\hat{f}_i"), x("f_i"));
+        // The accent is still drawn over the character.
+        let dl = lay(r"\hat{x}^2", Style::Text);
+        assert_eq!(find(&dl, '\u{0302}').len(), 1);
     }
 
     #[test]

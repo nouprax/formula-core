@@ -292,6 +292,31 @@ fn braced_accent_uses_the_glyph_attachment() {
 }
 
 #[test]
+fn accented_scripts() {
+    // Scripts on an accented letter sit where they would without the accent
+    // (tex.web §742): the hat does not push the 2 up, the g does not push
+    // the i down.
+    let dl = check(
+        "accented_scripts",
+        r"\hat{x}^2 + x^2, \quad \hat{g}_i + g_i, \quad \vec{v}_k^2",
+        Style::Text,
+    );
+    let ys = |ch: char| -> Vec<f32> {
+        dl.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) if g.codepoint == ch => Some(g.y),
+                _ => None,
+            })
+            .collect()
+    };
+    let twos = ys('2');
+    assert_eq!(twos[0], twos[1]);
+    let is = ys('\u{1D456}');
+    assert_eq!(is[0], is[1]);
+}
+
+#[test]
 fn wide_accents() {
     // Fixed-size wide accents take the widest variant that is not wider than
     // the base (TeX rule 12), so they never overhang it on the left.

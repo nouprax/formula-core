@@ -714,10 +714,20 @@ impl Parser<'_> {
         if self.bump() != Some('{') {
             return Err(Error::parse("expected '{'", start));
         }
+        // Escapes (`\}`) and nested braces stay part of the text.
         let text_start = self.pos;
+        let mut depth = 0;
         while let Some(c) = self.bump() {
-            if c == '}' {
-                return Ok(self.src[text_start..self.pos - 1].trim().to_string());
+            match c {
+                '\\' => {
+                    self.bump();
+                }
+                '{' => depth += 1,
+                '}' if depth == 0 => {
+                    return Ok(self.src[text_start..self.pos - 1].trim().to_string());
+                }
+                '}' => depth -= 1,
+                _ => {}
             }
         }
         Err(Error::parse("unclosed group: expected '}'", self.pos))
@@ -1123,6 +1133,18 @@ mod tests {
             panic!("{items:?}")
         };
         assert!(matches!(**base, Node::Brace { over: true, .. }) && sup.is_some());
+    }
+
+    #[test]
+    fn text_arguments_keep_escapes_and_nested_braces() {
+        let Node::GenFrac(g) = &row(r"\genfrac{\{}{\}}{0pt}{}{a}{b}")[0] else {
+            panic!()
+        };
+        assert_eq!((g.open, g.close), (Some('{'), Some('}')));
+        let Node::Operator { op, .. } = &row(r"\operatorname{a{b}c}")[0] else {
+            panic!()
+        };
+        assert_eq!(*op, Operator::Name("a{b}c".into()));
     }
 
     #[test]
