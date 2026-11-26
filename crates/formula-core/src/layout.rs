@@ -448,7 +448,7 @@ impl Ctx<'_> {
             return out;
         }
 
-        let t = thickness.map_or(c.fraction_rule_thickness, |t| t) * s;
+        let t = thickness.unwrap_or(c.fraction_rule_thickness) * s;
         let axis = c.axis_height * s;
         let (mut num_shift, mut den_shift, gap_n, gap_d) = if display {
             (
