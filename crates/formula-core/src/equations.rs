@@ -417,22 +417,27 @@ impl Placement<'_> {
         let e = tag.as_ref().map_or(0.0, |(l, _)| l.width);
         let q = e + QUAD;
         let has_tag = tag.is_some();
+        // The \multlinegap, but at most a quarter of a narrow line, so the
+        // lines always keep some room.
+        let gap = o
+            .max_width
+            .map_or(MULTLINE_GAP, |z| MULTLINE_GAP.min(z / 4.0));
         // Space before the first line and after the last.
         let lead = if has_tag && self.left {
-            q.max(MULTLINE_GAP)
+            q.max(gap)
         } else {
-            MULTLINE_GAP
+            gap
         };
         let trail = if has_tag && !self.left {
-            q.max(MULTLINE_GAP)
+            q.max(gap)
         } else {
-            MULTLINE_GAP
+            gap
         };
         let margins = |i: usize, lead: f32, trail: f32| match i {
             0 if n == 1 => lead + trail,
-            0 => lead + MULTLINE_GAP,
-            i if i == n - 1 => MULTLINE_GAP + trail,
-            _ => 2.0 * MULTLINE_GAP,
+            0 => lead + gap,
+            i if i == n - 1 => gap + trail,
+            _ => 2.0 * gap,
         };
         // The tagged line, if it does not fit beside the tag (scaling makes
         // it fit, unless the tag leaves no room at all).
@@ -446,11 +451,7 @@ impl Placement<'_> {
                     lines[tagged].width > room + EPS
                 }
             });
-        let (lead, trail) = if own_line {
-            (MULTLINE_GAP, MULTLINE_GAP)
-        } else {
-            (lead, trail)
-        };
+        let (lead, trail) = if own_line { (gap, gap) } else { (lead, trail) };
         // With Overflow::Scale, every line shrinks by the same factor until
         // the widest fits between its margins.
         let k = o.max_width.map_or(1.0, |z| {
@@ -472,8 +473,8 @@ impl Placement<'_> {
             } else {
                 (n > 1).then(|| (n - 2, t.ascent - rows[n - 1].ascent * k))
             };
-            if let Some((gap, by)) = push.filter(|(_, by)| *by > 0.0) {
-                spaced.extra_gaps[gap] += by / k;
+            if let Some((index, by)) = push.filter(|(_, by)| *by > 0.0) {
+                spaced.extra_gaps[index] += by / k;
                 rows = self.ctx.array_rows(&spaced, ms).1;
             }
         }

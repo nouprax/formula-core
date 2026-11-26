@@ -911,3 +911,27 @@ fn notag_after_tag_removes_it_as_in_mathjax() {
         Some("a")
     );
 }
+
+#[test]
+fn multline_scales_into_very_narrow_lines() {
+    // The \multlinegap margins shrink with the line, so scaling always has
+    // room to work in.
+    for width in [1.0, 2.0] {
+        let options = RenderOptions {
+            overflow: Overflow::Scale,
+            ..numbered(width)
+        };
+        let dl = render_latex(
+            r"\begin{multline*} abcdef \\ ghi \end{multline*}",
+            bundled_font(),
+            &options,
+        )
+        .unwrap();
+        assert!(
+            dl.ink_right <= width + 1e-3,
+            "{width}: ink to {}",
+            dl.ink_right
+        );
+        assert!(dl.ink_left >= -1e-3, "{width}: ink from {}", dl.ink_left);
+    }
+}
