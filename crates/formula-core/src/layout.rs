@@ -199,8 +199,6 @@ impl Ctx<'_> {
     }
 
     fn scripts(&self, base: &Node, sup: Option<&Node>, sub: Option<&Node>, style: Style) -> LBox {
-        let c = self.c;
-        let s = self.scale(style);
         // TeX rule 18a: scripts on a box (not a single character) are placed
         // relative to the box's own height and depth. Operator names such as
         // `log` are treated like characters: with the font's
@@ -224,6 +222,21 @@ impl Ctx<'_> {
             }
         );
         let base = self.node(base, style);
+        self.attach_scripts(base, char_base, large_op, sup, sub, style)
+    }
+
+    /// Attaches scripts to an already built base box (TeX rule 18).
+    fn attach_scripts(
+        &self,
+        base: LBox,
+        char_base: bool,
+        large_op: bool,
+        sup: Option<&Node>,
+        sub: Option<&Node>,
+        style: Style,
+    ) -> LBox {
+        let c = self.c;
+        let s = self.scale(style);
         let sup = sup.map(|n| self.node(n, style.script()));
         let sub = sub.map(|n| self.node(n, style.script()));
         let (min_up, min_down) = if char_base {
@@ -484,15 +497,13 @@ impl Ctx<'_> {
         style: Style,
     ) -> LBox {
         let s = self.scale(style);
-        // \middle delimiters split the body into segments laid out separately.
+        // \middle delimiters (possibly with scripts, as in `\middle|_x`) split
+        // the body into segments laid out separately.
         let segments: Vec<LBox> = body
-            .split(|n| matches!(n, Node::Middle(_)))
+            .split(|n| middle_of(n).is_some())
             .map(|segment| self.row(segment, style))
             .collect();
-        let middles = body.iter().filter_map(|n| match n {
-            Node::Middle(delim) => Some(*delim),
-            _ => None,
-        });
+        let middles: Vec<_> = body.iter().filter_map(middle_of).collect();
         let ascent = segments.iter().map(|b| b.ascent).fold(0.0, f32::max);
         let descent = segments.iter().map(|b| b.descent).fold(0.0, f32::max);
         let axis = self.c.axis_height * s;
@@ -503,8 +514,12 @@ impl Ctx<'_> {
         let mut pieces = vec![self.delimiter(open, target, style)];
         let mut segments = segments.into_iter();
         pieces.extend(segments.next());
-        for (middle, segment) in middles.zip(segments) {
-            pieces.push(self.delimiter(middle, target, style));
+        for ((delim, sup, sub), segment) in middles.into_iter().zip(segments) {
+            let mut middle = self.delimiter(delim, target, style);
+            if sup.is_some() || sub.is_some() {
+                middle = self.attach_scripts(middle, false, false, sup, sub, style);
+            }
+            pieces.push(middle);
             pieces.push(segment);
         }
         pieces.push(self.delimiter(close, target, style));
@@ -583,7 +598,21 @@ impl Ctx<'_> {
             v += h;
             baselines.push(v);
         }
-        let total = v + extents.last().map_or(0.0, |e| e.1);
+        // Negative row spacing (`\\[-2em]`) can move a row above or below
+        // its neighbours, so bound the grid by every row.
+        let top_edge = baselines
+            .iter()
+            .zip(&extents)
+            .map(|(b, (h, _))| b - h)
+            .fold(0.0, f32::min);
+        let bottom_edge = baselines
+            .iter()
+            .zip(&extents)
+            .map(|(b, (_, d))| b + d)
+            .fold(f32::NEG_INFINITY, f32::max)
+            .max(top_edge);
+        let total = bottom_edge - top_edge;
+        // Distance from the grid's top edge down to the formula baseline.
         let top = self.c.axis_height * self.scale(style) + total / 2.0;
 
         let mut out = LBox {
@@ -600,7 +629,7 @@ impl Ctx<'_> {
                     ColumnAlign::Center => slack / 2.0,
                     ColumnAlign::Right => slack,
                 };
-                out.append(cell, column_x[j] + dx, baselines[i] - top);
+                out.append(cell, column_x[j] + dx, baselines[i] - top_edge - top);
             }
         }
         out
@@ -705,6 +734,21 @@ impl Ctx<'_> {
         out.ascent = total - joins as f32 * overlap;
         out.descent = 0.0;
         out
+    }
+}
+
+/// A `\middle` delimiter, possibly with scripts (`\middle|_x`): the
+/// delimiter and its superscript and subscript.
+type Middle<'a> = (Option<char>, Option<&'a Node>, Option<&'a Node>);
+
+fn middle_of(n: &Node) -> Option<Middle<'_>> {
+    match n {
+        Node::Middle(delim) => Some((*delim, None, None)),
+        Node::Scripts { base, sup, sub } => match base.as_ref() {
+            Node::Middle(delim) => Some((*delim, sup.as_deref(), sub.as_deref())),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -1033,6 +1077,38 @@ mod tests {
         assert!((center(open, 0.75, 0.25) - 0.25).abs() < 1e-5);
         assert!((center(mid, 0.68, 0.0) - 0.25).abs() < 1e-5);
         assert!(mid.x > open.x && mid.x < find(&dl, ')')[0].x);
+    }
+
+    #[test]
+    fn negative_row_spacing_keeps_every_row_inside_the_bounds() {
+        let dl = lay(r"\begin{matrix} a \\[-2em] b \end{matrix}", Style::Text);
+        let g = glyphs(&dl);
+        assert!(g[1].y < g[0].y, "the second row moved above the first");
+        for m in g {
+            // StubFont letters are 0.45 up, 0 down.
+            assert!(-m.y + 0.45 <= dl.ascent + 1e-5, "{m:?} above {}", dl.ascent);
+            assert!(m.y <= dl.descent + 1e-5, "{m:?} below {}", dl.descent);
+        }
+        assert!(
+            ((dl.ascent - dl.descent) / 2.0 - 0.25).abs() < 1e-5,
+            "centered"
+        );
+    }
+
+    #[test]
+    fn middle_with_scripts_still_stretches() {
+        let dl = lay(r"\left( \frac{a}{b} \middle|_x c \right)", Style::Display);
+        let open = find(&dl, '(')[0];
+        let mid = find(&dl, '|')[0];
+        assert!(
+            (open.scale * 1.0 - mid.scale * 0.68).abs() < 1e-5,
+            "same height"
+        );
+        let x = find(&dl, '\u{1D465}')[0];
+        assert!(
+            x.x > mid.x && x.y > 0.0,
+            "subscript after and below the bar"
+        );
     }
 
     /// StubFont plus a three-part assembly (bottom, extender, top) for every
