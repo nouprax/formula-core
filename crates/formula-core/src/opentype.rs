@@ -9,13 +9,14 @@ use crate::font::{
     Corner, GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants, MathFont, PathCmd, kern_at,
 };
 
-/// The bundled font: Latin Modern Math 1.959 (GUST Font License, see
-/// `fonts/latin-modern-math/`).
+/// The bundled font: New Computer Modern Math 4.0, Regular (from New
+/// Computer Modern 8.1.1; GUST Font License, see
+/// `fonts/new-computer-modern-math/`).
 #[cfg(feature = "bundled-font")]
 pub static BUNDLED_FONT_DATA: &[u8] =
-    include_bytes!("../../../fonts/latin-modern-math/latinmodern-math.otf");
+    include_bytes!("../../../fonts/new-computer-modern-math/NewCMMath-Regular.otf");
 
-/// The bundled Latin Modern Math font, parsed once on first use.
+/// The bundled New Computer Modern Math font, parsed once on first use.
 #[cfg(feature = "bundled-font")]
 pub fn bundled_font() -> &'static OpenTypeMathFont<'static> {
     static FONT: std::sync::OnceLock<OpenTypeMathFont<'static>> = std::sync::OnceLock::new();
@@ -382,7 +383,7 @@ mod tests {
     #[test]
     fn reads_bundled_math_constants() {
         let c = bundled_font().constants();
-        // Latin Modern Math values (1000 units per em).
+        // New Computer Modern Math values (1000 units per em).
         assert_eq!(c.script_percent_scale_down, 0.70);
         assert_eq!(c.script_script_percent_scale_down, 0.50);
         assert!((c.axis_height - 0.250).abs() < 1e-6);
@@ -405,8 +406,8 @@ mod tests {
 
     #[test]
     fn script_styles_use_the_ssty_optical_sizes() {
-        // Latin Modern Math's ssty alternates are the 7 pt and 5 pt designs
-        // (TeX's cmmi7, cmmi5): wider, so they read well when scaled down.
+        // The font's ssty alternates are the 7 pt and 5 pt designs (TeX's
+        // cmmi7, cmmi5): wider, so they read well when scaled down.
         let f = bundled_font();
         let x = '\u{1D465}';
         let [text, script, scriptscript] = [0, 1, 2].map(|l| f.script_glyph(x, l).unwrap());
@@ -415,18 +416,20 @@ mod tests {
         assert_ne!(scriptscript.glyph_id, script.glyph_id);
         assert!(text.advance < script.advance && script.advance < scriptscript.advance);
         // Levels past scriptscript keep the last alternate; glyphs without
-        // one (here `+`) are unchanged.
+        // one (here `∑`) are unchanged.
         assert_eq!(f.script_glyph(x, 3), Some(scriptscript));
-        assert_eq!(f.script_glyph('+', 1), f.glyph('+'));
+        assert_eq!(f.script_glyph('∑', 1), f.glyph('∑'));
     }
 
     #[test]
-    fn math_kern_is_zero_without_a_kern_table() {
-        // Latin Modern Math has no MathKernInfo; other fonts' kerns are read
-        // the same way as its other MATH tables.
+    fn reads_math_kerns() {
+        // Italic F cuts in at its bottom right (-110 units at every height),
+        // so a subscript tucks under it; it has no top-right kern.
         let f = bundled_font();
-        let v = f.glyph('\u{1D449}').unwrap();
-        assert_eq!(f.math_kern(v.glyph_id, Corner::TopRight, 0.5), 0.0);
+        let italic_f = f.glyph('\u{1D439}').unwrap().glyph_id;
+        assert!((f.math_kern(italic_f, Corner::BottomRight, 0.0) + 0.11).abs() < 1e-6);
+        assert!((f.math_kern(italic_f, Corner::BottomRight, 0.5) + 0.11).abs() < 1e-6);
+        assert_eq!(f.math_kern(italic_f, Corner::TopRight, 0.5), 0.0);
     }
 
     #[test]

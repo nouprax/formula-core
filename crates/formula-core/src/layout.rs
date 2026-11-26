@@ -587,7 +587,8 @@ impl<'a> Ctx<'a> {
         // TeX rule 18a: scripts on a box (not a single character) are placed
         // relative to the box's own height and depth. Operator names such as
         // `log` are treated like characters: with the font's
-        // SubscriptBaselineDropMin (0.2 em in Latin Modern, versus TeX's
+        // SubscriptBaselineDropMin (0.2 em in Latin Modern and New Computer
+        // Modern Math, versus TeX's
         // 0.05 em) `\log_2` would get a far too low subscript.
         let char_base = matches!(
             base,

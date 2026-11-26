@@ -13,8 +13,8 @@ Rust definition: `crates/formula-core/src/display.rs`. Any breaking change bumps
 * `width` is the **advance**: where text following the formula starts.
 * Everything drawn lies within `x ∈ [ink_left, ink_right]`,
   `y ∈ [-ascent, descent]`, where `ink_left <= 0` and `ink_right >= width`.
-  Italic glyphs can overhang their advance (italic *V* in Latin Modern Math
-  advances 0.583 em but its ink reaches 0.769 em), so **size views, images
+  Italic glyphs can overhang their advance (italic *V* in New Computer Modern
+  Math advances 0.583 em but its ink reaches 0.769 em), so **size views, images
   and clip rects from the ink bounds**, not from `width`.
 
 To place a formula inline with text, align its baseline with the text
@@ -34,7 +34,7 @@ Renderers must draw by **glyph id**: `codepoint` is informational (debugging,
 accessibility, copy and paste) and must not be re-shaped. Consecutive glyphs
 with the same font and scale can be batched into one native glyph-run call.
 
-Font `0` is the bundled math font (Latin Modern Math), whose bytes every
+Font `0` is the bundled math font (New Computer Modern Math), whose bytes every
 binding exposes as `bundled_font_data`. Glyph ids are real ids in that font,
 including size variants (e.g. taller radicals) that have no codepoint of
 their own; for those, `codepoint` is the base character.
