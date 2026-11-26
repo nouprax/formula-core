@@ -906,5 +906,8 @@ fn notag_after_tag_removes_it_as_in_mathjax() {
     let options = numbered(10.0);
     let tags = |src: &str| render_latex(src, bundled_font(), &options).unwrap().tags;
     assert!(tags(r"x \tag{A} \notag \label{a}").is_empty());
-    assert_eq!(tags(r"x \notag \tag{A} \label{a}")[0].label.as_deref(), Some("a"));
+    assert_eq!(
+        tags(r"x \notag \tag{A} \label{a}")[0].label.as_deref(),
+        Some("a")
+    );
 }
