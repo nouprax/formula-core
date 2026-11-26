@@ -1,0 +1,15 @@
+[package]
+name = "mathcore-wasm"
+description = "WebAssembly build of mathcore for the web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+mathcore = { workspace = true, features = ["serde"] }
+serde_json.workspace = true
+wasm-bindgen.workspace = true

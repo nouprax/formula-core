@@ -1,0 +1,26 @@
+# iOS / macOS
+
+Bindings: UniFFI-generated Swift (`scripts/gen-bindings.sh`).
+
+Build (on macOS; not yet automated):
+
+```bash
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin x86_64-apple-darwin
+```
+
+```bash
+for t in aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin; do cargo build -p mathcore-uniffi --release --target $t; done
+```
+
+Package the static libraries plus `bindings/swift/*FFI.h` and the modulemap as
+an XCFramework with `xcodebuild -create-xcframework`, then ship it with the
+generated Swift file in a Swift package.
+
+Renderer plan:
+
+* Load the bundled math font with `CTFontManagerCreateFontDescriptorFromData`.
+* Draw `Glyph` items with `CTFontDrawGlyphs` (batch consecutive glyphs of the
+  same scale); draw `Rule` items with `CGContext.fill`. Flip `y` if drawing in
+  a bottom-up CoreGraphics context.
+* Inline in text with an `NSTextAttachment` whose bounds use `ascent`/`descent`;
+  SwiftUI via `Canvas`.

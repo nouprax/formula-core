@@ -1,0 +1,88 @@
+//! The display-list IR: the platform-independent output of layout.
+//!
+//! This is the public contract between the core and every platform renderer,
+//! so it is deliberately flat and "dumb": positioned glyphs and filled rules.
+//!
+//! # Coordinate system
+//!
+//! * Units are **em of the base font size**. A renderer multiplies every
+//!   coordinate by its font size in points/pixels.
+//! * The origin is the **left end of the baseline** of the formula.
+//! * `x` grows to the right, `y` grows **downwards**. Anything above the
+//!   baseline therefore has a negative `y`.
+//! * The formula occupies `x ∈ [0, width]`, `y ∈ [-ascent, descent]`.
+
+#[cfg(feature = "serde")]
+use serde::{Deserialize, Serialize};
+
+/// Version of the IR layout. Bump on any breaking change to these types.
+pub const IR_VERSION: u32 = 1;
+
+/// Index into the set of fonts known to the renderer. `0` is the bundled math font.
+pub type FontId = u16;
+
+/// A fully laid-out formula.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct DisplayList {
+    pub version: u32,
+    /// Advance width of the whole formula.
+    pub width: f32,
+    /// Distance from the baseline to the top of the ink box (positive).
+    pub ascent: f32,
+    /// Distance from the baseline to the bottom of the ink box (positive).
+    pub descent: f32,
+    /// Drawing commands, in painting order.
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(tag = "kind", rename_all = "lowercase"))]
+pub enum Item {
+    Glyph(Glyph),
+    Rule(Rule),
+}
+
+/// A single glyph drawn at its baseline origin `(x, y)`.
+///
+/// Renderers draw by **glyph id**, not by character, so platform text shaping
+/// can never change the result. `codepoint` is informational only (debugging,
+/// accessibility, copy/paste).
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct Glyph {
+    pub font: FontId,
+    pub glyph_id: u16,
+    pub codepoint: char,
+    pub x: f32,
+    pub y: f32,
+    /// Size relative to the base font size (e.g. `0.7` for a superscript).
+    pub scale: f32,
+}
+
+/// A filled axis-aligned rectangle (fraction bars, radical overbars, ...).
+/// `(x, y)` is the **top-left** corner.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct Rule {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Item {
+    pub(crate) fn translate(&mut self, dx: f32, dy: f32) {
+        match self {
+            Item::Glyph(g) => {
+                g.x += dx;
+                g.y += dy;
+            }
+            Item::Rule(r) => {
+                r.x += dx;
+                r.y += dy;
+            }
+        }
+    }
+}
