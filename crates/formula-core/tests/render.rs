@@ -2041,4 +2041,27 @@ fn parbox() {
     assert_eq!(lines(&at(r"\parbox{100em}{x $a\break b$ y z}")), 2);
     assert_eq!(lines(&at(r"\parbox{1em}{a~b}")), 1);
     assert_eq!(lines(&at(r"\parbox{1em}{a b}")), 2);
+    // A column type with `$` in it leaves math in text alone.
+    let plain = at(r"\parbox{4em}{$x$}");
+    let defined = at(r"\newcolumntype{Z}{>{$}p{2em}<{$}}\parbox{4em}{$x$}");
+    assert_eq!(plain.items.len(), defined.items.len());
+    assert_eq!(
+        at(r"\text{$x$}").width,
+        at(r"\newcolumntype{Z}{>{$}p{2em}<{$}}\text{$x$}").width
+    );
+    // A break at \* in math ends the line with its ×.
+    let broken = at(r"\parbox{3.5em}{$aaaa\*bbbb$}");
+    assert_eq!(lines(&broken), 2);
+    assert!(
+        broken
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Glyph(g) if g.codepoint == '×'))
+    );
+    assert!(
+        !at(r"\parbox{30em}{$aaaa\*bbbb$}")
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Glyph(g) if g.codepoint == '×'))
+    );
 }

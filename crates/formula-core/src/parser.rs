@@ -3051,9 +3051,15 @@ fn column_arg(template: &str, i: &mut usize, c: char, at: usize) -> Result<Strin
 fn substitute_args(text: &str, args: &[String]) -> String {
     let mut out = String::new();
     let mut chars = text.chars().peekable();
+    // Whether `out` ends with an argument, which a letter must not continue.
+    let mut after_arg = false;
     while let Some(c) = chars.next() {
         if c != '#' {
-            out.push(c);
+            if std::mem::take(&mut after_arg) {
+                out = join_source(&out, c.encode_utf8(&mut [0; 4]));
+            } else {
+                out.push(c);
+            }
             continue;
         }
         match chars.peek().copied() {
@@ -3068,6 +3074,7 @@ fn substitute_args(text: &str, args: &[String]) -> String {
                 Some(arg) => {
                     chars.next();
                     out = join_source(&out, arg);
+                    after_arg = true;
                 }
                 None => out.push('#'),
             },
@@ -3439,14 +3446,19 @@ pub(crate) fn text_parts(text: &str) -> Vec<TextPart<'_>> {
             '{' | '}' => {}
             '~' => plain.push(NO_BREAK_SPACE),
             '$' => {
+                // As MathJax's internalMath, a `$` in braces does not end
+                // the math.
                 let start = i + 1;
                 let mut end = text.len();
+                let mut depth = 0usize;
                 while let Some((j, c)) = chars.next() {
                     match c {
                         '\\' => {
                             chars.next();
                         }
-                        '$' => {
+                        '{' => depth += 1,
+                        '}' => depth = depth.saturating_sub(1),
+                        '$' if depth == 0 => {
                             end = j;
                             break;
                         }
@@ -4072,6 +4084,22 @@ mod tests {
         assert_eq!(
             err(r"\begin{array}{*{1000}{*{1000}{*{1000}{c}}}} x \end{array}"),
             "too many column specifiers (perhaps looping column definitions?)"
+        );
+        // An argument ending in a control word stays one token.
+        assert!(
+            parse(r"\newcolumntype{Z}[1]{>{#1x}c}\begin{array}{Z{\mathbf}}y\end{array}").is_ok()
+        );
+        assert_eq!(substitute_args(r"#1x", &[r"\bf".into()]), r"\bf x");
+        assert_eq!(substitute_args(r"#1x", &[r"\,".into()]), r"\,x");
+        // In math in text, a `$` in braces does not end it (MathJax's
+        // internalMath).
+        assert_eq!(
+            text_parts(r"a $x{$}y$ b"),
+            [
+                TextPart::Text("a ".into()),
+                TextPart::Math("x{$}y"),
+                TextPart::Text(" b".into())
+            ]
         );
         // At most nine arguments, as in TeX.
         assert_eq!(

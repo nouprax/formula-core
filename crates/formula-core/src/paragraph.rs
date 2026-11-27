@@ -20,6 +20,9 @@ const TOLERANCE: f32 = 200.0;
 const LINE_PENALTY: f32 = 10.0;
 /// TeX's inf_bad: the badness of a line that cannot stretch enough.
 const INF_BAD: f32 = 10000.0;
+/// Plain TeX's \doublehyphendemerits and \finalhyphendemerits.
+const DOUBLE_HYPHEN_DEMERITS: f64 = 10000.0;
+const FINAL_HYPHEN_DEMERITS: f64 = 5000.0;
 
 /// An item of a paragraph's horizontal list.
 enum Item {
@@ -33,8 +36,9 @@ enum Item {
         shrink: f32,
         breakable: bool,
     },
-    /// A place to break, with its penalty (inside math).
-    Penalty(i32),
+    /// A place to break, with its penalty (inside math), and what ends the
+    /// line if it breaks there (the × of `\*`).
+    Penalty(i32, Option<LBox>),
 }
 
 /// Breaks `text` (text mode, with `$...$` math) into lines `width` wide.
@@ -53,7 +57,7 @@ pub(crate) fn text_lines(
         let mut pieces = Vec::new();
         while let Some(k) = items
             .iter()
-            .position(|i| matches!(i, Item::Penalty(p) if *p <= FORCE_BREAK))
+            .position(|i| matches!(i, Item::Penalty(p, _) if *p <= FORCE_BREAK))
         {
             let rest = items.split_off(k + 1);
             items.pop();
@@ -79,7 +83,10 @@ pub(crate) fn text_lines(
 /// end where the author ended them.
 fn forced_lines(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
-    let (mut depth, mut math, mut start) = (0, false, 0);
+    let (mut depth, mut start) = (0, 0);
+    // The brace depth math began at: a `$` in braces within it does not
+    // end it (MathJax's internalMath).
+    let mut math: Option<i32> = None;
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -88,7 +95,7 @@ fn forced_lines(text: &str) -> Vec<&str> {
                 let rest = &text[i + 1..];
                 let newline = rest.starts_with("newline")
                     && !rest[7..].starts_with(|c: char| c.is_ascii_alphabetic());
-                if depth == 0 && !math && (rest.starts_with('\\') || newline) {
+                if depth == 0 && math.is_none() && (rest.starts_with('\\') || newline) {
                     out.push(&text[start..i]);
                     i += if newline { 8 } else { 2 };
                     start = i;
@@ -100,7 +107,8 @@ fn forced_lines(text: &str) -> Vec<&str> {
             }
             b'{' => depth += 1,
             b'}' => depth -= 1,
-            b'$' => math = !math,
+            b'$' if math.is_none() => math = Some(depth),
+            b'$' if math == Some(depth) => math = None,
             _ => {}
         }
         i += 1;
@@ -171,7 +179,7 @@ fn items(ctx: &Ctx, text: &str, variant: Option<Variant>, style: Ms) -> Vec<Item
                     push_box(&mut items, seg.b, &mut pending_glue);
                     if k + 1 < n {
                         if seg.penalty < NO_BREAK {
-                            items.push(Item::Penalty(seg.penalty));
+                            items.push(Item::Penalty(seg.penalty, seg.pre_break));
                         }
                         items.push(Item::Glue {
                             width: seg.glue_after,
@@ -219,7 +227,7 @@ fn justify(items: Vec<Item>, width: f32, fill_last: bool) -> Vec<LBox> {
                 shrink,
                 ..
             } => (*width, *stretch, *shrink),
-            Item::Penalty(_) => (0.0, 0.0, 0.0),
+            Item::Penalty(..) => (0.0, 0.0, 0.0),
         };
         w[i + 1] = w[i] + iw;
         y[i + 1] = y[i] + iy;
@@ -234,12 +242,22 @@ fn justify(items: Vec<Item>, width: f32, fill_last: bool) -> Vec<LBox> {
             } if i > 0 && matches!(items[i - 1], Item::Box(_)) => {
                 breaks.push((i, 0));
             }
-            Item::Penalty(p) if *p < NO_BREAK => breaks.push((i, *p)),
+            Item::Penalty(p, _) if *p < NO_BREAK => breaks.push((i, *p)),
             _ => {}
         }
     }
     breaks.push((n, 0));
     let m = breaks.len();
+    // The width of what a break at each place adds to the end of its line
+    // (a discretionary's pre-break material), if any: such a break is
+    // "flagged" (TeX's hyphenated lines).
+    let pre: Vec<Option<f32>> = breaks
+        .iter()
+        .map(|&(i, _)| match items.get(i) {
+            Some(Item::Penalty(_, Some(b))) => Some(b.width),
+            _ => None,
+        })
+        .collect();
     // Where the line after each break starts.
     let starts: Vec<usize> = breaks
         .iter()
@@ -254,7 +272,8 @@ fn justify(items: Vec<Item>, width: f32, fill_last: bool) -> Vec<LBox> {
         if start >= end {
             return (0.0, 0.0);
         }
-        let (nat, st, sh) = (w[end] - w[start], y[end] - y[start], z[end] - z[start]);
+        let nat = w[end] - w[start] + pre[b].unwrap_or(0.0);
+        let (st, sh) = (y[end] - y[start], z[end] - z[start]);
         let last = b == m - 1 && fill_last;
         if nat <= width {
             if last {
@@ -301,10 +320,20 @@ fn justify(items: Vec<Item>, width: f32, fill_last: bool) -> Vec<LBox> {
                 } else if b < m - 1 && p < 0.0 {
                     d -= f64::from(p * p);
                 }
+                // Plain TeX's \doublehyphendemerits and \finalhyphendemerits
+                // (tex.web §859).
+                if pre[a].is_some() && pre[b].is_some() {
+                    d += DOUBLE_HYPHEN_DEMERITS;
+                }
+                if b == m - 1 && pre[a].is_some() {
+                    d += FINAL_HYPHEN_DEMERITS;
+                }
                 if overfull {
                     // A last resort: by how much it sticks out.
                     let start = starts[a];
-                    let excess = w[breaks[b].0] - w[start] - z[breaks[b].0] + z[start] - width;
+                    let excess = w[breaks[b].0] - w[start] + pre[b].unwrap_or(0.0) - z[breaks[b].0]
+                        + z[start]
+                        - width;
                     d += 1e9 * f64::from(excess.max(0.0));
                 }
                 if best[a].0 + d < best[b].0 {
@@ -359,8 +388,16 @@ fn justify(items: Vec<Item>, width: f32, fill_last: bool) -> Vec<LBox> {
                     }) => {
                         line.width += width + if r >= 0.0 { r * stretch } else { r * shrink };
                     }
-                    Some(Item::Penalty(_)) | None => {}
+                    Some(Item::Penalty(..)) | None => {}
                 }
+            }
+            // The discretionary's material at the end of a line broken there.
+            if let Some(Some(Item::Penalty(_, Some(bx)))) = items.get_mut(end).map(Option::take) {
+                let at = line.width;
+                line.ascent = line.ascent.max(bx.ascent);
+                line.descent = line.descent.max(bx.descent);
+                line.width += bx.width;
+                line.append(bx, at, 0.0);
             }
             line
         })
