@@ -112,7 +112,12 @@ fn parse_inner(src: &str, operators: &Operators, size: f32, depth: u32) -> Resul
     // Offsets in the source as given, not in its expansions.
     let items = p.parse_row(End::Input);
     let tag = std::mem::take(&mut p.tag);
-    let tag_form = p.tag_form();
+    // Only a display with a tag is numbered in a form.
+    let tag_form = if tag == TagSpec::default() {
+        TagForm::default()
+    } else {
+        p.tag_form()
+    };
     items
         .and_then(|items| formula(items, p.equations_at, tag, tag_form))
         .map_err(|e| match e {
@@ -1146,9 +1151,13 @@ impl Parser {
     }
 
     /// The tag form in effect, the math in its text with the definitions
-    /// made so far (as a tag's text has them); as written if it fails.
+    /// made so far (as a tag's text has them); as written if it fails, and
+    /// in text math, which that math is itself parsed as.
     fn tag_form(&self) -> TagForm {
         let form = self.operators.borrow().current_tag_form();
+        if self.operators.borrow().chained {
+            return form;
+        }
         let prepare = |text: &String| {
             self.text_math(text.clone(), None)
                 .unwrap_or_else(|_| text.clone())
@@ -8825,6 +8834,20 @@ mod tests {
 
     #[test]
     fn reads_prescript_adjustlimits_and_tag_forms() {
+        // A form with math, in effect: its math is set with the form in
+        // effect too, which is not set again in it.
+        let defs = Operators::default();
+        for src in [
+            r"\newtagform{f}{$x$}{]}\usetagform{f}x",
+            r"x\tag{1}",
+            r"\begin{align}a\\b\end{align}",
+            r"\text{$\eqref{a}$}",
+        ] {
+            assert!(parse_with(src, &defs).is_ok(), "{src}");
+        }
+        // (Its math with the definitions before it, as a tag's.)
+        let left = tag_form_in_effect(&defs).left;
+        assert!(left.starts_with('$') && left.ends_with("}x$"), "{left}");
         // \prescript: \mathop{}, then the scripts on an \mathopen as tall
         // as the argument, then the argument, in place.
         let items = row(r"x\prescript{14}{2}{C}");
