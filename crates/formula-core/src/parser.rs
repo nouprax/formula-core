@@ -1012,8 +1012,8 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// An argument that may be a control sequence not in braces (`\cs`
-    /// or `{\cs}`), as TeX reads one: its text.
+    /// An argument as TeX reads one: a group's text (trimmed), or a single
+    /// token, a control sequence whole (`\cs`).
     fn raw_command_arg(&mut self) -> Result<String, Error> {
         self.skip_ws();
         let start = self.pos;
@@ -1040,7 +1040,7 @@ impl<'a> Parser<'a> {
     /// `\middle\|`, spaced by `\,` or `\;`; `\set` takes each `|` for a
     /// `\mid` between groups.
     fn braket(&mut self, name: &str) -> Result<String, Error> {
-        let arg = self.parse_raw_arg()?;
+        let arg = self.raw_command_arg()?;
         let bars = |middle: &dyn Fn(bool) -> String, double: bool| -> String {
             let mut out = String::from("{");
             let mut depth = 0usize;
@@ -1092,11 +1092,11 @@ impl<'a> Parser<'a> {
             "Bra" => format!(r"\left\langle {arg}\right|"),
             "Ket" => format!(r"\left|{arg}\right\rangle"),
             "ketbra" => {
-                let second = self.parse_raw_arg()?;
+                let second = self.raw_command_arg()?;
                 format!(r"{{\vert {{{arg}}} \rangle\langle {{{second}}} \vert}}")
             }
             "Ketbra" => {
-                let second = self.parse_raw_arg()?;
+                let second = self.raw_command_arg()?;
                 format!(
                     r"{{\left\vert {{{arg}}} \right\rangle\left\langle {{{second}}} \right\vert}}"
                 )
@@ -6315,5 +6315,10 @@ mod tests {
         );
         // MathJax's \ketbra and \Ketbra.
         same(r"\ketbra{a}{b}", r"{\vert {a} \rangle\langle {b} \vert}");
+        // An argument without braces is one token: a control sequence whole.
+        same(r"\ket\psi", r"\ket{\psi}");
+        same(r"\bra\phi x", r"\bra{\phi}x");
+        same(r"\ketbra\psi\phi", r"\ketbra{\psi}{\phi}");
+        same(r"\Set\Omega", r"\Set{\Omega}");
     }
 }
