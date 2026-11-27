@@ -34,9 +34,9 @@
 <use href="#g3554" transform="translate(172.97 -205.82) scale(48.000)"/>
 <use href="#g12" transform="translate(206.01 -205.82) scale(48.000)"/>
 <use href="#g3555" transform="translate(254.02 -205.82) scale(48.000)"/>
-<rect x="0.00" y="-169.34" width="235.96" height="1.92"/>
-<rect x="0.00" y="-86.98" width="235.96" height="1.92"/>
-<rect x="0.00" y="-169.34" width="1.92" height="84.28"/>
+<rect x="-0.00" y="-169.34" width="235.96" height="1.92"/>
+<rect x="-0.00" y="-86.98" width="235.96" height="1.92"/>
+<rect x="-0.00" y="-169.34" width="1.92" height="84.28"/>
 <rect x="234.04" y="-169.34" width="1.92" height="84.28"/>
 <use href="#g3555" transform="translate(16.32 -113.28) scale(48.000)"/>
 <use href="#g9" transform="translate(44.16 -113.28) scale(48.000)"/>

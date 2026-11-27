@@ -1259,7 +1259,10 @@ impl Parser {
             }
             // `\Aboxed{left & right}`: the boxed equation over both cells,
             // `left` in the left one as wide as it is with \fboxsep and
-            // \fboxrule before it, the rest in the right one.
+            // \fboxrule before it, the rest in the right one. The parts are
+            // measured apart (\MTAboxedphantom) before the box sets them, so
+            // their labels, tags and definitions take effect once; the box
+            // hangs back from the end of the right cell over both.
             "Aboxed" => {
                 in_eqn_array(self, name)?;
                 let arg = self.raw_command_arg()?;
@@ -1268,7 +1271,7 @@ impl Parser {
                 push_joined(&mut boxed, left);
                 push_joined(&mut boxed, right);
                 format!(
-                    r"\mathrlap{{\boxed{{{boxed}}}}}\kern3.4pt\phantom{{{left}{{}}}}&\phantom{{{{}}{right}}}\kern3.4pt"
+                    r"\kern3.4pt\MTAboxedphantom{{{left}{{}}}}&\MTAboxedphantom{{{{}}{right}}}\kern3.4pt\mathllap{{\boxed{{{boxed}}}}}"
                 )
             }
             // `\ArrowBetweenLines*[symbol]` (`\Updownarrow`), on a row of
@@ -1360,6 +1363,29 @@ impl Parser {
             right: prepare(&form.right),
             format: form.format,
         }
+    }
+
+    /// The `\phantom` of a braced argument parsed apart: with a copy of
+    /// the definitions, and labels and tags of its own, so that its
+    /// commands take effect only where the material is set (`\Aboxed`
+    /// measures its parts so).
+    #[inline(never)]
+    fn measured_phantom(&mut self) -> Result<Node, Error> {
+        self.skip_ws();
+        let at = self.pos;
+        let arg = self.parse_raw_arg()?;
+        let mut sub = self.sub_parser(&arg);
+        sub.operators = Rc::new(RefCell::new(self.operators.borrow().clone()));
+        sub.untaggable = None;
+        let body = sub.parse_row(End::Input).map_err(|e| match e {
+            Error::Parse { message, .. } => Error::parse(message, at),
+            other => other,
+        })?;
+        Ok(Node::Phantom {
+            body: Box::new(Node::Row(body)),
+            h: true,
+            v: true,
+        })
     }
 
     /// mathtools' `\newtagform{name}[format]{left}{right}`,
@@ -3180,11 +3206,18 @@ impl Parser {
                 at,
             ));
         }
-        Ok(if body.len() == 1 {
-            body.remove(0)
-        } else {
-            Node::Row(body)
-        })
+        if body.len() == 1 {
+            return Ok(body.remove(0));
+        }
+        // A display environment in it is the whole formula, so its tags
+        // are numbered.
+        if let Some(at) = self.equations_at {
+            return Err(Error::parse(
+                "a numbered environment must be the whole formula",
+                at,
+            ));
+        }
+        Ok(Node::Row(body))
     }
 
     /// Reads an environment's name and arguments after `\begin`, and
@@ -5767,6 +5800,8 @@ fn mt_command(name: &str) -> Command {
         },
         // mathtools' \vdotswithin{symbol}: \vdots centered in a box as
         // wide as `{}symbol{}`.
+        // \Aboxed's measure of a part: its \phantom, parsed apart.
+        "MTAboxedphantom" => |p, _, _| p.measured_phantom(),
         "vdotswithin" => |p, _, _| {
             // `{}#1{}`: the argument's tokens, not a group of them, so
             // `=` keeps its spaces.
@@ -5856,6 +5891,7 @@ fn is_mt_command(name: &str) -> bool {
                 | "ndownarrow"
                 | "refeq"
                 | "vdotswithin"
+                | "MTAboxedphantom"
                 | "prescript"
                 | "adjustlimits"
         )
@@ -8851,16 +8887,27 @@ mod tests {
         // wide as `left{}` with \fboxsep and \fboxrule.
         same(
             r"\begin{aligned}\Aboxed{f(x) &= y} \\ g &= z\end{aligned}",
-            r"\begin{aligned}\mathrlap{\boxed{f(x) = y}}\kern3.4pt\phantom{f(x) {}}&
-            \phantom{{}= y}\kern3.4pt \\ g &= z\end{aligned}",
+            r"\begin{aligned}\kern3.4pt\phantom{f(x) {}}&
+            \phantom{{}= y}\kern3.4pt\mathllap{\boxed{f(x) = y}} \\ g &= z\end{aligned}",
         );
         // An & in braces is the argument's (as in TeX, not one in an
         // environment alone); a third part is dropped.
         same(
             r"\begin{aligned}\Aboxed{{\begin{matrix}a&b\end{matrix}}&=c&d}\end{aligned}",
-            r"\begin{aligned}\mathrlap{\boxed{{\begin{matrix}a&b\end{matrix}}=c}}\kern3.4pt
-            \phantom{{\begin{matrix}a&b\end{matrix}}{}}&\phantom{{}=c}\kern3.4pt\end{aligned}",
+            r"\begin{aligned}\kern3.4pt\phantom{{\begin{matrix}a&b\end{matrix}}{}}&
+            \phantom{{}=c}\kern3.4pt\mathllap{\boxed{{\begin{matrix}a&b\end{matrix}}=c}}\end{aligned}",
         );
+        // The parts' labels, tags and definitions take effect once, where
+        // the box sets them.
+        let numbered = parse(
+            r"\begin{align}\Aboxed{a&=b\label{foo}}\\\Aboxed{\DeclarePairedDelimiter{\pp}{(}{)}\pp{c}&=d\tag{T}}\end{align}",
+        )
+        .unwrap();
+        let Node::Equations(eq) = numbered else {
+            panic!("{numbered:?}")
+        };
+        assert_eq!(eq.tags[0].label.as_deref(), Some("foo"));
+        assert_eq!(eq.tags[1].tag, Some(("T".to_string(), false)));
         assert_eq!(
             err(r"\Aboxed{a&b}"),
             r"\Aboxed can only be used in aligment environments"
@@ -8935,6 +8982,13 @@ mod tests {
         assert_eq!(spread_align.interline, Interline::openup(2.0));
         assert!(
             parse(r"x\begin{spreadlines}{2em}\begin{align}a\end{align}\end{spreadlines}").is_err()
+        );
+        // Nor with other material in it, which would leave its tags out.
+        assert_eq!(
+            err(
+                r"\begin{spreadlines}{1em}\displaystyle\begin{align}a&=b\tag{A}\end{align}\end{spreadlines}"
+            ),
+            "a numbered environment must be the whole formula"
         );
         // Each alignment takes the \jot in effect where it is: an inner
         // spreadlines' is kept in an outer one's equation.
