@@ -2718,6 +2718,34 @@ fn mathtools_environments() {
 }
 
 #[test]
+fn mathtools_alignment_rows() {
+    // mathtools' commands for the rows of alignments: \MoveEqLeft,
+    // \Aboxed, \ArrowBetweenLines and \shortvdotswithin; and spreadlines.
+    check(
+        "mathtools_alignment_rows",
+        r"\begin{aligned}
+        \MoveEqLeft a + b + c + d \\
+        &= e + f \\
+        \Aboxed{f(x) &= y^2} \\
+        g &= z \\
+        \ArrowBetweenLines
+        h &= k \\
+        &= m \\
+        \shortvdotswithin{=}
+        &= n
+        \end{aligned}
+        \qquad
+        \begin{spreadlines}{1em}
+        \begin{aligned}
+        a &= b \\
+        c &= d
+        \end{aligned}
+        \end{spreadlines}",
+        Style::Display,
+    );
+}
+
+#[test]
 fn mathtools_delimiters_and_tags() {
     // \DeclarePairedDelimiter and its X form, \prescript, \adjustlimits.
     check(

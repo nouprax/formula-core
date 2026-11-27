@@ -198,6 +198,9 @@ Early. Working end to end:
   `\prescript`,
   `\adjustlimits`, and the tag forms `\newtagform`, `\renewtagform` and
   `\usetagform`, which number equations and `\eqref` in their form.
+- mathtools' commands for alignment rows: `\MoveEqLeft`, `\Aboxed`,
+  `\ArrowBetweenLines`, `\shortvdotswithin`, `\MTFlushSpaceAbove` and
+  `\MTFlushSpaceBelow`, and the `spreadlines` environment (`\jot`).
 - Layout from the font's `MATH` table, outline-based SVG output, and all four
   bindings
 
