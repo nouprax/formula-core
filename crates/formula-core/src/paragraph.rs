@@ -305,12 +305,24 @@ fn justify(items: Vec<Item>, width: f32, fill_last: bool) -> Vec<LBox> {
         .map(|(k, &(i, _))| if k == 0 { 0 } else { line_start(&items, i) })
         .collect();
 
+    // Where the line from break `a` to break `b` starts. The penalties and
+    // glue after a break are discarded up to the next box, but not past a
+    // break that is chosen too (tex.web §879, "the anomalous case"): the
+    // line between two such breaks is empty.
+    let line_from = |a: usize, b: usize| starts[a].min(breaks[b].0);
+
     // The adjustment ratio and badness of a line from break `a` to `b`.
     let fit = |a: usize, b: usize| -> (f32, f32) {
-        let start = starts[a];
+        let start = line_from(a, b);
         let end = breaks[b].0;
         if start >= end {
-            return (0.0, 0.0);
+            // An empty line: underfull, as TeX finds it, unless it ends the
+            // paragraph (\parfillskip).
+            return if b == m - 1 && fill_last {
+                (0.0, 0.0)
+            } else {
+                (f32::INFINITY, INF_BAD)
+            };
         }
         let nat = w[end] - w[start] + pre[b].unwrap_or(0.0);
         let (st, sh) = (y[end] - y[start], z[end] - z[start]);
@@ -345,11 +357,6 @@ fn justify(items: Vec<Item>, width: f32, fill_last: bool) -> Vec<LBox> {
                 continue;
             }
             for b in a + 1..m {
-                // A break among the penalties and glue that follow break
-                // `a` is gone with them (tex.web §879): no line ends there.
-                if breaks[b].0 < starts[a] {
-                    continue;
-                }
                 let (_, badness) = fit(a, b);
                 let overfull = badness.is_infinite();
                 // Later lines are only wider, unless what overflows is a
@@ -381,7 +388,7 @@ fn justify(items: Vec<Item>, width: f32, fill_last: bool) -> Vec<LBox> {
                 }
                 if overfull {
                     // A last resort: by how much it sticks out.
-                    let start = starts[a];
+                    let start = line_from(a, b);
                     let excess = w[breaks[b].0] - w[start] + pre[b].unwrap_or(0.0) - z[breaks[b].0]
                         + z[start]
                         - width;
@@ -419,7 +426,7 @@ fn justify(items: Vec<Item>, width: f32, fill_last: bool) -> Vec<LBox> {
             let (a, b) = (c[0], c[1]);
             let (r, _) = fit(a, b);
             let r = if r.is_finite() { r.max(-1.0) } else { 0.0 };
-            let start = starts[a];
+            let start = line_from(a, b);
             let end = breaks[b].0;
             let mut line = LBox::default();
             for item in items[start..end].iter_mut() {

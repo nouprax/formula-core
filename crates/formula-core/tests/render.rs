@@ -2115,6 +2115,11 @@ fn parbox() {
     let three = height(r"\parbox[t]{100em}{a\\c\\b}");
     assert!(two_gaps > one_gap + 0.5, "{two_gaps} {one_gap}");
     assert!((two_gaps - three).abs() < 1e-4, "{two_gaps} {three}");
+    // Forced breaks in a row are all taken, with an empty line between, as
+    // TeX does (tex.web §879 prunes only up to the next chosen break) and as
+    // LaTeX's `\\\\` does.
+    let empty_between = height(r"\parbox[t]{100em}{x $\break\quad\break a$}");
+    assert!((empty_between - height(r"\parbox[t]{100em}{x\\\\a}")).abs() < 1e-4);
     // \\ in a text group still ends a line; in math it does not.
     assert_eq!(lines(&at(r"\parbox{4em}{{a\\b}}")), 2);
     assert_eq!(lines(&at(r"\parbox{4em}{\textbf{a\\b}}")), 2);
