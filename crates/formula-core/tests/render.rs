@@ -2065,6 +2065,22 @@ fn parbox() {
     let kept = a_x(r"\parbox[t]{100em}{x $\allowbreak\quad a$}")
         - a_x(r"\parbox[t]{100em}{x $\allowbreak a$}");
     assert!((kept - 1.0).abs() < 1e-4, "{kept}");
+    // Spaces after a break that ends math: kept if it is not taken, gone
+    // if it is.
+    let b_x = |src: &str| {
+        at(src)
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Glyph(g) if g.codepoint == 'b' => Some(g.x),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let in_text = b_x(r"\text{$a\allowbreak\quad$b}");
+    let in_par = b_x(r"\parbox[t]{100em}{$a\allowbreak\quad$b}");
+    assert!((in_par - in_text).abs() < 1e-4, "{in_par} {in_text}");
+    assert!(b_x(r"\parbox[t]{100em}{$a\break\quad$b}").abs() < 1e-4);
     // `\\\\` leaves an empty line, as in TeX.
     let height = |src: &str| {
         let b = at(src);

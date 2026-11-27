@@ -268,6 +268,12 @@ pub(crate) fn segment_boxes_with(
             pre_break: pre,
         });
     }
+    // Spaces after the last break: dropped from a formula on its own, as
+    // TeX drops a paragraph's final glue; in a paragraph that goes on, glue
+    // after the last segment, which a break there discards.
+    if open && let Some(last) = lists.last_mut() {
+        last.glue_after += carry;
+    }
     (lists, end_style)
 }
 

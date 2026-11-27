@@ -229,7 +229,7 @@ fn items(ctx: &Ctx, text: &str, variant: Option<Variant>, style: Ms) -> Vec<Item
                     if seg.penalty < NO_BREAK {
                         items.push(Item::Penalty(seg.penalty, seg.pre_break));
                     }
-                    if k + 1 < n {
+                    if k + 1 < n || seg.glue_after != 0.0 {
                         items.push(Item::Glue {
                             width: seg.glue_after,
                             stretch: 0.0,
