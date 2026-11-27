@@ -191,6 +191,7 @@ fn items(ctx: &Ctx, text: &str, variant: Option<Variant>, style: Ms) -> Vec<Item
                         _ => None,
                     })
                     .min();
+                let mut list = &list[lead..];
                 if let Some(p) = penalty.filter(|p| *p < NO_BREAK)
                     && !items.is_empty()
                 {
@@ -198,8 +199,28 @@ fn items(ctx: &Ctx, text: &str, variant: Option<Variant>, style: Ms) -> Vec<Item
                         items.push(glue(breakable));
                     }
                     items.push(Item::Penalty(p, None));
+                    // The spaces right after it are glue the break discards
+                    // (tex.web §879), and kept if it is not taken.
+                    let spaces = list
+                        .iter()
+                        .take_while(|n| {
+                            matches!(n, crate::ast::Node::Space(_) | crate::ast::Node::Kern(_))
+                        })
+                        .count();
+                    let width: f32 = list[..spaces]
+                        .iter()
+                        .map(|n| ctx.node(n, math_style).width)
+                        .sum();
+                    if spaces > 0 {
+                        items.push(Item::Glue {
+                            width,
+                            stretch: 0.0,
+                            shrink: 0.0,
+                            breakable: false,
+                        });
+                    }
+                    list = &list[spaces..];
                 }
-                let list = &list[lead..];
                 // It goes on after the math: a break that ends it stays.
                 let (segments, _) = segment_boxes_with(ctx, list, math_style, true);
                 let n = segments.len();

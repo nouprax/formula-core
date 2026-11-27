@@ -2048,6 +2048,23 @@ fn parbox() {
     assert_eq!(lines(&at(r"\parbox[t]{100em}{x $\break a$}")), 2);
     assert_eq!(lines(&at(r"\parbox[t]{100em}{x $\allowbreak a$}")), 1);
     assert_eq!(lines(&at(r"\parbox[t]{100em}{$\break a$}")), 1);
+    // Spaces after that break go with it; without the break they stay.
+    let a_x = |src: &str| {
+        at(src)
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Glyph(g) if g.codepoint == '𝑎' => Some(g.x),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let flush = a_x(r"\parbox[t]{100em}{x $\break a$}");
+    assert!((a_x(r"\parbox[t]{100em}{x $\break\quad a$}") - flush).abs() < 1e-4);
+    assert!((a_x(r"\parbox[t]{100em}{x $\break\,\quad a$}") - flush).abs() < 1e-4);
+    let kept = a_x(r"\parbox[t]{100em}{x $\allowbreak\quad a$}")
+        - a_x(r"\parbox[t]{100em}{x $\allowbreak a$}");
+    assert!((kept - 1.0).abs() < 1e-4, "{kept}");
     // `\\\\` leaves an empty line, as in TeX.
     let height = |src: &str| {
         let b = at(src);
