@@ -779,7 +779,7 @@ impl<'a> Ctx<'a> {
                     continue;
                 }
                 Node::ColorSwitch(color) => {
-                    style.color = Some(*color);
+                    style.color = *color;
                     continue;
                 }
                 Node::NonScript => {
@@ -2314,10 +2314,14 @@ fn resolve_choices(nodes: &[Node], style: Ms) -> Vec<Node> {
                     style.size = *size;
                     out.push(node.clone());
                 }
+                Node::ColorSwitch(color) => {
+                    style.color = *color;
+                    out.push(node.clone());
+                }
                 Node::Choice(choices) => {
-                    // A size set in the branch ends with it, as a font
-                    // change ends with its group.
-                    let size = style.size;
+                    // A size or color set in the branch ends with it, as a
+                    // font or color change ends with its group.
+                    let (size, color) = (style.size, style.color);
                     match chosen(choices, *style) {
                         Node::Row(items) => walk(items, style, out),
                         other => walk(std::slice::from_ref(other), style, out),
@@ -2325,6 +2329,10 @@ fn resolve_choices(nodes: &[Node], style: Ms) -> Vec<Node> {
                     if style.size != size {
                         style.size = size;
                         out.push(Node::SizeSwitch(size));
+                    }
+                    if style.color != color {
+                        style.color = color;
+                        out.push(Node::ColorSwitch(color));
                     }
                 }
                 other => out.push(other.clone()),

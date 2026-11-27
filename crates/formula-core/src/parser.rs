@@ -1342,7 +1342,7 @@ impl<'a> Parser<'a> {
             }
             // MathJax's color package (LaTeX's color, with CSS names):
             // \color[model]{spec} for the rest of the group.
-            "color" => Ok(Node::ColorSwitch(self.parse_color("")?.0)),
+            "color" => Ok(Node::ColorSwitch(Some(self.parse_color("")?.0))),
             "textcolor" => {
                 let (color, _) = self.parse_color("")?;
                 Ok(Node::Colored {

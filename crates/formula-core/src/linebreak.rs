@@ -410,13 +410,18 @@ pub(crate) fn display_lines(
     overflow: Overflow,
 ) -> (DisplayList, Vec<f32>) {
     let mut items = top_level(node);
-    // MathJax's indentalign: its lines are placed by its rules. Style and
-    // size switches before it still apply to its content.
+    // MathJax's indentalign: its lines are placed by its rules. Style,
+    // size and color switches before it still apply to its content.
     let mut indent = None;
     let spliced: Vec<Node>;
     let switches = items
         .iter()
-        .take_while(|n| matches!(n, Node::StyleSwitch(_) | Node::SizeSwitch(_)))
+        .take_while(|n| {
+            matches!(
+                n,
+                Node::StyleSwitch(_) | Node::SizeSwitch(_) | Node::ColorSwitch(_)
+            )
+        })
         .count();
     if let [
         Node::IndentAlign {

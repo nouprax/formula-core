@@ -2307,6 +2307,26 @@ fn colors_and_color_boxes() {
     let second = results[1].as_ref().unwrap();
     assert!(colors(second).first() == Some(&mine));
     assert!(render_latex(r"\color{nope} a", font, &RenderOptions::default()).is_err());
+    // A \color before indentalign keeps it a broken display, in color.
+    let narrow = RenderOptions {
+        style: Style::Display,
+        max_width: Some(6.0),
+        ..Default::default()
+    };
+    let body = r"\begin{indentalign}{lcr} a + b + c + d + e + f + g + h \end{indentalign}";
+    let plain = render_latex(body, font, &narrow).unwrap();
+    let colored = render_latex(&format!(r"\color{{red}}{body}"), font, &narrow).unwrap();
+    assert!(plain.width <= 6.0 + 1e-4 && plain.descent > 1.0);
+    assert_eq!(colored.width, plain.width);
+    assert_eq!(colored.descent, plain.descent);
+    assert!(colors(&colored).iter().all(|c| *c == red));
+    // A color set in a \mathchoice branch ends with it, as with its group.
+    let choice = r"\mathchoice{\color{red}a}{\color{red}a}{\color{red}a}{\color{red}a}";
+    assert_eq!(colors(&at(&format!("{choice} b"))), [red, None]);
+    assert_eq!(
+        colors(&at(&format!(r"\color{{blue}} {choice} b")))[1],
+        Some(Color::rgb(0, 0, 255))
+    );
     // A \middle's scripts take the color in effect, as the bar does.
     assert!(
         colors(&at(r"\left(\color{red}x\middle|_a y\right)"))

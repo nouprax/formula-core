@@ -536,9 +536,10 @@ pub enum Node {
         /// `\bbox`'s dashed or dotted border is dashed.
         rule_style: LineStyle,
     },
-    /// `\color`: the rest of the group in `Color`. Not an atom: like TeX's
-    /// color specials, it takes no part in spacing.
-    ColorSwitch(Color),
+    /// `\color`: the rest of the group in the color (`None`: back to the
+    /// host's, where a `\mathchoice` branch that set one ends). Not an
+    /// atom: like TeX's color specials, it takes no part in spacing.
+    ColorSwitch(Option<Color>),
     /// `\textcolor`: `body` in `color`, an Ord atom as LaTeX's
     /// `{\color{..}..}` group is.
     Colored {
