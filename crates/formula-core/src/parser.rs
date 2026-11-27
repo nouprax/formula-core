@@ -1039,7 +1039,7 @@ impl Parser {
 
     /// A paragraph's text (`\parbox`, a `p` column), its lines as the
     /// author ended them, each with its math parsed ([`Parser::text_math`]).
-    fn paragraph_text(&self, text: &str, at: Option<usize>) -> Result<Box<[Text]>, Error> {
+    fn paragraph_text(&mut self, text: &str, at: Option<usize>) -> Result<Box<[Text]>, Error> {
         // A loop, not iterator adapters, whose frames would be on the stack
         // while each line's math is parsed.
         let mut lines = Vec::new();
@@ -1054,20 +1054,17 @@ impl Parser {
     /// (what it defines lasts), as MathJax's `internalMath` parses it; a
     /// level deeper, in nesting and in macros' expansions. Errors are
     /// reported at `at` if given.
-    fn text_math(&self, text: String, at: Option<usize>) -> Result<Box<Text>, Error> {
+    ///
+    /// A `\tag` or `\label` in its math is the row's or display's around it,
+    /// as amsmath's set theirs globally and MathJax's parsers share their
+    /// tags; where `\tag` is not allowed, it is not in the text either.
+    fn text_math(&mut self, text: String, at: Option<usize>) -> Result<Box<Text>, Error> {
         let mut parts = Vec::new();
         for part in text_parts(&text) {
             match part {
                 TextPart::Text(t) => parts.push(TextPiece::Plain(t)),
                 TextPart::Math(math) => {
-                    let node = parse_inner(
-                        math,
-                        &self.operators,
-                        self.size,
-                        self.depth + 1,
-                        &self.macros,
-                    )
-                    .map_err(|e| match (e, at) {
+                    let node = self.inner_math(math).map_err(|e| match (e, at) {
                         (Error::Parse { message, .. }, Some(at)) => Error::parse(message, at),
                         (other, _) => other,
                     })?;
@@ -1079,6 +1076,37 @@ impl Parser {
             source: text,
             parts,
         }))
+    }
+
+    /// `math` in text, a level deeper, with the tag and label of the row or
+    /// display around it ([`Parser::text_math`]).
+    fn inner_math(&mut self, math: &str) -> Result<Node, Error> {
+        let mut inner = top_parser(
+            math,
+            &self.operators,
+            self.size,
+            self.depth + 1,
+            &self.macros,
+        );
+        inner.tag = std::mem::take(&mut self.tag);
+        inner.untaggable = self.untaggable.clone();
+        let items = inner.parse_row(End::Input);
+        self.tag = std::mem::take(&mut inner.tag);
+        items
+            .and_then(|items| {
+                formula(
+                    items,
+                    inner.equations_at,
+                    TagSpec::default(),
+                    TagForm::default(),
+                )
+            })
+            .map_err(|e| match e {
+                Error::Parse { message, offset } => {
+                    Error::parse(message, inner.source_offset(offset))
+                }
+                other => other,
+            })
     }
 
     /// colortbl's `\cellcolor`, `\rowcolor` and `\columncolor` (MathJax's
@@ -1441,7 +1469,7 @@ impl Parser {
         let mut group = self.text_command_parser();
         group.size = size;
         group.operators = Rc::new(RefCell::new(self.operators.borrow().clone()));
-        let parse = |text: &str| {
+        let mut parse = |text: &str| {
             if forming {
                 return Text::plain(text);
             }

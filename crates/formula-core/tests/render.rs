@@ -2972,6 +2972,34 @@ fn mathtools_options_and_aboxed_commands() {
             .width,
         aboxed.width
     );
+    // A \tag or \label in its box is the row's, as in \Aboxed: amsmath's
+    // \tag and \label in a row set it globally, through the box's `$...$`
+    // (MathJax's parsers share their tags), and so in any text's math.
+    let tags = |src: &str| -> Vec<(String, Option<String>)> {
+        render(src)
+            .tags
+            .iter()
+            .map(|t| (t.text.clone(), t.label.clone()))
+            .collect()
+    };
+    let tagged = vec![("(T)".to_string(), Some("foo".to_string()))];
+    assert_eq!(
+        tags(r"\MakeAboxedCommand\Ab\fbox\begin{align}\Ab{a&=b\tag{T}\label{foo}}\end{align}"),
+        tagged
+    );
+    assert_eq!(
+        tags(r"\begin{align}\Aboxed{a&=b\tag{T}\label{foo}}\end{align}"),
+        tagged
+    );
+    assert_eq!(
+        tags(r"\begin{align}a&=b\text{ if $\tag{T}\label{foo}$}\end{align}"),
+        tagged
+    );
+    // Where \tag is not allowed, it is not in text's math either.
+    assert_eq!(
+        error(r"x\tag{$\tag{1}$}"),
+        r"\tag not allowed in argument environment"
+    );
     // Its command may be a control symbol.
     assert_eq!(
         render(r"\MakeAboxedCommand\?\fbox\begin{aligned}\?{f(x)&=x^2}\\g&=h\end{aligned}"),
