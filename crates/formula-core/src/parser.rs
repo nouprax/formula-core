@@ -1412,8 +1412,9 @@ impl Parser {
                         let arg = args.get(k - 1).map_or("", String::as_str);
                         push_joined(&mut out, arg);
                         // TeX substitutes tokens: a control word ending the
-                        // argument stays one before a letter of the body.
-                        if ends_in_control_word(arg)
+                        // argument, or before an empty one, stays one before
+                        // a letter of the body.
+                        if ends_in_control_word(&out)
                             && chars.peek().is_some_and(|c| c.is_ascii_alphabetic())
                         {
                             out.push(' ');
@@ -8761,6 +8762,9 @@ mod tests {
         );
         p(r"\DeclarePairedDelimiterX{\front}[1]{(}{)}{\alpha#1}").unwrap();
         same(r"\front{x}", r"\mathopen{(}\alpha x\mathclose{)}");
+        // So is one before an empty argument, or several.
+        p(r"\DeclarePairedDelimiterX{\twoargs}[2]{(}{)}{\alpha#1#2x}").unwrap();
+        same(r"\twoargs{}{}", r"\mathopen{(}\alpha x\mathclose{)}");
         // In place, a font switch outlasts the expansion, as in TeX.
         same(
             r"\abs{\bf x}y",
