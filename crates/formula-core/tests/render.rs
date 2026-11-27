@@ -1389,6 +1389,88 @@ fn array_rules() {
 }
 
 #[test]
+fn array_preambles() {
+    // array.sty's paragraph columns: p stands on its first line, m is
+    // centered, b stands on its last.
+    check(
+        "array_paragraphs",
+        r"\begin{array}{|c|p{5em}|m{5em}|b{5em}|} \hline
+            x^2 & a paragraph set as p sets it & centered as m sets it & standing on its last line \\ \hline
+        \end{array}",
+        Style::Display,
+    );
+    // @{} and !{} material, >{} and <{} around cells, w boxes, *{n}{...},
+    // \newcolumntype and MathJax's M (a paragraph of math).
+    check(
+        "array_columns",
+        r"\newcolumntype{V}{>{\boldsymbol}c}
+        \left(\begin{array}{r@{{}={}}l!{\quad}w{r}{3em}|*{2}{V}|M{6em}}
+            a & b + c & 1 & x & y & \text{when } x > 0 \\
+            xyz & 1 & 22 & u & v & 0
+        \end{array}\right)",
+        Style::Display,
+    );
+    let font = bundled_font();
+    let width = |src: &str| {
+        render_latex(src, font, &RenderOptions::default())
+            .unwrap()
+            .width
+    };
+    let array =
+        |spec: &str, row: &str| width(&format!(r"\begin{{array}}{{{spec}}} {row} \end{{array}}"));
+    // \arraycolsep (5pt) on each side of a column; @{} takes it away
+    // beside it, !{} keeps it.
+    let one = width("1");
+    assert!((array("c", "1") - one - 1.0).abs() < 1e-4);
+    assert!((array("@{}c@{}", "1") - one).abs() < 1e-4);
+    assert!((array("cc", "1 & 1") - array("c@{}c", "1 & 1") - 1.0).abs() < 1e-4);
+    assert!((array("c!{}c", "1 & 1") - array("cc", "1 & 1")).abs() < 1e-4);
+    assert!((array("c@{2}c", "1 & 1") - 3.0 * one - 1.0).abs() < 1e-4);
+    // A rule between @{} and a column keeps the column's space.
+    assert!((array("c|@{}c", "1 & 1") - array("c@{}c", "1 & 1") - 0.5).abs() < 1e-4);
+    // w{a}{width}: a box of that width; p too.
+    assert!((array("w{l}{4em}", "1") - 5.0).abs() < 1e-4);
+    assert!((array("w{r}{40pt}", "1") - 5.0).abs() < 1e-4);
+    assert!((array("p{4em}", "a b") - 5.0).abs() < 1e-4);
+    // *{n}{...} repeats; {...} groups; a column type stands for its spec.
+    assert_eq!(array("*{3}{c}", "1 & 2 & 3"), array("ccc", "1 & 2 & 3"));
+    assert_eq!(array("{c{c}}c", "1 & 2 & 3"), array("ccc", "1 & 2 & 3"));
+    assert_eq!(
+        width(r"\newcolumntype{Q}[2]{#1@{}#2} \begin{array}{Q{c}{r}} 1 & 2 \end{array}"),
+        array("c@{}r", "1 & 2")
+    );
+    // >{} and <{} put source around each cell, a control word kept apart.
+    assert_eq!(array(r">{\mathbf}c<{^2}", "x"), array("c", r"\mathbf x^2"));
+    // A row that stops early does not get the material of the columns it
+    // leaves out.
+    let short = render_latex(
+        r"\begin{array}{cc@{3}} 1 \\ 1 & 1 \end{array}",
+        font,
+        &RenderOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(glyph_xs(&short, '3').len(), 1);
+    // A column type is defined for the formulas after it.
+    let results = render_document(
+        &[
+            (r"\newcolumntype{Z}{@{}c@{}}", Style::Text),
+            (r"\begin{array}{Z} 1 \end{array}", Style::Text),
+        ],
+        font,
+        &RenderOptions::default(),
+    );
+    assert!((results[1].as_ref().unwrap().width - one).abs() < 1e-4);
+    // \breakAlign is read at the start of a cell, row or alignment.
+    assert_eq!(
+        array(
+            "cc",
+            r"\breakAlign{t}{tb} \breakAlign{r}{m} 1 & \breakAlign{c}{b} 2"
+        ),
+        array("cc", "1 & 2")
+    );
+}
+
+#[test]
 fn split_and_positions() {
     // split inside equation: one number for the whole, centered on it.
     check_with(
@@ -1905,4 +1987,42 @@ fn sizes_reach_styled_fractions_grids_and_text() {
         at(r"\DeclareMathOperator{\Tr}{Tr}\text{trace $\Tr A$}").items,
         at(r"\text{trace $\operatorname{Tr} A$}").items
     );
+}
+
+#[test]
+fn parbox() {
+    // \parbox[pos]{width}{text}: a justified paragraph, the last line
+    // ragged, math breaking at its relations.
+    let dl = check(
+        "parbox",
+        r"x = \parbox[c]{12em}{The quick brown fox jumps over the lazy dog while $a + b = c$ holds, and the paragraph keeps going until it wraps several times.}",
+        Style::Display,
+    );
+    assert!(dl.tags.is_empty());
+    // The box is as wide as asked, at the size around it.
+    let font = bundled_font();
+    let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
+    let text = "The quick brown fox jumps over the lazy dog, several times over.";
+    let b = at(&format!(r"\parbox{{12em}}{{{text}}}"));
+    assert!((b.width - 12.0).abs() < 1e-3, "{}", b.width);
+    assert!(b.ink_right <= 12.0 + 1e-3);
+    // [t] stands on the first line, [b] on the last; \\ ends a line.
+    let top = at(&format!(r"\parbox[t]{{12em}}{{{text}}}"));
+    let bottom = at(&format!(r"\parbox[b]{{12em}}{{{text}}}"));
+    assert!(top.descent > top.ascent && bottom.ascent > bottom.descent);
+    let lines = |dl: &DisplayList| {
+        let mut ys: Vec<i32> = dl
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some((g.y * 100.0).round() as i32),
+                Item::Rule(_) => None,
+            })
+            .collect();
+        ys.sort();
+        ys.dedup();
+        ys.len()
+    };
+    assert_eq!(lines(&at(r"\parbox{12em}{one\\two}")), 2);
+    assert_eq!(lines(&at(r"\parbox{12em}{one two}")), 1);
 }

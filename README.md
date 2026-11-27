@@ -93,13 +93,20 @@ Early. Working end to end:
   `Vmatrix`, `smallmatrix`, `cases`, `aligned`, `alignedat`, `gathered`
   (with `[t]` / `[b]`), `split`, `array`, `darray` and `subarray`, with
   `\\[<dimen>]` or `\cr` row ends, `\hline` / `\hdashline` and `|` / `:`
-  column rules (LaTeX's and arydshln's), and LaTeX's `math`; plain TeX's
+  column rules (LaTeX's and arydshln's), array.sty's preamble (`p` / `m`
+  / `b` paragraph columns, `w` / `W` fixed widths, `@{...}`, `!{...}`,
+  `>{...}`, `<{...}`, `*{n}{...}`, `\newcolumntype`, lasting to the end of a
+  `render_document`) and MathJax's `P` /
+  `M` / `B` math paragraph columns and `\breakAlign` (checked; cells are not
+  broken, as in TeX), and LaTeX's `math`; plain TeX's
   `\matrix` (and MathJax's `\array`), `\pmatrix`, `\cases` (text in the
   second column), `\eqalign` and `\displaylines`, rows spaced by TeX's
   `\baselineskip` and `\lineskip`
 - Large operators (`\sum`, `\prod`, `\int`, `\oint`, `\bigcup`, ...) with
   display-size variants, limits above and below in display style, and
   `\limits` / `\nolimits`
+- Text paragraphs: `\parbox[t|c|b]{width}{...}`, justified with TeX's
+  paragraph algorithm (`$...$` math breaks where in-line math breaks)
 - Operator names (`\lim`, `\max`, `\sin`, `\log`, ...),
   `\operatorname` / `\operatorname*` and `\DeclareMathOperator` /
   `\DeclareMathOperator*` (lasting to the end of a `render_document`)
@@ -146,10 +153,7 @@ Early. Working end to end:
 
 Next steps, roughly in order:
 
-1. The rest of MathJax's base and AMS commands, those about paragraphs and
-   tables: `\parbox`, `\breakAlign`, and `\newcolumntype` with `array`'s
-   `p{...}`, `@{...}`, `*{n}{...}` columns.
-   Then MathJax's extensions (`\color`, `\cancel`, `\bbox`, ...).
+1. MathJax's extensions (`\color`, `\cancel`, `\bbox`, ...).
 2. Physics notation (`physics` macros, `siunitx` units).
 3. Chemistry: an mhchem (`\ce{...}`) parser. Biology needs are covered by
    the math, chemistry and units support.

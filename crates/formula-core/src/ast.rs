@@ -152,6 +152,13 @@ pub struct Array {
     pub column_gaps: Vec<f32>,
     /// Space before the first and after the last column.
     pub edge: f32,
+    /// Space after the last column, if not `edge` (`@{...}` at the end).
+    pub edge_right: Option<f32>,
+    /// Where the rules between column `j` and `j + 1` stand: this far
+    /// after column `j`, at index `j`; half the gap if missing. (A `|` after
+    /// an `@{}` column stands right after it, before the next column's
+    /// \arraycolsep.)
+    pub rule_offsets: Vec<f32>,
     /// The style cells are set in, whatever style surrounds the array:
     /// display for `aligned`, text for `matrix`, script for `smallmatrix`.
     pub style: Style,
@@ -408,6 +415,20 @@ pub enum Node {
         aligns: [ColumnAlign; 3],
         shifts: [Length; 3],
     },
+    /// `\parbox[pos]{width}{text}`, and the cells of `p{...}`, `m{...}`
+    /// and `b{...}` columns: a paragraph of text (with `$...$` math)
+    /// broken into justified lines `width` wide, on its first line's
+    /// baseline, its last's, or centered on the axis.
+    ParBox {
+        text: String,
+        width: Length,
+        position: Position,
+        /// In a column of an array: the array's strut, which the first line
+        /// is at least as high as and the last at least as deep as
+        /// (array.sty's \@arstrut and \@finalstrut), in em of the text
+        /// size; (0, 0) for \parbox.
+        strut: (f32, f32),
+    },
     /// An environment's grid of cells, centered on the math axis.
     Array(Box<Array>),
     /// `\big(` and friends: a delimiter of a fixed total height, in em.
@@ -508,7 +529,7 @@ impl Node {
             | Node::NonScript
             | Node::Discretionary { .. }
             | Node::Penalty(_) => None,
-            Node::VBox { .. } => Some(AtomClass::Ord),
+            Node::VBox { .. } | Node::ParBox { .. } => Some(AtomClass::Ord),
             Node::IndentAlign { body, .. } => body.class(),
             Node::Scripts { base, .. } => base.class(),
             Node::Operator { .. } | Node::SideSet(_) => Some(AtomClass::Op),
