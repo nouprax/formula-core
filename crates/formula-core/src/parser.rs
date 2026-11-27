@@ -92,6 +92,7 @@ fn parse_inner(src: &str, operators: &Operators, size: f32) -> Result<Node, Erro
     let mut p = Parser {
         src,
         pos: 0,
+        in_left: false,
         nest: 0,
         tag: TagSpec::default(),
         untaggable: None,
@@ -159,6 +160,9 @@ enum End {
 struct Parser<'a> {
     src: &'a str,
     pos: usize,
+    /// A macro's expansion parsed in place inside `\left ... \right`:
+    /// `\middle` at its top level belongs to them.
+    in_left: bool,
     /// How many rows deep the parser is below the top level.
     nest: u32,
     /// `\tag`, `\notag` and `\label` of the current equation.
@@ -536,7 +540,10 @@ impl<'a> Parser<'a> {
                     self.operators.borrow_mut().colors.insert(name, color);
                 }
                 // mathtools' statements and in-place expansions.
-                Some('\\') if self.mt_in_row_at() => self.mt_in_row(&mut items, at)?,
+                Some('\\') if self.mt_in_row_at() => {
+                    let in_left = end == End::Right || (end == End::Input && self.in_left);
+                    self.mt_in_row(&mut items, at, in_left)?
+                }
                 Some('\\') if self.at_command("Newextarrow") => {
                     self.eat_command("Newextarrow");
                     self.new_ext_arrow()?;
@@ -640,7 +647,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 Some('\\') if self.at_command("middle") => {
-                    if end != End::Right {
+                    if end != End::Right && !(end == End::Input && self.in_left) {
                         return Err(Error::parse(r"\middle outside \left ... \right", at));
                     }
                     self.eat_command("middle");
@@ -1002,7 +1009,7 @@ impl<'a> Parser<'a> {
     /// to `items` in place (kept out of `parse_row_items`, whose stack
     /// frame each level of nesting pays).
     #[inline(never)]
-    fn mt_in_row(&mut self, items: &mut Vec<Node>, at: usize) -> Result<(), Error> {
+    fn mt_in_row(&mut self, items: &mut Vec<Node>, at: usize, in_left: bool) -> Result<(), Error> {
         if let Some(name) = MT_ROW_COMMANDS.iter().find(|n| self.at_command(n)) {
             self.eat_command(name);
             match *name {
@@ -1024,7 +1031,7 @@ impl<'a> Parser<'a> {
         let name = self.paired_at().expect("a paired delimiter");
         self.eat_command(&name);
         let source = self.paired_source(&name)?;
-        items.extend(self.parse_expansion(&source, at, true)?);
+        items.extend(self.parse_expansion(&source, at, Some(in_left))?);
         Ok(())
     }
 
@@ -1162,13 +1169,14 @@ impl<'a> Parser<'a> {
 
     /// [`Parser::parse_source`] for a macro's expansion, which may use
     /// macros in turn, but not without end.
-    /// In place (`in_place`), its `\tag`, `\label` and `\notag` are the
-    /// equation's, as a macro's are; else it is an argument's.
+    /// In place (`in_place`, whether in a `\left ... \right`), its `\tag`,
+    /// `\label`, `\notag` and `\middle` are the surroundings', as a macro's
+    /// are; else it is an argument's.
     fn parse_expansion(
         &mut self,
         source: &str,
         at: usize,
-        in_place: bool,
+        in_place: Option<bool>,
     ) -> Result<Vec<Node>, Error> {
         // MathJax counts substitutions (10000); nesting is what overflows
         // the stack here, through text math above all.
@@ -1183,8 +1191,8 @@ impl<'a> Parser<'a> {
             }
             defs.expanding += 1;
         }
-        let nodes = if in_place {
-            self.parse_cell_source(source, at)
+        let nodes = if let Some(in_left) = in_place {
+            self.parse_in_place(source, at, in_left)
         } else {
             self.parse_source(source, at)
         };
@@ -1198,7 +1206,7 @@ impl<'a> Parser<'a> {
     fn paired_group(&mut self, name: &str) -> Result<Node, Error> {
         let at = self.pos;
         let source = self.paired_source(name)?;
-        Ok(Node::Row(self.parse_expansion(&source, at, false)?))
+        Ok(Node::Row(self.parse_expansion(&source, at, None)?))
     }
 
     /// The name of the paired delimiter at the parser's position, if one.
@@ -4236,6 +4244,7 @@ impl<'a> Parser<'a> {
         Parser {
             src,
             pos: 0,
+            in_left: false,
             nest: self.nest + 1,
             tag: TagSpec::default(),
             untaggable: Some("argument".into()),
@@ -4267,9 +4276,16 @@ impl<'a> Parser<'a> {
     /// itself would be: `\tag`, `\label` and `\notag` in it apply to the
     /// equation around, as in a cell parsed in place.
     fn parse_cell_source(&mut self, src: &str, at: usize) -> Result<Vec<Node>, Error> {
+        self.parse_in_place(src, at, false)
+    }
+
+    /// [`Parser::parse_cell_source`], for a macro's expansion `in_left` a
+    /// `\left ... \right` too.
+    fn parse_in_place(&mut self, src: &str, at: usize, in_left: bool) -> Result<Vec<Node>, Error> {
         let mut sub = Parser {
             src,
             pos: 0,
+            in_left,
             nest: self.nest,
             tag: std::mem::take(&mut self.tag),
             untaggable: self.untaggable.clone(),
@@ -7867,6 +7883,12 @@ mod tests {
         // letter of the body.
         p(r"\DeclarePairedDelimiterX{\after}[1]{(}{)}{#1x}").unwrap();
         same(r"\after{\alpha}", r"\mathopen{(}\alpha x\mathclose{)}");
+        // In place in a \left ... \right, a \middle in it is theirs.
+        same(
+            r"\left(\abs{x\middle|y}\right)",
+            r"\left(\mathopen{\lvert}x\middle|y\mathclose{\rvert}\right)",
+        );
+        assert!(p(r"\abs{x\middle|y}").is_err());
         // `\#` is a character, not a parameter.
         p(r"\DeclarePairedDelimiterX{\hashy}[1]{(}{)}{\#1+#1}").unwrap();
         same(r"\hashy{x}", r"\mathopen{(}\#1+x\mathclose{)}");
