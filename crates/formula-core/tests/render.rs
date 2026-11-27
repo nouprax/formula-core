@@ -2577,7 +2577,8 @@ fn upgreek_gensymb_and_extpfeil() {
     // with extpfeil.sty's spaces, and MathJax's \Newextarrow.
     check(
         "upgreek_gensymb_extpfeil",
-        r"\upalpha\upbeta\upgamma \ne \alpha\beta\gamma,\ \Upgamma\Updelta\Upomega,\ 25\degree,\ 30\celsius,\ 5\ohm,\ 3\micro\mathrm{m},\ 4\perthousand \\
+        r"\upalpha\upbeta\upgamma \ne \alpha\beta\gamma,\ \Upgamma\Updelta\Upomega,\
+        25\degree,\ 30\celsius,\ 5\ohm,\ 3\micro\mathrm{m},\ 4\perthousand \\
         A \xtwoheadrightarrow{f} B \xtwoheadleftarrow[g]{} C \xmapsto{x} D
         \xlongequal{\text{def}} E \xtofrom[b]{a} F
         \Newextarrow{\xrightleftharpoons}{10,15}{0x21CC} \xrightleftharpoons{k} G",
@@ -2602,7 +2603,7 @@ fn centernot_and_braket() {
     check(
         "centernot_braket",
         r"a \centernot\implies b,\ a \centernot{\sim} b,\ x \centerOver{\in}{\times} y \\
-        \bra{\phi}\ket{\psi},\ \braket{\phi|\psi},\ \Bra{\frac{a}{b}}\Ket{\frac{c}{d}}, \\
+        \bra{\phi}\ket{\psi},\ \braket{\phi|\psi},\ \Bra{\frac{a}{b}}\Ket{\frac{c}{d}},\
         \Braket{\phi|\frac{\partial^2}{\partial t^2}|\psi},\ \Braket{a||b} \\
         \set{x|x>0},\ \Set{x\in\mathbb{R}|\frac{x}{2}>0},\ \ketbra{a}{b},\ \Ketbra{\frac12}{b}",
         Style::Display,
