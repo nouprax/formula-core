@@ -1884,6 +1884,16 @@ fn sizes_reach_styled_fractions_grids_and_text() {
         Item::Rule(_) => panic!(),
     };
     assert!((dy(&plain) - dy(&raised) - 1.0).abs() < 1e-4);
+    // So are \makebox and \framebox widths, and \fbox's padding and rule
+    // (LaTeX's \fboxsep and \fboxrule) are fixed.
+    assert!((width(r"\large\makebox[10pt]{a}") - 1.0).abs() < 1e-4);
+    assert!((width(r"\large\makebox[1em]{a}") - 1.2).abs() < 1e-4);
+    let boxed = |src: &str| {
+        let dl = at(src);
+        let a = glyph_xs(&dl, '𝑎')[0];
+        a
+    };
+    assert!((boxed(r"\large\fbox{$a$}") - boxed(r"\fbox{$a$}")).abs() < 1e-4);
     // A size set in the chosen branch of \mathchoice ends with it.
     let choice = at(r"\mathchoice{\large a}{\large a}{a}{a}e");
     assert_eq!(glyph_scales(&choice, '𝑒'), [1.0]);

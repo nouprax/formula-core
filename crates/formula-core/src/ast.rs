@@ -406,7 +406,7 @@ pub enum Node {
     IndentAlign {
         body: Box<Node>,
         aligns: [ColumnAlign; 3],
-        shifts: [f32; 3],
+        shifts: [Length; 3],
     },
     /// An environment's grid of cells, centered on the math axis.
     Array(Box<Array>),
@@ -463,9 +463,11 @@ pub enum Node {
     /// with the body aligned in it.
     Frame {
         body: Box<Node>,
+        /// LaTeX's \fboxsep and \fboxrule: absolute lengths, in em of the
+        /// base size.
         padding: f32,
         rule: f32,
-        width: Option<f32>,
+        width: Option<Length>,
         align: ColumnAlign,
     },
     /// `\rule`, `\Rule`, `\Space`: a box of the given size, filled if

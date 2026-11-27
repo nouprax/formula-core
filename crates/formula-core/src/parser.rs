@@ -991,7 +991,10 @@ impl<'a> Parser<'a> {
                     (None, ColumnAlign::Center)
                 } else {
                     let width = match self.optional_arg()? {
-                        Some((w, at)) if !w.trim().is_empty() => Some(dimen(&w, at)?),
+                        Some((w, at)) if !w.trim().is_empty() => Some(Length {
+                            em: dimen(&w, at)?,
+                            absolute: !relative_unit(&w),
+                        }),
                         _ => None,
                     };
                     let align = match self.optional_arg()?.map(|(p, _)| p) {
@@ -1614,7 +1617,8 @@ impl<'a> Parser<'a> {
                         other => items.push(other),
                     }
                 }
-                let (aligns, shifts) = indent.unwrap_or(([ColumnAlign::Center; 3], [0.0; 3]));
+                let (aligns, shifts) =
+                    indent.unwrap_or(([ColumnAlign::Center; 3], [Length::default(); 3]));
                 return Ok(Node::IndentAlign {
                     body: Box::new(Node::Row(items)),
                     aligns,
@@ -1665,22 +1669,26 @@ impl<'a> Parser<'a> {
     /// the alignment and shift of the first, middle and last lines. A
     /// missing shift is the one before it; a missing alignment the one
     /// before it, or centered.
-    fn parse_indent_args(&mut self, name: &str) -> Result<([ColumnAlign; 3], [f32; 3]), Error> {
+    fn parse_indent_args(&mut self, name: &str) -> Result<([ColumnAlign; 3], [Length; 3]), Error> {
         let mut given = [None; 3];
         for slot in &mut given {
             if let Some((text, at)) = self.optional_arg()? {
                 if !text.trim().is_empty() {
-                    *slot = Some(dimen(text.trim(), at).map_err(|_| {
+                    let em = dimen(text.trim(), at).map_err(|_| {
                         Error::parse(
                             format!(r"bracket argument to \begin{{{name}}} must be a dimension"),
                             at,
                         )
-                    })?);
+                    })?;
+                    *slot = Some(Length {
+                        em,
+                        absolute: !relative_unit(&text),
+                    });
                 }
             }
         }
-        let first = given[0].unwrap_or(0.0);
-        let shift = given[1].or(given[0]).unwrap_or(0.0);
+        let first = given[0].unwrap_or_default();
+        let shift = given[1].or(given[0]).unwrap_or_default();
         let last = given[2].unwrap_or(shift);
         self.skip_ws();
         let at = self.pos;
@@ -4088,7 +4096,7 @@ mod tests {
         assert!(matches!(
             &row(r"\makebox[2em][r]{x}")[0],
             Node::Frame { rule, width: Some(w), align: ColumnAlign::Right, .. }
-                if *rule == 0.0 && (*w - 2.0).abs() < 1e-6
+                if *rule == 0.0 && (w.em - 2.0).abs() < 1e-6 && !w.absolute
         ));
         assert!(matches!(
             &row(r"\rule[-1pt]{1em}{2pt}")[0],

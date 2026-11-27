@@ -1391,14 +1391,20 @@ impl<'a> Ctx<'a> {
         body: &Node,
         padding: f32,
         rule: f32,
-        width: Option<f32>,
+        width: Option<Length>,
         align: ColumnAlign,
         style: Ms,
     ) -> LBox {
-        let s = self.scale(style);
-        let (p, r) = (padding * s, rule * s);
+        // \fboxsep and \fboxrule are absolute: they do not follow the font
+        // size.
+        let fixed = Length {
+            em: 1.0,
+            absolute: true,
+        };
+        let unit = self.length(fixed, style);
+        let (p, r) = (padding * unit, rule * unit);
         let inner = self.node(body, style);
-        let w = width.map_or(inner.width, |w| w * s);
+        let w = width.map_or(inner.width, |w| self.length(w, style));
         let total = w + 2.0 * (p + r);
         let (ascent, descent) = (inner.ascent + p + r, inner.descent + p + r);
         let mut out = LBox {

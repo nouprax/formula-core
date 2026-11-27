@@ -399,9 +399,18 @@ pub(crate) fn display_lines(
             .cloned()
             .collect();
         items = &spliced;
+        // A relative shift follows a size set before the environment.
+        let size = items[..switches]
+            .iter()
+            .rev()
+            .find_map(|n| match n {
+                Node::SizeSwitch(size) => Some(*size),
+                _ => None,
+            })
+            .unwrap_or(1.0);
         indent = Some(Indent {
             aligns: *aligns,
-            shifts: *shifts,
+            shifts: shifts.map(|l| if l.absolute { l.em } else { l.em * size }),
         });
     }
     let forced = items
@@ -1162,6 +1171,25 @@ mod tests {
         assert_eq!(s[0].penalty, NO_BREAK);
         let dl = display(r"a + b\allowbreak\quad", Some(1.0), Overflow::Linebreak);
         assert!(lines(&dl).iter().all(|l| !l.is_empty()));
+    }
+
+    #[test]
+    fn indentalign_shifts_keep_their_unit() {
+        // Under \large a 2em shift is 2.4 base em; 20pt stays 2.
+        let first_x = |src: &str| {
+            let dl = display(src, Some(20.0), Overflow::Linebreak);
+            dl.items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Glyph(g) => Some(g.x),
+                    Item::Rule(_) => None,
+                })
+                .fold(f32::INFINITY, f32::min)
+        };
+        let em = first_x(r"\large\begin{indentalign}[2em]{l}a\end{indentalign}");
+        let pt = first_x(r"\large\begin{indentalign}[20pt]{l}a\end{indentalign}");
+        assert!((em - 2.4).abs() < 1e-4, "{em}");
+        assert!((pt - 2.0).abs() < 1e-4, "{pt}");
     }
 
     #[test]
