@@ -222,6 +222,11 @@ pub struct Array {
     /// behind each cell, row by row, filling the cell between its column
     /// boundaries and its row's top and bottom. Missing entries have none.
     pub backgrounds: Vec<Vec<Option<Color>>>,
+    /// mathtools' multlined: how each row's cells are aligned, if not as
+    /// their columns are (`None`).
+    pub row_aligns: Vec<Option<ColumnAlign>>,
+    /// mathtools' multlined: the first column's least width.
+    pub min_width: Option<Length>,
 }
 
 /// The vertical position of a grid, as amsmath's `[t]`, `[c]` and `[b]`.

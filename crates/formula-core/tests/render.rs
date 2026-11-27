@@ -2688,3 +2688,31 @@ fn mathtools_commands() {
         .is_ok()
     );
 }
+
+#[test]
+fn mathtools_environments() {
+    // mathtools' environments, as mathtools.dtx defines them.
+    check(
+        "mathtools_environments",
+        r"\begin{pmatrix*}[r] -1 & 3 \\ 2 & -4 \end{pmatrix*}
+        \begin{bsmallmatrix*}[l] 10 & 1 \\ 2 & 300 \end{bsmallmatrix*}
+        \begin{psmallmatrix} a & b \\ c & d \end{psmallmatrix} \quad
+        f(x) = \begin{dcases} \frac{1}{x} & x > 0 \\ 0 & \text{else} \end{dcases} \quad
+        \begin{rcases} a & b \\ c & d \end{rcases} \\
+        \begin{cases*} 1 & if $x$ is odd \\ 0 & otherwise \end{cases*} \quad
+        \begin{lgathered} a = b + c \\ d = e \end{lgathered} \quad
+        \begin{rgathered} a = b + c \\ d = e \end{rgathered} \quad
+        \sum_{\crampedsubstack{1 \le i \le n \\ j^2 < k}} x_{ij} \\
+        \begin{multlined}[b][12em] a + b + c + d \\ + e + f \\
+        \shoveleft[1em]{+ g} \\ + h + i + j \end{multlined} \quad
+        \begin{aligned} a &= b \\ &\vdotswithin{=} \\ &= c \end{aligned}",
+        Style::Display,
+    );
+    let font = bundled_font();
+    let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
+    // multlined is as wide as its width option, or its widest line.
+    let wide = at(r"\begin{multlined}[20em] a \\ b \end{multlined}");
+    assert!((wide.width - 20.0).abs() < 1e-4, "{}", wide.width);
+    // \vdotswithin{=} is as wide as `{}={}`.
+    assert_eq!(at(r"\vdotswithin{=}").width, at(r"\hphantom{{}={}}").width);
+}

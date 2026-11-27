@@ -2398,6 +2398,9 @@ impl<'a> Ctx<'a> {
                 widths[j] = widths[j].max(cell.width);
             }
         }
+        if let (Some(min), Some(first)) = (array.min_width, widths.first_mut()) {
+            *first = first.max(self.length(min, cell_style));
+        }
         (cells, widths)
     }
 
@@ -2586,11 +2589,14 @@ impl<'a> Ctx<'a> {
         for (i, row) in cells.into_iter().enumerate() {
             for (j, cell) in row.into_iter().enumerate() {
                 let slack = widths[j] - cell.width;
-                let dx = match array.columns.get(j).copied().unwrap_or(ColumnAlign::Center) {
-                    ColumnAlign::Left => 0.0,
-                    ColumnAlign::Center => slack / 2.0,
-                    ColumnAlign::Right => slack,
-                };
+                let align = array
+                    .row_aligns
+                    .get(i)
+                    .copied()
+                    .flatten()
+                    .or_else(|| array.columns.get(j).copied())
+                    .unwrap_or(ColumnAlign::Center);
+                let dx = align_in(align, slack);
                 out.append(cell, column_x[j] + dx, y(baselines[i]));
             }
         }
