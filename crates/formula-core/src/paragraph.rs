@@ -178,8 +178,29 @@ fn items(ctx: &Ctx, text: &str, variant: Option<Variant>, style: Ms) -> Vec<Item
                     crate::ast::Node::Row(nodes) => nodes.as_slice(),
                     other => std::slice::from_ref(other),
                 };
-                // The paragraph goes on after the math: a break that ends it
-                // stays.
+                // The paragraph comes before the math: a penalty that starts
+                // it is a place to break after the text (as in TeX's list).
+                let lead = list
+                    .iter()
+                    .take_while(|n| matches!(n, crate::ast::Node::Penalty(_)))
+                    .count();
+                let penalty = list[..lead]
+                    .iter()
+                    .filter_map(|n| match n {
+                        crate::ast::Node::Penalty(p) => Some(*p),
+                        _ => None,
+                    })
+                    .min();
+                if let Some(p) = penalty.filter(|p| *p < NO_BREAK)
+                    && !items.is_empty()
+                {
+                    if let Some(breakable) = pending_glue.take() {
+                        items.push(glue(breakable));
+                    }
+                    items.push(Item::Penalty(p, None));
+                }
+                let list = &list[lead..];
+                // It goes on after the math: a break that ends it stays.
                 let (segments, _) = segment_boxes_with(ctx, list, math_style, true);
                 let n = segments.len();
                 for (k, seg) in segments.into_iter().enumerate() {

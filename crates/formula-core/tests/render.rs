@@ -2044,6 +2044,10 @@ fn parbox() {
     // A break that ends math still breaks the paragraph after it.
     assert_eq!(lines(&at(r"\parbox[t]{100em}{$a\break$ b}")), 2);
     assert_eq!(lines(&at(r"\parbox[t]{100em}{$a\allowbreak$ b}")), 1);
+    // ... and so does one that starts it, after text.
+    assert_eq!(lines(&at(r"\parbox[t]{100em}{x $\break a$}")), 2);
+    assert_eq!(lines(&at(r"\parbox[t]{100em}{x $\allowbreak a$}")), 1);
+    assert_eq!(lines(&at(r"\parbox[t]{100em}{$\break a$}")), 1);
     // `\\\\` leaves an empty line, as in TeX.
     let height = |src: &str| {
         let b = at(src);
