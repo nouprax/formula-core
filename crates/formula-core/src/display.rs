@@ -206,11 +206,11 @@ mod path_data {
     use super::PathCmd;
     use serde::{Deserialize, Deserializer, Serializer};
 
-    pub fn serialize<S: Serializer>(commands: &[PathCmd], s: S) -> Result<S::Ok, S::Error> {
+    pub(super) fn serialize<S: Serializer>(commands: &[PathCmd], s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(&super::path_data(commands))
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<PathCmd>, D::Error> {
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<PathCmd>, D::Error> {
         let text = String::deserialize(d)?;
         super::parse_path_data(&text)
             .ok_or_else(|| serde::de::Error::custom(format!("invalid path data '{text}'")))

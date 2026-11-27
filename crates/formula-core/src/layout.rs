@@ -3415,7 +3415,7 @@ mod tests {
         }
 
         fn vertical_assembly(&self, ch: char) -> Option<GlyphAssembly> {
-            let part = |extender| crate::font::GlyphPart {
+            let part = |extender| GlyphPart {
                 glyph: self.0.glyph(ch).unwrap(),
                 full_advance: 1.0,
                 start_connector: 0.3,

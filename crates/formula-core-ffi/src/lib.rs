@@ -14,6 +14,7 @@ use formula_core::{
 
 /// Opaque handle to a laid-out formula. Keeps C copies of the strings of
 /// its tags and links, which accessors hand out.
+#[derive(Debug)]
 pub struct FcDisplayList {
     list: DisplayList,
     /// Per tag: text, reference, label.
@@ -255,6 +256,7 @@ pub struct FcLink {
 }
 
 /// Several draw lists: the segments of an in-line formula.
+#[derive(Debug)]
 pub struct FcSegments(Vec<(FcDisplayList, i32, f32, Option<FcDisplayList>)>);
 
 /// Reads the options.
@@ -788,6 +790,7 @@ pub unsafe extern "C" fn fc_display_list_link(
 }
 
 /// The formulas of a document, each laid out or failed.
+#[derive(Debug)]
 pub struct FcDocument(Vec<Result<FcDisplayList, (FcStatus, CString)>>);
 
 /// Renders `count` formulas in order, as a document: numbers continue from
@@ -929,6 +932,8 @@ mod tests {
 
     #[test]
     fn round_trip() {
+        // SAFETY: every pointer passed is a C string literal, NULL, or a handle
+        // this test got from the API and releases exactly once.
         unsafe {
             let mut dl = ptr::null_mut();
             let display = FcRenderOptions {
@@ -957,6 +962,8 @@ mod tests {
 
     #[test]
     fn item_colors() {
+        // SAFETY: every pointer passed is a C string literal, NULL, or a handle
+        // this test got from the API and releases exactly once.
         unsafe {
             let mut dl = ptr::null_mut();
             let st = fc_render_latex(c"a \\textcolor{blue}{b}".as_ptr(), ptr::null(), &mut dl);
@@ -981,6 +988,8 @@ mod tests {
 
     #[test]
     fn path_items() {
+        // SAFETY: every pointer passed is a C string literal, NULL, or a handle
+        // this test got from the API and releases exactly once.
         unsafe {
             let mut dl = ptr::null_mut();
             let st = fc_render_latex(c"\\cancel{x}".as_ptr(), ptr::null(), &mut dl);
@@ -1011,6 +1020,8 @@ mod tests {
 
     #[test]
     fn reports_parse_errors() {
+        // SAFETY: every pointer passed is a C string literal, NULL, or a handle
+        // this test got from the API and releases exactly once.
         unsafe {
             let mut dl = ptr::null_mut();
             let st = fc_render_latex(c"\\nope".as_ptr(), ptr::null(), &mut dl);
@@ -1023,6 +1034,8 @@ mod tests {
 
     #[test]
     fn segments_and_line_breaking() {
+        // SAFETY: every pointer passed is a C string literal, NULL, or a handle
+        // this test got from the API and releases exactly once.
         unsafe {
             let mut segs = ptr::null_mut();
             let st = fc_render_latex_segments(c"a+b=c".as_ptr(), ptr::null(), &mut segs);
@@ -1081,6 +1094,8 @@ mod tests {
 
     #[test]
     fn equation_numbers_and_references() {
+        // SAFETY: every pointer passed is a C string literal, NULL, or a handle
+        // this test got from the API and releases exactly once.
         unsafe {
             let label = FcLabel {
                 name: c"earlier".as_ptr(),
