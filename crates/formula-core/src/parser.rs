@@ -127,6 +127,7 @@ fn parse_inner(src: &str, operators: &Operators, size: f32, depth: u32) -> Resul
         closed_hsize: None,
         table: None,
         size,
+        align: Align::default(),
     };
     // Offsets in the source as given, not in its expansions.
     let items = p.parse_row(End::Input);
@@ -257,6 +258,8 @@ struct Parser {
     closed_hsize: Option<f32>,
     /// colortbl's colors in the alignment being parsed, if any.
     table: Option<TableColors>,
+    /// The alignment whose cells are being parsed, for mathtools.
+    align: Align,
 }
 
 /// colortbl's colors while an alignment is parsed (MathJax's
@@ -273,6 +276,69 @@ struct TableColors {
     /// at its start (which add nothing to it).
     cell_start: usize,
 }
+
+/// The alignment whose cells are being parsed, as mathtools' commands
+/// for its rows see it.
+#[derive(Debug, Clone, Copy)]
+struct Align {
+    /// TeX's `\jot` (in em), which mathtools' `spreadlines` sets: the
+    /// space `\openup` adds between the rows of amsmath's alignments.
+    jot: f32,
+    /// The nesting level of the cells being parsed, and whether they are
+    /// an equation array's (`align`, `aligned`, `gather`, ...: MathJax's
+    /// EqnArrayItem), where mathtools' row commands work.
+    cells: Option<(u32, bool)>,
+    /// The column of the current cell.
+    column: usize,
+    /// Space added above and below the current row (in em): mathtools'
+    /// `\MTFlushSpaceAbove` and friends.
+    gaps: (f32, f32),
+}
+
+impl Default for Align {
+    fn default() -> Self {
+        Align {
+            jot: JOT,
+            cells: None,
+            column: 0,
+            gaps: (0.0, 0.0),
+        }
+    }
+}
+
+/// MathJax's EqnArrayItem environments, in which mathtools' commands for
+/// alignment rows work.
+const EQN_ARRAYS: [&str; 19] = [
+    "align",
+    "align*",
+    "aligned",
+    "alignat",
+    "alignat*",
+    "alignedat",
+    "gather",
+    "gather*",
+    "gathered",
+    "lgathered",
+    "rgathered",
+    "split",
+    "eqnarray",
+    "eqnarray*",
+    "flalign",
+    "flalign*",
+    "xalignat",
+    "xalignat*",
+    "xxalignat",
+];
+
+/// MathJax's `shortvdotsadjustabove` and `shortvdotsadjustbelow`: the
+/// space `\MTFlushSpaceAbove` and `\MTFlushSpaceBelow` take off a row of
+/// `\vdotswithin`. (mathtools' 2.15\jot and \jot assume TeX's \vdots, a
+/// box 15pt high with 6pt of space at its top; \vdots is a glyph here, as
+/// in MathJax.)
+const SHORTVDOTS_ADJUST: f32 = 0.2;
+
+/// TeX's `\jot`, 3pt.
+const JOT: f32 = 0.3;
 
 /// Where `\over` and friends split a row, and the fraction they make.
 #[derive(Debug, Clone, Copy)]
@@ -1104,6 +1170,10 @@ impl Parser {
             self.eat_command(name);
             match *name {
                 "newtagform" | "renewtagform" | "usetagform" => self.tag_form_command(name, at)?,
+                "MoveEqLeft" | "Aboxed" | "ArrowBetweenLines" | "shortvdotswithin"
+                | "MTFlushSpaceAbove" | "MTFlushSpaceBelow" => {
+                    self.mt_row_command(name, at, items.is_empty())?;
+                }
                 "prescript" => {
                     // Its atoms in place: \mathop{}, the \mathopen with the
                     // scripts, the argument, as its macro expands.
@@ -1121,6 +1191,125 @@ impl Parser {
         let name = self.paired_at().expect("a paired delimiter");
         self.eat_command(&name);
         let source = self.paired_source(&name)?;
+        self.splice(at, &source)
+    }
+
+    /// mathtools' commands for the rows of an alignment, after their
+    /// names, at `at`, `first` if nothing is before them in their cell:
+    /// each is replaced by the source it stands for, as mathtools' macros
+    /// expand, after setting the row's spaces and checking it is in an
+    /// equation array's cell, as MathJax checks.
+    #[inline(never)]
+    fn mt_row_command(&mut self, name: &str, at: usize, first: bool) -> Result<(), Error> {
+        // In a cell of an equation array itself, not in a group in one.
+        let cells = self.align.cells.filter(|&(nest, _)| nest == self.nest);
+        let aligned = |p: &Self, cmd: &str| -> Result<(), Error> {
+            match p.align.cells {
+                Some((nest, true)) if nest == p.nest => Ok(()),
+                _ => Err(Error::parse(
+                    format!(r"\{cmd} can only be used in aligment environments"),
+                    at,
+                )),
+            }
+        };
+        // TeX's \lineskip in an alignment after \openup\jot: what
+        // \ArrowBetweenLines takes off above and below its row.
+        let lineskip = Interline::openup(self.align.jot).lineskip;
+        let source = match name {
+            // \kern#1em&\kern-#1em, `[2]` by default.
+            "MoveEqLeft" => {
+                let n = self
+                    .optional_arg()?
+                    .map_or_else(|| "2".to_string(), |(n, _)| n);
+                let n = n.trim();
+                let minus = n
+                    .strip_prefix('-')
+                    .map_or_else(|| format!("-{}", n.trim_start_matches('+')), str::to_string);
+                format!(r"\kern{n}em&\kern{minus}em")
+            }
+            // `\Aboxed{left & right}`: the boxed equation over both cells,
+            // `left` in the left one as wide as it is with \fboxsep and
+            // \fboxrule before it, the rest in the right one.
+            "Aboxed" => {
+                aligned(self, name)?;
+                let arg = self.raw_command_arg()?;
+                let (left, right) = split_at_tabs(&arg);
+                let mut boxed = String::new();
+                push_joined(&mut boxed, left);
+                push_joined(&mut boxed, right);
+                format!(
+                    r"\mathrlap{{\boxed{{{boxed}}}}}\kern3.4pt\phantom{{{left}{{}}}}&\phantom{{{{}}{right}}}\kern3.4pt"
+                )
+            }
+            // `\ArrowBetweenLines*[symbol]` (`\Updownarrow`), on a row of
+            // its own: the symbol and a \quad in the first column (after a
+            // \quad in the third, starred), not numbered, \lineskip
+            // closer to the rows around.
+            "ArrowBetweenLines" => {
+                aligned(self, name)?;
+                if self.align.column > 0 || !first {
+                    return Err(Error::parse(
+                        format!(r"\{name} must be on a row by itself"),
+                        at,
+                    ));
+                }
+                self.skip_ws();
+                let star = self.peek() == Some('*');
+                if star {
+                    self.bump();
+                }
+                let symbol = self
+                    .optional_arg()?
+                    .map_or_else(|| r"\Updownarrow".to_string(), |(s, _)| s);
+                self.align.gaps = (-lineskip, -lineskip);
+                let mut out = String::new();
+                if star {
+                    push_joined(&mut out, r"\notag&&\quad");
+                    push_joined(&mut out, &symbol);
+                } else {
+                    push_joined(&mut out, &symbol);
+                    push_joined(&mut out, r"\quad\notag");
+                }
+                out.push_str(r"\cr");
+                out
+            }
+            // `\shortvdotswithin*{symbol}`: \MTFlushSpaceAbove, then
+            // `&\vdotswithin{symbol}` (`\vdotswithin{symbol}&` starred),
+            // then \MTFlushSpaceBelow; outside a grid, MathJax's
+            // \vdotswithin alone.
+            "shortvdotswithin" => {
+                self.skip_ws();
+                let star = self.peek() == Some('*');
+                if star {
+                    self.bump();
+                }
+                let symbol = self.raw_command_arg()?;
+                match cells {
+                    None => format!(r"\vdotswithin{{{symbol}}}"),
+                    Some(_) if star => {
+                        format!(r"\MTFlushSpaceAbove\vdotswithin{{{symbol}}}&\MTFlushSpaceBelow")
+                    }
+                    Some(_) => {
+                        format!(r"\MTFlushSpaceAbove&\vdotswithin{{{symbol}}}\MTFlushSpaceBelow")
+                    }
+                }
+            }
+            // As MathJax: the space above the row less
+            // `shortvdotsadjustabove` (.2em), the row not numbered, as in
+            // mathtools.
+            "MTFlushSpaceAbove" => {
+                aligned(self, name)?;
+                self.align.gaps.0 = -SHORTVDOTS_ADJUST;
+                r"\notag".to_string()
+            }
+            // As MathJax: the end of the row, the space below it less
+            // `shortvdotsadjustbelow` (.2em).
+            _ => {
+                aligned(self, name)?;
+                self.align.gaps.1 = -SHORTVDOTS_ADJUST;
+                r"\cr".to_string()
+            }
+        };
         self.splice(at, &source)
     }
 
@@ -2898,6 +3087,9 @@ impl Parser {
     /// the cells (which may nest environments) are parsed: the arguments,
     /// the rows, then the environment made of them.
     fn parse_environment(&mut self) -> Result<Node, Error> {
+        if self.rest().trim_start().starts_with("{spreadlines}") {
+            return self.spreadlines();
+        }
         let mut env = self.begin_environment()?;
         let rows = self.parse_rows(
             RowsEnd::Env(&env.name),
@@ -2907,7 +3099,47 @@ impl Parser {
             env.colortbl,
         );
         self.untaggable = env.outer_untaggable.take();
-        self.end_environment(env, rows)
+        let node = self.end_environment(env, rows);
+        if self.align.jot == JOT {
+            node
+        } else {
+            node.map(|n| spread_lines(n, self.align.jot))
+        }
+    }
+
+    /// mathtools' `spreadlines` environment, `{spreadlines}{dimen}` after
+    /// `\begin`: its body with `\jot` that dimension, which amsmath's
+    /// alignments in it open their rows up by.
+    #[inline(never)]
+    fn spreadlines(&mut self) -> Result<Node, Error> {
+        self.parse_text_arg()?;
+        self.skip_ws();
+        let at = self.pos;
+        let spread = self.parse_raw_arg()?;
+        let jot = dimen(&spread, at)?;
+        let outer = std::mem::replace(&mut self.align.jot, jot);
+        let body = self.parse_row(End::Cell);
+        self.align.jot = outer;
+        let mut body = body?;
+        let at = self.pos;
+        if self.peek() == Some('&') {
+            return Err(Error::parse("'&' outside an environment", at));
+        }
+        if !self.eat_command("end") {
+            return Err(Error::parse(r"'\\' outside an environment", at));
+        }
+        let name = self.parse_text_arg()?;
+        if name != "spreadlines" {
+            return Err(Error::parse(
+                format!(r"\begin{{spreadlines}} ended by \end{{{name}}}"),
+                at,
+            ));
+        }
+        Ok(if body.len() == 1 {
+            body.remove(0)
+        } else {
+            Node::Row(body)
+        })
     }
 
     /// Reads an environment's name and arguments after `\begin`, and
@@ -3087,7 +3319,7 @@ impl Parser {
             };
             let body = match base {
                 "alignat" => Some(aligned(grid(&mut rows), 0.0)),
-                "eqnarray" => Some(eqnarray(grid(&mut rows))),
+                "eqnarray" => Some(eqnarray(grid(&mut rows), self.align.jot)),
                 _ if kind == EquationKind::Align => Some(aligned(grid(&mut rows), MIN_ALIGN_SEP)),
                 _ => None,
             };
@@ -3479,7 +3711,8 @@ impl Parser {
         colortbl: bool,
     ) -> Result<Rows, Error> {
         // A nested grid (in a shoved line) has rows of its own.
-        let outer = self.enter_rows(colortbl);
+        let eqn_array = matches!(end, RowsEnd::Env(name) if EQN_ARRAYS.contains(&name));
+        let outer = self.enter_rows(colortbl, eqn_array);
         let mut out = Box::<Rows>::default();
         // The grid is a level of nesting, and its cells one below it.
         self.depth += 1;
@@ -3491,11 +3724,19 @@ impl Parser {
     /// Starts the rows of a grid, with colortbl's commands if `colortbl`:
     /// the state of the grid around it.
     #[inline(never)]
-    fn enter_rows(&mut self, colortbl: bool) -> Box<OuterRows> {
+    fn enter_rows(&mut self, colortbl: bool, eqn_array: bool) -> Box<OuterRows> {
+        // Its cells are a row a level down.
+        let align = Align {
+            cells: Some((self.nest + 1, eqn_array)),
+            column: 0,
+            gaps: (0.0, 0.0),
+            ..self.align
+        };
         Box::new(OuterRows {
             multline_nest: self.multline_nest.take(),
             shove: self.shove.take(),
             table: std::mem::replace(&mut self.table, colortbl.then(TableColors::default)),
+            align: std::mem::replace(&mut self.align, align),
         })
     }
 
@@ -3516,10 +3757,12 @@ impl Parser {
             multline_nest,
             shove,
             table,
+            align,
         } = *outer;
         self.multline_nest = multline_nest;
         self.shove = shove;
         self.table = table;
+        self.align = align;
         let last_blank = result?;
         Ok(finish_rows(*out, last_blank))
     }
@@ -3583,6 +3826,20 @@ impl Parser {
             t.row = None;
         }
         out.shoves.push(self.shove.take());
+        // mathtools' space above and below the row: on the gaps after the
+        // row before it and after it (if it ends with `\\` or `\cr`).
+        let (above, below) = std::mem::take(&mut self.align.gaps);
+        let row = out.cells.len() - 1;
+        for (i, add) in [(row.checked_sub(1), above), (Some(row), below)] {
+            if let Some(i) = i.filter(|&i| i < out.extra_gaps.len() && add != 0.0) {
+                // An absolute gap does not follow the font size.
+                out.extra_gaps[i] += if out.absolute_gaps[i] {
+                    add * self.size
+                } else {
+                    add
+                };
+            }
+        }
         if per_row_tags {
             out.tags.push(std::mem::take(&mut self.tag));
             // The tag form in effect as the row ends is its own.
@@ -3596,6 +3853,7 @@ impl Parser {
     fn start_cell(&mut self, row: usize, column: usize) -> Result<usize, Error> {
         self.skip_ws();
         let cell_start = self.pos;
+        self.align.column = column;
         if let Some(t) = self.table.as_mut() {
             t.at = (row, column);
             t.cell_start = cell_start;
@@ -4265,6 +4523,11 @@ impl Parser {
             closed_hsize: None,
             table: None,
             size: self.size,
+            // Not in the alignment's cells, but with its \jot.
+            align: Align {
+                jot: self.align.jot,
+                ..Align::default()
+            },
         }
     }
 
@@ -4309,9 +4572,12 @@ impl Parser {
                 ..t.clone()
             }),
             size: self.size,
+            // The cell's place in its alignment.
+            align: self.align,
         };
         let result = sub.parse_row(End::Input);
         self.tag = sub.tag;
+        self.align.gaps = sub.align.gaps;
         if let (Some(t), Some(sub_t)) = (self.table.as_mut(), sub.table) {
             *t = TableColors {
                 cell_start: t.cell_start,
@@ -4624,6 +4890,7 @@ struct OuterRows {
     multline_nest: Option<u32>,
     shove: Option<ColumnAlign>,
     table: Option<TableColors>,
+    align: Align,
 }
 
 /// An environment being parsed: its name and arguments.
@@ -4777,7 +5044,7 @@ fn gathered(base: Array) -> Array {
 /// \hfil${#}$\hfil` & `\hskip2\arraycolsep$\displaystyle{#}$\hfil`, the
 /// middle column in text style, at \normalbaselines with \jot more after
 /// each `\\`.
-fn eqnarray(base: Array) -> Array {
+fn eqnarray(base: Array, jot: f32) -> Array {
     let n = base.rows.len();
     let rows = base
         .rows
@@ -4799,7 +5066,7 @@ fn eqnarray(base: Array) -> Array {
         .extra_gaps
         .iter()
         .enumerate()
-        .map(|(i, gap)| if i + 1 < n { gap + 0.3 } else { *gap })
+        .map(|(i, gap)| if i + 1 < n { gap + jot } else { *gap })
         .collect();
     Array {
         rows,
@@ -5540,6 +5807,52 @@ fn is_mt_command(name: &str) -> bool {
         )
 }
 
+/// `node`, an environment, with the rows of amsmath's alignments in it
+/// (not in its cells, which are environments of their own) opened up by
+/// `jot` rather than TeX's 3pt.
+fn spread_lines(mut node: Node, jot: f32) -> Node {
+    fn spread(node: &mut Node, jot: f32) {
+        match node {
+            Node::Array(a) if a.interline == Interline::OPENUP => {
+                a.interline = Interline::openup(jot);
+            }
+            Node::Equations(eq) => eq.body.iter_mut().for_each(|n| spread(n, jot)),
+            Node::Row(items) | Node::Delimited { body: items, .. } => {
+                items.iter_mut().for_each(|n| spread(n, jot));
+            }
+            Node::Atom { body, .. } | Node::VBox { body, .. } => spread(body, jot),
+            _ => {}
+        }
+    }
+    spread(&mut node, jot);
+    node
+}
+
+/// The parts of `text` before its first `&` and between it and the next
+/// (outside braces), as TeX's `\@Aboxed#1&#2&#3\ENDDNE` reads
+/// `text&&\ENDDNE`.
+fn split_at_tabs(text: &str) -> (&str, &str) {
+    let mut tabs = Vec::new();
+    let mut depth = 0usize;
+    let mut chars = text.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            '&' if depth == 0 => tabs.push(i),
+            _ => {}
+        }
+    }
+    match tabs[..] {
+        [] => (text, ""),
+        [a] => (&text[..a], &text[a + 1..]),
+        [a, b, ..] => (&text[..a], &text[a + 1..b]),
+    }
+}
+
 /// Appends `text` to `out` as tokens: a space between a control word ending
 /// `out` and a letter starting `text`, which would otherwise lengthen it.
 fn push_joined(out: &mut String, text: &str) {
@@ -5566,7 +5879,13 @@ fn ends_in_control_word(text: &str) -> bool {
 
 /// The mathtools commands [`Parser::mt_in_row`] handles, longer names
 /// before their prefixes.
-const MT_ROW_COMMANDS: [&str; 10] = [
+const MT_ROW_COMMANDS: [&str; 16] = [
+    "MoveEqLeft",
+    "Aboxed",
+    "ArrowBetweenLines",
+    "shortvdotswithin",
+    "MTFlushSpaceAbove",
+    "MTFlushSpaceBelow",
     "newtagform",
     "renewtagform",
     "usetagform",
@@ -8450,6 +8769,123 @@ mod tests {
         ));
         // \lparen and \rparen are delimiters.
         assert!(parse(r"\left\lparen x \right\rparen").is_ok());
+    }
+
+    #[test]
+    fn reads_mathtools_alignment_rows() {
+        let same = |a: &str, b: &str| assert_eq!(parse(a).unwrap(), parse(b).unwrap(), "{a}");
+        let err = |src: &str| match parse(src) {
+            Err(Error::Parse { message, .. }) => message,
+            other => panic!("{other:?}"),
+        };
+        // The array of an `aligned`, and of an `align*`'s equations.
+        let array = |src: &str| -> Array {
+            match parse(src).unwrap() {
+                Node::Row(mut items) if items.len() == 1 => match items.remove(0) {
+                    Node::Array(a) => *a,
+                    other => panic!("{other:?}"),
+                },
+                Node::Equations(eq) => match &eq.body[0] {
+                    Node::Array(a) => (**a).clone(),
+                    other => panic!("{other:?}"),
+                },
+                other => panic!("{other:?}"),
+            }
+        };
+        // \MoveEqLeft[n]: \kern n em & \kern -n em, 2 by default.
+        same(
+            r"\begin{aligned}\MoveEqLeft a+b\\&=c\end{aligned}",
+            r"\begin{aligned}\kern2em&\kern-2em a+b\\&=c\end{aligned}",
+        );
+        same(
+            r"\begin{aligned}\MoveEqLeft[-1.5] a\\&=c\end{aligned}",
+            r"\begin{aligned}\kern-1.5em&\kern1.5em a\\&=c\end{aligned}",
+        );
+        // \Aboxed{left & right}: the box over both cells, the left cell as
+        // wide as `left{}` with \fboxsep and \fboxrule.
+        same(
+            r"\begin{aligned}\Aboxed{f(x) &= y} \\ g &= z\end{aligned}",
+            r"\begin{aligned}\mathrlap{\boxed{f(x) = y}}\kern3.4pt\phantom{f(x) {}}&
+            \phantom{{}= y}\kern3.4pt \\ g &= z\end{aligned}",
+        );
+        // An & in braces is the argument's (as in TeX, not one in an
+        // environment alone); a third part is dropped.
+        same(
+            r"\begin{aligned}\Aboxed{{\begin{matrix}a&b\end{matrix}}&=c&d}\end{aligned}",
+            r"\begin{aligned}\mathrlap{\boxed{{\begin{matrix}a&b\end{matrix}}=c}}\kern3.4pt
+            \phantom{{\begin{matrix}a&b\end{matrix}}{}}&\phantom{{}=c}\kern3.4pt\end{aligned}",
+        );
+        assert_eq!(
+            err(r"\Aboxed{a&b}"),
+            r"\Aboxed can only be used in aligment environments"
+        );
+        // Only in an equation array's cell, not in a group in one.
+        assert_eq!(
+            err(r"\begin{matrix}\Aboxed{a&b}\end{matrix}"),
+            r"\Aboxed can only be used in aligment environments"
+        );
+        assert!(parse(r"\begin{aligned}{\Aboxed{a&b}}\end{aligned}").is_err());
+        // \ArrowBetweenLines[symbol]: a row of its own, \lineskip (1pt +
+        // \jot) closer to the rows around it, not numbered.
+        let arrow = array(r"\begin{align*}a&=b\\\ArrowBetweenLines c&=d\end{align*}");
+        let plain = array(r"\begin{align*}a&=b\\\Updownarrow\quad\cr c&=d\end{align*}");
+        assert_eq!(arrow.rows, plain.rows);
+        assert_eq!(arrow.extra_gaps, [-0.4, -0.4, 0.0]);
+        let tags = |src: &str| match parse(src).unwrap() {
+            Node::Equations(eq) => eq.tags.iter().map(|t| t.no_tag).collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            tags(r"\begin{align}a&=b\\\ArrowBetweenLines[\Downarrow] c&=d\end{align}"),
+            [false, true, false]
+        );
+        let starred = array(r"\begin{align*}a&=b\\\ArrowBetweenLines* c&=d\end{align*}");
+        let manual = array(r"\begin{align*}a&=b\\&&\quad\Updownarrow\cr c&=d\end{align*}");
+        assert_eq!(starred.rows, manual.rows);
+        assert_eq!(
+            err(r"\begin{align*}a&\ArrowBetweenLines\end{align*}"),
+            r"\ArrowBetweenLines must be on a row by itself"
+        );
+        assert_eq!(
+            err(r"\begin{align*}x\ArrowBetweenLines\end{align*}"),
+            r"\ArrowBetweenLines must be on a row by itself"
+        );
+        // \shortvdotswithin{symbol}: \MTFlushSpaceAbove &\vdotswithin{symbol}
+        // \MTFlushSpaceBelow, the row MathJax's .2em closer to those around.
+        let dots = array(r"\begin{align*}a&=b\\\shortvdotswithin{=}&=c\end{align*}");
+        let manual = array(r"\begin{align*}a&=b\\&\vdotswithin{=}\cr&=c\end{align*}");
+        assert_eq!(dots.rows, manual.rows);
+        assert_eq!(dots.extra_gaps, [-0.2, -0.2, 0.0]);
+        let starred = array(r"\begin{align*}a=&b\\\shortvdotswithin*{=}=&c\end{align*}");
+        let manual = array(r"\begin{align*}a=&b\\\vdotswithin{=}&\cr=&c\end{align*}");
+        assert_eq!(starred.rows, manual.rows);
+        // A gap given with \\ is kept, in its unit.
+        let given = array(r"\begin{align*}a&=b\\[2pt]\shortvdotswithin{=}&=c\end{align*}");
+        assert!((given.extra_gaps[0] - 0.0).abs() < 1e-6 && given.absolute_gaps[0]);
+        assert_eq!(
+            tags(r"\begin{align}a&=b\\\shortvdotswithin{=}&=c\end{align}"),
+            [false, true, false]
+        );
+        // Outside a grid it is \vdotswithin; in a matrix, an error.
+        same(r"\shortvdotswithin{=}", r"\vdotswithin{=}");
+        assert_eq!(
+            err(r"\begin{matrix}\shortvdotswithin{=}\end{matrix}"),
+            r"\MTFlushSpaceAbove can only be used in aligment environments"
+        );
+        // spreadlines{dimen}: \jot that dimension in the alignments in it.
+        let spread = |src: &str| array(src).interline;
+        assert_eq!(
+            spread(r"\begin{spreadlines}{2em}\begin{aligned}a\\b\end{aligned}\end{spreadlines}"),
+            Interline::openup(2.0)
+        );
+        assert_eq!(
+            spread(r"\begin{aligned}a\\b\end{aligned}"),
+            Interline::OPENUP
+        );
+        assert!(
+            parse(r"\begin{spreadlines}{1em}a\end{aligned}").is_err()
+                && parse(r"\begin{spreadlines}{1em}a&b\end{spreadlines}").is_err()
+        );
     }
 
     #[test]
