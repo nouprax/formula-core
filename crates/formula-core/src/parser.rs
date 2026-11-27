@@ -1024,7 +1024,7 @@ impl<'a> Parser<'a> {
         let name = self.paired_at().expect("a paired delimiter");
         self.eat_command(&name);
         let source = self.paired_source(&name)?;
-        items.extend(self.parse_expansion(&source, at)?);
+        items.extend(self.parse_expansion(&source, at, true)?);
         Ok(())
     }
 
@@ -1162,7 +1162,14 @@ impl<'a> Parser<'a> {
 
     /// [`Parser::parse_source`] for a macro's expansion, which may use
     /// macros in turn, but not without end.
-    fn parse_expansion(&self, source: &str, at: usize) -> Result<Vec<Node>, Error> {
+    /// In place (`in_place`), its `\tag`, `\label` and `\notag` are the
+    /// equation's, as a macro's are; else it is an argument's.
+    fn parse_expansion(
+        &mut self,
+        source: &str,
+        at: usize,
+        in_place: bool,
+    ) -> Result<Vec<Node>, Error> {
         // MathJax counts substitutions (10000); nesting is what overflows
         // the stack here, through text math above all.
         const MAX_DEPTH: usize = 16;
@@ -1176,7 +1183,11 @@ impl<'a> Parser<'a> {
             }
             defs.expanding += 1;
         }
-        let nodes = self.parse_source(source, at);
+        let nodes = if in_place {
+            self.parse_cell_source(source, at)
+        } else {
+            self.parse_source(source, at)
+        };
         self.operators.borrow_mut().expanding -= 1;
         nodes
     }
@@ -1187,7 +1198,7 @@ impl<'a> Parser<'a> {
     fn paired_group(&mut self, name: &str) -> Result<Node, Error> {
         let at = self.pos;
         let source = self.paired_source(name)?;
-        Ok(Node::Row(self.parse_expansion(&source, at)?))
+        Ok(Node::Row(self.parse_expansion(&source, at, false)?))
     }
 
     /// The name of the paired delimiter at the parser's position, if one.
@@ -1244,6 +1255,11 @@ impl<'a> Parser<'a> {
             let mut chars = text.chars().peekable();
             while let Some(c) = chars.next() {
                 match (c, chars.peek()) {
+                    // A control symbol (`\#`) is one token, not a `#`.
+                    ('\\', Some(_)) => {
+                        out.push(c);
+                        out.extend(chars.next());
+                    }
                     ('#', Some(d)) if d.is_ascii_digit() && *d != '0' => {
                         let k = d.to_digit(10).expect("a digit") as usize;
                         chars.next();
@@ -7851,6 +7867,26 @@ mod tests {
         // letter of the body.
         p(r"\DeclarePairedDelimiterX{\after}[1]{(}{)}{#1x}").unwrap();
         same(r"\after{\alpha}", r"\mathopen{(}\alpha x\mathclose{)}");
+        // `\#` is a character, not a parameter.
+        p(r"\DeclarePairedDelimiterX{\hashy}[1]{(}{)}{\#1+#1}").unwrap();
+        same(r"\hashy{x}", r"\mathopen{(}\#1+x\mathclose{)}");
+        // In place, the equation's \label, \tag and \notag in an argument
+        // are the equation's.
+        let eq = |src: &str| match parse_with(src, &defs).unwrap() {
+            Node::Equations(eq) => eq.tags[0].clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            eq(r"\begin{equation}\abs{x\label{inabs}}\end{equation}")
+                .label
+                .as_deref(),
+            Some("inabs")
+        );
+        assert!(eq(r"\begin{equation}\abs{x\notag}\end{equation}").no_tag);
+        assert_eq!(
+            eq(r"\begin{equation}\abs{x\tag{A}}\end{equation}").tag,
+            Some(("A".to_string(), false))
+        );
         // At most nine arguments, as in TeX.
         assert_eq!(
             err(r"\DeclarePairedDelimiterX{\many}[999999999999999999999999999999]{(}{)}{#1}"),
