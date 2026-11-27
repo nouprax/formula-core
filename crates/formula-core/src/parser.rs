@@ -8,9 +8,9 @@
 //! generated from MathJax (`symbol_table.rs`).
 
 use crate::ast::{
-    Array, AtomClass, ColumnAlign, Enclose, EquationKind, Equations, GenFrac, Interline, Length,
-    LengthUnit, Limits, LineStyle, Node, Notation, Operator, PairSpacing, Position, SideSet,
-    Strike, Style, TagSpec,
+    Array, AtomClass, ColumnAlign, Enclose, EquationKind, Equations, GenFrac, Interline, LapSide,
+    Length, LengthUnit, Limits, LineStyle, Node, Notation, Operator, PairSpacing, Position,
+    SideSet, Strike, Style, TagSpec,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -39,7 +39,7 @@ pub(crate) struct Definitions {
     colors: BTreeMap<String, Color>,
     /// extpfeil's `\Newextarrow` (MathJax's): each arrow's character and
     /// its spaces in mu before and after the labels.
-    arrows: BTreeMap<String, (char, u32, u32)>,
+    arrows: BTreeMap<String, (char, u16, u16)>,
 }
 
 /// [`Definitions`] shared by the formulas of a document.
@@ -276,6 +276,7 @@ impl<'a> Parser<'a> {
                     open: f.open,
                     close: f.close,
                     num_align: ColumnAlign::Center,
+                    den_align: ColumnAlign::Center,
                     size,
                     color: color.flatten(),
                 }))]
@@ -949,18 +950,301 @@ impl<'a> Parser<'a> {
 
     /// An extensible arrow `ch` with `\xrightarrow[under]{over}`'s
     /// arguments and amsmath's `\ext@arrow` spaces `kerns`.
-    fn ext_arrow(&mut self, ch: char, kerns: [f32; 4]) -> Result<Node, Error> {
+    fn ext_arrow(&mut self, ch: char, kerns: [u16; 4]) -> Result<Node, Error> {
+        self.mt_arrow(ch, kerns, kerns, None, (false, false))
+    }
+
+    /// [`Parser::ext_arrow`] as mathtools builds its arrows: the label
+    /// under spaced by `under_kerns`, the arrow at least as wide as
+    /// `natural`, and `\ ` before and after each label as `pad` says.
+    fn mt_arrow(
+        &mut self,
+        ch: char,
+        kerns: [u16; 4],
+        under_kerns: [u16; 4],
+        natural: Option<char>,
+        pad: (bool, bool),
+    ) -> Result<Node, Error> {
+        let at = self.pos;
         let under = match self.optional_arg()? {
-            Some((text, at)) => Some(Box::new(Node::Row(self.parse_source(&text, at)?))),
+            Some((text, at)) => Some(Node::Row(self.parse_source(&text, at)?)),
             None => None,
         };
         let over = self.parse_atom()?;
-        let over = (!matches!(&over, Node::Row(items) if items.is_empty())).then(|| Box::new(over));
+        let over = (!matches!(&over, Node::Row(items) if items.is_empty())).then_some(over);
+        // mathtools' `{\ #1}`: the label is never empty then.
+        let padded = |label: Option<Node>, parser: &Self| -> Result<Option<Box<Node>>, Error> {
+            if !pad.0 && !pad.1 {
+                return Ok(label.map(Box::new));
+            }
+            let space = || parser.parse_source(r"\ ", at);
+            let mut items = Vec::new();
+            if pad.0 {
+                items.extend(space()?);
+            }
+            items.extend(label);
+            if pad.1 {
+                items.extend(space()?);
+            }
+            Ok(Some(Box::new(Node::Row(items))))
+        };
+        let (over, under) = (padded(over, self)?, padded(under, self)?);
         Ok(Node::XArrow {
             ch,
             over,
             under,
             kerns,
+            under_kerns,
+            natural,
+        })
+    }
+
+    /// mathtools' commands (kept out of [`Parser::parse_command`] so that
+    /// its stack frame, paid at every level of nesting, stays small).
+    #[inline(never)]
+    fn mt_command(&mut self, name: &str) -> Result<Node, Error> {
+        match name {
+            // mathtools' \mathllap[style]{math} and friends: `{}\llap{$style
+            // math$}`, the cramped ones in the cramped style.
+            "mathllap" | "mathrlap" | "mathclap" | "crampedllap" | "crampedrlap"
+            | "crampedclap" => {
+                let level = self.mt_style_option()?;
+                let body = self.parse_atom()?;
+                let cramped = name.starts_with("cramped");
+                let body = if cramped {
+                    Node::Cramped {
+                        level,
+                        body: Box::new(body),
+                    }
+                } else {
+                    match level {
+                        Some(level) => Node::Row(vec![Node::StyleSwitch(level), body]),
+                        None => body,
+                    }
+                };
+                let side = match name.as_bytes()[name.len() - 4] {
+                    b'l' => LapSide::Left,
+                    b'r' => LapSide::Right,
+                    _ => LapSide::Center,
+                };
+                Ok(Node::Lap {
+                    side,
+                    body: Box::new(body),
+                })
+            }
+            // mathtools' text laps: \clap{text}, \textllap, \textrlap,
+            // \textclap.
+            "clap" | "textllap" | "textrlap" | "textclap" => {
+                let text = self.parse_raw_arg()?;
+                let text = self.text_math(text, None)?;
+                let side = match name {
+                    "textllap" => LapSide::Left,
+                    "textrlap" => LapSide::Right,
+                    _ => LapSide::Center,
+                };
+                Ok(Node::Lap {
+                    side,
+                    body: Box::new(Node::Text {
+                        text,
+                        variant: None,
+                    }),
+                })
+            }
+            // mathtools' \cramped[style]{math}: the math in the cramped style.
+            "cramped" => {
+                let level = self.mt_style_option()?;
+                Ok(Node::Cramped {
+                    level,
+                    body: Box::new(self.parse_atom()?),
+                })
+            }
+            // mathtools' \mathmbox{math} (\mbox{$math$} in the current
+            // style) and \mathmakebox[width][pos]{math} (\makebox's).
+            "mathmbox" => Ok(Node::Row(vec![self.parse_atom()?])),
+            "mathmakebox" => {
+                let width = match self.optional_arg()? {
+                    Some((w, at)) if !w.trim().is_empty() => Some(Length {
+                        em: dimen(&w, at)?,
+                        unit: length_unit(&w),
+                    }),
+                    Some(_) => None,
+                    None => return Ok(Node::Row(vec![self.parse_atom()?])),
+                };
+                let align = match self.optional_arg()?.map(|(p, _)| p) {
+                    Some(p) if p.trim() == "l" => ColumnAlign::Left,
+                    Some(p) if p.trim() == "r" => ColumnAlign::Right,
+                    _ => ColumnAlign::Center,
+                };
+                Ok(Node::Frame {
+                    body: Box::new(self.parse_atom()?),
+                    padding: Length::default(),
+                    rule: Length::default(),
+                    width,
+                    align,
+                    background: None,
+                    rule_color: None,
+                    rule_style: LineStyle::Solid,
+                })
+            }
+            // mathtools' colons: \vcentcolon (\mathrel{\mathop:}, centered
+            // on the axis), \ordinarycolon, and the relations made of them.
+            "vcentcolon" => {
+                let at = self.pos;
+                self.expand(r"\mathrel{\mathop:}", at)
+            }
+            "ordinarycolon" => Ok(Node::Symbol {
+                ch: ':',
+                class: AtomClass::Rel,
+            }),
+            name if mt_colon(name).is_some() => {
+                let at = self.pos;
+                let source = mt_colon(name).expect("a colon relation");
+                // The pieces are relations, with no space between them.
+                self.expand(&format!(r"\mathrel{{{source}}}"), at)
+            }
+            // mathtools' \bigtimes: a large × of a size by style, centered
+            // on the axis, taking limits in display style.
+            "bigtimes" => {
+                let at = self.pos;
+                let size = |size: &str| {
+                    format!(r"{{\vcenter{{{size}\textstyle\mkern-2mu\times\mkern-2mu}}}}")
+                };
+                let source = format!(
+                    r"\mathop{{\mathchoice{}{}{}{}}}",
+                    size(r"\huge"),
+                    size(r"\LARGE"),
+                    size(""),
+                    size(r"\footnotesize")
+                );
+                self.expand(&source, at)
+            }
+            // mathtools' \splitfrac and \splitdfrac: a fraction with no rule,
+            // its numerator to the left and its denominator to the right,
+            // a \quad apart, the denominator with a \mathstrut.
+            "splitfrac" | "splitdfrac" => {
+                let at = self.pos;
+                let num = self.raw_command_arg()?;
+                let den = self.raw_command_arg()?;
+                let text = if name == "splitfrac" {
+                    r"\textstyle "
+                } else {
+                    ""
+                };
+                let num = Node::Row(self.parse_source(&format!(r"{text}{num}\quad"), at)?);
+                let den =
+                    Node::Row(self.parse_source(&format!(r"{text}\quad\mathstrut {den}"), at)?);
+                Ok(Node::GenFrac(Box::new(GenFrac {
+                    num,
+                    den,
+                    thickness: Some(0.0),
+                    style: Some(if name == "splitfrac" {
+                        Style::Text
+                    } else {
+                        Style::Display
+                    }),
+                    open: None,
+                    close: None,
+                    num_align: ColumnAlign::Left,
+                    den_align: ColumnAlign::Right,
+                    size: None,
+                    color: None,
+                })))
+            }
+            // mathtools' \xmathstrut[down]{up}: a phantom ( taller by `up`
+            // and deeper by `down` (default `up`) times its height.
+            "xmathstrut" => {
+                let at = self.pos;
+                let down = self.optional_arg()?.map(|(d, _)| d);
+                let up = self.raw_command_arg()?;
+                let number = |n: &str| -> Result<f32, Error> {
+                    let n = n.trim();
+                    let digits = n.strip_prefix(['+', '-']).unwrap_or(n);
+                    let valid = !digits.is_empty()
+                        && digits != "."
+                        && digits.chars().filter(|c| *c == '.').count() <= 1
+                        && digits.chars().all(|c| c.is_ascii_digit() || c == '.');
+                    valid
+                        .then(|| n.parse().ok())
+                        .flatten()
+                        .ok_or_else(|| Error::parse(r"Argument to \xmathstrut is not a number", at))
+                };
+                let up = number(&up)?;
+                let down = match down {
+                    Some(d) => number(&d)?,
+                    None => up,
+                };
+                Ok(Node::XMathStrut { up, down })
+            }
+            // mathtools' \overbracket[thickness][height]{math} and
+            // \underbracket: an operator taking limits.
+            "overbracket" | "underbracket" => {
+                let mut length = |default: f32| -> Result<Length, Error> {
+                    Ok(match self.optional_arg()? {
+                        Some((d, at)) if !d.trim().is_empty() => Length {
+                            em: dimen(&d, at)?,
+                            unit: length_unit(&d),
+                        },
+                        _ => Length::font(default),
+                    })
+                };
+                // \braceld's height in cmex10 (its TFM), and .7 x-height.
+                let thickness = length(0.12)?;
+                let height = length(0.7 * 0.430_555)?;
+                let body = self.parse_atom()?;
+                Ok(Node::Operator {
+                    op: Operator::Body(Box::new(Node::Bracket {
+                        body: Box::new(body),
+                        over: name == "overbracket",
+                        thickness,
+                        height,
+                    })),
+                    limits: Limits::Always,
+                })
+            }
+            // mathtools' \nuparrow and \ndownarrow (\nrightarrow and
+            // \nleftarrow turned), as MathJax draws them: the arrow with a
+            // stroke across.
+            "nuparrow" | "ndownarrow" => {
+                let at = self.pos;
+                let (arrow, dy) = if name == "nuparrow" {
+                    (r"\uparrow", ".06em")
+                } else {
+                    (r"\downarrow", ".25em")
+                };
+                let source = format!(
+                    r"\mathrel{{\centerOver{{{arrow}}}{{\raise{dy}{{\enclose{{updiagonalstrike}}[data-thickness=.05em,data-padding=0]{{\Space{{.4em}}{{.2em}}{{0em}}}}}}}}}}"
+                );
+                self.expand(&source, at)
+            }
+            // mathtools' \refeq: \ref, without parentheses.
+            "refeq" => {
+                let at = self.pos;
+                let label = self.parse_raw_arg()?;
+                self.expand(&format!(r"\ref{{{label}}}"), at)
+            }
+            _ => unreachable!("not a mathtools command: {name}"),
+        }
+    }
+
+    /// mathtools' `[\displaystyle]` style option: the style, or `None`
+    /// (the current one) if none or another is given, as MathJax ignores it.
+    fn mt_style_option(&mut self) -> Result<Option<Style>, Error> {
+        Ok(self
+            .optional_arg()?
+            .and_then(|(text, _)| match style_command(text.trim()) {
+                Some((name, style)) if text.trim().len() == name.len() + 1 => Some(style),
+                _ => None,
+            }))
+    }
+
+    /// The single atom `source` expands to (a macro's body), in place of
+    /// the command.
+    fn expand(&self, source: &str, at: usize) -> Result<Node, Error> {
+        let mut nodes = self.parse_source(source, at)?;
+        Ok(if nodes.len() == 1 {
+            nodes.remove(0)
+        } else {
+            Node::Row(nodes)
         })
     }
 
@@ -988,7 +1272,7 @@ impl<'a> Parser<'a> {
                     .iter()
                     .all(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()))
             })
-            .and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?)));
+            .and_then(|(a, b)| Some((a.parse::<u16>().ok()?, b.parse::<u16>().ok()?)));
         let Some((before, after)) = spaces else {
             return Err(Error::parse(
                 r"Second argument to \Newextarrow must be two integers separated by a comma",
@@ -1283,8 +1567,7 @@ impl<'a> Parser<'a> {
         if let Some((ch, before, after)) = arrow {
             // MathJax's xArrow: the labels `before` and `after` mu from
             // their ends, and measured with them.
-            let (b, a) = (before as f32, after as f32);
-            return self.ext_arrow(ch, [b, a, b, a]);
+            return self.ext_arrow(ch, [before, after, before, after]);
         }
         let declared = self.operators.borrow().operators.get(name).cloned();
         if let Some((text, limits)) = declared {
@@ -1443,13 +1726,47 @@ impl<'a> Parser<'a> {
             // arrows: \ext@arrow with the package's spaces in mu (before
             // and after each label, then before and after it when the
             // arrow is measured).
-            "xrightarrow" => self.ext_arrow('→', [0.0, 3.0, 5.0, 9.0]),
-            "xleftarrow" => self.ext_arrow('←', [3.0, 0.0, 9.0, 5.0]),
-            "xtwoheadrightarrow" => self.ext_arrow('\u{21A0}', [0.0, 5.0, 40.0, 0.0]),
-            "xtwoheadleftarrow" => self.ext_arrow('\u{219E}', [5.0, 0.0, 0.0, 40.0]),
-            "xmapsto" => self.ext_arrow('\u{21A6}', [0.0, 5.0, 9.0, 9.0]),
-            "xlongequal" => self.ext_arrow('=', [5.0, 5.0, 9.0, 9.0]),
-            "xtofrom" => self.ext_arrow('\u{21C4}', [5.0, 5.0, 40.0, 0.0]),
+            "xrightarrow" => self.ext_arrow('→', ARROW_0359),
+            "xleftarrow" => self.ext_arrow('←', ARROW_3095),
+            "xtwoheadrightarrow" => self.ext_arrow('\u{21A0}', [0, 5, 40, 0]),
+            "xtwoheadleftarrow" => self.ext_arrow('\u{219E}', [5, 0, 0, 40]),
+            "xmapsto" => self.ext_arrow('\u{21A6}', [0, 5, 9, 9]),
+            "xlongequal" => self.ext_arrow('=', [5, 5, 9, 9]),
+            "xtofrom" => self.ext_arrow('\u{21C4}', [5, 5, 40, 0]),
+            // mathtools' arrows (\ext@arrow, with its spaces and labels).
+            "xleftrightarrow" => self.ext_arrow('↔', ARROW_3095),
+            "xLeftarrow" => self.mt_arrow('⇐', ARROW_0055, ARROW_0055, None, (true, false)),
+            "xRightarrow" => self.mt_arrow('⇒', ARROW_0055, ARROW_0055, None, (false, true)),
+            "xLeftrightarrow" => self.mt_arrow('⇔', ARROW_0055, ARROW_0055, None, (true, true)),
+            "xhookleftarrow" => self.ext_arrow('↩', ARROW_3095),
+            "xhookrightarrow" => self.ext_arrow('↪', ARROW_3095),
+            "xrightharpoondown" => self.ext_arrow('⇁', ARROW_0359),
+            "xrightharpoonup" => self.ext_arrow('⇀', ARROW_0359),
+            "xleftharpoondown" => self.ext_arrow('↽', ARROW_3095),
+            "xleftharpoonup" => self.ext_arrow('↼', ARROW_3095),
+            // Two arrows, each with one label (and the other's phantom):
+            // over the upper with its spaces, under the lower with its.
+            "xleftrightharpoons" => {
+                self.mt_arrow('⇋', ARROW_3095, ARROW_0359, None, (false, false))
+            }
+            "xrightleftharpoons" => {
+                self.mt_arrow('⇌', ARROW_0359, ARROW_3095, None, (false, false))
+            }
+            // As wide as \longrightarrow at least (its fill's natural width).
+            "xlongrightarrow" => {
+                self.mt_arrow('→', ARROW_0359, ARROW_0359, Some('⟶'), (false, false))
+            }
+            "xlongleftarrow" => {
+                self.mt_arrow('←', ARROW_3095, ARROW_3095, Some('⟵'), (false, false))
+            }
+            "xLongrightarrow" => {
+                self.mt_arrow('⇒', ARROW_0359, ARROW_0359, Some('⟹'), (false, true))
+            }
+            "xLongleftarrow" => {
+                self.mt_arrow('⇐', ARROW_3095, ARROW_3095, Some('⟸'), (true, false))
+            }
+            // mathtools' commands.
+            name if is_mt_command(name) => self.mt_command(name),
             // centernot.sty: \not centered on the argument, a relation
             // (\mathrel); MathJax's slash is U+29F8 (its \not's).
             "centernot" => {
@@ -1516,6 +1833,7 @@ impl<'a> Parser<'a> {
                         open: None,
                         close: None,
                         num_align,
+                        den_align: ColumnAlign::Center,
                         size: None,
                         color: None,
                     })),
@@ -1880,7 +2198,11 @@ impl<'a> Parser<'a> {
                 })
             }
             "llap" | "rlap" => Ok(Node::Lap {
-                left: name == "llap",
+                side: if name == "llap" {
+                    LapSide::Left
+                } else {
+                    LapSide::Right
+                },
                 body: Box::new(self.parse_atom()?),
             }),
             "matrix" | "pmatrix" | "cases" | "eqalign" | "displaylines" | "eqalignno"
@@ -1936,6 +2258,7 @@ impl<'a> Parser<'a> {
                     open: binom.then_some('('),
                     close: binom.then_some(')'),
                     num_align: ColumnAlign::Center,
+                    den_align: ColumnAlign::Center,
                     size: None,
                     color: None,
                 })))
@@ -3167,6 +3490,7 @@ impl<'a> Parser<'a> {
             open,
             close,
             num_align: ColumnAlign::Center,
+            den_align: ColumnAlign::Center,
             size: None,
             color: None,
         })))
@@ -4115,6 +4439,70 @@ impl Preamble {
         pads
     }
 }
+
+/// Whether `name` is one of the mathtools commands of
+/// [`Parser::mt_command`].
+fn is_mt_command(name: &str) -> bool {
+    mt_colon(name).is_some()
+        || matches!(
+            name,
+            "mathllap"
+                | "mathrlap"
+                | "mathclap"
+                | "crampedllap"
+                | "crampedrlap"
+                | "crampedclap"
+                | "clap"
+                | "textllap"
+                | "textrlap"
+                | "textclap"
+                | "cramped"
+                | "mathmbox"
+                | "mathmakebox"
+                | "vcentcolon"
+                | "ordinarycolon"
+                | "bigtimes"
+                | "splitfrac"
+                | "splitdfrac"
+                | "xmathstrut"
+                | "overbracket"
+                | "underbracket"
+                | "nuparrow"
+                | "ndownarrow"
+                | "refeq"
+        )
+}
+
+/// mathtools' colon relations (its default, not `legacycolonsymbols`):
+/// the source of each, pieces of relations with negative kerns between.
+fn mt_colon(name: &str) -> Option<&'static str> {
+    const DBL: &str = r"\vcentcolon\mathrel{\mkern-.9mu}\vcentcolon";
+    Some(match name {
+        "dblcolon" => DBL,
+        "coloneqq" | "coloneq" => r"\vcentcolon\mathrel{\mkern-1.2mu}=",
+        "Coloneqq" | "Coloneq" => r"\dblcolon\mathrel{\mkern-1.2mu}=",
+        "eqqcolon" | "eqcolon" => r"=\mathrel{\mkern-1.2mu}\vcentcolon",
+        "Eqqcolon" | "Eqcolon" => r"=\mathrel{\mkern-1.2mu}\dblcolon",
+        "colonapprox" => r"\vcentcolon\mathrel{\mkern-1.2mu}\approx",
+        "Colonapprox" => r"\dblcolon\mathrel{\mkern-1.2mu}\approx",
+        "colonsim" => r"\vcentcolon\mathrel{\mkern-1.2mu}\sim",
+        "Colonsim" => r"\dblcolon\mathrel{\mkern-1.2mu}\sim",
+        "approxcolon" => r"\approx\mathrel{\mkern-1.2mu}\vcentcolon",
+        "Approxcolon" => r"\approx\mathrel{\mkern-1.2mu}\dblcolon",
+        "simcolon" => r"\sim\mathrel{\mkern-1.2mu}\vcentcolon",
+        "Simcolon" => r"\sim\mathrel{\mkern-1.2mu}\dblcolon",
+        "colondash" => r"\vcentcolon\mathrel{\mkern-1.2mu}\mathrel{-}",
+        "Colondash" => r"\dblcolon\mathrel{\mkern-1.2mu}\mathrel{-}",
+        "dashcolon" => r"\mathrel{-}\mathrel{\mkern-1.2mu}\vcentcolon",
+        "Dashcolon" => r"\mathrel{-}\mathrel{\mkern-1.2mu}\dblcolon",
+        _ => return None,
+    })
+}
+
+/// amsmath's `\ext@arrow` spaces of its own and mathtools' arrows.
+const ARROW_0359: [u16; 4] = [0, 3, 5, 9];
+const ARROW_3095: [u16; 4] = [3, 0, 9, 5];
+const ARROW_0055: [u16; 4] = [0, 0, 5, 5];
 
 /// The class MathJax's `\centerOver` takes: its base's, that of the first
 /// atom in the base's braces, else Ord.
@@ -6117,7 +6505,13 @@ mod tests {
             &row(r"\raise.5em{x}")[0],
             Node::Shift { dy, .. } if dy.em == 0.5 && dy.unit != LengthUnit::Absolute
         ));
-        assert!(matches!(&row(r"\llap{x}")[0], Node::Lap { left: true, .. }));
+        assert!(matches!(
+            &row(r"\llap{x}")[0],
+            Node::Lap {
+                side: LapSide::Left,
+                ..
+            }
+        ));
         assert!(matches!(
             &row(r"\mathchoice{a}{b}{c}{d}")[0],
             Node::Choice(_)
@@ -6260,7 +6654,7 @@ mod tests {
         let Node::XArrow { ch, kerns, .. } = &row(r"\xtwoheadrightarrow{f}")[0] else {
             panic!()
         };
-        assert_eq!((*ch, *kerns), ('\u{21A0}', [0.0, 5.0, 40.0, 0.0]));
+        assert_eq!((*ch, *kerns), ('\u{21A0}', [0, 5, 40, 0]));
         let Node::XArrow { ch, under, .. } = &row(r"\xlongequal[a]{}")[0] else {
             panic!()
         };
@@ -6277,7 +6671,7 @@ mod tests {
         else {
             panic!()
         };
-        assert_eq!((*ch, *kerns), ('\u{21CC}', [10.0, 15.0, 10.0, 15.0]));
+        assert_eq!((*ch, *kerns), ('\u{21CC}', [10, 15, 10, 15]));
         assert!(matches!(
             &row(r"\Newextarrow\xbar{1,2}{8652}\xbar{a}")[0],
             Node::XArrow { ch: '\u{21CC}', .. }
@@ -6353,5 +6747,118 @@ mod tests {
         // In text too.
         assert_eq!(text_parts("a\\\nb"), [TextPart::Text("a b".into())]);
         assert_eq!(text_parts("a\\\r\nb"), [TextPart::Text("a b".into())]);
+    }
+
+    #[test]
+    fn reads_mathtools_arrows() {
+        let arrow = |src: &str| match &row(src)[0] {
+            Node::XArrow {
+                ch,
+                kerns,
+                under_kerns,
+                natural,
+                over,
+                ..
+            } => (*ch, *kerns, *under_kerns, *natural, over.clone()),
+            other => panic!("{other:?}"),
+        };
+        // mathtools.dtx's \ext@arrow digits.
+        assert_eq!(arrow(r"\xleftrightarrow{a}").1, [3, 0, 9, 5]);
+        assert_eq!(arrow(r"\xhookrightarrow{a}").1, [3, 0, 9, 5]);
+        assert_eq!(arrow(r"\xrightharpoonup{a}").1, [0, 3, 5, 9]);
+        // The pairs space each label as its own arrow does.
+        let (ch, over, under, ..) = arrow(r"\xrightleftharpoons{a}");
+        assert_eq!((ch, over, under), ('⇌', [0, 3, 5, 9], [3, 0, 9, 5]));
+        // Long arrows are at least \longrightarrow wide.
+        assert_eq!(arrow(r"\xlongrightarrow{a}").3, Some('⟶'));
+        // \xRightarrow's label is `#2\ `: never empty.
+        let (ch, kerns, _, _, over) = arrow(r"\xRightarrow{}");
+        assert_eq!((ch, kerns), ('⇒', [0, 0, 5, 5]));
+        assert_eq!(over.map(|o| *o), Some(Node::Row(row(r"\ "))));
+    }
+
+    #[test]
+    fn reads_mathtools_boxes_and_colons() {
+        // \mathllap[style]{math}: a lap, in that style if one is named.
+        assert_eq!(
+            row(r"\mathclap[\scriptstyle]{x}"),
+            [Node::Lap {
+                side: LapSide::Center,
+                body: Box::new(Node::Row(vec![
+                    Node::StyleSwitch(Style::Script),
+                    sym('\u{1D465}', AtomClass::Ord)
+                ])),
+            }]
+        );
+        // MathJax ignores another option.
+        assert_eq!(row(r"\mathrlap[foo]{x}"), row(r"\rlap{x}"));
+        assert!(matches!(
+            &row(r"\crampedllap{x}")[0],
+            Node::Lap { side: LapSide::Left, body } if matches!(**body, Node::Cramped { level: None, .. })
+        ));
+        assert!(matches!(
+            &row(r"\cramped[\displaystyle]{x}")[0],
+            Node::Cramped {
+                level: Some(Style::Display),
+                ..
+            }
+        ));
+        // mathtools' colon relations, as its macros expand (a relation
+        // atom of relations).
+        assert_eq!(
+            row(r"\coloneqq"),
+            row(r"\mathrel{\mathrel{\mathop:}\mathrel{\mkern-1.2mu}=}")
+        );
+        assert_eq!(row(r"\coloneq"), row(r"\coloneqq"));
+        assert_eq!(row(r"\ordinarycolon"), [sym(':', AtomClass::Rel)]);
+        // \splitfrac: no rule, the numerator left, the denominator right.
+        let Node::GenFrac(g) = &row(r"\splitfrac{a}{b}")[0] else {
+            panic!()
+        };
+        assert_eq!(
+            (g.thickness, g.num_align, g.den_align, g.style),
+            (
+                Some(0.0),
+                ColumnAlign::Left,
+                ColumnAlign::Right,
+                Some(Style::Text)
+            )
+        );
+        // \xmathstrut[down]{up}: down defaults to up; numbers only.
+        assert_eq!(
+            row(r"\xmathstrut{.5}"),
+            [Node::XMathStrut { up: 0.5, down: 0.5 }]
+        );
+        assert_eq!(
+            row(r"\xmathstrut[-.2]{1}"),
+            [Node::XMathStrut {
+                up: 1.0,
+                down: -0.2
+            }]
+        );
+        assert!(matches!(
+            parse(r"\xmathstrut{x}"),
+            Err(Error::Parse { message, .. }) if message == r"Argument to \xmathstrut is not a number"
+        ));
+        // \overbracket: an operator with limits, the bracket's sizes
+        // defaulting to \braceld's height and .7 x-height.
+        let Node::Operator {
+            op: Operator::Body(b),
+            limits: Limits::Always,
+        } = &row(r"\overbracket{x}")[0]
+        else {
+            panic!()
+        };
+        assert!(
+            matches!(**b, Node::Bracket { over: true, thickness, .. } if thickness == Length::font(0.12))
+        );
+        assert!(matches!(
+            &row(r"\underbracket[2pt][1em]{x}")[0],
+            Node::Operator { op: Operator::Body(b), .. }
+                if matches!(**b, Node::Bracket { over: false, thickness, height, .. }
+                    if thickness == Length::absolute(0.2) && height.em == 1.0)
+        ));
+        // \lparen and \rparen are delimiters.
+        assert!(parse(r"\left\lparen x \right\rparen").is_ok());
     }
 }

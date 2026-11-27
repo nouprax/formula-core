@@ -2,8 +2,8 @@
 //! `MATH` constants. Produces a [`DisplayList`].
 
 use crate::ast::{
-    Array, AtomClass, ColumnAlign, Enclose, EquationKind, GenFrac, Interline, Length, LengthUnit,
-    Limits, LineStyle, Node, Notation, Operator, Position, Strike, Style,
+    Array, AtomClass, ColumnAlign, Enclose, EquationKind, GenFrac, Interline, LapSide, Length,
+    LengthUnit, Limits, LineStyle, Node, Notation, Operator, Position, Strike, Style,
 };
 use std::collections::BTreeMap;
 
@@ -12,6 +12,19 @@ use crate::font::{Corner, GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants,
 use crate::parser::TextPart;
 use crate::shapes;
 use crate::variants::Variant;
+
+/// Where something `slack` narrower than its space starts, aligned `align`.
+fn align_in(align: ColumnAlign, slack: f32) -> f32 {
+    match align {
+        ColumnAlign::Left => 0.0,
+        ColumnAlign::Center => slack / 2.0,
+        ColumnAlign::Right => slack,
+    }
+}
+
+/// The x-height of cmsy10 (`\fontdimen5\textfont2`, from its TFM), in em,
+/// which mathtools spaces its brackets by.
+const CMSY_XHEIGHT: f32 = 0.430_555;
 
 /// 1pt in em (of a 10pt font, as TeX's are designed).
 const PT: f32 = 0.1;
@@ -519,9 +532,15 @@ impl<'a> Ctx<'a> {
                     self.scripts(base, sup.as_deref(), sub.as_deref(), style)
                 }
             }
-            Node::Frac { num, den } => {
-                self.frac(num, den, style, style, None, true, ColumnAlign::Center)
-            }
+            Node::Frac { num, den } => self.frac(
+                num,
+                den,
+                style,
+                style,
+                None,
+                true,
+                (ColumnAlign::Center, ColumnAlign::Center),
+            ),
             Node::GenFrac(g) => self.genfrac(g, style),
             Node::Sqrt(body) => self.sqrt(body, None, style),
             Node::Root { degree, radicand } => self.sqrt(radicand, Some(degree), style),
@@ -572,7 +591,15 @@ impl<'a> Ctx<'a> {
                 over,
                 under,
                 kerns,
-            } => self.xarrow(*ch, over.as_deref(), under.as_deref(), *kerns, style),
+                under_kerns,
+                natural,
+            } => self.xarrow(
+                (*ch, natural.unwrap_or(*ch)),
+                over.as_deref(),
+                under.as_deref(),
+                (*kerns, *under_kerns),
+                style,
+            ),
             Node::Choice(choices) => self.node(chosen(choices, style), style),
             Node::Kern(length) => LBox {
                 width: self.length(*length, style),
@@ -590,16 +617,40 @@ impl<'a> Ctx<'a> {
                 out.append(b, dx, -dy);
                 out
             }
-            Node::Lap { left, body } => {
+            Node::Lap { side, body } => {
                 let b = self.node(body, style);
                 let mut out = LBox {
                     ascent: b.ascent,
                     descent: b.descent,
                     ..LBox::default()
                 };
-                let x = if *left { -b.width } else { 0.0 };
+                let x = match side {
+                    LapSide::Left => -b.width,
+                    LapSide::Right => 0.0,
+                    LapSide::Center => -b.width / 2.0,
+                };
                 out.append(b, x, 0.0);
                 out
+            }
+            Node::Bracket {
+                body,
+                over,
+                thickness,
+                height,
+            } => self.bracket(body, *over, (*thickness, *height), style),
+            Node::XMathStrut { up, down } => {
+                // A phantom `(` of the style, taller and deeper.
+                let paren = self.glyph('(', style);
+                let total = paren.ascent + paren.descent;
+                LBox {
+                    ascent: paren.ascent + up * total,
+                    descent: paren.descent + down * total,
+                    ..LBox::default()
+                }
+            }
+            Node::Cramped { level, body } => {
+                let inner = level.map_or(style, |l| style.with_level(l)).cramp();
+                self.node(body, inner)
             }
             Node::Frame {
                 body,
@@ -631,22 +682,7 @@ impl<'a> Ctx<'a> {
                 }
             }
             Node::Enclose(e) => self.enclose(e, style),
-            Node::CenterOver { base, over, .. } => {
-                // MathJax's \centerOver: the base, then `over` in a box of
-                // no width, centered on the base.
-                let b = self.node(base, style);
-                let o = self.node(over, style);
-                let mut out = LBox {
-                    width: b.width,
-                    ascent: b.ascent.max(o.ascent),
-                    descent: b.descent.max(o.descent),
-                    ..LBox::default()
-                };
-                let x = (b.width - o.width) / 2.0;
-                out.append(b, 0.0, 0.0);
-                out.append(o, x, 0.0);
-                out
-            }
+            Node::CenterOver { base, over, .. } => self.center_over(base, over, style),
             Node::ColorSwitch(_) => LBox::default(),
             Node::Colored { color, body } => {
                 let inner = Ms {
@@ -1028,7 +1064,7 @@ impl<'a> Ctx<'a> {
         outer: Ms,
         thickness: Option<f32>,
         pad: bool,
-        num_align: ColumnAlign,
+        (num_align, den_align): (ColumnAlign, ColumnAlign),
     ) -> LBox {
         let c = self.c;
         let s = self.scale(style);
@@ -1082,7 +1118,7 @@ impl<'a> Ctx<'a> {
                     ColumnAlign::Center => num_slack / 2.0,
                     ColumnAlign::Right => num_slack,
                 };
-            let dx = pad + (inner - d.width) / 2.0;
+            let dx = pad + align_in(den_align, inner - d.width);
             out.append(n, nx, -up);
             out.append(d, dx, down);
             return out;
@@ -1150,7 +1186,7 @@ impl<'a> Ctx<'a> {
                 ColumnAlign::Center => num_slack / 2.0,
                 ColumnAlign::Right => num_slack,
             };
-        let dx = pad + (inner - d.width) / 2.0;
+        let dx = pad + align_in(den_align, inner - d.width);
         out.append(n, nx, -num_shift);
         out.append(d, dx, den_shift);
         out
@@ -1174,7 +1210,7 @@ impl<'a> Ctx<'a> {
             outer,
             g.thickness,
             !delimited,
-            g.num_align,
+            (g.num_align, g.den_align),
         );
         if !delimited {
             return core;
@@ -1480,10 +1516,10 @@ impl<'a> Ctx<'a> {
     /// `kerns[1]` mu around them.
     fn xarrow(
         &self,
-        ch: char,
+        (ch, natural_ch): (char, char),
         over: Option<&Node>,
         under: Option<&Node>,
-        kerns: [f32; 4],
+        (kerns, under_kerns): ([u16; 4], [u16; 4]),
         style: Ms,
     ) -> LBox {
         let s = self.scale(style);
@@ -1494,13 +1530,15 @@ impl<'a> Ctx<'a> {
             color: style.color,
         };
         let ls = self.scale(label_style);
-        let measure = |n: Option<&Node>| {
+        let measure = |n: Option<&Node>, k: [u16; 4]| {
             n.map_or(0.0, |n| {
-                self.node(n, label_style).width + (kerns[2] + kerns[3]) / 18.0 * ls
+                self.node(n, label_style).width + (f32::from(k[2]) + f32::from(k[3])) / 18.0 * ls
             })
         };
-        let natural = self.font.glyph(ch).map_or(0.0, |m| m.advance * s);
-        let width = natural.max(measure(over)).max(measure(under));
+        let natural = self.font.glyph(natural_ch).map_or(0.0, |m| m.advance * s);
+        let width = natural
+            .max(measure(over, kerns))
+            .max(measure(under, under_kerns));
         let arrow = self.stretch_horizontal(ch, width, s).b;
         let mut op = LBox {
             width,
@@ -1510,14 +1548,17 @@ impl<'a> Ctx<'a> {
         };
         let x = (width - arrow.width) / 2.0;
         op.append(arrow, x, 0.0);
-        let padded = |n: &Node| {
+        let padded = |n: &Node, k: [u16; 4]| {
             Node::Row(vec![
-                Node::Space(kerns[0] / 18.0),
+                Node::Space(f32::from(k[0]) / 18.0),
                 n.clone(),
-                Node::Space(kerns[1] / 18.0),
+                Node::Space(f32::from(k[1]) / 18.0),
             ])
         };
-        let (over, under) = (over.map(padded), under.map(padded));
+        let (over, under) = (
+            over.map(|n| padded(n, kerns)),
+            under.map(|n| padded(n, under_kerns)),
+        );
         self.limits_box(op, over.as_ref(), under.as_ref(), style)
     }
 
@@ -1589,6 +1630,80 @@ impl<'a> Ctx<'a> {
             ColumnAlign::Right => slack,
         };
         out.append(inner, r + p + dx, 0.0);
+        out
+    }
+
+    /// mathtools' `\overbracket` and `\underbracket`.
+    fn bracket(
+        &self,
+        body: &Node,
+        over: bool,
+        (thickness, height): (Length, Length),
+        style: Ms,
+    ) -> LBox {
+        // mathtools: the body in display style, .2 x-height
+        // (cmsy10's) from the bracket.
+        let b = self.node(body, style.with_level(Style::Display));
+        let (t, h) = (self.length(thickness, style), self.length(height, style));
+        let gap = 0.2 * CMSY_XHEIGHT * style.size;
+        let w = b.width;
+        let mut out = LBox {
+            width: w,
+            ascent: b.ascent,
+            descent: b.descent,
+            ..LBox::default()
+        };
+        // The line, and the ends t wide reaching h past it.
+        let (line_y, end_y, end_h) = if over {
+            let top = b.ascent + gap + h + t;
+            out.ascent = top;
+            (-top, -top, t + h)
+        } else {
+            let bottom = b.descent + gap + h + t;
+            out.descent = bottom;
+            (bottom - t, bottom - t - h, t + h)
+        };
+        out.append(b, 0.0, 0.0);
+        if w > 0.0 {
+            let top = line_y.min(end_y);
+            out.ink = (out.ink.0.min(0.0), out.ink.1.max(w));
+            out.ink_v = (
+                out.ink_v.0.min(top),
+                out.ink_v.1.max((line_y + t).max(end_y + end_h)),
+            );
+            for (x, y, width, height) in [
+                (0.0, line_y, w, t),
+                (0.0, end_y, t.min(w), end_h),
+                ((w - t).max(0.0), end_y, t.min(w), end_h),
+            ] {
+                out.items.push(Item::Rule(Rule {
+                    x,
+                    y,
+                    width,
+                    height,
+                    color: None,
+                }));
+            }
+        }
+        out
+    }
+
+    /// MathJax's `\centerOver`: the base, then `over` in a box of no
+    /// width, centered on the base.
+    fn center_over(&self, base: &Node, over: &Node, style: Ms) -> LBox {
+        // MathJax's \centerOver: the base, then `over` in a box of
+        // no width, centered on the base.
+        let b = self.node(base, style);
+        let o = self.node(over, style);
+        let mut out = LBox {
+            width: b.width,
+            ascent: b.ascent.max(o.ascent),
+            descent: b.descent.max(o.descent),
+            ..LBox::default()
+        };
+        let x = (b.width - o.width) / 2.0;
+        out.append(b, 0.0, 0.0);
+        out.append(o, x, 0.0);
         out
     }
 

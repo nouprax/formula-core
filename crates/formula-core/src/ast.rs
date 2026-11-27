@@ -317,6 +317,8 @@ pub struct GenFrac {
     pub close: Option<char>,
     /// Where a numerator narrower than the fraction goes (`\cfrac[l]`).
     pub num_align: ColumnAlign,
+    /// Where a narrower denominator goes (mathtools' `\splitfrac`).
+    pub den_align: ColumnAlign,
     /// The font size of the fraction and its denominator, if a size set in
     /// the numerator before `\over` reaches past it; the numerator starts
     /// at the size around the fraction.
@@ -499,13 +501,20 @@ pub enum Node {
         body: Box<Node>,
     },
     /// `\xrightarrow[under]{over}` (amsmath's `\ext@arrow`): `ch` stretched
-    /// under and over script-style labels, which get `kerns` mu before and
-    /// after them (left over, right over, left measure, right measure).
+    /// under and over script-style labels, which get `kerns` mu (whole, as
+    /// `\ext@arrow`'s digits) before and
+    /// after them (left over, right over, left measure, right measure);
+    /// the label under gets `under_kerns` (the same but for mathtools'
+    /// harpoon pairs, whose two arrows space their labels differently).
+    /// The arrow is at least as wide as `natural` (default `ch`), mathtools'
+    /// long arrows being as wide as `\longrightarrow`.
     XArrow {
         ch: char,
         over: Option<Box<Node>>,
         under: Option<Box<Node>>,
-        kerns: [f32; 4],
+        kerns: [u16; 4],
+        under_kerns: [u16; 4],
+        natural: Option<char>,
     },
     /// `\mathchoice`: one of four bodies by style (display, text, script,
     /// scriptscript).
@@ -517,9 +526,16 @@ pub enum Node {
         dy: Length,
         body: Box<Node>,
     },
-    /// `\llap` / `\rlap`: `body` with no width, sticking out left or right.
+    /// `\llap`, `\rlap`, mathtools' `\clap` and friends: `body` with no
+    /// width, sticking out left, right, or both ways.
     Lap {
-        left: bool,
+        side: LapSide,
+        body: Box<Node>,
+    },
+    /// mathtools' `\cramped`: `body` in `level` (the current style if
+    /// `None`), cramped. An Ord atom.
+    Cramped {
+        level: Option<Style>,
         body: Box<Node>,
     },
     /// `\fbox`, `\boxed`, `\framebox`, `\makebox`: `body` padded by `padding`
@@ -574,6 +590,22 @@ pub enum Node {
     },
     /// MathJax's `\enclose` (MathML's `menclose`).
     Enclose(Box<Enclose>),
+    /// mathtools' `\overbracket` (`over`) and `\underbracket`: `body` in
+    /// display style with a square bracket over or under it, its line
+    /// `thickness` thick and its ends `height` long, `gap` away.
+    Bracket {
+        body: Box<Node>,
+        over: bool,
+        thickness: Length,
+        height: Length,
+    },
+    /// mathtools' `\xmathstrut[down]{up}`: a phantom `(` of the style,
+    /// its height and depth increased by `up` and `down` times its total
+    /// height.
+    XMathStrut {
+        up: f32,
+        down: f32,
+    },
     /// `\centernot` and MathJax's `\centerOver{base}{over}`: `over`
     /// centered on `base`, adding no width; an atom of class `class`.
     CenterOver {
@@ -708,6 +740,17 @@ impl Notation {
     }
 }
 
+/// Which way a [`Node::Lap`] sticks out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LapSide {
+    /// `\llap`: to the left, ending where it stands.
+    Left,
+    /// `\rlap`: to the right, starting where it stands.
+    Right,
+    /// `\clap`: centered where it stands.
+    Center,
+}
+
 /// The lines of [`Node::Cancel`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Strike {
@@ -757,6 +800,9 @@ impl Node {
             Node::Choice(_) => None,
             Node::Shift { .. }
             | Node::Lap { .. }
+            | Node::Cramped { .. }
+            | Node::Bracket { .. }
+            | Node::XMathStrut { .. }
             | Node::Frame { .. }
             | Node::Cancel { .. }
             | Node::Rule { .. }
@@ -785,5 +831,18 @@ impl Node {
             Node::Row(_) | Node::Sqrt(_) | Node::Array(_) => Some(AtomClass::Ord),
             Node::Text { .. } | Node::Ref { .. } | Node::Equations(_) => Some(AtomClass::Ord),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nodes_stay_small() {
+        // Every level of nesting holds nodes on the stack, in the parser
+        // and in layout: a larger node makes deep formulas overflow it
+        // sooner. Box the payload of a variant that would grow it.
+        assert!(std::mem::size_of::<Node>() <= 48);
     }
 }

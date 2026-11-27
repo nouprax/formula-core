@@ -176,6 +176,15 @@ Early. Working end to end:
   (`\centernot`, MathJax's `\centerOver`); and `braket` (`\bra`, `\ket`,
   `\braket`, `\set` and the stretchy `\Bra`, `\Ket`, `\Braket`, `\Set`,
   as braket.sty expands them, with MathJax's `\ketbra` and `\Ketbra`).
+- mathtools' commands, as mathtools.dtx defines them: its extensible
+  arrows (`\xleftrightarrow`, `\xLeftarrow`, `\xhookrightarrow`, the
+  harpoons and harpoon pairs, `\xlongrightarrow`, ...), `\mathllap`,
+  `\mathrlap`, `\mathclap` and their cramped forms, `\clap` and the text
+  laps, `\cramped`, `\mathmbox`, `\mathmakebox`, the colon relations
+  (`\vcentcolon`, `\coloneqq`, `\Coloneqq`, `\eqqcolon`, `\dblcolon`,
+  ...), `\overbracket`, `\underbracket`, `\splitfrac`, `\splitdfrac`,
+  `\bigtimes`, `\xmathstrut`, `\nuparrow`, `\ndownarrow`, `\lparen`,
+  `\rparen` and `\refeq`.
 - Layout from the font's `MATH` table, outline-based SVG output, and all four
   bindings
 
