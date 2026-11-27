@@ -33,7 +33,8 @@ scales displayed formulas (`overflow` is `"linebreak"`, `"scale"` or
 math into segments; render each as its own `inline-block` so the browser
 wraps between them. Separate them with a space sized to `glue_after` em
 (e.g. via `word-spacing`): the browser keeps it within a line and drops it
-at a line end.
+at a line end. A segment's `pre_break` (from `\*`), if not null, is drawn at
+the end of the line when the line breaks after it.
 
 Equation numbers: pass a JSON `numbering` argument to `renderJson` or
 `renderSvg`, e.g. `{"tags": "ams", "tagSide": "right", "equationCounter": 0,

@@ -1641,6 +1641,175 @@ fn declared_operators() {
 }
 
 #[test]
+fn discretionary_times() {
+    // Plain TeX's \*: \discretionary{\thinspace×}{}{}. Unbroken it shows
+    // nothing; a line broken there ends with a thin space and ×.
+    let font = bundled_font();
+    let options = RenderOptions::default();
+    let at = |src: &str, options: &RenderOptions| render_latex(src, font, options).unwrap();
+    assert_eq!(
+        at(r"(a+b)\*(c+d)", &options).items,
+        at(r"(a+b)(c+d)", &options).items
+    );
+    let src = r"(a+b+c+d)\*(e+f+g+h)\*(i+j+k+l)";
+    let one_line = at(src, &options).width;
+    let display = RenderOptions {
+        style: Style::Display,
+        max_width: Some(one_line * 0.75),
+        ..Default::default()
+    };
+    let dl = check_with("discretionary_times", src, &display);
+    // It breaks at a \* (penalty 50) rather than at a + (700), and shows
+    // the × there only.
+    assert_eq!(count(&dl, '×'), 1);
+    // In-line segments carry it as the material for the end of the line.
+    let segments = render_latex_segments(src, font, &options).unwrap();
+    let starred: Vec<_> = segments.iter().filter(|s| s.pre_break.is_some()).collect();
+    assert_eq!(starred.len(), 2);
+    assert!(starred.iter().all(|s| s.penalty == 50));
+    assert_eq!(count(starred[0].pre_break.as_ref().unwrap(), '×'), 1);
+}
+
+#[test]
+fn boxes_with_hsize() {
+    // MathJax's \hsize makes \vbox and friends that wide, the content
+    // broken as a paragraph of in-line math: after relations and binary
+    // operators, lines flush left, \normalbaselines apart.
+    let font = bundled_font();
+    let options = RenderOptions::default();
+    let at = |src: &str| render_latex(src, font, &options).unwrap();
+    let body = r"a + b + c + d + e + f = g + h + i + j + k + l";
+    let top = at(&format!(r"\vtop{{\hsize=5em {body}}}"));
+    let bottom = at(&format!(r"\vbox{{\hsize 5em {body}}}"));
+    // Set outside, it applies too.
+    let outer = at(&format!(r"\hsize=5em \vtop{{{body}}}"));
+    assert_eq!(outer.items, top.items);
+    assert!((top.width - 5.0).abs() < 1e-4, "{}", top.width);
+    assert!(top.ink_right <= 5.0 + 1e-3);
+    // Several lines: \vtop hangs from its first, \vbox stands on its last.
+    assert!(
+        top.descent > 2.0 && top.ascent < 1.0,
+        "{} {}",
+        top.ascent,
+        top.descent
+    );
+    assert!(bottom.ascent > 2.0 && bottom.descent < 1.0);
+    // Lines end after an operator.
+    let ys: std::collections::BTreeSet<i32> = top
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) => Some((g.y * 100.0).round() as i32),
+            Item::Rule(_) => None,
+        })
+        .collect();
+    assert!(ys.len() >= 3, "{ys:?}");
+    // A group ends it.
+    assert_eq!(
+        at(&format!(r"{{\hsize=5em}} \vtop{{{body}}}")).items,
+        at(&format!(r"{{{body}}}")).items
+    );
+    // Its em is the one at the font size where it is set, inside the box
+    // or around it.
+    let inside = at(r"\vtop{\large\hsize=2em a+b+c+d}");
+    let around = at(r"\large\vtop{\hsize=2em a+b+c+d}");
+    assert!((inside.width - 2.4).abs() < 1e-3, "{}", inside.width);
+    assert_eq!(inside.items, around.items);
+    // \vcenter centers on the surrounding axis, whatever size is set in it.
+    let y = |src: &str| match &at(src).items[0] {
+        Item::Glyph(g) => g.y,
+        Item::Rule(_) => panic!(),
+    };
+    assert!((y(r"\vcenter{\tiny\hsize=1em a}") - y(r"\vcenter{\tiny a}")).abs() < 1e-4);
+    // An absolute unit stays absolute: 20pt is 2 em of the base size at
+    // any font size.
+    let points = at(r"\large\vtop{\hsize=20pt a+b+c+d}");
+    assert!((points.width - 2.0).abs() < 1e-3, "{}", points.width);
+    // In math inside text, the size around the text holds too.
+    let in_text = at(r"\large\text{$\vtop{\hsize=2.4em a+b}$}");
+    let direct = at(r"\large\vtop{\hsize=2.4em a+b}");
+    assert!(
+        (in_text.width - direct.width).abs() < 1e-3,
+        "{} {}",
+        in_text.width,
+        direct.width
+    );
+    check(
+        "boxes_with_hsize",
+        &format!(
+            r"x = \vcenter{{\hsize=6em {body}}} \quad \vtop{{\hsize=5em a(b+c)\*(d+e)\*(f+g)}}"
+        ),
+        Style::Display,
+    );
+}
+
+#[test]
+fn indentalign() {
+    // MathJax's indentalign: a broken display's first, middle and last
+    // lines aligned left, center or right in the width, and shifted.
+    let z = 12.0;
+    let options = RenderOptions {
+        style: Style::Display,
+        max_width: Some(z),
+        ..Default::default()
+    };
+    let body = r"a + b + c + d + e + f + g + h + i + j + k + l + m + n + o + p + q + r + s + t";
+    let dl = check_with(
+        "indentalign",
+        &format!(r"\begin{{indentalign}}[0em][2em][-1em]{{lcr}} {body} \end{{indentalign}}"),
+        &options,
+    );
+    // Glyphs by line.
+    let mut lines: std::collections::BTreeMap<i32, Vec<(f32, char)>> = Default::default();
+    for item in &dl.items {
+        if let Item::Glyph(g) = item {
+            lines
+                .entry((g.y * 100.0).round() as i32)
+                .or_default()
+                .push((g.x, g.codepoint));
+        }
+    }
+    let lines: Vec<Vec<(f32, char)>> = lines.into_values().collect();
+    assert!(lines.len() >= 3, "{lines:?}");
+    let first_x = lines[0].iter().map(|g| g.0).fold(f32::INFINITY, f32::min);
+    assert!(first_x.abs() < 0.05, "{first_x}");
+    // As in MathJax, a shift moves a line right whatever its alignment: the
+    // last line, right-aligned and shifted -1em, ends 1em from the margin.
+    let last = lines.last().unwrap();
+    let (x, ch) = last
+        .iter()
+        .fold((0.0f32, ' '), |m, g| if g.0 > m.0 { *g } else { m });
+    assert_eq!(ch, '𝑡');
+    assert!(x < z - 1.0 && x > z - 2.0, "{x}");
+    // Middle lines are centered, then shifted 2em right.
+    let (lo, hi) = lines[1]
+        .iter()
+        .fold((f32::INFINITY, 0.0f32), |(lo, hi), g| {
+            (lo.min(g.0), hi.max(g.0))
+        });
+    let middle = (lo + hi + 0.5) / 2.0;
+    assert!((middle - (z / 2.0 + 2.0)).abs() < 0.4, "{middle}");
+    // Bad arguments are errors, as in MathJax.
+    let font = bundled_font();
+    assert!(
+        render_latex(
+            r"\begin{indentalign}[x]{l} a \end{indentalign}",
+            font,
+            &options
+        )
+        .is_err()
+    );
+    assert!(
+        render_latex(
+            r"\begin{indentalign}{lcrl} a \end{indentalign}",
+            font,
+            &options
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn sizes_reach_styled_fractions_grids_and_text() {
     let font = bundled_font();
     let options = RenderOptions::default();
@@ -1689,6 +1858,48 @@ fn sizes_reach_styled_fractions_grids_and_text() {
     );
     let styled = at(r"\displaystyle a\over b");
     assert!(glyph_scales(&styled, '𝑎')[0] > glyph_scales(&styled, '𝑏')[0]);
+    // `\\[<dimen>]` in an absolute unit is that long at any size; in em,
+    // it follows the size.
+    let gap = |src: &str| {
+        let with = at(&src.replace("GAP", r"\\[10pt]"));
+        let without = at(&src.replace("GAP", r"\\"));
+        (with.ascent + with.descent) - (without.ascent + without.descent)
+    };
+    assert!((gap(r"\large\begin{matrix} a GAP b \end{matrix}") - 1.0).abs() < 1e-3);
+    assert!((gap(r"\begin{matrix} a GAP b \end{matrix}") - 1.0).abs() < 1e-3);
+    let em_gap = |src: &str| {
+        let with = at(&src.replace("GAP", r"\\[1em]"));
+        let without = at(&src.replace("GAP", r"\\"));
+        (with.ascent + with.descent) - (without.ascent + without.descent)
+    };
+    assert!((em_gap(r"\large\begin{matrix} a GAP b \end{matrix}") - 1.2).abs() < 1e-3);
+    // Absolute kerns, rules and shifts keep their length; relative ones
+    // follow the size.
+    let width = |src: &str| at(src).width;
+    assert!((width(r"\large\kern10pt") - 1.0).abs() < 1e-4);
+    assert!((width(r"\large\kern1em") - 1.2).abs() < 1e-4);
+    let rule = at(r"\large\rule{10pt}{1pt}");
+    match &rule.items[0] {
+        Item::Rule(r) => assert!((r.width - 1.0).abs() < 1e-4 && (r.height - 0.1).abs() < 1e-4),
+        Item::Glyph(_) => panic!(),
+    }
+    let raised = at(r"\large\raise10pt{a}");
+    let plain = at(r"\large{a}");
+    let dy = |dl: &DisplayList| match &dl.items[0] {
+        Item::Glyph(g) => g.y,
+        Item::Rule(_) => panic!(),
+    };
+    assert!((dy(&plain) - dy(&raised) - 1.0).abs() < 1e-4);
+    // So are \makebox and \framebox widths, and \fbox's padding and rule
+    // (LaTeX's \fboxsep and \fboxrule) are fixed.
+    assert!((width(r"\large\makebox[10pt]{a}") - 1.0).abs() < 1e-4);
+    assert!((width(r"\large\makebox[1em]{a}") - 1.2).abs() < 1e-4);
+    let boxed = |src: &str| glyph_xs(&at(src), '𝑎')[0];
+    assert!((boxed(r"\large\fbox{$a$}") - boxed(r"\fbox{$a$}")).abs() < 1e-4);
+    // A size set in the chosen branch of \mathchoice ends with it.
+    let choice = at(r"\mathchoice{\large a}{\large a}{a}{a}e");
+    assert_eq!(glyph_scales(&choice, '𝑒'), [1.0]);
+    assert_eq!(glyph_scales(&choice, '𝑎'), [1.2]);
     // Declared operators work in math inside text.
     assert_eq!(
         at(r"\DeclareMathOperator{\Tr}{Tr}\text{trace $\Tr A$}").items,

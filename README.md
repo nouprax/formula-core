@@ -125,7 +125,9 @@ Early. Working end to end:
   operators with TeX's paragraph algorithm (chapter 19 layout), or scale to
   fit; in-line formulas are cut into segments at TeX's break points for the
   host's text engine; `\\`, `\allowbreak`, `\nobreak`, `\goodbreak`,
-  `\badbreak`, `\penalty`. See [`docs/ir.md`](docs/ir.md#line-breaking).
+  `\badbreak`, `\penalty`, plain TeX's discretionary `\*`, MathJax's
+  `indentalign` environment and `\hsize` for multi-line `\vbox` / `\vtop` /
+  `\vcenter`. See [`docs/ir.md`](docs/ir.md#line-breaking).
 - Equation numbers with MathJax 4's commands, placed as TeX places
   `\eqno` / `\leqno`: `equation`, `displaymath`, `align`, `alignat`,
   `xalignat`, `xxalignat`, `flalign`, `eqnarray`, `gather`, `multline`
@@ -144,9 +146,9 @@ Early. Working end to end:
 
 Next steps, roughly in order:
 
-1. The rest of MathJax's base and AMS commands, those about line breaking:
-   `\*`, `\hsize`, `\parbox`, `\breakAlign`, `indentalign`, and
-   `\newcolumntype` with `array`'s `p{...}`, `@{...}`, `*{n}{...}` columns.
+1. The rest of MathJax's base and AMS commands, those about paragraphs and
+   tables: `\parbox`, `\breakAlign`, and `\newcolumntype` with `array`'s
+   `p{...}`, `@{...}`, `*{n}{...}` columns.
    Then MathJax's extensions (`\color`, `\cancel`, `\bbox`, ...).
 2. Physics notation (`physics` macros, `siunitx` units).
 3. Chemistry: an mhchem (`\ce{...}`) parser. Biology needs are covered by

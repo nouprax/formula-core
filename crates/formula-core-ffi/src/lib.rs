@@ -214,7 +214,7 @@ pub struct FcLink {
 }
 
 /// Several draw lists: the segments of an in-line formula.
-pub struct FcSegments(Vec<(FcDisplayList, i32, f32)>);
+pub struct FcSegments(Vec<(FcDisplayList, i32, f32, Option<FcDisplayList>)>);
 
 /// Reads the options.
 ///
@@ -356,7 +356,14 @@ pub unsafe extern "C" fn fc_render_latex_segments(
         Ok(segments) => {
             let segments = segments
                 .into_iter()
-                .map(|s| (FcDisplayList::new(s.list), s.penalty, s.glue_after))
+                .map(|s| {
+                    (
+                        FcDisplayList::new(s.list),
+                        s.penalty,
+                        s.glue_after,
+                        s.pre_break.map(FcDisplayList::new),
+                    )
+                })
                 .collect();
             *out = Box::into_raw(Box::new(FcSegments(segments)));
             FcStatus::Ok
@@ -402,7 +409,7 @@ pub unsafe extern "C" fn fc_segments_penalty(segments: *const FcSegments, index:
     // SAFETY: caller contract.
     unsafe { segments.as_ref() }
         .and_then(|s| s.0.get(index))
-        .map_or(10000, |(_, penalty, _)| *penalty)
+        .map_or(10000, |(_, penalty, ..)| *penalty)
 }
 
 /// The space (em) between segment `index` and the next: keep it when the
@@ -416,7 +423,25 @@ pub unsafe extern "C" fn fc_segments_glue_after(segments: *const FcSegments, ind
     // SAFETY: caller contract.
     unsafe { segments.as_ref() }
         .and_then(|s| s.0.get(index))
-        .map_or(0.0, |(.., glue)| *glue)
+        .map_or(0.0, |(_, _, glue, _)| *glue)
+}
+
+/// What to draw at the end of the line, on its baseline, if it breaks after
+/// segment `index` (`\*` shows a `×`), owned by `segments` (do not free it);
+/// NULL if there is nothing or `index` is out of range.
+///
+/// # Safety
+/// `segments` must be a live segment list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_segments_pre_break(
+    segments: *const FcSegments,
+    index: usize,
+) -> *const FcDisplayList {
+    // SAFETY: caller contract.
+    unsafe { segments.as_ref() }
+        .and_then(|s| s.0.get(index))
+        .and_then(|(.., pre)| pre.as_ref())
+        .map_or(ptr::null(), |list| list as *const FcDisplayList)
 }
 
 /// # Safety
@@ -782,6 +807,16 @@ mod tests {
             assert_eq!(fc_segments_glue_after(segs, 2), 0.0);
             assert_eq!(fc_segments_glue_after(segs, 3), 0.0);
             assert!(fc_segments_list(segs, 3).is_null());
+            assert!(fc_segments_pre_break(segs, 0).is_null());
+            fc_segments_free(segs);
+
+            // `\*` breaks with a × at the end of the line.
+            let mut segs = ptr::null_mut();
+            let st = fc_render_latex_segments(c"a\\*b".as_ptr(), ptr::null(), &mut segs);
+            assert_eq!(st, FcStatus::Ok);
+            assert_eq!(fc_segments_penalty(segs, 0), 50);
+            assert!(fc_draw_list_ok(fc_segments_pre_break(segs, 0)));
+            assert!(fc_segments_pre_break(segs, 1).is_null());
             fc_segments_free(segs);
 
             // A narrow display is broken into lines, so it is taller.

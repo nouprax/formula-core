@@ -59,6 +59,35 @@ pub enum Style {
     ScriptScript,
 }
 
+/// A length from the input, in em at the base size. A relative length
+/// (em, ex, mu) follows the font size set by `\large` and friends; an
+/// absolute one (pt, mm, cm, in) does not.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Length {
+    pub em: f32,
+    pub absolute: bool,
+}
+
+impl Length {
+    /// A relative length of `em`.
+    pub const fn relative(em: f32) -> Length {
+        Length {
+            em,
+            absolute: false,
+        }
+    }
+}
+
+impl std::ops::Neg for Length {
+    type Output = Length;
+    fn neg(self) -> Length {
+        Length {
+            em: -self.em,
+            ..self
+        }
+    }
+}
+
 /// How a rule is drawn: `\hline` and `|` are solid, `\hdashline` and `:`
 /// (arydshln) dashed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,6 +166,9 @@ pub struct Array {
     pub mathstrut: bool,
     /// Extra space after each row, from `\\[<dimen>]`.
     pub extra_gaps: Vec<f32>,
+    /// Whether each of `extra_gaps` is in an absolute unit (pt, mm, cm,
+    /// in), which does not follow the font size; em, ex and mu do.
+    pub absolute_gaps: Vec<bool>,
     /// Horizontal rules above row `i` at index `i`, and below the last row
     /// at index `rows.len()` (`\hline`, `\hdashline`); several are
     /// `\doublerulesep` apart. Missing entries have none.
@@ -347,11 +379,34 @@ pub enum Node {
     SizeSwitch(f32),
     /// `\nonscript`: the space right after it is dropped in script styles.
     NonScript,
+    /// `\kern`, `\hskip`, `\hspace`, `\mkern`, ...: a space of a length
+    /// given in the input.
+    Kern(Length),
+    /// A place to break a line that shows `pre_break` at the end of the
+    /// line if it is broken there, and nothing otherwise (TeX's
+    /// `\discretionary{pre_break}{}{}`, as in plain TeX's `\*`). The
+    /// material is set at text size.
+    Discretionary {
+        pre_break: Box<Node>,
+    },
     /// `\vbox`, `\vtop` and `\vcenter`: a box of its content, an Ord,
-    /// centered on the math axis for `\vcenter`.
+    /// centered on the math axis for `\vcenter`. With a `width` (MathJax's
+    /// `\hsize`), the content is broken into lines that wide, and the box
+    /// is on its first line's baseline (`\vtop`), its last's (`\vbox`), or
+    /// centered.
     VBox {
         body: Box<Node>,
         position: Position,
+        width: Option<f32>,
+    },
+    /// MathJax's `indentalign` environment: when a displayed formula is
+    /// broken into lines, its first, middle and last lines are aligned
+    /// (left, center or right in the display width) and shifted right by
+    /// these amounts (em), instead of TeX's indentation.
+    IndentAlign {
+        body: Box<Node>,
+        aligns: [ColumnAlign; 3],
+        shifts: [Length; 3],
     },
     /// An environment's grid of cells, centered on the math axis.
     Array(Box<Array>),
@@ -394,8 +449,8 @@ pub enum Node {
     /// `\raise`, `\lower`, `\uproot`, `\leftroot`: `body` moved right by `dx`
     /// and up by `dy` (em), its box moving with it.
     Shift {
-        dx: f32,
-        dy: f32,
+        dx: Length,
+        dy: Length,
         body: Box<Node>,
     },
     /// `\llap` / `\rlap`: `body` with no width, sticking out left or right.
@@ -408,17 +463,21 @@ pub enum Node {
     /// with the body aligned in it.
     Frame {
         body: Box<Node>,
+        /// LaTeX's \fboxsep and \fboxrule: absolute lengths, in em of the
+        /// base size.
         padding: f32,
         rule: f32,
-        width: Option<f32>,
+        width: Option<Length>,
         align: ColumnAlign,
     },
     /// `\rule`, `\Rule`, `\Space`: a box of the given size, filled if
     /// `visible`.
     Rule {
-        width: f32,
-        height: f32,
-        depth: f32,
+        width: Length,
+        height: Length,
+        depth: Length,
+        /// How far the box is raised (`\rule[<raise>]`).
+        raise: Length,
         visible: bool,
     },
     /// `\sideset{_a^b}{_c^d}\sum`: scripts before and after an operator.
@@ -442,12 +501,15 @@ impl Node {
         match self {
             Node::Symbol { class, .. } | Node::SizedDelimiter { class, .. } => Some(*class),
             Node::Space(_)
+            | Node::Kern(_)
             | Node::Middle(_)
             | Node::StyleSwitch(_)
             | Node::SizeSwitch(_)
             | Node::NonScript
+            | Node::Discretionary { .. }
             | Node::Penalty(_) => None,
             Node::VBox { .. } => Some(AtomClass::Ord),
+            Node::IndentAlign { body, .. } => body.class(),
             Node::Scripts { base, .. } => base.class(),
             Node::Operator { .. } | Node::SideSet(_) => Some(AtomClass::Op),
             Node::Brace { limits, .. } => Some(if *limits {

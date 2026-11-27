@@ -8,8 +8,8 @@
 //! generated from MathJax (`symbol_table.rs`).
 
 use crate::ast::{
-    Array, AtomClass, ColumnAlign, EquationKind, Equations, GenFrac, Interline, Limits, LineStyle,
-    Node, Operator, PairSpacing, Position, SideSet, Style, TagSpec,
+    Array, AtomClass, ColumnAlign, EquationKind, Equations, GenFrac, Interline, Length, Limits,
+    LineStyle, Node, Operator, PairSpacing, Position, SideSet, Style, TagSpec,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -30,6 +30,16 @@ pub(crate) type Operators = Rc<RefCell<BTreeMap<String, (String, bool)>>>;
 
 /// Parses `src`, using and adding to `operators`.
 pub(crate) fn parse_with(src: &str, operators: &Operators) -> Result<Node, Error> {
+    parse_inner(src, operators, 1.0)
+}
+
+/// Parses math that is set at `size` (`$...$` in text inside `\large`), so
+/// a relative dimension set in it takes that size.
+pub(crate) fn parse_at_size(src: &str, size: f32) -> Result<Node, Error> {
+    parse_inner(src, &Operators::default(), size)
+}
+
+fn parse_inner(src: &str, operators: &Operators, size: f32) -> Result<Node, Error> {
     let mut p = Parser {
         src,
         pos: 0,
@@ -43,6 +53,9 @@ pub(crate) fn parse_with(src: &str, operators: &Operators) -> Result<Node, Error
         multline_nest: None,
         shove: None,
         operators: Rc::clone(operators),
+        hsize: None,
+        closed_hsize: None,
+        size,
     };
     let mut items = p.parse_row(End::Input)?;
     // A numbered environment is the whole formula; its rows carry the tags.
@@ -116,6 +129,13 @@ struct Parser<'a> {
     shove: Option<ColumnAlign>,
     /// `\DeclareMathOperator` definitions.
     operators: Operators,
+    /// MathJax's `\hsize`, which lasts to the end of its group, in em of
+    /// the base size.
+    hsize: Option<f32>,
+    /// The font size set by `\large` and friends, to the end of its group.
+    size: f32,
+    /// `hsize` at the end of the group parsed last.
+    closed_hsize: Option<f32>,
 }
 
 /// Where `\over` and friends split a row, and the fraction they make.
@@ -187,12 +207,16 @@ impl<'a> Parser<'a> {
     fn parse_row(&mut self, end: End) -> Result<Vec<Node>, Error> {
         let nested = end != End::Input;
         self.nest += u32::from(nested);
-        // A font switch (`\bf`) lasts to the end of its group.
+        // A font switch (`\bf`) and `\hsize` last to the end of the group.
         let font = (self.font, self.bold);
+        let hsize = self.hsize;
+        let size = self.size;
         self.infix.push(None);
         let row = self.parse_row_items(end);
         let infix = self.infix.pop().flatten();
         (self.font, self.bold) = font;
+        self.closed_hsize = std::mem::replace(&mut self.hsize, hsize);
+        self.size = size;
         let row = row.map(|mut items| match infix {
             Some(f) => {
                 let den = items.split_off(f.at);
@@ -362,7 +386,24 @@ impl<'a> Parser<'a> {
                     // group at that size.
                     let (name, size) = size_command(&self.src[self.pos..]).unwrap();
                     self.eat_command(name);
+                    self.size = size;
                     items.push(Node::SizeSwitch(size));
+                }
+                Some('\\') if self.at_command("hsize") => {
+                    // MathJax's \hsize=<dimen>: the width of \vbox and
+                    // friends in this group.
+                    self.eat_command("hsize");
+                    self.skip_ws();
+                    if self.peek() == Some('=') {
+                        self.bump();
+                    }
+                    // An em (or ex, mu) here is the em of the size in
+                    // effect, as TeX turns a dimension into a length when it
+                    // is set; pt, mm, cm and in are absolute.
+                    let start = self.pos;
+                    let d = self.read_dimen()?;
+                    let relative = relative_unit(&self.src[start..self.pos]);
+                    self.hsize = Some(if relative { d * self.size } else { d });
                 }
                 Some('\\') if self.at_command("DeclareMathOperator") => {
                     self.eat_command("DeclareMathOperator");
@@ -704,25 +745,44 @@ impl<'a> Parser<'a> {
             });
         }
         match name {
-            "vbox" | "vtop" | "vcenter" => Ok(Node::VBox {
-                body: Box::new(self.parse_atom()?),
-                position: match name {
-                    "vtop" => Position::Top,
-                    "vcenter" => Position::Center,
-                    _ => Position::Bottom,
-                },
-            }),
+            "vbox" | "vtop" | "vcenter" => {
+                // MathJax: the box is \hsize wide if \hsize is set, around
+                // it or in it.
+                self.skip_ws();
+                let group = self.peek() == Some('{');
+                let body = Box::new(self.parse_atom()?);
+                let width = if group { self.closed_hsize } else { self.hsize };
+                Ok(Node::VBox {
+                    body,
+                    position: match name {
+                        "vtop" => Position::Top,
+                        "vcenter" => Position::Center,
+                        _ => Position::Bottom,
+                    },
+                    width,
+                })
+            }
             "moveleft" | "moveright" => {
                 // MathJax: the next atom moved by the dimension, its width
                 // unchanged.
-                let d = self.read_dimen()?;
+                let d = self.read_length()?;
                 Ok(Node::Shift {
                     dx: if name == "moveright" { d } else { -d },
-                    dy: 0.0,
+                    dy: Length::default(),
                     body: Box::new(self.parse_atom()?),
                 })
             }
             "nonscript" => Ok(Node::NonScript),
+            // Plain TeX: \discretionary{\thinspace\the\textfont2\char2}{}{}.
+            "*" => Ok(Node::Discretionary {
+                pre_break: Box::new(Node::Row(vec![
+                    Node::Space(1.0 / 6.0),
+                    Node::Symbol {
+                        ch: '×',
+                        class: AtomClass::Ord,
+                    },
+                ])),
+            }),
             // MathJax's \array{...}: plain TeX's \matrix.
             "array" => self.plain_alignment("matrix", start),
             "frac" => {
@@ -931,7 +991,10 @@ impl<'a> Parser<'a> {
                     (None, ColumnAlign::Center)
                 } else {
                     let width = match self.optional_arg()? {
-                        Some((w, at)) if !w.trim().is_empty() => Some(dimen(&w, at)?),
+                        Some((w, at)) if !w.trim().is_empty() => Some(Length {
+                            em: dimen(&w, at)?,
+                            absolute: !relative_unit(&w),
+                        }),
                         _ => None,
                     };
                     let align = match self.optional_arg()?.map(|(p, _)| p) {
@@ -1006,35 +1069,40 @@ impl<'a> Parser<'a> {
             }
             "rule" => {
                 let raise = match self.optional_arg()? {
-                    Some((r, at)) => dimen(&r, at)?,
-                    None => 0.0,
+                    Some((r, at)) => Length {
+                        em: dimen(&r, at)?,
+                        absolute: !relative_unit(&r),
+                    },
+                    None => Length::default(),
                 };
-                let width = self.read_dimen()?;
-                let height = self.read_dimen()?;
+                let width = self.read_length()?;
+                let height = self.read_length()?;
                 Ok(Node::Rule {
                     width,
-                    height: height + raise,
-                    depth: -raise,
+                    height,
+                    depth: Length::default(),
+                    raise,
                     visible: true,
                 })
             }
             "Rule" | "Space" => Ok(Node::Rule {
-                width: self.read_dimen()?,
-                height: self.read_dimen()?,
-                depth: self.read_dimen()?,
+                width: self.read_length()?,
+                height: self.read_length()?,
+                depth: self.read_length()?,
+                raise: Length::default(),
                 visible: name == "Rule",
             }),
             "hspace" => {
                 if self.peek() == Some('*') {
                     self.bump();
                 }
-                Ok(Node::Space(self.read_dimen()?))
+                Ok(Node::Kern(self.read_length()?))
             }
-            "hskip" | "kern" | "mskip" | "mkern" | "mspace" => Ok(Node::Space(self.read_dimen()?)),
+            "hskip" | "kern" | "mskip" | "mkern" | "mspace" => Ok(Node::Kern(self.read_length()?)),
             "raise" | "lower" => {
-                let d = self.read_dimen()?;
+                let d = self.read_length()?;
                 Ok(Node::Shift {
-                    dx: 0.0,
+                    dx: Length::default(),
                     dy: if name == "raise" { d } else { -d },
                     body: Box::new(self.parse_atom()?),
                 })
@@ -1372,6 +1440,11 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        let indent = if name == "indentalign" {
+            Some(self.parse_indent_args(&name)?)
+        } else {
+            None
+        };
         let pairs = if matches!(base, "alignat" | "xalignat" | "xxalignat") || name == "alignedat" {
             Some(self.parse_count(&name)?)
         } else {
@@ -1529,6 +1602,29 @@ impl<'a> Parser<'a> {
                 };
                 (None, None, array)
             }
+            "indentalign" => {
+                // Lines split by `\\` are forced line breaks.
+                let mut items = Vec::new();
+                for (i, line) in one_column(rows.cells, "indentalign", name_at)?
+                    .into_iter()
+                    .enumerate()
+                {
+                    if i > 0 {
+                        items.push(Node::Penalty(FORCE_BREAK));
+                    }
+                    match line {
+                        Node::Row(mut row) => items.append(&mut row),
+                        other => items.push(other),
+                    }
+                }
+                let (aligns, shifts) =
+                    indent.unwrap_or(([ColumnAlign::Center; 3], [Length::default(); 3]));
+                return Ok(Node::IndentAlign {
+                    body: Box::new(Node::Row(items)),
+                    aligns,
+                    shifts,
+                });
+            }
             "math" => {
                 // LaTeX's in-line math environment: its body in text style.
                 let mut items = vec![Node::StyleSwitch(Style::Text)];
@@ -1567,6 +1663,58 @@ impl<'a> Parser<'a> {
         }
         self.equations_at = Some(at);
         Ok(())
+    }
+
+    /// Parses MathJax's `indentalign` arguments, `[first][shift][last]{lcr}`:
+    /// the alignment and shift of the first, middle and last lines. A
+    /// missing shift is the one before it; a missing alignment the one
+    /// before it, or centered.
+    fn parse_indent_args(&mut self, name: &str) -> Result<([ColumnAlign; 3], [Length; 3]), Error> {
+        let mut given = [None; 3];
+        for slot in &mut given {
+            if let Some((text, at)) = self.optional_arg()? {
+                if !text.trim().is_empty() {
+                    let em = dimen(text.trim(), at).map_err(|_| {
+                        Error::parse(
+                            format!(r"bracket argument to \begin{{{name}}} must be a dimension"),
+                            at,
+                        )
+                    })?;
+                    *slot = Some(Length {
+                        em,
+                        absolute: !relative_unit(&text),
+                    });
+                }
+            }
+        }
+        let first = given[0].unwrap_or_default();
+        let shift = given[1].or(given[0]).unwrap_or_default();
+        let last = given[2].unwrap_or(shift);
+        self.skip_ws();
+        let at = self.pos;
+        let lcr = self.parse_text_arg()?;
+        let aligns: Vec<ColumnAlign> = lcr
+            .chars()
+            .map(|c| match c {
+                'l' => Some(ColumnAlign::Left),
+                'c' => Some(ColumnAlign::Center),
+                'r' => Some(ColumnAlign::Right),
+                _ => None,
+            })
+            .collect::<Option<_>>()
+            .filter(|a: &Vec<ColumnAlign>| a.len() <= 3)
+            .ok_or_else(|| {
+                Error::parse("alignment must be one to three copies of l, c, or r", at)
+            })?;
+        let pick = |i: usize| {
+            aligns
+                .get(i)
+                .or(aligns.get(1))
+                .or(aligns.first())
+                .copied()
+                .unwrap_or(ColumnAlign::Center)
+        };
+        Ok(([pick(0), pick(1), pick(2)], [first, shift, last]))
     }
 
     /// Parses amsmath's optional position argument: `[t]`, `[c]` or `[b]`.
@@ -1641,13 +1789,17 @@ impl<'a> Parser<'a> {
                 }
                 if self.eat_command("\\") {
                     match self.parse_optional_dimen() {
-                        Ok(gap) => out.extra_gaps.push(gap),
+                        Ok((gap, absolute)) => {
+                            out.extra_gaps.push(gap);
+                            out.absolute_gaps.push(absolute);
+                        }
                         Err(e) => break Err(e),
                     }
                     break Ok(false);
                 }
                 if self.eat_command("cr") {
                     out.extra_gaps.push(0.0);
+                    out.absolute_gaps.push(false);
                     break Ok(false);
                 }
                 break match end {
@@ -1697,6 +1849,7 @@ impl<'a> Parser<'a> {
             out.shoves.pop();
         }
         out.extra_gaps.resize(out.cells.len(), 0.0);
+        out.absolute_gaps.resize(out.cells.len(), false);
         Ok(out)
     }
 
@@ -1984,12 +2137,13 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses an optional `[<dimen>]` after `\\`, in em; 0 if absent.
-    fn parse_optional_dimen(&mut self) -> Result<f32, Error> {
+    /// Also returns whether its unit is absolute (pt, mm, cm, in).
+    fn parse_optional_dimen(&mut self) -> Result<(f32, bool), Error> {
         let before = self.pos;
         self.skip_ws();
         if self.peek() != Some('[') {
             self.pos = before;
-            return Ok(0.0);
+            return Ok((0.0, false));
         }
         self.bump();
         let start = self.pos;
@@ -1998,7 +2152,7 @@ impl<'a> Parser<'a> {
         };
         let text = self.src[start..start + len].trim();
         self.pos = start + len + 1;
-        dimen(text, start)
+        Ok((dimen(text, start)?, !relative_unit(text)))
     }
 
     /// Parses `\genfrac{left}{right}{thickness}{style}{num}{den}` after `\genfrac`.
@@ -2086,6 +2240,9 @@ impl<'a> Parser<'a> {
             multline_nest: None,
             shove: None,
             operators: Rc::clone(&self.operators),
+            hsize: self.hsize,
+            closed_hsize: None,
+            size: self.size,
         };
         sub.parse_row(End::Input).map_err(|e| match e {
             Error::Parse { message, .. } => Error::parse(message, at),
@@ -2129,8 +2286,8 @@ impl<'a> Parser<'a> {
             degree
         } else {
             Node::Shift {
-                dx: -left,
-                dy: up,
+                dx: Length::relative(-left),
+                dy: Length::relative(up),
                 body: Box::new(degree),
             }
         })
@@ -2165,6 +2322,17 @@ impl<'a> Parser<'a> {
 
     /// A dimension: `{1.5em}`, or TeX's `1.5em`, `-3mu`, `.5ex`. TeX's
     /// `plus` / `minus` stretch is read and ignored.
+    /// Reads a dimension, keeping whether its unit is absolute.
+    fn read_length(&mut self) -> Result<Length, Error> {
+        self.skip_ws();
+        let start = self.pos;
+        let em = self.read_dimen()?;
+        Ok(Length {
+            em,
+            absolute: !relative_unit(&self.src[start..self.pos]),
+        })
+    }
+
     fn read_dimen(&mut self) -> Result<f32, Error> {
         self.skip_ws();
         let at = self.pos;
@@ -2226,6 +2394,16 @@ fn delimiter_text(text: &str, at: usize) -> Result<Option<char>, Error> {
 
 /// Converts a TeX dimension such as `2pt` or `-0.5em` to em, relative to a
 /// 10pt font.
+/// Whether a dimension's unit is relative to the font size (em, ex, mu).
+fn relative_unit(text: &str) -> bool {
+    let unit: String = text
+        .trim_start_matches(|c: char| !c.is_ascii_alphabetic())
+        .chars()
+        .take(2)
+        .collect();
+    matches!(unit.as_str(), "em" | "ex" | "mu")
+}
+
 fn dimen(text: &str, start: usize) -> Result<f32, Error> {
     let text = text.trim();
     {
@@ -2347,6 +2525,8 @@ struct Rows {
     tags: Vec<TagSpec>,
     /// Space after each row, from `\\[<dimen>]`.
     extra_gaps: Vec<f32>,
+    /// Whether each extra gap is in an absolute unit.
+    absolute_gaps: Vec<bool>,
     /// Rules above each row, and below the last.
     hlines: Vec<Vec<LineStyle>>,
     /// `\shoveleft` / `\shoveright` of each row (`multline`).
@@ -2371,6 +2551,7 @@ fn grid(rows: &Rows) -> Array {
         interline: Interline::NONE,
         mathstrut: false,
         extra_gaps: rows.extra_gaps.clone(),
+        absolute_gaps: rows.absolute_gaps.clone(),
         hlines: rows.hlines.clone(),
         vlines: Vec::new(),
         position: Position::Center,
@@ -3680,9 +3861,29 @@ mod tests {
     #[test]
     fn parses_dimensions_in_tex_and_latex_forms() {
         let space = |src: &str| match row(src).as_slice() {
+            [Node::Kern(length)] => length.em,
             [Node::Space(em)] => *em,
             other => panic!("{src}: {other:?}"),
         };
+        // The unit is kept: absolute or relative to the font size.
+        assert!(matches!(
+            row(r"\kern3pt")[0],
+            Node::Kern(Length { absolute: true, .. })
+        ));
+        assert!(matches!(
+            row(r"\kern1em")[0],
+            Node::Kern(Length {
+                absolute: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            row(r"\mkern1mu")[0],
+            Node::Kern(Length {
+                absolute: false,
+                ..
+            })
+        ));
         assert!((space(r"\kern3pt") - 0.3).abs() < 1e-6);
         assert!((space(r"\kern -0.5em") + 0.5).abs() < 1e-6);
         assert!((space(r"\mkern18mu") - 1.0).abs() < 1e-6);
@@ -3755,7 +3956,7 @@ mod tests {
         let Node::Shift { dx, dy, .. } = &**degree else {
             panic!("a moved degree")
         };
-        assert!((dx - 3.0 / 18.0).abs() < 1e-6 && (dy - 2.0 / 18.0).abs() < 1e-6);
+        assert!((dx.em - 3.0 / 18.0).abs() < 1e-6 && (dy.em - 2.0 / 18.0).abs() < 1e-6);
         assert_eq!(
             parse(r"\uproot{2} x"),
             Err(Error::parse(r"\uproot can appear only within a root", 0))
@@ -3895,17 +4096,21 @@ mod tests {
         assert!(matches!(
             &row(r"\makebox[2em][r]{x}")[0],
             Node::Frame { rule, width: Some(w), align: ColumnAlign::Right, .. }
-                if *rule == 0.0 && (*w - 2.0).abs() < 1e-6
+                if *rule == 0.0 && (w.em - 2.0).abs() < 1e-6 && !w.absolute
         ));
         assert!(matches!(
             &row(r"\rule[-1pt]{1em}{2pt}")[0],
-            Node::Rule { visible: true, depth, .. } if (*depth - 0.1).abs() < 1e-6
+            Node::Rule { visible: true, raise, .. }
+                if (raise.em + 0.1).abs() < 1e-6 && raise.absolute
         ));
         assert!(matches!(
             &row(r"\Space{1em}{1em}{0em}")[0],
             Node::Rule { visible: false, .. }
         ));
-        assert!(matches!(&row(r"\raise.5em{x}")[0], Node::Shift { dy, .. } if *dy == 0.5));
+        assert!(matches!(
+            &row(r"\raise.5em{x}")[0],
+            Node::Shift { dy, .. } if dy.em == 0.5 && !dy.absolute
+        ));
         assert!(matches!(&row(r"\llap{x}")[0], Node::Lap { left: true, .. }));
         assert!(matches!(
             &row(r"\mathchoice{a}{b}{c}{d}")[0],

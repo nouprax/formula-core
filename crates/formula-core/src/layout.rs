@@ -2,8 +2,8 @@
 //! `MATH` constants. Produces a [`DisplayList`].
 
 use crate::ast::{
-    Array, AtomClass, ColumnAlign, EquationKind, GenFrac, Interline, Limits, LineStyle, Node,
-    Operator, Position, Style,
+    Array, AtomClass, ColumnAlign, EquationKind, GenFrac, Interline, Length, Limits, LineStyle,
+    Node, Operator, Position, Style,
 };
 use std::collections::BTreeMap;
 
@@ -204,12 +204,17 @@ pub(crate) struct Piece {
     pub(crate) b: LBox,
     pub(crate) space_before: f32,
     pub(crate) class: Option<AtomClass>,
+    /// An explicit space (`\kern`, `\quad`, ...): glue or a kern, which
+    /// TeX discards at the start of a line (tex.web §879).
+    pub(crate) discardable: bool,
 }
 
-/// An item of a laid-out list: an atom, or an explicit penalty.
+/// An item of a laid-out list: an atom, an explicit penalty, or a
+/// discretionary break with what it shows at the end of a broken line.
 pub(crate) enum Elem {
     Piece(Piece),
     Penalty(i32),
+    Discretionary(LBox),
 }
 
 pub(crate) struct Ctx<'a> {
@@ -274,7 +279,7 @@ impl<'a> Ctx<'a> {
         for part in crate::parser::text_parts(text) {
             let b = match part {
                 TextPart::Text(t) => self.plain_text(&t, variant, s),
-                TextPart::Math(m) => match crate::parser::parse(m) {
+                TextPart::Math(m) => match crate::parser::parse_at_size(m, style.size) {
                     Ok(node) => self.node(&node, math_style),
                     Err(_) => self.plain_text(m, None, s),
                 },
@@ -342,6 +347,17 @@ impl<'a> Ctx<'a> {
         b
     }
 
+    /// A length from the input in `style`: scaled like everything else in
+    /// a script style, and by the font size unless it is absolute.
+    fn length(&self, length: Length, style: Ms) -> f32 {
+        let s = self.scale(style);
+        if length.absolute {
+            length.em * s / style.size
+        } else {
+            length.em * s
+        }
+    }
+
     pub(crate) fn scale(&self, style: Ms) -> f32 {
         style.size
             * match style.level {
@@ -374,8 +390,28 @@ impl<'a> Ctx<'a> {
                 },
             },
             // Handled by `row`; on its own it is empty.
-            Node::StyleSwitch(_) | Node::SizeSwitch(_) | Node::NonScript => LBox::default(),
-            Node::VBox { body, position } => {
+            // Only a broken display uses its alignment (`linebreak.rs`).
+            Node::IndentAlign { body, .. } => self.node(body, style),
+            Node::StyleSwitch(_)
+            | Node::SizeSwitch(_)
+            | Node::NonScript
+            | Node::Discretionary { .. } => LBox::default(),
+            Node::VBox {
+                body,
+                position,
+                width: Some(width),
+            } => {
+                let items = match body.as_ref() {
+                    Node::Row(items) => items.as_slice(),
+                    other => std::slice::from_ref(other),
+                };
+                // \hsize already carries the font size it was set at; only
+                // a script style scales it.
+                let w = width * self.scale(style) / style.size;
+                let (lines, end) = crate::linebreak::paragraph(self, items, style, w);
+                self.stack_lines(lines, w, *position, style, end.size)
+            }
+            Node::VBox { body, position, .. } => {
                 let mut b = self.node(body, style);
                 if *position == Position::Center {
                     // TeX's \vcenter: height plus depth, centered on the axis.
@@ -464,9 +500,12 @@ impl<'a> Ctx<'a> {
                 kerns,
             } => self.xarrow(*ch, over.as_deref(), under.as_deref(), *kerns, style),
             Node::Choice(choices) => self.node(chosen(choices, style), style),
+            Node::Kern(length) => LBox {
+                width: self.length(*length, style),
+                ..LBox::default()
+            },
             Node::Shift { dx, dy, body } => {
-                let s = self.scale(style);
-                let (dx, dy) = (dx * s, dy * s);
+                let (dx, dy) = (self.length(*dx, style), self.length(*dy, style));
                 let b = self.node(body, style);
                 let mut out = LBox {
                     width: b.width,
@@ -499,10 +538,13 @@ impl<'a> Ctx<'a> {
                 width,
                 height,
                 depth,
+                raise,
                 visible,
             } => {
-                let s = self.scale(style);
-                let (w, h, d) = (width * s, height * s, depth * s);
+                let raise = self.length(*raise, style);
+                let w = self.length(*width, style);
+                let h = self.length(*height, style) + raise;
+                let d = self.length(*depth, style) - raise;
                 let mut out = LBox {
                     width: w,
                     ascent: h.max(0.0),
@@ -674,9 +716,14 @@ impl<'a> Ctx<'a> {
                     nonscript = style.is_script();
                     continue;
                 }
-                Node::Space(_) if drop_space => continue,
+                Node::Space(_) | Node::Kern(_) if drop_space => continue,
                 Node::Penalty(p) => {
                     out.push(Elem::Penalty(*p));
+                    continue;
+                }
+                Node::Discretionary { pre_break } => {
+                    let text = style.with_level(Style::Text);
+                    out.push(Elem::Discretionary(self.node(pre_break, text)));
                     continue;
                 }
                 _ => {}
@@ -689,6 +736,7 @@ impl<'a> Ctx<'a> {
                 b: self.node(node, style),
                 space_before,
                 class,
+                discardable: matches!(node, Node::Space(_) | Node::Kern(_)),
             }));
             if class.is_some() {
                 prev = class;
@@ -1335,14 +1383,20 @@ impl<'a> Ctx<'a> {
         body: &Node,
         padding: f32,
         rule: f32,
-        width: Option<f32>,
+        width: Option<Length>,
         align: ColumnAlign,
         style: Ms,
     ) -> LBox {
-        let s = self.scale(style);
-        let (p, r) = (padding * s, rule * s);
+        // \fboxsep and \fboxrule are absolute: they do not follow the font
+        // size.
+        let fixed = Length {
+            em: 1.0,
+            absolute: true,
+        };
+        let unit = self.length(fixed, style);
+        let (p, r) = (padding * unit, rule * unit);
         let inner = self.node(body, style);
-        let w = width.map_or(inner.width, |w| w * s);
+        let w = width.map_or(inner.width, |w| self.length(w, style));
         let total = w + 2.0 * (p + r);
         let (ascent, descent) = (inner.ascent + p + r, inner.descent + p + r);
         let mut out = LBox {
@@ -1588,6 +1642,53 @@ impl<'a> Ctx<'a> {
         out
     }
 
+    /// Lines stacked in a box `width` wide, on the first line's baseline,
+    /// the last's, or centered on the axis of `style`, the style around the
+    /// box. They are TeX's \normalbaselines apart at `size`, the font size
+    /// at their end, as TeX uses the \baselineskip of a paragraph's end.
+    fn stack_lines(
+        &self,
+        lines: Vec<LBox>,
+        width: f32,
+        position: Position,
+        style: Ms,
+        size: f32,
+    ) -> LBox {
+        let k = size;
+        let interline = Interline {
+            baselineskip: Interline::NORMAL.baselineskip * k,
+            lineskip: Interline::NORMAL.lineskip * k,
+            lineskiplimit: Interline::NORMAL.lineskiplimit * k,
+        };
+        let mut out = LBox {
+            width,
+            ..LBox::default()
+        };
+        let mut baseline = 0.0;
+        let mut prev_depth: Option<f32> = None;
+        for line in lines {
+            match prev_depth {
+                Some(d) => baseline += interline.distance(d, line.ascent),
+                None => out.ascent = line.ascent,
+            }
+            prev_depth = Some(line.descent);
+            out.descent = out.descent.max(baseline + line.descent);
+            out.append(line, 0.0, baseline);
+        }
+        // The lines hang from the first baseline; move to the position.
+        let last = baseline;
+        let raise = match position {
+            Position::Top => 0.0,
+            Position::Bottom => last,
+            Position::Center => {
+                let total = out.ascent + out.descent;
+                self.c.axis_height * self.scale(style) + total / 2.0 - out.ascent
+            }
+        };
+        out.raise(raise);
+        out
+    }
+
     /// An environment's grid (TeX's `\halign` inside `\vcenter`): columns as
     /// wide as their widest cell, rows at least as tall as a strut, the whole
     /// grid centered on the axis of the surrounding style.
@@ -1675,7 +1776,14 @@ impl<'a> Ctx<'a> {
             lineskip: array.interline.lineskip * size,
             lineskiplimit: array.interline.lineskiplimit * size,
         };
-        let extra_gap = |i: usize| array.extra_gaps.get(i).copied().unwrap_or(0.0) * size;
+        let extra_gap = |i: usize| {
+            let gap = array.extra_gaps.get(i).copied().unwrap_or(0.0);
+            if array.absolute_gaps.get(i).copied().unwrap_or(false) {
+                gap
+            } else {
+                gap * size
+            }
+        };
         // Row heights and depths, at least those of a strut.
         let extents: Vec<(f32, f32)> = cells
             .iter()
@@ -2082,10 +2190,23 @@ fn resolve_choices(nodes: &[Node], style: Ms) -> Vec<Node> {
                     *style = style.with_level(*level);
                     out.push(node.clone());
                 }
-                Node::Choice(choices) => match chosen(choices, *style) {
-                    Node::Row(items) => walk(items, style, out),
-                    other => walk(std::slice::from_ref(other), style, out),
-                },
+                Node::SizeSwitch(size) => {
+                    style.size = *size;
+                    out.push(node.clone());
+                }
+                Node::Choice(choices) => {
+                    // A size set in the branch ends with it, as a font
+                    // change ends with its group.
+                    let size = style.size;
+                    match chosen(choices, *style) {
+                        Node::Row(items) => walk(items, style, out),
+                        other => walk(std::slice::from_ref(other), style, out),
+                    }
+                    if style.size != size {
+                        style.size = size;
+                        out.push(Node::SizeSwitch(size));
+                    }
+                }
                 other => out.push(other.clone()),
             }
         }

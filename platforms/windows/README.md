@@ -23,6 +23,8 @@ Line breaking: pass an `FcRenderOptions` with `max_width` (em) to
 objects (e.g. DirectWrite inline objects) so the text layout can wrap
 between them. Separate them with a space of `fc_segments_glue_after` em,
 which the layout keeps within a line and drops at a line end.
+`fc_segments_pre_break` (from `\*`), if not NULL, is drawn at the end of the
+line when the line breaks after that segment.
 
 Equation numbers: set `tags` (and `tag_side`, `equation_counter`, `labels`)
 in `FcRenderOptions`. A numbered display is as wide as `max_width`: draw it
