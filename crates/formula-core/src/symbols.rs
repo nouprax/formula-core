@@ -7,7 +7,7 @@ use crate::symbol_table::{DELIMITERS, LARGE_OPERATORS, NOT_REMAP, OPERATOR_NAMES
 use crate::variants::Variant;
 
 /// The ASCII letter of a math italic one (used by the test font).
-pub fn upright(c: char) -> char {
+pub(crate) fn upright(c: char) -> char {
     let back = |base: u32, first: char| char::from_u32(first as u32 + (c as u32 - base));
     match c as u32 {
         0x210E => 'h',
@@ -21,7 +21,7 @@ pub fn upright(c: char) -> char {
 /// proper math codepoints (e.g. `-` → U+2212 MINUS SIGN). Letters, digits
 /// and Greek are returned as typed, with the kind that says how the math
 /// font sets them.
-pub fn classify_char(c: char) -> (char, AtomClass, Kind) {
+pub(crate) fn classify_char(c: char) -> (char, AtomClass, Kind) {
     match c {
         '-' => ('\u{2212}', Bin, Kind::Fixed),
         '*' => ('\u{2217}', Bin, Kind::Fixed),
@@ -43,7 +43,7 @@ pub fn classify_char(c: char) -> (char, AtomClass, Kind) {
 /// How a character of `kind` is set: TeX's defaults (italic letters and
 /// lowercase Greek, upright digits and capital Greek), or the math font
 /// (`\mathbf`, ...) where TeX applies it, made bold by `\boldsymbol`.
-pub fn styled(c: char, kind: Kind, font: Option<Variant>, bold: bool) -> char {
+pub(crate) fn styled(c: char, kind: Kind, font: Option<Variant>, bold: bool) -> char {
     use Variant::*;
     let v = match kind {
         // A math alphabet leaves fixed-family symbols alone, but
@@ -68,7 +68,7 @@ pub fn styled(c: char, kind: Kind, font: Option<Variant>, bold: bool) -> char {
 /// `\qquad` and `\enspace` are `\hskip1em`, `\hskip2em`, `\kern.5em`, and
 /// `\ ` and `~` the text font's interword space, in the text font's em,
 /// which the math style does not change.
-pub fn space_command(name: &str) -> Option<Length> {
+pub(crate) fn space_command(name: &str) -> Option<Length> {
     let mu = |n: f32| Some(Length::math(n / 18.0));
     let em = |n: f32| Some(Length::font(n));
     match name {
@@ -98,14 +98,14 @@ fn lookup<T: Copy>(table: &[(&str, T)], name: &str) -> Option<T> {
 
 /// Control sequences that map to a single symbol: the character, its atom
 /// class, and how the math font changes it.
-pub fn symbol_command(name: &str) -> Option<(char, AtomClass, Kind)> {
+pub(crate) fn symbol_command(name: &str) -> Option<(char, AtomClass, Kind)> {
     let i = SYMBOLS.binary_search_by(|(n, ..)| (*n).cmp(name)).ok()?;
     let (_, ch, class, kind) = SYMBOLS[i];
     Some((ch, class, kind))
 }
 
 /// Large operators, with where their scripts go by default.
-pub fn large_operator(name: &str) -> Option<(char, Limits)> {
+pub(crate) fn large_operator(name: &str) -> Option<(char, Limits)> {
     let i = LARGE_OPERATORS
         .binary_search_by(|(n, ..)| (*n).cmp(name))
         .ok()?;
@@ -116,7 +116,7 @@ pub fn large_operator(name: &str) -> Option<(char, Limits)> {
 /// Operator names set in upright letters (`\lim`, `\sin`, ...): the text
 /// shown (`\liminf` is "lim inf", with a thin space) and where their scripts
 /// go by default.
-pub fn operator_name(name: &str) -> Option<(&'static str, Limits)> {
+pub(crate) fn operator_name(name: &str) -> Option<(&'static str, Limits)> {
     let i = OPERATOR_NAMES
         .binary_search_by(|(n, ..)| (*n).cmp(name))
         .ok()?;
@@ -125,18 +125,18 @@ pub fn operator_name(name: &str) -> Option<(&'static str, Limits)> {
 }
 
 /// The negated form of a relation, for `\\not`.
-pub fn negated(c: char) -> Option<char> {
+pub(crate) fn negated(c: char) -> Option<char> {
     let i = NOT_REMAP.binary_search_by(|(k, _)| k.cmp(&c)).ok()?;
     Some(NOT_REMAP[i].1)
 }
 
 /// Delimiters given as a control sequence after `\left`, `\right` or `\big`.
-pub fn delimiter_command(name: &str) -> Option<char> {
+pub(crate) fn delimiter_command(name: &str) -> Option<char> {
     lookup(DELIMITERS, name)
 }
 
 /// Delimiters given as a literal character; `None` for the null delimiter `.`.
-pub fn delimiter_char(c: char) -> Option<Option<char>> {
+pub(crate) fn delimiter_char(c: char) -> Option<Option<char>> {
     Some(match c {
         '.' => None,
         '<' => Some('⟨'),
@@ -148,7 +148,7 @@ pub fn delimiter_char(c: char) -> Option<Option<char>> {
 
 /// Accent commands: the combining accent character, and whether it stretches
 /// to the width of its body (`\\widehat`) or keeps its size (`\\hat`).
-pub fn accent_command(name: &str) -> Option<(char, bool)> {
+pub(crate) fn accent_command(name: &str) -> Option<(char, bool)> {
     Some(match name {
         "hat" => ('\u{0302}', false),
         "check" => ('\u{030C}', false),

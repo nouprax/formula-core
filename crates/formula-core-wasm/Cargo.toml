@@ -14,3 +14,6 @@ crate-type = ["cdylib", "rlib"]
 formula-core = { workspace = true, features = ["serde"] }
 serde_json.workspace = true
 wasm-bindgen.workspace = true
+
+[lints]
+workspace = true

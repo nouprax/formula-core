@@ -1156,8 +1156,8 @@ mod tests {
                 .items
                 .iter()
                 .filter_map(|i| match i {
-                    crate::display::Item::Glyph(g) => Some((g.y * 1000.0).round() as i32),
-                    crate::display::Item::Rule(_) | crate::display::Item::Path(_) => None,
+                    Item::Glyph(g) => Some((g.y * 1000.0).round() as i32),
+                    Item::Rule(_) | Item::Path(_) => None,
                 })
                 .collect();
             ys.dedup();
@@ -1169,8 +1169,8 @@ mod tests {
             Overflow::Linebreak,
         );
         assert!(large.items.iter().all(|i| match i {
-            crate::display::Item::Glyph(g) => (g.scale - 1.2).abs() < 1e-4,
-            crate::display::Item::Rule(_) | crate::display::Item::Path(_) => true,
+            Item::Glyph(g) => (g.scale - 1.2).abs() < 1e-4,
+            Item::Rule(_) | Item::Path(_) => true,
         }));
     }
 

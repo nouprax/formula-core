@@ -848,6 +848,6 @@ mod tests {
         // Every level of nesting holds nodes on the stack, in the parser
         // and in layout: a larger node makes deep formulas overflow it
         // sooner. Box the payload of a variant that would grow it.
-        assert!(std::mem::size_of::<Node>() <= 48);
+        assert!(size_of::<Node>() <= 48);
     }
 }
