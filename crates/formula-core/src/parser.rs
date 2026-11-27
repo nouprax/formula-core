@@ -1411,7 +1411,7 @@ impl Parser {
                 in_eqn_array(self, name)?;
                 self.align.gaps.0 = -self
                     .mt_length("shortvdotsadjustabove")
-                    .map_or(SHORTVDOTS_ADJUST, |l| l.em);
+                    .map_or(SHORTVDOTS_ADJUST, |l| self.font_relative(l));
                 r"\notag".to_string()
             }
             // As MathJax: the end of the row, the space below it less
@@ -1420,7 +1420,7 @@ impl Parser {
                 in_eqn_array(self, name)?;
                 self.align.gaps.1 = -self
                     .mt_length("shortvdotsadjustbelow")
-                    .map_or(SHORTVDOTS_ADJUST, |l| l.em);
+                    .map_or(SHORTVDOTS_ADJUST, |l| self.font_relative(l));
                 r"\cr".to_string()
             }
         };
@@ -1846,6 +1846,16 @@ impl Parser {
             em: dimen(&value, 0).ok()?,
             unit: length_unit(&value),
         })
+    }
+
+    /// `length` in em of the current font size, as rows' gaps are kept:
+    /// an absolute length is the same at any size (as [`Parser::jot`]).
+    fn font_relative(&self, length: Length) -> f32 {
+        if length.unit == LengthUnit::Absolute {
+            length.em / self.size
+        } else {
+            length.em
+        }
     }
 
     /// A mathtools option that is `true` or `false`, `false` by default.

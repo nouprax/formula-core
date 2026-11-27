@@ -2924,6 +2924,14 @@ fn mathtools_options_and_aboxed_commands() {
             r"\mathtoolsset{{shortvdotsadjustabove=0em}}{rows}"
         ))) > height(&render(rows))
     );
+    // An absolute adjustment is the same at any size: under \Huge (2.488
+    // times the size), 2pt is 0.2/2.488 of its em.
+    let huge = |adjust: &str| {
+        height(&render(&format!(
+            r"\Huge\mathtoolsset{{shortvdotsadjustabove={adjust}}}{rows}"
+        )))
+    };
+    assert!((huge("2pt") - huge(&format!("{}em", 0.2 / 2.488))).abs() < 1e-3);
     // Options last beyond the formula, as MathJax's do.
     let document = render_document(
         &[
