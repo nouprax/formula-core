@@ -9,6 +9,13 @@ env:
     CARGO_TERM_COLOR: always
 
 jobs:
+    editorconfig:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - uses: editorconfig-checker/action-editorconfig-checker@v2
+            - run: editorconfig-checker
+
     rust:
         runs-on: ubuntu-latest
         steps:
