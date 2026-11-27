@@ -208,7 +208,7 @@ Early. Working end to end:
   `smallmatrix-align`, `shortvdotsadjustabove`, `shortvdotsadjustbelow`,
   `centercolon` (`:` is `\vcentcolon`, MathJax's `\vcentercolon`),
   `legacycolonsymbols`, the `prescript-sup-format`, `-sub-` and `-arg-`
-  formats, and MathJax's `use-unicode` (`≔` for `\coloneqq`, ...).
+  formats, and MathJax's `use-unicode` (`≔` for `\coloneqq`, `⩴` for `\Coloneqq` and `\Coloneq`, ...).
   MathJax's `centercolon-offset`, `thincolon-dx` and `thincolon-dw`, which
   tune its approximation of the centered colon, are accepted and change
   nothing: the colon here is mathtools' own, centered on the axis.

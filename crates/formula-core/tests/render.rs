@@ -2871,6 +2871,11 @@ fn mathtools_options_and_aboxed_commands() {
     };
     assert_eq!(glyphs(r"\mathtoolsset{use-unicode}\coloneqq"), "\u{2254}");
     assert_eq!(glyphs(r"\coloneqq"), ":=");
+    // (\Coloneq is \Coloneqq, `::=`: MathJax's U+2A7A is a greater-than.)
+    assert_eq!(
+        glyphs(r"\mathtoolsset{use-unicode}\Coloneq\Coloneqq"),
+        "\u{2A74}\u{2A74}"
+    );
     // `legacycolonsymbols`: \coloneq is the older `:-`.
     assert_eq!(
         render(r"\mathtoolsset{legacycolonsymbols}\coloneq"),
@@ -2880,6 +2885,11 @@ fn mathtools_options_and_aboxed_commands() {
     assert_eq!(
         render(r"\mathtoolsset{prescript-sub-format=\mathbf}\prescript{a}{b}{X}"),
         render(r"\prescript{a}{\mathbf{b}}{X}")
+    );
+    // A part that is a command alone is formatted whole.
+    assert_eq!(
+        render(r"\mathtoolsset{prescript-sup-format=\mathbf}\prescript\Omega{b}{X}"),
+        render(r"\prescript{\mathbf{\Omega}}{b}{X}")
     );
     // `smallmatrix-align`: the starred small matrices' columns by default.
     assert_eq!(
@@ -2953,6 +2963,11 @@ fn mathtools_options_and_aboxed_commands() {
         render(r"\MakeAboxedCommand*\Ab\boxed\begin{aligned}\Ab{f(x)&=x^2}\\g&=h\end{aligned}")
             .width,
         aboxed.width
+    );
+    // Its command may be a control symbol.
+    assert_eq!(
+        render(r"\MakeAboxedCommand\?\fbox\begin{aligned}\?{f(x)&=x^2}\\g&=h\end{aligned}"),
+        aboxed
     );
     // Its command is an error out of an alignment, as \Aboxed is, and it
     // cannot be one already defined.

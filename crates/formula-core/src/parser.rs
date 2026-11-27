@@ -1763,8 +1763,18 @@ impl Parser {
         let len = rest
             .find(|c: char| !c.is_ascii_alphabetic())
             .unwrap_or(rest.len());
+        // A control symbol is its one character.
+        let len = if len > 0 {
+            len
+        } else {
+            rest.chars().next().map_or(0, char::len_utf8)
+        };
         let name = &rest[..len];
-        (len > 0 && self.operators.borrow().aboxed.contains_key(name)).then(|| name.to_string())
+        self.operators
+            .borrow()
+            .aboxed
+            .contains_key(name)
+            .then(|| name.to_string())
     }
 
     /// Whether `\name` is a command the parser knows: anything but an
@@ -1825,7 +1835,7 @@ impl Parser {
         };
         self.skip_ws();
         let at = self.pos;
-        let part = self.parse_raw_arg()?;
+        let part = self.raw_command_arg()?;
         self.expand(&format!("{format}{{{part}}}"), at)
     }
 
@@ -6353,8 +6363,9 @@ fn mt_colon(name: &str, legacy: bool) -> Option<&'static str> {
 fn mt_colon_char(name: &str, legacy: bool) -> Option<char> {
     Some(match (name, legacy) {
         ("coloneqq", _) | ("coloneq", false) => '\u{2254}',
-        ("Coloneqq", _) => '\u{2A74}',
-        ("Coloneq", false) => '\u{2A7A}',
+        // (MathJax gives \Coloneq U+2A7A, a greater-than with a circle in
+        // it; it is \Coloneqq, `::=`, as mathtools defines it.)
+        ("Coloneqq", _) | ("Coloneq", false) => '\u{2A74}',
         ("eqqcolon", _) | ("eqcolon", false) => '\u{2255}',
         ("dblcolon", _) => '\u{2237}',
         ("dashcolon", _) | ("eqcolon", true) => '\u{2239}',
