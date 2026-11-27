@@ -2,8 +2,9 @@
 //! `MATH` constants. Produces a [`DisplayList`].
 
 use crate::ast::{
-    Array, AtomClass, ColumnAlign, Enclose, EquationKind, GenFrac, Interline, LapSide, Length,
-    LengthUnit, Limits, LineStyle, Node, Notation, Operator, Position, Strike, Style,
+    AdjustedLimits, Array, AtomClass, ColumnAlign, Enclose, EquationKind, GenFrac, Interline,
+    LapSide, Length, LengthUnit, Limits, LineStyle, Node, Notation, Operator, Position, Strike,
+    Style,
 };
 use std::collections::BTreeMap;
 
@@ -12,6 +13,7 @@ use crate::font::{Corner, GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants,
 use crate::parser::TextPart;
 use crate::shapes;
 use crate::variants::Variant;
+use std::rc::Rc;
 
 /// Where something `slack` narrower than its space starts, aligned `align`.
 fn align_in(align: ColumnAlign, slack: f32) -> f32 {
@@ -193,6 +195,30 @@ pub(crate) struct LBox {
 }
 
 impl LBox {
+    /// [`LBox::append`] of a copy of `other`.
+    fn append_copy(&mut self, other: &LBox, dx: f32, dy: f32) {
+        if !other.items.is_empty() {
+            self.ink_v = (
+                self.ink_v.0.min(other.ink_v.0 + dy),
+                self.ink_v.1.max(other.ink_v.1 + dy),
+            );
+        }
+        self.ink = (
+            self.ink.0.min(other.ink.0 + dx),
+            self.ink.1.max(other.ink.1 + dx),
+        );
+        self.items.extend(other.items.iter().map(|item| {
+            let mut item = item.clone();
+            item.translate(dx, dy);
+            item
+        }));
+        self.links.extend(other.links.iter().map(|link| Link {
+            x: link.x + dx,
+            y: link.y + dy,
+            ..link.clone()
+        }));
+    }
+
     pub(crate) fn append(&mut self, mut other: LBox, dx: f32, dy: f32) {
         if !other.items.is_empty() {
             self.ink_v = (
@@ -281,6 +307,10 @@ pub(crate) enum Elem {
     Discretionary(LBox),
 }
 
+/// An `\adjustlimits`, a style, whether in a reference's tag, and its
+/// layout there.
+type Adjusted = (Rc<AdjustedLimits>, Ms, bool, LBox);
+
 pub(crate) struct Ctx<'a> {
     font: &'a dyn MathFont,
     c: &'a MathConstants,
@@ -296,8 +326,13 @@ pub(crate) struct Ctx<'a> {
     /// The labels of extensible arrows laid out so far, by the node's
     /// address: each with the node (an address can be reused by another
     /// node), the style, whether in a reference, and its box. See
-    /// [`Ctx::arrow_label`].
+    /// [`Ctx::with_arrow_label`].
     arrow_labels: std::cell::RefCell<ArrowLabels>,
+    /// Each `\adjustlimits` laid out so far, in a style: its layout
+    /// measures its operators and limits in other styles, so nested ones
+    /// would be set again and again.
+    /// (Keyed by whether a reference's tag is being laid out too.)
+    adjusted: std::cell::RefCell<Vec<Adjusted>>,
 }
 
 /// [`Ctx`]'s arrow labels.
@@ -321,6 +356,7 @@ impl<'a> Ctx<'a> {
             in_reference: std::cell::Cell::new(false),
             missing: Default::default(),
             arrow_labels: Default::default(),
+            adjusted: Default::default(),
         }
     }
 
@@ -401,9 +437,28 @@ impl<'a> Ctx<'a> {
         self.missing.take()
     }
 
+    /// `tag` in tag form `form`: its left and right as text, the tag in
+    /// the form's font.
+    pub(crate) fn tag_text(&self, form: &crate::ast::TagForm, tag: &str, style: Ms) -> LBox {
+        let mut out = LBox::default();
+        for (text, variant) in [
+            (form.left.as_str(), None),
+            (tag, form.variant()),
+            (form.right.as_str(), None),
+        ] {
+            let b = self.text(text, variant, style);
+            out.ascent = out.ascent.max(b.ascent);
+            out.descent = out.descent.max(b.descent);
+            let x = out.width;
+            out.width += b.width;
+            out.append(b, x, 0.0);
+        }
+        out
+    }
+
     /// `\ref` / `\eqref`: the label's tag, `???` if unknown, marked as a
     /// link.
-    fn reference(&self, label: &str, eq: bool, style: Ms) -> LBox {
+    fn reference(&self, label: &str, eq: Option<&crate::ast::TagForm>, style: Ms) -> LBox {
         let known = self
             .labels
             .filter(|_| !self.in_reference.get())
@@ -411,13 +466,12 @@ impl<'a> Ctx<'a> {
         if known.is_none() && !self.in_reference.get() {
             self.missing.borrow_mut().insert(label.to_string());
         }
-        let text = match known {
-            Some(tag) if eq => format!("({tag})"),
-            Some(tag) => tag.clone(),
-            None => "???".to_string(),
-        };
         let outer = self.in_reference.replace(true);
-        let mut b = self.text(&text, None, style);
+        let mut b = match (known, eq) {
+            (Some(tag), Some(form)) => self.tag_text(form, tag, style),
+            (Some(tag), None) => self.text(tag, None, style),
+            (None, _) => self.text("???", None, style),
+        };
         self.in_reference.set(outer);
         // Only the outermost reference is a link.
         b.links.clear();
@@ -457,8 +511,9 @@ impl<'a> Ctx<'a> {
     /// Each level of nesting passes through here, so this frame is paid
     /// once per level: it only looks up the node's layout and calls it.
     /// The layouts are functions of their own, each with its own frame,
-    /// and only the one in use is on the stack. (In a debug build, one function's frame holds every
-    /// arm's locals and temporaries side by side.)
+    /// and only the one in use is on the stack. (In a debug build, one
+    /// function's frame holds every arm's locals and temporaries side by
+    /// side.)
     pub(crate) fn node(&self, node: &Node, style: Ms) -> LBox {
         layout_of(node)(self, node, style)
     }
@@ -543,27 +598,6 @@ impl<'a> Ctx<'a> {
         LBox {
             width: self.length(length, style),
             ..LBox::default()
-        }
-    }
-
-    /// `base` with scripts: as limits above and below it if it takes them.
-    fn scripted(&self, base: &Node, sup: Option<&Node>, sub: Option<&Node>, style: Ms) -> LBox {
-        let limits = match base {
-            // Labels on \overbrace / \underbrace go above / below.
-            Node::Brace { limits, .. } => *limits,
-            // As TeX's \displaylimits.
-            Node::SideSet(_) => style.is_display(),
-            Node::Operator { limits, .. } => match limits {
-                Limits::Always => true,
-                Limits::Never => false,
-                Limits::Display => style.is_display(),
-            },
-            _ => false,
-        };
-        if limits {
-            self.limits(base, sup, sub, style)
-        } else {
-            self.scripts(base, sup, sub, style)
         }
     }
 
@@ -865,7 +899,8 @@ impl<'a> Ctx<'a> {
     }
 
     fn row(&self, nodes: &[Node], style: Ms) -> LBox {
-        self.row_with_style(nodes, style).0
+        // Not through `row_with_style`: a frame less per level of nesting.
+        join_elems(self.elems(nodes, style).0)
     }
 
     /// Lays out a list, following its style switches; also returns the style
@@ -920,14 +955,22 @@ impl<'a> Ctx<'a> {
         let mut prev: Option<AtomClass> = None;
         // After `\nonscript` in a script style: drop the next space.
         let mut nonscript = false;
+        // The box of the atom after `\prescript`'s scripts, laid out for
+        // them: its index and the box (boxed, out of this frame).
+        let mut ahead: Option<Box<(usize, LBox)>> = None;
         for (i, node) in nodes.iter().enumerate() {
             let class = classes[i];
             if self.list_item(node, &mut style, &mut nonscript, &mut out) {
                 continue;
             }
-            // The one recursive call, so that this frame, paid at every
-            // level of nesting, holds one call's temporaries.
-            let b = self.node(node, style);
+            // The one recursive call (or the prescripts'), so that this
+            // frame, paid at every level of nesting, holds one call's
+            // temporaries.
+            let b = if ahead.is_some() || matches!(node, Node::PreScripts(_)) {
+                self.prescript_piece(nodes, i, &mut ahead, style)
+            } else {
+                self.node(node, style)
+            };
             self.push_piece(&mut out, b, node, (prev, class), style);
             if class.is_some() {
                 prev = class;
@@ -962,7 +1005,126 @@ impl<'a> Ctx<'a> {
         true
     }
 
-    fn scripts(&self, base: &Node, sup: Option<&Node>, sub: Option<&Node>, style: Ms) -> LBox {
+    /// The box of `nodes[i]` in a list around `\prescript`: laid out
+    /// already in `ahead` as the atom after one, or the prescripts (with
+    /// the atom after them kept in `ahead`).
+    fn prescript_piece(
+        &self,
+        nodes: &[Node],
+        i: usize,
+        ahead: &mut Option<Box<(usize, LBox)>>,
+        style: Ms,
+    ) -> LBox {
+        if let Some(known) = ahead.take() {
+            let (at, b) = *known;
+            if at == i {
+                return b;
+            }
+        }
+        match &nodes[i] {
+            Node::PreScripts(parts) => {
+                let (b, next) = self.prescripts_ahead(parts, nodes.get(i + 1), style);
+                *ahead = next.map(|n| Box::new((i + 1, n)));
+                b
+            }
+            node => self.node(node, style),
+        }
+    }
+
+    /// `\prescript`'s scripts `parts`, measured on `next`, the item after
+    /// them, if it is an atom: their box, and the atom's, laid out once for
+    /// both.
+    fn prescripts_ahead(
+        &self,
+        parts: &[Node; 2],
+        next: Option<&Node>,
+        style: Ms,
+    ) -> (LBox, Option<LBox>) {
+        // Matches, not `Option::map`, whose frames would be on the stack
+        // while the atom is laid out.
+        let next = match next {
+            Some(n) if atom_after_prescript(n) => Some(self.atom_after_prescript(n, style)),
+            _ => None,
+        };
+        let size = next.as_ref().map(|(size, _)| *size);
+        let b = self.prescripts(parts, size, style);
+        (b, next.map(|(_, b)| b))
+    }
+
+    /// The atom `n` after `\prescript`'s scripts: its height and depth
+    /// without scripts attached to it (`\vphantom{arg}`), and its box.
+    fn atom_after_prescript(&self, n: &Node, style: Ms) -> ((f32, f32), LBox) {
+        match n {
+            Node::Scripts { base, sup, sub } => {
+                let b = self.script_base(base, style);
+                let size = (b.ascent, b.descent);
+                (
+                    size,
+                    self.scripted(base, sup.as_deref(), sub.as_deref(), Some(b), style),
+                )
+            }
+            n => {
+                let b = self.node(n, style);
+                ((b.ascent, b.descent), b)
+            }
+        }
+    }
+
+    /// Whether scripts on `base` are limits, above and below it.
+    fn takes_limits(base: &Node, style: Ms) -> bool {
+        match base {
+            // Labels on \overbrace / \underbrace go above / below.
+            Node::Brace { limits, .. } => *limits,
+            // As TeX's \displaylimits.
+            Node::SideSet(_) => style.is_display(),
+            Node::Operator { limits, .. } => match limits {
+                Limits::Always => true,
+                Limits::Never => false,
+                Limits::Display => style.is_display(),
+            },
+            _ => false,
+        }
+    }
+
+    /// The box of `base` that its scripts are attached to.
+    fn script_base(&self, base: &Node, style: Ms) -> LBox {
+        match base {
+            Node::Symbol { ch, .. } => self.glyph(*ch, style),
+            other => self.node(other, style),
+        }
+    }
+
+    /// [`Node::Scripts`]: limits or scripts on `base`, whose box
+    /// ([`Ctx::script_base`]) is `base_box` if laid out already.
+    fn scripted(
+        &self,
+        base: &Node,
+        sup: Option<&Node>,
+        sub: Option<&Node>,
+        base_box: Option<LBox>,
+        style: Ms,
+    ) -> LBox {
+        if Self::takes_limits(base, style) {
+            // Matches, not `unwrap_or_else`, whose frames would be on the
+            // stack while the base is laid out.
+            let op = match base_box {
+                Some(b) => b,
+                None => self.node(base, style),
+            };
+            self.limits_box(op, sup, sub, style)
+        } else {
+            self.scripts(base, sup, sub, base_box, style)
+        }
+    }
+
+    fn scripts(
+        &self,
+        base: &Node,
+        sup: Option<&Node>,
+        sub: Option<&Node>,
+        base_box: Option<LBox>,
+        style: Ms,
+    ) -> LBox {
         if let Node::Accent {
             accent,
             body,
@@ -996,9 +1158,9 @@ impl<'a> Ctx<'a> {
                 ..
             }
         );
-        let base = match base {
-            Node::Symbol { ch, .. } => self.glyph(*ch, style),
-            other => self.node(other, style),
+        let base = match base_box {
+            Some(b) => b,
+            None => self.script_base(base, style),
         };
         self.attach_scripts(base, char_base, large_op, sup, sub, style)
     }
@@ -1013,15 +1175,23 @@ impl<'a> Ctx<'a> {
         sub: Option<&Node>,
         style: Ms,
     ) -> LBox {
-        let sup = sup.map(|n| self.node(n, style.sup()));
-        let sub = sub.map(|n| self.node(n, style.sub()));
-        self.place_scripts(base, char_base, large_op, sup, sub, style)
+        // Matches, not `Option::map`, whose frames would be on the stack
+        // while the scripts are laid out.
+        #[allow(clippy::manual_map, reason = "a frame less per level of nesting")]
+        let sup = match sup {
+            Some(n) => Some(self.node(n, style.sup())),
+            None => None,
+        };
+        #[allow(clippy::manual_map, reason = "a frame less per level of nesting")]
+        let sub = match sub {
+            Some(n) => Some(self.node(n, style.sub())),
+            None => None,
+        };
+        self.attach_script_boxes(base, char_base, large_op, sup, sub, style)
     }
 
-    /// Places the laid out scripts `sup` and `sub` on `base` (kept out of
-    /// [`Ctx::attach_scripts`], whose frame is on the stack while they are
-    /// laid out).
-    fn place_scripts(
+    /// [`Ctx::attach_scripts`] with the scripts laid out.
+    fn attach_script_boxes(
         &self,
         base: LBox,
         char_base: bool,
@@ -1637,8 +1807,11 @@ impl<'a> Ctx<'a> {
             color: style.color,
         };
         let width = self.arrow_label_width(n, label_style);
-        let b = self.arrow_label(n, at);
-        pad_label(b, k, (at, self.scale(at)), (width, self.scale(label_style)))
+        let scale = self.scale(at);
+        // Copied from the label kept, only once.
+        let padded = self.with_arrow_label(n, at, |b| pad_label(b, k, scale));
+        let measured = width + (f32::from(k[2]) + f32::from(k[3])) / 18.0 * self.scale(label_style);
+        (padded.painted(at), measured)
     }
 
     /// The arrow `ch` (at least `natural_ch` wide) of the laid out labels
@@ -1667,23 +1840,27 @@ impl<'a> Ctx<'a> {
         self.place_limits(op, over.map(|l| l.0), under.map(|l| l.0), style)
     }
 
-    /// The label `n` of an extensible arrow, laid out in `style`, once.
+    /// `f` of the label `n` of an extensible arrow, laid out in `style`,
+    /// once.
     ///
     /// A label is laid out in \scriptstyle to measure it and where it goes,
     /// which in a script is \scriptscriptstyle: laid out again each time,
     /// the labels of nested arrows would be laid out twice as often at
     /// each level. Both styles of each are laid out once.
-    fn arrow_label(&self, n: &Node, style: Ms) -> LBox {
-        if let Some(b) = self.known_label(n, style, LBox::clone) {
-            return b;
+    fn with_arrow_label<T>(&self, n: &Node, style: Ms, f: impl FnOnce(&LBox) -> T) -> T {
+        // `f` lays nothing out: the labels can stay borrowed.
+        let mut f = Some(f);
+        if let Some(t) = self.known_label(n, style, |b| (f.take().expect("unused"))(b)) {
+            return t;
         }
         let b = self.node(n, style);
-        self.remember_label(n, style, b.clone());
-        b
+        let t = (f.take().expect("unused"))(&b);
+        self.remember_label(n, style, b);
+        t
     }
 
     /// The width of the label `n` of an extensible arrow in `style` (see
-    /// [`Ctx::arrow_label`]).
+    /// [`Ctx::with_arrow_label`]).
     fn arrow_label_width(&self, n: &Node, style: Ms) -> f32 {
         if let Some(width) = self.known_label(n, style, |b| b.width) {
             return width;
@@ -1840,6 +2017,91 @@ impl<'a> Ctx<'a> {
             }
         }
         out
+    }
+
+    /// [`Node::PreScripts`] before an atom laid out as `arg` (without one,
+    /// of no height). As mathtools measures them: both in the style a step
+    /// down, uncramped (`\scriptstyle` in display and text style,
+    /// `\scriptscriptstyle` below), each once.
+    fn prescripts(&self, parts: &[Node; 2], arg: Option<(f32, f32)>, style: Ms) -> LBox {
+        let script = style.with_level(style.sup().level);
+        let sup = self.node(&parts[0], script);
+        let sub = self.node(&parts[1], script);
+        self.prescript_box(sup, sub, arg, style)
+    }
+
+    /// [`Ctx::prescripts`] of the laid out scripts `sup` and `sub` (kept out
+    /// of it, whose frame is on the stack while they are laid out).
+    fn prescript_box(&self, sup: LBox, sub: LBox, arg: Option<(f32, f32)>, style: Ms) -> LBox {
+        let width = sup.width.max(sub.width);
+        let right = |b: LBox| {
+            let mut out = LBox {
+                width,
+                ascent: b.ascent,
+                descent: b.descent,
+                ..LBox::default()
+            };
+            let x = align_in(ColumnAlign::Right, width - b.width);
+            out.append(b, x, 0.0);
+            out
+        };
+        // `\mathopen{\vphantom{arg}}`.
+        let (ascent, descent) = arg.unwrap_or_default();
+        let base = LBox {
+            ascent,
+            descent,
+            ..LBox::default()
+        };
+        self.attach_script_boxes(
+            base,
+            false,
+            false,
+            Some(right(sup)),
+            Some(right(sub)),
+            style,
+        )
+    }
+
+    /// mathtools' `\adjustlimits`: of the two operators, the one less deep
+    /// in display style gets the other's depth (`\vphantom`), and its limit
+    /// the other limit's height, itself smashed at the top; both limits
+    /// cramped in script style. Their baselines then meet.
+    fn adjust_limits(&self, parts: &Rc<AdjustedLimits>, style: Ms) -> LBox {
+        if let Some(b) = self.known_adjusted(parts, style) {
+            return b;
+        }
+        let b = self.adjust_limits_in(parts, style);
+        self.remember_adjusted(parts, style, &b);
+        b
+    }
+
+    /// Keeps `b`, the `\adjustlimits` `parts` laid out in `style`.
+    fn remember_adjusted(&self, parts: &Rc<AdjustedLimits>, style: Ms, b: &LBox) {
+        let in_reference = self.in_reference.get();
+        self.adjusted
+            .borrow_mut()
+            .push((Rc::clone(parts), style, in_reference, b.clone()));
+    }
+
+    /// The `\adjustlimits` `parts` laid out in `style` already, if they are.
+    fn known_adjusted(&self, parts: &Rc<AdjustedLimits>, style: Ms) -> Option<LBox> {
+        let in_reference = self.in_reference.get();
+        self.adjusted.borrow().iter().find_map(|(p, s, r, b)| {
+            (Rc::ptr_eq(p, parts) && *s == style && *r == in_reference).then(|| b.clone())
+        })
+    }
+
+    /// [`Ctx::adjust_limits`], made.
+    fn adjust_limits_in(&self, adjusted_limits: &AdjustedLimits, style: Ms) -> LBox {
+        let [op1, _, op2, _] = &adjusted_limits.parts;
+        let first_deeper = self.display_depth(op1, style) > self.display_depth(op2, style);
+        self.node(&adjusted_row(adjusted_limits, first_deeper), style)
+    }
+
+    /// The depth of `n` in display style, set in `style`.
+    fn display_depth(&self, n: &Node, style: Ms) -> f32 {
+        let display = Node::Row(vec![Node::StyleSwitch(Style::Display), n.clone()]);
+        self.node(&display, style).descent
     }
 
     /// MathJax's `\centerOver`: the base, then `over` in a box of no
@@ -2385,16 +2647,21 @@ impl<'a> Ctx<'a> {
     }
 
     /// Places scripts above and below an operator (TeX rule 13a).
-    fn limits(&self, base: &Node, sup: Option<&Node>, sub: Option<&Node>, style: Ms) -> LBox {
-        let op = self.node(base, style);
-        self.limits_box(op, sup, sub, style)
-    }
-
     /// Centers `over` above and `under` below an already built box, as
     /// limits (also used by `\overset`, `\underset` and brace labels).
     fn limits_box(&self, op: LBox, sup: Option<&Node>, sub: Option<&Node>, style: Ms) -> LBox {
-        let sup = sup.map(|n| self.node(n, style.sup()));
-        let sub = sub.map(|n| self.node(n, style.sub()));
+        // Matches, not `Option::map`, whose frames would be on the stack
+        // while the limits are laid out.
+        #[allow(clippy::manual_map, reason = "a frame less per level of nesting")]
+        let sup = match sup {
+            Some(n) => Some(self.node(n, style.sup())),
+            None => None,
+        };
+        #[allow(clippy::manual_map, reason = "a frame less per level of nesting")]
+        let sub = match sub {
+            Some(n) => Some(self.node(n, style.sub())),
+            None => None,
+        };
         self.place_limits(op, sup, sub, style)
     }
 
@@ -3129,7 +3396,7 @@ fn layout_of<'a>(node: &Node) -> Layout<'a> {
             Node::Symbol { ch, .. } => c.symbol(*ch, style),
             Node::Text { text, variant } => c.text(text, *variant, style),
             Node::Atom { body, .. } => c.node(body, style),
-            Node::Ref { label, eq } => c.reference(label, *eq, style),
+            Node::Ref { label, eq } => c.reference(label, eq.as_deref(), style),
             Node::Equations(eq) => c.inline_equations(eq, style),
             // Handled by `row`; on its own it is empty.
             // Only a broken display uses its alignment (`linebreak.rs`).
@@ -3157,7 +3424,7 @@ fn layout_of<'a>(node: &Node) -> Layout<'a> {
             Node::Kern(length) => c.kern(*length, style),
             Node::Row(items) => c.row(items, style),
             Node::Scripts { base, sup, sub } => {
-                c.scripted(base, sup.as_deref(), sub.as_deref(), style)
+                c.scripted(base, sup.as_deref(), sub.as_deref(), None, style)
             },
             Node::Frac { num, den } => c.plain_frac(num, den, style),
             Node::GenFrac(g) => c.genfrac(g, style),
@@ -3200,6 +3467,8 @@ fn layout_of<'a>(node: &Node) -> Layout<'a> {
             } => c.cancel_node(*strike, body, to.as_deref(), *thickness, style),
             Node::Enclose(e) => c.enclose(e, style),
             Node::CenterOver { base, over, .. } => c.center_over(base, over, style),
+            Node::PreScripts(parts) => c.prescripts(parts, None, style),
+            Node::AdjustLimits(parts) => c.adjust_limits(parts, style),
             Node::Colored { color, body } => c.colored(*color, body, style),
             Node::Rule { .. } => c.rule_node(node, style),
             Node::SideSet(set) => c.sideset(set, style),
@@ -3218,12 +3487,9 @@ fn layout_of<'a>(node: &Node) -> Layout<'a> {
     })
 }
 
-/// The label `b` of an extensible arrow, set in `at` (of scale `scale`)
-/// with `k[0]` and `k[1]` mu before and after it, and its `width` in the
-/// measuring style (of scale `ls`) with `k[2]` and `k[3]` mu instead.
-fn pad_label(b: LBox, k: [u16; 4], (at, scale): (Ms, f32), (width, ls): (f32, f32)) -> (LBox, f32) {
-    let b = b.painted(at);
-    let measured = width + (f32::from(k[2]) + f32::from(k[3])) / 18.0 * ls;
+/// The label `b` of an extensible arrow, copied, at a scale of `scale`
+/// with `k[0]` and `k[1]` mu before and after it.
+fn pad_label(b: &LBox, k: [u16; 4], scale: f32) -> LBox {
     let (before, after) = (f32::from(k[0]) / 18.0, f32::from(k[1]) / 18.0);
     let mut padded = LBox {
         width: (before + after) * scale + b.width,
@@ -3231,8 +3497,84 @@ fn pad_label(b: LBox, k: [u16; 4], (at, scale): (Ms, f32), (width, ls): (f32, f3
         descent: b.descent,
         ..LBox::default()
     };
-    padded.append(b, before * scale, 0.0);
-    (padded, measured)
+    padded.append_copy(b, before * scale, 0.0);
+    padded
+}
+
+/// The row `\adjustlimits` makes of its `parts`, the first operator in
+/// display style deeper than the second if `first_deeper`.
+fn adjusted_row(adjusted_limits: &AdjustedLimits, first_deeper: bool) -> Node {
+    let [op1, lim1, op2, lim2] = &adjusted_limits.parts;
+    let display = |n: &Node| Node::Row(vec![Node::StyleSwitch(Style::Display), n.clone()]);
+    let cramped = |n: &Node| Node::Cramped {
+        level: Some(Style::Script),
+        body: Box::new(n.clone()),
+    };
+    let vphantom = |n: Node| Node::Phantom {
+        body: Box::new(n),
+        h: false,
+        v: true,
+    };
+    // `\mathop{#1\vphantom{\displaystyle #2}}\limits`; the second
+    // with what follows the pair (`^{sup}`, `\nolimits`).
+    let op = |n: &Node, other: Option<&Node>, limits: Limits| Node::Operator {
+        op: Operator::Body(Box::new(match other {
+            Some(other) => Node::Row(vec![n.clone(), vphantom(display(other))]),
+            None => n.clone(),
+        })),
+        limits,
+    };
+    let second = adjusted_limits.limits;
+    // `\mathsm@sh` (no height) of `limit` and the `\vphantom` of `other`.
+    let adjusted = |limit: &Node, other: &Node| {
+        Node::Row(vec![
+            Node::Smash {
+                body: Box::new(cramped(limit)),
+                top: true,
+                bottom: false,
+            },
+            vphantom(cramped(other)),
+        ])
+    };
+    let scripts = |base: Node, sup: Option<&Node>, sub: Node| Node::Scripts {
+        base: Box::new(base),
+        sup: sup.map(|n| Box::new(n.clone())),
+        sub: Some(Box::new(sub)),
+    };
+    let sup = adjusted_limits.sup.as_ref();
+    let row = if first_deeper {
+        vec![
+            scripts(op(op1, None, Limits::Always), None, lim1.clone()),
+            scripts(op(op2, Some(op1), second), sup, adjusted(lim2, lim1)),
+        ]
+    } else {
+        vec![
+            scripts(
+                op(op1, Some(op2), Limits::Always),
+                None,
+                adjusted(lim1, lim2),
+            ),
+            scripts(op(op2, None, second), sup, lim2.clone()),
+        ]
+    };
+    Node::Row(row)
+}
+
+/// Whether `n`, after `\prescript`'s scripts, is the atom they are
+/// measured on.
+fn atom_after_prescript(n: &Node) -> bool {
+    !matches!(
+        n,
+        Node::StyleSwitch(_)
+            | Node::SizeSwitch(_)
+            | Node::ColorSwitch(_)
+            | Node::NonScript
+            | Node::Penalty(_)
+            | Node::Discretionary { .. }
+            | Node::Space(_)
+            | Node::Kern(_)
+            | Node::PreScripts(_)
+    )
 }
 
 /// The row of the laid out `elems` of a list, side by side (kept out of

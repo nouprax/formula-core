@@ -95,7 +95,8 @@ fn render(
 ) -> Result<(DisplayList, std::collections::BTreeSet<String>), Error> {
     let ast = parser::parse_with(latex, operators)?;
     if options.style == Style::Display {
-        return Ok(equations::display(&ast, font, options));
+        let tag_form = parser::tag_form_in_effect(operators);
+        return Ok(equations::display(&ast, font, options, tag_form));
     }
     // In-line formulas have no equation numbers.
     let ctx = layout::Ctx::with_labels(font, &options.labels);
