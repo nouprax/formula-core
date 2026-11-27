@@ -994,9 +994,7 @@ impl Parser {
             .iter()
             .map(|(c, (n, spec))| format!(r"\newcolumntype{{{c}}}[{n}]{{{spec}}}"))
             .collect();
-        // With the operators they use expanded, as in the math itself.
-        let columns = expand_operators(&columns, &operators.operators);
-        operators
+        let definitions: String = operators
             .colors
             .iter()
             .map(|(name, c)| format!(r"\definecolor{{{name}}}{{named}}{{{}}}", c.to_hex()))
@@ -1034,7 +1032,11 @@ impl Parser {
                 )
             }))
             .chain(std::iter::once(columns))
-            .collect()
+            .collect();
+        // With the operators they use (in column types, paired delimiters
+        // and tag forms) expanded, as in the math itself: operators are not
+        // declared again.
+        expand_operators(&definitions, &operators.operators)
     }
 
     /// `math` from text, after the `definitions`, with the operators
