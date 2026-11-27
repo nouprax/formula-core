@@ -45,6 +45,7 @@ pub(crate) fn parse_with(src: &str, operators: &Operators) -> Result<Node, Error
         operators: Rc::clone(operators),
         hsize: None,
         closed_hsize: None,
+        size: 1.0,
     };
     let mut items = p.parse_row(End::Input)?;
     // A numbered environment is the whole formula; its rows carry the tags.
@@ -118,8 +119,11 @@ struct Parser<'a> {
     shove: Option<ColumnAlign>,
     /// `\DeclareMathOperator` definitions.
     operators: Operators,
-    /// MathJax's `\hsize`, which lasts to the end of its group.
+    /// MathJax's `\hsize`, which lasts to the end of its group, in em of
+    /// the base size.
     hsize: Option<f32>,
+    /// The font size set by `\large` and friends, to the end of its group.
+    size: f32,
     /// `hsize` at the end of the group parsed last.
     closed_hsize: Option<f32>,
 }
@@ -196,11 +200,13 @@ impl<'a> Parser<'a> {
         // A font switch (`\bf`) and `\hsize` last to the end of the group.
         let font = (self.font, self.bold);
         let hsize = self.hsize;
+        let size = self.size;
         self.infix.push(None);
         let row = self.parse_row_items(end);
         let infix = self.infix.pop().flatten();
         (self.font, self.bold) = font;
         self.closed_hsize = std::mem::replace(&mut self.hsize, hsize);
+        self.size = size;
         let row = row.map(|mut items| match infix {
             Some(f) => {
                 let den = items.split_off(f.at);
@@ -370,6 +376,7 @@ impl<'a> Parser<'a> {
                     // group at that size.
                     let (name, size) = size_command(&self.src[self.pos..]).unwrap();
                     self.eat_command(name);
+                    self.size = size;
                     items.push(Node::SizeSwitch(size));
                 }
                 Some('\\') if self.at_command("hsize") => {
@@ -380,7 +387,9 @@ impl<'a> Parser<'a> {
                     if self.peek() == Some('=') {
                         self.bump();
                     }
-                    self.hsize = Some(self.read_dimen()?);
+                    // An em here is the em of the size in effect, as TeX
+                    // turns a dimension into a length when it is set.
+                    self.hsize = Some(self.read_dimen()? * self.size);
                 }
                 Some('\\') if self.at_command("DeclareMathOperator") => {
                     self.eat_command("DeclareMathOperator");
@@ -2200,6 +2209,7 @@ impl<'a> Parser<'a> {
             operators: Rc::clone(&self.operators),
             hsize: self.hsize,
             closed_hsize: None,
+            size: self.size,
         };
         sub.parse_row(End::Input).map_err(|e| match e {
             Error::Parse { message, .. } => Error::parse(message, at),

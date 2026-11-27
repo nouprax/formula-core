@@ -120,6 +120,7 @@ pub fn segments(node: &Node, font: &dyn MathFont, style: Style) -> Vec<Segment> 
 
 pub(crate) fn segments_with(ctx: &Ctx, node: &Node, style: Style) -> Vec<Segment> {
     segment_boxes(ctx, top_level(node), Ms::new(style))
+        .0
         .into_iter()
         .map(|s| Segment {
             list: finish(s.b),
@@ -139,8 +140,9 @@ pub(crate) struct SegmentBox {
 }
 
 /// Cuts a list at the places TeX allows an in-line formula to break.
-pub(crate) fn segment_boxes(ctx: &Ctx, items: &[Node], style: Ms) -> Vec<SegmentBox> {
-    let (elems, _) = ctx.elems(items, style);
+/// Also returns the style at the end of the list.
+pub(crate) fn segment_boxes(ctx: &Ctx, items: &[Node], style: Ms) -> (Vec<SegmentBox>, Ms) {
+    let (elems, end_style) = ctx.elems(items, style);
 
     // For each piece, the penalty for breaking right after it (if allowed),
     // and what a discretionary break there shows.
@@ -208,19 +210,21 @@ pub(crate) fn segment_boxes(ctx: &Ctx, items: &[Node], style: Ms) -> Vec<Segment
             pre_break: pre,
         });
     }
-    lists
+    (lists, end_style)
 }
 
 /// Breaks a list into lines at most `width` wide, as a paragraph of
 /// in-line math (MathJax's `\vbox` with `\hsize`): at the in-line break
 /// points, chosen with TeX's paragraph algorithm, lines flush left and
 /// ragged right. A line ends with the pre-break material of a
-/// discretionary it breaks at.
-pub(crate) fn paragraph(ctx: &Ctx, items: &[Node], style: Ms, width: f32) -> Vec<LBox> {
-    let segments = segment_boxes(ctx, items, style);
+/// discretionary it breaks at. Also returns the style at the end, whose
+/// size sets the lines' \baselineskip, as TeX uses the one in effect at
+/// the end of a paragraph.
+pub(crate) fn paragraph(ctx: &Ctx, items: &[Node], style: Ms, width: f32) -> (Vec<LBox>, Ms) {
+    let (segments, end_style) = segment_boxes(ctx, items, style);
     let m = segments.len();
     if m == 0 {
-        return vec![LBox::default()];
+        return (vec![LBox::default()], end_style);
     }
     // Lines are segments s..e (e exclusive); a break after segment e - 1.
     let hyphenated = |e: usize| e > 0 && e < m && segments[e - 1].pre_break.is_some();
@@ -291,7 +295,8 @@ pub(crate) fn paragraph(ctx: &Ctx, items: &[Node], style: Ms, width: f32) -> Vec
     cuts.reverse();
     let glues: Vec<f32> = segments.iter().map(|seg| seg.glue_after).collect();
     let mut segments: Vec<Option<SegmentBox>> = segments.into_iter().map(Some).collect();
-    cuts.windows(2)
+    let lines = cuts
+        .windows(2)
         .map(|w| {
             let mut line = LBox::default();
             for k in w[0]..w[1] {
@@ -315,7 +320,8 @@ pub(crate) fn paragraph(ctx: &Ctx, items: &[Node], style: Ms, width: f32) -> Vec
             }
             line
         })
-        .collect()
+        .collect();
+    (lines, end_style)
 }
 
 /// Lays out a displayed formula, breaking it to `max_width` (em) if needed.

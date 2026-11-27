@@ -1709,6 +1709,12 @@ fn boxes_with_hsize() {
         at(&format!(r"{{\hsize=5em}} \vtop{{{body}}}")).items,
         at(&format!(r"{{{body}}}")).items
     );
+    // Its em is the one at the font size where it is set, inside the box
+    // or around it.
+    let inside = at(r"\vtop{\large\hsize=2em a+b+c+d}");
+    let around = at(r"\large\vtop{\hsize=2em a+b+c+d}");
+    assert!((inside.width - 2.4).abs() < 1e-3, "{}", inside.width);
+    assert_eq!(inside.items, around.items);
     check(
         "boxes_with_hsize",
         &format!(

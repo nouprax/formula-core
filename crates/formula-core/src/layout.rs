@@ -391,9 +391,19 @@ impl<'a> Ctx<'a> {
                     Node::Row(items) => items.as_slice(),
                     other => std::slice::from_ref(other),
                 };
-                let w = width * self.scale(style);
-                let lines = crate::linebreak::paragraph(self, items, style, w);
-                self.stack_lines(lines, w, *position, style)
+                // \hsize already carries the font size it was set at; only
+                // a script style scales it.
+                let w = width * self.scale(style) / style.size;
+                let (lines, end) = crate::linebreak::paragraph(self, items, style, w);
+                self.stack_lines(
+                    lines,
+                    w,
+                    *position,
+                    Ms {
+                        size: end.size,
+                        ..style
+                    },
+                )
             }
             Node::VBox { body, position, .. } => {
                 let mut b = self.node(body, style);
