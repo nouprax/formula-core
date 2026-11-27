@@ -1946,11 +1946,20 @@ impl<'a> Parser<'a> {
         } else {
             self.untaggable = Some(name.clone());
         }
+        // colortbl's commands, as MathJax takes them: in its array items
+        // (array, the matrices, cases), not in the display alignments or
+        // amsmath's aligned and gathered, which are other items there.
+        let colortbl = kind.is_none()
+            && !matches!(
+                base,
+                "aligned" | "alignedat" | "gathered" | "split" | "indentalign" | "math"
+            );
         let rows = self.parse_rows(
             RowsEnd::Env(&name),
             per_row_tags,
             kind == Some(EquationKind::Multline),
             &modes,
+            colortbl,
         );
         self.untaggable = outer_untaggable;
         let rows = rows?;
@@ -2224,6 +2233,7 @@ impl<'a> Parser<'a> {
         per_row_tags: bool,
         multline: bool,
         modes: &[CellMode],
+        colortbl: bool,
     ) -> Result<Rows, Error> {
         let cell_end = match end {
             RowsEnd::Env(_) => End::Cell,
@@ -2232,7 +2242,7 @@ impl<'a> Parser<'a> {
         // A nested grid (in a shoved line) has rows of its own.
         let outer = self.multline_nest.take();
         let outer_shove = self.shove.take();
-        let outer_table = self.table.replace(TableColors::default());
+        let outer_table = std::mem::replace(&mut self.table, colortbl.then(TableColors::default));
         let mut out = Rows::default();
         // Whether the last row is a single cell with nothing in its source:
         // after a final `\\`, which starts no row (TeX's \crcr).
@@ -2556,13 +2566,18 @@ impl<'a> Parser<'a> {
 
     /// Parses the `{...}` argument of a plain TeX alignment macro
     /// (`\matrix`, `\cases`, `\eqalign`, ...), whose rows end with `\cr`.
-    fn plain_rows(&mut self, per_row_tags: bool, modes: &[CellMode]) -> Result<Rows, Error> {
+    fn plain_rows(
+        &mut self,
+        per_row_tags: bool,
+        modes: &[CellMode],
+        colortbl: bool,
+    ) -> Result<Rows, Error> {
         self.skip_ws();
         let at = self.pos;
         if self.bump() != Some('{') {
             return Err(Error::parse("expected '{'", at));
         }
-        self.parse_rows(RowsEnd::Brace, per_row_tags, false, modes)
+        self.parse_rows(RowsEnd::Brace, per_row_tags, false, modes, colortbl)
     }
 
     /// Plain TeX's alignment macros (The TeXbook, appendix B).
@@ -2571,7 +2586,7 @@ impl<'a> Parser<'a> {
         let numbering = matches!(name, "eqalignno" | "leqalignno");
         let rows = if numbering {
             self.begin_display(&format!(r"\{name}"), start, outer_untaggable.is_some())
-                .and_then(|()| self.plain_rows(false, &text_column(2)))
+                .and_then(|()| self.plain_rows(false, &text_column(2), false))
         } else {
             self.untaggable = Some(format!(r"\{name}"));
             let modes = if name == "cases" {
@@ -2579,7 +2594,9 @@ impl<'a> Parser<'a> {
             } else {
                 Vec::new()
             };
-            self.plain_rows(false, &modes)
+            // MathJax's \matrix and \cases are its array items.
+            let colortbl = matches!(name, "matrix" | "pmatrix" | "cases");
+            self.plain_rows(false, &modes, colortbl)
         };
         self.untaggable = outer_untaggable;
         let mut rows = rows?;
@@ -4738,6 +4755,21 @@ mod tests {
             err(r"\begin{array}{c} a \\ \columncolor{red} b \end{array}"),
             r"\columncolor must be in the top row or preamble"
         );
+        // Only in arrays (MathJax's ColorArrayItem): not in the display
+        // alignments or amsmath's aligned and gathered, which MathJax makes
+        // other items.
+        for env in [
+            "multline", "align", "gather", "aligned", "gathered", "split", "eqnarray",
+        ] {
+            let src = format!(r"\begin{{{env}}} \cellcolor{{red}} x \end{{{env}}}");
+            assert_eq!(err(&src), r"unsupported use of \cellcolor", "{env}");
+        }
+        for env in ["matrix", "pmatrix", "cases", "smallmatrix"] {
+            let src = format!(r"\begin{{{env}}} \cellcolor{{red}} x \end{{{env}}}");
+            assert!(parse(&src).is_ok(), "{env}");
+        }
+        assert!(parse(r"\matrix{\cellcolor{red} x}").is_ok());
+        assert!(parse(r"\begin{subarray}{c} \cellcolor{red} x \end{subarray}").is_ok());
         // A colortbl command at a cell's start adds nothing to it.
         assert!(
             parse(r"\begin{array}{>{\columncolor{red}}c} \rowcolor{blue} a \end{array}").is_ok()

@@ -2337,6 +2337,31 @@ fn colors_and_color_boxes() {
     );
     let delims = colors(&at(r"{\color{red}x\atopwithdelims() y}"));
     assert_eq!((delims[0], *delims.last().unwrap()), (None, red));
+    // A break after a \color at the start of math in a paragraph stays.
+    let lines = |dl: &DisplayList| {
+        let mut ys: Vec<i32> = dl
+            .items
+            .iter()
+            .map(|i| match i {
+                Item::Glyph(g) => (g.y * 100.0).round() as i32,
+                Item::Rule(r) => (r.y * 100.0).round() as i32,
+            })
+            .collect();
+        ys.sort();
+        ys.dedup();
+        ys.len()
+    };
+    let broken = at(r"\parbox[t]{8em}{before $\color{red}\break x$ after}");
+    assert_eq!(
+        lines(&broken),
+        lines(&at(r"\parbox[t]{8em}{before $\break x$ after}"))
+    );
+    assert!(lines(&broken) > 1);
+    assert_eq!(
+        colors(&broken).iter().filter(|c| **c == red).count(),
+        1,
+        "x is red"
+    );
     // A \middle's scripts take the color in effect, as the bar does.
     assert!(
         colors(&at(r"\left(\color{red}x\middle|_a y\right)"))

@@ -155,7 +155,8 @@ Early. Working end to end:
   `\definecolor` (lasting to the end of a `render_document`), `\colorbox`,
   `\fcolorbox` (with LaTeX's `\fboxsep` and `\fboxrule`), with MathJax's
   dvips names, CSS names and hex values and the `rgb`, `RGB` and `gray`
-  models; `\cellcolor`, `\rowcolor`, `\columncolor` in alignments; and
+  models; `\cellcolor`, `\rowcolor`, `\columncolor` in arrays, matrices
+  and `cases` (MathJax's array items); and
   `\bbox[padding,color,style]` with CSS borders. Items carry an optional
   color in the IR. See [`docs/ir.md`](docs/ir.md#items).
 - Layout from the font's `MATH` table, outline-based SVG output, and all four

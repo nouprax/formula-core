@@ -184,12 +184,22 @@ fn items(ctx: &Ctx, text: &str, variant: Option<Variant>, style: Ms) -> Vec<Item
                 // list. At the start of the paragraph they break nothing.
                 let mut list = list;
                 let mut taken = false;
+                // Style, size and color switches among them still apply to
+                // the rest of the math, and do not end the run.
+                let rest: Vec<crate::ast::Node>;
                 if !items.is_empty() {
                     use crate::ast::Node;
+                    let switch = |n: &Node| {
+                        matches!(
+                            n,
+                            Node::StyleSwitch(_) | Node::SizeSwitch(_) | Node::ColorSwitch(_)
+                        )
+                    };
                     let lead = list
                         .iter()
                         .take_while(|n| {
-                            matches!(n, Node::Penalty(_) | Node::Space(_) | Node::Kern(_))
+                            switch(n)
+                                || matches!(n, Node::Penalty(_) | Node::Space(_) | Node::Kern(_))
                         })
                         .count();
                     if list[..lead].iter().any(|n| matches!(n, Node::Penalty(_))) {
@@ -202,6 +212,7 @@ fn items(ctx: &Ctx, text: &str, variant: Option<Variant>, style: Ms) -> Vec<Item
                                     items.push(Item::Penalty(*p, None));
                                 }
                                 Node::Penalty(_) => {}
+                                n if switch(n) => {}
                                 space => items.push(Item::Glue {
                                     width: ctx.node(space, math_style).width,
                                     stretch: 0.0,
@@ -210,14 +221,20 @@ fn items(ctx: &Ctx, text: &str, variant: Option<Variant>, style: Ms) -> Vec<Item
                                 }),
                             }
                         }
-                        list = &list[lead..];
+                        rest = list[..lead]
+                            .iter()
+                            .filter(|n| switch(n))
+                            .chain(&list[lead..])
+                            .cloned()
+                            .collect();
+                        list = &rest;
                         taken = true;
                     }
                 }
                 // Nothing left of it: no box, which would keep a break from
                 // discarding what follows (in TeX the math's own boundary
                 // nodes are discarded with it).
-                if taken && list.is_empty() {
+                if taken && list.iter().all(|n| n.class().is_none()) {
                     continue;
                 }
                 // It goes on after the math: a break that ends it stays.
