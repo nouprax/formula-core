@@ -543,23 +543,7 @@ impl<'a> Ctx<'a> {
             },
             Node::Row(items) => self.row(items, style),
             Node::Scripts { base, sup, sub } => {
-                let limits = match base.as_ref() {
-                    // Labels on \overbrace / \underbrace go above / below.
-                    Node::Brace { limits, .. } => *limits,
-                    // As TeX's \displaylimits.
-                    Node::SideSet(_) => style.is_display(),
-                    Node::Operator { limits, .. } => match limits {
-                        Limits::Always => true,
-                        Limits::Never => false,
-                        Limits::Display => style.is_display(),
-                    },
-                    _ => false,
-                };
-                if limits {
-                    self.limits(base, sup.as_deref(), sub.as_deref(), style)
-                } else {
-                    self.scripts(base, sup.as_deref(), sub.as_deref(), style)
-                }
+                self.scripted(base, sup.as_deref(), sub.as_deref(), None, style)
             }
             Node::Frac { num, den } => self.frac(
                 num,
@@ -950,8 +934,23 @@ impl<'a> Ctx<'a> {
                                 | Node::PreScripts(_)
                         )
                     });
-                    let next = next.map(|n| self.node(n, style).painted(style));
-                    let b = self.prescripts(parts, next.as_ref(), style);
+                    // `\vphantom{arg}`: the atom without scripts attached
+                    // to it after `\prescript`.
+                    let (size, next) = match next {
+                        Some(Node::Scripts { base, sup, sub }) => {
+                            let b = self.script_base(base, style);
+                            let size = (b.ascent, b.descent);
+                            let next =
+                                self.scripted(base, sup.as_deref(), sub.as_deref(), Some(b), style);
+                            (Some(size), Some(next.painted(style)))
+                        }
+                        Some(n) => {
+                            let b = self.node(n, style).painted(style);
+                            (Some((b.ascent, b.descent)), Some(b))
+                        }
+                        None => (None, None),
+                    };
+                    let b = self.prescripts(parts, size, style);
                     ahead = next.map(|n| (i + 1, n));
                     b.painted(style)
                 }
@@ -970,7 +969,56 @@ impl<'a> Ctx<'a> {
         (out, style)
     }
 
-    fn scripts(&self, base: &Node, sup: Option<&Node>, sub: Option<&Node>, style: Ms) -> LBox {
+    /// Whether scripts on `base` are limits, above and below it.
+    fn takes_limits(base: &Node, style: Ms) -> bool {
+        match base {
+            // Labels on \overbrace / \underbrace go above / below.
+            Node::Brace { limits, .. } => *limits,
+            // As TeX's \displaylimits.
+            Node::SideSet(_) => style.is_display(),
+            Node::Operator { limits, .. } => match limits {
+                Limits::Always => true,
+                Limits::Never => false,
+                Limits::Display => style.is_display(),
+            },
+            _ => false,
+        }
+    }
+
+    /// The box of `base` that its scripts are attached to.
+    fn script_base(&self, base: &Node, style: Ms) -> LBox {
+        match base {
+            Node::Symbol { ch, .. } => self.glyph(*ch, style),
+            other => self.node(other, style),
+        }
+    }
+
+    /// [`Node::Scripts`]: limits or scripts on `base`, whose box
+    /// ([`Ctx::script_base`]) is `base_box` if laid out already.
+    fn scripted(
+        &self,
+        base: &Node,
+        sup: Option<&Node>,
+        sub: Option<&Node>,
+        base_box: Option<LBox>,
+        style: Ms,
+    ) -> LBox {
+        if Self::takes_limits(base, style) {
+            let op = base_box.unwrap_or_else(|| self.node(base, style));
+            self.limits_box(op, sup, sub, style)
+        } else {
+            self.scripts(base, sup, sub, base_box, style)
+        }
+    }
+
+    fn scripts(
+        &self,
+        base: &Node,
+        sup: Option<&Node>,
+        sub: Option<&Node>,
+        base_box: Option<LBox>,
+        style: Ms,
+    ) -> LBox {
         if let Node::Accent {
             accent,
             body,
@@ -1004,10 +1052,7 @@ impl<'a> Ctx<'a> {
                 ..
             }
         );
-        let base = match base {
-            Node::Symbol { ch, .. } => self.glyph(*ch, style),
-            other => self.node(other, style),
-        };
+        let base = base_box.unwrap_or_else(|| self.script_base(base, style));
         self.attach_scripts(base, char_base, large_op, sup, sub, style)
     }
 
@@ -1765,7 +1810,7 @@ impl<'a> Ctx<'a> {
     /// of no height). As mathtools measures them: both in the style a step
     /// down, uncramped (`\scriptstyle` in display and text style,
     /// `\scriptscriptstyle` below), each once.
-    fn prescripts(&self, parts: &[Node; 2], arg: Option<&LBox>, style: Ms) -> LBox {
+    fn prescripts(&self, parts: &[Node; 2], arg: Option<(f32, f32)>, style: Ms) -> LBox {
         let script = style.with_level(style.sup().level);
         let [sup, sub] = parts.each_ref().map(|n| self.node(n, script));
         let width = sup.width.max(sub.width);
@@ -1781,9 +1826,10 @@ impl<'a> Ctx<'a> {
             out
         };
         // `\mathopen{\vphantom{arg}}`.
+        let (ascent, descent) = arg.unwrap_or_default();
         let base = LBox {
-            ascent: arg.map_or(0.0, |a| a.ascent),
-            descent: arg.map_or(0.0, |a| a.descent),
+            ascent,
+            descent,
             ..LBox::default()
         };
         self.attach_script_boxes(
@@ -2402,11 +2448,6 @@ impl<'a> Ctx<'a> {
     }
 
     /// Places scripts above and below an operator (TeX rule 13a).
-    fn limits(&self, base: &Node, sup: Option<&Node>, sub: Option<&Node>, style: Ms) -> LBox {
-        let op = self.node(base, style);
-        self.limits_box(op, sup, sub, style)
-    }
-
     /// Centers `over` above and `under` below an already built box, as
     /// limits (also used by `\overset`, `\underset` and brace labels).
     fn limits_box(&self, op: LBox, sup: Option<&Node>, sub: Option<&Node>, style: Ms) -> LBox {

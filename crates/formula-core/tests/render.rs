@@ -2733,6 +2733,16 @@ fn mathtools_delimiters_and_tags() {
     );
     let font = bundled_font();
     let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
+    // \prescript's \vphantom is of its argument alone, not of scripts
+    // attached to it after.
+    let (scripted, expanded) = (
+        at(r"\prescript{a}{b}{X}^{\frac{1}{2}}"),
+        at(r"\mathop{}\mathopen{\vphantom{X}}^{a}_{b}X^{\frac{1}{2}}"),
+    );
+    assert_eq!(
+        (scripted.ascent, scripted.descent),
+        (expanded.ascent, expanded.descent)
+    );
     // Each part laid out once: nested \prescript and \adjustlimits (which
     // measures its operators in display style) take time in step with
     // the input, not doubling with each level.
