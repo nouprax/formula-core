@@ -156,11 +156,17 @@ impl Interline {
     };
     /// `\normalbaselines` after `\openup\jot` (3pt more each), as in
     /// displayed alignments.
-    pub const OPENUP: Interline = Interline {
-        baselineskip: 1.5,
-        lineskip: 0.4,
-        lineskiplimit: 0.3,
-    };
+    pub const OPENUP: Interline = Interline::openup(0.3);
+
+    /// `\normalbaselines` after `\openup` by `jot` (in em): mathtools'
+    /// `spreadlines` sets `\jot`.
+    pub const fn openup(jot: f32) -> Interline {
+        Interline {
+            baselineskip: Interline::NORMAL.baselineskip + jot,
+            lineskip: Interline::NORMAL.lineskip + jot,
+            lineskiplimit: Interline::NORMAL.lineskiplimit + jot,
+        }
+    }
 
     /// The distance between the baselines of a row `prev_depth` deep and
     /// the next one, `height` high.
