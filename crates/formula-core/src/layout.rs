@@ -1715,10 +1715,12 @@ impl<'a> Ctx<'a> {
         pieces.extend(segments.next());
         let middles = middles.into_iter().zip(middle_styles);
         for (((delim, sup, sub), at), segment) in middles.zip(segments) {
-            let mut middle = self.delimiter(delim, target, at).painted(at);
+            let mut middle = self.delimiter(delim, target, at);
             if sup.is_some() || sub.is_some() {
                 middle = self.attach_scripts(middle, false, false, sup, sub, at);
             }
+            // With its scripts: all of it takes the color in effect.
+            let middle = middle.painted(at);
             pieces.push(middle);
             pieces.push(segment);
         }

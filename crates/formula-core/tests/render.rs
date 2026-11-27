@@ -2307,6 +2307,13 @@ fn colors_and_color_boxes() {
     let second = results[1].as_ref().unwrap();
     assert!(colors(second).first() == Some(&mine));
     assert!(render_latex(r"\color{nope} a", font, &RenderOptions::default()).is_err());
+    // A \middle's scripts take the color in effect, as the bar does.
+    assert!(
+        colors(&at(r"\left(\color{red}x\middle|_a y\right)"))
+            .iter()
+            .skip(1)
+            .all(|c| *c == red)
+    );
 }
 
 #[test]
@@ -2352,6 +2359,19 @@ fn table_colors_and_bbox() {
     assert!((padded.width - x - 0.4).abs() < 1e-4);
     let named = at(r"\bbox[Red]{x}");
     assert_eq!(colors(&named)[0], Some(Color::rgb(255, 0, 0)));
+    // A \cellcolor in math in a text cell is the inner array's.
+    let nested =
+        at(r"\begin{array}{p{8em}} $\begin{array}{c}\cellcolor{red}x\end{array}$ \end{array}");
+    let red_rules: Vec<f32> = nested
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Rule(r) if r.color == Some(Color::rgb(255, 0, 0)) => Some(r.width),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(red_rules.len(), 1);
+    assert!(red_rules[0] < 3.0, "{red_rules:?}");
     // A border with no style is none, as in CSS.
     assert_eq!(at(r"\bbox[border:2px red]{x}").width, x);
 }

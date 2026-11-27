@@ -808,8 +808,34 @@ impl<'a> Parser<'a> {
         let mut out = String::with_capacity(text.len());
         let mut commands = String::new();
         let mut rest = text;
-        while let Some(i) = rest.find('\\') {
+        while let Some(i) = rest.find(['\\', '$']) {
             out.push_str(&rest[..i]);
+            if rest[i..].starts_with('$') {
+                // Math is left to its own parser: a colortbl command there
+                // is an inner alignment's. As text_parts reads it, a `$` in
+                // braces does not end it.
+                let math = &rest[i + 1..];
+                let mut depth = 0usize;
+                let mut end = math.len();
+                let mut chars = math.char_indices();
+                while let Some((j, c)) = chars.next() {
+                    match c {
+                        '\\' => {
+                            chars.next();
+                        }
+                        '{' => depth += 1,
+                        '}' => depth = depth.saturating_sub(1),
+                        '$' if depth == 0 => {
+                            end = j + 1;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                out.push_str(&rest[i..i + 1 + end]);
+                rest = &rest[i + 1 + end..];
+                continue;
+            }
             let after = &rest[i + 1..];
             let Some(name) = NAMES.iter().find(|n| {
                 after.starts_with(*n)
