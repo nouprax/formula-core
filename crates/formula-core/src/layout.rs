@@ -4,13 +4,12 @@
 use crate::ast::{
     AdjustedLimits, Array, AtomClass, ColumnAlign, Enclose, EquationKind, GenFrac, Interline,
     LapSide, Length, LengthUnit, Limits, LineStyle, Node, Notation, Operator, Position, Strike,
-    Style,
+    Style, Text, TextPiece,
 };
 use std::collections::BTreeMap;
 
 use crate::display::{Color, DisplayList, Glyph, IR_VERSION, Item, Link, Path, Rule};
 use crate::font::{Corner, GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants, MathFont};
-use crate::parser::TextPart;
 use crate::shapes;
 use crate::variants::Variant;
 use std::rc::Rc;
@@ -338,19 +337,16 @@ impl<'a> Ctx<'a> {
     }
 
     /// Text, as in `\text` or a `\tag`: upright glyphs (letters and digits
-    /// in `variant` if given), spaces as the font's space, and `$...$` as
-    /// in-line math.
-    pub(crate) fn text(&self, text: &str, variant: Option<Variant>, style: Ms) -> LBox {
+    /// in `variant` if given), spaces as the font's space, and its in-line
+    /// math.
+    pub(crate) fn text(&self, text: &Text, variant: Option<Variant>, style: Ms) -> LBox {
         let s = self.scale(style);
         let math_style = self.text_math_style(style);
         let mut out = LBox::default();
-        for part in crate::parser::text_parts(text) {
+        for part in &text.parts {
             let b = match part {
-                TextPart::Text(t) => self.plain_text(&t, variant, s),
-                TextPart::Math(m) => match crate::parser::parse_at_size(m, style.size) {
-                    Ok(node) => self.node(&node, math_style),
-                    Err(_) => self.plain_text(m, None, s),
-                },
+                TextPiece::Plain(t) => self.plain_text(t, variant, s),
+                TextPiece::Math(node) => self.node(node, math_style),
             };
             out.ascent = out.ascent.max(b.ascent);
             out.descent = out.descent.max(b.descent);
@@ -401,12 +397,12 @@ impl<'a> Ctx<'a> {
 
     /// `tag` in tag form `form`: its left and right as text, the tag in
     /// the form's font.
-    pub(crate) fn tag_text(&self, form: &crate::ast::TagForm, tag: &str, style: Ms) -> LBox {
+    pub(crate) fn tag_text(&self, form: &crate::ast::TagForm, tag: &Text, style: Ms) -> LBox {
         let mut out = LBox::default();
         for (text, variant) in [
-            (form.left.as_str(), None),
+            (&form.left, None),
             (tag, form.variant()),
-            (form.right.as_str(), None),
+            (&form.right, None),
         ] {
             let b = self.text(text, variant, style);
             out.ascent = out.ascent.max(b.ascent);
@@ -420,7 +416,13 @@ impl<'a> Ctx<'a> {
 
     /// `\ref` / `\eqref`: the label's tag, `???` if unknown, marked as a
     /// link.
-    fn reference(&self, label: &str, eq: Option<&crate::ast::TagForm>, style: Ms) -> LBox {
+    fn reference(
+        &self,
+        label: &str,
+        eq: Option<&crate::ast::TagForm>,
+        definitions: &crate::parser::Definitions,
+        style: Ms,
+    ) -> LBox {
         let known = self
             .labels
             .filter(|_| !self.in_reference.get())
@@ -429,10 +431,13 @@ impl<'a> Ctx<'a> {
             self.missing.borrow_mut().insert(label.to_string());
         }
         let outer = self.in_reference.replace(true);
-        let mut b = match (known, eq) {
-            (Some(tag), Some(form)) => self.tag_text(form, tag, style),
-            (Some(tag), None) => self.text(tag, None, style),
-            (None, _) => self.text("???", None, style),
+        // The tag's text, its math parsed with the definitions in effect
+        // where the reference is, as MathJax parses it there.
+        let tag = known.map(|tag| crate::parser::text_with(tag, definitions, style.size));
+        let mut b = match (tag, eq) {
+            (Some(tag), Some(form)) => self.tag_text(form, &tag, style),
+            (Some(tag), None) => self.text(&tag, None, style),
+            (None, _) => self.text(&Text::plain("???"), None, style),
         };
         self.in_reference.set(outer);
         // Only the outermost reference is a link.
@@ -480,7 +485,11 @@ impl<'a> Ctx<'a> {
             }
             Node::Text { text, variant } => self.text(text, *variant, style),
             Node::Atom { body, .. } => self.node(body, style),
-            Node::Ref { label, eq } => self.reference(label, eq.as_deref(), style),
+            Node::Ref {
+                label,
+                eq,
+                definitions,
+            } => self.reference(label, eq.as_deref(), &definitions.0, style),
             // Laid out with their tags by `equations`; elsewhere (in-line)
             // only the body.
             Node::Equations(eq) => match eq.kind {

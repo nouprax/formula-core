@@ -2834,6 +2834,161 @@ fn mathtools_delimiters_and_tags() {
         ),
         "(op\u{1D465})"
     );
+    // A reference shows its label's tag, the math in it parsed with the
+    // definitions where the reference is (as MathJax parses it).
+    let referred = render_document(
+        &[
+            (
+                r"\DeclarePairedDelimiter{\pq}{(}{)} x \tag{$\pq{a}$} \label{pq}",
+                Style::Display,
+            ),
+            (r"\ref{pq}", Style::Text),
+        ],
+        font,
+        &RenderOptions::default(),
+    );
+    let ref_glyphs: String = referred[1]
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) => Some(g.codepoint),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ref_glyphs, "(\u{1D44E})");
+    // Each use sets it in a group, as TeX sets a tag in a box: what its
+    // math defines is defined again at each.
+    let rows = render_document(
+        &[
+            (
+                r"\newtagform{decl}{$\DeclarePairedDelimiter{\pr}{(}{)}x$}{}\usetagform{decl}",
+                Style::Text,
+            ),
+            (r"\begin{align}x&=x\\y&=y\end{align}", Style::Display),
+        ],
+        font,
+        &RenderOptions {
+            tags: TagMode::Ams,
+            ..Default::default()
+        },
+    );
+    let row_glyphs: String = rows[1]
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) => Some(g.codepoint),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(row_glyphs.matches('\\').count(), 0, "{row_glyphs}");
+    // A tag is set in a group: what its math defines is its own, and a
+    // reference showing it defines it again.
+    let tag_ref = render_document(
+        &[(
+            r"x\tag{$\DeclarePairedDelimiter{\pt}{(}{)}a$}\label{te}\ref{te}",
+            Style::Display,
+        )],
+        font,
+        &RenderOptions::default(),
+    );
+    let tag_ref_glyphs: String = tag_ref[0]
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) => Some(g.codepoint),
+            _ => None,
+        })
+        .collect();
+    assert!(!tag_ref_glyphs.contains('\\'), "{tag_ref_glyphs}");
+    // A number column of \eqalignno is parsed once, as math.
+    assert!(
+        render_latex(
+            r"\eqalignno{a&b&\text{$\DeclarePairedDelimiter{\pe}{(}{)}x$}\cr}",
+            font,
+            &RenderOptions::default()
+        )
+        .is_ok()
+    );
+    // So does a reference cut into segments, with the formula's
+    // definitions.
+    let mut labels = std::collections::BTreeMap::new();
+    labels.insert("e".to_string(), r"$\pq{a}$".to_string());
+    let segments = render_latex_segments(
+        r"\DeclarePairedDelimiter{\pq}{(}{)}\ref{e}",
+        font,
+        &RenderOptions {
+            labels,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let segment_glyphs: String = segments
+        .iter()
+        .flat_map(|s| s.list.items.iter())
+        .filter_map(|i| match i {
+            Item::Glyph(g) => Some(g.codepoint),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(segment_glyphs, "(\u{1D44E})");
+    // A reference's tag math is parsed with the definitions in effect where
+    // the reference is, not with those made after it (MathJax parses it
+    // there, by internalMath).
+    let display = |latex: &str| {
+        render_latex(
+            latex,
+            font,
+            &RenderOptions {
+                style: Style::Display,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let recolored = display(
+        r"\definecolor{c}{named}{red}x\tag{$\textcolor{c}{a}$}\label{e}\ref{e}\definecolor{c}{named}{blue}",
+    );
+    let a_colors: Vec<_> = recolored
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) if g.codepoint == '\u{1D44E}' => Some(g.color),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(a_colors.len(), 2);
+    assert_eq!(a_colors[0], a_colors[1], "{a_colors:?}");
+    // So is an \eqalignno number, where its row is: not with what a later
+    // row defines.
+    let numbered = display(
+        r"\definecolor{c}{named}{red}\eqalignno{a&b&\text{$\textcolor{c}{x}$}\cr \definecolor{c}{named}{blue}c&d&\textcolor{c}{x}\cr}",
+    );
+    let x_colors: Vec<_> = numbered
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) if g.codepoint == '\u{1D465}' => Some(g.color),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(x_colors.len(), 2);
+    assert_ne!(x_colors[0], x_colors[1], "{x_colors:?}");
+    // A tag is set at normal size, whatever size the formula switches to:
+    // its dimensions too.
+    let tag_width = |latex: &str| {
+        let list = display(latex);
+        glyph_xs(&list, ')')[0] - glyph_xs(&list, '(')[0]
+    };
+    assert_eq!(
+        tag_width(r"\large x\tag{$\vtop{\hsize=2em a+b}$}"),
+        tag_width(r"x\tag{$\vtop{\hsize=2em a+b}$}")
+    );
     // Its math is checked where it is made.
     assert!(
         render_latex(

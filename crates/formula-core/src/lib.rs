@@ -184,7 +184,8 @@ pub fn render_latex_segments(
     font: &dyn MathFont,
     options: &RenderOptions,
 ) -> Result<Vec<Segment>, Error> {
-    let ast = parser::parse(latex)?;
+    let operators = parser::Operators::default();
+    let ast = parser::parse_with(latex, &operators)?;
     let ctx = layout::Ctx::with_labels(font, &options.labels);
     Ok(linebreak::segments_with(&ctx, &ast, options.style))
 }
