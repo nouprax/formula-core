@@ -2081,6 +2081,13 @@ fn parbox() {
     let in_par = b_x(r"\parbox[t]{100em}{$a\allowbreak\quad$b}");
     assert!((in_par - in_text).abs() < 1e-4, "{in_par} {in_text}");
     assert!(b_x(r"\parbox[t]{100em}{$a\break\quad$b}").abs() < 1e-4);
+    // Penalties and spaces at the start of math, in any order.
+    assert_eq!(
+        lines(&at(r"\parbox[t]{100em}{x $\allowbreak\quad\break a$}")),
+        2
+    );
+    assert_eq!(lines(&at(r"\parbox[t]{100em}{x $\quad\break a$}")), 2);
+    assert!((a_x(r"\parbox[t]{100em}{x $\allowbreak\quad\break\quad a$}") - flush).abs() < 1e-4);
     // `\\\\` leaves an empty line, as in TeX.
     let height = |src: &str| {
         let b = at(src);

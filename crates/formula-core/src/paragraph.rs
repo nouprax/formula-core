@@ -178,48 +178,39 @@ fn items(ctx: &Ctx, text: &str, variant: Option<Variant>, style: Ms) -> Vec<Item
                     crate::ast::Node::Row(nodes) => nodes.as_slice(),
                     other => std::slice::from_ref(other),
                 };
-                // The paragraph comes before the math: a penalty that starts
-                // it is a place to break after the text (as in TeX's list).
-                let lead = list
-                    .iter()
-                    .take_while(|n| matches!(n, crate::ast::Node::Penalty(_)))
-                    .count();
-                let penalty = list[..lead]
-                    .iter()
-                    .filter_map(|n| match n {
-                        crate::ast::Node::Penalty(p) => Some(*p),
-                        _ => None,
-                    })
-                    .min();
-                let mut list = &list[lead..];
-                if let Some(p) = penalty.filter(|p| *p < NO_BREAK)
-                    && !items.is_empty()
-                {
-                    if let Some(breakable) = pending_glue.take() {
-                        items.push(glue(breakable));
-                    }
-                    items.push(Item::Penalty(p, None));
-                    // The spaces right after it are glue the break discards
-                    // (tex.web §879), and kept if it is not taken.
-                    let spaces = list
+                // The paragraph comes before the math: penalties and spaces
+                // that start it are breaks after the text and glue such a
+                // break discards (tex.web §879), in their order, as in TeX's
+                // list. At the start of the paragraph they break nothing.
+                let mut list = list;
+                if !items.is_empty() {
+                    use crate::ast::Node;
+                    let lead = list
                         .iter()
                         .take_while(|n| {
-                            matches!(n, crate::ast::Node::Space(_) | crate::ast::Node::Kern(_))
+                            matches!(n, Node::Penalty(_) | Node::Space(_) | Node::Kern(_))
                         })
                         .count();
-                    let width: f32 = list[..spaces]
-                        .iter()
-                        .map(|n| ctx.node(n, math_style).width)
-                        .sum();
-                    if spaces > 0 {
-                        items.push(Item::Glue {
-                            width,
-                            stretch: 0.0,
-                            shrink: 0.0,
-                            breakable: false,
-                        });
+                    if list[..lead].iter().any(|n| matches!(n, Node::Penalty(_))) {
+                        if let Some(breakable) = pending_glue.take() {
+                            items.push(glue(breakable));
+                        }
+                        for node in &list[..lead] {
+                            match node {
+                                Node::Penalty(p) if *p < NO_BREAK => {
+                                    items.push(Item::Penalty(*p, None));
+                                }
+                                Node::Penalty(_) => {}
+                                space => items.push(Item::Glue {
+                                    width: ctx.node(space, math_style).width,
+                                    stretch: 0.0,
+                                    shrink: 0.0,
+                                    breakable: false,
+                                }),
+                            }
+                        }
+                        list = &list[lead..];
                     }
-                    list = &list[spaces..];
                 }
                 // It goes on after the math: a break that ends it stays.
                 let (segments, _) = segment_boxes_with(ctx, list, math_style, true);
