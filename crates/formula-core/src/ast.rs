@@ -137,6 +137,9 @@ pub struct Array {
     pub mathstrut: bool,
     /// Extra space after each row, from `\\[<dimen>]`.
     pub extra_gaps: Vec<f32>,
+    /// Whether each of `extra_gaps` is in an absolute unit (pt, mm, cm,
+    /// in), which does not follow the font size; em, ex and mu do.
+    pub absolute_gaps: Vec<bool>,
     /// Horizontal rules above row `i` at index `i`, and below the last row
     /// at index `rows.len()` (`\hline`, `\hdashline`); several are
     /// `\doublerulesep` apart. Missing entries have none.

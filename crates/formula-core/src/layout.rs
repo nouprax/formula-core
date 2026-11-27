@@ -279,7 +279,7 @@ impl<'a> Ctx<'a> {
         for part in crate::parser::text_parts(text) {
             let b = match part {
                 TextPart::Text(t) => self.plain_text(&t, variant, s),
-                TextPart::Math(m) => match crate::parser::parse(m) {
+                TextPart::Math(m) => match crate::parser::parse_at_size(m, style.size) {
                     Ok(node) => self.node(&node, math_style),
                     Err(_) => self.plain_text(m, None, s),
                 },
@@ -1753,7 +1753,14 @@ impl<'a> Ctx<'a> {
             lineskip: array.interline.lineskip * size,
             lineskiplimit: array.interline.lineskiplimit * size,
         };
-        let extra_gap = |i: usize| array.extra_gaps.get(i).copied().unwrap_or(0.0) * size;
+        let extra_gap = |i: usize| {
+            let gap = array.extra_gaps.get(i).copied().unwrap_or(0.0);
+            if array.absolute_gaps.get(i).copied().unwrap_or(false) {
+                gap
+            } else {
+                gap * size
+            }
+        };
         // Row heights and depths, at least those of a strut.
         let extents: Vec<(f32, f32)> = cells
             .iter()

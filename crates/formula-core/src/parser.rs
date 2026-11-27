@@ -30,6 +30,16 @@ pub(crate) type Operators = Rc<RefCell<BTreeMap<String, (String, bool)>>>;
 
 /// Parses `src`, using and adding to `operators`.
 pub(crate) fn parse_with(src: &str, operators: &Operators) -> Result<Node, Error> {
+    parse_inner(src, operators, 1.0)
+}
+
+/// Parses math that is set at `size` (`$...$` in text inside `\large`), so
+/// a relative dimension set in it takes that size.
+pub(crate) fn parse_at_size(src: &str, size: f32) -> Result<Node, Error> {
+    parse_inner(src, &Operators::default(), size)
+}
+
+fn parse_inner(src: &str, operators: &Operators, size: f32) -> Result<Node, Error> {
     let mut p = Parser {
         src,
         pos: 0,
@@ -45,7 +55,7 @@ pub(crate) fn parse_with(src: &str, operators: &Operators) -> Result<Node, Error
         operators: Rc::clone(operators),
         hsize: None,
         closed_hsize: None,
-        size: 1.0,
+        size,
     };
     let mut items = p.parse_row(End::Input)?;
     // A numbered environment is the whole formula; its rows carry the tags.
@@ -1766,13 +1776,17 @@ impl<'a> Parser<'a> {
                 }
                 if self.eat_command("\\") {
                     match self.parse_optional_dimen() {
-                        Ok(gap) => out.extra_gaps.push(gap),
+                        Ok((gap, absolute)) => {
+                            out.extra_gaps.push(gap);
+                            out.absolute_gaps.push(absolute);
+                        }
                         Err(e) => break Err(e),
                     }
                     break Ok(false);
                 }
                 if self.eat_command("cr") {
                     out.extra_gaps.push(0.0);
+                    out.absolute_gaps.push(false);
                     break Ok(false);
                 }
                 break match end {
@@ -1822,6 +1836,7 @@ impl<'a> Parser<'a> {
             out.shoves.pop();
         }
         out.extra_gaps.resize(out.cells.len(), 0.0);
+        out.absolute_gaps.resize(out.cells.len(), false);
         Ok(out)
     }
 
@@ -2109,12 +2124,13 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses an optional `[<dimen>]` after `\\`, in em; 0 if absent.
-    fn parse_optional_dimen(&mut self) -> Result<f32, Error> {
+    /// Also returns whether its unit is absolute (pt, mm, cm, in).
+    fn parse_optional_dimen(&mut self) -> Result<(f32, bool), Error> {
         let before = self.pos;
         self.skip_ws();
         if self.peek() != Some('[') {
             self.pos = before;
-            return Ok(0.0);
+            return Ok((0.0, false));
         }
         self.bump();
         let start = self.pos;
@@ -2123,7 +2139,7 @@ impl<'a> Parser<'a> {
         };
         let text = self.src[start..start + len].trim();
         self.pos = start + len + 1;
-        dimen(text, start)
+        Ok((dimen(text, start)?, !relative_unit(text)))
     }
 
     /// Parses `\genfrac{left}{right}{thickness}{style}{num}{den}` after `\genfrac`.
@@ -2485,6 +2501,8 @@ struct Rows {
     tags: Vec<TagSpec>,
     /// Space after each row, from `\\[<dimen>]`.
     extra_gaps: Vec<f32>,
+    /// Whether each extra gap is in an absolute unit.
+    absolute_gaps: Vec<bool>,
     /// Rules above each row, and below the last.
     hlines: Vec<Vec<LineStyle>>,
     /// `\shoveleft` / `\shoveright` of each row (`multline`).
@@ -2509,6 +2527,7 @@ fn grid(rows: &Rows) -> Array {
         interline: Interline::NONE,
         mathstrut: false,
         extra_gaps: rows.extra_gaps.clone(),
+        absolute_gaps: rows.absolute_gaps.clone(),
         hlines: rows.hlines.clone(),
         vlines: Vec::new(),
         position: Position::Center,

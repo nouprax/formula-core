@@ -1719,6 +1719,15 @@ fn boxes_with_hsize() {
     // any font size.
     let points = at(r"\large\vtop{\hsize=20pt a+b+c+d}");
     assert!((points.width - 2.0).abs() < 1e-3, "{}", points.width);
+    // In math inside text, the size around the text holds too.
+    let in_text = at(r"\large\text{$\vtop{\hsize=2.4em a+b}$}");
+    let direct = at(r"\large\vtop{\hsize=2.4em a+b}");
+    assert!(
+        (in_text.width - direct.width).abs() < 1e-3,
+        "{} {}",
+        in_text.width,
+        direct.width
+    );
     check(
         "boxes_with_hsize",
         &format!(
@@ -1843,6 +1852,21 @@ fn sizes_reach_styled_fractions_grids_and_text() {
     );
     let styled = at(r"\displaystyle a\over b");
     assert!(glyph_scales(&styled, '𝑎')[0] > glyph_scales(&styled, '𝑏')[0]);
+    // `\\[<dimen>]` in an absolute unit is that long at any size; in em,
+    // it follows the size.
+    let gap = |src: &str| {
+        let with = at(&src.replace("GAP", r"\\[10pt]"));
+        let without = at(&src.replace("GAP", r"\\"));
+        (with.ascent + with.descent) - (without.ascent + without.descent)
+    };
+    assert!((gap(r"\large\begin{matrix} a GAP b \end{matrix}") - 1.0).abs() < 1e-3);
+    assert!((gap(r"\begin{matrix} a GAP b \end{matrix}") - 1.0).abs() < 1e-3);
+    let em_gap = |src: &str| {
+        let with = at(&src.replace("GAP", r"\\[1em]"));
+        let without = at(&src.replace("GAP", r"\\"));
+        (with.ascent + with.descent) - (without.ascent + without.descent)
+    };
+    assert!((em_gap(r"\large\begin{matrix} a GAP b \end{matrix}") - 1.2).abs() < 1e-3);
     // Declared operators work in math inside text.
     assert_eq!(
         at(r"\DeclareMathOperator{\Tr}{Tr}\text{trace $\Tr A$}").items,
