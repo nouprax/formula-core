@@ -202,6 +202,10 @@ enum End {
     BraceCell,
     /// An optional `[...]` argument, ended by `]` (consumed).
     Bracket,
+    /// The body of an environment that is no level of nesting of its own
+    /// (mathtools' `spreadlines`, which may hold a display alignment),
+    /// ended by `\end` (not consumed).
+    Wrapper,
 }
 
 struct Parser {
@@ -417,7 +421,7 @@ impl Parser {
 
     /// Parses a sequence of atoms up to `end`.
     fn parse_row(&mut self, end: End) -> Result<Vec<Node>, Error> {
-        let nested = end != End::Input;
+        let nested = !matches!(end, End::Input | End::Wrapper);
         let inside = nested
             && self
                 .expanded
@@ -657,7 +661,7 @@ impl Parser {
             }
             Some('\\') if self.at_command("end") => {
                 return match end {
-                    End::Cell => Ok(RowStep::End),
+                    End::Cell | End::Wrapper => Ok(RowStep::End),
                     _ => Err(Error::parse(r"\end without a matching \begin", at)),
                 };
             }
@@ -3118,16 +3122,11 @@ impl Parser {
         let spread = self.parse_raw_arg()?;
         let jot = dimen(&spread, at)?;
         let outer = std::mem::replace(&mut self.align.jot, jot);
-        let body = self.parse_row(End::Cell);
+        let body = self.parse_row(End::Wrapper);
         self.align.jot = outer;
         let mut body = body?;
         let at = self.pos;
-        if self.peek() == Some('&') {
-            return Err(Error::parse("'&' outside an environment", at));
-        }
-        if !self.eat_command("end") {
-            return Err(Error::parse(r"'\\' outside an environment", at));
-        }
+        self.eat_command("end");
         let name = self.parse_text_arg()?;
         if name != "spreadlines" {
             return Err(Error::parse(
@@ -6009,7 +6008,7 @@ fn unclosed(end: End, at: usize) -> Error {
         End::Input => unreachable!("the input ends the row"),
         End::Brace | End::BraceCell => Error::parse("unclosed group: expected '}'", at),
         End::Right => Error::parse(r"missing \right", at),
-        End::Cell => Error::parse(r"missing \end", at),
+        End::Cell | End::Wrapper => Error::parse(r"missing \end", at),
         End::Bracket => Error::parse("missing ']'", at),
     }
 }
@@ -8881,6 +8880,14 @@ mod tests {
         assert_eq!(
             spread(r"\begin{aligned}a\\b\end{aligned}"),
             Interline::OPENUP
+        );
+        // It is no level of nesting: it may hold a display alignment, the
+        // whole formula.
+        let spread_align =
+            array(r"\begin{spreadlines}{2em}\begin{align}a&=b\\c&=d\end{align}\end{spreadlines}");
+        assert_eq!(spread_align.interline, Interline::openup(2.0));
+        assert!(
+            parse(r"x\begin{spreadlines}{2em}\begin{align}a\end{align}\end{spreadlines}").is_err()
         );
         assert!(
             parse(r"\begin{spreadlines}{1em}a\end{aligned}").is_err()
