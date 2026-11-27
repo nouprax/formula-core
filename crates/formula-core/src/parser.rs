@@ -1837,28 +1837,12 @@ impl Parser {
                 let sup = self.parse_atom()?;
                 let sub = self.parse_atom()?;
                 let arg = self.parse_atom()?;
-                let right = |body: &Node, to: &Node| Node::Padded {
-                    body: Box::new(body.clone()),
-                    to: Box::new(to.clone()),
-                    align: ColumnAlign::Right,
-                };
                 Ok(Node::Row(vec![
                     Node::Operator {
                         op: Operator::Body(Box::new(Node::Row(Vec::new()))),
                         limits: Limits::Never,
                     },
-                    Node::Scripts {
-                        base: Box::new(Node::Atom {
-                            class: AtomClass::Open,
-                            body: Box::new(Node::Phantom {
-                                body: Box::new(arg.clone()),
-                                h: false,
-                                v: true,
-                            }),
-                        }),
-                        sup: Some(Box::new(right(&sup, &sub))),
-                        sub: Some(Box::new(right(&sub, &sup))),
-                    },
+                    Node::PreScripts(Box::new([sup, sub])),
                     arg,
                 ]))
             }
@@ -1880,7 +1864,7 @@ impl Parser {
                 let lim1 = sub(self)?;
                 let op2 = self.parse_atom()?;
                 let lim2 = sub(self)?;
-                Ok(Node::AdjustLimits(Box::new([op1, lim1, op2, lim2])))
+                Ok(Node::AdjustLimits(Rc::new([op1, lim1, op2, lim2])))
             }
             // mathtools' \refeq: \ref, without parentheses.
             "refeq" => {
@@ -8193,8 +8177,8 @@ mod tests {
 
     #[test]
     fn reads_prescript_adjustlimits_and_tag_forms() {
-        // \prescript: \mathop{}, then an \mathopen as tall as the argument
-        // with the scripts aligned right, then the argument, in place.
+        // \prescript: \mathop{}, then the scripts on an \mathopen as tall
+        // as the argument, then the argument, in place.
         let items = row(r"x\prescript{14}{2}{C}");
         assert!(matches!(
             items[1],
@@ -8203,11 +8187,16 @@ mod tests {
                 ..
             }
         ));
-        assert!(
-            matches!(&items[2], Node::Scripts { base, sup: Some(_), sub: Some(_) }
-            if matches!(**base, Node::Atom { class: AtomClass::Open, .. }))
-        );
+        assert!(matches!(&items[2], Node::PreScripts(_)));
+        assert_eq!(items[2].class(), Some(AtomClass::Open));
         assert_eq!(items.len(), 4);
+        // Each part once: nested ones grow the tree in step with the input.
+        let nested = (0..20).fold("x".to_string(), |s, i| match i % 3 {
+            0 => format!(r"\prescript{{}}{{}}{{{s}}}"),
+            1 => format!(r"\prescript{{{s}}}{{a}}{{y}}"),
+            _ => format!(r"\prescript{{a}}{{{s}}}{{y}}"),
+        });
+        assert!(format!("{:?}", parse(&nested).unwrap()).len() < 20_000);
         // \adjustlimits needs its subscripts.
         assert!(matches!(
             &row(r"\adjustlimits\lim_{n}\max_{p}")[0],

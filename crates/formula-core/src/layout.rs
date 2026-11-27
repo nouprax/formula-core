@@ -12,6 +12,7 @@ use crate::font::{Corner, GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants,
 use crate::parser::TextPart;
 use crate::shapes;
 use crate::variants::Variant;
+use std::rc::Rc;
 
 /// Where something `slack` narrower than its space starts, aligned `align`.
 fn align_in(align: ColumnAlign, slack: f32) -> f32 {
@@ -173,7 +174,7 @@ fn single_glyph(b: &LBox) -> Option<&Glyph> {
 }
 
 /// An intermediate box. Items are relative to the box's left baseline origin.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct LBox {
     pub(crate) width: f32,
     pub(crate) ascent: f32,
@@ -281,6 +282,10 @@ pub(crate) enum Elem {
     Discretionary(LBox),
 }
 
+/// An `\adjustlimits`, a style, whether in a reference's tag, and its
+/// layout there.
+type Adjusted = (Rc<[Node; 4]>, Ms, bool, LBox);
+
 pub(crate) struct Ctx<'a> {
     font: &'a dyn MathFont,
     c: &'a MathConstants,
@@ -293,6 +298,11 @@ pub(crate) struct Ctx<'a> {
     /// Labels referred to but not known, whether or not the reference is
     /// drawn (it may be in a `\phantom`).
     missing: std::cell::RefCell<std::collections::BTreeSet<String>>,
+    /// Each `\adjustlimits` laid out so far, in a style: its layout
+    /// measures its operators and limits in other styles, so nested ones
+    /// would be set again and again.
+    /// (Keyed by whether a reference's tag is being laid out too.)
+    adjusted: std::cell::RefCell<Vec<Adjusted>>,
 }
 
 /// A row of a laid-out array: its baseline (down from the array's), and its
@@ -312,6 +322,7 @@ impl<'a> Ctx<'a> {
             labels: None,
             in_reference: std::cell::Cell::new(false),
             missing: Default::default(),
+            adjusted: Default::default(),
         }
     }
 
@@ -701,7 +712,7 @@ impl<'a> Ctx<'a> {
             }
             Node::Enclose(e) => self.enclose(e, style),
             Node::CenterOver { base, over, .. } => self.center_over(base, over, style),
-            Node::Padded { body, to, align } => self.padded(body, to, *align, style),
+            Node::PreScripts(parts) => self.prescripts(parts, None, style),
             Node::AdjustLimits(parts) => self.adjust_limits(parts, style),
             Node::ColorSwitch(_) => LBox::default(),
             Node::Colored { color, body } => {
@@ -879,7 +890,10 @@ impl<'a> Ctx<'a> {
         let mut prev: Option<AtomClass> = None;
         // After `\nonscript` in a script style: drop the next space.
         let mut nonscript = false;
-        for (node, class) in nodes.iter().zip(classes) {
+        // The box of the atom after `\prescript`'s scripts, laid out for
+        // them: its index and the box.
+        let mut ahead: Option<(usize, LBox)> = None;
+        for (i, (node, class)) in nodes.iter().zip(classes).enumerate() {
             let drop_space = std::mem::take(&mut nonscript);
             match node {
                 Node::StyleSwitch(level) => {
@@ -917,8 +931,34 @@ impl<'a> Ctx<'a> {
                 (Some(l), Some(r)) => spacing_mu(l, r, style) * self.scale(style) / 18.0,
                 _ => 0.0,
             };
+            let b = match (ahead.take(), node) {
+                (Some((at, b)), _) if at == i => b,
+                (_, Node::PreScripts(parts)) => {
+                    // Measured on the atom after them, which is laid out
+                    // once, for both.
+                    let next = nodes.get(i + 1).filter(|n| {
+                        !matches!(
+                            n,
+                            Node::StyleSwitch(_)
+                                | Node::SizeSwitch(_)
+                                | Node::ColorSwitch(_)
+                                | Node::NonScript
+                                | Node::Penalty(_)
+                                | Node::Discretionary { .. }
+                                | Node::Space(_)
+                                | Node::Kern(_)
+                                | Node::PreScripts(_)
+                        )
+                    });
+                    let next = next.map(|n| self.node(n, style).painted(style));
+                    let b = self.prescripts(parts, next.as_ref(), style);
+                    ahead = next.map(|n| (i + 1, n));
+                    b.painted(style)
+                }
+                _ => self.node(node, style).painted(style),
+            };
             out.push(Elem::Piece(Piece {
-                b: self.node(node, style).painted(style),
+                b,
                 space_before,
                 class,
                 discardable: matches!(node, Node::Space(_) | Node::Kern(_)),
@@ -981,10 +1021,23 @@ impl<'a> Ctx<'a> {
         sub: Option<&Node>,
         style: Ms,
     ) -> LBox {
-        let c = self.c;
-        let s = self.scale(style);
         let sup = sup.map(|n| self.node(n, style.sup()));
         let sub = sub.map(|n| self.node(n, style.sub()));
+        self.attach_script_boxes(base, char_base, large_op, sup, sub, style)
+    }
+
+    /// [`Ctx::attach_scripts`] with the scripts laid out.
+    fn attach_script_boxes(
+        &self,
+        base: LBox,
+        char_base: bool,
+        large_op: bool,
+        sup: Option<LBox>,
+        sub: Option<LBox>,
+        style: Ms,
+    ) -> LBox {
+        let c = self.c;
+        let s = self.scale(style);
         let (min_up, min_down) = if char_base {
             (0.0, 0.0)
         } else {
@@ -1708,26 +1761,62 @@ impl<'a> Ctx<'a> {
         out
     }
 
-    /// [`Node::Padded`].
-    fn padded(&self, body: &Node, to: &Node, align: ColumnAlign, style: Ms) -> LBox {
-        let b = self.node(body, style);
-        let width = b.width.max(self.node(to, style).width);
-        let mut out = LBox {
-            width,
-            ascent: b.ascent,
-            descent: b.descent,
+    /// [`Node::PreScripts`] before an atom laid out as `arg` (without one,
+    /// of no height). As mathtools measures them: both in the style a step
+    /// down, uncramped (`\scriptstyle` in display and text style,
+    /// `\scriptscriptstyle` below), each once.
+    fn prescripts(&self, parts: &[Node; 2], arg: Option<&LBox>, style: Ms) -> LBox {
+        let script = style.with_level(style.sup().level);
+        let [sup, sub] = parts.each_ref().map(|n| self.node(n, script));
+        let width = sup.width.max(sub.width);
+        let right = |b: LBox| {
+            let mut out = LBox {
+                width,
+                ascent: b.ascent,
+                descent: b.descent,
+                ..LBox::default()
+            };
+            let x = align_in(ColumnAlign::Right, width - b.width);
+            out.append(b, x, 0.0);
+            out
+        };
+        // `\mathopen{\vphantom{arg}}`.
+        let base = LBox {
+            ascent: arg.map_or(0.0, |a| a.ascent),
+            descent: arg.map_or(0.0, |a| a.descent),
             ..LBox::default()
         };
-        let x = align_in(align, width - b.width);
-        out.append(b, x, 0.0);
-        out
+        self.attach_script_boxes(
+            base,
+            false,
+            false,
+            Some(right(sup)),
+            Some(right(sub)),
+            style,
+        )
     }
 
     /// mathtools' `\adjustlimits`: of the two operators, the one less deep
     /// in display style gets the other's depth (`\vphantom`), and its limit
     /// the other limit's height, itself smashed at the top; both limits
     /// cramped in script style. Their baselines then meet.
-    fn adjust_limits(&self, parts: &[Node; 4], style: Ms) -> LBox {
+    fn adjust_limits(&self, parts: &Rc<[Node; 4]>, style: Ms) -> LBox {
+        let in_reference = self.in_reference.get();
+        let known = self.adjusted.borrow().iter().find_map(|(p, s, r, b)| {
+            (Rc::ptr_eq(p, parts) && *s == style && *r == in_reference).then(|| b.clone())
+        });
+        if let Some(b) = known {
+            return b;
+        }
+        let b = self.adjust_limits_in(parts, style);
+        self.adjusted
+            .borrow_mut()
+            .push((Rc::clone(parts), style, in_reference, b.clone()));
+        b
+    }
+
+    /// [`Ctx::adjust_limits`], made.
+    fn adjust_limits_in(&self, parts: &[Node; 4], style: Ms) -> LBox {
         let [op1, lim1, op2, lim2] = parts;
         let display = |n: &Node| Node::Row(vec![Node::StyleSwitch(Style::Display), n.clone()]);
         let depth = |n: &Node| self.node(&display(n), style).descent;

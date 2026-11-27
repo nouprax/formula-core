@@ -2733,6 +2733,17 @@ fn mathtools_delimiters_and_tags() {
     );
     let font = bundled_font();
     let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
+    // Each part laid out once: nested \prescript and \adjustlimits (which
+    // measures its operators in display style) take time in step with
+    // the input, not doubling with each level.
+    let nested = (0..40).fold("x".to_string(), |s, i| match i % 3 {
+        0 => format!(r"\prescript{{}}{{}}{{{s}}}"),
+        1 => format!(r"\prescript{{{s}}}{{a}}{{y}}"),
+        _ => format!(r"\adjustlimits{{{s}}}_a\sup_b"),
+    });
+    let started = std::time::Instant::now();
+    at(&nested);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
     // In place: no space between \sin and the opening bar (Op, Open).
     assert_eq!(
         at(r"\DeclarePairedDelimiter{\abs}{|}{|}\sin\abs{x}").width,

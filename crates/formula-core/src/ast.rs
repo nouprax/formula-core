@@ -2,6 +2,7 @@
 
 /// TeX atom classes; they drive inter-atom spacing (TeXbook chapter 18).
 use crate::display::Color;
+use std::rc::Rc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AtomClass {
@@ -657,16 +658,15 @@ pub enum Node {
         up: f32,
         down: f32,
     },
-    /// `body` in a box as wide as the wider of it and `to` (which is not
-    /// drawn), aligned in it: mathtools' `\prescript` sets its scripts so.
-    Padded {
-        body: Box<Node>,
-        to: Box<Node>,
-        align: ColumnAlign,
-    },
+    /// mathtools' `\prescript` scripts `[sup, sub]`, each measured once and
+    /// the narrower aligned right to the wider, on an `\mathopen` of no
+    /// width as tall as the atom after it in the list (its `\vphantom`,
+    /// taken from that atom's box rather than set again).
+    PreScripts(Box<[Node; 2]>),
     /// mathtools' `\adjustlimits{op}_{limit}{op}_{limit}`: two operators
-    /// whose lower limits share a baseline.
-    AdjustLimits(Box<[Node; 4]>),
+    /// whose lower limits share a baseline. Shared, so that its layout in
+    /// a style is made once however often it is measured.
+    AdjustLimits(Rc<[Node; 4]>),
     /// `\centernot` and MathJax's `\centerOver{base}{over}`: `over`
     /// centered on `base`, adding no width; an atom of class `class`.
     CenterOver {
@@ -852,6 +852,7 @@ impl Node {
             Node::IndentAlign { body, .. } => body.class(),
             Node::Scripts { base, .. } => base.class(),
             Node::Operator { .. } | Node::SideSet(_) | Node::AdjustLimits(_) => Some(AtomClass::Op),
+            Node::PreScripts(_) => Some(AtomClass::Open),
             Node::Brace { limits, .. } => Some(if *limits {
                 AtomClass::Op
             } else {
@@ -863,7 +864,6 @@ impl Node {
             | Node::Lap { .. }
             | Node::Cramped { .. }
             | Node::Bracket { .. }
-            | Node::Padded { .. }
             | Node::XMathStrut { .. }
             | Node::Frame { .. }
             | Node::Cancel { .. }
