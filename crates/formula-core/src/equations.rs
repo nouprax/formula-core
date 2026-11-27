@@ -75,24 +75,26 @@ fn assign(eq: &Equations, mode: TagMode, counter: &mut u32) -> Vec<Option<Assign
     };
     eq.tags
         .iter()
-        .map(|spec: &TagSpec| {
+        .enumerate()
+        .map(|(i, spec): (usize, &TagSpec)| {
+            let form = eq.tag_forms.get(i).cloned().unwrap_or_default();
             if spec.no_tag {
                 return None;
             }
             let (text, reference, number) = match &spec.tag {
                 Some((tag, true)) => (tag.clone(), tag.clone(), None),
-                Some((tag, false)) => (eq.tag_form.apply(tag), tag.clone(), None),
+                Some((tag, false)) => (form.apply(tag), tag.clone(), None),
                 None if auto => {
                     *counter += 1;
                     let n = *counter;
-                    (eq.tag_form.apply(&n.to_string()), n.to_string(), Some(n))
+                    (form.apply(&n.to_string()), n.to_string(), Some(n))
                 }
                 // As in LaTeX, a label without a tag defines nothing.
                 None => return None,
             };
             let form = match &spec.tag {
                 Some((_, true)) => None,
-                _ => Some((eq.tag_form.clone(), reference.clone())),
+                _ => Some((form, reference.clone())),
             };
             Some(Assigned {
                 text,
@@ -128,7 +130,7 @@ pub(crate) fn display(
                 spacing: PairSpacing::Natural,
                 tags_left: false,
                 shoves: Vec::new(),
-                tag_form,
+                tag_forms: vec![tag_form],
             };
             &all
         }

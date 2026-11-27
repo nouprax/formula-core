@@ -288,9 +288,9 @@ pub struct Equations {
     pub tags_left: bool,
     /// `Multline`: lines moved by `\shoveleft` / `\shoveright`.
     pub shoves: Vec<Option<ColumnAlign>>,
-    /// mathtools' tag form in effect (`\usetagform`), for the numbers and
-    /// `\tag`s (not `\tag*`).
-    pub tag_form: TagForm,
+    /// mathtools' tag form in effect (`\usetagform`) for each of `tags`,
+    /// when its row ended, for its number or `\tag` (not `\tag*`).
+    pub tag_forms: Vec<TagForm>,
 }
 
 /// A tag form of mathtools' `\newtagform{name}[format]{left}{right}`: a tag

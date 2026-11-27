@@ -93,6 +93,7 @@ fn parse_inner(src: &str, operators: &Operators, size: f32) -> Result<Node, Erro
         src,
         pos: 0,
         in_left: false,
+        keep_switches: false,
         nest: 0,
         tag: TagSpec::default(),
         untaggable: None,
@@ -132,7 +133,7 @@ fn parse_inner(src: &str, operators: &Operators, size: f32) -> Result<Node, Erro
             spacing: PairSpacing::Natural,
             tags_left: false,
             shoves: Vec::new(),
-            tag_form: p.operators.borrow().current_tag_form(),
+            tag_forms: vec![p.operators.borrow().current_tag_form()],
         })));
     }
     Ok(Node::Row(items))
@@ -163,6 +164,9 @@ struct Parser<'a> {
     /// A macro's expansion parsed in place inside `\left ... \right`:
     /// `\middle` at its top level belongs to them.
     in_left: bool,
+    /// A macro's expansion parsed in place: its font and size switches
+    /// outlast it, to the end of the group around it.
+    keep_switches: bool,
     /// How many rows deep the parser is below the top level.
     nest: u32,
     /// `\tag`, `\notag` and `\label` of the current equation.
@@ -286,9 +290,12 @@ impl<'a> Parser<'a> {
         self.infix.push(None);
         let row = self.parse_row_items(end);
         let infix = self.infix.pop().flatten();
-        (self.font, self.bold) = font;
-        self.closed_hsize = std::mem::replace(&mut self.hsize, hsize);
-        self.size = size;
+        // A macro's expansion in place is no group: its switches outlast it.
+        if nested || !self.keep_switches {
+            (self.font, self.bold) = font;
+            self.closed_hsize = std::mem::replace(&mut self.hsize, hsize);
+            self.size = size;
+        }
         let row = row.map(|mut items| match infix {
             Some(f) => {
                 let den = items.split_off(f.at);
@@ -1192,7 +1199,7 @@ impl<'a> Parser<'a> {
             defs.expanding += 1;
         }
         let nodes = if let Some(in_left) = in_place {
-            self.parse_in_place(source, at, in_left)
+            self.parse_in_place(source, at, in_left, true)
         } else {
             self.parse_source(source, at)
         };
@@ -1272,7 +1279,7 @@ impl<'a> Parser<'a> {
                         let k = d.to_digit(10).expect("a digit") as usize;
                         chars.next();
                         let arg = args.get(k - 1).map_or("", String::as_str);
-                        out.push_str(arg);
+                        push_joined(&mut out, arg);
                         // TeX substitutes tokens: a control word ending the
                         // argument stays one before a letter of the body.
                         if ends_in_control_word(arg)
@@ -1298,10 +1305,17 @@ impl<'a> Parser<'a> {
         let body = replace_command(&substitute(&paired.body), "delimsize", delimsize);
         let (pre, post) = (substitute(&paired.pre), substitute(&paired.post));
         let (open, close) = (paired.open.trim(), paired.close.trim());
-        Ok(if star {
-            format!(r"{pre}\mathopen{{}}\mathclose{{\left{open} {body}\right{close}}}{post}")
-        } else if let Some(size) = size {
-            format!(r"{pre}\mathopen{{{size}l{open}}}{body}\mathclose{{{size}r{close}}}{post}")
+        // The pieces, joined as tokens: a control word stays one.
+        let (open_part, close_part) = if star {
+            (
+                format!(r"\mathopen{{}}\mathclose{{\left{open} "),
+                format!(r"\right{close}}}"),
+            )
+        } else if let Some(size) = &size {
+            (
+                format!(r"\mathopen{{{size}l{open}}}"),
+                format!(r"\mathclose{{{size}r{close}}}"),
+            )
         } else {
             let open = if open == "." {
                 String::new()
@@ -1313,8 +1327,13 @@ impl<'a> Parser<'a> {
             } else {
                 format!(r"\mathclose{{{close}}}")
             };
-            format!("{pre}{open}{body}{close}{post}")
-        })
+            (open, close)
+        };
+        let mut out = String::new();
+        for piece in [&pre, &open_part, &body, &close_part, &post] {
+            push_joined(&mut out, piece);
+        }
+        Ok(out)
     }
 
     /// Parses `\DeclareMathOperator[*]{\name}{text}` after its name.
@@ -3690,6 +3709,9 @@ impl<'a> Parser<'a> {
             out.shoves.push(self.shove.take());
             if per_row_tags {
                 out.tags.push(std::mem::take(&mut self.tag));
+                // The tag form in effect as the row ends is its own.
+                out.tag_forms
+                    .push(self.operators.borrow().current_tag_form());
             }
             if last {
                 break Ok(());
@@ -4069,6 +4091,12 @@ impl<'a> Parser<'a> {
         if kind == EquationKind::Equation && rows.hlines.iter().any(|l| !l.is_empty()) {
             return Err(Error::parse(r"misplaced \hline", at));
         }
+        // Each row's tag form, where the rows carry their tags.
+        let row_forms = if matches!(kind, EquationKind::Align | EquationKind::Gather) {
+            rows.tag_forms.clone()
+        } else {
+            Vec::new()
+        };
         let (body, tags, shoves) = match kind {
             EquationKind::Equation | EquationKind::Display => {
                 // Lines split by `\\` are forced line breaks, as at the top level.
@@ -4135,7 +4163,10 @@ impl<'a> Parser<'a> {
                 at,
             ));
         }
-        let tag_form = self.operators.borrow().current_tag_form();
+        // Rows with forms of their own; otherwise the form in effect now.
+        let current = self.operators.borrow().current_tag_form();
+        let mut tag_forms = row_forms;
+        tag_forms.resize(tags.len(), current);
         Ok(Node::Equations(Box::new(Equations {
             kind,
             numbered,
@@ -4144,7 +4175,7 @@ impl<'a> Parser<'a> {
             spacing,
             tags_left,
             shoves,
-            tag_form,
+            tag_forms,
         })))
     }
 
@@ -4245,6 +4276,7 @@ impl<'a> Parser<'a> {
             src,
             pos: 0,
             in_left: false,
+            keep_switches: false,
             nest: self.nest + 1,
             tag: TagSpec::default(),
             untaggable: Some("argument".into()),
@@ -4276,16 +4308,24 @@ impl<'a> Parser<'a> {
     /// itself would be: `\tag`, `\label` and `\notag` in it apply to the
     /// equation around, as in a cell parsed in place.
     fn parse_cell_source(&mut self, src: &str, at: usize) -> Result<Vec<Node>, Error> {
-        self.parse_in_place(src, at, false)
+        self.parse_in_place(src, at, false, false)
     }
 
-    /// [`Parser::parse_cell_source`], for a macro's expansion `in_left` a
-    /// `\left ... \right` too.
-    fn parse_in_place(&mut self, src: &str, at: usize, in_left: bool) -> Result<Vec<Node>, Error> {
+    /// [`Parser::parse_cell_source`], for a macro's `expansion` too, which
+    /// may stand `in_left` a `\left ... \right`, and whose font and size
+    /// switches carry on after it.
+    fn parse_in_place(
+        &mut self,
+        src: &str,
+        at: usize,
+        in_left: bool,
+        expansion: bool,
+    ) -> Result<Vec<Node>, Error> {
         let mut sub = Parser {
             src,
             pos: 0,
             in_left,
+            keep_switches: expansion,
             nest: self.nest,
             tag: std::mem::take(&mut self.tag),
             untaggable: self.untaggable.clone(),
@@ -4307,6 +4347,10 @@ impl<'a> Parser<'a> {
         };
         let result = sub.parse_row(End::Input);
         self.tag = sub.tag;
+        if expansion {
+            (self.font, self.bold, self.size, self.hsize) =
+                (sub.font, sub.bold, sub.size, sub.hsize);
+        }
         if let (Some(t), Some(sub_t)) = (self.table.as_mut(), sub.table) {
             *t = TableColors {
                 cell_start: t.cell_start,
@@ -4607,6 +4651,8 @@ struct Rows {
     cells: Vec<Vec<Node>>,
     /// One per row, if the rows take tags.
     tags: Vec<TagSpec>,
+    /// The tag form in effect at the end of each row, with `tags`.
+    tag_forms: Vec<TagForm>,
     /// Space after each row, from `\\[<dimen>]`.
     extra_gaps: Vec<f32>,
     /// Whether each extra gap is in an absolute unit.
@@ -5230,6 +5276,15 @@ fn is_mt_command(name: &str) -> bool {
                 | "prescript"
                 | "adjustlimits"
         )
+}
+
+/// Appends `text` to `out` as tokens: a space between a control word ending
+/// `out` and a letter starting `text`, which would otherwise lengthen it.
+fn push_joined(out: &mut String, text: &str) {
+    if ends_in_control_word(out) && text.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        out.push(' ');
+    }
+    out.push_str(text);
 }
 
 /// Whether `text` ends in a control word (`\alpha`), which a letter after
@@ -7909,6 +7964,17 @@ mod tests {
             eq(r"\begin{equation}\abs{x\tag{A}}\end{equation}").tag,
             Some(("A".to_string(), false))
         );
+        p(r"\DeclarePairedDelimiterX{\front}[1]{(}{)}{\alpha#1}").unwrap();
+        same(r"\front{x}", r"\mathopen{(}\alpha x\mathclose{)}");
+        // In place, a font switch outlasts the expansion, as in TeX.
+        same(
+            r"\abs{\bf x}y",
+            r"\mathopen{\lvert}\bf x\mathclose{\rvert}y",
+        );
+        same(
+            r"{\abs{\bf x}y}z",
+            r"{\mathopen{\lvert}\bf x\mathclose{\rvert}y}z",
+        );
         // At most nine arguments, as in TeX.
         assert_eq!(
             err(r"\DeclarePairedDelimiterX{\many}[999999999999999999999999999999]{(}{)}{#1}"),
@@ -7946,7 +8012,7 @@ mod tests {
         // Tag forms last beyond the formula; \usetagform{} goes back.
         let defs = Operators::default();
         let form = |src: &str| match parse_with(src, &defs).unwrap() {
-            Node::Equations(eq) => eq.tag_form.clone(),
+            Node::Equations(eq) => eq.tag_forms[0].clone(),
             other => panic!("{other:?}"),
         };
         parse_with(r"\newtagform{brackets}[\textbf]{[}{]}", &defs).unwrap();
@@ -7978,6 +8044,18 @@ mod tests {
         assert_eq!(err(r"\usetagform{nope}"), "Undefined tag form: nope");
         assert_eq!(err(r"\newtagform{}{(}{)}"), "Tag form name can't be empty");
         parse_with(r"\renewtagform{brackets}{<}{>}", &defs).unwrap();
+        // Each row takes the form in effect as it ends.
+        let defs2 = Operators::default();
+        parse_with(r"\newtagform{brackets}{[}{]}", &defs2).unwrap();
+        let Node::Equations(eq) = parse_with(
+            r"\begin{align}a&=b\\\usetagform{brackets}c&=d\end{align}",
+            &defs2,
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(eq.tag_forms[0].apply("1"), "(1)");
+        assert_eq!(eq.tag_forms[1].apply("2"), "[2]");
         // A renewed default is the default.
         parse_with(r"\renewtagform{default}{[}{]}", &defs).unwrap();
         parse_with(r"\usetagform{default}", &defs).unwrap();
