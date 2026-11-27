@@ -1426,8 +1426,12 @@ impl Parser {
             Error::Parse { message, .. } => Error::parse(message, at),
             other => other,
         })?;
+        // In display style, as the box sets it (TeX's \@Aboxed measures
+        // `$\displaystyle#1{}$`).
+        let mut items = vec![Node::StyleSwitch(Style::Display)];
+        items.extend(body);
         Ok(Node::Phantom {
-            body: Box::new(Node::Row(body)),
+            body: Box::new(Node::Row(items)),
             h: true,
             v: true,
         })
@@ -8934,15 +8938,15 @@ mod tests {
         // wide as `left{}` with \fboxsep and \fboxrule.
         same(
             r"\begin{aligned}\Aboxed{f(x) &= y} \\ g &= z\end{aligned}",
-            r"\begin{aligned}\kern3.4pt\phantom{f(x) {}}&
-            \phantom{{}= y}\kern3.4pt\mathllap{\boxed{f(x) = y}} \\ g &= z\end{aligned}",
+            r"\begin{aligned}\kern3.4pt\phantom{\displaystyle f(x) {}}&
+            \phantom{\displaystyle {}= y}\kern3.4pt\mathllap{\boxed{f(x) = y}} \\ g &= z\end{aligned}",
         );
         // An & in braces is the argument's (as in TeX, not one in an
         // environment alone); a third part is dropped.
         same(
             r"\begin{aligned}\Aboxed{{\begin{matrix}a&b\end{matrix}}&=c&d}\end{aligned}",
-            r"\begin{aligned}\kern3.4pt\phantom{{\begin{matrix}a&b\end{matrix}}{}}&
-            \phantom{{}=c}\kern3.4pt\mathllap{\boxed{{\begin{matrix}a&b\end{matrix}}=c}}\end{aligned}",
+            r"\begin{aligned}\kern3.4pt\phantom{\displaystyle {\begin{matrix}a&b\end{matrix}}{}}&
+            \phantom{\displaystyle {}=c}\kern3.4pt\mathllap{\boxed{{\begin{matrix}a&b\end{matrix}}=c}}\end{aligned}",
         );
         // As in TeX, the right part is set once (its labels and tags count
         // once), the left one twice: its definitions are a group's when it
@@ -8965,7 +8969,12 @@ mod tests {
         // again on the right).
         same(
             r"\begin{aligned}\Aboxed{\bf a&=bbb}\end{aligned}",
-            r"\begin{aligned}\kern3.4pt\MTAboxedphantom*{\bf a{}}&\phantom{{}\bf=bbb}\kern3.4pt\mathllap{\boxed{\bf a=bbb}}\end{aligned}",
+            r"\begin{aligned}\kern3.4pt\MTAboxedphantom*{\bf a{}}&\phantom{\displaystyle {}\bf=bbb}\kern3.4pt\mathllap{\boxed{\bf a=bbb}}\end{aligned}",
+        );
+        // Both parts are measured in display style, as the box sets them.
+        same(
+            r"\begin{aligned}\scriptstyle\Aboxed{a&=bbb}\end{aligned}",
+            r"\begin{aligned}\scriptstyle\kern3.4pt\phantom{\displaystyle a{}}&\phantom{\displaystyle{}=bbb}\kern3.4pt\mathllap{\boxed{a=bbb}}\end{aligned}",
         );
         // An absolute spreadlines dimension is as given at any size.
         assert_eq!(
