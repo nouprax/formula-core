@@ -625,6 +625,14 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// An empty box half as wide as `body`.
+    fn half_phantom(&self, body: &Node, style: Ms) -> LBox {
+        LBox {
+            width: self.node(body, style).width / 2.0,
+            ..LBox::default()
+        }
+    }
+
     /// `\smash`: `body` without its height if `top`, its depth if `bottom`.
     fn smash(&self, body: &Node, top: bool, bottom: bool, style: Ms) -> LBox {
         let mut b = self.node(body, style);
@@ -3442,6 +3450,7 @@ fn layout_of<'a>(node: &Node) -> Layout<'a> {
             Node::Overline(body) => c.overline(body, style),
             Node::Underline(body) => c.underline(body, style),
             Node::Phantom { body, h, v } => c.phantom(body, *h, *v, style),
+            Node::HalfPhantom(body) => c.half_phantom(body, style),
             Node::Smash { body, top, bottom } => c.smash(body, *top, *bottom, style),
             Node::Strut { height, depth } => c.strut(*height, *depth, style),
             Node::Brace {

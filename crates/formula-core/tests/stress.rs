@@ -173,6 +173,14 @@ fn self_reference_ends() {
             r"\DeclarePairedDelimiterX{\p}[0]{(}{)}{\begin{aligned}\Aboxed{\p&x}\end{aligned}}\p",
         ),
         (
+            "delimiter in a box of its own Aboxed command",
+            r"\MakeAboxedCommand\Ab\fbox\DeclarePairedDelimiterX{\p}[0]{(}{)}{\begin{aligned}\Ab{\p&x}\end{aligned}}\p",
+        ),
+        (
+            "delimiter making an Aboxed command of its name",
+            r"\DeclarePairedDelimiterX{\p}[0]{(}{)}{\MakeAboxedCommand\p\fbox}\p",
+        ),
+        (
             "Aboxed in Aboxed",
             r"\begin{align}\Aboxed{\Aboxed{a&=b}&=c}\end{align}",
         ),
