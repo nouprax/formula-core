@@ -79,8 +79,8 @@ pub(crate) fn text_lines(
     lines
 }
 
-/// `text` split at `\\` and `\newline` outside braces and math: lines that
-/// end where the author ended them.
+/// `text` split at `\\` and `\newline` outside math (in text groups too):
+/// lines that end where the author ended them.
 fn forced_lines(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let (mut depth, mut start) = (0, 0);
@@ -95,7 +95,9 @@ fn forced_lines(text: &str) -> Vec<&str> {
                 let rest = &text[i + 1..];
                 let newline = rest.starts_with("newline")
                     && !rest[7..].starts_with(|c: char| c.is_ascii_alphabetic());
-                if depth == 0 && math.is_none() && (rest.starts_with('\\') || newline) {
+                // A group in text does not keep a line from ending; math
+                // does.
+                if math.is_none() && (rest.starts_with('\\') || newline) {
                     out.push(&text[start..i]);
                     i += if newline { 8 } else { 2 };
                     start = i;

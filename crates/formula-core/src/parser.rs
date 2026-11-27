@@ -1949,7 +1949,7 @@ impl<'a> Parser<'a> {
                     CellMode::Wrapped { pre, post } => self
                         .raw_cell(cell_end)
                         .and_then(|(raw, at)| {
-                            self.parse_source(&join_source(&join_source(pre, &raw), post), at)
+                            self.parse_cell_source(&join_source(&join_source(pre, &raw), post), at)
                         })
                         .map(Node::Row),
                 };
@@ -2151,8 +2151,17 @@ impl<'a> Parser<'a> {
                 envs += 1;
                 continue;
             }
-            if depth == 0 && self.eat_command("end") {
-                envs -= 1;
+            if depth == 0 && self.at_command("end") {
+                // Here only in a brace-delimited cell, or inside an
+                // environment of the cell's own.
+                let Some(open) = envs.checked_sub(1) else {
+                    return Err(Error::parse(
+                        r"\end without a \begin in this cell",
+                        self.pos,
+                    ));
+                };
+                self.eat_command("end");
+                envs = open;
                 continue;
             }
             match self.bump() {
@@ -2538,6 +2547,35 @@ impl<'a> Parser<'a> {
             size: self.size,
         };
         sub.parse_row(End::Input).map_err(|e| match e {
+            Error::Parse { message, .. } => Error::parse(message, at),
+            other => other,
+        })
+    }
+
+    /// Parses `src`, a cell's source with material around it, as the cell
+    /// itself would be: `\tag`, `\label` and `\notag` in it apply to the
+    /// equation around, as in a cell parsed in place.
+    fn parse_cell_source(&mut self, src: &str, at: usize) -> Result<Vec<Node>, Error> {
+        let mut sub = Parser {
+            src,
+            pos: 0,
+            nest: self.nest,
+            tag: std::mem::take(&mut self.tag),
+            untaggable: self.untaggable.clone(),
+            equations_at: None,
+            font: self.font,
+            bold: self.bold,
+            infix: Vec::new(),
+            multline_nest: None,
+            shove: None,
+            operators: Rc::clone(&self.operators),
+            hsize: self.hsize,
+            closed_hsize: None,
+            size: self.size,
+        };
+        let result = sub.parse_row(End::Input);
+        self.tag = sub.tag;
+        result.map_err(|e| match e {
             Error::Parse { message, .. } => Error::parse(message, at),
             other => other,
         })
@@ -4131,6 +4169,22 @@ mod tests {
             let src = format!(r"\begin{{array}}{{{spec}}} a \\ \\ \end{{array}}");
             assert_eq!(rows(&src), 2, "{spec}");
         }
+        // An `\end` with no `\begin` in a text cell is an error, not a panic.
+        assert!(parse(r"\cases{1 & \end{x}}").is_err());
+        assert!(parse(r"\begin{array}{>{}c} a \end{x} \end{array}").is_err());
+        // A \label in a re-read cell labels the equation.
+        let label = |src: &str| match parse(src) {
+            Ok(Node::Equations(eq)) => eq.tags[0].label.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            label(r"\begin{equation}\begin{array}{>{x}c}y\label{foo}\end{array}\end{equation}"),
+            label(r"\begin{equation}\begin{array}{c}y\label{foo}\end{array}\end{equation}")
+        );
+        assert!(
+            label(r"\begin{equation}\begin{array}{>{x}c}y\label{foo}\end{array}\end{equation}")
+                .is_some()
+        );
         // At most nine arguments, as in TeX.
         assert_eq!(
             err(r"\newcolumntype{Z}[18446744073709551615]{c}\begin{array}{Z}x\end{array}"),

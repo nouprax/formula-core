@@ -2041,6 +2041,9 @@ fn parbox() {
     assert_eq!(lines(&at(r"\parbox{100em}{x $a\break b$ y z}")), 2);
     assert_eq!(lines(&at(r"\parbox{1em}{a~b}")), 1);
     assert_eq!(lines(&at(r"\parbox{1em}{a b}")), 2);
+    // \\ in a text group still ends a line; in math it does not.
+    assert_eq!(lines(&at(r"\parbox{4em}{{a\\b}}")), 2);
+    assert_eq!(lines(&at(r"\parbox{4em}{\textbf{a\\b}}")), 2);
     // A column type with `$` in it leaves math in text alone.
     let plain = at(r"\parbox{4em}{$x$}");
     let defined = at(r"\newcolumntype{Z}{>{$}p{2em}<{$}}\parbox{4em}{$x$}");
