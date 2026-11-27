@@ -2858,6 +2858,33 @@ fn mathtools_delimiters_and_tags() {
         })
         .collect();
     assert_eq!(ref_glyphs, "(\u{1D44E})");
+    // Each use sets it in a group, as TeX sets a tag in a box: what its
+    // math defines is defined again at each.
+    let rows = render_document(
+        &[
+            (
+                r"\newtagform{decl}{$\DeclarePairedDelimiter{\pr}{(}{)}x$}{}\usetagform{decl}",
+                Style::Text,
+            ),
+            (r"\begin{align}x&=x\\y&=y\end{align}", Style::Display),
+        ],
+        font,
+        &RenderOptions {
+            tags: TagMode::Ams,
+            ..Default::default()
+        },
+    );
+    let row_glyphs: String = rows[1]
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) => Some(g.codepoint),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(row_glyphs.matches('\\').count(), 0, "{row_glyphs}");
     // Its math is checked where it is made.
     assert!(
         render_latex(

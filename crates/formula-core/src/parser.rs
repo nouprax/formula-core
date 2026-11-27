@@ -1323,17 +1323,23 @@ impl Parser {
         self.splice(at, &source)
     }
 
-    /// The tag form in effect, the math in its text with the definitions
-    /// made so far (as a tag's text has them); as written if it fails, and
-    /// in text math, which that math is itself parsed as.
+    /// The tag form in effect, the math in its text parsed with the
+    /// definitions made so far, in a group of its own (as TeX sets a tag in
+    /// a box); as written if that fails, and in the form's own math (a
+    /// form used there by `\eqref`).
     fn tag_form(&self) -> TagForm {
         let form = self.operators.borrow().current_tag_form();
         let forming = std::mem::replace(&mut self.operators.borrow_mut().forming, true);
+        // Each use is set in a group, as TeX sets a tag in a box: what its
+        // math defines is its own, and defined again at the next use.
+        let mut group = self.sub_parser("");
+        group.operators = Rc::new(RefCell::new(self.operators.borrow().clone()));
         let parse = |text: &str| {
             if forming {
                 return Text::plain(text);
             }
-            self.text_math(text.to_string(), None)
+            group
+                .text_math(text.to_string(), None)
                 .map_or_else(|_| Text::plain(text), |t| *t)
         };
         let (left, right) = (parse(&form.left), parse(&form.right));
