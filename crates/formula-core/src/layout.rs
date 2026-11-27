@@ -173,7 +173,7 @@ fn single_glyph(b: &LBox) -> Option<&Glyph> {
 }
 
 /// An intermediate box. Items are relative to the box's left baseline origin.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct LBox {
     pub(crate) width: f32,
     pub(crate) ascent: f32,
@@ -293,7 +293,15 @@ pub(crate) struct Ctx<'a> {
     /// Labels referred to but not known, whether or not the reference is
     /// drawn (it may be in a `\phantom`).
     missing: std::cell::RefCell<std::collections::BTreeSet<String>>,
+    /// The labels of extensible arrows laid out so far, by the node's
+    /// address: each with the node (an address can be reused by another
+    /// node), the style, whether in a reference, and its box. See
+    /// [`Ctx::arrow_label`].
+    arrow_labels: std::cell::RefCell<ArrowLabels>,
 }
+
+/// [`Ctx`]'s arrow labels.
+type ArrowLabels = std::collections::HashMap<*const Node, Vec<(Node, Ms, bool, LBox)>>;
 
 /// A row of a laid-out array: its baseline (down from the array's), and its
 /// height and depth (at least a strut's).
@@ -312,6 +320,7 @@ impl<'a> Ctx<'a> {
             labels: None,
             in_reference: std::cell::Cell::new(false),
             missing: Default::default(),
+            arrow_labels: Default::default(),
         }
     }
 
@@ -1601,33 +1610,47 @@ impl<'a> Ctx<'a> {
         (kerns, under_kerns): ([u16; 4], [u16; 4]),
         style: Ms,
     ) -> LBox {
-        let s = self.scale(style);
+        // Matches, not `Option::map`, whose frames would be on the stack
+        // while the labels are laid out.
+        #[allow(clippy::manual_map, reason = "a frame less per level of nesting")]
+        let over = match over {
+            Some(n) => Some(self.xarrow_label(n, kerns, style.sup(), style)),
+            None => None,
+        };
+        #[allow(clippy::manual_map, reason = "a frame less per level of nesting")]
+        let under = match under {
+            Some(n) => Some(self.xarrow_label(n, under_kerns, style.sub(), style)),
+            None => None,
+        };
+        self.xarrow_box((ch, natural_ch), over, under, style)
+    }
+
+    /// A label `n` of an extensible arrow in `style`, set in `at`: the box,
+    /// `k[0]` and `k[1]` mu before and after it, and its width as measured
+    /// with `k[2]` and `k[3]` mu instead, in \scriptstyle wherever the
+    /// arrow is, as amsmath's \ext@arrow measures it.
+    fn xarrow_label(&self, n: &Node, k: [u16; 4], at: Ms, style: Ms) -> (LBox, f32) {
         let label_style = Ms {
             level: Style::Script,
             cramped: style.cramped,
             size: style.size,
             color: style.color,
         };
-        let ls = self.scale(label_style);
-        // Each label is laid out once, where it goes (so nested arrows take
-        // linear time, not twice as long per level): `k[0]` and `k[1]` mu
-        // before and after it, and measured with `k[2]` and `k[3]` instead.
-        let label = |n: &Node, k: [u16; 4], at: Ms| {
-            let b = self.node(n, at).painted(at);
-            let measured = b.width + (f32::from(k[2]) + f32::from(k[3])) / 18.0 * ls;
-            let (before, after) = (f32::from(k[0]) / 18.0, f32::from(k[1]) / 18.0);
-            let at_scale = self.scale(at);
-            let mut padded = LBox {
-                width: (before + after) * at_scale + b.width,
-                ascent: b.ascent,
-                descent: b.descent,
-                ..LBox::default()
-            };
-            padded.append(b, before * at_scale, 0.0);
-            (padded, measured)
-        };
-        let over = over.map(|n| label(n, kerns, style.sup()));
-        let under = under.map(|n| label(n, under_kerns, style.sub()));
+        let width = self.arrow_label_width(n, label_style);
+        let b = self.arrow_label(n, at);
+        pad_label(b, k, (at, self.scale(at)), (width, self.scale(label_style)))
+    }
+
+    /// The arrow `ch` (at least `natural_ch` wide) of the laid out labels
+    /// `over` and `under` with their measured widths, in `style`.
+    fn xarrow_box(
+        &self,
+        (ch, natural_ch): (char, char),
+        over: Option<(LBox, f32)>,
+        under: Option<(LBox, f32)>,
+        style: Ms,
+    ) -> LBox {
+        let s = self.scale(style);
         let natural = self.font.glyph(natural_ch).map_or(0.0, |m| m.advance * s);
         let width = natural
             .max(over.as_ref().map_or(0.0, |l| l.1))
@@ -1642,6 +1665,55 @@ impl<'a> Ctx<'a> {
         let x = (width - arrow.width) / 2.0;
         op.append(arrow, x, 0.0);
         self.place_limits(op, over.map(|l| l.0), under.map(|l| l.0), style)
+    }
+
+    /// The label `n` of an extensible arrow, laid out in `style`, once.
+    ///
+    /// A label is laid out in \scriptstyle to measure it and where it goes,
+    /// which in a script is \scriptscriptstyle: laid out again each time,
+    /// the labels of nested arrows would be laid out twice as often at
+    /// each level. Both styles of each are laid out once.
+    fn arrow_label(&self, n: &Node, style: Ms) -> LBox {
+        if let Some(b) = self.known_label(n, style, LBox::clone) {
+            return b;
+        }
+        let b = self.node(n, style);
+        self.remember_label(n, style, b.clone());
+        b
+    }
+
+    /// The width of the label `n` of an extensible arrow in `style` (see
+    /// [`Ctx::arrow_label`]).
+    fn arrow_label_width(&self, n: &Node, style: Ms) -> f32 {
+        if let Some(width) = self.known_label(n, style, |b| b.width) {
+            return width;
+        }
+        let b = self.node(n, style);
+        let width = b.width;
+        self.remember_label(n, style, b);
+        width
+    }
+
+    /// `f` of the box of the arrow label `n` in `style`, if laid out.
+    fn known_label<T>(&self, n: &Node, style: Ms, f: impl FnOnce(&LBox) -> T) -> Option<T> {
+        let key: *const Node = n;
+        let in_reference = self.in_reference.get();
+        let labels = self.arrow_labels.borrow();
+        let (.., b) = labels
+            .get(&key)?
+            .iter()
+            .find(|(node, s, r, _)| *s == style && *r == in_reference && node == n)?;
+        Some(f(b))
+    }
+
+    /// Keeps `b`, the arrow label `n` laid out in `style`.
+    fn remember_label(&self, n: &Node, style: Ms, b: LBox) {
+        let key: *const Node = n;
+        let mut labels = self.arrow_labels.borrow_mut();
+        let boxes = labels.entry(key).or_default();
+        // Another node that was at this address is gone.
+        boxes.retain(|(node, ..)| node == n);
+        boxes.push((n.clone(), style, self.in_reference.get(), b));
     }
 
     /// `\fbox`, `\boxed`, `\framebox`, `\makebox`.
@@ -3146,6 +3218,23 @@ fn layout_of<'a>(node: &Node) -> Layout<'a> {
     })
 }
 
+/// The label `b` of an extensible arrow, set in `at` (of scale `scale`)
+/// with `k[0]` and `k[1]` mu before and after it, and its `width` in the
+/// measuring style (of scale `ls`) with `k[2]` and `k[3]` mu instead.
+fn pad_label(b: LBox, k: [u16; 4], (at, scale): (Ms, f32), (width, ls): (f32, f32)) -> (LBox, f32) {
+    let b = b.painted(at);
+    let measured = width + (f32::from(k[2]) + f32::from(k[3])) / 18.0 * ls;
+    let (before, after) = (f32::from(k[0]) / 18.0, f32::from(k[1]) / 18.0);
+    let mut padded = LBox {
+        width: (before + after) * scale + b.width,
+        ascent: b.ascent,
+        descent: b.descent,
+        ..LBox::default()
+    };
+    padded.append(b, before * scale, 0.0);
+    (padded, measured)
+}
+
 /// The row of the laid out `elems` of a list, side by side (kept out of
 /// [`Ctx::row_with_style`], whose frame is on the stack while they are
 /// laid out).
@@ -4101,6 +4190,18 @@ mod tests {
         assert!(long.ascent > plain.ascent, "the label is above");
         let under = lay(r"\xleftarrow[b]{}", Style::Text);
         assert!(under.descent > plain.descent, "the label is below");
+        // In a script the label is smaller, but it is measured in
+        // \scriptstyle all the same, as amsmath measures it: the arrow is as
+        // long (its own natural width is smaller).
+        let in_script = lay(r"\xrightarrow{aaaaaaaaaa}", Style::Script);
+        assert!(
+            (in_script.width - long.width).abs() < 1e-4,
+            "{}",
+            in_script.width
+        );
+        // A \mathchoice in it measures as its script branch.
+        let choice = r"\xrightarrow{\mathchoice{}{}{aaaaaaaaaa}{}}";
+        assert!((lay(choice, Style::Script).width - long.width).abs() < 1e-4);
     }
 
     #[test]

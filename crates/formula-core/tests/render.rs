@@ -2601,6 +2601,8 @@ fn the_deepest_formulas_that_parse_render() {
         (r"\left(", r"\right)"),
         (r"\left(a\middle|", r"\right)"),
         (r"\xrightarrow{", "}"),
+        // Each label is laid out in two styles here, each once.
+        (r"x^{\xrightarrow{", "}}"),
         (r"\mathllap{", "}"),
         (r"\phantom{", "}"),
         (r"\raise1pt", ""),
