@@ -195,13 +195,33 @@ pub(crate) fn segment_boxes(ctx: &Ctx, items: &[Node], style: Ms) -> (Vec<Segmen
     }
     // Spaces after a break are discarded with it (tex.web §879): they go
     // into the earlier segment's glue rather than start the next one.
-    let mut dropped = vec![0.0; out.len()];
-    for (k, (pieces, _, _)) in out.iter_mut().enumerate().skip(1) {
-        while pieces.len() > 1 && pieces[0].discardable {
-            let space = pieces.remove(0);
-            dropped[k] += space.space_before + space.b.width;
+    // A segment of spaces only disappears: its break merges into the one
+    // before it, and after the last break there is nothing (TeX removes a
+    // paragraph's final glue).
+    let mut kept: Vec<(Vec<Piece>, i32, Option<LBox>)> = Vec::with_capacity(out.len());
+    let mut dropped = Vec::with_capacity(out.len());
+    let mut carry = 0.0;
+    for (k, (mut pieces, penalty, pre)) in out.into_iter().enumerate() {
+        if k > 0 {
+            let spaces = pieces.iter().take_while(|p| p.discardable).count();
+            for space in pieces.drain(..spaces) {
+                carry += space.space_before + space.b.width;
+            }
+            if pieces.is_empty() {
+                if let Some(last) = kept.last_mut() {
+                    last.1 = last.1.min(penalty);
+                }
+                continue;
+            }
         }
+        dropped.push(std::mem::take(&mut carry));
+        kept.push((pieces, penalty, pre));
     }
+    if let Some(last) = kept.last_mut() {
+        last.1 = NO_BREAK;
+        last.2 = None;
+    }
+    let out = kept;
 
     // The space at a break is not part of either segment: it is reported as
     // the earlier segment's discardable glue.
@@ -541,6 +561,14 @@ fn break_display(
     let n = pieces.len();
     if n == 0 {
         return (LBox::default(), vec![0.0]);
+    }
+    // No break before spaces that end the list: discarded after the break,
+    // they would leave an empty line.
+    for i in (0..n).rev() {
+        if !pieces[i].discardable {
+            break;
+        }
+        before[i] = None;
     }
 
     // Without a width only forced breaks apply.
@@ -1114,6 +1142,26 @@ mod tests {
             Item::Glyph(g) => g.x.abs() < 1e-4,
             Item::Rule(_) => true,
         }));
+    }
+
+    #[test]
+    fn trailing_spaces_make_no_line() {
+        // Spaces alone after the last break would make an empty line; like
+        // TeX, which removes a paragraph's final glue, they make none.
+        let height = |src: &str| {
+            let dl = display(src, None, Overflow::Linebreak);
+            dl.ascent + dl.descent
+        };
+        let plain = height(r"\vtop{\hsize=1em a}");
+        assert!((height(r"\vtop{\hsize=1em a\allowbreak\quad}") - plain).abs() < 1e-4);
+        assert!(
+            (height(r"\vtop{\hsize=1em a\allowbreak\quad\allowbreak b}") - 2.0 * plain).abs() < 1.0
+        );
+        let s = segs(r"a\allowbreak\quad");
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].penalty, NO_BREAK);
+        let dl = display(r"a + b\allowbreak\quad", Some(1.0), Overflow::Linebreak);
+        assert!(lines(&dl).iter().all(|l| !l.is_empty()));
     }
 
     #[test]
