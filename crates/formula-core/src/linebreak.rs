@@ -142,6 +142,18 @@ pub(crate) struct SegmentBox {
 /// Cuts a list at the places TeX allows an in-line formula to break.
 /// Also returns the style at the end of the list.
 pub(crate) fn segment_boxes(ctx: &Ctx, items: &[Node], style: Ms) -> (Vec<SegmentBox>, Ms) {
+    segment_boxes_with(ctx, items, style, false)
+}
+
+/// [`segment_boxes`], the last segment keeping an explicit penalty (or
+/// discretionary) at its end if `open`: math in a paragraph of text, which
+/// goes on after it, as TeX keeps a penalty that ends a math list.
+pub(crate) fn segment_boxes_with(
+    ctx: &Ctx,
+    items: &[Node],
+    style: Ms,
+    open: bool,
+) -> (Vec<SegmentBox>, Ms) {
     let (elems, end_style) = ctx.elems(items, style);
 
     // For each piece, the penalty for breaking right after it (if allowed),
@@ -193,6 +205,9 @@ pub(crate) fn segment_boxes(ctx: &Ctx, items: &[Node], style: Ms) -> (Vec<Segmen
     if !current.is_empty() || out.is_empty() {
         out.push((current, NO_BREAK, None));
     }
+    // Pieces with nothing after them: a break at the end of the list.
+    // (Its material goes back to whichever segment ends the list.)
+    let end = out.last_mut().map(|(_, p, pre)| (*p, pre.take()));
     // Spaces after a break are discarded with it (tex.web §879): they go
     // into the earlier segment's glue rather than start the next one.
     // A segment of spaces only disappears: its break merges into the one
@@ -218,8 +233,20 @@ pub(crate) fn segment_boxes(ctx: &Ctx, items: &[Node], style: Ms) -> (Vec<Segmen
         kept.push((pieces, penalty, pre));
     }
     if let Some(last) = kept.last_mut() {
-        last.1 = NO_BREAK;
-        last.2 = None;
+        match end.filter(|_| open) {
+            // The break that ended the list stays (or the lowest of those
+            // it merged with).
+            Some((p, pre)) => {
+                last.1 = last.1.min(p);
+                if pre.is_some() {
+                    last.2 = pre;
+                }
+            }
+            None => {
+                last.1 = NO_BREAK;
+                last.2 = None;
+            }
+        }
     }
     let out = kept;
 

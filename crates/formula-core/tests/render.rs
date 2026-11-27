@@ -2041,6 +2041,19 @@ fn parbox() {
     assert_eq!(lines(&at(r"\parbox{100em}{x $a\break b$ y z}")), 2);
     assert_eq!(lines(&at(r"\parbox{1em}{a~b}")), 1);
     assert_eq!(lines(&at(r"\parbox{1em}{a b}")), 2);
+    // A break that ends math still breaks the paragraph after it.
+    assert_eq!(lines(&at(r"\parbox[t]{100em}{$a\break$ b}")), 2);
+    assert_eq!(lines(&at(r"\parbox[t]{100em}{$a\allowbreak$ b}")), 1);
+    // `\\\\` leaves an empty line, as in TeX.
+    let height = |src: &str| {
+        let b = at(src);
+        b.ascent + b.descent
+    };
+    let one_gap = height(r"\parbox[t]{100em}{a\\b}");
+    let two_gaps = height(r"\parbox[t]{100em}{a\\\\b}");
+    let three = height(r"\parbox[t]{100em}{a\\c\\b}");
+    assert!(two_gaps > one_gap + 0.5, "{two_gaps} {one_gap}");
+    assert!((two_gaps - three).abs() < 1e-4, "{two_gaps} {three}");
     // \\ in a text group still ends a line; in math it does not.
     assert_eq!(lines(&at(r"\parbox{4em}{{a\\b}}")), 2);
     assert_eq!(lines(&at(r"\parbox{4em}{\textbf{a\\b}}")), 2);

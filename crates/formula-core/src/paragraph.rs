@@ -10,7 +10,7 @@
 //! lines meets it, any badness is allowed, and overfull lines come last.
 
 use crate::layout::{Ctx, LBox, Ms};
-use crate::linebreak::segment_boxes;
+use crate::linebreak::segment_boxes_with;
 use crate::parser::{FORCE_BREAK, NO_BREAK, NO_BREAK_SPACE, TextPart};
 use crate::variants::Variant;
 
@@ -70,11 +70,14 @@ pub(crate) fn text_lines(
             // §879).
             let start = line_start(&piece, 0);
             piece.drain(..start);
-            lines.extend(justify(piece, width, k + 1 == n));
+            // Nothing between two breaks is still a line, an empty one, as
+            // TeX sets it.
+            let set = justify(piece, width, k + 1 == n);
+            if set.is_empty() {
+                lines.push(LBox::default());
+            }
+            lines.extend(set);
         }
-    }
-    if lines.is_empty() {
-        lines.push(LBox::default());
     }
     lines
 }
@@ -175,14 +178,16 @@ fn items(ctx: &Ctx, text: &str, variant: Option<Variant>, style: Ms) -> Vec<Item
                     crate::ast::Node::Row(nodes) => nodes.as_slice(),
                     other => std::slice::from_ref(other),
                 };
-                let (segments, _) = segment_boxes(ctx, list, math_style);
+                // The paragraph goes on after the math: a break that ends it
+                // stays.
+                let (segments, _) = segment_boxes_with(ctx, list, math_style, true);
                 let n = segments.len();
                 for (k, seg) in segments.into_iter().enumerate() {
                     push_box(&mut items, seg.b, &mut pending_glue);
+                    if seg.penalty < NO_BREAK {
+                        items.push(Item::Penalty(seg.penalty, seg.pre_break));
+                    }
                     if k + 1 < n {
-                        if seg.penalty < NO_BREAK {
-                            items.push(Item::Penalty(seg.penalty, seg.pre_break));
-                        }
                         items.push(Item::Glue {
                             width: seg.glue_after,
                             stretch: 0.0,
