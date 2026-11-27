@@ -8,8 +8,8 @@
 //! generated from MathJax (`symbol_table.rs`).
 
 use crate::ast::{
-    Array, AtomClass, ColumnAlign, EquationKind, Equations, GenFrac, Interline, Limits, LineStyle,
-    Node, Operator, PairSpacing, Position, SideSet, Style, TagSpec,
+    Array, AtomClass, ColumnAlign, EquationKind, Equations, GenFrac, Interline, Length, Limits,
+    LineStyle, Node, Operator, PairSpacing, Position, SideSet, Style, TagSpec,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -765,10 +765,10 @@ impl<'a> Parser<'a> {
             "moveleft" | "moveright" => {
                 // MathJax: the next atom moved by the dimension, its width
                 // unchanged.
-                let d = self.read_dimen()?;
+                let d = self.read_length()?;
                 Ok(Node::Shift {
                     dx: if name == "moveright" { d } else { -d },
-                    dy: 0.0,
+                    dy: Length::default(),
                     body: Box::new(self.parse_atom()?),
                 })
             }
@@ -1066,35 +1066,40 @@ impl<'a> Parser<'a> {
             }
             "rule" => {
                 let raise = match self.optional_arg()? {
-                    Some((r, at)) => dimen(&r, at)?,
-                    None => 0.0,
+                    Some((r, at)) => Length {
+                        em: dimen(&r, at)?,
+                        absolute: !relative_unit(&r),
+                    },
+                    None => Length::default(),
                 };
-                let width = self.read_dimen()?;
-                let height = self.read_dimen()?;
+                let width = self.read_length()?;
+                let height = self.read_length()?;
                 Ok(Node::Rule {
                     width,
-                    height: height + raise,
-                    depth: -raise,
+                    height,
+                    depth: Length::default(),
+                    raise,
                     visible: true,
                 })
             }
             "Rule" | "Space" => Ok(Node::Rule {
-                width: self.read_dimen()?,
-                height: self.read_dimen()?,
-                depth: self.read_dimen()?,
+                width: self.read_length()?,
+                height: self.read_length()?,
+                depth: self.read_length()?,
+                raise: Length::default(),
                 visible: name == "Rule",
             }),
             "hspace" => {
                 if self.peek() == Some('*') {
                     self.bump();
                 }
-                Ok(Node::Space(self.read_dimen()?))
+                Ok(Node::Kern(self.read_length()?))
             }
-            "hskip" | "kern" | "mskip" | "mkern" | "mspace" => Ok(Node::Space(self.read_dimen()?)),
+            "hskip" | "kern" | "mskip" | "mkern" | "mspace" => Ok(Node::Kern(self.read_length()?)),
             "raise" | "lower" => {
-                let d = self.read_dimen()?;
+                let d = self.read_length()?;
                 Ok(Node::Shift {
-                    dx: 0.0,
+                    dx: Length::default(),
                     dy: if name == "raise" { d } else { -d },
                     body: Box::new(self.parse_atom()?),
                 })
@@ -2273,8 +2278,8 @@ impl<'a> Parser<'a> {
             degree
         } else {
             Node::Shift {
-                dx: -left,
-                dy: up,
+                dx: Length::relative(-left),
+                dy: Length::relative(up),
                 body: Box::new(degree),
             }
         })
@@ -2309,6 +2314,17 @@ impl<'a> Parser<'a> {
 
     /// A dimension: `{1.5em}`, or TeX's `1.5em`, `-3mu`, `.5ex`. TeX's
     /// `plus` / `minus` stretch is read and ignored.
+    /// Reads a dimension, keeping whether its unit is absolute.
+    fn read_length(&mut self) -> Result<Length, Error> {
+        self.skip_ws();
+        let start = self.pos;
+        let em = self.read_dimen()?;
+        Ok(Length {
+            em,
+            absolute: !relative_unit(&self.src[start..self.pos]),
+        })
+    }
+
     fn read_dimen(&mut self) -> Result<f32, Error> {
         self.skip_ws();
         let at = self.pos;
@@ -3837,9 +3853,29 @@ mod tests {
     #[test]
     fn parses_dimensions_in_tex_and_latex_forms() {
         let space = |src: &str| match row(src).as_slice() {
+            [Node::Kern(length)] => length.em,
             [Node::Space(em)] => *em,
             other => panic!("{src}: {other:?}"),
         };
+        // The unit is kept: absolute or relative to the font size.
+        assert!(matches!(
+            row(r"\kern3pt")[0],
+            Node::Kern(Length { absolute: true, .. })
+        ));
+        assert!(matches!(
+            row(r"\kern1em")[0],
+            Node::Kern(Length {
+                absolute: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            row(r"\mkern1mu")[0],
+            Node::Kern(Length {
+                absolute: false,
+                ..
+            })
+        ));
         assert!((space(r"\kern3pt") - 0.3).abs() < 1e-6);
         assert!((space(r"\kern -0.5em") + 0.5).abs() < 1e-6);
         assert!((space(r"\mkern18mu") - 1.0).abs() < 1e-6);
@@ -3912,7 +3948,7 @@ mod tests {
         let Node::Shift { dx, dy, .. } = &**degree else {
             panic!("a moved degree")
         };
-        assert!((dx - 3.0 / 18.0).abs() < 1e-6 && (dy - 2.0 / 18.0).abs() < 1e-6);
+        assert!((dx.em - 3.0 / 18.0).abs() < 1e-6 && (dy.em - 2.0 / 18.0).abs() < 1e-6);
         assert_eq!(
             parse(r"\uproot{2} x"),
             Err(Error::parse(r"\uproot can appear only within a root", 0))
@@ -4056,13 +4092,17 @@ mod tests {
         ));
         assert!(matches!(
             &row(r"\rule[-1pt]{1em}{2pt}")[0],
-            Node::Rule { visible: true, depth, .. } if (*depth - 0.1).abs() < 1e-6
+            Node::Rule { visible: true, raise, .. }
+                if (raise.em + 0.1).abs() < 1e-6 && raise.absolute
         ));
         assert!(matches!(
             &row(r"\Space{1em}{1em}{0em}")[0],
             Node::Rule { visible: false, .. }
         ));
-        assert!(matches!(&row(r"\raise.5em{x}")[0], Node::Shift { dy, .. } if *dy == 0.5));
+        assert!(matches!(
+            &row(r"\raise.5em{x}")[0],
+            Node::Shift { dy, .. } if dy.em == 0.5 && !dy.absolute
+        ));
         assert!(matches!(&row(r"\llap{x}")[0], Node::Lap { left: true, .. }));
         assert!(matches!(
             &row(r"\mathchoice{a}{b}{c}{d}")[0],

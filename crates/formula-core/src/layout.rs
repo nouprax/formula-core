@@ -2,8 +2,8 @@
 //! `MATH` constants. Produces a [`DisplayList`].
 
 use crate::ast::{
-    Array, AtomClass, ColumnAlign, EquationKind, GenFrac, Interline, Limits, LineStyle, Node,
-    Operator, Position, Style,
+    Array, AtomClass, ColumnAlign, EquationKind, GenFrac, Interline, Length, Limits, LineStyle,
+    Node, Operator, Position, Style,
 };
 use std::collections::BTreeMap;
 
@@ -347,6 +347,17 @@ impl<'a> Ctx<'a> {
         b
     }
 
+    /// A length from the input in `style`: scaled like everything else in
+    /// a script style, and by the font size unless it is absolute.
+    fn length(&self, length: Length, style: Ms) -> f32 {
+        let s = self.scale(style);
+        if length.absolute {
+            length.em * s / style.size
+        } else {
+            length.em * s
+        }
+    }
+
     pub(crate) fn scale(&self, style: Ms) -> f32 {
         style.size
             * match style.level {
@@ -497,9 +508,12 @@ impl<'a> Ctx<'a> {
                 kerns,
             } => self.xarrow(*ch, over.as_deref(), under.as_deref(), *kerns, style),
             Node::Choice(choices) => self.node(chosen(choices, style), style),
+            Node::Kern(length) => LBox {
+                width: self.length(*length, style),
+                ..LBox::default()
+            },
             Node::Shift { dx, dy, body } => {
-                let s = self.scale(style);
-                let (dx, dy) = (dx * s, dy * s);
+                let (dx, dy) = (self.length(*dx, style), self.length(*dy, style));
                 let b = self.node(body, style);
                 let mut out = LBox {
                     width: b.width,
@@ -532,10 +546,13 @@ impl<'a> Ctx<'a> {
                 width,
                 height,
                 depth,
+                raise,
                 visible,
             } => {
-                let s = self.scale(style);
-                let (w, h, d) = (width * s, height * s, depth * s);
+                let raise = self.length(*raise, style);
+                let w = self.length(*width, style);
+                let h = self.length(*height, style) + raise;
+                let d = self.length(*depth, style) - raise;
                 let mut out = LBox {
                     width: w,
                     ascent: h.max(0.0),
@@ -707,7 +724,7 @@ impl<'a> Ctx<'a> {
                     nonscript = style.is_script();
                     continue;
                 }
-                Node::Space(_) if drop_space => continue,
+                Node::Space(_) | Node::Kern(_) if drop_space => continue,
                 Node::Penalty(p) => {
                     out.push(Elem::Penalty(*p));
                     continue;
@@ -727,7 +744,7 @@ impl<'a> Ctx<'a> {
                 b: self.node(node, style),
                 space_before,
                 class,
-                discardable: matches!(node, Node::Space(_)),
+                discardable: matches!(node, Node::Space(_) | Node::Kern(_)),
             }));
             if class.is_some() {
                 prev = class;
@@ -2167,10 +2184,23 @@ fn resolve_choices(nodes: &[Node], style: Ms) -> Vec<Node> {
                     *style = style.with_level(*level);
                     out.push(node.clone());
                 }
-                Node::Choice(choices) => match chosen(choices, *style) {
-                    Node::Row(items) => walk(items, style, out),
-                    other => walk(std::slice::from_ref(other), style, out),
-                },
+                Node::SizeSwitch(size) => {
+                    style.size = *size;
+                    out.push(node.clone());
+                }
+                Node::Choice(choices) => {
+                    // A size set in the branch ends with it, as a font
+                    // change ends with its group.
+                    let size = style.size;
+                    match chosen(choices, *style) {
+                        Node::Row(items) => walk(items, style, out),
+                        other => walk(std::slice::from_ref(other), style, out),
+                    }
+                    if style.size != size {
+                        style.size = size;
+                        out.push(Node::SizeSwitch(size));
+                    }
+                }
                 other => out.push(other.clone()),
             }
         }

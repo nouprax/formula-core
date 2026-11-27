@@ -1867,6 +1867,27 @@ fn sizes_reach_styled_fractions_grids_and_text() {
         (with.ascent + with.descent) - (without.ascent + without.descent)
     };
     assert!((em_gap(r"\large\begin{matrix} a GAP b \end{matrix}") - 1.2).abs() < 1e-3);
+    // Absolute kerns, rules and shifts keep their length; relative ones
+    // follow the size.
+    let width = |src: &str| at(src).width;
+    assert!((width(r"\large\kern10pt") - 1.0).abs() < 1e-4);
+    assert!((width(r"\large\kern1em") - 1.2).abs() < 1e-4);
+    let rule = at(r"\large\rule{10pt}{1pt}");
+    match &rule.items[0] {
+        Item::Rule(r) => assert!((r.width - 1.0).abs() < 1e-4 && (r.height - 0.1).abs() < 1e-4),
+        Item::Glyph(_) => panic!(),
+    }
+    let raised = at(r"\large\raise10pt{a}");
+    let plain = at(r"\large{a}");
+    let dy = |dl: &DisplayList| match &dl.items[0] {
+        Item::Glyph(g) => g.y,
+        Item::Rule(_) => panic!(),
+    };
+    assert!((dy(&plain) - dy(&raised) - 1.0).abs() < 1e-4);
+    // A size set in the chosen branch of \mathchoice ends with it.
+    let choice = at(r"\mathchoice{\large a}{\large a}{a}{a}e");
+    assert_eq!(glyph_scales(&choice, '𝑒'), [1.0]);
+    assert_eq!(glyph_scales(&choice, '𝑎'), [1.2]);
     // Declared operators work in math inside text.
     assert_eq!(
         at(r"\DeclareMathOperator{\Tr}{Tr}\text{trace $\Tr A$}").items,
