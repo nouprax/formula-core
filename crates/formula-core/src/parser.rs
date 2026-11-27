@@ -341,6 +341,9 @@ struct Align {
     /// TeX's `\jot` (in em), which mathtools' `spreadlines` sets: the
     /// space `\openup` adds between the rows of amsmath's alignments.
     jot: f32,
+    /// Whether `jot` is in an absolute unit (pt, mm, ...), which does not
+    /// follow the font size, as spreadlines' dimension may be.
+    jot_absolute: bool,
     /// The nesting level of the cells being parsed, and whether they are
     /// an equation array's (`align`, `aligned`, `gather`, ...: MathJax's
     /// EqnArrayItem), where mathtools' row commands work.
@@ -356,6 +359,7 @@ impl Default for Align {
     fn default() -> Self {
         Align {
             jot: JOT,
+            jot_absolute: false,
             cells: None,
             column: 0,
             gaps: (0.0, 0.0),
@@ -1218,7 +1222,7 @@ impl Parser {
         };
         // TeX's \lineskip in an alignment after \openup\jot: what
         // \ArrowBetweenLines takes off above and below its row.
-        let lineskip = Interline::openup(self.align.jot).lineskip;
+        let lineskip = Interline::openup(self.jot()).lineskip;
         let source = match name {
             // \kern#1em&\kern-#1em, `[2]` by default.
             "MoveEqLeft" => {
@@ -1323,6 +1327,16 @@ impl Parser {
         self.splice(at, &source)
     }
 
+    /// TeX's `\jot` in em of the size here (an absolute one, so that the
+    /// size an alignment's glue is scaled by leaves it as given).
+    fn jot(&self) -> f32 {
+        if self.align.jot_absolute {
+            self.align.jot / self.size
+        } else {
+            self.align.jot
+        }
+    }
+
     /// The tag form in effect, the math in its text parsed with the
     /// definitions made so far, in a group of its own (as TeX sets a tag in
     /// a box); as written if that fails, and in the form's own math (a
@@ -1368,16 +1382,26 @@ impl Parser {
         let at = self.pos;
         let arg = self.parse_raw_arg()?;
         let definitions = Rc::new(RefCell::new(self.operators.borrow().clone()));
+        let mut sub = self.sub_parser(&arg);
         if let Some((before, before_at)) = before {
-            let mut first = self.sub_parser(&before);
+            // In braces, which keep a `]` in it from ending the argument.
+            let before = before
+                .trim()
+                .strip_prefix('{')
+                .and_then(|b| b.strip_suffix('}'))
+                .unwrap_or(&before);
+            let mut first = self.sub_parser(before);
             first.operators = Rc::clone(&definitions);
             first.untaggable = None;
-            first.parse_row(End::Input).map_err(|e| match e {
+            // As one list with what follows: its switches (`\bf`) go on.
+            first.infix.push(None);
+            first.parse_row_items(End::Input).map_err(|e| match e {
                 Error::Parse { message, .. } => Error::parse(message, before_at),
                 other => other,
             })?;
+            (sub.font, sub.bold, sub.size, sub.hsize) =
+                (first.font, first.bold, first.size, first.hsize);
         }
-        let mut sub = self.sub_parser(&arg);
         sub.operators = definitions;
         if counts {
             sub.tag = std::mem::take(&mut self.tag);
@@ -3205,10 +3229,14 @@ impl Parser {
         self.skip_ws();
         let at = self.pos;
         let spread = self.parse_raw_arg()?;
+        // An absolute dimension stays as given whatever the size where the
+        // alignments are.
         let jot = dimen(&spread, at)?;
-        let outer = std::mem::replace(&mut self.align.jot, jot);
+        let absolute = !relative_unit(&spread);
+        let outer = (self.align.jot, self.align.jot_absolute);
+        (self.align.jot, self.align.jot_absolute) = (jot, absolute);
         let body = self.parse_row(End::Wrapper);
-        self.align.jot = outer;
+        (self.align.jot, self.align.jot_absolute) = outer;
         let mut body = body?;
         let at = self.pos;
         self.eat_command("end");
@@ -3411,10 +3439,10 @@ impl Parser {
                 _ => PairSpacing::Natural,
             };
             let body = match base {
-                "alignat" => Some(aligned(grid(&mut rows), 0.0, self.align.jot)),
-                "eqnarray" => Some(eqnarray(grid(&mut rows), self.align.jot)),
+                "alignat" => Some(aligned(grid(&mut rows), 0.0, self.jot())),
+                "eqnarray" => Some(eqnarray(grid(&mut rows), self.jot())),
                 _ if kind == EquationKind::Align => {
-                    Some(aligned(grid(&mut rows), MIN_ALIGN_SEP, self.align.jot))
+                    Some(aligned(grid(&mut rows), MIN_ALIGN_SEP, self.jot()))
                 }
                 _ => None,
             };
@@ -3487,7 +3515,7 @@ impl Parser {
                     columns: vec![ColumnAlign::Left; 2],
                     column_gaps: vec![1.0],
                     style: if display { Style::Display } else { Style::Text },
-                    interline: Interline::openup(self.align.jot),
+                    interline: Interline::openup(self.jot()),
                     ..base
                 };
                 if name.starts_with("rcases") || name.starts_with("drcases") {
@@ -3541,7 +3569,7 @@ impl Parser {
                         position: mult_position,
                         row_aligns,
                         min_width: mult_width,
-                        ..gathered(base, self.align.jot)
+                        ..gathered(base, self.jot())
                     },
                 )
             }
@@ -3558,7 +3586,7 @@ impl Parser {
                     Array {
                         position,
                         columns: vec![align],
-                        ..gathered(base, self.align.jot)
+                        ..gathered(base, self.jot())
                     },
                 )
             }
@@ -3587,7 +3615,7 @@ impl Parser {
                     None,
                     Array {
                         position,
-                        ..aligned(base, gap, self.align.jot)
+                        ..aligned(base, gap, self.jot())
                     },
                 )
             }
@@ -3596,11 +3624,11 @@ impl Parser {
                 None,
                 Array {
                     position,
-                    ..gathered(base, self.align.jot)
+                    ..gathered(base, self.jot())
                 },
             ),
             // amsmath's split: one pair of columns, no space between them.
-            "split" => (None, None, aligned(base, 0.0, self.align.jot)),
+            "split" => (None, None, aligned(base, 0.0, self.jot())),
             "array" | "subarray" | "darray" | "crampedsubarray" => {
                 let (preamble, at) = preamble.expect("an array's preamble");
                 let array = match name.as_str() {
@@ -4336,7 +4364,7 @@ impl Parser {
                 check_columns(&rows, 2, name, start)?;
                 let array = Array {
                     strut: (0.85, 0.35),
-                    ..aligned(grid(&mut rows), 0.0, self.align.jot)
+                    ..aligned(grid(&mut rows), 0.0, self.jot())
                 };
                 Ok(Node::Row(vec![
                     Node::Row(Vec::new()),
@@ -4351,7 +4379,7 @@ impl Parser {
                 check_columns(&rows, 1, name, start)?;
                 Ok(Node::Array(Box::new(Array {
                     strut: (0.0, 0.0),
-                    ..gathered(grid(&mut rows), self.align.jot)
+                    ..gathered(grid(&mut rows), self.jot())
                 })))
             }
             _ => {
@@ -4379,7 +4407,7 @@ impl Parser {
                 rows.tags = tags;
                 let array = Array {
                     strut: (0.0, 0.0),
-                    ..aligned(grid(&mut rows), 0.0, self.align.jot)
+                    ..aligned(grid(&mut rows), 0.0, self.jot())
                 };
                 self.equations(
                     EquationKind::Align,
@@ -4453,7 +4481,7 @@ impl Parser {
                 });
                 let array = Array {
                     rows: lines.collect(),
-                    ..gathered(base, self.align.jot)
+                    ..gathered(base, self.jot())
                 };
                 (
                     vec![Node::Array(Box::new(array))],
@@ -4463,14 +4491,11 @@ impl Parser {
             }
             EquationKind::Align => {
                 let array =
-                    body.unwrap_or_else(|| aligned(grid(&mut rows), MIN_ALIGN_SEP, self.align.jot));
+                    body.unwrap_or_else(|| aligned(grid(&mut rows), MIN_ALIGN_SEP, self.jot()));
                 (vec![Node::Array(Box::new(array))], rows.tags, Vec::new())
             }
             EquationKind::Gather => (
-                vec![Node::Array(Box::new(gathered(
-                    grid(&mut rows),
-                    self.align.jot,
-                )))],
+                vec![Node::Array(Box::new(gathered(grid(&mut rows), self.jot())))],
                 rows.tags,
                 Vec::new(),
             ),
@@ -4621,6 +4646,7 @@ impl Parser {
             // Not in the alignment's cells, but with its \jot.
             align: Align {
                 jot: self.align.jot,
+                jot_absolute: self.align.jot_absolute,
                 ..Align::default()
             },
         }
@@ -8852,7 +8878,13 @@ mod tests {
             let mut node = parse(src).unwrap();
             loop {
                 node = match node {
-                    Node::Row(mut items) if items.len() == 1 => items.remove(0),
+                    // (After a size switch too.)
+                    Node::Row(mut items)
+                        if items.len() == 1
+                            || (items.len() == 2 && matches!(items[0], Node::SizeSwitch(_))) =>
+                    {
+                        items.pop().expect("an item")
+                    }
                     Node::Array(a) => return *a,
                     Node::Equations(eq) => match &eq.body[0] {
                         Node::Array(a) => return (**a).clone(),
@@ -8900,6 +8932,21 @@ mod tests {
         assert_eq!(
             err(r"\begin{align}\Aboxed{a\label{foo}&=b}\end{align}"),
             r"multiple \label"
+        );
+        // The right part is measured after the left one, as the box sets
+        // them: in its switches (the boxed rows equal with the switch given
+        // again on the right).
+        same(
+            r"\begin{aligned}\Aboxed{\bf a&=bbb}\end{aligned}",
+            r"\begin{aligned}\kern3.4pt\MTAboxedphantom*{\bf a{}}&\phantom{{}\bf=bbb}\kern3.4pt\mathllap{\boxed{\bf a=bbb}}\end{aligned}",
+        );
+        // An absolute spreadlines dimension is as given at any size.
+        assert_eq!(
+            array(
+                r"\large\begin{spreadlines}{10pt}\begin{aligned}a\\b\end{aligned}\end{spreadlines}"
+            )
+            .interline,
+            Interline::openup(1.0 / 1.2)
         );
         // What the left part defines is known in the right one, as in the
         // box that sets them together.
