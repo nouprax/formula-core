@@ -120,7 +120,6 @@ pub(crate) fn display(
     font: &dyn MathFont,
     options: &RenderOptions,
     tag_form: TagForm,
-    definitions: &crate::parser::Definitions,
 ) -> (DisplayList, BTreeSet<String>) {
     // With `tags: all`, a plain display is numbered as an equation.
     let all;
@@ -140,7 +139,7 @@ pub(crate) fn display(
             &all
         }
         other => {
-            let ctx = Ctx::with_labels(font, &options.labels).with_definitions(definitions);
+            let ctx = Ctx::with_labels(font, &options.labels);
             let (list, _) = display_lines(
                 &ctx,
                 other,
@@ -161,7 +160,7 @@ pub(crate) fn display(
             labels.insert(label.clone(), t.reference.clone());
         }
     }
-    let ctx = Ctx::with_labels(font, &labels).with_definitions(definitions);
+    let ctx = Ctx::with_labels(font, &labels);
     let tag_lists: Vec<Option<(DisplayList, &Assigned)>> = tags
         .iter()
         .map(|t| {

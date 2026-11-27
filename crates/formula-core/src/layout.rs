@@ -303,9 +303,6 @@ pub(crate) struct Ctx<'a> {
     /// would be set again and again.
     /// (Keyed by whether a reference's tag is being laid out too.)
     adjusted: std::cell::RefCell<Vec<Adjusted>>,
-    /// The definitions in effect, for the math in the text of a tag that a
-    /// reference shows.
-    definitions: Option<&'a crate::parser::Definitions>,
 }
 
 /// A row of a laid-out array: its baseline (down from the array's), and its
@@ -326,7 +323,6 @@ impl<'a> Ctx<'a> {
             in_reference: std::cell::Cell::new(false),
             missing: Default::default(),
             adjusted: Default::default(),
-            definitions: None,
         }
     }
 
@@ -337,15 +333,6 @@ impl<'a> Ctx<'a> {
         Ctx {
             labels: Some(labels),
             ..Ctx::new(font)
-        }
-    }
-
-    /// With `definitions` in effect, for the math in the text of a tag that
-    /// a reference shows.
-    pub(crate) fn with_definitions(self, definitions: &'a crate::parser::Definitions) -> Self {
-        Ctx {
-            definitions: Some(definitions),
-            ..self
         }
     }
 
@@ -429,7 +416,13 @@ impl<'a> Ctx<'a> {
 
     /// `\ref` / `\eqref`: the label's tag, `???` if unknown, marked as a
     /// link.
-    fn reference(&self, label: &str, eq: Option<&crate::ast::TagForm>, style: Ms) -> LBox {
+    fn reference(
+        &self,
+        label: &str,
+        eq: Option<&crate::ast::TagForm>,
+        definitions: &crate::parser::Definitions,
+        style: Ms,
+    ) -> LBox {
         let known = self
             .labels
             .filter(|_| !self.in_reference.get())
@@ -438,12 +431,9 @@ impl<'a> Ctx<'a> {
             self.missing.borrow_mut().insert(label.to_string());
         }
         let outer = self.in_reference.replace(true);
-        // The tag's text, its math parsed here, as MathJax parses it where
-        // the reference is.
-        let tag = known.map(|tag| match self.definitions {
-            Some(definitions) => crate::parser::text_with(tag, definitions, style.size),
-            None => crate::parser::text_with(tag, &Default::default(), style.size),
-        });
+        // The tag's text, its math parsed with the definitions in effect
+        // where the reference is, as MathJax parses it there.
+        let tag = known.map(|tag| crate::parser::text_with(tag, definitions, style.size));
         let mut b = match (tag, eq) {
             (Some(tag), Some(form)) => self.tag_text(form, &tag, style),
             (Some(tag), None) => self.text(&tag, None, style),
@@ -495,7 +485,11 @@ impl<'a> Ctx<'a> {
             }
             Node::Text { text, variant } => self.text(text, *variant, style),
             Node::Atom { body, .. } => self.node(body, style),
-            Node::Ref { label, eq } => self.reference(label, eq.as_deref(), style),
+            Node::Ref {
+                label,
+                eq,
+                definitions,
+            } => self.reference(label, eq.as_deref(), &definitions.0, style),
             // Laid out with their tags by `equations`; elsewhere (in-line)
             // only the body.
             Node::Equations(eq) => match eq.kind {

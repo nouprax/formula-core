@@ -27,7 +27,7 @@ pub fn parse(src: &str) -> Result<Node, Error> {
 
 /// What a formula defines for itself and the formulas after it: as in
 /// MathJax, a definition lasts beyond the formula that makes it.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Definitions {
     /// `\DeclareMathOperator`: each name's text and whether it takes
     /// limits (`\DeclareMathOperator*`).
@@ -50,6 +50,11 @@ pub(crate) struct Definitions {
     /// `\eqref`) is not parsed again, which would not end.
     forming: bool,
 }
+
+/// The definitions in effect where a reference is, for the math in the
+/// tag it shows, parsed there as MathJax's `internalMath` parses it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DefinitionsAt(pub(crate) Rc<Definitions>);
 
 /// A tag form as `\newtagform` defines it: its left and right text as
 /// written, parsed where the form is used, and its format.
@@ -990,6 +995,8 @@ impl Parser {
     /// own, and a reference showing it defines it again.
     fn tag_text(&self, text: String, at: Option<usize>) -> Result<Box<Text>, Error> {
         let mut group = self.sub_parser("");
+        // At the size it is set at, apart from the formula's.
+        group.size = 1.0;
         group.operators = Rc::new(RefCell::new(self.operators.borrow().clone()));
         group.text_math(text, at)
     }
@@ -1351,11 +1358,18 @@ impl Parser {
     /// a box); as written if that fails, and in the form's own math (a
     /// form used there by `\eqref`).
     fn tag_form(&self) -> TagForm {
+        self.tag_form_sized(1.0)
+    }
+
+    /// [`Parser::tag_form`] at `size`: a tag's (normal size) or, for
+    /// `\eqref`, the size where it is.
+    fn tag_form_sized(&self, size: f32) -> TagForm {
         let form = self.operators.borrow().current_tag_form();
         let forming = std::mem::replace(&mut self.operators.borrow_mut().forming, true);
         // Each use is set in a group, as TeX sets a tag in a box: what its
         // math defines is its own, and defined again at the next use.
         let mut group = self.sub_parser("");
+        group.size = size;
         group.operators = Rc::new(RefCell::new(self.operators.borrow().clone()));
         let parse = |text: &str| {
             if forming {
@@ -3175,8 +3189,13 @@ impl Parser {
             },
             "ref" | "eqref" => |p, name, _| {
                 let label = p.parse_text_arg()?;
-                let eq = (name == "eqref").then(|| Box::new(p.tag_form()));
-                Ok(Node::Ref { label, eq })
+                let eq = (name == "eqref").then(|| Box::new(p.tag_form_sized(p.size)));
+                let definitions = DefinitionsAt(Rc::new(p.operators.borrow().clone()));
+                Ok(Node::Ref {
+                    label,
+                    eq,
+                    definitions,
+                })
             },
             "operatorname" => |p, _, _| {
                 let limits = if p.peek() == Some('*') {
@@ -7983,11 +8002,13 @@ mod tests {
             [
                 Node::Ref {
                     label: "a".into(),
-                    eq: None
+                    eq: None,
+                    definitions: Default::default(),
                 },
                 Node::Ref {
                     label: "b".into(),
-                    eq: Some(Box::default())
+                    eq: Some(Box::default()),
+                    definitions: Default::default(),
                 }
             ]
         );

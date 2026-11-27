@@ -2937,6 +2937,43 @@ fn mathtools_delimiters_and_tags() {
         })
         .collect();
     assert_eq!(segment_glyphs, "(\u{1D44E})");
+    // A reference's tag math is parsed with the definitions in effect where
+    // the reference is, not with those made after it (MathJax parses it
+    // there, by internalMath).
+    let display = |latex: &str| {
+        render_latex(
+            latex,
+            font,
+            &RenderOptions {
+                style: Style::Display,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let recolored = display(
+        r"\definecolor{c}{named}{red}x\tag{$\textcolor{c}{a}$}\label{e}\ref{e}\definecolor{c}{named}{blue}",
+    );
+    let a_colors: Vec<_> = recolored
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) if g.codepoint == '\u{1D44E}' => Some(g.color),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(a_colors.len(), 2);
+    assert_eq!(a_colors[0], a_colors[1], "{a_colors:?}");
+    // A tag is set at normal size, whatever size the formula switches to:
+    // its dimensions too.
+    let tag_width = |latex: &str| {
+        let list = display(latex);
+        glyph_xs(&list, ')')[0] - glyph_xs(&list, '(')[0]
+    };
+    assert_eq!(
+        tag_width(r"\large x\tag{$\vtop{\hsize=2em a+b}$}"),
+        tag_width(r"x\tag{$\vtop{\hsize=2em a+b}$}")
+    );
     // Its math is checked where it is made.
     assert!(
         render_latex(

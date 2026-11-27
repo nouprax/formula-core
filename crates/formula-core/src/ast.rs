@@ -580,6 +580,8 @@ pub enum Node {
     Ref {
         label: String,
         eq: Option<Box<TagForm>>,
+        /// The definitions in effect here, for the math in the tag.
+        definitions: crate::parser::DefinitionsAt,
     },
     /// A numbered display environment; only at the top level.
     Equations(Box<Equations>),
