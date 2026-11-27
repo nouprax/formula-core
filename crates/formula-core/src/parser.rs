@@ -392,7 +392,9 @@ impl<'a> Parser<'a> {
                     }
                     if self.multline_nest != Some(self.nest) {
                         return Err(Error::parse(
-                            format!(r"\{name} only allowed in multline environment"),
+                            format!(
+                                r"\{name} can only appear within the multline or multlined environments"
+                            ),
                             at,
                         ));
                     }
@@ -407,9 +409,24 @@ impl<'a> Parser<'a> {
                     } else {
                         ColumnAlign::Right
                     });
+                    // mathtools' \shoveleft[dimen]: the line that far
+                    // from the margin.
+                    let shift = match self.optional_arg()? {
+                        Some((d, at)) if !d.trim().is_empty() => Some(Node::Kern(Length {
+                            em: dimen(&d, at)?,
+                            unit: length_unit(&d),
+                        })),
+                        _ => None,
+                    };
+                    if left {
+                        items.extend(shift.clone());
+                    }
                     match self.parse_atom()? {
                         Node::Row(mut row) => items.append(&mut row),
                         other => items.push(other),
+                    }
+                    if !left {
+                        items.extend(shift);
                     }
                 }
                 Some('\\') if self.at_command("\\") => {
@@ -1216,6 +1233,27 @@ impl<'a> Parser<'a> {
                 );
                 self.expand(&source, at)
             }
+            // mathtools' \vdotswithin{symbol}: \vdots centered in a box as
+            // wide as `{}symbol{}`.
+            "vdotswithin" => {
+                // `{}#1{}`: the argument's tokens, not a group of them, so
+                // `=` keeps its spaces.
+                let at = self.pos;
+                let symbol = self.raw_command_arg()?;
+                let width = Node::Phantom {
+                    body: Box::new(Node::Row(
+                        self.parse_source(&format!("{{}}{symbol}{{}}"), at)?,
+                    )),
+                    h: true,
+                    v: false,
+                };
+                let vdots = self.expand(r"\vdots", at)?;
+                Ok(Node::Row(vec![Node::CenterOver {
+                    base: Box::new(width),
+                    over: Box::new(vdots),
+                    class: AtomClass::Ord,
+                }]))
+            }
             // mathtools' \refeq: \ref, without parentheses.
             "refeq" => {
                 let at = self.pos;
@@ -1224,6 +1262,54 @@ impl<'a> Parser<'a> {
             }
             _ => unreachable!("not a mathtools command: {name}"),
         }
+    }
+
+    /// mathtools' multlined options: `[pos][width]`, or `[width]` alone.
+    fn multlined_options(&mut self) -> Result<(Position, Option<Length>), Error> {
+        let position = |p: &str| match p {
+            "t" => Some(Position::Top),
+            "c" => Some(Position::Center),
+            "b" => Some(Position::Bottom),
+            _ => None,
+        };
+        let width = |w: &str, at: usize| -> Result<Option<Length>, Error> {
+            if w.trim().is_empty() {
+                return Ok(None);
+            }
+            let em = dimen(w, at).map_err(|_| {
+                Error::parse(r"Width for \begin{multlined} must be a dimension", at)
+            })?;
+            Ok(Some(Length {
+                em,
+                unit: length_unit(w),
+            }))
+        };
+        let Some((first, at)) = self.optional_arg()? else {
+            return Ok((Position::Center, None));
+        };
+        if let Some(p) = position(first.trim()) {
+            let w = match self.optional_arg()? {
+                Some((w, at)) => width(&w, at)?,
+                None => None,
+            };
+            return Ok((p, w));
+        }
+        Ok((Position::Center, width(&first, at)?))
+    }
+
+    /// The `[l]`, `[c]` or `[r]` of mathtools' matrices (`c` if none).
+    fn mt_column_align(&mut self) -> Result<ColumnAlign, Error> {
+        Ok(match self.optional_arg()? {
+            None => ColumnAlign::Center,
+            Some((a, at)) => match a.trim() {
+                "l" => ColumnAlign::Left,
+                "c" => ColumnAlign::Center,
+                "r" => ColumnAlign::Right,
+                other => {
+                    return Err(Error::parse(format!("illegal pream-token ({other})"), at));
+                }
+            },
+        })
     }
 
     /// mathtools' `[\displaystyle]` style option: the style, or `None`
@@ -1850,6 +1936,14 @@ impl<'a> Parser<'a> {
                     post_sub,
                     post_sup,
                 })))
+            }
+            "crampedsubstack" => {
+                let at = self.pos;
+                let body = self.parse_raw_arg()?;
+                self.expand(
+                    &format!(r"\begin{{crampedsubarray}}{{c}}{body}\end{{crampedsubarray}}"),
+                    at,
+                )
             }
             "substack" => {
                 let at = self.pos;
@@ -2525,12 +2619,18 @@ impl<'a> Parser<'a> {
         };
         // Arguments: amsmath's position, `array`'s columns, the number of
         // column pairs of `alignat` and friends.
-        let position = if matches!(name.as_str(), "aligned" | "alignedat" | "gathered") {
+        let position = if matches!(
+            name.as_str(),
+            "aligned" | "alignedat" | "gathered" | "lgathered" | "rgathered"
+        ) {
             self.parse_position()?
         } else {
             Position::Center
         };
-        let preamble = if matches!(name.as_str(), "array" | "subarray" | "darray") {
+        let preamble = if matches!(
+            name.as_str(),
+            "array" | "subarray" | "darray" | "crampedsubarray"
+        ) {
             let at = self.pos;
             let spec = self.parse_text_arg()?;
             let columns = self.operators.borrow().columns.clone();
@@ -2538,9 +2638,38 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        let modes = preamble
+        // mathtools' matrices and small matrices: the alignment of all
+        // their columns, `[c]` by default (the fenced small matrices take
+        // none unless starred).
+        // mathtools' multlined: `[pos][width]` or `[width]`.
+        let (mult_position, mult_width) = if name == "multlined" {
+            self.multlined_options()?
+        } else {
+            (Position::Center, None)
+        };
+        let mt_align = match name.as_str() {
+            "matrix*" | "pmatrix*" | "bmatrix*" | "Bmatrix*" | "vmatrix*" | "Vmatrix*"
+            | "smallmatrix*" | "psmallmatrix*" | "bsmallmatrix*" | "Bsmallmatrix*"
+            | "vsmallmatrix*" | "Vsmallmatrix*" => Some(self.mt_column_align()?),
+            "psmallmatrix" | "bsmallmatrix" | "Bsmallmatrix" | "vsmallmatrix" | "Vsmallmatrix" => {
+                Some(ColumnAlign::Center)
+            }
+            _ => None,
+        };
+        let mut modes = preamble
             .as_ref()
             .map_or_else(Vec::new, |(p, _)| p.cell_modes());
+        // mathtools' starred cases: the second column is text.
+        if matches!(name.as_str(), "cases*" | "dcases*" | "rcases*" | "drcases*") {
+            modes = vec![
+                CellMode::Math,
+                CellMode::Text {
+                    pre: String::new(),
+                    post: String::new(),
+                    paragraph: None,
+                },
+            ];
+        }
         let indent = if name == "indentalign" {
             Some(self.parse_indent_args(&name)?)
         } else {
@@ -2579,12 +2708,18 @@ impl<'a> Parser<'a> {
         let colortbl = kind.is_none()
             && !matches!(
                 base,
-                "aligned" | "alignedat" | "gathered" | "split" | "indentalign" | "math"
+                "aligned"
+                    | "alignedat"
+                    | "gathered"
+                    | "split"
+                    | "indentalign"
+                    | "math"
+                    | "multlined"
             );
         let rows = self.parse_rows(
             RowsEnd::Env(&name),
             per_row_tags,
-            kind == Some(EquationKind::Multline),
+            kind == Some(EquationKind::Multline) || name == "multlined",
             &modes,
             colortbl,
         );
@@ -2621,33 +2756,146 @@ impl<'a> Parser<'a> {
         };
         let (open, close, body) = match name.as_str() {
             "matrix" => (None, None, matrix(base)),
+            // mathtools: an array of `[align]` columns, no \arraycolsep at
+            // its ends, as amsmath's matrix.
+            "matrix*" | "pmatrix*" | "bmatrix*" | "Bmatrix*" | "vmatrix*" | "Vmatrix*" => {
+                let align = mt_align.expect("an alignment");
+                let n = base.rows.iter().map(Vec::len).max().unwrap_or(0);
+                let body = Array {
+                    columns: vec![align; n],
+                    ..matrix(base)
+                };
+                let (open, close) = match base_name(&name) {
+                    "pmatrix" => (Some('('), Some(')')),
+                    "bmatrix" => (Some('['), Some(']')),
+                    "Bmatrix" => (Some('{'), Some('}')),
+                    "vmatrix" => (Some('|'), Some('|')),
+                    "Vmatrix" => (Some('‖'), Some('‖')),
+                    _ => (None, None),
+                };
+                (open, close, body)
+            }
+            // mathtools' small matrices: smallmatrix with `[align]` columns,
+            // and fenced: `\mathopen{}\mathclose\bgroup\left( ... \right)\egroup`.
+            "smallmatrix*" | "psmallmatrix" | "psmallmatrix*" | "bsmallmatrix"
+            | "bsmallmatrix*" | "Bsmallmatrix" | "Bsmallmatrix*" | "vsmallmatrix"
+            | "vsmallmatrix*" | "Vsmallmatrix" | "Vsmallmatrix*" => {
+                let align = mt_align.expect("an alignment");
+                let n = base.rows.iter().map(Vec::len).max().unwrap_or(0);
+                let small = small_matrix(Array {
+                    columns: vec![align; n],
+                    ..base
+                });
+                let (open, close) = match base_name(&name) {
+                    "psmallmatrix" => ('(', ')'),
+                    "bsmallmatrix" => ('[', ']'),
+                    "Bsmallmatrix" => ('{', '}'),
+                    "vsmallmatrix" => ('|', '|'),
+                    "Vsmallmatrix" => ('‖', '‖'),
+                    _ => return Ok(small),
+                };
+                return Ok(Node::Row(vec![
+                    Node::Atom {
+                        class: AtomClass::Open,
+                        body: Box::new(Node::Row(Vec::new())),
+                    },
+                    Node::Atom {
+                        class: AtomClass::Close,
+                        body: Box::new(delimited(Some(open), small, Some(close))),
+                    },
+                ]));
+            }
+            // mathtools' cases: \left\{ (or \right\}) around a \vcenter of
+            // two left-aligned columns \quad apart, with \strut@ and
+            // \spread@equation, in display style for the `d` ones; the
+            // starred ones' second column is text.
+            "dcases" | "dcases*" | "rcases" | "rcases*" | "drcases" | "drcases*" | "cases*" => {
+                let display = name.starts_with('d');
+                let body = Array {
+                    columns: vec![ColumnAlign::Left; 2],
+                    column_gaps: vec![1.0],
+                    style: if display { Style::Display } else { Style::Text },
+                    interline: Interline::OPENUP,
+                    ..base
+                };
+                if name.starts_with("rcases") || name.starts_with("drcases") {
+                    (None, Some('}'), body)
+                } else {
+                    (Some('{'), None, body)
+                }
+            }
+            // mathtools' multlined: one line per row in display style, with
+            // \strut@ and \spread@equation, the first flush left and
+            // \multlinegap from the right, the last flush right and as far
+            // from the left, the others centered unless shoved; at least
+            // `[width]` wide.
+            "multlined" => {
+                let lines = one_column(rows.cells.clone(), "multlined", name_at)?;
+                let n = lines.len();
+                let gap = || Node::Kern(Length::absolute(1.0));
+                let mut row_aligns = Vec::with_capacity(n);
+                let rows_out = lines
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, line)| {
+                        let mut items = vec![Node::Row(Vec::new())];
+                        let shove = rows.shoves.get(i).copied().flatten();
+                        let align = match shove {
+                            Some(align) => align,
+                            None if n == 1 => ColumnAlign::Left,
+                            None if i == 0 => ColumnAlign::Left,
+                            None if i + 1 == n => ColumnAlign::Right,
+                            None => ColumnAlign::Center,
+                        };
+                        if n > 1 && i + 1 == n {
+                            items.push(gap());
+                        }
+                        match line {
+                            Node::Row(mut row) => items.append(&mut row),
+                            other => items.push(other),
+                        }
+                        if n > 1 && i == 0 {
+                            items.push(gap());
+                        }
+                        row_aligns.push(Some(align));
+                        vec![Node::Row(items)]
+                    })
+                    .collect();
+                (
+                    None,
+                    None,
+                    Array {
+                        rows: rows_out,
+                        position: mult_position,
+                        row_aligns,
+                        min_width: mult_width,
+                        ..gathered(base)
+                    },
+                )
+            }
+            // mathtools' \newgathered: gathered's rows flush left or right.
+            "lgathered" | "rgathered" => {
+                let align = if name == "lgathered" {
+                    ColumnAlign::Left
+                } else {
+                    ColumnAlign::Right
+                };
+                (
+                    None,
+                    None,
+                    Array {
+                        position,
+                        columns: vec![align],
+                        ..gathered(base)
+                    },
+                )
+            }
             "pmatrix" => (Some('('), Some(')'), matrix(base)),
             "bmatrix" => (Some('['), Some(']'), matrix(base)),
             "Bmatrix" => (Some('{'), Some('}'), matrix(base)),
             "vmatrix" => (Some('|'), Some('|'), matrix(base)),
             "Vmatrix" => (Some('‖'), Some('‖'), matrix(base)),
-            "smallmatrix" => {
-                // \null\,\vcenter{\baselineskip6\ex@ \lineskip1.5\ex@
-                // \lineskiplimit\lineskip ...} with a \thickspace between
-                // columns, and \, after; \ex@ is 1pt at 10pt.
-                let array = Array {
-                    column_gaps: vec![5.0 / 18.0],
-                    style: Style::Script,
-                    strut: (0.0, 0.0),
-                    interline: Interline {
-                        baselineskip: 0.6,
-                        lineskip: 0.15,
-                        lineskiplimit: 0.15,
-                    },
-                    ..base
-                };
-                return Ok(Node::Row(vec![
-                    Node::Row(Vec::new()),
-                    Node::Space(3.0 / 18.0),
-                    Node::Array(Box::new(array)),
-                    Node::Space(3.0 / 18.0),
-                ]));
-            }
+            "smallmatrix" => return Ok(small_matrix(base)),
             // amsmath: \left\{ with two left-aligned columns, \quad apart,
             // and \arraystretch 1.2.
             "cases" => (
@@ -2681,9 +2929,32 @@ impl<'a> Parser<'a> {
             ),
             // amsmath's split: one pair of columns, no space between them.
             "split" => (None, None, aligned(base, 0.0)),
-            "array" | "subarray" | "darray" => {
+            "array" | "subarray" | "darray" | "crampedsubarray" => {
                 let (preamble, at) = preamble.expect("an array's preamble");
                 let array = match name.as_str() {
+                    // mathtools: subarray's, its cells cramped.
+                    "crampedsubarray" => {
+                        let array =
+                            self.preamble_array(&preamble, 0.0, SUBARRAY_STRUT, base, at)?;
+                        let rows = array
+                            .rows
+                            .iter()
+                            .map(|row| {
+                                row.iter()
+                                    .map(|cell| Node::Cramped {
+                                        level: None,
+                                        body: Box::new(cell.clone()),
+                                    })
+                                    .collect()
+                            })
+                            .collect();
+                        Array {
+                            rows,
+                            style: Style::Script,
+                            strut: SUBARRAY_STRUT,
+                            ..array
+                        }
+                    }
                     // amsmath: script style, rows a script baselineskip
                     // apart, no space between columns.
                     "subarray" => Array {
@@ -3920,6 +4191,8 @@ fn grid(rows: &Rows) -> Array {
         vlines: Vec::new(),
         position: Position::Center,
         backgrounds: rows.backgrounds.clone(),
+        row_aligns: Vec::new(),
+        min_width: None,
     }
 }
 
@@ -4015,6 +4288,34 @@ fn eqnarray(base: Array) -> Array {
         extra_gaps,
         ..base
     }
+}
+
+/// amsmath's smallmatrix: `\null\,\vcenter{\baselineskip6\ex@
+/// \lineskip1.5\ex@ \lineskiplimit\lineskip ...}\,`, script-style cells a
+/// \thickspace apart; \ex@ is 1pt at 10pt.
+fn small_matrix(base: Array) -> Node {
+    let array = Array {
+        column_gaps: vec![5.0 / 18.0],
+        style: Style::Script,
+        strut: (0.0, 0.0),
+        interline: Interline {
+            baselineskip: 0.6,
+            lineskip: 0.15,
+            lineskiplimit: 0.15,
+        },
+        ..base
+    };
+    Node::Row(vec![
+        Node::Row(Vec::new()),
+        Node::Space(3.0 / 18.0),
+        Node::Array(Box::new(array)),
+        Node::Space(3.0 / 18.0),
+    ])
+}
+
+/// An environment's name without its star.
+fn base_name(name: &str) -> &str {
+    name.strip_suffix('*').unwrap_or(name)
 }
 
 /// `node`, with delimiters around it if there are any.
@@ -4470,6 +4771,7 @@ fn is_mt_command(name: &str) -> bool {
                 | "nuparrow"
                 | "ndownarrow"
                 | "refeq"
+                | "vdotswithin"
         )
 }
 
@@ -6457,7 +6759,7 @@ mod tests {
             ),
             (
                 r"\shoveleft{a}",
-                r"\shoveleft only allowed in multline environment",
+                r"\shoveleft can only appear within the multline or multlined environments",
             ),
             (r"\matrix a", "expected '{'"),
         ] {
@@ -6860,5 +7162,133 @@ mod tests {
         ));
         // \lparen and \rparen are delimiters.
         assert!(parse(r"\left\lparen x \right\rparen").is_ok());
+    }
+
+    #[test]
+    fn reads_mathtools_environments() {
+        let array = |src: &str| -> Array {
+            fn find(n: &Node) -> Option<&Array> {
+                match n {
+                    Node::Array(a) => Some(a),
+                    Node::Row(items) | Node::Delimited { body: items, .. } => {
+                        items.iter().find_map(find)
+                    }
+                    Node::Atom { body, .. } => find(body),
+                    _ => None,
+                }
+            }
+            find(&parse(src).unwrap())
+                .cloned()
+                .unwrap_or_else(|| panic!("{src}"))
+        };
+        // matrix*[align]: every column so; c by default; l, c or r only.
+        let m = array(r"\begin{pmatrix*}[r] 1 & 2 \\ 3 & 4 \end{pmatrix*}");
+        assert_eq!(m.columns, [ColumnAlign::Right; 2]);
+        assert_eq!(
+            array(r"\begin{matrix*} 1 & 2 \end{matrix*}").columns,
+            [ColumnAlign::Center; 2]
+        );
+        assert!(parse(r"\begin{bmatrix*}[x] 1 \end{bmatrix*}").is_err());
+        // The small ones: script style, \thickspace apart; fenced, as
+        // \mathopen{}\mathclose{\left(...\right)}.
+        let s = array(r"\begin{bsmallmatrix*}[l] 1 & 2 \end{bsmallmatrix*}");
+        assert_eq!(
+            (s.style, s.columns.clone()),
+            (Style::Script, vec![ColumnAlign::Left; 2])
+        );
+        let fenced = row(r"\begin{psmallmatrix} 1 \end{psmallmatrix}");
+        let [Node::Row(atoms)] = fenced.as_slice() else {
+            panic!()
+        };
+        assert!(matches!(
+            atoms.as_slice(),
+            [
+                Node::Atom {
+                    class: AtomClass::Open,
+                    ..
+                },
+                Node::Atom {
+                    class: AtomClass::Close,
+                    ..
+                }
+            ]
+        ));
+        // mathtools' cases: two left columns a \quad apart, \spread@equation;
+        // display style for the d ones; the starred ones' second column text.
+        let d = array(r"\begin{dcases} a & b \end{dcases}");
+        assert_eq!(
+            (
+                d.style,
+                d.columns.clone(),
+                d.column_gaps.clone(),
+                d.interline
+            ),
+            (
+                Style::Display,
+                vec![ColumnAlign::Left; 2],
+                vec![1.0],
+                Interline::OPENUP
+            )
+        );
+        assert_eq!(
+            array(r"\begin{rcases} a & b \end{rcases}").style,
+            Style::Text
+        );
+        let star = array(r"\begin{cases*} 1 & if $x$ odd \end{cases*}");
+        assert!(
+            matches!(&star.rows[0][1], Node::Row(items) if matches!(items[0], Node::Text { .. }))
+        );
+        assert!(matches!(
+            &row(r"\begin{rcases} a \end{rcases}")[0],
+            Node::Delimited {
+                open: None,
+                close: Some('}'),
+                ..
+            }
+        ));
+        // lgathered and rgathered: gathered flush left or right.
+        let l = array(r"\begin{lgathered}[t] a \\ bb \end{lgathered}");
+        assert_eq!(
+            (l.columns.clone(), l.position),
+            (vec![ColumnAlign::Left], Position::Top)
+        );
+        // multlined: first line left with \multlinegap after, last right
+        // with it before, the others centered or shoved; [pos][width].
+        let m =
+            array(r"\begin{multlined}[b][10em] a \\ b \\ \shoveright[1em]{c} \\ d \end{multlined}");
+        assert_eq!(
+            m.row_aligns,
+            [
+                Some(ColumnAlign::Left),
+                Some(ColumnAlign::Center),
+                Some(ColumnAlign::Right),
+                Some(ColumnAlign::Right)
+            ]
+        );
+        assert_eq!(
+            (m.position, m.min_width),
+            (Position::Bottom, Some(Length::font(10.0)))
+        );
+        let gap = Node::Kern(Length::absolute(1.0));
+        assert!(matches!(&m.rows[0][0], Node::Row(items) if items.last() == Some(&gap)));
+        assert!(matches!(&m.rows[3][0], Node::Row(items) if items[1] == gap));
+        assert!(
+            matches!(&m.rows[2][0], Node::Row(items) if matches!(items.last(), Some(Node::Kern(_))))
+        );
+        assert_eq!(
+            array(r"\begin{multlined}[5em] a \end{multlined}").min_width,
+            Some(Length::font(5.0))
+        );
+        assert!(matches!(
+            parse(r"\begin{multlined}[wide] a \end{multlined}"),
+            Err(Error::Parse { message, .. }) if message == r"Width for \begin{multlined} must be a dimension"
+        ));
+        // crampedsubarray: subarray's, its cells cramped.
+        let c = array(r"\begin{crampedsubarray}{c} a \end{crampedsubarray}");
+        assert!(matches!(&c.rows[0][0], Node::Cramped { level: None, .. }));
+        assert_eq!(
+            row(r"\crampedsubstack{a}"),
+            row(r"\begin{crampedsubarray}{c}a\end{crampedsubarray}")
+        );
     }
 }

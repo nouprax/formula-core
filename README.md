@@ -185,6 +185,12 @@ Early. Working end to end:
   ...), `\overbracket`, `\underbracket`, `\splitfrac`, `\splitdfrac`,
   `\bigtimes`, `\xmathstrut`, `\nuparrow`, `\ndownarrow`, `\lparen`,
   `\rparen` and `\refeq`.
+- mathtools' environments: `matrix*` and its fenced forms with a column
+  alignment, `smallmatrix*`, `psmallmatrix` and the other fenced small
+  matrices, `dcases`, `rcases`, `drcases` and their starred forms with a
+  text column, `cases*`, `lgathered`, `rgathered`, `multlined` (with
+  `\shoveleft[dimen]` and `\shoveright[dimen]`), `crampedsubarray` and
+  `\crampedsubstack`, and `\vdotswithin`.
 - Layout from the font's `MATH` table, outline-based SVG output, and all four
   bindings
 
