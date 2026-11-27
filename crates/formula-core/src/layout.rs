@@ -333,6 +333,20 @@ pub(crate) struct Ctx<'a> {
     /// would be set again and again.
     /// (Keyed by whether a reference's tag is being laid out too.)
     adjusted: std::cell::RefCell<Vec<Adjusted>>,
+    /// How many texts with math are being laid out, one in another: the
+    /// math in each is parsed again that much deeper (see
+    /// [`Ctx::parse_text_math`]).
+    texts: std::cell::Cell<u32>,
+}
+
+/// A text with math being laid out, counted in [`Ctx`]'s `texts` while it
+/// lives.
+pub(crate) struct TextLevel<'c>(&'c std::cell::Cell<u32>);
+
+impl Drop for TextLevel<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() - 1);
+    }
 }
 
 /// [`Ctx`]'s arrow labels.
@@ -357,6 +371,7 @@ impl<'a> Ctx<'a> {
             missing: Default::default(),
             arrow_labels: Default::default(),
             adjusted: Default::default(),
+            texts: Default::default(),
         }
     }
 
@@ -386,16 +401,39 @@ impl<'a> Ctx<'a> {
         out
     }
 
+    /// Enters a text with math, until the level returned is dropped.
+    pub(crate) fn enter_text(&self) -> TextLevel<'_> {
+        self.texts.set(self.texts.get() + 1);
+        TextLevel(&self.texts)
+    }
+
+    /// Parses `math` from the text entered last ([`Ctx::enter_text`]), set
+    /// at `size`.
+    ///
+    /// As deep as the texts around it make it at least: in a formula each
+    /// is three levels (its command, the text, the math's row), so math
+    /// that parsed in one parses again; and math nested in other text (a
+    /// reference's, which nothing checked) ends at `MAX_DEPTH` too, not in
+    /// a stack overflow.
+    pub(crate) fn parse_text_math(&self, math: &str, size: f32) -> Result<Node, crate::Error> {
+        // A `\tag`'s text is a level less deep than `\text`'s.
+        let depth = (3 * self.texts.get()).saturating_sub(1);
+        crate::parser::parse_at_size(math, size, depth)
+    }
+
     /// A part of text in `style`: plain text (in `variant` if given), or
     /// `$...$` math, as plain text if it does not parse.
     fn text_part(&self, part: TextPart<'_>, variant: Option<Variant>, style: Ms) -> LBox {
         let s = self.scale(style);
         match part {
             TextPart::Text(t) => self.plain_text(&t, variant, s),
-            TextPart::Math(m) => match crate::parser::parse_at_size(m, style.size) {
-                Ok(node) => self.node(&node, self.text_math_style(style)),
-                Err(_) => self.plain_text(m, None, s),
-            },
+            TextPart::Math(m) => {
+                let _level = self.enter_text();
+                match self.parse_text_math(m, style.size) {
+                    Ok(node) => self.node(&node, self.text_math_style(style)),
+                    Err(_) => self.plain_text(m, None, s),
+                }
+            }
         }
     }
 

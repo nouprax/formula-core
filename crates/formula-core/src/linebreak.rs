@@ -155,7 +155,13 @@ pub(crate) fn segment_boxes_with(
     open: bool,
 ) -> (Vec<SegmentBox>, Ms) {
     let (elems, end_style) = ctx.elems(items, style);
+    segments_of(elems, end_style, open)
+}
 
+/// [`segment_boxes_with`] of the laid out `elems` of a list ending in
+/// `end_style` (kept apart from it, whose frame is on the stack while they
+/// are laid out).
+fn segments_of(elems: Vec<Elem>, end_style: Ms, open: bool) -> (Vec<SegmentBox>, Ms) {
     // For each piece, the penalty for breaking right after it (if allowed),
     // and what a discretionary break there shows.
     let mut pieces: Vec<(Piece, Option<i32>, Option<LBox>)> = Vec::new();

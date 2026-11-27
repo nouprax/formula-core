@@ -100,15 +100,17 @@ pub(crate) fn parse_with(src: &str, operators: &Operators) -> Result<Node, Error
     parse_inner(src, operators, 1.0, 0, true)
 }
 
-/// Parses math that is set at `size` (`$...$` in text inside `\large`), so
-/// a relative dimension set in it takes that size.
+/// Parses math in text, set at `size` (`$...$` in text inside `\large`,
+/// so a relative dimension set in it takes that size), `depth` levels
+/// deep.
 ///
-/// The math comes from text in a formula that parsed, which checked it,
-/// and the math in text in it: that is not checked again (checking each
-/// text's math again in each enclosing one would take time cubic in their
-/// nesting).
-pub(crate) fn parse_at_size(src: &str, size: f32) -> Result<Node, Error> {
-    parse_inner(src, &Operators::default(), size, 0, false)
+/// The math in its text is not checked to parse: in a formula, it was
+/// checked as the formula parsed (checking each text's math again in
+/// each enclosing one would take time cubic in their nesting); in other
+/// text (a reference's), math nested in text is parsed as it is laid
+/// out, each level deeper, and an error there sets it as text.
+pub(crate) fn parse_at_size(src: &str, size: f32, depth: u32) -> Result<Node, Error> {
+    parse_inner(src, &Operators::default(), size, depth, false)
 }
 
 /// Parses `src` at `size`, `depth` levels deep (inside text in a formula),

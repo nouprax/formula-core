@@ -2611,6 +2611,8 @@ fn the_deepest_formulas_that_parse_render() {
         (r"\raise1pt", ""),
         (r"\text{$", "$}"),
         (r"\fbox{$", "$}"),
+        (r"\parbox{1em}{$", "$}"),
+        (r"\hsize=3em\vbox{", "}"),
         (r"\begin{matrix}", r"\end{matrix}"),
         (r"\begin{array}{c}", r"\end{array}"),
         (r"\pmatrix{", "}"),
@@ -2631,6 +2633,22 @@ fn the_deepest_formulas_that_parse_render() {
             render_latex(&src, font, &RenderOptions::default()).is_ok(),
             "{open}"
         );
+    }
+}
+
+#[test]
+fn references_to_deeply_nested_text_render() {
+    // A reference's text, given in the options, was never parsed as a
+    // formula: math nested in text in it is parsed as it is laid out, each
+    // level deeper, and too deep it is set as text, not a stack overflow.
+    let font = bundled_font();
+    for (open, close) in [(r"\text{$", "$}"), (r"\parbox{1em}{$", "$}")] {
+        let text = format!("${}x{}$", open.repeat(2000), close.repeat(2000));
+        let options = RenderOptions {
+            labels: [("a".to_string(), text)].into(),
+            ..RenderOptions::default()
+        };
+        assert!(render_latex(r"\ref{a}", font, &options).is_ok(), "{open}");
     }
 }
 

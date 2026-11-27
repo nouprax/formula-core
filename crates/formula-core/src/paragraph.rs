@@ -9,8 +9,9 @@
 //! breaks. LaTeX's \tolerance (200) bounds the first pass; if no set of
 //! lines meets it, any badness is allowed, and overfull lines come last.
 
+use crate::ast::Node;
 use crate::layout::{Ctx, LBox, Ms};
-use crate::linebreak::segment_boxes_with;
+use crate::linebreak::{SegmentBox, segment_boxes_with};
 use crate::parser::{FORCE_BREAK, NO_BREAK, NO_BREAK_SPACE, TextPart};
 use crate::variants::Variant;
 
@@ -53,33 +54,40 @@ pub(crate) fn text_lines(
     for group in forced_lines(text) {
         // A forced break in math (`\break`) ends a justified line; a `\\`
         // ends one filled with \parfillskip, like the end of the paragraph.
-        let mut items = items(ctx, group, variant, style);
-        let mut pieces = Vec::new();
-        while let Some(k) = items
-            .iter()
-            .position(|i| matches!(i, Item::Penalty(p, _) if *p <= FORCE_BREAK))
-        {
-            let rest = items.split_off(k + 1);
-            items.pop();
-            pieces.push(std::mem::replace(&mut items, rest));
-        }
-        pieces.push(items);
-        let n = pieces.len();
-        for (k, mut piece) in pieces.into_iter().enumerate() {
-            // What follows a break is discarded up to the next box (tex.web
-            // §879).
-            let start = line_start(&piece, 0);
-            piece.drain(..start);
-            // Nothing between two breaks is still a line, an empty one, as
-            // TeX sets it.
-            let set = justify(piece, width, k + 1 == n);
-            if set.is_empty() {
-                lines.push(LBox::default());
-            }
-            lines.extend(set);
-        }
+        let items = items(ctx, group, variant, style);
+        set_lines(items, width, &mut lines);
     }
     lines
+}
+
+/// Adds the lines of a paragraph's `items`, broken `width` wide, to
+/// `lines` (kept out of [`text_lines`], whose frame is on the stack while
+/// the items are laid out).
+fn set_lines(mut items: Vec<Item>, width: f32, lines: &mut Vec<LBox>) {
+    let mut pieces = Vec::new();
+    while let Some(k) = items
+        .iter()
+        .position(|i| matches!(i, Item::Penalty(p, _) if *p <= FORCE_BREAK))
+    {
+        let rest = items.split_off(k + 1);
+        items.pop();
+        pieces.push(std::mem::replace(&mut items, rest));
+    }
+    pieces.push(items);
+    let n = pieces.len();
+    for (k, mut piece) in pieces.into_iter().enumerate() {
+        // What follows a break is discarded up to the next box (tex.web
+        // §879).
+        let start = line_start(&piece, 0);
+        piece.drain(..start);
+        // Nothing between two breaks is still a line, an empty one, as
+        // TeX sets it.
+        let set = justify(piece, width, k + 1 == n);
+        if set.is_empty() {
+            lines.push(LBox::default());
+        }
+        lines.extend(set);
+    }
 }
 
 /// `text` split at `\\` and `\newline` outside math (in text groups too):
@@ -127,23 +135,9 @@ fn forced_lines(text: &str) -> Vec<&str> {
 fn items(ctx: &Ctx, text: &str, variant: Option<Variant>, style: Ms) -> Vec<Item> {
     let s = ctx.scale(style);
     let space = ctx.plain_text(" ", None, s).width;
-    let glue = |breakable| Item::Glue {
-        width: space,
-        stretch: space / 2.0,
-        shrink: space / 3.0,
-        breakable,
-    };
     let mut items = Vec::new();
     // Space before the next box, and whether a line may break there.
     let mut pending_glue: Option<bool> = None;
-    let push_box = |items: &mut Vec<Item>, b: LBox, pending: &mut Option<bool>| {
-        if let Some(breakable) = pending.take()
-            && !items.is_empty()
-        {
-            items.push(glue(breakable));
-        }
-        items.push(Item::Box(b));
-    };
     for part in crate::parser::text_parts(text) {
         match part {
             TextPart::Text(t) => {
@@ -152,7 +146,7 @@ fn items(ctx: &Ctx, text: &str, variant: Option<Variant>, style: Ms) -> Vec<Item
                     if ch.is_whitespace() {
                         if !word.is_empty() {
                             let b = ctx.plain_text(&word, variant, s);
-                            push_box(&mut items, b, &mut pending_glue);
+                            push_box(&mut items, b, &mut pending_glue, space);
                             word.clear();
                         }
                         // Spaces run together; a `~` among them ties.
@@ -164,100 +158,155 @@ fn items(ctx: &Ctx, text: &str, variant: Option<Variant>, style: Ms) -> Vec<Item
                 }
                 if !word.is_empty() {
                     let b = ctx.plain_text(&word, variant, s);
-                    push_box(&mut items, b, &mut pending_glue);
+                    push_box(&mut items, b, &mut pending_glue, space);
                 }
             }
-            TextPart::Math(m) => {
-                let Ok(node) = crate::parser::parse_at_size(m, style.size) else {
-                    let b = ctx.plain_text(m, None, s);
-                    push_box(&mut items, b, &mut pending_glue);
-                    continue;
-                };
-                let math_style = ctx.text_math_style(style);
-                let list = match &node {
-                    crate::ast::Node::Row(nodes) => nodes.as_slice(),
-                    other => std::slice::from_ref(other),
-                };
-                // The paragraph comes before the math: penalties and spaces
-                // that start it are breaks after the text and glue such a
-                // break discards (tex.web §879), in their order, as in TeX's
-                // list. At the start of the paragraph they break nothing.
-                let mut list = list;
-                let mut taken = false;
-                // Style, size and color switches among them still apply to
-                // the rest of the math, and do not end the run.
-                let rest: Vec<crate::ast::Node>;
-                if !items.is_empty() {
-                    use crate::ast::Node;
-                    let switch = |n: &Node| {
-                        matches!(
-                            n,
-                            Node::StyleSwitch(_) | Node::SizeSwitch(_) | Node::ColorSwitch(_)
-                        )
-                    };
-                    let lead = list
-                        .iter()
-                        .take_while(|n| {
-                            switch(n)
-                                || matches!(n, Node::Penalty(_) | Node::Space(_) | Node::Kern(_))
-                        })
-                        .count();
-                    if list[..lead].iter().any(|n| matches!(n, Node::Penalty(_))) {
-                        if let Some(breakable) = pending_glue.take() {
-                            items.push(glue(breakable));
-                        }
-                        for node in &list[..lead] {
-                            match node {
-                                Node::Penalty(p) if *p < NO_BREAK => {
-                                    items.push(Item::Penalty(*p, None));
-                                }
-                                Node::Penalty(_) => {}
-                                n if switch(n) => {}
-                                space => items.push(Item::Glue {
-                                    width: ctx.node(space, math_style).width,
-                                    stretch: 0.0,
-                                    shrink: 0.0,
-                                    breakable: false,
-                                }),
-                            }
-                        }
-                        rest = list[..lead]
-                            .iter()
-                            .filter(|n| switch(n))
-                            .chain(&list[lead..])
-                            .cloned()
-                            .collect();
-                        list = &rest;
-                        taken = true;
-                    }
-                }
-                // Nothing left of it: no box, which would keep a break from
-                // discarding what follows (in TeX the math's own boundary
-                // nodes are discarded with it).
-                if taken && list.iter().all(|n| n.class().is_none()) {
-                    continue;
-                }
-                // It goes on after the math: a break that ends it stays.
-                let (segments, _) = segment_boxes_with(ctx, list, math_style, true);
-                let n = segments.len();
-                for (k, seg) in segments.into_iter().enumerate() {
-                    push_box(&mut items, seg.b, &mut pending_glue);
-                    if seg.penalty < NO_BREAK {
-                        items.push(Item::Penalty(seg.penalty, seg.pre_break));
-                    }
-                    if k + 1 < n || seg.glue_after != 0.0 {
-                        items.push(Item::Glue {
-                            width: seg.glue_after,
-                            stretch: 0.0,
-                            shrink: 0.0,
-                            breakable: false,
-                        });
-                    }
-                }
-            }
+            TextPart::Math(m) => math_items(ctx, m, style, space, &mut items, &mut pending_glue),
         }
     }
     items
+}
+
+/// Interword glue, `space` wide, where a line may break if `breakable`.
+fn glue(breakable: bool, space: f32) -> Item {
+    Item::Glue {
+        width: space,
+        stretch: space / 2.0,
+        shrink: space / 3.0,
+        breakable,
+    }
+}
+
+/// Adds the box `b` to `items`, after the glue `pending` (of `space`), if
+/// any and not at the start.
+fn push_box(items: &mut Vec<Item>, b: LBox, pending: &mut Option<bool>, space: f32) {
+    if let Some(breakable) = pending.take()
+        && !items.is_empty()
+    {
+        items.push(glue(breakable, space));
+    }
+    items.push(Item::Box(b));
+}
+
+/// Adds the items of the math `m` in a paragraph in `style` (its spaces
+/// `space` wide) to `items`, after the glue `pending_glue`: the math cut at
+/// its in-line break points, as text if it does not parse.
+fn math_items(
+    ctx: &Ctx,
+    m: &str,
+    style: Ms,
+    space: f32,
+    items: &mut Vec<Item>,
+    pending_glue: &mut Option<bool>,
+) {
+    // Counted while its math is parsed and laid out.
+    let _level = ctx.enter_text();
+    let Ok(node) = ctx.parse_text_math(m, style.size) else {
+        let b = ctx.plain_text(m, None, ctx.scale(style));
+        push_box(items, b, pending_glue, space);
+        return;
+    };
+    let math_style = ctx.text_math_style(style);
+    let list = match &node {
+        Node::Row(nodes) => nodes.as_slice(),
+        other => std::slice::from_ref(other),
+    };
+    let Some(list) = lead_items(ctx, list, math_style, space, items, pending_glue) else {
+        return;
+    };
+    // It goes on after the math: a break that ends it stays.
+    let (segments, _) = segment_boxes_with(ctx, &list, math_style, true);
+    push_segments(segments, space, items, pending_glue);
+}
+
+/// The math `list` in a paragraph, after `items`: penalties and spaces that
+/// start it, in `math_style`, are added to `items` (after `pending_glue`,
+/// of `space`) as breaks after the text and glue such a break discards
+/// (tex.web §879), in their order, as in TeX's list (at the start of the
+/// paragraph they break nothing). The rest of the list, `None` if nothing
+/// is left of it.
+fn lead_items<'n>(
+    ctx: &Ctx,
+    list: &'n [Node],
+    math_style: Ms,
+    space: f32,
+    items: &mut Vec<Item>,
+    pending_glue: &mut Option<bool>,
+) -> Option<std::borrow::Cow<'n, [Node]>> {
+    if items.is_empty() {
+        return Some(list.into());
+    }
+    // Style, size and color switches among them still apply to the rest
+    // of the math, and do not end the run.
+    let switch = |n: &Node| {
+        matches!(
+            n,
+            Node::StyleSwitch(_) | Node::SizeSwitch(_) | Node::ColorSwitch(_)
+        )
+    };
+    let lead = list
+        .iter()
+        .take_while(|n| switch(n) || matches!(n, Node::Penalty(_) | Node::Space(_) | Node::Kern(_)))
+        .count();
+    if !list[..lead].iter().any(|n| matches!(n, Node::Penalty(_))) {
+        return Some(list.into());
+    }
+    if let Some(breakable) = pending_glue.take() {
+        items.push(glue(breakable, space));
+    }
+    for node in &list[..lead] {
+        match node {
+            Node::Penalty(p) if *p < NO_BREAK => {
+                items.push(Item::Penalty(*p, None));
+            }
+            Node::Penalty(_) => {}
+            n if switch(n) => {}
+            space => items.push(Item::Glue {
+                width: ctx.node(space, math_style).width,
+                stretch: 0.0,
+                shrink: 0.0,
+                breakable: false,
+            }),
+        }
+    }
+    let rest: Vec<Node> = list[..lead]
+        .iter()
+        .filter(|n| switch(n))
+        .chain(&list[lead..])
+        .cloned()
+        .collect();
+    // Nothing left of it: no box, which would keep a break from discarding
+    // what follows (in TeX the math's own boundary nodes are discarded with
+    // it).
+    if rest.iter().all(|n| n.class().is_none()) {
+        return None;
+    }
+    Some(rest.into())
+}
+
+/// Adds the `segments` of math in a paragraph to `items`, after the glue
+/// `pending_glue` (of `space`).
+fn push_segments(
+    segments: Vec<SegmentBox>,
+    space: f32,
+    items: &mut Vec<Item>,
+    pending_glue: &mut Option<bool>,
+) {
+    let n = segments.len();
+    for (k, seg) in segments.into_iter().enumerate() {
+        push_box(items, seg.b, pending_glue, space);
+        if seg.penalty < NO_BREAK {
+            items.push(Item::Penalty(seg.penalty, seg.pre_break));
+        }
+        if k + 1 < n || seg.glue_after != 0.0 {
+            items.push(Item::Glue {
+                width: seg.glue_after,
+                stretch: 0.0,
+                shrink: 0.0,
+                breakable: false,
+            });
+        }
+    }
 }
 
 /// Where a line from break `a` starts: after the glue and penalties that
