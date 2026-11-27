@@ -767,11 +767,7 @@ impl<'a> Parser<'a> {
         };
         let (row, column) = t.at;
         let first = self.src[t.cell_start.min(at)..at].trim().is_empty();
-        let end = self.pos;
         let t = self.table.as_mut().expect("in an alignment");
-        if first {
-            t.cell_start = end;
-        }
         match name {
             "cellcolor" => t.cell = Some(color),
             "rowcolor" => {
@@ -799,6 +795,14 @@ impl<'a> Parser<'a> {
                 if self.optional_arg()?.is_some() {
                     self.optional_arg()?;
                 }
+            }
+        }
+        // The cell's content starts after the whole command, arguments
+        // and all, when nothing came before it.
+        if first {
+            let end = self.pos;
+            if let Some(t) = self.table.as_mut() {
+                t.cell_start = end;
             }
         }
         Ok(())
@@ -4776,6 +4780,10 @@ mod tests {
         );
         assert!(parse(r"\begin{array}{c} \cellcolor{red} \rowcolor{blue} a \end{array}").is_ok());
         assert!(parse(r"\begin{array}{c} \columncolor{red}[1pt][2pt] a \end{array}").is_ok());
+        assert!(
+            parse(r"\begin{array}{>{\columncolor{red}[1pt][2pt]}c} \rowcolor{blue} x \end{array}")
+                .is_ok()
+        );
         // \bbox's.
         assert_eq!(
             err(r"\bbox[1pt,2pt]{x}"),
