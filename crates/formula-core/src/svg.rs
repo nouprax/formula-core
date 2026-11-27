@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use crate::display::{DisplayList, Item};
+use crate::display::{Color, DisplayList, Item};
 use crate::font::{MathFont, PathCmd};
 
 pub fn to_svg(dl: &DisplayList, font: &dyn MathFont, font_size_px: f32) -> String {
@@ -48,16 +48,17 @@ pub fn to_svg(dl: &DisplayList, font: &dyn MathFont, font_size_px: f32) -> Strin
         match item {
             Item::Glyph(g) => {
                 let (x, y, k) = (g.x * fs, g.y * fs, g.scale * fs);
+                let fill = fill(g.color);
                 if matches!(defs.get(&g.glyph_id), Some(Some(_))) {
                     let _ = writeln!(
                         out,
-                        r##"<use href="#g{}" transform="translate({x:.2} {y:.2}) scale({k:.3})"/>"##,
+                        r##"<use href="#g{}" transform="translate({x:.2} {y:.2}) scale({k:.3})"{fill}/>"##,
                         g.glyph_id
                     );
                 } else {
                     let _ = writeln!(
                         out,
-                        r#"<text x="{x:.2}" y="{y:.2}" font-size="{k:.2}">{}</text>"#,
+                        r#"<text x="{x:.2}" y="{y:.2}" font-size="{k:.2}"{fill}>{}</text>"#,
                         escape(g.codepoint)
                     );
                 }
@@ -65,11 +66,12 @@ pub fn to_svg(dl: &DisplayList, font: &dyn MathFont, font_size_px: f32) -> Strin
             Item::Rule(r) => {
                 let _ = writeln!(
                     out,
-                    r#"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}"/>"#,
+                    r#"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}"{}/>"#,
                     r.x * fs,
                     r.y * fs,
                     r.width * fs,
-                    r.height * fs
+                    r.height * fs,
+                    fill(r.color)
                 );
             }
         }
@@ -79,6 +81,21 @@ pub fn to_svg(dl: &DisplayList, font: &dyn MathFont, font_size_px: f32) -> Strin
 }
 
 /// SVG path data in em units.
+/// The `fill` attribute of an item with a color of its own.
+fn fill(color: Option<Color>) -> String {
+    match color {
+        None => String::new(),
+        Some(c) if c.a == 255 => format!(r#" fill="{}""#, c.to_hex()),
+        Some(c) => format!(
+            r##" fill="#{:02x}{:02x}{:02x}" fill-opacity="{:.3}""##,
+            c.r,
+            c.g,
+            c.b,
+            f32::from(c.a) / 255.0
+        ),
+    }
+}
+
 fn path_data(cmds: &[PathCmd]) -> String {
     let mut d = String::new();
     for c in cmds {
@@ -152,6 +169,7 @@ mod tests {
                 x: 0.0,
                 y: 0.0,
                 scale: 1.0,
+                color: None,
             })],
             tags: Vec::new(),
             links: Vec::new(),

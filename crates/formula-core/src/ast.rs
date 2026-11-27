@@ -1,6 +1,8 @@
 //! Math AST produced by the parser and consumed by layout.
 
 /// TeX atom classes; they drive inter-atom spacing (TeXbook chapter 18).
+use crate::display::Color;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AtomClass {
     Ord,
@@ -120,8 +122,9 @@ impl std::ops::Neg for Length {
 
 /// How a rule is drawn: `\hline` and `|` are solid, `\hdashline` and `:`
 /// (arydshln) dashed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LineStyle {
+    #[default]
     Solid,
     Dashed,
 }
@@ -215,6 +218,10 @@ pub struct Array {
     pub vlines: Vec<Vec<LineStyle>>,
     /// Where the grid's baseline is (`[t]`, `[c]`, `[b]` of `aligned`).
     pub position: Position,
+    /// colortbl's `\cellcolor`, `\rowcolor` and `\columncolor`: the color
+    /// behind each cell, row by row, filling the cell between its column
+    /// boundaries and its row's top and bottom. Missing entries have none.
+    pub backgrounds: Vec<Vec<Option<Color>>>,
 }
 
 /// The vertical position of a grid, as amsmath's `[t]`, `[c]` and `[b]`.
@@ -314,6 +321,10 @@ pub struct GenFrac {
     /// the numerator before `\over` reaches past it; the numerator starts
     /// at the size around the fraction.
     pub size: Option<f32>,
+    /// Likewise the color a `\color` in the numerator before `\over` sets:
+    /// TeX's color stays in effect to the end of the group, so the rule,
+    /// the denominator and a right delimiter take it.
+    pub color: Option<Color>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -516,12 +527,28 @@ pub enum Node {
     /// with the body aligned in it.
     Frame {
         body: Box<Node>,
-        /// LaTeX's \fboxsep and \fboxrule: absolute lengths, in em of the
-        /// base size.
-        padding: f32,
-        rule: f32,
+        /// LaTeX's \fboxsep and \fboxrule (absolute), or `\bbox`'s padding
+        /// and border.
+        padding: Length,
+        rule: Length,
         width: Option<Length>,
         align: ColumnAlign,
+        /// `\colorbox`: the color behind it, inside the rules.
+        background: Option<Color>,
+        /// `\fcolorbox`: the rules' color.
+        rule_color: Option<Color>,
+        /// `\bbox`'s dashed or dotted border is dashed.
+        rule_style: LineStyle,
+    },
+    /// `\color`: the rest of the group in the color (`None`: back to the
+    /// host's, where a `\mathchoice` branch that set one ends). Not an
+    /// atom: like TeX's color specials, it takes no part in spacing.
+    ColorSwitch(Option<Color>),
+    /// `\textcolor`: `body` in `color`, an Ord atom as LaTeX's
+    /// `{\color{..}..}` group is.
+    Colored {
+        color: Color,
+        body: Box<Node>,
     },
     /// `\rule`, `\Rule`, `\Space`: a box of the given size, filled if
     /// `visible`.
@@ -558,6 +585,7 @@ impl Node {
             | Node::Middle(_)
             | Node::StyleSwitch(_)
             | Node::SizeSwitch(_)
+            | Node::ColorSwitch(_)
             | Node::NonScript
             | Node::Discretionary { .. }
             | Node::Penalty(_) => None,
@@ -572,9 +600,11 @@ impl Node {
             }),
             Node::XArrow { .. } => Some(AtomClass::Rel),
             Node::Choice(_) => None,
-            Node::Shift { .. } | Node::Lap { .. } | Node::Frame { .. } | Node::Rule { .. } => {
-                Some(AtomClass::Ord)
-            }
+            Node::Shift { .. }
+            | Node::Lap { .. }
+            | Node::Frame { .. }
+            | Node::Rule { .. }
+            | Node::Colored { .. } => Some(AtomClass::Ord),
             Node::Stack { class, .. } | Node::Atom { class, .. } => Some(*class),
             Node::GenFrac(_) => Some(AtomClass::Inner),
             Node::Root { .. }

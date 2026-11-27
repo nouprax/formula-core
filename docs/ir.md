@@ -27,8 +27,14 @@ Items are painted in order.
 
 | Item | Fields | Meaning |
 |---|---|---|
-| `Glyph` | `font`, `glyph_id`, `codepoint`, `x`, `y`, `scale` | Draw glyph `glyph_id` of font `font` with its baseline origin at `(x, y)` and size `scale × font size`. |
-| `Rule` | `x`, `y`, `width`, `height` | Fill the rectangle whose top-left corner is `(x, y)`. |
+| `Glyph` | `font`, `glyph_id`, `codepoint`, `x`, `y`, `scale`, `color` | Draw glyph `glyph_id` of font `font` with its baseline origin at `(x, y)` and size `scale × font size`. |
+| `Rule` | `x`, `y`, `width`, `height`, `color` | Fill the rectangle whose top-left corner is `(x, y)`. |
+
+`color` is optional: absent (`None`), draw the item in the host's text
+color; present, in that sRGB color with alpha (`\color`, `\textcolor`,
+`\colorbox`, `\cellcolor`, `\bbox`, ...). Backgrounds are rules painted
+before what they are behind. In the C ABI, `fc_display_list_item_color`
+returns an item's color (false if it has none), so `FcItem` is unchanged.
 
 Renderers must draw by **glyph id**: `codepoint` is informational (debugging,
 accessibility, copy and paste) and must not be re-shaped. Consecutive glyphs
@@ -64,7 +70,7 @@ The WASM build returns the IR as JSON via `renderJson`:
   "items": [
     { "kind": "rule",  "x": 0.12, "y": -0.27, "width": 0.5, "height": 0.04 },
     { "kind": "glyph", "font": 0, "glyph_id": 97, "codepoint": "a",
-      "x": 0.12, "y": -0.677, "scale": 1.0 }
+      "x": 0.12, "y": -0.677, "scale": 1.0, "color": "#ff0000" }
   ],
   "tags": [], "links": []
 }

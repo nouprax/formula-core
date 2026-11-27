@@ -13,6 +13,9 @@
 //! ```
 
 pub mod ast;
+mod color;
+#[rustfmt::skip]
+mod color_table;
 pub mod display;
 pub mod equations;
 pub mod error;
@@ -32,7 +35,7 @@ pub use ast::{
     Array, ColumnAlign, GenFrac, Interline, Length, LengthUnit, Limits, LineStyle, Operator,
     PairSpacing, Position, Style,
 };
-pub use display::{DisplayList, FontId, Glyph, IR_VERSION, Item, Link, Rule, Tag};
+pub use display::{Color, DisplayList, FontId, Glyph, IR_VERSION, Item, Link, Rule, Tag};
 pub use equations::{TagMode, TagSide};
 pub use error::Error;
 pub use font::{

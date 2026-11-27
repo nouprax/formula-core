@@ -2223,3 +2223,227 @@ fn spaces_in_scripts() {
     let framed = |src: &str| width(src) - width(&src.replace(r"\fbox", r"\mbox"));
     assert!((framed(r"x_{\fbox{1}}") - framed(r"\fbox{1}")).abs() < 1e-4);
 }
+
+/// The colors of the items drawn, in painting order.
+fn colors(dl: &DisplayList) -> Vec<Option<formula_core::Color>> {
+    dl.items
+        .iter()
+        .map(|i| match i {
+            Item::Glyph(g) => g.color,
+            Item::Rule(r) => r.color,
+        })
+        .collect()
+}
+
+#[test]
+fn colors_and_color_boxes() {
+    use formula_core::Color;
+    // MathJax's color package: \color to the end of its group (the fraction
+    // bar too), \textcolor, \definecolor, \colorbox and \fcolorbox; a
+    // \color inside \left...\right colors the \right delimiter, as in TeX.
+    check(
+        "colors",
+        r"\definecolor{sky}{RGB}{0,128,200}
+        a + {\color{red} b + \frac{c}{d}} + \textcolor{sky}{e^2}
+        + \colorbox{yellow}{box $x$} + \fcolorbox{blue}{pink}{f}
+        + \left( \color{Green} x \right)",
+        Style::Display,
+    );
+    let font = bundled_font();
+    let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
+    let red = Some(Color::rgb(255, 0, 0));
+    // Scoped to the group; the rest keeps the host's color.
+    assert_eq!(colors(&at(r"{\color{red} a} b")), [red, None]);
+    assert_eq!(
+        colors(&at(r"a \color{red} b \frac{c}{d}")),
+        [None, red, red, red, red]
+    );
+    // An inner color wins.
+    assert_eq!(
+        colors(&at(r"\color{red} a \textcolor{blue}{b} c")),
+        [red, Some(Color::rgb(0, 0, 255)), red]
+    );
+    // dvips names (MathJax's), CSS names, models, \definecolor.
+    assert_eq!(
+        colors(&at(r"\color{Red} a"))[0],
+        Some(Color::rgb(0xed, 0x1b, 0x23))
+    );
+    assert_eq!(
+        colors(&at(r"\color[rgb]{0,0.5,1} a"))[0],
+        Some(Color::rgb(0, 127, 255))
+    );
+    assert_eq!(
+        colors(&at(r"\definecolor{x}{gray}{0.5} \color{x} a"))[0],
+        Some(Color::rgb(127, 127, 127))
+    );
+    // \color takes no part in spacing; \textcolor is an Ord atom, as
+    // LaTeX's {\color{..}..} group is.
+    assert_eq!(at(r"a \color{red} + b").width, at("a + b").width);
+    assert_eq!(at(r"a \textcolor{red}{+} b").width, at("a {+} b").width);
+    // \colorbox: \fboxsep (3pt) around the text, the color behind it;
+    // \fcolorbox: and a \fboxrule (0.4pt) frame in its color.
+    let text = at(r"\text{box}").width;
+    let boxed = at(r"\colorbox{yellow}{box}");
+    assert!((boxed.width - text - 0.6).abs() < 1e-4);
+    assert!(matches!(&boxed.items[0], Item::Rule(r) if r.color == Some(Color::rgb(255, 255, 0))));
+    let framed = at(r"\fcolorbox{blue}{pink}{box}");
+    assert!((framed.width - text - 0.68).abs() < 1e-4);
+    let blue = Some(Color::rgb(0, 0, 255));
+    assert_eq!(colors(&framed).iter().filter(|c| **c == blue).count(), 4);
+    // \fcolorbox[model]{frame}[model]{background}: the second model
+    // defaults to the first.
+    let models = at(r"\fcolorbox[rgb]{0,0,1}{1,1,0}{box}");
+    assert_eq!(colors(&models)[0], Some(Color::rgb(255, 255, 0)));
+    // A color is defined for the formulas after it, and in their text.
+    let results = render_document(
+        &[
+            (r"\definecolor{mine}{RGB}{1,2,3}", Style::Text),
+            (r"\color{mine} a \text{ and $b$}", Style::Text),
+        ],
+        font,
+        &RenderOptions::default(),
+    );
+    let mine = Some(Color::rgb(1, 2, 3));
+    let second = results[1].as_ref().unwrap();
+    assert!(colors(second).first() == Some(&mine));
+    assert!(render_latex(r"\color{nope} a", font, &RenderOptions::default()).is_err());
+    // A \color before indentalign keeps it a broken display, in color.
+    let narrow = RenderOptions {
+        style: Style::Display,
+        max_width: Some(6.0),
+        ..Default::default()
+    };
+    let body = r"\begin{indentalign}{lcr} a + b + c + d + e + f + g + h \end{indentalign}";
+    let plain = render_latex(body, font, &narrow).unwrap();
+    let colored = render_latex(&format!(r"\color{{red}}{body}"), font, &narrow).unwrap();
+    assert!(plain.width <= 6.0 + 1e-4 && plain.descent > 1.0);
+    assert_eq!(colored.width, plain.width);
+    assert_eq!(colored.descent, plain.descent);
+    assert!(colors(&colored).iter().all(|c| *c == red));
+    // A color set in a \mathchoice branch ends with it, as with its group.
+    let choice = r"\mathchoice{\color{red}a}{\color{red}a}{\color{red}a}{\color{red}a}";
+    assert_eq!(colors(&at(&format!("{choice} b"))), [red, None]);
+    assert_eq!(
+        colors(&at(&format!(r"\color{{blue}} {choice} b")))[1],
+        Some(Color::rgb(0, 0, 255))
+    );
+    // `\over` splits the group, but the color goes on: the bar and the
+    // denominator after a \color in the numerator are in it; what came
+    // before it is not.
+    assert_eq!(colors(&at(r"{\color{red}x\over y}")), [red, red, red]);
+    assert_eq!(
+        colors(&at(r"{a \color{red}x\over y}")),
+        [red, None, red, red]
+    );
+    let delims = colors(&at(r"{\color{red}x\atopwithdelims() y}"));
+    assert_eq!((delims[0], *delims.last().unwrap()), (None, red));
+    // A break after a \color at the start of math in a paragraph stays.
+    let lines = |dl: &DisplayList| {
+        let mut ys: Vec<i32> = dl
+            .items
+            .iter()
+            .map(|i| match i {
+                Item::Glyph(g) => (g.y * 100.0).round() as i32,
+                Item::Rule(r) => (r.y * 100.0).round() as i32,
+            })
+            .collect();
+        ys.sort();
+        ys.dedup();
+        ys.len()
+    };
+    let broken = at(r"\parbox[t]{8em}{before $\color{red}\break x$ after}");
+    assert_eq!(
+        lines(&broken),
+        lines(&at(r"\parbox[t]{8em}{before $\break x$ after}"))
+    );
+    assert!(lines(&broken) > 1);
+    assert_eq!(
+        colors(&broken).iter().filter(|c| **c == red).count(),
+        1,
+        "x is red"
+    );
+    // A \middle's scripts take the color in effect, as the bar does.
+    assert!(
+        colors(&at(r"\left(\color{red}x\middle|_a y\right)"))
+            .iter()
+            .skip(1)
+            .all(|c| *c == red)
+    );
+}
+
+#[test]
+fn table_colors_and_bbox() {
+    use formula_core::Color;
+    // colortbl, as MathJax has it: \rowcolor before \columncolor (in the
+    // preamble or the top row), \cellcolor before both; each fills its cell
+    // between the column boundaries and over the row, under the rules.
+    check(
+        "table_colors",
+        r"\begin{array}{|>{\columncolor{lightgray}}c|c|p{4em}|} \hline
+            \rowcolor{yellow} a & b & text \\ \hline
+            c & \cellcolor{pink} d & \cellcolor{cyan} more text here \\[4pt] \hline
+            e & f & g \\ \hline
+        \end{array}",
+        Style::Display,
+    );
+    // MathJax's \bbox: padding, background, CSS border.
+    check(
+        "bbox",
+        r"\bbox[yellow,5pt,border: 2px dashed blue]{x+y} \quad \bbox[#f88]{\frac12}
+        \quad \bbox[border:1px solid red]{a}",
+        Style::Display,
+    );
+    let font = bundled_font();
+    let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
+    let grey = Some(Color::rgb(211, 211, 211));
+    // The background comes first and spans the cell with its colsep.
+    let one = at(r"\begin{array}{c} \cellcolor{lightgray} x \end{array}");
+    match &one.items[0] {
+        Item::Rule(r) => {
+            assert_eq!(r.color, grey);
+            assert!(r.x.abs() < 1e-4 && (r.width - one.width).abs() < 1e-4);
+        }
+        other => panic!("{other:?}"),
+    }
+    // Backgrounds count in the ink bounds, even of a smashed array.
+    let smashed = at(r"\smash{\begin{array}{c} \cellcolor{red} x \end{array}}");
+    for item in &smashed.items {
+        if let Item::Rule(r) = item {
+            assert!(-r.y <= smashed.ascent + 1e-4 && r.y + r.height <= smashed.descent + 1e-4);
+        }
+    }
+    // A column color in the top row colors the whole column.
+    let column = at(r"\begin{array}{cc} \columncolor{lightgray} a & b \\ c & d \end{array}");
+    assert_eq!(colors(&column).iter().filter(|c| **c == grey).count(), 2);
+    // \bbox's padding on every side; its background is a CSS color.
+    let x = at("x").width;
+    let padded = at(r"\bbox[2pt]{x}");
+    assert!((padded.width - x - 0.4).abs() < 1e-4);
+    let named = at(r"\bbox[Red]{x}");
+    assert_eq!(colors(&named)[0], Some(Color::rgb(255, 0, 0)));
+    // A \cellcolor in math in a text cell is the inner array's.
+    let nested =
+        at(r"\begin{array}{p{8em}} $\begin{array}{c}\cellcolor{red}x\end{array}$ \end{array}");
+    let red_rules: Vec<f32> = nested
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Rule(r) if r.color == Some(Color::rgb(255, 0, 0)) => Some(r.width),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(red_rules.len(), 1);
+    assert!(red_rules[0] < 3.0, "{red_rules:?}");
+    // Brackets after \cellcolor in a text cell are the cell's text.
+    let noted = at(r"\begin{array}{p{8em}} \cellcolor{red}[note] text \end{array}");
+    let plain = at(r"\begin{array}{p{8em}} [note] text \end{array}");
+    let glyphs = |dl: &DisplayList| {
+        dl.items
+            .iter()
+            .filter(|i| matches!(i, Item::Glyph(_)))
+            .count()
+    };
+    assert_eq!(glyphs(&noted), glyphs(&plain));
+    // A border with no style is none, as in CSS.
+    assert_eq!(at(r"\bbox[border:2px red]{x}").width, x);
+}

@@ -93,6 +93,16 @@ pub struct FcItem {
     pub height: f32,
 }
 
+/// An sRGB color with alpha (255 is opaque).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FcColor {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
 thread_local! {
     static LAST_ERROR: RefCell<Option<CString>> = const { RefCell::new(None) };
 }
@@ -536,6 +546,38 @@ pub unsafe extern "C" fn fc_display_list_item(
     true
 }
 
+/// The color of item `index`; `false` (leaving `*out` alone) if it has
+/// none, to be drawn in the host's text color, or if `index` is out of range.
+///
+/// # Safety
+/// `dl` must be a live display list and `out` a valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_display_list_item_color(
+    dl: *const FcDisplayList,
+    index: usize,
+    out: *mut FcColor,
+) -> bool {
+    // SAFETY: caller contract.
+    let (Some(FcDisplayList { list: dl, .. }), Some(out)) =
+        (unsafe { dl.as_ref() }, unsafe { out.as_mut() })
+    else {
+        return false;
+    };
+    let color = match dl.items.get(index) {
+        Some(Item::Glyph(g)) => g.color,
+        Some(Item::Rule(r)) => r.color,
+        None => None,
+    };
+    let Some(c) = color else { return false };
+    *out = FcColor {
+        r: c.r,
+        g: c.g,
+        b: c.b,
+        a: c.a,
+    };
+    true
+}
+
 /// # Safety
 /// `dl` must be a live display list.
 #[unsafe(no_mangle)]
@@ -777,6 +819,30 @@ mod tests {
             let data = fc_bundled_font_data(&mut len);
             assert!(len > 100_000);
             assert_eq!(std::slice::from_raw_parts(data, 4), b"OTTO");
+            fc_display_list_free(dl);
+        }
+    }
+
+    #[test]
+    fn item_colors() {
+        unsafe {
+            let mut dl = ptr::null_mut();
+            let st = fc_render_latex(c"a \\textcolor{blue}{b}".as_ptr(), ptr::null(), &mut dl);
+            assert_eq!(st, FcStatus::Ok);
+            let mut color = FcColor::default();
+            assert!(!fc_display_list_item_color(dl, 0, &mut color));
+            assert_eq!(color, FcColor::default());
+            assert!(fc_display_list_item_color(dl, 1, &mut color));
+            assert_eq!(
+                color,
+                FcColor {
+                    r: 0,
+                    g: 0,
+                    b: 255,
+                    a: 255
+                }
+            );
+            assert!(!fc_display_list_item_color(dl, 2, &mut color));
             fc_display_list_free(dl);
         }
     }

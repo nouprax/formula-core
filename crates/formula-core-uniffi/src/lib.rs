@@ -21,6 +21,8 @@ pub enum DisplayItem {
         x: f32,
         y: f32,
         scale: f32,
+        /// `None`: the host's text color.
+        color: Option<Color>,
     },
     /// `(x, y)` is the top-left corner.
     Rule {
@@ -28,7 +30,29 @@ pub enum DisplayItem {
         y: f32,
         width: f32,
         height: f32,
+        /// `None`: the host's text color.
+        color: Option<Color>,
     },
+}
+
+/// An sRGB color with alpha (255 is opaque), from `\color` and friends.
+#[derive(Debug, Clone, Copy, uniffi::Record)]
+pub struct Color {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+impl From<formula_core::Color> for Color {
+    fn from(c: formula_core::Color) -> Color {
+        Color {
+            r: c.r,
+            g: c.g,
+            b: c.b,
+            a: c.a,
+        }
+    }
 }
 
 /// Lengths in em; origin at the left end of the baseline; y grows downwards.
@@ -304,12 +328,14 @@ fn convert(dl: formula_core::DisplayList) -> DisplayList {
                     x: g.x,
                     y: g.y,
                     scale: g.scale,
+                    color: g.color.map(Color::from),
                 },
                 formula_core::Item::Rule(r) => DisplayItem::Rule {
                     x: r.x,
                     y: r.y,
                     width: r.width,
                     height: r.height,
+                    color: r.color.map(Color::from),
                 },
             })
             .collect(),
