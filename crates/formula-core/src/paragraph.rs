@@ -11,7 +11,7 @@
 
 use crate::layout::{Ctx, LBox, Ms};
 use crate::linebreak::segment_boxes;
-use crate::parser::{NO_BREAK, TextPart};
+use crate::parser::{FORCE_BREAK, NO_BREAK, NO_BREAK_SPACE, TextPart};
 use crate::variants::Variant;
 
 /// LaTeX's \tolerance.
@@ -24,11 +24,14 @@ const INF_BAD: f32 = 10000.0;
 /// An item of a paragraph's horizontal list.
 enum Item {
     Box(LBox),
-    /// Interword glue: natural width, stretch and shrink.
+    /// Glue: natural width, stretch and shrink, and whether a line may
+    /// break at it (not at `~`, nor inside math, which breaks at its
+    /// penalties).
     Glue {
         width: f32,
         stretch: f32,
         shrink: f32,
+        breakable: bool,
     },
     /// A place to break, with its penalty (inside math).
     Penalty(i32),
@@ -44,8 +47,27 @@ pub(crate) fn text_lines(
 ) -> Vec<LBox> {
     let mut lines = Vec::new();
     for group in forced_lines(text) {
-        let items = items(ctx, group, variant, style);
-        lines.extend(justify(items, width));
+        // A forced break in math (`\break`) ends a justified line; a `\\`
+        // ends one filled with \parfillskip, like the end of the paragraph.
+        let mut items = items(ctx, group, variant, style);
+        let mut pieces = Vec::new();
+        while let Some(k) = items
+            .iter()
+            .position(|i| matches!(i, Item::Penalty(p) if *p <= FORCE_BREAK))
+        {
+            let rest = items.split_off(k + 1);
+            items.pop();
+            pieces.push(std::mem::replace(&mut items, rest));
+        }
+        pieces.push(items);
+        let n = pieces.len();
+        for (k, mut piece) in pieces.into_iter().enumerate() {
+            // What follows a break is discarded up to the next box (tex.web
+            // §879).
+            let start = line_start(&piece, 0);
+            piece.drain(..start);
+            lines.extend(justify(piece, width, k + 1 == n));
+        }
     }
     if lines.is_empty() {
         lines.push(LBox::default());
@@ -92,16 +114,20 @@ fn forced_lines(text: &str) -> Vec<&str> {
 fn items(ctx: &Ctx, text: &str, variant: Option<Variant>, style: Ms) -> Vec<Item> {
     let s = ctx.scale(style);
     let space = ctx.plain_text(" ", None, s).width;
-    let glue = || Item::Glue {
+    let glue = |breakable| Item::Glue {
         width: space,
         stretch: space / 2.0,
         shrink: space / 3.0,
+        breakable,
     };
     let mut items = Vec::new();
-    let mut pending_glue = false;
-    let push_box = |items: &mut Vec<Item>, b: LBox, pending: &mut bool| {
-        if std::mem::take(pending) && !items.is_empty() {
-            items.push(glue());
+    // Space before the next box, and whether a line may break there.
+    let mut pending_glue: Option<bool> = None;
+    let push_box = |items: &mut Vec<Item>, b: LBox, pending: &mut Option<bool>| {
+        if let Some(breakable) = pending.take()
+            && !items.is_empty()
+        {
+            items.push(glue(breakable));
         }
         items.push(Item::Box(b));
     };
@@ -116,7 +142,9 @@ fn items(ctx: &Ctx, text: &str, variant: Option<Variant>, style: Ms) -> Vec<Item
                             push_box(&mut items, b, &mut pending_glue);
                             word.clear();
                         }
-                        pending_glue = true;
+                        // Spaces run together; a `~` among them ties.
+                        let tie = ch == NO_BREAK_SPACE;
+                        pending_glue = Some(!tie && pending_glue.unwrap_or(true));
                     } else {
                         word.push(ch);
                     }
@@ -149,6 +177,7 @@ fn items(ctx: &Ctx, text: &str, variant: Option<Variant>, style: Ms) -> Vec<Item
                             width: seg.glue_after,
                             stretch: 0.0,
                             shrink: 0.0,
+                            breakable: false,
                         });
                     }
                 }
@@ -168,8 +197,9 @@ fn line_start(items: &[Item], a: usize) -> usize {
     i
 }
 
-/// TeX's paragraph algorithm: the lines of `items`, `width` wide.
-fn justify(items: Vec<Item>, width: f32) -> Vec<LBox> {
+/// TeX's paragraph algorithm: the lines of `items`, `width` wide, the last
+/// at its natural width if `fill_last` (\parfillskip), else justified.
+fn justify(items: Vec<Item>, width: f32, fill_last: bool) -> Vec<LBox> {
     let n = items.len();
     if n == 0 {
         return Vec::new();
@@ -187,6 +217,7 @@ fn justify(items: Vec<Item>, width: f32) -> Vec<LBox> {
                 width,
                 stretch,
                 shrink,
+                ..
             } => (*width, *stretch, *shrink),
             Item::Penalty(_) => (0.0, 0.0, 0.0),
         };
@@ -198,7 +229,9 @@ fn justify(items: Vec<Item>, width: f32) -> Vec<LBox> {
     let mut breaks: Vec<(usize, i32)> = vec![(0, 0)];
     for (i, item) in items.iter().enumerate() {
         match item {
-            Item::Glue { .. } if i > 0 && matches!(items[i - 1], Item::Box(_)) => {
+            Item::Glue {
+                breakable: true, ..
+            } if i > 0 && matches!(items[i - 1], Item::Box(_)) => {
                 breaks.push((i, 0));
             }
             Item::Penalty(p) if *p < NO_BREAK => breaks.push((i, *p)),
@@ -222,7 +255,7 @@ fn justify(items: Vec<Item>, width: f32) -> Vec<LBox> {
             return (0.0, 0.0);
         }
         let (nat, st, sh) = (w[end] - w[start], y[end] - y[start], z[end] - z[start]);
-        let last = b == m - 1;
+        let last = b == m - 1 && fill_last;
         if nat <= width {
             if last {
                 // \parfillskip: the last line is set at its natural width.
@@ -322,6 +355,7 @@ fn justify(items: Vec<Item>, width: f32) -> Vec<LBox> {
                         width,
                         stretch,
                         shrink,
+                        ..
                     }) => {
                         line.width += width + if r >= 0.0 { r * stretch } else { r * shrink };
                     }

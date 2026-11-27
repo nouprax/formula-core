@@ -738,17 +738,27 @@ impl<'a> Parser<'a> {
         };
         let n = match self.optional_arg()? {
             None => 0,
-            Some((n, _)) => n
-                .trim()
-                .parse::<usize>()
-                .ok()
-                .filter(|_| n.trim().bytes().all(|b| b.is_ascii_digit()))
-                .ok_or_else(|| {
-                    Error::parse(
-                        format!(r"the number of arguments of \newcolumntype must be an integer, not '{n}'"),
+            Some((n, _)) => {
+                let n = n.trim();
+                if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(Error::parse(
+                        format!(
+                            r"the number of arguments of \newcolumntype must be an integer, not '{n}'"
+                        ),
                         at,
-                    )
-                })?,
+                    ));
+                }
+                // TeX's macros have at most nine parameters.
+                match n.parse::<usize>() {
+                    Ok(k) if k <= 9 => k,
+                    _ => {
+                        return Err(Error::parse(
+                            r"\newcolumntype takes at most 9 arguments",
+                            at,
+                        ));
+                    }
+                }
+            }
         };
         let spec = self.parse_raw_arg()?;
         self.operators.borrow_mut().columns.insert(c, (n, spec));
@@ -3389,6 +3399,9 @@ fn outside_tag(at: usize) -> Error {
     )
 }
 
+/// The character `~` becomes in text: a space no line breaks at.
+pub(crate) const NO_BREAK_SPACE: char = '\u{a0}';
+
 /// A piece of text-mode material, as in `\tag{...}`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum TextPart<'a> {
@@ -3421,9 +3434,10 @@ pub(crate) fn text_parts(text: &str) -> Vec<TextPart<'_>> {
                 Some((_, c)) => plain.push(c),
                 None => {}
             },
-            // Braces group, as in TeX; `~` is a (non-breaking) space.
+            // Braces group, as in TeX; `~` is a space no line breaks at
+            // (a no-break space).
             '{' | '}' => {}
-            '~' => plain.push(' '),
+            '~' => plain.push(NO_BREAK_SPACE),
             '$' => {
                 let start = i + 1;
                 let mut end = text.len();
@@ -4059,6 +4073,15 @@ mod tests {
             err(r"\begin{array}{*{1000}{*{1000}{*{1000}{c}}}} x \end{array}"),
             "too many column specifiers (perhaps looping column definitions?)"
         );
+        // At most nine arguments, as in TeX.
+        assert_eq!(
+            err(r"\newcolumntype{Z}[18446744073709551615]{c}\begin{array}{Z}x\end{array}"),
+            r"\newcolumntype takes at most 9 arguments"
+        );
+        assert_eq!(
+            err(r"\newcolumntype{Z}[10]{c}"),
+            r"\newcolumntype takes at most 9 arguments"
+        );
         // Column types reach math in text.
         assert!(parse(r"\newcolumntype{Z}{c}\parbox{4em}{$\begin{array}{Z}x\end{array}$}").is_ok());
         assert!(parse(r"\newcolumntype{Z}{c}\text{$\begin{array}{Z}x\end{array}$}").is_ok());
@@ -4514,7 +4537,7 @@ mod tests {
         // Braces group; escapes are their character; ~ is a space.
         assert_eq!(
             text_parts(r"a{b}\{c\}~\textbf{d}"),
-            [TextPart::Text("ab{c} d".into())]
+            [TextPart::Text("ab{c}\u{a0}d".into())]
         );
     }
 

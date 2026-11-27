@@ -2035,4 +2035,10 @@ fn parbox() {
     };
     assert_eq!(lines(&at(r"\parbox{12em}{one\\two}")), 2);
     assert_eq!(lines(&at(r"\parbox{12em}{one two}")), 1);
+    // A forced break in math ends a line however wide the box; `~` ties
+    // words however narrow it is.
+    assert_eq!(lines(&at(r"\parbox{100em}{$a\break b$}")), 2);
+    assert_eq!(lines(&at(r"\parbox{100em}{x $a\break b$ y z}")), 2);
+    assert_eq!(lines(&at(r"\parbox{1em}{a~b}")), 1);
+    assert_eq!(lines(&at(r"\parbox{1em}{a b}")), 2);
 }
