@@ -2,8 +2,8 @@
 //! `MATH` constants. Produces a [`DisplayList`].
 
 use crate::ast::{
-    Array, AtomClass, ColumnAlign, EquationKind, GenFrac, Limits, LineStyle, Node, Operator,
-    Position, Style,
+    Array, AtomClass, ColumnAlign, EquationKind, GenFrac, Interline, Limits, LineStyle, Node,
+    Operator, Position, Style,
 };
 use std::collections::BTreeMap;
 
@@ -968,7 +968,7 @@ impl<'a> Ctx<'a> {
     /// `\genfrac` and its shorthands: an optional style, rule thickness and
     /// delimiters of TeX's `\delim1` / `\delim2` size (rule 15e).
     fn genfrac(&self, g: &GenFrac, style: Ms) -> LBox {
-        let style = g.style.map_or(style, Ms::new);
+        let style = g.style.map_or(style, |level| style.with_level(level));
         let delimited = g.open.is_some() || g.close.is_some();
         let core = self.frac(&g.num, &g.den, style, g.thickness, !delimited, g.num_align);
         if !delimited {
@@ -1642,14 +1642,24 @@ impl<'a> Ctx<'a> {
         rule_x.push(x);
         let width = x + extra(vlines(columns));
 
+        // Struts, interline glue and `\\[<dimen>]` follow the font size; the
+        // rules (\arrayrulewidth, \doublerulesep) do not, as in LaTeX.
+        let size = style.size;
+        let strut = (array.strut.0 * size, array.strut.1 * size);
+        let interline = Interline {
+            baselineskip: array.interline.baselineskip * size,
+            lineskip: array.interline.lineskip * size,
+            lineskiplimit: array.interline.lineskiplimit * size,
+        };
+        let extra_gap = |i: usize| array.extra_gaps.get(i).copied().unwrap_or(0.0) * size;
         // Row heights and depths, at least those of a strut.
         let extents: Vec<(f32, f32)> = cells
             .iter()
             .enumerate()
             .map(|(i, row)| {
-                let least = mins.get(i).map_or(array.strut, |&(h, d)| {
-                    (h.max(array.strut.0), d.max(array.strut.1))
-                });
+                let least = mins
+                    .get(i)
+                    .map_or(strut, |&(h, d)| (h.max(strut.0), d.max(strut.1)));
                 row.iter()
                     .fold(least, |(h, d), c| (h.max(c.ascent), d.max(c.descent)))
             })
@@ -1661,7 +1671,6 @@ impl<'a> Ctx<'a> {
         // `\mathstrut` rows before and after (plain TeX's `\matrix`).
         let strut = self.glyph('(', style.with_level(Style::Text));
         let (strut_h, strut_d) = (strut.ascent, strut.descent);
-        let interline = &array.interline;
 
         // Baselines and horizontal rules, measured down from the top.
         let mut baselines = Vec::with_capacity(extents.len());
@@ -1671,7 +1680,7 @@ impl<'a> Ctx<'a> {
             let lines = hlines(i);
             if i > 0 {
                 let (b, d) = (baselines[i - 1], extents[i - 1].1);
-                let skip = array.extra_gaps.get(i - 1).copied().unwrap_or(0.0);
+                let skip = extra_gap(i - 1);
                 if lines.is_empty() {
                     v = b + interline.distance(d, h) + skip;
                     baselines.push(v);
