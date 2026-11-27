@@ -1460,6 +1460,16 @@ fn array_preambles() {
         &RenderOptions::default(),
     );
     assert!((results[1].as_ref().unwrap().width - one).abs() < 1e-4);
+    // ... and in math in text, which is parsed again when it is laid out.
+    let results = render_document(
+        &[
+            (r"\newcolumntype{Z}{@{}c@{}}", Style::Text),
+            (r"\text{$\begin{array}{Z} 1 \end{array}$}", Style::Text),
+        ],
+        font,
+        &RenderOptions::default(),
+    );
+    assert!((results[1].as_ref().unwrap().width - one).abs() < 1e-4);
     // \breakAlign is read at the start of a cell, row or alignment.
     assert_eq!(
         array(

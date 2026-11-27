@@ -659,6 +659,13 @@ impl<'a> Parser<'a> {
     /// errors are reported at `at` if given.
     fn text_math(&self, text: String, at: Option<usize>) -> Result<String, Error> {
         let operators = self.operators.borrow();
+        // The column types defined so far, declared again in each piece of
+        // math, which is parsed on its own.
+        let columns: String = operators
+            .columns
+            .iter()
+            .map(|(c, (n, spec))| format!(r"\newcolumntype{{{c}}}[{n}]{{{spec}}}"))
+            .collect();
         let mut out = String::with_capacity(text.len());
         let mut copied = 0;
         for part in text_parts(&text) {
@@ -666,7 +673,7 @@ impl<'a> Parser<'a> {
             // `math` is a slice of `text`.
             let start = math.as_ptr() as usize - text.as_ptr() as usize;
             out.push_str(&text[copied..start]);
-            let expanded = expand_operators(math, &operators.operators);
+            let expanded = format!("{columns}{}", expand_operators(math, &operators.operators));
             parse(&expanded).map_err(|e| match (e, at) {
                 (Error::Parse { message, .. }, Some(at)) => Error::parse(message, at),
                 (other, _) => other,
@@ -2970,6 +2977,26 @@ struct Preamble {
 /// How many column specifiers a preamble may expand to (MathJax's guard
 /// against looping `\newcolumntype`s).
 const MAX_COLUMN_TOKENS: usize = 10000;
+/// How long, in bytes, a preamble may grow as it is expanded: a bound on
+/// the work and memory of `*{n}{...}` and column types (an error like
+/// MathJax's for too many specifiers beyond it).
+const MAX_PREAMBLE_LEN: usize = 20000;
+
+/// The error for a preamble that expands too far.
+fn too_many_columns(at: usize) -> Error {
+    Error::parse(
+        "too many column specifiers (perhaps looping column definitions?)",
+        at,
+    )
+}
+
+/// `head` and then `rest`, the preamble still to read, if not too long.
+fn expanded(head: &str, rest: &str, at: usize) -> Result<String, Error> {
+    if head.len().saturating_add(rest.len()) > MAX_PREAMBLE_LEN {
+        return Err(too_many_columns(at));
+    }
+    Ok(join_source(head, rest))
+}
 
 /// A braced argument of a column specifier `c` at `*i` in `template` (or a
 /// single character), after spaces.
@@ -3087,10 +3114,7 @@ fn column_spec(
     while let Some(c) = template[i..].chars().next() {
         steps += 1;
         if steps > MAX_COLUMN_TOKENS {
-            return Err(Error::parse(
-                "too many column specifiers (perhaps looping column definitions?)",
-                at,
-            ));
+            return Err(too_many_columns(at));
         }
         i += c.len_utf8();
         // A column type of \newcolumntype, which can redefine any other.
@@ -3100,7 +3124,7 @@ fn column_spec(
                 args.push(column_arg(&template, &mut i, c, at)?);
             }
             let text = substitute_args(replacement, &args);
-            template = join_source(&text, &template[i..]);
+            template = expanded(&text, &template[i..], at)?;
             i = 0;
             continue;
         }
@@ -3196,7 +3220,11 @@ fn column_spec(
                     .ok_or_else(|| {
                         Error::parse("first argument to * column specifier must be a number", at)
                     })?;
-                template = format!("{}{}", body.repeat(n), &template[i..]);
+                // Bounded before it is built.
+                if n.saturating_mul(body.len()) > MAX_PREAMBLE_LEN {
+                    return Err(too_many_columns(at));
+                }
+                template = expanded(&body.repeat(n), &template[i..], at)?;
                 i = 0;
             }
             '{' => {
@@ -3209,7 +3237,11 @@ fn column_spec(
             'P' | 'M' | 'B' => {
                 let width = column_arg(&template, &mut i, c, at)?;
                 let kind = c.to_ascii_lowercase();
-                template = format!(">{{$}}{kind}{{{width}}}<{{$}}{}", &template[i..]);
+                template = expanded(
+                    &format!(">{{$}}{kind}{{{width}}}<{{$}}"),
+                    &template[i..],
+                    at,
+                )?;
                 i = 0;
             }
             c if c.is_whitespace() => {}
@@ -4014,6 +4046,22 @@ mod tests {
             err(r"\begin{array}{c} \breakAlign{c}{q} 1 \end{array}"),
             "invalid alignment character: q"
         );
+        // A huge repetition is an error, not an allocation.
+        assert_eq!(
+            err(r"\begin{array}{*{18446744073709551615}{cc}} x \end{array}"),
+            "too many column specifiers (perhaps looping column definitions?)"
+        );
+        assert_eq!(
+            err(r"\begin{array}{*{100000}{c}} x \end{array}"),
+            "too many column specifiers (perhaps looping column definitions?)"
+        );
+        assert_eq!(
+            err(r"\begin{array}{*{1000}{*{1000}{*{1000}{c}}}} x \end{array}"),
+            "too many column specifiers (perhaps looping column definitions?)"
+        );
+        // Column types reach math in text.
+        assert!(parse(r"\newcolumntype{Z}{c}\parbox{4em}{$\begin{array}{Z}x\end{array}$}").is_ok());
+        assert!(parse(r"\newcolumntype{Z}{c}\text{$\begin{array}{Z}x\end{array}$}").is_ok());
         // Arguments are substituted, `##` is `#`, and a control word stays
         // one: >{\bf}c reads `\bf x`, not `\bfx`.
         assert_eq!(
