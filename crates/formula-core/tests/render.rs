@@ -538,6 +538,63 @@ fn inline_segments() {
     assert_eq!(penalties, [700, 500, 0, 10000]);
 }
 
+#[test]
+fn modular_break_points() {
+    // amsmath's \pmod, \pod and \mod start with \allowbreak, and \bmod
+    // has \penalty900 after the operator: in-line break points.
+    let penalties = |src: &str| -> Vec<i32> {
+        render_latex_segments(src, bundled_font(), &RenderOptions::default())
+            .unwrap()
+            .iter()
+            .map(|s| s.penalty)
+            .collect()
+    };
+    assert_eq!(penalties(r"a \pmod{n}"), [0, 10000]);
+    assert_eq!(penalties(r"a \pod{n}"), [0, 10000]);
+    assert_eq!(penalties(r"a \mod{n}"), [0, 10000]);
+    assert_eq!(penalties(r"a \bmod b"), [900, 10000]);
+    // \bmod is \mathbin, with the binary space taken back by \nonscript:
+    // 5mu on each side in every style.
+    let width = |src: &str, style: Style| {
+        render_latex(
+            src,
+            bundled_font(),
+            &RenderOptions {
+                style,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .width
+    };
+    for style in [Style::Text, Style::Script] {
+        let bmod = width(r"a \bmod b", style);
+        let kerned = width(r"a \mkern5mu \mathord{\mathrm{mod}} \mkern5mu b", style);
+        assert!(
+            (bmod - kerned).abs() < 1e-4,
+            "{style:?}: {bmod} vs {kerned}"
+        );
+    }
+}
+
+#[test]
+fn mathchoice_takes_part_in_spacing() {
+    // TeX splices the chosen list into the surrounding one (tex.web §731),
+    // so a relation in it gets relation spaces and a break point.
+    let render = |src: &str| render_latex(src, bundled_font(), &RenderOptions::default()).unwrap();
+    let choice = render(r"a\mathchoice{+}{=}{+}{+}b");
+    let plain = render(r"a=b");
+    assert!((choice.width - plain.width).abs() < 1e-4);
+    let segments = render_latex_segments(
+        r"a\mathchoice{+}{=}{+}{+}b",
+        bundled_font(),
+        &RenderOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(segments.len(), 2);
+    assert_eq!(segments[0].penalty, 500);
+}
+
 /// Displays numbered as amsmath numbers them, `width` em wide.
 fn numbered(width: f32) -> RenderOptions {
     RenderOptions {
