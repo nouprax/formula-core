@@ -77,6 +77,8 @@ fn deep_nesting_renders_or_is_an_error() {
         (r"\splitfrac{a}{", "}"),
         (r"\bra{", "}"),
         (r"\set{", "}"),
+        // A paired delimiter's expansions nest as deep as nesting goes.
+        (r"\pq*{", "}"),
         (r"\begin{pmatrix}a&", r"\end{pmatrix}"),
         (r"\begin{cases}", r"&a\end{cases}"),
         (r"\cases{", "&x}"),
@@ -85,7 +87,12 @@ fn deep_nesting_renders_or_is_an_error() {
         (r"\begin{multlined}a\\", r"\end{multlined}"),
         (r"\begin{spreadlines}{1em}", r"\end{spreadlines}"),
     ] {
-        let prefixed = |n| nested(open, close, n);
+        let prefixed = |n| {
+            format!(
+                r"\DeclarePairedDelimiter{{\pq}}{{(}}{{)}}{}",
+                nested(open, close, n)
+            )
+        };
         // The most levels that parse.
         let (mut ok, mut too_deep) = (1, 1000);
         while too_deep - ok > 1 {
@@ -148,6 +155,30 @@ fn self_reference_ends() {
         (
             "text math defining what it uses",
             r"\text{$\DeclarePairedDelimiter{\p}{(}{)}\p{\text{$\p{x}$}}$}",
+        ),
+        (
+            "delimiter defining one that uses it",
+            r"\DeclarePairedDelimiterX{\p}[0]{(}{)}{\DeclarePairedDelimiterX{\q}[0]{(}{)}{\p}\q}\p",
+        ),
+        (
+            "delimiter defining a tag form that uses it",
+            r"\DeclarePairedDelimiterX{\p}[0]{(}{)}{\newtagform{t}{$\p$}{}}\p",
+        ),
+        (
+            "delimiter tagging with itself",
+            r"\DeclarePairedDelimiterX{\p}[0]{(}{)}{\tag{$\p$}}\p",
+        ),
+        (
+            "delimiter boxing itself",
+            r"\DeclarePairedDelimiterX{\p}[0]{(}{)}{\begin{aligned}\Aboxed{\p&x}\end{aligned}}\p",
+        ),
+        (
+            "delimiter in a box of its own Aboxed command",
+            r"\MakeAboxedCommand\Ab\fbox\DeclarePairedDelimiterX{\p}[0]{(}{)}{\begin{aligned}\Ab{\p&x}\end{aligned}}\p",
+        ),
+        (
+            "delimiter making an Aboxed command of its name",
+            r"\DeclarePairedDelimiterX{\p}[0]{(}{)}{\MakeAboxedCommand\p\fbox}\p",
         ),
         (
             "Aboxed in Aboxed",
