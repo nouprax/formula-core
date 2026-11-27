@@ -78,7 +78,7 @@ impl Definitions {
 /// How deep parsers may nest within macros' expansions (in arguments, and
 /// through text math): MathJax's count of substitutions is a parser's own,
 /// and nesting is what overflows the stack.
-const MAX_DEPTH: usize = 16;
+const MAX_EXPANSION_DEPTH: usize = 16;
 
 /// MathJax's error for a macro that uses itself.
 fn recursive_macro(at: usize) -> Error {
@@ -93,25 +93,27 @@ pub(crate) type Operators = Rc<RefCell<Definitions>>;
 
 /// Parses `src`, using and adding to `operators`.
 pub(crate) fn parse_with(src: &str, operators: &Operators) -> Result<Node, Error> {
-    parse_inner(src, operators, 1.0)
+    parse_inner(src, operators, 1.0, 0)
 }
 
 /// Parses math that is set at `size` (`$...$` in text inside `\large`), so
 /// a relative dimension set in it takes that size.
 pub(crate) fn parse_at_size(src: &str, size: f32) -> Result<Node, Error> {
-    parse_inner(src, &Operators::default(), size)
+    parse_inner(src, &Operators::default(), size, 0)
 }
 
-fn parse_inner(src: &str, operators: &Operators, size: f32) -> Result<Node, Error> {
+/// Parses `src` at `size`, `depth` atoms deep (inside text in a formula).
+fn parse_inner(src: &str, operators: &Operators, size: f32, depth: u32) -> Result<Node, Error> {
     let mut p = Parser {
         src: src.into(),
         pos: 0,
         edits: Vec::new(),
         macros: 0,
-        depth: operators.borrow().expanding,
+        expansion_depth: operators.borrow().expanding,
         expanded: None,
         in_expansion: 0,
         nest: 0,
+        depth,
         tag: TagSpec::default(),
         untaggable: None,
         equations_at: None,
@@ -128,44 +130,59 @@ fn parse_inner(src: &str, operators: &Operators, size: f32) -> Result<Node, Erro
     };
     // Offsets in the source as given, not in its expansions.
     let items = p.parse_row(End::Input);
-    parse_top(&mut p, items).map_err(|e| match e {
-        Error::Parse { message, offset } => Error::parse(message, p.source_offset(offset)),
-        other => other,
-    })
+    let tag = std::mem::take(&mut p.tag);
+    let tag_form = p.operators.borrow().current_tag_form();
+    items
+        .and_then(|items| formula(items, p.equations_at, tag, tag_form))
+        .map_err(|e| match e {
+            Error::Parse { message, offset } => Error::parse(message, p.source_offset(offset)),
+            other => other,
+        })
 }
 
-/// The formula `parser` parsed as `items`: a numbered environment, a
-/// display with a tag, or a list.
-fn parse_top(p: &mut Parser, items: Result<Vec<Node>, Error>) -> Result<Node, Error> {
-    let mut items = items?;
+/// The formula of the top-level `items`, given where a numbered
+/// environment in it starts, its tags and the tag form in effect at its
+/// end (kept out of [`parse_inner`], whose frame is on the stack while it
+/// parses).
+#[inline(never)]
+fn formula(
+    mut items: Vec<Node>,
+    equations_at: Option<usize>,
+    tag: TagSpec,
+    tag_form: TagForm,
+) -> Result<Node, Error> {
     // A numbered environment is the whole formula; its rows carry the tags.
-    if let Some(at) = p.equations_at {
+    if let Some(at) = equations_at {
         if items.len() != 1 {
             return Err(Error::parse(
                 "a numbered environment must be the whole formula",
                 at,
             ));
         }
-        if p.tag != TagSpec::default() {
+        if tag != TagSpec::default() {
             return Err(outside_tag(at));
         }
         return Ok(items.remove(0));
     }
     // `\tag` or `\label` on a plain display.
-    if p.tag != TagSpec::default() {
+    if tag != TagSpec::default() {
         return Ok(Node::Equations(Box::new(Equations {
             kind: EquationKind::Display,
             numbered: false,
             body: vec![Node::Row(items)],
-            tags: vec![std::mem::take(&mut p.tag)],
+            tags: vec![tag],
             spacing: PairSpacing::Natural,
             tags_left: false,
             shoves: Vec::new(),
-            tag_forms: vec![p.operators.borrow().current_tag_form()],
+            tag_forms: vec![tag_form],
         })));
     }
     Ok(Node::Row(items))
 }
+
+/// The parser of a command, after its name: given the parser, the name and
+/// where the command starts.
+type Command = fn(&mut Parser, &str, usize) -> Result<Node, Error>;
 
 /// What terminates a row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,7 +217,7 @@ struct Parser {
     /// How deep this parser is in macros' expansions: a parser of text a
     /// parser that has expanded a macro read (an argument, a cell) is a
     /// level deeper, so a macro that uses itself through one stops.
-    depth: usize,
+    expansion_depth: usize,
     /// The part of `src` the expansions made so far hold (the latest, and
     /// those around it), and how many of the rows being parsed open in it:
     /// a macro that uses itself in a group of its expansion goes a row
@@ -209,6 +226,9 @@ struct Parser {
     in_expansion: usize,
     /// How many rows deep the parser is below the top level.
     nest: u32,
+    /// How many levels deep the parser is, in this formula and in the ones
+    /// whose text holds it (a bound on its recursion: [`MAX_DEPTH`]).
+    depth: u32,
     /// `\tag`, `\notag` and `\label` of the current equation.
     tag: TagSpec,
     /// The innermost environment that cannot take tags (`aligned`, ...).
@@ -337,12 +357,13 @@ impl Parser {
                 .expanded
                 .is_some_and(|(start, end)| (start..end).contains(&self.pos));
         if inside {
-            if self.depth + self.in_expansion + 1 >= MAX_DEPTH {
+            if self.expansion_depth + self.in_expansion + 1 >= MAX_EXPANSION_DEPTH {
                 return Err(recursive_macro(self.pos));
             }
             self.in_expansion += 1;
         }
         self.nest += u32::from(nested);
+        self.depth += 1;
         // A font switch (`\bf`) and `\hsize` last to the end of the group.
         let font = (self.font, self.bold);
         let hsize = self.hsize;
@@ -386,6 +407,7 @@ impl Parser {
         });
         self.nest -= u32::from(nested);
         self.in_expansion -= usize::from(inside);
+        self.depth -= 1;
         row
     }
 
@@ -443,350 +465,337 @@ impl Parser {
         loop {
             self.skip_ws();
             let at = self.pos;
+            let mut join = Join::Push;
             match self.peek() {
-                None => {
-                    return match end {
-                        End::Input => Ok(items),
-                        End::Brace => Err(Error::parse("unclosed group: expected '}'", at)),
-                        End::Right => Err(Error::parse(r"missing \right", at)),
-                        End::Cell => Err(Error::parse(r"missing \end", at)),
-                        End::BraceCell => Err(Error::parse("unclosed group: expected '}'", at)),
-                        End::Bracket => Err(Error::parse("missing ']'", at)),
-                    };
-                }
+                None if end == End::Input => return Ok(items),
+                None => return Err(unclosed(end, at)),
                 Some(']') if end == End::Bracket => {
                     self.bump();
                     return Ok(items);
-                }
-                // TeX's tie, `\penalty10000\ `: an interword space no line
-                // breaks at (MathJax sets it as a space too).
-                Some('~') => {
-                    self.bump();
-                    items.push(Node::Penalty(NO_BREAK));
-                    items.push(space_node(Length::font(0.25)));
-                }
-                Some('&') => {
-                    return match end {
-                        End::Cell | End::BraceCell => Ok(items),
-                        _ => Err(Error::parse("'&' outside an environment", at)),
-                    };
-                }
-                Some('}') if end == End::BraceCell => return Ok(items),
-                Some('\\') if self.at_command("cr") => {
-                    return match end {
-                        End::Cell | End::BraceCell => Ok(items),
-                        _ => Err(Error::parse(r"misplaced \cr", at)),
-                    };
-                }
-                Some('\\') if self.at_command("hline") || self.at_command("hdashline") => {
-                    let name = if self.at_command("hline") {
-                        "hline"
-                    } else {
-                        "hdashline"
-                    };
-                    return Err(Error::parse(format!(r"misplaced \{name}"), at));
-                }
-                Some('\\') if self.at_command("shoveleft") || self.at_command("shoveright") => {
-                    let left = self.eat_command("shoveleft");
-                    let name = if left { "shoveleft" } else { "shoveright" };
-                    if !left {
-                        self.eat_command("shoveright");
-                    }
-                    if self.multline_nest != Some(self.nest) {
-                        return Err(Error::parse(
-                            format!(
-                                r"\{name} can only appear within the multline or multlined environments"
-                            ),
-                            at,
-                        ));
-                    }
-                    if !items.is_empty() || self.shove.is_some() {
-                        return Err(Error::parse(
-                            format!(r"\{name} must come at the beginning of the line"),
-                            at,
-                        ));
-                    }
-                    self.shove = Some(if left {
-                        ColumnAlign::Left
-                    } else {
-                        ColumnAlign::Right
-                    });
-                    // mathtools' \shoveleft[dimen]: the line that far
-                    // from the margin.
-                    let shift = match self.optional_arg()? {
-                        Some((d, at)) if !d.trim().is_empty() => Some(Node::Kern(Length {
-                            em: dimen(&d, at)?,
-                            unit: length_unit(&d),
-                        })),
-                        _ => None,
-                    };
-                    if left {
-                        items.extend(shift.clone());
-                    }
-                    match self.parse_atom()? {
-                        Node::Row(mut row) => items.append(&mut row),
-                        other => items.push(other),
-                    }
-                    if !left {
-                        items.extend(shift);
-                    }
-                }
-                Some('\\') if self.at_command("\\") => {
-                    match end {
-                        End::Cell | End::BraceCell => return Ok(items),
-                        // At the top level, `\\` forces a line break (as in
-                        // MathJax); elsewhere it is an error, as in LaTeX.
-                        End::Input => {
-                            self.eat_command("\\");
-                            items.push(Node::Penalty(FORCE_BREAK));
-                        }
-                        _ => return Err(Error::parse(r"'\\' outside an environment", at)),
-                    }
-                }
-                Some('\\') if self.at_command("end") => {
-                    return match end {
-                        End::Cell => Ok(items),
-                        _ => Err(Error::parse(r"\end without a matching \begin", at)),
-                    };
-                }
-                Some('\\') if size_command(self.rest()).is_some() => {
-                    // MathJax's \tiny ... \HUGE in math: the rest of the
-                    // group at that size.
-                    let (name, size) = size_command(self.rest()).unwrap();
-                    self.eat_command(name);
-                    self.size = size;
-                    items.push(Node::SizeSwitch(size));
-                }
-                Some('\\') if self.at_command("hsize") => {
-                    // MathJax's \hsize=<dimen>: the width of \vbox and
-                    // friends in this group.
-                    self.eat_command("hsize");
-                    self.skip_ws();
-                    if self.peek() == Some('=') {
-                        self.bump();
-                    }
-                    // An em (or ex, mu) here is the em of the size in
-                    // effect, as TeX turns a dimension into a length when it
-                    // is set; pt, mm, cm and in are absolute.
-                    let start = self.pos;
-                    let d = self.read_dimen()?;
-                    let relative = relative_unit(self.slice(start));
-                    self.hsize = Some(if relative { d * self.size } else { d });
-                }
-                Some('\\') if self.at_command("DeclareMathOperator") => {
-                    self.eat_command("DeclareMathOperator");
-                    self.declare_operator(at)?;
-                }
-                Some('\\')
-                    if ["cellcolor", "rowcolor", "columncolor"]
-                        .iter()
-                        .any(|n| self.at_command(n)) =>
-                {
-                    let name = ["cellcolor", "rowcolor", "columncolor"]
-                        .into_iter()
-                        .find(|n| self.at_command(n))
-                        .expect("one of them");
-                    self.eat_command(name);
-                    self.table_color(name, at)?;
-                }
-                Some('\\') if self.at_command("definecolor") => {
-                    // \definecolor{name}{model}{spec}, as MathJax's color
-                    // package has it: lasting beyond the formula.
-                    self.eat_command("definecolor");
-                    let name = self.parse_text_arg()?;
-                    let model_at = self.pos;
-                    let model = self.parse_text_arg()?;
-                    let spec = self.parse_text_arg()?;
-                    let color = {
-                        let defs = self.operators.borrow();
-                        crate::color::color(&model, &spec, &defs.colors)
-                    }
-                    .map_err(|e| Error::parse(e, model_at))?;
-                    self.operators.borrow_mut().colors.insert(name, color);
-                }
-                // mathtools' statements and expansions.
-                Some('\\') if self.mt_in_row_at() => self.mt_in_row(&mut items, at)?,
-                Some('\\') if self.at_command("Newextarrow") => {
-                    self.eat_command("Newextarrow");
-                    self.new_ext_arrow()?;
-                }
-                Some('\\') if self.at_command("newcolumntype") => {
-                    self.eat_command("newcolumntype");
-                    self.new_column_type(at)?;
-                }
-                Some('\\') if self.at_command("breakAlign") => {
-                    // Only at the start of a cell, where parse_rows reads it.
-                    self.eat_command("breakAlign");
-                    let kind = self.parse_text_arg()?;
-                    return Err(Error::parse(
-                        match kind.as_str() {
-                            "c" => r"\breakAlign{c} must be at the beginning of an alignment entry",
-                            "r" => r"\breakAlign{r} must be at the beginning of an alignment row",
-                            "t" => r"\breakAlign{t} must be at the beginning of an alignment",
-                            _ => r"first argument to \breakAlign must be one of c, r, or t",
-                        },
-                        at,
-                    ));
-                }
-                Some('\\') if style_command(self.rest()).is_some() => {
-                    // Like TeX, a style switch applies to the rest of the
-                    // group; it stays an item of this list.
-                    let (name, style) = style_command(self.rest()).unwrap();
-                    self.eat_command(name);
-                    items.push(Node::StyleSwitch(style));
-                }
-                Some('\\')
-                    if ["tag", "notag", "nonumber", "label"]
-                        .iter()
-                        .any(|c| self.at_command(c)) =>
-                {
-                    self.parse_tag_command(at)?;
-                }
-                Some('\\') if font_switch(self.rest()).is_some() => {
-                    // `\bf` and friends: the rest of the group in that font.
-                    let (name, font) = font_switch(self.rest()).unwrap();
-                    self.eat_command(name);
-                    self.font = font;
-                }
-                Some('\\')
-                    if ["iff", "implies", "impliedby"]
-                        .iter()
-                        .any(|c| self.at_command(c)) =>
-                {
-                    // `\;\Longleftrightarrow\;` in this list, so the arrow
-                    // keeps its relation spacing and is a break point.
-                    let name = ["iff", "implies", "impliedby"]
-                        .into_iter()
-                        .find(|c| self.at_command(c))
-                        .unwrap_or("iff");
-                    self.eat_command(name);
-                    items.extend(implication(name).unwrap_or_default());
-                }
-                Some('\\') if MODULAR.iter().any(|c| self.at_command(c)) => {
-                    // Spliced into this list, so their penalties are break
-                    // points and \bmod is a binary operator here.
-                    let name = MODULAR
-                        .into_iter()
-                        .find(|c| self.at_command(c))
-                        .unwrap_or("bmod");
-                    self.eat_command(name);
-                    let mut expansion = self.modular(name)?;
-                    items.append(&mut expansion);
-                }
-                Some('\\') if infix_command(self.rest()).is_some() => {
-                    // Plain TeX's generalized fractions split the group:
-                    // `{a \over b}`.
-                    let name = infix_command(self.rest()).unwrap_or("over");
-                    self.eat_command(name);
-                    if self.infix.last().is_some_and(Option::is_some) {
-                        return Err(Error::parse(format!(r"ambiguous use of \{name}"), at));
-                    }
-                    let (mut open, mut close) = match name {
-                        "choose" => (Some('('), Some(')')),
-                        "brace" => (Some('{'), Some('}')),
-                        "brack" => (Some('['), Some(']')),
-                        _ => (None, None),
-                    };
-                    if name.ends_with("withdelims") {
-                        open = self.parse_delimiter()?;
-                        close = self.parse_delimiter()?;
-                    }
-                    let thickness = if name.starts_with("above") {
-                        Some(self.read_dimen()?)
-                    } else if name.starts_with("atop") || !name.starts_with("over") {
-                        // \atop forms and \choose, \brace, \brack.
-                        Some(0.0)
-                    } else {
-                        None
-                    };
-                    if let Some(top) = self.infix.last_mut() {
-                        *top = Some(Infix {
-                            at: items.len(),
-                            thickness,
-                            open,
-                            close,
-                        });
-                    }
-                }
-                Some('\\') if self.at_command("middle") => {
-                    if end != End::Right {
-                        return Err(Error::parse(r"\middle outside \left ... \right", at));
-                    }
-                    self.eat_command("middle");
-                    items.push(Node::Middle(self.parse_delimiter()?));
                 }
                 Some('}') if end == End::Brace => {
                     self.bump();
                     return Ok(items);
                 }
-                Some('}') => return Err(Error::parse("unexpected '}'", at)),
-                Some('\\') if self.at_command("right") => {
-                    return match end {
-                        End::Right => Ok(items),
-                        _ => Err(Error::parse(r"\right without a matching \left", at)),
-                    };
-                }
-                Some('\\') if self.at_command("limits") || self.at_command("nolimits") => {
-                    let limits = if self.eat_command("limits") {
-                        Limits::Always
-                    } else {
-                        self.eat_command("nolimits");
-                        Limits::Never
-                    };
-                    // As in TeX, the modifier applies to the last operator
-                    // even if scripts are already attached (`\int_0\limits^1`).
-                    let last = match items.last_mut() {
-                        Some(Node::Scripts { base, .. }) => Some(base.as_mut()),
-                        other => other,
-                    };
-                    match last {
-                        Some(Node::Operator { limits: l, .. }) => *l = limits,
-                        _ => {
-                            return Err(Error::parse(
-                                r"\limits and \nolimits must follow an operator",
-                                at,
-                            ));
-                        }
-                    }
-                }
                 Some(c @ ('^' | '_')) => {
                     self.bump();
-                    let arg = Box::new(self.parse_atom()?);
-                    // Scripts right after a style switch have an empty base.
-                    let base = match items.pop() {
-                        Some(
-                            switch @ (Node::StyleSwitch(_)
-                            | Node::SizeSwitch(_)
-                            | Node::ColorSwitch(_)
-                            | Node::NonScript),
-                        ) => {
-                            items.push(switch);
-                            Node::Row(Vec::new())
-                        }
-                        Some(node) => node,
-                        None => Node::Row(Vec::new()),
-                    };
-                    let (base, mut sup, mut sub) = match base {
-                        Node::Scripts { base, sup, sub } => (base, sup, sub),
-                        other => (Box::new(other), None, None),
-                    };
-                    let (slot, what) = if c == '^' {
-                        (&mut sup, "superscript")
-                    } else {
-                        (&mut sub, "subscript")
-                    };
-                    if slot.is_some() {
-                        return Err(Error::parse(format!("double {what}"), at));
-                    }
-                    *slot = Some(arg);
-                    items.push(Node::Scripts { base, sup, sub });
+                    join = Join::Script(c);
                 }
-                Some(_) => items.push(self.parse_atom()?),
+                Some('\\' | '&' | '}' | '~') => match self.row_control(end, &mut items, at)? {
+                    RowStep::Next => continue,
+                    RowStep::End => return Ok(items),
+                    RowStep::Atom(j) => join = j,
+                },
+                Some(_) => {}
             }
+            // The one recursive call, so that this frame, paid at every
+            // level of nesting, holds one call's temporaries.
+            let atom = self.parse_atom()?;
+            join_atom(&mut items, atom, join, at)?;
         }
     }
 
-    /// Parses one atom: a character, a group, or a command with its arguments.
+    /// The items of a row that are not atoms (`&`, `~`, `\\`, `\over`,
+    /// `\limits`, switches and definitions, ...), at `at`; what comes next.
+    /// Kept out of [`Parser::parse_row_items`], whose frame is paid at each
+    /// level of nesting.
+    #[inline(never)]
+    fn row_control(
+        &mut self,
+        end: End,
+        items: &mut Vec<Node>,
+        at: usize,
+    ) -> Result<RowStep, Error> {
+        match self.peek() {
+            // TeX's tie, `\penalty10000\ `: an interword space no line
+            // breaks at (MathJax sets it as a space too).
+            Some('~') => {
+                self.bump();
+                items.push(Node::Penalty(NO_BREAK));
+                items.push(space_node(Length::font(0.25)));
+            }
+            Some('&') => {
+                return match end {
+                    End::Cell | End::BraceCell => Ok(RowStep::End),
+                    _ => Err(Error::parse("'&' outside an environment", at)),
+                };
+            }
+            Some('}') if end == End::BraceCell => return Ok(RowStep::End),
+            Some('\\') if self.at_command("cr") => {
+                return match end {
+                    End::Cell | End::BraceCell => Ok(RowStep::End),
+                    _ => Err(Error::parse(r"misplaced \cr", at)),
+                };
+            }
+            Some('\\') if self.at_command("hline") || self.at_command("hdashline") => {
+                let name = if self.at_command("hline") {
+                    "hline"
+                } else {
+                    "hdashline"
+                };
+                return Err(Error::parse(format!(r"misplaced \{name}"), at));
+            }
+            Some('\\') if self.at_command("shoveleft") || self.at_command("shoveright") => {
+                let left = self.eat_command("shoveleft");
+                let name = if left { "shoveleft" } else { "shoveright" };
+                if !left {
+                    self.eat_command("shoveright");
+                }
+                if self.multline_nest != Some(self.nest) {
+                    return Err(Error::parse(
+                        format!(
+                            r"\{name} can only appear within the multline or multlined environments"
+                        ),
+                        at,
+                    ));
+                }
+                if !items.is_empty() || self.shove.is_some() {
+                    return Err(Error::parse(
+                        format!(r"\{name} must come at the beginning of the line"),
+                        at,
+                    ));
+                }
+                self.shove = Some(if left {
+                    ColumnAlign::Left
+                } else {
+                    ColumnAlign::Right
+                });
+                // mathtools' \shoveleft[dimen]: the line that far
+                // from the margin.
+                let shift = match self.optional_arg()? {
+                    Some((d, at)) if !d.trim().is_empty() => Some(Node::Kern(Length {
+                        em: dimen(&d, at)?,
+                        unit: length_unit(&d),
+                    })),
+                    _ => None,
+                };
+                // The line, after (or before) the shift: parsed by the
+                // caller, not in this frame.
+                if left {
+                    items.extend(shift);
+                    return Ok(RowStep::Atom(Join::Shove(None)));
+                }
+                return Ok(RowStep::Atom(Join::Shove(shift.map(Box::new))));
+            }
+            Some('\\') if self.at_command("\\") => {
+                match end {
+                    End::Cell | End::BraceCell => return Ok(RowStep::End),
+                    // At the top level, `\\` forces a line break (as in
+                    // MathJax); elsewhere it is an error, as in LaTeX.
+                    End::Input => {
+                        self.eat_command("\\");
+                        items.push(Node::Penalty(FORCE_BREAK));
+                    }
+                    _ => return Err(Error::parse(r"'\\' outside an environment", at)),
+                }
+            }
+            Some('\\') if self.at_command("end") => {
+                return match end {
+                    End::Cell => Ok(RowStep::End),
+                    _ => Err(Error::parse(r"\end without a matching \begin", at)),
+                };
+            }
+            Some('\\') if size_command(self.rest()).is_some() => {
+                // MathJax's \tiny ... \HUGE in math: the rest of the
+                // group at that size.
+                let (name, size) = size_command(self.rest()).unwrap();
+                self.eat_command(name);
+                self.size = size;
+                items.push(Node::SizeSwitch(size));
+            }
+            Some('\\') if self.at_command("hsize") => {
+                // MathJax's \hsize=<dimen>: the width of \vbox and
+                // friends in this group.
+                self.eat_command("hsize");
+                self.skip_ws();
+                if self.peek() == Some('=') {
+                    self.bump();
+                }
+                // An em (or ex, mu) here is the em of the size in
+                // effect, as TeX turns a dimension into a length when it
+                // is set; pt, mm, cm and in are absolute.
+                let start = self.pos;
+                let d = self.read_dimen()?;
+                let relative = relative_unit(self.slice(start));
+                self.hsize = Some(if relative { d * self.size } else { d });
+            }
+            Some('\\') if self.at_command("DeclareMathOperator") => {
+                self.eat_command("DeclareMathOperator");
+                self.declare_operator(at)?;
+            }
+            Some('\\')
+                if ["cellcolor", "rowcolor", "columncolor"]
+                    .iter()
+                    .any(|n| self.at_command(n)) =>
+            {
+                let name = ["cellcolor", "rowcolor", "columncolor"]
+                    .into_iter()
+                    .find(|n| self.at_command(n))
+                    .expect("one of them");
+                self.eat_command(name);
+                self.table_color(name, at)?;
+            }
+            Some('\\') if self.at_command("definecolor") => {
+                // \definecolor{name}{model}{spec}, as MathJax's color
+                // package has it: lasting beyond the formula.
+                self.eat_command("definecolor");
+                let name = self.parse_text_arg()?;
+                let model_at = self.pos;
+                let model = self.parse_text_arg()?;
+                let spec = self.parse_text_arg()?;
+                let color = {
+                    let defs = self.operators.borrow();
+                    crate::color::color(&model, &spec, &defs.colors)
+                }
+                .map_err(|e| Error::parse(e, model_at))?;
+                self.operators.borrow_mut().colors.insert(name, color);
+            }
+            // mathtools' statements and expansions.
+            Some('\\') if self.mt_in_row_at() => self.mt_in_row(items, at)?,
+            Some('\\') if self.at_command("Newextarrow") => {
+                self.eat_command("Newextarrow");
+                self.new_ext_arrow()?;
+            }
+            Some('\\') if self.at_command("newcolumntype") => {
+                self.eat_command("newcolumntype");
+                self.new_column_type(at)?;
+            }
+            Some('\\') if self.at_command("breakAlign") => {
+                // Only at the start of a cell, where parse_rows reads it.
+                self.eat_command("breakAlign");
+                let kind = self.parse_text_arg()?;
+                return Err(Error::parse(
+                    match kind.as_str() {
+                        "c" => r"\breakAlign{c} must be at the beginning of an alignment entry",
+                        "r" => r"\breakAlign{r} must be at the beginning of an alignment row",
+                        "t" => r"\breakAlign{t} must be at the beginning of an alignment",
+                        _ => r"first argument to \breakAlign must be one of c, r, or t",
+                    },
+                    at,
+                ));
+            }
+            Some('\\') if style_command(self.rest()).is_some() => {
+                // Like TeX, a style switch applies to the rest of the
+                // group; it stays an item of this list.
+                let (name, style) = style_command(self.rest()).unwrap();
+                self.eat_command(name);
+                items.push(Node::StyleSwitch(style));
+            }
+            Some('\\')
+                if ["tag", "notag", "nonumber", "label"]
+                    .iter()
+                    .any(|c| self.at_command(c)) =>
+            {
+                self.parse_tag_command(at)?;
+            }
+            Some('\\') if font_switch(self.rest()).is_some() => {
+                // `\bf` and friends: the rest of the group in that font.
+                let (name, font) = font_switch(self.rest()).unwrap();
+                self.eat_command(name);
+                self.font = font;
+            }
+            Some('\\')
+                if ["iff", "implies", "impliedby"]
+                    .iter()
+                    .any(|c| self.at_command(c)) =>
+            {
+                // `\;\Longleftrightarrow\;` in this list, so the arrow
+                // keeps its relation spacing and is a break point.
+                let name = ["iff", "implies", "impliedby"]
+                    .into_iter()
+                    .find(|c| self.at_command(c))
+                    .unwrap_or("iff");
+                self.eat_command(name);
+                items.extend(implication(name).unwrap_or_default());
+            }
+            Some('\\') if MODULAR.iter().any(|c| self.at_command(c)) => {
+                // Spliced into this list, so their penalties are break
+                // points and \bmod is a binary operator here.
+                let name = MODULAR
+                    .into_iter()
+                    .find(|c| self.at_command(c))
+                    .unwrap_or("bmod");
+                self.eat_command(name);
+                let mut expansion = self.modular(name)?;
+                items.append(&mut expansion);
+            }
+            Some('\\') if infix_command(self.rest()).is_some() => {
+                // Plain TeX's generalized fractions split the group:
+                // `{a \over b}`.
+                let name = infix_command(self.rest()).unwrap_or("over");
+                self.eat_command(name);
+                if self.infix.last().is_some_and(Option::is_some) {
+                    return Err(Error::parse(format!(r"ambiguous use of \{name}"), at));
+                }
+                let (mut open, mut close) = match name {
+                    "choose" => (Some('('), Some(')')),
+                    "brace" => (Some('{'), Some('}')),
+                    "brack" => (Some('['), Some(']')),
+                    _ => (None, None),
+                };
+                if name.ends_with("withdelims") {
+                    open = self.parse_delimiter()?;
+                    close = self.parse_delimiter()?;
+                }
+                let thickness = if name.starts_with("above") {
+                    Some(self.read_dimen()?)
+                } else if name.starts_with("atop") || !name.starts_with("over") {
+                    // \atop forms and \choose, \brace, \brack.
+                    Some(0.0)
+                } else {
+                    None
+                };
+                if let Some(top) = self.infix.last_mut() {
+                    *top = Some(Infix {
+                        at: items.len(),
+                        thickness,
+                        open,
+                        close,
+                    });
+                }
+            }
+            Some('\\') if self.at_command("middle") => {
+                if end != End::Right {
+                    return Err(Error::parse(r"\middle outside \left ... \right", at));
+                }
+                self.eat_command("middle");
+                items.push(Node::Middle(self.parse_delimiter()?));
+            }
+            Some('}') => return Err(Error::parse("unexpected '}'", at)),
+            Some('\\') if self.at_command("right") => {
+                return match end {
+                    End::Right => Ok(RowStep::End),
+                    _ => Err(Error::parse(r"\right without a matching \left", at)),
+                };
+            }
+            Some('\\') if self.at_command("limits") || self.at_command("nolimits") => {
+                let limits = if self.eat_command("limits") {
+                    Limits::Always
+                } else {
+                    self.eat_command("nolimits");
+                    Limits::Never
+                };
+                // As in TeX, the modifier applies to the last operator
+                // even if scripts are already attached (`\int_0\limits^1`).
+                let last = match items.last_mut() {
+                    Some(Node::Scripts { base, .. }) => Some(base.as_mut()),
+                    other => other,
+                };
+                match last {
+                    Some(Node::Operator { limits: l, .. }) => *l = limits,
+                    _ => {
+                        return Err(Error::parse(
+                            r"\limits and \nolimits must follow an operator",
+                            at,
+                        ));
+                    }
+                }
+            }
+            _ => return Ok(RowStep::Atom(Join::Push)),
+        }
+        Ok(RowStep::Next)
+    }
+
     /// The expansion of `\bmod`, `\pmod`, `\pod` or `\mod` (amsmath).
     fn modular(&mut self, name: &str) -> Result<Vec<Node>, Error> {
         if name == "bmod" {
@@ -852,9 +861,38 @@ impl Parser {
     /// their macros when it parses the text, and the math is checked;
     /// errors are reported at `at` if given.
     fn text_math(&self, text: String, at: Option<usize>) -> Result<String, Error> {
+        let definitions = self.definitions_source();
+        let mut out = String::with_capacity(text.len());
+        let mut copied = 0;
+        for part in text_parts(&text) {
+            let TextPart::Math(math) = part else { continue };
+            // `math` is a slice of `text`.
+            let start = math.as_ptr() as usize - text.as_ptr() as usize;
+            out.push_str(&text[copied..start]);
+            let expanded = self.expand_text_math(&definitions, math);
+            // A level below the text, which is one below this atom: math
+            // nested in text counts toward MAX_DEPTH. And a level deeper in
+            // expansions when the math it is in expanded a macro: one that
+            // uses itself through text stops.
+            let inner = Operators::default();
+            inner.borrow_mut().expanding = self.inner_depth();
+            parse_inner(&expanded, &inner, 1.0, self.depth + 1).map_err(|e| match (e, at) {
+                (Error::Parse { message, .. }, Some(at)) => Error::parse(message, at),
+                (other, _) => other,
+            })?;
+            out.push_str(&expanded);
+            copied = start + math.len();
+        }
+        out.push_str(&text[copied..]);
+        Ok(out)
+    }
+
+    /// The definitions made so far (column types, colors and arrows), as
+    /// source to declare them again in a piece of math in text, which is
+    /// parsed on its own.
+    #[inline(never)]
+    fn definitions_source(&self) -> String {
         let operators = self.operators.borrow();
-        // The column types defined so far, declared again in each piece of
-        // math, which is parsed on its own.
         let columns: String = operators
             .columns
             .iter()
@@ -862,8 +900,7 @@ impl Parser {
             .collect();
         // With the operators they use expanded, as in the math itself.
         let columns = expand_operators(&columns, &operators.operators);
-        // And the colors defined so far.
-        let columns: String = operators
+        operators
             .colors
             .iter()
             .map(|(name, c)| format!(r"\definecolor{{{name}}}{{named}}{{{}}}", c.to_hex()))
@@ -901,29 +938,18 @@ impl Parser {
                 )
             }))
             .chain(std::iter::once(columns))
-            .collect();
-        let mut out = String::with_capacity(text.len());
-        let mut copied = 0;
-        for part in text_parts(&text) {
-            let TextPart::Math(math) = part else { continue };
-            // `math` is a slice of `text`.
-            let start = math.as_ptr() as usize - text.as_ptr() as usize;
-            out.push_str(&text[copied..start]);
-            let expanded = format!("{columns}{}", expand_operators(math, &operators.operators));
-            // Parsed on its own, but a level deeper in expansions when the
-            // math it is in expanded a macro: one that uses itself through
-            // text stops.
-            let inner = Operators::default();
-            inner.borrow_mut().expanding = self.inner_depth();
-            parse_with(&expanded, &inner).map_err(|e| match (e, at) {
-                (Error::Parse { message, .. }, Some(at)) => Error::parse(message, at),
-                (other, _) => other,
-            })?;
-            out.push_str(&expanded);
-            copied = start + math.len();
-        }
-        out.push_str(&text[copied..]);
-        Ok(out)
+            .collect()
+    }
+
+    /// `math` from text, after the `definitions`, with the operators
+    /// declared so far expanded.
+    #[inline(never)]
+    fn expand_text_math(&self, definitions: &str, math: &str) -> String {
+        let operators = self.operators.borrow();
+        format!(
+            "{definitions}{}",
+            expand_operators(math, &operators.operators)
+        )
     }
 
     /// colortbl's `\cellcolor`, `\rowcolor` and `\columncolor` (MathJax's
@@ -1081,7 +1107,7 @@ impl Parser {
                 "prescript" => {
                     // Its atoms in place: \mathop{}, the \mathopen with the
                     // scripts, the argument, as its macro expands.
-                    match self.mt_command("prescript")? {
+                    match mt_command("prescript")(self, "prescript", at)? {
                         Node::Row(atoms) => items.extend(atoms),
                         other => items.push(other),
                     }
@@ -1240,7 +1266,9 @@ impl Parser {
         const MAX_MACROS: usize = 1000;
         const MAX_BUFFER: usize = 5 * 1024;
         self.macros += 1;
-        if self.macros > MAX_MACROS || self.depth + self.in_expansion >= MAX_DEPTH {
+        if self.macros > MAX_MACROS
+            || self.expansion_depth + self.in_expansion >= MAX_EXPANSION_DEPTH
+        {
             return Err(recursive_macro(at));
         }
         let rest = self.rest();
@@ -1291,12 +1319,12 @@ impl Parser {
     /// [`Parser::parse_source`] for a macro's expansion read as an argument,
     /// which may use macros in turn, but not without end.
     fn parse_expansion(&mut self, source: &str, at: usize) -> Result<Vec<Node>, Error> {
-        let depth = self.depth + self.in_expansion + 1;
-        if depth >= MAX_DEPTH {
+        let depth = self.expansion_depth + self.in_expansion + 1;
+        if depth >= MAX_EXPANSION_DEPTH {
             return Err(recursive_macro(at));
         }
         let mut sub = self.sub_parser(source);
-        sub.depth = depth;
+        sub.expansion_depth = depth;
         sub.parse_row(End::Input).map_err(|e| match e {
             Error::Parse { message, .. } => Error::parse(message, at),
             other => other,
@@ -1305,7 +1333,7 @@ impl Parser {
 
     /// The depth in expansions of a parser of text this one has read.
     fn inner_depth(&self) -> usize {
-        self.depth + self.in_expansion + usize::from(self.macros > 0)
+        self.expansion_depth + self.in_expansion + usize::from(self.macros > 0)
     }
 
     /// A paired delimiter `name` where an argument is read: its atoms in a
@@ -1590,290 +1618,6 @@ impl Parser {
             under_kerns,
             natural,
         })
-    }
-
-    /// mathtools' commands (kept out of [`Parser::parse_command`] so that
-    /// its stack frame, paid at every level of nesting, stays small).
-    #[inline(never)]
-    fn mt_command(&mut self, name: &str) -> Result<Node, Error> {
-        match name {
-            // mathtools' \mathllap[style]{math} and friends: `{}\llap{$style
-            // math$}`, the cramped ones in the cramped style.
-            "mathllap" | "mathrlap" | "mathclap" | "crampedllap" | "crampedrlap"
-            | "crampedclap" => {
-                let level = self.mt_style_option()?;
-                let body = self.parse_atom()?;
-                let cramped = name.starts_with("cramped");
-                let body = if cramped {
-                    Node::Cramped {
-                        level,
-                        body: Box::new(body),
-                    }
-                } else {
-                    match level {
-                        Some(level) => Node::Row(vec![Node::StyleSwitch(level), body]),
-                        None => body,
-                    }
-                };
-                let side = match name.as_bytes()[name.len() - 4] {
-                    b'l' => LapSide::Left,
-                    b'r' => LapSide::Right,
-                    _ => LapSide::Center,
-                };
-                Ok(Node::Lap {
-                    side,
-                    body: Box::new(body),
-                })
-            }
-            // mathtools' text laps: \clap{text}, \textllap, \textrlap,
-            // \textclap.
-            "clap" | "textllap" | "textrlap" | "textclap" => {
-                let text = self.parse_raw_arg()?;
-                let text = self.text_math(text, None)?;
-                let side = match name {
-                    "textllap" => LapSide::Left,
-                    "textrlap" => LapSide::Right,
-                    _ => LapSide::Center,
-                };
-                Ok(Node::Lap {
-                    side,
-                    body: Box::new(Node::Text {
-                        text,
-                        variant: None,
-                    }),
-                })
-            }
-            // mathtools' \cramped[style]{math}: the math in the cramped style.
-            "cramped" => {
-                let level = self.mt_style_option()?;
-                Ok(Node::Cramped {
-                    level,
-                    body: Box::new(self.parse_atom()?),
-                })
-            }
-            // mathtools' \mathmbox{math} (\mbox{$math$} in the current
-            // style) and \mathmakebox[width][pos]{math} (\makebox's).
-            "mathmbox" => Ok(Node::Row(vec![self.parse_atom()?])),
-            "mathmakebox" => {
-                let width = match self.optional_arg()? {
-                    Some((w, at)) if !w.trim().is_empty() => Some(Length {
-                        em: dimen(&w, at)?,
-                        unit: length_unit(&w),
-                    }),
-                    Some(_) => None,
-                    None => return Ok(Node::Row(vec![self.parse_atom()?])),
-                };
-                let align = match self.optional_arg()?.map(|(p, _)| p) {
-                    Some(p) if p.trim() == "l" => ColumnAlign::Left,
-                    Some(p) if p.trim() == "r" => ColumnAlign::Right,
-                    _ => ColumnAlign::Center,
-                };
-                Ok(Node::Frame {
-                    body: Box::new(self.parse_atom()?),
-                    padding: Length::default(),
-                    rule: Length::default(),
-                    width,
-                    align,
-                    background: None,
-                    rule_color: None,
-                    rule_style: LineStyle::Solid,
-                })
-            }
-            // mathtools' colons: \vcentcolon (\mathrel{\mathop:}, centered
-            // on the axis), \ordinarycolon, and the relations made of them.
-            "vcentcolon" => {
-                let at = self.pos;
-                self.expand(r"\mathrel{\mathop:}", at)
-            }
-            "ordinarycolon" => Ok(Node::Symbol {
-                ch: ':',
-                class: AtomClass::Rel,
-            }),
-            name if mt_colon(name).is_some() => {
-                let at = self.pos;
-                let source = mt_colon(name).expect("a colon relation");
-                // The pieces are relations, with no space between them.
-                self.expand(&format!(r"\mathrel{{{source}}}"), at)
-            }
-            // mathtools' \bigtimes: a large × of a size by style, centered
-            // on the axis, taking limits in display style.
-            "bigtimes" => {
-                let at = self.pos;
-                let size = |size: &str| {
-                    format!(r"{{\vcenter{{{size}\textstyle\mkern-2mu\times\mkern-2mu}}}}")
-                };
-                let source = format!(
-                    r"\mathop{{\mathchoice{}{}{}{}}}",
-                    size(r"\huge"),
-                    size(r"\LARGE"),
-                    size(""),
-                    size(r"\footnotesize")
-                );
-                self.expand(&source, at)
-            }
-            // mathtools' \splitfrac and \splitdfrac: a fraction with no rule,
-            // its numerator to the left and its denominator to the right,
-            // a \quad apart, the denominator with a \mathstrut.
-            "splitfrac" | "splitdfrac" => {
-                let at = self.pos;
-                let num = self.raw_command_arg()?;
-                let den = self.raw_command_arg()?;
-                let text = if name == "splitfrac" {
-                    r"\textstyle "
-                } else {
-                    ""
-                };
-                let num = Node::Row(self.parse_source(&format!(r"{text}{num}\quad"), at)?);
-                let den =
-                    Node::Row(self.parse_source(&format!(r"{text}\quad\mathstrut {den}"), at)?);
-                Ok(Node::GenFrac(Box::new(GenFrac {
-                    num,
-                    den,
-                    thickness: Some(0.0),
-                    style: Some(if name == "splitfrac" {
-                        Style::Text
-                    } else {
-                        Style::Display
-                    }),
-                    open: None,
-                    close: None,
-                    num_align: ColumnAlign::Left,
-                    den_align: ColumnAlign::Right,
-                    size: None,
-                    color: None,
-                })))
-            }
-            // mathtools' \xmathstrut[down]{up}: a phantom ( taller by `up`
-            // and deeper by `down` (default `up`) times its height.
-            "xmathstrut" => {
-                let at = self.pos;
-                let down = self.optional_arg()?.map(|(d, _)| d);
-                let up = self.raw_command_arg()?;
-                let number = |n: &str| -> Result<f32, Error> {
-                    let n = n.trim();
-                    let digits = n.strip_prefix(['+', '-']).unwrap_or(n);
-                    let valid = !digits.is_empty()
-                        && digits != "."
-                        && digits.chars().filter(|c| *c == '.').count() <= 1
-                        && digits.chars().all(|c| c.is_ascii_digit() || c == '.');
-                    valid
-                        .then(|| n.parse().ok())
-                        .flatten()
-                        .ok_or_else(|| Error::parse(r"Argument to \xmathstrut is not a number", at))
-                };
-                let up = number(&up)?;
-                let down = match down {
-                    Some(d) => number(&d)?,
-                    None => up,
-                };
-                Ok(Node::XMathStrut { up, down })
-            }
-            // mathtools' \overbracket[thickness][height]{math} and
-            // \underbracket: an operator taking limits.
-            "overbracket" | "underbracket" => {
-                let mut length = |default: f32| -> Result<Length, Error> {
-                    Ok(match self.optional_arg()? {
-                        Some((d, at)) if !d.trim().is_empty() => Length {
-                            em: dimen(&d, at)?,
-                            unit: length_unit(&d),
-                        },
-                        _ => Length::font(default),
-                    })
-                };
-                // \braceld's height in cmex10 (its TFM), and .7 x-height.
-                let thickness = length(0.12)?;
-                let height = length(0.7 * 0.430_555)?;
-                let body = self.parse_atom()?;
-                Ok(Node::Operator {
-                    op: Operator::Body(Box::new(Node::Bracket {
-                        body: Box::new(body),
-                        over: name == "overbracket",
-                        thickness,
-                        height,
-                    })),
-                    limits: Limits::Always,
-                })
-            }
-            // mathtools' \nuparrow and \ndownarrow (\nrightarrow and
-            // \nleftarrow turned), as MathJax draws them: the arrow with a
-            // stroke across.
-            "nuparrow" | "ndownarrow" => {
-                let at = self.pos;
-                let (arrow, dy) = if name == "nuparrow" {
-                    (r"\uparrow", ".06em")
-                } else {
-                    (r"\downarrow", ".25em")
-                };
-                let source = format!(
-                    r"\mathrel{{\centerOver{{{arrow}}}{{\raise{dy}{{\enclose{{updiagonalstrike}}[data-thickness=.05em,data-padding=0]{{\Space{{.4em}}{{.2em}}{{0em}}}}}}}}}}"
-                );
-                self.expand(&source, at)
-            }
-            // mathtools' \vdotswithin{symbol}: \vdots centered in a box as
-            // wide as `{}symbol{}`.
-            "vdotswithin" => {
-                // `{}#1{}`: the argument's tokens, not a group of them, so
-                // `=` keeps its spaces.
-                let at = self.pos;
-                let symbol = self.raw_command_arg()?;
-                let width = Node::Phantom {
-                    body: Box::new(Node::Row(
-                        self.parse_source(&format!("{{}}{symbol}{{}}"), at)?,
-                    )),
-                    h: true,
-                    v: false,
-                };
-                let vdots = self.expand(r"\vdots", at)?;
-                Ok(Node::Row(vec![Node::CenterOver {
-                    base: Box::new(width),
-                    over: Box::new(vdots),
-                    class: AtomClass::Ord,
-                }]))
-            }
-            // mathtools' \prescript{sup}{sub}{arg}: `\mathop{}` and an
-            // `\mathopen` as tall as `arg` carrying the scripts, the
-            // narrower aligned right to the wider, then `arg`.
-            "prescript" => {
-                let sup = self.parse_atom()?;
-                let sub = self.parse_atom()?;
-                let arg = self.parse_atom()?;
-                Ok(Node::Row(vec![
-                    Node::Operator {
-                        op: Operator::Body(Box::new(Node::Row(Vec::new()))),
-                        limits: Limits::Never,
-                    },
-                    Node::PreScripts(Box::new([sup, sub])),
-                    arg,
-                ]))
-            }
-            // mathtools' \adjustlimits{op}_{limit}{op}_{limit}.
-            "adjustlimits" => {
-                let at = self.pos;
-                let op1 = self.parse_atom()?;
-                let sub = |p: &mut Self| -> Result<Node, Error> {
-                    p.skip_ws();
-                    if p.peek() != Some('_') {
-                        return Err(Error::parse(
-                            r"Use of \adjustlimits doesn't match its definition",
-                            at,
-                        ));
-                    }
-                    p.bump();
-                    p.parse_atom()
-                };
-                let lim1 = sub(self)?;
-                let op2 = self.parse_atom()?;
-                let lim2 = sub(self)?;
-                Ok(Node::AdjustLimits(Rc::new([op1, lim1, op2, lim2])))
-            }
-            // mathtools' \refeq: \ref, without parentheses.
-            "refeq" => {
-                let at = self.pos;
-                let label = self.parse_raw_arg()?;
-                self.expand(&format!(r"\ref{{{label}}}"), at)
-            }
-            _ => unreachable!("not a mathtools command: {name}"),
-        }
     }
 
     /// mathtools' multlined options: `[pos][width]`, or `[width]` alone.
@@ -2206,29 +1950,32 @@ impl Parser {
         }
     }
 
+    /// Parses one atom: a character, a group, or a command with its
+    /// arguments.
+    ///
+    /// Every level of nesting goes through here (the parser's recursion),
+    /// so this is where its depth is bounded, and its frame is kept small.
     fn parse_atom(&mut self) -> Result<Node, Error> {
         self.skip_ws();
         let start = self.pos;
-        match self.bump() {
-            None => Err(Error::parse("expected an argument", start)),
-            Some('{') => {
-                let mut items = self.parse_row(End::Brace)?;
-                // As in TeX (tex.web §1186), a group holding a single Ord
-                // character is that character, so `\hat{f}` and `{x}^2`
-                // behave like `\hat f` and `x^2`. Other single atoms stay
-                // grouped, which is how `{=}` acts as an Ord.
-                if let [
-                    Node::Symbol {
-                        class: AtomClass::Ord,
-                        ..
-                    },
-                ] = items.as_slice()
-                {
-                    return Ok(items.remove(0));
-                }
-                Ok(Node::Row(items))
-            }
+        if self.depth >= MAX_DEPTH {
+            return Err(too_deep(start));
+        }
+        self.depth += 1;
+        let atom = match self.bump() {
+            Some('{') => self.parse_row(End::Brace).map(group),
             Some('\\') => self.parse_command(start),
+            c => self.char_atom(c, start),
+        };
+        self.depth -= 1;
+        atom
+    }
+
+    /// The atom of the character `c` (read at `start`), or the error.
+    #[inline(never)]
+    fn char_atom(&self, c: Option<char>, start: usize) -> Result<Node, Error> {
+        match c {
+            None => Err(Error::parse("expected an argument", start)),
             Some(c @ ('}' | '^' | '_')) => Err(Error::parse(format!("unexpected '{c}'"), start)),
             Some(c) => {
                 let (ch, class, kind) = symbols::classify_char(c);
@@ -2236,6 +1983,99 @@ impl Parser {
                 Ok(Node::Symbol { ch, class })
             }
         }
+    }
+
+    /// `\parbox`'s `[pos]` and `{width}`.
+    #[inline(never)]
+    fn parbox_options(&mut self) -> Result<(Position, Length), Error> {
+        let at = self.pos;
+        let position = match self.optional_arg()?.as_ref().map(|(p, _)| p.trim()) {
+            None | Some("c" | "m") => Position::Center,
+            Some("t") => Position::Top,
+            Some("b") => Position::Bottom,
+            Some(other) => {
+                return Err(Error::parse(
+                    format!("unknown \\parbox position '{other}'"),
+                    at,
+                ));
+            }
+        };
+        Ok((position, self.read_length()?))
+    }
+
+    /// The colors of `\colorbox` and `\fcolorbox` (`name`): the background
+    /// and the frame's.
+    #[inline(never)]
+    fn colorbox_colors(&mut self, name: &str) -> Result<(Color, Option<Color>), Error> {
+        // The background's model defaults to the frame's.
+        let (rule_color, model) = if name == "fcolorbox" {
+            let (color, model) = self.parse_color("")?;
+            (Some(color), model)
+        } else {
+            (None, String::new())
+        };
+        let (background, _) = self.parse_color(&model)?;
+        Ok((background, rule_color))
+    }
+
+    /// The `[width][pos]` of `\framebox`, `\makebox` and `\mathmakebox`, if
+    /// given: an empty width is the natural width.
+    #[inline(never)]
+    fn box_options(&mut self) -> Result<Option<(Option<Length>, ColumnAlign)>, Error> {
+        let width = match self.optional_arg()? {
+            Some((w, at)) if !w.trim().is_empty() => Some(Length {
+                em: dimen(&w, at)?,
+                unit: length_unit(&w),
+            }),
+            Some(_) => None,
+            None => return Ok(None),
+        };
+        let align = match self.optional_arg()?.map(|(p, _)| p) {
+            Some(p) if p.trim() == "l" => ColumnAlign::Left,
+            Some(p) if p.trim() == "r" => ColumnAlign::Right,
+            _ => ColumnAlign::Center,
+        };
+        Ok(Some((width, align)))
+    }
+
+    /// `\enclose`'s notations and `[attributes]`.
+    #[inline(never)]
+    fn enclose_args(&mut self) -> Result<(Vec<Notation>, EncloseOptions), Error> {
+        let notations = notations(&self.parse_raw_arg()?);
+        let options = self.optional_arg()?.map(|(o, _)| o).unwrap_or_default();
+        Ok((notations, EncloseOptions::read(&options)))
+    }
+
+    /// The degree `[n]` of `\sqrt`, if given.
+    #[inline(never)]
+    fn root_degree(&mut self) -> Result<Option<Node>, Error> {
+        let before = self.pos;
+        self.skip_ws();
+        if self.peek() != Some('[') {
+            self.pos = before;
+            return Ok(None);
+        }
+        let (degree, at) = self.optional_arg()?.unwrap_or_default();
+        self.parse_degree(&degree, at).map(Some)
+    }
+
+    /// The alignment `[l]`, `[c]` or `[r]` of `\cfrac`'s numerator.
+    #[inline(never)]
+    fn cfrac_align(&mut self) -> Result<ColumnAlign, Error> {
+        Ok(match self.optional_arg()? {
+            None => ColumnAlign::Center,
+            Some((a, at)) => match a.trim() {
+                "l" => ColumnAlign::Left,
+                "r" => ColumnAlign::Right,
+                "c" | "" => ColumnAlign::Center,
+                other => {
+                    return Err(Error::parse(
+                        format!(r"illegal alignment '{other}' in \cfrac"),
+                        at,
+                    ));
+                }
+            },
+        })
     }
 
     /// Reads a command name after `\`: a run of letters, or one other character.
@@ -2259,45 +2099,59 @@ impl Parser {
         Ok(src[name_start..self.pos].into())
     }
 
-    // Into `parse_atom`, its one caller: a frame less for each level of
-    // nesting.
-    #[inline(always)]
+    /// Parses a command after its `\`.
+    ///
+    /// Each level of nesting passes through here, so this frame is paid
+    /// once per level: it only looks up the command's parser and calls it.
+    /// The parsers are functions of their own (closures that capture
+    /// nothing), each with its own frame, and only the one in use is on
+    /// the stack. (In a debug build, one function's frame holds every
+    /// arm's locals and temporaries side by side.)
     fn parse_command(&mut self, start: usize) -> Result<Node, Error> {
         let name = self.command_name(start)?;
-        self.parse_named(start, &name)
+        let command = self.command(&name);
+        command(self, &name, start)
     }
 
-    /// [`Parser::parse_command`] after the name (kept apart, so that its
-    /// frame, which each level of nesting pays, holds no owned name).
-    fn parse_named(&mut self, start: usize, name: &str) -> Result<Node, Error> {
-        if self.operators.borrow().paired.contains_key(name) {
-            return self.paired_group(name);
-        }
-        let arrow = self.operators.borrow().arrows.get(name).copied();
-        if let Some((ch, before, after)) = arrow {
-            // MathJax's xArrow: the labels `before` and `after` mu from
-            // their ends, and measured with them.
-            return self.ext_arrow(ch, [before, after, before, after]);
-        }
-        let declared = self.operators.borrow().operators.get(name).cloned();
-        if let Some((text, limits)) = declared {
-            return Ok(Node::Operator {
-                op: Operator::Name(text),
-                limits: if limits {
-                    Limits::Display
-                } else {
-                    Limits::Never
-                },
-            });
+    /// The parser of the command `\name`: what it reads after the name.
+    fn command(&self, name: &str) -> Command {
+        {
+            let defs = self.operators.borrow();
+            // A paired delimiter where an argument is read: its atoms in
+            // a group.
+            if defs.paired.contains_key(name) {
+                return |p, name, _| p.paired_group(name);
+            }
+            if defs.arrows.contains_key(name) {
+                return |p, name, _| {
+                    // MathJax's xArrow: the labels `before` and `after` mu
+                    // from their ends, and measured with them.
+                    let (ch, before, after) = p.operators.borrow().arrows[name];
+                    p.ext_arrow(ch, [before, after, before, after])
+                };
+            }
+            if defs.operators.contains_key(name) {
+                return |p, name, _| {
+                    let (text, limits) = p.operators.borrow().operators[name].clone();
+                    Ok(Node::Operator {
+                        op: Operator::Name(text),
+                        limits: if limits {
+                            Limits::Display
+                        } else {
+                            Limits::Never
+                        },
+                    })
+                };
+            }
         }
         match name {
-            "vbox" | "vtop" | "vcenter" => {
+            "vbox" | "vtop" | "vcenter" => |p, name, _| {
                 // MathJax: the box is \hsize wide if \hsize is set, around
                 // it or in it.
-                self.skip_ws();
-                let group = self.peek() == Some('{');
-                let body = Box::new(self.parse_atom()?);
-                let width = if group { self.closed_hsize } else { self.hsize };
+                p.skip_ws();
+                let group = p.peek() == Some('{');
+                let body = Box::new(p.parse_atom()?);
+                let width = if group { p.closed_hsize } else { p.hsize };
                 Ok(Node::VBox {
                     body,
                     position: match name {
@@ -2307,82 +2161,70 @@ impl Parser {
                     },
                     width,
                 })
-            }
-            "moveleft" | "moveright" => {
+            },
+            "moveleft" | "moveright" => |p, name, _| {
                 // MathJax: the next atom moved by the dimension, its width
                 // unchanged.
-                let d = self.read_length()?;
+                let d = p.read_length()?;
                 Ok(Node::Shift {
                     dx: if name == "moveright" { d } else { -d },
                     dy: Length::default(),
-                    body: Box::new(self.parse_atom()?),
+                    body: Box::new(p.parse_atom()?),
                 })
-            }
-            "nonscript" => Ok(Node::NonScript),
-            "parbox" => {
+            },
+            "nonscript" => |_, _, _| Ok(Node::NonScript),
+            "parbox" => |p, _, _| {
                 // MathJax's \parbox[pos]{width}{text} (LaTeX's, without the
                 // height and inner position).
-                let at = self.pos;
-                let position = match self.optional_arg()?.as_ref().map(|(p, _)| p.trim()) {
-                    None | Some("c" | "m") => Position::Center,
-                    Some("t") => Position::Top,
-                    Some("b") => Position::Bottom,
-                    Some(other) => {
-                        return Err(Error::parse(
-                            format!("unknown \\parbox position '{other}'"),
-                            at,
-                        ));
-                    }
-                };
-                let width = self.read_length()?;
-                let text = self.parse_raw_arg()?;
-                let text = self.text_math(text, None)?;
+                let (position, width) = p.parbox_options()?;
+                let text = p.parse_raw_arg()?;
+                let text = p.text_math(text, None)?;
                 Ok(Node::ParBox {
                     text,
                     width,
                     position,
                     strut: (0.0, 0.0),
                 })
-            }
+            },
             // Plain TeX: \discretionary{\thinspace\the\textfont2\char2}{}{}.
-            "*" => Ok(Node::Discretionary {
-                pre_break: Box::new(Node::Row(vec![
-                    Node::Space(1.0 / 6.0),
-                    Node::Symbol {
-                        ch: '×',
-                        class: AtomClass::Ord,
-                    },
-                ])),
-            }),
+            "*" => |_, _, _| {
+                Ok(Node::Discretionary {
+                    pre_break: Box::new(Node::Row(vec![
+                        Node::Space(1.0 / 6.0),
+                        Node::Symbol {
+                            ch: '×',
+                            class: AtomClass::Ord,
+                        },
+                    ])),
+                })
+            },
             // MathJax's \array{...}: plain TeX's \matrix.
-            "array" => self.plain_alignment("matrix", start),
-            "frac" => {
-                let num = Box::new(self.parse_atom()?);
-                let den = Box::new(self.parse_atom()?);
+            "array" => |p, _, start| p.plain_alignment("matrix", start),
+            "frac" => |p, _, _| {
+                let num = Box::new(p.parse_atom()?);
+                let den = Box::new(p.parse_atom()?);
                 Ok(Node::Frac { num, den })
-            }
-            "sqrt" => {
-                let before = self.pos;
-                self.skip_ws();
-                if self.peek() == Some('[') {
-                    let (degree, at) = self.optional_arg()?.unwrap_or_default();
-                    let degree = Box::new(self.parse_degree(&degree, at)?);
-                    let radicand = Box::new(self.parse_atom()?);
-                    Ok(Node::Root { degree, radicand })
-                } else {
-                    self.pos = before;
-                    Ok(Node::Sqrt(Box::new(self.parse_atom()?)))
-                }
-            }
-            "overline" => Ok(Node::Overline(Box::new(self.parse_atom()?))),
-            "underline" => Ok(Node::Underline(Box::new(self.parse_atom()?))),
+            },
+            "sqrt" => |p, _, _| {
+                let degree = p.root_degree()?;
+                let radicand = Box::new(p.parse_atom()?);
+                Ok(match degree {
+                    Some(degree) => Node::Root {
+                        degree: Box::new(degree),
+                        radicand,
+                    },
+                    None => Node::Sqrt(radicand),
+                })
+            },
+            "overline" => |p, _, _| Ok(Node::Overline(Box::new(p.parse_atom()?))),
+            "underline" => |p, _, _| Ok(Node::Underline(Box::new(p.parse_atom()?))),
             "overbrace"
             | "underbrace"
             | "overparen"
             | "underparen"
             | "underrightarrow"
             | "underleftarrow"
-            | "underleftrightarrow" => {
+            | "underleftrightarrow" => |p, name, _| {
                 let (ch, limits) = match name {
                     "overbrace" => ('⏞', true),
                     "underbrace" => ('⏟', true),
@@ -2393,16 +2235,16 @@ impl Parser {
                     _ => ('↔', false),
                 };
                 Ok(Node::Brace {
-                    body: Box::new(self.parse_atom()?),
+                    body: Box::new(p.parse_atom()?),
                     over: name.starts_with("over"),
                     ch,
                     limits,
                 })
-            }
-            "overunderset" => {
-                let over = Box::new(self.parse_atom()?);
-                let under = Box::new(self.parse_atom()?);
-                let base = self.parse_atom()?;
+            },
+            "overunderset" => |p, _, _| {
+                let over = Box::new(p.parse_atom()?);
+                let under = Box::new(p.parse_atom()?);
+                let base = p.parse_atom()?;
                 let class = stack_class(&base);
                 Ok(Node::Stack {
                     base: Box::new(base),
@@ -2410,77 +2252,79 @@ impl Parser {
                     under: Some(under),
                     class,
                 })
-            }
-            "stackbin" => {
-                let over = Box::new(self.parse_atom()?);
+            },
+            "stackbin" => |p, _, _| {
+                let over = Box::new(p.parse_atom()?);
                 Ok(Node::Stack {
-                    base: Box::new(self.parse_atom()?),
+                    base: Box::new(p.parse_atom()?),
                     over: Some(over),
                     under: None,
                     class: AtomClass::Bin,
                 })
-            }
-            "buildrel" => {
+            },
+            "buildrel" => |p, name, _| {
                 // Plain TeX's `\buildrel top \over bottom`.
-                let at = self.pos;
-                let top = self.until_command("over", name, at)?;
-                let over = Box::new(Node::Row(self.parse_source(&top, at)?));
+                let at = p.pos;
+                let top = p.until_command("over", name, at)?;
+                let over = Box::new(Node::Row(p.parse_source(&top, at)?));
                 Ok(Node::Stack {
-                    base: Box::new(self.parse_atom()?),
+                    base: Box::new(p.parse_atom()?),
                     over: Some(over),
                     under: None,
                     class: AtomClass::Rel,
                 })
-            }
+            },
             // amsmath's \xrightarrow and \xleftarrow, and extpfeil's
             // arrows: \ext@arrow with the package's spaces in mu (before
             // and after each label, then before and after it when the
             // arrow is measured).
-            "xrightarrow" => self.ext_arrow('→', ARROW_0359),
-            "xleftarrow" => self.ext_arrow('←', ARROW_3095),
-            "xtwoheadrightarrow" => self.ext_arrow('\u{21A0}', [0, 5, 40, 0]),
-            "xtwoheadleftarrow" => self.ext_arrow('\u{219E}', [5, 0, 0, 40]),
-            "xmapsto" => self.ext_arrow('\u{21A6}', [0, 5, 9, 9]),
-            "xlongequal" => self.ext_arrow('=', [5, 5, 9, 9]),
-            "xtofrom" => self.ext_arrow('\u{21C4}', [5, 5, 40, 0]),
+            "xrightarrow" => |p, _, _| p.ext_arrow('→', ARROW_0359),
+            "xleftarrow" => |p, _, _| p.ext_arrow('←', ARROW_3095),
+            "xtwoheadrightarrow" => |p, _, _| p.ext_arrow('\u{21A0}', [0, 5, 40, 0]),
+            "xtwoheadleftarrow" => |p, _, _| p.ext_arrow('\u{219E}', [5, 0, 0, 40]),
+            "xmapsto" => |p, _, _| p.ext_arrow('\u{21A6}', [0, 5, 9, 9]),
+            "xlongequal" => |p, _, _| p.ext_arrow('=', [5, 5, 9, 9]),
+            "xtofrom" => |p, _, _| p.ext_arrow('\u{21C4}', [5, 5, 40, 0]),
             // mathtools' arrows (\ext@arrow, with its spaces and labels).
-            "xleftrightarrow" => self.ext_arrow('↔', ARROW_3095),
-            "xLeftarrow" => self.mt_arrow('⇐', ARROW_0055, ARROW_0055, None, (true, false)),
-            "xRightarrow" => self.mt_arrow('⇒', ARROW_0055, ARROW_0055, None, (false, true)),
-            "xLeftrightarrow" => self.mt_arrow('⇔', ARROW_0055, ARROW_0055, None, (true, true)),
-            "xhookleftarrow" => self.ext_arrow('↩', ARROW_3095),
-            "xhookrightarrow" => self.ext_arrow('↪', ARROW_3095),
-            "xrightharpoondown" => self.ext_arrow('⇁', ARROW_0359),
-            "xrightharpoonup" => self.ext_arrow('⇀', ARROW_0359),
-            "xleftharpoondown" => self.ext_arrow('↽', ARROW_3095),
-            "xleftharpoonup" => self.ext_arrow('↼', ARROW_3095),
+            "xleftrightarrow" => |p, _, _| p.ext_arrow('↔', ARROW_3095),
+            "xLeftarrow" => |p, _, _| p.mt_arrow('⇐', ARROW_0055, ARROW_0055, None, (true, false)),
+            "xRightarrow" => |p, _, _| p.mt_arrow('⇒', ARROW_0055, ARROW_0055, None, (false, true)),
+            "xLeftrightarrow" => {
+                |p, _, _| p.mt_arrow('⇔', ARROW_0055, ARROW_0055, None, (true, true))
+            }
+            "xhookleftarrow" => |p, _, _| p.ext_arrow('↩', ARROW_3095),
+            "xhookrightarrow" => |p, _, _| p.ext_arrow('↪', ARROW_3095),
+            "xrightharpoondown" => |p, _, _| p.ext_arrow('⇁', ARROW_0359),
+            "xrightharpoonup" => |p, _, _| p.ext_arrow('⇀', ARROW_0359),
+            "xleftharpoondown" => |p, _, _| p.ext_arrow('↽', ARROW_3095),
+            "xleftharpoonup" => |p, _, _| p.ext_arrow('↼', ARROW_3095),
             // Two arrows, each with one label (and the other's phantom):
             // over the upper with its spaces, under the lower with its.
             "xleftrightharpoons" => {
-                self.mt_arrow('⇋', ARROW_3095, ARROW_0359, None, (false, false))
+                |p, _, _| p.mt_arrow('⇋', ARROW_3095, ARROW_0359, None, (false, false))
             }
             "xrightleftharpoons" => {
-                self.mt_arrow('⇌', ARROW_0359, ARROW_3095, None, (false, false))
+                |p, _, _| p.mt_arrow('⇌', ARROW_0359, ARROW_3095, None, (false, false))
             }
             // As wide as \longrightarrow at least (its fill's natural width).
             "xlongrightarrow" => {
-                self.mt_arrow('→', ARROW_0359, ARROW_0359, Some('⟶'), (false, false))
+                |p, _, _| p.mt_arrow('→', ARROW_0359, ARROW_0359, Some('⟶'), (false, false))
             }
             "xlongleftarrow" => {
-                self.mt_arrow('←', ARROW_3095, ARROW_3095, Some('⟵'), (false, false))
+                |p, _, _| p.mt_arrow('←', ARROW_3095, ARROW_3095, Some('⟵'), (false, false))
             }
             "xLongrightarrow" => {
-                self.mt_arrow('⇒', ARROW_0359, ARROW_0359, Some('⟹'), (false, true))
+                |p, _, _| p.mt_arrow('⇒', ARROW_0359, ARROW_0359, Some('⟹'), (false, true))
             }
             "xLongleftarrow" => {
-                self.mt_arrow('⇐', ARROW_3095, ARROW_3095, Some('⟸'), (true, false))
+                |p, _, _| p.mt_arrow('⇐', ARROW_3095, ARROW_3095, Some('⟸'), (true, false))
             }
             // mathtools' commands.
-            name if is_mt_command(name) => self.mt_command(name),
+            name if is_mt_command(name) => mt_command(name),
             // centernot.sty: \not centered on the argument, a relation
             // (\mathrel); MathJax's slash is U+29F8 (its \not's).
-            "centernot" => {
-                let base = self.parse_atom()?;
+            "centernot" => |p, _, _| {
+                let base = p.parse_atom()?;
                 Ok(Node::CenterOver {
                     base: Box::new(base),
                     over: Box::new(Node::Symbol {
@@ -2489,98 +2333,64 @@ impl Parser {
                     }),
                     class: AtomClass::Rel,
                 })
-            }
+            },
             // MathJax's \centerOver{base}{over}: of the base's class.
-            "centerOver" => {
-                let base = self.parse_atom()?;
-                let over = self.parse_atom()?;
+            "centerOver" => |p, _, _| {
+                let base = p.parse_atom()?;
+                let over = p.parse_atom()?;
                 let class = centered_class(&base);
                 Ok(Node::CenterOver {
                     base: Box::new(base),
                     over: Box::new(over),
                     class,
                 })
-            }
+            },
             "bra" | "ket" | "braket" | "set" | "Bra" | "Ket" | "Braket" | "Set" | "ketbra"
-            | "Ketbra" => {
-                let at = self.pos;
+            | "Ketbra" => |p, name, _| {
+                let at = p.pos;
                 // The expansion is one atom: \mathinner, \left...\right
                 // or a group. It takes the place of the command, not a
                 // group around it.
-                let source = self.braket(name)?;
-                let mut nodes = self.parse_source(&source, at)?;
+                let source = p.braket(name)?;
+                let mut nodes = p.parse_source(&source, at)?;
                 Ok(if nodes.len() == 1 {
                     nodes.remove(0)
                 } else {
                     Node::Row(nodes)
                 })
-            }
-            "cfrac" => {
-                // amsmath: {\displaystyle\frac{\strut[\hfill]#2[\hfill]}{#3}}
-                // \kern-\nulldelimiterspace.
-                let num_align = match self.optional_arg()? {
-                    None => ColumnAlign::Center,
-                    Some((a, at)) => match a.trim() {
-                        "l" => ColumnAlign::Left,
-                        "r" => ColumnAlign::Right,
-                        "c" | "" => ColumnAlign::Center,
-                        other => {
-                            return Err(Error::parse(
-                                format!(r"illegal alignment '{other}' in \cfrac"),
-                                at,
-                            ));
-                        }
-                    },
-                };
-                let num = self.parse_atom()?;
-                let den = self.parse_atom()?;
-                Ok(Node::Row(vec![
-                    Node::GenFrac(Box::new(GenFrac {
-                        num: Node::Row(vec![strut(), num]),
-                        den,
-                        thickness: None,
-                        style: Some(Style::Display),
-                        open: None,
-                        close: None,
-                        num_align,
-                        den_align: ColumnAlign::Center,
-                        size: None,
-                        color: None,
-                    })),
-                    Node::Space(-0.12),
-                ]))
-            }
-            "sideset" => {
-                let (pre_sub, pre_sup) = side_scripts(self.parse_atom()?);
-                let (post_sub, post_sup) = side_scripts(self.parse_atom()?);
-                Ok(Node::SideSet(Box::new(SideSet {
-                    base: self.parse_atom()?,
-                    pre_sub,
-                    pre_sup,
-                    post_sub,
-                    post_sup,
-                })))
-            }
-            "crampedsubstack" => {
-                let at = self.pos;
-                let body = self.parse_raw_arg()?;
-                self.expand(
+            },
+            "cfrac" => |p, _, _| {
+                let num_align = p.cfrac_align()?;
+                let num = p.parse_atom()?;
+                let den = p.parse_atom()?;
+                Ok(cfrac(num_align, num, den))
+            },
+            "sideset" => |p, _, _| {
+                let pre = p.parse_atom()?;
+                let post = p.parse_atom()?;
+                let base = p.parse_atom()?;
+                Ok(sideset(pre, post, base))
+            },
+            "crampedsubstack" => |p, _, _| {
+                let at = p.pos;
+                let body = p.parse_raw_arg()?;
+                p.expand(
                     &format!(r"\begin{{crampedsubarray}}{{c}}{body}\end{{crampedsubarray}}"),
                     at,
                 )
-            }
-            "substack" => {
-                let at = self.pos;
-                let body = self.parse_raw_arg()?;
+            },
+            "substack" => |p, _, _| {
+                let at = p.pos;
+                let body = p.parse_raw_arg()?;
                 let src = format!(r"\begin{{subarray}}{{c}}{body}\end{{subarray}}");
-                let mut items = self.parse_source(&src, at)?;
+                let mut items = p.parse_source(&src, at)?;
                 Ok(if items.len() == 1 {
                     items.remove(0)
                 } else {
                     Node::Row(items)
                 })
-            }
-            "idotsint" => {
+            },
+            "idotsint" => |_, _, _| {
                 // amsmath's \MultiIntegral: ∫⋯∫ as one operator.
                 let int = || Node::Operator {
                     op: Operator::Large('∫'),
@@ -2597,8 +2407,8 @@ impl Parser {
                     ]))),
                     limits: Limits::Never,
                 })
-            }
-            "varliminf" | "varlimsup" | "varinjlim" | "varprojlim" => {
+            },
+            "varliminf" | "varlimsup" | "varinjlim" | "varprojlim" => |_, name, _| {
                 let lim = Box::new(Node::Operator {
                     op: Operator::Name("lim".into()),
                     limits: Limits::Display,
@@ -2617,175 +2427,75 @@ impl Parser {
                     op: Operator::Body(Box::new(body)),
                     limits: Limits::Display,
                 })
-            }
-            "boxed" => {
+            },
+            "boxed" => |p, _, _| {
                 // amsmath: \fbox{$\displaystyle#1$}.
-                let body = self.parse_atom()?;
+                let body = p.parse_atom()?;
                 Ok(frame(
                     Node::Row(vec![Node::StyleSwitch(Style::Display), body]),
                     0.3,
                     0.04,
                 ))
-            }
+            },
             // MathJax's color package (LaTeX's color, with CSS names):
             // \color[model]{spec} for the rest of the group.
-            "color" => Ok(Node::ColorSwitch(Some(self.parse_color("")?.0))),
-            "textcolor" => {
-                let (color, _) = self.parse_color("")?;
+            "color" => |p, _, _| Ok(Node::ColorSwitch(Some(p.parse_color("")?.0))),
+            "textcolor" => |p, _, _| {
+                let (color, _) = p.parse_color("")?;
                 Ok(Node::Colored {
                     color,
-                    body: Box::new(self.parse_atom()?),
+                    body: Box::new(p.parse_atom()?),
                 })
-            }
+            },
             // \colorbox[model]{spec}{text} and MathJax's
             // \fcolorbox[model]{frame}[model]{background}{text}: text in a
             // box of color, \fboxsep around it, as LaTeX's color package
             // sets them; \fcolorbox framed by a \fboxrule.
-            "colorbox" | "fcolorbox" => {
-                let at = self.pos;
-                // The background's model defaults to the frame's.
-                let (rule_color, model) = if name == "fcolorbox" {
-                    let (color, model) = self.parse_color("")?;
-                    (Some(color), model)
-                } else {
-                    (None, String::new())
-                };
-                let (background, _) = self.parse_color(&model)?;
-                let text = self.parse_raw_arg()?;
-                let text = self.text_math(text, Some(at))?;
-                Ok(Node::Frame {
-                    body: Box::new(Node::Text {
+            "colorbox" | "fcolorbox" => |p, name, _| {
+                let at = p.pos;
+                let (background, rule_color) = p.colorbox_colors(name)?;
+                let text = p.parse_raw_arg()?;
+                let text = p.text_math(text, Some(at))?;
+                let rule = if rule_color.is_some() { 0.04 } else { 0.0 };
+                Ok(framed(
+                    Node::Text {
                         text,
                         variant: None,
-                    }),
-                    padding: Length::absolute(0.3),
-                    rule: Length::absolute(if rule_color.is_some() { 0.04 } else { 0.0 }),
-                    width: None,
-                    align: ColumnAlign::Center,
-                    background: Some(background),
+                    },
+                    [Length::absolute(0.3), Length::absolute(rule)],
+                    (None, ColumnAlign::Center),
+                    Some(background),
                     rule_color,
-                    rule_style: LineStyle::Solid,
-                })
-            }
+                ))
+            },
             // MathJax's \bbox[options]{math}: a padding, a background
             // color and a CSS style, of which the border is drawn.
-            "bbox" => {
-                let at = self.pos;
-                let options = self.optional_arg()?.map(|(o, _)| o).unwrap_or_default();
-                let body = self.parse_atom()?;
-                let twice =
-                    |what: &str| Error::parse(format!(r"{what} specified twice in \bbox"), at);
-                let (mut padding, mut background, mut border) = (None, None, None);
-                for part in options.split(',').map(str::trim) {
-                    if part.is_empty() {
-                        continue;
-                    }
-                    if bbox_padding(part) {
-                        if padding.is_some() {
-                            return Err(twice("padding"));
-                        }
-                        padding = Some(Length {
-                            em: dimen(part, at)?,
-                            unit: length_unit(part),
-                        });
-                    } else if part.strip_prefix('#').map_or(
-                        part.chars().all(|c| c.is_ascii_alphanumeric()),
-                        |hex| {
-                            matches!(hex.len(), 3 | 6) && hex.chars().all(|c| c.is_ascii_hexdigit())
-                        },
-                    ) {
-                        if background.is_some() {
-                            return Err(twice("background"));
-                        }
-                        background = Some(crate::color::css(part).ok_or_else(|| {
-                            Error::parse(format!("undefined color '{part}'"), at)
-                        })?);
-                    } else if part.split_once(':').is_some_and(|(k, _)| {
-                        !k.is_empty() && k.chars().all(|c| c.is_ascii_alphabetic() || c == '-')
-                    }) {
-                        if border.is_some() {
-                            return Err(twice("style"));
-                        }
-                        border = Some(css_border(part, at)?);
-                    } else {
-                        return Err(Error::parse(
-                            format!(
-                                "\"{part}\" doesn't look like a color, a padding dimension, or a style"
-                            ),
-                            at,
-                        ));
-                    }
-                }
-                let border = border.unwrap_or_default();
-                Ok(Node::Frame {
-                    body: Box::new(body),
-                    padding: padding.unwrap_or_default(),
-                    rule: border.width,
-                    width: None,
-                    align: ColumnAlign::Center,
-                    background,
-                    rule_color: border.color,
-                    rule_style: border.style,
-                })
-            }
+            "bbox" => |p, _, _| {
+                let at = p.pos;
+                let options = p.optional_arg()?.map(|(o, _)| o).unwrap_or_default();
+                let body = p.parse_atom()?;
+                bbox(&options, at, body)
+            },
             // MathJax's \enclose{notations}[attributes]{math}: MathML's
             // menclose. Unknown notations are dropped, as MathJax drops
             // them.
-            "enclose" => {
-                let names = self.parse_raw_arg()?.replace(',', " ");
-                let options = self.optional_arg()?.map(|(o, _)| o).unwrap_or_default();
-                let options = EncloseOptions::read(&options);
-                let body = self.parse_atom()?;
-                let mut notations: Vec<Notation> = Vec::new();
-                for name in names.split_whitespace() {
-                    if let Some(n) = Notation::from_name(name)
-                        && !notations.contains(&n)
-                    {
-                        notations.push(n);
-                    }
-                }
-                // MathJax's removeRedundantNotations: in order, each
-                // notation still there removes those it makes redundant.
-                let mut k = 0;
-                while k < notations.len() {
-                    let removes = notations[k].removes();
-                    let before = notations[..k]
-                        .iter()
-                        .filter(|n| removes.contains(n))
-                        .count();
-                    notations.retain(|n| !removes.contains(n));
-                    k = k + 1 - before;
-                }
-                Ok(options.wrap(Node::Enclose(Box::new(Enclose {
-                    notations,
-                    body,
-                    padding: options.padding,
-                    thickness: options.thickness,
-                    arrowhead: options.arrowhead(),
-                }))))
-            }
-            _ => self.parse_named_more(start, name),
-        }
-    }
-
-    /// [`Parser::parse_named`] for the rest of the commands (kept apart, so
-    /// that the frame of `parse_named`, which each level of nesting pays,
-    /// is smaller).
-    #[inline(never)]
-    fn parse_named_more(&mut self, start: usize, name: &str) -> Result<Node, Error> {
-        match name {
+            "enclose" => |p, _, _| {
+                let (notations, options) = p.enclose_args()?;
+                let body = p.parse_atom()?;
+                Ok(options.enclose(notations, body))
+            },
             // MathJax's cancel package: \cancel[attributes]{math} and
             // \cancelto[attributes]{value}{math}, the attributes being
             // \enclose's.
-            "cancel" | "bcancel" | "xcancel" | "cancelto" => {
-                let options = self.optional_arg()?.map(|(o, _)| o).unwrap_or_default();
+            "cancel" | "bcancel" | "xcancel" | "cancelto" => |p, name, _| {
+                let options = p.optional_arg()?.map(|(o, _)| o).unwrap_or_default();
                 let options = EncloseOptions::read(&options);
                 let to = if name == "cancelto" {
-                    Some(Box::new(self.parse_atom()?))
+                    Some(Box::new(p.parse_atom()?))
                 } else {
                     None
                 };
-                let body = self.parse_atom()?;
+                let body = p.parse_atom()?;
                 let strike = match name {
                     "bcancel" => Strike::Down,
                     "xcancel" => Strike::Cross,
@@ -2797,104 +2507,90 @@ impl Parser {
                     to,
                     thickness: options.thickness,
                 }))
-            }
-            "fbox" | "framebox" | "makebox" => {
+            },
+            "fbox" | "framebox" | "makebox" => |p, name, _| {
                 // \framebox[width][pos]{text}; \fbox has neither option.
-                let at = self.pos;
-                let (width, align) = if name == "fbox" {
-                    (None, ColumnAlign::Center)
+                let at = p.pos;
+                let size = if name == "fbox" {
+                    None
                 } else {
-                    let width = match self.optional_arg()? {
-                        Some((w, at)) if !w.trim().is_empty() => Some(Length {
-                            em: dimen(&w, at)?,
-                            unit: length_unit(&w),
-                        }),
-                        _ => None,
-                    };
-                    let align = match self.optional_arg()?.map(|(p, _)| p) {
-                        Some(p) if p.trim() == "l" => ColumnAlign::Left,
-                        Some(p) if p.trim() == "r" => ColumnAlign::Right,
-                        _ => ColumnAlign::Center,
-                    };
-                    (width, align)
+                    p.box_options()?
                 };
-                let text = self.parse_raw_arg()?;
-                let text = self.text_math(text, Some(at))?;
+                let text = p.parse_raw_arg()?;
+                let text = p.text_math(text, Some(at))?;
                 let (padding, rule) = if name == "makebox" {
                     (0.0, 0.0)
                 } else {
                     (0.3, 0.04)
                 };
-                let (padding, rule) = (Length::absolute(padding), Length::absolute(rule));
-                Ok(Node::Frame {
-                    body: Box::new(Node::Text {
+                Ok(framed(
+                    Node::Text {
                         text,
                         variant: None,
-                    }),
-                    padding,
-                    rule,
-                    width,
-                    align,
-                    background: None,
-                    rule_color: None,
-                    rule_style: LineStyle::Solid,
-                })
-            }
-            "bmod" | "pod" | "pmod" | "mod" => Ok(Node::Row(self.modular(name)?)),
-            "root" => {
+                    },
+                    [Length::absolute(padding), Length::absolute(rule)],
+                    size.unwrap_or((None, ColumnAlign::Center)),
+                    None,
+                    None,
+                ))
+            },
+            "bmod" | "pod" | "pmod" | "mod" => |p, name, _| Ok(Node::Row(p.modular(name)?)),
+            "root" => |p, name, _| {
                 // Plain TeX's `\root n \of x`.
-                let at = self.pos;
-                let degree = self.until_command("of", name, at)?;
-                let degree = self.parse_degree(&degree, at)?;
-                let radicand = Box::new(self.parse_atom()?);
+                let at = p.pos;
+                let degree = p.until_command("of", name, at)?;
+                let degree = p.parse_degree(&degree, at)?;
+                let radicand = Box::new(p.parse_atom()?);
                 Ok(Node::Root {
                     degree: Box::new(degree),
                     radicand,
                 })
-            }
-            "uproot" | "leftroot" => Err(Error::parse(
-                format!(r"\{name} can appear only within a root"),
-                start,
-            )),
-            "TeX" | "LaTeX" => {
+            },
+            "uproot" | "leftroot" => |_, name, start| {
+                Err(Error::parse(
+                    format!(r"\{name} can appear only within a root"),
+                    start,
+                ))
+            },
+            "TeX" | "LaTeX" => |p, name, start| {
                 let src = if name == "TeX" {
                     r"\mathrm{T\kern-.14em\lower.5ex{E}\kern-.115em X}"
                 } else {
                     r"\mathrm{L\kern-.325em\raise.21em{\scriptstyle{A}}\kern-.17em T\kern-.14em\lower.5ex{E}\kern-.115em X}"
                 };
-                Ok(Node::Row(self.parse_source(src, start)?))
-            }
-            "skew" => {
+                Ok(Node::Row(p.parse_source(src, start)?))
+            },
+            "skew" => |p, _, _| {
                 // Plain TeX: {{#2{#3\mkern#1mu}\mkern-#1mu}{}}.
-                let at = self.pos;
-                let amount = self.parse_text_arg()?;
+                let at = p.pos;
+                let amount = p.parse_text_arg()?;
                 let amount: f32 = amount
                     .trim()
                     .parse()
                     .map_err(|_| Error::parse(r"\skew takes a number", at))?;
-                let accent = self.parse_raw_arg()?;
-                let body = self.parse_raw_arg()?;
+                let accent = p.parse_raw_arg()?;
+                let body = p.parse_raw_arg()?;
                 let src =
                     format!(r"{{{{{accent}{{{body}\mkern{amount}mu}}\mkern-{amount}mu}}{{}}}}");
-                Ok(Node::Row(self.parse_source(&src, at)?))
-            }
-            "pmb" => {
+                Ok(Node::Row(p.parse_source(&src, at)?))
+            },
+            "pmb" => |p, _, _| {
                 // Poor man's bold: the argument overprinted, slightly offset.
-                let at = self.pos;
-                let body = self.parse_raw_arg()?;
+                let at = p.pos;
+                let body = p.parse_raw_arg()?;
                 let src = format!(r"\rlap{{{body}}}\kern.025em{{{body}}}");
-                Ok(Node::Row(self.parse_source(&src, at)?))
-            }
-            "rule" => {
-                let raise = match self.optional_arg()? {
+                Ok(Node::Row(p.parse_source(&src, at)?))
+            },
+            "rule" => |p, _, _| {
+                let raise = match p.optional_arg()? {
                     Some((r, at)) => Length {
                         em: dimen(&r, at)?,
                         unit: length_unit(&r),
                     },
                     None => Length::default(),
                 };
-                let width = self.read_length()?;
-                let height = self.read_length()?;
+                let width = p.read_length()?;
+                let height = p.read_length()?;
                 Ok(Node::Rule {
                     width,
                     height,
@@ -2902,49 +2598,55 @@ impl Parser {
                     raise,
                     visible: true,
                 })
-            }
-            "Rule" | "Space" => Ok(Node::Rule {
-                width: self.read_length()?,
-                height: self.read_length()?,
-                depth: self.read_length()?,
-                raise: Length::default(),
-                visible: name == "Rule",
-            }),
-            "hspace" => {
-                if self.peek() == Some('*') {
-                    self.bump();
+            },
+            "Rule" | "Space" => |p, name, _| {
+                Ok(Node::Rule {
+                    width: p.read_length()?,
+                    height: p.read_length()?,
+                    depth: p.read_length()?,
+                    raise: Length::default(),
+                    visible: name == "Rule",
+                })
+            },
+            "hspace" => |p, _, _| {
+                if p.peek() == Some('*') {
+                    p.bump();
                 }
-                Ok(Node::Kern(self.read_length()?))
+                Ok(Node::Kern(p.read_length()?))
+            },
+            "hskip" | "kern" | "mskip" | "mkern" | "mspace" => {
+                |p, _, _| Ok(Node::Kern(p.read_length()?))
             }
-            "hskip" | "kern" | "mskip" | "mkern" | "mspace" => Ok(Node::Kern(self.read_length()?)),
-            "raise" | "lower" => {
-                let d = self.read_length()?;
+            "raise" | "lower" => |p, name, _| {
+                let d = p.read_length()?;
                 Ok(Node::Shift {
                     dx: Length::default(),
                     dy: if name == "raise" { d } else { -d },
-                    body: Box::new(self.parse_atom()?),
+                    body: Box::new(p.parse_atom()?),
                 })
-            }
-            "llap" | "rlap" => Ok(Node::Lap {
-                side: if name == "llap" {
-                    LapSide::Left
-                } else {
-                    LapSide::Right
-                },
-                body: Box::new(self.parse_atom()?),
-            }),
+            },
+            "llap" | "rlap" => |p, name, _| {
+                Ok(Node::Lap {
+                    side: if name == "llap" {
+                        LapSide::Left
+                    } else {
+                        LapSide::Right
+                    },
+                    body: Box::new(p.parse_atom()?),
+                })
+            },
             "matrix" | "pmatrix" | "cases" | "eqalign" | "displaylines" | "eqalignno"
-            | "leqalignno" => self.plain_alignment(name, start),
-            "mathchoice" => {
-                let d = self.parse_atom()?;
-                let t = self.parse_atom()?;
-                let s = self.parse_atom()?;
-                let ss = self.parse_atom()?;
+            | "leqalignno" => |p, name, start| p.plain_alignment(name, start),
+            "mathchoice" => |p, _, _| {
+                let d = p.parse_atom()?;
+                let t = p.parse_atom()?;
+                let s = p.parse_atom()?;
+                let ss = p.parse_atom()?;
                 Ok(Node::Choice(Box::new([d, t, s, ss])))
-            }
-            "overset" | "underset" | "stackrel" => {
-                let script = Box::new(self.parse_atom()?);
-                let base = self.parse_atom()?;
+            },
+            "overset" | "underset" | "stackrel" => |p, name, _| {
+                let script = Box::new(p.parse_atom()?);
+                let base = p.parse_atom()?;
                 // amsmath gives \overset the class of what its base contains
                 // (\binrel@), so `\overset{def}{=}` is a relation;
                 // \stackrel is always one.
@@ -2968,10 +2670,10 @@ impl Parser {
                     under,
                     class,
                 })
-            }
-            "dfrac" | "tfrac" | "binom" | "dbinom" | "tbinom" => {
-                let num = self.parse_atom()?;
-                let den = self.parse_atom()?;
+            },
+            "dfrac" | "tfrac" | "binom" | "dbinom" | "tbinom" => |p, name, _| {
+                let num = p.parse_atom()?;
+                let den = p.parse_atom()?;
                 let style = match name {
                     "dfrac" | "dbinom" => Some(Style::Display),
                     "tfrac" | "tbinom" => Some(Style::Text),
@@ -2990,28 +2692,28 @@ impl Parser {
                     size: None,
                     color: None,
                 })))
-            }
-            "genfrac" => self.parse_genfrac(),
+            },
+            "genfrac" => |p, _, _| p.parse_genfrac(),
             // Line-break control (TeXbook chapter 14; MathJax 4's set).
-            "allowbreak" => Ok(Node::Penalty(0)),
-            "nobreak" => Ok(Node::Penalty(NO_BREAK)),
-            "break" | "newline" => Ok(Node::Penalty(FORCE_BREAK)),
-            "goodbreak" => Ok(Node::Penalty(-500)),
-            "badbreak" => Ok(Node::Penalty(500)),
-            "penalty" => {
+            "allowbreak" => |_, _, _| Ok(Node::Penalty(0)),
+            "nobreak" => |_, _, _| Ok(Node::Penalty(NO_BREAK)),
+            "break" | "newline" => |_, _, _| Ok(Node::Penalty(FORCE_BREAK)),
+            "goodbreak" => |_, _, _| Ok(Node::Penalty(-500)),
+            "badbreak" => |_, _, _| Ok(Node::Penalty(500)),
+            "penalty" => |p, _, _| {
                 // TeX syntax `\penalty-500`, also accepted as `\penalty{-500}`.
-                self.skip_ws();
-                let at = self.pos;
-                let text = if self.peek() == Some('{') {
-                    self.parse_text_arg()?
+                p.skip_ws();
+                let at = p.pos;
+                let text = if p.peek() == Some('{') {
+                    p.parse_text_arg()?
                 } else {
-                    let rest = self.rest();
+                    let rest = p.rest();
                     let len = rest
                         .char_indices()
                         .find(|&(i, c)| !(c.is_ascii_digit() || (i == 0 && (c == '-' || c == '+'))))
                         .map_or(rest.len(), |(i, _)| i);
                     let text = rest[..len].to_string();
-                    self.pos += len;
+                    p.pos += len;
                     text
                 };
                 let value: i32 = text
@@ -3019,37 +2721,43 @@ impl Parser {
                     .parse()
                     .map_err(|_| Error::parse(format!("invalid penalty '{text}'"), at))?;
                 Ok(Node::Penalty(value.clamp(FORCE_BREAK, NO_BREAK)))
-            }
-            "phantom" | "hphantom" | "vphantom" => Ok(Node::Phantom {
-                body: Box::new(self.parse_atom()?),
-                h: name != "vphantom",
-                v: name != "hphantom",
-            }),
+            },
+            "phantom" | "hphantom" | "vphantom" => |p, name, _| {
+                Ok(Node::Phantom {
+                    body: Box::new(p.parse_atom()?),
+                    h: name != "vphantom",
+                    v: name != "hphantom",
+                })
+            },
             // \vphantom{(}: as tall and deep as a parenthesis.
-            "mathstrut" => Ok(Node::Phantom {
-                body: Box::new(Node::Symbol {
-                    ch: '(',
-                    class: AtomClass::Open,
-                }),
-                h: false,
-                v: true,
-            }),
+            "mathstrut" => |_, _, _| {
+                Ok(Node::Phantom {
+                    body: Box::new(Node::Symbol {
+                        ch: '(',
+                        class: AtomClass::Open,
+                    }),
+                    h: false,
+                    v: true,
+                })
+            },
             // LaTeX: 70% / 30% of \baselineskip (12pt for a 10pt font).
-            "strut" => Ok(Node::Strut {
-                height: 0.84,
-                depth: 0.36,
-            }),
-            "smash" => {
-                let before = self.pos;
-                self.skip_ws();
-                let (top, bottom) = if self.peek() == Some('[') {
-                    self.bump();
-                    let at = self.pos;
-                    let Some(len) = self.src[at..].find(']') else {
+            "strut" => |_, _, _| {
+                Ok(Node::Strut {
+                    height: 0.84,
+                    depth: 0.36,
+                })
+            },
+            "smash" => |p, _, _| {
+                let before = p.pos;
+                p.skip_ws();
+                let (top, bottom) = if p.peek() == Some('[') {
+                    p.bump();
+                    let at = p.pos;
+                    let Some(len) = p.src[at..].find(']') else {
                         return Err(Error::parse("unclosed '[': expected ']'", at));
                     };
-                    let which = self.src[at..at + len].trim();
-                    self.pos = at + len + 1;
+                    let which = p.src[at..at + len].trim();
+                    p.pos = at + len + 1;
                     match which {
                         "t" => (true, false),
                         "b" => (false, true),
@@ -3062,29 +2770,31 @@ impl Parser {
                         }
                     }
                 } else {
-                    self.pos = before;
+                    p.pos = before;
                     (true, true)
                 };
                 Ok(Node::Smash {
-                    body: Box::new(self.parse_atom()?),
+                    body: Box::new(p.parse_atom()?),
                     top,
                     bottom,
                 })
-            }
-            "begin" => self.parse_environment(),
-            "left" => {
-                let open = self.parse_delimiter()?;
-                let body = self.parse_row(End::Right)?;
-                self.eat_command("right");
-                let close = self.parse_delimiter()?;
+            },
+            "begin" => |p, _, _| p.parse_environment(),
+            "left" => |p, _, _| {
+                let open = p.parse_delimiter()?;
+                let body = p.parse_row(End::Right)?;
+                p.eat_command("right");
+                let close = p.parse_delimiter()?;
                 Ok(Node::Delimited { open, body, close })
-            }
-            "mathop" => Ok(Node::Operator {
-                op: Operator::Body(Box::new(self.parse_atom()?)),
-                limits: Limits::Display,
-            }),
+            },
+            "mathop" => |p, _, _| {
+                Ok(Node::Operator {
+                    op: Operator::Body(Box::new(p.parse_atom()?)),
+                    limits: Limits::Display,
+                })
+            },
             "mathord" | "mathbin" | "mathrel" | "mathopen" | "mathclose" | "mathpunct"
-            | "mathinner" => {
+            | "mathinner" => |p, name, _| {
                 let class = match name {
                     "mathord" => AtomClass::Ord,
                     "mathbin" => AtomClass::Bin,
@@ -3096,13 +2806,13 @@ impl Parser {
                 };
                 Ok(Node::Atom {
                     class,
-                    body: Box::new(self.parse_atom()?),
+                    body: Box::new(p.parse_atom()?),
                 })
-            }
-            "not" => {
+            },
+            "not" => |p, _, _| {
                 // A relation with a negated form (`\not=` is ≠); otherwise
                 // TeX's zero-width slash over the next atom.
-                let next = self.parse_atom()?;
+                let next = p.parse_atom()?;
                 if let Node::Symbol { ch, class } = next {
                     if let Some(negated) = symbols::negated(ch) {
                         return Ok(Node::Symbol { ch: negated, class });
@@ -3122,10 +2832,10 @@ impl Parser {
                         },
                     ])),
                 })
-            }
-            "dots" => {
+            },
+            "dots" => |p, _, _| {
                 // amsmath: centered before a binary operator or relation.
-                let ch = match self.next_class() {
+                let ch = match p.next_class() {
                     Some(AtomClass::Bin | AtomClass::Rel) => '\u{22EF}',
                     _ => '\u{2026}',
                 };
@@ -3133,91 +2843,35 @@ impl Parser {
                     ch,
                     class: AtomClass::Inner,
                 })
-            }
+            },
             // In a list these are expanded by `parse_row_items`; as an
             // argument they are a relation atom.
-            "iff" | "implies" | "impliedby" => Ok(Node::Atom {
-                class: AtomClass::Rel,
-                body: Box::new(Node::Row(implication(name).unwrap_or_default())),
-            }),
-            "ref" | "eqref" => {
-                let label = self.parse_text_arg()?;
+            "iff" | "implies" | "impliedby" => |_, name, _| {
+                Ok(Node::Atom {
+                    class: AtomClass::Rel,
+                    body: Box::new(Node::Row(implication(name).unwrap_or_default())),
+                })
+            },
+            "ref" | "eqref" => |p, name, _| {
+                let label = p.parse_text_arg()?;
                 let eq =
-                    (name == "eqref").then(|| Box::new(self.operators.borrow().current_tag_form()));
+                    (name == "eqref").then(|| Box::new(p.operators.borrow().current_tag_form()));
                 Ok(Node::Ref { label, eq })
-            }
-            "operatorname" => {
-                let limits = if self.peek() == Some('*') {
-                    self.bump();
+            },
+            "operatorname" => |p, _, _| {
+                let limits = if p.peek() == Some('*') {
+                    p.bump();
                     Limits::Display
                 } else {
                     Limits::Never
                 };
-                let name = self.parse_text_arg()?;
+                let name = p.parse_text_arg()?;
                 Ok(Node::Operator {
                     op: Operator::Name(name),
                     limits,
                 })
-            }
-            _ => {
-                if let Some((height, class)) = big_delimiter(name) {
-                    let delim = self.parse_delimiter()?;
-                    Ok(Node::SizedDelimiter {
-                        delim,
-                        height,
-                        class,
-                    })
-                } else if let Some((ch, limits)) = symbols::large_operator(name) {
-                    Ok(Node::Operator {
-                        op: Operator::Large(ch),
-                        limits,
-                    })
-                } else if let Some((text, limits)) = symbols::operator_name(name) {
-                    Ok(Node::Operator {
-                        op: Operator::Name(text.to_string()),
-                        limits,
-                    })
-                } else if let Some((accent, stretchy)) = symbols::accent_command(name) {
-                    Ok(Node::Accent {
-                        accent,
-                        body: Box::new(self.parse_atom()?),
-                        stretchy,
-                    })
-                } else if let Some(length) = symbols::space_command(name) {
-                    Ok(space_node(length))
-                } else if let Some((ch, class, kind)) = symbols::symbol_command(name) {
-                    let ch = symbols::styled(ch, kind, self.font, self.bold);
-                    if class == AtomClass::Op {
-                        // An operator that is not large (`\smallint`): an Op
-                        // atom, so it takes `\limits` (TeX's default is
-                        // \displaylimits), but it keeps its size.
-                        return Ok(Node::Operator {
-                            op: Operator::Small(ch),
-                            limits: Limits::Display,
-                        });
-                    }
-                    Ok(Node::Symbol { ch, class })
-                } else if let Some(font) = math_font(name) {
-                    // `\mathbf{...}`: the argument in that font.
-                    let outer = self.font;
-                    self.font = font;
-                    let arg = self.parse_atom();
-                    self.font = outer;
-                    arg
-                } else if name == "boldsymbol" {
-                    let outer = self.bold;
-                    self.bold = true;
-                    let arg = self.parse_atom();
-                    self.bold = outer;
-                    arg
-                } else if let Some(variant) = text_command(name) {
-                    let text = self.parse_raw_arg()?;
-                    let text = self.text_math(text, None)?;
-                    Ok(Node::Text { text, variant })
-                } else {
-                    Err(Error::parse(format!("unknown command '\\{name}'"), start))
-                }
-            }
+            },
+            _ => table_command(name),
         }
     }
 
@@ -3239,7 +2893,27 @@ impl Parser {
     }
 
     /// Parses `\begin{name} ... \end{name}` after `\begin`.
+    ///
+    /// In three parts, so that only this one's frame is on the stack while
+    /// the cells (which may nest environments) are parsed: the arguments,
+    /// the rows, then the environment made of them.
     fn parse_environment(&mut self) -> Result<Node, Error> {
+        let mut env = self.begin_environment()?;
+        let rows = self.parse_rows(
+            RowsEnd::Env(&env.name),
+            env.per_row_tags,
+            env.kind == Some(EquationKind::Multline) || env.name == "multlined",
+            &env.modes,
+            env.colortbl,
+        );
+        self.untaggable = env.outer_untaggable.take();
+        self.end_environment(env, rows)
+    }
+
+    /// Reads an environment's name and arguments after `\begin`, and
+    /// enters it.
+    #[inline(never)]
+    fn begin_environment(&mut self) -> Result<Box<Environment>, Error> {
         let name_at = self.pos;
         let name = self.parse_text_arg()?;
         let base = name.strip_suffix('*').unwrap_or(&name);
@@ -3350,15 +3024,52 @@ impl Parser {
                     | "math"
                     | "multlined"
             );
-        let rows = self.parse_rows(
-            RowsEnd::Env(&name),
+        Ok(Box::new(Environment {
+            name,
+            name_at,
+            display,
+            position,
+            preamble,
+            mult_position,
+            mult_width,
+            mt_align,
+            modes,
+            indent,
+            pairs,
+            kind,
             per_row_tags,
-            kind == Some(EquationKind::Multline) || name == "multlined",
-            &modes,
+            outer_untaggable,
             colortbl,
-        );
-        self.untaggable = outer_untaggable;
-        let rows = rows?;
+        }))
+    }
+
+    /// The environment `env` made of its `rows`.
+    #[inline(never)]
+    #[allow(
+        clippy::boxed_local,
+        reason = "boxed to keep it out of the caller's frame"
+    )]
+    fn end_environment(
+        &mut self,
+        env: Box<Environment>,
+        rows: Result<Rows, Error>,
+    ) -> Result<Node, Error> {
+        let mut rows = rows?;
+        let Environment {
+            name,
+            name_at,
+            display,
+            position,
+            preamble,
+            mult_position,
+            mult_width,
+            mt_align,
+            indent,
+            pairs,
+            kind,
+            ..
+        } = *env;
+        let base = name.strip_suffix('*').unwrap_or(&name);
         if let Some(n) = pairs {
             check_pairs(&rows, n, &name, name_at)?;
         }
@@ -3375,15 +3086,15 @@ impl Parser {
                 _ => PairSpacing::Natural,
             };
             let body = match base {
-                "alignat" => Some(aligned(grid(&rows), 0.0)),
-                "eqnarray" => Some(eqnarray(grid(&rows))),
-                _ if kind == EquationKind::Align => Some(aligned(grid(&rows), MIN_ALIGN_SEP)),
+                "alignat" => Some(aligned(grid(&mut rows), 0.0)),
+                "eqnarray" => Some(eqnarray(grid(&mut rows))),
+                _ if kind == EquationKind::Align => Some(aligned(grid(&mut rows), MIN_ALIGN_SEP)),
                 _ => None,
             };
             return self.equations(kind, numbered, rows, body, spacing, false, name_at);
         }
 
-        let base = grid(&rows);
+        let mut base = grid(&mut rows);
         let matrix = |base: Array| Array {
             column_gaps: vec![1.0],
             ..base
@@ -3464,7 +3175,7 @@ impl Parser {
             // from the left, the others centered unless shoved; at least
             // `[width]` wide.
             "multlined" => {
-                let lines = one_column(rows.cells.clone(), "multlined", name_at)?;
+                let lines = one_column(std::mem::take(&mut base.rows), "multlined", name_at)?;
                 let n = lines.len();
                 let gap = || Node::Kern(Length::absolute(1.0));
                 let mut row_aligns = Vec::with_capacity(n);
@@ -3612,7 +3323,7 @@ impl Parser {
             "indentalign" => {
                 // Lines split by `\\` are forced line breaks.
                 let mut items = Vec::new();
-                for (i, line) in one_column(rows.cells, "indentalign", name_at)?
+                for (i, line) in one_column(base.rows, "indentalign", name_at)?
                     .into_iter()
                     .enumerate()
                 {
@@ -3635,7 +3346,7 @@ impl Parser {
             "math" => {
                 // LaTeX's in-line math environment: its body in text style.
                 let mut items = vec![Node::StyleSwitch(Style::Text)];
-                for (i, line) in one_column(rows.cells, "math", name_at)?
+                for (i, line) in one_column(base.rows, "math", name_at)?
                     .into_iter()
                     .enumerate()
                 {
@@ -3767,146 +3478,207 @@ impl Parser {
         modes: &[CellMode],
         colortbl: bool,
     ) -> Result<Rows, Error> {
+        // A nested grid (in a shoved line) has rows of its own.
+        let outer = self.enter_rows(colortbl);
+        let mut out = Box::<Rows>::default();
+        // The grid is a level of nesting, and its cells one below it.
+        self.depth += 1;
+        let result = self.parse_rows_into(&mut out, end, per_row_tags, multline, modes);
+        self.depth -= 1;
+        self.leave_rows(outer, out, result)
+    }
+
+    /// Starts the rows of a grid, with colortbl's commands if `colortbl`:
+    /// the state of the grid around it.
+    #[inline(never)]
+    fn enter_rows(&mut self, colortbl: bool) -> Box<OuterRows> {
+        Box::new(OuterRows {
+            multline_nest: self.multline_nest.take(),
+            shove: self.shove.take(),
+            table: std::mem::replace(&mut self.table, colortbl.then(TableColors::default)),
+        })
+    }
+
+    /// Ends the rows `out` of a grid parsed with `result`, back in the grid
+    /// `outer` around it.
+    #[inline(never)]
+    #[allow(
+        clippy::boxed_local,
+        reason = "boxed to keep them out of the caller's frame"
+    )]
+    fn leave_rows(
+        &mut self,
+        outer: Box<OuterRows>,
+        out: Box<Rows>,
+        result: Result<bool, Error>,
+    ) -> Result<Rows, Error> {
+        let OuterRows {
+            multline_nest,
+            shove,
+            table,
+        } = *outer;
+        self.multline_nest = multline_nest;
+        self.shove = shove;
+        self.table = table;
+        let last_blank = result?;
+        Ok(finish_rows(*out, last_blank))
+    }
+
+    /// Parses rows into `out`, as [`Parser::parse_rows`] does; whether the
+    /// last row is a single cell with nothing in its source (after a final
+    /// `\\`, which starts no row: TeX's \crcr).
+    ///
+    /// This and [`Parser::parse_cell`] are on the stack while a cell is
+    /// parsed, at each level of nesting: what is done between cells is
+    /// done in other functions.
+    fn parse_rows_into(
+        &mut self,
+        out: &mut Rows,
+        end: RowsEnd,
+        per_row_tags: bool,
+        multline: bool,
+        modes: &[CellMode],
+    ) -> Result<bool, Error> {
         let cell_end = match end {
             RowsEnd::Env(_) => End::Cell,
             RowsEnd::Brace => End::BraceCell,
         };
-        // A nested grid (in a shoved line) has rows of its own.
-        let outer = self.multline_nest.take();
-        let outer_shove = self.shove.take();
-        let outer_table = std::mem::replace(&mut self.table, colortbl.then(TableColors::default));
-        let mut out = Rows::default();
-        // Whether the last row is a single cell with nothing in its source:
-        // after a final `\\`, which starts no row (TeX's \crcr).
-        let mut last_blank = false;
-        let result = loop {
+        let mut last_blank;
+        loop {
             out.hlines.push(self.parse_hlines());
             self.shove = None;
             let mut row = Vec::new();
             let mut backgrounds = Vec::new();
             let last = loop {
-                self.skip_ws();
-                let cell_start = self.pos;
-                if let Some(t) = self.table.as_mut() {
-                    t.at = (out.cells.len(), row.len());
-                    t.cell_start = cell_start;
+                let cell_start = self.start_cell(out.cells.len(), row.len())?;
+                let mode = modes.get(row.len()).unwrap_or(&CellMode::Math);
+                let cell = self.parse_cell(mode, cell_end, multline)?;
+                last_blank = row.is_empty() && self.src[cell_start..self.pos].trim().is_empty();
+                backgrounds.push(self.cell_background(row.len()));
+                row.push(cell);
+                if let Some(last) = self.end_cell(end, out)? {
+                    break last;
                 }
-                if let Err(e) = self.break_align(out.cells.len(), row.len()) {
-                    break Err(e);
-                }
-                let cell = match modes.get(row.len()).unwrap_or(&CellMode::Math) {
-                    CellMode::Math => {
-                        self.multline_nest = multline.then_some(self.nest + 1);
-                        let items = self.parse_row(cell_end);
-                        self.multline_nest = None;
-                        items.map(Node::Row)
-                    }
-                    CellMode::Text {
-                        pre,
-                        post,
-                        paragraph,
-                    } => self.parse_text_cell(cell_end, pre, post, *paragraph),
-                    CellMode::Wrapped { pre, post } => self
-                        .raw_cell(cell_end)
-                        .and_then(|(raw, at)| {
-                            self.parse_cell_source(&join_source(&join_source(pre, &raw), post), at)
-                        })
-                        .map(Node::Row),
-                };
-                match cell {
-                    Ok(cell) => {
-                        last_blank =
-                            row.is_empty() && self.src[cell_start..self.pos].trim().is_empty();
-                        // colortbl: the cell's color, else the row's, else
-                        // the column's.
-                        backgrounds.push(self.table.as_mut().and_then(|t| {
-                            t.cell
-                                .take()
-                                .or(t.row)
-                                .or(t.columns.get(row.len()).copied().flatten())
-                        }));
-                        row.push(cell);
-                    }
-                    Err(e) => break Err(e),
-                }
-                if self.peek() == Some('&') {
-                    self.bump();
-                    continue;
-                }
-                if self.eat_command("\\") {
-                    match self.parse_optional_dimen() {
-                        Ok((gap, absolute)) => {
-                            out.extra_gaps.push(gap);
-                            out.absolute_gaps.push(absolute);
-                        }
-                        Err(e) => break Err(e),
-                    }
-                    break Ok(false);
-                }
-                if self.eat_command("cr") {
-                    out.extra_gaps.push(0.0);
-                    out.absolute_gaps.push(false);
-                    break Ok(false);
-                }
-                break match end {
-                    RowsEnd::Env(name) => {
-                        let at = self.pos;
-                        self.eat_command("end");
-                        match self.parse_text_arg() {
-                            Ok(end_name) if end_name == name => Ok(true),
-                            Ok(end_name) => Err(Error::parse(
-                                format!(r"\begin{{{name}}} ended by \end{{{end_name}}}"),
-                                at,
-                            )),
-                            Err(e) => Err(e),
-                        }
-                    }
-                    RowsEnd::Brace => {
-                        self.bump();
-                        Ok(true)
-                    }
-                };
             };
-            let last = match last {
-                Ok(last) => last,
-                Err(e) => break Err(e),
-            };
-            out.cells.push(row);
-            out.backgrounds.push(backgrounds);
-            if let Some(t) = self.table.as_mut() {
-                t.row = None;
-            }
-            out.shoves.push(self.shove.take());
-            if per_row_tags {
-                out.tags.push(std::mem::take(&mut self.tag));
-                // The tag form in effect as the row ends is its own.
-                out.tag_forms
-                    .push(self.operators.borrow().current_tag_form());
-            }
+            self.end_row(out, row, backgrounds, per_row_tags);
             if last {
-                break Ok(());
+                return Ok(last_blank);
             }
-        };
-        self.multline_nest = outer;
-        self.shove = outer_shove;
-        self.table = outer_table;
-        result?;
-        // A trailing `\\` does not start a new row; rules after it go below
-        // the last row.
-        if out.cells.len() > 1
-            && last_blank
-            && out.cells.last().is_some_and(|row| row.len() == 1)
-            && out.tags.last().is_none_or(|t| *t == TagSpec::default())
-            && out.shoves.last() == Some(&None)
-        {
-            out.cells.pop();
-            out.tags.pop();
-            out.shoves.pop();
-            out.backgrounds.pop();
         }
-        out.extra_gaps.resize(out.cells.len(), 0.0);
-        out.absolute_gaps.resize(out.cells.len(), false);
-        Ok(out)
+    }
+
+    /// Adds the `row` just parsed, its cells' `backgrounds`, its shove and
+    /// (if `per_row_tags`) its tag to `out`.
+    #[inline(never)]
+    fn end_row(
+        &mut self,
+        out: &mut Rows,
+        row: Vec<Node>,
+        backgrounds: Vec<Option<Color>>,
+        per_row_tags: bool,
+    ) {
+        out.cells.push(row);
+        out.backgrounds.push(backgrounds);
+        if let Some(t) = self.table.as_mut() {
+            t.row = None;
+        }
+        out.shoves.push(self.shove.take());
+        if per_row_tags {
+            out.tags.push(std::mem::take(&mut self.tag));
+            // The tag form in effect as the row ends is its own.
+            out.tag_forms
+                .push(self.operators.borrow().current_tag_form());
+        }
+    }
+
+    /// Starts the cell in `column` of `row`: where its source starts.
+    #[inline(never)]
+    fn start_cell(&mut self, row: usize, column: usize) -> Result<usize, Error> {
+        self.skip_ws();
+        let cell_start = self.pos;
+        if let Some(t) = self.table.as_mut() {
+            t.at = (row, column);
+            t.cell_start = cell_start;
+        }
+        self.break_align(row, column)?;
+        Ok(cell_start)
+    }
+
+    /// Parses a cell in `mode`, up to `end`; `multline` if its row is a
+    /// line of `multline` or `multlined`.
+    fn parse_cell(&mut self, mode: &CellMode, end: End, multline: bool) -> Result<Node, Error> {
+        match mode {
+            CellMode::Math => {
+                self.multline_nest = multline.then_some(self.nest + 1);
+                let items = self.parse_row(end);
+                self.multline_nest = None;
+                items.map(Node::Row)
+            }
+            CellMode::Text {
+                pre,
+                post,
+                paragraph,
+            } => self.parse_text_cell(end, pre, post, *paragraph),
+            CellMode::Wrapped { pre, post } => self.parse_wrapped_cell(end, pre, post),
+        }
+    }
+
+    /// Parses a cell with source around it (`>{...}`, `<{...}`), up to `end`.
+    #[inline(never)]
+    fn parse_wrapped_cell(&mut self, end: End, pre: &str, post: &str) -> Result<Node, Error> {
+        let (raw, at) = self.raw_cell(end)?;
+        self.parse_cell_source(&join_source(&join_source(pre, &raw), post), at)
+            .map(Node::Row)
+    }
+
+    /// colortbl: the background of the cell just parsed, in `column`: the
+    /// cell's color, else the row's, else the column's.
+    #[inline(never)]
+    fn cell_background(&mut self, column: usize) -> Option<Color> {
+        self.table.as_mut().and_then(|t| {
+            t.cell
+                .take()
+                .or(t.row)
+                .or(t.columns.get(column).copied().flatten())
+        })
+    }
+
+    /// Reads what ends a cell: `None` after a `&`, else whether the rows
+    /// end there (and not at a `\\` or `\cr`, whose gaps go to `out`).
+    #[inline(never)]
+    fn end_cell(&mut self, end: RowsEnd, out: &mut Rows) -> Result<Option<bool>, Error> {
+        if self.peek() == Some('&') {
+            self.bump();
+            return Ok(None);
+        }
+        if self.eat_command("\\") {
+            let (gap, absolute) = self.parse_optional_dimen()?;
+            out.extra_gaps.push(gap);
+            out.absolute_gaps.push(absolute);
+            return Ok(Some(false));
+        }
+        if self.eat_command("cr") {
+            out.extra_gaps.push(0.0);
+            out.absolute_gaps.push(false);
+            return Ok(Some(false));
+        }
+        match end {
+            RowsEnd::Env(name) => {
+                let at = self.pos;
+                self.eat_command("end");
+                let end_name = self.parse_text_arg()?;
+                if end_name != name {
+                    return Err(Error::parse(
+                        format!(r"\begin{{{name}}} ended by \end{{{end_name}}}"),
+                        at,
+                    ));
+                }
+            }
+            RowsEnd::Brace => {
+                self.bump();
+            }
+        }
+        Ok(Some(true))
     }
 
     /// Parses the `\hline`s and `\hdashline`s at the start of a row.
@@ -4118,22 +3890,48 @@ impl Parser {
     /// Plain TeX's alignment macros (The TeXbook, appendix B).
     fn plain_alignment(&mut self, name: &str, start: usize) -> Result<Node, Error> {
         let outer_untaggable = self.untaggable.take();
-        let numbering = matches!(name, "eqalignno" | "leqalignno");
-        let rows = if numbering {
-            self.begin_display(&format!(r"\{name}"), start, outer_untaggable.is_some())
-                .and_then(|()| self.plain_rows(false, &text_column(2), false))
-        } else {
-            self.untaggable = Some(format!(r"\{name}"));
-            let modes = if name == "cases" {
-                text_column(1)
-            } else {
-                Vec::new()
-            };
-            // MathJax's \matrix and \cases are its array items.
-            let colortbl = matches!(name, "matrix" | "pmatrix" | "cases");
-            self.plain_rows(false, &modes, colortbl)
+        let rows = match self.begin_plain_alignment(name, start, outer_untaggable.is_some()) {
+            Ok((modes, colortbl)) => self.plain_rows(false, &modes, colortbl),
+            Err(e) => Err(e),
         };
         self.untaggable = outer_untaggable;
+        self.end_plain_alignment(name, start, rows)
+    }
+
+    /// Enters the plain TeX alignment `\name` at `start` (`in_untaggable`
+    /// if in an environment that takes no tags): how its columns' cells
+    /// are read, and whether colortbl's commands apply in it.
+    #[inline(never)]
+    fn begin_plain_alignment(
+        &mut self,
+        name: &str,
+        start: usize,
+        in_untaggable: bool,
+    ) -> Result<(Vec<CellMode>, bool), Error> {
+        if matches!(name, "eqalignno" | "leqalignno") {
+            self.begin_display(&format!(r"\{name}"), start, in_untaggable)?;
+            return Ok((text_column(2), false));
+        }
+        self.untaggable = Some(format!(r"\{name}"));
+        let modes = if name == "cases" {
+            text_column(1)
+        } else {
+            Vec::new()
+        };
+        // MathJax's \matrix and \cases are its array items.
+        Ok((modes, matches!(name, "matrix" | "pmatrix" | "cases")))
+    }
+
+    /// The plain TeX alignment `\name` made of its `rows` (kept apart from
+    /// [`Parser::plain_alignment`], whose frame is on the stack while the
+    /// cells are parsed).
+    #[inline(never)]
+    fn end_plain_alignment(
+        &mut self,
+        name: &str,
+        start: usize,
+        rows: Result<Rows, Error>,
+    ) -> Result<Node, Error> {
         let mut rows = rows?;
         let thin = || Node::Space(3.0 / 18.0);
         match name {
@@ -4147,7 +3945,7 @@ impl Parser {
                     strut: (0.0, 0.0),
                     interline: Interline::NORMAL,
                     mathstrut: true,
-                    ..grid(&rows)
+                    ..grid(&mut rows)
                 };
                 let matrix = Node::Row(vec![
                     Node::Row(Vec::new()),
@@ -4165,14 +3963,14 @@ impl Parser {
                 // \left\{\,\vcenter{\normalbaselines \ialign{$#\hfil$&
                 // \quad#\hfil\crcr #1\crcr}}\right. -- the second column
                 // in text mode.
+                check_columns(&rows, 2, name, start)?;
                 let array = Array {
                     columns: vec![ColumnAlign::Left; 2],
                     column_gaps: vec![1.0],
                     strut: (0.0, 0.0),
                     interline: Interline::NORMAL,
-                    ..grid(&rows)
+                    ..grid(&mut rows)
                 };
-                check_columns(&rows, 2, name, start)?;
                 Ok(Node::Delimited {
                     open: Some('{'),
                     body: vec![thin(), Node::Array(Box::new(array))],
@@ -4186,7 +3984,7 @@ impl Parser {
                 check_columns(&rows, 2, name, start)?;
                 let array = Array {
                     strut: (0.85, 0.35),
-                    ..aligned(grid(&rows), 0.0)
+                    ..aligned(grid(&mut rows), 0.0)
                 };
                 Ok(Node::Row(vec![
                     Node::Row(Vec::new()),
@@ -4201,7 +3999,7 @@ impl Parser {
                 check_columns(&rows, 1, name, start)?;
                 Ok(Node::Array(Box::new(Array {
                     strut: (0.0, 0.0),
-                    ..gathered(grid(&rows))
+                    ..gathered(grid(&mut rows))
                 })))
             }
             _ => {
@@ -4217,9 +4015,11 @@ impl Parser {
                     };
                     let text = text.filter(|t| !t.is_empty());
                     if let Some(text) = &text {
-                        parse(text).map_err(|e| match e {
-                            Error::Parse { message, .. } => Error::parse(message, start),
-                            other => other,
+                        parse_inner(text, &Operators::default(), 1.0, self.depth).map_err(|e| {
+                            match e {
+                                Error::Parse { message, .. } => Error::parse(message, start),
+                                other => other,
+                            }
                         })?;
                     }
                     tags.push(TagSpec {
@@ -4230,7 +4030,7 @@ impl Parser {
                 rows.tags = tags;
                 let array = Array {
                     strut: (0.0, 0.0),
-                    ..aligned(grid(&rows), 0.0)
+                    ..aligned(grid(&mut rows), 0.0)
                 };
                 self.equations(
                     EquationKind::Align,
@@ -4252,7 +4052,7 @@ impl Parser {
         &mut self,
         kind: EquationKind,
         numbered: bool,
-        rows: Rows,
+        mut rows: Rows,
         body: Option<Array>,
         spacing: PairSpacing,
         tags_left: bool,
@@ -4290,10 +4090,10 @@ impl Parser {
                 )
             }
             EquationKind::Multline => {
-                let base = grid(&rows);
+                let mut base = grid(&mut rows);
                 // Each line is `$\displaystyle{}#$`: a leading relation or
                 // binary operator keeps its space.
-                let lines = one_column(rows.cells, "multline", at)?;
+                let lines = one_column(std::mem::take(&mut base.rows), "multline", at)?;
                 let lines = lines.into_iter().map(|line| {
                     let mut items = vec![Node::Row(Vec::new())];
                     match line {
@@ -4313,11 +4113,11 @@ impl Parser {
                 )
             }
             EquationKind::Align => {
-                let array = body.unwrap_or_else(|| aligned(grid(&rows), MIN_ALIGN_SEP));
+                let array = body.unwrap_or_else(|| aligned(grid(&mut rows), MIN_ALIGN_SEP));
                 (vec![Node::Array(Box::new(array))], rows.tags, Vec::new())
             }
             EquationKind::Gather => (
-                vec![Node::Array(Box::new(gathered(grid(&rows))))],
+                vec![Node::Array(Box::new(gathered(grid(&mut rows))))],
                 rows.tags,
                 Vec::new(),
             ),
@@ -4447,10 +4247,11 @@ impl Parser {
             pos: 0,
             edits: Vec::new(),
             macros: 0,
-            depth: self.inner_depth(),
+            expansion_depth: self.inner_depth(),
             expanded: None,
             in_expansion: 0,
             nest: self.nest + 1,
+            depth: self.depth,
             tag: TagSpec::default(),
             untaggable: Some("argument".into()),
             equations_at: None,
@@ -4486,10 +4287,11 @@ impl Parser {
             pos: 0,
             edits: Vec::new(),
             macros: 0,
-            depth: self.inner_depth(),
+            expansion_depth: self.inner_depth(),
             expanded: None,
             in_expansion: 0,
             nest: self.nest,
+            depth: self.depth,
             tag: std::mem::take(&mut self.tag),
             untaggable: self.untaggable.clone(),
             equations_at: None,
@@ -4601,7 +4403,7 @@ impl Parser {
         let em = self.read_dimen()?;
         Ok(Length {
             em,
-            unit: length_unit(&self.src[start..self.pos]),
+            unit: length_unit(self.slice(start)),
         })
     }
 
@@ -4627,7 +4429,7 @@ impl Parser {
             }
         };
         number(self);
-        let value = dimen(&self.src[at..self.pos], at)?;
+        let value = dimen(self.slice(at), at)?;
         for word in ["plus", "minus"] {
             let before = self.pos;
             self.skip_ws();
@@ -4795,6 +4597,67 @@ impl Parser {
     }
 }
 
+/// The rows `out` as [`Parser::parse_rows`] returns them; `last_blank` if
+/// the last is a single cell with nothing in its source.
+#[inline(never)]
+fn finish_rows(mut out: Rows, last_blank: bool) -> Rows {
+    // A trailing `\\` does not start a new row; rules after it go below
+    // the last row.
+    if out.cells.len() > 1
+        && last_blank
+        && out.cells.last().is_some_and(|row| row.len() == 1)
+        && out.tags.last().is_none_or(|t| *t == TagSpec::default())
+        && out.shoves.last() == Some(&None)
+    {
+        out.cells.pop();
+        out.tags.pop();
+        out.shoves.pop();
+        out.backgrounds.pop();
+    }
+    out.extra_gaps.resize(out.cells.len(), 0.0);
+    out.absolute_gaps.resize(out.cells.len(), false);
+    out
+}
+
+/// The state of the grid around one whose rows are being parsed.
+struct OuterRows {
+    multline_nest: Option<u32>,
+    shove: Option<ColumnAlign>,
+    table: Option<TableColors>,
+}
+
+/// An environment being parsed: its name and arguments.
+struct Environment {
+    name: String,
+    /// Where its name starts.
+    name_at: usize,
+    /// For a display environment, whether it numbers its equations.
+    display: Option<bool>,
+    /// amsmath's position (`aligned` and friends).
+    position: Position,
+    /// The columns of `array` and friends, and where they are given.
+    preamble: Option<(Preamble, usize)>,
+    /// mathtools' multlined options.
+    mult_position: Position,
+    mult_width: Option<Length>,
+    /// The alignment of mathtools' matrices' columns.
+    mt_align: Option<ColumnAlign>,
+    /// How each column's cells are parsed.
+    modes: Vec<CellMode>,
+    /// `indentalign`'s arguments.
+    indent: Option<([ColumnAlign; 3], [Length; 3])>,
+    /// The number of column pairs of `alignat` and friends.
+    pairs: Option<usize>,
+    /// The kind of a display environment.
+    kind: Option<EquationKind>,
+    /// Whether each row takes its own tag.
+    per_row_tags: bool,
+    /// The environment around it that takes no tags.
+    outer_untaggable: Option<String>,
+    /// Whether colortbl's commands apply in it.
+    colortbl: bool,
+}
+
 /// What ends a list of rows.
 #[derive(Debug, Clone, Copy)]
 enum RowsEnd<'n> {
@@ -4833,9 +4696,9 @@ const MIN_ALIGN_SEP: f32 = 1.0;
 
 /// A grid of `rows` as a LaTeX array sets it: centered text-style cells
 /// with struts, touching rows, no space between columns.
-fn grid(rows: &Rows) -> Array {
+fn grid(rows: &mut Rows) -> Array {
     Array {
-        rows: rows.cells.clone(),
+        rows: std::mem::take(&mut rows.cells),
         columns: Vec::new(),
         column_gaps: vec![0.0],
         edge: 0.0,
@@ -4845,12 +4708,12 @@ fn grid(rows: &Rows) -> Array {
         strut: ARRAY_STRUT,
         interline: Interline::NONE,
         mathstrut: false,
-        extra_gaps: rows.extra_gaps.clone(),
-        absolute_gaps: rows.absolute_gaps.clone(),
-        hlines: rows.hlines.clone(),
+        extra_gaps: std::mem::take(&mut rows.extra_gaps),
+        absolute_gaps: std::mem::take(&mut rows.absolute_gaps),
+        hlines: std::mem::take(&mut rows.hlines),
         vlines: Vec::new(),
         position: Position::Center,
-        backgrounds: rows.backgrounds.clone(),
+        backgrounds: std::mem::take(&mut rows.backgrounds),
         row_aligns: Vec::new(),
         min_width: None,
     }
@@ -5401,6 +5264,246 @@ impl Preamble {
     }
 }
 
+/// The parser of a mathtools command.
+fn mt_command(name: &str) -> Command {
+    match name {
+        // mathtools' \mathllap[style]{math} and friends: `{}\llap{$style
+        // math$}`, the cramped ones in the cramped style.
+        "mathllap" | "mathrlap" | "mathclap" | "crampedllap" | "crampedrlap" | "crampedclap" => {
+            |p, name, _| {
+                let level = p.mt_style_option()?;
+                let body = p.parse_atom()?;
+                let cramped = name.starts_with("cramped");
+                let body = if cramped {
+                    Node::Cramped {
+                        level,
+                        body: Box::new(body),
+                    }
+                } else {
+                    match level {
+                        Some(level) => Node::Row(vec![Node::StyleSwitch(level), body]),
+                        None => body,
+                    }
+                };
+                let side = match name.as_bytes()[name.len() - 4] {
+                    b'l' => LapSide::Left,
+                    b'r' => LapSide::Right,
+                    _ => LapSide::Center,
+                };
+                Ok(Node::Lap {
+                    side,
+                    body: Box::new(body),
+                })
+            }
+        }
+        // mathtools' text laps: \clap{text}, \textllap, \textrlap,
+        // \textclap.
+        "clap" | "textllap" | "textrlap" | "textclap" => |p, name, _| {
+            let text = p.parse_raw_arg()?;
+            let text = p.text_math(text, None)?;
+            let side = match name {
+                "textllap" => LapSide::Left,
+                "textrlap" => LapSide::Right,
+                _ => LapSide::Center,
+            };
+            Ok(Node::Lap {
+                side,
+                body: Box::new(Node::Text {
+                    text,
+                    variant: None,
+                }),
+            })
+        },
+        // mathtools' \cramped[style]{math}: the math in the cramped style.
+        "cramped" => |p, _, _| {
+            let level = p.mt_style_option()?;
+            Ok(Node::Cramped {
+                level,
+                body: Box::new(p.parse_atom()?),
+            })
+        },
+        // mathtools' \mathmbox{math} (\mbox{$math$} in the current
+        // style) and \mathmakebox[width][pos]{math} (\makebox's).
+        "mathmbox" => |p, _, _| Ok(Node::Row(vec![p.parse_atom()?])),
+        "mathmakebox" => |p, _, _| {
+            let size = p.box_options()?;
+            let body = p.parse_atom()?;
+            Ok(match size {
+                None => Node::Row(vec![body]),
+                Some(size) => framed(body, [Length::default(); 2], size, None, None),
+            })
+        },
+        // mathtools' colons: \vcentcolon (\mathrel{\mathop:}, centered
+        // on the axis), \ordinarycolon, and the relations made of them.
+        "vcentcolon" => |p, _, _| {
+            let at = p.pos;
+            p.expand(r"\mathrel{\mathop:}", at)
+        },
+        "ordinarycolon" => |_, _, _| {
+            Ok(Node::Symbol {
+                ch: ':',
+                class: AtomClass::Rel,
+            })
+        },
+        name if mt_colon(name).is_some() => |p, name, _| {
+            let at = p.pos;
+            let source = mt_colon(name).expect("a colon relation");
+            // The pieces are relations, with no space between them.
+            p.expand(&format!(r"\mathrel{{{source}}}"), at)
+        },
+        // mathtools' \bigtimes: a large × of a size by style, centered
+        // on the axis, taking limits in display style.
+        "bigtimes" => |p, _, _| {
+            let at = p.pos;
+            let size =
+                |size: &str| format!(r"{{\vcenter{{{size}\textstyle\mkern-2mu\times\mkern-2mu}}}}");
+            let source = format!(
+                r"\mathop{{\mathchoice{}{}{}{}}}",
+                size(r"\huge"),
+                size(r"\LARGE"),
+                size(""),
+                size(r"\footnotesize")
+            );
+            p.expand(&source, at)
+        },
+        // mathtools' \splitfrac and \splitdfrac: a fraction with no rule,
+        // its numerator to the left and its denominator to the right,
+        // a \quad apart, the denominator with a \mathstrut.
+        "splitfrac" | "splitdfrac" => |p, name, _| {
+            let at = p.pos;
+            let num = p.raw_command_arg()?;
+            let den = p.raw_command_arg()?;
+            let text = if name == "splitfrac" {
+                r"\textstyle "
+            } else {
+                ""
+            };
+            let num = p.parse_source(&[text, &num, r"\quad"].concat(), at)?;
+            let den = p.parse_source(&[text, r"\quad\mathstrut ", &den].concat(), at)?;
+            Ok(split_frac(name, num, den))
+        },
+        // mathtools' \xmathstrut[down]{up}: a phantom ( taller by `up`
+        // and deeper by `down` (default `up`) times its height.
+        "xmathstrut" => |p, _, _| {
+            let at = p.pos;
+            let down = p.optional_arg()?.map(|(d, _)| d);
+            let up = p.raw_command_arg()?;
+            let number = |n: &str| -> Result<f32, Error> {
+                let n = n.trim();
+                let digits = n.strip_prefix(['+', '-']).unwrap_or(n);
+                let valid = !digits.is_empty()
+                    && digits != "."
+                    && digits.chars().filter(|c| *c == '.').count() <= 1
+                    && digits.chars().all(|c| c.is_ascii_digit() || c == '.');
+                valid
+                    .then(|| n.parse().ok())
+                    .flatten()
+                    .ok_or_else(|| Error::parse(r"Argument to \xmathstrut is not a number", at))
+            };
+            let up = number(&up)?;
+            let down = match down {
+                Some(d) => number(&d)?,
+                None => up,
+            };
+            Ok(Node::XMathStrut { up, down })
+        },
+        // mathtools' \overbracket[thickness][height]{math} and
+        // \underbracket: an operator taking limits.
+        "overbracket" | "underbracket" => |p, name, _| {
+            let mut length = |default: f32| -> Result<Length, Error> {
+                Ok(match p.optional_arg()? {
+                    Some((d, at)) if !d.trim().is_empty() => Length {
+                        em: dimen(&d, at)?,
+                        unit: length_unit(&d),
+                    },
+                    _ => Length::font(default),
+                })
+            };
+            // \braceld's height in cmex10 (its TFM), and .7 x-height.
+            let thickness = length(0.12)?;
+            let height = length(0.7 * 0.430_555)?;
+            let body = p.parse_atom()?;
+            Ok(Node::Operator {
+                op: Operator::Body(Box::new(Node::Bracket {
+                    body: Box::new(body),
+                    over: name == "overbracket",
+                    thickness,
+                    height,
+                })),
+                limits: Limits::Always,
+            })
+        },
+        // mathtools' \nuparrow and \ndownarrow (\nrightarrow and
+        // \nleftarrow turned), as MathJax draws them: the arrow with a
+        // stroke across.
+        "nuparrow" | "ndownarrow" => |p, name, _| {
+            let at = p.pos;
+            let (arrow, dy) = if name == "nuparrow" {
+                (r"\uparrow", ".06em")
+            } else {
+                (r"\downarrow", ".25em")
+            };
+            let source = format!(
+                r"\mathrel{{\centerOver{{{arrow}}}{{\raise{dy}{{\enclose{{updiagonalstrike}}[data-thickness=.05em,data-padding=0]{{\Space{{.4em}}{{.2em}}{{0em}}}}}}}}}}"
+            );
+            p.expand(&source, at)
+        },
+        // mathtools' \vdotswithin{symbol}: \vdots centered in a box as
+        // wide as `{}symbol{}`.
+        "vdotswithin" => |p, _, _| {
+            // `{}#1{}`: the argument's tokens, not a group of them, so
+            // `=` keeps its spaces.
+            let at = p.pos;
+            let symbol = p.raw_command_arg()?;
+            let width = p.parse_source(&["{}", &symbol, "{}"].concat(), at)?;
+            let vdots = p.expand(r"\vdots", at)?;
+            Ok(vdots_within(width, vdots))
+        },
+        // mathtools' \refeq: \ref, without parentheses.
+        "refeq" => |p, _, _| {
+            let at = p.pos;
+            let label = p.parse_raw_arg()?;
+            p.expand(&format!(r"\ref{{{label}}}"), at)
+        },
+        // mathtools' \prescript{sup}{sub}{arg}: `\mathop{}`, the scripts on
+        // an `\mathopen` as tall as `arg`, then `arg`.
+        "prescript" => |p, _, _| {
+            let sup = p.parse_atom()?;
+            let sub = p.parse_atom()?;
+            let arg = p.parse_atom()?;
+            Ok(Node::Row(vec![
+                Node::Operator {
+                    op: Operator::Body(Box::new(Node::Row(Vec::new()))),
+                    limits: Limits::Never,
+                },
+                Node::PreScripts(Box::new([sup, sub])),
+                arg,
+            ]))
+        },
+        // mathtools' \adjustlimits{op}_{limit}{op}_{limit}.
+        "adjustlimits" => |p, _, _| {
+            let at = p.pos;
+            let op1 = p.parse_atom()?;
+            let sub = |p: &mut Parser| -> Result<Node, Error> {
+                p.skip_ws();
+                if p.peek() != Some('_') {
+                    return Err(Error::parse(
+                        r"Use of \adjustlimits doesn't match its definition",
+                        at,
+                    ));
+                }
+                p.bump();
+                p.parse_atom()
+            };
+            let lim1 = sub(p)?;
+            let op2 = p.parse_atom()?;
+            let lim2 = sub(p)?;
+            Ok(Node::AdjustLimits(Rc::new([op1, lim1, op2, lim2])))
+        },
+        _ => unreachable!("not a mathtools command: {name}"),
+    }
+}
+
 /// Whether `name` is one of the mathtools commands of
 /// [`Parser::mt_command`].
 fn is_mt_command(name: &str) -> bool {
@@ -5506,6 +5609,210 @@ fn mt_colon(name: &str) -> Option<&'static str> {
 const ARROW_0359: [u16; 4] = [0, 3, 5, 9];
 const ARROW_3095: [u16; 4] = [3, 0, 9, 5];
 const ARROW_0055: [u16; 4] = [0, 0, 5, 5];
+
+/// How deep a formula may nest, in levels: an error beyond it, not a stack
+/// overflow. Each atom is a level, and so is each row (the formula's, a
+/// group's, a cell's, `\left ... \right`'s, math in text), each grid of
+/// cells and each text holding math: `{...}` around an atom adds two
+/// levels, `\frac{a}{...}` three, `\begin{matrix}...\end{matrix}` and
+/// `\text{$...$}` three. A level takes at most about 1.5 KB of stack in a
+/// debug build (much less optimized), so a formula this deep parses on a
+/// 2 MiB stack, the default of Rust's threads and tests.
+const MAX_DEPTH: u32 = 800;
+
+/// The error for an atom nested deeper than [`MAX_DEPTH`], at `at`.
+#[inline(never)]
+fn too_deep(at: usize) -> Error {
+    Error::parse(
+        format!("formula nested too deeply (more than {MAX_DEPTH} levels)"),
+        at,
+    )
+}
+
+/// The atom of a `{...}` group's `items`. As in TeX (tex.web §1186), a
+/// group holding a single Ord character is that character, so `\hat{f}`
+/// and `{x}^2` behave like `\hat f` and `x^2`. Other single atoms stay
+/// grouped, which is how `{=}` acts as an Ord.
+fn group(mut items: Vec<Node>) -> Node {
+    if let [
+        Node::Symbol {
+            class: AtomClass::Ord,
+            ..
+        },
+    ] = items.as_slice()
+    {
+        return items.remove(0);
+    }
+    Node::Row(items)
+}
+
+/// What follows an item of a row that is not an atom.
+enum RowStep {
+    /// The next item.
+    Next,
+    /// The end of the row.
+    End,
+    /// An atom (a command that is not a row item), which joins the row so.
+    Atom(Join),
+}
+
+/// How an atom joins its row.
+enum Join {
+    /// As the next item.
+    Push,
+    /// As the superscript (`^`) or subscript (`_`) of the last item.
+    Script(char),
+    /// As a shoved line of `multline`: its items, then the given one.
+    Shove(Option<Box<Node>>),
+}
+
+/// Adds `atom`, read at `at`, to `items` as `join` says.
+#[inline(never)]
+fn join_atom(items: &mut Vec<Node>, atom: Node, join: Join, at: usize) -> Result<(), Error> {
+    match join {
+        Join::Push => items.push(atom),
+        Join::Script(c) => attach_script(items, c, atom, at)?,
+        Join::Shove(after) => {
+            match atom {
+                Node::Row(mut row) => items.append(&mut row),
+                other => items.push(other),
+            }
+            items.extend(after.map(|node| *node));
+        }
+    }
+    Ok(())
+}
+
+/// The error for a row whose input ended before `end`, at `at`.
+#[inline(never)]
+fn unclosed(end: End, at: usize) -> Error {
+    match end {
+        End::Input => unreachable!("the input ends the row"),
+        End::Brace | End::BraceCell => Error::parse("unclosed group: expected '}'", at),
+        End::Right => Error::parse(r"missing \right", at),
+        End::Cell => Error::parse(r"missing \end", at),
+        End::Bracket => Error::parse("missing ']'", at),
+    }
+}
+
+/// Attaches `arg` to the last of `items` as its superscript (`c` is `^`)
+/// or subscript (`_`), at `at`.
+#[inline(never)]
+fn attach_script(items: &mut Vec<Node>, c: char, arg: Node, at: usize) -> Result<(), Error> {
+    // Scripts right after a style switch have an empty base.
+    let base = match items.pop() {
+        Some(
+            switch @ (Node::StyleSwitch(_)
+            | Node::SizeSwitch(_)
+            | Node::ColorSwitch(_)
+            | Node::NonScript),
+        ) => {
+            items.push(switch);
+            Node::Row(Vec::new())
+        }
+        Some(node) => node,
+        None => Node::Row(Vec::new()),
+    };
+    let (base, mut sup, mut sub) = match base {
+        Node::Scripts { base, sup, sub } => (base, sup, sub),
+        other => (Box::new(other), None, None),
+    };
+    let (slot, what) = if c == '^' {
+        (&mut sup, "superscript")
+    } else {
+        (&mut sub, "subscript")
+    };
+    if slot.is_some() {
+        return Err(Error::parse(format!("double {what}"), at));
+    }
+    *slot = Some(Box::new(arg));
+    items.push(Node::Scripts { base, sup, sub });
+    Ok(())
+}
+
+/// The parser of a command from the symbol tables (a symbol, a large
+/// operator, an accent, a font, ...), or of an unknown command.
+fn table_command(name: &str) -> Command {
+    if big_delimiter(name).is_some() {
+        |p, name, _| {
+            let (height, class) = big_delimiter(name).expect("a big delimiter");
+            let delim = p.parse_delimiter()?;
+            Ok(Node::SizedDelimiter {
+                delim,
+                height,
+                class,
+            })
+        }
+    } else if symbols::large_operator(name).is_some() {
+        |_, name, _| {
+            let (ch, limits) = symbols::large_operator(name).expect("a large operator");
+            Ok(Node::Operator {
+                op: Operator::Large(ch),
+                limits,
+            })
+        }
+    } else if symbols::operator_name(name).is_some() {
+        |_, name, _| {
+            let (text, limits) = symbols::operator_name(name).expect("an operator name");
+            Ok(Node::Operator {
+                op: Operator::Name(text.to_string()),
+                limits,
+            })
+        }
+    } else if symbols::accent_command(name).is_some() {
+        |p, name, _| {
+            let (accent, stretchy) = symbols::accent_command(name).expect("an accent");
+            Ok(Node::Accent {
+                accent,
+                body: Box::new(p.parse_atom()?),
+                stretchy,
+            })
+        }
+    } else if symbols::space_command(name).is_some() {
+        |_, name, _| Ok(space_node(symbols::space_command(name).expect("a space")))
+    } else if symbols::symbol_command(name).is_some() {
+        |p, name, _| {
+            let (ch, class, kind) = symbols::symbol_command(name).expect("a symbol");
+            let ch = symbols::styled(ch, kind, p.font, p.bold);
+            if class == AtomClass::Op {
+                // An operator that is not large (`\smallint`): an Op atom,
+                // so it takes `\limits` (TeX's default is \displaylimits),
+                // but it keeps its size.
+                return Ok(Node::Operator {
+                    op: Operator::Small(ch),
+                    limits: Limits::Display,
+                });
+            }
+            Ok(Node::Symbol { ch, class })
+        }
+    } else if math_font(name).is_some() {
+        |p, name, _| {
+            // `\mathbf{...}`: the argument in that font.
+            let outer = p.font;
+            p.font = math_font(name).expect("a math font");
+            let arg = p.parse_atom();
+            p.font = outer;
+            arg
+        }
+    } else if name == "boldsymbol" {
+        |p, _, _| {
+            let outer = p.bold;
+            p.bold = true;
+            let arg = p.parse_atom();
+            p.bold = outer;
+            arg
+        }
+    } else if text_command(name).is_some() {
+        |p, name, _| {
+            let variant = text_command(name).expect("a text command");
+            let text = p.parse_raw_arg()?;
+            let text = p.text_math(text, None)?;
+            Ok(Node::Text { text, variant })
+        }
+    } else {
+        |_, name, start| Err(Error::parse(format!("unknown command '\\{name}'"), start))
+    }
+}
 
 /// The class MathJax's `\centerOver` takes: its base's, that of the first
 /// atom in the base's braces, else Ord.
@@ -5690,6 +5997,18 @@ impl EncloseOptions {
 
     /// `node` in the options' colors, keeping its class: MathJax colors
     /// the menclose itself.
+    /// `body` enclosed in the `notations` with these options.
+    #[inline(never)]
+    fn enclose(&self, notations: Vec<Notation>, body: Node) -> Node {
+        self.wrap(Node::Enclose(Box::new(Enclose {
+            notations,
+            body,
+            padding: self.padding,
+            thickness: self.thickness,
+            arrowhead: self.arrowhead(),
+        })))
+    }
+
     fn wrap(&self, node: Node) -> Node {
         let class = node.class();
         let node = match self.background {
@@ -5728,6 +6047,188 @@ const PADDING: f32 = 0.2;
 const THICKNESS: f32 = 0.067;
 
 /// Whether `part` of `\bbox`'s options is its padding (MathJax's pattern).
+/// The notations of `\enclose` named in `names` (separated by spaces or
+/// commas), unknown ones dropped as MathJax drops them.
+#[inline(never)]
+fn notations(names: &str) -> Vec<Notation> {
+    let mut notations: Vec<Notation> = Vec::new();
+    let names = names.split(|c: char| c == ',' || c.is_whitespace());
+    for name in names.filter(|n| !n.is_empty()) {
+        if let Some(n) = Notation::from_name(name)
+            && !notations.contains(&n)
+        {
+            notations.push(n);
+        }
+    }
+    // MathJax's removeRedundantNotations: in order, each notation still
+    // there removes those it makes redundant.
+    let mut k = 0;
+    while k < notations.len() {
+        let removes = notations[k].removes();
+        let before = notations[..k]
+            .iter()
+            .filter(|n| removes.contains(n))
+            .count();
+        notations.retain(|n| !removes.contains(n));
+        k = k + 1 - before;
+    }
+    notations
+}
+
+/// MathJax's `\bbox[options]{math}` of `body`, its options given at `at`.
+#[inline(never)]
+fn bbox(options: &str, at: usize, body: Node) -> Result<Node, Error> {
+    let twice = |what: &str| Error::parse(format!(r"{what} specified twice in \bbox"), at);
+    let (mut padding, mut background, mut border) = (None, None, None);
+    for part in options.split(',').map(str::trim) {
+        if part.is_empty() {
+            continue;
+        }
+        if bbox_padding(part) {
+            if padding.is_some() {
+                return Err(twice("padding"));
+            }
+            padding = Some(Length {
+                em: dimen(part, at)?,
+                unit: length_unit(part),
+            });
+        } else if part
+            .strip_prefix('#')
+            .map_or(part.chars().all(|c| c.is_ascii_alphanumeric()), |hex| {
+                matches!(hex.len(), 3 | 6) && hex.chars().all(|c| c.is_ascii_hexdigit())
+            })
+        {
+            if background.is_some() {
+                return Err(twice("background"));
+            }
+            background = Some(
+                crate::color::css(part)
+                    .ok_or_else(|| Error::parse(format!("undefined color '{part}'"), at))?,
+            );
+        } else if part.split_once(':').is_some_and(|(k, _)| {
+            !k.is_empty() && k.chars().all(|c| c.is_ascii_alphabetic() || c == '-')
+        }) {
+            if border.is_some() {
+                return Err(twice("style"));
+            }
+            border = Some(css_border(part, at)?);
+        } else {
+            return Err(Error::parse(
+                format!("\"{part}\" doesn't look like a color, a padding dimension, or a style"),
+                at,
+            ));
+        }
+    }
+    let border = border.unwrap_or_default();
+    Ok(Node::Frame {
+        body: Box::new(body),
+        padding: padding.unwrap_or_default(),
+        rule: border.width,
+        width: None,
+        align: ColumnAlign::Center,
+        background,
+        rule_color: border.color,
+        rule_style: border.style,
+    })
+}
+
+/// `body` in a box: `padding` around it, framed by a `rule` of
+/// `rule_color`, at least `width` wide with the body aligned `align` in
+/// it, on a `background`.
+#[inline(never)]
+fn framed(
+    body: Node,
+    [padding, rule]: [Length; 2],
+    (width, align): (Option<Length>, ColumnAlign),
+    background: Option<Color>,
+    rule_color: Option<Color>,
+) -> Node {
+    Node::Frame {
+        body: Box::new(body),
+        padding,
+        rule,
+        width,
+        align,
+        background,
+        rule_color,
+        rule_style: LineStyle::Solid,
+    }
+}
+
+/// mathtools' `\splitfrac` and `\splitdfrac` (`name`) of the rows `num`
+/// and `den`: a fraction with no rule, its numerator to the left and its
+/// denominator to the right.
+#[inline(never)]
+fn split_frac(name: &str, num: Vec<Node>, den: Vec<Node>) -> Node {
+    Node::GenFrac(Box::new(GenFrac {
+        num: Node::Row(num),
+        den: Node::Row(den),
+        thickness: Some(0.0),
+        style: Some(if name == "splitfrac" {
+            Style::Text
+        } else {
+            Style::Display
+        }),
+        open: None,
+        close: None,
+        num_align: ColumnAlign::Left,
+        den_align: ColumnAlign::Right,
+        size: None,
+        color: None,
+    }))
+}
+
+/// mathtools' `\vdotswithin`: `vdots` centered in a box as wide as the
+/// row `width`.
+#[inline(never)]
+fn vdots_within(width: Vec<Node>, vdots: Node) -> Node {
+    let width = Node::Phantom {
+        body: Box::new(Node::Row(width)),
+        h: true,
+        v: false,
+    };
+    Node::Row(vec![Node::CenterOver {
+        base: Box::new(width),
+        over: Box::new(vdots),
+        class: AtomClass::Ord,
+    }])
+}
+
+/// amsmath's `\cfrac[num_align]{num}{den}`:
+/// {\displaystyle\frac{\strut[\hfill]#2[\hfill]}{#3}}\kern-\nulldelimiterspace.
+#[inline(never)]
+fn cfrac(num_align: ColumnAlign, num: Node, den: Node) -> Node {
+    Node::Row(vec![
+        Node::GenFrac(Box::new(GenFrac {
+            num: Node::Row(vec![strut(), num]),
+            den,
+            thickness: None,
+            style: Some(Style::Display),
+            open: None,
+            close: None,
+            num_align,
+            den_align: ColumnAlign::Center,
+            size: None,
+            color: None,
+        })),
+        Node::Space(-0.12),
+    ])
+}
+
+/// amsmath's `\sideset{pre}{post}{base}`.
+#[inline(never)]
+fn sideset(pre: Node, post: Node, base: Node) -> Node {
+    let (pre_sub, pre_sup) = side_scripts(pre);
+    let (post_sub, post_sup) = side_scripts(post);
+    Node::SideSet(Box::new(SideSet {
+        base,
+        pre_sub,
+        pre_sup,
+        post_sub,
+        post_sup,
+    }))
+}
+
 fn bbox_padding(part: &str) -> bool {
     let unit_at = part
         .find(|c: char| c.is_ascii_alphabetic())
@@ -7209,6 +7710,92 @@ mod tests {
         assert_eq!(chars(r"\dots\leq \dots\sum \dots\alpha"), "⋯≤……𝛼");
     }
 
+    /// `x` in `n` nestings of `open` ... `close`.
+    fn nested(open: &str, close: &str, n: usize) -> String {
+        format!("{}x{}", open.repeat(n), close.repeat(n))
+    }
+
+    #[test]
+    fn hundreds_of_levels_parse() {
+        // On the test thread's 2 MiB stack, in a debug build too: each
+        // level's stack frames are small (see `Parser::parse_command`).
+        for (open, close) in [
+            (r"\enclose{radical}{", "}"),
+            (r"\frac{a}{", "}"),
+            (r"\sqrt{", "}"),
+            (r"\left(", r"\right)"),
+            (r"\text{$", "$}"),
+            (r"\begin{matrix}", r"\end{matrix}"),
+        ] {
+            assert!(parse(&nested(open, close, 200)).is_ok(), "{open}");
+        }
+    }
+
+    #[test]
+    fn deeper_nesting_is_an_error_not_an_overflow() {
+        // Each of these takes its own path through the parser; nested past
+        // MAX_DEPTH, each is an error, still on a 2 MiB stack in a debug
+        // build. A new command whose frames grow the stack per level of
+        // nesting shows here as a stack overflow.
+        for (open, close) in [
+            ("{", "}"),
+            ("x^{", "}"),
+            (r"\frac{a}{", "}"),
+            (r"\cfrac{a}{", "}"),
+            (r"\dfrac{a}{", "}"),
+            (r"\sqrt ", ""),
+            (r"\sqrt[3]{", "}"),
+            (r"\enclose{radical}", ""),
+            (r"\bbox[red,2pt]", ""),
+            (r"\cancelto{0}{", "}"),
+            (r"\sideset{_1}{^2}{", "}"),
+            (r"\mathchoice{a}{b}{c}{", "}"),
+            (r"\overunderset{a}{b}{", "}"),
+            (r"\underbrace{", "}"),
+            (r"\hat{", "}"),
+            (r"\mathbf{", "}"),
+            (r"\boxed{", "}"),
+            (r"\textcolor{red}{", "}"),
+            (r"\left(", r"\right)"),
+            (r"\xrightarrow{", "}"),
+            (r"\mathllap{", "}"),
+            (r"\mathmakebox[2em]{", "}"),
+            (r"\splitfrac{a}{", "}"),
+            (r"\vdotswithin{", "}"),
+            (r"\substack{", "}"),
+            (r"\bra{", "}"),
+            (r"\text{$", "$}"),
+            (r"\fbox{$", "$}"),
+            (r"\colorbox{red}{$", "$}"),
+            (r"\begin{matrix}", r"\end{matrix}"),
+            (r"\begin{array}{c}", r"\end{array}"),
+            (r"\pmatrix{", "}"),
+            (r"\cases{", "&x}"),
+            (r"\begin{multlined}a\\\shoveleft{", r"}\end{multlined}"),
+        ] {
+            match parse(&nested(open, close, 1000)) {
+                Err(Error::Parse { message, .. }) => {
+                    assert!(
+                        message.starts_with("formula nested too deeply"),
+                        "{open}: {message}"
+                    );
+                }
+                other => panic!("{open}: {other:?}"),
+            }
+        }
+        // A group is two levels (its atom and its row), below the formula's
+        // row: the error is at the first atom too deep.
+        let max = (MAX_DEPTH as usize - 1) / 2;
+        assert!(parse(&nested("{", "}", max)).is_ok());
+        assert_eq!(
+            parse(&nested("{", "}", max + 1)),
+            Err(Error::parse(
+                format!("formula nested too deeply (more than {MAX_DEPTH} levels)"),
+                max + 1
+            ))
+        );
+    }
+
     #[test]
     fn implications_are_relations_in_the_list() {
         // \iff is \;\Longleftrightarrow\; in the enclosing list, so the arrow
@@ -8214,7 +8801,7 @@ mod tests {
         parse_with(r"\usetagform{brackets}", &defs).unwrap();
         let brackets = form(r"\begin{equation}x\end{equation}");
         assert_eq!(brackets.apply("3"), "[3]");
-        assert_eq!(brackets.variant(), Some(crate::variants::Variant::Bold));
+        assert_eq!(brackets.variant(), Some(Variant::Bold));
         assert!(matches!(&parse_with(r"\eqref{a}", &defs).unwrap(),
             Node::Row(items) if matches!(&items[0], Node::Ref { eq: Some(f), .. } if **f == brackets)));
         parse_with(r"\usetagform{}", &defs).unwrap();

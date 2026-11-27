@@ -23,3 +23,6 @@ cli = ["uniffi/cli"]
 formula-core.workspace = true
 thiserror.workspace = true
 uniffi.workspace = true
+
+[lints]
+workspace = true

@@ -33,13 +33,25 @@ EXTENSIONS = [
 ]
 
 CLASSES = {
-    "ORD": "Ord", "OP": "Op", "BIN": "Bin", "REL": "Rel", "OPEN": "Open",
-    "CLOSE": "Close", "PUNCT": "Punct", "INNER": "Inner", "NONE": "Ord",
+    "ORD": "Ord",
+    "OP": "Op",
+    "BIN": "Bin",
+    "REL": "Rel",
+    "OPEN": "Open",
+    "CLOSE": "Close",
+    "PUNCT": "Punct",
+    "INNER": "Inner",
+    "NONE": "Ord",
     "VCENTER": "Ord",
 }
 TEX_CLASSES = {
-    "mathord": "Ord", "mathalpha": "Ord", "mathop": "Op", "mathbin": "Bin",
-    "mathrel": "Rel", "mathopen": "Open", "mathclose": "Close",
+    "mathord": "Ord",
+    "mathalpha": "Ord",
+    "mathop": "Op",
+    "mathbin": "Bin",
+    "mathrel": "Rel",
+    "mathopen": "Open",
+    "mathclose": "Close",
     "mathpunct": "Punct",
 }
 PLAIN_CLASSES = ["Ord", "Op", "Bin", "Rel", "Open", "Close", "Punct", "Ord"]
@@ -54,11 +66,11 @@ def js_string(s):
             n = s[i + 1]
             if n == "u" and s[i + 2] == "{":
                 end = s.index("}", i)
-                out.append(chr(int(s[i + 3:end], 16)))
+                out.append(chr(int(s[i + 3 : end], 16)))
                 i = end + 1
                 continue
             if n == "u":
-                out.append(chr(int(s[i + 2:i + 6], 16)))
+                out.append(chr(int(s[i + 2 : i + 6], 16)))
                 i += 6
                 continue
             out.append(n)
@@ -152,8 +164,8 @@ def explicit_class(attrs):
 
 
 ITALIC_GREEK_UPPER = {chr(0x391 + i): chr(0x1D6E2 + i) for i in range(25) if i != 17}
-ITALIC_OTHER = {"\u0131": "\U0001D6A4", "\u0237": "\U0001D6A5"}
-DOUBLE_STRUCK = {"k": "\U0001D55C"}
+ITALIC_OTHER = {"\u0131": "\U0001d6a4", "\u0237": "\U0001d6a5"}
+DOUBLE_STRUCK = {"k": "\U0001d55c"}
 
 symbols = {}  # name -> (char, class, kind, source)
 large = {}  # name -> (char, limits)

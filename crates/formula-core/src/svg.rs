@@ -65,8 +65,7 @@ pub fn to_svg(dl: &DisplayList, font: &dyn MathFont, font_size_px: f32) -> Strin
             }
             Item::Path(p) => {
                 // The IR's em, scaled to the SVG's pixels.
-                let scaled: Vec<crate::font::PathCmd> =
-                    p.commands.iter().map(|c| scale_cmd(*c, fs)).collect();
+                let scaled: Vec<PathCmd> = p.commands.iter().map(|c| scale_cmd(*c, fs)).collect();
                 let _ = writeln!(
                     out,
                     r#"<path d="{}"{}/>"#,
@@ -93,7 +92,7 @@ pub fn to_svg(dl: &DisplayList, font: &dyn MathFont, font_size_px: f32) -> Strin
 
 /// SVG path data in em units.
 /// `c` scaled by `k`.
-fn scale_cmd(c: crate::font::PathCmd, k: f32) -> crate::font::PathCmd {
+fn scale_cmd(c: PathCmd, k: f32) -> PathCmd {
     use crate::font::PathCmd::*;
     match c {
         MoveTo(x, y) => MoveTo(x * k, y * k),
