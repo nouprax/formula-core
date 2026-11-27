@@ -838,6 +838,11 @@ impl Parser {
                 self.eat_command("DeclareMathOperator");
                 self.declare_operator(at)?;
             }
+            // MathJax's \require: a statement, no atom.
+            Some('\\') if self.at_command("require") => {
+                self.eat_command("require");
+                self.require("require", at)?;
+            }
             Some('\\')
                 if ["cellcolor", "rowcolor", "columncolor"]
                     .iter()
@@ -1902,7 +1907,7 @@ impl Parser {
     /// package for the rest of the formula and the formulas after it, as
     /// MathJax loads it for the rest of the page.
     #[inline(never)]
-    fn require(&mut self, name: &str, at: usize) -> Result<Node, Error> {
+    fn require(&mut self, name: &str, at: usize) -> Result<(), Error> {
         let package = self.parse_raw_arg()?;
         let package = package.trim();
         if package.is_empty()
@@ -1941,7 +1946,7 @@ impl Parser {
                 ));
             }
         }
-        Ok(Node::Row(Vec::new()))
+        Ok(())
     }
 
     /// A mathtools option that is a dimension, if set to one.
@@ -2791,13 +2796,13 @@ impl Parser {
     /// The parser of the command `\name`: what it reads after the name.
     fn command(&self, name: &str) -> Command {
         if name == "require" {
-            return |p, name, at| p.require(name, at);
+            return |p, name, at| {
+                p.require(name, at)?;
+                Ok(Node::Row(Vec::new()))
+            };
         }
         {
             let defs = self.operators.borrow();
-            if let Some(command) = defs.physics.and_then(|load| physics::command(name, load)) {
-                return command;
-            }
             // A paired delimiter where an argument is read: its atoms in
             // a group.
             if defs.paired.contains_key(name) {
@@ -2823,6 +2828,12 @@ impl Parser {
                         },
                     })
                 };
+            }
+            // A package's commands, after the formula's own definitions,
+            // which MathJax looks up first (its newcommand table), whether
+            // the package is configured or required.
+            if let Some(command) = defs.physics.and_then(|load| physics::command(name, load)) {
+                return command;
             }
         }
         match name {

@@ -3096,6 +3096,20 @@ fn physics_package() {
     ] {
         assert_eq!(render(alone, &physics), render(braced, &physics), "{alone}");
     }
+    // The formula's own definitions come first, as in MathJax (checked
+    // with 4.1.3), whether physics is configured or required.
+    let custom = render(r"\DeclareMathOperator{\Tr}{custom}\Tr A", &display);
+    assert_eq!(
+        render(
+            r"\DeclareMathOperator{\Tr}{custom}\require{physics}\Tr A",
+            &display
+        ),
+        custom
+    );
+    assert_eq!(
+        render(r"\DeclareMathOperator{\Tr}{custom}\Tr A", &physics),
+        custom
+    );
     // A package required lasts for the formulas after it, as in MathJax.
     let document = render_document(
         &[
