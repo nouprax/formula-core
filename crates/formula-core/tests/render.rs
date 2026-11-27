@@ -3035,6 +3035,87 @@ fn mathtools_options_and_aboxed_commands() {
 }
 
 #[test]
+fn physics_package() {
+    // physics (physics.sty, MathJax's `physics`) is loaded only when asked
+    // for, as MathJax 4 loads it: by the host (`RenderOptions::packages`,
+    // MathJax's `packages`) or by the formula (`\require{physics}`).
+    let physics = RenderOptions {
+        style: Style::Display,
+        packages: formula_core::Packages { physics: true },
+        ..Default::default()
+    };
+    check_with(
+        "physics",
+        r"\grad\phi = \qty(\frac{\partial\phi}{\partial x}, \frac{\partial\phi}{\partial y})
+        \qc \div\vb{E} = \frac{\rho}{\epsilon_0}
+        \qc \curl\va{B} \qc \abs{\vu{r}} = 1
+        \qc \comm{\hat{x}}{\hat{p}} = i\hbar
+        \qc \eval{x^2}_0^1 \qc \sin[2](\theta) \qc \order{h^3}",
+        &physics,
+    );
+    let font = bundled_font();
+    let display = RenderOptions {
+        style: Style::Display,
+        ..Default::default()
+    };
+    let render = |src: &str, options: &RenderOptions| render_latex(src, font, options).unwrap();
+    let glyphs = |list: &DisplayList| -> String {
+        list.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some(g.codepoint),
+                _ => None,
+            })
+            .collect()
+    };
+    // Loaded by the host, its commands replace those of the same name, as
+    // in MathJax, where it comes after base among the configured packages:
+    // \div is the divergence, \Re the operator Re, \sin[2](x) a power.
+    assert_eq!(glyphs(&render(r"\div\vb{E}", &physics)), "𝛁⋅𝐄");
+    assert_eq!(glyphs(&render(r"\Re z", &physics)), "Re𝑧");
+    assert_eq!(glyphs(&render(r"\sin[2](x)", &physics)), "sin2(𝑥)");
+    // Required, it comes after the packages loaded so far and keeps what
+    // they define: \div is still ÷ and \Re ℜ, as MathJax 4.1 gives them;
+    // what only physics defines is there.
+    assert_eq!(
+        glyphs(&render(r"\require{physics}\div\vb{E}", &display)),
+        "÷𝐄"
+    );
+    assert_eq!(glyphs(&render(r"\require{physics}\Re z", &display)), "ℜ𝑧");
+    assert_eq!(
+        render(r"\require{physics}\qty(\frac{a}{b})", &display),
+        render(r"\qty(\frac{a}{b})", &physics)
+    );
+    // A package required lasts for the formulas after it, as in MathJax.
+    let document = render_document(
+        &[
+            (r"\require{physics}", Style::Display),
+            (r"\abs{x}", Style::Display),
+        ],
+        font,
+        &RenderOptions::default(),
+    );
+    assert_eq!(glyphs(document[1].as_ref().unwrap()), "|𝑥|");
+    // Without it, its commands are not there.
+    assert!(render_latex(r"\abs{x}", font, &display).is_err());
+    // MathJax's errors for a package name, and a package it may not load.
+    let error = |src: &str| match render_latex(src, font, &display) {
+        Err(formula_core::Error::Parse { message, .. }) => message,
+        other => panic!("{src}: {other:?}"),
+    };
+    assert_eq!(
+        error(r"\require{a-b}"),
+        r"Argument for \require is not a valid package name"
+    );
+    assert_eq!(
+        error(r"\require{base}"),
+        r#"Extension "base" is not allowed to be loaded"#
+    );
+    // A package always loaded here loads again to no effect.
+    assert!(render_latex(r"\require{mathtools}\coloneqq", font, &display).is_ok());
+}
+
+#[test]
 fn mathtools_delimiters_and_tags() {
     // \DeclarePairedDelimiter and its X form, \prescript, \adjustlimits.
     check(

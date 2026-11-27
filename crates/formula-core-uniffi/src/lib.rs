@@ -224,6 +224,19 @@ pub struct RenderOptions {
     /// Labels defined elsewhere, and what `\ref` shows for them.
     #[uniffi(default)]
     pub labels: std::collections::HashMap<String, String>,
+    /// The packages to load beyond those always loaded.
+    #[uniffi(default)]
+    pub packages: Packages,
+}
+
+/// Packages loaded only when asked for (as MathJax 4 loads them): their
+/// commands replace those of the same name.
+#[derive(Debug, Clone, Default, uniffi::Record)]
+pub struct Packages {
+    /// physics (physics.sty): `\div` is the divergence, `\sin(x)` has
+    /// automatic parentheses, ...
+    #[uniffi(default = false)]
+    pub physics: bool,
 }
 
 /// A piece of an in-line formula, the penalty for breaking the line after it
@@ -270,6 +283,9 @@ fn core_options(options: &RenderOptions) -> formula_core::RenderOptions {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
+        packages: formula_core::Packages {
+            physics: options.packages.physics,
+        },
     }
 }
 

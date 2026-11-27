@@ -72,6 +72,20 @@ pub struct RenderOptions {
     /// Labels defined elsewhere and what `\ref` shows for them (the
     /// [`Tag::reference`] of the equation that defines them).
     pub labels: BTreeMap<String, String>,
+    /// The packages to load beyond those always loaded.
+    pub packages: Packages,
+}
+
+/// Packages that are loaded only when asked for, as MathJax 4 loads them
+/// only when its configuration names them (they are not among those it
+/// loads by default or on first use): they redefine commands the others
+/// define.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Packages {
+    /// physics (physics.sty, MathJax's `physics`): its commands replace
+    /// those of the same name, such as `\div` (the divergence, not `÷`),
+    /// `\Re`, `\sin` (with automatic parentheses) and braket's `\bra`.
+    pub physics: bool,
 }
 
 /// Parses and lays out a LaTeX math expression. Wider than
@@ -94,6 +108,7 @@ fn render(
     options: &RenderOptions,
     operators: &parser::Operators,
 ) -> Result<(DisplayList, std::collections::BTreeSet<String>), Error> {
+    parser::load_packages(operators, options.packages);
     let ast = parser::parse_with(latex, operators)?;
     if options.style == Style::Display {
         let tag_form = parser::tag_form_in_effect(operators);
@@ -186,6 +201,7 @@ pub fn render_latex_segments(
     options: &RenderOptions,
 ) -> Result<Vec<Segment>, Error> {
     let operators = parser::Operators::default();
+    parser::load_packages(&operators, options.packages);
     let ast = parser::parse_with(latex, &operators)?;
     let ctx = layout::Ctx::with_labels(font, &options.labels);
     Ok(linebreak::segments_with(&ctx, &ast, options.style))

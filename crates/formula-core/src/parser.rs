@@ -55,7 +55,53 @@ pub(crate) struct Definitions {
     /// `\MakeAboxedCommand`: each command's box command and whether it is
     /// one of math (MathJax's starred form).
     aboxed: BTreeMap<String, (String, bool)>,
+    /// How physics was loaded, if it was: which of its commands are used
+    /// for names others define too ([`physics::wins`]).
+    physics: Option<physics::Load>,
+    /// Whether braket has been loaded: in MathJax, braket loads when one of
+    /// its commands is first used (autoload), and a package loaded after it
+    /// does not replace its commands.
+    braket_loaded: bool,
 }
+
+/// Loads `packages` for the formulas parsed with `operators` (the host's:
+/// those `\require` loaded stay loaded).
+pub(crate) fn load_packages(operators: &Operators, packages: crate::Packages) {
+    if packages.physics {
+        operators.borrow_mut().physics = Some(physics::Load::Configured);
+    }
+}
+
+#[path = "physics.rs"]
+mod physics;
+
+/// MathJax's extensions this parser always has loaded, which `\require`
+/// loads again to no effect.
+const LOADED_PACKAGES: [&str; 13] = [
+    "ams",
+    "bbox",
+    "boldsymbol",
+    "braket",
+    "cancel",
+    "centernot",
+    "color",
+    "colortbl",
+    "enclose",
+    "extpfeil",
+    "gensymb",
+    "mathtools",
+    "upgreek",
+];
+
+/// MathJax's extensions its `\require` does not load (its `allow` option).
+const NOT_REQUIRABLE: [&str; 6] = [
+    "base",
+    "autoload",
+    "configmacros",
+    "tagformat",
+    "setoptions",
+    "texhtml",
+];
 
 /// The keys of MathJax's mathtools options `\mathtoolsset` sets (its
 /// `pairedDelimiters`, `tagforms` and `allow-mathtoolsset` are the host's),
@@ -1852,6 +1898,52 @@ impl Parser {
         self.parse_atom()
     }
 
+    /// MathJax's `\require{package}` after its name, at `at`: loads the
+    /// package for the rest of the formula and the formulas after it, as
+    /// MathJax loads it for the rest of the page.
+    #[inline(never)]
+    fn require(&mut self, name: &str, at: usize) -> Result<Node, Error> {
+        let package = self.parse_raw_arg()?;
+        let package = package.trim();
+        if package.is_empty()
+            || !package
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            return Err(Error::parse(
+                format!(r"Argument for \{name} is not a valid package name"),
+                at,
+            ));
+        }
+        if NOT_REQUIRABLE.contains(&package) {
+            return Err(Error::parse(
+                format!(r#"Extension "{package}" is not allowed to be loaded"#),
+                at,
+            ));
+        }
+        match package {
+            "physics" => {
+                // Registered after what is loaded so far, which keeps its
+                // commands (MathJax adds a required package's handlers
+                // after the others).
+                let mut defs = self.operators.borrow_mut();
+                if defs.physics.is_none() {
+                    defs.physics = Some(physics::Load::Required {
+                        after_braket: defs.braket_loaded,
+                    });
+                }
+            }
+            _ if LOADED_PACKAGES.contains(&package) => {}
+            _ => {
+                return Err(Error::parse(
+                    format!(r#"Extension "{package}" is not available"#),
+                    at,
+                ));
+            }
+        }
+        Ok(Node::Row(Vec::new()))
+    }
+
     /// A mathtools option that is a dimension, if set to one.
     fn mt_length(&self, key: &str) -> Option<Length> {
         let value = self.mt_option(key).filter(|v| !v.trim().is_empty())?;
@@ -2698,8 +2790,14 @@ impl Parser {
 
     /// The parser of the command `\name`: what it reads after the name.
     fn command(&self, name: &str) -> Command {
+        if name == "require" {
+            return |p, name, at| p.require(name, at);
+        }
         {
             let defs = self.operators.borrow();
+            if let Some(command) = defs.physics.and_then(|load| physics::command(name, load)) {
+                return command;
+            }
             // A paired delimiter where an argument is read: its atoms in
             // a group.
             if defs.paired.contains_key(name) {
@@ -2930,6 +3028,9 @@ impl Parser {
             },
             "bra" | "ket" | "braket" | "set" | "Bra" | "Ket" | "Braket" | "Set" | "ketbra"
             | "Ketbra" => |p, name, _| {
+                // MathJax loads braket when one of its commands is first
+                // used.
+                p.operators.borrow_mut().braket_loaded = true;
                 let at = p.pos;
                 // The expansion is one atom: \mathinner, \left...\right
                 // or a group. It takes the place of the command, not a

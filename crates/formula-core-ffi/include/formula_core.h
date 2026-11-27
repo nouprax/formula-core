@@ -62,7 +62,12 @@ typedef struct FcRenderOptions {
     uint32_t equation_counter;
     const FcLabel *labels;
     size_t label_count;
+    uint32_t packages; /* FC_PACKAGE_* flags, or 0 */
 } FcRenderOptions;
+
+/* FcRenderOptions.packages: physics (physics.sty), whose commands replace
+ * those of the same name (\div, \Re, \sin, \bra, ...). */
+#define FC_PACKAGE_PHYSICS 1u
 
 /* An equation number or tag, already drawn by the items: (x, y) is the left
  * end of its baseline. Strings are owned by the display list; label is NULL

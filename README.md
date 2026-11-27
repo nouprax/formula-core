@@ -212,6 +212,19 @@ Early. Working end to end:
   MathJax's `centercolon-offset`, `thincolon-dx` and `thincolon-dw`, which
   tune its approximation of the centered colon, are accepted and change
   nothing: the colon here is mathtools' own, centered on the axis.
+- Packages loaded only when asked for, as MathJax 4 loads them: by the
+  host (`RenderOptions::packages`, MathJax's `packages`) or by the formula
+  with MathJax's `\require{package}`, which lasts for the formulas after
+  it. Loaded by the host, a package's commands replace those of the same
+  name; required, it comes after the packages loaded so far and keeps what
+  they define (braket, which MathJax loads when one of its commands is first
+  used, keeps its commands if it came first), as in MathJax.
+- physics (physics.sty, MathJax's `physics`), so loaded: automatic bracing
+  (`\qty`, `\pqty`, `\abs`, `\norm`, `\eval`, `\order`, `\comm`,
+  `\acomm`, `\pb`), vector notation (`\vb`, `\va`, `\vu`, `\vdot`,
+  `\cross`, `\grad`, `\div`, `\curl`, `\laplacian`), operators with
+  automatic parentheses (`\sin(x)`, `\exp`, `\det`, `\tr`, `\Re`, ...) and
+  quick quad text (`\qq`, `\qc`, `\qif`, ...), as physics.sty defines them.
 - Layout from the font's `MATH` table, outline-based SVG output, and all four
   bindings
 

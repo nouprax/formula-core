@@ -225,7 +225,14 @@ pub struct FcRenderOptions {
     pub equation_counter: u32,
     pub labels: *const FcLabel,
     pub label_count: usize,
+    /// The packages to load beyond those always loaded: `FC_PACKAGE_*`
+    /// flags, or 0.
+    pub packages: u32,
 }
+
+/// [`FcRenderOptions::packages`]: physics (physics.sty), whose commands
+/// replace those of the same name (`\div`, `\Re`, `\sin`, `\bra`, ...).
+pub const FC_PACKAGE_PHYSICS: u32 = 1;
 
 /// An equation number or tag. The strings are owned by the display list.
 #[repr(C)]
@@ -300,6 +307,9 @@ unsafe fn to_options(options: *const FcRenderOptions) -> Result<RenderOptions, F
         },
         equation_counter: o.equation_counter,
         labels,
+        packages: formula_core::Packages {
+            physics: o.packages & FC_PACKAGE_PHYSICS != 0,
+        },
     })
 }
 
@@ -1090,7 +1100,31 @@ mod tests {
         equation_counter: 0,
         labels: ptr::null(),
         label_count: 0,
+        packages: 0,
     };
+
+    #[test]
+    fn packages_load_physics() {
+        // SAFETY: every pointer passed is a C string literal or a handle this
+        // test got from the API and releases exactly once.
+        unsafe {
+            let mut dl = ptr::null_mut();
+            let src = c"\\abs{x}";
+            assert_eq!(
+                fc_render_latex(src.as_ptr(), &OPTIONS, &mut dl),
+                FcStatus::ParseError
+            );
+            let physics = FcRenderOptions {
+                packages: FC_PACKAGE_PHYSICS,
+                ..OPTIONS
+            };
+            assert_eq!(
+                fc_render_latex(src.as_ptr(), &physics, &mut dl),
+                FcStatus::Ok
+            );
+            fc_display_list_free(dl);
+        }
+    }
 
     #[test]
     fn equation_numbers_and_references() {

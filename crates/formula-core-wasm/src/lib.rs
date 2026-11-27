@@ -8,10 +8,11 @@ fn js_error(e: impl std::fmt::Display) -> JsError {
     JsError::new(&e.to_string())
 }
 
-/// Equation numbering from JSON, every field optional:
+/// Equation numbering and packages from JSON, every field optional:
 /// `{"tags": "none" | "ams" | "all", "tagSide": "right" | "left",
-/// "equationCounter": 0, "labels": {"name": "reference", ...}}`, as
-/// MathJax 4's `tags` and `tagSide`.
+/// "equationCounter": 0, "labels": {"name": "reference", ...},
+/// "packages": ["physics"]}`, as MathJax 4's `tags`, `tagSide` and
+/// `packages` (those to load beyond the ones always loaded).
 fn numbering(
     json: Option<String>,
     options: &mut formula_core::RenderOptions,
@@ -39,6 +40,18 @@ fn numbering(
             .as_u64()
             .and_then(|n| u32::try_from(n).ok())
             .ok_or_else(|| JsError::new("equationCounter must be a whole number"))?;
+    }
+    // MathJax's `packages`: those to load beyond the ones always loaded.
+    if let Some(packages) = field("packages") {
+        let packages = packages
+            .as_array()
+            .ok_or_else(|| JsError::new("packages must be an array"))?;
+        for package in packages {
+            match package.as_str() {
+                Some("physics") => options.packages.physics = true,
+                _ => return Err(JsError::new(&format!("unknown package {package}"))),
+            }
+        }
     }
     if let Some(labels) = field("labels") {
         let labels = labels
