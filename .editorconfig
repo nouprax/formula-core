@@ -1,0 +1,67 @@
+# EditorConfig: https://editorconfig.org
+# Kept in line with nouprax/markdown-core so both repositories format alike.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+indent_style = space
+indent_size = 4
+insert_final_newline = true
+tab_width = 4
+trim_trailing_whitespace = true
+
+# Rust: rustfmt defaults (no rustfmt.toml; CI runs `cargo fmt --all -- --check`).
+[*.rs]
+indent_size = 4
+max_line_length = 100
+tab_width = 4
+
+[*.{kt,kts}]
+indent_style = space
+indent_size = 4
+ktlint_code_style = ktlint_official
+max_line_length = 120
+tab_width = 4
+
+[*.{js,mjs,cjs,jsx,ts,tsx}]
+indent_size = 4
+tab_width = 4
+
+[*.swift]
+indent_size = 4
+max_line_length = 120
+tab_width = 4
+
+[*.md]
+trim_trailing_whitespace = false
+
+[Makefile*]
+indent_style = tab
+indent_size = 4
+tab_width = 4
+
+[*.mk]
+indent_style = tab
+indent_size = 4
+tab_width = 4
+
+# SVG snapshots are generated and compared byte for byte by tests: leave them alone.
+[*.svg]
+charset = unset
+end_of_line = unset
+indent_style = unset
+indent_size = unset
+insert_final_newline = unset
+tab_width = unset
+trim_trailing_whitespace = unset
+
+# Vendored font files and their upstream license/readme texts: leave them as shipped.
+[fonts/**]
+charset = unset
+end_of_line = unset
+indent_style = unset
+indent_size = unset
+insert_final_newline = unset
+tab_width = unset
+trim_trailing_whitespace = unset
