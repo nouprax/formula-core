@@ -204,7 +204,14 @@ impl<'a> Parser<'a> {
         let row = row.map(|mut items| match infix {
             Some(f) => {
                 let den = items.split_off(f.at);
-                vec![Node::GenFrac(Box::new(GenFrac {
+                // A size set before `\over` is a font change in TeX: it
+                // covers the denominator and the fraction too. (A style
+                // switch, a list item, stays in the numerator.)
+                let size = items.iter().rev().find_map(|n| match n {
+                    Node::SizeSwitch(size) => Some(*size),
+                    _ => None,
+                });
+                let frac = Node::GenFrac(Box::new(GenFrac {
                     num: Node::Row(items),
                     den: Node::Row(den),
                     thickness: f.thickness,
@@ -212,7 +219,11 @@ impl<'a> Parser<'a> {
                     open: f.open,
                     close: f.close,
                     num_align: ColumnAlign::Center,
-                }))]
+                }));
+                match size {
+                    Some(size) => vec![Node::SizeSwitch(size), frac],
+                    None => vec![frac],
+                }
             }
             None => items,
         });

@@ -1810,6 +1810,18 @@ fn sizes_reach_styled_fractions_grids_and_text() {
         total(&tiny),
         total(&normal)
     );
+    // A size before \over covers the whole fraction, as a font change does
+    // in TeX; a style switch there stays in the numerator, as TeX's style
+    // items do.
+    let frac = at(r"\large a\over b");
+    let (sa, sb) = (glyph_scales(&frac, '𝑎')[0], glyph_scales(&frac, '𝑏')[0]);
+    assert!((sa - sb).abs() < 1e-4, "{sa} {sb}");
+    assert_eq!(
+        at(r"{\large a\over b}").items,
+        at(r"{\large{a\over b}}").items
+    );
+    let styled = at(r"\displaystyle a\over b");
+    assert!(glyph_scales(&styled, '𝑎')[0] > glyph_scales(&styled, '𝑏')[0]);
     // Declared operators work in math inside text.
     assert_eq!(
         at(r"\DeclareMathOperator{\Tr}{Tr}\text{trace $\Tr A$}").items,
