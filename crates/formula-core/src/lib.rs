@@ -26,6 +26,7 @@ pub mod opentype;
 mod paragraph;
 pub mod parser;
 mod shapes;
+mod stack;
 pub mod svg;
 #[rustfmt::skip]
 mod symbol_table;
