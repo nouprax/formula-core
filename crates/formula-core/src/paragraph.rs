@@ -178,8 +178,49 @@ fn items(ctx: &Ctx, text: &str, variant: Option<Variant>, style: Ms) -> Vec<Item
                     crate::ast::Node::Row(nodes) => nodes.as_slice(),
                     other => std::slice::from_ref(other),
                 };
-                // The paragraph goes on after the math: a break that ends it
-                // stays.
+                // The paragraph comes before the math: penalties and spaces
+                // that start it are breaks after the text and glue such a
+                // break discards (tex.web §879), in their order, as in TeX's
+                // list. At the start of the paragraph they break nothing.
+                let mut list = list;
+                let mut taken = false;
+                if !items.is_empty() {
+                    use crate::ast::Node;
+                    let lead = list
+                        .iter()
+                        .take_while(|n| {
+                            matches!(n, Node::Penalty(_) | Node::Space(_) | Node::Kern(_))
+                        })
+                        .count();
+                    if list[..lead].iter().any(|n| matches!(n, Node::Penalty(_))) {
+                        if let Some(breakable) = pending_glue.take() {
+                            items.push(glue(breakable));
+                        }
+                        for node in &list[..lead] {
+                            match node {
+                                Node::Penalty(p) if *p < NO_BREAK => {
+                                    items.push(Item::Penalty(*p, None));
+                                }
+                                Node::Penalty(_) => {}
+                                space => items.push(Item::Glue {
+                                    width: ctx.node(space, math_style).width,
+                                    stretch: 0.0,
+                                    shrink: 0.0,
+                                    breakable: false,
+                                }),
+                            }
+                        }
+                        list = &list[lead..];
+                        taken = true;
+                    }
+                }
+                // Nothing left of it: no box, which would keep a break from
+                // discarding what follows (in TeX the math's own boundary
+                // nodes are discarded with it).
+                if taken && list.is_empty() {
+                    continue;
+                }
+                // It goes on after the math: a break that ends it stays.
                 let (segments, _) = segment_boxes_with(ctx, list, math_style, true);
                 let n = segments.len();
                 for (k, seg) in segments.into_iter().enumerate() {
@@ -187,7 +228,7 @@ fn items(ctx: &Ctx, text: &str, variant: Option<Variant>, style: Ms) -> Vec<Item
                     if seg.penalty < NO_BREAK {
                         items.push(Item::Penalty(seg.penalty, seg.pre_break));
                     }
-                    if k + 1 < n {
+                    if k + 1 < n || seg.glue_after != 0.0 {
                         items.push(Item::Glue {
                             width: seg.glue_after,
                             stretch: 0.0,
@@ -272,12 +313,24 @@ fn justify(items: Vec<Item>, width: f32, fill_last: bool) -> Vec<LBox> {
         .map(|(k, &(i, _))| if k == 0 { 0 } else { line_start(&items, i) })
         .collect();
 
+    // Where the line from break `a` to break `b` starts. The penalties and
+    // glue after a break are discarded up to the next box, but not past a
+    // break that is chosen too (tex.web §879, "the anomalous case"): the
+    // line between two such breaks is empty.
+    let line_from = |a: usize, b: usize| starts[a].min(breaks[b].0);
+
     // The adjustment ratio and badness of a line from break `a` to `b`.
     let fit = |a: usize, b: usize| -> (f32, f32) {
-        let start = starts[a];
+        let start = line_from(a, b);
         let end = breaks[b].0;
         if start >= end {
-            return (0.0, 0.0);
+            // An empty line: underfull, as TeX finds it, unless it ends the
+            // paragraph (\parfillskip).
+            return if b == m - 1 && fill_last {
+                (0.0, 0.0)
+            } else {
+                (f32::INFINITY, INF_BAD)
+            };
         }
         let nat = w[end] - w[start] + pre[b].unwrap_or(0.0);
         let (st, sh) = (y[end] - y[start], z[end] - z[start]);
@@ -343,7 +396,7 @@ fn justify(items: Vec<Item>, width: f32, fill_last: bool) -> Vec<LBox> {
                 }
                 if overfull {
                     // A last resort: by how much it sticks out.
-                    let start = starts[a];
+                    let start = line_from(a, b);
                     let excess = w[breaks[b].0] - w[start] + pre[b].unwrap_or(0.0) - z[breaks[b].0]
                         + z[start]
                         - width;
@@ -381,7 +434,7 @@ fn justify(items: Vec<Item>, width: f32, fill_last: bool) -> Vec<LBox> {
             let (a, b) = (c[0], c[1]);
             let (r, _) = fit(a, b);
             let r = if r.is_finite() { r.max(-1.0) } else { 0.0 };
-            let start = starts[a];
+            let start = line_from(a, b);
             let end = breaks[b].0;
             let mut line = LBox::default();
             for item in items[start..end].iter_mut() {

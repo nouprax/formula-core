@@ -2044,6 +2044,67 @@ fn parbox() {
     // A break that ends math still breaks the paragraph after it.
     assert_eq!(lines(&at(r"\parbox[t]{100em}{$a\break$ b}")), 2);
     assert_eq!(lines(&at(r"\parbox[t]{100em}{$a\allowbreak$ b}")), 1);
+    // ... and so does one that starts it, after text.
+    assert_eq!(lines(&at(r"\parbox[t]{100em}{x $\break a$}")), 2);
+    assert_eq!(lines(&at(r"\parbox[t]{100em}{x $\allowbreak a$}")), 1);
+    assert_eq!(lines(&at(r"\parbox[t]{100em}{$\break a$}")), 1);
+    // Spaces after that break go with it; without the break they stay.
+    let a_x = |src: &str| {
+        at(src)
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Glyph(g) if g.codepoint == '𝑎' => Some(g.x),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let flush = a_x(r"\parbox[t]{100em}{x $\break a$}");
+    assert!((a_x(r"\parbox[t]{100em}{x $\break\quad a$}") - flush).abs() < 1e-4);
+    assert!((a_x(r"\parbox[t]{100em}{x $\break\,\quad a$}") - flush).abs() < 1e-4);
+    let kept = a_x(r"\parbox[t]{100em}{x $\allowbreak\quad a$}")
+        - a_x(r"\parbox[t]{100em}{x $\allowbreak a$}");
+    assert!((kept - 1.0).abs() < 1e-4, "{kept}");
+    // Spaces after a break that ends math: kept if it is not taken, gone
+    // if it is.
+    let b_x = |src: &str| {
+        at(src)
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Glyph(g) if g.codepoint == 'b' => Some(g.x),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let in_text = b_x(r"\text{$a\allowbreak\quad$b}");
+    let in_par = b_x(r"\parbox[t]{100em}{$a\allowbreak\quad$b}");
+    assert!((in_par - in_text).abs() < 1e-4, "{in_par} {in_text}");
+    assert!(b_x(r"\parbox[t]{100em}{$a\break\quad$b}").abs() < 1e-4);
+    // Breaks in a row: the later ones go with the first (no empty line, no
+    // panic).
+    assert_eq!(
+        lines(&at(r"\parbox[t]{1em}{x $\goodbreak\goodbreak a$}")),
+        2
+    );
+    // (Optional ones: an almost empty first line costs more than they save.)
+    assert_eq!(
+        lines(&at(
+            r"\parbox[t]{100em}{x $\goodbreak\penalty-500\goodbreak a$}"
+        )),
+        1
+    );
+    assert_eq!(
+        lines(&at(r"\parbox[t]{100em}{x $\goodbreak\break\goodbreak a$}")),
+        2
+    );
+    // Penalties and spaces at the start of math, in any order.
+    assert_eq!(
+        lines(&at(r"\parbox[t]{100em}{x $\allowbreak\quad\break a$}")),
+        2
+    );
+    assert_eq!(lines(&at(r"\parbox[t]{100em}{x $\quad\break a$}")), 2);
+    assert!((a_x(r"\parbox[t]{100em}{x $\allowbreak\quad\break\quad a$}") - flush).abs() < 1e-4);
     // `\\\\` leaves an empty line, as in TeX.
     let height = |src: &str| {
         let b = at(src);
@@ -2054,6 +2115,15 @@ fn parbox() {
     let three = height(r"\parbox[t]{100em}{a\\c\\b}");
     assert!(two_gaps > one_gap + 0.5, "{two_gaps} {one_gap}");
     assert!((two_gaps - three).abs() < 1e-4, "{two_gaps} {three}");
+    // Forced breaks in a row are all taken, with an empty line between, as
+    // TeX does (tex.web §879 prunes only up to the next chosen break) and as
+    // LaTeX's `\\\\` does.
+    // A formula of only a break and spaces leaves nothing behind it: the
+    // text after the break starts flush.
+    assert!(b_x(r"\parbox[t]{100em}{x $\break\quad$ b}").abs() < 1e-4);
+    assert!(b_x(r"\parbox[t]{100em}{x $\break$ b}").abs() < 1e-4);
+    let empty_between = height(r"\parbox[t]{100em}{x $\break\quad\break a$}");
+    assert!((empty_between - height(r"\parbox[t]{100em}{x\\\\a}")).abs() < 1e-4);
     // \\ in a text group still ends a line; in math it does not.
     assert_eq!(lines(&at(r"\parbox{4em}{{a\\b}}")), 2);
     assert_eq!(lines(&at(r"\parbox{4em}{\textbf{a\\b}}")), 2);
