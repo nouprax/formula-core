@@ -2570,3 +2570,47 @@ fn enclose() {
     let up = at(r"\enclose{uparrow}{a}");
     assert!(up.ascent > a.ascent + 0.2);
 }
+
+#[test]
+fn upgreek_gensymb_and_extpfeil() {
+    // MathJax's upgreek and gensymb: upright symbols; extpfeil's arrows
+    // with extpfeil.sty's spaces, and MathJax's \Newextarrow.
+    check(
+        "upgreek_gensymb_extpfeil",
+        r"\upalpha\upbeta\upgamma \ne \alpha\beta\gamma,\ \Upgamma\Updelta\Upomega,\ 25\degree,\ 30\celsius,\ 5\ohm,\ 3\micro\mathrm{m},\ 4\perthousand \\
+        A \xtwoheadrightarrow{f} B \xtwoheadleftarrow[g]{} C \xmapsto{x} D
+        \xlongequal{\text{def}} E \xtofrom[b]{a} F
+        \Newextarrow{\xrightleftharpoons}{10,15}{0x21CC} \xrightleftharpoons{k} G",
+        Style::Display,
+    );
+    let font = bundled_font();
+    let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
+    // Upright Greek is U+03B1, not the italic U+1D6FC.
+    let alpha = at(r"\upalpha");
+    assert!(matches!(&alpha.items[0], Item::Glyph(g) if g.codepoint == 'α'));
+    // A label sets the width with extpfeil's spaces: 40mu + 0mu around
+    // it, 26mu (at script size) more than \xrightarrow's 5mu + 9mu.
+    let wider = at(r"\xtwoheadrightarrow{a}").width - at(r"\xrightarrow{a}").width;
+    assert!(wider > 0.9 && wider < 1.45, "{wider}");
+}
+
+#[test]
+fn centernot_and_braket() {
+    // centernot.sty's \centernot and MathJax's \centerOver; braket.sty's
+    // \bra, \ket, \braket, \Bra, \Ket, \Braket, \set, \Set, and MathJax's
+    // \ketbra and \Ketbra.
+    check(
+        "centernot_braket",
+        r"a \centernot\implies b,\ a \centernot{\sim} b,\ x \centerOver{\in}{\times} y \\
+        \bra{\phi}\ket{\psi},\ \braket{\phi|\psi},\ \Bra{\frac{a}{b}}\Ket{\frac{c}{d}}, \\
+        \Braket{\phi|\frac{\partial^2}{\partial t^2}|\psi},\ \Braket{a||b} \\
+        \set{x|x>0},\ \Set{x\in\mathbb{R}|\frac{x}{2}>0},\ \ketbra{a}{b},\ \Ketbra{\frac12}{b}",
+        Style::Display,
+    );
+    let font = bundled_font();
+    let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
+    // The slash adds no width; the result is a relation.
+    assert_eq!(at(r"a\centernot{=}b").width, at(r"a=b").width);
+    // \bra is an Inner atom, as \mathinner makes it.
+    assert_eq!(at(r"x\bra{a}").width, at(r"x\mathinner{\langle{a}|}").width);
+}

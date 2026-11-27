@@ -168,13 +168,21 @@ Early. Working end to end:
   (`mathcolor`, `mathbackground`, `data-padding`, `data-thickness`,
   `data-arrowhead`). Stroked lines reach the IR as filled outlines (`Path`
   items), so renderers only fill.
+- More of MathJax's extensions: `upgreek` (`\upalpha` ... `\Upomega`,
+  upright) and `gensymb` (`\degree`, `\celsius`, `\ohm`, `\micro`,
+  `\perthousand`); `extpfeil` (`\xtwoheadrightarrow`,
+  `\xtwoheadleftarrow`, `\xmapsto`, `\xlongequal`, `\xtofrom` with
+  extpfeil.sty's spacing, and MathJax's `\Newextarrow`); `centernot`
+  (`\centernot`, MathJax's `\centerOver`); and `braket` (`\bra`, `\ket`,
+  `\braket`, `\set` and the stretchy `\Bra`, `\Ket`, `\Braket`, `\Set`,
+  as braket.sty expands them, with MathJax's `\ketbra` and `\Ketbra`).
 - Layout from the font's `MATH` table, outline-based SVG output, and all four
   bindings
 
 Next steps, roughly in order:
 
-1. The rest of MathJax's extensions (`mathtools`, `braket`, `upgreek`,
-   `amscd`, ...).
+1. The rest of MathJax's extensions (`mathtools`, `physics`, `amscd`,
+   `textmacros`, `mhchem`, ...).
 2. Physics notation (`physics` macros, `siunitx` units).
 3. Chemistry: an mhchem (`\ce{...}`) parser. Biology needs are covered by
    the math, chemistry and units support.

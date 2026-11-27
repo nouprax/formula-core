@@ -631,6 +631,22 @@ impl<'a> Ctx<'a> {
                 }
             }
             Node::Enclose(e) => self.enclose(e, style),
+            Node::CenterOver { base, over, .. } => {
+                // MathJax's \centerOver: the base, then `over` in a box of
+                // no width, centered on the base.
+                let b = self.node(base, style);
+                let o = self.node(over, style);
+                let mut out = LBox {
+                    width: b.width,
+                    ascent: b.ascent.max(o.ascent),
+                    descent: b.descent.max(o.descent),
+                    ..LBox::default()
+                };
+                let x = (b.width - o.width) / 2.0;
+                out.append(b, 0.0, 0.0);
+                out.append(o, x, 0.0);
+                out
+            }
             Node::ColorSwitch(_) => LBox::default(),
             Node::Colored { color, body } => {
                 let inner = Ms {
