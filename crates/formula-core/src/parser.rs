@@ -46,6 +46,10 @@ pub(crate) struct Definitions {
     tag_forms: BTreeMap<String, TagForm>,
     /// The tag form `\usetagform` chose; `None` is `default`.
     tag_form: Option<String>,
+    /// Whether these are the definitions of math in text, made again from
+    /// those of the formula around it (`\newtagform` there need not check
+    /// its text math again).
+    chained: bool,
     /// How deep in macros' expansions a formula's math is parsed (text math
     /// in a formula starts as deep as the parser it is in), to stop a
     /// recursive macro as MathJax stops its macros.
@@ -104,7 +108,28 @@ pub(crate) fn parse_at_size(src: &str, size: f32) -> Result<Node, Error> {
 
 /// Parses `src` at `size`, `depth` atoms deep (inside text in a formula).
 fn parse_inner(src: &str, operators: &Operators, size: f32, depth: u32) -> Result<Node, Error> {
-    let mut p = Parser {
+    let mut p = top_parser(src, operators, size, depth);
+    // Offsets in the source as given, not in its expansions.
+    let items = p.parse_row(End::Input);
+    let tag = std::mem::take(&mut p.tag);
+    let tag_form = p.tag_form();
+    items
+        .and_then(|items| formula(items, p.equations_at, tag, tag_form))
+        .map_err(|e| match e {
+            Error::Parse { message, offset } => Error::parse(message, p.source_offset(offset)),
+            other => other,
+        })
+}
+
+/// The tag form in effect after the formulas parsed with `operators`, its
+/// text math with the definitions made so far.
+pub(crate) fn tag_form_in_effect(operators: &Operators) -> TagForm {
+    top_parser("", operators, 1.0, 0).tag_form()
+}
+
+/// A parser of the formula `src` at `size`, `depth` atoms deep.
+fn top_parser(src: &str, operators: &Operators, size: f32, depth: u32) -> Parser {
+    Parser {
         src: src.into(),
         pos: 0,
         edits: Vec::new(),
@@ -127,17 +152,7 @@ fn parse_inner(src: &str, operators: &Operators, size: f32, depth: u32) -> Resul
         closed_hsize: None,
         table: None,
         size,
-    };
-    // Offsets in the source as given, not in its expansions.
-    let items = p.parse_row(End::Input);
-    let tag = std::mem::take(&mut p.tag);
-    let tag_form = p.operators.borrow().current_tag_form();
-    items
-        .and_then(|items| formula(items, p.equations_at, tag, tag_form))
-        .map_err(|e| match e {
-            Error::Parse { message, offset } => Error::parse(message, p.source_offset(offset)),
-            other => other,
-        })
+    }
 }
 
 /// The formula of the top-level `items`, given where a numbered
@@ -877,7 +892,11 @@ impl Parser {
             // expansions when the math it is in expanded a macro: one that
             // uses itself through text stops.
             let inner = Operators::default();
-            inner.borrow_mut().expanding = self.inner_depth();
+            {
+                let mut defs = inner.borrow_mut();
+                defs.expanding = self.inner_depth();
+                defs.chained = true;
+            }
             parse_inner(&expanded, &inner, 1.0, self.depth + 1).map_err(|e| match (e, at) {
                 (Error::Parse { message, .. }, Some(at)) => Error::parse(message, at),
                 (other, _) => other,
@@ -1126,6 +1145,21 @@ impl Parser {
         self.splice(at, &source)
     }
 
+    /// The tag form in effect, the math in its text with the definitions
+    /// made so far (as a tag's text has them); as written if it fails.
+    fn tag_form(&self) -> TagForm {
+        let form = self.operators.borrow().current_tag_form();
+        let prepare = |text: &String| {
+            self.text_math(text.clone(), None)
+                .unwrap_or_else(|_| text.clone())
+        };
+        TagForm {
+            left: prepare(&form.left),
+            right: prepare(&form.right),
+            format: form.format,
+        }
+    }
+
     /// mathtools' `\newtagform{name}[format]{left}{right}`,
     /// `\renewtagform` and `\usetagform{name}` after their names, lasting
     /// beyond the formula; `default` is amsmath's `(tag)`, and MathJax's
@@ -1149,6 +1183,12 @@ impl Parser {
         let format = self.optional_arg()?.map(|(f, _)| f).unwrap_or_default();
         let left = self.parse_raw_arg()?;
         let right = self.parse_raw_arg()?;
+        // Their math is checked here, and set with the definitions in
+        // effect where the form is used, as the tag's (\tag's) is.
+        if !self.operators.borrow().chained {
+            self.text_math(left.clone(), Some(at))?;
+            self.text_math(right.clone(), Some(at))?;
+        }
         let mut defs = self.operators.borrow_mut();
         let exists = name == "default" || defs.tag_forms.contains_key(&name);
         if command == "newtagform" && exists {
@@ -2857,8 +2897,7 @@ impl Parser {
             },
             "ref" | "eqref" => |p, name, _| {
                 let label = p.parse_text_arg()?;
-                let eq =
-                    (name == "eqref").then(|| Box::new(p.operators.borrow().current_tag_form()));
+                let eq = (name == "eqref").then(|| Box::new(p.tag_form()));
                 Ok(Node::Ref { label, eq })
             },
             "operatorname" => |p, _, _| {
@@ -3589,8 +3628,7 @@ impl Parser {
         if per_row_tags {
             out.tags.push(std::mem::take(&mut self.tag));
             // The tag form in effect as the row ends is its own.
-            out.tag_forms
-                .push(self.operators.borrow().current_tag_form());
+            out.tag_forms.push(self.tag_form());
         }
     }
 
@@ -4137,7 +4175,7 @@ impl Parser {
             ));
         }
         // Rows with forms of their own; otherwise the form in effect now.
-        let current = self.operators.borrow().current_tag_form();
+        let current = self.tag_form();
         let mut tag_forms = row_forms;
         tag_forms.resize(tags.len(), current);
         Ok(Node::Equations(Box::new(Equations {

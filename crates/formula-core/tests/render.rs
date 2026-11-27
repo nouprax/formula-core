@@ -2756,6 +2756,42 @@ fn mathtools_delimiters_and_tags() {
         )
         .is_err()
     );
+    // A tag form's text math has the document's definitions, as a tag's
+    // text has.
+    let tagged = render_document(
+        &[
+            (
+                r"\DeclarePairedDelimiter{\pfoo}{(}{)}\newtagform{f}{$\pfoo{x}$}{]}\usetagform{f}",
+                Style::Text,
+            ),
+            (r"\begin{equation}y\end{equation}", Style::Display),
+        ],
+        font,
+        &RenderOptions {
+            tags: TagMode::Ams,
+            ..Default::default()
+        },
+    );
+    let glyphs: String = tagged[1]
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) => Some(g.codepoint),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(glyphs, "\u{1D466}(\u{1D465})1]");
+    // Its math is checked where it is made.
+    assert!(
+        render_latex(
+            r"\newtagform{g}{$\undefined$}{]}",
+            font,
+            &RenderOptions::default()
+        )
+        .is_err()
+    );
     // \prescript's \vphantom is of its argument alone, not of scripts
     // attached to it after.
     let (scripted, expanded) = (
