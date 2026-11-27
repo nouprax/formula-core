@@ -193,16 +193,27 @@ pub(crate) fn segment_boxes(ctx: &Ctx, items: &[Node], style: Ms) -> (Vec<Segmen
     if !current.is_empty() || out.is_empty() {
         out.push((current, NO_BREAK, None));
     }
+    // Spaces after a break are discarded with it (tex.web §879): they go
+    // into the earlier segment's glue rather than start the next one.
+    let mut dropped = vec![0.0; out.len()];
+    for (k, (pieces, _, _)) in out.iter_mut().enumerate().skip(1) {
+        while pieces.len() > 1 && pieces[0].discardable {
+            let space = pieces.remove(0);
+            dropped[k] += space.space_before + space.b.width;
+        }
+    }
 
     // The space at a break is not part of either segment: it is reported as
     // the earlier segment's discardable glue.
     let mut lists = Vec::with_capacity(out.len());
     let mut iter = out.into_iter().peekable();
+    let mut k = 0;
     while let Some((pieces, penalty, pre)) = iter.next() {
+        k += 1;
         let glue_after = iter
             .peek()
             .and_then(|(next, _, _)| next.first())
-            .map_or(0.0, |p| p.space_before);
+            .map_or(0.0, |p| p.space_before + dropped[k]);
         lists.push(SegmentBox {
             b: join(pieces, 0.0),
             penalty,
@@ -550,6 +561,17 @@ fn break_display(
         at += p.b.width;
     }
     let end_x = |e: usize| x[e - 1] + pieces[e - 1].b.width;
+    // Where a line starting at piece `s` really starts: spaces after a
+    // break are discarded (tex.web §879).
+    let mut kept = vec![n; n + 1];
+    for i in (0..n).rev() {
+        kept[i] = if pieces[i].discardable {
+            kept[i + 1]
+        } else {
+            i
+        };
+    }
+    let line_start = |s: usize| if s == 0 { 0 } else { kept[s] };
     let limit = max_width.unwrap_or(f32::INFINITY);
     // Offset of the first relation from the start of the line beginning at
     // piece `s`, if that line has one before the next forced break.
@@ -557,7 +579,7 @@ fn break_display(
         (s..n)
             .take_while(|&i| i == s || !before[i].is_some_and(|p| p <= FORCE_BREAK))
             .find(|&i| pieces[i].class == Some(AtomClass::Rel))
-            .map(|i| x[i] - x[s])
+            .map(|i| x[i] - x[line_start(s).min(i)])
     };
     // The alignment column: the first relation's position, moved right if a
     // line after a forced break has more before its own relation, as
@@ -625,7 +647,9 @@ fn break_display(
         Some(rules) => rules.shifts[Indent::which(s, e, n)].max(0.0),
         None => indents[s],
     };
-    let line_width = |s: usize, e: usize| line_indent(s, e) + end_x(e) - x[s] + pre_width(e);
+    let start_x = |s: usize, e: usize| x[line_start(s).min(e - 1)];
+    let line_width =
+        |s: usize, e: usize| line_indent(s, e) + end_x(e) - start_x(s, e) + pre_width(e);
     // The least indent of any line starting at `s`: with indentalign, the
     // last line's shift can be smaller than the middle lines'.
     let least_indent = |s: usize| match indent_rules {
@@ -690,7 +714,7 @@ fn break_display(
             // is overfull only for its discretionary's material, which a
             // longer line does not have, or for an indent the last line
             // does not have.
-            if end_x(e) - x[s] + least_indent(s) > limit {
+            if end_x(e) - start_x(s, e) + least_indent(s) > limit {
                 break;
             }
         }
@@ -725,7 +749,14 @@ fn break_display(
         .into_iter()
         .zip(indents)
         .zip(ends)
-        .map(|((g, i), e)| {
+        .enumerate()
+        .map(|(k, ((g, i), e))| {
+            // Spaces after a break are discarded (tex.web §879).
+            let g: Vec<Piece> = if k == 0 {
+                g
+            } else {
+                g.into_iter().skip_while(|p| p.discardable).collect()
+            };
             let mut line = join(g, i);
             if let Some(pre) = pre_breaks
                 .get_mut(e)
@@ -1047,6 +1078,41 @@ mod tests {
         assert!(large.items.iter().all(|i| match i {
             crate::display::Item::Glyph(g) => (g.scale - 1.2).abs() < 1e-4,
             crate::display::Item::Rule(_) => true,
+        }));
+    }
+
+    #[test]
+    fn spaces_after_a_break_are_discarded() {
+        // TeX discards glue and kerns at the start of a line (tex.web §879),
+        // and, like TeX (§851), does not come back to a line once it is
+        // overfull.
+        let first_x = |dl: &DisplayList| {
+            dl.items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Glyph(g) if g.codepoint == '𝑐' => Some(g.x),
+                    _ => None,
+                })
+                .next()
+                .unwrap()
+        };
+        let dl = display(
+            r"\vtop{\hsize=1.2em a\kern1em\allowbreak\kern-1em c}",
+            None,
+            Overflow::Linebreak,
+        );
+        assert!(first_x(&dl).abs() < 1e-4, "{}", first_x(&dl));
+        // A display line after a break starts without the space either.
+        let dl = display(r"a\\\kern1em c", Some(10.0), Overflow::Linebreak);
+        assert_eq!(lines(&dl).len(), 2);
+        assert!(first_x(&dl).abs() < 1e-4, "{}", first_x(&dl));
+        // In-line segments: the space goes with the break, as glue_after.
+        let s = segs(r"a\allowbreak\quad b");
+        assert_eq!(s.len(), 2);
+        assert!((s[0].glue_after - 1.0).abs() < 1e-4, "{}", s[0].glue_after);
+        assert!(s[1].list.items.iter().all(|i| match i {
+            Item::Glyph(g) => g.x.abs() < 1e-4,
+            Item::Rule(_) => true,
         }));
     }
 

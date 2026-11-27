@@ -204,6 +204,9 @@ pub(crate) struct Piece {
     pub(crate) b: LBox,
     pub(crate) space_before: f32,
     pub(crate) class: Option<AtomClass>,
+    /// An explicit space (`\kern`, `\quad`, ...): glue or a kern, which
+    /// TeX discards at the start of a line (tex.web §879).
+    pub(crate) discardable: bool,
 }
 
 /// An item of a laid-out list: an atom, an explicit penalty, or a
@@ -724,6 +727,7 @@ impl<'a> Ctx<'a> {
                 b: self.node(node, style),
                 space_before,
                 class,
+                discardable: matches!(node, Node::Space(_)),
             }));
             if class.is_some() {
                 prev = class;
