@@ -67,7 +67,7 @@ struct Paired {
 
 impl Definitions {
     /// The tag form in effect.
-    fn current_tag_form(&self) -> TagForm {
+    pub(crate) fn current_tag_form(&self) -> TagForm {
         // `default` may have been renewed.
         let name = self.tag_form.as_deref().unwrap_or("default");
         self.tag_forms.get(name).cloned().unwrap_or_default()
@@ -807,8 +807,14 @@ impl<'a> Parser<'a> {
             }))
             // And the tag forms, and the one in effect.
             .chain(operators.tag_forms.iter().map(|(name, f)| {
+                // `default` exists already: it can only be renewed.
+                let command = if name == "default" {
+                    "renewtagform"
+                } else {
+                    "newtagform"
+                };
                 format!(
-                    r"\newtagform{{{name}}}[{}]{{{}}}{{{}}}",
+                    r"\{command}{{{name}}}[{}]{{{}}}{{{}}}",
                     f.format, f.left, f.right
                 )
             }))
@@ -835,7 +841,11 @@ impl<'a> Parser<'a> {
             let start = math.as_ptr() as usize - text.as_ptr() as usize;
             out.push_str(&text[copied..start]);
             let expanded = format!("{columns}{}", expand_operators(math, &operators.operators));
-            parse(&expanded).map_err(|e| match (e, at) {
+            // Parsed on its own, but within the expansion budget of the
+            // math it is in: a macro that uses itself through text stops.
+            let inner = Operators::default();
+            inner.borrow_mut().expanding = operators.expanding;
+            parse_with(&expanded, &inner).map_err(|e| match (e, at) {
                 (Error::Parse { message, .. }, Some(at)) => Error::parse(message, at),
                 (other, _) => other,
             })?;
@@ -1153,7 +1163,9 @@ impl<'a> Parser<'a> {
     /// [`Parser::parse_source`] for a macro's expansion, which may use
     /// macros in turn, but not without end.
     fn parse_expansion(&self, source: &str, at: usize) -> Result<Vec<Node>, Error> {
-        const MAX_DEPTH: usize = 50;
+        // MathJax counts substitutions (10000); nesting is what overflows
+        // the stack here, through text math above all.
+        const MAX_DEPTH: usize = 16;
         {
             let mut defs = self.operators.borrow_mut();
             if defs.expanding >= MAX_DEPTH {
@@ -7829,6 +7841,12 @@ mod tests {
         assert!(err(r"\loop{x}").starts_with("MathJax maximum macro substitution"));
         // Defined for text math too.
         assert!(p(r"\text{and $\abs{x}$}").is_ok());
+        // Nesting is fine, up to the expansion limit.
+        let nested = (0..15).fold("x".to_string(), |s, _| format!(r"\abs{{{s}}}"));
+        assert!(p(&nested).is_ok());
+        // A delimiter that uses itself through text math stops too.
+        p(r"\DeclarePairedDelimiterX{\viatext}[0]{(}{)}{\text{$\viatext$}}").unwrap();
+        assert!(err(r"\viatext").starts_with("MathJax maximum macro substitution"));
         // An argument keeps its tokens: a control word stays one before a
         // letter of the body.
         p(r"\DeclarePairedDelimiterX{\after}[1]{(}{)}{#1x}").unwrap();
@@ -7877,7 +7895,8 @@ mod tests {
         assert_eq!(form(r"\begin{equation}x\end{equation}"), TagForm::default());
         parse_with(r"\usetagform{brackets}", &defs).unwrap();
         let brackets = form(r"\begin{equation}x\end{equation}");
-        assert_eq!(brackets.apply("3"), r"[\textbf{3}]");
+        assert_eq!(brackets.apply("3"), "[3]");
+        assert_eq!(brackets.variant(), Some(crate::variants::Variant::Bold));
         assert!(matches!(&parse_with(r"\eqref{a}", &defs).unwrap(),
             Node::Row(items) if matches!(&items[0], Node::Ref { eq: Some(f), .. } if **f == brackets)));
         parse_with(r"\usetagform{}", &defs).unwrap();
@@ -7905,5 +7924,7 @@ mod tests {
         parse_with(r"\renewtagform{default}{[}{]}", &defs).unwrap();
         parse_with(r"\usetagform{default}", &defs).unwrap();
         assert_eq!(form(r"\begin{equation}x\end{equation}").apply("1"), "[1]");
+        // Text math still parses with the default renewed.
+        assert!(parse_with(r"\text{$x$}", &defs).is_ok());
     }
 }

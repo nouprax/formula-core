@@ -57,6 +57,9 @@ const MULTLINE_GAP: f32 = 1.0;
 struct Assigned {
     /// What is shown, e.g. `(3)`.
     text: String,
+    /// The tag form it is shown in, and the tag inside it (none for
+    /// `\tag*`, shown as given).
+    form: Option<(TagForm, String)>,
     /// What `\ref` shows, e.g. `3`.
     reference: String,
     number: Option<u32>,
@@ -87,8 +90,13 @@ fn assign(eq: &Equations, mode: TagMode, counter: &mut u32) -> Vec<Option<Assign
                 // As in LaTeX, a label without a tag defines nothing.
                 None => return None,
             };
+            let form = match &spec.tag {
+                Some((_, true)) => None,
+                _ => Some((eq.tag_form.clone(), reference.clone())),
+            };
             Some(Assigned {
                 text,
+                form,
                 reference,
                 number,
                 label: spec.label.clone(),
@@ -99,10 +107,13 @@ fn assign(eq: &Equations, mode: TagMode, counter: &mut u32) -> Vec<Option<Assign
 
 /// Lays out a displayed formula with its equation numbers and tags, and
 /// returns the labels it refers to that are not known.
+/// `tag_form` is the tag form in effect, for a display numbered by `tags:
+/// all` without an environment.
 pub(crate) fn display(
     node: &Node,
     font: &dyn MathFont,
     options: &RenderOptions,
+    tag_form: TagForm,
 ) -> (DisplayList, BTreeSet<String>) {
     // With `tags: all`, a plain display is numbered as an equation.
     let all;
@@ -117,7 +128,7 @@ pub(crate) fn display(
                 spacing: PairSpacing::Natural,
                 tags_left: false,
                 shoves: Vec::new(),
-                tag_form: TagForm::default(),
+                tag_form,
             };
             &all
         }
@@ -147,8 +158,14 @@ pub(crate) fn display(
     let tag_lists: Vec<Option<(DisplayList, &Assigned)>> = tags
         .iter()
         .map(|t| {
-            t.as_ref()
-                .map(|t| (finish(ctx.text(&t.text, None, Ms::new(Style::Text))), t))
+            t.as_ref().map(|t| {
+                let style = Ms::new(Style::Text);
+                let tag = match &t.form {
+                    Some((form, tag)) => ctx.tag_text(form, tag, style),
+                    None => ctx.text(&t.text, None, style),
+                };
+                (finish(tag), t)
+            })
         })
         .collect();
     let layout = Placement {

@@ -2771,4 +2771,47 @@ fn mathtools_delimiters_and_tags() {
         })
         .collect();
     assert_eq!(shown, "[1]");
+    // A plain display numbered by `tags: all` takes the form too.
+    let all = render_document(
+        &[(
+            r"\newtagform{brackets}{[}{]}\usetagform{brackets} x",
+            Style::Display,
+        )],
+        font,
+        &RenderOptions {
+            tags: TagMode::All,
+            ..Default::default()
+        },
+    );
+    assert_eq!(all[0].as_ref().unwrap().tags[0].text, "[1]");
+    // The form's format sets the number: \textbf, bold.
+    let bold = render_document(
+        &[(
+            r"\newtagform{bold}[\textbf]{(}{)}\usetagform{bold}\begin{equation}x\end{equation}",
+            Style::Display,
+        )],
+        font,
+        &RenderOptions {
+            tags: TagMode::Ams,
+            ..Default::default()
+        },
+    );
+    let plain = render_document(
+        &[(r"\begin{equation}x\end{equation}", Style::Display)],
+        font,
+        &RenderOptions {
+            tags: TagMode::Ams,
+            ..Default::default()
+        },
+    );
+    let glyph_of = |dl: &DisplayList, ch: char| {
+        dl.items.iter().find_map(|i| match i {
+            Item::Glyph(g) if g.codepoint == ch => Some(g.glyph_id),
+            _ => None,
+        })
+    };
+    let (bold, plain) = (bold[0].as_ref().unwrap(), plain[0].as_ref().unwrap());
+    assert_eq!(bold.tags[0].text, "(1)");
+    assert_ne!(glyph_of(bold, '1'), glyph_of(plain, '1'));
+    assert_eq!(glyph_of(bold, '('), glyph_of(plain, '('));
 }

@@ -387,6 +387,25 @@ impl<'a> Ctx<'a> {
         self.missing.take()
     }
 
+    /// `tag` in tag form `form`: its left and right as text, the tag in
+    /// the form's font.
+    pub(crate) fn tag_text(&self, form: &crate::ast::TagForm, tag: &str, style: Ms) -> LBox {
+        let mut out = LBox::default();
+        for (text, variant) in [
+            (form.left.as_str(), None),
+            (tag, form.variant()),
+            (form.right.as_str(), None),
+        ] {
+            let b = self.text(text, variant, style);
+            out.ascent = out.ascent.max(b.ascent);
+            out.descent = out.descent.max(b.descent);
+            let x = out.width;
+            out.width += b.width;
+            out.append(b, x, 0.0);
+        }
+        out
+    }
+
     /// `\ref` / `\eqref`: the label's tag, `???` if unknown, marked as a
     /// link.
     fn reference(&self, label: &str, eq: Option<&crate::ast::TagForm>, style: Ms) -> LBox {
@@ -397,15 +416,12 @@ impl<'a> Ctx<'a> {
         if known.is_none() && !self.in_reference.get() {
             self.missing.borrow_mut().insert(label.to_string());
         }
-        let text = match known {
-            Some(tag) => match eq {
-                Some(form) => form.apply(tag),
-                None => tag.clone(),
-            },
-            None => "???".to_string(),
-        };
         let outer = self.in_reference.replace(true);
-        let mut b = self.text(&text, None, style);
+        let mut b = match (known, eq) {
+            (Some(tag), Some(form)) => self.tag_text(form, tag, style),
+            (Some(tag), None) => self.text(tag, None, style),
+            (None, _) => self.text("???", None, style),
+        };
         self.in_reference.set(outer);
         // Only the outermost reference is a link.
         b.links.clear();

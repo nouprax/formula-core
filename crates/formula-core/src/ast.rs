@@ -315,12 +315,22 @@ impl Default for TagForm {
 }
 
 impl TagForm {
-    /// `tag` in this form, as text.
+    /// `tag` in this form, as text: `left tag right`.
     pub fn apply(&self, tag: &str) -> String {
-        if self.format.is_empty() {
-            format!("{}{tag}{}", self.left, self.right)
-        } else {
-            format!("{}{}{{{tag}}}{}", self.left, self.format, self.right)
+        format!("{}{tag}{}", self.left, self.right)
+    }
+
+    /// The font the format sets the tag in: `\textbf` bold, `\textit`
+    /// italic, `\textsf` sans serif, `\texttt` monospace; `None` for none
+    /// or another command, which is shown as plain text.
+    pub fn variant(&self) -> Option<crate::variants::Variant> {
+        use crate::variants::Variant::*;
+        match self.format.trim() {
+            r"\textbf" => Some(Bold),
+            r"\textit" | r"\emph" => Some(Italic),
+            r"\textsf" => Some(SansSerif),
+            r"\texttt" => Some(Monospace),
+            _ => None,
         }
     }
 }
