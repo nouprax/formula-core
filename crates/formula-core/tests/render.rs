@@ -1820,6 +1820,17 @@ fn sizes_reach_styled_fractions_grids_and_text() {
         at(r"{\large a\over b}").items,
         at(r"{\large{a\over b}}").items
     );
+    // What came before the size in the numerator keeps its size.
+    let mixed = at(r"a\large b\over c");
+    let (sa, sb, sc) = (
+        glyph_scales(&mixed, '𝑎')[0],
+        glyph_scales(&mixed, '𝑏')[0],
+        glyph_scales(&mixed, '𝑐')[0],
+    );
+    assert!(
+        (sb / sa - 1.2).abs() < 1e-3 && (sc - sb).abs() < 1e-4,
+        "{sa} {sb} {sc}"
+    );
     let styled = at(r"\displaystyle a\over b");
     assert!(glyph_scales(&styled, '𝑎')[0] > glyph_scales(&styled, '𝑏')[0]);
     // Declared operators work in math inside text.
