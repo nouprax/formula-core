@@ -480,6 +480,11 @@ impl Parser {
 
     /// Parses a sequence of atoms up to `end`.
     fn parse_row(&mut self, end: End) -> Result<Vec<Node>, Error> {
+        crate::stack::grown(|| self.parse_row_here(end))
+    }
+
+    /// [`Parser::parse_row`] on the stack as it is.
+    fn parse_row_here(&mut self, end: End) -> Result<Vec<Node>, Error> {
         // A row is a level too: a parser of text a row's command reads (a
         // definition's check, a tag form's math) may come back to it with
         // no atom between.
@@ -2272,6 +2277,11 @@ impl Parser {
     /// Every level of nesting goes through here (the parser's recursion),
     /// so this is where its depth is bounded, and its frame is kept small.
     fn parse_atom(&mut self) -> Result<Node, Error> {
+        crate::stack::grown(|| self.parse_atom_here())
+    }
+
+    /// [`Parser::parse_atom`] on the stack as it is.
+    fn parse_atom_here(&mut self) -> Result<Node, Error> {
         self.skip_ws();
         let start = self.pos;
         if self.depth >= MAX_DEPTH {

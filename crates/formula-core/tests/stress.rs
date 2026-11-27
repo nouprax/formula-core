@@ -187,6 +187,44 @@ fn self_reference_ends() {
     }
 }
 
+#[test]
+fn deep_formulas_render_on_a_small_stack() {
+    // The stack grows on the heap where the nesting needs more (stacker),
+    // so even a 256 KiB thread takes the deepest formulas and the deepest
+    // recursion through definitions, which need more than 1 MiB of stack
+    // in a debug build without it.
+    for (name, latex) in [
+        ("399 groups", nested("{", "}", 399)),
+        ("266 radicals", nested(r"\enclose{radical}{", "}", 266)),
+        (
+            "130 matrices",
+            nested(r"\begin{matrix}", r"\end{matrix}", 130),
+        ),
+        (
+            "delimiter tagging with itself",
+            r"\DeclarePairedDelimiterX{\p}[0]{(}{)}{\tag{$\p$}}\p".to_string(),
+        ),
+    ] {
+        let thread = std::thread::Builder::new()
+            .name(name.into())
+            .stack_size(256 << 10)
+            .spawn(move || {
+                let options = RenderOptions {
+                    style: Style::Display,
+                    ..Default::default()
+                };
+                render_latex(&latex, bundled_font(), &options).map(|_| ())
+            })
+            .unwrap();
+        let result = thread.join().unwrap_or_else(|_| panic!("{name}: panicked"));
+        if name.starts_with("delimiter") {
+            assert!(result.is_err(), "{name}");
+        } else {
+            assert!(result.is_ok(), "{name}: {result:?}");
+        }
+    }
+}
+
 /// splitmix64: a small generator, the same on every platform.
 struct Random(u64);
 

@@ -515,7 +515,7 @@ impl<'a> Ctx<'a> {
     /// function's frame holds every arm's locals and temporaries side by
     /// side.)
     pub(crate) fn node(&self, node: &Node, style: Ms) -> LBox {
-        layout_of(node)(self, node, style)
+        crate::stack::grown(|| layout_of(node)(self, node, style))
     }
 
     /// A character without scripts: rule 17, it includes its italic
