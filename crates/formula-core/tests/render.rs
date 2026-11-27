@@ -2915,6 +2915,28 @@ fn mathtools_delimiters_and_tags() {
         )
         .is_ok()
     );
+    // So does a reference cut into segments, with the formula's
+    // definitions.
+    let mut labels = std::collections::BTreeMap::new();
+    labels.insert("e".to_string(), r"$\pq{a}$".to_string());
+    let segments = render_latex_segments(
+        r"\DeclarePairedDelimiter{\pq}{(}{)}\ref{e}",
+        font,
+        &RenderOptions {
+            labels,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let segment_glyphs: String = segments
+        .iter()
+        .flat_map(|s| s.list.items.iter())
+        .filter_map(|i| match i {
+            Item::Glyph(g) => Some(g.codepoint),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(segment_glyphs, "(\u{1D44E})");
     // Its math is checked where it is made.
     assert!(
         render_latex(

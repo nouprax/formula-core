@@ -192,7 +192,10 @@ pub fn render_latex_segments(
     font: &dyn MathFont,
     options: &RenderOptions,
 ) -> Result<Vec<Segment>, Error> {
-    let ast = parser::parse(latex)?;
-    let ctx = layout::Ctx::with_labels(font, &options.labels);
+    let operators = parser::Operators::default();
+    let ast = parser::parse_with(latex, &operators)?;
+    // For the math in the tags references show, parsed where they are.
+    let definitions = operators.borrow().clone();
+    let ctx = layout::Ctx::with_labels(font, &options.labels).with_definitions(&definitions);
     Ok(linebreak::segments_with(&ctx, &ast, options.style))
 }
