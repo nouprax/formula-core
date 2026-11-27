@@ -1827,8 +1827,8 @@ impl Parser {
     }
 
     /// A part of `\prescript` (`sup`, `sub` or `arg`): with mathtools'
-    /// `prescript-pos-format` if set, `format{part}`, as its
-    /// `\MT_prescript_pos:{#1}`.
+    /// `prescript-pos-format` if set, `format{part}` in its place, as its
+    /// `\MT_prescript_pos:{#1}` expands.
     fn prescript_part(&mut self, pos: &str) -> Result<Node, Error> {
         let format = self
             .mt_option(&format!("prescript-{pos}-format"))
@@ -1839,7 +1839,10 @@ impl Parser {
         self.skip_ws();
         let at = self.pos;
         let part = self.raw_command_arg()?;
-        self.expand(&format!("{format}{{{part}}}"), at)
+        // In place of the part, read on with the formula, as the macro
+        // expands: a \tag or \label in it is the equation's.
+        self.splice(at, &format!("{format}{{{part}}}"))?;
+        self.parse_atom()
     }
 
     /// A mathtools option that is a dimension, if set to one.

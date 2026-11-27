@@ -2886,6 +2886,18 @@ fn mathtools_options_and_aboxed_commands() {
         render(r"\mathtoolsset{prescript-sub-format=\mathbf}\prescript{a}{b}{X}"),
         render(r"\prescript{a}{\mathbf{b}}{X}")
     );
+    // The part is read in place, with the formula: a \label in it is the
+    // equation's.
+    let carbon = render(
+        r"\mathtoolsset{prescript-arg-format=\mathbf}\begin{equation}\prescript{14}{6}{C\label{carbon}}\tag{T}\end{equation}",
+    );
+    assert_eq!(
+        (
+            carbon.tags[0].text.as_str(),
+            carbon.tags[0].label.as_deref()
+        ),
+        ("(T)", Some("carbon"))
+    );
     // A part that is a command alone is formatted whole.
     assert_eq!(
         render(r"\mathtoolsset{prescript-sup-format=\mathbf}\prescript\Omega{b}{X}"),
