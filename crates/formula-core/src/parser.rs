@@ -1263,6 +1263,14 @@ impl<'a> Parser<'a> {
         while self.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
             self.bump();
         }
+        // TeX reads a line end (and a tab) as a space, so `\` before one is
+        // the control space `\ `, as MathJax's GetCS reads it too.
+        if self.pos == name_start && matches!(self.peek(), Some('\n' | '\r' | '\t')) {
+            if self.bump() == Some('\r') && self.peek() == Some('\n') {
+                self.bump();
+            }
+            return Ok(" ");
+        }
         if self.pos == name_start && self.bump().is_none() {
             return Err(Error::parse("expected a command name after '\\'", start));
         }
@@ -4489,6 +4497,14 @@ pub(crate) fn text_parts(text: &str) -> Vec<TextPart<'_>> {
                         chars.next();
                     }
                 }
+                // A line end or tab after `\` is the control space.
+                Some((_, '\r')) => {
+                    if chars.clone().next().is_some_and(|(_, c)| c == '\n') {
+                        chars.next();
+                    }
+                    plain.push(' ');
+                }
+                Some((_, '\n' | '\t')) => plain.push(' '),
                 Some((_, c)) => plain.push(c),
                 None => {}
             },
@@ -6324,5 +6340,18 @@ mod tests {
         same(r"\Set\Omega", r"\Set{\Omega}");
         // A braced argument is kept whole: a control space at its end too.
         same(r"\ket{\psi\ }", r"\mathinner{|{\psi\ }\rangle}");
+    }
+
+    #[test]
+    fn a_backslash_before_a_line_end_is_a_control_space() {
+        // TeX reads the end of a line as a space, so `\` there is `\ `;
+        // so is `\` before a tab. MathJax's GetCS reads the same.
+        let space = row(r"a\ b");
+        for src in ["a\\\nb", "a\\\r\nb", "a\\\rb", "a\\\tb", "a\\\n   b"] {
+            assert_eq!(row(src), space, "{src:?}");
+        }
+        // In text too.
+        assert_eq!(text_parts("a\\\nb"), [TextPart::Text("a b".into())]);
+        assert_eq!(text_parts("a\\\r\nb"), [TextPart::Text("a b".into())]);
     }
 }
