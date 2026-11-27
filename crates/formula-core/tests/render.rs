@@ -2783,6 +2783,29 @@ fn mathtools_delimiters_and_tags() {
         })
         .collect();
     assert_eq!(glyphs, "\u{1D466}(\u{1D465})1]");
+    // Operators declared in the document, used in a form or a paired
+    // delimiter, are known in text math, which declares those again.
+    let text_glyphs = |src: &str| -> String {
+        render_latex(src, font, &RenderOptions::default())
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some(g.codepoint),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        text_glyphs(r"\DeclareMathOperator{\foo}{foo}\newtagform{fo}{$\foo$}{]}\text{$x$}"),
+        "\u{1D465}"
+    );
+    assert_eq!(
+        text_glyphs(
+            r"\DeclareMathOperator{\op}{op}\DeclarePairedDelimiterX{\pop}[1]{(}{)}{\op #1}\text{$\pop{x}$}"
+        ),
+        "(op\u{1D465})"
+    );
     // Its math is checked where it is made.
     assert!(
         render_latex(
