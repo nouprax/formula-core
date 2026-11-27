@@ -189,3 +189,33 @@ pub fn render_svg(
         font_size_px,
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use formula_core::{Color, Item, RenderOptions, bundled_font, render_latex};
+
+    #[test]
+    fn colors_in_json() {
+        let dl = render_latex(
+            r"a \color{red} b",
+            bundled_font(),
+            &RenderOptions::default(),
+        )
+        .unwrap();
+        let json = serde_json::to_value(&dl).unwrap();
+        let items = json["items"].as_array().unwrap();
+        // Uncolored items have no `color`; colored ones a hex string.
+        assert!(items[0].get("color").is_none());
+        assert_eq!(items[1]["color"], "#ff0000");
+        let back: formula_core::DisplayList = serde_json::from_value(json).unwrap();
+        assert_eq!(back, dl);
+        let translucent = Color {
+            r: 1,
+            g: 2,
+            b: 3,
+            a: 4,
+        };
+        assert_eq!(serde_json::to_value(translucent).unwrap(), "#01020304");
+        assert!(matches!(&dl.items[1], Item::Glyph(g) if g.color == Some(Color::rgb(255, 0, 0))));
+    }
+}

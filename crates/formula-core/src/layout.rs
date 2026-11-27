@@ -7,7 +7,7 @@ use crate::ast::{
 };
 use std::collections::BTreeMap;
 
-use crate::display::{DisplayList, Glyph, IR_VERSION, Item, Link, Rule};
+use crate::display::{Color, DisplayList, Glyph, IR_VERSION, Item, Link, Rule};
 use crate::font::{Corner, GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants, MathFont};
 use crate::parser::TextPart;
 use crate::variants::Variant;
@@ -22,6 +22,8 @@ pub(crate) struct Ms {
     /// The font size relative to the base size (`\large`, ...), on top of
     /// the style's script scaling.
     pub(crate) size: f32,
+    /// `\color`: what is laid out without a color of its own gets this one.
+    pub(crate) color: Option<Color>,
 }
 
 impl Ms {
@@ -30,6 +32,7 @@ impl Ms {
             level,
             cramped: false,
             size: 1.0,
+            color: None,
         }
     }
 
@@ -40,6 +43,7 @@ impl Ms {
             level,
             cramped: false,
             size: self.size,
+            color: self.color,
         }
     }
 
@@ -56,6 +60,7 @@ impl Ms {
             level: self.smaller(),
             cramped: self.cramped,
             size: self.size,
+            color: self.color,
         }
     }
 
@@ -65,6 +70,7 @@ impl Ms {
             level: self.smaller(),
             cramped: true,
             size: self.size,
+            color: self.color,
         }
     }
 
@@ -81,6 +87,7 @@ impl Ms {
             level: self.fraction_level(),
             cramped: self.cramped,
             size: self.size,
+            color: self.color,
         }
     }
 
@@ -90,6 +97,7 @@ impl Ms {
             level: self.fraction_level(),
             cramped: true,
             size: self.size,
+            color: self.color,
         }
     }
 
@@ -182,6 +190,21 @@ impl LBox {
             link.y += dy;
         }
         self.links.append(&mut other.links);
+    }
+
+    /// Gives everything drawn without a color of its own `color`.
+    pub(crate) fn paint(&mut self, color: Color) {
+        for item in &mut self.items {
+            item.paint(color);
+        }
+    }
+
+    /// [`LBox::paint`] with the color of `style`, if any.
+    pub(crate) fn painted(mut self, style: Ms) -> LBox {
+        if let Some(c) = style.color {
+            self.paint(c);
+        }
+        self
     }
 
     /// Moves the box's content up by `r` (down if negative).
@@ -296,6 +319,7 @@ impl<'a> Ctx<'a> {
             },
             cramped: style.cramped,
             size: style.size,
+            color: style.color,
         }
     }
 
@@ -555,7 +579,25 @@ impl<'a> Ctx<'a> {
                 rule,
                 width,
                 align,
-            } => self.frame(body, *padding, *rule, *width, *align, style),
+                background,
+                rule_color,
+                rule_style,
+            } => self.frame(
+                body,
+                (*padding, *rule),
+                *width,
+                *align,
+                (*background, *rule_color, *rule_style),
+                style,
+            ),
+            Node::ColorSwitch(_) => LBox::default(),
+            Node::Colored { color, body } => {
+                let inner = Ms {
+                    color: Some(*color),
+                    ..style
+                };
+                self.node(body, inner).painted(inner)
+            }
             Node::Rule {
                 width,
                 height,
@@ -581,6 +623,7 @@ impl<'a> Ctx<'a> {
                         y: -h,
                         width: w,
                         height: h + d,
+                        color: None,
                     }));
                 }
                 out
@@ -630,6 +673,7 @@ impl<'a> Ctx<'a> {
                 x: 0.0,
                 y: 0.0,
                 scale,
+                color: None,
             })],
         }
     }
@@ -734,6 +778,10 @@ impl<'a> Ctx<'a> {
                     style.size = *size;
                     continue;
                 }
+                Node::ColorSwitch(color) => {
+                    style.color = Some(*color);
+                    continue;
+                }
                 Node::NonScript => {
                     nonscript = style.is_script();
                     continue;
@@ -745,7 +793,9 @@ impl<'a> Ctx<'a> {
                 }
                 Node::Discretionary { pre_break } => {
                     let text = style.with_level(Style::Text);
-                    out.push(Elem::Discretionary(self.node(pre_break, text)));
+                    out.push(Elem::Discretionary(
+                        self.node(pre_break, text).painted(style),
+                    ));
                     continue;
                 }
                 _ => {}
@@ -755,7 +805,7 @@ impl<'a> Ctx<'a> {
                 _ => 0.0,
             };
             out.push(Elem::Piece(Piece {
-                b: self.node(node, style),
+                b: self.node(node, style).painted(style),
                 space_before,
                 class,
                 discardable: matches!(node, Node::Space(_) | Node::Kern(_)),
@@ -1031,6 +1081,7 @@ impl<'a> Ctx<'a> {
                 y: -rule_top,
                 width: inner,
                 height: t,
+                color: None,
             })],
         };
         let num_slack = inner - n.width;
@@ -1118,6 +1169,7 @@ impl<'a> Ctx<'a> {
                 y: -rule_top,
                 width: inner.width,
                 height: t,
+                color: None,
             })],
         };
         out.append(radical, 0.0, -lift);
@@ -1276,6 +1328,7 @@ impl<'a> Ctx<'a> {
                 y: -rule_top,
                 width: inner.width,
                 height: t,
+                color: None,
             })],
         };
         out.append(inner, 0.0, 0.0);
@@ -1302,6 +1355,7 @@ impl<'a> Ctx<'a> {
                 y: rule_top,
                 width: inner.width,
                 height: t,
+                color: None,
             })],
         };
         out.append(inner, 0.0, 0.0);
@@ -1370,6 +1424,7 @@ impl<'a> Ctx<'a> {
             level: Style::Script,
             cramped: style.cramped,
             size: style.size,
+            color: style.color,
         };
         let ls = self.scale(label_style);
         let measure = |n: Option<&Node>| {
@@ -1403,16 +1458,13 @@ impl<'a> Ctx<'a> {
     fn frame(
         &self,
         body: &Node,
-        padding: f32,
-        rule: f32,
+        (padding, rule): (Length, Length),
         width: Option<Length>,
         align: ColumnAlign,
+        (background, rule_color, rule_style): (Option<Color>, Option<Color>, LineStyle),
         style: Ms,
     ) -> LBox {
-        // \fboxsep and \fboxrule are absolute: they do not follow the font
-        // size.
-        let unit = self.length(Length::absolute(1.0), style);
-        let (p, r) = (padding * unit, rule * unit);
+        let (p, r) = (self.length(padding, style), self.length(rule, style));
         let inner = self.node(body, style);
         let w = width.map_or(inner.width, |w| self.length(w, style));
         let total = w + 2.0 * (p + r);
@@ -1423,21 +1475,44 @@ impl<'a> Ctx<'a> {
             descent,
             ..LBox::default()
         };
+        if let Some(color) = background {
+            // \colorbox: the color inside the rules, behind the body.
+            out.ink = (0.0, total);
+            out.ink_v = (-ascent, descent);
+            out.items.push(Item::Rule(Rule {
+                x: r,
+                y: -ascent + r,
+                width: total - 2.0 * r,
+                height: ascent + descent - 2.0 * r,
+                color: Some(color),
+            }));
+        }
         if r > 0.0 {
             out.ink = (0.0, total);
             out.ink_v = (-ascent, descent);
-            for (x, y, rw, rh) in [
-                (0.0, -ascent, total, r),
-                (0.0, descent - r, total, r),
-                (0.0, -ascent, r, ascent + descent),
-                (total - r, -ascent, r, ascent + descent),
+            // Top and bottom across, sides down; dashed sides as arydshln
+            // dashes them.
+            for (x, y, along, horizontal) in [
+                (0.0, -ascent, total, true),
+                (0.0, descent - r, total, true),
+                (0.0, -ascent, ascent + descent, false),
+                (total - r, -ascent, ascent + descent, false),
             ] {
-                out.items.push(Item::Rule(Rule {
-                    x,
-                    y,
-                    width: rw,
-                    height: rh,
-                }));
+                let start = if horizontal { x } else { y };
+                dashes(&mut out, rule_style, start, along, |out, from, len| {
+                    let (rx, ry, rw, rh) = if horizontal {
+                        (from, y, len, r)
+                    } else {
+                        (x, from, r, len)
+                    };
+                    out.items.push(Item::Rule(Rule {
+                        x: rx,
+                        y: ry,
+                        width: rw,
+                        height: rh,
+                        color: rule_color,
+                    }));
+                });
             }
         }
         let slack = w - inner.width;
@@ -1640,14 +1715,15 @@ impl<'a> Ctx<'a> {
         pieces.extend(segments.next());
         let middles = middles.into_iter().zip(middle_styles);
         for (((delim, sup, sub), at), segment) in middles.zip(segments) {
-            let mut middle = self.delimiter(delim, target, at);
+            let mut middle = self.delimiter(delim, target, at).painted(at);
             if sup.is_some() || sub.is_some() {
                 middle = self.attach_scripts(middle, false, false, sup, sub, at);
             }
             pieces.push(middle);
             pieces.push(segment);
         }
-        pieces.push(self.delimiter(close, target, current));
+        // A \color before it colors it, as it does in TeX.
+        pieces.push(self.delimiter(close, target, current).painted(current));
 
         let mut out = LBox::default();
         for b in pieces {
@@ -1898,6 +1974,25 @@ impl<'a> Ctx<'a> {
             descent: total - top,
             ..LBox::default()
         };
+        // colortbl's backgrounds, under everything else: each cell from its
+        // column's boundary to the next (its \arraycolsep included, as
+        // colortbl's overhang) and over its row's height and depth, with
+        // the space a `\\[<dimen>]` adds below it.
+        for (i, colors) in array.backgrounds.iter().enumerate().take(baselines.len()) {
+            let top = y(baselines[i] - extents[i].0);
+            let bottom = y(baselines[i] + extents[i].1 + extra_gap(i).max(0.0));
+            for (j, color) in colors.iter().enumerate().take(columns) {
+                let Some(color) = color else { continue };
+                let (left, right) = (rule_x[j], rule_x[j + 1]);
+                out.items.push(Item::Rule(Rule {
+                    x: left,
+                    y: top,
+                    width: right - left,
+                    height: bottom - top,
+                    color: Some(*color),
+                }));
+            }
+        }
         for (i, row) in cells.into_iter().enumerate() {
             for (j, cell) in row.into_iter().enumerate() {
                 let slack = widths[j] - cell.width;
@@ -2148,6 +2243,7 @@ fn rule(x: f32, y: f32, width: f32, height: f32) -> LBox {
             y,
             width,
             height,
+            color: None,
         })],
         ..LBox::default()
     }

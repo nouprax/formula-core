@@ -23,6 +23,14 @@ int main(void) {
     }
     fc_display_list_free(dl);
 
+    /* Colors: an item without one is drawn in the host's color. */
+    if (fc_render_latex("a \\textcolor{red}{b}", NULL, &dl) != FC_STATUS_OK) return 1;
+    FcColor c;
+    if (fc_display_list_item_color(dl, 0, &c)) return 1;
+    if (!fc_display_list_item_color(dl, 1, &c) || c.r != 255 || c.g != 0 || c.a != 255) return 1;
+    printf("colors: item 1 is #%02x%02x%02x\n", c.r, c.g, c.b);
+    fc_display_list_free(dl);
+
     size_t font_len = 0;
     const uint8_t *font = fc_bundled_font_data(&font_len);
     printf("bundled font: %zu bytes, tag %.4s\n", font_len, (const char *)font);

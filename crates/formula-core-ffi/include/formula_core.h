@@ -125,6 +125,14 @@ typedef struct FcItem {
     float height;
 } FcItem;
 
+/* An sRGB color with alpha (255 is opaque). */
+typedef struct FcColor {
+    uint8_t r;
+    uint8_t g;
+    uint8_t b;
+    uint8_t a;
+} FcColor;
+
 uint32_t fc_ir_version(void);
 
 /* The bundled math font (OpenType). Load it to draw the glyph ids of a display
@@ -162,6 +170,9 @@ void fc_display_list_free(FcDisplayList *dl);
 FcMetrics fc_display_list_metrics(const FcDisplayList *dl);
 size_t fc_display_list_item_count(const FcDisplayList *dl);
 bool fc_display_list_item(const FcDisplayList *dl, size_t index, FcItem *out);
+/* The color of item `index` (\color and friends). Returns false, leaving *out
+ * as it was, if the item has none: draw it in the host's text color. */
+bool fc_display_list_item_color(const FcDisplayList *dl, size_t index, FcColor *out);
 size_t fc_display_list_tag_count(const FcDisplayList *dl);
 bool fc_display_list_tag(const FcDisplayList *dl, size_t index, FcTag *out);
 size_t fc_display_list_link_count(const FcDisplayList *dl);

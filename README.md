@@ -150,12 +150,21 @@ Early. Working end to end:
   `\strut` and `\smash` / `\smash[t]` / `\smash[b]`. As in TeX, radicals,
   overlines and accents follow their own content (`\sqrt{a} + \sqrt{d} +
   \sqrt{y}` differ); these commands align them.
+- Color, from MathJax's `color`, `colortbl` and `bbox` extensions:
+  `\color` (to the end of its group, as in LaTeX), `\textcolor`,
+  `\definecolor` (lasting to the end of a `render_document`), `\colorbox`,
+  `\fcolorbox` (with LaTeX's `\fboxsep` and `\fboxrule`), with MathJax's
+  dvips names, CSS names and hex values and the `rgb`, `RGB` and `gray`
+  models; `\cellcolor`, `\rowcolor`, `\columncolor` in alignments; and
+  `\bbox[padding,color,style]` with CSS borders. Items carry an optional
+  color in the IR. See [`docs/ir.md`](docs/ir.md#items).
 - Layout from the font's `MATH` table, outline-based SVG output, and all four
   bindings
 
 Next steps, roughly in order:
 
-1. MathJax's extensions (`\color`, `\cancel`, `\bbox`, ...).
+1. The rest of MathJax's extensions (`\cancel`, `enclose`, `mathtools`,
+   `braket`, `upgreek`, `amscd`, ...).
 2. Physics notation (`physics` macros, `siunitx` units).
 3. Chemistry: an mhchem (`\ce{...}`) parser. Biology needs are covered by
    the math, chemistry and units support.

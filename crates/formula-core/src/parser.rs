@@ -15,6 +15,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use crate::display::Color;
 use crate::error::Error;
 use crate::symbols;
 use crate::variants::Variant;
@@ -33,6 +34,8 @@ pub(crate) struct Definitions {
     /// `\newcolumntype`: each column type's number of arguments and
     /// replacement.
     columns: BTreeMap<char, (usize, String)>,
+    /// `\definecolor`: each color's name and value.
+    colors: BTreeMap<String, Color>,
 }
 
 /// [`Definitions`] shared by the formulas of a document.
@@ -65,6 +68,7 @@ fn parse_inner(src: &str, operators: &Operators, size: f32) -> Result<Node, Erro
         operators: Rc::clone(operators),
         hsize: None,
         closed_hsize: None,
+        table: None,
         size,
     };
     let mut items = p.parse_row(End::Input)?;
@@ -146,6 +150,23 @@ struct Parser<'a> {
     size: f32,
     /// `hsize` at the end of the group parsed last.
     closed_hsize: Option<f32>,
+    /// colortbl's colors in the alignment being parsed, if any.
+    table: Option<TableColors>,
+}
+
+/// colortbl's colors while an alignment is parsed (MathJax's
+/// ColorArrayItem): `\cellcolor` for the current cell, `\rowcolor` for
+/// the current row, `\columncolor` for each column.
+#[derive(Debug, Clone, Default)]
+struct TableColors {
+    cell: Option<Color>,
+    row: Option<Color>,
+    columns: Vec<Option<Color>>,
+    /// The current row and column.
+    at: (usize, usize),
+    /// Where the current cell's source starts, past any colortbl commands
+    /// at its start (which add nothing to it).
+    cell_start: usize,
 }
 
 /// Where `\over` and friends split a row, and the fraction they make.
@@ -426,6 +447,33 @@ impl<'a> Parser<'a> {
                     self.eat_command("DeclareMathOperator");
                     self.declare_operator(at)?;
                 }
+                Some('\\')
+                    if ["cellcolor", "rowcolor", "columncolor"]
+                        .iter()
+                        .any(|n| self.at_command(n)) =>
+                {
+                    let name = ["cellcolor", "rowcolor", "columncolor"]
+                        .into_iter()
+                        .find(|n| self.at_command(n))
+                        .expect("one of them");
+                    self.eat_command(name);
+                    self.table_color(name, at)?;
+                }
+                Some('\\') if self.at_command("definecolor") => {
+                    // \definecolor{name}{model}{spec}, as MathJax's color
+                    // package has it: lasting beyond the formula.
+                    self.eat_command("definecolor");
+                    let name = self.parse_text_arg()?;
+                    let model_at = self.pos;
+                    let model = self.parse_text_arg()?;
+                    let spec = self.parse_text_arg()?;
+                    let color = {
+                        let defs = self.operators.borrow();
+                        crate::color::color(&model, &spec, &defs.colors)
+                    }
+                    .map_err(|e| Error::parse(e, model_at))?;
+                    self.operators.borrow_mut().colors.insert(name, color);
+                }
                 Some('\\') if self.at_command("newcolumntype") => {
                     self.eat_command("newcolumntype");
                     self.new_column_type(at)?;
@@ -571,7 +619,10 @@ impl<'a> Parser<'a> {
                     // Scripts right after a style switch have an empty base.
                     let base = match items.pop() {
                         Some(
-                            switch @ (Node::StyleSwitch(_) | Node::SizeSwitch(_) | Node::NonScript),
+                            switch @ (Node::StyleSwitch(_)
+                            | Node::SizeSwitch(_)
+                            | Node::ColorSwitch(_)
+                            | Node::NonScript),
                         ) => {
                             items.push(switch);
                             Node::Row(Vec::new())
@@ -675,6 +726,13 @@ impl<'a> Parser<'a> {
             .collect();
         // With the operators they use expanded, as in the math itself.
         let columns = expand_operators(&columns, &operators.operators);
+        // And the colors defined so far.
+        let columns: String = operators
+            .colors
+            .iter()
+            .map(|(name, c)| format!(r"\definecolor{{{name}}}{{named}}{{{}}}", c.to_hex()))
+            .chain(std::iter::once(columns))
+            .collect();
         let mut out = String::with_capacity(text.len());
         let mut copied = 0;
         for part in text_parts(&text) {
@@ -692,6 +750,113 @@ impl<'a> Parser<'a> {
         }
         out.push_str(&text[copied..]);
         Ok(out)
+    }
+
+    /// colortbl's `\cellcolor`, `\rowcolor` and `\columncolor` (MathJax's
+    /// TableColor), after the command's name.
+    fn table_color(&mut self, name: &str, at: usize) -> Result<(), Error> {
+        let (color, _) = self.parse_color("")?;
+        let Some(t) = self.table.as_ref() else {
+            return Err(Error::parse(format!(r"unsupported use of \{name}"), at));
+        };
+        let (row, column) = t.at;
+        let first = self.src[t.cell_start.min(at)..at].trim().is_empty();
+        let end = self.pos;
+        let t = self.table.as_mut().expect("in an alignment");
+        if first {
+            t.cell_start = end;
+        }
+        match name {
+            "cellcolor" => t.cell = Some(color),
+            "rowcolor" => {
+                if column > 0 || !first {
+                    return Err(Error::parse(
+                        r"\rowcolor must be at the beginning of a row",
+                        at,
+                    ));
+                }
+                t.row = Some(color);
+            }
+            _ => {
+                if row > 0 && t.columns.get(column).copied().flatten() != Some(color) {
+                    return Err(Error::parse(
+                        r"\columncolor must be in the top row or preamble",
+                        at,
+                    ));
+                }
+                if t.columns.len() <= column {
+                    t.columns.resize(column + 1, None);
+                }
+                t.columns[column] = Some(color);
+                // colortbl's overhangs, [left][right]: the cell is colored
+                // to its column's edges anyway.
+                if self.optional_arg()?.is_some() {
+                    self.optional_arg()?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `text` (a text cell's source) without its colortbl commands, which
+    /// text mode would not read, done first, as they act on the cell.
+    fn table_colors_in_text(&mut self, text: &str, at: usize) -> Result<String, Error> {
+        const NAMES: [&str; 3] = ["cellcolor", "rowcolor", "columncolor"];
+        if !NAMES.iter().any(|n| text.contains(n)) {
+            return Ok(text.to_string());
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut commands = String::new();
+        let mut rest = text;
+        while let Some(i) = rest.find('\\') {
+            out.push_str(&rest[..i]);
+            let after = &rest[i + 1..];
+            let Some(name) = NAMES.iter().find(|n| {
+                after.starts_with(*n)
+                    && !after[n.len()..].starts_with(|c: char| c.is_ascii_alphabetic())
+            }) else {
+                // Another command, or an escaped character: kept.
+                let len = 1 + after.chars().next().map_or(0, char::len_utf8);
+                out.push_str(&rest[i..i + len]);
+                rest = &rest[i + len..];
+                continue;
+            };
+            // The command and its arguments: `[..]`s and `{..}`s.
+            let mut sub = Parser {
+                pos: 0,
+                ..self.sub_parser(&after[name.len()..])
+            };
+            sub.skip_ws();
+            while sub.peek() == Some('[') {
+                sub.optional_arg()?;
+                sub.skip_ws();
+            }
+            sub.parse_raw_arg()?;
+            while sub.src[sub.pos..].trim_start().starts_with('[') {
+                sub.optional_arg()?;
+            }
+            let len = 1 + name.len() + sub.pos;
+            commands.push_str(&rest[i..i + len]);
+            rest = &rest[i + len..];
+        }
+        out.push_str(rest);
+        self.parse_cell_source(&commands, at)?;
+        Ok(out)
+    }
+
+    /// Reads `[model]{spec}` as a color, the model `default` if not given;
+    /// also returns the model.
+    fn parse_color(&mut self, default: &str) -> Result<(Color, String), Error> {
+        let model = self
+            .optional_arg()?
+            .map_or_else(|| default.to_string(), |(m, _)| m);
+        self.skip_ws();
+        let at = self.pos;
+        let spec = self.parse_text_arg()?;
+        let defs = self.operators.borrow();
+        let color =
+            crate::color::color(&model, &spec, &defs.colors).map_err(|e| Error::parse(e, at))?;
+        Ok((color, model))
     }
 
     /// Parses `\DeclareMathOperator[*]{\name}{text}` after its name.
@@ -1149,6 +1314,107 @@ impl<'a> Parser<'a> {
                     0.04,
                 ))
             }
+            // MathJax's color package (LaTeX's color, with CSS names):
+            // \color[model]{spec} for the rest of the group.
+            "color" => Ok(Node::ColorSwitch(self.parse_color("")?.0)),
+            "textcolor" => {
+                let (color, _) = self.parse_color("")?;
+                Ok(Node::Colored {
+                    color,
+                    body: Box::new(self.parse_atom()?),
+                })
+            }
+            // \colorbox[model]{spec}{text} and MathJax's
+            // \fcolorbox[model]{frame}[model]{background}{text}: text in a
+            // box of color, \fboxsep around it, as LaTeX's color package
+            // sets them; \fcolorbox framed by a \fboxrule.
+            "colorbox" | "fcolorbox" => {
+                let at = self.pos;
+                // The background's model defaults to the frame's.
+                let (rule_color, model) = if name == "fcolorbox" {
+                    let (color, model) = self.parse_color("")?;
+                    (Some(color), model)
+                } else {
+                    (None, String::new())
+                };
+                let (background, _) = self.parse_color(&model)?;
+                let text = self.parse_raw_arg()?;
+                let text = self.text_math(text, Some(at))?;
+                Ok(Node::Frame {
+                    body: Box::new(Node::Text {
+                        text,
+                        variant: None,
+                    }),
+                    padding: Length::absolute(0.3),
+                    rule: Length::absolute(if rule_color.is_some() { 0.04 } else { 0.0 }),
+                    width: None,
+                    align: ColumnAlign::Center,
+                    background: Some(background),
+                    rule_color,
+                    rule_style: LineStyle::Solid,
+                })
+            }
+            // MathJax's \bbox[options]{math}: a padding, a background
+            // color and a CSS style, of which the border is drawn.
+            "bbox" => {
+                let at = self.pos;
+                let options = self.optional_arg()?.map(|(o, _)| o).unwrap_or_default();
+                let body = self.parse_atom()?;
+                let twice =
+                    |what: &str| Error::parse(format!(r"{what} specified twice in \bbox"), at);
+                let (mut padding, mut background, mut border) = (None, None, None);
+                for part in options.split(',').map(str::trim) {
+                    if part.is_empty() {
+                        continue;
+                    }
+                    if bbox_padding(part) {
+                        if padding.is_some() {
+                            return Err(twice("padding"));
+                        }
+                        padding = Some(Length {
+                            em: dimen(part, at)?,
+                            unit: length_unit(part),
+                        });
+                    } else if part.strip_prefix('#').map_or(
+                        part.chars().all(|c| c.is_ascii_alphanumeric()),
+                        |hex| {
+                            matches!(hex.len(), 3 | 6) && hex.chars().all(|c| c.is_ascii_hexdigit())
+                        },
+                    ) {
+                        if background.is_some() {
+                            return Err(twice("background"));
+                        }
+                        background = Some(crate::color::css(part).ok_or_else(|| {
+                            Error::parse(format!("undefined color '{part}'"), at)
+                        })?);
+                    } else if part.split_once(':').is_some_and(|(k, _)| {
+                        !k.is_empty() && k.chars().all(|c| c.is_ascii_alphabetic() || c == '-')
+                    }) {
+                        if border.is_some() {
+                            return Err(twice("style"));
+                        }
+                        border = Some(css_border(part, at)?);
+                    } else {
+                        return Err(Error::parse(
+                            format!(
+                                "\"{part}\" doesn't look like a color, a padding dimension, or a style"
+                            ),
+                            at,
+                        ));
+                    }
+                }
+                let border = border.unwrap_or_default();
+                Ok(Node::Frame {
+                    body: Box::new(body),
+                    padding: padding.unwrap_or_default(),
+                    rule: border.width,
+                    width: None,
+                    align: ColumnAlign::Center,
+                    background,
+                    rule_color: border.color,
+                    rule_style: border.style,
+                })
+            }
             "fbox" | "framebox" | "makebox" => {
                 // \framebox[width][pos]{text}; \fbox has neither option.
                 let at = self.pos;
@@ -1176,6 +1442,7 @@ impl<'a> Parser<'a> {
                 } else {
                     (0.3, 0.04)
                 };
+                let (padding, rule) = (Length::absolute(padding), Length::absolute(rule));
                 Ok(Node::Frame {
                     body: Box::new(Node::Text {
                         text,
@@ -1185,6 +1452,9 @@ impl<'a> Parser<'a> {
                     rule,
                     width,
                     align,
+                    background: None,
+                    rule_color: None,
+                    rule_style: LineStyle::Solid,
                 })
             }
             "bmod" | "pod" | "pmod" | "mod" => Ok(Node::Row(self.modular(name)?)),
@@ -1928,6 +2198,7 @@ impl<'a> Parser<'a> {
         // A nested grid (in a shoved line) has rows of its own.
         let outer = self.multline_nest.take();
         let outer_shove = self.shove.take();
+        let outer_table = self.table.replace(TableColors::default());
         let mut out = Rows::default();
         // Whether the last row is a single cell with nothing in its source:
         // after a final `\\`, which starts no row (TeX's \crcr).
@@ -1936,8 +2207,14 @@ impl<'a> Parser<'a> {
             out.hlines.push(self.parse_hlines());
             self.shove = None;
             let mut row = Vec::new();
+            let mut backgrounds = Vec::new();
             let last = loop {
+                self.skip_ws();
                 let cell_start = self.pos;
+                if let Some(t) = self.table.as_mut() {
+                    t.at = (out.cells.len(), row.len());
+                    t.cell_start = cell_start;
+                }
                 if let Err(e) = self.break_align(out.cells.len(), row.len()) {
                     break Err(e);
                 }
@@ -1964,6 +2241,14 @@ impl<'a> Parser<'a> {
                     Ok(cell) => {
                         last_blank =
                             row.is_empty() && self.src[cell_start..self.pos].trim().is_empty();
+                        // colortbl: the cell's color, else the row's, else
+                        // the column's.
+                        backgrounds.push(self.table.as_mut().and_then(|t| {
+                            t.cell
+                                .take()
+                                .or(t.row)
+                                .or(t.columns.get(row.len()).copied().flatten())
+                        }));
                         row.push(cell);
                     }
                     Err(e) => break Err(e),
@@ -2011,6 +2296,10 @@ impl<'a> Parser<'a> {
                 Err(e) => break Err(e),
             };
             out.cells.push(row);
+            out.backgrounds.push(backgrounds);
+            if let Some(t) = self.table.as_mut() {
+                t.row = None;
+            }
             out.shoves.push(self.shove.take());
             if per_row_tags {
                 out.tags.push(std::mem::take(&mut self.tag));
@@ -2021,6 +2310,7 @@ impl<'a> Parser<'a> {
         };
         self.multline_nest = outer;
         self.shove = outer_shove;
+        self.table = outer_table;
         result?;
         // A trailing `\\` does not start a new row; rules after it go below
         // the last row.
@@ -2033,6 +2323,7 @@ impl<'a> Parser<'a> {
             out.cells.pop();
             out.tags.pop();
             out.shoves.pop();
+            out.backgrounds.pop();
         }
         out.extra_gaps.resize(out.cells.len(), 0.0);
         out.absolute_gaps.resize(out.cells.len(), false);
@@ -2077,11 +2368,17 @@ impl<'a> Parser<'a> {
                 _ => None,
             });
         }
+        // Each row's backgrounds, at the columns its cells go to.
+        let mut backgrounds = Vec::with_capacity(base.rows.len());
         let rows = base
             .rows
             .into_iter()
-            .map(|row| {
+            .enumerate()
+            .map(|(i, row)| {
                 let given = row.len();
+                let colors = base.backgrounds.get(i).cloned().unwrap_or_default();
+                let mut colors = colors.into_iter();
+                let mut row_colors = Vec::new();
                 let mut cells = row.into_iter();
                 let mut out = Vec::new();
                 // The columns of the preamble before this one.
@@ -2094,17 +2391,22 @@ impl<'a> Parser<'a> {
                             break;
                         }
                         out.push(extra.clone());
+                        row_colors.push(None);
                         continue;
                     }
                     before += 1;
                     let Some(cell) = cells.next() else { break };
+                    row_colors.push(colors.next().flatten());
                     out.push(match (&col.kind, cell) {
                         (ColumnKind::Fixed(width), cell) => Node::Row(vec![Node::Frame {
                             body: Box::new(cell),
-                            padding: 0.0,
-                            rule: 0.0,
+                            padding: Length::default(),
+                            rule: Length::default(),
                             width: Some(*width),
                             align: col.align,
+                            background: None,
+                            rule_color: None,
+                            rule_style: LineStyle::Solid,
                         }]),
                         (ColumnKind::Paragraph(..), Node::Row(mut items)) => {
                             for item in &mut items {
@@ -2119,6 +2421,8 @@ impl<'a> Parser<'a> {
                 }
                 // Cells beyond the preamble.
                 out.extend(cells);
+                row_colors.extend(colors);
+                backgrounds.push(row_colors);
                 out
             })
             .collect();
@@ -2133,6 +2437,7 @@ impl<'a> Parser<'a> {
             edge: pads.first().map_or(colsep, |p| p.0),
             edge_right: pads.last().map(|p| p.1),
             rule_offsets: pads.iter().map(|p| p.1).collect(),
+            backgrounds,
             ..base
         })
     }
@@ -2194,7 +2499,9 @@ impl<'a> Parser<'a> {
         paragraph: Option<(Length, Position)>,
     ) -> Result<Node, Error> {
         let (raw, at) = self.raw_cell(end)?;
-        let text = self.text_math(join_source(&join_source(pre, &raw), post), Some(at))?;
+        let source = join_source(&join_source(pre, &raw), post);
+        let source = self.table_colors_in_text(&source, at)?;
+        let text = self.text_math(source, Some(at))?;
         if let Some((width, position)) = paragraph {
             return Ok(Node::Row(vec![Node::ParBox {
                 text,
@@ -2533,10 +2840,10 @@ impl<'a> Parser<'a> {
         Err(Error::parse(format!(r"\{cmd} without \{name}"), at))
     }
 
-    /// Parses `src` (an argument's text, or a macro's expansion) as a list
-    /// in the current font; errors are reported at `at`.
-    fn parse_source(&self, src: &str, at: usize) -> Result<Vec<Node>, Error> {
-        let mut sub = Parser {
+    /// A parser of `src` in the current font and definitions, one level
+    /// down, for an argument's text or a macro's expansion.
+    fn sub_parser<'s>(&self, src: &'s str) -> Parser<'s> {
+        Parser {
             src,
             pos: 0,
             nest: self.nest + 1,
@@ -2551,8 +2858,15 @@ impl<'a> Parser<'a> {
             operators: Rc::clone(&self.operators),
             hsize: self.hsize,
             closed_hsize: None,
+            table: None,
             size: self.size,
-        };
+        }
+    }
+
+    /// Parses `src` (an argument's text, or a macro's expansion) as a list
+    /// in the current font; errors are reported at `at`.
+    fn parse_source(&self, src: &str, at: usize) -> Result<Vec<Node>, Error> {
+        let mut sub = self.sub_parser(src);
         sub.parse_row(End::Input).map_err(|e| match e {
             Error::Parse { message, .. } => Error::parse(message, at),
             other => other,
@@ -2578,10 +2892,21 @@ impl<'a> Parser<'a> {
             operators: Rc::clone(&self.operators),
             hsize: self.hsize,
             closed_hsize: None,
+            // colortbl's commands in it act on the cell, from its start.
+            table: self.table.as_ref().map(|t| TableColors {
+                cell_start: 0,
+                ..t.clone()
+            }),
             size: self.size,
         };
         let result = sub.parse_row(End::Input);
         self.tag = sub.tag;
+        if let (Some(t), Some(sub_t)) = (self.table.as_mut(), sub.table) {
+            *t = TableColors {
+                cell_start: t.cell_start,
+                ..sub_t
+            };
+        }
         result.map_err(|e| match e {
             Error::Parse { message, .. } => Error::parse(message, at),
             other => other,
@@ -2770,6 +3095,12 @@ fn dimen(text: &str, start: usize) -> Result<f32, Error> {
             "mm" => 0.2845,
             "cm" => 2.845,
             "in" => 7.227,
+            "pc" => 1.2,
+            // 1/72 in; pdfTeX's \pdfpxdimen is 1bp too.
+            "bp" | "px" => 7.227 / 72.0,
+            "dd" => 0.1 * 1238.0 / 1157.0,
+            "cc" => 1.2 * 1238.0 / 1157.0,
+            "sp" => 0.1 / 65536.0,
             "mu" => 1.0 / 18.0,
             _ => return Err(Error::parse(format!("invalid dimension '{text}'"), start)),
         };
@@ -2878,6 +3209,8 @@ struct Rows {
     hlines: Vec<Vec<LineStyle>>,
     /// `\shoveleft` / `\shoveright` of each row (`multline`).
     shoves: Vec<Option<ColumnAlign>>,
+    /// colortbl's color behind each cell.
+    backgrounds: Vec<Vec<Option<Color>>>,
 }
 
 /// LaTeX's array strut: 70% and 30% of the 12pt \baselineskip.
@@ -2906,6 +3239,7 @@ fn grid(rows: &Rows) -> Array {
         hlines: rows.hlines.clone(),
         vlines: Vec::new(),
         position: Position::Center,
+        backgrounds: rows.backgrounds.clone(),
     }
 }
 
@@ -3426,6 +3760,89 @@ impl Preamble {
     }
 }
 
+/// Whether `part` of `\bbox`'s options is its padding (MathJax's pattern).
+fn bbox_padding(part: &str) -> bool {
+    let unit_at = part
+        .find(|c: char| c.is_ascii_alphabetic())
+        .unwrap_or(part.len());
+    let (number, unit) = part.split_at(unit_at);
+    // `\.\d+` or `\d+(\.\d*)?`.
+    let all_digits = |t: &str| t.chars().all(|c| c.is_ascii_digit());
+    let digits = match number.split_once('.') {
+        Some(("", frac)) => !frac.is_empty() && all_digits(frac),
+        Some((int, frac)) => !int.is_empty() && all_digits(int) && all_digits(frac),
+        None => !number.is_empty() && all_digits(number),
+    };
+    digits && matches!(unit, "pt" | "em" | "ex" | "mu" | "px" | "in" | "cm" | "mm")
+}
+
+/// The border of a CSS style, as `\bbox` takes it.
+#[derive(Debug, Clone, Copy, Default)]
+struct Border {
+    width: Length,
+    style: LineStyle,
+    color: Option<Color>,
+}
+
+/// The border that the CSS declarations `style` give: `border` (width,
+/// style and color, in any order) and `border-width`, `border-style`,
+/// `border-color`. Other properties have nothing to draw here. As in CSS,
+/// a border has a style or none at all, is 3px (`medium`) unless given,
+/// and is in the text's color unless given.
+fn css_border(style: &str, at: usize) -> Result<Border, Error> {
+    let mut width = None;
+    let mut line = None;
+    let mut color = None;
+    for declaration in style.split(';') {
+        let Some((property, value)) = declaration.split_once(':') else {
+            continue;
+        };
+        let property = property.trim().to_ascii_lowercase();
+        let words: Vec<&str> = value.split_whitespace().collect();
+        let all = |kinds: &[&str]| property == "border" || kinds.contains(&property.as_str());
+        for word in words {
+            let lower = word.to_ascii_lowercase();
+            if all(&["border-style"])
+                && matches!(
+                    lower.as_str(),
+                    "solid" | "dashed" | "dotted" | "double" | "none" | "hidden"
+                )
+            {
+                line = Some(lower);
+            } else if all(&["border-width"]) && (bbox_padding(word) || lower.ends_with("px")) {
+                width = Some(Length {
+                    em: dimen(word, at)?,
+                    unit: length_unit(word),
+                });
+            } else if all(&["border-width"])
+                && matches!(lower.as_str(), "thin" | "medium" | "thick")
+            {
+                let px = match lower.as_str() {
+                    "thin" => 1.0,
+                    "medium" => 3.0,
+                    _ => 5.0,
+                };
+                width = Some(Length::absolute(px * 7.227 / 72.0));
+            } else if all(&["border-color"]) {
+                color = Some(
+                    crate::color::css(word)
+                        .ok_or_else(|| Error::parse(format!("undefined color '{word}'"), at))?,
+                );
+            }
+        }
+    }
+    let style = match line.as_deref() {
+        Some("dashed" | "dotted") => LineStyle::Dashed,
+        Some("solid" | "double") => LineStyle::Solid,
+        _ => return Ok(Border::default()),
+    };
+    Ok(Border {
+        width: width.unwrap_or(Length::absolute(3.0 * 7.227 / 72.0)),
+        style,
+        color,
+    })
+}
+
 /// The only cell of each row of a one-column environment.
 fn one_column(cells: Vec<Vec<Node>>, what: &str, at: usize) -> Result<Vec<Node>, Error> {
     cells
@@ -3572,10 +3989,13 @@ fn strut() -> Node {
 fn frame(body: Node, padding: f32, rule: f32) -> Node {
     Node::Frame {
         body: Box::new(body),
-        padding,
-        rule,
+        padding: Length::absolute(padding),
+        rule: Length::absolute(rule),
         width: None,
         align: ColumnAlign::Center,
+        background: None,
+        rule_color: None,
+        rule_style: LineStyle::Solid,
     }
 }
 
@@ -4247,6 +4667,76 @@ mod tests {
         );
         // A text cell of plain TeX's \cases.
         assert!(parse(r"\cases{1 & if $x > 0$ \cr 0 & otherwise}").is_ok());
+    }
+
+    #[test]
+    fn reads_colors() {
+        let err = |src: &str| match parse(src) {
+            Err(Error::Parse { message, .. }) => message,
+            other => panic!("{other:?}"),
+        };
+        // MathJax's color errors.
+        assert_eq!(err(r"\color{nope} x"), "undefined color 'nope'");
+        assert_eq!(
+            err(r"\color[rgb]{1,0} x"),
+            "color values for the rgb model require 3 numbers"
+        );
+        assert_eq!(
+            err(r"\color[cmyk]{0,0,0,1} x"),
+            "color model 'cmyk' not defined"
+        );
+        assert_eq!(
+            err(r"\definecolor{a}{RGB}{300,0,0}"),
+            "color values for the RGB model must be between 0 and 255"
+        );
+        // colortbl's.
+        assert_eq!(err(r"\cellcolor{red} x"), r"unsupported use of \cellcolor");
+        assert_eq!(
+            err(r"\begin{array}{cc} a & \rowcolor{red} b \end{array}"),
+            r"\rowcolor must be at the beginning of a row"
+        );
+        assert_eq!(
+            err(r"\begin{array}{c} a \rowcolor{red} \end{array}"),
+            r"\rowcolor must be at the beginning of a row"
+        );
+        assert_eq!(
+            err(r"\begin{array}{c} a \\ \columncolor{red} b \end{array}"),
+            r"\columncolor must be in the top row or preamble"
+        );
+        // A colortbl command at a cell's start adds nothing to it.
+        assert!(
+            parse(r"\begin{array}{>{\columncolor{red}}c} \rowcolor{blue} a \end{array}").is_ok()
+        );
+        assert!(parse(r"\begin{array}{c} \cellcolor{red} \rowcolor{blue} a \end{array}").is_ok());
+        assert!(parse(r"\begin{array}{c} \columncolor{red}[1pt][2pt] a \end{array}").is_ok());
+        // \bbox's.
+        assert_eq!(
+            err(r"\bbox[1pt,2pt]{x}"),
+            r"padding specified twice in \bbox"
+        );
+        assert_eq!(
+            err(r"\bbox[red,blue]{x}"),
+            r"background specified twice in \bbox"
+        );
+        assert_eq!(
+            err(r"\bbox[border:1px solid,color:red]{x}"),
+            r"style specified twice in \bbox"
+        );
+        assert_eq!(
+            err(r"\bbox[1 pt]{x}"),
+            r#""1 pt" doesn't look like a color, a padding dimension, or a style"#
+        );
+        assert_eq!(err(r"\bbox[nope]{x}"), "undefined color 'nope'");
+        // MathJax's padding pattern: `.5pt` and `5.pt` are dimensions.
+        assert!(bbox_padding(".5pt") && bbox_padding("5.pt") && bbox_padding("5px"));
+        assert!(!bbox_padding("5") && !bbox_padding(".pt") && !bbox_padding("5bp"));
+        // TeX's other units, and pdfTeX's px (1bp).
+        assert!((dimen("1pc", 0).unwrap() - 1.2).abs() < 1e-6);
+        assert!((dimen("72bp", 0).unwrap() - 7.227).abs() < 1e-4);
+        assert!((dimen("72px", 0).unwrap() - 7.227).abs() < 1e-4);
+        assert!((dimen("1157dd", 0).unwrap() - 123.8).abs() < 1e-2);
+        assert!((dimen("1cc", 0).unwrap() - 12.0 * dimen("1dd", 0).unwrap()).abs() < 1e-5);
+        assert!((dimen("65536sp", 0).unwrap() - 0.1).abs() < 1e-6);
     }
 
     #[test]
@@ -5004,12 +5494,12 @@ mod tests {
         assert!(matches!(&items[1], Node::Choice(c) if c[0] == Node::Space(1.0)));
         assert!(matches!(
             &row(r"\boxed{x}")[0],
-            Node::Frame { rule, .. } if *rule > 0.0
+            Node::Frame { rule, .. } if rule.em > 0.0
         ));
         assert!(matches!(
             &row(r"\makebox[2em][r]{x}")[0],
             Node::Frame { rule, width: Some(w), align: ColumnAlign::Right, .. }
-                if *rule == 0.0 && (w.em - 2.0).abs() < 1e-6 && w.unit != LengthUnit::Absolute
+                if rule.em == 0.0 && (w.em - 2.0).abs() < 1e-6 && w.unit != LengthUnit::Absolute
         ));
         assert!(matches!(
             &row(r"\rule[-1pt]{1em}{2pt}")[0],

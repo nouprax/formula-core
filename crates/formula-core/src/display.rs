@@ -104,6 +104,12 @@ pub struct Glyph {
     pub y: f32,
     /// Size relative to the base font size (e.g. `0.7` for a superscript).
     pub scale: f32,
+    /// `\color` and friends; `None` is the host's text color.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub color: Option<Color>,
 }
 
 /// A filled axis-aligned rectangle (fraction bars, radical overbars, ...).
@@ -115,9 +121,89 @@ pub struct Rule {
     pub y: f32,
     pub width: f32,
     pub height: f32,
+    /// `\color`, `\colorbox` and friends; `None` is the host's text color.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub color: Option<Color>,
+}
+
+/// A color in sRGB, with alpha (255 is opaque). In JSON, `"#rrggbb"`, or
+/// `"#rrggbbaa"` when not opaque.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Color {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+impl Color {
+    /// An opaque color.
+    pub const fn rgb(r: u8, g: u8, b: u8) -> Color {
+        Color { r, g, b, a: 255 }
+    }
+
+    /// `#rrggbb`, or `#rrggbbaa` when not opaque.
+    pub fn to_hex(self) -> String {
+        if self.a == 255 {
+            format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
+        } else {
+            format!("#{:02x}{:02x}{:02x}{:02x}", self.r, self.g, self.b, self.a)
+        }
+    }
+
+    /// Parses `#rgb`, `#rrggbb` or `#rrggbbaa`.
+    pub fn from_hex(text: &str) -> Option<Color> {
+        let hex = text.strip_prefix('#')?;
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+        match hex.len() {
+            3 => {
+                let digit = |i: usize| u8::from_str_radix(&hex[i..i + 1], 16).ok().map(|d| d * 17);
+                Some(Color::rgb(digit(0)?, digit(1)?, digit(2)?))
+            }
+            6 => Some(Color::rgb(byte(0)?, byte(2)?, byte(4)?)),
+            8 => Some(Color {
+                r: byte(0)?,
+                g: byte(2)?,
+                b: byte(4)?,
+                a: byte(6)?,
+            }),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl Serialize for Color {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.to_hex())
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> Deserialize<'de> for Color {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Color, D::Error> {
+        let text = String::deserialize(d)?;
+        Color::from_hex(&text)
+            .ok_or_else(|| serde::de::Error::custom(format!("invalid color '{text}'")))
+    }
 }
 
 impl Item {
+    /// Gives the item `color` unless it has one.
+    pub(crate) fn paint(&mut self, color: Color) {
+        let slot = match self {
+            Item::Glyph(g) => &mut g.color,
+            Item::Rule(r) => &mut r.color,
+        };
+        slot.get_or_insert(color);
+    }
+
     pub(crate) fn translate(&mut self, dx: f32, dy: f32) {
         match self {
             Item::Glyph(g) => {
