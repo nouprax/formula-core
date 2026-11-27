@@ -324,10 +324,11 @@ impl<'a> Parser<'a> {
                     self.bump();
                     return Ok(items);
                 }
-                // TeX's tie, `\penalty10000\ `: an interword space (MathJax
-                // sets it as one too).
+                // TeX's tie, `\penalty10000\ `: an interword space no line
+                // breaks at (MathJax sets it as a space too).
                 Some('~') => {
                     self.bump();
+                    items.push(Node::Penalty(NO_BREAK));
                     items.push(space_node(Length::font(0.25)));
                 }
                 Some('&') => {

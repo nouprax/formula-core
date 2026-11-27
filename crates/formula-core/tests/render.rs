@@ -2139,6 +2139,16 @@ fn spaces_in_scripts() {
             .any(|i| matches!(i, Item::Glyph(g) if g.codepoint == '~'))
     );
     assert!((width("a~b") - width("ab") - 0.25).abs() < 1e-4);
+    // ... and a tie: no break at it, even after a relation.
+    let penalties = |src: &str| {
+        render_latex_segments(src, font, &RenderOptions::default())
+            .unwrap()
+            .iter()
+            .map(|s| s.penalty)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(penalties("a=~b"), penalties(r"a=\nobreak\ b"));
+    assert_eq!(penalties("a=~b").len(), 1);
     // \fbox's \fboxsep and \fboxrule are dimensions: as large in a script.
     let framed = |src: &str| width(src) - width(&src.replace(r"\fbox", r"\mbox"));
     assert!((framed(r"x_{\fbox{1}}") - framed(r"\fbox{1}")).abs() < 1e-4);
