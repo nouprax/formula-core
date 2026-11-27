@@ -1991,13 +1991,10 @@ impl<'a> Ctx<'a> {
             for (j, color) in colors.iter().enumerate().take(columns) {
                 let Some(color) = color else { continue };
                 let (left, right) = (rule_x[j], rule_x[j + 1]);
-                out.items.push(Item::Rule(Rule {
-                    x: left,
-                    y: top,
-                    width: right - left,
-                    height: bottom - top,
-                    color: Some(*color),
-                }));
+                // As a box, so that it counts in the ink bounds.
+                let mut background = rule(left, top, right - left, bottom - top);
+                background.paint(*color);
+                out.append(background, 0.0, 0.0);
             }
         }
         for (i, row) in cells.into_iter().enumerate() {

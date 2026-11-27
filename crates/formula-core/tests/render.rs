@@ -2380,6 +2380,13 @@ fn table_colors_and_bbox() {
         }
         other => panic!("{other:?}"),
     }
+    // Backgrounds count in the ink bounds, even of a smashed array.
+    let smashed = at(r"\smash{\begin{array}{c} \cellcolor{red} x \end{array}}");
+    for item in &smashed.items {
+        if let Item::Rule(r) = item {
+            assert!(-r.y <= smashed.ascent + 1e-4 && r.y + r.height <= smashed.descent + 1e-4);
+        }
+    }
     // A column color in the top row colors the whole column.
     let column = at(r"\begin{array}{cc} \columncolor{lightgray} a & b \\ c & d \end{array}");
     assert_eq!(colors(&column).iter().filter(|c| **c == grey).count(), 2);
