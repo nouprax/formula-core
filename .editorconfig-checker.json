@@ -1,7 +1,0 @@
-{
-    "Exclude": ["\\.svg$", "^fonts/"],
-    "Disable": {
-        "IndentSize": true,
-        "MaxLineLength": true
-    }
-}

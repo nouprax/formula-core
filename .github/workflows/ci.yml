@@ -9,12 +9,22 @@ env:
     CARGO_TERM_COLOR: always
 
 jobs:
-    editorconfig:
+    lint:
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v4
-            - uses: editorconfig-checker/action-editorconfig-checker@v2
-            - run: editorconfig-checker
+            - name: Check C formatting
+              run: |
+                  scripts/tooling/install-clang-format.sh
+                  scripts/tooling/format-c.sh --check
+            - name: Check Python formatting and lint
+              run: |
+                  pipx run ruff==0.8.4 format --check scripts
+                  pipx run ruff==0.8.4 check scripts
+            - name: Lint shell
+              run: shellcheck scripts/*.sh scripts/tooling/*.sh
+            - name: Check YAML formatting
+              run: npx --yes prettier@3.9.10 --check "**/*.{yml,yaml,json}"
 
     rust:
         runs-on: ubuntu-latest

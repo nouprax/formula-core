@@ -71,7 +71,7 @@ typedef struct FcTag {
     const char *text;      /* as shown, e.g. "(3)" */
     const char *reference; /* as \ref shows it, e.g. "3" */
     const char *label;
-    bool has_number;       /* false for a \tag */
+    bool has_number; /* false for a \tag */
     uint32_t number;
     float x;
     float y;
@@ -166,14 +166,12 @@ const char *fc_last_error_message(void);
 
 /* On success *out receives a display list to release with fc_display_list_free.
  * options may be NULL: in-line style, no width limit. */
-FcStatus fc_render_latex(const char *latex_utf8, const FcRenderOptions *options,
-                         FcDisplayList **out);
+FcStatus fc_render_latex(const char *latex_utf8, const FcRenderOptions *options, FcDisplayList **out);
 
 /* Cuts an in-line formula where TeX allows a line break (after top-level
  * relations and binary operators), for the host's text engine to wrap.
  * Release with fc_segments_free. */
-FcStatus fc_render_latex_segments(const char *latex_utf8, const FcRenderOptions *options,
-                                  FcSegments **out);
+FcStatus fc_render_latex_segments(const char *latex_utf8, const FcRenderOptions *options, FcSegments **out);
 size_t fc_segments_count(const FcSegments *segments);
 /* Owned by segments: do not free. NULL if index is out of range. */
 const FcDisplayList *fc_segments_list(const FcSegments *segments, size_t index);
@@ -197,8 +195,7 @@ bool fc_display_list_item(const FcDisplayList *dl, size_t index, FcItem *out);
 bool fc_display_list_item_color(const FcDisplayList *dl, size_t index, FcColor *out);
 /* The commands of path item `index` (0 if it is not a path). */
 size_t fc_display_list_item_path_count(const FcDisplayList *dl, size_t index);
-bool fc_display_list_item_path_command(const FcDisplayList *dl, size_t index, size_t command,
-                                       FcPathCommand *out);
+bool fc_display_list_item_path_command(const FcDisplayList *dl, size_t index, size_t command, FcPathCommand *out);
 size_t fc_display_list_tag_count(const FcDisplayList *dl);
 bool fc_display_list_tag(const FcDisplayList *dl, size_t index, FcTag *out);
 size_t fc_display_list_link_count(const FcDisplayList *dl);
