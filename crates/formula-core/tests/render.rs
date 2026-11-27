@@ -3086,6 +3086,16 @@ fn physics_package() {
         render(r"\require{physics}\qty(\frac{a}{b})", &display),
         render(r"\qty(\frac{a}{b})", &physics)
     );
+    // An argument may be a command alone, as a TeX argument may.
+    for (alone, braced) in [
+        (r"\vb*\alpha", r"\vb*{\alpha}"),
+        (r"\va\theta", r"\va{\theta}"),
+        (r"\abs\alpha", r"\abs{\alpha}"),
+        (r"\comm\alpha\beta", r"\comm{\alpha}{\beta}"),
+        (r"\qq\alpha", r"\qq{\alpha}"),
+    ] {
+        assert_eq!(render(alone, &physics), render(braced, &physics), "{alone}");
+    }
     // A package required lasts for the formulas after it, as in MathJax.
     let document = render_document(
         &[

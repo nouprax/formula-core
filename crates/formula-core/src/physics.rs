@@ -63,13 +63,13 @@ pub(super) fn command(name: &str, load: Load) -> Option<Command> {
                 _ => (r"\lVert", r"\rVert"),
             };
             let (star, size) = p.xp_braces_options();
-            let body = p.parse_raw_arg()?;
+            let body = p.raw_command_arg()?;
             let source = braces(star, size, open, close, &body);
             p.physics_expand(at, &source)
         },
         "order" => |p, _, at| {
             let (star, size) = p.xp_braces_options();
-            let body = p.parse_raw_arg()?;
+            let body = p.raw_command_arg()?;
             let source = fbraces(star, size, "(", ")", r"\mathcal{O}", &body);
             p.physics_expand(at, &source)
         },
@@ -85,8 +85,8 @@ pub(super) fn command(name: &str, load: Load) -> Option<Command> {
                     (r"\lbrace", r"\rbrace")
                 };
                 let (star, size) = p.xp_braces_options();
-                let a = p.parse_raw_arg()?;
-                let b = p.parse_raw_arg()?;
+                let a = p.raw_command_arg()?;
+                let b = p.raw_command_arg()?;
                 let source = braces(star, size, open, close, &format!("{a},{b}"));
                 p.physics_expand(at, &source)
             }
@@ -94,7 +94,7 @@ pub(super) fn command(name: &str, load: Load) -> Option<Command> {
         // Section 2.2: vector notation.
         "vectorbold" | "vb" | "vectorarrow" | "va" | "vectorunit" | "vu" => |p, name, at| {
             let star = p.xp_star();
-            let arg = p.parse_raw_arg()?;
+            let arg = p.raw_command_arg()?;
             let source = match (name, star) {
                 ("vectorbold" | "vb", true) => format!(r"\boldsymbol{{{arg}}}"),
                 ("vectorbold" | "vb", false) => format!(r"\mathbf{{{arg}}}"),
@@ -185,7 +185,7 @@ pub(super) fn command(name: &str, load: Load) -> Option<Command> {
         // Section 2.4: quick quad text.
         "qqtext" | "qq" => |p, _, at| {
             let star = p.xp_star();
-            let text = p.parse_raw_arg()?;
+            let text = p.raw_command_arg()?;
             p.physics_expand(at, &qq(star, &text))
         },
         "qcomma" | "qc" => |p, _, at| p.physics_expand(at, r",\quad"),
