@@ -2081,6 +2081,23 @@ fn parbox() {
     let in_par = b_x(r"\parbox[t]{100em}{$a\allowbreak\quad$b}");
     assert!((in_par - in_text).abs() < 1e-4, "{in_par} {in_text}");
     assert!(b_x(r"\parbox[t]{100em}{$a\break\quad$b}").abs() < 1e-4);
+    // Breaks in a row: the later ones go with the first (no empty line, no
+    // panic).
+    assert_eq!(
+        lines(&at(r"\parbox[t]{1em}{x $\goodbreak\goodbreak a$}")),
+        2
+    );
+    // (Optional ones: an almost empty first line costs more than they save.)
+    assert_eq!(
+        lines(&at(
+            r"\parbox[t]{100em}{x $\goodbreak\penalty-500\goodbreak a$}"
+        )),
+        1
+    );
+    assert_eq!(
+        lines(&at(r"\parbox[t]{100em}{x $\goodbreak\break\goodbreak a$}")),
+        2
+    );
     // Penalties and spaces at the start of math, in any order.
     assert_eq!(
         lines(&at(r"\parbox[t]{100em}{x $\allowbreak\quad\break a$}")),

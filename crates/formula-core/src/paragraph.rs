@@ -345,6 +345,11 @@ fn justify(items: Vec<Item>, width: f32, fill_last: bool) -> Vec<LBox> {
                 continue;
             }
             for b in a + 1..m {
+                // A break among the penalties and glue that follow break
+                // `a` is gone with them (tex.web §879): no line ends there.
+                if breaks[b].0 < starts[a] {
+                    continue;
+                }
                 let (_, badness) = fit(a, b);
                 let overfull = badness.is_infinite();
                 // Later lines are only wider, unless what overflows is a
