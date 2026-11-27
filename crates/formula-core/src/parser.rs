@@ -242,14 +242,7 @@ impl<'a> Parser<'a> {
             }
             let arg_at = self.pos;
             let text = self.parse_text_arg()?;
-            for part in text_parts(&text) {
-                if let TextPart::Math(math) = part {
-                    parse(math).map_err(|e| match e {
-                        Error::Parse { message, .. } => Error::parse(message, arg_at),
-                        other => other,
-                    })?;
-                }
-            }
+            let text = self.text_math(text, Some(arg_at))?;
             // It clears an earlier \notag; a later one still removes it, as in
             // MathJax (its `getTag` gives no tag while `noTag` is set).
             self.tag.tag = Some((text, star));
@@ -598,6 +591,31 @@ impl<'a> Parser<'a> {
                 paren(')', AtomClass::Close),
             ],
         })
+    }
+
+    /// Prepares text-mode material for [`Node::Text`]: the operators
+    /// declared so far are expanded in its `$...$` math, as MathJax expands
+    /// their macros when it parses the text, and the math is checked;
+    /// errors are reported at `at` if given.
+    fn text_math(&self, text: String, at: Option<usize>) -> Result<String, Error> {
+        let operators = self.operators.borrow();
+        let mut out = String::with_capacity(text.len());
+        let mut copied = 0;
+        for part in text_parts(&text) {
+            let TextPart::Math(math) = part else { continue };
+            // `math` is a slice of `text`.
+            let start = math.as_ptr() as usize - text.as_ptr() as usize;
+            out.push_str(&text[copied..start]);
+            let expanded = expand_operators(math, &operators);
+            parse(&expanded).map_err(|e| match (e, at) {
+                (Error::Parse { message, .. }, Some(at)) => Error::parse(message, at),
+                (other, _) => other,
+            })?;
+            out.push_str(&expanded);
+            copied = start + math.len();
+        }
+        out.push_str(&text[copied..]);
+        Ok(out)
     }
 
     /// Parses `\DeclareMathOperator[*]{\name}{text}` after its name.
@@ -951,7 +969,7 @@ impl<'a> Parser<'a> {
                     (width, align)
                 };
                 let text = self.parse_raw_arg()?;
-                check_text_math(&text, at)?;
+                let text = self.text_math(text, Some(at))?;
                 let (padding, rule) = if name == "makebox" {
                     (0.0, 0.0)
                 } else {
@@ -1328,11 +1346,7 @@ impl<'a> Parser<'a> {
                     arg
                 } else if let Some(variant) = text_command(name) {
                     let text = self.parse_raw_arg()?;
-                    for part in text_parts(&text) {
-                        if let TextPart::Math(math) = part {
-                            parse(math)?;
-                        }
-                    }
+                    let text = self.text_math(text, None)?;
                     Ok(Node::Text { text, variant })
                 } else {
                     Err(Error::parse(format!("unknown command '\\{name}'"), start))
@@ -1828,14 +1842,7 @@ impl<'a> Parser<'a> {
             }
         }
         let text = self.src[start..self.pos].trim().to_string();
-        for part in text_parts(&text) {
-            if let TextPart::Math(math) = part {
-                parse(math).map_err(|e| match e {
-                    Error::Parse { message, .. } => Error::parse(message, start),
-                    other => other,
-                })?;
-            }
-        }
+        let text = self.text_math(text, Some(start))?;
         Ok(Node::Row(if text.is_empty() {
             Vec::new()
         } else {
@@ -2779,19 +2786,6 @@ fn side_scripts(arg: Node) -> (Option<Node>, Option<Node>) {
     }
 }
 
-/// Checks the `$...$` math inside text.
-fn check_text_math(text: &str, at: usize) -> Result<(), Error> {
-    for part in text_parts(text) {
-        if let TextPart::Math(math) = part {
-            parse(math).map_err(|e| match e {
-                Error::Parse { message, .. } => Error::parse(message, at),
-                other => other,
-            })?;
-        }
-    }
-    Ok(())
-}
-
 /// `\iff`, `\implies` and `\impliedby`: `\;`, the long arrow, `\;`.
 fn implication(name: &str) -> Option<Vec<Node>> {
     let ch = match name {
@@ -2879,6 +2873,43 @@ fn text_command(name: &str) -> Option<Option<Variant>> {
         "texttt" => Some(Monospace),
         _ => return None,
     })
+}
+
+/// `math` with each operator in `operators` replaced by its definition,
+/// `\operatorname{...}` or `\operatorname*{...}`.
+fn expand_operators(math: &str, operators: &BTreeMap<String, (String, bool)>) -> String {
+    if operators.is_empty() {
+        return math.to_string();
+    }
+    let mut out = String::with_capacity(math.len());
+    let mut rest = math;
+    while let Some(i) = rest.find('\\') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        let len = after
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(after.len());
+        // A control word, or a control symbol (one character).
+        let len = if len > 0 {
+            len
+        } else {
+            after.chars().next().map_or(0, char::len_utf8)
+        };
+        let name = &after[..len];
+        match operators.get(name) {
+            Some((text, limits)) => {
+                let star = if *limits { "*" } else { "" };
+                out.push_str(&format!(r"\operatorname{star}{{{text}}}"));
+            }
+            None => {
+                out.push('\\');
+                out.push_str(name);
+            }
+        }
+        rest = &after[len..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// `\tiny` ... `\HUGE` at the start of `rest`, and the size it sets. The

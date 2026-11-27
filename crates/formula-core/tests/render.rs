@@ -1783,3 +1783,36 @@ fn indentalign() {
         .is_err()
     );
 }
+
+#[test]
+fn sizes_reach_styled_fractions_grids_and_text() {
+    let font = bundled_font();
+    let options = RenderOptions::default();
+    let at = |src: &str| render_latex(src, font, &options).unwrap();
+    // \dfrac and friends keep the size around them.
+    for frac in [r"\dfrac", r"\tfrac", r"\dbinom", r"\cfrac"] {
+        let plain = at(&format!(r"{frac}{{a}}{{b}}"));
+        let large = at(&format!(r"\large{frac}{{a}}{{b}}"));
+        assert!(
+            (large.width / plain.width - 1.2).abs() < 0.01,
+            "{frac}: {} {}",
+            plain.width,
+            large.width
+        );
+    }
+    // A grid's struts and row spacing follow the size of its cells.
+    let normal = at(r"\begin{matrix} a \\ a \end{matrix}");
+    let tiny = at(r"\tiny\begin{matrix} a \\ a \end{matrix}");
+    let total = |dl: &DisplayList| dl.ascent + dl.descent;
+    assert!(
+        (total(&tiny) / total(&normal) - 0.5).abs() < 0.01,
+        "{} {}",
+        total(&tiny),
+        total(&normal)
+    );
+    // Declared operators work in math inside text.
+    assert_eq!(
+        at(r"\DeclareMathOperator{\Tr}{Tr}\text{trace $\Tr A$}").items,
+        at(r"\text{trace $\operatorname{Tr} A$}").items
+    );
+}
