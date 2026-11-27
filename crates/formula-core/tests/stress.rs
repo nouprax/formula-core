@@ -77,6 +77,8 @@ fn deep_nesting_renders_or_is_an_error() {
         (r"\splitfrac{a}{", "}"),
         (r"\bra{", "}"),
         (r"\set{", "}"),
+        // A paired delimiter's expansions nest as deep as nesting goes.
+        (r"\pq*{", "}"),
         (r"\begin{pmatrix}a&", r"\end{pmatrix}"),
         (r"\begin{cases}", r"&a\end{cases}"),
         (r"\cases{", "&x}"),
@@ -85,7 +87,12 @@ fn deep_nesting_renders_or_is_an_error() {
         (r"\begin{multlined}a\\", r"\end{multlined}"),
         (r"\begin{spreadlines}{1em}", r"\end{spreadlines}"),
     ] {
-        let prefixed = |n| nested(open, close, n);
+        let prefixed = |n| {
+            format!(
+                r"\DeclarePairedDelimiter{{\pq}}{{(}}{{)}}{}",
+                nested(open, close, n)
+            )
+        };
         // The most levels that parse.
         let (mut ok, mut too_deep) = (1, 1000);
         while too_deep - ok > 1 {
