@@ -1265,7 +1265,8 @@ impl Parser {
             // \@Aboxed, `left` is set twice, measured (in a group: its
             // definitions there are its own, its labels and tags count)
             // and in the box, and `right` once, in the box: its \phantom
-            // here only lays it out (\MTAboxedphantom, without effects).
+            // here only lays it out (\MTAboxedphantom, without effects),
+            // after `left`, as in the box, for what `left` defines.
             // The box hangs back from the end of the right cell over both.
             "Aboxed" => {
                 in_eqn_array(self, name)?;
@@ -1275,7 +1276,7 @@ impl Parser {
                 push_joined(&mut boxed, left);
                 push_joined(&mut boxed, right);
                 format!(
-                    r"\kern3.4pt\MTAboxedphantom*{{{left}{{}}}}&\MTAboxedphantom{{{{}}{right}}}\kern3.4pt\mathllap{{\boxed{{{boxed}}}}}"
+                    r"\kern3.4pt\MTAboxedphantom*{{{left}{{}}}}&\MTAboxedphantom[{{{left}}}]{{{{}}{right}}}\kern3.4pt\mathllap{{\boxed{{{boxed}}}}}"
                 )
             }
             // `\ArrowBetweenLines*[symbol]` (`\Updownarrow`), on a row of
@@ -1371,8 +1372,9 @@ impl Parser {
 
     /// The `\phantom` of a braced argument parsed apart, with a copy of
     /// the definitions (a group's), and labels and tags of its own
-    /// (starred: the equation's, as when TeX measures material in a box):
-    /// `\Aboxed`'s measures of its parts.
+    /// (starred: the equation's, as when TeX measures material in a box),
+    /// after the optional argument, parsed with it but not kept, for its
+    /// definitions: `\Aboxed`'s measures of its parts.
     #[inline(never)]
     fn measured_phantom(&mut self) -> Result<Node, Error> {
         self.skip_ws();
@@ -1380,11 +1382,22 @@ impl Parser {
         if counts {
             self.bump();
         }
+        let before = self.optional_arg()?;
         self.skip_ws();
         let at = self.pos;
         let arg = self.parse_raw_arg()?;
+        let definitions = Rc::new(RefCell::new(self.operators.borrow().clone()));
+        if let Some((before, before_at)) = before {
+            let mut first = self.sub_parser(&before);
+            first.operators = Rc::clone(&definitions);
+            first.untaggable = None;
+            first.parse_row(End::Input).map_err(|e| match e {
+                Error::Parse { message, .. } => Error::parse(message, before_at),
+                other => other,
+            })?;
+        }
         let mut sub = self.sub_parser(&arg);
-        sub.operators = Rc::new(RefCell::new(self.operators.borrow().clone()));
+        sub.operators = definitions;
         if counts {
             sub.tag = std::mem::take(&mut self.tag);
             sub.untaggable = self.untaggable.clone();
@@ -3224,12 +3237,14 @@ impl Parser {
                 at,
             ));
         }
-        if body.len() == 1 {
+        // A display environment in it is its whole body, and stays the
+        // whole formula, so its tags are numbered; anything else is a
+        // group, as the environment is one in TeX (its switches end there).
+        let display = body.iter().any(|n| matches!(n, Node::Equations(_)));
+        if display && body.len() == 1 {
             return Ok(body.remove(0));
         }
-        // A display environment in it is the whole formula, so its tags
-        // are numbered.
-        if let Some(at) = self.equations_at {
+        if display {
             return Err(Error::parse(
                 "a numbered environment must be the whole formula",
                 at,
@@ -8879,17 +8894,19 @@ mod tests {
             other => panic!("{other:?}"),
         };
         // The array of an `aligned`, and of an `align*`'s equations.
+        // (Through groups of one item, as spreadlines makes.)
         let array = |src: &str| -> Array {
-            match parse(src).unwrap() {
-                Node::Row(mut items) if items.len() == 1 => match items.remove(0) {
-                    Node::Array(a) => *a,
+            let mut node = parse(src).unwrap();
+            loop {
+                node = match node {
+                    Node::Row(mut items) if items.len() == 1 => items.remove(0),
+                    Node::Array(a) => return *a,
+                    Node::Equations(eq) => match &eq.body[0] {
+                        Node::Array(a) => return (**a).clone(),
+                        other => panic!("{other:?}"),
+                    },
                     other => panic!("{other:?}"),
-                },
-                Node::Equations(eq) => match &eq.body[0] {
-                    Node::Array(a) => (**a).clone(),
-                    other => panic!("{other:?}"),
-                },
-                other => panic!("{other:?}"),
+                }
             }
         };
         // \MoveEqLeft[n]: \kern n em & \kern -n em, 2 by default.
@@ -8930,6 +8947,14 @@ mod tests {
         assert_eq!(
             err(r"\begin{align}\Aboxed{a\label{foo}&=b}\end{align}"),
             r"multiple \label"
+        );
+        // What the left part defines is known in the right one, as in the
+        // box that sets them together.
+        assert!(
+            parse(
+                r"\begin{aligned}\Aboxed{\DeclarePairedDelimiter{\pq}{(}{)} a&=\pq{b}}\end{aligned}"
+            )
+            .is_ok()
         );
         assert_eq!(
             err(r"\Aboxed{a&b}"),
@@ -9006,6 +9031,16 @@ mod tests {
         assert!(
             parse(r"x\begin{spreadlines}{2em}\begin{align}a\end{align}\end{spreadlines}").is_err()
         );
+        // In a display, it may hold more than an alignment; and it is a
+        // group: a switch in it ends with it.
+        assert!(
+            parse(r"\begin{equation}\begin{spreadlines}{1em}\begin{aligned}a&=b\end{aligned}+c\end{spreadlines}\end{equation}")
+                .is_ok()
+        );
+        same(
+            r"\begin{spreadlines}{1em}\color{red}\end{spreadlines}x",
+            r"{\color{red}}x",
+        );
         // Nor with other material in it, which would leave its tags out.
         assert_eq!(
             err(
@@ -9026,8 +9061,12 @@ mod tests {
         let Node::Row(body) = &eq.body[0] else {
             panic!("{eq:?}")
         };
-        let Some(Node::Array(inner)) = body.first() else {
+        // (In the inner spreadlines' group.)
+        let Some(Node::Row(group)) = body.first() else {
             panic!("{body:?}")
+        };
+        let Some(Node::Array(inner)) = group.first() else {
+            panic!("{group:?}")
         };
         assert_eq!(inner.interline, Interline::OPENUP);
         assert!(
