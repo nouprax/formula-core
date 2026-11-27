@@ -2716,3 +2716,59 @@ fn mathtools_environments() {
     // \vdotswithin{=} is as wide as `{}={}`.
     assert_eq!(at(r"\vdotswithin{=}").width, at(r"\hphantom{{}={}}").width);
 }
+
+#[test]
+fn mathtools_delimiters_and_tags() {
+    // \DeclarePairedDelimiter and its X form, \prescript, \adjustlimits.
+    check(
+        "mathtools_delimiters",
+        r"\DeclarePairedDelimiter{\abs}{\lvert}{\rvert}
+        \DeclarePairedDelimiterX{\Setof}[2]{\{}{\}}{#1 \,\delimsize\vert\, #2}
+        \abs{x} + \abs[\Big]{y}^2 + \abs*{\frac{a}{b}} \quad
+        \Setof*{x \in X}{\frac{x}{2} > 0} \quad \sin\abs{x} \\
+        \prescript{14}{2}{\mathrm{C}} \quad \prescript{4}{12}{X} \quad
+        \adjustlimits\sup_{x} \lim_{y \to 0} g(x, y) \quad
+        \sup_{x} \lim_{y \to 0} g(x, y)",
+        Style::Display,
+    );
+    let font = bundled_font();
+    let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
+    // In place: no space between \sin and the opening bar (Op, Open).
+    assert_eq!(
+        at(r"\DeclarePairedDelimiter{\abs}{|}{|}\sin\abs{x}").width,
+        at(r"\sin\mathopen|x\mathclose|").width
+    );
+    // A tag form numbers the equations after \usetagform, and \eqref.
+    let results = render_document(
+        &[
+            (
+                r"\newtagform{brackets}{[}{]}\usetagform{brackets}",
+                Style::Text,
+            ),
+            (r"\begin{equation}\label{e}x\end{equation}", Style::Display),
+            (r"\eqref{e}", Style::Text),
+            (
+                r"\usetagform{default}\begin{equation}y\end{equation}",
+                Style::Display,
+            ),
+        ],
+        font,
+        &RenderOptions {
+            tags: TagMode::Ams,
+            ..Default::default()
+        },
+    );
+    let tag = |i: usize| results[i].as_ref().unwrap().tags[0].text.clone();
+    assert_eq!(tag(1), "[1]");
+    assert_eq!(tag(3), "(2)");
+    let reference = results[2].as_ref().unwrap();
+    let shown: String = reference
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) => Some(g.codepoint),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown, "[1]");
+}

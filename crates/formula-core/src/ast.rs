@@ -288,6 +288,41 @@ pub struct Equations {
     pub tags_left: bool,
     /// `Multline`: lines moved by `\shoveleft` / `\shoveright`.
     pub shoves: Vec<Option<ColumnAlign>>,
+    /// mathtools' tag form in effect (`\usetagform`), for the numbers and
+    /// `\tag`s (not `\tag*`).
+    pub tag_form: TagForm,
+}
+
+/// A tag form of mathtools' `\newtagform{name}[format]{left}{right}`: a tag
+/// is shown as `left format{tag} right`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagForm {
+    pub left: String,
+    pub right: String,
+    /// A command for the tag (`\textbf`), or empty.
+    pub format: String,
+}
+
+impl Default for TagForm {
+    /// mathtools' `default` form, amsmath's: `(tag)`.
+    fn default() -> TagForm {
+        TagForm {
+            left: "(".into(),
+            right: ")".into(),
+            format: String::new(),
+        }
+    }
+}
+
+impl TagForm {
+    /// `tag` in this form, as text.
+    pub fn apply(&self, tag: &str) -> String {
+        if self.format.is_empty() {
+            format!("{}{tag}{}", self.left, self.right)
+        } else {
+            format!("{}{}{{{tag}}}{}", self.left, self.format, self.right)
+        }
+    }
 }
 
 /// How amsmath places the column pairs of an alignment in the display
@@ -493,10 +528,11 @@ pub enum Node {
         text: String,
         variant: Option<crate::variants::Variant>,
     },
-    /// `\ref{label}` (`eq: false`) or `\eqref{label}`: the label's tag.
+    /// `\ref{label}` (`eq: None`) or `\eqref{label}`: the label's tag,
+    /// for `\eqref` in the tag form in effect.
     Ref {
         label: String,
-        eq: bool,
+        eq: Option<Box<TagForm>>,
     },
     /// A numbered display environment; only at the top level.
     Equations(Box<Equations>),
@@ -611,6 +647,16 @@ pub enum Node {
         up: f32,
         down: f32,
     },
+    /// `body` in a box as wide as the wider of it and `to` (which is not
+    /// drawn), aligned in it: mathtools' `\prescript` sets its scripts so.
+    Padded {
+        body: Box<Node>,
+        to: Box<Node>,
+        align: ColumnAlign,
+    },
+    /// mathtools' `\adjustlimits{op}_{limit}{op}_{limit}`: two operators
+    /// whose lower limits share a baseline.
+    AdjustLimits(Box<[Node; 4]>),
     /// `\centernot` and MathJax's `\centerOver{base}{over}`: `over`
     /// centered on `base`, adding no width; an atom of class `class`.
     CenterOver {
@@ -795,7 +841,7 @@ impl Node {
             Node::VBox { .. } | Node::ParBox { .. } => Some(AtomClass::Ord),
             Node::IndentAlign { body, .. } => body.class(),
             Node::Scripts { base, .. } => base.class(),
-            Node::Operator { .. } | Node::SideSet(_) => Some(AtomClass::Op),
+            Node::Operator { .. } | Node::SideSet(_) | Node::AdjustLimits(_) => Some(AtomClass::Op),
             Node::Brace { limits, .. } => Some(if *limits {
                 AtomClass::Op
             } else {
@@ -807,6 +853,7 @@ impl Node {
             | Node::Lap { .. }
             | Node::Cramped { .. }
             | Node::Bracket { .. }
+            | Node::Padded { .. }
             | Node::XMathStrut { .. }
             | Node::Frame { .. }
             | Node::Cancel { .. }

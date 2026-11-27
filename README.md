@@ -191,6 +191,11 @@ Early. Working end to end:
   text column, `cases*`, `lgathered`, `rgathered`, `multlined` (with
   `\shoveleft[dimen]` and `\shoveright[dimen]`), `crampedsubarray` and
   `\crampedsubstack`, and `\vdotswithin`.
+- mathtools' `\DeclarePairedDelimiter`, `\DeclarePairedDelimiterX` and
+  `\DeclarePairedDelimiterXPP` (lasting beyond the formula, with the star,
+  size and `\delimsize` of mathtools' wrappers), `\prescript`,
+  `\adjustlimits`, and the tag forms `\newtagform`, `\renewtagform` and
+  `\usetagform`, which number equations and `\eqref` in their form.
 - Layout from the font's `MATH` table, outline-based SVG output, and all four
   bindings
 

@@ -389,7 +389,7 @@ impl<'a> Ctx<'a> {
 
     /// `\ref` / `\eqref`: the label's tag, `???` if unknown, marked as a
     /// link.
-    fn reference(&self, label: &str, eq: bool, style: Ms) -> LBox {
+    fn reference(&self, label: &str, eq: Option<&crate::ast::TagForm>, style: Ms) -> LBox {
         let known = self
             .labels
             .filter(|_| !self.in_reference.get())
@@ -398,8 +398,10 @@ impl<'a> Ctx<'a> {
             self.missing.borrow_mut().insert(label.to_string());
         }
         let text = match known {
-            Some(tag) if eq => format!("({tag})"),
-            Some(tag) => tag.clone(),
+            Some(tag) => match eq {
+                Some(form) => form.apply(tag),
+                None => tag.clone(),
+            },
             None => "???".to_string(),
         };
         let outer = self.in_reference.replace(true);
@@ -450,7 +452,7 @@ impl<'a> Ctx<'a> {
             }
             Node::Text { text, variant } => self.text(text, *variant, style),
             Node::Atom { body, .. } => self.node(body, style),
-            Node::Ref { label, eq } => self.reference(label, *eq, style),
+            Node::Ref { label, eq } => self.reference(label, eq.as_deref(), style),
             // Laid out with their tags by `equations`; elsewhere (in-line)
             // only the body.
             Node::Equations(eq) => match eq.kind {
@@ -683,6 +685,8 @@ impl<'a> Ctx<'a> {
             }
             Node::Enclose(e) => self.enclose(e, style),
             Node::CenterOver { base, over, .. } => self.center_over(base, over, style),
+            Node::Padded { body, to, align } => self.padded(body, to, *align, style),
+            Node::AdjustLimits(parts) => self.adjust_limits(parts, style),
             Node::ColorSwitch(_) => LBox::default(),
             Node::Colored { color, body } => {
                 let inner = Ms {
@@ -1686,6 +1690,76 @@ impl<'a> Ctx<'a> {
             }
         }
         out
+    }
+
+    /// [`Node::Padded`].
+    fn padded(&self, body: &Node, to: &Node, align: ColumnAlign, style: Ms) -> LBox {
+        let b = self.node(body, style);
+        let width = b.width.max(self.node(to, style).width);
+        let mut out = LBox {
+            width,
+            ascent: b.ascent,
+            descent: b.descent,
+            ..LBox::default()
+        };
+        let x = align_in(align, width - b.width);
+        out.append(b, x, 0.0);
+        out
+    }
+
+    /// mathtools' `\adjustlimits`: of the two operators, the one less deep
+    /// in display style gets the other's depth (`\vphantom`), and its limit
+    /// the other limit's height, itself smashed at the top; both limits
+    /// cramped in script style. Their baselines then meet.
+    fn adjust_limits(&self, parts: &[Node; 4], style: Ms) -> LBox {
+        let [op1, lim1, op2, lim2] = parts;
+        let display = |n: &Node| Node::Row(vec![Node::StyleSwitch(Style::Display), n.clone()]);
+        let depth = |n: &Node| self.node(&display(n), style).descent;
+        let cramped = |n: &Node| Node::Cramped {
+            level: Some(Style::Script),
+            body: Box::new(n.clone()),
+        };
+        let vphantom = |n: Node| Node::Phantom {
+            body: Box::new(n),
+            h: false,
+            v: true,
+        };
+        // `\mathop{#1\vphantom{\displaystyle #2}}\limits`.
+        let op = |n: &Node, other: Option<&Node>| Node::Operator {
+            op: Operator::Body(Box::new(match other {
+                Some(other) => Node::Row(vec![n.clone(), vphantom(display(other))]),
+                None => n.clone(),
+            })),
+            limits: Limits::Always,
+        };
+        // `\mathsm@sh` (no height) of `limit` and the `\vphantom` of `other`.
+        let adjusted = |limit: &Node, other: &Node| {
+            Node::Row(vec![
+                Node::Smash {
+                    body: Box::new(cramped(limit)),
+                    top: true,
+                    bottom: false,
+                },
+                vphantom(cramped(other)),
+            ])
+        };
+        let scripts = |base: Node, sub: Node| Node::Scripts {
+            base: Box::new(base),
+            sup: None,
+            sub: Some(Box::new(sub)),
+        };
+        let row = if depth(op1) > depth(op2) {
+            vec![
+                scripts(op(op1, None), lim1.clone()),
+                scripts(op(op2, Some(op1)), adjusted(lim2, lim1)),
+            ]
+        } else {
+            vec![
+                scripts(op(op1, Some(op2)), adjusted(lim1, lim2)),
+                scripts(op(op2, None), lim2.clone()),
+            ]
+        };
+        self.node(&Node::Row(row), style)
     }
 
     /// MathJax's `\centerOver`: the base, then `over` in a box of no

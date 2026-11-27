@@ -10,7 +10,7 @@
 use crate::ast::{
     Array, AtomClass, ColumnAlign, Enclose, EquationKind, Equations, GenFrac, Interline, LapSide,
     Length, LengthUnit, Limits, LineStyle, Node, Notation, Operator, PairSpacing, Position,
-    SideSet, Strike, Style, TagSpec,
+    SideSet, Strike, Style, TagForm, TagSpec,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -40,6 +40,40 @@ pub(crate) struct Definitions {
     /// extpfeil's `\Newextarrow` (MathJax's): each arrow's character and
     /// its spaces in mu before and after the labels.
     arrows: BTreeMap<String, (char, u16, u16)>,
+    /// mathtools' `\DeclarePairedDelimiter` and its X and XPP forms.
+    paired: BTreeMap<String, Paired>,
+    /// mathtools' tag forms (`\newtagform`), `default` aside.
+    tag_forms: BTreeMap<String, TagForm>,
+    /// The tag form `\usetagform` chose; `None` is `default`.
+    tag_form: Option<String>,
+    /// How deep paired delimiters are expanding within each other, to stop
+    /// a recursive one as MathJax stops its macros.
+    expanding: usize,
+}
+
+/// A paired delimiter of mathtools' `\DeclarePairedDelimiterXPP`: its
+/// number of arguments, the material before and after it, its delimiters,
+/// and its body (`#1` for `\DeclarePairedDelimiter`), which may use
+/// `\delimsize`.
+#[derive(Debug, Clone, PartialEq)]
+struct Paired {
+    args: usize,
+    pre: String,
+    open: String,
+    close: String,
+    post: String,
+    body: String,
+}
+
+impl Definitions {
+    /// The tag form in effect.
+    fn current_tag_form(&self) -> TagForm {
+        self.tag_form
+            .as_ref()
+            .and_then(|name| self.tag_forms.get(name))
+            .cloned()
+            .unwrap_or_default()
+    }
 }
 
 /// [`Definitions`] shared by the formulas of a document.
@@ -99,6 +133,7 @@ fn parse_inner(src: &str, operators: &Operators, size: f32) -> Result<Node, Erro
             spacing: PairSpacing::Natural,
             tags_left: false,
             shoves: Vec::new(),
+            tag_form: p.operators.borrow().current_tag_form(),
         })));
     }
     Ok(Node::Row(items))
@@ -502,6 +537,8 @@ impl<'a> Parser<'a> {
                     .map_err(|e| Error::parse(e, model_at))?;
                     self.operators.borrow_mut().colors.insert(name, color);
                 }
+                // mathtools' statements and in-place expansions.
+                Some('\\') if self.mt_in_row_at() => self.mt_in_row(&mut items, at)?,
                 Some('\\') if self.at_command("Newextarrow") => {
                     self.eat_command("Newextarrow");
                     self.new_ext_arrow()?;
@@ -763,6 +800,26 @@ impl<'a> Parser<'a> {
             .colors
             .iter()
             .map(|(name, c)| format!(r"\definecolor{{{name}}}{{named}}{{{}}}", c.to_hex()))
+            // And the paired delimiters.
+            .chain(operators.paired.iter().map(|(name, p)| {
+                format!(
+                    r"\DeclarePairedDelimiterXPP{{\{name}}}[{}]{{{}}}{{{}}}{{{}}}{{{}}}{{{}}}",
+                    p.args, p.pre, p.open, p.close, p.post, p.body
+                )
+            }))
+            // And the tag forms, and the one in effect.
+            .chain(operators.tag_forms.iter().map(|(name, f)| {
+                format!(
+                    r"\newtagform{{{name}}}[{}]{{{}}}{{{}}}",
+                    f.format, f.left, f.right
+                )
+            }))
+            .chain(
+                operators
+                    .tag_form
+                    .iter()
+                    .map(|name| format!(r"\usetagform{{{name}}}")),
+            )
             // And the arrows.
             .chain(operators.arrows.iter().map(|(name, (ch, before, after))| {
                 format!(
@@ -924,6 +981,289 @@ impl<'a> Parser<'a> {
         let color =
             crate::color::color(&model, &spec, &defs.colors).map_err(|e| Error::parse(e, at))?;
         Ok((color, model))
+    }
+
+    /// Whether a mathtools command handled in a row's list is next: a tag
+    /// form or paired-delimiter definition, a paired delimiter, or
+    /// `\prescript`.
+    fn mt_in_row_at(&self) -> bool {
+        MT_ROW_COMMANDS.iter().any(|n| self.at_command(n)) || self.paired_at().is_some()
+    }
+
+    /// Handles [`Parser::mt_in_row_at`]'s command, adding what it expands
+    /// to `items` in place (kept out of `parse_row_items`, whose stack
+    /// frame each level of nesting pays).
+    #[inline(never)]
+    fn mt_in_row(&mut self, items: &mut Vec<Node>, at: usize) -> Result<(), Error> {
+        if let Some(name) = MT_ROW_COMMANDS.iter().find(|n| self.at_command(n)) {
+            self.eat_command(name);
+            match *name {
+                "newtagform" | "renewtagform" | "usetagform" => self.tag_form_command(name, at)?,
+                "prescript" => {
+                    // Its atoms in place: \mathop{}, the \mathopen with the
+                    // scripts, the argument, as its macro expands.
+                    match self.mt_command("prescript")? {
+                        Node::Row(atoms) => items.extend(atoms),
+                        other => items.push(other),
+                    }
+                }
+                _ => self.declare_paired(name)?,
+            }
+            return Ok(());
+        }
+        // A paired delimiter, its atoms in place (\mathopen, the body's
+        // atoms, \mathclose), as its macro expands.
+        let name = self.paired_at().expect("a paired delimiter");
+        self.eat_command(&name);
+        let source = self.paired_source(&name)?;
+        items.extend(self.parse_expansion(&source, at)?);
+        Ok(())
+    }
+
+    /// mathtools' `\newtagform{name}[format]{left}{right}`,
+    /// `\renewtagform` and `\usetagform{name}` after their names, lasting
+    /// beyond the formula; `default` is amsmath's `(tag)`, and MathJax's
+    /// `\usetagform{}` goes back to it.
+    fn tag_form_command(&mut self, command: &str, at: usize) -> Result<(), Error> {
+        let name = self.parse_raw_arg()?.trim().to_string();
+        if command == "usetagform" {
+            let mut defs = self.operators.borrow_mut();
+            if name.is_empty() || name == "default" {
+                defs.tag_form = None;
+            } else if defs.tag_forms.contains_key(&name) {
+                defs.tag_form = Some(name);
+            } else {
+                return Err(Error::parse(format!("Undefined tag form: {name}"), at));
+            }
+            return Ok(());
+        }
+        if name.is_empty() {
+            return Err(Error::parse("Tag form name can't be empty", at));
+        }
+        let format = self.optional_arg()?.map(|(f, _)| f).unwrap_or_default();
+        let left = self.parse_raw_arg()?;
+        let right = self.parse_raw_arg()?;
+        let mut defs = self.operators.borrow_mut();
+        let exists = name == "default" || defs.tag_forms.contains_key(&name);
+        if command == "newtagform" && exists {
+            return Err(Error::parse(format!("Duplicate tag form: {name}"), at));
+        }
+        if command == "renewtagform" && !exists {
+            return Err(Error::parse(format!("Undefined tag form: {name}"), at));
+        }
+        defs.tag_forms.insert(
+            name,
+            TagForm {
+                left,
+                right,
+                format: format.trim().to_string(),
+            },
+        );
+        Ok(())
+    }
+
+    /// Parses mathtools' `\DeclarePairedDelimiter{\cs}{open}{close}`,
+    /// `\DeclarePairedDelimiterX{\cs}[n]{open}{close}{body}` and
+    /// `\DeclarePairedDelimiterXPP{\cs}[n]{pre}{open}{close}{post}{body}`
+    /// (and the plural spellings MathJax keeps) after the name: a command
+    /// lasting beyond the formula, as MathJax's.
+    fn declare_paired(&mut self, decl: &str) -> Result<(), Error> {
+        let at = self.pos;
+        let cs = self.raw_command_arg()?;
+        let cs = cs.trim();
+        let name = cs.strip_prefix('\\').unwrap_or(cs);
+        let valid = name.chars().count() == 1
+            || (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphabetic()));
+        if !valid {
+            return Err(Error::parse(
+                format!(r"Illegal control sequence name for \{decl}"),
+                at,
+            ));
+        }
+        let x = decl.contains('X');
+        let args = if x {
+            match self.optional_arg()? {
+                Some((n, at)) => {
+                    let n = n.trim();
+                    if n.is_empty() || !n.chars().all(|c| c.is_ascii_digit()) {
+                        return Err(Error::parse(
+                            format!(r"Illegal number of parameters specified in \{decl}"),
+                            at,
+                        ));
+                    }
+                    n.parse().unwrap_or(usize::MAX)
+                }
+                None => 0,
+            }
+        } else {
+            1
+        };
+        let pp = decl.ends_with("PP");
+        let pre = if pp {
+            self.parse_raw_arg()?
+        } else {
+            String::new()
+        };
+        let open = self.parse_raw_arg()?;
+        let close = self.parse_raw_arg()?;
+        let post = if pp {
+            self.parse_raw_arg()?
+        } else {
+            String::new()
+        };
+        let body = if x {
+            self.parse_raw_arg()?
+        } else {
+            "#1".to_string()
+        };
+        // Defined if the parser knows it: anything but an unknown command.
+        let unknown = format!("unknown command '\\{name}'");
+        let defined = match self.sub_parser(&format!("\\{name}")).parse_row(End::Input) {
+            Ok(_) => true,
+            Err(Error::Parse { message, .. }) => message != unknown,
+            Err(_) => true,
+        };
+        if defined {
+            return Err(Error::parse(
+                format!(r"Command \{name} already defined"),
+                at,
+            ));
+        }
+        self.operators.borrow_mut().paired.insert(
+            name.to_string(),
+            Paired {
+                args,
+                pre,
+                open,
+                close,
+                post,
+                body,
+            },
+        );
+        Ok(())
+    }
+
+    /// [`Parser::parse_source`] for a macro's expansion, which may use
+    /// macros in turn, but not without end.
+    fn parse_expansion(&self, source: &str, at: usize) -> Result<Vec<Node>, Error> {
+        const MAX_DEPTH: usize = 50;
+        {
+            let mut defs = self.operators.borrow_mut();
+            if defs.expanding >= MAX_DEPTH {
+                return Err(Error::parse(
+                    "MathJax maximum macro substitution count exceeded; is here a recursive macro call?",
+                    at,
+                ));
+            }
+            defs.expanding += 1;
+        }
+        let nodes = self.parse_source(source, at);
+        self.operators.borrow_mut().expanding -= 1;
+        nodes
+    }
+
+    /// A paired delimiter `name` where an argument is read: its atoms in a
+    /// group.
+    #[inline(never)]
+    fn paired_group(&mut self, name: &str) -> Result<Node, Error> {
+        let at = self.pos;
+        let source = self.paired_source(name)?;
+        Ok(Node::Row(self.parse_expansion(&source, at)?))
+    }
+
+    /// The name of the paired delimiter at the parser's position, if one.
+    fn paired_at(&self) -> Option<String> {
+        let rest = self.src[self.pos..].strip_prefix('\\')?;
+        let len = rest
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(rest.len());
+        let len = if len > 0 {
+            len
+        } else {
+            rest.chars().next().map_or(0, char::len_utf8)
+        };
+        let name = &rest[..len];
+        self.operators
+            .borrow()
+            .paired
+            .contains_key(name)
+            .then(|| name.to_string())
+    }
+
+    /// The source a use of the paired delimiter `name` expands to, its
+    /// star, size and arguments read: mathtools' wrappers,
+    /// `\mathopen{}\mathclose{\left open body \right close}` starred,
+    /// `\mathopen{\sizel open} body \mathclose{\sizer close}` with a size,
+    /// `\mathopen open body \mathclose close` without (a `.` left out),
+    /// `\delimsize` in the body being `\middle`, the size, or nothing.
+    fn paired_source(&mut self, name: &str) -> Result<String, Error> {
+        let paired = self
+            .operators
+            .borrow()
+            .paired
+            .get(name)
+            .cloned()
+            .expect("defined");
+        self.skip_ws();
+        let star = self.peek() == Some('*');
+        if star {
+            self.bump();
+        }
+        let size = if star {
+            None
+        } else {
+            self.optional_arg()?
+                .map(|(s, _)| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        let mut args = Vec::with_capacity(paired.args);
+        for _ in 0..paired.args {
+            args.push(self.raw_command_arg()?);
+        }
+        let substitute = |text: &str| -> String {
+            let mut out = String::with_capacity(text.len());
+            let mut chars = text.chars().peekable();
+            while let Some(c) = chars.next() {
+                match (c, chars.peek()) {
+                    ('#', Some(d)) if d.is_ascii_digit() && *d != '0' => {
+                        let k = d.to_digit(10).expect("a digit") as usize;
+                        chars.next();
+                        out.push_str(args.get(k - 1).map_or("", String::as_str));
+                    }
+                    ('#', Some('#')) => {
+                        chars.next();
+                        out.push('#');
+                    }
+                    _ => out.push(c),
+                }
+            }
+            out
+        };
+        let delimsize = if star {
+            r"\middle"
+        } else {
+            size.as_deref().unwrap_or("")
+        };
+        let body = replace_command(&substitute(&paired.body), "delimsize", delimsize);
+        let (pre, post) = (substitute(&paired.pre), substitute(&paired.post));
+        let (open, close) = (paired.open.trim(), paired.close.trim());
+        Ok(if star {
+            format!(r"{pre}\mathopen{{}}\mathclose{{\left{open} {body}\right{close}}}{post}")
+        } else if let Some(size) = size {
+            format!(r"{pre}\mathopen{{{size}l{open}}}{body}\mathclose{{{size}r{close}}}{post}")
+        } else {
+            let open = if open == "." {
+                String::new()
+            } else {
+                format!(r"\mathopen{{{open}}}")
+            };
+            let close = if close == "." {
+                String::new()
+            } else {
+                format!(r"\mathclose{{{close}}}")
+            };
+            format!("{pre}{open}{body}{close}{post}")
+        })
     }
 
     /// Parses `\DeclareMathOperator[*]{\name}{text}` after its name.
@@ -1253,6 +1593,58 @@ impl<'a> Parser<'a> {
                     over: Box::new(vdots),
                     class: AtomClass::Ord,
                 }]))
+            }
+            // mathtools' \prescript{sup}{sub}{arg}: `\mathop{}` and an
+            // `\mathopen` as tall as `arg` carrying the scripts, the
+            // narrower aligned right to the wider, then `arg`.
+            "prescript" => {
+                let sup = self.parse_atom()?;
+                let sub = self.parse_atom()?;
+                let arg = self.parse_atom()?;
+                let right = |body: &Node, to: &Node| Node::Padded {
+                    body: Box::new(body.clone()),
+                    to: Box::new(to.clone()),
+                    align: ColumnAlign::Right,
+                };
+                Ok(Node::Row(vec![
+                    Node::Operator {
+                        op: Operator::Body(Box::new(Node::Row(Vec::new()))),
+                        limits: Limits::Never,
+                    },
+                    Node::Scripts {
+                        base: Box::new(Node::Atom {
+                            class: AtomClass::Open,
+                            body: Box::new(Node::Phantom {
+                                body: Box::new(arg.clone()),
+                                h: false,
+                                v: true,
+                            }),
+                        }),
+                        sup: Some(Box::new(right(&sup, &sub))),
+                        sub: Some(Box::new(right(&sub, &sup))),
+                    },
+                    arg,
+                ]))
+            }
+            // mathtools' \adjustlimits{op}_{limit}{op}_{limit}.
+            "adjustlimits" => {
+                let at = self.pos;
+                let op1 = self.parse_atom()?;
+                let sub = |p: &mut Self| -> Result<Node, Error> {
+                    p.skip_ws();
+                    if p.peek() != Some('_') {
+                        return Err(Error::parse(
+                            r"Use of \adjustlimits doesn't match its definition",
+                            at,
+                        ));
+                    }
+                    p.bump();
+                    p.parse_atom()
+                };
+                let lim1 = sub(self)?;
+                let op2 = self.parse_atom()?;
+                let lim2 = sub(self)?;
+                Ok(Node::AdjustLimits(Box::new([op1, lim1, op2, lim2])))
             }
             // mathtools' \refeq: \ref, without parentheses.
             "refeq" => {
@@ -1649,6 +2041,9 @@ impl<'a> Parser<'a> {
 
     fn parse_command(&mut self, start: usize) -> Result<Node, Error> {
         let name = self.command_name(start)?;
+        if self.operators.borrow().paired.contains_key(name) {
+            return self.paired_group(name);
+        }
         let arrow = self.operators.borrow().arrows.get(name).copied();
         if let Some((ch, before, after)) = arrow {
             // MathJax's xArrow: the labels `before` and `after` mu from
@@ -2507,10 +2902,9 @@ impl<'a> Parser<'a> {
             }),
             "ref" | "eqref" => {
                 let label = self.parse_text_arg()?;
-                Ok(Node::Ref {
-                    label,
-                    eq: name == "eqref",
-                })
+                let eq =
+                    (name == "eqref").then(|| Box::new(self.operators.borrow().current_tag_form()));
+                Ok(Node::Ref { label, eq })
             }
             "operatorname" => {
                 let limits = if self.peek() == Some('*') {
@@ -3690,6 +4084,7 @@ impl<'a> Parser<'a> {
                 at,
             ));
         }
+        let tag_form = self.operators.borrow().current_tag_form();
         Ok(Node::Equations(Box::new(Equations {
             kind,
             numbered,
@@ -3698,6 +4093,7 @@ impl<'a> Parser<'a> {
             spacing,
             tags_left,
             shoves,
+            tag_form,
         })))
     }
 
@@ -4772,8 +5168,49 @@ fn is_mt_command(name: &str) -> bool {
                 | "ndownarrow"
                 | "refeq"
                 | "vdotswithin"
+                | "prescript"
+                | "adjustlimits"
         )
 }
+
+/// `text` with each `\name` (a whole control word) replaced by `with`,
+/// followed by a space if `with` is a control word and a letter follows.
+fn replace_command(text: &str, name: &str, with: &str) -> String {
+    let pattern = format!("\\{name}");
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(&pattern) {
+        let after = &rest[i + pattern.len()..];
+        out.push_str(&rest[..i]);
+        if after.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            // A longer name: not this one.
+            out.push_str(&pattern);
+        } else {
+            out.push_str(with);
+            if with.starts_with('\\') {
+                out.push(' ');
+            }
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The mathtools commands [`Parser::mt_in_row`] handles, longer names
+/// before their prefixes.
+const MT_ROW_COMMANDS: [&str; 10] = [
+    "newtagform",
+    "renewtagform",
+    "usetagform",
+    "prescript",
+    "DeclarePairedDelimiterXPP",
+    "DeclarePairedDelimitersXPP",
+    "DeclarePairedDelimiterX",
+    "DeclarePairedDelimitersX",
+    "DeclarePairedDelimiter",
+    "DeclarePairedDelimiters",
+];
 
 /// mathtools' colon relations (its default, not `legacycolonsymbols`):
 /// the source of each, pieces of relations with negative kerns between.
@@ -6348,11 +6785,11 @@ mod tests {
             [
                 Node::Ref {
                     label: "a".into(),
-                    eq: false
+                    eq: None
                 },
                 Node::Ref {
                     label: "b".into(),
-                    eq: true
+                    eq: Some(Box::default())
                 }
             ]
         );
@@ -7290,5 +7727,136 @@ mod tests {
             row(r"\crampedsubstack{a}"),
             row(r"\begin{crampedsubarray}{c}a\end{crampedsubarray}")
         );
+    }
+
+    #[test]
+    fn reads_paired_delimiters() {
+        let defs = Operators::default();
+        let p = |src: &str| {
+            parse_with(src, &defs).map(|n| match n {
+                Node::Row(items) => items,
+                other => vec![other],
+            })
+        };
+        p(r"\DeclarePairedDelimiter{\abs}{\lvert}{\rvert}").unwrap();
+        p(r"\DeclarePairedDelimiterX{\inner}[2]{\langle}{\rangle}{#1,\delimsize\vert #2}").unwrap();
+        p(r"\DeclarePairedDelimiterXPP{\Prob}[1]{\mathbb{P}}{[}{]}{_0}{#1}").unwrap();
+        let same = |a: &str, b: &str| assert_eq!(p(a).unwrap(), p(b).unwrap(), "{a}");
+        // As mathtools' wrappers: in place, a size by \bigl and \bigr,
+        // starred \left and \right in a \mathclose.
+        same(r"\abs{x+y}", r"\mathopen{\lvert}x+y\mathclose{\rvert}");
+        same(
+            r"\abs[\big]{x}",
+            r"\mathopen{\bigl\lvert}x\mathclose{\bigr\rvert}",
+        );
+        same(
+            r"\abs*{x}",
+            r"\mathopen{}\mathclose{\left\lvert x\right\rvert}",
+        );
+        // \delimsize: nothing, the size, or \middle.
+        same(
+            r"\inner{a}{b}",
+            r"\mathopen{\langle}a,\vert b\mathclose{\rangle}",
+        );
+        same(
+            r"\inner[\Big]{a}{b}",
+            r"\mathopen{\Bigl\langle}a,\Big\vert b\mathclose{\Bigr\rangle}",
+        );
+        same(
+            r"\inner*{a}{b}",
+            r"\mathopen{}\mathclose{\left\langle a,\middle\vert b\right\rangle}",
+        );
+        same(r"\Prob{A}", r"\mathbb{P}\mathopen{[}A\mathclose{]}_0");
+        // Scripts go on the closing atom; an argument is a group.
+        same(r"\abs{x}^2", r"\mathopen{\lvert}x\mathclose{\rvert}^2");
+        same(
+            r"\frac{\abs{x}}{2}",
+            r"\frac{\mathopen{\lvert}x\mathclose{\rvert}}{2}",
+        );
+        // MathJax's errors.
+        let err = |src: &str| match p(src) {
+            Err(Error::Parse { message, .. }) => message,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            err(r"\DeclarePairedDelimiter{\abs}{|}{|}"),
+            r"Command \abs already defined"
+        );
+        assert_eq!(
+            err(r"\DeclarePairedDelimiter{\frac}{|}{|}"),
+            r"Command \frac already defined"
+        );
+        assert_eq!(
+            err(r"\DeclarePairedDelimiter{\a b}{|}{|}"),
+            r"Illegal control sequence name for \DeclarePairedDelimiter"
+        );
+        assert_eq!(
+            err(r"\DeclarePairedDelimiterX{\nn}[x]{|}{|}{#1}"),
+            r"Illegal number of parameters specified in \DeclarePairedDelimiterX"
+        );
+        // A delimiter that uses itself stops, as MathJax's macros do.
+        p(r"\DeclarePairedDelimiterX{\loop}[1]{(}{)}{\loop{#1}}").unwrap();
+        assert!(err(r"\loop{x}").starts_with("MathJax maximum macro substitution"));
+        // Defined for text math too.
+        assert!(p(r"\text{and $\abs{x}$}").is_ok());
+    }
+
+    #[test]
+    fn reads_prescript_adjustlimits_and_tag_forms() {
+        // \prescript: \mathop{}, then an \mathopen as tall as the argument
+        // with the scripts aligned right, then the argument, in place.
+        let items = row(r"x\prescript{14}{2}{C}");
+        assert!(matches!(
+            items[1],
+            Node::Operator {
+                limits: Limits::Never,
+                ..
+            }
+        ));
+        assert!(
+            matches!(&items[2], Node::Scripts { base, sup: Some(_), sub: Some(_) }
+            if matches!(**base, Node::Atom { class: AtomClass::Open, .. }))
+        );
+        assert_eq!(items.len(), 4);
+        // \adjustlimits needs its subscripts.
+        assert!(matches!(
+            &row(r"\adjustlimits\lim_{n}\max_{p}")[0],
+            Node::AdjustLimits(_)
+        ));
+        assert!(parse(r"\adjustlimits\lim^{n}\max_{p}").is_err());
+        // Tag forms last beyond the formula; \usetagform{} goes back.
+        let defs = Operators::default();
+        let form = |src: &str| match parse_with(src, &defs).unwrap() {
+            Node::Equations(eq) => eq.tag_form.clone(),
+            other => panic!("{other:?}"),
+        };
+        parse_with(r"\newtagform{brackets}[\textbf]{[}{]}", &defs).unwrap();
+        assert_eq!(form(r"\begin{equation}x\end{equation}"), TagForm::default());
+        parse_with(r"\usetagform{brackets}", &defs).unwrap();
+        let brackets = form(r"\begin{equation}x\end{equation}");
+        assert_eq!(brackets.apply("3"), r"[\textbf{3}]");
+        assert!(matches!(&parse_with(r"\eqref{a}", &defs).unwrap(),
+            Node::Row(items) if matches!(&items[0], Node::Ref { eq: Some(f), .. } if **f == brackets)));
+        parse_with(r"\usetagform{}", &defs).unwrap();
+        assert_eq!(form(r"\begin{equation}x\end{equation}"), TagForm::default());
+        let err = |src: &str| match parse_with(src, &defs) {
+            Err(Error::Parse { message, .. }) => message,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            err(r"\newtagform{brackets}{(}{)}"),
+            "Duplicate tag form: brackets"
+        );
+        assert_eq!(
+            err(r"\newtagform{default}{(}{)}"),
+            "Duplicate tag form: default"
+        );
+        assert_eq!(
+            err(r"\renewtagform{nope}{(}{)}"),
+            "Undefined tag form: nope"
+        );
+        assert_eq!(err(r"\usetagform{nope}"), "Undefined tag form: nope");
+        assert_eq!(err(r"\newtagform{}{(}{)}"), "Tag form name can't be empty");
+        parse_with(r"\renewtagform{brackets}{<}{>}", &defs).unwrap();
     }
 }

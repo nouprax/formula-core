@@ -14,7 +14,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::RenderOptions;
-use crate::ast::{Array, ColumnAlign, EquationKind, Equations, Node, PairSpacing, Style, TagSpec};
+use crate::ast::{
+    Array, ColumnAlign, EquationKind, Equations, Node, PairSpacing, Style, TagForm, TagSpec,
+};
 use crate::display::{DisplayList, IR_VERSION, Tag};
 use crate::font::MathFont;
 use crate::layout::{Ctx, Ms, finish};
@@ -76,11 +78,11 @@ fn assign(eq: &Equations, mode: TagMode, counter: &mut u32) -> Vec<Option<Assign
             }
             let (text, reference, number) = match &spec.tag {
                 Some((tag, true)) => (tag.clone(), tag.clone(), None),
-                Some((tag, false)) => (format!("({tag})"), tag.clone(), None),
+                Some((tag, false)) => (eq.tag_form.apply(tag), tag.clone(), None),
                 None if auto => {
                     *counter += 1;
                     let n = *counter;
-                    (format!("({n})"), n.to_string(), Some(n))
+                    (eq.tag_form.apply(&n.to_string()), n.to_string(), Some(n))
                 }
                 // As in LaTeX, a label without a tag defines nothing.
                 None => return None,
@@ -115,6 +117,7 @@ pub(crate) fn display(
                 spacing: PairSpacing::Natural,
                 tags_left: false,
                 shoves: Vec::new(),
+                tag_form: TagForm::default(),
             };
             &all
         }
