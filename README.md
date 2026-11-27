@@ -198,9 +198,20 @@ Early. Working end to end:
   `\prescript`,
   `\adjustlimits`, and the tag forms `\newtagform`, `\renewtagform` and
   `\usetagform`, which number equations and `\eqref` in their form.
-- mathtools' commands for alignment rows: `\MoveEqLeft`, `\Aboxed`,
+- mathtools' commands for alignment rows: `\MoveEqLeft`, `\Aboxed` and
+  `\MakeAboxedCommand` (with MathJax's starred form for a box of math),
   `\ArrowBetweenLines`, `\shortvdotswithin`, `\MTFlushSpaceAbove` and
   `\MTFlushSpaceBelow`, and the `spreadlines` environment (`\jot`).
+- `\mathtoolsset` with MathJax's mathtools options, lasting beyond the
+  formula as MathJax's do: `multlined-pos`, `multlined-width`,
+  `firstline-afterskip`, `lastline-preskip` and MathJax's `multlined-gap`,
+  `smallmatrix-align`, `shortvdotsadjustabove`, `shortvdotsadjustbelow`,
+  `centercolon` (`:` is `\vcentcolon`, MathJax's `\vcentercolon`),
+  `legacycolonsymbols`, the `prescript-sup-format`, `-sub-` and `-arg-`
+  formats, and MathJax's `use-unicode` (`≔` for `\coloneqq`, ...).
+  MathJax's `centercolon-offset`, `thincolon-dx` and `thincolon-dw`, which
+  tune its approximation of the centered colon, are accepted and change
+  nothing: the colon here is mathtools' own, centered on the axis.
 - Layout from the font's `MATH` table, outline-based SVG output, and all four
   bindings
 

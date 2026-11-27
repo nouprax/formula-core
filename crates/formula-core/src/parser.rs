@@ -49,6 +49,46 @@ pub(crate) struct Definitions {
     /// Whether a tag form's text is being parsed: a form used in it (by
     /// `\eqref`) is not parsed again, which would not end.
     forming: bool,
+    /// mathtools' options `\mathtoolsset` set (MathJax's lasting, as its
+    /// options do), by key: the others have their defaults.
+    mathtools: BTreeMap<String, String>,
+    /// `\MakeAboxedCommand`: each command's box command and whether it is
+    /// one of math (MathJax's starred form).
+    aboxed: BTreeMap<String, (String, bool)>,
+}
+
+/// The keys of MathJax's mathtools options `\mathtoolsset` sets (its
+/// `pairedDelimiters`, `tagforms` and `allow-mathtoolsset` are the host's),
+/// with what their values must be.
+const MT_OPTIONS: [(&str, MtValue); 17] = [
+    ("multlined-gap", MtValue::Dimen),
+    ("multlined-pos", MtValue::OneOf("tcb")),
+    ("multlined-width", MtValue::Dimen),
+    ("firstline-afterskip", MtValue::Dimen),
+    ("lastline-preskip", MtValue::Dimen),
+    ("smallmatrix-align", MtValue::OneOf("lcr")),
+    ("shortvdotsadjustabove", MtValue::Dimen),
+    ("shortvdotsadjustbelow", MtValue::Dimen),
+    ("centercolon", MtValue::Boolean),
+    ("centercolon-offset", MtValue::Dimen),
+    ("thincolon-dx", MtValue::Dimen),
+    ("thincolon-dw", MtValue::Dimen),
+    ("use-unicode", MtValue::Boolean),
+    ("legacycolonsymbols", MtValue::Boolean),
+    ("prescript-sub-format", MtValue::Text),
+    ("prescript-sup-format", MtValue::Text),
+    ("prescript-arg-format", MtValue::Text),
+];
+
+/// What a mathtools option's value may be: a dimension (or nothing, for
+/// the default), one of some letters, `true` or `false`, or any text (a
+/// command).
+#[derive(Debug, Clone, Copy)]
+enum MtValue {
+    Dimen,
+    OneOf(&'static str),
+    Boolean,
+    Text,
 }
 
 /// The definitions in effect where a reference is, for the math in the
@@ -1194,7 +1234,9 @@ impl Parser {
     /// form or paired-delimiter definition, a command for the rows of an
     /// alignment, or a paired delimiter.
     fn mt_in_row_at(&self) -> bool {
-        MT_ROW_COMMANDS.iter().any(|n| self.at_command(n)) || self.paired_at().is_some()
+        MT_ROW_COMMANDS.iter().any(|n| self.at_command(n))
+            || self.paired_at().is_some()
+            || self.aboxed_at().is_some()
     }
 
     /// Handles [`Parser::mt_in_row_at`]'s command, after `items` in its row:
@@ -1207,6 +1249,8 @@ impl Parser {
             self.eat_command(name);
             match *name {
                 "newtagform" | "renewtagform" | "usetagform" => self.tag_form_command(name, at)?,
+                "mathtoolsset" => self.mathtools_set(at)?,
+                "MakeAboxedCommand" => self.make_aboxed(at)?,
                 "MoveEqLeft" | "Aboxed" | "ArrowBetweenLines" | "shortvdotswithin"
                 | "MTFlushSpaceAbove" | "MTFlushSpaceBelow" => {
                     self.mt_row_command(name, at, items.is_empty())?;
@@ -1214,6 +1258,11 @@ impl Parser {
                 _ => self.declare_paired(name)?,
             }
             return Ok(());
+        }
+        // A command \MakeAboxedCommand made: \Aboxed with its box.
+        if let Some(name) = self.aboxed_at() {
+            self.eat_command(&name);
+            return self.mt_row_command(&name, at, items.is_empty());
         }
         // A paired delimiter: its use replaced by its expansion, which the
         // list goes on with, as TeX expands a macro.
@@ -1276,6 +1325,32 @@ impl Parser {
                     r"\kern3.4pt\MTAboxedphantom*{{{left}{{}}}}&\MTAboxedphantom[{{{left}}}]{{{{}}{right}}}\kern3.4pt\mathllap{{\boxed{{{boxed}}}}}"
                 )
             }
+            // A command `\MakeAboxedCommand` made: as \Aboxed, but the
+            // space on each side is half the width of an empty box (TeX's
+            // `\settowidth\@tempdimc{#2{}}` and `\kern0.5\@tempdimc`), and
+            // the box is `box{$\displaystyle left right$}`, or MathJax's
+            // `box{left{}right}` for a box of math (starred).
+            _ if self.operators.borrow().aboxed.contains_key(name) => {
+                in_eqn_array(self, name)?;
+                let (boxer, math) = self.operators.borrow().aboxed[name].clone();
+                let arg = self.raw_command_arg()?;
+                let (left, right) = split_at_tabs(&arg);
+                let mut boxed = String::new();
+                if math {
+                    push_joined(&mut boxed, left);
+                    boxed.push_str("{}");
+                    push_joined(&mut boxed, right);
+                } else {
+                    boxed.push_str(r"$\displaystyle ");
+                    push_joined(&mut boxed, left);
+                    push_joined(&mut boxed, right);
+                    boxed.push('$');
+                }
+                let half = format!(r"\MTAboxedhalf{{{boxer}{{}}}}");
+                format!(
+                    r"{half}\MTAboxedphantom*{{{left}{{}}}}&\MTAboxedphantom[{{{left}}}]{{{{}}{right}}}{half}\mathllap{{{boxer}{{{boxed}}}}}"
+                )
+            }
             // `\ArrowBetweenLines*[symbol]` (`\Updownarrow`), on a row of
             // its own: the symbol and a \quad in the first column (after a
             // \quad in the third, starred), not numbered, \lineskip
@@ -1334,14 +1409,18 @@ impl Parser {
             // mathtools.
             "MTFlushSpaceAbove" => {
                 in_eqn_array(self, name)?;
-                self.align.gaps.0 = -SHORTVDOTS_ADJUST;
+                self.align.gaps.0 = -self
+                    .mt_length("shortvdotsadjustabove")
+                    .map_or(SHORTVDOTS_ADJUST, |l| l.em);
                 r"\notag".to_string()
             }
             // As MathJax: the end of the row, the space below it less
             // `shortvdotsadjustbelow` (.2em).
             _ => {
                 in_eqn_array(self, name)?;
-                self.align.gaps.1 = -SHORTVDOTS_ADJUST;
+                self.align.gaps.1 = -self
+                    .mt_length("shortvdotsadjustbelow")
+                    .map_or(SHORTVDOTS_ADJUST, |l| l.em);
                 r"\cr".to_string()
             }
         };
@@ -1568,14 +1647,7 @@ impl Parser {
         } else {
             "#1".to_string()
         };
-        // Defined if the parser knows it: anything but an unknown command.
-        let unknown = format!("unknown command '\\{name}'");
-        let defined = match self.sub_parser(&format!("\\{name}")).parse_row(End::Input) {
-            Ok(_) => true,
-            Err(Error::Parse { message, .. }) => message != unknown,
-            Err(_) => true,
-        };
-        if defined {
+        if self.is_defined(name) {
             return Err(Error::parse(
                 format!(r"Command \{name} already defined"),
                 at,
@@ -1682,6 +1754,130 @@ impl Parser {
         let at = self.pos;
         let source = self.paired_source(name)?;
         Ok(Node::Row(self.parse_expansion(&source, at)?))
+    }
+
+    /// The name of a command `\MakeAboxedCommand` made at the parser's
+    /// position, if one.
+    fn aboxed_at(&self) -> Option<String> {
+        let rest = self.rest().strip_prefix('\\')?;
+        let len = rest
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(rest.len());
+        let name = &rest[..len];
+        (len > 0 && self.operators.borrow().aboxed.contains_key(name)).then(|| name.to_string())
+    }
+
+    /// Whether `\name` is a command the parser knows: anything but an
+    /// unknown command.
+    fn is_defined(&self, name: &str) -> bool {
+        let unknown = format!("unknown command '\\{name}'");
+        match self.sub_parser(&format!("\\{name}")).parse_row(End::Input) {
+            Ok(_) => true,
+            Err(Error::Parse { message, .. }) => message != unknown,
+            Err(_) => true,
+        }
+    }
+
+    /// mathtools' `\mathtoolsset{key=value,...}` after its name, at `at`:
+    /// MathJax's options, which last beyond the formula as its do; a key
+    /// it does not have is an error, as MathJax's `keyvalOptions` gives.
+    fn mathtools_set(&mut self, at: usize) -> Result<(), Error> {
+        let text = self.parse_raw_arg()?;
+        let mut set = Vec::new();
+        for (key, value) in keyval(&text) {
+            let Some(&(_, kind)) = MT_OPTIONS.iter().find(|(k, _)| *k == key) else {
+                return Err(Error::parse(format!("Invalid option: {key}"), at));
+            };
+            let valid = match kind {
+                MtValue::Dimen => value.trim().is_empty() || dimen(&value, at).is_ok(),
+                MtValue::OneOf(letters) => {
+                    value.trim().len() == 1 && letters.contains(value.trim())
+                }
+                MtValue::Boolean => value == "true" || value == "false",
+                MtValue::Text => true,
+            };
+            if !valid {
+                return Err(Error::parse(
+                    format!("Value for key '{key}' is not of the expected type"),
+                    at,
+                ));
+            }
+            set.push((key, value.trim().to_string()));
+        }
+        self.operators.borrow_mut().mathtools.extend(set);
+        Ok(())
+    }
+
+    /// A mathtools option's value as `\mathtoolsset` set it, if it did.
+    fn mt_option(&self, key: &str) -> Option<String> {
+        self.operators.borrow().mathtools.get(key).cloned()
+    }
+
+    /// A part of `\prescript` (`sup`, `sub` or `arg`): with mathtools'
+    /// `prescript-pos-format` if set, `format{part}`, as its
+    /// `\MT_prescript_pos:{#1}`.
+    fn prescript_part(&mut self, pos: &str) -> Result<Node, Error> {
+        let format = self
+            .mt_option(&format!("prescript-{pos}-format"))
+            .filter(|f| !f.is_empty());
+        let Some(format) = format else {
+            return self.parse_atom();
+        };
+        self.skip_ws();
+        let at = self.pos;
+        let part = self.parse_raw_arg()?;
+        self.expand(&format!("{format}{{{part}}}"), at)
+    }
+
+    /// A mathtools option that is a dimension, if set to one.
+    fn mt_length(&self, key: &str) -> Option<Length> {
+        let value = self.mt_option(key).filter(|v| !v.trim().is_empty())?;
+        Some(Length {
+            em: dimen(&value, 0).ok()?,
+            unit: length_unit(&value),
+        })
+    }
+
+    /// A mathtools option that is `true` or `false`, `false` by default.
+    fn mt_flag(&self, key: &str) -> bool {
+        self.mt_option(key).is_some_and(|v| v == "true")
+    }
+
+    /// mathtools' `\MakeAboxedCommand\cmd\box` after its name, at `at`
+    /// (MathJax's `*` for a box of math): `\cmd` is `\Aboxed` with `\box`.
+    fn make_aboxed(&mut self, at: usize) -> Result<(), Error> {
+        self.skip_ws();
+        let math = self.peek() == Some('*');
+        if math {
+            self.bump();
+        }
+        let cs = |p: &mut Self| -> Result<String, Error> {
+            let cs = p.raw_command_arg()?;
+            let cs = cs.trim();
+            let name = cs.strip_prefix('\\').unwrap_or(cs);
+            let valid = name.chars().count() == 1
+                || (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphabetic()));
+            if !valid {
+                return Err(Error::parse(
+                    r"Illegal control sequence name for \MakeAboxedCommand",
+                    at,
+                ));
+            }
+            Ok(name.to_string())
+        };
+        let name = cs(self)?;
+        let boxer = cs(self)?;
+        if self.is_defined(&name) {
+            return Err(Error::parse(
+                format!(r"Command \{name} already defined"),
+                at,
+            ));
+        }
+        self.operators
+            .borrow_mut()
+            .aboxed
+            .insert(name, (format!("\\{boxer}"), math));
+        Ok(())
     }
 
     /// The name of the paired delimiter at the parser's position, if one.
@@ -1980,31 +2176,36 @@ impl Parser {
                 unit: length_unit(w),
             }))
         };
+        // Their defaults, mathtools' `multlined-pos` and `multlined-width`.
+        let default_position = self
+            .mt_option("multlined-pos")
+            .and_then(|p| position(&p))
+            .unwrap_or(Position::Center);
+        let default_width = self.mt_length("multlined-width");
         let Some((first, at)) = self.optional_arg()? else {
-            return Ok((Position::Center, None));
+            return Ok((default_position, default_width));
         };
         if let Some(p) = position(first.trim()) {
             let w = match self.optional_arg()? {
                 Some((w, at)) => width(&w, at)?,
-                None => None,
+                None => default_width,
             };
             return Ok((p, w));
         }
-        Ok((Position::Center, width(&first, at)?))
+        Ok((default_position, width(&first, at)?))
     }
 
     /// The `[l]`, `[c]` or `[r]` of mathtools' matrices (`c` if none).
-    fn mt_column_align(&mut self) -> Result<ColumnAlign, Error> {
-        Ok(match self.optional_arg()? {
-            None => ColumnAlign::Center,
-            Some((a, at)) => match a.trim() {
-                "l" => ColumnAlign::Left,
-                "c" => ColumnAlign::Center,
-                "r" => ColumnAlign::Right,
-                other => {
-                    return Err(Error::parse(format!("illegal pream-token ({other})"), at));
-                }
-            },
+    fn mt_column_align(&mut self, default: &str) -> Result<ColumnAlign, Error> {
+        let at = self.pos;
+        let (a, at) = self.optional_arg()?.unwrap_or((default.to_string(), at));
+        Ok(match a.trim() {
+            "l" => ColumnAlign::Left,
+            "c" => ColumnAlign::Center,
+            "r" => ColumnAlign::Right,
+            other => {
+                return Err(Error::parse(format!("illegal pream-token ({other})"), at));
+            }
         })
     }
 
@@ -2317,6 +2518,10 @@ impl Parser {
         match c {
             None => Err(Error::parse("expected an argument", start)),
             Some(c @ ('}' | '^' | '_')) => Err(Error::parse(format!("unexpected '{c}'"), start)),
+            // mathtools' `centercolon`: `:` is \vcentcolon.
+            Some(':') if self.mt_flag("centercolon") => {
+                self.expand(r"\mathrel{\mathop\ordinarycolon}", start)
+            }
             Some(c) => {
                 let (ch, class, kind) = symbols::classify_char(c);
                 let ch = symbols::styled(ch, kind, self.font, self.bold);
@@ -3345,10 +3550,26 @@ impl Parser {
         } else {
             (Position::Center, None)
         };
+        // The space after its first line and before its last: mathtools'
+        // `firstline-afterskip` and `lastline-preskip`, \multlinegap
+        // (10pt) by default, or MathJax's `multlined-gap` if set.
+        let gap = self
+            .mt_length("multlined-gap")
+            .unwrap_or(Length::absolute(1.0));
+        let mult_gaps = (
+            self.mt_length("firstline-afterskip").unwrap_or(gap),
+            self.mt_length("lastline-preskip").unwrap_or(gap),
+        );
         let mt_align = match name.as_str() {
-            "matrix*" | "pmatrix*" | "bmatrix*" | "Bmatrix*" | "vmatrix*" | "Vmatrix*"
-            | "smallmatrix*" | "psmallmatrix*" | "bsmallmatrix*" | "Bsmallmatrix*"
-            | "vsmallmatrix*" | "Vsmallmatrix*" => Some(self.mt_column_align()?),
+            "matrix*" | "pmatrix*" | "bmatrix*" | "Bmatrix*" | "vmatrix*" | "Vmatrix*" => {
+                Some(self.mt_column_align("c")?)
+            }
+            // `smallmatrix-align` by default.
+            "smallmatrix*" | "psmallmatrix*" | "bsmallmatrix*" | "Bsmallmatrix*"
+            | "vsmallmatrix*" | "Vsmallmatrix*" => {
+                let default = self.mt_option("smallmatrix-align");
+                Some(self.mt_column_align(default.as_deref().unwrap_or("c"))?)
+            }
             "psmallmatrix" | "bsmallmatrix" | "Bsmallmatrix" | "vsmallmatrix" | "Vsmallmatrix" => {
                 Some(ColumnAlign::Center)
             }
@@ -3422,6 +3643,7 @@ impl Parser {
             preamble,
             mult_position,
             mult_width,
+            mult_gaps,
             mt_align,
             modes,
             indent,
@@ -3453,6 +3675,7 @@ impl Parser {
             preamble,
             mult_position,
             mult_width,
+            mult_gaps,
             mt_align,
             indent,
             pairs,
@@ -3569,7 +3792,7 @@ impl Parser {
             "multlined" => {
                 let lines = one_column(std::mem::take(&mut base.rows), "multlined", name_at)?;
                 let n = lines.len();
-                let gap = || Node::Kern(Length::absolute(1.0));
+
                 let mut row_aligns = Vec::with_capacity(n);
                 let rows_out = lines
                     .into_iter()
@@ -3585,14 +3808,14 @@ impl Parser {
                             None => ColumnAlign::Center,
                         };
                         if n > 1 && i + 1 == n {
-                            items.push(gap());
+                            items.push(Node::Kern(mult_gaps.1));
                         }
                         match line {
                             Node::Row(mut row) => items.append(&mut row),
                             other => items.push(other),
                         }
                         if n > 1 && i == 0 {
-                            items.push(gap());
+                            items.push(Node::Kern(mult_gaps.0));
                         }
                         row_aligns.push(Some(align));
                         vec![Node::Row(items)]
@@ -5089,6 +5312,7 @@ struct Environment {
     /// mathtools' multlined options.
     mult_position: Position,
     mult_width: Option<Length>,
+    mult_gaps: (Length, Length),
     /// The alignment of mathtools' matrices' columns.
     mt_align: Option<ColumnAlign>,
     /// How each column's cells are parsed.
@@ -5787,9 +6011,12 @@ fn mt_command(name: &str) -> Command {
         },
         // mathtools' colons: \vcentcolon (\mathrel{\mathop:}, centered
         // on the axis), \ordinarycolon, and the relations made of them.
-        "vcentcolon" => |p, _, _| {
+        // (Its `:` is \ordinarycolon, the character's own, for `:` may be
+        // \vcentcolon itself: mathtools' `centercolon`.) MathJax's name
+        // for it is \vcentercolon.
+        "vcentcolon" | "vcentercolon" => |p, _, _| {
             let at = p.pos;
-            p.expand(r"\mathrel{\mathop:}", at)
+            p.expand(r"\mathrel{\mathop\ordinarycolon}", at)
         },
         "ordinarycolon" => |_, _, _| {
             Ok(Node::Symbol {
@@ -5797,9 +6024,19 @@ fn mt_command(name: &str) -> Command {
                 class: AtomClass::Rel,
             })
         },
-        name if mt_colon(name).is_some() => |p, name, _| {
+        name if mt_colon(name, false).is_some() => |p, name, _| {
             let at = p.pos;
-            let source = mt_colon(name).expect("a colon relation");
+            let legacy = p.mt_flag("legacycolonsymbols");
+            // MathJax's `use-unicode`: the character, where there is one.
+            if p.mt_flag("use-unicode") {
+                if let Some(ch) = mt_colon_char(name, legacy) {
+                    return Ok(Node::Symbol {
+                        ch,
+                        class: AtomClass::Rel,
+                    });
+                }
+            }
+            let source = mt_colon(name, legacy).expect("a colon relation");
             // The pieces are relations, with no space between them.
             p.expand(&format!(r"\mathrel{{{source}}}"), at)
         },
@@ -5904,6 +6141,8 @@ fn mt_command(name: &str) -> Command {
         // wide as `{}symbol{}`.
         // \Aboxed's measure of a part: its \phantom, parsed apart.
         "MTAboxedphantom" => |p, _, _| p.measured_phantom(),
+        // Half the width of its argument, drawing nothing.
+        "MTAboxedhalf" => |p, _, _| Ok(Node::HalfPhantom(Box::new(p.parse_atom()?))),
         "vdotswithin" => |p, _, _| {
             // `{}#1{}`: the argument's tokens, not a group of them, so
             // `=` keeps its spaces.
@@ -5922,9 +6161,9 @@ fn mt_command(name: &str) -> Command {
         // mathtools' \prescript{sup}{sub}{arg}: `\mathop{}`, the scripts on
         // an `\mathopen` as tall as `arg`, then `arg`.
         "prescript" => |p, _, _| {
-            let sup = p.parse_atom()?;
-            let sub = p.parse_atom()?;
-            let arg = p.parse_atom()?;
+            let sup = p.prescript_part("sup")?;
+            let sub = p.prescript_part("sub")?;
+            let arg = p.prescript_part("arg")?;
             Ok(Node::Row(vec![
                 Node::Operator {
                     op: Operator::Body(Box::new(Node::Row(Vec::new()))),
@@ -5965,7 +6204,7 @@ fn mt_command(name: &str) -> Command {
 /// Whether `name` is one of the mathtools commands of
 /// [`Parser::mt_command`].
 fn is_mt_command(name: &str) -> bool {
-    mt_colon(name).is_some()
+    mt_colon(name, false).is_some()
         || matches!(
             name,
             "mathllap"
@@ -5982,6 +6221,7 @@ fn is_mt_command(name: &str) -> bool {
                 | "mathmbox"
                 | "mathmakebox"
                 | "vcentcolon"
+                | "vcentercolon"
                 | "ordinarycolon"
                 | "bigtimes"
                 | "splitfrac"
@@ -5994,6 +6234,7 @@ fn is_mt_command(name: &str) -> bool {
                 | "refeq"
                 | "vdotswithin"
                 | "MTAboxedphantom"
+                | "MTAboxedhalf"
                 | "prescript"
                 | "adjustlimits"
         )
@@ -6050,9 +6291,11 @@ fn ends_in_control_word(text: &str) -> bool {
 
 /// The mathtools commands [`Parser::mt_in_row`] handles, longer names
 /// before their prefixes.
-const MT_ROW_COMMANDS: [&str; 15] = [
+const MT_ROW_COMMANDS: [&str; 17] = [
     "MoveEqLeft",
     "Aboxed",
+    "MakeAboxedCommand",
+    "mathtoolsset",
     "ArrowBetweenLines",
     "shortvdotswithin",
     "MTFlushSpaceAbove",
@@ -6068,10 +6311,21 @@ const MT_ROW_COMMANDS: [&str; 15] = [
     "DeclarePairedDelimiters",
 ];
 
-/// mathtools' colon relations (its default, not `legacycolonsymbols`):
-/// the source of each, pieces of relations with negative kerns between.
-fn mt_colon(name: &str) -> Option<&'static str> {
+/// mathtools' colon relations: the source of each, pieces of relations
+/// with negative kerns between; with `legacycolonsymbols`, \coloneq,
+/// \Coloneq, \eqcolon and \Eqcolon are its older ones, with a dash.
+fn mt_colon(name: &str, legacy: bool) -> Option<&'static str> {
     const DBL: &str = r"\vcentcolon\mathrel{\mkern-.9mu}\vcentcolon";
+    if legacy {
+        let older = match name {
+            "coloneq" => "colondash",
+            "Coloneq" => "Colondash",
+            "eqcolon" => "dashcolon",
+            "Eqcolon" => "Dashcolon",
+            _ => name,
+        };
+        return mt_colon(older, false);
+    }
     Some(match name {
         "dblcolon" => DBL,
         "coloneqq" | "coloneq" => r"\vcentcolon\mathrel{\mkern-1.2mu}=",
@@ -6090,6 +6344,20 @@ fn mt_colon(name: &str) -> Option<&'static str> {
         "Colondash" => r"\dblcolon\mathrel{\mkern-1.2mu}\mathrel{-}",
         "dashcolon" => r"\mathrel{-}\mathrel{\mkern-1.2mu}\vcentcolon",
         "Dashcolon" => r"\mathrel{-}\mathrel{\mkern-1.2mu}\dblcolon",
+        _ => return None,
+    })
+}
+
+/// MathJax's characters for mathtools' colon relations, with its
+/// `use-unicode` (and `legacycolonsymbols`, `legacy`), where it has one.
+fn mt_colon_char(name: &str, legacy: bool) -> Option<char> {
+    Some(match (name, legacy) {
+        ("coloneqq", _) | ("coloneq", false) => '\u{2254}',
+        ("Coloneqq", _) => '\u{2A74}',
+        ("Coloneq", false) => '\u{2A7A}',
+        ("eqqcolon", _) | ("eqcolon", false) => '\u{2255}',
+        ("dblcolon", _) => '\u{2237}',
+        ("dashcolon", _) | ("eqcolon", true) => '\u{2239}',
         _ => return None,
     })
 }

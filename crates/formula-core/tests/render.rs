@@ -2827,6 +2827,146 @@ fn mathtools_alignment_rows() {
 }
 
 #[test]
+fn mathtools_options_and_aboxed_commands() {
+    // \mathtoolsset sets MathJax's mathtools options, which last beyond the
+    // formula; \MakeAboxedCommand makes an \Aboxed with another box.
+    check(
+        "mathtools_options",
+        r"\mathtoolsset{centercolon, use-unicode, prescript-sup-format=\mathbf}
+        \MakeAboxedCommand\fboxed\fbox
+        \begin{aligned}
+        \fboxed{f(x) &= a : b} \\
+        g &\coloneqq \prescript{14}{6}{C}
+        \end{aligned}",
+        Style::Display,
+    );
+    let font = bundled_font();
+    let display = RenderOptions {
+        style: Style::Display,
+        ..Default::default()
+    };
+    let render = |src: &str| render_latex(src, font, &display).unwrap();
+    let error = |src: &str| match render_latex(src, font, &display) {
+        Err(formula_core::Error::Parse { message, .. }) => message,
+        other => panic!("{src}: {other:?}"),
+    };
+    // Each option where mathtools (or MathJax) reads it:
+    // `centercolon`: `:` is \vcentcolon (\ordinarycolon is still the
+    // character's own).
+    assert_eq!(
+        render(r"\mathtoolsset{centercolon}a:b\ordinarycolon"),
+        render(r"a\vcentcolon b\ordinarycolon")
+    );
+    // `use-unicode` (MathJax's): a colon relation is its character, where
+    // there is one.
+    let glyphs = |src: &str| -> String {
+        render(src)
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some(g.codepoint),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(glyphs(r"\mathtoolsset{use-unicode}\coloneqq"), "\u{2254}");
+    assert_eq!(glyphs(r"\coloneqq"), ":=");
+    // `legacycolonsymbols`: \coloneq is the older `:-`.
+    assert_eq!(
+        render(r"\mathtoolsset{legacycolonsymbols}\coloneq"),
+        render(r"\colondash")
+    );
+    // `prescript-sup-format`, `-sub-` and `-arg-`: the part in the format.
+    assert_eq!(
+        render(r"\mathtoolsset{prescript-sub-format=\mathbf}\prescript{a}{b}{X}"),
+        render(r"\prescript{a}{\mathbf{b}}{X}")
+    );
+    // `smallmatrix-align`: the starred small matrices' columns by default.
+    assert_eq!(
+        render(r"\mathtoolsset{smallmatrix-align=r}\begin{psmallmatrix*}a\\bb\end{psmallmatrix*}"),
+        render(r"\begin{psmallmatrix*}[r]a\\bb\end{psmallmatrix*}")
+    );
+    // `multlined-pos` and `multlined-width`: multlined's by default.
+    assert_eq!(
+        render(
+            r"x\mathtoolsset{multlined-pos=t, multlined-width=8em}\begin{multlined}a\\b\end{multlined}"
+        ),
+        render(r"x\begin{multlined}[t][8em]a\\b\end{multlined}")
+    );
+    // `firstline-afterskip` and `lastline-preskip`: the space after the
+    // first line and before the last (\multlinegap, 10pt, by default, or
+    // MathJax's `multlined-gap`), in the width the lines take.
+    let lines = r"\begin{multlined}aaaa\\b\end{multlined}";
+    assert_eq!(
+        render(&format!(r"\mathtoolsset{{multlined-gap=10pt}}{lines}")),
+        render(lines)
+    );
+    assert_eq!(
+        render(&format!(r"\mathtoolsset{{firstline-afterskip=2em}}{lines}")).width,
+        render(lines).width + 1.0
+    );
+    // `shortvdotsadjustabove` and `-below`: what \shortvdotswithin takes
+    // off the rows around it.
+    let rows = r"\begin{aligned}a&=b\\\shortvdotswithin{=}&=c\end{aligned}";
+    let height = |l: &DisplayList| l.ascent + l.descent;
+    assert!(
+        height(&render(&format!(
+            r"\mathtoolsset{{shortvdotsadjustabove=0em}}{rows}"
+        ))) > height(&render(rows))
+    );
+    // Options last beyond the formula, as MathJax's do.
+    let document = render_document(
+        &[
+            (r"\mathtoolsset{centercolon}", Style::Text),
+            ("a:b", Style::Text),
+        ],
+        font,
+        &RenderOptions::default(),
+    );
+    assert_eq!(
+        document[1].as_ref().unwrap(),
+        &render_latex(r"a\vcentcolon b", font, &RenderOptions::default()).unwrap()
+    );
+    // A key MathJax does not have, or a value of the wrong kind, is an
+    // error, as MathJax's keyvalOptions gives.
+    assert_eq!(
+        error(r"\mathtoolsset{showonlyrefs}"),
+        "Invalid option: showonlyrefs"
+    );
+    assert_eq!(
+        error(r"\mathtoolsset{multlined-pos=x}"),
+        "Value for key 'multlined-pos' is not of the expected type"
+    );
+    assert_eq!(
+        error(r"\mathtoolsset{shortvdotsadjustabove=wide}"),
+        "Value for key 'shortvdotsadjustabove' is not of the expected type"
+    );
+    // \MakeAboxedCommand\cmd\box: \Aboxed is the same as
+    // \MakeAboxedCommand\Aboxed\fbox, as mathtools documents; MathJax's
+    // starred form takes a box of math.
+    let aboxed = render(r"\begin{aligned}\Aboxed{f(x)&=x^2}\\g&=h\end{aligned}");
+    assert_eq!(
+        render(r"\MakeAboxedCommand\Ab\fbox\begin{aligned}\Ab{f(x)&=x^2}\\g&=h\end{aligned}"),
+        aboxed
+    );
+    assert_eq!(
+        render(r"\MakeAboxedCommand*\Ab\boxed\begin{aligned}\Ab{f(x)&=x^2}\\g&=h\end{aligned}")
+            .width,
+        aboxed.width
+    );
+    // Its command is an error out of an alignment, as \Aboxed is, and it
+    // cannot be one already defined.
+    assert_eq!(
+        error(r"\MakeAboxedCommand\Ab\fbox\Ab{x}"),
+        r"\Ab can only be used in aligment environments"
+    );
+    assert_eq!(
+        error(r"\MakeAboxedCommand\frac\fbox"),
+        r"Command \frac already defined"
+    );
+}
+
+#[test]
 fn mathtools_delimiters_and_tags() {
     // \DeclarePairedDelimiter and its X form, \prescript, \adjustlimits.
     check(

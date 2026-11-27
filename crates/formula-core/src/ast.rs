@@ -477,6 +477,9 @@ pub enum Node {
         h: bool,
         v: bool,
     },
+    /// Half the body's width, drawing nothing: the space mathtools'
+    /// `\MakeAboxedCommand` puts on each side of its box's content.
+    HalfPhantom(Box<Node>),
     /// `\smash` (`\smash[t]`, `\smash[b]`): draws the body but reports no
     /// height (`top`) and/or depth (`bottom`).
     Smash {
@@ -933,6 +936,7 @@ impl Node {
             .or(Some(AtomClass::Ord)),
             Node::Root { .. }
             | Node::Phantom { .. }
+            | Node::HalfPhantom(_)
             | Node::Smash { .. }
             | Node::Strut { .. }
             | Node::Accent { .. }
