@@ -609,6 +609,13 @@ fn break_display(
         None => indents[s],
     };
     let line_width = |s: usize, e: usize| line_indent(s, e) + end_x(e) - x[s] + pre_width(e);
+    // The least indent of any line starting at `s`: with indentalign, the
+    // last line's shift can be smaller than the middle lines'.
+    let least_indent = |s: usize| match indent_rules {
+        Some(rules) if s > 0 => rules.shifts[1].min(rules.shifts[2]).max(0.0),
+        Some(rules) => rules.shifts[0].max(0.0),
+        None => indents[s],
+    };
 
     // TeX's paragraph algorithm over the break candidates.
     let starts: Vec<usize> = std::iter::once(0)
@@ -664,8 +671,9 @@ fn break_display(
             // Longer lines from here are only more overfull: like TeX, keep
             // the first overfull line as a last resort and stop. Not when it
             // is overfull only for its discretionary's material, which a
-            // longer line does not have.
-            if w - pre_width(e) > limit {
+            // longer line does not have, or for an indent the last line
+            // does not have.
+            if end_x(e) - x[s] + least_indent(s) > limit {
                 break;
             }
         }
@@ -979,6 +987,19 @@ mod tests {
         assert!(!lines(&dl)[0].iter().any(|(c, _)| *c == '×'));
         let dl = display(r"a\*b", Some(1.2), Overflow::Linebreak);
         assert_eq!(lines(&dl).len(), 1, "{:?}", lines(&dl));
+    }
+
+    #[test]
+    fn a_smaller_last_line_shift_does_not_stop_the_search() {
+        // The middle-line shift does not apply to the last line, which can
+        // fit where a middle line would not.
+        let dl = display(
+            r"\begin{indentalign}[0em][10em][0em]{l}a\\b+c\end{indentalign}",
+            Some(5.0),
+            Overflow::Linebreak,
+        );
+        assert_eq!(lines(&dl).len(), 2, "{:?}", lines(&dl));
+        assert!(dl.ink_right <= 5.0 + 1e-3, "{}", dl.ink_right);
     }
 
     #[test]
