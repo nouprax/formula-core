@@ -1358,7 +1358,7 @@ impl Parser {
         } else {
             size.as_deref().unwrap_or("")
         };
-        let body = replace_command(&substitute(&paired.body), "delimsize", delimsize);
+        let body = self.delimsize_in(&substitute(&paired.body), delimsize);
         let (pre, post) = (substitute(&paired.pre), substitute(&paired.post));
         let (open, close) = (paired.open.trim(), paired.close.trim());
         // The pieces, joined as tokens: a control word stays one.
@@ -1390,6 +1390,71 @@ impl Parser {
             push_joined(&mut out, piece);
         }
         Ok(out)
+    }
+
+    /// `text`, a paired delimiter's body, with each `\delimsize` in it
+    /// `with`, as mathtools sets `\delimsize` for the body; but a nested
+    /// paired delimiter's use is kept as it is, as that delimiter sets
+    /// its own for its arguments.
+    fn delimsize_in(&self, text: &str, with: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(i) = rest.find('\\') {
+            out.push_str(&rest[..i]);
+            let after = &rest[i + 1..];
+            let letters = after
+                .find(|c: char| !c.is_ascii_alphabetic())
+                .unwrap_or(after.len());
+            // A control symbol (`\\`, `\{`) is one token.
+            let len = if letters > 0 {
+                letters
+            } else {
+                after.chars().next().map_or(0, char::len_utf8)
+            };
+            let name = &after[..len];
+            if name == "delimsize" {
+                push_joined(&mut out, with);
+                // A control word ends before a letter that followed it.
+                if ends_in_control_word(&out)
+                    && after[len..].starts_with(|c: char| c.is_ascii_alphabetic())
+                {
+                    out.push(' ');
+                }
+                rest = &after[len..];
+                continue;
+            }
+            let token = 1 + len;
+            let used = if self.operators.borrow().paired.contains_key(name) {
+                self.paired_use_len(&rest[i..], name).unwrap_or(token)
+            } else {
+                token
+            };
+            out.push_str(&rest[i..i + used]);
+            rest = &rest[i + used..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// The length of the use of the paired delimiter `name` that `text`
+    /// starts with, read as [`Parser::paired_source`] reads it; `None` if
+    /// it lacks its arguments.
+    fn paired_use_len(&self, text: &str, name: &str) -> Option<usize> {
+        let args = self.operators.borrow().paired.get(name)?.args;
+        let mut sub = Parser {
+            pos: 1 + name.len(),
+            ..self.sub_parser(text)
+        };
+        sub.skip_ws();
+        if sub.peek() == Some('*') {
+            sub.bump();
+        } else {
+            sub.optional_arg().ok()?;
+        }
+        for _ in 0..args {
+            sub.raw_command_arg().ok()?;
+        }
+        Some(sub.pos)
     }
 
     /// Parses `\DeclareMathOperator[*]{\name}{text}` after its name.
@@ -5361,30 +5426,6 @@ fn ends_in_control_word(text: &str) -> bool {
     }
 }
 
-/// `text` with each `\name` (a whole control word) replaced by `with`,
-/// followed by a space if `with` is a control word and a letter follows.
-fn replace_command(text: &str, name: &str, with: &str) -> String {
-    let pattern = format!("\\{name}");
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(i) = rest.find(&pattern) {
-        let after = &rest[i + pattern.len()..];
-        out.push_str(&rest[..i]);
-        if after.starts_with(|c: char| c.is_ascii_alphabetic()) {
-            // A longer name: not this one.
-            out.push_str(&pattern);
-        } else {
-            out.push_str(with);
-            if with.starts_with('\\') {
-                out.push(' ');
-            }
-        }
-        rest = after;
-    }
-    out.push_str(rest);
-    out
-}
-
 /// The mathtools commands [`Parser::mt_in_row`] handles, longer names
 /// before their prefixes.
 const MT_ROW_COMMANDS: [&str; 10] = [
@@ -7953,6 +7994,22 @@ mod tests {
         same(
             r"\inner*{a}{b}",
             r"\mathopen{}\mathclose{\left\langle a,\middle\vert b\right\rangle}",
+        );
+        // As mathtools sets it for each delimiter's body: one in an
+        // argument is the delimiter's around it, one in a nested
+        // delimiter's argument that delimiter's.
+        p(r"\DeclarePairedDelimiterX{\given}[1]{(}{)}{#1}").unwrap();
+        same(
+            r"\abs*{a\delimsize|b}",
+            r"\mathopen{}\mathclose{\left\lvert a\middle|b\right\rvert}",
+        );
+        same(
+            r"\abs{\given*{a\delimsize|b}}",
+            r"\mathopen{\lvert}\given*{a\delimsize|b}\mathclose{\rvert}",
+        );
+        same(
+            r"\abs{\given[\big]{a\delimsize|b}c\delimsize|d}",
+            r"\mathopen{\lvert}\given[\big]{a\delimsize|b}c|d\mathclose{\rvert}",
         );
         same(r"\Prob{A}", r"\mathbb{P}\mathopen{[}A\mathclose{]}_0");
         // Scripts go on the closing atom; an argument is a group.
