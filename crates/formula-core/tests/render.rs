@@ -1715,6 +1715,12 @@ fn boxes_with_hsize() {
     let around = at(r"\large\vtop{\hsize=2em a+b+c+d}");
     assert!((inside.width - 2.4).abs() < 1e-3, "{}", inside.width);
     assert_eq!(inside.items, around.items);
+    // \vcenter centers on the surrounding axis, whatever size is set in it.
+    let y = |src: &str| match &at(src).items[0] {
+        Item::Glyph(g) => g.y,
+        Item::Rule(_) => panic!(),
+    };
+    assert!((y(r"\vcenter{\tiny\hsize=1em a}") - y(r"\vcenter{\tiny a}")).abs() < 1e-4);
     // An absolute unit stays absolute: 20pt is 2 em of the base size at
     // any font size.
     let points = at(r"\large\vtop{\hsize=20pt a+b+c+d}");

@@ -409,15 +409,7 @@ impl<'a> Ctx<'a> {
                 // a script style scales it.
                 let w = width * self.scale(style) / style.size;
                 let (lines, end) = crate::linebreak::paragraph(self, items, style, w);
-                self.stack_lines(
-                    lines,
-                    w,
-                    *position,
-                    Ms {
-                        size: end.size,
-                        ..style
-                    },
-                )
+                self.stack_lines(lines, w, *position, style, end.size)
             }
             Node::VBox { body, position, .. } => {
                 let mut b = self.node(body, style);
@@ -1650,14 +1642,19 @@ impl<'a> Ctx<'a> {
         out
     }
 
-    /// An environment's grid (TeX's `\halign` inside `\vcenter`): columns as
-    /// wide as their widest cell, rows at least as tall as a strut, the whole
-    /// grid centered on the axis of the surrounding style.
-    /// Lines stacked at TeX's \normalbaselines in a box `width` wide, on
-    /// the first line's baseline, the last's, or centered on the axis.
-    fn stack_lines(&self, lines: Vec<LBox>, width: f32, position: Position, style: Ms) -> LBox {
-        // \normalbaselines at the font size.
-        let k = style.size;
+    /// Lines stacked in a box `width` wide, on the first line's baseline,
+    /// the last's, or centered on the axis of `style`, the style around the
+    /// box. They are TeX's \normalbaselines apart at `size`, the font size
+    /// at their end, as TeX uses the \baselineskip of a paragraph's end.
+    fn stack_lines(
+        &self,
+        lines: Vec<LBox>,
+        width: f32,
+        position: Position,
+        style: Ms,
+        size: f32,
+    ) -> LBox {
+        let k = size;
         let interline = Interline {
             baselineskip: Interline::NORMAL.baselineskip * k,
             lineskip: Interline::NORMAL.lineskip * k,
@@ -1692,6 +1689,9 @@ impl<'a> Ctx<'a> {
         out
     }
 
+    /// An environment's grid (TeX's `\halign` inside `\vcenter`): columns as
+    /// wide as their widest cell, rows at least as tall as a strut, the whole
+    /// grid centered on the axis of the surrounding style.
     fn array(&self, array: &Array, style: Ms) -> LBox {
         self.array_rows(array, style).0
     }
