@@ -4,13 +4,12 @@
 use crate::ast::{
     AdjustedLimits, Array, AtomClass, ColumnAlign, Enclose, EquationKind, GenFrac, Interline,
     LapSide, Length, LengthUnit, Limits, LineStyle, Node, Notation, Operator, Position, Strike,
-    Style,
+    Style, Text, TextPiece,
 };
 use std::collections::BTreeMap;
 
 use crate::display::{Color, DisplayList, Glyph, IR_VERSION, Item, Link, Path, Rule};
 use crate::font::{Corner, GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants, MathFont};
-use crate::parser::TextPart;
 use crate::shapes;
 use crate::variants::Variant;
 use std::rc::Rc;
@@ -304,6 +303,9 @@ pub(crate) struct Ctx<'a> {
     /// would be set again and again.
     /// (Keyed by whether a reference's tag is being laid out too.)
     adjusted: std::cell::RefCell<Vec<Adjusted>>,
+    /// The definitions in effect, for the math in the text of a tag that a
+    /// reference shows.
+    definitions: Option<&'a crate::parser::Definitions>,
 }
 
 /// A row of a laid-out array: its baseline (down from the array's), and its
@@ -324,6 +326,7 @@ impl<'a> Ctx<'a> {
             in_reference: std::cell::Cell::new(false),
             missing: Default::default(),
             adjusted: Default::default(),
+            definitions: None,
         }
     }
 
@@ -337,20 +340,26 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// With `definitions` in effect, for the math in the text of a tag that
+    /// a reference shows.
+    pub(crate) fn with_definitions(self, definitions: &'a crate::parser::Definitions) -> Self {
+        Ctx {
+            definitions: Some(definitions),
+            ..self
+        }
+    }
+
     /// Text, as in `\text` or a `\tag`: upright glyphs (letters and digits
-    /// in `variant` if given), spaces as the font's space, and `$...$` as
-    /// in-line math.
-    pub(crate) fn text(&self, text: &str, variant: Option<Variant>, style: Ms) -> LBox {
+    /// in `variant` if given), spaces as the font's space, and its in-line
+    /// math.
+    pub(crate) fn text(&self, text: &Text, variant: Option<Variant>, style: Ms) -> LBox {
         let s = self.scale(style);
         let math_style = self.text_math_style(style);
         let mut out = LBox::default();
-        for part in crate::parser::text_parts(text) {
+        for part in &text.parts {
             let b = match part {
-                TextPart::Text(t) => self.plain_text(&t, variant, s),
-                TextPart::Math(m) => match crate::parser::parse_at_size(m, style.size) {
-                    Ok(node) => self.node(&node, math_style),
-                    Err(_) => self.plain_text(m, None, s),
-                },
+                TextPiece::Plain(t) => self.plain_text(t, variant, s),
+                TextPiece::Math(node) => self.node(node, math_style),
             };
             out.ascent = out.ascent.max(b.ascent);
             out.descent = out.descent.max(b.descent);
@@ -401,12 +410,12 @@ impl<'a> Ctx<'a> {
 
     /// `tag` in tag form `form`: its left and right as text, the tag in
     /// the form's font.
-    pub(crate) fn tag_text(&self, form: &crate::ast::TagForm, tag: &str, style: Ms) -> LBox {
+    pub(crate) fn tag_text(&self, form: &crate::ast::TagForm, tag: &Text, style: Ms) -> LBox {
         let mut out = LBox::default();
         for (text, variant) in [
-            (form.left.as_str(), None),
+            (&form.left, None),
             (tag, form.variant()),
-            (form.right.as_str(), None),
+            (&form.right, None),
         ] {
             let b = self.text(text, variant, style);
             out.ascent = out.ascent.max(b.ascent);
@@ -429,10 +438,16 @@ impl<'a> Ctx<'a> {
             self.missing.borrow_mut().insert(label.to_string());
         }
         let outer = self.in_reference.replace(true);
-        let mut b = match (known, eq) {
-            (Some(tag), Some(form)) => self.tag_text(form, tag, style),
-            (Some(tag), None) => self.text(tag, None, style),
-            (None, _) => self.text("???", None, style),
+        // The tag's text, its math parsed here, as MathJax parses it where
+        // the reference is.
+        let tag = known.map(|tag| match self.definitions {
+            Some(definitions) => crate::parser::text_with(tag, definitions, style.size),
+            None => crate::parser::text_with(tag, &Default::default(), style.size),
+        });
+        let mut b = match (tag, eq) {
+            (Some(tag), Some(form)) => self.tag_text(form, &tag, style),
+            (Some(tag), None) => self.text(&tag, None, style),
+            (None, _) => self.text(&Text::plain("???"), None, style),
         };
         self.in_reference.set(outer);
         // Only the outermost reference is a link.

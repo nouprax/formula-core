@@ -2834,6 +2834,30 @@ fn mathtools_delimiters_and_tags() {
         ),
         "(op\u{1D465})"
     );
+    // A reference shows its label's tag, the math in it parsed with the
+    // definitions where the reference is (as MathJax parses it).
+    let referred = render_document(
+        &[
+            (
+                r"\DeclarePairedDelimiter{\pq}{(}{)} x \tag{$\pq{a}$} \label{pq}",
+                Style::Display,
+            ),
+            (r"\ref{pq}", Style::Text),
+        ],
+        font,
+        &RenderOptions::default(),
+    );
+    let ref_glyphs: String = referred[1]
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) => Some(g.codepoint),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ref_glyphs, "(\u{1D44E})");
     // Its math is checked where it is made.
     assert!(
         render_latex(

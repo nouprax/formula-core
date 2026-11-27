@@ -94,12 +94,20 @@ fn render(
     operators: &parser::Operators,
 ) -> Result<(DisplayList, std::collections::BTreeSet<String>), Error> {
     let ast = parser::parse_with(latex, operators)?;
+    // For the math in the tags references show, parsed where they are.
+    let definitions = operators.borrow().clone();
     if options.style == Style::Display {
         let tag_form = parser::tag_form_in_effect(operators);
-        return Ok(equations::display(&ast, font, options, tag_form));
+        return Ok(equations::display(
+            &ast,
+            font,
+            options,
+            tag_form,
+            &definitions,
+        ));
     }
     // In-line formulas have no equation numbers.
-    let ctx = layout::Ctx::with_labels(font, &options.labels);
+    let ctx = layout::Ctx::with_labels(font, &options.labels).with_definitions(&definitions);
     let (list, _) = linebreak::display_lines(
         &ctx,
         &ast,
