@@ -338,6 +338,17 @@ pub enum Node {
     /// set in this style. Like TeX's style nodes it stays inline, so spacing
     /// and `\middle` see the surrounding atoms.
     StyleSwitch(Style),
+    /// `\large` and friends: the following items of the same list are set
+    /// at this size, relative to the base size.
+    SizeSwitch(f32),
+    /// `\nonscript`: the space right after it is dropped in script styles.
+    NonScript,
+    /// `\vbox`, `\vtop` and `\vcenter`: a box of its content, an Ord,
+    /// centered on the math axis for `\vcenter`.
+    VBox {
+        body: Box<Node>,
+        position: Position,
+    },
     /// An environment's grid of cells, centered on the math axis.
     Array(Box<Array>),
     /// `\big(` and friends: a delimiter of a fixed total height, in em.
@@ -426,7 +437,13 @@ impl Node {
     pub fn class(&self) -> Option<AtomClass> {
         match self {
             Node::Symbol { class, .. } | Node::SizedDelimiter { class, .. } => Some(*class),
-            Node::Space(_) | Node::Middle(_) | Node::StyleSwitch(_) | Node::Penalty(_) => None,
+            Node::Space(_)
+            | Node::Middle(_)
+            | Node::StyleSwitch(_)
+            | Node::SizeSwitch(_)
+            | Node::NonScript
+            | Node::Penalty(_) => None,
+            Node::VBox { .. } => Some(AtomClass::Ord),
             Node::Scripts { base, .. } => base.class(),
             Node::Operator { .. } | Node::SideSet(_) => Some(AtomClass::Op),
             Node::Brace { limits, .. } => Some(if *limits {

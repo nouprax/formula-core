@@ -15,10 +15,13 @@ use crate::variants::Variant;
 /// A TeX style together with whether it is cramped (TeXbook p. 140).
 /// Cramped styles raise superscripts less; they apply to subscripts,
 /// denominators, radicands and everything inside them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Ms {
     level: Style,
     cramped: bool,
+    /// The font size relative to the base size (`\large`, ...), on top of
+    /// the style's script scaling.
+    size: f32,
 }
 
 impl Ms {
@@ -26,6 +29,17 @@ impl Ms {
         Ms {
             level,
             cramped: false,
+            size: 1.0,
+        }
+    }
+
+    /// `level`, uncramped, at this size: what `\displaystyle` and friends
+    /// switch to.
+    fn with_level(self, level: Style) -> Ms {
+        Ms {
+            level,
+            cramped: false,
+            size: self.size,
         }
     }
 
@@ -41,6 +55,7 @@ impl Ms {
         Ms {
             level: self.smaller(),
             cramped: self.cramped,
+            size: self.size,
         }
     }
 
@@ -49,6 +64,7 @@ impl Ms {
         Ms {
             level: self.smaller(),
             cramped: true,
+            size: self.size,
         }
     }
 
@@ -64,6 +80,7 @@ impl Ms {
         Ms {
             level: self.fraction_level(),
             cramped: self.cramped,
+            size: self.size,
         }
     }
 
@@ -72,6 +89,7 @@ impl Ms {
         Ms {
             level: self.fraction_level(),
             cramped: true,
+            size: self.size,
         }
     }
 
@@ -250,6 +268,7 @@ impl<'a> Ctx<'a> {
                 style.level
             },
             cramped: style.cramped,
+            size: style.size,
         };
         let mut out = LBox::default();
         for part in crate::parser::text_parts(text) {
@@ -324,11 +343,12 @@ impl<'a> Ctx<'a> {
     }
 
     pub(crate) fn scale(&self, style: Ms) -> f32 {
-        match style.level {
-            Style::Display | Style::Text => 1.0,
-            Style::Script => self.c.script_percent_scale_down,
-            Style::ScriptScript => self.c.script_script_percent_scale_down,
-        }
+        style.size
+            * match style.level {
+                Style::Display | Style::Text => 1.0,
+                Style::Script => self.c.script_percent_scale_down,
+                Style::ScriptScript => self.c.script_script_percent_scale_down,
+            }
     }
 
     pub(crate) fn node(&self, node: &Node, style: Ms) -> LBox {
@@ -354,7 +374,17 @@ impl<'a> Ctx<'a> {
                 },
             },
             // Handled by `row`; on its own it is empty.
-            Node::StyleSwitch(_) => LBox::default(),
+            Node::StyleSwitch(_) | Node::SizeSwitch(_) | Node::NonScript => LBox::default(),
+            Node::VBox { body, position } => {
+                let mut b = self.node(body, style);
+                if *position == Position::Center {
+                    // TeX's \vcenter: height plus depth, centered on the axis.
+                    let total = b.ascent + b.descent;
+                    let ascent = self.c.axis_height * self.scale(style) + total / 2.0;
+                    b.raise(ascent - b.ascent);
+                }
+                b
+            }
             Node::Space(em) => LBox {
                 width: em * self.scale(style),
                 ..LBox::default()
@@ -624,13 +654,25 @@ impl<'a> Ctx<'a> {
         let mut style = style;
         let mut out = Vec::with_capacity(nodes.len());
         let mut prev: Option<AtomClass> = None;
+        // After `\nonscript` in a script style: drop the next space.
+        let mut nonscript = false;
         for (node, class) in nodes.iter().zip(classes) {
+            let drop_space = std::mem::take(&mut nonscript);
             match node {
                 Node::StyleSwitch(level) => {
                     // Not cramped, as in TeX; the spacing context carries on.
-                    style = Ms::new(*level);
+                    style = style.with_level(*level);
                     continue;
                 }
+                Node::SizeSwitch(size) => {
+                    style.size = *size;
+                    continue;
+                }
+                Node::NonScript => {
+                    nonscript = style.is_script();
+                    continue;
+                }
+                Node::Space(_) if drop_space => continue,
                 Node::Penalty(p) => {
                     out.push(Elem::Penalty(*p));
                     continue;
@@ -993,7 +1035,7 @@ impl<'a> Ctx<'a> {
         // Rule 11 with an index: the degree is in scriptscript style, its
         // bottom raised by a percentage of the radical's height, kerned
         // before and (negatively) after.
-        let deg = self.node(degree, Ms::new(Style::ScriptScript));
+        let deg = self.node(degree, style.with_level(Style::ScriptScript));
         let before = c.radical_kern_before_degree * s;
         let after = c.radical_kern_after_degree * s;
         let raise = c.radical_degree_bottom_raise * (out.ascent + out.descent);
@@ -1233,6 +1275,7 @@ impl<'a> Ctx<'a> {
         let label_style = Ms {
             level: Style::Script,
             cramped: style.cramped,
+            size: style.size,
         };
         let ls = self.scale(label_style);
         let measure = |n: Option<&Node>| {
@@ -1529,8 +1572,8 @@ impl<'a> Ctx<'a> {
     }
 
     /// The cells of an array, laid out, and the width of each column.
-    pub(crate) fn array_cells(&self, array: &Array) -> (Vec<Vec<LBox>>, Vec<f32>) {
-        let cell_style = Ms::new(array.style);
+    pub(crate) fn array_cells(&self, array: &Array, style: Ms) -> (Vec<Vec<LBox>>, Vec<f32>) {
+        let cell_style = style.with_level(array.style);
         let cells: Vec<Vec<LBox>> = array
             .rows
             .iter()
@@ -1566,8 +1609,8 @@ impl<'a> Ctx<'a> {
         style: Ms,
         mins: &[(f32, f32)],
     ) -> (LBox, Vec<RowExtent>) {
-        let s = self.scale(Ms::new(array.style));
-        let (cells, widths) = self.array_cells(array);
+        let s = self.scale(style.with_level(array.style));
+        let (cells, widths) = self.array_cells(array, style);
         let columns = widths.len();
         let gap = |j: usize| {
             array
@@ -1616,7 +1659,7 @@ impl<'a> Ctx<'a> {
             if n == 0 { 0.0 } else { RULE_WIDTH + extra(n) }
         };
         // `\mathstrut` rows before and after (plain TeX's `\matrix`).
-        let strut = self.glyph('(', Ms::new(Style::Text));
+        let strut = self.glyph('(', style.with_level(Style::Text));
         let (strut_h, strut_d) = (strut.ascent, strut.descent);
         let interline = &array.interline;
 
@@ -2003,7 +2046,7 @@ fn resolve_choices(nodes: &[Node], style: Ms) -> Vec<Node> {
         for node in nodes {
             match node {
                 Node::StyleSwitch(level) => {
-                    *style = Ms::new(*level);
+                    *style = style.with_level(*level);
                     out.push(node.clone());
                 }
                 Node::Choice(choices) => match chosen(choices, *style) {

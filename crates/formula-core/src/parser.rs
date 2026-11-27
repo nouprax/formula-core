@@ -11,11 +11,25 @@ use crate::ast::{
     Array, AtomClass, ColumnAlign, EquationKind, Equations, GenFrac, Interline, Limits, LineStyle,
     Node, Operator, PairSpacing, Position, SideSet, Style, TagSpec,
 };
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
 use crate::error::Error;
 use crate::symbols;
 use crate::variants::Variant;
 
 pub fn parse(src: &str) -> Result<Node, Error> {
+    parse_with(src, &Operators::default())
+}
+
+/// Operators defined with `\DeclareMathOperator`: the name of each, and
+/// its text and whether it takes limits (`\DeclareMathOperator*`). As in
+/// MathJax, a definition lasts beyond the formula that makes it.
+pub(crate) type Operators = Rc<RefCell<BTreeMap<String, (String, bool)>>>;
+
+/// Parses `src`, using and adding to `operators`.
+pub(crate) fn parse_with(src: &str, operators: &Operators) -> Result<Node, Error> {
     let mut p = Parser {
         src,
         pos: 0,
@@ -28,6 +42,7 @@ pub fn parse(src: &str) -> Result<Node, Error> {
         infix: Vec::new(),
         multline_nest: None,
         shove: None,
+        operators: Rc::clone(operators),
     };
     let mut items = p.parse_row(End::Input)?;
     // A numbered environment is the whole formula; its rows carry the tags.
@@ -99,6 +114,8 @@ struct Parser<'a> {
     multline_nest: Option<u32>,
     /// The current `multline` row's `\shoveleft` or `\shoveright`.
     shove: Option<ColumnAlign>,
+    /// `\DeclareMathOperator` definitions.
+    operators: Operators,
 }
 
 /// Where `\over` and friends split a row, and the fraction they make.
@@ -338,6 +355,17 @@ impl<'a> Parser<'a> {
                         _ => Err(Error::parse(r"\end without a matching \begin", at)),
                     };
                 }
+                Some('\\') if size_command(&self.src[self.pos..]).is_some() => {
+                    // MathJax's \tiny ... \HUGE in math: the rest of the
+                    // group at that size.
+                    let (name, size) = size_command(&self.src[self.pos..]).unwrap();
+                    self.eat_command(name);
+                    items.push(Node::SizeSwitch(size));
+                }
+                Some('\\') if self.at_command("DeclareMathOperator") => {
+                    self.eat_command("DeclareMathOperator");
+                    self.declare_operator(at)?;
+                }
                 Some('\\') if style_command(&self.src[self.pos..]).is_some() => {
                     // Like TeX, a style switch applies to the rest of the
                     // group; it stays an item of this list.
@@ -464,7 +492,9 @@ impl<'a> Parser<'a> {
                     let arg = Box::new(self.parse_atom()?);
                     // Scripts right after a style switch have an empty base.
                     let base = match items.pop() {
-                        Some(switch @ Node::StyleSwitch(_)) => {
+                        Some(
+                            switch @ (Node::StyleSwitch(_) | Node::SizeSwitch(_) | Node::NonScript),
+                        ) => {
                             items.push(switch);
                             Node::Row(Vec::new())
                         }
@@ -501,7 +531,8 @@ impl<'a> Parser<'a> {
                 unreachable!()
             };
             return Ok(vec![
-                nonscript_medmuskip(),
+                Node::NonScript,
+                Node::Space(-4.0 / 18.0),
                 Node::Space(5.0 / 18.0),
                 Node::Atom {
                     class: AtomClass::Bin,
@@ -509,7 +540,8 @@ impl<'a> Parser<'a> {
                 },
                 Node::Penalty(900),
                 Node::Space(5.0 / 18.0),
-                nonscript_medmuskip(),
+                Node::NonScript,
+                Node::Space(-4.0 / 18.0),
             ]);
         }
         let arg = self.parse_atom()?;
@@ -548,6 +580,42 @@ impl<'a> Parser<'a> {
                 paren(')', AtomClass::Close),
             ],
         })
+    }
+
+    /// Parses `\DeclareMathOperator[*]{\name}{text}` after its name.
+    fn declare_operator(&mut self, at: usize) -> Result<(), Error> {
+        let limits = self.peek() == Some('*');
+        if limits {
+            self.bump();
+        }
+        self.skip_ws();
+        let name_at = self.pos;
+        let name = if self.peek() == Some('\\') {
+            self.bump();
+            match self.peek() {
+                Some(c) if c.is_ascii_alphabetic() => self.command_name(name_at)?.to_string(),
+                Some(c) => {
+                    self.bump();
+                    c.to_string()
+                }
+                None => String::new(),
+            }
+        } else {
+            let arg = self.parse_raw_arg()?;
+            let arg = arg.trim();
+            arg.strip_prefix('\\').unwrap_or(arg).to_string()
+        };
+        let valid = name.chars().count() == 1
+            || (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphabetic()));
+        if !valid {
+            return Err(Error::parse(
+                r"illegal control sequence name for \DeclareMathOperator",
+                at,
+            ));
+        }
+        let text = self.parse_text_arg()?;
+        self.operators.borrow_mut().insert(name, (text, limits));
+        Ok(())
     }
 
     fn parse_atom(&mut self) -> Result<Node, Error> {
@@ -597,7 +665,39 @@ impl<'a> Parser<'a> {
 
     fn parse_command(&mut self, start: usize) -> Result<Node, Error> {
         let name = self.command_name(start)?;
+        let declared = self.operators.borrow().get(name).cloned();
+        if let Some((text, limits)) = declared {
+            return Ok(Node::Operator {
+                op: Operator::Name(text),
+                limits: if limits {
+                    Limits::Display
+                } else {
+                    Limits::Never
+                },
+            });
+        }
         match name {
+            "vbox" | "vtop" | "vcenter" => Ok(Node::VBox {
+                body: Box::new(self.parse_atom()?),
+                position: match name {
+                    "vtop" => Position::Top,
+                    "vcenter" => Position::Center,
+                    _ => Position::Bottom,
+                },
+            }),
+            "moveleft" | "moveright" => {
+                // MathJax: the next atom moved by the dimension, its width
+                // unchanged.
+                let d = self.read_dimen()?;
+                Ok(Node::Shift {
+                    dx: if name == "moveright" { d } else { -d },
+                    dy: 0.0,
+                    body: Box::new(self.parse_atom()?),
+                })
+            }
+            "nonscript" => Ok(Node::NonScript),
+            // MathJax's \array{...}: plain TeX's \matrix.
+            "array" => self.plain_alignment("matrix", start),
             "frac" => {
                 let num = Box::new(self.parse_atom()?);
                 let den = Box::new(self.parse_atom()?);
@@ -1966,6 +2066,7 @@ impl<'a> Parser<'a> {
             infix: Vec::new(),
             multline_nest: None,
             shove: None,
+            operators: Rc::clone(&self.operators),
         };
         sub.parse_row(End::Input).map_err(|e| match e {
             Error::Parse { message, .. } => Error::parse(message, at),
@@ -2538,18 +2639,6 @@ fn frame(body: Node, padding: f32, rule: f32) -> Node {
 /// amsmath's modular-arithmetic commands, expanded in place.
 const MODULAR: [&str; 4] = ["bmod", "pmod", "pod", "mod"];
 
-/// `\nonscript\mskip-\medmuskip`: takes back a binary operator's space,
-/// which script styles do not have.
-fn nonscript_medmuskip() -> Node {
-    let back = Node::Space(-4.0 / 18.0);
-    Node::Choice(Box::new([
-        back.clone(),
-        back,
-        Node::Space(0.0),
-        Node::Space(0.0),
-    ]))
-}
-
 fn upright_word(word: &str) -> Node {
     Node::Atom {
         class: AtomClass::Ord,
@@ -2675,6 +2764,34 @@ fn text_command(name: &str) -> Option<Option<Variant>> {
         "textsf" => Some(SansSerif),
         "texttt" => Some(Monospace),
         _ => return None,
+    })
+}
+
+/// `\tiny` ... `\HUGE` at the start of `rest`, and the size it sets. The
+/// LaTeX commands have LaTeX's sizes at 10pt (size10.clo); `\Tiny`,
+/// `\SMALL`, `\Small` and `\HUGE`, which only MathJax has, MathJax's.
+fn size_command(rest: &str) -> Option<(&'static str, f32)> {
+    let rest = rest.strip_prefix('\\')?;
+    [
+        ("Tiny", 0.5),
+        ("tiny", 0.5),
+        ("scriptsize", 0.7),
+        ("SMALL", 0.7),
+        ("Small", 0.8),
+        ("footnotesize", 0.8),
+        ("small", 0.9),
+        ("normalsize", 1.0),
+        ("large", 1.2),
+        ("Large", 1.44),
+        ("LARGE", 1.728),
+        ("huge", 2.074),
+        ("Huge", 2.488),
+        ("HUGE", 2.49),
+    ]
+    .into_iter()
+    .find(|(name, _)| {
+        rest.strip_prefix(name)
+            .is_some_and(|after| !after.starts_with(|c: char| c.is_ascii_alphabetic()))
     })
 }
 
