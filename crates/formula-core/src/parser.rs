@@ -74,6 +74,11 @@ impl Definitions {
     }
 }
 
+/// How deep parsers may nest within macros' expansions (in arguments, and
+/// through text math): MathJax's count of substitutions is a parser's own,
+/// and nesting is what overflows the stack.
+const MAX_DEPTH: usize = 16;
+
 /// [`Definitions`] shared by the formulas of a document.
 pub(crate) type Operators = Rc<RefCell<Definitions>>;
 
@@ -90,10 +95,10 @@ pub(crate) fn parse_at_size(src: &str, size: f32) -> Result<Node, Error> {
 
 fn parse_inner(src: &str, operators: &Operators, size: f32) -> Result<Node, Error> {
     let mut p = Parser {
-        src,
+        src: src.into(),
         pos: 0,
-        in_left: false,
-        keep_switches: false,
+        edits: Vec::new(),
+        macros: 0,
         nest: 0,
         tag: TagSpec::default(),
         untaggable: None,
@@ -109,7 +114,18 @@ fn parse_inner(src: &str, operators: &Operators, size: f32) -> Result<Node, Erro
         table: None,
         size,
     };
-    let mut items = p.parse_row(End::Input)?;
+    // Offsets in the source as given, not in its expansions.
+    let items = p.parse_row(End::Input);
+    parse_top(&mut p, items).map_err(|e| match e {
+        Error::Parse { message, offset } => Error::parse(message, p.source_offset(offset)),
+        other => other,
+    })
+}
+
+/// The formula `parser` parsed as `items`: a numbered environment, a
+/// display with a tag, or a list.
+fn parse_top(p: &mut Parser, items: Result<Vec<Node>, Error>) -> Result<Node, Error> {
+    let mut items = items?;
     // A numbered environment is the whole formula; its rows carry the tags.
     if let Some(at) = p.equations_at {
         if items.len() != 1 {
@@ -129,7 +145,7 @@ fn parse_inner(src: &str, operators: &Operators, size: f32) -> Result<Node, Erro
             kind: EquationKind::Display,
             numbered: false,
             body: vec![Node::Row(items)],
-            tags: vec![p.tag],
+            tags: vec![std::mem::take(&mut p.tag)],
             spacing: PairSpacing::Natural,
             tags_left: false,
             shoves: Vec::new(),
@@ -158,15 +174,17 @@ enum End {
     Bracket,
 }
 
-struct Parser<'a> {
-    src: &'a str,
+struct Parser {
+    /// The source, with the macros expanded so far in place of their uses.
+    src: Rc<str>,
     pos: usize,
-    /// A macro's expansion parsed in place inside `\left ... \right`:
-    /// `\middle` at its top level belongs to them.
-    in_left: bool,
-    /// A macro's expansion parsed in place: its font and size switches
-    /// outlast it, to the end of the group around it.
-    keep_switches: bool,
+    /// Each expansion made in `src`: where, the length of the use it
+    /// replaced, and the length of its text, to report errors at the
+    /// original source's offsets.
+    edits: Vec<(usize, usize, usize)>,
+    /// How many macros this parser has expanded, as MathJax's parser
+    /// counts them to stop a recursive one.
+    macros: usize,
     /// How many rows deep the parser is below the top level.
     nest: u32,
     /// `\tag`, `\notag` and `\label` of the current equation.
@@ -244,9 +262,19 @@ fn infix_command(rest: &str) -> Option<&'static str> {
     })
 }
 
-impl<'a> Parser<'a> {
+impl Parser {
+    /// The input left to read.
+    fn rest(&self) -> &str {
+        &self.src[self.pos..]
+    }
+
+    /// The input read since `start`.
+    fn slice(&self, start: usize) -> &str {
+        &self.src[start..self.pos]
+    }
+
     fn peek(&self) -> Option<char> {
-        self.src[self.pos..].chars().next()
+        self.rest().chars().next()
     }
 
     fn bump(&mut self) -> Option<char> {
@@ -265,7 +293,7 @@ impl<'a> Parser<'a> {
     /// control word must not be followed by another letter.
     fn at_command(&self, name: &str) -> bool {
         let word = name.starts_with(|c: char| c.is_ascii_alphabetic());
-        let rest = &self.src[self.pos..];
+        let rest = self.rest();
         rest.strip_prefix('\\')
             .and_then(|r| r.strip_prefix(name))
             .is_some_and(|after| !word || !after.starts_with(|c: char| c.is_ascii_alphabetic()))
@@ -290,12 +318,9 @@ impl<'a> Parser<'a> {
         self.infix.push(None);
         let row = self.parse_row_items(end);
         let infix = self.infix.pop().flatten();
-        // A macro's expansion in place is no group: its switches outlast it.
-        if nested || !self.keep_switches {
-            (self.font, self.bold) = font;
-            self.closed_hsize = std::mem::replace(&mut self.hsize, hsize);
-            self.size = size;
-        }
+        (self.font, self.bold) = font;
+        self.closed_hsize = std::mem::replace(&mut self.hsize, hsize);
+        self.size = size;
         let row = row.map(|mut items| match infix {
             Some(f) => {
                 let den = items.split_off(f.at);
@@ -491,10 +516,10 @@ impl<'a> Parser<'a> {
                         _ => Err(Error::parse(r"\end without a matching \begin", at)),
                     };
                 }
-                Some('\\') if size_command(&self.src[self.pos..]).is_some() => {
+                Some('\\') if size_command(self.rest()).is_some() => {
                     // MathJax's \tiny ... \HUGE in math: the rest of the
                     // group at that size.
-                    let (name, size) = size_command(&self.src[self.pos..]).unwrap();
+                    let (name, size) = size_command(self.rest()).unwrap();
                     self.eat_command(name);
                     self.size = size;
                     items.push(Node::SizeSwitch(size));
@@ -512,7 +537,7 @@ impl<'a> Parser<'a> {
                     // is set; pt, mm, cm and in are absolute.
                     let start = self.pos;
                     let d = self.read_dimen()?;
-                    let relative = relative_unit(&self.src[start..self.pos]);
+                    let relative = relative_unit(self.slice(start));
                     self.hsize = Some(if relative { d * self.size } else { d });
                 }
                 Some('\\') if self.at_command("DeclareMathOperator") => {
@@ -546,11 +571,8 @@ impl<'a> Parser<'a> {
                     .map_err(|e| Error::parse(e, model_at))?;
                     self.operators.borrow_mut().colors.insert(name, color);
                 }
-                // mathtools' statements and in-place expansions.
-                Some('\\') if self.mt_in_row_at() => {
-                    let in_left = end == End::Right || (end == End::Input && self.in_left);
-                    self.mt_in_row(&mut items, at, in_left)?
-                }
+                // mathtools' statements and expansions.
+                Some('\\') if self.mt_in_row_at() => self.mt_in_row(&mut items, at)?,
                 Some('\\') if self.at_command("Newextarrow") => {
                     self.eat_command("Newextarrow");
                     self.new_ext_arrow()?;
@@ -573,10 +595,10 @@ impl<'a> Parser<'a> {
                         at,
                     ));
                 }
-                Some('\\') if style_command(&self.src[self.pos..]).is_some() => {
+                Some('\\') if style_command(self.rest()).is_some() => {
                     // Like TeX, a style switch applies to the rest of the
                     // group; it stays an item of this list.
-                    let (name, style) = style_command(&self.src[self.pos..]).unwrap();
+                    let (name, style) = style_command(self.rest()).unwrap();
                     self.eat_command(name);
                     items.push(Node::StyleSwitch(style));
                 }
@@ -587,9 +609,9 @@ impl<'a> Parser<'a> {
                 {
                     self.parse_tag_command(at)?;
                 }
-                Some('\\') if font_switch(&self.src[self.pos..]).is_some() => {
+                Some('\\') if font_switch(self.rest()).is_some() => {
                     // `\bf` and friends: the rest of the group in that font.
-                    let (name, font) = font_switch(&self.src[self.pos..]).unwrap();
+                    let (name, font) = font_switch(self.rest()).unwrap();
                     self.eat_command(name);
                     self.font = font;
                 }
@@ -618,10 +640,10 @@ impl<'a> Parser<'a> {
                     let mut expansion = self.modular(name)?;
                     items.append(&mut expansion);
                 }
-                Some('\\') if infix_command(&self.src[self.pos..]).is_some() => {
+                Some('\\') if infix_command(self.rest()).is_some() => {
                     // Plain TeX's generalized fractions split the group:
                     // `{a \over b}`.
-                    let name = infix_command(&self.src[self.pos..]).unwrap_or("over");
+                    let name = infix_command(self.rest()).unwrap_or("over");
                     self.eat_command(name);
                     if self.infix.last().is_some_and(Option::is_some) {
                         return Err(Error::parse(format!(r"ambiguous use of \{name}"), at));
@@ -654,7 +676,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 Some('\\') if self.at_command("middle") => {
-                    if end != End::Right && !(end == End::Input && self.in_left) {
+                    if end != End::Right {
                         return Err(Error::parse(r"\middle outside \left ... \right", at));
                     }
                     self.eat_command("middle");
@@ -855,10 +877,11 @@ impl<'a> Parser<'a> {
             let start = math.as_ptr() as usize - text.as_ptr() as usize;
             out.push_str(&text[copied..start]);
             let expanded = format!("{columns}{}", expand_operators(math, &operators.operators));
-            // Parsed on its own, but within the expansion budget of the
-            // math it is in: a macro that uses itself through text stops.
+            // Parsed on its own, but a level deeper in expansions when the
+            // math it is in expanded a macro: one that uses itself through
+            // text stops.
             let inner = Operators::default();
-            inner.borrow_mut().expanding = operators.expanding;
+            inner.borrow_mut().expanding = operators.expanding + usize::from(self.macros > 0);
             parse_with(&expanded, &inner).map_err(|e| match (e, at) {
                 (Error::Parse { message, .. }, Some(at)) => Error::parse(message, at),
                 (other, _) => other,
@@ -1012,11 +1035,12 @@ impl<'a> Parser<'a> {
         MT_ROW_COMMANDS.iter().any(|n| self.at_command(n)) || self.paired_at().is_some()
     }
 
-    /// Handles [`Parser::mt_in_row_at`]'s command, adding what it expands
-    /// to `items` in place (kept out of `parse_row_items`, whose stack
+    /// Handles [`Parser::mt_in_row_at`]'s command: a statement, `\prescript`
+    /// adding its atoms to `items`, or a paired delimiter replaced by its
+    /// expansion in the input (kept out of `parse_row_items`, whose stack
     /// frame each level of nesting pays).
     #[inline(never)]
-    fn mt_in_row(&mut self, items: &mut Vec<Node>, at: usize, in_left: bool) -> Result<(), Error> {
+    fn mt_in_row(&mut self, items: &mut Vec<Node>, at: usize) -> Result<(), Error> {
         if let Some(name) = MT_ROW_COMMANDS.iter().find(|n| self.at_command(n)) {
             self.eat_command(name);
             match *name {
@@ -1033,13 +1057,12 @@ impl<'a> Parser<'a> {
             }
             return Ok(());
         }
-        // A paired delimiter, its atoms in place (\mathopen, the body's
-        // atoms, \mathclose), as its macro expands.
+        // A paired delimiter: its use replaced by its expansion, which the
+        // list goes on with, as TeX expands a macro.
         let name = self.paired_at().expect("a paired delimiter");
         self.eat_command(&name);
         let source = self.paired_source(&name)?;
-        items.extend(self.parse_expansion(&source, at, Some(in_left))?);
-        Ok(())
+        self.splice(at, &source)
     }
 
     /// mathtools' `\newtagform{name}[format]{left}{right}`,
@@ -1174,20 +1197,57 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// [`Parser::parse_source`] for a macro's expansion, which may use
-    /// macros in turn, but not without end.
-    /// In place (`in_place`, whether in a `\left ... \right`), its `\tag`,
-    /// `\label`, `\notag` and `\middle` are the surroundings', as a macro's
-    /// are; else it is an argument's.
-    fn parse_expansion(
-        &mut self,
-        source: &str,
-        at: usize,
-        in_place: Option<bool>,
-    ) -> Result<Vec<Node>, Error> {
-        // MathJax counts substitutions (10000); nesting is what overflows
-        // the stack here, through text math above all.
-        const MAX_DEPTH: usize = 16;
+    /// Replaces the macro use from `at` to the parser's position with its
+    /// `expansion` and goes back to `at`, to read the expansion and what
+    /// follows it as one input, as MathJax's parser does (its
+    /// `ParseUtil.addArgs`, with a space where a control word would run
+    /// into a letter, and its limits on substitutions and on the input).
+    fn splice(&mut self, at: usize, expansion: &str) -> Result<(), Error> {
+        // MathJax's maxMacros and maxBuffer.
+        const MAX_MACROS: usize = 1000;
+        const MAX_BUFFER: usize = 5 * 1024;
+        self.macros += 1;
+        if self.macros > MAX_MACROS || self.operators.borrow().expanding >= MAX_DEPTH {
+            return Err(Error::parse(
+                "MathJax maximum macro substitution count exceeded; is here a recursive macro call?",
+                at,
+            ));
+        }
+        let rest = self.rest();
+        let mut text = String::with_capacity(at + 1 + expansion.len() + 1 + rest.len());
+        text.push_str(&self.src[..at]);
+        push_joined(&mut text, expansion);
+        push_joined(&mut text, rest);
+        // What is left to read, as MathJax's buffer holds it.
+        if text.len() - at > MAX_BUFFER {
+            return Err(Error::parse(
+                "MathJax internal buffer size exceeded; is there a recursive macro call?",
+                at,
+            ));
+        }
+        let inserted = text.len() - at - rest.len();
+        self.edits.push((at, self.pos - at, inserted));
+        self.src = text.into();
+        self.pos = at;
+        Ok(())
+    }
+
+    /// `pos` in the source as given: before the expansions made since, or
+    /// at the use whose expansion holds it.
+    fn source_offset(&self, mut pos: usize) -> usize {
+        for &(at, removed, inserted) in self.edits.iter().rev() {
+            if pos >= at + inserted {
+                pos = pos - inserted + removed;
+            } else if pos > at {
+                pos = at;
+            }
+        }
+        pos
+    }
+
+    /// [`Parser::parse_source`] for a macro's expansion read as an argument,
+    /// which may use macros in turn, but not without end.
+    fn parse_expansion(&mut self, source: &str, at: usize) -> Result<Vec<Node>, Error> {
         {
             let mut defs = self.operators.borrow_mut();
             if defs.expanding >= MAX_DEPTH {
@@ -1198,11 +1258,7 @@ impl<'a> Parser<'a> {
             }
             defs.expanding += 1;
         }
-        let nodes = if let Some(in_left) = in_place {
-            self.parse_in_place(source, at, in_left, true)
-        } else {
-            self.parse_source(source, at)
-        };
+        let nodes = self.parse_source(source, at);
         self.operators.borrow_mut().expanding -= 1;
         nodes
     }
@@ -1213,12 +1269,12 @@ impl<'a> Parser<'a> {
     fn paired_group(&mut self, name: &str) -> Result<Node, Error> {
         let at = self.pos;
         let source = self.paired_source(name)?;
-        Ok(Node::Row(self.parse_expansion(&source, at, None)?))
+        Ok(Node::Row(self.parse_expansion(&source, at)?))
     }
 
     /// The name of the paired delimiter at the parser's position, if one.
     fn paired_at(&self) -> Option<String> {
-        let rest = self.src[self.pos..].strip_prefix('\\')?;
+        let rest = self.rest().strip_prefix('\\')?;
         let len = rest
             .find(|c: char| !c.is_ascii_alphabetic())
             .unwrap_or(rest.len());
@@ -2089,8 +2145,8 @@ impl<'a> Parser<'a> {
     }
 
     /// Reads a command name after `\`: a run of letters, or one other character.
-    fn command_name(&mut self, start: usize) -> Result<&'a str, Error> {
-        let src = self.src;
+    fn command_name(&mut self, start: usize) -> Result<Rc<str>, Error> {
+        let src = Rc::clone(&self.src);
         let name_start = self.pos;
         while self.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
             self.bump();
@@ -2101,16 +2157,25 @@ impl<'a> Parser<'a> {
             if self.bump() == Some('\r') && self.peek() == Some('\n') {
                 self.bump();
             }
-            return Ok(" ");
+            return Ok(" ".into());
         }
         if self.pos == name_start && self.bump().is_none() {
             return Err(Error::parse("expected a command name after '\\'", start));
         }
-        Ok(&src[name_start..self.pos])
+        Ok(src[name_start..self.pos].into())
     }
 
+    // Into `parse_atom`, its one caller: a frame less for each level of
+    // nesting.
+    #[inline(always)]
     fn parse_command(&mut self, start: usize) -> Result<Node, Error> {
         let name = self.command_name(start)?;
+        self.parse_named(start, &name)
+    }
+
+    /// [`Parser::parse_command`] after the name (kept apart, so that its
+    /// frame, which each level of nesting pays, holds no owned name).
+    fn parse_named(&mut self, start: usize, name: &str) -> Result<Node, Error> {
         if self.operators.borrow().paired.contains_key(name) {
             return self.paired_group(name);
         }
@@ -2605,6 +2670,16 @@ impl<'a> Parser<'a> {
                     arrowhead: options.arrowhead(),
                 }))))
             }
+            _ => self.parse_named_more(start, name),
+        }
+    }
+
+    /// [`Parser::parse_named`] for the rest of the commands (kept apart, so
+    /// that the frame of `parse_named`, which each level of nesting pays,
+    /// is smaller).
+    #[inline(never)]
+    fn parse_named_more(&mut self, start: usize, name: &str) -> Result<Node, Error> {
+        match name {
             // MathJax's cancel package: \cancel[attributes]{math} and
             // \cancelto[attributes]{value}{math}, the attributes being
             // \enclose's.
@@ -2836,13 +2911,14 @@ impl<'a> Parser<'a> {
                 let text = if self.peek() == Some('{') {
                     self.parse_text_arg()?
                 } else {
-                    let rest = &self.src[self.pos..];
+                    let rest = self.rest();
                     let len = rest
                         .char_indices()
                         .find(|&(i, c)| !(c.is_ascii_digit() || (i == 0 && (c == '-' || c == '+'))))
                         .map_or(rest.len(), |(i, _)| i);
+                    let text = rest[..len].to_string();
                     self.pos += len;
-                    rest[..len].to_string()
+                    text
                 };
                 let value: i32 = text
                     .trim()
@@ -3059,7 +3135,7 @@ impl<'a> Parser<'a> {
             None => Err(Error::parse("expected a delimiter", start)),
             Some('\\') => {
                 let name = self.command_name(start)?;
-                symbols::delimiter_command(name)
+                symbols::delimiter_command(&name)
                     .map(Some)
                     .ok_or_else(|| Error::parse(format!("'\\{name}' is not a delimiter"), start))
             }
@@ -3857,7 +3933,7 @@ impl<'a> Parser<'a> {
         let start = self.pos;
         let (mut depth, mut envs) = (0, 0usize);
         loop {
-            let rest = &self.src[self.pos..];
+            let rest = self.rest();
             if depth == 0
                 && envs == 0
                 && (rest.starts_with('&')
@@ -4271,12 +4347,12 @@ impl<'a> Parser<'a> {
 
     /// A parser of `src` in the current font and definitions, one level
     /// down, for an argument's text or a macro's expansion.
-    fn sub_parser<'s>(&self, src: &'s str) -> Parser<'s> {
+    fn sub_parser(&self, src: &str) -> Parser {
         Parser {
-            src,
+            src: src.into(),
             pos: 0,
-            in_left: false,
-            keep_switches: false,
+            edits: Vec::new(),
+            macros: 0,
             nest: self.nest + 1,
             tag: TagSpec::default(),
             untaggable: Some("argument".into()),
@@ -4308,24 +4384,11 @@ impl<'a> Parser<'a> {
     /// itself would be: `\tag`, `\label` and `\notag` in it apply to the
     /// equation around, as in a cell parsed in place.
     fn parse_cell_source(&mut self, src: &str, at: usize) -> Result<Vec<Node>, Error> {
-        self.parse_in_place(src, at, false, false)
-    }
-
-    /// [`Parser::parse_cell_source`], for a macro's `expansion` too, which
-    /// may stand `in_left` a `\left ... \right`, and whose font and size
-    /// switches carry on after it.
-    fn parse_in_place(
-        &mut self,
-        src: &str,
-        at: usize,
-        in_left: bool,
-        expansion: bool,
-    ) -> Result<Vec<Node>, Error> {
         let mut sub = Parser {
-            src,
+            src: src.into(),
             pos: 0,
-            in_left,
-            keep_switches: expansion,
+            edits: Vec::new(),
+            macros: 0,
             nest: self.nest,
             tag: std::mem::take(&mut self.tag),
             untaggable: self.untaggable.clone(),
@@ -4347,10 +4410,6 @@ impl<'a> Parser<'a> {
         };
         let result = sub.parse_row(End::Input);
         self.tag = sub.tag;
-        if expansion {
-            (self.font, self.bold, self.size, self.hsize) =
-                (sub.font, sub.bold, sub.size, sub.hsize);
-        }
         if let (Some(t), Some(sub_t)) = (self.table.as_mut(), sub.table) {
             *t = TableColors {
                 cell_start: t.cell_start,
@@ -4472,7 +4531,7 @@ impl<'a> Parser<'a> {
         for word in ["plus", "minus"] {
             let before = self.pos;
             self.skip_ws();
-            if self.src[self.pos..].starts_with(word) {
+            if self.rest().starts_with(word) {
                 self.pos += word.len();
                 number(self);
                 // `fil`, `fill`, `filll`.
@@ -4558,12 +4617,12 @@ fn dimen(text: &str, start: usize) -> Result<f32, Error> {
     }
 }
 
-impl Parser<'_> {
+impl Parser {
     /// The class of the next token, without consuming or parsing it: a
     /// character or a symbol command. A group is an Ord atom; anything else
     /// is unknown.
     fn next_class(&self) -> Option<AtomClass> {
-        let rest = self.src[self.pos..].trim_start();
+        let rest = self.rest().trim_start();
         let mut chars = rest.chars();
         match chars.next()? {
             '{' => Some(AtomClass::Ord),
@@ -7925,7 +7984,17 @@ mod tests {
         );
         // A delimiter that uses itself stops, as MathJax's macros do.
         p(r"\DeclarePairedDelimiterX{\loop}[1]{(}{)}{\loop{#1}}").unwrap();
-        assert!(err(r"\loop{x}").starts_with("MathJax maximum macro substitution"));
+        // It grows what is left to read past MathJax's buffer first.
+        assert_eq!(
+            err(r"\loop{x}"),
+            "MathJax internal buffer size exceeded; is there a recursive macro call?"
+        );
+        // One that does not grow it stops at the count of substitutions.
+        p(r"\DeclarePairedDelimiterXPP{\spin}[0]{}{.}{.}{\spin}{}").unwrap();
+        assert_eq!(
+            err(r"\spin"),
+            "MathJax maximum macro substitution count exceeded; is here a recursive macro call?"
+        );
         // Defined for text math too.
         assert!(p(r"\text{and $\abs{x}$}").is_ok());
         // Nesting is fine, up to the expansion limit.
@@ -7934,6 +8003,21 @@ mod tests {
         // A delimiter that uses itself through text math stops too.
         p(r"\DeclarePairedDelimiterX{\viatext}[0]{(}{)}{\text{$\viatext$}}").unwrap();
         assert!(err(r"\viatext").starts_with("MathJax maximum macro substitution"));
+        // Its expansion is read with what follows as one input, so an `&`
+        // in it ends a cell, as a macro's does.
+        p(r"\DeclarePairedDelimiterX{\both}[2]{.}{.}{#1&#2}").unwrap();
+        same(
+            r"\begin{matrix}\both{a}{b}\end{matrix}",
+            r"\begin{matrix}a&b\end{matrix}",
+        );
+        // An error is at its offset in the source as given: past an
+        // expansion, or at the use whose expansion holds it.
+        let offset = |src: &str| match p(src) {
+            Err(Error::Parse { offset, .. }) => offset,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(offset(r"\abs{x}}"), 7);
+        assert_eq!(offset(r"y\abs{x^^}"), 1);
         // An argument keeps its tokens: a control word stays one before a
         // letter of the body.
         p(r"\DeclarePairedDelimiterX{\after}[1]{(}{)}{#1x}").unwrap();

@@ -193,7 +193,9 @@ Early. Working end to end:
   `\crampedsubstack`, and `\vdotswithin`.
 - mathtools' `\DeclarePairedDelimiter`, `\DeclarePairedDelimiterX` and
   `\DeclarePairedDelimiterXPP` (lasting beyond the formula, with the star,
-  size and `\delimsize` of mathtools' wrappers), `\prescript`,
+  size and `\delimsize` of mathtools' wrappers, expanded into the input as
+  MathJax's macros are, so an `&` or `\tag` in one acts as written there),
+  `\prescript`,
   `\adjustlimits`, and the tag forms `\newtagform`, `\renewtagform` and
   `\usetagform`, which number equations and `\eqref` in their form.
 - Layout from the font's `MATH` table, outline-based SVG output, and all four
