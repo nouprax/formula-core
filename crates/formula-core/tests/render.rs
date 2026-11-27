@@ -2660,4 +2660,31 @@ fn mathtools_commands() {
             .count()
     };
     assert_eq!(rules(r"\overbracket{ab}"), 3);
+    // The ink ends where the rules do: under a bracket 2em high, the
+    // descent is its line's bottom, not more.
+    let x = at("x");
+    let under = at(r"\underbracket[1pt][2em]{x}");
+    let deepest = under
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Rule(r) => Some(r.y + r.height),
+            _ => None,
+        })
+        .fold(0.0f32, f32::max);
+    assert!(
+        (under.descent - deepest).abs() < 1e-4,
+        "{} vs {deepest}",
+        under.descent
+    );
+    assert!(under.descent > x.descent + 2.0);
+    // Arrow spaces as large as \Newextarrow takes add without overflow.
+    assert!(
+        render_latex(
+            r"\Newextarrow{\foo}{40000,40000}{8594}\foo{x}",
+            font,
+            &RenderOptions::default()
+        )
+        .is_ok()
+    );
 }

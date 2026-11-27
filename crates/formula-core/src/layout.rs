@@ -1532,7 +1532,7 @@ impl<'a> Ctx<'a> {
         let ls = self.scale(label_style);
         let measure = |n: Option<&Node>, k: [u16; 4]| {
             n.map_or(0.0, |n| {
-                self.node(n, label_style).width + f32::from(k[2] + k[3]) / 18.0 * ls
+                self.node(n, label_style).width + (f32::from(k[2]) + f32::from(k[3])) / 18.0 * ls
             })
         };
         let natural = self.font.glyph(natural_ch).map_or(0.0, |m| m.advance * s);
@@ -1669,7 +1669,7 @@ impl<'a> Ctx<'a> {
             out.ink = (out.ink.0.min(0.0), out.ink.1.max(w));
             out.ink_v = (
                 out.ink_v.0.min(top),
-                out.ink_v.1.max(line_y.max(end_y) + end_h.max(t)),
+                out.ink_v.1.max((line_y + t).max(end_y + end_h)),
             );
             for (x, y, width, height) in [
                 (0.0, line_y, w, t),
