@@ -340,17 +340,28 @@ pub(crate) fn display_lines(
     overflow: Overflow,
 ) -> (DisplayList, Vec<f32>) {
     let mut items = top_level(node);
-    // MathJax's indentalign: its lines are placed by its rules.
+    // MathJax's indentalign: its lines are placed by its rules. Style and
+    // size switches before it still apply to its content.
     let mut indent = None;
+    let spliced: Vec<Node>;
+    let switches = items
+        .iter()
+        .take_while(|n| matches!(n, Node::StyleSwitch(_) | Node::SizeSwitch(_)))
+        .count();
     if let [
         Node::IndentAlign {
             body,
             aligns,
             shifts,
         },
-    ] = items
+    ] = &items[switches..]
     {
-        items = top_level(body);
+        spliced = items[..switches]
+            .iter()
+            .chain(top_level(body))
+            .cloned()
+            .collect();
+        items = &spliced;
         indent = Some(Indent {
             aligns: *aligns,
             shifts: *shifts,
@@ -1000,6 +1011,37 @@ mod tests {
         );
         assert_eq!(lines(&dl).len(), 2, "{:?}", lines(&dl));
         assert!(dl.ink_right <= 5.0 + 1e-3, "{}", dl.ink_right);
+    }
+
+    #[test]
+    fn indentalign_after_a_style_or_size_switch() {
+        // Switches before the environment still apply to it, and its
+        // rules still hold.
+        for src in [
+            r"\displaystyle\begin{indentalign}{l}a\\b\end{indentalign}",
+            r"\large\begin{indentalign}{l}a\\b\end{indentalign}",
+        ] {
+            let dl = display(src, Some(5.0), Overflow::Linebreak);
+            let mut ys: Vec<i32> = dl
+                .items
+                .iter()
+                .filter_map(|i| match i {
+                    crate::display::Item::Glyph(g) => Some((g.y * 1000.0).round() as i32),
+                    crate::display::Item::Rule(_) => None,
+                })
+                .collect();
+            ys.dedup();
+            assert_eq!(ys.len(), 2, "{src}: {ys:?}");
+        }
+        let large = display(
+            r"\large\begin{indentalign}{l}a\\b\end{indentalign}",
+            Some(5.0),
+            Overflow::Linebreak,
+        );
+        assert!(large.items.iter().all(|i| match i {
+            crate::display::Item::Glyph(g) => (g.scale - 1.2).abs() < 1e-4,
+            crate::display::Item::Rule(_) => true,
+        }));
     }
 
     #[test]
