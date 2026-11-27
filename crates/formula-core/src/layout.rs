@@ -1182,10 +1182,15 @@ impl<'a> Ctx<'a> {
     }
 
     fn sqrt(&self, body: &Node, degree: Option<&Node>, style: Ms) -> LBox {
-        let c = self.c;
-        let s = self.scale(style);
         // Rule 11: the radicand is set in the cramped style.
         let inner = self.node(body, style.cramp());
+        self.radical(inner, degree, style)
+    }
+
+    /// [`Ctx::sqrt`] around a radicand already laid out.
+    fn radical(&self, inner: LBox, degree: Option<&Node>, style: Ms) -> LBox {
+        let c = self.c;
+        let s = self.scale(style);
         let t = c.radical_rule_thickness * s;
         let gap = if style.is_display() {
             c.radical_display_style_vertical_gap
@@ -1731,13 +1736,17 @@ impl<'a> Ctx<'a> {
         let p = e.padding.map_or(0.2 * s, |l| self.length(l, style));
         let t = e.thickness.map_or(0.067 * s, |l| self.length(l, style));
         let [ax, ay, adx] = e.arrowhead;
-        let child = self.node(&e.body, style);
+        // The radical: the body under \sqrt (cramped, as TeX sets a
+        // radicand), the sign's room added. The body is laid out once.
+        let is_radical = e.notations.contains(&Notation::Radical);
+        let child_style = if is_radical { style.cramp() } else { style };
+        let child = self.node(&e.body, child_style);
         let (cw, ch, cd) = (child.width, child.ascent, child.descent);
-        // The radical: the body under \sqrt, the sign's room added.
-        let radical = e
-            .notations
-            .contains(&Notation::Radical)
-            .then(|| self.sqrt(&e.body, None, style));
+        let (child, radical) = if is_radical {
+            (None, Some(self.radical(child, None, style)))
+        } else {
+            (Some(child), None)
+        };
         let arrow_head = p.max(t * (ax + adx + 1.0));
         let arrow_hd = |trbl: [f32; 4]| {
             let v = (t * ay - (ch + cd) / 2.0).max(0.0);
@@ -1816,12 +1825,12 @@ impl<'a> Ctx<'a> {
             descent: d,
             ..LBox::default()
         };
-        match radical {
-            Some(r) => {
-                let x = left - (r.width - cw);
-                out.append(r, x, 0.0);
-            }
-            None => out.append(child, left, 0.0),
+        if let Some(r) = radical {
+            let x = left - (r.width - cw);
+            out.append(r, x, 0.0);
+        }
+        if let Some(child) = child {
+            out.append(child, left, 0.0);
         }
 
         // Drawing, y up from the baseline. A rule from (x0, y0) to (x1, y1).

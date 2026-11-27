@@ -356,20 +356,24 @@ pub(crate) fn vector(a: Point, b: Point, width: f32, pt: f32) -> Vec<PathCmd> {
     let (cos, sin) = (dx / len, dy / len);
     let at = |u: f32, v: f32| to_cmd((a.0 + u * cos - v * sin, a.1 + u * sin + v * cos));
     let tip = at(len, 0.0);
-    let curve = |v: f32, end: f32| {
+    // A side of the head: a quadratic curve pulled toward the shaft,
+    // ending at `end`.
+    let curve = |v: f32, end: (f32, f32)| {
         let (cx, cy) = at(len - al / 2.0, v);
-        let (x, y) = at(back, end);
-        PathCmd::QuadTo(cx, cy, x, y)
+        PathCmd::QuadTo(cx, cy, end.0, end.1)
     };
     let to = |u: f32, v: f32| {
         let (x, y) = at(u, v);
         PathCmd::LineTo(x, y)
     };
-    let mut out = vec![PathCmd::MoveTo(tip.0, tip.1), curve(-aw / 8.0, -half)];
+    let mut out = vec![
+        PathCmd::MoveTo(tip.0, tip.1),
+        curve(-aw / 8.0, at(back, -half)),
+    ];
     if back > 0.0 {
         out.extend([to(back, -w), to(0.0, -w), to(0.0, w), to(back, w)]);
     }
-    out.extend([to(back, half), curve(aw / 8.0, half), PathCmd::Close]);
+    out.extend([to(back, half), curve(aw / 8.0, tip), PathCmd::Close]);
     out
 }
 
@@ -406,6 +410,32 @@ mod tests {
         let aw = 3.2 * 0.04 + 0.15;
         assert!((b - t - aw).abs() < 1e-6);
         assert_eq!(cmds[0], PathCmd::MoveTo(3.0, 0.0));
+        // Both sides of the head curve to the tip: the outline is its own
+        // mirror image across the vector.
+        let n = cmds.len();
+        assert_eq!(cmds[n - 1], PathCmd::Close);
+        let PathCmd::QuadTo(_, _, x, y) = cmds[n - 2] else {
+            panic!("{:?}", cmds[n - 2])
+        };
+        assert_eq!((x, y), (3.0, 0.0));
+        let ends: Vec<(f32, f32)> = cmds
+            .iter()
+            .filter_map(|c| match *c {
+                PathCmd::MoveTo(x, y) | PathCmd::LineTo(x, y) | PathCmd::QuadTo(_, _, x, y) => {
+                    Some((x, y))
+                }
+                _ => None,
+            })
+            .collect();
+        let mirrored: Vec<(f32, f32)> = ends.iter().rev().map(|&(x, y)| (x, -y)).collect();
+        // From the tip round to the tip again: the same points backwards.
+        assert_eq!(ends.len(), mirrored.len());
+        for (a, b) in ends.iter().zip(&mirrored) {
+            assert!(
+                (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6,
+                "{ends:?}"
+            );
+        }
     }
 
     #[test]

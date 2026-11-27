@@ -4046,8 +4046,10 @@ impl EncloseOptions {
         out
     }
 
-    /// `node` in the options' colors.
+    /// `node` in the options' colors, keeping its class: MathJax colors
+    /// the menclose itself.
     fn wrap(&self, node: Node) -> Node {
+        let class = node.class();
         let node = match self.background {
             Some(background) => Node::Frame {
                 body: Box::new(node),
@@ -4061,12 +4063,19 @@ impl EncloseOptions {
             },
             None => node,
         };
-        match self.color {
+        let node = match self.color {
             Some(color) => Node::Colored {
                 color,
                 body: Box::new(node),
             },
             None => node,
+        };
+        match class {
+            Some(class) if node.class() != Some(class) => Node::Atom {
+                class,
+                body: Box::new(node),
+            },
+            _ => node,
         }
     }
 }

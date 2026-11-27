@@ -2556,6 +2556,16 @@ fn enclose() {
     assert_eq!(paths(&at(r"\enclose{leftrightarrow}{a}")).len(), 1);
     // The radical notation is \sqrt's.
     assert_eq!(at(r"\enclose{radical}{a}").width, at(r"\sqrt{a}").width);
+    // The colors don't change the class it takes from its body.
+    assert_eq!(
+        at(r"a\enclose{box}[mathcolor=red,mathbackground=yellow]{+}b").width,
+        at(r"a\enclose{box}{+}b").width
+    );
+    // Nested radicals lay each body out once, not twice per level.
+    let nested = (0..40).fold("x".to_string(), |s, _| {
+        format!(r"\enclose{{radical}}{{{s}}}")
+    });
+    assert!(render_latex(&nested, font, &RenderOptions::default()).is_ok());
     // An arrow's head reaches past the box: its room is added.
     let up = at(r"\enclose{uparrow}{a}");
     assert!(up.ascent > a.ascent + 0.2);
