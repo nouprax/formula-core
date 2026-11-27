@@ -1715,6 +1715,10 @@ fn boxes_with_hsize() {
     let around = at(r"\large\vtop{\hsize=2em a+b+c+d}");
     assert!((inside.width - 2.4).abs() < 1e-3, "{}", inside.width);
     assert_eq!(inside.items, around.items);
+    // An absolute unit stays absolute: 20pt is 2 em of the base size at
+    // any font size.
+    let points = at(r"\large\vtop{\hsize=20pt a+b+c+d}");
+    assert!((points.width - 2.0).abs() < 1e-3, "{}", points.width);
     check(
         "boxes_with_hsize",
         &format!(

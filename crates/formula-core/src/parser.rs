@@ -387,9 +387,13 @@ impl<'a> Parser<'a> {
                     if self.peek() == Some('=') {
                         self.bump();
                     }
-                    // An em here is the em of the size in effect, as TeX
-                    // turns a dimension into a length when it is set.
-                    self.hsize = Some(self.read_dimen()? * self.size);
+                    // An em (or ex, mu) here is the em of the size in
+                    // effect, as TeX turns a dimension into a length when it
+                    // is set; pt, mm, cm and in are absolute.
+                    let start = self.pos;
+                    let d = self.read_dimen()?;
+                    let relative = relative_unit(&self.src[start..self.pos]);
+                    self.hsize = Some(if relative { d * self.size } else { d });
                 }
                 Some('\\') if self.at_command("DeclareMathOperator") => {
                     self.eat_command("DeclareMathOperator");
@@ -2350,6 +2354,16 @@ fn delimiter_text(text: &str, at: usize) -> Result<Option<char>, Error> {
 
 /// Converts a TeX dimension such as `2pt` or `-0.5em` to em, relative to a
 /// 10pt font.
+/// Whether a dimension's unit is relative to the font size (em, ex, mu).
+fn relative_unit(text: &str) -> bool {
+    let unit: String = text
+        .trim_start_matches(|c: char| !c.is_ascii_alphabetic())
+        .chars()
+        .take(2)
+        .collect();
+    matches!(unit.as_str(), "em" | "ex" | "mu")
+}
+
 fn dimen(text: &str, start: usize) -> Result<f32, Error> {
     let text = text.trim();
     {
