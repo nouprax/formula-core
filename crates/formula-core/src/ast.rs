@@ -574,6 +574,13 @@ pub enum Node {
     },
     /// MathJax's `\enclose` (MathML's `menclose`).
     Enclose(Box<Enclose>),
+    /// `\centernot` and MathJax's `\centerOver{base}{over}`: `over`
+    /// centered on `base`, adding no width; an atom of class `class`.
+    CenterOver {
+        base: Box<Node>,
+        over: Box<Node>,
+        class: AtomClass,
+    },
 }
 
 /// `\enclose{notations}[attributes]{body}`: `body` with MathJax's
@@ -754,7 +761,9 @@ impl Node {
             | Node::Cancel { .. }
             | Node::Rule { .. }
             | Node::Colored { .. } => Some(AtomClass::Ord),
-            Node::Stack { class, .. } | Node::Atom { class, .. } => Some(*class),
+            Node::Stack { class, .. }
+            | Node::Atom { class, .. }
+            | Node::CenterOver { class, .. } => Some(*class),
             Node::GenFrac(_) => Some(AtomClass::Inner),
             // MathJax's menclose takes its body's class: that of a single
             // atom in its braces (MathJax reads them as the argument's

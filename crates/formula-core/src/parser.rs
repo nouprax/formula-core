@@ -37,6 +37,9 @@ pub(crate) struct Definitions {
     columns: BTreeMap<char, (usize, String)>,
     /// `\definecolor`: each color's name and value.
     colors: BTreeMap<String, Color>,
+    /// extpfeil's `\Newextarrow` (MathJax's): each arrow's character and
+    /// its spaces in mu before and after the labels.
+    arrows: BTreeMap<String, (char, u32, u32)>,
 }
 
 /// [`Definitions`] shared by the formulas of a document.
@@ -481,6 +484,10 @@ impl<'a> Parser<'a> {
                     .map_err(|e| Error::parse(e, model_at))?;
                     self.operators.borrow_mut().colors.insert(name, color);
                 }
+                Some('\\') if self.at_command("Newextarrow") => {
+                    self.eat_command("Newextarrow");
+                    self.new_ext_arrow()?;
+                }
                 Some('\\') if self.at_command("newcolumntype") => {
                     self.eat_command("newcolumntype");
                     self.new_column_type(at)?;
@@ -738,6 +745,13 @@ impl<'a> Parser<'a> {
             .colors
             .iter()
             .map(|(name, c)| format!(r"\definecolor{{{name}}}{{named}}{{{}}}", c.to_hex()))
+            // And the arrows.
+            .chain(operators.arrows.iter().map(|(name, (ch, before, after))| {
+                format!(
+                    r"\Newextarrow{{\{name}}}{{{before},{after}}}{{{}}}",
+                    *ch as u32
+                )
+            }))
             .chain(std::iter::once(columns))
             .collect();
         let mut out = String::with_capacity(text.len());
@@ -933,6 +947,190 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// An extensible arrow `ch` with `\xrightarrow[under]{over}`'s
+    /// arguments and amsmath's `\ext@arrow` spaces `kerns`.
+    fn ext_arrow(&mut self, ch: char, kerns: [f32; 4]) -> Result<Node, Error> {
+        let under = match self.optional_arg()? {
+            Some((text, at)) => Some(Box::new(Node::Row(self.parse_source(&text, at)?))),
+            None => None,
+        };
+        let over = self.parse_atom()?;
+        let over = (!matches!(&over, Node::Row(items) if items.is_empty())).then(|| Box::new(over));
+        Ok(Node::XArrow {
+            ch,
+            over,
+            under,
+            kerns,
+        })
+    }
+
+    /// Parses MathJax's `\Newextarrow{\cs}{before,after}{char}` after its
+    /// name: an extensible arrow `\cs`, lasting beyond the formula.
+    fn new_ext_arrow(&mut self) -> Result<(), Error> {
+        let at = self.pos;
+        // As MathJax's GetArgument, untrimmed: `{ \cs }` is not a name.
+        let cs = self.raw_command_arg()?;
+        let spaces = self.parse_raw_arg()?;
+        let chr = self.parse_raw_arg()?;
+        let name = cs.strip_prefix('\\').filter(|n| {
+            n.chars().count() == 1 || (!n.is_empty() && n.chars().all(|c| c.is_ascii_alphabetic()))
+        });
+        let Some(name) = name else {
+            return Err(Error::parse(
+                r"First argument to \Newextarrow must be a control sequence name",
+                at,
+            ));
+        };
+        let spaces = spaces
+            .split_once(',')
+            .filter(|(a, b)| {
+                [a, b]
+                    .iter()
+                    .all(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()))
+            })
+            .and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?)));
+        let Some((before, after)) = spaces else {
+            return Err(Error::parse(
+                r"Second argument to \Newextarrow must be two integers separated by a comma",
+                at,
+            ));
+        };
+        let code = match chr.get(..2) {
+            Some("0x" | "0X") if chr.len() > 2 => u32::from_str_radix(&chr[2..], 16).ok(),
+            _ if !chr.is_empty() && chr.chars().all(|c| c.is_ascii_digit()) => chr.parse().ok(),
+            _ => None,
+        };
+        let Some(ch) = code.and_then(char::from_u32) else {
+            return Err(Error::parse(
+                r"Third argument to \Newextarrow must be a unicode character number",
+                at,
+            ));
+        };
+        self.operators
+            .borrow_mut()
+            .arrows
+            .insert(name.to_string(), (ch, before, after));
+        Ok(())
+    }
+
+    /// An argument as TeX reads one: a group's text, or a single token, a
+    /// control sequence whole (`\cs`).
+    fn raw_command_arg(&mut self) -> Result<String, Error> {
+        self.skip_ws();
+        let start = self.pos;
+        if self.peek() == Some('\\') {
+            self.bump();
+            match self.peek() {
+                Some(c) if c.is_ascii_alphabetic() => {
+                    self.command_name(start)?;
+                }
+                Some(_) => {
+                    self.bump();
+                }
+                None => {}
+            }
+            return Ok(self.src[start..self.pos].to_string());
+        }
+        // The group's text as it is: trimming could split a control space.
+        self.parse_raw_arg()
+    }
+
+    /// The source braket.sty makes of `\name{arg}` (with MathJax's
+    /// `\ketbra` and `\Ketbra`, which braket.sty lacks, as MathJax defines
+    /// them). `\Braket` and `\Set` take each `|` in the argument (outside
+    /// inner braces) for a `\middle|` between groups, `||` and `\|` for a
+    /// `\middle\|`, spaced by `\,` or `\;`; `\set` takes each `|` for a
+    /// `\mid` between groups.
+    fn braket(&mut self, name: &str) -> Result<String, Error> {
+        let arg = self.raw_command_arg()?;
+        let bars = |middle: &dyn Fn(bool) -> String, double: bool| -> String {
+            let mut out = String::from("{");
+            let mut depth = 0usize;
+            let mut chars = arg.char_indices().peekable();
+            while let Some((_, c)) = chars.next() {
+                match c {
+                    '\\' => {
+                        let next = chars.next().map(|(_, n)| n);
+                        if depth == 0 && double && next == Some('|') {
+                            out.push_str(&middle(true));
+                        } else {
+                            out.push('\\');
+                            out.extend(next);
+                        }
+                    }
+                    '{' => {
+                        depth += 1;
+                        out.push(c);
+                    }
+                    '}' => {
+                        depth = depth.saturating_sub(1);
+                        out.push(c);
+                    }
+                    '|' if depth == 0 => {
+                        // \@ifnextchar: `|`, spaces skipped, then `|`.
+                        let mut look = chars.clone();
+                        while look.peek().is_some_and(|(_, n)| n.is_whitespace()) {
+                            look.next();
+                        }
+                        if double && look.peek().is_some_and(|(_, n)| *n == '|') {
+                            look.next();
+                            chars = look;
+                            out.push_str(&middle(true));
+                        } else {
+                            out.push_str(&middle(false));
+                        }
+                    }
+                    _ => out.push(c),
+                }
+            }
+            out.push('}');
+            out
+        };
+        Ok(match name {
+            "bra" => format!(r"\mathinner{{\langle{{{arg}}}|}}"),
+            "ket" => format!(r"\mathinner{{|{{{arg}}}\rangle}}"),
+            "braket" => format!(r"\mathinner{{\langle{{{arg}}}\rangle}}"),
+            // A space ends \langle, as TeX's tokens end before #1.
+            "Bra" => format!(r"\left\langle {arg}\right|"),
+            "Ket" => format!(r"\left|{arg}\right\rangle"),
+            "ketbra" => {
+                let second = self.raw_command_arg()?;
+                format!(r"{{\vert {{{arg}}} \rangle\langle {{{second}}} \vert}}")
+            }
+            "Ketbra" => {
+                let second = self.raw_command_arg()?;
+                format!(
+                    r"{{\left\vert {{{arg}}} \right\rangle\left\langle {{{second}}} \right\vert}}"
+                )
+            }
+            "Braket" => {
+                let body = bars(
+                    &|double| {
+                        let bar = if double { r"\|" } else { "|" };
+                        format!(r"}}\,\middle{bar}\,{{")
+                    },
+                    true,
+                );
+                format!(r"\left\langle{body}\right\rangle")
+            }
+            "Set" => {
+                let body = bars(
+                    &|double| {
+                        let bar = if double { r"\|" } else { "|" };
+                        format!(r"}}\;\middle{bar}\;{{")
+                    },
+                    true,
+                );
+                format!(r"\left\{{\:{body}\:\right\}}")
+            }
+            "set" => {
+                let body = bars(&|_| r"}\mid{".to_string(), false);
+                format!(r"\mathinner{{\lbrace\,{body}\,\rbrace}}")
+            }
+            _ => unreachable!("braket command"),
+        })
+    }
+
     /// Parses `\newcolumntype{c}[n]{spec}` after its name (array.sty, as
     /// MathJax has it): a column type `c` that stands for `spec`, its `#1`
     /// to `#n` replaced by the arguments that follow `c`.
@@ -1081,6 +1279,13 @@ impl<'a> Parser<'a> {
 
     fn parse_command(&mut self, start: usize) -> Result<Node, Error> {
         let name = self.command_name(start)?;
+        let arrow = self.operators.borrow().arrows.get(name).copied();
+        if let Some((ch, before, after)) = arrow {
+            // MathJax's xArrow: the labels `before` and `after` mu from
+            // their ends, and measured with them.
+            let (b, a) = (before as f32, after as f32);
+            return self.ext_arrow(ch, [b, a, b, a]);
+        }
         let declared = self.operators.borrow().operators.get(name).cloned();
         if let Some((text, limits)) = declared {
             return Ok(Node::Operator {
@@ -1234,25 +1439,53 @@ impl<'a> Parser<'a> {
                     class: AtomClass::Rel,
                 })
             }
-            "xrightarrow" | "xleftarrow" => {
-                // amsmath: \ext@arrow 0359 and 3095.
-                let (ch, kerns) = if name == "xrightarrow" {
-                    ('→', [0.0, 3.0, 5.0, 9.0])
-                } else {
-                    ('←', [3.0, 0.0, 9.0, 5.0])
-                };
-                let under = match self.optional_arg()? {
-                    Some((text, at)) => Some(Box::new(Node::Row(self.parse_source(&text, at)?))),
-                    None => None,
-                };
+            // amsmath's \xrightarrow and \xleftarrow, and extpfeil's
+            // arrows: \ext@arrow with the package's spaces in mu (before
+            // and after each label, then before and after it when the
+            // arrow is measured).
+            "xrightarrow" => self.ext_arrow('→', [0.0, 3.0, 5.0, 9.0]),
+            "xleftarrow" => self.ext_arrow('←', [3.0, 0.0, 9.0, 5.0]),
+            "xtwoheadrightarrow" => self.ext_arrow('\u{21A0}', [0.0, 5.0, 40.0, 0.0]),
+            "xtwoheadleftarrow" => self.ext_arrow('\u{219E}', [5.0, 0.0, 0.0, 40.0]),
+            "xmapsto" => self.ext_arrow('\u{21A6}', [0.0, 5.0, 9.0, 9.0]),
+            "xlongequal" => self.ext_arrow('=', [5.0, 5.0, 9.0, 9.0]),
+            "xtofrom" => self.ext_arrow('\u{21C4}', [5.0, 5.0, 40.0, 0.0]),
+            // centernot.sty: \not centered on the argument, a relation
+            // (\mathrel); MathJax's slash is U+29F8 (its \not's).
+            "centernot" => {
+                let base = self.parse_atom()?;
+                Ok(Node::CenterOver {
+                    base: Box::new(base),
+                    over: Box::new(Node::Symbol {
+                        ch: '\u{29F8}',
+                        class: AtomClass::Ord,
+                    }),
+                    class: AtomClass::Rel,
+                })
+            }
+            // MathJax's \centerOver{base}{over}: of the base's class.
+            "centerOver" => {
+                let base = self.parse_atom()?;
                 let over = self.parse_atom()?;
-                let over = (!matches!(&over, Node::Row(items) if items.is_empty()))
-                    .then(|| Box::new(over));
-                Ok(Node::XArrow {
-                    ch,
-                    over,
-                    under,
-                    kerns,
+                let class = centered_class(&base);
+                Ok(Node::CenterOver {
+                    base: Box::new(base),
+                    over: Box::new(over),
+                    class,
+                })
+            }
+            "bra" | "ket" | "braket" | "set" | "Bra" | "Ket" | "Braket" | "Set" | "ketbra"
+            | "Ketbra" => {
+                let at = self.pos;
+                // The expansion is one atom: \mathinner, \left...\right
+                // or a group. It takes the place of the command, not a
+                // group around it.
+                let source = self.braket(name)?;
+                let mut nodes = self.parse_source(&source, at)?;
+                Ok(if nodes.len() == 1 {
+                    nodes.remove(0)
+                } else {
+                    Node::Row(nodes)
                 })
             }
             "cfrac" => {
@@ -3883,6 +4116,16 @@ impl Preamble {
     }
 }
 
+/// The class MathJax's `\centerOver` takes: its base's, that of the first
+/// atom in the base's braces, else Ord.
+fn centered_class(base: &Node) -> AtomClass {
+    match base {
+        Node::Row(items) => items.first().and_then(Node::class),
+        other => other.class(),
+    }
+    .unwrap_or(AtomClass::Ord)
+}
+
 /// MathJax's `readKeyval`: `key=value` pairs separated by commas outside
 /// braces, each trimmed and its outer braces removed; a key alone is
 /// `true`.
@@ -6001,6 +6244,102 @@ mod tests {
                 ("e".to_string(), "f".to_string())
             ]
         );
+    }
+
+    #[test]
+    fn reads_upgreek_gensymb_and_extpfeil() {
+        // Upright, untouched by the math fonts.
+        assert_eq!(
+            row(r"\upalpha\Upgamma"),
+            [sym('α', AtomClass::Ord), sym('Γ', AtomClass::Ord)]
+        );
+        assert_eq!(row(r"\mathbf{\upalpha}"), row(r"\mathbf\upalpha"));
+        assert_eq!(row(r"\degree\celsius\ohm\micro\perthousand").len(), 5);
+        assert_eq!(row(r"\celsius")[0], sym('\u{2103}', AtomClass::Ord));
+        // extpfeil.sty's \ext@arrow spaces.
+        let Node::XArrow { ch, kerns, .. } = &row(r"\xtwoheadrightarrow{f}")[0] else {
+            panic!()
+        };
+        assert_eq!((*ch, *kerns), ('\u{21A0}', [0.0, 5.0, 40.0, 0.0]));
+        let Node::XArrow { ch, under, .. } = &row(r"\xlongequal[a]{}")[0] else {
+            panic!()
+        };
+        assert_eq!(*ch, '=');
+        assert!(under.is_some());
+    }
+
+    #[test]
+    fn defines_ext_arrows() {
+        // MathJax's \Newextarrow{\cs}{before,after}{char}: the spaces both
+        // around the label and in its measure.
+        let Node::XArrow { ch, kerns, .. } =
+            &row(r"\Newextarrow{\xfoo}{10,15}{0x21CC} \xfoo{a}")[0]
+        else {
+            panic!()
+        };
+        assert_eq!((*ch, *kerns), ('\u{21CC}', [10.0, 15.0, 10.0, 15.0]));
+        assert!(matches!(
+            &row(r"\Newextarrow\xbar{1,2}{8652}\xbar{a}")[0],
+            Node::XArrow { ch: '\u{21CC}', .. }
+        ));
+        let err = |src: &str| match parse(src) {
+            Err(Error::Parse { message, .. }) => message,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            err(r"\Newextarrow{x}{1,2}{0x2192}"),
+            r"First argument to \Newextarrow must be a control sequence name"
+        );
+        assert_eq!(
+            err(r"\Newextarrow{\a}{1;2}{0x2192}"),
+            r"Second argument to \Newextarrow must be two integers separated by a comma"
+        );
+        assert_eq!(
+            err(r"\Newextarrow{\a}{1,2}{arrow}"),
+            r"Third argument to \Newextarrow must be a unicode character number"
+        );
+        // Lasting beyond the formula, into text too.
+        let ops = Operators::default();
+        parse_with(r"\Newextarrow{\xfoo}{1,2}{0x2192}", &ops).unwrap();
+        assert!(parse_with(r"\xfoo{a} \text{and $\xfoo{b}$}", &ops).is_ok());
+        assert!(parse(r"\xfoo{a}").is_err());
+    }
+
+    #[test]
+    fn reads_centernot_and_braket() {
+        // centernot.sty: a relation; \centerOver: of its base's class.
+        assert_eq!(row(r"\centernot{x}")[0].class(), Some(AtomClass::Rel));
+        assert_eq!(row(r"\centerOver{+}{x}")[0].class(), Some(AtomClass::Bin));
+        assert_eq!(row(r"\centerOver{{+}}{x}")[0].class(), Some(AtomClass::Ord));
+        // braket.sty, as its macros expand.
+        let same = |a: &str, b: &str| assert_eq!(row(a), row(b), "{a}");
+        same(r"\bra{a}", r"\mathinner{\langle{a}|}");
+        same(r"\ket{a}", r"\mathinner{|{a}\rangle}");
+        same(r"\braket{a|b}", r"\mathinner{\langle{a|b}\rangle}");
+        same(r"\Bra{a}", r"\left\langle a\right|");
+        same(r"\Ket{a}", r"\left|a\right\rangle");
+        same(r"\Bra{b}", r"\left\langle b\right|");
+        // \Braket and \Set: each bar a \middle between groups, || and \| a
+        // double one; bars in inner braces are left alone.
+        same(
+            r"\Braket{a|b||c\|d|{e|f}}",
+            r"\left\langle{a}\,\middle|\,{b}\,\middle\|\,{c}\,\middle\|\,{d}\,\middle|\,{{e|f}}\right\rangle",
+        );
+        same(r"\Set{x|x>0}", r"\left\{\:{x}\;\middle|\;{x>0}\:\right\}");
+        // \set: \mid between groups.
+        same(
+            r"\set{x|y|z}",
+            r"\mathinner{\lbrace\,{x}\mid{y}\mid{z}\,\rbrace}",
+        );
+        // MathJax's \ketbra and \Ketbra.
+        same(r"\ketbra{a}{b}", r"{\vert {a} \rangle\langle {b} \vert}");
+        // An argument without braces is one token: a control sequence whole.
+        same(r"\ket\psi", r"\ket{\psi}");
+        same(r"\bra\phi x", r"\bra{\phi}x");
+        same(r"\ketbra\psi\phi", r"\ketbra{\psi}{\phi}");
+        same(r"\Set\Omega", r"\Set{\Omega}");
+        // A braced argument is kept whole: a control space at its end too.
+        same(r"\ket{\psi\ }", r"\mathinner{|{\psi\ }\rangle}");
     }
 
     #[test]
