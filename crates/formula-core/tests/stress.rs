@@ -257,10 +257,13 @@ fn part(random: &mut Random, depth: u32) -> String {
     out
 }
 
-/// A formula of parts `depth` deep, in-line or in a display environment.
-fn formula(random: &mut Random, depth: u32) -> (String, Style) {
+/// A formula of parts `depth` deep, in-line or in a display environment,
+/// after [`PRELUDE`] (which defines what it uses): `lead` first in it, and
+/// its label `label`.
+fn formula(random: &mut Random, depth: u32, lead: &str, label: &str) -> (String, Style) {
     let mut p = || part(random, depth);
     let (a, b, c, d) = (p(), p(), p(), p());
+    let a = format!("{lead}{a}");
     let usetagform = if random.next() % 2 == 0 {
         r"\usetagform{b}"
     } else {
@@ -268,16 +271,19 @@ fn formula(random: &mut Random, depth: u32) -> (String, Style) {
     };
     let (body, style) = match random.next() % 7 {
         0 => (format!("{a}{b}"), Style::Text),
-        1 => (format!(r"{a}\tag{{${b}$}}\label{{e}}"), Style::Display),
+        1 => (
+            format!(r"{a}\tag{{${b}$}}\label{{{label}}}"),
+            Style::Display,
+        ),
         2 => (
             format!(
-                r"\begin{{align}}{a}&={b}\tag{{${c}$}}\label{{e}}\\\Aboxed{{{c}&={d}}}\\\MoveEqLeft {d}&={a}\\\ArrowBetweenLines {b}&={c}\end{{align}}"
+                r"\begin{{align}}{a}&={b}\tag{{${c}$}}\label{{{label}}}\\\Aboxed{{{{{c}}}&={{{d}}}}}\\\MoveEqLeft {d}&={a}\\\ArrowBetweenLines {b}&={c}\end{{align}}"
             ),
             Style::Display,
         ),
         3 => (
             format!(
-                r"\begin{{spreadlines}}{{2pt}}\begin{{gather}}{a}\label{{e}}\\{b}\tag*{{{c}}}\end{{gather}}\end{{spreadlines}}"
+                r"\begin{{spreadlines}}{{2pt}}\begin{{gather}}{a}\label{{{label}}}\\{b}\tag*{{{c}}}\end{{gather}}\end{{spreadlines}}"
             ),
             Style::Display,
         ),
@@ -286,15 +292,17 @@ fn formula(random: &mut Random, depth: u32) -> (String, Style) {
             Style::Display,
         ),
         5 => (
-            format!(r"\begin{{alignat}}{{2}}{a}&={b}&{c}&={d}\shortvdotswithin={a}\end{{alignat}}"),
+            format!(
+                r"\begin{{alignat}}{{2}}{a}&={b}&{c}&={d}\\\shortvdotswithin{{=}}{a}&={b}\end{{alignat}}"
+            ),
             Style::Display,
         ),
         _ => (
-            format!(r"\begin{{multline}}{a}\\{b}\\{c}\label{{e}}\end{{multline}}"),
+            format!(r"\begin{{multline}}{a}\\{b}\\{c}\label{{{label}}}\end{{multline}}"),
             Style::Display,
         ),
     };
-    (format!("{PRELUDE}{usetagform}{body}"), style)
+    (format!("{usetagform}{body}"), style)
 }
 
 #[test]
@@ -304,29 +312,58 @@ fn random_formulas_render_or_are_errors() {
     let cases = 300;
     for case in 0..cases {
         let depth = 2 + (case % 5) as u32;
-        let (latex, style) = formula(&mut random, depth);
+        let (latex, style) = formula(&mut random, depth, "", "e");
+        let latex = format!("{PRELUDE}{latex}");
         if render_on_small_stack(&format!("random {case}"), latex, style) {
             rendered += 1;
         }
     }
-    // Most are valid: the generator exercises layout, not only errors.
-    assert!(rendered * 2 > cases, "{rendered} of {cases} rendered");
+    // Most are valid (some are not: a double superscript, say): the
+    // generator exercises layout, not only errors.
+    assert!(rendered * 4 >= cases * 3, "{rendered} of {cases} rendered");
 }
 
 #[test]
 fn definitions_carry_across_a_long_document() {
-    // A document whose formulas each use and add to what the ones before
-    // defined: the definitions carried along do not grow the work of each.
+    // A document whose formulas each use what the one before defined and
+    // define something of their own; the last uses the first's. The
+    // definitions carried along do not grow the work of each.
+    let name = |i: usize| -> String {
+        // `\da`, `\db`, ..., `\dba`, ...: letters only, as a control word.
+        let mut letters = String::new();
+        let mut n = i;
+        loop {
+            letters.insert(0, char::from(b'a' + (n % 26) as u8));
+            n /= 26;
+            if n == 0 {
+                break;
+            }
+        }
+        format!(r"\d{letters}")
+    };
+    let count = 60;
     let mut random = Random(0xD0C);
-    let formulas: Vec<(String, Style)> = (0..60)
-        .map(|i| {
-            let (latex, style) = formula(&mut random, 3);
-            (
-                format!(r"\DeclarePairedDelimiter{{\d{i}x}}{{(}}{{)}}{latex}"),
-                style,
-            )
-        })
-        .collect();
+    // The prelude once, in a formula that renders: its definitions last,
+    // and declaring a command again is an error.
+    let mut formulas = vec![(
+        format!(
+            r"{PRELUDE}\DeclarePairedDelimiter{{{}}}{{(}}{{)}}x",
+            name(0)
+        ),
+        Style::Text,
+    )];
+    for i in 1..count {
+        // Each label once in a document.
+        let (latex, style) = formula(
+            &mut random,
+            3,
+            &format!("{}{{x}}", name(i - 1)),
+            &format!("e{i}"),
+        );
+        let define = format!(r"\DeclarePairedDelimiter{{{}}}{{(}}{{)}}", name(i));
+        formulas.push((format!("{define}{latex}"), style));
+    }
+    formulas.push((format!("{}{{x}}", name(0)), Style::Text));
     let thread = std::thread::Builder::new()
         .name("long document".into())
         .stack_size(STACK)
@@ -334,10 +371,16 @@ fn definitions_carry_across_a_long_document() {
             let start = Instant::now();
             let refs: Vec<(&str, Style)> = formulas.iter().map(|(l, s)| (l.as_str(), *s)).collect();
             let results = render_document(&refs, bundled_font(), &RenderOptions::default());
-            (results.len(), start.elapsed())
+            let rendered: Vec<bool> = results.iter().map(|r| r.is_ok()).collect();
+            (rendered, start.elapsed())
         })
         .unwrap();
-    let (count, elapsed) = thread.join().expect("long document: panicked");
-    assert_eq!(count, 60);
+    let (rendered, elapsed) = thread.join().expect("long document: panicked");
+    assert_eq!(rendered.len(), count + 1);
+    // Most render (the random parts may not), and the last, which uses
+    // what the first defined, does.
+    let ok = rendered.iter().filter(|&&r| r).count();
+    assert!(ok * 4 >= count * 3, "{ok} of {count} rendered");
+    assert!(rendered[count], "the first formula's definition is lost");
     assert!(elapsed < TIME, "long document: took {elapsed:?}");
 }
