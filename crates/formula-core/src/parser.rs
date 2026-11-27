@@ -46,8 +46,9 @@ pub(crate) struct Definitions {
     tag_forms: BTreeMap<String, TagForm>,
     /// The tag form `\usetagform` chose; `None` is `default`.
     tag_form: Option<String>,
-    /// How deep paired delimiters are expanding within each other, to stop
-    /// a recursive one as MathJax stops its macros.
+    /// How deep in macros' expansions a formula's math is parsed (text math
+    /// in a formula starts as deep as the parser it is in), to stop a
+    /// recursive macro as MathJax stops its macros.
     expanding: usize,
 }
 
@@ -79,6 +80,14 @@ impl Definitions {
 /// and nesting is what overflows the stack.
 const MAX_DEPTH: usize = 16;
 
+/// MathJax's error for a macro that uses itself.
+fn recursive_macro(at: usize) -> Error {
+    Error::parse(
+        "MathJax maximum macro substitution count exceeded; is here a recursive macro call?",
+        at,
+    )
+}
+
 /// [`Definitions`] shared by the formulas of a document.
 pub(crate) type Operators = Rc<RefCell<Definitions>>;
 
@@ -99,6 +108,9 @@ fn parse_inner(src: &str, operators: &Operators, size: f32) -> Result<Node, Erro
         pos: 0,
         edits: Vec::new(),
         macros: 0,
+        depth: operators.borrow().expanding,
+        expanded: None,
+        in_expansion: 0,
         nest: 0,
         tag: TagSpec::default(),
         untaggable: None,
@@ -185,6 +197,16 @@ struct Parser {
     /// How many macros this parser has expanded, as MathJax's parser
     /// counts them to stop a recursive one.
     macros: usize,
+    /// How deep this parser is in macros' expansions: a parser of text a
+    /// parser that has expanded a macro read (an argument, a cell) is a
+    /// level deeper, so a macro that uses itself through one stops.
+    depth: usize,
+    /// The part of `src` the expansions made so far hold (the latest, and
+    /// those around it), and how many of the rows being parsed open in it:
+    /// a macro that uses itself in a group of its expansion goes a row
+    /// deeper each time.
+    expanded: Option<(usize, usize)>,
+    in_expansion: usize,
     /// How many rows deep the parser is below the top level.
     nest: u32,
     /// `\tag`, `\notag` and `\label` of the current equation.
@@ -310,6 +332,16 @@ impl Parser {
     /// Parses a sequence of atoms up to `end`.
     fn parse_row(&mut self, end: End) -> Result<Vec<Node>, Error> {
         let nested = end != End::Input;
+        let inside = nested
+            && self
+                .expanded
+                .is_some_and(|(start, end)| (start..end).contains(&self.pos));
+        if inside {
+            if self.depth + self.in_expansion + 1 >= MAX_DEPTH {
+                return Err(recursive_macro(self.pos));
+            }
+            self.in_expansion += 1;
+        }
         self.nest += u32::from(nested);
         // A font switch (`\bf`) and `\hsize` last to the end of the group.
         let font = (self.font, self.bold);
@@ -353,6 +385,7 @@ impl Parser {
             None => items,
         });
         self.nest -= u32::from(nested);
+        self.in_expansion -= usize::from(inside);
         row
     }
 
@@ -881,7 +914,7 @@ impl Parser {
             // math it is in expanded a macro: one that uses itself through
             // text stops.
             let inner = Operators::default();
-            inner.borrow_mut().expanding = operators.expanding + usize::from(self.macros > 0);
+            inner.borrow_mut().expanding = self.inner_depth();
             parse_with(&expanded, &inner).map_err(|e| match (e, at) {
                 (Error::Parse { message, .. }, Some(at)) => Error::parse(message, at),
                 (other, _) => other,
@@ -1207,11 +1240,8 @@ impl Parser {
         const MAX_MACROS: usize = 1000;
         const MAX_BUFFER: usize = 5 * 1024;
         self.macros += 1;
-        if self.macros > MAX_MACROS || self.operators.borrow().expanding >= MAX_DEPTH {
-            return Err(Error::parse(
-                "MathJax maximum macro substitution count exceeded; is here a recursive macro call?",
-                at,
-            ));
+        if self.macros > MAX_MACROS || self.depth + self.in_expansion >= MAX_DEPTH {
+            return Err(recursive_macro(at));
         }
         let rest = self.rest();
         let mut text = String::with_capacity(at + 1 + expansion.len() + 1 + rest.len());
@@ -1226,7 +1256,20 @@ impl Parser {
             ));
         }
         let inserted = text.len() - at - rest.len();
-        self.edits.push((at, self.pos - at, inserted));
+        let removed = self.pos - at;
+        // The expansion, and those it is in: what follows them moves.
+        self.expanded = Some(match self.expanded {
+            Some((start, end)) if at < end => (
+                start,
+                if end >= self.pos {
+                    end - removed + inserted
+                } else {
+                    at + inserted
+                },
+            ),
+            _ => (at, at + inserted),
+        });
+        self.edits.push((at, removed, inserted));
         self.src = text.into();
         self.pos = at;
         Ok(())
@@ -1248,19 +1291,21 @@ impl Parser {
     /// [`Parser::parse_source`] for a macro's expansion read as an argument,
     /// which may use macros in turn, but not without end.
     fn parse_expansion(&mut self, source: &str, at: usize) -> Result<Vec<Node>, Error> {
-        {
-            let mut defs = self.operators.borrow_mut();
-            if defs.expanding >= MAX_DEPTH {
-                return Err(Error::parse(
-                    "MathJax maximum macro substitution count exceeded; is here a recursive macro call?",
-                    at,
-                ));
-            }
-            defs.expanding += 1;
+        let depth = self.depth + self.in_expansion + 1;
+        if depth >= MAX_DEPTH {
+            return Err(recursive_macro(at));
         }
-        let nodes = self.parse_source(source, at);
-        self.operators.borrow_mut().expanding -= 1;
-        nodes
+        let mut sub = self.sub_parser(source);
+        sub.depth = depth;
+        sub.parse_row(End::Input).map_err(|e| match e {
+            Error::Parse { message, .. } => Error::parse(message, at),
+            other => other,
+        })
+    }
+
+    /// The depth in expansions of a parser of text this one has read.
+    fn inner_depth(&self) -> usize {
+        self.depth + self.in_expansion + usize::from(self.macros > 0)
     }
 
     /// A paired delimiter `name` where an argument is read: its atoms in a
@@ -4418,6 +4463,9 @@ impl Parser {
             pos: 0,
             edits: Vec::new(),
             macros: 0,
+            depth: self.inner_depth(),
+            expanded: None,
+            in_expansion: 0,
             nest: self.nest + 1,
             tag: TagSpec::default(),
             untaggable: Some("argument".into()),
@@ -4454,6 +4502,9 @@ impl Parser {
             pos: 0,
             edits: Vec::new(),
             macros: 0,
+            depth: self.inner_depth(),
+            expanded: None,
+            in_expansion: 0,
             nest: self.nest,
             tag: std::mem::take(&mut self.tag),
             untaggable: self.untaggable.clone(),
@@ -8060,6 +8111,19 @@ mod tests {
         // A delimiter that uses itself through text math stops too.
         p(r"\DeclarePairedDelimiterX{\viatext}[0]{(}{)}{\text{$\viatext$}}").unwrap();
         assert!(err(r"\viatext").starts_with("MathJax maximum macro substitution"));
+        // And through an argument parsed on its own.
+        p(r"\DeclarePairedDelimiterX{\viafrac}[0]{(}{)}{\splitfrac{\viafrac}{x}}").unwrap();
+        assert!(err(r"\viafrac").starts_with("MathJax maximum macro substitution"));
+        // And through a group of its expansion, which nests a row deeper
+        // each time.
+        p(r"\DeclarePairedDelimiterX{\viabox}[0]{(}{)}{\boxed{\viabox}}").unwrap();
+        assert!(err(r"\viabox").starts_with("MathJax maximum macro substitution"));
+        p(r"\DeclarePairedDelimiterX{\viaenv}[0]{(}{)}{\begin{matrix}\viaenv\end{matrix}}")
+            .unwrap();
+        assert!(err(r"\viaenv").starts_with("MathJax maximum macro substitution"));
+        // Groups nested in an argument are fine.
+        let groups = (0..12).fold("x".to_string(), |s, _| format!(r"\frac{{{s}}}{{y}}"));
+        assert!(p(&format!(r"\abs{{{groups}}}")).is_ok());
         // Its expansion is read with what follows as one input, so an `&`
         // in it ends a cell, as a macro's does.
         p(r"\DeclarePairedDelimiterX{\both}[2]{.}{.}{#1&#2}").unwrap();
