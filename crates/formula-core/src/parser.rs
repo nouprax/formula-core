@@ -68,11 +68,9 @@ struct Paired {
 impl Definitions {
     /// The tag form in effect.
     fn current_tag_form(&self) -> TagForm {
-        self.tag_form
-            .as_ref()
-            .and_then(|name| self.tag_forms.get(name))
-            .cloned()
-            .unwrap_or_default()
+        // `default` may have been renewed.
+        let name = self.tag_form.as_deref().unwrap_or("default");
+        self.tag_forms.get(name).cloned().unwrap_or_default()
     }
 }
 
@@ -1091,7 +1089,16 @@ impl<'a> Parser<'a> {
                             at,
                         ));
                     }
-                    n.parse().unwrap_or(usize::MAX)
+                    match n.parse::<usize>() {
+                        // As in TeX, at most nine.
+                        Ok(n) if n <= 9 => n,
+                        _ => {
+                            return Err(Error::parse(
+                                format!(r"Illegal number of parameters specified in \{decl}"),
+                                at,
+                            ));
+                        }
+                    }
                 }
                 None => 0,
             }
@@ -1228,7 +1235,15 @@ impl<'a> Parser<'a> {
                     ('#', Some(d)) if d.is_ascii_digit() && *d != '0' => {
                         let k = d.to_digit(10).expect("a digit") as usize;
                         chars.next();
-                        out.push_str(args.get(k - 1).map_or("", String::as_str));
+                        let arg = args.get(k - 1).map_or("", String::as_str);
+                        out.push_str(arg);
+                        // TeX substitutes tokens: a control word ending the
+                        // argument stays one before a letter of the body.
+                        if ends_in_control_word(arg)
+                            && chars.peek().is_some_and(|c| c.is_ascii_alphabetic())
+                        {
+                            out.push(' ');
+                        }
                     }
                     ('#', Some('#')) => {
                         chars.next();
@@ -5173,6 +5188,21 @@ fn is_mt_command(name: &str) -> bool {
         )
 }
 
+/// Whether `text` ends in a control word (`\alpha`), which a letter after
+/// it would lengthen.
+fn ends_in_control_word(text: &str) -> bool {
+    let letters = text.len()
+        - text
+            .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+            .len();
+    letters > 0 && {
+        let before = &text[..text.len() - letters];
+        // A backslash not itself escaped.
+        let slashes = before.len() - before.trim_end_matches('\\').len();
+        slashes % 2 == 1
+    }
+}
+
 /// `text` with each `\name` (a whole control word) replaced by `with`,
 /// followed by a space if `with` is a control word and a letter follows.
 fn replace_command(text: &str, name: &str, with: &str) -> String {
@@ -7799,6 +7829,19 @@ mod tests {
         assert!(err(r"\loop{x}").starts_with("MathJax maximum macro substitution"));
         // Defined for text math too.
         assert!(p(r"\text{and $\abs{x}$}").is_ok());
+        // An argument keeps its tokens: a control word stays one before a
+        // letter of the body.
+        p(r"\DeclarePairedDelimiterX{\after}[1]{(}{)}{#1x}").unwrap();
+        same(r"\after{\alpha}", r"\mathopen{(}\alpha x\mathclose{)}");
+        // At most nine arguments, as in TeX.
+        assert_eq!(
+            err(r"\DeclarePairedDelimiterX{\many}[999999999999999999999999999999]{(}{)}{#1}"),
+            r"Illegal number of parameters specified in \DeclarePairedDelimiterX"
+        );
+        assert_eq!(
+            err(r"\DeclarePairedDelimiterX{\ten}[10]{(}{)}{#1}"),
+            r"Illegal number of parameters specified in \DeclarePairedDelimiterX"
+        );
     }
 
     #[test]
@@ -7858,5 +7901,9 @@ mod tests {
         assert_eq!(err(r"\usetagform{nope}"), "Undefined tag form: nope");
         assert_eq!(err(r"\newtagform{}{(}{)}"), "Tag form name can't be empty");
         parse_with(r"\renewtagform{brackets}{<}{>}", &defs).unwrap();
+        // A renewed default is the default.
+        parse_with(r"\renewtagform{default}{[}{]}", &defs).unwrap();
+        parse_with(r"\usetagform{default}", &defs).unwrap();
+        assert_eq!(form(r"\begin{equation}x\end{equation}").apply("1"), "[1]");
     }
 }
