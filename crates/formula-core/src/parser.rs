@@ -862,13 +862,11 @@ impl<'a> Parser<'a> {
                 pos: 0,
                 ..self.sub_parser(&after[name.len()..])
             };
-            sub.skip_ws();
-            while sub.peek() == Some('[') {
-                sub.optional_arg()?;
-                sub.skip_ws();
-            }
+            // As table_color reads them: `[model]{spec}`, and for
+            // \columncolor its two overhangs, `[left][right]`.
+            sub.optional_arg()?;
             sub.parse_raw_arg()?;
-            while sub.src[sub.pos..].trim_start().starts_with('[') {
+            if *name == "columncolor" && sub.optional_arg()?.is_some() {
                 sub.optional_arg()?;
             }
             let len = 1 + name.len() + sub.pos;

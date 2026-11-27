@@ -2434,6 +2434,16 @@ fn table_colors_and_bbox() {
         .collect();
     assert_eq!(red_rules.len(), 1);
     assert!(red_rules[0] < 3.0, "{red_rules:?}");
+    // Brackets after \cellcolor in a text cell are the cell's text.
+    let noted = at(r"\begin{array}{p{8em}} \cellcolor{red}[note] text \end{array}");
+    let plain = at(r"\begin{array}{p{8em}} [note] text \end{array}");
+    let glyphs = |dl: &DisplayList| {
+        dl.items
+            .iter()
+            .filter(|i| matches!(i, Item::Glyph(_)))
+            .count()
+    };
+    assert_eq!(glyphs(&noted), glyphs(&plain));
     // A border with no style is none, as in CSS.
     assert_eq!(at(r"\bbox[border:2px red]{x}").width, x);
 }
