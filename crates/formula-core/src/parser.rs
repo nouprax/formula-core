@@ -3058,10 +3058,11 @@ fn expanded(head: &str, rest: &str, at: usize) -> Result<String, Error> {
 }
 
 /// A braced argument of a column specifier `c` at `*i` in `template` (or a
-/// single character), after spaces.
+/// single character), after white space.
 fn column_arg(template: &str, i: &mut usize, c: char, at: usize) -> Result<String, Error> {
     let rest = &template[*i..];
-    let skipped = rest.len() - rest.trim_start_matches(' ').len();
+    // Any white space, which TeX reads as a space.
+    let skipped = rest.len() - rest.trim_start().len();
     *i += skipped;
     let rest = &template[*i..];
     let Some(first) = rest.chars().next() else {
@@ -4185,6 +4186,10 @@ mod tests {
             label(r"\begin{equation}\begin{array}{>{x}c}y\label{foo}\end{array}\end{equation}")
                 .is_some()
         );
+        // A newline or tab before an argument is a space, as in TeX.
+        assert!(parse("\\begin{array}{p\n{4em}} hello \\end{array}").is_ok());
+        assert!(parse("\\begin{array}{w\t{l}\n\t{4em}} hello \\end{array}").is_ok());
+        assert!(parse("\\begin{array}{*\n{2}\n{c}} a & b \\end{array}").is_ok());
         // At most nine arguments, as in TeX.
         assert_eq!(
             err(r"\newcolumntype{Z}[18446744073709551615]{c}\begin{array}{Z}x\end{array}"),
