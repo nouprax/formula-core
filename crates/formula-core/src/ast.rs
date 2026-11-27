@@ -254,7 +254,7 @@ pub enum Position {
 pub struct TagSpec {
     /// `\tag{text}`, and whether it is shown as is (`\tag*`) rather than in
     /// parentheses.
-    pub tag: Option<(String, bool)>,
+    pub tag: Option<(Text, bool)>,
     /// `\notag` / `\nonumber`.
     pub no_tag: bool,
     /// `\label{name}`.
@@ -300,12 +300,40 @@ pub struct Equations {
     pub tag_forms: Vec<TagForm>,
 }
 
+/// Text-mode material (`\text`, a tag): text, with `$...$` math in it,
+/// parsed where the text is, with the definitions made there (as MathJax's
+/// `internalMath`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Text {
+    /// As written: what a tag shows as plain text, and `\ref` refers to.
+    pub source: String,
+    /// The text (escapes resolved) and the math in it, in order.
+    pub parts: Vec<TextPiece>,
+}
+
+/// A piece of [`Text`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum TextPiece {
+    Plain(String),
+    Math(Node),
+}
+
+impl Text {
+    /// Text without math.
+    pub fn plain(text: &str) -> Text {
+        Text {
+            source: text.to_string(),
+            parts: vec![TextPiece::Plain(text.to_string())],
+        }
+    }
+}
+
 /// A tag form of mathtools' `\newtagform{name}[format]{left}{right}`: a tag
 /// is shown as `left format{tag} right`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TagForm {
-    pub left: String,
-    pub right: String,
+    pub left: Text,
+    pub right: Text,
     /// A command for the tag (`\textbf`), or empty.
     pub format: String,
 }
@@ -314,8 +342,8 @@ impl Default for TagForm {
     /// mathtools' `default` form, amsmath's: `(tag)`.
     fn default() -> TagForm {
         TagForm {
-            left: "(".into(),
-            right: ")".into(),
+            left: Text::plain("("),
+            right: Text::plain(")"),
             format: String::new(),
         }
     }
@@ -324,7 +352,7 @@ impl Default for TagForm {
 impl TagForm {
     /// `tag` in this form, as text: `left tag right`.
     pub fn apply(&self, tag: &str) -> String {
-        format!("{}{tag}{}", self.left, self.right)
+        format!("{}{tag}{}", self.left.source, self.right.source)
     }
 
     /// The font the format sets the tag in: `\textbf` bold, `\textit`
@@ -522,7 +550,9 @@ pub enum Node {
     /// broken into justified lines `width` wide, on its first line's
     /// baseline, its last's, or centered on the axis.
     ParBox {
-        text: String,
+        /// Its lines as the author ended them (`\\`, `\newline`), each
+        /// broken into lines as wide as the box.
+        text: Box<[Text]>,
         width: Length,
         position: Position,
         /// In a column of an array: the array's strut, which the first line
@@ -542,7 +572,7 @@ pub enum Node {
     /// Text (`\text`, equation tags): upright, or in `variant`
     /// (`\textbf`, ...), with `$...$` as in-line math.
     Text {
-        text: String,
+        text: Box<Text>,
         variant: Option<crate::variants::Variant>,
     },
     /// `\ref{label}` (`eq: None`) or `\eqref{label}`: the label's tag,
@@ -550,6 +580,8 @@ pub enum Node {
     Ref {
         label: String,
         eq: Option<Box<TagForm>>,
+        /// The definitions in effect here, for the math in the tag.
+        definitions: crate::parser::DefinitionsAt,
     },
     /// A numbered display environment; only at the top level.
     Equations(Box<Equations>),

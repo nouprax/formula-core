@@ -10,7 +10,7 @@
 use crate::ast::{
     AdjustedLimits, Array, AtomClass, ColumnAlign, Enclose, EquationKind, Equations, GenFrac,
     Interline, LapSide, Length, LengthUnit, Limits, LineStyle, Node, Notation, Operator,
-    PairSpacing, Position, SideSet, Strike, Style, TagForm, TagSpec,
+    PairSpacing, Position, SideSet, Strike, Style, TagForm, TagSpec, Text, TextPiece,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -27,7 +27,7 @@ pub fn parse(src: &str) -> Result<Node, Error> {
 
 /// What a formula defines for itself and the formulas after it: as in
 /// MathJax, a definition lasts beyond the formula that makes it.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Definitions {
     /// `\DeclareMathOperator`: each name's text and whether it takes
     /// limits (`\DeclareMathOperator*`).
@@ -43,17 +43,37 @@ pub(crate) struct Definitions {
     /// mathtools' `\DeclarePairedDelimiter` and its X and XPP forms.
     paired: BTreeMap<String, Paired>,
     /// mathtools' tag forms (`\newtagform`), `default` aside.
-    tag_forms: BTreeMap<String, TagForm>,
+    tag_forms: BTreeMap<String, RawTagForm>,
     /// The tag form `\usetagform` chose; `None` is `default`.
     tag_form: Option<String>,
-    /// Whether these are the definitions of math in text, made again from
-    /// those of the formula around it (`\newtagform` there need not check
-    /// its text math again).
-    chained: bool,
-    /// How deep in macros' expansions a formula's math is parsed (text math
-    /// in a formula starts as deep as the parser it is in), to stop a
-    /// recursive macro as MathJax stops its macros.
-    expanding: usize,
+    /// Whether a tag form's text is being parsed: a form used in it (by
+    /// `\eqref`) is not parsed again, which would not end.
+    forming: bool,
+}
+
+/// The definitions in effect where a reference is, for the math in the
+/// tag it shows, parsed there as MathJax's `internalMath` parses it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DefinitionsAt(pub(crate) Rc<Definitions>);
+
+/// A tag form as `\newtagform` defines it: its left and right text as
+/// written, parsed where the form is used, and its format.
+#[derive(Debug, Clone, PartialEq)]
+struct RawTagForm {
+    left: String,
+    right: String,
+    format: String,
+}
+
+impl Default for RawTagForm {
+    /// mathtools' `default` form, amsmath's: `(tag)`.
+    fn default() -> RawTagForm {
+        RawTagForm {
+            left: "(".into(),
+            right: ")".into(),
+            format: String::new(),
+        }
+    }
 }
 
 /// A paired delimiter of mathtools' `\DeclarePairedDelimiterXPP`: its
@@ -72,7 +92,7 @@ struct Paired {
 
 impl Definitions {
     /// The tag form in effect.
-    pub(crate) fn current_tag_form(&self) -> TagForm {
+    fn current_tag_form(&self) -> RawTagForm {
         // `default` may have been renewed.
         let name = self.tag_form.as_deref().unwrap_or("default");
         self.tag_forms.get(name).cloned().unwrap_or_default()
@@ -97,34 +117,37 @@ pub(crate) type Operators = Rc<RefCell<Definitions>>;
 
 /// Parses `src`, using and adding to `operators`.
 pub(crate) fn parse_with(src: &str, operators: &Operators) -> Result<Node, Error> {
-    parse_inner(src, operators, 1.0, 0, true)
+    parse_inner(src, operators, 1.0, 0, 0)
 }
 
-/// Parses math in text, set at `size` (`$...$` in text inside `\large`,
-/// so a relative dimension set in it takes that size), `depth` levels
-/// deep.
-///
-/// The math in its text is not checked to parse: in a formula, it was
-/// checked as the formula parsed (checking each text's math again in
-/// each enclosing one would take time cubic in their nesting); in other
-/// text (a reference's), math nested in text is parsed as it is laid
-/// out, each level deeper, and an error there sets it as text.
-pub(crate) fn parse_at_size(src: &str, size: f32, depth: u32) -> Result<Node, Error> {
-    parse_inner(src, &Operators::default(), size, depth, false)
+/// `text` (a tag's, which `\ref` shows) set at `size`, its math parsed
+/// with `definitions` (those of the formula with the reference, as MathJax
+/// parses a reference's tag where it is); as written if that fails.
+pub(crate) fn text_with(text: &str, definitions: &Definitions, size: f32) -> Text {
+    let operators = Rc::new(RefCell::new(definitions.clone()));
+    top_parser("", &operators, size, 0, 0)
+        .text_math(text.to_string(), None)
+        .map_or_else(|_| Text::plain(text), |t| *t)
 }
 
-/// Parses `src` at `size`, `depth` levels deep (inside text in a formula),
-/// checking the math in its text if `check_text`.
+/// Parses `src` at `size`, `depth` atoms deep (inside text in a formula)
+/// and `expansion_depth` deep in macros' expansions.
 fn parse_inner(
     src: &str,
     operators: &Operators,
     size: f32,
     depth: u32,
-    check_text: bool,
+    expansion_depth: usize,
 ) -> Result<Node, Error> {
-    let mut p = top_parser(src, operators, size, depth, check_text);
-    // Offsets in the source as given, not in its expansions.
+    let mut p = top_parser(src, operators, size, depth, expansion_depth);
     let items = p.parse_row(End::Input);
+    end_formula(&mut p, items)
+}
+
+/// The formula `p` parsed as `items` (kept out of [`parse_inner`], whose
+/// frame is on the stack while it parses).
+fn end_formula(p: &mut Parser, items: Result<Vec<Node>, Error>) -> Result<Node, Error> {
+    // Offsets in the source as given, not in its expansions.
     let tag = std::mem::take(&mut p.tag);
     // Only a display with a tag is numbered in a form.
     let tag_form = if tag == TagSpec::default() {
@@ -143,23 +166,28 @@ fn parse_inner(
 /// The tag form in effect after the formulas parsed with `operators`, its
 /// text math with the definitions made so far.
 pub(crate) fn tag_form_in_effect(operators: &Operators) -> TagForm {
-    top_parser("", operators, 1.0, 0, true).tag_form()
+    top_parser("", operators, 1.0, 0, 0).tag_form()
 }
 
-/// A parser of the formula `src` at `size`, `depth` levels deep, checking
-/// the math in its text if `check_text`.
-fn top_parser(src: &str, operators: &Operators, size: f32, depth: u32, check_text: bool) -> Parser {
+/// A parser of the formula `src` at `size`, `depth` atoms deep and
+/// `expansion_depth` deep in macros' expansions.
+fn top_parser(
+    src: &str,
+    operators: &Operators,
+    size: f32,
+    depth: u32,
+    expansion_depth: usize,
+) -> Parser {
     Parser {
         src: src.into(),
         pos: 0,
         edits: Vec::new(),
         macros: 0,
-        expansion_depth: operators.borrow().expanding,
+        expansion_depth,
         expanded: None,
         in_expansion: 0,
         nest: 0,
         depth,
-        check_text,
         tag: TagSpec::default(),
         untaggable: None,
         equations_at: None,
@@ -270,9 +298,6 @@ struct Parser {
     /// How many levels deep the parser is, in this formula and in the ones
     /// whose text holds it (a bound on its recursion: [`MAX_DEPTH`]).
     depth: u32,
-    /// Whether to check that the math in text parses (see
-    /// [`parse_at_size`]).
-    check_text: bool,
     /// `\tag`, `\notag` and `\label` of the current equation.
     tag: TagSpec,
     /// The innermost environment that cannot take tags (`aligned`, ...).
@@ -546,10 +571,10 @@ impl Parser {
             }
             let arg_at = self.pos;
             let text = self.parse_text_arg()?;
-            let text = self.text_math(text, Some(arg_at))?;
+            let text = self.tag_text(text, Some(arg_at))?;
             // It clears an earlier \notag; a later one still removes it, as in
             // MathJax (its `getTag` gives no tag while `noTag` is set).
-            self.tag.tag = Some((text, star));
+            self.tag.tag = Some((*text, star));
             self.tag.no_tag = false;
         } else if self.eat_command("notag") || self.eat_command("nonumber") {
             // In a nested environment (`aligned`) it marks that environment's
@@ -975,110 +1000,59 @@ impl Parser {
         })
     }
 
-    /// Prepares text-mode material for [`Node::Text`]: the operators
-    /// declared so far are expanded in its `$...$` math, as MathJax expands
-    /// their macros when it parses the text, and the math is checked;
-    /// errors are reported at `at` if given.
-    fn text_math(&self, text: String, at: Option<usize>) -> Result<String, Error> {
-        let definitions = self.definitions_source();
-        let mut out = String::with_capacity(text.len());
-        let mut copied = 0;
+    /// A tag's text, its math parsed in a group of its own (with a copy of
+    /// the definitions), as TeX sets a tag in a box: what it defines is its
+    /// own, and a reference showing it defines it again.
+    fn tag_text(&self, text: String, at: Option<usize>) -> Result<Box<Text>, Error> {
+        let mut group = self.sub_parser("");
+        // At the size it is set at, apart from the formula's.
+        group.size = 1.0;
+        group.operators = Rc::new(RefCell::new(self.operators.borrow().clone()));
+        group.text_math(text, at)
+    }
+
+    /// A paragraph's text (`\parbox`, a `p` column), its lines as the
+    /// author ended them, each with its math parsed ([`Parser::text_math`]).
+    fn paragraph_text(&self, text: &str, at: Option<usize>) -> Result<Box<[Text]>, Error> {
+        // A loop, not iterator adapters, whose frames would be on the stack
+        // while each line's math is parsed.
+        let mut lines = Vec::new();
+        for line in crate::paragraph::forced_lines(text) {
+            lines.push(*self.text_math(line.to_string(), at)?);
+        }
+        Ok(lines.into_boxed_slice())
+    }
+
+    /// Text-mode material (for [`Node::Text`] and friends): its `$...$`
+    /// math parsed here, with the definitions in effect, which it shares
+    /// (what it defines lasts), as MathJax's `internalMath` parses it; a
+    /// level deeper, in nesting and in macros' expansions. Errors are
+    /// reported at `at` if given.
+    fn text_math(&self, text: String, at: Option<usize>) -> Result<Box<Text>, Error> {
+        let mut parts = Vec::new();
         for part in text_parts(&text) {
-            let TextPart::Math(math) = part else { continue };
-            // `math` is a slice of `text`.
-            let start = math.as_ptr() as usize - text.as_ptr() as usize;
-            out.push_str(&text[copied..start]);
-            let expanded = self.expand_text_math(&definitions, math);
-            // A level below the text, which is one below this atom: math
-            // nested in text counts toward MAX_DEPTH. And a level deeper in
-            // expansions when the math it is in expanded a macro: one that
-            // uses itself through text stops.
-            if self.check_text {
-                let inner = Operators::default();
-                {
-                    let mut defs = inner.borrow_mut();
-                    defs.expanding = self.inner_depth();
-                    defs.chained = true;
-                }
-                parse_inner(&expanded, &inner, 1.0, self.depth + 1, true).map_err(|e| {
-                    match (e, at) {
+            match part {
+                TextPart::Text(t) => parts.push(TextPiece::Plain(t)),
+                TextPart::Math(math) => {
+                    let node = parse_inner(
+                        math,
+                        &self.operators,
+                        self.size,
+                        self.depth + 1,
+                        self.inner_depth(),
+                    )
+                    .map_err(|e| match (e, at) {
                         (Error::Parse { message, .. }, Some(at)) => Error::parse(message, at),
                         (other, _) => other,
-                    }
-                })?;
+                    })?;
+                    parts.push(TextPiece::Math(node));
+                }
             }
-            out.push_str(&expanded);
-            copied = start + math.len();
         }
-        out.push_str(&text[copied..]);
-        Ok(out)
-    }
-
-    /// The definitions made so far (column types, colors and arrows), as
-    /// source to declare them again in a piece of math in text, which is
-    /// parsed on its own.
-    #[inline(never)]
-    fn definitions_source(&self) -> String {
-        let operators = self.operators.borrow();
-        let columns: String = operators
-            .columns
-            .iter()
-            .map(|(c, (n, spec))| format!(r"\newcolumntype{{{c}}}[{n}]{{{spec}}}"))
-            .collect();
-        let definitions: String = operators
-            .colors
-            .iter()
-            .map(|(name, c)| format!(r"\definecolor{{{name}}}{{named}}{{{}}}", c.to_hex()))
-            // And the paired delimiters.
-            .chain(operators.paired.iter().map(|(name, p)| {
-                format!(
-                    r"\DeclarePairedDelimiterXPP{{\{name}}}[{}]{{{}}}{{{}}}{{{}}}{{{}}}{{{}}}",
-                    p.args, p.pre, p.open, p.close, p.post, p.body
-                )
-            }))
-            // And the tag forms, and the one in effect.
-            .chain(operators.tag_forms.iter().map(|(name, f)| {
-                // `default` exists already: it can only be renewed.
-                let command = if name == "default" {
-                    "renewtagform"
-                } else {
-                    "newtagform"
-                };
-                format!(
-                    r"\{command}{{{name}}}[{}]{{{}}}{{{}}}",
-                    f.format, f.left, f.right
-                )
-            }))
-            .chain(
-                operators
-                    .tag_form
-                    .iter()
-                    .map(|name| format!(r"\usetagform{{{name}}}")),
-            )
-            // And the arrows.
-            .chain(operators.arrows.iter().map(|(name, (ch, before, after))| {
-                format!(
-                    r"\Newextarrow{{\{name}}}{{{before},{after}}}{{{}}}",
-                    *ch as u32
-                )
-            }))
-            .chain(std::iter::once(columns))
-            .collect();
-        // With the operators they use (in column types, paired delimiters
-        // and tag forms) expanded, as in the math itself: operators are not
-        // declared again.
-        expand_operators(&definitions, &operators.operators)
-    }
-
-    /// `math` from text, after the `definitions`, with the operators
-    /// declared so far expanded.
-    #[inline(never)]
-    fn expand_text_math(&self, definitions: &str, math: &str) -> String {
-        let operators = self.operators.borrow();
-        format!(
-            "{definitions}{}",
-            expand_operators(math, &operators.operators)
-        )
+        Ok(Box::new(Text {
+            source: text,
+            parts,
+        }))
     }
 
     /// colortbl's `\cellcolor`, `\rowcolor` and `\columncolor` (MathJax's
@@ -1384,21 +1358,37 @@ impl Parser {
         }
     }
 
-    /// The tag form in effect, the math in its text with the definitions
-    /// made so far (as a tag's text has them); as written if it fails, and
-    /// in text math, which that math is itself parsed as.
+    /// The tag form in effect, the math in its text parsed with the
+    /// definitions made so far, in a group of its own (as TeX sets a tag in
+    /// a box); as written if that fails, and in the form's own math (a
+    /// form used there by `\eqref`).
     fn tag_form(&self) -> TagForm {
+        self.tag_form_sized(1.0)
+    }
+
+    /// [`Parser::tag_form`] at `size`: a tag's (normal size) or, for
+    /// `\eqref`, the size where it is.
+    fn tag_form_sized(&self, size: f32) -> TagForm {
         let form = self.operators.borrow().current_tag_form();
-        if self.operators.borrow().chained {
-            return form;
-        }
-        let prepare = |text: &String| {
-            self.text_math(text.clone(), None)
-                .unwrap_or_else(|_| text.clone())
+        let forming = std::mem::replace(&mut self.operators.borrow_mut().forming, true);
+        // Each use is set in a group, as TeX sets a tag in a box: what its
+        // math defines is its own, and defined again at the next use.
+        let mut group = self.sub_parser("");
+        group.size = size;
+        group.operators = Rc::new(RefCell::new(self.operators.borrow().clone()));
+        let parse = |text: &str| {
+            if forming {
+                return Text::plain(text);
+            }
+            group
+                .text_math(text.to_string(), None)
+                .map_or_else(|_| Text::plain(text), |t| *t)
         };
+        let (left, right) = (parse(&form.left), parse(&form.right));
+        self.operators.borrow_mut().forming = forming;
         TagForm {
-            left: prepare(&form.left),
-            right: prepare(&form.right),
+            left,
+            right,
             format: form.format,
         }
     }
@@ -1489,12 +1479,13 @@ impl Parser {
         let format = self.optional_arg()?.map(|(f, _)| f).unwrap_or_default();
         let left = self.parse_raw_arg()?;
         let right = self.parse_raw_arg()?;
-        // Their math is checked here, and set with the definitions in
-        // effect where the form is used, as the tag's (\tag's) is.
-        if !self.operators.borrow().chained {
-            self.text_math(left.clone(), Some(at))?;
-            self.text_math(right.clone(), Some(at))?;
-        }
+        // Their math is parsed where the form is used, with the definitions
+        // there, as MathJax parses it; it is checked here, with a copy of
+        // the definitions, so that what it defines is defined only there.
+        let mut check = self.sub_parser("");
+        check.operators = Rc::new(RefCell::new(self.operators.borrow().clone()));
+        check.text_math(left.clone(), Some(at))?;
+        check.text_math(right.clone(), Some(at))?;
         let mut defs = self.operators.borrow_mut();
         let exists = name == "default" || defs.tag_forms.contains_key(&name);
         if command == "newtagform" && exists {
@@ -1505,7 +1496,7 @@ impl Parser {
         }
         defs.tag_forms.insert(
             name,
-            TagForm {
+            RawTagForm {
                 left,
                 right,
                 format: format.trim().to_string(),
@@ -2527,7 +2518,7 @@ impl Parser {
                 // height and inner position).
                 let (position, width) = p.parbox_options()?;
                 let text = p.parse_raw_arg()?;
-                let text = p.text_math(text, None)?;
+                let text = p.paragraph_text(&text, None)?;
                 Ok(Node::ParBox {
                     text,
                     width,
@@ -3203,8 +3194,13 @@ impl Parser {
             },
             "ref" | "eqref" => |p, name, _| {
                 let label = p.parse_text_arg()?;
-                let eq = (name == "eqref").then(|| Box::new(p.tag_form()));
-                Ok(Node::Ref { label, eq })
+                let eq = (name == "eqref").then(|| Box::new(p.tag_form_sized(p.size)));
+                let definitions = DefinitionsAt(Rc::new(p.operators.borrow().clone()));
+                Ok(Node::Ref {
+                    label,
+                    eq,
+                    definitions,
+                })
             },
             "operatorname" => |p, _, _| {
                 let limits = if p.peek() == Some('*') {
@@ -4041,7 +4037,26 @@ impl Parser {
                 paragraph,
             } => self.parse_text_cell(end, pre, post, *paragraph),
             CellMode::Wrapped { pre, post } => self.parse_wrapped_cell(end, pre, post),
+            CellMode::Raw => self.parse_raw_cell(end),
         }
+    }
+
+    /// Parses a cell read as it is written, up to `end`: a tag's math.
+    #[inline(never)]
+    fn parse_raw_cell(&mut self, end: End) -> Result<Node, Error> {
+        let at = self.pos;
+        let (raw, _) = self.raw_cell(end)?;
+        let raw = raw.trim();
+        Ok(Node::Row(if raw.is_empty() {
+            Vec::new()
+        } else {
+            // Parsed here, as a tag's text, with the definitions in effect
+            // here.
+            vec![Node::Text {
+                text: self.tag_text(format!("${raw}$"), Some(at))?,
+                variant: None,
+            }]
+        }))
     }
 
     /// Parses a cell with source around it (`>{...}`, `<{...}`), up to `end`.
@@ -4273,16 +4288,16 @@ impl Parser {
         let (raw, at) = self.raw_cell(end)?;
         let source = join_source(&join_source(pre, &raw), post);
         let source = self.table_colors_in_text(&source, at)?;
-        let text = self.text_math(source, Some(at))?;
         if let Some((width, position)) = paragraph {
             return Ok(Node::Row(vec![Node::ParBox {
-                text,
+                text: self.paragraph_text(&source, Some(at))?,
                 width,
                 position,
                 strut: (0.0, 0.0),
             }]));
         }
-        Ok(Node::Row(if text.is_empty() {
+        let text = self.text_math(source, Some(at))?;
+        Ok(Node::Row(if text.source.is_empty() {
             Vec::new()
         } else {
             vec![Node::Text {
@@ -4331,7 +4346,10 @@ impl Parser {
     ) -> Result<(Vec<CellMode>, bool), Error> {
         if matches!(name, "eqalignno" | "leqalignno") {
             self.begin_display(&format!(r"\{name}"), start, in_untaggable)?;
-            return Ok((text_column(2), false));
+            // The number column's source, set as math with the row's tag.
+            let mut modes = vec![CellMode::Math; 2];
+            modes.push(CellMode::Raw);
+            return Ok((modes, false));
         }
         self.untaggable = Some(format!(r"\{name}"));
         let modes = if name == "cases" {
@@ -4430,26 +4448,20 @@ impl Parser {
                 check_columns(&rows, 3, name, start)?;
                 let mut tags = Vec::with_capacity(rows.cells.len());
                 for row in &mut rows.cells {
-                    let text = match row.len() {
-                        3 => row.pop().map(|t| cell_text(&t).to_string()),
+                    // The tag column is math, parsed where it is: shown as
+                    // given.
+                    let tag = match row.len() {
+                        3 => match row.pop() {
+                            Some(Node::Row(mut items)) => match items.pop() {
+                                Some(Node::Text { text, .. }) => Some((*text, true)),
+                                _ => None,
+                            },
+                            _ => None,
+                        },
                         _ => None,
                     };
-                    let text = text.filter(|t| !t.is_empty());
-                    if let Some(text) = &text {
-                        parse_inner(
-                            text,
-                            &Operators::default(),
-                            1.0,
-                            self.depth,
-                            self.check_text,
-                        )
-                        .map_err(|e| match e {
-                            Error::Parse { message, .. } => Error::parse(message, start),
-                            other => other,
-                        })?;
-                    }
                     tags.push(TagSpec {
-                        tag: text.map(|t| (format!("${t}$"), true)),
+                        tag,
                         ..TagSpec::default()
                     });
                 }
@@ -4679,7 +4691,6 @@ impl Parser {
             in_expansion: 0,
             nest: self.nest + 1,
             depth: self.depth,
-            check_text: self.check_text,
             tag: TagSpec::default(),
             untaggable: Some("argument".into()),
             equations_at: None,
@@ -4726,7 +4737,6 @@ impl Parser {
             in_expansion: 0,
             nest: self.nest,
             depth: self.depth,
-            check_text: self.check_text,
             tag: std::mem::take(&mut self.tag),
             untaggable: self.untaggable.clone(),
             equations_at: None,
@@ -5644,6 +5654,9 @@ enum CellMode {
     Math,
     /// Math with source around it (`>{...}`, `<{...}`), parsed again.
     Wrapped { pre: String, post: String },
+    /// Its source, parsed as a tag's text (`\eqalignno`'s numbers, set as
+    /// math in the row's tag).
+    Raw,
     /// Text, with source around it, set as a paragraph of the given width
     /// and position if any.
     Text {
@@ -6834,17 +6847,6 @@ fn check_pairs(rows: &Rows, n: usize, name: &str, at: usize) -> Result<(), Error
     check_columns(rows, 2 * n, name, at)
 }
 
-/// The text of a cell read in text mode ([`Parser::parse_text_cell`]).
-fn cell_text(cell: &Node) -> &str {
-    match cell {
-        Node::Row(items) => match items.as_slice() {
-            [Node::Text { text, .. }] => text,
-            _ => "",
-        },
-        _ => "",
-    }
-}
-
 fn outside_tag(at: usize) -> Error {
     Error::parse(
         r"\tag, \notag and \label must be inside the environment",
@@ -7096,43 +7098,6 @@ fn text_command(name: &str) -> Option<Option<Variant>> {
         "texttt" => Some(Monospace),
         _ => return None,
     })
-}
-
-/// `math` with each operator in `operators` replaced by its definition,
-/// `\operatorname{...}` or `\operatorname*{...}`.
-fn expand_operators(math: &str, operators: &BTreeMap<String, (String, bool)>) -> String {
-    if operators.is_empty() {
-        return math.to_string();
-    }
-    let mut out = String::with_capacity(math.len());
-    let mut rest = math;
-    while let Some(i) = rest.find('\\') {
-        out.push_str(&rest[..i]);
-        let after = &rest[i + 1..];
-        let len = after
-            .find(|c: char| !c.is_ascii_alphabetic())
-            .unwrap_or(after.len());
-        // A control word, or a control symbol (one character).
-        let len = if len > 0 {
-            len
-        } else {
-            after.chars().next().map_or(0, char::len_utf8)
-        };
-        let name = &after[..len];
-        match operators.get(name) {
-            Some((text, limits)) => {
-                let star = if *limits { "*" } else { "" };
-                out.push_str(&format!(r"\operatorname{star}{{{text}}}"));
-            }
-            None => {
-                out.push('\\');
-                out.push_str(name);
-            }
-        }
-        rest = &after[len..];
-    }
-    out.push_str(rest);
-    out
 }
 
 /// `\tiny` ... `\HUGE` at the start of `rest`, and the size it sets. The
@@ -7975,7 +7940,7 @@ mod tests {
 
     fn spec(tag: Option<(&str, bool)>, no_tag: bool, label: Option<&str>) -> TagSpec {
         TagSpec {
-            tag: tag.map(|(t, star)| (t.to_string(), star)),
+            tag: tag.map(|(t, star)| (Text::plain(t), star)),
             no_tag,
             label: label.map(str::to_string),
         }
@@ -8045,11 +8010,13 @@ mod tests {
             [
                 Node::Ref {
                     label: "a".into(),
-                    eq: None
+                    eq: None,
+                    definitions: Default::default(),
                 },
                 Node::Ref {
                     label: "b".into(),
-                    eq: Some(Box::default())
+                    eq: Some(Box::default()),
+                    definitions: Default::default(),
                 }
             ]
         );
@@ -8145,17 +8112,28 @@ mod tests {
             row(r"\text{ if $x$ }\textbf{b}"),
             [
                 Node::Text {
-                    text: " if $x$ ".into(),
+                    // Its math parsed with it.
+                    text: Box::new(Text {
+                        source: " if $x$ ".into(),
+                        parts: vec![
+                            TextPiece::Plain(" if ".into()),
+                            TextPiece::Math(Node::Row(vec![sym('𝑥', AtomClass::Ord)])),
+                            TextPiece::Plain(" ".into()),
+                        ],
+                    }),
                     variant: None
                 },
                 Node::Text {
-                    text: "b".into(),
+                    text: Box::new(Text::plain("b")),
                     variant: Some(Variant::Bold)
                 }
             ]
         );
-        // Math inside text is checked.
+        // Math inside text is parsed with the formula, sharing its
+        // definitions, as MathJax's internalMath: what it defines lasts.
         assert!(parse(r"\text{a $\nope$}").is_err());
+        assert!(parse(r"\text{$\DeclareMathOperator{\opp}{opp}$}\opp x").is_ok());
+        assert!(parse(r"\DeclarePairedDelimiter{\pp}{(}{)}\text{$\pp{x}$}").is_ok());
         // Braces group; escapes are their character; ~ is a space.
         assert_eq!(
             text_parts(r"a{b}\{c\}~\textbf{d}"),
@@ -9010,7 +8988,7 @@ mod tests {
             panic!("{numbered:?}")
         };
         assert_eq!(eq.tags[0].label.as_deref(), Some("foo"));
-        assert_eq!(eq.tags[1].tag, Some(("T".to_string(), false)));
+        assert_eq!(eq.tags[1].tag, Some((Text::plain("T"), false)));
         assert_eq!(
             err(r"\begin{align}\Aboxed{a\label{foo}&=b}\end{align}"),
             r"multiple \label"
@@ -9448,7 +9426,7 @@ mod tests {
         assert!(eq(r"\begin{equation}\abs{x\notag}\end{equation}").no_tag);
         assert_eq!(
             eq(r"\begin{equation}\abs{x\tag{A}}\end{equation}").tag,
-            Some(("A".to_string(), false))
+            Some((Text::plain("A"), false))
         );
         p(r"\DeclarePairedDelimiterX{\front}[1]{(}{)}{\alpha#1}").unwrap();
         same(r"\front{x}", r"\mathopen{(}\alpha x\mathclose{)}");
@@ -9488,9 +9466,10 @@ mod tests {
         ] {
             assert!(parse_with(src, &defs).is_ok(), "{src}");
         }
-        // (Its math with the definitions before it, as a tag's.)
+        // Its math parsed, as written in its source.
         let left = tag_form_in_effect(&defs).left;
-        assert!(left.starts_with('$') && left.ends_with("}x$"), "{left}");
+        assert_eq!(left.source, "$x$");
+        assert!(matches!(&left.parts[..], [TextPiece::Math(_)]), "{left:?}");
         // \prescript: \mathop{}, then the scripts on an \mathopen as tall
         // as the argument, then the argument, in place.
         let items = row(r"x\prescript{14}{2}{C}");

@@ -9,10 +9,10 @@
 //! breaks. LaTeX's \tolerance (200) bounds the first pass; if no set of
 //! lines meets it, any badness is allowed, and overfull lines come last.
 
-use crate::ast::Node;
+use crate::ast::{Node, Text, TextPiece};
 use crate::layout::{Ctx, LBox, Ms};
 use crate::linebreak::{SegmentBox, segment_boxes_with};
-use crate::parser::{FORCE_BREAK, NO_BREAK, NO_BREAK_SPACE, TextPart};
+use crate::parser::{FORCE_BREAK, NO_BREAK, NO_BREAK_SPACE};
 use crate::variants::Variant;
 
 /// LaTeX's \tolerance.
@@ -45,13 +45,13 @@ enum Item {
 /// Breaks `text` (text mode, with `$...$` math) into lines `width` wide.
 pub(crate) fn text_lines(
     ctx: &Ctx,
-    text: &str,
+    text: &[Text],
     variant: Option<Variant>,
     style: Ms,
     width: f32,
 ) -> Vec<LBox> {
     let mut lines = Vec::new();
-    for group in forced_lines(text) {
+    for group in text {
         // A forced break in math (`\break`) ends a justified line; a `\\`
         // ends one filled with \parfillskip, like the end of the paragraph.
         let items = items(ctx, group, variant, style);
@@ -92,7 +92,7 @@ fn set_lines(mut items: Vec<Item>, width: f32, lines: &mut Vec<LBox>) {
 
 /// `text` split at `\\` and `\newline` outside math (in text groups too):
 /// lines that end where the author ended them.
-fn forced_lines(text: &str) -> Vec<&str> {
+pub(crate) fn forced_lines(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let (mut depth, mut start) = (0, 0);
     // The brace depth math began at: a `$` in braces within it does not
@@ -132,15 +132,15 @@ fn forced_lines(text: &str) -> Vec<&str> {
 
 /// The paragraph's items: words, interword glue, and math cut at its
 /// in-line break points.
-fn items(ctx: &Ctx, text: &str, variant: Option<Variant>, style: Ms) -> Vec<Item> {
+fn items(ctx: &Ctx, text: &Text, variant: Option<Variant>, style: Ms) -> Vec<Item> {
     let s = ctx.scale(style);
     let space = ctx.plain_text(" ", None, s).width;
     let mut items = Vec::new();
     // Space before the next box, and whether a line may break there.
     let mut pending_glue: Option<bool> = None;
-    for part in crate::parser::text_parts(text) {
+    for part in &text.parts {
         match part {
-            TextPart::Text(t) => {
+            TextPiece::Plain(t) => {
                 let mut word = String::new();
                 for ch in t.chars() {
                     if ch.is_whitespace() {
@@ -161,7 +161,9 @@ fn items(ctx: &Ctx, text: &str, variant: Option<Variant>, style: Ms) -> Vec<Item
                     push_box(&mut items, b, &mut pending_glue, space);
                 }
             }
-            TextPart::Math(m) => math_items(ctx, m, style, space, &mut items, &mut pending_glue),
+            TextPiece::Math(node) => {
+                math_items(ctx, node, style, space, &mut items, &mut pending_glue);
+            }
         }
     }
     items
@@ -188,26 +190,19 @@ fn push_box(items: &mut Vec<Item>, b: LBox, pending: &mut Option<bool>, space: f
     items.push(Item::Box(b));
 }
 
-/// Adds the items of the math `m` in a paragraph in `style` (its spaces
+/// Adds the items of the math `node` in a paragraph in `style` (its spaces
 /// `space` wide) to `items`, after the glue `pending_glue`: the math cut at
-/// its in-line break points, as text if it does not parse.
+/// its in-line break points.
 fn math_items(
     ctx: &Ctx,
-    m: &str,
+    node: &Node,
     style: Ms,
     space: f32,
     items: &mut Vec<Item>,
     pending_glue: &mut Option<bool>,
 ) {
-    // Counted while its math is parsed and laid out.
-    let _level = ctx.enter_text();
-    let Ok(node) = ctx.parse_text_math(m, style.size) else {
-        let b = ctx.plain_text(m, None, ctx.scale(style));
-        push_box(items, b, pending_glue, space);
-        return;
-    };
     let math_style = ctx.text_math_style(style);
-    let list = match &node {
+    let list = match node {
         Node::Row(nodes) => nodes.as_slice(),
         other => std::slice::from_ref(other),
     };

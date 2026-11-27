@@ -4,13 +4,12 @@
 use crate::ast::{
     AdjustedLimits, Array, AtomClass, ColumnAlign, Enclose, EquationKind, GenFrac, Interline,
     LapSide, Length, LengthUnit, Limits, LineStyle, Node, Notation, Operator, Position, Strike,
-    Style,
+    Style, Text, TextPiece,
 };
 use std::collections::BTreeMap;
 
 use crate::display::{Color, DisplayList, Glyph, IR_VERSION, Item, Link, Path, Rule};
 use crate::font::{Corner, GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants, MathFont};
-use crate::parser::TextPart;
 use crate::shapes;
 use crate::variants::Variant;
 use std::rc::Rc;
@@ -333,20 +332,6 @@ pub(crate) struct Ctx<'a> {
     /// would be set again and again.
     /// (Keyed by whether a reference's tag is being laid out too.)
     adjusted: std::cell::RefCell<Vec<Adjusted>>,
-    /// How many texts with math are being laid out, one in another: the
-    /// math in each is parsed again that much deeper (see
-    /// [`Ctx::parse_text_math`]).
-    texts: std::cell::Cell<u32>,
-}
-
-/// A text with math being laid out, counted in [`Ctx`]'s `texts` while it
-/// lives.
-pub(crate) struct TextLevel<'c>(&'c std::cell::Cell<u32>);
-
-impl Drop for TextLevel<'_> {
-    fn drop(&mut self) {
-        self.0.set(self.0.get() - 1);
-    }
 }
 
 /// [`Ctx`]'s arrow labels.
@@ -371,7 +356,6 @@ impl<'a> Ctx<'a> {
             missing: Default::default(),
             arrow_labels: Default::default(),
             adjusted: Default::default(),
-            texts: Default::default(),
         }
     }
 
@@ -386,12 +370,17 @@ impl<'a> Ctx<'a> {
     }
 
     /// Text, as in `\text` or a `\tag`: upright glyphs (letters and digits
-    /// in `variant` if given), spaces as the font's space, and `$...$` as
-    /// in-line math.
-    pub(crate) fn text(&self, text: &str, variant: Option<Variant>, style: Ms) -> LBox {
+    /// in `variant` if given), spaces as the font's space, and its in-line
+    /// math.
+    pub(crate) fn text(&self, text: &Text, variant: Option<Variant>, style: Ms) -> LBox {
+        let s = self.scale(style);
+        let math_style = self.text_math_style(style);
         let mut out = LBox::default();
-        for part in crate::parser::text_parts(text) {
-            let b = self.text_part(part, variant, style);
+        for part in &text.parts {
+            let b = match part {
+                TextPiece::Plain(t) => self.plain_text(t, variant, s),
+                TextPiece::Math(node) => self.node(node, math_style),
+            };
             out.ascent = out.ascent.max(b.ascent);
             out.descent = out.descent.max(b.descent);
             let (x, w) = (out.width, b.width);
@@ -399,42 +388,6 @@ impl<'a> Ctx<'a> {
             out.width += w;
         }
         out
-    }
-
-    /// Enters a text with math, until the level returned is dropped.
-    pub(crate) fn enter_text(&self) -> TextLevel<'_> {
-        self.texts.set(self.texts.get() + 1);
-        TextLevel(&self.texts)
-    }
-
-    /// Parses `math` from the text entered last ([`Ctx::enter_text`]), set
-    /// at `size`.
-    ///
-    /// As deep as the texts around it make it at least: in a formula each
-    /// is three levels (its command, the text, the math's row), so math
-    /// that parsed in one parses again; and math nested in other text (a
-    /// reference's, which nothing checked) ends at `MAX_DEPTH` too, not in
-    /// a stack overflow.
-    pub(crate) fn parse_text_math(&self, math: &str, size: f32) -> Result<Node, crate::Error> {
-        // A `\tag`'s text is a level less deep than `\text`'s.
-        let depth = (3 * self.texts.get()).saturating_sub(1);
-        crate::parser::parse_at_size(math, size, depth)
-    }
-
-    /// A part of text in `style`: plain text (in `variant` if given), or
-    /// `$...$` math, as plain text if it does not parse.
-    fn text_part(&self, part: TextPart<'_>, variant: Option<Variant>, style: Ms) -> LBox {
-        let s = self.scale(style);
-        match part {
-            TextPart::Text(t) => self.plain_text(&t, variant, s),
-            TextPart::Math(m) => {
-                let _level = self.enter_text();
-                match self.parse_text_math(m, style.size) {
-                    Ok(node) => self.node(&node, self.text_math_style(style)),
-                    Err(_) => self.plain_text(m, None, s),
-                }
-            }
-        }
     }
 
     /// The style of `$...$` math in text set in `style`: in-line, so text
@@ -477,12 +430,12 @@ impl<'a> Ctx<'a> {
 
     /// `tag` in tag form `form`: its left and right as text, the tag in
     /// the form's font.
-    pub(crate) fn tag_text(&self, form: &crate::ast::TagForm, tag: &str, style: Ms) -> LBox {
+    pub(crate) fn tag_text(&self, form: &crate::ast::TagForm, tag: &Text, style: Ms) -> LBox {
         let mut out = LBox::default();
         for (text, variant) in [
-            (form.left.as_str(), None),
+            (&form.left, None),
             (tag, form.variant()),
-            (form.right.as_str(), None),
+            (&form.right, None),
         ] {
             let b = self.text(text, variant, style);
             out.ascent = out.ascent.max(b.ascent);
@@ -496,7 +449,13 @@ impl<'a> Ctx<'a> {
 
     /// `\ref` / `\eqref`: the label's tag, `???` if unknown, marked as a
     /// link.
-    fn reference(&self, label: &str, eq: Option<&crate::ast::TagForm>, style: Ms) -> LBox {
+    fn reference(
+        &self,
+        label: &str,
+        eq: Option<&crate::ast::TagForm>,
+        definitions: &crate::parser::Definitions,
+        style: Ms,
+    ) -> LBox {
         let known = self
             .labels
             .filter(|_| !self.in_reference.get())
@@ -505,10 +464,13 @@ impl<'a> Ctx<'a> {
             self.missing.borrow_mut().insert(label.to_string());
         }
         let outer = self.in_reference.replace(true);
-        let mut b = match (known, eq) {
-            (Some(tag), Some(form)) => self.tag_text(form, tag, style),
-            (Some(tag), None) => self.text(tag, None, style),
-            (None, _) => self.text("???", None, style),
+        // The tag's text, its math parsed with the definitions in effect
+        // where the reference is, as MathJax parses it there.
+        let tag = known.map(|tag| crate::parser::text_with(tag, definitions, style.size));
+        let mut b = match (tag, eq) {
+            (Some(tag), Some(form)) => self.tag_text(form, &tag, style),
+            (Some(tag), None) => self.text(&tag, None, style),
+            (None, _) => self.text(&Text::plain("???"), None, style),
         };
         self.in_reference.set(outer);
         // Only the outermost reference is a link.
@@ -606,7 +568,7 @@ impl<'a> Ctx<'a> {
     /// `\parbox[position]{width}{text}`, at least `strut` tall and deep.
     fn par_box(
         &self,
-        text: &str,
+        text: &[Text],
         width: Length,
         position: Position,
         strut: (f32, f32),
@@ -3434,7 +3396,11 @@ fn layout_of<'a>(node: &Node) -> Layout<'a> {
             Node::Symbol { ch, .. } => c.symbol(*ch, style),
             Node::Text { text, variant } => c.text(text, *variant, style),
             Node::Atom { body, .. } => c.node(body, style),
-            Node::Ref { label, eq } => c.reference(label, eq.as_deref(), style),
+            Node::Ref {
+                label,
+                eq,
+                definitions,
+            } => c.reference(label, eq.as_deref(), &definitions.0, style),
             Node::Equations(eq) => c.inline_equations(eq, style),
             // Handled by `row`; on its own it is empty.
             // Only a broken display uses its alignment (`linebreak.rs`).

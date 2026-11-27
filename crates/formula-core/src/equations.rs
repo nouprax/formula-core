@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::RenderOptions;
 use crate::ast::{
-    Array, ColumnAlign, EquationKind, Equations, Node, PairSpacing, Style, TagForm, TagSpec,
+    Array, ColumnAlign, EquationKind, Equations, Node, PairSpacing, Style, TagForm, TagSpec, Text,
 };
 use crate::display::{DisplayList, IR_VERSION, Tag};
 use crate::font::MathFont;
@@ -57,9 +57,10 @@ const MULTLINE_GAP: f32 = 1.0;
 struct Assigned {
     /// What is shown, e.g. `(3)`.
     text: String,
-    /// The tag form it is shown in, and the tag inside it (none for
-    /// `\tag*`, shown as given).
-    form: Option<(TagForm, String)>,
+    /// The tag form it is shown in (none for `\tag*`, shown as given).
+    form: Option<TagForm>,
+    /// The tag: its number, or the text of its `\tag`.
+    tag: Text,
     /// What `\ref` shows, e.g. `3`.
     reference: String,
     number: Option<u32>,
@@ -81,24 +82,27 @@ fn assign(eq: &Equations, mode: TagMode, counter: &mut u32) -> Vec<Option<Assign
             if spec.no_tag {
                 return None;
             }
-            let (text, reference, number) = match &spec.tag {
-                Some((tag, true)) => (tag.clone(), tag.clone(), None),
-                Some((tag, false)) => (form.apply(tag), tag.clone(), None),
+            let (text, tag, number) = match &spec.tag {
+                Some((tag, true)) => (tag.source.clone(), tag.clone(), None),
+                Some((tag, false)) => (form.apply(&tag.source), tag.clone(), None),
                 None if auto => {
                     *counter += 1;
                     let n = *counter;
-                    (form.apply(&n.to_string()), n.to_string(), Some(n))
+                    let tag = Text::plain(&n.to_string());
+                    (form.apply(&tag.source), tag, Some(n))
                 }
                 // As in LaTeX, a label without a tag defines nothing.
                 None => return None,
             };
             let form = match &spec.tag {
                 Some((_, true)) => None,
-                _ => Some((form, reference.clone())),
+                _ => Some(form),
             };
+            let reference = tag.source.clone();
             Some(Assigned {
                 text,
                 form,
+                tag,
                 reference,
                 number,
                 label: spec.label.clone(),
@@ -163,8 +167,8 @@ pub(crate) fn display(
             t.as_ref().map(|t| {
                 let style = Ms::new(Style::Text);
                 let tag = match &t.form {
-                    Some((form, tag)) => ctx.tag_text(form, tag, style),
-                    None => ctx.text(&t.text, None, style),
+                    Some(form) => ctx.tag_text(form, &t.tag, style),
+                    None => ctx.text(&t.tag, None, style),
                 };
                 (finish(tag), t)
             })
