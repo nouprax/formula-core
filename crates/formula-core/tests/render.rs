@@ -2615,3 +2615,49 @@ fn centernot_and_braket() {
     // \bra is an Inner atom, as \mathinner makes it.
     assert_eq!(at(r"x\bra{a}").width, at(r"x\mathinner{\langle{a}|}").width);
 }
+
+#[test]
+fn mathtools_commands() {
+    // mathtools' arrows, laps, \cramped, colons, brackets, \splitfrac,
+    // \bigtimes and \nuparrow, as mathtools.dtx defines them.
+    check(
+        "mathtools_commands",
+        r"A \xleftrightarrow{f} B \xLeftarrow[u]{o} C \xhookrightarrow{h} D
+        \xrightleftharpoons[b]{a} E \xlongrightarrow{} F \xLongleftarrow{a} G \\
+        \sum_{\mathclap{1\le i\le j\le n}} X_{ij} \quad x\mathllap{/}
+        \quad \cramped{x^2} \ne x^2 \quad a \coloneqq b \Coloneqq c \eqqcolon d
+        \dblcolon e \colonapprox f \\
+        \overbracket{a+b}^{3} \quad \underbracket[1pt][.5em]{x+y}_{2} \quad
+        \splitfrac{a+b+c+d}{+e+f+g} \quad \bigtimes_{i=1}^n A_i \quad
+        a \nuparrow b \ndownarrow c \quad \left\lparen \xmathstrut{.5} x \right\rparen",
+        Style::Display,
+    );
+    let font = bundled_font();
+    let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
+    // A lap adds no width.
+    assert_eq!(at(r"a\mathclap{xyz}b").width, at(r"a{}b").width);
+    // \cramped raises a superscript less (TeX's sup3).
+    let raise = |src: &str| {
+        at(src)
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) if g.codepoint == '2' => Some(g.y),
+                _ => None,
+            })
+            .next()
+            .unwrap()
+    };
+    assert!(raise(r"\cramped{x^2}") > raise(r"x^2"));
+    // \mathmakebox[2em][r]{x}: x at the right of 2em.
+    assert!((at(r"\mathmakebox[2em]{x}").width - 2.0).abs() < 1e-5);
+    // The bracket: a line and two ends, as rules.
+    let rules = |src: &str| {
+        at(src)
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Rule(_)))
+            .count()
+    };
+    assert_eq!(rules(r"\overbracket{ab}"), 3);
+}
