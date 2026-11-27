@@ -409,7 +409,9 @@ impl<'a> Ctx<'a> {
                     self.scripts(base, sup.as_deref(), sub.as_deref(), style)
                 }
             }
-            Node::Frac { num, den } => self.frac(num, den, style, None, true, ColumnAlign::Center),
+            Node::Frac { num, den } => {
+                self.frac(num, den, style, style, None, true, ColumnAlign::Center)
+            }
             Node::GenFrac(g) => self.genfrac(g, style),
             Node::Sqrt(body) => self.sqrt(body, None, style),
             Node::Root { degree, radicand } => self.sqrt(radicand, Some(degree), style),
@@ -839,11 +841,14 @@ impl<'a> Ctx<'a> {
     /// A fraction (rule 15). `thickness` overrides the rule thickness (em);
     /// zero gives a stack without a rule (`\binom`). `pad` adds TeX's
     /// `\nulldelimiterspace` on each side, used when there are no delimiters.
+    /// A fraction in `style`; its numerator starts at `outer`'s size.
+    #[allow(clippy::too_many_arguments)]
     fn frac(
         &self,
         num: &Node,
         den: &Node,
         style: Ms,
+        outer: Ms,
         thickness: Option<f32>,
         pad: bool,
         num_align: ColumnAlign,
@@ -851,7 +856,13 @@ impl<'a> Ctx<'a> {
         let c = self.c;
         let s = self.scale(style);
         let display = style.is_display();
-        let n = self.node(num, style.num());
+        let n = self.node(
+            num,
+            Ms {
+                size: outer.size,
+                ..style.num()
+            },
+        );
         let d = self.node(den, style.den());
         let pad = if pad { 0.12 * s } else { 0.0 };
         let inner = n.width.max(d.width);
@@ -969,8 +980,21 @@ impl<'a> Ctx<'a> {
     /// delimiters of TeX's `\delim1` / `\delim2` size (rule 15e).
     fn genfrac(&self, g: &GenFrac, style: Ms) -> LBox {
         let style = g.style.map_or(style, |level| style.with_level(level));
+        let outer = style;
+        let style = Ms {
+            size: g.size.unwrap_or(style.size),
+            ..style
+        };
         let delimited = g.open.is_some() || g.close.is_some();
-        let core = self.frac(&g.num, &g.den, style, g.thickness, !delimited, g.num_align);
+        let core = self.frac(
+            &g.num,
+            &g.den,
+            style,
+            outer,
+            g.thickness,
+            !delimited,
+            g.num_align,
+        );
         if !delimited {
             return core;
         }

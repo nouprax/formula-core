@@ -241,6 +241,10 @@ pub struct GenFrac {
     pub close: Option<char>,
     /// Where a numerator narrower than the fraction goes (`\cfrac[l]`).
     pub num_align: ColumnAlign,
+    /// The font size of the fraction and its denominator, if a size set in
+    /// the numerator before `\over` reaches past it; the numerator starts
+    /// at the size around the fraction.
+    pub size: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

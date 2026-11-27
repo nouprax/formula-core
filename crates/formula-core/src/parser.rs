@@ -197,13 +197,14 @@ impl<'a> Parser<'a> {
             Some(f) => {
                 let den = items.split_off(f.at);
                 // A size set before `\over` is a font change in TeX: it
-                // covers the denominator and the fraction too. (A style
+                // covers the denominator and the fraction too, while what
+                // came before it in the numerator keeps its size. (A style
                 // switch, a list item, stays in the numerator.)
                 let size = items.iter().rev().find_map(|n| match n {
                     Node::SizeSwitch(size) => Some(*size),
                     _ => None,
                 });
-                let frac = Node::GenFrac(Box::new(GenFrac {
+                vec![Node::GenFrac(Box::new(GenFrac {
                     num: Node::Row(items),
                     den: Node::Row(den),
                     thickness: f.thickness,
@@ -211,11 +212,8 @@ impl<'a> Parser<'a> {
                     open: f.open,
                     close: f.close,
                     num_align: ColumnAlign::Center,
-                }));
-                match size {
-                    Some(size) => vec![Node::SizeSwitch(size), frac],
-                    None => vec![frac],
-                }
+                    size,
+                }))]
             }
             None => items,
         });
@@ -852,6 +850,7 @@ impl<'a> Parser<'a> {
                         open: None,
                         close: None,
                         num_align,
+                        size: None,
                     })),
                     Node::Space(-0.12),
                 ]))
@@ -1097,6 +1096,7 @@ impl<'a> Parser<'a> {
                     open: binom.then_some('('),
                     close: binom.then_some(')'),
                     num_align: ColumnAlign::Center,
+                    size: None,
                 })))
             }
             "genfrac" => self.parse_genfrac(),
@@ -2042,6 +2042,7 @@ impl<'a> Parser<'a> {
             open,
             close,
             num_align: ColumnAlign::Center,
+            size: None,
         })))
     }
 
