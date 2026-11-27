@@ -2,15 +2,25 @@
 //! `MATH` constants. Produces a [`DisplayList`].
 
 use crate::ast::{
-    Array, AtomClass, ColumnAlign, EquationKind, GenFrac, Interline, Length, LengthUnit, Limits,
-    LineStyle, Node, Operator, Position, Style,
+    Array, AtomClass, ColumnAlign, Enclose, EquationKind, GenFrac, Interline, Length, LengthUnit,
+    Limits, LineStyle, Node, Notation, Operator, Position, Strike, Style,
 };
 use std::collections::BTreeMap;
 
-use crate::display::{Color, DisplayList, Glyph, IR_VERSION, Item, Link, Rule};
+use crate::display::{Color, DisplayList, Glyph, IR_VERSION, Item, Link, Path, Rule};
 use crate::font::{Corner, GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants, MathFont};
 use crate::parser::TextPart;
+use crate::shapes;
 use crate::variants::Variant;
+
+/// 1pt in em (of a 10pt font, as TeX's are designed).
+const PT: f32 = 0.1;
+
+/// TeX's `\ifcase` on `\@tempcnta` computed by integer division: the case
+/// for `ratio`, the last (`\else`) from 4 on.
+fn case(ratio: f32) -> usize {
+    (ratio.max(0.0).floor() as usize).min(4)
+}
 
 /// A TeX style together with whether it is cramped (TeXbook p. 140).
 /// Cramped styles raise superscripts less; they apply to subscripts,
@@ -205,6 +215,24 @@ impl LBox {
             self.paint(c);
         }
         self
+    }
+
+    /// Draws `commands` (in the box's coordinates) as a filled path.
+    fn push_path(&mut self, commands: Vec<crate::font::PathCmd>) {
+        let path = Path {
+            commands,
+            color: None,
+        };
+        let Some((l, t, r, b)) = path.bounds() else {
+            return;
+        };
+        self.ink = (self.ink.0.min(l), self.ink.1.max(r));
+        self.ink_v = if self.items.is_empty() {
+            (t, b)
+        } else {
+            (self.ink_v.0.min(t), self.ink_v.1.max(b))
+        };
+        self.items.push(Item::Path(path));
     }
 
     /// Moves the box's content up by `r` (down if negative).
@@ -590,6 +618,19 @@ impl<'a> Ctx<'a> {
                 (*background, *rule_color, *rule_style),
                 style,
             ),
+            Node::Cancel {
+                strike,
+                body,
+                to,
+                thickness,
+            } => {
+                let width = thickness.map_or(0.4 * PT, |t| self.length(t, style));
+                match to {
+                    None => self.cancel(*strike, body, width, style),
+                    Some(to) => self.cancel_to(to, body, width, style),
+                }
+            }
+            Node::Enclose(e) => self.enclose(e, style),
             Node::ColorSwitch(_) => LBox::default(),
             Node::Colored { color, body } => {
                 let inner = Ms {
@@ -1141,10 +1182,15 @@ impl<'a> Ctx<'a> {
     }
 
     fn sqrt(&self, body: &Node, degree: Option<&Node>, style: Ms) -> LBox {
-        let c = self.c;
-        let s = self.scale(style);
         // Rule 11: the radicand is set in the cramped style.
         let inner = self.node(body, style.cramp());
+        self.radical(inner, degree, style)
+    }
+
+    /// [`Ctx::sqrt`] around a radicand already laid out.
+    fn radical(&self, inner: LBox, degree: Option<&Node>, style: Ms) -> LBox {
+        let c = self.c;
+        let s = self.scale(style);
         let t = c.radical_rule_thickness * s;
         let gap = if style.is_display() {
             c.radical_display_style_vertical_gap
@@ -1527,6 +1573,415 @@ impl<'a> Ctx<'a> {
             ColumnAlign::Right => slack,
         };
         out.append(inner, r + p + dx, 0.0);
+        out
+    }
+
+    /// `\cancel`, `\bcancel`, `\xcancel` as cancel.sty draws them
+    /// (`\@cancel`, `\@can@slash`): a `\line` of a slope chosen from the
+    /// box's shape, centered on it, as wide as the box plus 2pt if the box
+    /// is wider than tall, as tall as it plus 2pt otherwise (at least
+    /// 8pt). The width and depth stay the box's; the height is the line's
+    /// top (the first row of `\ooalign`).
+    fn cancel(&self, strike: Strike, body: &Node, line_width: f32, style: Ms) -> LBox {
+        let b = self.node(body, style);
+        let (w, h, d) = (b.width, b.ascent, b.descent);
+        let mut dimen = w.max(2.0 * PT);
+        let mut th = (h + d).max(6.0 * PT);
+        let ((x, y), extent) = if th < dimen {
+            // Wide.
+            dimen = dimen.max(8.0 * PT);
+            let n = case(5.0 * th / dimen);
+            dimen += 2.0 * PT;
+            (
+                [(6.0, 1.0), (4.0, 1.0), (2.0, 1.0), (4.0, 3.0), (1.0, 1.0)][n],
+                dimen,
+            )
+        } else {
+            // Tall.
+            th = th.max(8.0 * PT) + 2.0 * PT;
+            let n = case(5.0 * dimen / th);
+            (
+                [(1.0, 6.0), (1.0, 4.0), (1.0, 2.0), (3.0, 4.0), (1.0, 1.0)][n],
+                [0.16, 0.25, 0.5, 0.75, 1.0][n] * th,
+            )
+        };
+        let rise = extent * y / x;
+        let (cx, cy) = (w / 2.0, (h - d) / 2.0);
+        let mut out = LBox {
+            width: w,
+            ascent: cy + rise / 2.0,
+            descent: d,
+            ..LBox::default()
+        };
+        out.append(b, 0.0, 0.0);
+        let (left, right) = (cx - extent / 2.0, cx + extent / 2.0);
+        let (bottom, top) = (cy - rise / 2.0, cy + rise / 2.0);
+        if matches!(strike, Strike::Up | Strike::Cross) {
+            out.push_path(shapes::line((left, bottom), (right, top), line_width));
+        }
+        if matches!(strike, Strike::Down | Strike::Cross) {
+            out.push_path(shapes::line((left, top), (right, bottom), line_width));
+        }
+        out
+    }
+
+    /// `\cancelto{to}{body}` as cancel.sty draws it (`\@cancelto`,
+    /// `\canto@vector`, its default `smaller` and `overlap` options): `to`
+    /// a style smaller than `body` (text in display), at the head of a
+    /// `\vector` of a slope chosen from the body's shape. The vector is a
+    /// text-style formula's `\vcenter`, centered on the body, and `to` its
+    /// superscript; neither adds width, the height covers both.
+    fn cancel_to(&self, to: &Node, body: &Node, line_width: f32, style: Ms) -> LBox {
+        let (to_level, body_level) = match style.level {
+            Style::Display => (Style::Text, Style::Display),
+            Style::Text => (Style::Script, Style::Text),
+            Style::Script => (Style::ScriptScript, Style::Script),
+            Style::ScriptScript => (Style::ScriptScript, Style::ScriptScript),
+        };
+        let b = self.node(body, style.with_level(body_level));
+        let (w, h, d) = (b.width, b.ascent, b.descent);
+        let mut dimen = w.max(2.0 * PT);
+        let mut th = (h + d).max(4.0 * PT);
+        // The label's offsets and the vector's slope, its horizontal
+        // extent, and how far right of the line's start it begins.
+        let (digits, extent, start) = if th < dimen {
+            // Wide.
+            let n = case(5.0 * th / dimen);
+            dimen += [5.0, 5.0, 4.0, 3.0, 2.0][n] * PT;
+            dimen = dimen.max(9.0 * PT) + PT;
+            let digits = [
+                [5, 4, 4, 1],
+                [5, 4, 4, 1],
+                [5, 4, 2, 1],
+                [4, 4, 4, 3],
+                [3, 6, 1, 1],
+            ];
+            (digits[n], dimen, 3.0 * PT)
+        } else {
+            // Tall.
+            th += 3.0 * PT;
+            let n = case(5.0 * dimen / th);
+            th += 3.0 * PT;
+            let digits = [
+                [0, 8, 1, 4],
+                [0, 8, 1, 4],
+                [1, 8, 1, 2],
+                [2, 7, 3, 4],
+                [3, 6, 1, 1],
+            ];
+            (
+                digits[n],
+                [0.25, 0.25, 0.5, 0.75, 1.0][n] * th,
+                [0.8, 0.8, 1.2, 1.5, 2.0][n] * PT,
+            )
+        };
+        let [dx, dy, x, y] = digits.map(|v| v as f32);
+        let slope = y / x;
+        // The \hbox in the \vcenter: a kern, a \vrule as deep as the
+        // line would reach at its left, the \vector.
+        let below = start * slope;
+        let rise = extent * slope;
+        let row_width = start + extent;
+
+        // The label: \kern-1.2pt\kern dx*.5pt, then `to`, in a \vbox of
+        // \boxmaxdepth .5pt, raised dy*.5pt.
+        let half = 0.5 * PT;
+        let label = self.node(to, style.with_level(to_level));
+        let lift = (label.descent - half).max(0.0) + dy * half;
+        let sup_ascent = (label.ascent + lift).max(0.0);
+        let sup_descent = (label.descent - lift).max(0.0);
+
+        // The text-style formula of the first \ooalign row.
+        let text = style.with_level(Style::Text);
+        let s = self.scale(text);
+        let c = self.c;
+        let axis = c.axis_height * s;
+        let vc_ascent = (below + rise) / 2.0 + axis;
+        let shift = (c.superscript_shift_up * s)
+            .max(vc_ascent - c.superscript_baseline_drop_max * s)
+            .max(sup_descent + c.superscript_bottom_min * s);
+        let row_height = vc_ascent.max(shift + sup_ascent);
+
+        // Both rows are raised back so that the body keeps its baseline;
+        // the vector is centered on the body.
+        let raise = (h - d) / 2.0 - axis;
+        let mut out = LBox {
+            width: w,
+            ascent: row_height + raise,
+            descent: d,
+            ..LBox::default()
+        };
+        out.append(b, 0.0, 0.0);
+        let x0 = (w - row_width) / 2.0;
+        let base_y = (h - d) / 2.0 - (below + rise) / 2.0 + below;
+        out.push_path(shapes::vector(
+            (x0 + start, base_y),
+            (x0 + row_width, base_y + rise),
+            line_width,
+            PT,
+        ));
+        let label_x = x0 + row_width - 1.2 * PT + dx * half;
+        let label_y = raise + shift + lift;
+        out.append(label, label_x, -label_y);
+        out
+    }
+
+    /// MathJax's `\enclose` as its SVG output draws menclose: each
+    /// notation widens the box on the sides it needs
+    /// (`getBBoxExtenders`), then draws in the whole box, its strokes made
+    /// outlines. Lengths in em follow the style, as MathJax's do.
+    fn enclose(&self, e: &Enclose, style: Ms) -> LBox {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let s = self.scale(style);
+        let p = e.padding.map_or(0.2 * s, |l| self.length(l, style));
+        let t = e.thickness.map_or(0.067 * s, |l| self.length(l, style));
+        let [ax, ay, adx] = e.arrowhead;
+        // The radical: the body under \sqrt (cramped, as TeX sets a
+        // radicand), the sign's room added. The body is laid out once.
+        let is_radical = e.notations.contains(&Notation::Radical);
+        let child_style = if is_radical { style.cramp() } else { style };
+        let child = self.node(&e.body, child_style);
+        let (cw, ch, cd) = (child.width, child.ascent, child.descent);
+        let (child, radical) = if is_radical {
+            (None, Some(self.radical(child, None, style)))
+        } else {
+            (Some(child), None)
+        };
+        let arrow_head = p.max(t * (ax + adx + 1.0));
+        let arrow_hd = |trbl: [f32; 4]| {
+            let v = (t * ay - (ch + cd) / 2.0).max(0.0);
+            [v, trbl[1], v, trbl[3]]
+        };
+        let arrow_w = |trbl: [f32; 4]| {
+            let v = (t * ay - cw / 2.0).max(0.0);
+            [trbl[0], v, trbl[2], v]
+        };
+        // MathJax's diagonal arrows' room (CommonDiagonalArrow).
+        let diagonal = || {
+            let r = t * (ax + adx.max(1.0));
+            let hd = ch + cd;
+            let len = hd.hypot(cw).max(f32::EPSILON);
+            let x = p.max(r * cw / len);
+            let y = p.max(r * hd / len);
+            let a = (hd + 2.0 * y).atan2(cw + 2.0 * x);
+            let (b, ar) = (ay.atan2(ax + adx), (ax + adx).hypot(ay));
+            let dy = y + if b > a { t * ar * (b - a).sin() } else { 0.0 };
+            let dx = x + if b > FRAC_PI_2 - a {
+                t * ar * (b + a - FRAC_PI_2).sin()
+            } else {
+                0.0
+            };
+            [dy, dx, dy, dx]
+        };
+        let full = [t + p; 4];
+        let mut trbl = [0.0f32; 4];
+        for n in &e.notations {
+            let ext = match n {
+                Notation::Top => [t + p, 0.0, 0.0, 0.0],
+                Notation::Right => [0.0, t + p, 0.0, 0.0],
+                Notation::Bottom => [0.0, 0.0, t + p, 0.0],
+                Notation::Left => [0.0, 0.0, 0.0, t + p],
+                Notation::Actuarial => [t + p, t + p, 0.0, 0.0],
+                Notation::Madruwb => [0.0, t + p, t + p, 0.0],
+                Notation::UpDiagonalStrike
+                | Notation::DownDiagonalStrike
+                | Notation::Box
+                | Notation::RoundedBox
+                | Notation::Circle => full,
+                Notation::HorizontalStrike => [0.0, p, 0.0, p],
+                Notation::VerticalStrike => [p, 0.0, p, 0.0],
+                Notation::PhasorAngle => {
+                    let q = p / 2.0;
+                    [2.0 * q, q, q + t, 3.0 * q + t]
+                }
+                Notation::LongDiv => [p + t, p, p, 2.0 * p + t / 2.0],
+                Notation::Radical => {
+                    let r = radical.as_ref().expect("laid out above");
+                    [r.ascent - ch, 0.0, r.descent - cd, r.width - cw]
+                }
+                Notation::UpArrow => arrow_w([arrow_head, 0.0, p, 0.0]),
+                Notation::DownArrow => arrow_w([p, 0.0, arrow_head, 0.0]),
+                Notation::RightArrow => arrow_hd([0.0, arrow_head, 0.0, p]),
+                Notation::LeftArrow => arrow_hd([0.0, p, 0.0, arrow_head]),
+                Notation::UpDownArrow => arrow_w([arrow_head, 0.0, arrow_head, 0.0]),
+                Notation::LeftRightArrow => arrow_hd([0.0, arrow_head, 0.0, arrow_head]),
+                Notation::UpDiagonalArrow
+                | Notation::NorthEastArrow
+                | Notation::SouthEastArrow
+                | Notation::NorthWestArrow
+                | Notation::SouthWestArrow
+                | Notation::NorthEastSouthWestArrow
+                | Notation::NorthWestSouthEastArrow => diagonal(),
+            };
+            for (a, b) in trbl.iter_mut().zip(ext) {
+                *a = a.max(b);
+            }
+        }
+        let [top, right, bottom, left] = trbl;
+        let (w, h, d) = (left + cw + right, ch + top, cd + bottom);
+        let mut out = LBox {
+            width: w,
+            ascent: h,
+            descent: d,
+            ..LBox::default()
+        };
+        if let Some(r) = radical {
+            let x = left - (r.width - cw);
+            out.append(r, x, 0.0);
+        }
+        if let Some(child) = child {
+            out.append(child, left, 0.0);
+        }
+
+        // Drawing, y up from the baseline. A rule from (x0, y0) to (x1, y1).
+        let rule = |out: &mut LBox, x0: f32, y0: f32, x1: f32, y1: f32| {
+            out.push_path(shapes::polygon(&[(x0, y0), (x1, y0), (x1, y1), (x0, y1)]));
+        };
+        let half = t / 2.0;
+        let m = (h - d) / 2.0;
+        // The body's center, where the strikes and arrows go (MathJax's
+        // getOffset; it moves the arrows there, and its horizontal strike
+        // by the same amount the wrong way, which is taken to be a slip).
+        let (cx, cy) = (w / 2.0 - (right - left) / 2.0, m + (bottom - top) / 2.0);
+        // MathJax's arrow(): a filled outline from -dw to w + dw along y = m,
+        // pointing right (both ways if `double`), turned by `angle`
+        // (clockwise, as MathJax's angles go) about the box's center and
+        // moved by `shift`.
+        let arrow = |out: &mut LBox, len: f32, angle: f32, double: bool, shift: (f32, f32)| {
+            let dw = (len - w) / 2.0;
+            let (x, y, dx) = (t * ax, t * ay, t * adx);
+            let tip = (w + dw, m);
+            let mut points = vec![tip, (tip.0 - x - dx, m + y), (tip.0 - x, m + half)];
+            if double {
+                points.extend([
+                    (x - dw, m + half),
+                    (x - dw + dx, m + y),
+                    (-dw, m),
+                    (x + dx - dw, m - y),
+                    (x - dw, m - half),
+                ]);
+            } else {
+                points.extend([(-dw, m + half), (-dw, m - half)]);
+            }
+            points.extend([(tip.0 - x, m - half), (tip.0 - x - dx, m - y)]);
+            let (sin, cos) = (-angle).sin_cos();
+            let (ox, oy) = (w / 2.0, m);
+            let points: Vec<_> = points
+                .into_iter()
+                .map(|(px, py)| {
+                    let (rx, ry) = (px - ox, py - oy);
+                    (
+                        ox + rx * cos - ry * sin + shift.0,
+                        oy + rx * sin + ry * cos + shift.1,
+                    )
+                })
+                .collect();
+            out.push_path(shapes::polygon(&points));
+        };
+        let (da, dlen) = ((h + d).atan2(w), w.hypot(h + d));
+        for n in &e.notations {
+            match n {
+                Notation::Top => rule(&mut out, 0.0, h - t, w, h),
+                Notation::Right => rule(&mut out, w - t, -d, w, h),
+                Notation::Bottom => rule(&mut out, 0.0, -d, w, t - d),
+                Notation::Left => rule(&mut out, 0.0, -d, t, h),
+                Notation::Actuarial => {
+                    rule(&mut out, 0.0, h - t, w, h);
+                    rule(&mut out, w - t, -d, w, h);
+                }
+                Notation::Madruwb => {
+                    rule(&mut out, 0.0, -d, w, t - d);
+                    rule(&mut out, w - t, -d, w, h);
+                }
+                Notation::Box => {
+                    rule(&mut out, 0.0, h - t, w, h);
+                    rule(&mut out, 0.0, -d, w, t - d);
+                    rule(&mut out, 0.0, -d, t, h);
+                    rule(&mut out, w - t, -d, w, h);
+                }
+                Notation::UpDiagonalStrike => {
+                    out.push_path(shapes::line((half, half - d), (w - half, h - half), t))
+                }
+                Notation::DownDiagonalStrike => {
+                    out.push_path(shapes::line((half, h - half), (w - half, half - d), t))
+                }
+                Notation::HorizontalStrike => rule(&mut out, 0.0, cy - half, w, cy + half),
+                Notation::VerticalStrike => rule(&mut out, cx - half, -d, cx + half, h),
+                Notation::RoundedBox => out.push_path(shapes::rounded_rect_ring(
+                    half,
+                    half - d,
+                    w - half,
+                    h - half,
+                    t + p,
+                    t,
+                )),
+                Notation::Circle => out.push_path(shapes::ellipse_ring(
+                    (w / 2.0, m),
+                    (w - t) / 2.0,
+                    (h + d - t) / 2.0,
+                    t,
+                )),
+                Notation::PhasorAngle => {
+                    let hd = h + d;
+                    let cos = hd.atan2(1.75 * p).cos();
+                    let points = [
+                        (w, half - d),
+                        (half + cos * half, half - d),
+                        (cos * hd + half, hd - d - half),
+                    ];
+                    out.push_path(shapes::stroke(
+                        &[vec![points[0], points[1]], vec![points[1], points[2]]],
+                        t,
+                        shapes::Join::Miter,
+                        true,
+                    ));
+                }
+                Notation::LongDiv => {
+                    // An elliptical arc from the bottom left up to the top,
+                    // bulging right, its radii (p - t/4, (h+d)/2 - 2t)
+                    // scaled up to reach, as SVG scales them; then a line
+                    // along the top.
+                    let ry = (h + d) / 2.0 - half;
+                    let given = ((h + d) / 2.0 - 4.0 * half).abs();
+                    let rx = (p - half / 2.0).abs() * if given > 0.0 { ry / given } else { 0.0 };
+                    let center = (half, (h - d) / 2.0);
+                    const STEPS: usize = 24;
+                    let arc: Vec<_> = (0..=STEPS)
+                        .map(|k| {
+                            let a = -FRAC_PI_2 + PI * k as f32 / STEPS as f32;
+                            (center.0 + rx * a.cos(), center.1 + ry * a.sin())
+                        })
+                        .collect();
+                    let top = (w - half, h - half);
+                    let end = *arc.last().expect("points");
+                    out.push_path(shapes::stroke(
+                        &[arc, vec![end, top]],
+                        t,
+                        shapes::Join::Round,
+                        true,
+                    ));
+                }
+                Notation::Radical => {}
+                Notation::UpArrow => arrow(&mut out, h + d, -FRAC_PI_2, false, (cx - w / 2.0, 0.0)),
+                Notation::DownArrow => {
+                    arrow(&mut out, h + d, FRAC_PI_2, false, (cx - w / 2.0, 0.0))
+                }
+                Notation::RightArrow => arrow(&mut out, w, 0.0, false, (0.0, cy - m)),
+                Notation::LeftArrow => arrow(&mut out, w, PI, false, (0.0, cy - m)),
+                Notation::UpDownArrow => {
+                    arrow(&mut out, h + d, FRAC_PI_2, true, (cx - w / 2.0, 0.0))
+                }
+                Notation::LeftRightArrow => arrow(&mut out, w, 0.0, true, (0.0, cy - m)),
+                Notation::UpDiagonalArrow | Notation::NorthEastArrow => {
+                    arrow(&mut out, dlen, -da, false, (0.0, 0.0))
+                }
+                Notation::SouthEastArrow => arrow(&mut out, dlen, da, false, (0.0, 0.0)),
+                Notation::NorthWestArrow => arrow(&mut out, dlen, da - PI, false, (0.0, 0.0)),
+                Notation::SouthWestArrow => arrow(&mut out, dlen, PI - da, false, (0.0, 0.0)),
+                Notation::NorthEastSouthWestArrow => arrow(&mut out, dlen, -da, true, (0.0, 0.0)),
+                Notation::NorthWestSouthEastArrow => arrow(&mut out, dlen, da, true, (0.0, 0.0)),
+            }
+        }
         out
     }
 
@@ -2899,6 +3354,30 @@ mod tests {
     }
 
     #[test]
+    fn cancel_keeps_the_width_and_depth() {
+        // cancel.sty's \ooalign: the box's width and depth, the line's top
+        // (or the value's) as its height.
+        let font = StubFont::default();
+        let ctx = Ctx::new(&font);
+        let style = Ms::new(Style::Text);
+        let plain = ctx.node(&parse("y").unwrap(), style);
+        for src in [
+            r"\cancel{y}",
+            r"\bcancel{y}",
+            r"\xcancel{y}",
+            r"\cancelto{0}{y}",
+        ] {
+            let b = ctx.node(&parse(src).unwrap(), style);
+            assert_eq!((b.width, b.descent), (plain.width, plain.descent), "{src}");
+            assert!(b.ascent > plain.ascent, "{src}");
+        }
+        // MathJax's \enclose widens the box on each side it draws on.
+        let b = ctx.node(&parse(r"\enclose{left}{y}").unwrap(), style);
+        assert!((b.width - plain.width - 0.267).abs() < 1e-5);
+        assert_eq!((b.ascent, b.descent), (plain.ascent, plain.descent));
+    }
+
+    #[test]
     fn horizontal_assembly_reaches_the_target_width() {
         let font = AssemblyFont(StubFont::default());
         let ctx = Ctx::new(&font);
@@ -2910,7 +3389,7 @@ mod tests {
                 .iter()
                 .map(|i| match i {
                     Item::Glyph(g) => g.x,
-                    Item::Rule(_) => unreachable!(),
+                    Item::Rule(_) | Item::Path(_) => unreachable!(),
                 })
                 .collect();
         assert!(xs.windows(2).all(|w| w[1] > w[0]), "left to right: {xs:?}");
@@ -3051,7 +3530,7 @@ mod tests {
             .iter()
             .map(|i| match i {
                 Item::Glyph(g) => g.y,
-                Item::Rule(_) => unreachable!(),
+                Item::Rule(_) | Item::Path(_) => unreachable!(),
             })
             .collect();
         assert!(ys.windows(2).all(|w| w[1] < w[0]), "stacked bottom to top");

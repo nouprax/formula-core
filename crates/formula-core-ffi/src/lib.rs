@@ -8,7 +8,9 @@ use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char};
 use std::ptr;
 
-use formula_core::{DisplayList, Error, Item, Overflow, RenderOptions, Style, TagMode, TagSide};
+use formula_core::{
+    DisplayList, Error, Item, Overflow, PathCmd, RenderOptions, Style, TagMode, TagSide,
+};
 
 /// Opaque handle to a laid-out formula. Keeps C copies of the strings of
 /// its tags and links, which accessors hand out.
@@ -74,6 +76,35 @@ pub struct FcMetrics {
 pub enum FcItemKind {
     Glyph = 0,
     Rule = 1,
+    /// A filled outline: its bounding box is in `x`, `y`, `width`,
+    /// `height`; its commands come from `fc_display_list_item_path_command`.
+    Path = 2,
+}
+
+/// What a path command does.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FcPathVerb {
+    MoveTo = 0,
+    LineTo = 1,
+    /// A quadratic curve: control point `(x1, y1)`, end `(x, y)`.
+    QuadTo = 2,
+    /// A cubic curve: control points `(x1, y1)`, `(x2, y2)`, end `(x, y)`.
+    CubicTo = 3,
+    Close = 4,
+}
+
+/// One command of a path item, in em like the rest of the list.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FcPathCommand {
+    pub verb: FcPathVerb,
+    pub x1: f32,
+    pub y1: f32,
+    pub x2: f32,
+    pub y2: f32,
+    pub x: f32,
+    pub y: f32,
 }
 
 /// One display-list item. For glyphs, `x`/`y` is the baseline origin and
@@ -542,6 +573,106 @@ pub unsafe extern "C" fn fc_display_list_item(
             width: r.width,
             height: r.height,
         },
+        Item::Path(p) => {
+            let (x0, y0, x1, y1) = p.bounds().unwrap_or_default();
+            FcItem {
+                kind: FcItemKind::Path,
+                font: 0,
+                glyph_id: 0,
+                codepoint: 0,
+                x: x0,
+                y: y0,
+                scale: 0.0,
+                width: x1 - x0,
+                height: y1 - y0,
+            }
+        }
+    };
+    true
+}
+
+/// The number of commands of item `index` if it is a path, else 0.
+///
+/// # Safety
+/// `dl` must be a live display list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_display_list_item_path_count(
+    dl: *const FcDisplayList,
+    index: usize,
+) -> usize {
+    // SAFETY: caller contract.
+    let Some(FcDisplayList { list: dl, .. }) = (unsafe { dl.as_ref() }) else {
+        return 0;
+    };
+    match dl.items.get(index) {
+        Some(Item::Path(p)) => p.commands.len(),
+        _ => 0,
+    }
+}
+
+/// Command `command` of path item `index`; `false` if there is none.
+///
+/// # Safety
+/// `dl` must be a live display list and `out` a valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_display_list_item_path_command(
+    dl: *const FcDisplayList,
+    index: usize,
+    command: usize,
+    out: *mut FcPathCommand,
+) -> bool {
+    // SAFETY: caller contract.
+    let (Some(FcDisplayList { list: dl, .. }), Some(out)) =
+        (unsafe { dl.as_ref() }, unsafe { out.as_mut() })
+    else {
+        return false;
+    };
+    let Some(Item::Path(p)) = dl.items.get(index) else {
+        return false;
+    };
+    let Some(c) = p.commands.get(command) else {
+        return false;
+    };
+    let blank = FcPathCommand {
+        verb: FcPathVerb::Close,
+        x1: 0.0,
+        y1: 0.0,
+        x2: 0.0,
+        y2: 0.0,
+        x: 0.0,
+        y: 0.0,
+    };
+    *out = match *c {
+        PathCmd::MoveTo(x, y) => FcPathCommand {
+            verb: FcPathVerb::MoveTo,
+            x,
+            y,
+            ..blank
+        },
+        PathCmd::LineTo(x, y) => FcPathCommand {
+            verb: FcPathVerb::LineTo,
+            x,
+            y,
+            ..blank
+        },
+        PathCmd::QuadTo(x1, y1, x, y) => FcPathCommand {
+            verb: FcPathVerb::QuadTo,
+            x1,
+            y1,
+            x,
+            y,
+            ..blank
+        },
+        PathCmd::CubicTo(x1, y1, x2, y2, x, y) => FcPathCommand {
+            verb: FcPathVerb::CubicTo,
+            x1,
+            y1,
+            x2,
+            y2,
+            x,
+            y,
+        },
+        PathCmd::Close => blank,
     };
     true
 }
@@ -566,6 +697,7 @@ pub unsafe extern "C" fn fc_display_list_item_color(
     let color = match dl.items.get(index) {
         Some(Item::Glyph(g)) => g.color,
         Some(Item::Rule(r)) => r.color,
+        Some(Item::Path(p)) => p.color,
         None => None,
     };
     let Some(c) = color else { return false };
@@ -843,6 +975,36 @@ mod tests {
                 }
             );
             assert!(!fc_display_list_item_color(dl, 2, &mut color));
+            fc_display_list_free(dl);
+        }
+    }
+
+    #[test]
+    fn path_items() {
+        unsafe {
+            let mut dl = ptr::null_mut();
+            let st = fc_render_latex(c"\\cancel{x}".as_ptr(), ptr::null(), &mut dl);
+            assert_eq!(st, FcStatus::Ok);
+            // The glyph, then the line: a filled rectangle.
+            let mut item = std::mem::zeroed::<FcItem>();
+            fc_display_list_item(dl, 1, &mut item);
+            assert_eq!(item.kind, FcItemKind::Path);
+            assert!(item.width > 0.0 && item.height > item.width);
+            assert_eq!(fc_display_list_item_path_count(dl, 0), 0);
+            assert_eq!(fc_display_list_item_path_count(dl, 1), 5);
+            let mut cmd = std::mem::zeroed::<FcPathCommand>();
+            assert!(fc_display_list_item_path_command(dl, 1, 0, &mut cmd));
+            assert_eq!(cmd.verb, FcPathVerb::MoveTo);
+            // Every point lies in the item's box.
+            for k in 0..4 {
+                assert!(fc_display_list_item_path_command(dl, 1, k, &mut cmd));
+                assert!(cmd.x >= item.x && cmd.x <= item.x + item.width);
+                assert!(cmd.y >= item.y && cmd.y <= item.y + item.height);
+            }
+            assert!(fc_display_list_item_path_command(dl, 1, 4, &mut cmd));
+            assert_eq!(cmd.verb, FcPathVerb::Close);
+            assert!(!fc_display_list_item_path_command(dl, 1, 5, &mut cmd));
+            assert!(!fc_display_list_item_path_command(dl, 0, 0, &mut cmd));
             fc_display_list_free(dl);
         }
     }

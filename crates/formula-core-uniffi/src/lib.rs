@@ -33,6 +33,60 @@ pub enum DisplayItem {
         /// `None`: the host's text color.
         color: Option<Color>,
     },
+    /// A filled outline (nonzero winding), in em.
+    Path {
+        commands: Vec<PathCommand>,
+        /// `None`: the host's text color.
+        color: Option<Color>,
+    },
+}
+
+/// One command of a path.
+#[derive(Debug, Clone, Copy, uniffi::Enum)]
+pub enum PathCommand {
+    MoveTo {
+        x: f32,
+        y: f32,
+    },
+    LineTo {
+        x: f32,
+        y: f32,
+    },
+    QuadTo {
+        x1: f32,
+        y1: f32,
+        x: f32,
+        y: f32,
+    },
+    CubicTo {
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        x: f32,
+        y: f32,
+    },
+    Close,
+}
+
+impl From<formula_core::PathCmd> for PathCommand {
+    fn from(c: formula_core::PathCmd) -> PathCommand {
+        use formula_core::PathCmd as C;
+        match c {
+            C::MoveTo(x, y) => PathCommand::MoveTo { x, y },
+            C::LineTo(x, y) => PathCommand::LineTo { x, y },
+            C::QuadTo(x1, y1, x, y) => PathCommand::QuadTo { x1, y1, x, y },
+            C::CubicTo(x1, y1, x2, y2, x, y) => PathCommand::CubicTo {
+                x1,
+                y1,
+                x2,
+                y2,
+                x,
+                y,
+            },
+            C::Close => PathCommand::Close,
+        }
+    }
 }
 
 /// An sRGB color with alpha (255 is opaque), from `\color` and friends.
@@ -336,6 +390,10 @@ fn convert(dl: formula_core::DisplayList) -> DisplayList {
                     width: r.width,
                     height: r.height,
                     color: r.color.map(Color::from),
+                },
+                formula_core::Item::Path(p) => DisplayItem::Path {
+                    commands: p.commands.into_iter().map(PathCommand::from).collect(),
+                    color: p.color.map(Color::from),
                 },
             })
             .collect(),
