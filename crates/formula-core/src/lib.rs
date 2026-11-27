@@ -25,6 +25,7 @@ pub mod linebreak;
 pub mod opentype;
 mod paragraph;
 pub mod parser;
+mod shapes;
 pub mod svg;
 #[rustfmt::skip]
 mod symbol_table;
@@ -35,7 +36,10 @@ pub use ast::{
     Array, ColumnAlign, GenFrac, Interline, Length, LengthUnit, Limits, LineStyle, Operator,
     PairSpacing, Position, Style,
 };
-pub use display::{Color, DisplayList, FontId, Glyph, IR_VERSION, Item, Link, Rule, Tag};
+pub use display::{
+    Color, DisplayList, FontId, Glyph, IR_VERSION, Item, Link, Path, Rule, Tag, parse_path_data,
+    path_data,
+};
 pub use equations::{TagMode, TagSide};
 pub use error::Error;
 pub use font::{

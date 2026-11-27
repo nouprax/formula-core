@@ -562,6 +562,154 @@ pub enum Node {
     },
     /// `\sideset{_a^b}{_c^d}\sum`: scripts before and after an operator.
     SideSet(Box<SideSet>),
+    /// `\cancel`, `\bcancel`, `\xcancel` (`to: None`) and `\cancelto`:
+    /// `body` struck out as cancel.sty strikes it, with lines `thickness`
+    /// thick (cancel.sty's `\thinlines`, 0.4pt, if `None`); `\cancelto`
+    /// draws an arrow with `to` at its head. An Ord atom.
+    Cancel {
+        strike: Strike,
+        body: Box<Node>,
+        to: Option<Box<Node>>,
+        thickness: Option<Length>,
+    },
+    /// MathJax's `\enclose` (MathML's `menclose`).
+    Enclose(Box<Enclose>),
+}
+
+/// `\enclose{notations}[attributes]{body}`: `body` with MathJax's
+/// notations drawn around it, each widening the box as it needs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Enclose {
+    /// The notations, those another one makes redundant removed, as
+    /// MathJax removes them.
+    pub notations: Vec<Notation>,
+    pub body: Node,
+    /// `data-padding`: the space between the body and the notations
+    /// (MathJax's 0.2em if `None`).
+    pub padding: Option<Length>,
+    /// `data-thickness`: the lines' thickness (MathJax's 0.067em if
+    /// `None`).
+    pub thickness: Option<Length>,
+    /// `data-arrowhead`: the arrowheads' length back from the tip, half
+    /// width and the depth of their notch, in thicknesses (MathJax's 4, 2
+    /// and 1).
+    pub arrowhead: [f32; 3],
+}
+
+/// A notation of [`Enclose`], named as MathML names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Notation {
+    Top,
+    Right,
+    Bottom,
+    Left,
+    /// Top and right.
+    Actuarial,
+    /// Bottom and right.
+    Madruwb,
+    UpDiagonalStrike,
+    DownDiagonalStrike,
+    HorizontalStrike,
+    VerticalStrike,
+    Box,
+    RoundedBox,
+    Circle,
+    PhasorAngle,
+    LongDiv,
+    /// The body under a radical sign.
+    Radical,
+    UpArrow,
+    DownArrow,
+    LeftArrow,
+    RightArrow,
+    UpDownArrow,
+    LeftRightArrow,
+    /// Northeast, as MathML 2 had it.
+    UpDiagonalArrow,
+    NorthEastArrow,
+    SouthEastArrow,
+    NorthWestArrow,
+    SouthWestArrow,
+    NorthEastSouthWestArrow,
+    NorthWestSouthEastArrow,
+}
+
+impl Notation {
+    /// The notation MathML calls `name`.
+    pub fn from_name(name: &str) -> Option<Notation> {
+        use Notation::*;
+        Some(match name {
+            "top" => Top,
+            "right" => Right,
+            "bottom" => Bottom,
+            "left" => Left,
+            "actuarial" => Actuarial,
+            "madruwb" => Madruwb,
+            "updiagonalstrike" => UpDiagonalStrike,
+            "downdiagonalstrike" => DownDiagonalStrike,
+            "horizontalstrike" => HorizontalStrike,
+            "verticalstrike" => VerticalStrike,
+            "box" => Box,
+            "roundedbox" => RoundedBox,
+            "circle" => Circle,
+            "phasorangle" => PhasorAngle,
+            "longdiv" => LongDiv,
+            "radical" => Radical,
+            "uparrow" => UpArrow,
+            "downarrow" => DownArrow,
+            "leftarrow" => LeftArrow,
+            "rightarrow" => RightArrow,
+            "updownarrow" => UpDownArrow,
+            "leftrightarrow" => LeftRightArrow,
+            "updiagonalarrow" => UpDiagonalArrow,
+            "northeastarrow" => NorthEastArrow,
+            "southeastarrow" => SouthEastArrow,
+            "northwestarrow" => NorthWestArrow,
+            "southwestarrow" => SouthWestArrow,
+            "northeastsouthwestarrow" => NorthEastSouthWestArrow,
+            "northwestsoutheastarrow" => NorthWestSouthEastArrow,
+            _ => return None,
+        })
+    }
+
+    /// The notations this one makes redundant (MathJax's `remove`).
+    pub fn removes(self) -> &'static [Notation] {
+        use Notation::*;
+        match self {
+            Actuarial => &[Top, Right],
+            Madruwb => &[Bottom, Right],
+            Box => &[Left, Right, Top, Bottom],
+            PhasorAngle => &[Bottom],
+            UpArrow | DownArrow => &[VerticalStrike],
+            LeftArrow | RightArrow => &[HorizontalStrike],
+            UpDownArrow => &[VerticalStrike, UpArrow, DownArrow],
+            LeftRightArrow => &[HorizontalStrike, LeftArrow, RightArrow],
+            UpDiagonalArrow => &[UpDiagonalStrike, NorthEastArrow],
+            NorthEastArrow => &[UpDiagonalStrike, UpDiagonalArrow],
+            SouthEastArrow => &[DownDiagonalStrike],
+            NorthWestArrow => &[DownDiagonalStrike],
+            SouthWestArrow => &[UpDiagonalStrike],
+            NorthEastSouthWestArrow => &[
+                UpDiagonalStrike,
+                NorthEastArrow,
+                UpDiagonalArrow,
+                SouthWestArrow,
+            ],
+            NorthWestSouthEastArrow => &[DownDiagonalStrike, NorthWestArrow, SouthEastArrow],
+            _ => &[],
+        }
+    }
+}
+
+/// The lines of [`Node::Cancel`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Strike {
+    /// `\cancel`, `\cancelto`: from bottom left to top right.
+    Up,
+    /// `\bcancel`: from top left to bottom right.
+    Down,
+    /// `\xcancel`: both.
+    Cross,
 }
 
 /// The scripts of `\sideset` around its operator.
@@ -603,10 +751,19 @@ impl Node {
             Node::Shift { .. }
             | Node::Lap { .. }
             | Node::Frame { .. }
+            | Node::Cancel { .. }
             | Node::Rule { .. }
             | Node::Colored { .. } => Some(AtomClass::Ord),
             Node::Stack { class, .. } | Node::Atom { class, .. } => Some(*class),
             Node::GenFrac(_) => Some(AtomClass::Inner),
+            // MathJax's menclose takes its body's class: that of a single
+            // atom in its braces (MathJax reads them as the argument's
+            // delimiters, not as a group), else Ord.
+            Node::Enclose(e) => match &e.body {
+                Node::Row(items) if items.len() == 1 => items[0].class(),
+                body => body.class(),
+            }
+            .or(Some(AtomClass::Ord)),
             Node::Root { .. }
             | Node::Phantom { .. }
             | Node::Smash { .. }

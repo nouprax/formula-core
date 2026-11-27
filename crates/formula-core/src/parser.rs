@@ -8,8 +8,9 @@
 //! generated from MathJax (`symbol_table.rs`).
 
 use crate::ast::{
-    Array, AtomClass, ColumnAlign, EquationKind, Equations, GenFrac, Interline, Length, LengthUnit,
-    Limits, LineStyle, Node, Operator, PairSpacing, Position, SideSet, Style, TagSpec,
+    Array, AtomClass, ColumnAlign, Enclose, EquationKind, Equations, GenFrac, Interline, Length,
+    LengthUnit, Limits, LineStyle, Node, Notation, Operator, PairSpacing, Position, SideSet,
+    Strike, Style, TagSpec,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -1449,6 +1450,66 @@ impl<'a> Parser<'a> {
                     rule_color: border.color,
                     rule_style: border.style,
                 })
+            }
+            // MathJax's \enclose{notations}[attributes]{math}: MathML's
+            // menclose. Unknown notations are dropped, as MathJax drops
+            // them.
+            "enclose" => {
+                let names = self.parse_raw_arg()?.replace(',', " ");
+                let options = self.optional_arg()?.map(|(o, _)| o).unwrap_or_default();
+                let options = EncloseOptions::read(&options);
+                let body = self.parse_atom()?;
+                let mut notations: Vec<Notation> = Vec::new();
+                for name in names.split_whitespace() {
+                    if let Some(n) = Notation::from_name(name)
+                        && !notations.contains(&n)
+                    {
+                        notations.push(n);
+                    }
+                }
+                // MathJax's removeRedundantNotations: in order, each
+                // notation still there removes those it makes redundant.
+                let mut k = 0;
+                while k < notations.len() {
+                    let removes = notations[k].removes();
+                    let before = notations[..k]
+                        .iter()
+                        .filter(|n| removes.contains(n))
+                        .count();
+                    notations.retain(|n| !removes.contains(n));
+                    k = k + 1 - before;
+                }
+                Ok(options.wrap(Node::Enclose(Box::new(Enclose {
+                    notations,
+                    body,
+                    padding: options.padding,
+                    thickness: options.thickness,
+                    arrowhead: options.arrowhead(),
+                }))))
+            }
+            // MathJax's cancel package: \cancel[attributes]{math} and
+            // \cancelto[attributes]{value}{math}, the attributes being
+            // \enclose's.
+            "cancel" | "bcancel" | "xcancel" | "cancelto" => {
+                let options = self.optional_arg()?.map(|(o, _)| o).unwrap_or_default();
+                let options = EncloseOptions::read(&options);
+                let to = if name == "cancelto" {
+                    Some(Box::new(self.parse_atom()?))
+                } else {
+                    None
+                };
+                let body = self.parse_atom()?;
+                let strike = match name {
+                    "bcancel" => Strike::Down,
+                    "xcancel" => Strike::Cross,
+                    _ => Strike::Up,
+                };
+                Ok(options.wrap(Node::Cancel {
+                    strike,
+                    body: Box::new(body),
+                    to,
+                    thickness: options.thickness,
+                }))
             }
             "fbox" | "framebox" | "makebox" => {
                 // \framebox[width][pos]{text}; \fbox has neither option.
@@ -3814,6 +3875,207 @@ impl Preamble {
     }
 }
 
+/// MathJax's `readKeyval`: `key=value` pairs separated by commas outside
+/// braces, each trimmed and its outer braces removed; a key alone is
+/// `true`.
+fn keyval(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut parts = Vec::new();
+    let (mut depth, mut from) = (0usize, 0);
+    let mut chars = text.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(&text[from..i]);
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[from..]);
+    let clean = |t: &str| {
+        let mut t = t.trim();
+        while t.starts_with('{') && braced(t) {
+            t = &t[1..t.len() - 1];
+        }
+        t.to_string()
+    };
+    for part in parts {
+        let (key, value) = match split_top_level(part, '=') {
+            Some((k, v)) => (clean(k), clean(v)),
+            None => (clean(part), "true".to_string()),
+        };
+        if !key.is_empty() {
+            out.push((key, value));
+        }
+    }
+    out
+}
+
+/// Whether `text`'s first brace closes at its end.
+fn braced(text: &str) -> bool {
+    let mut depth = 0;
+    let mut chars = text.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i + 1 == text.len();
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// `text` split at its first `sep` outside braces.
+fn split_top_level(text: &str, sep: char) -> Option<(&str, &str)> {
+    let mut depth = 0usize;
+    let mut chars = text.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            c if c == sep && depth == 0 => return Some((&text[..i], &text[i + 1..])),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// A MathML length as MathJax reads one (`length2em`): a number with a
+/// unit, a unit alone (1 of it), a percentage of `size` or a number times
+/// `size` (`size` in em). `None` where MathJax falls back to `size`.
+/// Absolute units stay absolute; em, ex and mu follow the style.
+fn mathml_length(text: &str, size: f32) -> Option<Length> {
+    let text = text.trim();
+    let end = text
+        .char_indices()
+        .find(|&(i, c)| !(c.is_ascii_digit() || c == '.' || (i == 0 && (c == '-' || c == '+'))))
+        .map_or(text.len(), |(i, _)| i);
+    let (number, rest) = text.split_at(end);
+    let m: f32 = if number.is_empty() {
+        1.0
+    } else {
+        number.parse().ok()?
+    };
+    let unit = ["pt", "em", "ex", "mu", "px", "pc", "in", "mm", "cm", "%"]
+        .into_iter()
+        .find(|u| rest.starts_with(u));
+    if number.is_empty() && unit.is_none() {
+        return None;
+    }
+    Some(match unit {
+        Some("%") => Length::math(m / 100.0 * size),
+        Some(u @ ("em" | "ex" | "mu")) => Length::math(dimen(&format!("{m}{u}"), 0).ok()?),
+        Some(u) => Length::absolute(dimen(&format!("{m}{u}"), 0).ok()?),
+        None => Length::math(m * size),
+    })
+}
+
+/// The attributes of MathJax's `\enclose`, `\cancel` and `\cancelto`
+/// (ENCLOSE_OPTIONS); other keys are dropped, as MathJax drops them.
+#[derive(Debug, Default)]
+struct EncloseOptions {
+    /// `mathcolor` (or the older `color`): everything's color.
+    color: Option<Color>,
+    /// `mathbackground` (or `background`): the color behind.
+    background: Option<Color>,
+    /// `data-thickness`: the lines' thickness.
+    thickness: Option<Length>,
+    /// `data-padding`.
+    padding: Option<Length>,
+    /// `data-arrowhead`: the arrowheads' shape, as MathJax gives it.
+    arrowhead: Option<String>,
+}
+
+impl EncloseOptions {
+    /// `data-arrowhead`'s three numbers, MathJax's defaults for those
+    /// missing or not numbers.
+    fn arrowhead(&self) -> [f32; 3] {
+        let mut out = [4.0, 2.0, 1.0];
+        if let Some(text) = &self.arrowhead {
+            for (slot, part) in out.iter_mut().zip(text.split_whitespace()) {
+                // parseFloat: the longest number at the start.
+                if let Some(v) = (1..=part.len())
+                    .rev()
+                    .filter(|&n| part.is_char_boundary(n))
+                    .find_map(|n| part[..n].parse::<f32>().ok().filter(|v| v.is_finite()))
+                {
+                    *slot = v;
+                }
+            }
+        }
+        out
+    }
+
+    fn read(text: &str) -> EncloseOptions {
+        let mut out = EncloseOptions::default();
+        let (mut color, mut mathcolor, mut background, mut mathbackground) =
+            (None, None, None, None);
+        for (key, value) in keyval(text) {
+            // MathML hands colors to CSS, which ignores what it can't read.
+            match key.as_str() {
+                "color" => color = Some(crate::color::css(&value)),
+                "mathcolor" => mathcolor = Some(crate::color::css(&value)),
+                "background" => background = Some(crate::color::css(&value)),
+                "mathbackground" => mathbackground = Some(crate::color::css(&value)),
+                "data-thickness" => out.thickness = mathml_length(&value, THICKNESS),
+                "data-padding" => out.padding = mathml_length(&value, PADDING),
+                "data-arrowhead" => out.arrowhead = Some(value),
+                _ => {}
+            }
+        }
+        // MathJax: mathcolor || color, mathbackground || background.
+        out.color = mathcolor.or(color).flatten();
+        out.background = mathbackground.or(background).flatten();
+        out
+    }
+
+    /// `node` in the options' colors.
+    fn wrap(&self, node: Node) -> Node {
+        let node = match self.background {
+            Some(background) => Node::Frame {
+                body: Box::new(node),
+                padding: Length::default(),
+                rule: Length::default(),
+                width: None,
+                align: ColumnAlign::Center,
+                background: Some(background),
+                rule_color: None,
+                rule_style: LineStyle::Solid,
+            },
+            None => node,
+        };
+        match self.color {
+            Some(color) => Node::Colored {
+                color,
+                body: Box::new(node),
+            },
+            None => node,
+        }
+    }
+}
+
+/// MathJax's menclose defaults, in em: the padding and the lines'
+/// thickness.
+const PADDING: f32 = 0.2;
+const THICKNESS: f32 = 0.067;
+
 /// Whether `part` of `\bbox`'s options is its padding (MathJax's pattern).
 fn bbox_padding(part: &str) -> bool {
     let unit_at = part
@@ -5603,5 +5865,116 @@ mod tests {
             parse(src).unwrap_or_else(|e| panic!("{src}: {e}"));
         }
         assert!(parse(r"\skew{a}{\hat}{A}").is_err());
+    }
+
+    #[test]
+    fn reads_cancel_and_its_attributes() {
+        use crate::display::Color;
+        let x = || Box::new(sym('\u{1D465}', AtomClass::Ord));
+        let cancel = |strike, to| Node::Cancel {
+            strike,
+            body: x(),
+            to,
+            thickness: None,
+        };
+        assert_eq!(row(r"\cancel x"), [cancel(Strike::Up, None)]);
+        assert_eq!(row(r"\bcancel{x}"), [cancel(Strike::Down, None)]);
+        assert_eq!(row(r"\xcancel{x}"), [cancel(Strike::Cross, None)]);
+        // MathJax reads \cancelto[attributes]{value}{math}.
+        assert_eq!(
+            row(r"\cancelto{0}{x}"),
+            [cancel(Strike::Up, Some(Box::new(sym('0', AtomClass::Ord))))]
+        );
+        // \enclose's attributes: colors around it, a thickness for the lines.
+        let red = Color::rgb(255, 0, 0);
+        let items: [Node; 1] = row(r"\cancel[mathcolor=red, mathbackground={#ff0}]{x}")
+            .try_into()
+            .unwrap();
+        let [Node::Colored { color, body }] = items else {
+            panic!()
+        };
+        assert_eq!(color, red);
+        assert!(matches!(
+            *body,
+            Node::Frame { background: Some(c), .. } if c == Color::rgb(255, 255, 0)
+        ));
+        // mathcolor wins over color; unknown keys and colors are dropped.
+        assert!(matches!(
+            &row(r"\cancel[color=blue,mathcolor=red,foo=bar]{x}")[0],
+            Node::Colored { color, .. } if *color == red
+        ));
+        assert_eq!(
+            row(r"\cancel[color=nonsense]{x}"),
+            [cancel(Strike::Up, None)]
+        );
+        assert!(matches!(
+            &row(r"\cancel[data-thickness=2pt]{x}")[0],
+            Node::Cancel { thickness: Some(t), .. } if *t == Length::absolute(0.2)
+        ));
+    }
+
+    #[test]
+    fn reads_enclose_notations() {
+        let notations = |src: &str| match &row(src)[0] {
+            Node::Enclose(e) => e.notations.clone(),
+            other => panic!("{other:?}"),
+        };
+        use Notation::*;
+        // Commas or spaces; unknown names and repeats dropped.
+        assert_eq!(
+            notations(r"\enclose{circle, box nope circle}{x}"),
+            [Circle, Box]
+        );
+        // MathJax's redundant notations go, in order: box takes the sides,
+        // an arrow its strike, the first of two synonyms the second.
+        assert_eq!(notations(r"\enclose{top left box}{x}"), [Box]);
+        assert_eq!(
+            notations(r"\enclose{actuarial bottom}{x}"),
+            [Actuarial, Bottom]
+        );
+        assert_eq!(
+            notations(r"\enclose{horizontalstrike rightarrow}{x}"),
+            [RightArrow]
+        );
+        assert_eq!(
+            notations(r"\enclose{northeastarrow updiagonalarrow}{x}"),
+            [NorthEastArrow]
+        );
+        assert_eq!(notations(r"\enclose{}{x}"), []);
+        // The attributes, and the arrowhead's defaults where missing or not
+        // numbers (parseFloat reads a number's start).
+        let Node::Enclose(e) =
+            &row(r"\enclose{box}[data-padding=5%, data-arrowhead=6 x 2.5q]{x}")[0]
+        else {
+            panic!()
+        };
+        assert_eq!(e.arrowhead, [6.0, 2.0, 2.5]);
+        assert!(
+            matches!(e.padding, Some(Length { em, unit: LengthUnit::Math }) if (em - 0.01).abs() < 1e-6)
+        );
+        assert_eq!(e.thickness, None);
+        // MathJax's menclose takes its body's class.
+        assert_eq!(row(r"\enclose{box}{+}")[0].class(), Some(AtomClass::Bin));
+        assert_eq!(row(r"\enclose{box}+")[0].class(), Some(AtomClass::Bin));
+        assert_eq!(row(r"\enclose{box}{{+}}")[0].class(), Some(AtomClass::Ord));
+        assert_eq!(row(r"\enclose{box}{a+b}")[0].class(), Some(AtomClass::Ord));
+    }
+
+    #[test]
+    fn reads_mathml_lengths_and_keyvals() {
+        assert_eq!(mathml_length("2pt", 0.2), Some(Length::absolute(0.2)));
+        assert_eq!(mathml_length(".5em", 0.2), Some(Length::math(0.5)));
+        assert_eq!(mathml_length("em", 0.2), Some(Length::math(1.0)));
+        assert_eq!(mathml_length("50%", 0.2), Some(Length::math(0.1)));
+        assert_eq!(mathml_length("3", 0.2), Some(Length::math(0.6)));
+        assert_eq!(mathml_length("thick", 0.2), None);
+        assert_eq!(
+            keyval(" a = {b,c} , d,e={{f}}"),
+            [
+                ("a".to_string(), "b,c".to_string()),
+                ("d".to_string(), "true".to_string()),
+                ("e".to_string(), "f".to_string())
+            ]
+        );
     }
 }

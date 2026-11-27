@@ -96,6 +96,9 @@ typedef struct FcSegments FcSegments;
 typedef enum FcItemKind {
     FC_ITEM_GLYPH = 0,
     FC_ITEM_RULE = 1,
+    /* A filled outline (nonzero winding): its bounding box is in x, y, width,
+     * height; read its commands with fc_display_list_item_path_command. */
+    FC_ITEM_PATH = 2,
 } FcItemKind;
 
 /* All lengths are in em of the base font size. Origin is the left end of the
@@ -124,6 +127,25 @@ typedef struct FcItem {
     float width;
     float height;
 } FcItem;
+
+typedef enum FcPathVerb {
+    FC_PATH_MOVE_TO = 0,
+    FC_PATH_LINE_TO = 1,
+    FC_PATH_QUAD_TO = 2,  /* control (x1, y1), end (x, y) */
+    FC_PATH_CUBIC_TO = 3, /* controls (x1, y1), (x2, y2), end (x, y) */
+    FC_PATH_CLOSE = 4,
+} FcPathVerb;
+
+/* One command of a path item, in em like the rest of the list. */
+typedef struct FcPathCommand {
+    FcPathVerb verb;
+    float x1;
+    float y1;
+    float x2;
+    float y2;
+    float x;
+    float y;
+} FcPathCommand;
 
 /* An sRGB color with alpha (255 is opaque). */
 typedef struct FcColor {
@@ -173,6 +195,10 @@ bool fc_display_list_item(const FcDisplayList *dl, size_t index, FcItem *out);
 /* The color of item `index` (\color and friends). Returns false, leaving *out
  * as it was, if the item has none: draw it in the host's text color. */
 bool fc_display_list_item_color(const FcDisplayList *dl, size_t index, FcColor *out);
+/* The commands of path item `index` (0 if it is not a path). */
+size_t fc_display_list_item_path_count(const FcDisplayList *dl, size_t index);
+bool fc_display_list_item_path_command(const FcDisplayList *dl, size_t index, size_t command,
+                                       FcPathCommand *out);
 size_t fc_display_list_tag_count(const FcDisplayList *dl);
 bool fc_display_list_tag(const FcDisplayList *dl, size_t index, FcTag *out);
 size_t fc_display_list_link_count(const FcDisplayList *dl);

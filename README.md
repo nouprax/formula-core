@@ -159,13 +159,22 @@ Early. Working end to end:
   and `cases` (MathJax's array items); and
   `\bbox[padding,color,style]` with CSS borders. Items carry an optional
   color in the IR. See [`docs/ir.md`](docs/ir.md#items).
+- Strike-outs and enclosures, from MathJax's `cancel` and `enclose`
+  extensions: `\cancel`, `\bcancel`, `\xcancel` and `\cancelto` drawn as
+  LaTeX's cancel.sty draws them (slope and length from the box's shape,
+  the value a style smaller at the arrow's head), and `\enclose` with all
+  of MathJax's notations (box, rounded box, circle, sides, strikes,
+  arrows, `longdiv`, `phasorangle`, `radical`, ...) and attributes
+  (`mathcolor`, `mathbackground`, `data-padding`, `data-thickness`,
+  `data-arrowhead`). Stroked lines reach the IR as filled outlines (`Path`
+  items), so renderers only fill.
 - Layout from the font's `MATH` table, outline-based SVG output, and all four
   bindings
 
 Next steps, roughly in order:
 
-1. The rest of MathJax's extensions (`\cancel`, `enclose`, `mathtools`,
-   `braket`, `upgreek`, `amscd`, ...).
+1. The rest of MathJax's extensions (`mathtools`, `braket`, `upgreek`,
+   `amscd`, ...).
 2. Physics notation (`physics` macros, `siunitx` units).
 3. Chemistry: an mhchem (`\ce{...}`) parser. Biology needs are covered by
    the math, chemistry and units support.

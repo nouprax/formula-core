@@ -525,6 +525,20 @@ pub(crate) fn scale(mut list: DisplayList, k: f32) -> DisplayList {
                 r.width *= k;
                 r.height *= k;
             }
+            Item::Path(p) => {
+                use crate::font::PathCmd;
+                for c in &mut p.commands {
+                    *c = match *c {
+                        PathCmd::MoveTo(x, y) => PathCmd::MoveTo(x * k, y * k),
+                        PathCmd::LineTo(x, y) => PathCmd::LineTo(x * k, y * k),
+                        PathCmd::QuadTo(a, b, x, y) => PathCmd::QuadTo(a * k, b * k, x * k, y * k),
+                        PathCmd::CubicTo(a, b, c, d, x, y) => {
+                            PathCmd::CubicTo(a * k, b * k, c * k, d * k, x * k, y * k)
+                        }
+                        PathCmd::Close => PathCmd::Close,
+                    };
+                }
+            }
         }
     }
     list.width *= k;
@@ -1143,7 +1157,7 @@ mod tests {
                 .iter()
                 .filter_map(|i| match i {
                     crate::display::Item::Glyph(g) => Some((g.y * 1000.0).round() as i32),
-                    crate::display::Item::Rule(_) => None,
+                    crate::display::Item::Rule(_) | crate::display::Item::Path(_) => None,
                 })
                 .collect();
             ys.dedup();
@@ -1156,7 +1170,7 @@ mod tests {
         );
         assert!(large.items.iter().all(|i| match i {
             crate::display::Item::Glyph(g) => (g.scale - 1.2).abs() < 1e-4,
-            crate::display::Item::Rule(_) => true,
+            crate::display::Item::Rule(_) | crate::display::Item::Path(_) => true,
         }));
     }
 
@@ -1191,7 +1205,7 @@ mod tests {
         assert!((s[0].glue_after - 1.0).abs() < 1e-4, "{}", s[0].glue_after);
         assert!(s[1].list.items.iter().all(|i| match i {
             Item::Glyph(g) => g.x.abs() < 1e-4,
-            Item::Rule(_) => true,
+            Item::Rule(_) | Item::Path(_) => true,
         }));
     }
 
@@ -1224,7 +1238,7 @@ mod tests {
                 .iter()
                 .filter_map(|i| match i {
                     Item::Glyph(g) => Some(g.x),
-                    Item::Rule(_) => None,
+                    Item::Rule(_) | Item::Path(_) => None,
                 })
                 .fold(f32::INFINITY, f32::min)
         };

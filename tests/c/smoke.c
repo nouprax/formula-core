@@ -23,6 +23,23 @@ int main(void) {
     }
     fc_display_list_free(dl);
 
+    /* Paths: filled outlines, command by command. */
+    if (fc_render_latex("\\cancel{x}", NULL, &dl) != FC_STATUS_OK) return 1;
+    FcItem line;
+    fc_display_list_item(dl, 1, &line);
+    if (line.kind != FC_ITEM_PATH) return 1;
+    printf("path:");
+    for (size_t k = 0; k < fc_display_list_item_path_count(dl, 1); k++) {
+        FcPathCommand cmd;
+        if (!fc_display_list_item_path_command(dl, 1, k, &cmd)) return 1;
+        if (cmd.verb == FC_PATH_CLOSE)
+            printf(" Z");
+        else
+            printf(" %c%.3f,%.3f", cmd.verb == FC_PATH_MOVE_TO ? 'M' : 'L', cmd.x, cmd.y);
+    }
+    printf("\n");
+    fc_display_list_free(dl);
+
     /* Colors: an item without one is drawn in the host's color. */
     if (fc_render_latex("a \\textcolor{red}{b}", NULL, &dl) != FC_STATUS_OK) return 1;
     FcColor c;

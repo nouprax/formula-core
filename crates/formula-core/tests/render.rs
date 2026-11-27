@@ -520,7 +520,7 @@ fn display_scaled_to_fit() {
     // Shrunk as a whole, not broken.
     assert!(dl.items.iter().all(|i| match i {
         Item::Glyph(g) => g.scale < 1.0,
-        Item::Rule(_) => true,
+        Item::Rule(_) | Item::Path(_) => true,
     }));
 }
 
@@ -986,6 +986,7 @@ fn tags_wider_than_the_line_with_scaling() {
     assert!(dl.items.iter().all(|i| match i {
         Item::Glyph(g) => g.scale > 0.0,
         Item::Rule(r) => r.width >= 0.0,
+        Item::Path(_) => true,
     }));
     assert!(dl.tags[0].y > 0.5, "tag on its own line: {:?}", dl.tags);
 }
@@ -1203,7 +1204,7 @@ fn rules(dl: &DisplayList) -> Vec<formula_core::Rule> {
         .iter()
         .filter_map(|i| match i {
             Item::Rule(r) => Some(r.clone()),
-            Item::Glyph(_) => None,
+            Item::Glyph(_) | Item::Path(_) => None,
         })
         .collect()
 }
@@ -1498,7 +1499,7 @@ fn split_and_positions() {
     assert!(bottom.ascent > top.ascent);
     let a = |dl: &DisplayList| match &dl.items[0] {
         Item::Glyph(g) => g.y,
-        Item::Rule(_) => panic!(),
+        Item::Rule(_) | Item::Path(_) => panic!(),
     };
     assert!(a(&top).abs() < 1e-4);
     check(
@@ -1792,7 +1793,7 @@ fn boxes_with_hsize() {
         .iter()
         .filter_map(|i| match i {
             Item::Glyph(g) => Some((g.y * 100.0).round() as i32),
-            Item::Rule(_) => None,
+            Item::Rule(_) | Item::Path(_) => None,
         })
         .collect();
     assert!(ys.len() >= 3, "{ys:?}");
@@ -1810,7 +1811,7 @@ fn boxes_with_hsize() {
     // \vcenter centers on the surrounding axis, whatever size is set in it.
     let y = |src: &str| match &at(src).items[0] {
         Item::Glyph(g) => g.y,
-        Item::Rule(_) => panic!(),
+        Item::Rule(_) | Item::Path(_) => panic!(),
     };
     assert!((y(r"\vcenter{\tiny\hsize=1em a}") - y(r"\vcenter{\tiny a}")).abs() < 1e-4);
     // An absolute unit stays absolute: 20pt is 2 em of the base size at
@@ -1973,13 +1974,13 @@ fn sizes_reach_styled_fractions_grids_and_text() {
     let rule = at(r"\large\rule{10pt}{1pt}");
     match &rule.items[0] {
         Item::Rule(r) => assert!((r.width - 1.0).abs() < 1e-4 && (r.height - 0.1).abs() < 1e-4),
-        Item::Glyph(_) => panic!(),
+        Item::Glyph(_) | Item::Path(_) => panic!(),
     }
     let raised = at(r"\large\raise10pt{a}");
     let plain = at(r"\large{a}");
     let dy = |dl: &DisplayList| match &dl.items[0] {
         Item::Glyph(g) => g.y,
-        Item::Rule(_) => panic!(),
+        Item::Rule(_) | Item::Path(_) => panic!(),
     };
     assert!((dy(&plain) - dy(&raised) - 1.0).abs() < 1e-4);
     // So are \makebox and \framebox widths, and \fbox's padding and rule
@@ -2026,7 +2027,7 @@ fn parbox() {
             .iter()
             .filter_map(|i| match i {
                 Item::Glyph(g) => Some((g.y * 100.0).round() as i32),
-                Item::Rule(_) => None,
+                Item::Rule(_) | Item::Path(_) => None,
             })
             .collect();
         ys.sort();
@@ -2231,6 +2232,7 @@ fn colors(dl: &DisplayList) -> Vec<Option<formula_core::Color>> {
         .map(|i| match i {
             Item::Glyph(g) => g.color,
             Item::Rule(r) => r.color,
+            Item::Path(p) => p.color,
         })
         .collect()
 }
@@ -2345,6 +2347,7 @@ fn colors_and_color_boxes() {
             .map(|i| match i {
                 Item::Glyph(g) => (g.y * 100.0).round() as i32,
                 Item::Rule(r) => (r.y * 100.0).round() as i32,
+                Item::Path(_) => 0,
             })
             .collect();
         ys.sort();
@@ -2446,4 +2449,114 @@ fn table_colors_and_bbox() {
     assert_eq!(glyphs(&noted), glyphs(&plain));
     // A border with no style is none, as in CSS.
     assert_eq!(at(r"\bbox[border:2px red]{x}").width, x);
+}
+
+/// The paths drawn, in painting order.
+fn paths(dl: &DisplayList) -> Vec<&formula_core::Path> {
+    dl.items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Path(p) => Some(p),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn cancel() {
+    // MathJax's cancel package, drawn as LaTeX's cancel.sty draws it: a
+    // line of a slope chosen from the box's shape, centered on it;
+    // \cancelto's arrow with the value at its head, a style smaller.
+    check(
+        "cancel",
+        r"\cancel{x} + \bcancel{5} + \xcancel{ab} + \cancel{x+y+z}
+        + \frac{\cancel{a}b}{\cancel{a}c} + \cancelto{0}{x} + \cancelto{\infty}{\frac{1}{x}}
+        + \cancel[mathcolor=red]{q}",
+        Style::Display,
+    );
+    let font = bundled_font();
+    let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
+    // The width doesn't change.
+    for src in [
+        r"\cancel{x}",
+        r"\bcancel{x}",
+        r"\xcancel{x}",
+        r"\cancelto{0}{x}",
+    ] {
+        assert_eq!(at(src).width, at("x").width, "{src}");
+    }
+    assert_eq!(paths(&at(r"\cancel{x}")).len(), 1);
+    assert_eq!(paths(&at(r"\xcancel{x}")).len(), 2);
+    // An Ord atom, as \mathpalette's box is.
+    assert_eq!(at(r"a\cancel{+}b").width, at("a{+}b").width);
+    // x (5.3pt by 4.3pt) is tall to cancel.sty: 8pt + 2pt tall, case 2,
+    // a (1,2) line 5pt wide.
+    let x = at("x");
+    let line = paths(&at(r"\cancel{x}"))[0].bounds().unwrap();
+    let thick = 0.04 * 2.0 / 5f32.sqrt();
+    assert!((line.2 - line.0 - 0.5 - thick).abs() < 1e-4, "{line:?}");
+    let center = (x.ascent - x.descent) / 2.0;
+    assert!(((line.1 + line.3) / 2.0 + center).abs() < 1e-4);
+    // data-thickness thickens the line; mathcolor colors it all.
+    let wide = paths(&at(r"\cancel[data-thickness=.2em]{x}"))[0]
+        .bounds()
+        .unwrap();
+    assert!(wide.2 - wide.0 > line.2 - line.0 + 0.1);
+    let red = Some(formula_core::Color::rgb(255, 0, 0));
+    assert!(
+        colors(&at(r"\cancel[mathcolor=red]{x}"))
+            .iter()
+            .all(|c| *c == red)
+    );
+    // \cancelto: the value a style smaller, beyond the box on the right.
+    let to = at(r"\cancelto{0}{x}");
+    let zero = to
+        .items
+        .iter()
+        .find_map(|i| match i {
+            Item::Glyph(g) if g.codepoint == '0' => Some(g),
+            _ => None,
+        })
+        .unwrap();
+    assert!(zero.scale < 1.0 && zero.x > to.width);
+}
+
+#[test]
+fn enclose() {
+    // MathJax's \enclose (MathML's menclose), as its SVG output draws the
+    // notations, strokes made outlines.
+    check(
+        "enclose",
+        r"\enclose{circle}{x+y} \quad \enclose{box}{a} \quad \enclose{roundedbox}{\frac{a}{b}}
+        \quad \enclose{top,bottom}{c} \quad \enclose{actuarial}{n} \quad \enclose{madruwb}{m}
+        \quad \enclose{updiagonalstrike downdiagonalstrike}{xy} \quad
+        \enclose{horizontalstrike}{ab} \quad \enclose{verticalstrike}{d} \\
+        \enclose{longdiv}{1234} \quad \enclose{phasorangle}{\theta} \quad \enclose{radical}{x+1}
+        \quad \enclose{uparrow}{e} \quad \enclose{leftrightarrow}{ff} \quad
+        \enclose{northeastarrow}{gh} \quad \enclose{northwestsoutheastarrow}{gh} \quad
+        \enclose{circle}[mathcolor=red,mathbackground=#ffe,data-thickness=2pt]{z}",
+        Style::Display,
+    );
+    let font = bundled_font();
+    let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
+    let a = at("a");
+    // MathJax's defaults: 0.2em padding and 0.067em lines all round.
+    let boxed = at(r"\enclose{box}{a}");
+    assert!((boxed.width - a.width - 2.0 * 0.267).abs() < 1e-4);
+    assert!((boxed.ascent - a.ascent - 0.267).abs() < 1e-4);
+    assert!((boxed.descent - a.descent - 0.267).abs() < 1e-4);
+    // Sides widen only their side.
+    let top = at(r"\enclose{top}{a}");
+    assert_eq!((top.width, top.descent), (a.width, a.descent));
+    // The data- attributes.
+    let padded = at(r"\enclose{box}[data-padding=0, data-thickness=.1em]{a}");
+    assert!((padded.width - a.width - 0.2).abs() < 1e-4);
+    // Strokes and arrows are filled outlines.
+    assert_eq!(paths(&at(r"\enclose{circle}{a}")).len(), 1);
+    assert_eq!(paths(&at(r"\enclose{leftrightarrow}{a}")).len(), 1);
+    // The radical notation is \sqrt's.
+    assert_eq!(at(r"\enclose{radical}{a}").width, at(r"\sqrt{a}").width);
+    // An arrow's head reaches past the box: its room is added.
+    let up = at(r"\enclose{uparrow}{a}");
+    assert!(up.ascent > a.ascent + 0.2);
 }

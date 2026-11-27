@@ -18,6 +18,8 @@
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
+use crate::font::PathCmd;
+
 /// Version of the IR layout. Bump on any breaking change to these types.
 pub const IR_VERSION: u32 = 1;
 
@@ -87,6 +89,132 @@ pub struct Link {
 pub enum Item {
     Glyph(Glyph),
     Rule(Rule),
+    Path(Path),
+}
+
+/// A filled outline (`\cancel`'s strokes, `\enclose`'s circles and
+/// arrowheads): its contours, filled by the nonzero winding rule. Strokes
+/// are already outlines, so a renderer only fills.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct Path {
+    /// The contours, in em, in the display list's coordinates. In JSON,
+    /// SVG path data (`"d": "M0 0L1 0L1 1Z"`), as `Path2D` takes it.
+    #[cfg_attr(feature = "serde", serde(rename = "d", with = "path_data"))]
+    pub commands: Vec<PathCmd>,
+    /// `None`: the host's text color.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub color: Option<Color>,
+}
+
+impl Path {
+    /// The box `(left, top, right, bottom)` around every point the
+    /// outline passes through or is pulled toward (end and control points,
+    /// which bound it), or `None` for an empty path.
+    pub fn bounds(&self) -> Option<(f32, f32, f32, f32)> {
+        let mut out: Option<(f32, f32, f32, f32)> = None;
+        let mut add = |x: f32, y: f32| {
+            let b = out.get_or_insert((x, y, x, y));
+            *b = (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y));
+        };
+        for c in &self.commands {
+            match *c {
+                PathCmd::MoveTo(x, y) | PathCmd::LineTo(x, y) => add(x, y),
+                PathCmd::QuadTo(a, b, x, y) => {
+                    add(a, b);
+                    add(x, y);
+                }
+                PathCmd::CubicTo(a, b, c, d, x, y) => {
+                    add(a, b);
+                    add(c, d);
+                    add(x, y);
+                }
+                PathCmd::Close => {}
+            }
+        }
+        out
+    }
+}
+
+/// SVG path data for [`Path::commands`].
+pub fn path_data(commands: &[PathCmd]) -> String {
+    use std::fmt::Write;
+    let mut d = String::new();
+    let n = |v: f32| {
+        let s = format!("{v:.4}");
+        let s = s.trim_end_matches('0').trim_end_matches('.');
+        if s == "-0" {
+            "0".to_string()
+        } else {
+            s.to_string()
+        }
+    };
+    for c in commands {
+        let _ = match *c {
+            PathCmd::MoveTo(x, y) => write!(d, "M{} {}", n(x), n(y)),
+            PathCmd::LineTo(x, y) => write!(d, "L{} {}", n(x), n(y)),
+            PathCmd::QuadTo(a, b, x, y) => write!(d, "Q{} {} {} {}", n(a), n(b), n(x), n(y)),
+            PathCmd::CubicTo(a, b, c, e, x, y) => {
+                write!(d, "C{} {} {} {} {} {}", n(a), n(b), n(c), n(e), n(x), n(y))
+            }
+            PathCmd::Close => write!(d, "Z"),
+        };
+    }
+    d
+}
+
+/// Reads SVG path data with absolute `M`, `L`, `Q`, `C` and `Z`, as
+/// [`path_data`] writes it.
+pub fn parse_path_data(d: &str) -> Option<Vec<PathCmd>> {
+    let mut out = Vec::new();
+    let mut rest = d.trim();
+    while let Some(op) = rest.chars().next() {
+        rest = rest[op.len_utf8()..].trim_start();
+        let count = match op {
+            'M' | 'L' => 2,
+            'Q' => 4,
+            'C' => 6,
+            'Z' => 0,
+            _ => return None,
+        };
+        let mut v = [0.0f32; 6];
+        for slot in v.iter_mut().take(count) {
+            let end = rest
+                .find(|c: char| {
+                    c.is_whitespace() || c == ',' || c.is_ascii_alphabetic() && c != 'e'
+                })
+                .unwrap_or(rest.len());
+            *slot = rest[..end].parse().ok()?;
+            rest = rest[end..].trim_start_matches(|c: char| c.is_whitespace() || c == ',');
+        }
+        out.push(match op {
+            'M' => PathCmd::MoveTo(v[0], v[1]),
+            'L' => PathCmd::LineTo(v[0], v[1]),
+            'Q' => PathCmd::QuadTo(v[0], v[1], v[2], v[3]),
+            'C' => PathCmd::CubicTo(v[0], v[1], v[2], v[3], v[4], v[5]),
+            _ => PathCmd::Close,
+        });
+    }
+    Some(out)
+}
+
+#[cfg(feature = "serde")]
+mod path_data {
+    use super::PathCmd;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(commands: &[PathCmd], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&super::path_data(commands))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<PathCmd>, D::Error> {
+        let text = String::deserialize(d)?;
+        super::parse_path_data(&text)
+            .ok_or_else(|| serde::de::Error::custom(format!("invalid path data '{text}'")))
+    }
 }
 
 /// A single glyph drawn at its baseline origin `(x, y)`.
@@ -200,6 +328,7 @@ impl Item {
         let slot = match self {
             Item::Glyph(g) => &mut g.color,
             Item::Rule(r) => &mut r.color,
+            Item::Path(p) => &mut p.color,
         };
         slot.get_or_insert(color);
     }
@@ -213,6 +342,21 @@ impl Item {
             Item::Rule(r) => {
                 r.x += dx;
                 r.y += dy;
+            }
+            Item::Path(p) => {
+                for c in &mut p.commands {
+                    *c = match *c {
+                        PathCmd::MoveTo(x, y) => PathCmd::MoveTo(x + dx, y + dy),
+                        PathCmd::LineTo(x, y) => PathCmd::LineTo(x + dx, y + dy),
+                        PathCmd::QuadTo(a, b, x, y) => {
+                            PathCmd::QuadTo(a + dx, b + dy, x + dx, y + dy)
+                        }
+                        PathCmd::CubicTo(a, b, c, d, x, y) => {
+                            PathCmd::CubicTo(a + dx, b + dy, c + dx, d + dy, x + dx, y + dy)
+                        }
+                        PathCmd::Close => PathCmd::Close,
+                    };
+                }
             }
         }
     }

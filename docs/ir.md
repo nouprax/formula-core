@@ -29,12 +29,25 @@ Items are painted in order.
 |---|---|---|
 | `Glyph` | `font`, `glyph_id`, `codepoint`, `x`, `y`, `scale`, `color` | Draw glyph `glyph_id` of font `font` with its baseline origin at `(x, y)` and size `scale × font size`. |
 | `Rule` | `x`, `y`, `width`, `height`, `color` | Fill the rectangle whose top-left corner is `(x, y)`. |
+| `Path` | `commands` (JSON `d`), `color` | Fill the outline: move, line, quadratic and cubic curve commands in the list's coordinates, closed contours filled with the **nonzero** rule. |
+
+The IR is a fill-only subset of SVG: a glyph is a `<use>` of the glyph's
+outline, a rule a `<rect>`, a path a `<path d>` with `fill-rule="nonzero"`.
+Lines that are drawn stroked (`\cancel`'s slash, `\enclose`'s circle and
+arrows, ...) arrive as their outlines, computed by the core, so a renderer
+never strokes. Contours of one path may overlap; the nonzero rule unites
+those turning the same way, and one turning the other way is a hole (a
+ring).
 
 `color` is optional: absent (`None`), draw the item in the host's text
 color; present, in that sRGB color with alpha (`\color`, `\textcolor`,
 `\colorbox`, `\cellcolor`, `\bbox`, ...). Backgrounds are rules painted
 before what they are behind. In the C ABI, `fc_display_list_item_color`
 returns an item's color (false if it has none), so `FcItem` is unchanged.
+A path's `FcItem` gives its bounding box in `x`, `y`, `width`, `height`;
+`fc_display_list_item_path_count` and `fc_display_list_item_path_command`
+give its commands (`FcPathCommand`: a verb, control points `x1, y1`,
+`x2, y2` and the end `x, y`).
 
 Renderers must draw by **glyph id**: `codepoint` is informational (debugging,
 accessibility, copy and paste) and must not be re-shaped. Consecutive glyphs
@@ -70,7 +83,8 @@ The WASM build returns the IR as JSON via `renderJson`:
   "items": [
     { "kind": "rule",  "x": 0.12, "y": -0.27, "width": 0.5, "height": 0.04 },
     { "kind": "glyph", "font": 0, "glyph_id": 97, "codepoint": "a",
-      "x": 0.12, "y": -0.677, "scale": 1.0, "color": "#ff0000" }
+      "x": 0.12, "y": -0.677, "scale": 1.0, "color": "#ff0000" },
+    { "kind": "path", "d": "M0.1 0.2L0.6 -0.8L0.56 -0.82L0.06 0.18Z" }
   ],
   "tags": [], "links": []
 }

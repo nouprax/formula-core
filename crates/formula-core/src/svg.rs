@@ -63,6 +63,17 @@ pub fn to_svg(dl: &DisplayList, font: &dyn MathFont, font_size_px: f32) -> Strin
                     );
                 }
             }
+            Item::Path(p) => {
+                // The IR's em, scaled to the SVG's pixels.
+                let scaled: Vec<crate::font::PathCmd> =
+                    p.commands.iter().map(|c| scale_cmd(*c, fs)).collect();
+                let _ = writeln!(
+                    out,
+                    r#"<path d="{}"{}/>"#,
+                    crate::display::path_data(&scaled),
+                    fill(p.color)
+                );
+            }
             Item::Rule(r) => {
                 let _ = writeln!(
                     out,
@@ -81,6 +92,18 @@ pub fn to_svg(dl: &DisplayList, font: &dyn MathFont, font_size_px: f32) -> Strin
 }
 
 /// SVG path data in em units.
+/// `c` scaled by `k`.
+fn scale_cmd(c: crate::font::PathCmd, k: f32) -> crate::font::PathCmd {
+    use crate::font::PathCmd::*;
+    match c {
+        MoveTo(x, y) => MoveTo(x * k, y * k),
+        LineTo(x, y) => LineTo(x * k, y * k),
+        QuadTo(a, b, x, y) => QuadTo(a * k, b * k, x * k, y * k),
+        CubicTo(a, b, c, d, x, y) => CubicTo(a * k, b * k, c * k, d * k, x * k, y * k),
+        Close => Close,
+    }
+}
+
 /// The `fill` attribute of an item with a color of its own.
 fn fill(color: Option<Color>) -> String {
     match color {
