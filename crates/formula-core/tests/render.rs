@@ -1515,3 +1515,183 @@ fn shoved_lines_fit_beside_tags() {
         }
     }
 }
+
+/// The scale of each glyph `ch`, left to right.
+fn glyph_scales(dl: &DisplayList, ch: char) -> Vec<f32> {
+    let mut gs: Vec<(f32, f32)> = dl
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) if g.codepoint == ch => Some((g.x, g.scale)),
+            _ => None,
+        })
+        .collect();
+    gs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    gs.into_iter().map(|(_, s)| s).collect()
+}
+
+#[test]
+fn font_sizes() {
+    // MathJax's size commands, with LaTeX's sizes at 10pt (size10.clo):
+    // the rest of the group at that size, scripts scaled from it.
+    let dl = check(
+        "font_sizes",
+        r"\tiny a \scriptsize a \footnotesize a \small a \normalsize a \large a \Large a \LARGE a \huge a \Huge a",
+        Style::Text,
+    );
+    let scales = glyph_scales(&dl, '𝑎');
+    let want = [0.5, 0.7, 0.8, 0.9, 1.0, 1.2, 1.44, 1.728, 2.074, 2.488];
+    for (s, w) in scales.iter().zip(want) {
+        assert!((s - w).abs() < 1e-4, "{scales:?}");
+    }
+    let font = bundled_font();
+    let options = RenderOptions::default();
+    let at = |src: &str| render_latex(src, font, &options).unwrap();
+    // A group ends it; scripts and grids inside are scaled too.
+    assert_eq!(glyph_scales(&at(r"{\large a} b"), '𝑏'), [1.0]);
+    let script = font.constants().script_percent_scale_down;
+    let x = glyph_scales(&at(r"\large x^a"), '𝑎')[0];
+    assert!((x - 1.2 * script).abs() < 1e-4, "{x}");
+    assert_eq!(
+        glyph_scales(&at(r"\large\begin{matrix} a \end{matrix}"), '𝑎'),
+        [1.2]
+    );
+}
+
+#[test]
+fn boxes_and_moves() {
+    let font = bundled_font();
+    let options = RenderOptions::default();
+    let at = |src: &str| render_latex(src, font, &options).unwrap();
+    // \vbox and \vtop of one line are the line; \vcenter centers it on the
+    // math axis.
+    assert_eq!(at(r"a \vbox{x+y} b").items, at(r"a {x+y} b").items);
+    assert_eq!(at(r"a \vtop{x+y} b").items, at(r"a {x+y} b").items);
+    let c = at(r"\vcenter{y}");
+    let axis = font.constants().axis_height;
+    assert!(((c.ascent - c.descent) / 2.0 - axis).abs() < 1e-4);
+    // \moveright and \moveleft move the next atom, keeping its width.
+    let plain = at(r"a b c");
+    let moved = at(r"a \moveright 1em b c");
+    assert!((moved.width - plain.width).abs() < 1e-4);
+    let b = |dl: &DisplayList| glyph_xs(dl, '𝑏')[0];
+    assert!((b(&moved) - b(&plain) - 1.0).abs() < 1e-4);
+    assert!((b(&at(r"a \moveleft 1em b c")) - b(&plain) + 1.0).abs() < 1e-4);
+    // \nonscript drops the space after it in script styles only.
+    assert_eq!(
+        at(r"x^{a\nonscript\mskip 9mu b}").width,
+        at(r"x^{ab}").width
+    );
+    assert_eq!(
+        at(r"a\nonscript\mskip 9mu b").width,
+        at(r"a\mskip 9mu b").width
+    );
+    // MathJax's \array{...} is plain TeX's \matrix.
+    assert_eq!(
+        at(r"\array{a & b \cr c & d}").items,
+        at(r"\matrix{a & b \cr c & d}").items
+    );
+    check(
+        "boxes_and_moves",
+        r"x = \vcenter{\frac{a}{b}} + \vtop{y} + \moveright 0.5em z",
+        Style::Display,
+    );
+}
+
+#[test]
+fn declared_operators() {
+    // \DeclareMathOperator defines \operatorname{...}; the starred form
+    // takes limits.
+    let font = bundled_font();
+    let display = RenderOptions {
+        style: Style::Display,
+        ..Default::default()
+    };
+    let at = |src: &str| render_latex(src, font, &display).unwrap();
+    assert_eq!(
+        at(r"\DeclareMathOperator{\Tr}{Tr} \Tr A").items,
+        at(r"\operatorname{Tr} A").items
+    );
+    assert_eq!(
+        at(r"\DeclareMathOperator*{\argmax}{argmax} \argmax_x f").items,
+        at(r"\operatorname*{argmax}_x f").items
+    );
+    assert_eq!(
+        at(r"\DeclareMathOperator\sgn{sgn} \sgn x").items,
+        at(r"\operatorname{sgn} x").items
+    );
+    assert!(render_latex(r"\DeclareMathOperator{\a1}{x}", font, &display).is_err());
+    // In a document, a definition holds for the formulas after it.
+    let results = render_document(
+        &[
+            (r"\Tr A", Style::Display),
+            (r"\DeclareMathOperator{\Tr}{Tr}", Style::Display),
+            (r"\Tr B", Style::Text),
+        ],
+        font,
+        &RenderOptions::default(),
+    );
+    assert!(results[0].is_err());
+    assert_eq!(
+        results[2].as_ref().unwrap().items,
+        render_latex(r"\operatorname{Tr} B", font, &RenderOptions::default())
+            .unwrap()
+            .items
+    );
+}
+
+#[test]
+fn sizes_reach_styled_fractions_grids_and_text() {
+    let font = bundled_font();
+    let options = RenderOptions::default();
+    let at = |src: &str| render_latex(src, font, &options).unwrap();
+    // \dfrac and friends keep the size around them.
+    for frac in [r"\dfrac", r"\tfrac", r"\dbinom", r"\cfrac"] {
+        let plain = at(&format!(r"{frac}{{a}}{{b}}"));
+        let large = at(&format!(r"\large{frac}{{a}}{{b}}"));
+        assert!(
+            (large.width / plain.width - 1.2).abs() < 0.01,
+            "{frac}: {} {}",
+            plain.width,
+            large.width
+        );
+    }
+    // A grid's struts and row spacing follow the size of its cells.
+    let normal = at(r"\begin{matrix} a \\ a \end{matrix}");
+    let tiny = at(r"\tiny\begin{matrix} a \\ a \end{matrix}");
+    let total = |dl: &DisplayList| dl.ascent + dl.descent;
+    assert!(
+        (total(&tiny) / total(&normal) - 0.5).abs() < 0.01,
+        "{} {}",
+        total(&tiny),
+        total(&normal)
+    );
+    // A size before \over covers the whole fraction, as a font change does
+    // in TeX; a style switch there stays in the numerator, as TeX's style
+    // items do.
+    let frac = at(r"\large a\over b");
+    let (sa, sb) = (glyph_scales(&frac, '𝑎')[0], glyph_scales(&frac, '𝑏')[0]);
+    assert!((sa - sb).abs() < 1e-4, "{sa} {sb}");
+    assert_eq!(
+        at(r"{\large a\over b}").items,
+        at(r"{\large{a\over b}}").items
+    );
+    // What came before the size in the numerator keeps its size.
+    let mixed = at(r"a\large b\over c");
+    let (sa, sb, sc) = (
+        glyph_scales(&mixed, '𝑎')[0],
+        glyph_scales(&mixed, '𝑏')[0],
+        glyph_scales(&mixed, '𝑐')[0],
+    );
+    assert!(
+        (sb / sa - 1.2).abs() < 1e-3 && (sc - sb).abs() < 1e-4,
+        "{sa} {sb} {sc}"
+    );
+    let styled = at(r"\displaystyle a\over b");
+    assert!(glyph_scales(&styled, '𝑎')[0] > glyph_scales(&styled, '𝑏')[0]);
+    // Declared operators work in math inside text.
+    assert_eq!(
+        at(r"\DeclareMathOperator{\Tr}{Tr}\text{trace $\Tr A$}").items,
+        at(r"\text{trace $\operatorname{Tr} A$}").items
+    );
+}

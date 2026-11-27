@@ -78,8 +78,10 @@ Early. Working end to end:
   `\pmod`, `\pod`, `\mod`, `\boxed`, `\fbox`, `\framebox`, `\makebox`,
   `\root ... \of`, `\uproot` / `\leftroot` (in mu), `\hspace`, `\hskip`,
   `\kern`, `\mskip`, `\mkern`, `\mspace` and the named spaces, `\raise`,
-  `\lower`, `\llap`, `\rlap`, `\mathchoice`, `\rule`, `\Rule`, `\Space`,
-  `\skew`, `\pmb`, `\TeX`, `\LaTeX`
+  `\lower`, `\moveleft`, `\moveright`, `\llap`, `\rlap`, `\vbox`, `\vtop`,
+  `\vcenter`, `\mathchoice`, `\nonscript`, `\rule`, `\Rule`, `\Space`,
+  `\skew`, `\pmb`, `\TeX`, `\LaTeX`; font sizes `\tiny` ... `\Huge`
+  (LaTeX's sizes) and MathJax's `\Tiny`, `\SMALL`, `\Small`, `\HUGE`
 - Text: `\text`, `\mbox`, `\textrm`, `\textit`, `\textbf`, `\textsf`,
   `\texttt`, with `$...$` math inside; `\mathop`, `\mathbin`, `\mathrel`,
   `\mathord`, `\mathopen`, `\mathclose`, `\mathpunct`, `\mathinner`;
@@ -92,13 +94,15 @@ Early. Working end to end:
   (with `[t]` / `[b]`), `split`, `array`, `darray` and `subarray`, with
   `\\[<dimen>]` or `\cr` row ends, `\hline` / `\hdashline` and `|` / `:`
   column rules (LaTeX's and arydshln's), and LaTeX's `math`; plain TeX's
-  `\matrix`, `\pmatrix`, `\cases` (text in the second column), `\eqalign`
-  and `\displaylines`, rows spaced by TeX's `\baselineskip` and `\lineskip`
+  `\matrix` (and MathJax's `\array`), `\pmatrix`, `\cases` (text in the
+  second column), `\eqalign` and `\displaylines`, rows spaced by TeX's
+  `\baselineskip` and `\lineskip`
 - Large operators (`\sum`, `\prod`, `\int`, `\oint`, `\bigcup`, ...) with
   display-size variants, limits above and below in display style, and
   `\limits` / `\nolimits`
-- Operator names (`\lim`, `\max`, `\sin`, `\log`, ...) and
-  `\operatorname` / `\operatorname*`
+- Operator names (`\lim`, `\max`, `\sin`, `\log`, ...),
+  `\operatorname` / `\operatorname*` and `\DeclareMathOperator` /
+  `\DeclareMathOperator*` (lasting to the end of a `render_document`)
 - The full TeX inter-atom spacing table
 - TeXbook Appendix G details: cramped styles (radicands, denominators and
   subscripts raise superscripts less), italic correction after bare
@@ -140,9 +144,10 @@ Early. Working end to end:
 
 Next steps, roughly in order:
 
-1. The rest of MathJax's base and AMS commands: font sizes (`\tiny` ...
-   `\Huge`), `\vcenter`, `\DeclareMathOperator`, `\*`. Then MathJax's
-   extensions (`\color`, `\cancel`, `\bbox`, ...).
+1. The rest of MathJax's base and AMS commands, those about line breaking:
+   `\*`, `\hsize`, `\parbox`, `\breakAlign`, `indentalign`, and
+   `\newcolumntype` with `array`'s `p{...}`, `@{...}`, `*{n}{...}` columns.
+   Then MathJax's extensions (`\color`, `\cancel`, `\bbox`, ...).
 2. Physics notation (`physics` macros, `siunitx` units).
 3. Chemistry: an mhchem (`\ce{...}`) parser. Biology needs are covered by
    the math, chemistry and units support.

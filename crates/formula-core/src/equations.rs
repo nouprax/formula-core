@@ -332,7 +332,7 @@ impl Placement<'_> {
         let o = self.options;
         let z = o.max_width.unwrap_or_default();
         let ms = Ms::new(Style::Display);
-        let (cells, widths) = self.ctx.array_cells(array);
+        let (cells, widths) = self.ctx.array_cells(array, ms);
         let fields: Vec<Vec<f32>> = cells
             .iter()
             .map(|row| row.iter().map(|c| c.width).collect())

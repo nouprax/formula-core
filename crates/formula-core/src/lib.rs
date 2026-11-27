@@ -73,16 +73,18 @@ pub fn render_latex(
     font: &dyn MathFont,
     options: &RenderOptions,
 ) -> Result<DisplayList, Error> {
-    render(latex, font, options).map(|(list, _)| list)
+    render(latex, font, options, &parser::Operators::default()).map(|(list, _)| list)
 }
 
-/// [`render_latex`], also returning the labels referred to but not known.
+/// [`render_latex`], also returning the labels referred to but not known;
+/// `operators` are the `\DeclareMathOperator`s defined so far.
 fn render(
     latex: &str,
     font: &dyn MathFont,
     options: &RenderOptions,
+    operators: &parser::Operators,
 ) -> Result<(DisplayList, std::collections::BTreeSet<String>), Error> {
-    let ast = parser::parse(latex)?;
+    let ast = parser::parse_with(latex, operators)?;
     if options.style == Style::Display {
         return Ok(equations::display(&ast, font, options));
     }
@@ -104,7 +106,8 @@ fn render(
 /// `options.equation_counter`, and `\ref` / `\eqref` see every formula's
 /// `\label`, even one defined further on (such formulas are laid out a
 /// second time, keeping their own numbers). A label defined twice is an
-/// error for the formula that defines it again.
+/// error for the formula that defines it again. Operators defined with
+/// `\DeclareMathOperator` can be used in the formulas after the definition.
 pub fn render_document(
     formulas: &[(&str, Style)],
     font: &dyn MathFont,
@@ -116,6 +119,9 @@ pub fn render_document(
     let mut results = Vec::with_capacity(formulas.len());
     // Whether each formula referred to a label not yet defined.
     let mut forward = Vec::with_capacity(formulas.len());
+    let operators = parser::Operators::default();
+    // The operators defined before each formula.
+    let mut defined_before = Vec::with_capacity(formulas.len());
     for &(latex, style) in formulas {
         let opts = RenderOptions {
             style,
@@ -124,7 +130,8 @@ pub fn render_document(
             ..options.clone()
         };
         counters.push(counter);
-        let rendered = render(latex, font, &opts);
+        defined_before.push(operators.borrow().clone());
+        let rendered = render(latex, font, &opts, &operators);
         forward.push(matches!(&rendered, Ok((_, missing)) if !missing.is_empty()));
         let result = rendered.and_then(|(list, _)| {
             let defined = equations::defined_labels(&list);
@@ -151,7 +158,8 @@ pub fn render_document(
             labels: labels.clone(),
             ..options.clone()
         };
-        results[i] = render_latex(latex, font, &opts);
+        let operators = std::rc::Rc::new(std::cell::RefCell::new(defined_before[i].clone()));
+        results[i] = render(latex, font, &opts, &operators).map(|(list, _)| list);
     }
     results
 }
