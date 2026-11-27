@@ -29,8 +29,8 @@ mod symbols;
 pub mod variants;
 
 pub use ast::{
-    Array, ColumnAlign, GenFrac, Interline, Limits, LineStyle, Operator, PairSpacing, Position,
-    Style,
+    Array, ColumnAlign, GenFrac, Interline, Length, LengthUnit, Limits, LineStyle, Operator,
+    PairSpacing, Position, Style,
 };
 pub use display::{DisplayList, FontId, Glyph, IR_VERSION, Item, Link, Rule, Tag};
 pub use equations::{TagMode, TagSide};

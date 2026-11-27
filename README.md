@@ -77,7 +77,9 @@ Early. Working end to end:
   `\varliminf` / `\varlimsup` / `\varinjlim` / `\varprojlim`, `\bmod`,
   `\pmod`, `\pod`, `\mod`, `\boxed`, `\fbox`, `\framebox`, `\makebox`,
   `\root ... \of`, `\uproot` / `\leftroot` (in mu), `\hspace`, `\hskip`,
-  `\kern`, `\mskip`, `\mkern`, `\mspace` and the named spaces, `\raise`,
+  `\kern`, `\mskip`, `\mkern`, `\mspace` and the named spaces (as in TeX,
+  em and ex are the text font's, so `\quad` is as wide in a script; mu
+  follow the script style; pt and the like are fixed), `\raise`,
   `\lower`, `\moveleft`, `\moveright`, `\llap`, `\rlap`, `\vbox`, `\vtop`,
   `\vcenter`, `\mathchoice`, `\nonscript`, `\rule`, `\Rule`, `\Space`,
   `\skew`, `\pmb`, `\TeX`, `\LaTeX`; font sizes `\tiny` ... `\Huge`

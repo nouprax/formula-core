@@ -59,21 +59,51 @@ pub enum Style {
     ScriptScript,
 }
 
-/// A length from the input, in em at the base size. A relative length
-/// (em, ex, mu) follows the font size set by `\large` and friends; an
-/// absolute one (pt, mm, cm, in) does not.
+/// What a length from the input is measured in, which says what it
+/// follows (The TeXbook, chapters 10 and 18).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LengthUnit {
+    /// em and ex: the text font's, as TeX takes them in math too. They
+    /// follow the font size set by `\large` and friends, but not the math
+    /// style: `\quad` in a subscript is as wide as outside it.
+    #[default]
+    Font,
+    /// mu: 1/18 of the math quad of the current style, so smaller in
+    /// script styles (`\,`, `\mkern`, `\mskip`).
+    Math,
+    /// pt, mm, cm, in, ...: neither.
+    Absolute,
+}
+
+/// A length from the input, in em at the base size, and its unit.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Length {
     pub em: f32,
-    pub absolute: bool,
+    pub unit: LengthUnit,
 }
 
 impl Length {
-    /// A relative length of `em`.
-    pub const fn relative(em: f32) -> Length {
+    /// `em` in the text font's em.
+    pub const fn font(em: f32) -> Length {
         Length {
             em,
-            absolute: false,
+            unit: LengthUnit::Font,
+        }
+    }
+
+    /// `em` in math units, given in em (18 mu each).
+    pub const fn math(em: f32) -> Length {
+        Length {
+            em,
+            unit: LengthUnit::Math,
+        }
+    }
+
+    /// `em` em of the base size, whatever the size and style.
+    pub const fn absolute(em: f32) -> Length {
+        Length {
+            em,
+            unit: LengthUnit::Absolute,
         }
     }
 }
@@ -292,7 +322,9 @@ pub enum Node {
         ch: char,
         class: AtomClass,
     },
-    /// Explicit horizontal space, in em (at the current style's scale).
+    /// Explicit horizontal space in math units, given in em: it follows
+    /// the current style (`\,`, `\;`, the spaces TeX puts between atoms).
+    /// Spaces in the text font's em (`\quad`) are [`Node::Kern`]s.
     Space(f32),
     /// A sequence of nodes; also what a `{...}` group parses to.
     Row(Vec<Node>),

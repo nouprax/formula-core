@@ -2,8 +2,8 @@
 //! `MATH` constants. Produces a [`DisplayList`].
 
 use crate::ast::{
-    Array, AtomClass, ColumnAlign, EquationKind, GenFrac, Interline, Length, Limits, LineStyle,
-    Node, Operator, Position, Style,
+    Array, AtomClass, ColumnAlign, EquationKind, GenFrac, Interline, Length, LengthUnit, Limits,
+    LineStyle, Node, Operator, Position, Style,
 };
 use std::collections::BTreeMap;
 
@@ -353,14 +353,14 @@ impl<'a> Ctx<'a> {
         b
     }
 
-    /// A length from the input in `style`: scaled like everything else in
-    /// a script style, and by the font size unless it is absolute.
-    fn length(&self, length: Length, style: Ms) -> f32 {
-        let s = self.scale(style);
-        if length.absolute {
-            length.em * s / style.size
-        } else {
-            length.em * s
+    /// A length from the input in `style`: em and ex follow the font size
+    /// but not the math style, as TeX takes them from the text font; mu
+    /// follow both; absolute units neither.
+    pub(crate) fn length(&self, length: Length, style: Ms) -> f32 {
+        match length.unit {
+            LengthUnit::Font => length.em * style.size,
+            LengthUnit::Math => length.em * self.scale(style),
+            LengthUnit::Absolute => length.em,
         }
     }
 
@@ -1411,11 +1411,7 @@ impl<'a> Ctx<'a> {
     ) -> LBox {
         // \fboxsep and \fboxrule are absolute: they do not follow the font
         // size.
-        let fixed = Length {
-            em: 1.0,
-            absolute: true,
-        };
-        let unit = self.length(fixed, style);
+        let unit = self.length(Length::absolute(1.0), style);
         let (p, r) = (padding * unit, rule * unit);
         let inner = self.node(body, style);
         let w = width.map_or(inner.width, |w| self.length(w, style));

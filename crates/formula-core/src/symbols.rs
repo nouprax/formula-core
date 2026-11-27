@@ -1,7 +1,7 @@
 //! Character and control-sequence tables.
 
 use crate::ast::AtomClass::{self, *};
-use crate::ast::Limits;
+use crate::ast::{Length, Limits};
 pub(crate) use crate::symbol_table::Kind;
 use crate::symbol_table::{DELIMITERS, LARGE_OPERATORS, NOT_REMAP, OPERATOR_NAMES, SYMBOLS};
 use crate::variants::Variant;
@@ -63,25 +63,29 @@ pub fn styled(c: char, kind: Kind, font: Option<Variant>, bold: bool) -> char {
     crate::variants::styled(c, if bold { v.bold() } else { v })
 }
 
-/// Explicit spacing commands, in em.
-pub fn space_command(name: &str) -> Option<f32> {
-    Some(match name {
-        "," => 3.0 / 18.0,
-        ":" | ">" => 4.0 / 18.0,
-        ";" => 5.0 / 18.0,
-        "!" => -3.0 / 18.0,
-        " " | "space" | "nobreakspace" => 0.25,
-        "quad" => 1.0,
-        "qquad" => 2.0,
-        "enspace" => 0.5,
-        "thinspace" => 3.0 / 18.0,
-        "negthinspace" => -3.0 / 18.0,
-        "negmedspace" => -4.0 / 18.0,
-        "negthickspace" => -5.0 / 18.0,
+/// Explicit spacing commands. amsmath's `\,` and friends are math glue
+/// (`\mskip\thinmuskip`, in mu, smaller in scripts); plain TeX's `\quad`,
+/// `\qquad` and `\enspace` are `\hskip1em`, `\hskip2em`, `\kern.5em`, and
+/// `\ ` and `~` the text font's interword space, in the text font's em,
+/// which the math style does not change.
+pub fn space_command(name: &str) -> Option<Length> {
+    let mu = |n: f32| Some(Length::math(n / 18.0));
+    let em = |n: f32| Some(Length::font(n));
+    match name {
+        "," | "thinspace" => mu(3.0),
+        ":" | ">" => mu(4.0),
+        ";" => mu(5.0),
+        "!" | "negthinspace" => mu(-3.0),
+        "negmedspace" => mu(-4.0),
+        "negthickspace" => mu(-5.0),
+        " " | "space" | "nobreakspace" => em(0.25),
+        "quad" => em(1.0),
+        "qquad" => em(2.0),
+        "enspace" => em(0.5),
         // Fill glue matters only in table cells; elsewhere it is empty.
-        "hfill" | "hfil" | "hfilll" => 0.0,
-        _ => return None,
-    })
+        "hfill" | "hfil" | "hfilll" => mu(0.0),
+        _ => None,
+    }
 }
 
 /// Looks `name` up in a generated table sorted by command.
