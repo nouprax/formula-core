@@ -2898,6 +2898,11 @@ fn mathtools_options_and_aboxed_commands() {
         ),
         ("(T)", Some("carbon"))
     );
+    // A format that declares keeps to its part.
+    assert_eq!(
+        render(r"\mathtoolsset{prescript-sup-format=\color{red}}\prescript{a}{b}{X}"),
+        render(r"\prescript{\color{red}{a}}{b}{X}")
+    );
     // A part that is a command alone is formatted whole.
     assert_eq!(
         render(r"\mathtoolsset{prescript-sup-format=\mathbf}\prescript\Omega{b}{X}"),

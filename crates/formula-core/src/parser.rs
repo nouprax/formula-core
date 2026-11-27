@@ -1840,8 +1840,10 @@ impl Parser {
         let at = self.pos;
         let part = self.raw_command_arg()?;
         // In place of the part, read on with the formula, as the macro
-        // expands: a \tag or \label in it is the equation's.
-        self.splice(at, &format!("{format}{{{part}}}"))?;
+        // expands: a \tag or \label in it is the equation's. In a group, as
+        // the box mathtools measures it in, so a format that declares
+        // (`\color{red}`, `\scriptstyle`) keeps to the part.
+        self.splice(at, &format!("{{{format}{{{part}}}}}"))?;
         self.parse_atom()
     }
 
