@@ -666,6 +666,8 @@ impl<'a> Parser<'a> {
             .iter()
             .map(|(c, (n, spec))| format!(r"\newcolumntype{{{c}}}[{n}]{{{spec}}}"))
             .collect();
+        // With the operators they use expanded, as in the math itself.
+        let columns = expand_operators(&columns, &operators.operators);
         let mut out = String::with_capacity(text.len());
         let mut copied = 0;
         for part in text_parts(&text) {
@@ -1920,11 +1922,15 @@ impl<'a> Parser<'a> {
         let outer = self.multline_nest.take();
         let outer_shove = self.shove.take();
         let mut out = Rows::default();
+        // Whether the last row is a single cell with nothing in its source:
+        // after a final `\\`, which starts no row (TeX's \crcr).
+        let mut last_blank = false;
         let result = loop {
             out.hlines.push(self.parse_hlines());
             self.shove = None;
             let mut row = Vec::new();
             let last = loop {
+                let cell_start = self.pos;
                 if let Err(e) = self.break_align(out.cells.len(), row.len()) {
                     break Err(e);
                 }
@@ -1948,7 +1954,11 @@ impl<'a> Parser<'a> {
                         .map(Node::Row),
                 };
                 match cell {
-                    Ok(cell) => row.push(cell),
+                    Ok(cell) => {
+                        last_blank =
+                            row.is_empty() && self.src[cell_start..self.pos].trim().is_empty();
+                        row.push(cell);
+                    }
                     Err(e) => break Err(e),
                 }
                 if self.peek() == Some('&') {
@@ -2008,7 +2018,8 @@ impl<'a> Parser<'a> {
         // A trailing `\\` does not start a new row; rules after it go below
         // the last row.
         if out.cells.len() > 1
-            && out.cells.last() == Some(&vec![Node::Row(Vec::new())])
+            && last_blank
+            && out.cells.last().is_some_and(|row| row.len() == 1)
             && out.tags.last().is_none_or(|t| *t == TagSpec::default())
             && out.shoves.last() == Some(&None)
         {
@@ -4101,6 +4112,25 @@ mod tests {
                 TextPart::Text(" b".into())
             ]
         );
+        // Operators in column types reach math in text.
+        assert!(
+            parse(r"\DeclareMathOperator{\foo}{foo}\newcolumntype{Z}{>{\foo}c}\parbox{4em}{$\begin{array}{Z}x\end{array}$}")
+                .is_ok()
+        );
+        // A trailing `\\` starts no row, whatever the columns.
+        let rows = |src: &str| match parse(src) {
+            Ok(Node::Row(items)) => match &items[..] {
+                [Node::Array(a)] => a.rows.len(),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        };
+        for spec in ["c", "p{4em}", ">{x}c", "c<{x}", "w{l}{2em}", "c@{x}"] {
+            let src = format!(r"\begin{{array}}{{{spec}}} a \\ \end{{array}}");
+            assert_eq!(rows(&src), 1, "{spec}");
+            let src = format!(r"\begin{{array}}{{{spec}}} a \\ \\ \end{{array}}");
+            assert_eq!(rows(&src), 2, "{spec}");
+        }
         // At most nine arguments, as in TeX.
         assert_eq!(
             err(r"\newcolumntype{Z}[18446744073709551615]{c}\begin{array}{Z}x\end{array}"),
