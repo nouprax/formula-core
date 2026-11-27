@@ -321,6 +321,10 @@ pub struct GenFrac {
     /// the numerator before `\over` reaches past it; the numerator starts
     /// at the size around the fraction.
     pub size: Option<f32>,
+    /// Likewise the color a `\color` in the numerator before `\over` sets:
+    /// TeX's color stays in effect to the end of the group, so the rule,
+    /// the denominator and a right delimiter take it.
+    pub color: Option<Color>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

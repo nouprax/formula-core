@@ -259,6 +259,11 @@ impl<'a> Parser<'a> {
                     Node::SizeSwitch(size) => Some(*size),
                     _ => None,
                 });
+                // So does a color.
+                let color = items.iter().rev().find_map(|n| match n {
+                    Node::ColorSwitch(color) => Some(*color),
+                    _ => None,
+                });
                 vec![Node::GenFrac(Box::new(GenFrac {
                     num: Node::Row(items),
                     den: Node::Row(den),
@@ -268,6 +273,7 @@ impl<'a> Parser<'a> {
                     close: f.close,
                     num_align: ColumnAlign::Center,
                     size,
+                    color: color.flatten(),
                 }))]
             }
             None => items,
@@ -1267,6 +1273,7 @@ impl<'a> Parser<'a> {
                         close: None,
                         num_align,
                         size: None,
+                        color: None,
                     })),
                     Node::Space(-0.12),
                 ]))
@@ -1626,6 +1633,7 @@ impl<'a> Parser<'a> {
                     close: binom.then_some(')'),
                     num_align: ColumnAlign::Center,
                     size: None,
+                    color: None,
                 })))
             }
             "genfrac" => self.parse_genfrac(),
@@ -2839,6 +2847,7 @@ impl<'a> Parser<'a> {
             close,
             num_align: ColumnAlign::Center,
             size: None,
+            color: None,
         })))
     }
 

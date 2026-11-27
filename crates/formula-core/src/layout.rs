@@ -980,6 +980,7 @@ impl<'a> Ctx<'a> {
             num,
             Ms {
                 size: outer.size,
+                color: outer.color,
                 ..style.num()
             },
         );
@@ -1081,7 +1082,8 @@ impl<'a> Ctx<'a> {
                 y: -rule_top,
                 width: inner,
                 height: t,
-                color: None,
+                // The color after the numerator, past an `\over`.
+                color: style.color,
             })],
         };
         let num_slack = inner - n.width;
@@ -1104,6 +1106,7 @@ impl<'a> Ctx<'a> {
         let outer = style;
         let style = Ms {
             size: g.size.unwrap_or(style.size),
+            color: g.color.or(style.color),
             ..style
         };
         let delimited = g.open.is_some() || g.close.is_some();
@@ -1121,10 +1124,12 @@ impl<'a> Ctx<'a> {
         }
         let target = if style.is_display() { 2.39 } else { 1.01 } * self.scale(style);
         let mut out = LBox::default();
+        // The left delimiter comes before the numerator's \color, the
+        // right one after it.
         for b in [
-            self.delimiter(g.open, target, style),
+            self.delimiter(g.open, target, style).painted(outer),
             core,
-            self.delimiter(g.close, target, style),
+            self.delimiter(g.close, target, style).painted(style),
         ] {
             out.ascent = out.ascent.max(b.ascent);
             out.descent = out.descent.max(b.descent);

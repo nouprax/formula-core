@@ -2327,6 +2327,16 @@ fn colors_and_color_boxes() {
         colors(&at(&format!(r"\color{{blue}} {choice} b")))[1],
         Some(Color::rgb(0, 0, 255))
     );
+    // `\over` splits the group, but the color goes on: the bar and the
+    // denominator after a \color in the numerator are in it; what came
+    // before it is not.
+    assert_eq!(colors(&at(r"{\color{red}x\over y}")), [red, red, red]);
+    assert_eq!(
+        colors(&at(r"{a \color{red}x\over y}")),
+        [red, None, red, red]
+    );
+    let delims = colors(&at(r"{\color{red}x\atopwithdelims() y}"));
+    assert_eq!((delims[0], *delims.last().unwrap()), (None, red));
     // A \middle's scripts take the color in effect, as the bar does.
     assert!(
         colors(&at(r"\left(\color{red}x\middle|_a y\right)"))
