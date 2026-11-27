@@ -4033,13 +4033,16 @@ impl Parser {
             } => self.parse_text_cell(end, pre, post, *paragraph),
             CellMode::Wrapped { pre, post } => self.parse_wrapped_cell(end, pre, post),
             CellMode::Raw => {
+                let at = self.pos;
                 let (raw, _) = self.raw_cell(end)?;
                 let raw = raw.trim();
                 Ok(Node::Row(if raw.is_empty() {
                     Vec::new()
                 } else {
+                    // Parsed here, as a tag's text, with the definitions
+                    // in effect here.
                     vec![Node::Text {
-                        text: Box::new(Text::plain(raw)),
+                        text: self.tag_text(format!("${raw}$"), Some(at))?,
                         variant: None,
                     }]
                 }))
@@ -4436,15 +4439,17 @@ impl Parser {
                 check_columns(&rows, 3, name, start)?;
                 let mut tags = Vec::with_capacity(rows.cells.len());
                 for row in &mut rows.cells {
-                    let text = match row.len() {
-                        3 => row.pop().map(|t| cell_text(&t).to_string()),
+                    // The tag column is math, parsed where it is: shown as
+                    // given.
+                    let tag = match row.len() {
+                        3 => match row.pop() {
+                            Some(Node::Row(mut items)) => match items.pop() {
+                                Some(Node::Text { text, .. }) => Some((*text, true)),
+                                _ => None,
+                            },
+                            _ => None,
+                        },
                         _ => None,
-                    };
-                    let text = text.filter(|t| !t.is_empty());
-                    // The tag column is math: shown as given.
-                    let tag = match text {
-                        Some(t) => Some((*self.tag_text(format!("${t}$"), Some(start))?, true)),
-                        None => None,
                     };
                     tags.push(TagSpec {
                         tag,
@@ -5640,8 +5645,8 @@ enum CellMode {
     Math,
     /// Math with source around it (`>{...}`, `<{...}`), parsed again.
     Wrapped { pre: String, post: String },
-    /// Its source only, read as something else (`\eqalignno`'s numbers,
-    /// set as math in the row's tag).
+    /// Its source, parsed as a tag's text (`\eqalignno`'s numbers, set as
+    /// math in the row's tag).
     Raw,
     /// Text, with source around it, set as a paragraph of the given width
     /// and position if any.
@@ -6826,17 +6831,6 @@ fn check_columns(rows: &Rows, n: usize, what: &str, at: usize) -> Result<(), Err
 /// (amsmath's "Extra & on this line").
 fn check_pairs(rows: &Rows, n: usize, name: &str, at: usize) -> Result<(), Error> {
     check_columns(rows, 2 * n, name, at)
-}
-
-/// The text of a cell read in text mode ([`Parser::parse_text_cell`]).
-fn cell_text(cell: &Node) -> &str {
-    match cell {
-        Node::Row(items) => match items.as_slice() {
-            [Node::Text { text, .. }] => &text.source,
-            _ => "",
-        },
-        _ => "",
-    }
 }
 
 fn outside_tag(at: usize) -> Error {

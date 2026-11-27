@@ -2964,6 +2964,21 @@ fn mathtools_delimiters_and_tags() {
         .collect();
     assert_eq!(a_colors.len(), 2);
     assert_eq!(a_colors[0], a_colors[1], "{a_colors:?}");
+    // So is an \eqalignno number, where its row is: not with what a later
+    // row defines.
+    let numbered = display(
+        r"\definecolor{c}{named}{red}\eqalignno{a&b&\text{$\textcolor{c}{x}$}\cr \definecolor{c}{named}{blue}c&d&\textcolor{c}{x}\cr}",
+    );
+    let x_colors: Vec<_> = numbered
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) if g.codepoint == '\u{1D465}' => Some(g.color),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(x_colors.len(), 2);
+    assert_ne!(x_colors[0], x_colors[1], "{x_colors:?}");
     // A tag is set at normal size, whatever size the formula switches to:
     // its dimensions too.
     let tag_width = |latex: &str| {
