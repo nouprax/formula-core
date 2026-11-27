@@ -92,7 +92,20 @@ Line breaking follows The TeXbook; the feature set follows MathJax 4.
 
 A top-level `\\` (or `\break`) always breaks, aligning the relations of
 the lines as `aligned` would. `\allowbreak`, `\nobreak`, `\goodbreak`,
-`\badbreak` and `\penalty n` adjust or add break points.
+`\badbreak` and `\penalty n` adjust or add break points. `\*` is plain
+TeX's discretionary times: a break point (`\hyphenpenalty`, 50) that shows
+a thin space and `×` at the end of a line broken there, and nothing
+otherwise; TeX's `\doublehyphendemerits` and `\finalhyphendemerits`
+apply. MathJax's `indentalign` environment
+(`\begin{indentalign}[first][shift][last]{lcr}`) replaces the indentation
+of a broken display: its first, middle and last lines are aligned left,
+center or right in the width and shifted right by the given amounts.
+
+`\vbox`, `\vtop` and `\vcenter` with MathJax's `\hsize=<dimen>` are boxes
+that wide whose content is broken like a paragraph of in-line math (the
+in-line break points below, lines flush left and ragged right,
+`\normalbaselines` apart); the box stands on its first line's baseline
+(`\vtop`), its last's (`\vbox`), or is centered on the math axis.
 
 **In-line formulas** are wrapped by the host's text engine together with
 the surrounding text. `render_latex_segments` (C: `fc_render_latex_segments`,
@@ -103,9 +116,11 @@ WASM: `renderSegmentsJson`) cuts a formula where TeX allows a break:
 
 Each segment is its own display list. All segments share the formula's
 baseline. A segment carries the penalty for breaking after it (10000 never,
-for the last segment; -10000 always) and `glue_after`, the space in em
-between it and the next segment (0 for the last). The space at a break is
-not part of either display list.
+for the last segment; -10000 always), `glue_after`, the space in em
+between it and the next segment (0 for the last), and `pre_break`, a
+display list to draw at the end of the line, on the same baseline, if the
+line breaks after this segment (the `×` of `\*`; usually none). The space
+at a break is not part of either display list.
 
 Place the segments as consecutive inline objects, aligned on their
 baselines, with a breakable space of `glue_after` em between each and the

@@ -43,6 +43,8 @@ pub(crate) fn parse_with(src: &str, operators: &Operators) -> Result<Node, Error
         multline_nest: None,
         shove: None,
         operators: Rc::clone(operators),
+        hsize: None,
+        closed_hsize: None,
     };
     let mut items = p.parse_row(End::Input)?;
     // A numbered environment is the whole formula; its rows carry the tags.
@@ -116,6 +118,10 @@ struct Parser<'a> {
     shove: Option<ColumnAlign>,
     /// `\DeclareMathOperator` definitions.
     operators: Operators,
+    /// MathJax's `\hsize`, which lasts to the end of its group.
+    hsize: Option<f32>,
+    /// `hsize` at the end of the group parsed last.
+    closed_hsize: Option<f32>,
 }
 
 /// Where `\over` and friends split a row, and the fraction they make.
@@ -187,12 +193,14 @@ impl<'a> Parser<'a> {
     fn parse_row(&mut self, end: End) -> Result<Vec<Node>, Error> {
         let nested = end != End::Input;
         self.nest += u32::from(nested);
-        // A font switch (`\bf`) lasts to the end of its group.
+        // A font switch (`\bf`) and `\hsize` last to the end of the group.
         let font = (self.font, self.bold);
+        let hsize = self.hsize;
         self.infix.push(None);
         let row = self.parse_row_items(end);
         let infix = self.infix.pop().flatten();
         (self.font, self.bold) = font;
+        self.closed_hsize = std::mem::replace(&mut self.hsize, hsize);
         let row = row.map(|mut items| match infix {
             Some(f) => {
                 let den = items.split_off(f.at);
@@ -361,6 +369,16 @@ impl<'a> Parser<'a> {
                     let (name, size) = size_command(&self.src[self.pos..]).unwrap();
                     self.eat_command(name);
                     items.push(Node::SizeSwitch(size));
+                }
+                Some('\\') if self.at_command("hsize") => {
+                    // MathJax's \hsize=<dimen>: the width of \vbox and
+                    // friends in this group.
+                    self.eat_command("hsize");
+                    self.skip_ws();
+                    if self.peek() == Some('=') {
+                        self.bump();
+                    }
+                    self.hsize = Some(self.read_dimen()?);
                 }
                 Some('\\') if self.at_command("DeclareMathOperator") => {
                     self.eat_command("DeclareMathOperator");
@@ -677,14 +695,23 @@ impl<'a> Parser<'a> {
             });
         }
         match name {
-            "vbox" | "vtop" | "vcenter" => Ok(Node::VBox {
-                body: Box::new(self.parse_atom()?),
-                position: match name {
-                    "vtop" => Position::Top,
-                    "vcenter" => Position::Center,
-                    _ => Position::Bottom,
-                },
-            }),
+            "vbox" | "vtop" | "vcenter" => {
+                // MathJax: the box is \hsize wide if \hsize is set, around
+                // it or in it.
+                self.skip_ws();
+                let group = self.peek() == Some('{');
+                let body = Box::new(self.parse_atom()?);
+                let width = if group { self.closed_hsize } else { self.hsize };
+                Ok(Node::VBox {
+                    body,
+                    position: match name {
+                        "vtop" => Position::Top,
+                        "vcenter" => Position::Center,
+                        _ => Position::Bottom,
+                    },
+                    width,
+                })
+            }
             "moveleft" | "moveright" => {
                 // MathJax: the next atom moved by the dimension, its width
                 // unchanged.
@@ -696,6 +723,16 @@ impl<'a> Parser<'a> {
                 })
             }
             "nonscript" => Ok(Node::NonScript),
+            // Plain TeX: \discretionary{\thinspace\the\textfont2\char2}{}{}.
+            "*" => Ok(Node::Discretionary {
+                pre_break: Box::new(Node::Row(vec![
+                    Node::Space(1.0 / 6.0),
+                    Node::Symbol {
+                        ch: '×',
+                        class: AtomClass::Ord,
+                    },
+                ])),
+            }),
             // MathJax's \array{...}: plain TeX's \matrix.
             "array" => self.plain_alignment("matrix", start),
             "frac" => {
@@ -1347,6 +1384,11 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        let indent = if name == "indentalign" {
+            Some(self.parse_indent_args(&name)?)
+        } else {
+            None
+        };
         let pairs = if matches!(base, "alignat" | "xalignat" | "xxalignat") || name == "alignedat" {
             Some(self.parse_count(&name)?)
         } else {
@@ -1504,6 +1546,28 @@ impl<'a> Parser<'a> {
                 };
                 (None, None, array)
             }
+            "indentalign" => {
+                // Lines split by `\\` are forced line breaks.
+                let mut items = Vec::new();
+                for (i, line) in one_column(rows.cells, "indentalign", name_at)?
+                    .into_iter()
+                    .enumerate()
+                {
+                    if i > 0 {
+                        items.push(Node::Penalty(FORCE_BREAK));
+                    }
+                    match line {
+                        Node::Row(mut row) => items.append(&mut row),
+                        other => items.push(other),
+                    }
+                }
+                let (aligns, shifts) = indent.unwrap_or(([ColumnAlign::Center; 3], [0.0; 3]));
+                return Ok(Node::IndentAlign {
+                    body: Box::new(Node::Row(items)),
+                    aligns,
+                    shifts,
+                });
+            }
             "math" => {
                 // LaTeX's in-line math environment: its body in text style.
                 let mut items = vec![Node::StyleSwitch(Style::Text)];
@@ -1542,6 +1606,54 @@ impl<'a> Parser<'a> {
         }
         self.equations_at = Some(at);
         Ok(())
+    }
+
+    /// Parses MathJax's `indentalign` arguments, `[first][shift][last]{lcr}`:
+    /// the alignment and shift of the first, middle and last lines. A
+    /// missing shift is the one before it; a missing alignment the one
+    /// before it, or centered.
+    fn parse_indent_args(&mut self, name: &str) -> Result<([ColumnAlign; 3], [f32; 3]), Error> {
+        let mut given = [None; 3];
+        for slot in &mut given {
+            if let Some((text, at)) = self.optional_arg()? {
+                if !text.trim().is_empty() {
+                    *slot = Some(dimen(text.trim(), at).map_err(|_| {
+                        Error::parse(
+                            format!(r"bracket argument to \begin{{{name}}} must be a dimension"),
+                            at,
+                        )
+                    })?);
+                }
+            }
+        }
+        let first = given[0].unwrap_or(0.0);
+        let shift = given[1].or(given[0]).unwrap_or(0.0);
+        let last = given[2].unwrap_or(shift);
+        self.skip_ws();
+        let at = self.pos;
+        let lcr = self.parse_text_arg()?;
+        let aligns: Vec<ColumnAlign> = lcr
+            .chars()
+            .map(|c| match c {
+                'l' => Some(ColumnAlign::Left),
+                'c' => Some(ColumnAlign::Center),
+                'r' => Some(ColumnAlign::Right),
+                _ => None,
+            })
+            .collect::<Option<_>>()
+            .filter(|a: &Vec<ColumnAlign>| a.len() <= 3)
+            .ok_or_else(|| {
+                Error::parse("alignment must be one to three copies of l, c, or r", at)
+            })?;
+        let pick = |i: usize| {
+            aligns
+                .get(i)
+                .or(aligns.get(1))
+                .or(aligns.first())
+                .copied()
+                .unwrap_or(ColumnAlign::Center)
+        };
+        Ok(([pick(0), pick(1), pick(2)], [first, shift, last]))
     }
 
     /// Parses amsmath's optional position argument: `[t]`, `[c]` or `[b]`.
@@ -2067,6 +2179,8 @@ impl<'a> Parser<'a> {
             multline_nest: None,
             shove: None,
             operators: Rc::clone(&self.operators),
+            hsize: self.hsize,
+            closed_hsize: None,
         };
         sub.parse_row(End::Input).map_err(|e| match e {
             Error::Parse { message, .. } => Error::parse(message, at),

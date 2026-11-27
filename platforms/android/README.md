@@ -27,7 +27,8 @@ width in em for displayed formulas. For in-line formulas use
 `renderLatexSegments` and add one `ReplacementSpan` per segment, so
 `StaticLayout` can wrap between them. Separate them with a space sized to
 `glueAfter` em (e.g. with `ScaleXSpan` or letter spacing): the layout keeps it
-within a line and drops it at a line end.
+within a line and drops it at a line end. A segment's `preBreak` (from `\*`),
+if any, is drawn at the end of the line when the line breaks after it.
 
 Equation numbers: set `tags` (and `tagSide`, `equationCounter`, `labels`) in
 `RenderOptions`. A numbered display is as wide as `maxWidth`: draw it at the

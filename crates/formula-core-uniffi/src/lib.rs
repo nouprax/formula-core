@@ -149,13 +149,16 @@ pub struct RenderOptions {
 }
 
 /// A piece of an in-line formula, the penalty for breaking the line after it
-/// (TeX's scale: 10000 never, -10000 always), and the space (em) before the
-/// next segment, to keep on the same line and drop at a break.
+/// (TeX's scale: 10000 never, -10000 always), the space (em) before the
+/// next segment, to keep on the same line and drop at a break, and what to
+/// draw at the end of the line, on its baseline, if it breaks there (`\*`
+/// shows a `×`).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct Segment {
     pub list: DisplayList,
     pub penalty: i32,
     pub glue_after: f32,
+    pub pre_break: Option<DisplayList>,
 }
 
 fn style(style: MathStyle) -> formula_core::Style {
@@ -277,6 +280,7 @@ pub fn render_latex_segments(
             list: convert(s.list),
             penalty: s.penalty,
             glue_after: s.glue_after,
+            pre_break: s.pre_break.map(convert),
         })
         .collect())
 }

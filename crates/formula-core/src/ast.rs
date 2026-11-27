@@ -343,11 +343,31 @@ pub enum Node {
     SizeSwitch(f32),
     /// `\nonscript`: the space right after it is dropped in script styles.
     NonScript,
+    /// A place to break a line that shows `pre_break` at the end of the
+    /// line if it is broken there, and nothing otherwise (TeX's
+    /// `\discretionary{pre_break}{}{}`, as in plain TeX's `\*`). The
+    /// material is set at text size.
+    Discretionary {
+        pre_break: Box<Node>,
+    },
     /// `\vbox`, `\vtop` and `\vcenter`: a box of its content, an Ord,
-    /// centered on the math axis for `\vcenter`.
+    /// centered on the math axis for `\vcenter`. With a `width` (MathJax's
+    /// `\hsize`), the content is broken into lines that wide, and the box
+    /// is on its first line's baseline (`\vtop`), its last's (`\vbox`), or
+    /// centered.
     VBox {
         body: Box<Node>,
         position: Position,
+        width: Option<f32>,
+    },
+    /// MathJax's `indentalign` environment: when a displayed formula is
+    /// broken into lines, its first, middle and last lines are aligned
+    /// (left, center or right in the display width) and shifted right by
+    /// these amounts (em), instead of TeX's indentation.
+    IndentAlign {
+        body: Box<Node>,
+        aligns: [ColumnAlign; 3],
+        shifts: [f32; 3],
     },
     /// An environment's grid of cells, centered on the math axis.
     Array(Box<Array>),
@@ -442,8 +462,10 @@ impl Node {
             | Node::StyleSwitch(_)
             | Node::SizeSwitch(_)
             | Node::NonScript
+            | Node::Discretionary { .. }
             | Node::Penalty(_) => None,
             Node::VBox { .. } => Some(AtomClass::Ord),
+            Node::IndentAlign { body, .. } => body.class(),
             Node::Scripts { base, .. } => base.class(),
             Node::Operator { .. } | Node::SideSet(_) => Some(AtomClass::Op),
             Node::Brace { limits, .. } => Some(if *limits {

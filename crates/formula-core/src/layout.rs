@@ -2,8 +2,8 @@
 //! `MATH` constants. Produces a [`DisplayList`].
 
 use crate::ast::{
-    Array, AtomClass, ColumnAlign, EquationKind, GenFrac, Limits, LineStyle, Node, Operator,
-    Position, Style,
+    Array, AtomClass, ColumnAlign, EquationKind, GenFrac, Interline, Limits, LineStyle, Node,
+    Operator, Position, Style,
 };
 use std::collections::BTreeMap;
 
@@ -206,10 +206,12 @@ pub(crate) struct Piece {
     pub(crate) class: Option<AtomClass>,
 }
 
-/// An item of a laid-out list: an atom, or an explicit penalty.
+/// An item of a laid-out list: an atom, an explicit penalty, or a
+/// discretionary break with what it shows at the end of a broken line.
 pub(crate) enum Elem {
     Piece(Piece),
     Penalty(i32),
+    Discretionary(LBox),
 }
 
 pub(crate) struct Ctx<'a> {
@@ -374,8 +376,26 @@ impl<'a> Ctx<'a> {
                 },
             },
             // Handled by `row`; on its own it is empty.
-            Node::StyleSwitch(_) | Node::SizeSwitch(_) | Node::NonScript => LBox::default(),
-            Node::VBox { body, position } => {
+            // Only a broken display uses its alignment (`linebreak.rs`).
+            Node::IndentAlign { body, .. } => self.node(body, style),
+            Node::StyleSwitch(_)
+            | Node::SizeSwitch(_)
+            | Node::NonScript
+            | Node::Discretionary { .. } => LBox::default(),
+            Node::VBox {
+                body,
+                position,
+                width: Some(width),
+            } => {
+                let items = match body.as_ref() {
+                    Node::Row(items) => items.as_slice(),
+                    other => std::slice::from_ref(other),
+                };
+                let w = width * self.scale(style);
+                let lines = crate::linebreak::paragraph(self, items, style, w);
+                self.stack_lines(lines, w, *position, style)
+            }
+            Node::VBox { body, position, .. } => {
                 let mut b = self.node(body, style);
                 if *position == Position::Center {
                     // TeX's \vcenter: height plus depth, centered on the axis.
@@ -675,6 +695,11 @@ impl<'a> Ctx<'a> {
                 Node::Space(_) if drop_space => continue,
                 Node::Penalty(p) => {
                     out.push(Elem::Penalty(*p));
+                    continue;
+                }
+                Node::Discretionary { pre_break } => {
+                    let text = style.with_level(Style::Text);
+                    out.push(Elem::Discretionary(self.node(pre_break, text)));
                     continue;
                 }
                 _ => {}
@@ -1567,6 +1592,39 @@ impl<'a> Ctx<'a> {
     /// An environment's grid (TeX's `\halign` inside `\vcenter`): columns as
     /// wide as their widest cell, rows at least as tall as a strut, the whole
     /// grid centered on the axis of the surrounding style.
+    /// Lines stacked at TeX's \normalbaselines in a box `width` wide, on
+    /// the first line's baseline, the last's, or centered on the axis.
+    fn stack_lines(&self, lines: Vec<LBox>, width: f32, position: Position, style: Ms) -> LBox {
+        let interline = Interline::NORMAL;
+        let mut out = LBox {
+            width,
+            ..LBox::default()
+        };
+        let mut baseline = 0.0;
+        let mut prev_depth: Option<f32> = None;
+        for line in lines {
+            match prev_depth {
+                Some(d) => baseline += interline.distance(d, line.ascent),
+                None => out.ascent = line.ascent,
+            }
+            prev_depth = Some(line.descent);
+            out.descent = out.descent.max(baseline + line.descent);
+            out.append(line, 0.0, baseline);
+        }
+        // The lines hang from the first baseline; move to the position.
+        let last = baseline;
+        let raise = match position {
+            Position::Top => 0.0,
+            Position::Bottom => last,
+            Position::Center => {
+                let total = out.ascent + out.descent;
+                self.c.axis_height * self.scale(style) + total / 2.0 - out.ascent
+            }
+        };
+        out.raise(raise);
+        out
+    }
+
     fn array(&self, array: &Array, style: Ms) -> LBox {
         self.array_rows(array, style).0
     }

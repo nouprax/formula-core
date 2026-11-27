@@ -15,7 +15,7 @@
 //!   `(\linepenalty + badness)² ± penalty²`.
 
 use crate::Style;
-use crate::ast::{AtomClass, EquationKind, Node};
+use crate::ast::{AtomClass, ColumnAlign, EquationKind, Node};
 use crate::display::DisplayList;
 use crate::font::MathFont;
 use crate::layout::{Ctx, Elem, LBox, Ms, Piece, finish};
@@ -24,6 +24,11 @@ use crate::parser::{FORCE_BREAK, NO_BREAK};
 /// TeX's `\relpenalty` and `\binoppenalty` (plain TeX values).
 pub const REL_PENALTY: i32 = 500;
 pub const BINOP_PENALTY: i32 = 700;
+/// Plain TeX's \hyphenpenalty: breaking at a discretionary such as `\*`.
+pub const HYPHEN_PENALTY: i32 = 50;
+/// Plain TeX's \doublehyphendemerits and \finalhyphendemerits.
+const DOUBLE_HYPHEN_DEMERITS: f64 = 10000.0;
+const FINAL_HYPHEN_DEMERITS: f64 = 5000.0;
 /// TeX's `\linepenalty`.
 const LINE_PENALTY: f32 = 10.0;
 /// The stretch of plain TeX's `\raggedright` (`\rightskip` 0pt plus 2em).
@@ -68,6 +73,9 @@ pub struct Segment {
     /// next segment follows on the same line, drop it when the line breaks
     /// here, as TeX discards glue at a break. 0 for the last segment.
     pub glue_after: f32,
+    /// What to draw at the end of the line if it breaks after this segment,
+    /// on the same baseline (`\*` shows a `×`); nothing if it does not.
+    pub pre_break: Option<DisplayList>,
 }
 
 /// The top-level items of a formula.
@@ -111,10 +119,32 @@ pub fn segments(node: &Node, font: &dyn MathFont, style: Style) -> Vec<Segment> 
 }
 
 pub(crate) fn segments_with(ctx: &Ctx, node: &Node, style: Style) -> Vec<Segment> {
-    let (elems, _) = ctx.elems(top_level(node), Ms::new(style));
+    segment_boxes(ctx, top_level(node), Ms::new(style))
+        .into_iter()
+        .map(|s| Segment {
+            list: finish(s.b),
+            penalty: s.penalty,
+            glue_after: s.glue_after,
+            pre_break: s.pre_break.map(finish),
+        })
+        .collect()
+}
 
-    // For each piece, the penalty for breaking right after it (if allowed).
-    let mut pieces: Vec<(Piece, Option<i32>)> = Vec::new();
+/// A [`Segment`] before it is finished into a draw list.
+pub(crate) struct SegmentBox {
+    pub(crate) b: LBox,
+    pub(crate) penalty: i32,
+    pub(crate) glue_after: f32,
+    pub(crate) pre_break: Option<LBox>,
+}
+
+/// Cuts a list at the places TeX allows an in-line formula to break.
+pub(crate) fn segment_boxes(ctx: &Ctx, items: &[Node], style: Ms) -> Vec<SegmentBox> {
+    let (elems, _) = ctx.elems(items, style);
+
+    // For each piece, the penalty for breaking right after it (if allowed),
+    // and what a discretionary break there shows.
+    let mut pieces: Vec<(Piece, Option<i32>, Option<LBox>)> = Vec::new();
     let mut iter = elems.into_iter().peekable();
     while let Some(elem) = iter.next() {
         match elem {
@@ -124,6 +154,13 @@ pub(crate) fn segments_with(ctx: &Ctx, node: &Node, style: Style) -> Vec<Segment
             Elem::Penalty(p) => {
                 if let Some(last) = pieces.last_mut() {
                     last.1 = Some(last.1.map_or(p, |q| q.min(p)));
+                }
+            }
+            // TeX breaks at a discretionary with \hyphenpenalty.
+            Elem::Discretionary(pre) => {
+                if let Some(last) = pieces.last_mut() {
+                    last.1 = Some(last.1.map_or(HYPHEN_PENALTY, |q| q.min(HYPHEN_PENALTY)));
+                    last.2 = Some(pre);
                 }
             }
             Elem::Piece(piece) => {
@@ -138,39 +175,143 @@ pub(crate) fn segments_with(ctx: &Ctx, node: &Node, style: Style) -> Vec<Segment
                     (Some(AtomClass::Bin), Some(Elem::Piece(_))) => Some(BINOP_PENALTY),
                     _ => None,
                 };
-                pieces.push((piece, auto));
+                pieces.push((piece, auto, None));
             }
         }
     }
 
     let mut out = Vec::new();
     let mut current: Vec<Piece> = Vec::new();
-    for (piece, penalty) in pieces {
+    for (piece, penalty, pre) in pieces {
         current.push(piece);
         if let Some(p) = penalty.filter(|p| *p < NO_BREAK) {
-            out.push((std::mem::take(&mut current), p));
+            out.push((std::mem::take(&mut current), p, pre));
         }
     }
     if !current.is_empty() || out.is_empty() {
-        out.push((current, NO_BREAK));
+        out.push((current, NO_BREAK, None));
     }
 
     // The space at a break is not part of either segment: it is reported as
     // the earlier segment's discardable glue.
-    let mut lists: Vec<Segment> = Vec::with_capacity(out.len());
+    let mut lists = Vec::with_capacity(out.len());
     let mut iter = out.into_iter().peekable();
-    while let Some((pieces, penalty)) = iter.next() {
+    while let Some((pieces, penalty, pre)) = iter.next() {
         let glue_after = iter
             .peek()
-            .and_then(|(next, _)| next.first())
+            .and_then(|(next, _, _)| next.first())
             .map_or(0.0, |p| p.space_before);
-        lists.push(Segment {
-            list: finish(join(pieces, 0.0)),
+        lists.push(SegmentBox {
+            b: join(pieces, 0.0),
             penalty,
             glue_after,
+            pre_break: pre,
         });
     }
     lists
+}
+
+/// Breaks a list into lines at most `width` wide, as a paragraph of
+/// in-line math (MathJax's `\vbox` with `\hsize`): at the in-line break
+/// points, chosen with TeX's paragraph algorithm, lines flush left and
+/// ragged right. A line ends with the pre-break material of a
+/// discretionary it breaks at.
+pub(crate) fn paragraph(ctx: &Ctx, items: &[Node], style: Ms, width: f32) -> Vec<LBox> {
+    let segments = segment_boxes(ctx, items, style);
+    let m = segments.len();
+    if m == 0 {
+        return vec![LBox::default()];
+    }
+    // Lines are segments s..e (e exclusive); a break after segment e - 1.
+    let hyphenated = |e: usize| e > 0 && e < m && segments[e - 1].pre_break.is_some();
+    let line_width = |s: usize, e: usize| {
+        let mut w = 0.0;
+        for (k, seg) in segments[s..e].iter().enumerate() {
+            if k > 0 {
+                w += segments[s + k - 1].glue_after;
+            }
+            w += seg.b.width;
+        }
+        if e < m {
+            w += segments[e - 1].pre_break.as_ref().map_or(0.0, |b| b.width);
+        }
+        w
+    };
+    let mut best: Vec<(f64, usize)> = vec![(f64::INFINITY, 0); m + 1];
+    best[0] = (0.0, 0);
+    for s in 0..m {
+        let (base, _) = best[s];
+        if !base.is_finite() {
+            continue;
+        }
+        for e in s + 1..=m {
+            let last = e == m;
+            let penalty = if last { 0 } else { segments[e - 1].penalty };
+            let w = line_width(s, e);
+            let slack = width - w;
+            let badness = if last || slack < 0.0 {
+                0.0
+            } else {
+                (100.0 * (slack / RAGGED_STRETCH).powi(3)).min(10000.0)
+            };
+            let mut demerits = f64::from((LINE_PENALTY + badness).powi(2));
+            let p = f64::from(penalty);
+            if penalty > FORCE_BREAK {
+                demerits += if penalty >= 0 { p * p } else { -p * p };
+            }
+            if hyphenated(s) && hyphenated(e) {
+                demerits += DOUBLE_HYPHEN_DEMERITS;
+            }
+            if hyphenated(s) && last {
+                demerits += FINAL_HYPHEN_DEMERITS;
+            }
+            if slack < 0.0 {
+                demerits += 1e9 * f64::from(-slack);
+            }
+            if best[s].0 + demerits < best[e].0 {
+                best[e] = (best[s].0 + demerits, s);
+            }
+            // A line cannot run past a forced break, and longer lines are
+            // only more overfull.
+            if slack < 0.0 || (!last && penalty <= FORCE_BREAK) {
+                break;
+            }
+        }
+    }
+    let mut cuts = vec![m];
+    let mut e = m;
+    while e > 0 {
+        e = best[e].1;
+        cuts.push(e);
+    }
+    cuts.reverse();
+    let glues: Vec<f32> = segments.iter().map(|seg| seg.glue_after).collect();
+    let mut segments: Vec<Option<SegmentBox>> = segments.into_iter().map(Some).collect();
+    cuts.windows(2)
+        .map(|w| {
+            let mut line = LBox::default();
+            for k in w[0]..w[1] {
+                let seg = segments[k].take().expect("each segment once");
+                if k > w[0] {
+                    line.width += glues[k - 1];
+                }
+                let mut put = |b: LBox| {
+                    let at = line.width;
+                    line.ascent = line.ascent.max(b.ascent);
+                    line.descent = line.descent.max(b.descent);
+                    line.width += b.width;
+                    line.append(b, at, 0.0);
+                };
+                put(seg.b);
+                if k + 1 == w[1] && w[1] < m {
+                    if let Some(pre) = seg.pre_break {
+                        put(pre);
+                    }
+                }
+            }
+            line
+        })
+        .collect()
 }
 
 /// Lays out a displayed formula, breaking it to `max_width` (em) if needed.
@@ -194,17 +335,35 @@ pub(crate) fn display_lines(
     max_width: Option<f32>,
     overflow: Overflow,
 ) -> (DisplayList, Vec<f32>) {
-    let items = top_level(node);
+    let mut items = top_level(node);
+    // MathJax's indentalign: its lines are placed by its rules.
+    let mut indent = None;
+    if let [
+        Node::IndentAlign {
+            body,
+            aligns,
+            shifts,
+        },
+    ] = items
+    {
+        items = top_level(body);
+        indent = Some(Indent {
+            aligns: *aligns,
+            shifts: *shifts,
+        });
+    }
     let forced = items
         .iter()
         .any(|n| matches!(n, Node::Penalty(p) if *p <= FORCE_BREAK));
     let natural = finish(ctx.node(node, Ms::new(style)));
     let too_wide = max_width.is_some_and(|w| natural.width > w);
     let broken = |max_width| {
-        let (b, baselines) = break_display(ctx, items, style, max_width);
+        let (b, baselines) = break_display(ctx, items, style, max_width, indent.as_ref());
         (finish(b), baselines)
     };
     match overflow {
+        // Lines placed by indentalign, even a single one.
+        Overflow::Linebreak if indent.is_some() => broken(max_width),
         _ if !too_wide && !forced => (natural, vec![0.0]),
         Overflow::Overflow if !forced => (natural, vec![0.0]),
         // Nothing can be scaled to a width of zero or less.
@@ -275,22 +434,50 @@ pub(crate) fn scale(mut list: DisplayList, k: f32) -> DisplayList {
 
 /// Chooses breaks before top-level relations and binary operators and stacks
 /// the lines (TeXbook chapters 14 and 19).
+/// MathJax's indentalign: the alignment and shift of a broken display's
+/// first, middle and last lines.
+struct Indent {
+    aligns: [ColumnAlign; 3],
+    shifts: [f32; 3],
+}
+
+impl Indent {
+    /// Which of first, middle and last line `s..e` of `n` pieces is.
+    fn which(s: usize, e: usize, n: usize) -> usize {
+        if s == 0 {
+            0
+        } else if e == n {
+            2
+        } else {
+            1
+        }
+    }
+}
+
 fn break_display(
     ctx: &Ctx,
     items: &[Node],
     style: Style,
     max_width: Option<f32>,
+    indent_rules: Option<&Indent>,
 ) -> (LBox, Vec<f32>) {
     let (elems, _) = ctx.elems(items, Ms::new(style));
 
-    // Pieces, and for each the penalty for breaking before it (if allowed).
+    // Pieces, and for each the penalty for breaking before it (if allowed)
+    // and what a discretionary break there shows at the end of the line.
     let mut pieces: Vec<Piece> = Vec::new();
     let mut before: Vec<Option<i32>> = Vec::new();
+    let mut pre_breaks: Vec<Option<LBox>> = Vec::new();
     let mut explicit: Option<i32> = None;
+    let mut pending_pre: Option<LBox> = None;
     let mut depth = 0;
     for elem in elems {
         match elem {
             Elem::Penalty(p) => explicit = Some(explicit.map_or(p, |q| q.min(p))),
+            Elem::Discretionary(pre) => {
+                explicit = Some(explicit.map_or(HYPHEN_PENALTY, |q| q.min(HYPHEN_PENALTY)));
+                pending_pre = Some(pre);
+            }
             Elem::Piece(piece) => {
                 let prev = pieces.last().and_then(|p| p.class);
                 let nest = NEST_PENALTY * depth;
@@ -312,7 +499,9 @@ fn break_display(
                     explicit.or(auto)
                 };
                 explicit = None;
+                let pre = pending_pre.take().filter(|_| !pieces.is_empty());
                 before.push(penalty.filter(|p| *p < NO_BREAK));
+                pre_breaks.push(pre);
                 pieces.push(piece);
             }
         }
@@ -401,7 +590,21 @@ fn break_display(
             next_forced[i + 1]
         };
     }
-    let line_width = |s: usize, e: usize| indents[s] + end_x(e) - x[s];
+    // A line broken at a discretionary ends with its pre-break material.
+    let pre_width = |e: usize| {
+        pre_breaks
+            .get(e)
+            .and_then(Option::as_ref)
+            .filter(|_| e < n)
+            .map_or(0.0, |b| b.width)
+    };
+    let hyphenated = |e: usize| e > 0 && e < n && pre_breaks[e].is_some();
+    // With indentalign, a line's shift replaces TeX's indent.
+    let line_indent = |s: usize, e: usize| match indent_rules {
+        Some(rules) => rules.shifts[Indent::which(s, e, n)].max(0.0),
+        None => indents[s],
+    };
+    let line_width = |s: usize, e: usize| line_indent(s, e) + end_x(e) - x[s] + pre_width(e);
 
     // TeX's paragraph algorithm over the break candidates.
     let starts: Vec<usize> = std::iter::once(0)
@@ -438,6 +641,14 @@ fn break_display(
             if penalty > FORCE_BREAK {
                 demerits += if penalty >= 0 { p * p } else { -p * p };
             }
+            // \doublehyphendemerits for two broken discretionaries in a row,
+            // \finalhyphendemerits for one before the last line.
+            if hyphenated(s) && hyphenated(e) {
+                demerits += DOUBLE_HYPHEN_DEMERITS;
+            }
+            if hyphenated(s) && last {
+                demerits += FINAL_HYPHEN_DEMERITS;
+            }
             // Overfull lines are a last resort.
             if slack < 0.0 {
                 demerits += 1e9 * f64::from(-slack);
@@ -463,17 +674,81 @@ fn break_display(
     }
     cuts.reverse();
 
-    let indents: Vec<f32> = cuts.windows(2).map(|w| indents[w[0]]).collect();
+    let indents: Vec<f32> = cuts
+        .windows(2)
+        .map(|w| {
+            if indent_rules.is_some() {
+                0.0
+            } else {
+                indents[w[0]]
+            }
+        })
+        .collect();
     let mut groups: Vec<Vec<Piece>> = Vec::new();
     let mut rest = pieces.into_iter();
     for w in cuts.windows(2) {
         groups.push(rest.by_ref().take(w[1] - w[0]).collect());
     }
+    let ends: Vec<usize> = cuts[1..].to_vec();
     let lines: Vec<LBox> = groups
         .into_iter()
         .zip(indents)
-        .map(|(g, i)| join(g, i))
+        .zip(ends)
+        .map(|((g, i), e)| {
+            let mut line = join(g, i);
+            if let Some(pre) = pre_breaks
+                .get_mut(e)
+                .and_then(Option::take)
+                .filter(|_| e < n)
+            {
+                line.ascent = line.ascent.max(pre.ascent);
+                line.descent = line.descent.max(pre.descent);
+                let at = line.width;
+                line.width += pre.width;
+                line.append(pre, at, 0.0);
+            }
+            line
+        })
         .collect();
+
+    // indentalign: each line aligned in the display width (or the widest
+    // line's) and shifted.
+    let line_x: Vec<f32> = match indent_rules {
+        None => vec![0.0; lines.len()],
+        Some(rules) => {
+            let count = lines.len();
+            let which = |i: usize| match i {
+                0 => 0,
+                i if i + 1 == count => 2,
+                _ => 1,
+            };
+            let width = max_width.unwrap_or_else(|| {
+                lines
+                    .iter()
+                    .enumerate()
+                    .map(|(i, l)| l.width + rules.shifts[which(i)].max(0.0))
+                    .fold(0.0, f32::max)
+            });
+            lines
+                .iter()
+                .enumerate()
+                .map(|(i, l)| {
+                    let k = which(i);
+                    let room = width - l.width;
+                    let at = match rules.aligns[k] {
+                        ColumnAlign::Left => 0.0,
+                        ColumnAlign::Center => room / 2.0,
+                        ColumnAlign::Right => room,
+                    };
+                    at + rules.shifts[k]
+                })
+                .collect()
+        }
+    };
+    let full = match (indent_rules, max_width) {
+        (Some(_), Some(w)) => w,
+        _ => 0.0,
+    };
 
     // Stack the lines: \baselineskip apart unless they would come closer
     // than \lineskiplimit (0), then \lineskip; plus \jot, as in `align`.
@@ -481,17 +756,17 @@ fn break_display(
     let mut baseline = 0.0;
     let mut baselines = Vec::new();
     let mut prev_descent: Option<f32> = None;
-    for line in lines {
+    for (line, start) in lines.into_iter().zip(line_x) {
         if let Some(d) = prev_descent {
             baseline += baseline_distance(d, line.ascent) + JOT;
         } else {
             out.ascent = line.ascent;
         }
         prev_descent = Some(line.descent);
-        out.width = out.width.max(line.width);
+        out.width = out.width.max(start + line.width).max(full);
         out.descent = baseline + line.descent;
         baselines.push(baseline);
-        out.append(line, 0.0, baseline);
+        out.append(line, start, baseline);
     }
     (out, baselines)
 }
