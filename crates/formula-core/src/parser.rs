@@ -480,6 +480,12 @@ impl Parser {
 
     /// Parses a sequence of atoms up to `end`.
     fn parse_row(&mut self, end: End) -> Result<Vec<Node>, Error> {
+        // A row is a level too: a parser of text a row's command reads (a
+        // definition's check, a tag form's math) may come back to it with
+        // no atom between.
+        if self.depth >= MAX_DEPTH {
+            return Err(too_deep(self.pos));
+        }
         let nested = !matches!(end, End::Input | End::Wrapper);
         self.nest += u32::from(nested);
         self.depth += 1;
@@ -984,7 +990,7 @@ impl Parser {
     /// the definitions), as TeX sets a tag in a box: what it defines is its
     /// own, and a reference showing it defines it again.
     fn tag_text(&self, text: String, at: Option<usize>) -> Result<Box<Text>, Error> {
-        let mut group = self.sub_parser("");
+        let mut group = self.text_command_parser();
         // At the size it is set at, apart from the formula's.
         group.size = 1.0;
         group.operators = Rc::new(RefCell::new(self.operators.borrow().clone()));
@@ -1353,7 +1359,7 @@ impl Parser {
         let forming = std::mem::replace(&mut self.operators.borrow_mut().forming, true);
         // Each use is set in a group, as TeX sets a tag in a box: what its
         // math defines is its own, and defined again at the next use.
-        let mut group = self.sub_parser("");
+        let mut group = self.text_command_parser();
         group.size = size;
         group.operators = Rc::new(RefCell::new(self.operators.borrow().clone()));
         let parse = |text: &str| {
@@ -1462,7 +1468,7 @@ impl Parser {
         // Their math is parsed where the form is used, with the definitions
         // there, as MathJax parses it; it is checked here, with a copy of
         // the definitions, so that what it defines is defined only there.
-        let mut check = self.sub_parser("");
+        let mut check = self.text_command_parser();
         check.operators = Rc::new(RefCell::new(self.operators.borrow().clone()));
         check.text_math(left.clone(), Some(at))?;
         check.text_math(right.clone(), Some(at))?;
@@ -1548,13 +1554,23 @@ impl Parser {
         } else {
             "#1".to_string()
         };
-        // Defined if the parser knows it: anything but an unknown command.
+        // Defined if a definition made it, or if the parser knows it as
+        // its own: anything but an unknown command. (Only a command of its
+        // own is parsed to see: a definition's use may define this one
+        // again, without end.)
         let unknown = format!("unknown command '\\{name}'");
-        let defined = match self.sub_parser(&format!("\\{name}")).parse_row(End::Input) {
-            Ok(_) => true,
-            Err(Error::Parse { message, .. }) => message != unknown,
-            Err(_) => true,
+        let made = {
+            let defs = self.operators.borrow();
+            defs.paired.contains_key(name)
+                || defs.operators.contains_key(name)
+                || defs.arrows.contains_key(name)
         };
+        let defined = made
+            || match self.sub_parser(&format!("\\{name}")).parse_row(End::Input) {
+                Ok(_) => true,
+                Err(Error::Parse { message, .. }) => message != unknown,
+                Err(_) => true,
+            };
         if defined {
             return Err(Error::parse(
                 format!(r"Command \{name} already defined"),
@@ -4638,6 +4654,14 @@ impl Parser {
         Err(Error::parse(format!(r"\{cmd} without \{name}"), at))
     }
 
+    /// A parser for the text of a tag or a tag form that a command of a
+    /// row reads ([`ROW_COMMAND_LEVELS`] levels down).
+    fn text_command_parser(&self) -> Parser {
+        let mut sub = self.sub_parser("");
+        sub.depth += ROW_COMMAND_LEVELS;
+        sub
+    }
+
     /// A parser of `src` in the current font and definitions, one level
     /// down, for an argument's text or a macro's expansion.
     fn sub_parser(&self, src: &str) -> Parser {
@@ -6062,6 +6086,12 @@ const ARROW_0055: [u16; 4] = [0, 0, 5, 5];
 /// debug build (much less optimized), so a formula this deep parses on a
 /// 2 MiB stack, the default of Rust's threads and tests.
 const MAX_DEPTH: u32 = 800;
+
+/// The levels a tag's or tag form's text counts beyond its math's: the
+/// commands of a row that read it have larger stack frames than an atom's
+/// (about 6 KB in a debug build), and a definition used in the text may
+/// come back to them, so a level stays within [`MAX_DEPTH`]'s budget.
+const ROW_COMMAND_LEVELS: u32 = 5;
 
 /// The error for an atom nested deeper than [`MAX_DEPTH`], at `at`.
 #[inline(never)]

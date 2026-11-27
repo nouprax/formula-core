@@ -157,6 +157,22 @@ fn self_reference_ends() {
             r"\text{$\DeclarePairedDelimiter{\p}{(}{)}\p{\text{$\p{x}$}}$}",
         ),
         (
+            "delimiter defining one that uses it",
+            r"\DeclarePairedDelimiterX{\p}[0]{(}{)}{\DeclarePairedDelimiterX{\q}[0]{(}{)}{\p}\q}\p",
+        ),
+        (
+            "delimiter defining a tag form that uses it",
+            r"\DeclarePairedDelimiterX{\p}[0]{(}{)}{\newtagform{t}{$\p$}{}}\p",
+        ),
+        (
+            "delimiter tagging with itself",
+            r"\DeclarePairedDelimiterX{\p}[0]{(}{)}{\tag{$\p$}}\p",
+        ),
+        (
+            "delimiter boxing itself",
+            r"\DeclarePairedDelimiterX{\p}[0]{(}{)}{\begin{aligned}\Aboxed{\p&x}\end{aligned}}\p",
+        ),
+        (
             "Aboxed in Aboxed",
             r"\begin{align}\Aboxed{\Aboxed{a&=b}&=c}\end{align}",
         ),
