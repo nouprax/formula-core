@@ -2,6 +2,7 @@
 
 /// TeX atom classes; they drive inter-atom spacing (TeXbook chapter 18).
 use crate::display::Color;
+use std::rc::Rc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AtomClass {
@@ -288,6 +289,51 @@ pub struct Equations {
     pub tags_left: bool,
     /// `Multline`: lines moved by `\shoveleft` / `\shoveright`.
     pub shoves: Vec<Option<ColumnAlign>>,
+    /// mathtools' tag form in effect (`\usetagform`) for each of `tags`,
+    /// when its row ended, for its number or `\tag` (not `\tag*`).
+    pub tag_forms: Vec<TagForm>,
+}
+
+/// A tag form of mathtools' `\newtagform{name}[format]{left}{right}`: a tag
+/// is shown as `left format{tag} right`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagForm {
+    pub left: String,
+    pub right: String,
+    /// A command for the tag (`\textbf`), or empty.
+    pub format: String,
+}
+
+impl Default for TagForm {
+    /// mathtools' `default` form, amsmath's: `(tag)`.
+    fn default() -> TagForm {
+        TagForm {
+            left: "(".into(),
+            right: ")".into(),
+            format: String::new(),
+        }
+    }
+}
+
+impl TagForm {
+    /// `tag` in this form, as text: `left tag right`.
+    pub fn apply(&self, tag: &str) -> String {
+        format!("{}{tag}{}", self.left, self.right)
+    }
+
+    /// The font the format sets the tag in: `\textbf` bold, `\textit`
+    /// italic, `\textsf` sans serif, `\texttt` monospace; `None` for none
+    /// or another command, which is shown as plain text.
+    pub fn variant(&self) -> Option<crate::variants::Variant> {
+        use crate::variants::Variant::*;
+        match self.format.trim() {
+            r"\textbf" => Some(Bold),
+            r"\textit" | r"\emph" => Some(Italic),
+            r"\textsf" => Some(SansSerif),
+            r"\texttt" => Some(Monospace),
+            _ => None,
+        }
+    }
 }
 
 /// How amsmath places the column pairs of an alignment in the display
@@ -493,10 +539,11 @@ pub enum Node {
         text: String,
         variant: Option<crate::variants::Variant>,
     },
-    /// `\ref{label}` (`eq: false`) or `\eqref{label}`: the label's tag.
+    /// `\ref{label}` (`eq: None`) or `\eqref{label}`: the label's tag,
+    /// for `\eqref` in the tag form in effect.
     Ref {
         label: String,
-        eq: bool,
+        eq: Option<Box<TagForm>>,
     },
     /// A numbered display environment; only at the top level.
     Equations(Box<Equations>),
@@ -611,6 +658,15 @@ pub enum Node {
         up: f32,
         down: f32,
     },
+    /// mathtools' `\prescript` scripts `[sup, sub]`, each measured once and
+    /// the narrower aligned right to the wider, on an `\mathopen` of no
+    /// width as tall as the atom after it in the list (its `\vphantom`,
+    /// taken from that atom's box rather than set again).
+    PreScripts(Box<[Node; 2]>),
+    /// mathtools' `\adjustlimits{op}_{limit}{op}_{limit}`: two operators
+    /// whose lower limits share a baseline. Shared, so that its layout in
+    /// a style is made once however often it is measured.
+    AdjustLimits(Rc<AdjustedLimits>),
     /// `\centernot` and MathJax's `\centerOver{base}{over}`: `over`
     /// centered on `base`, adding no width; an atom of class `class`.
     CenterOver {
@@ -618,6 +674,18 @@ pub enum Node {
         over: Box<Node>,
         class: AtomClass,
     },
+}
+
+/// mathtools' `\adjustlimits{op}_{limit}{op}_{limit}`, and what follows it
+/// that belongs to its second operator, `\mathop{op}\limits_{limit}`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdjustedLimits {
+    /// The operators and their lower limits: `[op, limit, op, limit]`.
+    pub parts: [Node; 4],
+    /// A superscript after it.
+    pub sup: Option<Node>,
+    /// `\limits` (as mathtools sets it) or `\nolimits` after it.
+    pub limits: Limits,
 }
 
 /// `\enclose{notations}[attributes]{body}`: `body` with MathJax's
@@ -795,7 +863,8 @@ impl Node {
             Node::VBox { .. } | Node::ParBox { .. } => Some(AtomClass::Ord),
             Node::IndentAlign { body, .. } => body.class(),
             Node::Scripts { base, .. } => base.class(),
-            Node::Operator { .. } | Node::SideSet(_) => Some(AtomClass::Op),
+            Node::Operator { .. } | Node::SideSet(_) | Node::AdjustLimits(_) => Some(AtomClass::Op),
+            Node::PreScripts(_) => Some(AtomClass::Open),
             Node::Brace { limits, .. } => Some(if *limits {
                 AtomClass::Op
             } else {

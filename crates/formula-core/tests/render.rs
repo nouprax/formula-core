@@ -2716,3 +2716,205 @@ fn mathtools_environments() {
     // \vdotswithin{=} is as wide as `{}={}`.
     assert_eq!(at(r"\vdotswithin{=}").width, at(r"\hphantom{{}={}}").width);
 }
+
+#[test]
+fn mathtools_delimiters_and_tags() {
+    // \DeclarePairedDelimiter and its X form, \prescript, \adjustlimits.
+    check(
+        "mathtools_delimiters",
+        r"\DeclarePairedDelimiter{\abs}{\lvert}{\rvert}
+        \DeclarePairedDelimiterX{\Setof}[2]{\{}{\}}{#1 \,\delimsize\vert\, #2}
+        \abs{x} + \abs[\Big]{y}^2 + \abs*{\frac{a}{b}} \quad
+        \Setof*{x \in X}{\frac{x}{2} > 0} \quad \sin\abs{x} \\
+        \prescript{14}{2}{\mathrm{C}} \quad \prescript{4}{12}{X} \quad
+        \adjustlimits\sup_{x} \lim_{y \to 0} g(x, y) \quad
+        \sup_{x} \lim_{y \to 0} g(x, y)",
+        Style::Display,
+    );
+    let font = bundled_font();
+    let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
+    // What follows \adjustlimits is its second operator's, as after
+    // mathtools' \mathop{#4...}\limits_{#6}: a superscript goes above it
+    // (adding no width beside it), \nolimits sets its limit beside it.
+    let pair = at(r"\adjustlimits\lim_{x}\sup_{y}");
+    let with_sup = at(r"\adjustlimits\lim_{x}\sup_{y}^{z}");
+    assert_eq!(with_sup.width, pair.width);
+    assert!(with_sup.ascent > pair.ascent);
+    assert_eq!(
+        at(r"\adjustlimits\lim_{x}\sup_{y}\limits").width,
+        pair.width
+    );
+    assert!(
+        at(r"\adjustlimits\lim_{x}\sup_{yyyy}\nolimits").width
+            > at(r"\adjustlimits\lim_{x}\sup_{yyyy}").width
+    );
+    assert!(
+        render_latex(
+            r"\adjustlimits\lim_{x}\sup_{y}_{z}",
+            font,
+            &RenderOptions::default()
+        )
+        .is_err()
+    );
+    // A tag form's text math has the document's definitions, as a tag's
+    // text has.
+    let tagged = render_document(
+        &[
+            (
+                r"\DeclarePairedDelimiter{\pfoo}{(}{)}\newtagform{f}{$\pfoo{x}$}{]}\usetagform{f}",
+                Style::Text,
+            ),
+            (r"\begin{equation}y\end{equation}", Style::Display),
+        ],
+        font,
+        &RenderOptions {
+            tags: TagMode::Ams,
+            ..Default::default()
+        },
+    );
+    let glyphs: String = tagged[1]
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) => Some(g.codepoint),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(glyphs, "\u{1D466}(\u{1D465})1]");
+    // Operators declared in the document, used in a form or a paired
+    // delimiter, are known in text math, which declares those again.
+    let text_glyphs = |src: &str| -> String {
+        render_latex(src, font, &RenderOptions::default())
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some(g.codepoint),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        text_glyphs(r"\DeclareMathOperator{\foo}{foo}\newtagform{fo}{$\foo$}{]}\text{$x$}"),
+        "\u{1D465}"
+    );
+    assert_eq!(
+        text_glyphs(
+            r"\DeclareMathOperator{\op}{op}\DeclarePairedDelimiterX{\pop}[1]{(}{)}{\op #1}\text{$\pop{x}$}"
+        ),
+        "(op\u{1D465})"
+    );
+    // Its math is checked where it is made.
+    assert!(
+        render_latex(
+            r"\newtagform{g}{$\undefined$}{]}",
+            font,
+            &RenderOptions::default()
+        )
+        .is_err()
+    );
+    // \prescript's \vphantom is of its argument alone, not of scripts
+    // attached to it after.
+    let (scripted, expanded) = (
+        at(r"\prescript{a}{b}{X}^{\frac{1}{2}}"),
+        at(r"\mathop{}\mathopen{\vphantom{X}}^{a}_{b}X^{\frac{1}{2}}"),
+    );
+    assert_eq!(
+        (scripted.ascent, scripted.descent),
+        (expanded.ascent, expanded.descent)
+    );
+    // Each part laid out once: nested \prescript and \adjustlimits (which
+    // measures its operators in display style) take time in step with
+    // the input, not doubling with each level.
+    let nested = (0..40).fold("x".to_string(), |s, i| match i % 3 {
+        0 => format!(r"\prescript{{}}{{}}{{{s}}}"),
+        1 => format!(r"\prescript{{{s}}}{{a}}{{y}}"),
+        _ => format!(r"\adjustlimits{{{s}}}_a\sup_b"),
+    });
+    let started = std::time::Instant::now();
+    at(&nested);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    // In place: no space between \sin and the opening bar (Op, Open).
+    assert_eq!(
+        at(r"\DeclarePairedDelimiter{\abs}{|}{|}\sin\abs{x}").width,
+        at(r"\sin\mathopen|x\mathclose|").width
+    );
+    // A tag form numbers the equations after \usetagform, and \eqref.
+    let results = render_document(
+        &[
+            (
+                r"\newtagform{brackets}{[}{]}\usetagform{brackets}",
+                Style::Text,
+            ),
+            (r"\begin{equation}\label{e}x\end{equation}", Style::Display),
+            (r"\eqref{e}", Style::Text),
+            (
+                r"\usetagform{default}\begin{equation}y\end{equation}",
+                Style::Display,
+            ),
+        ],
+        font,
+        &RenderOptions {
+            tags: TagMode::Ams,
+            ..Default::default()
+        },
+    );
+    let tag = |i: usize| results[i].as_ref().unwrap().tags[0].text.clone();
+    assert_eq!(tag(1), "[1]");
+    assert_eq!(tag(3), "(2)");
+    let reference = results[2].as_ref().unwrap();
+    let shown: String = reference
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) => Some(g.codepoint),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown, "[1]");
+    // A plain display numbered by `tags: all` takes the form too.
+    let all = render_document(
+        &[(
+            r"\newtagform{brackets}{[}{]}\usetagform{brackets} x",
+            Style::Display,
+        )],
+        font,
+        &RenderOptions {
+            tags: TagMode::All,
+            ..Default::default()
+        },
+    );
+    assert_eq!(all[0].as_ref().unwrap().tags[0].text, "[1]");
+    // The form's format sets the number: \textbf, bold.
+    let bold = render_document(
+        &[(
+            r"\newtagform{bold}[\textbf]{(}{)}\usetagform{bold}\begin{equation}x\end{equation}",
+            Style::Display,
+        )],
+        font,
+        &RenderOptions {
+            tags: TagMode::Ams,
+            ..Default::default()
+        },
+    );
+    let plain = render_document(
+        &[(r"\begin{equation}x\end{equation}", Style::Display)],
+        font,
+        &RenderOptions {
+            tags: TagMode::Ams,
+            ..Default::default()
+        },
+    );
+    let glyph_of = |dl: &DisplayList, ch: char| {
+        dl.items.iter().find_map(|i| match i {
+            Item::Glyph(g) if g.codepoint == ch => Some(g.glyph_id),
+            _ => None,
+        })
+    };
+    let (bold, plain) = (bold[0].as_ref().unwrap(), plain[0].as_ref().unwrap());
+    assert_eq!(bold.tags[0].text, "(1)");
+    assert_ne!(glyph_of(bold, '1'), glyph_of(plain, '1'));
+    assert_eq!(glyph_of(bold, '('), glyph_of(plain, '('));
+}
