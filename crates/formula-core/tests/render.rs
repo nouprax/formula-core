@@ -2118,6 +2118,10 @@ fn parbox() {
     // Forced breaks in a row are all taken, with an empty line between, as
     // TeX does (tex.web §879 prunes only up to the next chosen break) and as
     // LaTeX's `\\\\` does.
+    // A formula of only a break and spaces leaves nothing behind it: the
+    // text after the break starts flush.
+    assert!(b_x(r"\parbox[t]{100em}{x $\break\quad$ b}").abs() < 1e-4);
+    assert!(b_x(r"\parbox[t]{100em}{x $\break$ b}").abs() < 1e-4);
     let empty_between = height(r"\parbox[t]{100em}{x $\break\quad\break a$}");
     assert!((empty_between - height(r"\parbox[t]{100em}{x\\\\a}")).abs() < 1e-4);
     // \\ in a text group still ends a line; in math it does not.

@@ -183,6 +183,7 @@ fn items(ctx: &Ctx, text: &str, variant: Option<Variant>, style: Ms) -> Vec<Item
                 // break discards (tex.web §879), in their order, as in TeX's
                 // list. At the start of the paragraph they break nothing.
                 let mut list = list;
+                let mut taken = false;
                 if !items.is_empty() {
                     use crate::ast::Node;
                     let lead = list
@@ -210,7 +211,14 @@ fn items(ctx: &Ctx, text: &str, variant: Option<Variant>, style: Ms) -> Vec<Item
                             }
                         }
                         list = &list[lead..];
+                        taken = true;
                     }
+                }
+                // Nothing left of it: no box, which would keep a break from
+                // discarding what follows (in TeX the math's own boundary
+                // nodes are discarded with it).
+                if taken && list.is_empty() {
+                    continue;
                 }
                 // It goes on after the math: a break that ends it stays.
                 let (segments, _) = segment_boxes_with(ctx, list, math_style, true);
