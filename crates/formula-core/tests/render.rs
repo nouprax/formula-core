@@ -2761,6 +2761,29 @@ fn mathtools_delimiters_and_tags() {
     );
     let font = bundled_font();
     let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
+    // What follows \adjustlimits is its second operator's, as after
+    // mathtools' \mathop{#4...}\limits_{#6}: a superscript goes above it
+    // (adding no width beside it), \nolimits sets its limit beside it.
+    let pair = at(r"\adjustlimits\lim_{x}\sup_{y}");
+    let with_sup = at(r"\adjustlimits\lim_{x}\sup_{y}^{z}");
+    assert_eq!(with_sup.width, pair.width);
+    assert!(with_sup.ascent > pair.ascent);
+    assert_eq!(
+        at(r"\adjustlimits\lim_{x}\sup_{y}\limits").width,
+        pair.width
+    );
+    assert!(
+        at(r"\adjustlimits\lim_{x}\sup_{yyyy}\nolimits").width
+            > at(r"\adjustlimits\lim_{x}\sup_{yyyy}").width
+    );
+    assert!(
+        render_latex(
+            r"\adjustlimits\lim_{x}\sup_{y}_{z}",
+            font,
+            &RenderOptions::default()
+        )
+        .is_err()
+    );
     // \prescript's \vphantom is of its argument alone, not of scripts
     // attached to it after.
     let (scripted, expanded) = (

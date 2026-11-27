@@ -672,7 +672,7 @@ pub enum Node {
     /// mathtools' `\adjustlimits{op}_{limit}{op}_{limit}`: two operators
     /// whose lower limits share a baseline. Shared, so that its layout in
     /// a style is made once however often it is measured.
-    AdjustLimits(Rc<[Node; 4]>),
+    AdjustLimits(Rc<AdjustedLimits>),
     /// `\centernot` and MathJax's `\centerOver{base}{over}`: `over`
     /// centered on `base`, adding no width; an atom of class `class`.
     CenterOver {
@@ -680,6 +680,18 @@ pub enum Node {
         over: Box<Node>,
         class: AtomClass,
     },
+}
+
+/// mathtools' `\adjustlimits{op}_{limit}{op}_{limit}`, and what follows it
+/// that belongs to its second operator, `\mathop{op}\limits_{limit}`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdjustedLimits {
+    /// The operators and their lower limits: `[op, limit, op, limit]`.
+    pub parts: [Node; 4],
+    /// A superscript after it.
+    pub sup: Option<Node>,
+    /// `\limits` (as mathtools sets it) or `\nolimits` after it.
+    pub limits: Limits,
 }
 
 /// `\enclose{notations}[attributes]{body}`: `body` with MathJax's
