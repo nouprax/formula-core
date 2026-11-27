@@ -2086,3 +2086,70 @@ fn parbox() {
     let snug = at(&format!(r"\parbox{{{}em}}{{$aaaa\*i$}}", natural + 0.01));
     assert_eq!(lines(&snug), 1);
 }
+
+#[test]
+fn spaces_in_scripts() {
+    // TeX takes em and ex from the text font, which the math style does not
+    // change: \quad, \hspace{1em}, \kern1em are as wide in a subscript as
+    // outside it. Math units (mu: \,, \mkern) follow the style; absolute
+    // units (pt) follow nothing.
+    check(
+        "spaces_in_scripts",
+        r"x_{a\quad b} \ne x_{a\,b} \ne x_{a\mkern18mu b}",
+        Style::Display,
+    );
+    let font = bundled_font();
+    let width = |src: &str| {
+        render_latex(src, font, &RenderOptions::default())
+            .unwrap()
+            .width
+    };
+    let extra = |space: &str| width(&format!("x_{{1{space}2}}")) - width("x_{12}");
+    for space in [
+        r"\quad",
+        r"\hspace{1em}",
+        r"\kern1em",
+        r"\hskip 1em",
+        r"\kern10pt",
+    ] {
+        assert!(
+            (extra(space) - 1.0).abs() < 1e-4,
+            "{space}: {}",
+            extra(space)
+        );
+    }
+    assert!((extra(r"\qquad") - 2.0).abs() < 1e-4);
+    assert!((extra(r"\enspace") - 0.5).abs() < 1e-4);
+    assert!((extra(r"\ ") - 0.25).abs() < 1e-4);
+    assert!((extra("~") - 0.25).abs() < 1e-4);
+    // Math units are smaller there, by the script scale.
+    let script = extra(r"\mkern18mu");
+    assert!(script < 0.9 && script > 0.5, "{script}");
+    assert!((extra(r"\,") - script * 3.0 / 18.0).abs() < 1e-4);
+    assert!((extra(r"\thinspace") - script * 3.0 / 18.0).abs() < 1e-4);
+    assert!((extra(r"\mskip18mu") - script).abs() < 1e-4);
+    // The font size does change em, not pt.
+    assert!((width(r"\large x_{1\quad2}") - width(r"\large x_{12}") - 1.2).abs() < 1e-4);
+    assert!((width(r"\large x_{1\kern10pt2}") - width(r"\large x_{12}") - 1.0).abs() < 1e-4);
+    // ~ is a space in math, not a tilde.
+    let tie = render_latex("a~b", font, &RenderOptions::default()).unwrap();
+    assert!(
+        !tie.items
+            .iter()
+            .any(|i| matches!(i, Item::Glyph(g) if g.codepoint == '~'))
+    );
+    assert!((width("a~b") - width("ab") - 0.25).abs() < 1e-4);
+    // ... and a tie: no break at it, even after a relation.
+    let penalties = |src: &str| {
+        render_latex_segments(src, font, &RenderOptions::default())
+            .unwrap()
+            .iter()
+            .map(|s| s.penalty)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(penalties("a=~b"), penalties(r"a=\nobreak\ b"));
+    assert_eq!(penalties("a=~b").len(), 1);
+    // \fbox's \fboxsep and \fboxrule are dimensions: as large in a script.
+    let framed = |src: &str| width(src) - width(&src.replace(r"\fbox", r"\mbox"));
+    assert!((framed(r"x_{\fbox{1}}") - framed(r"\fbox{1}")).abs() < 1e-4);
+}

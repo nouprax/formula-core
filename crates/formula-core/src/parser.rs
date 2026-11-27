@@ -8,8 +8,8 @@
 //! generated from MathJax (`symbol_table.rs`).
 
 use crate::ast::{
-    Array, AtomClass, ColumnAlign, EquationKind, Equations, GenFrac, Interline, Length, Limits,
-    LineStyle, Node, Operator, PairSpacing, Position, SideSet, Style, TagSpec,
+    Array, AtomClass, ColumnAlign, EquationKind, Equations, GenFrac, Interline, Length, LengthUnit,
+    Limits, LineStyle, Node, Operator, PairSpacing, Position, SideSet, Style, TagSpec,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -323,6 +323,13 @@ impl<'a> Parser<'a> {
                 Some(']') if end == End::Bracket => {
                     self.bump();
                     return Ok(items);
+                }
+                // TeX's tie, `\penalty10000\ `: an interword space no line
+                // breaks at (MathJax sets it as a space too).
+                Some('~') => {
+                    self.bump();
+                    items.push(Node::Penalty(NO_BREAK));
+                    items.push(space_node(Length::font(0.25)));
                 }
                 Some('&') => {
                     return match end {
@@ -1151,7 +1158,7 @@ impl<'a> Parser<'a> {
                     let width = match self.optional_arg()? {
                         Some((w, at)) if !w.trim().is_empty() => Some(Length {
                             em: dimen(&w, at)?,
-                            absolute: !relative_unit(&w),
+                            unit: length_unit(&w),
                         }),
                         _ => None,
                     };
@@ -1229,7 +1236,7 @@ impl<'a> Parser<'a> {
                 let raise = match self.optional_arg()? {
                     Some((r, at)) => Length {
                         em: dimen(&r, at)?,
-                        absolute: !relative_unit(&r),
+                        unit: length_unit(&r),
                     },
                     None => Length::default(),
                 };
@@ -1517,8 +1524,8 @@ impl<'a> Parser<'a> {
                         body: Box::new(self.parse_atom()?),
                         stretchy,
                     })
-                } else if let Some(em) = symbols::space_command(name) {
-                    Ok(Node::Space(em))
+                } else if let Some(length) = symbols::space_command(name) {
+                    Ok(space_node(length))
                 } else if let Some((ch, class, kind)) = symbols::symbol_command(name) {
                     let ch = symbols::styled(ch, kind, self.font, self.bold);
                     if class == AtomClass::Op {
@@ -1837,7 +1844,7 @@ impl<'a> Parser<'a> {
                     })?;
                     *slot = Some(Length {
                         em,
-                        absolute: !relative_unit(&text),
+                        unit: length_unit(&text),
                     });
                 }
             }
@@ -2617,8 +2624,8 @@ impl<'a> Parser<'a> {
             degree
         } else {
             Node::Shift {
-                dx: Length::relative(-left),
-                dy: Length::relative(up),
+                dx: Length::math(-left),
+                dy: Length::math(up),
                 body: Box::new(degree),
             }
         })
@@ -2660,7 +2667,7 @@ impl<'a> Parser<'a> {
         let em = self.read_dimen()?;
         Ok(Length {
             em,
-            absolute: !relative_unit(&self.src[start..self.pos]),
+            unit: length_unit(&self.src[start..self.pos]),
         })
     }
 
@@ -2727,12 +2734,21 @@ fn delimiter_text(text: &str, at: usize) -> Result<Option<char>, Error> {
 /// 10pt font.
 /// Whether a dimension's unit is relative to the font size (em, ex, mu).
 fn relative_unit(text: &str) -> bool {
+    length_unit(text) != LengthUnit::Absolute
+}
+
+/// The unit of a dimension's text.
+fn length_unit(text: &str) -> LengthUnit {
     let unit: String = text
         .trim_start_matches(|c: char| !c.is_ascii_alphabetic())
         .chars()
         .take(2)
         .collect();
-    matches!(unit.as_str(), "em" | "ex" | "mu")
+    match unit.as_str() {
+        "em" | "ex" => LengthUnit::Font,
+        "mu" => LengthUnit::Math,
+        _ => LengthUnit::Absolute,
+    }
 }
 
 fn dimen(text: &str, start: usize) -> Result<f32, Error> {
@@ -3145,7 +3161,7 @@ fn column_width(template: &str, i: &mut usize, c: char, at: usize) -> Result<Len
     })?;
     Ok(Length {
         em,
-        absolute: !relative_unit(&arg),
+        unit: length_unit(&arg),
     })
 }
 
@@ -3593,6 +3609,15 @@ fn side_scripts(arg: Node) -> (Option<Node>, Option<Node>) {
     }
 }
 
+/// A space command's node: math glue follows the style ([`Node::Space`]),
+/// font em do not ([`Node::Kern`]).
+fn space_node(length: Length) -> Node {
+    match length.unit {
+        LengthUnit::Math => Node::Space(length.em),
+        _ => Node::Kern(length),
+    }
+}
+
 /// `\iff`, `\implies` and `\impliedby`: `\;`, the long arrow, `\;`.
 fn implication(name: &str) -> Option<Vec<Node>> {
     let ch = match name {
@@ -3601,7 +3626,7 @@ fn implication(name: &str) -> Option<Vec<Node>> {
         "impliedby" => '\u{27F8}',
         _ => return None,
     };
-    let thick = symbols::space_command(";")?;
+    let thick = symbols::space_command(";")?.em;
     Some(vec![
         Node::Space(thick),
         Node::Symbol {
@@ -4753,19 +4778,22 @@ mod tests {
         // The unit is kept: absolute or relative to the font size.
         assert!(matches!(
             row(r"\kern3pt")[0],
-            Node::Kern(Length { absolute: true, .. })
+            Node::Kern(Length {
+                unit: LengthUnit::Absolute,
+                ..
+            })
         ));
         assert!(matches!(
             row(r"\kern1em")[0],
             Node::Kern(Length {
-                absolute: false,
+                unit: LengthUnit::Font,
                 ..
             })
         ));
         assert!(matches!(
             row(r"\mkern1mu")[0],
             Node::Kern(Length {
-                absolute: false,
+                unit: LengthUnit::Math,
                 ..
             })
         ));
@@ -4981,12 +5009,12 @@ mod tests {
         assert!(matches!(
             &row(r"\makebox[2em][r]{x}")[0],
             Node::Frame { rule, width: Some(w), align: ColumnAlign::Right, .. }
-                if *rule == 0.0 && (w.em - 2.0).abs() < 1e-6 && !w.absolute
+                if *rule == 0.0 && (w.em - 2.0).abs() < 1e-6 && w.unit != LengthUnit::Absolute
         ));
         assert!(matches!(
             &row(r"\rule[-1pt]{1em}{2pt}")[0],
             Node::Rule { visible: true, raise, .. }
-                if (raise.em + 0.1).abs() < 1e-6 && raise.absolute
+                if (raise.em + 0.1).abs() < 1e-6 && raise.unit == LengthUnit::Absolute
         ));
         assert!(matches!(
             &row(r"\Space{1em}{1em}{0em}")[0],
@@ -4994,7 +5022,7 @@ mod tests {
         ));
         assert!(matches!(
             &row(r"\raise.5em{x}")[0],
-            Node::Shift { dy, .. } if dy.em == 0.5 && !dy.absolute
+            Node::Shift { dy, .. } if dy.em == 0.5 && dy.unit != LengthUnit::Absolute
         ));
         assert!(matches!(&row(r"\llap{x}")[0], Node::Lap { left: true, .. }));
         assert!(matches!(

@@ -15,7 +15,7 @@
 //!   `(\linepenalty + badness)² ± penalty²`.
 
 use crate::Style;
-use crate::ast::{AtomClass, ColumnAlign, EquationKind, Node};
+use crate::ast::{AtomClass, ColumnAlign, EquationKind, LengthUnit, Node};
 use crate::display::DisplayList;
 use crate::font::MathFont;
 use crate::layout::{Ctx, Elem, LBox, Ms, Piece, finish};
@@ -437,7 +437,11 @@ pub(crate) fn display_lines(
             .unwrap_or(1.0);
         indent = Some(Indent {
             aligns: *aligns,
-            shifts: shifts.map(|l| if l.absolute { l.em } else { l.em * size }),
+            shifts: shifts.map(|l| match l.unit {
+                LengthUnit::Absolute => l.em,
+                // At display level, where math units are em.
+                LengthUnit::Font | LengthUnit::Math => l.em * size,
+            }),
         });
     }
     let forced = items
