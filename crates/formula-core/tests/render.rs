@@ -2885,6 +2885,36 @@ fn mathtools_delimiters_and_tags() {
         })
         .collect();
     assert_eq!(row_glyphs.matches('\\').count(), 0, "{row_glyphs}");
+    // A tag is set in a group: what its math defines is its own, and a
+    // reference showing it defines it again.
+    let tag_ref = render_document(
+        &[(
+            r"x\tag{$\DeclarePairedDelimiter{\pt}{(}{)}a$}\label{te}\ref{te}",
+            Style::Display,
+        )],
+        font,
+        &RenderOptions::default(),
+    );
+    let tag_ref_glyphs: String = tag_ref[0]
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) => Some(g.codepoint),
+            _ => None,
+        })
+        .collect();
+    assert!(!tag_ref_glyphs.contains('\\'), "{tag_ref_glyphs}");
+    // A number column of \eqalignno is parsed once, as math.
+    assert!(
+        render_latex(
+            r"\eqalignno{a&b&\text{$\DeclarePairedDelimiter{\pe}{(}{)}x$}\cr}",
+            font,
+            &RenderOptions::default()
+        )
+        .is_ok()
+    );
     // Its math is checked where it is made.
     assert!(
         render_latex(

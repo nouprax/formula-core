@@ -560,7 +560,7 @@ impl Parser {
             }
             let arg_at = self.pos;
             let text = self.parse_text_arg()?;
-            let text = self.text_math(text, Some(arg_at))?;
+            let text = self.tag_text(text, Some(arg_at))?;
             // It clears an earlier \notag; a later one still removes it, as in
             // MathJax (its `getTag` gives no tag while `noTag` is set).
             self.tag.tag = Some((*text, star));
@@ -983,6 +983,15 @@ impl Parser {
                 paren(')', AtomClass::Close),
             ],
         })
+    }
+
+    /// A tag's text, its math parsed in a group of its own (with a copy of
+    /// the definitions), as TeX sets a tag in a box: what it defines is its
+    /// own, and a reference showing it defines it again.
+    fn tag_text(&self, text: String, at: Option<usize>) -> Result<Box<Text>, Error> {
+        let mut group = self.sub_parser("");
+        group.operators = Rc::new(RefCell::new(self.operators.borrow().clone()));
+        group.text_math(text, at)
     }
 
     /// A paragraph's text (`\parbox`, a `p` column), its lines as the
@@ -4000,6 +4009,18 @@ impl Parser {
                 paragraph,
             } => self.parse_text_cell(end, pre, post, *paragraph),
             CellMode::Wrapped { pre, post } => self.parse_wrapped_cell(end, pre, post),
+            CellMode::Raw => {
+                let (raw, _) = self.raw_cell(end)?;
+                let raw = raw.trim();
+                Ok(Node::Row(if raw.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Node::Text {
+                        text: Box::new(Text::plain(raw)),
+                        variant: None,
+                    }]
+                }))
+            }
         }
     }
 
@@ -4290,7 +4311,10 @@ impl Parser {
     ) -> Result<(Vec<CellMode>, bool), Error> {
         if matches!(name, "eqalignno" | "leqalignno") {
             self.begin_display(&format!(r"\{name}"), start, in_untaggable)?;
-            return Ok((text_column(2), false));
+            // The number column's source, set as math with the row's tag.
+            let mut modes = vec![CellMode::Math; 2];
+            modes.push(CellMode::Raw);
+            return Ok((modes, false));
         }
         self.untaggable = Some(format!(r"\{name}"));
         let modes = if name == "cases" {
@@ -4396,7 +4420,7 @@ impl Parser {
                     let text = text.filter(|t| !t.is_empty());
                     // The tag column is math: shown as given.
                     let tag = match text {
-                        Some(t) => Some((*self.text_math(format!("${t}$"), Some(start))?, true)),
+                        Some(t) => Some((*self.tag_text(format!("${t}$"), Some(start))?, true)),
                         None => None,
                     };
                     tags.push(TagSpec {
@@ -5593,6 +5617,9 @@ enum CellMode {
     Math,
     /// Math with source around it (`>{...}`, `<{...}`), parsed again.
     Wrapped { pre: String, post: String },
+    /// Its source only, read as something else (`\eqalignno`'s numbers,
+    /// set as math in the row's tag).
+    Raw,
     /// Text, with source around it, set as a paragraph of the given width
     /// and position if any.
     Text {
