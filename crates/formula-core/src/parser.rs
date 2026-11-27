@@ -47,22 +47,35 @@ pub(crate) type Operators = Rc<RefCell<Definitions>>;
 
 /// Parses `src`, using and adding to `operators`.
 pub(crate) fn parse_with(src: &str, operators: &Operators) -> Result<Node, Error> {
-    parse_inner(src, operators, 1.0, 0)
+    parse_inner(src, operators, 1.0, 0, true)
 }
 
 /// Parses math that is set at `size` (`$...$` in text inside `\large`), so
 /// a relative dimension set in it takes that size.
+///
+/// The math comes from text in a formula that parsed, which checked it,
+/// and the math in text in it: that is not checked again (checking each
+/// text's math again in each enclosing one would take time cubic in their
+/// nesting).
 pub(crate) fn parse_at_size(src: &str, size: f32) -> Result<Node, Error> {
-    parse_inner(src, &Operators::default(), size, 0)
+    parse_inner(src, &Operators::default(), size, 0, false)
 }
 
-/// Parses `src` at `size`, `depth` atoms deep (inside text in a formula).
-fn parse_inner(src: &str, operators: &Operators, size: f32, depth: u32) -> Result<Node, Error> {
+/// Parses `src` at `size`, `depth` levels deep (inside text in a formula),
+/// checking the math in its text if `check_text`.
+fn parse_inner(
+    src: &str,
+    operators: &Operators,
+    size: f32,
+    depth: u32,
+    check_text: bool,
+) -> Result<Node, Error> {
     let mut p = Parser {
         src,
         pos: 0,
         nest: 0,
         depth,
+        check_text,
         tag: TagSpec::default(),
         untaggable: None,
         equations_at: None,
@@ -145,6 +158,9 @@ struct Parser<'a> {
     /// How many levels deep the parser is, in this formula and in the ones
     /// whose text holds it (a bound on its recursion: [`MAX_DEPTH`]).
     depth: u32,
+    /// Whether to check that the math in text parses (see
+    /// [`parse_at_size`]).
+    check_text: bool,
     /// `\tag`, `\notag` and `\label` of the current equation.
     tag: TagSpec,
     /// The innermost environment that cannot take tags (`aligned`, ...).
@@ -765,12 +781,15 @@ impl<'a> Parser<'a> {
             let expanded = self.expand_text_math(&definitions, math);
             // A level below the text, which is one below this atom: math
             // nested in text counts toward MAX_DEPTH.
-            parse_inner(&expanded, &Operators::default(), 1.0, self.depth + 1).map_err(
-                |e| match (e, at) {
-                    (Error::Parse { message, .. }, Some(at)) => Error::parse(message, at),
-                    (other, _) => other,
-                },
-            )?;
+            if self.check_text {
+                let depth = self.depth + 1;
+                parse_inner(&expanded, &Operators::default(), 1.0, depth, true).map_err(
+                    |e| match (e, at) {
+                        (Error::Parse { message, .. }, Some(at)) => Error::parse(message, at),
+                        (other, _) => other,
+                    },
+                )?;
+            }
             out.push_str(&expanded);
             copied = start + math.len();
         }
@@ -3428,11 +3447,16 @@ impl<'a> Parser<'a> {
                     };
                     let text = text.filter(|t| !t.is_empty());
                     if let Some(text) = &text {
-                        parse_inner(text, &Operators::default(), 1.0, self.depth).map_err(|e| {
-                            match e {
-                                Error::Parse { message, .. } => Error::parse(message, start),
-                                other => other,
-                            }
+                        parse_inner(
+                            text,
+                            &Operators::default(),
+                            1.0,
+                            self.depth,
+                            self.check_text,
+                        )
+                        .map_err(|e| match e {
+                            Error::Parse { message, .. } => Error::parse(message, start),
+                            other => other,
                         })?;
                     }
                     tags.push(TagSpec {
@@ -3649,6 +3673,7 @@ impl<'a> Parser<'a> {
             pos: 0,
             nest: self.nest + 1,
             depth: self.depth,
+            check_text: self.check_text,
             tag: TagSpec::default(),
             untaggable: Some("argument".into()),
             equations_at: None,
@@ -3684,6 +3709,7 @@ impl<'a> Parser<'a> {
             pos: 0,
             nest: self.nest,
             depth: self.depth,
+            check_text: self.check_text,
             tag: std::mem::take(&mut self.tag),
             untaggable: self.untaggable.clone(),
             equations_at: None,
