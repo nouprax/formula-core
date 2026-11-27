@@ -140,8 +140,14 @@ fn parse_inner(
     expansion_depth: usize,
 ) -> Result<Node, Error> {
     let mut p = top_parser(src, operators, size, depth, expansion_depth);
-    // Offsets in the source as given, not in its expansions.
     let items = p.parse_row(End::Input);
+    end_formula(&mut p, items)
+}
+
+/// The formula `p` parsed as `items` (kept out of [`parse_inner`], whose
+/// frame is on the stack while it parses).
+fn end_formula(p: &mut Parser, items: Result<Vec<Node>, Error>) -> Result<Node, Error> {
+    // Offsets in the source as given, not in its expansions.
     let tag = std::mem::take(&mut p.tag);
     // Only a display with a tag is numbered in a form.
     let tag_form = if tag == TagSpec::default() {
@@ -783,6 +789,10 @@ impl Parser {
                 self.operators.borrow_mut().colors.insert(name, color);
             }
             // mathtools' statements and expansions.
+            // mathtools' \prescript: its atoms in place (\mathop{}, the
+            // \mathopen with the scripts, the argument), as its macro
+            // expands. Parsed by the caller, not in this frame.
+            Some('\\') if self.at_command("prescript") => return Ok(RowStep::Atom(Join::Splice)),
             Some('\\') if self.mt_in_row_at() => self.mt_in_row(items, at)?,
             Some('\\') if self.at_command("Newextarrow") => {
                 self.eat_command("Newextarrow");
@@ -1004,10 +1014,13 @@ impl Parser {
     /// A paragraph's text (`\parbox`, a `p` column), its lines as the
     /// author ended them, each with its math parsed ([`Parser::text_math`]).
     fn paragraph_text(&self, text: &str, at: Option<usize>) -> Result<Box<[Text]>, Error> {
-        crate::paragraph::forced_lines(text)
-            .into_iter()
-            .map(|line| self.text_math(line.to_string(), at).map(|t| *t))
-            .collect()
+        // A loop, not iterator adapters, whose frames would be on the stack
+        // while each line's math is parsed.
+        let mut lines = Vec::new();
+        for line in crate::paragraph::forced_lines(text) {
+            lines.push(*self.text_math(line.to_string(), at)?);
+        }
+        Ok(lines.into_boxed_slice())
     }
 
     /// Text-mode material (for [`Node::Text`] and friends): its `$...$`
@@ -1178,18 +1191,18 @@ impl Parser {
     }
 
     /// Whether a mathtools command handled in a row's list is next: a tag
-    /// form or paired-delimiter definition, a paired delimiter, or
-    /// `\prescript`.
+    /// form or paired-delimiter definition, a command for the rows of an
+    /// alignment, or a paired delimiter.
     fn mt_in_row_at(&self) -> bool {
         MT_ROW_COMMANDS.iter().any(|n| self.at_command(n)) || self.paired_at().is_some()
     }
 
-    /// Handles [`Parser::mt_in_row_at`]'s command: a statement, `\prescript`
-    /// adding its atoms to `items`, or a paired delimiter replaced by its
+    /// Handles [`Parser::mt_in_row_at`]'s command, after `items` in its row:
+    /// a statement, or a row command or paired delimiter replaced by its
     /// expansion in the input (kept out of `parse_row_items`, whose stack
     /// frame each level of nesting pays).
     #[inline(never)]
-    fn mt_in_row(&mut self, items: &mut Vec<Node>, at: usize) -> Result<(), Error> {
+    fn mt_in_row(&mut self, items: &[Node], at: usize) -> Result<(), Error> {
         if let Some(name) = MT_ROW_COMMANDS.iter().find(|n| self.at_command(n)) {
             self.eat_command(name);
             match *name {
@@ -1197,14 +1210,6 @@ impl Parser {
                 "MoveEqLeft" | "Aboxed" | "ArrowBetweenLines" | "shortvdotswithin"
                 | "MTFlushSpaceAbove" | "MTFlushSpaceBelow" => {
                     self.mt_row_command(name, at, items.is_empty())?;
-                }
-                "prescript" => {
-                    // Its atoms in place: \mathop{}, the \mathopen with the
-                    // scripts, the argument, as its macro expands.
-                    match mt_command("prescript")(self, "prescript", at)? {
-                        Node::Row(atoms) => items.extend(atoms),
-                        other => items.push(other),
-                    }
                 }
                 _ => self.declare_paired(name)?,
             }
@@ -4032,22 +4037,26 @@ impl Parser {
                 paragraph,
             } => self.parse_text_cell(end, pre, post, *paragraph),
             CellMode::Wrapped { pre, post } => self.parse_wrapped_cell(end, pre, post),
-            CellMode::Raw => {
-                let at = self.pos;
-                let (raw, _) = self.raw_cell(end)?;
-                let raw = raw.trim();
-                Ok(Node::Row(if raw.is_empty() {
-                    Vec::new()
-                } else {
-                    // Parsed here, as a tag's text, with the definitions
-                    // in effect here.
-                    vec![Node::Text {
-                        text: self.tag_text(format!("${raw}$"), Some(at))?,
-                        variant: None,
-                    }]
-                }))
-            }
+            CellMode::Raw => self.parse_raw_cell(end),
         }
+    }
+
+    /// Parses a cell read as it is written, up to `end`: a tag's math.
+    #[inline(never)]
+    fn parse_raw_cell(&mut self, end: End) -> Result<Node, Error> {
+        let at = self.pos;
+        let (raw, _) = self.raw_cell(end)?;
+        let raw = raw.trim();
+        Ok(Node::Row(if raw.is_empty() {
+            Vec::new()
+        } else {
+            // Parsed here, as a tag's text, with the definitions in effect
+            // here.
+            vec![Node::Text {
+                text: self.tag_text(format!("${raw}$"), Some(at))?,
+                variant: None,
+            }]
+        }))
     }
 
     /// Parses a cell with source around it (`>{...}`, `<{...}`), up to `end`.
@@ -6041,7 +6050,7 @@ fn ends_in_control_word(text: &str) -> bool {
 
 /// The mathtools commands [`Parser::mt_in_row`] handles, longer names
 /// before their prefixes.
-const MT_ROW_COMMANDS: [&str; 16] = [
+const MT_ROW_COMMANDS: [&str; 15] = [
     "MoveEqLeft",
     "Aboxed",
     "ArrowBetweenLines",
@@ -6051,7 +6060,6 @@ const MT_ROW_COMMANDS: [&str; 16] = [
     "newtagform",
     "renewtagform",
     "usetagform",
-    "prescript",
     "DeclarePairedDelimiterXPP",
     "DeclarePairedDelimitersXPP",
     "DeclarePairedDelimiterX",
@@ -6145,6 +6153,8 @@ enum Join {
     Script(char),
     /// As a shoved line of `multline`: its items, then the given one.
     Shove(Option<Box<Node>>),
+    /// Its items, in place (`\prescript`'s, as its macro expands).
+    Splice,
 }
 
 /// Adds `atom`, read at `at`, to `items` as `join` says.
@@ -6153,6 +6163,10 @@ fn join_atom(items: &mut Vec<Node>, atom: Node, join: Join, at: usize) -> Result
     match join {
         Join::Push => items.push(atom),
         Join::Script(c) => attach_script(items, c, atom, at)?,
+        Join::Splice => match atom {
+            Node::Row(atoms) => items.extend(atoms),
+            other => items.push(other),
+        },
         Join::Shove(after) => {
             match atom {
                 Node::Row(mut row) => items.append(&mut row),

@@ -2572,6 +2572,87 @@ fn enclose() {
 }
 
 #[test]
+fn the_deepest_formulas_that_parse_render() {
+    // Layout recurses once per level of nesting too, with small frames on
+    // the way (see `Ctx::node`): a formula as deep as the parser takes
+    // renders on the test thread's 2 MiB stack, in a debug build too.
+    let font = bundled_font();
+    let nested =
+        |open: &str, close: &str, n: usize| format!("{}x{}", open.repeat(n), close.repeat(n));
+    for (open, close) in [
+        ("{", "}"),
+        ("x^{", "}"),
+        (r"\frac{a}{", "}"),
+        (r"\dfrac{a}{", "}"),
+        (r"\binom{a}{", "}"),
+        (r"\sqrt{", "}"),
+        (r"\sqrt[3]{", "}"),
+        (r"\enclose{radical}{", "}"),
+        (r"\enclose{box}", ""),
+        (r"\boxed{", "}"),
+        (r"\bbox[red,2pt]", ""),
+        (r"\cancelto{0}{", "}"),
+        (r"\sideset{_1}{^2}{", "}"),
+        (r"\overset{a}{", "}"),
+        (r"\underbrace{", "}"),
+        (r"\overline{", "}"),
+        (r"\hat{", "}"),
+        (r"\textcolor{red}{", "}"),
+        (r"\left(", r"\right)"),
+        (r"\left(a\middle|", r"\right)"),
+        (r"\xrightarrow{", "}"),
+        // Each label is laid out in two styles here, each once.
+        (r"x^{\xrightarrow{", "}}"),
+        (r"\mathllap{", "}"),
+        (r"\prescript{a}{b}{", "}"),
+        (r"\prescript{", "}{b}{c}"),
+        (r"\adjustlimits\lim_{n}\sup_{", "}"),
+        (r"\phantom{", "}"),
+        (r"\raise1pt", ""),
+        (r"\text{$", "$}"),
+        (r"\fbox{$", "$}"),
+        (r"\parbox{1em}{$", "$}"),
+        (r"\hsize=3em\vbox{", "}"),
+        (r"\begin{matrix}", r"\end{matrix}"),
+        (r"\begin{array}{c}", r"\end{array}"),
+        (r"\pmatrix{", "}"),
+        (r"\substack{", "}"),
+    ] {
+        // The most levels that parse.
+        let (mut ok, mut too_deep) = (1, 1000);
+        while too_deep - ok > 1 {
+            let n = (ok + too_deep) / 2;
+            match formula_core::parser::parse(&nested(open, close, n)) {
+                Ok(_) => ok = n,
+                Err(_) => too_deep = n,
+            }
+        }
+        assert!(ok > 100, "{open}: {ok}");
+        let src = nested(open, close, ok);
+        assert!(
+            render_latex(&src, font, &RenderOptions::default()).is_ok(),
+            "{open}"
+        );
+    }
+}
+
+#[test]
+fn references_to_deeply_nested_text_render() {
+    // A reference's text, given in the options, was never parsed as a
+    // formula: math nested in text in it is parsed as it is laid out, each
+    // level deeper, and too deep it is set as text, not a stack overflow.
+    let font = bundled_font();
+    for (open, close) in [(r"\text{$", "$}"), (r"\parbox{1em}{$", "$}")] {
+        let text = format!("${}x{}$", open.repeat(2000), close.repeat(2000));
+        let options = RenderOptions {
+            labels: [("a".to_string(), text)].into(),
+            ..RenderOptions::default()
+        };
+        assert!(render_latex(r"\ref{a}", font, &options).is_ok(), "{open}");
+    }
+}
+
+#[test]
 fn upgreek_gensymb_and_extpfeil() {
     // MathJax's upgreek and gensymb: upright symbols; extpfeil's arrows
     // with extpfeil.sty's spaces, and MathJax's \Newextarrow.
