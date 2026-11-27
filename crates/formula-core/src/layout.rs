@@ -2,8 +2,9 @@
 //! `MATH` constants. Produces a [`DisplayList`].
 
 use crate::ast::{
-    Array, AtomClass, ColumnAlign, Enclose, EquationKind, GenFrac, Interline, LapSide, Length,
-    LengthUnit, Limits, LineStyle, Node, Notation, Operator, Position, Strike, Style,
+    AdjustedLimits, Array, AtomClass, ColumnAlign, Enclose, EquationKind, GenFrac, Interline,
+    LapSide, Length, LengthUnit, Limits, LineStyle, Node, Notation, Operator, Position, Strike,
+    Style,
 };
 use std::collections::BTreeMap;
 
@@ -284,7 +285,7 @@ pub(crate) enum Elem {
 
 /// An `\adjustlimits`, a style, whether in a reference's tag, and its
 /// layout there.
-type Adjusted = (Rc<[Node; 4]>, Ms, bool, LBox);
+type Adjusted = (Rc<AdjustedLimits>, Ms, bool, LBox);
 
 pub(crate) struct Ctx<'a> {
     font: &'a dyn MathFont,
@@ -1846,7 +1847,7 @@ impl<'a> Ctx<'a> {
     /// in display style gets the other's depth (`\vphantom`), and its limit
     /// the other limit's height, itself smashed at the top; both limits
     /// cramped in script style. Their baselines then meet.
-    fn adjust_limits(&self, parts: &Rc<[Node; 4]>, style: Ms) -> LBox {
+    fn adjust_limits(&self, parts: &Rc<AdjustedLimits>, style: Ms) -> LBox {
         let in_reference = self.in_reference.get();
         let known = self.adjusted.borrow().iter().find_map(|(p, s, r, b)| {
             (Rc::ptr_eq(p, parts) && *s == style && *r == in_reference).then(|| b.clone())
@@ -1862,8 +1863,8 @@ impl<'a> Ctx<'a> {
     }
 
     /// [`Ctx::adjust_limits`], made.
-    fn adjust_limits_in(&self, parts: &[Node; 4], style: Ms) -> LBox {
-        let [op1, lim1, op2, lim2] = parts;
+    fn adjust_limits_in(&self, adjusted_limits: &AdjustedLimits, style: Ms) -> LBox {
+        let [op1, lim1, op2, lim2] = &adjusted_limits.parts;
         let display = |n: &Node| Node::Row(vec![Node::StyleSwitch(Style::Display), n.clone()]);
         let depth = |n: &Node| self.node(&display(n), style).descent;
         let cramped = |n: &Node| Node::Cramped {
@@ -1875,14 +1876,16 @@ impl<'a> Ctx<'a> {
             h: false,
             v: true,
         };
-        // `\mathop{#1\vphantom{\displaystyle #2}}\limits`.
-        let op = |n: &Node, other: Option<&Node>| Node::Operator {
+        // `\mathop{#1\vphantom{\displaystyle #2}}\limits`; the second
+        // with what follows the pair (`^{sup}`, `\nolimits`).
+        let op = |n: &Node, other: Option<&Node>, limits: Limits| Node::Operator {
             op: Operator::Body(Box::new(match other {
                 Some(other) => Node::Row(vec![n.clone(), vphantom(display(other))]),
                 None => n.clone(),
             })),
-            limits: Limits::Always,
+            limits,
         };
+        let second = adjusted_limits.limits;
         // `\mathsm@sh` (no height) of `limit` and the `\vphantom` of `other`.
         let adjusted = |limit: &Node, other: &Node| {
             Node::Row(vec![
@@ -1894,20 +1897,25 @@ impl<'a> Ctx<'a> {
                 vphantom(cramped(other)),
             ])
         };
-        let scripts = |base: Node, sub: Node| Node::Scripts {
+        let scripts = |base: Node, sup: Option<&Node>, sub: Node| Node::Scripts {
             base: Box::new(base),
-            sup: None,
+            sup: sup.map(|n| Box::new(n.clone())),
             sub: Some(Box::new(sub)),
         };
+        let sup = adjusted_limits.sup.as_ref();
         let row = if depth(op1) > depth(op2) {
             vec![
-                scripts(op(op1, None), lim1.clone()),
-                scripts(op(op2, Some(op1)), adjusted(lim2, lim1)),
+                scripts(op(op1, None, Limits::Always), None, lim1.clone()),
+                scripts(op(op2, Some(op1), second), sup, adjusted(lim2, lim1)),
             ]
         } else {
             vec![
-                scripts(op(op1, Some(op2)), adjusted(lim1, lim2)),
-                scripts(op(op2, None), lim2.clone()),
+                scripts(
+                    op(op1, Some(op2), Limits::Always),
+                    None,
+                    adjusted(lim1, lim2),
+                ),
+                scripts(op(op2, None, second), sup, lim2.clone()),
             ]
         };
         self.node(&Node::Row(row), style)

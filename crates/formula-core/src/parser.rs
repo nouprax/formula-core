@@ -8,9 +8,9 @@
 //! generated from MathJax (`symbol_table.rs`).
 
 use crate::ast::{
-    Array, AtomClass, ColumnAlign, Enclose, EquationKind, Equations, GenFrac, Interline, LapSide,
-    Length, LengthUnit, Limits, LineStyle, Node, Notation, Operator, PairSpacing, Position,
-    SideSet, Strike, Style, TagForm, TagSpec,
+    AdjustedLimits, Array, AtomClass, ColumnAlign, Enclose, EquationKind, Equations, GenFrac,
+    Interline, LapSide, Length, LengthUnit, Limits, LineStyle, Node, Notation, Operator,
+    PairSpacing, Position, SideSet, Strike, Style, TagForm, TagSpec,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -783,6 +783,8 @@ impl Parser {
                 };
                 match last {
                     Some(Node::Operator { limits: l, .. }) => *l = limits,
+                    // After \adjustlimits, its second operator's.
+                    Some(Node::AdjustLimits(a)) => Rc::make_mut(a).limits = limits,
                     _ => {
                         return Err(Error::parse(
                             r"\limits and \nolimits must follow an operator",
@@ -5498,7 +5500,11 @@ fn mt_command(name: &str) -> Command {
             let lim1 = sub(p)?;
             let op2 = p.parse_atom()?;
             let lim2 = sub(p)?;
-            Ok(Node::AdjustLimits(Rc::new([op1, lim1, op2, lim2])))
+            Ok(Node::AdjustLimits(Rc::new(AdjustedLimits {
+                parts: [op1, lim1, op2, lim2],
+                sup: None,
+                limits: Limits::Always,
+            })))
         },
         _ => unreachable!("not a mathtools command: {name}"),
     }
@@ -5699,6 +5705,19 @@ fn unclosed(end: End, at: usize) -> Error {
 /// or subscript (`_`), at `at`.
 #[inline(never)]
 fn attach_script(items: &mut Vec<Node>, c: char, arg: Node, at: usize) -> Result<(), Error> {
+    // After \adjustlimits, a superscript is its second operator's, whose
+    // subscript is set.
+    if let Some(Node::AdjustLimits(a)) = items.last_mut() {
+        let a = Rc::make_mut(a);
+        return match (c, &a.sup) {
+            ('^', None) => {
+                a.sup = Some(arg);
+                Ok(())
+            }
+            ('^', Some(_)) => Err(Error::parse("double superscript", at)),
+            _ => Err(Error::parse("double subscript", at)),
+        };
+    }
     // Scripts right after a style switch have an empty base.
     let base = match items.pop() {
         Some(
