@@ -968,6 +968,7 @@ impl<'a> Parser<'a> {
     /// name: an extensible arrow `\cs`, lasting beyond the formula.
     fn new_ext_arrow(&mut self) -> Result<(), Error> {
         let at = self.pos;
+        // As MathJax's GetArgument, untrimmed: `{ \cs }` is not a name.
         let cs = self.raw_command_arg()?;
         let spaces = self.parse_raw_arg()?;
         let chr = self.parse_raw_arg()?;
@@ -1012,8 +1013,8 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// An argument as TeX reads one: a group's text (trimmed), or a single
-    /// token, a control sequence whole (`\cs`).
+    /// An argument as TeX reads one: a group's text, or a single token, a
+    /// control sequence whole (`\cs`).
     fn raw_command_arg(&mut self) -> Result<String, Error> {
         self.skip_ws();
         let start = self.pos;
@@ -1030,7 +1031,8 @@ impl<'a> Parser<'a> {
             }
             return Ok(self.src[start..self.pos].to_string());
         }
-        Ok(self.parse_raw_arg()?.trim().to_string())
+        // The group's text as it is: trimming could split a control space.
+        self.parse_raw_arg()
     }
 
     /// The source braket.sty makes of `\name{arg}` (with MathJax's
@@ -6320,5 +6322,7 @@ mod tests {
         same(r"\bra\phi x", r"\bra{\phi}x");
         same(r"\ketbra\psi\phi", r"\ketbra{\psi}{\phi}");
         same(r"\Set\Omega", r"\Set{\Omega}");
+        // A braced argument is kept whole: a control space at its end too.
+        same(r"\ket{\psi\ }", r"\mathinner{|{\psi\ }\rangle}");
     }
 }
