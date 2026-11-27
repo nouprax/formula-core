@@ -122,13 +122,16 @@ The commands and options follow MathJax 4; placement follows TeX's
 - `RenderOptions::tags` chooses which displays are numbered, as MathJax's
   `tags`:
   - `None` (default): only `\tag`.
-  - `Ams`: the unstarred `equation`, `align`, `gather` and `multline`.
+  - `Ams`: the unstarred `equation`, `align`, `alignat`, `xalignat`,
+    `flalign`, `eqnarray`, `gather` and `multline`.
   - `All`: also every display without an environment.
 - `\tag{…}` sets a tag shown in parentheses, and `\tag*{…}` one shown as is.
   `$…$` in a tag is math. `\notag` and `\nonumber` drop the number;
   `\label{…}` names the equation for `\ref` and `\eqref`.
-- `align` and `gather` number each row; `equation` and `multline` number the
-  whole display. In-line formulas have no numbers.
+- `align`, its relatives and `gather` number each row; `equation` and
+  `multline` number the whole display. `\eqalignno`'s third column is the
+  row's number, shown as is (on the left for `\leqalignno`). In-line
+  formulas have no numbers.
 - `tag_side` puts the numbers in the right (default) or left margin.
 
 A numbered display takes the whole `max_width`, so the host places it at
@@ -146,6 +149,13 @@ the start of the line rather than centering it:
   line of its own: below the equation on the right, above it on the left.
 - Numbers count in the height and depth of their row, so tall ones (with
   `$…$` math) push neighbouring rows apart.
+- With `max_width`, the column pairs of `align` and `xalignat` share the
+  room left over with the margins, at least `\minalignsep` (1 em) apart;
+  `flalign` and `xxalignat` reach both margins; `alignat` keeps its pairs
+  together, centered. As in amsmath (`\measure@`, `\calc@shift@align`),
+  the pairs move closer to leave a number at least `\mintagsep` (half an
+  em) of room, and a number that still does not fit goes on a line of its
+  own. `eqnarray` and `\eqalignno` are centered as a whole.
 - Without `max_width`, the line is just wide enough for the equation, a quad
   and the number, the equation at its start (after the number, on the
   left).

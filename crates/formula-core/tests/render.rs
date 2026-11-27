@@ -1182,3 +1182,336 @@ fn small_operators_keep_their_size_and_take_limits() {
         "limits above and below"
     );
 }
+
+/// The x of each glyph `ch`, left to right.
+fn glyph_xs(dl: &DisplayList, ch: char) -> Vec<f32> {
+    let mut xs: Vec<f32> = dl
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) if g.codepoint == ch => Some(g.x),
+            _ => None,
+        })
+        .collect();
+    xs.sort_by(f32::total_cmp);
+    xs
+}
+
+/// The rules of a display list.
+fn rules(dl: &DisplayList) -> Vec<formula_core::Rule> {
+    dl.items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Rule(r) => Some(r.clone()),
+            Item::Glyph(_) => None,
+        })
+        .collect()
+}
+
+#[test]
+fn alignment_environments() {
+    // amsmath places the column pairs in the display width (\measure@):
+    // align shares the room between margins and gaps, flalign pushes the
+    // pairs to the margins, alignat keeps them together, centered.
+    let z = 24.0;
+    let display = RenderOptions {
+        style: Style::Display,
+        max_width: Some(z),
+        ..Default::default()
+    };
+    let body = r"x &= 1 & y &= 2 \\ x + x &= 3 & y + y &= 4";
+    let align = check_with(
+        "align_spread",
+        &format!(r"\begin{{align*}}{body}\end{{align*}}"),
+        &display,
+    );
+    let flalign = check_with(
+        "flalign",
+        &format!(r"\begin{{flalign*}}{body}\end{{flalign*}}"),
+        &display,
+    );
+    let alignat = check_with(
+        "alignat",
+        &format!(r"\begin{{alignat*}}{{2}}{body}\end{{alignat*}}"),
+        &display,
+    );
+    // xalignat is align with a checked number of pairs.
+    let xalignat = render_latex(
+        &format!(r"\begin{{xalignat*}}{{2}}{body}\end{{xalignat*}}"),
+        bundled_font(),
+        &display,
+    )
+    .unwrap();
+    assert_eq!(xalignat.items, align.items);
+    // Digits are half an em wide; the last column ends with a digit.
+    let right_end = |dl: &DisplayList| ['2', '4'].map(|d| glyph_xs(dl, d)[0] + 0.5);
+    // flalign: flush left and right.
+    assert!(glyph_xs(&flalign, '𝑥')[0].abs() < 0.1);
+    assert!(right_end(&flalign).iter().any(|r| (r - z).abs() < 0.1));
+    // align: the same space before, between and after the pairs.
+    let left = glyph_xs(&align, '𝑥')[0];
+    let right = z - right_end(&align).into_iter().fold(0.0, f32::max);
+    assert!((left - right).abs() < 0.1, "{left} {right}");
+    // alignat: pairs touch, the whole centered.
+    // `y + y` follows `3` directly.
+    let gap = glyph_xs(&alignat, '𝑦')[0] - (glyph_xs(&alignat, '3')[0] + 0.5);
+    assert!(gap.abs() < 0.05, "{gap}");
+    let right = z - right_end(&alignat).into_iter().fold(0.0, f32::max);
+    assert!((glyph_xs(&alignat, '𝑥')[0] - right).abs() < 0.2);
+    // Too many pairs is an error, as amsmath's "Extra & on this line".
+    assert!(
+        render_latex(
+            r"\begin{alignat*}{1} a & b & c \end{alignat*}",
+            bundled_font(),
+            &display
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn eqnarray_and_xxalignat() {
+    // LaTeX's eqnarray: the middle column in text style, 2\arraycolsep (1em)
+    // on each side; numbered per row.
+    let dl = check_with(
+        "eqnarray",
+        r"\begin{eqnarray} y &=& \frac{1}{2} x \\ y &\leq& x \nonumber \end{eqnarray}",
+        &numbered(24.0),
+    );
+    assert_eq!(tags(&dl).len(), 1);
+    let eq = glyph_xs(&dl, '=')[0];
+    let half = glyph_xs(&dl, '1')[0];
+    assert!(half - eq > 1.5, "{eq} {half}");
+    // xxalignat takes no \tag.
+    assert!(
+        render_latex(
+            r"\begin{xxalignat}{1} a & b \tag{1} \end{xxalignat}",
+            bundled_font(),
+            &numbered(24.0)
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn plain_tex_alignments() {
+    // The TeXbook's \matrix, \pmatrix, \cases (second column in text
+    // mode), \eqalign and \displaylines, rows ended by \cr.
+    check(
+        "plain_matrix",
+        r"\pmatrix{a & b \cr c & d \cr} = \matrix{1 & 0 \cr 0 & 1}",
+        Style::Display,
+    );
+    check(
+        "plain_cases",
+        r"|x| = \cases{x, & if $x \geq 0$; \cr -x, & otherwise. \cr}",
+        Style::Display,
+    );
+    check(
+        "eqalign",
+        r"\eqalign{a &= b + c \cr d &= e \cr}",
+        Style::Display,
+    );
+    check(
+        "displaylines",
+        r"\displaylines{x = y \cr x + y = z}",
+        Style::Display,
+    );
+    // \cr and \\ end rows alike in environments too.
+    let font = bundled_font();
+    let options = RenderOptions::default();
+    assert_eq!(
+        render_latex(r"\begin{matrix} a \cr b \end{matrix}", font, &options).unwrap(),
+        render_latex(r"\begin{matrix} a \\ b \end{matrix}", font, &options).unwrap()
+    );
+    assert!(render_latex(r"a \cr b", font, &options).is_err());
+    assert!(render_latex(r"\cases{a & b & c}", font, &options).is_err());
+}
+
+#[test]
+fn eqalignno_numbers() {
+    // \eqalignno's third column is the equation number, in the margin;
+    // \leqalignno puts it in the left margin.
+    let options = RenderOptions {
+        style: Style::Display,
+        max_width: Some(20.0),
+        ..Default::default()
+    };
+    let dl = check_with(
+        "eqalignno",
+        r"\eqalignno{x &= y & (1) \cr y &= z & (2) \cr}",
+        &options,
+    );
+    let t = tags(&dl);
+    assert_eq!(t.len(), 2);
+    assert!((t[0].2 - 20.0).abs() < 1e-4);
+    let dl = render_latex(r"\leqalignno{x &= y & (1) \cr}", bundled_font(), &options).unwrap();
+    assert!(dl.tags[0].x.abs() < 1e-4);
+}
+
+#[test]
+fn array_rules() {
+    // LaTeX's \hline and | (0.4pt rules, double ones 2pt apart) and
+    // arydshln's \hdashline and : (4pt dashes).
+    let dl = check(
+        "array_rules",
+        r"\left[\begin{array}{c|c:c}
+            a & b & c \\ \hline
+            d & e & f \\ \hdashline
+            g & h & i \\ \hline \hline
+        \end{array}\right]",
+        Style::Display,
+    );
+    let rules = rules(&dl);
+    let horizontal: Vec<_> = rules.iter().filter(|r| r.width > r.height).collect();
+    let vertical: Vec<_> = rules.iter().filter(|r| r.height > r.width).collect();
+    // One solid and one dashed line between columns.
+    assert!(vertical.iter().any(|r| r.height > 2.0));
+    assert!(
+        vertical
+            .iter()
+            .filter(|r| (r.height - 0.4).abs() < 1e-4)
+            .count()
+            > 2
+    );
+    // Three solid lines span the width; the dashed one is in pieces.
+    let full = horizontal.iter().map(|r| r.width).fold(0.0, f32::max);
+    assert_eq!(horizontal.iter().filter(|r| r.width == full).count(), 3);
+    assert!(horizontal.iter().all(|r| (r.height - 0.04).abs() < 1e-5));
+    assert!(
+        render_latex(
+            r"\begin{array}{c} a \hline \end{array}",
+            bundled_font(),
+            &RenderOptions::default()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn split_and_positions() {
+    // split inside equation: one number for the whole, centered on it.
+    check_with(
+        "split",
+        r"\begin{equation}\begin{split} a &= b + c \\ &= d \end{split}\end{equation}",
+        &numbered(16.0),
+    );
+    // aligned[t] sits on its first row's baseline, [b] on its last.
+    let font = bundled_font();
+    let options = RenderOptions::default();
+    let at = |src: &str| render_latex(src, font, &options).unwrap();
+    let top = at(r"\begin{aligned}[t] a \\ b \end{aligned}");
+    let bottom = at(r"\begin{aligned}[b] a \\ b \end{aligned}");
+    assert!(top.descent > bottom.descent);
+    assert!(bottom.ascent > top.ascent);
+    let a = |dl: &DisplayList| match &dl.items[0] {
+        Item::Glyph(g) => g.y,
+        Item::Rule(_) => panic!(),
+    };
+    assert!(a(&top).abs() < 1e-4);
+    check(
+        "alignedat",
+        r"\begin{alignedat}{2} a &= b & c &= d \\ a + a &= b & c &= d + d \end{alignedat}",
+        Style::Display,
+    );
+}
+
+#[test]
+fn multline_shoves() {
+    // \shoveleft and \shoveright move a middle line to the margins.
+    check_with(
+        "multline_shoves",
+        r"\begin{multline} a + b + c \\ \shoveleft{+ d + e} \\ \shoveright{+ f + g} \\ + h + i \end{multline}",
+        &numbered(16.0),
+    );
+    assert!(
+        render_latex(
+            r"\begin{gather} \shoveleft{a} \end{gather}",
+            bundled_font(),
+            &numbered(16.0)
+        )
+        .is_err()
+    );
+    assert!(
+        render_latex(
+            r"\begin{multline} a \\ b \shoveleft{c} \end{multline}",
+            bundled_font(),
+            &numbered(16.0)
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn latex_math_environments() {
+    let font = bundled_font();
+    let display = RenderOptions {
+        style: Style::Display,
+        ..Default::default()
+    };
+    // displaymath is equation*; math sets its body in text style.
+    assert_eq!(
+        render_latex(
+            r"\begin{displaymath} \sum_i x_i \end{displaymath}",
+            font,
+            &display
+        )
+        .unwrap(),
+        render_latex(
+            r"\begin{equation*} \sum_i x_i \end{equation*}",
+            font,
+            &display
+        )
+        .unwrap()
+    );
+    assert_eq!(
+        render_latex(r"\begin{math} \sum_i x_i \end{math}", font, &display).unwrap(),
+        render_latex(r"\textstyle \sum_i x_i", font, &display).unwrap()
+    );
+    // darray is array in display style.
+    check(
+        "darray",
+        r"\begin{darray}{cc} \frac{1}{2} & \sum_i x_i \end{darray}",
+        Style::Text,
+    );
+}
+
+#[test]
+fn shoved_lines_fit_beside_tags() {
+    // A shoved line keeps the room amsmath reserves for the number
+    // (\hskip\tagwidth@ \hskip\multlinetaggap), and scaling makes it fit.
+    for (side, shove) in [(TagSide::Left, "shoveleft"), (TagSide::Right, "shoveright")] {
+        let options = RenderOptions {
+            style: Style::Display,
+            max_width: Some(12.0),
+            overflow: Overflow::Scale,
+            tags: TagMode::Ams,
+            tag_side: side,
+            ..Default::default()
+        };
+        let src = format!(
+            r"\begin{{multline}} a \\ \{shove}{{{}}} \\ c \end{{multline}}",
+            "b".repeat(30)
+        );
+        let dl = render_latex(&src, bundled_font(), &options).unwrap();
+        assert!(
+            dl.ink_right <= 12.0 + 1e-3 && dl.ink_left >= -1e-3,
+            "{shove}: {} {}",
+            dl.ink_left,
+            dl.ink_right
+        );
+        // And it does not overlap the number.
+        let tag = &dl.tags[0];
+        let bs = glyph_xs(&dl, '𝑏');
+        if side == TagSide::Left {
+            assert!(
+                bs[0] >= tag.x + tag.width,
+                "{shove}: {} {}",
+                bs[0],
+                tag.x + tag.width
+            );
+        } else {
+            assert!(*bs.last().unwrap() <= tag.x, "{shove}");
+        }
+    }
+}

@@ -88,8 +88,12 @@ Early. Working end to end:
   stretched with the font's size variants and glyph assembly, and `\big`,
   `\Big`, `\bigg`, `\Bigg` with `l` / `r` / `m` suffixes
 - Environments: `matrix`, `pmatrix`, `bmatrix`, `Bmatrix`, `vmatrix`,
-  `Vmatrix`, `smallmatrix`, `cases`, `aligned`, `gathered` and
-  `array{lcr}`, with `\\[<dimen>]` row spacing
+  `Vmatrix`, `smallmatrix`, `cases`, `aligned`, `alignedat`, `gathered`
+  (with `[t]` / `[b]`), `split`, `array`, `darray` and `subarray`, with
+  `\\[<dimen>]` or `\cr` row ends, `\hline` / `\hdashline` and `|` / `:`
+  column rules (LaTeX's and arydshln's), and LaTeX's `math`; plain TeX's
+  `\matrix`, `\pmatrix`, `\cases` (text in the second column), `\eqalign`
+  and `\displaylines`, rows spaced by TeX's `\baselineskip` and `\lineskip`
 - Large operators (`\sum`, `\prod`, `\int`, `\oint`, `\bigcup`, ...) with
   display-size variants, limits above and below in display style, and
   `\limits` / `\nolimits`
@@ -119,10 +123,13 @@ Early. Working end to end:
   host's text engine; `\\`, `\allowbreak`, `\nobreak`, `\goodbreak`,
   `\badbreak`, `\penalty`. See [`docs/ir.md`](docs/ir.md#line-breaking).
 - Equation numbers with MathJax 4's commands, placed as TeX places
-  `\eqno` / `\leqno`: `equation`, `align`, `gather`, `multline` (and
-  starred), `\tag`, `\tag*`, `\notag`, `\nonumber`, `\label`, `\ref`,
-  `\eqref`; numbering modes none / ams / all, numbers on either side, and
-  numbering and references across a document. See
+  `\eqno` / `\leqno`: `equation`, `displaymath`, `align`, `alignat`,
+  `xalignat`, `xxalignat`, `flalign`, `eqnarray`, `gather`, `multline`
+  (and starred, with `\shoveleft` / `\shoveright`), plain TeX's
+  `\eqalignno` / `\leqalignno`, `\tag`, `\tag*`, `\notag`, `\nonumber`,
+  `\label`, `\ref`, `\eqref`; alignments spread across the display width
+  as amsmath spreads them; numbering modes none / ams / all, numbers on
+  either side, and numbering and references across a document. See
   [`docs/ir.md`](docs/ir.md#equation-numbers).
 - Height adjustments: `\phantom`, `\hphantom`, `\vphantom`, `\mathstrut`,
   `\strut` and `\smash` / `\smash[t]` / `\smash[b]`. As in TeX, radicals,
@@ -133,11 +140,9 @@ Early. Working end to end:
 
 Next steps, roughly in order:
 
-1. The rest of MathJax's base and AMS commands: the `alignat`, `flalign`,
-   `split`, `eqnarray` and `subarray` environments, plain TeX's `\matrix{...\cr}`
-   family, `\hline`, `\shoveleft`; font sizes (`\tiny` ... `\Huge`),
-   `\vcenter`, `\DeclareMathOperator`, `\*`. Then MathJax's extensions
-   (`\color`, `\cancel`, `\bbox`, ...).
+1. The rest of MathJax's base and AMS commands: font sizes (`\tiny` ...
+   `\Huge`), `\vcenter`, `\DeclareMathOperator`, `\*`. Then MathJax's
+   extensions (`\color`, `\cancel`, `\bbox`, ...).
 2. Physics notation (`physics` macros, `siunitx` units).
 3. Chemistry: an mhchem (`\ce{...}`) parser. Biology needs are covered by
    the math, chemistry and units support.

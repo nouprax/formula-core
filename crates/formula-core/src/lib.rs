@@ -27,7 +27,10 @@ mod symbol_table;
 mod symbols;
 pub mod variants;
 
-pub use ast::{Array, ColumnAlign, GenFrac, Limits, Operator, Style};
+pub use ast::{
+    Array, ColumnAlign, GenFrac, Interline, Limits, LineStyle, Operator, PairSpacing, Position,
+    Style,
+};
 pub use display::{DisplayList, FontId, Glyph, IR_VERSION, Item, Link, Rule, Tag};
 pub use equations::{TagMode, TagSide};
 pub use error::Error;

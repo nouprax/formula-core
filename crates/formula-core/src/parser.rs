@@ -8,8 +8,8 @@
 //! generated from MathJax (`symbol_table.rs`).
 
 use crate::ast::{
-    Array, AtomClass, ColumnAlign, EquationKind, Equations, GenFrac, Limits, Node, Operator,
-    SideSet, Style, TagSpec,
+    Array, AtomClass, ColumnAlign, EquationKind, Equations, GenFrac, Interline, Limits, LineStyle,
+    Node, Operator, PairSpacing, Position, SideSet, Style, TagSpec,
 };
 use crate::error::Error;
 use crate::symbols;
@@ -26,6 +26,8 @@ pub fn parse(src: &str) -> Result<Node, Error> {
         font: None,
         bold: false,
         infix: Vec::new(),
+        multline_nest: None,
+        shove: None,
     };
     let mut items = p.parse_row(End::Input)?;
     // A numbered environment is the whole formula; its rows carry the tags.
@@ -48,6 +50,9 @@ pub fn parse(src: &str) -> Result<Node, Error> {
             numbered: false,
             body: vec![Node::Row(items)],
             tags: vec![p.tag],
+            spacing: PairSpacing::Natural,
+            tags_left: false,
+            shoves: Vec::new(),
         })));
     }
     Ok(Node::Row(items))
@@ -62,8 +67,12 @@ enum End {
     Brace,
     /// A `\right` closing a `\left` (not consumed).
     Right,
-    /// A cell of an environment, ended by `&`, `\\` or `\end` (not consumed).
+    /// A cell of an environment, ended by `&`, `\\`, `\cr` or `\end` (not
+    /// consumed).
     Cell,
+    /// A cell of a plain TeX alignment (`\matrix{...}`), ended by `&`,
+    /// `\\`, `\cr` or `}` (not consumed).
+    BraceCell,
     /// An optional `[...]` argument, ended by `]` (consumed).
     Bracket,
 }
@@ -85,6 +94,11 @@ struct Parser<'a> {
     bold: bool,
     /// For each row being parsed, the `\over`-style fraction splitting it.
     infix: Vec<Option<Infix>>,
+    /// The nesting level of the cells of a `multline` row being parsed,
+    /// where `\shoveleft` and `\shoveright` may start the row.
+    multline_nest: Option<u32>,
+    /// The current `multline` row's `\shoveleft` or `\shoveright`.
+    shove: Option<ColumnAlign>,
 }
 
 /// Where `\over` and friends split a row, and the fraction they make.
@@ -249,6 +263,7 @@ impl<'a> Parser<'a> {
                         End::Brace => Err(Error::parse("unclosed group: expected '}'", at)),
                         End::Right => Err(Error::parse(r"missing \right", at)),
                         End::Cell => Err(Error::parse(r"missing \end", at)),
+                        End::BraceCell => Err(Error::parse("unclosed group: expected '}'", at)),
                         End::Bracket => Err(Error::parse("missing ']'", at)),
                     };
                 }
@@ -258,13 +273,56 @@ impl<'a> Parser<'a> {
                 }
                 Some('&') => {
                     return match end {
-                        End::Cell => Ok(items),
+                        End::Cell | End::BraceCell => Ok(items),
                         _ => Err(Error::parse("'&' outside an environment", at)),
                     };
                 }
+                Some('}') if end == End::BraceCell => return Ok(items),
+                Some('\\') if self.at_command("cr") => {
+                    return match end {
+                        End::Cell | End::BraceCell => Ok(items),
+                        _ => Err(Error::parse(r"misplaced \cr", at)),
+                    };
+                }
+                Some('\\') if self.at_command("hline") || self.at_command("hdashline") => {
+                    let name = if self.at_command("hline") {
+                        "hline"
+                    } else {
+                        "hdashline"
+                    };
+                    return Err(Error::parse(format!(r"misplaced \{name}"), at));
+                }
+                Some('\\') if self.at_command("shoveleft") || self.at_command("shoveright") => {
+                    let left = self.eat_command("shoveleft");
+                    let name = if left { "shoveleft" } else { "shoveright" };
+                    if !left {
+                        self.eat_command("shoveright");
+                    }
+                    if self.multline_nest != Some(self.nest) {
+                        return Err(Error::parse(
+                            format!(r"\{name} only allowed in multline environment"),
+                            at,
+                        ));
+                    }
+                    if !items.is_empty() || self.shove.is_some() {
+                        return Err(Error::parse(
+                            format!(r"\{name} must come at the beginning of the line"),
+                            at,
+                        ));
+                    }
+                    self.shove = Some(if left {
+                        ColumnAlign::Left
+                    } else {
+                        ColumnAlign::Right
+                    });
+                    match self.parse_atom()? {
+                        Node::Row(mut row) => items.append(&mut row),
+                        other => items.push(other),
+                    }
+                }
                 Some('\\') if self.at_command("\\") => {
                     match end {
-                        End::Cell => return Ok(items),
+                        End::Cell | End::BraceCell => return Ok(items),
                         // At the top level, `\\` forces a line break (as in
                         // MathJax); elsewhere it is an error, as in LaTeX.
                         End::Input => {
@@ -857,6 +915,8 @@ impl<'a> Parser<'a> {
                 left: name == "llap",
                 body: Box::new(self.parse_atom()?),
             }),
+            "matrix" | "pmatrix" | "cases" | "eqalign" | "displaylines" | "eqalignno"
+            | "leqalignno" => self.plain_alignment(name, start),
             "mathchoice" => {
                 let d = self.parse_atom()?;
                 let t = self.parse_atom()?;
@@ -1165,166 +1225,198 @@ impl<'a> Parser<'a> {
     fn parse_environment(&mut self) -> Result<Node, Error> {
         let name_at = self.pos;
         let name = self.parse_text_arg()?;
-        let spec = if name == "array" || name == "subarray" {
+        let base = name.strip_suffix('*').unwrap_or(&name);
+        let starred = name.ends_with('*');
+        // The display environments, and whether they number their equations.
+        let display = match (base, starred) {
+            ("equation" | "align" | "gather" | "multline", _)
+            | ("alignat" | "xalignat" | "flalign" | "eqnarray", _) => Some(!starred),
+            ("displaymath" | "xxalignat", false) => Some(false),
+            _ => None,
+        };
+        // Arguments: amsmath's position, `array`'s columns, the number of
+        // column pairs of `alignat` and friends.
+        let position = if matches!(name.as_str(), "aligned" | "alignedat" | "gathered") {
+            self.parse_position()?
+        } else {
+            Position::Center
+        };
+        let spec = if matches!(name.as_str(), "array" | "subarray" | "darray") {
             let at = self.pos;
             Some((self.parse_text_arg()?, at))
         } else {
             None
         };
-        // The amsmath display environments, numbered unless starred.
-        let equations = match name.strip_suffix('*').unwrap_or(&name) {
-            "equation" => Some(EquationKind::Equation),
-            "align" => Some(EquationKind::Align),
-            "gather" => Some(EquationKind::Gather),
-            "multline" => Some(EquationKind::Multline),
-            _ => None,
+        let pairs = if matches!(base, "alignat" | "xalignat" | "xxalignat") || name == "alignedat" {
+            Some(self.parse_count(&name)?)
+        } else {
+            None
         };
-        let per_row_tags = matches!(equations, Some(EquationKind::Align | EquationKind::Gather));
+
+        let kind = display.map(|_| match base {
+            "equation" | "displaymath" => EquationKind::Equation,
+            "gather" => EquationKind::Gather,
+            "multline" => EquationKind::Multline,
+            _ => EquationKind::Align,
+        });
+        let per_row_tags = matches!(kind, Some(EquationKind::Align | EquationKind::Gather));
         let outer_untaggable = self.untaggable.take();
-        if equations.is_some() {
-            if self.nest > 0 || outer_untaggable.is_some() {
-                return Err(Error::parse(
-                    format!(r"\begin{{{name}}} must be at the top level"),
-                    name_at,
-                ));
+        if kind.is_some() {
+            self.begin_display(
+                &format!(r"\begin{{{name}}}"),
+                name_at,
+                outer_untaggable.is_some(),
+            )?;
+            if name == "xxalignat" {
+                // amsmath gives it no \tag: its pairs reach both margins.
+                self.untaggable = Some(name.clone());
             }
-            if self.tag != TagSpec::default() {
-                return Err(outside_tag(name_at));
-            }
-            self.equations_at = Some(name_at);
         } else {
             self.untaggable = Some(name.clone());
         }
-
-        let mut rows: Vec<Vec<Node>> = Vec::new();
-        let mut row_tags: Vec<TagSpec> = Vec::new();
-        let mut extra_gaps = Vec::new();
-        let mut row = Vec::new();
-        loop {
-            row.push(Node::Row(self.parse_row(End::Cell)?));
-            if self.peek() == Some('&') {
-                self.bump();
-            } else if self.eat_command("\\") {
-                extra_gaps.push(self.parse_optional_dimen()?);
-                rows.push(std::mem::take(&mut row));
-                if per_row_tags {
-                    row_tags.push(std::mem::take(&mut self.tag));
-                }
-            } else {
-                let at = self.pos;
-                self.eat_command("end");
-                let end_name = self.parse_text_arg()?;
-                if end_name != name {
-                    return Err(Error::parse(
-                        format!(r"\begin{{{name}}} ended by \end{{{end_name}}}"),
-                        at,
-                    ));
-                }
-                rows.push(row);
-                if per_row_tags {
-                    row_tags.push(std::mem::take(&mut self.tag));
-                }
-                break;
-            }
-        }
+        let rows = self.parse_rows(
+            RowsEnd::Env(&name),
+            per_row_tags,
+            kind == Some(EquationKind::Multline),
+            None,
+        );
         self.untaggable = outer_untaggable;
-        // A trailing `\\` does not start a new row.
-        if rows.len() > 1
-            && rows.last() == Some(&vec![Node::Row(Vec::new())])
-            && row_tags.last().is_none_or(|t| *t == TagSpec::default())
-        {
-            rows.pop();
-            row_tags.pop();
+        let rows = rows?;
+        if let Some(n) = pairs {
+            check_pairs(&rows, n, &name, name_at)?;
         }
-        if let Some(kind) = equations {
-            return self.equations(
-                kind,
-                !name.ends_with('*'),
-                rows,
-                row_tags,
-                extra_gaps,
-                name_at,
-            );
+        if base == "eqnarray" {
+            check_columns(&rows, 3, &name, name_at)?;
         }
-        extra_gaps.resize(rows.len(), 0.0);
 
-        let array =
-            |rows, aligns: Vec<ColumnAlign>, column_gaps, edge, style, row_height, row_gap| Array {
-                rows,
-                columns: aligns,
-                column_gaps,
-                edge,
-                style,
-                row_height,
-                row_gap,
-                extra_gaps: extra_gaps.clone(),
+        if let Some(kind) = kind {
+            let numbered = display == Some(true);
+            let spacing = match base {
+                "align" | "xalignat" => PairSpacing::Spread,
+                "flalign" | "xxalignat" => PairSpacing::Flush,
+                "alignat" => PairSpacing::Fixed,
+                _ => PairSpacing::Natural,
             };
-        // \baselineskip is 1.2 em; matrices use \arraycolsep = 5pt on each side.
-        let matrix = |rows| array(rows, vec![], vec![1.0], 0.0, Style::Text, 1.2, 0.0);
+            let body = match base {
+                "alignat" => Some(aligned(grid(&rows), 0.0)),
+                "eqnarray" => Some(eqnarray(grid(&rows))),
+                _ if kind == EquationKind::Align => Some(aligned(grid(&rows), MIN_ALIGN_SEP)),
+                _ => None,
+            };
+            return self.equations(kind, numbered, rows, body, spacing, false, name_at);
+        }
+
+        let base = grid(&rows);
+        let matrix = |base: Array| Array {
+            column_gaps: vec![1.0],
+            ..base
+        };
         let (open, close, body) = match name.as_str() {
-            "matrix" => (None, None, matrix(rows)),
-            "pmatrix" => (Some('('), Some(')'), matrix(rows)),
-            "bmatrix" => (Some('['), Some(']'), matrix(rows)),
-            "Bmatrix" => (Some('{'), Some('}'), matrix(rows)),
-            "vmatrix" => (Some('|'), Some('|'), matrix(rows)),
-            "Vmatrix" => (Some('‖'), Some('‖'), matrix(rows)),
-            "smallmatrix" => (
-                None,
-                None,
-                array(rows, vec![], vec![0.5], 0.0, Style::Script, 1.2, 0.0),
-            ),
+            "matrix" => (None, None, matrix(base)),
+            "pmatrix" => (Some('('), Some(')'), matrix(base)),
+            "bmatrix" => (Some('['), Some(']'), matrix(base)),
+            "Bmatrix" => (Some('{'), Some('}'), matrix(base)),
+            "vmatrix" => (Some('|'), Some('|'), matrix(base)),
+            "Vmatrix" => (Some('‖'), Some('‖'), matrix(base)),
+            "smallmatrix" => {
+                // \null\,\vcenter{\baselineskip6\ex@ \lineskip1.5\ex@
+                // \lineskiplimit\lineskip ...} with a \thickspace between
+                // columns, and \, after; \ex@ is 1pt at 10pt.
+                let array = Array {
+                    column_gaps: vec![5.0 / 18.0],
+                    style: Style::Script,
+                    strut: (0.0, 0.0),
+                    interline: Interline {
+                        baselineskip: 0.6,
+                        lineskip: 0.15,
+                        lineskiplimit: 0.15,
+                    },
+                    ..base
+                };
+                return Ok(Node::Row(vec![
+                    Node::Row(Vec::new()),
+                    Node::Space(3.0 / 18.0),
+                    Node::Array(Box::new(array)),
+                    Node::Space(3.0 / 18.0),
+                ]));
+            }
             // amsmath: \left\{ with two left-aligned columns, \quad apart,
             // and \arraystretch 1.2.
             "cases" => (
                 Some('{'),
                 None,
-                array(
-                    rows,
-                    vec![ColumnAlign::Left; 2],
-                    vec![1.0],
-                    0.0,
-                    Style::Text,
-                    1.44,
-                    0.0,
-                ),
+                Array {
+                    columns: vec![ColumnAlign::Left; 2],
+                    column_gaps: vec![1.0],
+                    strut: (1.2 * ARRAY_STRUT.0, 1.2 * ARRAY_STRUT.1),
+                    ..base
+                },
             ),
-            // Alternating right/left columns; \jot = 3pt between rows. Each
-            // left-aligned cell starts with an empty Ord, so `&=` keeps the
-            // space before the relation.
-            "aligned" => (None, None, aligned(rows, extra_gaps)),
-            "gathered" => (None, None, gathered(rows, extra_gaps)),
-            "array" | "subarray" => {
+            "aligned" | "alignedat" => {
+                let gap = if pairs.is_some() { 0.0 } else { MIN_ALIGN_SEP };
+                (
+                    None,
+                    None,
+                    Array {
+                        position,
+                        ..aligned(base, gap)
+                    },
+                )
+            }
+            "gathered" => (
+                None,
+                None,
+                Array {
+                    position,
+                    ..gathered(base)
+                },
+            ),
+            // amsmath's split: one pair of columns, no space between them.
+            "split" => (None, None, aligned(base, 0.0)),
+            "array" | "subarray" | "darray" => {
                 let (spec, at) = spec.unwrap_or_default();
-                let mut aligns = Vec::new();
-                for c in spec.chars() {
-                    match c {
-                        'l' => aligns.push(ColumnAlign::Left),
-                        'c' => aligns.push(ColumnAlign::Center),
-                        'r' => aligns.push(ColumnAlign::Right),
-                        '|' | ' ' => {}
-                        _ => {
-                            return Err(Error::parse(
-                                format!("unsupported array column '{c}'"),
-                                at,
-                            ));
-                        }
-                    }
-                }
-                if name == "subarray" {
+                let (columns, vlines) = column_spec(&spec, at)?;
+                let array = match name.as_str() {
                     // amsmath: script style, rows a script baselineskip
                     // apart, no space between columns.
-                    (
-                        None,
-                        None,
-                        array(rows, aligns, vec![0.0], 0.0, Style::Script, 1.0, 0.0),
-                    )
-                } else {
-                    (
-                        None,
-                        None,
-                        array(rows, aligns, vec![1.0], 0.5, Style::Text, 1.2, 0.0),
-                    )
+                    "subarray" => Array {
+                        columns,
+                        vlines,
+                        column_gaps: vec![0.0],
+                        style: Style::Script,
+                        strut: (0.49, 0.21),
+                        ..base
+                    },
+                    // LaTeX's array: \arraycolsep (5pt) on each side of a
+                    // column; MathJax's darray sets it in display style.
+                    _ => Array {
+                        columns,
+                        vlines,
+                        column_gaps: vec![1.0],
+                        edge: 0.5,
+                        style: if name == "darray" {
+                            Style::Display
+                        } else {
+                            Style::Text
+                        },
+                        ..base
+                    },
+                };
+                (None, None, array)
+            }
+            "math" => {
+                // LaTeX's in-line math environment: its body in text style.
+                let mut items = vec![Node::StyleSwitch(Style::Text)];
+                for (i, line) in one_column(rows.cells, "math", name_at)?
+                    .into_iter()
+                    .enumerate()
+                {
+                    if i > 0 {
+                        items.push(Node::Penalty(FORCE_BREAK));
+                    }
+                    items.push(line);
                 }
+                return Ok(Node::Row(items));
             }
             _ => {
                 return Err(Error::parse(
@@ -1333,44 +1425,377 @@ impl<'a> Parser<'a> {
                 ));
             }
         };
-        let node = Node::Array(Box::new(body));
-        Ok(if open.is_some() || close.is_some() {
-            Node::Delimited {
-                open,
-                body: vec![node],
-                close,
+        Ok(delimited(open, Node::Array(Box::new(body)), close))
+    }
+
+    /// Checks that a display environment is at the top level and has no
+    /// tag outside it, and records where it starts.
+    fn begin_display(&mut self, name: &str, at: usize, in_untaggable: bool) -> Result<(), Error> {
+        if self.nest > 0 || in_untaggable {
+            return Err(Error::parse(
+                format!(r"{name} must be at the top level"),
+                at,
+            ));
+        }
+        if self.tag != TagSpec::default() {
+            return Err(outside_tag(at));
+        }
+        self.equations_at = Some(at);
+        Ok(())
+    }
+
+    /// Parses amsmath's optional position argument: `[t]`, `[c]` or `[b]`.
+    fn parse_position(&mut self) -> Result<Position, Error> {
+        let at = self.pos;
+        let arg = self.optional_arg()?;
+        Ok(match arg.as_ref().map(|(text, _)| text.trim()) {
+            None | Some("c") => Position::Center,
+            Some("t") => Position::Top,
+            Some("b") => Position::Bottom,
+            Some(other) => {
+                return Err(Error::parse(format!("unknown position '{other}'"), at));
             }
-        } else {
-            node
         })
     }
 
-    /// Builds a numbered display environment from its rows.
+    /// Parses the number of column pairs of `alignat` and friends.
+    fn parse_count(&mut self, name: &str) -> Result<usize, Error> {
+        self.skip_ws();
+        let at = self.pos;
+        let text = self.parse_text_arg()?;
+        text.parse::<usize>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| {
+                Error::parse(
+                    format!(r"argument to \begin{{{name}}} must be a positive integer"),
+                    at,
+                )
+            })
+    }
+
+    /// Parses the rows of an environment, up to `\end{name}`, or of a plain
+    /// TeX alignment, up to the closing `}`. Rows end with `\\` or `\cr`,
+    /// cells with `&`; `\hline` and `\hdashline` may start a row.
+    /// `text_column` is a column in text mode (plain TeX's `\cases`).
+    fn parse_rows(
+        &mut self,
+        end: RowsEnd,
+        per_row_tags: bool,
+        multline: bool,
+        text_column: Option<usize>,
+    ) -> Result<Rows, Error> {
+        let cell_end = match end {
+            RowsEnd::Env(_) => End::Cell,
+            RowsEnd::Brace => End::BraceCell,
+        };
+        // A nested grid (in a shoved line) has rows of its own.
+        let outer = self.multline_nest.take();
+        let outer_shove = self.shove.take();
+        let mut out = Rows::default();
+        let result = loop {
+            out.hlines.push(self.parse_hlines());
+            self.shove = None;
+            let mut row = Vec::new();
+            let last = loop {
+                let cell = if text_column == Some(row.len()) {
+                    self.parse_text_cell(cell_end)
+                } else {
+                    self.multline_nest = multline.then_some(self.nest + 1);
+                    let items = self.parse_row(cell_end);
+                    self.multline_nest = None;
+                    items.map(Node::Row)
+                };
+                match cell {
+                    Ok(cell) => row.push(cell),
+                    Err(e) => break Err(e),
+                }
+                if self.peek() == Some('&') {
+                    self.bump();
+                    continue;
+                }
+                if self.eat_command("\\") {
+                    match self.parse_optional_dimen() {
+                        Ok(gap) => out.extra_gaps.push(gap),
+                        Err(e) => break Err(e),
+                    }
+                    break Ok(false);
+                }
+                if self.eat_command("cr") {
+                    out.extra_gaps.push(0.0);
+                    break Ok(false);
+                }
+                break match end {
+                    RowsEnd::Env(name) => {
+                        let at = self.pos;
+                        self.eat_command("end");
+                        match self.parse_text_arg() {
+                            Ok(end_name) if end_name == name => Ok(true),
+                            Ok(end_name) => Err(Error::parse(
+                                format!(r"\begin{{{name}}} ended by \end{{{end_name}}}"),
+                                at,
+                            )),
+                            Err(e) => Err(e),
+                        }
+                    }
+                    RowsEnd::Brace => {
+                        self.bump();
+                        Ok(true)
+                    }
+                };
+            };
+            let last = match last {
+                Ok(last) => last,
+                Err(e) => break Err(e),
+            };
+            out.cells.push(row);
+            out.shoves.push(self.shove.take());
+            if per_row_tags {
+                out.tags.push(std::mem::take(&mut self.tag));
+            }
+            if last {
+                break Ok(());
+            }
+        };
+        self.multline_nest = outer;
+        self.shove = outer_shove;
+        result?;
+        // A trailing `\\` does not start a new row; rules after it go below
+        // the last row.
+        if out.cells.len() > 1
+            && out.cells.last() == Some(&vec![Node::Row(Vec::new())])
+            && out.tags.last().is_none_or(|t| *t == TagSpec::default())
+            && out.shoves.last() == Some(&None)
+        {
+            out.cells.pop();
+            out.tags.pop();
+            out.shoves.pop();
+        }
+        out.extra_gaps.resize(out.cells.len(), 0.0);
+        Ok(out)
+    }
+
+    /// Parses the `\hline`s and `\hdashline`s at the start of a row.
+    fn parse_hlines(&mut self) -> Vec<LineStyle> {
+        let mut lines = Vec::new();
+        loop {
+            self.skip_ws();
+            if self.eat_command("hline") {
+                lines.push(LineStyle::Solid);
+            } else if self.eat_command("hdashline") {
+                lines.push(LineStyle::Dashed);
+            } else {
+                return lines;
+            }
+        }
+    }
+
+    /// A cell in text mode, up to the `&`, `\\`, `\cr` or `}` that ends it.
+    fn parse_text_cell(&mut self, end: End) -> Result<Node, Error> {
+        let start = self.pos;
+        let mut depth = 0;
+        loop {
+            let rest = &self.src[self.pos..];
+            if depth == 0
+                && (rest.starts_with('&')
+                    || self.at_command("\\")
+                    || self.at_command("cr")
+                    || (end == End::BraceCell && rest.starts_with('}'))
+                    || (end == End::Cell && self.at_command("end")))
+            {
+                break;
+            }
+            match self.bump() {
+                None => return Err(Error::parse("unclosed group: expected '}'", self.pos)),
+                Some('\\') => {
+                    self.bump();
+                }
+                Some('{') => depth += 1,
+                Some('}') => depth -= 1,
+                Some(_) => {}
+            }
+        }
+        let text = self.src[start..self.pos].trim().to_string();
+        for part in text_parts(&text) {
+            if let TextPart::Math(math) = part {
+                parse(math).map_err(|e| match e {
+                    Error::Parse { message, .. } => Error::parse(message, start),
+                    other => other,
+                })?;
+            }
+        }
+        Ok(Node::Row(if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![Node::Text {
+                text,
+                variant: None,
+            }]
+        }))
+    }
+
+    /// Parses the `{...}` argument of a plain TeX alignment macro
+    /// (`\matrix`, `\cases`, `\eqalign`, ...), whose rows end with `\cr`.
+    fn plain_rows(
+        &mut self,
+        per_row_tags: bool,
+        text_column: Option<usize>,
+    ) -> Result<Rows, Error> {
+        self.skip_ws();
+        let at = self.pos;
+        if self.bump() != Some('{') {
+            return Err(Error::parse("expected '{'", at));
+        }
+        self.parse_rows(RowsEnd::Brace, per_row_tags, false, text_column)
+    }
+
+    /// Plain TeX's alignment macros (The TeXbook, appendix B).
+    fn plain_alignment(&mut self, name: &str, start: usize) -> Result<Node, Error> {
+        let outer_untaggable = self.untaggable.take();
+        let numbering = matches!(name, "eqalignno" | "leqalignno");
+        let rows = if numbering {
+            self.begin_display(&format!(r"\{name}"), start, outer_untaggable.is_some())
+                .and_then(|()| self.plain_rows(false, Some(2)))
+        } else {
+            self.untaggable = Some(format!(r"\{name}"));
+            self.plain_rows(false, (name == "cases").then_some(1))
+        };
+        self.untaggable = outer_untaggable;
+        let mut rows = rows?;
+        let thin = || Node::Space(3.0 / 18.0);
+        match name {
+            "matrix" | "pmatrix" => {
+                // \null\,\vcenter{\normalbaselines \ialign{\hfil$#$\hfil&&
+                // \quad\hfil$#$\hfil\crcr \mathstrut\crcr
+                // \noalign{\kern-\baselineskip} #1\crcr \mathstrut\crcr
+                // \noalign{\kern-\baselineskip}}}\,
+                let array = Array {
+                    column_gaps: vec![1.0],
+                    strut: (0.0, 0.0),
+                    interline: Interline::NORMAL,
+                    mathstrut: true,
+                    ..grid(&rows)
+                };
+                let matrix = Node::Row(vec![
+                    Node::Row(Vec::new()),
+                    thin(),
+                    Node::Array(Box::new(array)),
+                    thin(),
+                ]);
+                Ok(if name == "pmatrix" {
+                    delimited(Some('('), matrix, Some(')'))
+                } else {
+                    matrix
+                })
+            }
+            "cases" => {
+                // \left\{\,\vcenter{\normalbaselines \ialign{$#\hfil$&
+                // \quad#\hfil\crcr #1\crcr}}\right. -- the second column
+                // in text mode.
+                let array = Array {
+                    columns: vec![ColumnAlign::Left; 2],
+                    column_gaps: vec![1.0],
+                    strut: (0.0, 0.0),
+                    interline: Interline::NORMAL,
+                    ..grid(&rows)
+                };
+                check_columns(&rows, 2, name, start)?;
+                Ok(Node::Delimited {
+                    open: Some('{'),
+                    body: vec![thin(), Node::Array(Box::new(array))],
+                    close: None,
+                })
+            }
+            "eqalign" => {
+                // \null\,\vcenter{\openup\jot \ialign{\strut\hfil
+                // $\displaystyle{#}$&$\displaystyle{{}#}$\hfil\crcr
+                // #1\crcr}}\, -- plain TeX's \strut is 8.5pt + 3.5pt.
+                check_columns(&rows, 2, name, start)?;
+                let array = Array {
+                    strut: (0.85, 0.35),
+                    ..aligned(grid(&rows), 0.0)
+                };
+                Ok(Node::Row(vec![
+                    Node::Row(Vec::new()),
+                    thin(),
+                    Node::Array(Box::new(array)),
+                    thin(),
+                ]))
+            }
+            "displaylines" => {
+                // \displ@y \halign{\hbox to\displaywidth{$\hfil
+                // \displaystyle#\hfil$}\crcr #1\crcr}
+                check_columns(&rows, 1, name, start)?;
+                Ok(Node::Array(Box::new(Array {
+                    strut: (0.0, 0.0),
+                    ..gathered(grid(&rows))
+                })))
+            }
+            _ => {
+                // \eqalignno and \leqalignno: \eqalign's two columns at
+                // \openup\jot, without struts, and a third column with the
+                // equation number, in math, in the margin.
+                check_columns(&rows, 3, name, start)?;
+                let mut tags = Vec::with_capacity(rows.cells.len());
+                for row in &mut rows.cells {
+                    let text = match row.len() {
+                        3 => row.pop().map(|t| cell_text(&t).to_string()),
+                        _ => None,
+                    };
+                    let text = text.filter(|t| !t.is_empty());
+                    if let Some(text) = &text {
+                        parse(text).map_err(|e| match e {
+                            Error::Parse { message, .. } => Error::parse(message, start),
+                            other => other,
+                        })?;
+                    }
+                    tags.push(TagSpec {
+                        tag: text.map(|t| (format!("${t}$"), true)),
+                        ..TagSpec::default()
+                    });
+                }
+                rows.tags = tags;
+                let array = Array {
+                    strut: (0.0, 0.0),
+                    ..aligned(grid(&rows), 0.0)
+                };
+                self.equations(
+                    EquationKind::Align,
+                    false,
+                    rows,
+                    Some(array),
+                    PairSpacing::Natural,
+                    name == "leqalignno",
+                    start,
+                )
+            }
+        }
+    }
+
+    /// Builds a display environment from its rows; `body` is the grid of
+    /// an alignment.
+    #[allow(clippy::too_many_arguments)]
     fn equations(
         &mut self,
         kind: EquationKind,
         numbered: bool,
-        rows: Vec<Vec<Node>>,
-        row_tags: Vec<TagSpec>,
-        extra_gaps: Vec<f32>,
+        rows: Rows,
+        body: Option<Array>,
+        spacing: PairSpacing,
+        tags_left: bool,
         at: usize,
     ) -> Result<Node, Error> {
-        let one_column = |what: &str| -> Result<Vec<Node>, Error> {
-            rows.iter()
-                .map(|row| match row.as_slice() {
-                    [cell] => Ok(cell.clone()),
-                    _ => Err(Error::parse(
-                        format!("the rows of {what} must have exactly one column"),
-                        at,
-                    )),
-                })
-                .collect()
-        };
-        let (body, tags) = match kind {
+        if kind == EquationKind::Equation && rows.hlines.iter().any(|l| !l.is_empty()) {
+            return Err(Error::parse(r"misplaced \hline", at));
+        }
+        let (body, tags, shoves) = match kind {
             EquationKind::Equation | EquationKind::Display => {
                 // Lines split by `\\` are forced line breaks, as at the top level.
                 let mut items = Vec::new();
-                for (i, line) in one_column("equation")?.into_iter().enumerate() {
+                for (i, line) in one_column(rows.cells, "equation", at)?
+                    .into_iter()
+                    .enumerate()
+                {
                     if i > 0 {
                         items.push(Node::Penalty(FORCE_BREAK));
                     }
@@ -1379,24 +1804,43 @@ impl<'a> Parser<'a> {
                         other => items.push(other),
                     }
                 }
-                (vec![Node::Row(items)], vec![std::mem::take(&mut self.tag)])
+                (
+                    vec![Node::Row(items)],
+                    vec![std::mem::take(&mut self.tag)],
+                    Vec::new(),
+                )
             }
             EquationKind::Multline => {
-                let lines = one_column("multline")?;
-                let lines = lines.into_iter().map(|l| vec![l]).collect();
-                let array = gathered(lines, extra_gaps);
+                let base = grid(&rows);
+                // Each line is `$\displaystyle{}#$`: a leading relation or
+                // binary operator keeps its space.
+                let lines = one_column(rows.cells, "multline", at)?;
+                let lines = lines.into_iter().map(|line| {
+                    let mut items = vec![Node::Row(Vec::new())];
+                    match line {
+                        Node::Row(mut row) => items.append(&mut row),
+                        other => items.push(other),
+                    }
+                    vec![Node::Row(items)]
+                });
+                let array = Array {
+                    rows: lines.collect(),
+                    ..gathered(base)
+                };
                 (
                     vec![Node::Array(Box::new(array))],
                     vec![std::mem::take(&mut self.tag)],
+                    rows.shoves,
                 )
             }
-            EquationKind::Align => (
-                vec![Node::Array(Box::new(aligned(rows, extra_gaps)))],
-                row_tags,
-            ),
+            EquationKind::Align => {
+                let array = body.unwrap_or_else(|| aligned(grid(&rows), MIN_ALIGN_SEP));
+                (vec![Node::Array(Box::new(array))], rows.tags, Vec::new())
+            }
             EquationKind::Gather => (
-                vec![Node::Array(Box::new(gathered(rows, extra_gaps)))],
-                row_tags,
+                vec![Node::Array(Box::new(gathered(grid(&rows))))],
+                rows.tags,
+                Vec::new(),
             ),
         };
         let mut seen = std::collections::BTreeSet::new();
@@ -1415,6 +1859,9 @@ impl<'a> Parser<'a> {
             numbered,
             body,
             tags,
+            spacing,
+            tags_left,
+            shoves,
         })))
     }
 
@@ -1517,6 +1964,8 @@ impl<'a> Parser<'a> {
             font: self.font,
             bold: self.bold,
             infix: Vec::new(),
+            multline_nest: None,
+            shove: None,
         };
         sub.parse_row(End::Input).map_err(|e| match e {
             Error::Parse { message, .. } => Error::parse(message, at),
@@ -1761,12 +2210,61 @@ impl Parser<'_> {
     }
 }
 
-/// `aligned` (and `align`): alternating right/left columns, \jot (3pt)
-/// between rows. Each left-aligned cell starts with an empty Ord, so `&=`
-/// keeps the space before the relation.
-fn aligned(rows: Vec<Vec<Node>>, extra_gaps: Vec<f32>) -> Array {
-    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
-    let rows = rows
+/// What ends a list of rows.
+#[derive(Debug, Clone, Copy)]
+enum RowsEnd<'n> {
+    /// `\end{name}`.
+    Env(&'n str),
+    /// The `}` closing a plain TeX alignment's argument.
+    Brace,
+}
+
+/// The rows of an environment or plain TeX alignment, as parsed.
+#[derive(Debug, Default)]
+struct Rows {
+    cells: Vec<Vec<Node>>,
+    /// One per row, if the rows take tags.
+    tags: Vec<TagSpec>,
+    /// Space after each row, from `\\[<dimen>]`.
+    extra_gaps: Vec<f32>,
+    /// Rules above each row, and below the last.
+    hlines: Vec<Vec<LineStyle>>,
+    /// `\shoveleft` / `\shoveright` of each row (`multline`).
+    shoves: Vec<Option<ColumnAlign>>,
+}
+
+/// LaTeX's array strut: 70% and 30% of the 12pt \baselineskip.
+const ARRAY_STRUT: (f32, f32) = (0.84, 0.36);
+/// amsmath's \minalignsep: 10pt between the column pairs of an alignment.
+const MIN_ALIGN_SEP: f32 = 1.0;
+
+/// A grid of `rows` as a LaTeX array sets it: centered text-style cells
+/// with struts, touching rows, no space between columns.
+fn grid(rows: &Rows) -> Array {
+    Array {
+        rows: rows.cells.clone(),
+        columns: Vec::new(),
+        column_gaps: vec![0.0],
+        edge: 0.0,
+        style: Style::Text,
+        strut: ARRAY_STRUT,
+        interline: Interline::NONE,
+        mathstrut: false,
+        extra_gaps: rows.extra_gaps.clone(),
+        hlines: rows.hlines.clone(),
+        vlines: Vec::new(),
+        position: Position::Center,
+    }
+}
+
+/// amsmath's alignments (`aligned`, `align`, `split`, ...): pairs of
+/// columns aligned right and left, `pair_gap` apart, in display style, with
+/// \strut@ and \openup\jot. Each left-aligned cell starts with an empty
+/// Ord (`{}#`), so `&=` keeps the space before the relation.
+fn aligned(base: Array, pair_gap: f32) -> Array {
+    let columns = base.rows.iter().map(Vec::len).max().unwrap_or(0);
+    let rows = base
+        .rows
         .into_iter()
         .map(|row| {
             row.into_iter()
@@ -1792,28 +2290,142 @@ fn aligned(rows: Vec<Vec<Node>>, extra_gaps: Vec<f32>) -> Array {
                 }
             })
             .collect(),
-        column_gaps: (0..columns.saturating_sub(1))
-            .map(|j| if j % 2 == 0 { 0.0 } else { 1.0 })
+        column_gaps: (0..columns.saturating_sub(1).max(1))
+            .map(|j| if j % 2 == 0 { 0.0 } else { pair_gap })
             .collect(),
-        edge: 0.0,
         style: Style::Display,
-        row_height: 1.2,
-        row_gap: 0.3,
-        extra_gaps,
+        interline: Interline::OPENUP,
+        ..base
     }
 }
 
-/// `gathered` (and `gather`, `multline`): centered rows, \jot apart.
-fn gathered(rows: Vec<Vec<Node>>, extra_gaps: Vec<f32>) -> Array {
+/// `gathered` (and `gather`, `multline`): centered rows in display style,
+/// with \strut@ and \openup\jot.
+fn gathered(base: Array) -> Array {
+    Array {
+        columns: Vec::new(),
+        column_gaps: vec![0.0],
+        style: Style::Display,
+        interline: Interline::OPENUP,
+        ..base
+    }
+}
+
+/// LaTeX's eqnarray: `\hfil$\displaystyle{#}$` & `\hskip2\arraycolsep
+/// \hfil${#}$\hfil` & `\hskip2\arraycolsep$\displaystyle{#}$\hfil`, the
+/// middle column in text style, at \normalbaselines with \jot more after
+/// each `\\`.
+fn eqnarray(base: Array) -> Array {
+    let n = base.rows.len();
+    let rows = base
+        .rows
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .enumerate()
+                .map(|(j, cell)| match cell {
+                    Node::Row(mut items) if j == 1 => {
+                        items.insert(0, Node::StyleSwitch(Style::Text));
+                        Node::Row(items)
+                    }
+                    other => other,
+                })
+                .collect()
+        })
+        .collect();
+    let extra_gaps = base
+        .extra_gaps
+        .iter()
+        .enumerate()
+        .map(|(i, gap)| if i + 1 < n { gap + 0.3 } else { *gap })
+        .collect();
     Array {
         rows,
-        columns: vec![],
-        column_gaps: vec![0.0],
-        edge: 0.0,
+        columns: vec![ColumnAlign::Right, ColumnAlign::Center, ColumnAlign::Left],
+        column_gaps: vec![1.0],
         style: Style::Display,
-        row_height: 1.2,
-        row_gap: 0.3,
+        strut: (0.0, 0.0),
+        interline: Interline::NORMAL,
         extra_gaps,
+        ..base
+    }
+}
+
+/// `node`, with delimiters around it if there are any.
+fn delimited(open: Option<char>, node: Node, close: Option<char>) -> Node {
+    if open.is_some() || close.is_some() {
+        Node::Delimited {
+            open,
+            body: vec![node],
+            close,
+        }
+    } else {
+        node
+    }
+}
+
+/// The columns of an `array`: `l`, `c` and `r`, and the rules between
+/// them (`|` solid, `:` dashed, as in arydshln).
+fn column_spec(spec: &str, at: usize) -> Result<(Vec<ColumnAlign>, Vec<Vec<LineStyle>>), Error> {
+    let mut columns = Vec::new();
+    let mut lines = vec![Vec::new()];
+    for c in spec.chars() {
+        match c {
+            'l' | 'c' | 'r' => {
+                columns.push(match c {
+                    'l' => ColumnAlign::Left,
+                    'c' => ColumnAlign::Center,
+                    _ => ColumnAlign::Right,
+                });
+                lines.push(Vec::new());
+            }
+            '|' => lines.last_mut().unwrap().push(LineStyle::Solid),
+            ':' => lines.last_mut().unwrap().push(LineStyle::Dashed),
+            c if c.is_whitespace() => {}
+            _ => {
+                return Err(Error::parse(format!("unsupported array column '{c}'"), at));
+            }
+        }
+    }
+    Ok((columns, lines))
+}
+
+/// The only cell of each row of a one-column environment.
+fn one_column(cells: Vec<Vec<Node>>, what: &str, at: usize) -> Result<Vec<Node>, Error> {
+    cells
+        .into_iter()
+        .map(|row| match <[Node; 1]>::try_from(row) {
+            Ok([cell]) => Ok(cell),
+            Err(_) => Err(Error::parse(
+                format!("the rows of {what} must have exactly one column"),
+                at,
+            )),
+        })
+        .collect()
+}
+
+/// Checks that no row has more than `n` columns.
+fn check_columns(rows: &Rows, n: usize, what: &str, at: usize) -> Result<(), Error> {
+    if rows.cells.iter().any(|row| row.len() > n) {
+        return Err(Error::parse(format!("too many columns in {what}"), at));
+    }
+    Ok(())
+}
+
+/// Checks that no row of `alignat{n}` and friends has more than `n` pairs
+/// (amsmath's "Extra & on this line").
+fn check_pairs(rows: &Rows, n: usize, name: &str, at: usize) -> Result<(), Error> {
+    check_columns(rows, 2 * n, name, at)
+}
+
+/// The text of a cell read in text mode ([`Parser::parse_text_cell`]).
+fn cell_text(cell: &Node) -> &str {
+    match cell {
+        Node::Row(items) => match items.as_slice() {
+            [Node::Text { text, .. }] => text,
+            _ => "",
+        },
+        _ => "",
     }
 }
 
@@ -2307,7 +2919,9 @@ mod tests {
     fn array(node: &Node) -> &Array {
         match node {
             Node::Array(a) => a,
-            Node::Delimited { body, .. } => array(&body[0]),
+            Node::Delimited { body, .. } => array(body.last().unwrap()),
+            // `\null\,` grid `\,`, as plain TeX's \matrix and smallmatrix.
+            Node::Row(items) if items.len() == 4 => array(&items[2]),
             other => panic!("not an array: {other:?}"),
         }
     }
@@ -2988,6 +3602,115 @@ mod tests {
         );
         assert!(parse(r"\sqrt[\uproot{x} n]{y}").is_err());
         assert!(parse(r"\root 3 x").is_err());
+    }
+
+    #[test]
+    fn parses_alignments_and_rules() {
+        // `\hline`s start rows; one after the last `\\` goes below.
+        let a = array(&row(r"\begin{array}{|c:c|} \hline a & b \\ \hline\hdashline c & d \\ \hline \end{array}")[0]).clone();
+        assert_eq!(a.rows.len(), 2);
+        assert_eq!(
+            a.hlines,
+            [
+                vec![LineStyle::Solid],
+                vec![LineStyle::Solid, LineStyle::Dashed],
+                vec![LineStyle::Solid]
+            ]
+        );
+        assert_eq!(
+            a.vlines,
+            [
+                vec![LineStyle::Solid],
+                vec![LineStyle::Dashed],
+                vec![LineStyle::Solid]
+            ]
+        );
+        // Positions of aligned and friends.
+        let pos = |src: &str| array(&row(src)[0]).position;
+        assert_eq!(pos(r"\begin{aligned}[t] a \end{aligned}"), Position::Top);
+        assert_eq!(
+            pos(r"\begin{gathered}[b] a \end{gathered}"),
+            Position::Bottom
+        );
+        assert_eq!(
+            pos(r"\begin{alignedat}{1} a & b \end{alignedat}"),
+            Position::Center
+        );
+        // A grid inside a shoved line keeps the shove.
+        let Node::Equations(eq) =
+            parse(r"\begin{multline*}a\\\shoveleft{\begin{matrix}b\end{matrix}}\\c\end{multline*}")
+                .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(eq.shoves, [None, Some(ColumnAlign::Left), None]);
+        // Plain TeX's \cases has its second column in text mode.
+        let cases = row(r"\cases{1 & if $x$ \cr}");
+        let Node::Delimited { body, .. } = &cases[0] else {
+            panic!("{cases:?}")
+        };
+        let Node::Array(a) = &body[1] else { panic!() };
+        assert!(matches!(&a.rows[0][1], Node::Row(t) if matches!(&t[..], [Node::Text { .. }])));
+        // The equation environments' spacing.
+        let spacing = |src: &str| match parse(src).unwrap() {
+            Node::Equations(eq) => eq.spacing,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(spacing(r"\begin{align} a \end{align}"), PairSpacing::Spread);
+        assert_eq!(
+            spacing(r"\begin{flalign*} a \end{flalign*}"),
+            PairSpacing::Flush
+        );
+        assert_eq!(
+            spacing(r"\begin{alignat}{1} a \end{alignat}"),
+            PairSpacing::Fixed
+        );
+        assert_eq!(
+            spacing(r"\begin{eqnarray} a \end{eqnarray}"),
+            PairSpacing::Natural
+        );
+        for (src, message) in [
+            (
+                r"\begin{aligned}[x] a \end{aligned}",
+                "unknown position 'x'",
+            ),
+            (
+                r"\begin{alignat}{0} a \end{alignat}",
+                r"argument to \begin{alignat} must be a positive integer",
+            ),
+            (
+                r"\begin{xxalignat*}{1} a \end{xxalignat*}",
+                "unknown environment 'xxalignat*'",
+            ),
+            (
+                r"\begin{eqnarray} a & b & c & d \end{eqnarray}",
+                "too many columns in eqnarray",
+            ),
+            (r"\begin{matrix} a \hline \end{matrix}", r"misplaced \hline"),
+            (r"a \cr b", r"misplaced \cr"),
+            (
+                r"\begin{equation} \hline a \end{equation}",
+                r"misplaced \hline",
+            ),
+            (
+                r"x + \eqalignno{a & b \cr}",
+                "a numbered environment must be the whole formula",
+            ),
+            (
+                r"{\eqalignno{a & b \cr}}",
+                r"\eqalignno must be at the top level",
+            ),
+            (
+                r"\shoveleft{a}",
+                r"\shoveleft only allowed in multline environment",
+            ),
+            (r"\matrix a", "expected '{'"),
+        ] {
+            match parse(src) {
+                Err(Error::Parse { message: m, .. }) => assert_eq!(m, message, "{src}"),
+                other => panic!("{src}: {other:?}"),
+            }
+        }
     }
 
     #[test]
