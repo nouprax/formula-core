@@ -23,10 +23,20 @@ pub fn parse(src: &str) -> Result<Node, Error> {
     parse_with(src, &Operators::default())
 }
 
-/// Operators defined with `\DeclareMathOperator`: the name of each, and
-/// its text and whether it takes limits (`\DeclareMathOperator*`). As in
+/// What a formula defines for itself and the formulas after it: as in
 /// MathJax, a definition lasts beyond the formula that makes it.
-pub(crate) type Operators = Rc<RefCell<BTreeMap<String, (String, bool)>>>;
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Definitions {
+    /// `\DeclareMathOperator`: each name's text and whether it takes
+    /// limits (`\DeclareMathOperator*`).
+    operators: BTreeMap<String, (String, bool)>,
+    /// `\newcolumntype`: each column type's number of arguments and
+    /// replacement.
+    columns: BTreeMap<char, (usize, String)>,
+}
+
+/// [`Definitions`] shared by the formulas of a document.
+pub(crate) type Operators = Rc<RefCell<Definitions>>;
 
 /// Parses `src`, using and adding to `operators`.
 pub(crate) fn parse_with(src: &str, operators: &Operators) -> Result<Node, Error> {
@@ -409,6 +419,24 @@ impl<'a> Parser<'a> {
                     self.eat_command("DeclareMathOperator");
                     self.declare_operator(at)?;
                 }
+                Some('\\') if self.at_command("newcolumntype") => {
+                    self.eat_command("newcolumntype");
+                    self.new_column_type(at)?;
+                }
+                Some('\\') if self.at_command("breakAlign") => {
+                    // Only at the start of a cell, where parse_rows reads it.
+                    self.eat_command("breakAlign");
+                    let kind = self.parse_text_arg()?;
+                    return Err(Error::parse(
+                        match kind.as_str() {
+                            "c" => r"\breakAlign{c} must be at the beginning of an alignment entry",
+                            "r" => r"\breakAlign{r} must be at the beginning of an alignment row",
+                            "t" => r"\breakAlign{t} must be at the beginning of an alignment",
+                            _ => r"first argument to \breakAlign must be one of c, r, or t",
+                        },
+                        at,
+                    ));
+                }
                 Some('\\') if style_command(&self.src[self.pos..]).is_some() => {
                     // Like TeX, a style switch applies to the rest of the
                     // group; it stays an item of this list.
@@ -631,6 +659,15 @@ impl<'a> Parser<'a> {
     /// errors are reported at `at` if given.
     fn text_math(&self, text: String, at: Option<usize>) -> Result<String, Error> {
         let operators = self.operators.borrow();
+        // The column types defined so far, declared again in each piece of
+        // math, which is parsed on its own.
+        let columns: String = operators
+            .columns
+            .iter()
+            .map(|(c, (n, spec))| format!(r"\newcolumntype{{{c}}}[{n}]{{{spec}}}"))
+            .collect();
+        // With the operators they use expanded, as in the math itself.
+        let columns = expand_operators(&columns, &operators.operators);
         let mut out = String::with_capacity(text.len());
         let mut copied = 0;
         for part in text_parts(&text) {
@@ -638,7 +675,7 @@ impl<'a> Parser<'a> {
             // `math` is a slice of `text`.
             let start = math.as_ptr() as usize - text.as_ptr() as usize;
             out.push_str(&text[copied..start]);
-            let expanded = expand_operators(math, &operators);
+            let expanded = format!("{columns}{}", expand_operators(math, &operators.operators));
             parse(&expanded).map_err(|e| match (e, at) {
                 (Error::Parse { message, .. }, Some(at)) => Error::parse(message, at),
                 (other, _) => other,
@@ -682,8 +719,104 @@ impl<'a> Parser<'a> {
             ));
         }
         let text = self.parse_text_arg()?;
-        self.operators.borrow_mut().insert(name, (text, limits));
+        self.operators
+            .borrow_mut()
+            .operators
+            .insert(name, (text, limits));
         Ok(())
+    }
+
+    /// Parses `\newcolumntype{c}[n]{spec}` after its name (array.sty, as
+    /// MathJax has it): a column type `c` that stands for `spec`, its `#1`
+    /// to `#n` replaced by the arguments that follow `c`.
+    fn new_column_type(&mut self, at: usize) -> Result<(), Error> {
+        let name = self.parse_raw_arg()?;
+        let mut chars = name.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else {
+            return Err(Error::parse(
+                format!("column specifier must be exactly one character: {name}"),
+                at,
+            ));
+        };
+        let n = match self.optional_arg()? {
+            None => 0,
+            Some((n, _)) => {
+                let n = n.trim();
+                if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(Error::parse(
+                        format!(
+                            r"the number of arguments of \newcolumntype must be an integer, not '{n}'"
+                        ),
+                        at,
+                    ));
+                }
+                // TeX's macros have at most nine parameters.
+                match n.parse::<usize>() {
+                    Ok(k) if k <= 9 => k,
+                    _ => {
+                        return Err(Error::parse(
+                            r"\newcolumntype takes at most 9 arguments",
+                            at,
+                        ));
+                    }
+                }
+            }
+        };
+        let spec = self.parse_raw_arg()?;
+        self.operators.borrow_mut().columns.insert(c, (n, spec));
+        Ok(())
+    }
+
+    /// Reads the `\breakAlign{type}{align}`s at the start of a cell, row
+    /// `row` and column `column` of an alignment: MathJax's vertical
+    /// alignment of cells it breaks into lines. As in TeX, the cells of an
+    /// alignment are not broken here, so it has no effect; its arguments
+    /// and place are checked as MathJax checks them.
+    fn break_align(&mut self, row: usize, column: usize) -> Result<(), Error> {
+        loop {
+            self.skip_ws();
+            let at = self.pos;
+            if !self.eat_command("breakAlign") {
+                return Ok(());
+            }
+            let kind = self.parse_text_arg()?;
+            let align = self.parse_raw_arg()?;
+            let (most, misplaced) = match kind.as_str() {
+                "c" => (1, false),
+                "r" => (usize::MAX, column > 0),
+                "t" => (usize::MAX, row > 0 || column > 0),
+                _ => {
+                    return Err(Error::parse(
+                        r"first argument to \breakAlign must be one of c, r, or t",
+                        at,
+                    ));
+                }
+            };
+            if misplaced {
+                let place = if kind == "r" {
+                    "an alignment row"
+                } else {
+                    "an alignment"
+                };
+                return Err(Error::parse(
+                    format!(r"\breakAlign{{{kind}}} must be at the beginning of {place}"),
+                    at,
+                ));
+            }
+            let letters: Vec<char> = align.chars().filter(|c| !c.is_whitespace()).collect();
+            if let Some(bad) = letters.iter().find(|c| !matches!(c, 't' | 'b' | 'm' | 'c')) {
+                return Err(Error::parse(
+                    format!("invalid alignment character: {bad}"),
+                    at,
+                ));
+            }
+            if letters.len() > most {
+                return Err(Error::parse(
+                    format!("too many alignment characters: {align}"),
+                    at,
+                ));
+            }
+        }
     }
 
     fn parse_atom(&mut self) -> Result<Node, Error> {
@@ -733,7 +866,7 @@ impl<'a> Parser<'a> {
 
     fn parse_command(&mut self, start: usize) -> Result<Node, Error> {
         let name = self.command_name(start)?;
-        let declared = self.operators.borrow().get(name).cloned();
+        let declared = self.operators.borrow().operators.get(name).cloned();
         if let Some((text, limits)) = declared {
             return Ok(Node::Operator {
                 op: Operator::Name(text),
@@ -773,6 +906,31 @@ impl<'a> Parser<'a> {
                 })
             }
             "nonscript" => Ok(Node::NonScript),
+            "parbox" => {
+                // MathJax's \parbox[pos]{width}{text} (LaTeX's, without the
+                // height and inner position).
+                let at = self.pos;
+                let position = match self.optional_arg()?.as_ref().map(|(p, _)| p.trim()) {
+                    None | Some("c" | "m") => Position::Center,
+                    Some("t") => Position::Top,
+                    Some("b") => Position::Bottom,
+                    Some(other) => {
+                        return Err(Error::parse(
+                            format!("unknown \\parbox position '{other}'"),
+                            at,
+                        ));
+                    }
+                };
+                let width = self.read_length()?;
+                let text = self.parse_raw_arg()?;
+                let text = self.text_math(text, None)?;
+                Ok(Node::ParBox {
+                    text,
+                    width,
+                    position,
+                    strut: (0.0, 0.0),
+                })
+            }
             // Plain TeX: \discretionary{\thinspace\the\textfont2\char2}{}{}.
             "*" => Ok(Node::Discretionary {
                 pre_break: Box::new(Node::Row(vec![
@@ -1434,12 +1592,17 @@ impl<'a> Parser<'a> {
         } else {
             Position::Center
         };
-        let spec = if matches!(name.as_str(), "array" | "subarray" | "darray") {
+        let preamble = if matches!(name.as_str(), "array" | "subarray" | "darray") {
             let at = self.pos;
-            Some((self.parse_text_arg()?, at))
+            let spec = self.parse_text_arg()?;
+            let columns = self.operators.borrow().columns.clone();
+            Some((column_spec(&spec, at, &columns)?, at))
         } else {
             None
         };
+        let modes = preamble
+            .as_ref()
+            .map_or_else(Vec::new, |(p, _)| p.cell_modes());
         let indent = if name == "indentalign" {
             Some(self.parse_indent_args(&name)?)
         } else {
@@ -1476,7 +1639,7 @@ impl<'a> Parser<'a> {
             RowsEnd::Env(&name),
             per_row_tags,
             kind == Some(EquationKind::Multline),
-            None,
+            &modes,
         );
         self.untaggable = outer_untaggable;
         let rows = rows?;
@@ -1572,32 +1735,24 @@ impl<'a> Parser<'a> {
             // amsmath's split: one pair of columns, no space between them.
             "split" => (None, None, aligned(base, 0.0)),
             "array" | "subarray" | "darray" => {
-                let (spec, at) = spec.unwrap_or_default();
-                let (columns, vlines) = column_spec(&spec, at)?;
+                let (preamble, at) = preamble.expect("an array's preamble");
                 let array = match name.as_str() {
                     // amsmath: script style, rows a script baselineskip
                     // apart, no space between columns.
                     "subarray" => Array {
-                        columns,
-                        vlines,
-                        column_gaps: vec![0.0],
                         style: Style::Script,
-                        strut: (0.49, 0.21),
-                        ..base
+                        strut: SUBARRAY_STRUT,
+                        ..self.preamble_array(&preamble, 0.0, SUBARRAY_STRUT, base, at)?
                     },
                     // LaTeX's array: \arraycolsep (5pt) on each side of a
                     // column; MathJax's darray sets it in display style.
                     _ => Array {
-                        columns,
-                        vlines,
-                        column_gaps: vec![1.0],
-                        edge: 0.5,
                         style: if name == "darray" {
                             Style::Display
                         } else {
                             Style::Text
                         },
-                        ..base
+                        ..self.preamble_array(&preamble, 0.5, ARRAY_STRUT, base, at)?
                     },
                 };
                 (None, None, array)
@@ -1750,13 +1905,14 @@ impl<'a> Parser<'a> {
     /// Parses the rows of an environment, up to `\end{name}`, or of a plain
     /// TeX alignment, up to the closing `}`. Rows end with `\\` or `\cr`,
     /// cells with `&`; `\hline` and `\hdashline` may start a row.
-    /// `text_column` is a column in text mode (plain TeX's `\cases`).
+    /// `modes` say how the cells of each column are read (math beyond
+    /// them).
     fn parse_rows(
         &mut self,
         end: RowsEnd,
         per_row_tags: bool,
         multline: bool,
-        text_column: Option<usize>,
+        modes: &[CellMode],
     ) -> Result<Rows, Error> {
         let cell_end = match end {
             RowsEnd::Env(_) => End::Cell,
@@ -1766,21 +1922,43 @@ impl<'a> Parser<'a> {
         let outer = self.multline_nest.take();
         let outer_shove = self.shove.take();
         let mut out = Rows::default();
+        // Whether the last row is a single cell with nothing in its source:
+        // after a final `\\`, which starts no row (TeX's \crcr).
+        let mut last_blank = false;
         let result = loop {
             out.hlines.push(self.parse_hlines());
             self.shove = None;
             let mut row = Vec::new();
             let last = loop {
-                let cell = if text_column == Some(row.len()) {
-                    self.parse_text_cell(cell_end)
-                } else {
-                    self.multline_nest = multline.then_some(self.nest + 1);
-                    let items = self.parse_row(cell_end);
-                    self.multline_nest = None;
-                    items.map(Node::Row)
+                let cell_start = self.pos;
+                if let Err(e) = self.break_align(out.cells.len(), row.len()) {
+                    break Err(e);
+                }
+                let cell = match modes.get(row.len()).unwrap_or(&CellMode::Math) {
+                    CellMode::Math => {
+                        self.multline_nest = multline.then_some(self.nest + 1);
+                        let items = self.parse_row(cell_end);
+                        self.multline_nest = None;
+                        items.map(Node::Row)
+                    }
+                    CellMode::Text {
+                        pre,
+                        post,
+                        paragraph,
+                    } => self.parse_text_cell(cell_end, pre, post, *paragraph),
+                    CellMode::Wrapped { pre, post } => self
+                        .raw_cell(cell_end)
+                        .and_then(|(raw, at)| {
+                            self.parse_cell_source(&join_source(&join_source(pre, &raw), post), at)
+                        })
+                        .map(Node::Row),
                 };
                 match cell {
-                    Ok(cell) => row.push(cell),
+                    Ok(cell) => {
+                        last_blank =
+                            row.is_empty() && self.src[cell_start..self.pos].trim().is_empty();
+                        row.push(cell);
+                    }
                     Err(e) => break Err(e),
                 }
                 if self.peek() == Some('&') {
@@ -1840,7 +2018,8 @@ impl<'a> Parser<'a> {
         // A trailing `\\` does not start a new row; rules after it go below
         // the last row.
         if out.cells.len() > 1
-            && out.cells.last() == Some(&vec![Node::Row(Vec::new())])
+            && last_blank
+            && out.cells.last().is_some_and(|row| row.len() == 1)
             && out.tags.last().is_none_or(|t| *t == TagSpec::default())
             && out.shoves.last() == Some(&None)
         {
@@ -1868,13 +2047,98 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// A cell in text mode, up to the `&`, `\\`, `\cr` or `}` that ends it.
-    fn parse_text_cell(&mut self, end: End) -> Result<Node, Error> {
+    /// `base` with the columns of `preamble`, `colsep` (\arraycolsep) on
+    /// each side of a column: `@{}` and `!{}` material in columns of its
+    /// own, `w` cells in boxes of their width.
+    fn preamble_array(
+        &self,
+        preamble: &Preamble,
+        colsep: f32,
+        strut: (f32, f32),
+        base: Array,
+        at: usize,
+    ) -> Result<Array, Error> {
+        // The material of `@{}` and `!{}`, the same in each row.
+        let mut extras = Vec::new();
+        for col in &preamble.columns {
+            extras.push(match &col.kind {
+                ColumnKind::Extra { content, .. } => {
+                    // A `<{...}` after it goes after its material.
+                    let source = join_source(content, &col.post);
+                    Some(Node::Row(self.parse_source(&source, at)?))
+                }
+                _ => None,
+            });
+        }
+        let rows = base
+            .rows
+            .into_iter()
+            .map(|row| {
+                let given = row.len();
+                let mut cells = row.into_iter();
+                let mut out = Vec::new();
+                // The columns of the preamble before this one.
+                let mut before = 0;
+                for (col, extra) in preamble.columns.iter().zip(&extras) {
+                    if let Some(extra) = extra {
+                        // In the template of the column before (or of the
+                        // first): there if that column is.
+                        if before > given {
+                            break;
+                        }
+                        out.push(extra.clone());
+                        continue;
+                    }
+                    before += 1;
+                    let Some(cell) = cells.next() else { break };
+                    out.push(match (&col.kind, cell) {
+                        (ColumnKind::Fixed(width), cell) => Node::Row(vec![Node::Frame {
+                            body: Box::new(cell),
+                            padding: 0.0,
+                            rule: 0.0,
+                            width: Some(*width),
+                            align: col.align,
+                        }]),
+                        (ColumnKind::Paragraph(..), Node::Row(mut items)) => {
+                            for item in &mut items {
+                                if let Node::ParBox { strut: s, .. } = item {
+                                    *s = strut;
+                                }
+                            }
+                            Node::Row(items)
+                        }
+                        (_, cell) => cell,
+                    });
+                }
+                // Cells beyond the preamble.
+                out.extend(cells);
+                out
+            })
+            .collect();
+        let pads = preamble.pads(colsep);
+        let mut column_gaps: Vec<f32> = pads.windows(2).map(|p| p[0].1 + p[1].0).collect();
+        column_gaps.push(2.0 * colsep);
+        Ok(Array {
+            rows,
+            columns: preamble.columns.iter().map(|c| c.align).collect(),
+            vlines: preamble.lines.clone(),
+            column_gaps,
+            edge: pads.first().map_or(colsep, |p| p.0),
+            edge_right: pads.last().map(|p| p.1),
+            rule_offsets: pads.iter().map(|p| p.1).collect(),
+            ..base
+        })
+    }
+
+    /// The source of a cell, up to the `&`, `\\`, `\cr`, `}` or `\end`
+    /// that ends it (outside groups and environments), and where it starts.
+    fn raw_cell(&mut self, end: End) -> Result<(String, usize), Error> {
         let start = self.pos;
-        let mut depth = 0;
+        let (mut depth, mut envs) = (0, 0usize);
         loop {
             let rest = &self.src[self.pos..];
             if depth == 0
+                && envs == 0
                 && (rest.starts_with('&')
                     || self.at_command("\\")
                     || self.at_command("cr")
@@ -1882,6 +2146,23 @@ impl<'a> Parser<'a> {
                     || (end == End::Cell && self.at_command("end")))
             {
                 break;
+            }
+            if depth == 0 && self.eat_command("begin") {
+                envs += 1;
+                continue;
+            }
+            if depth == 0 && self.at_command("end") {
+                // Here only in a brace-delimited cell, or inside an
+                // environment of the cell's own.
+                let Some(open) = envs.checked_sub(1) else {
+                    return Err(Error::parse(
+                        r"\end without a \begin in this cell",
+                        self.pos,
+                    ));
+                };
+                self.eat_command("end");
+                envs = open;
+                continue;
             }
             match self.bump() {
                 None => return Err(Error::parse("unclosed group: expected '}'", self.pos)),
@@ -1893,8 +2174,28 @@ impl<'a> Parser<'a> {
                 Some(_) => {}
             }
         }
-        let text = self.src[start..self.pos].trim().to_string();
-        let text = self.text_math(text, Some(start))?;
+        Ok((self.src[start..self.pos].trim().to_string(), start))
+    }
+
+    /// A cell in text mode, with `pre` and `post` around it; a paragraph
+    /// if `paragraph` gives its width and position.
+    fn parse_text_cell(
+        &mut self,
+        end: End,
+        pre: &str,
+        post: &str,
+        paragraph: Option<(Length, Position)>,
+    ) -> Result<Node, Error> {
+        let (raw, at) = self.raw_cell(end)?;
+        let text = self.text_math(join_source(&join_source(pre, &raw), post), Some(at))?;
+        if let Some((width, position)) = paragraph {
+            return Ok(Node::Row(vec![Node::ParBox {
+                text,
+                width,
+                position,
+                strut: (0.0, 0.0),
+            }]));
+        }
         Ok(Node::Row(if text.is_empty() {
             Vec::new()
         } else {
@@ -1907,17 +2208,13 @@ impl<'a> Parser<'a> {
 
     /// Parses the `{...}` argument of a plain TeX alignment macro
     /// (`\matrix`, `\cases`, `\eqalign`, ...), whose rows end with `\cr`.
-    fn plain_rows(
-        &mut self,
-        per_row_tags: bool,
-        text_column: Option<usize>,
-    ) -> Result<Rows, Error> {
+    fn plain_rows(&mut self, per_row_tags: bool, modes: &[CellMode]) -> Result<Rows, Error> {
         self.skip_ws();
         let at = self.pos;
         if self.bump() != Some('{') {
             return Err(Error::parse("expected '{'", at));
         }
-        self.parse_rows(RowsEnd::Brace, per_row_tags, false, text_column)
+        self.parse_rows(RowsEnd::Brace, per_row_tags, false, modes)
     }
 
     /// Plain TeX's alignment macros (The TeXbook, appendix B).
@@ -1926,10 +2223,15 @@ impl<'a> Parser<'a> {
         let numbering = matches!(name, "eqalignno" | "leqalignno");
         let rows = if numbering {
             self.begin_display(&format!(r"\{name}"), start, outer_untaggable.is_some())
-                .and_then(|()| self.plain_rows(false, Some(2)))
+                .and_then(|()| self.plain_rows(false, &text_column(2)))
         } else {
             self.untaggable = Some(format!(r"\{name}"));
-            self.plain_rows(false, (name == "cases").then_some(1))
+            let modes = if name == "cases" {
+                text_column(1)
+            } else {
+                Vec::new()
+            };
+            self.plain_rows(false, &modes)
         };
         self.untaggable = outer_untaggable;
         let mut rows = rows?;
@@ -2250,6 +2552,35 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// Parses `src`, a cell's source with material around it, as the cell
+    /// itself would be: `\tag`, `\label` and `\notag` in it apply to the
+    /// equation around, as in a cell parsed in place.
+    fn parse_cell_source(&mut self, src: &str, at: usize) -> Result<Vec<Node>, Error> {
+        let mut sub = Parser {
+            src,
+            pos: 0,
+            nest: self.nest,
+            tag: std::mem::take(&mut self.tag),
+            untaggable: self.untaggable.clone(),
+            equations_at: None,
+            font: self.font,
+            bold: self.bold,
+            infix: Vec::new(),
+            multline_nest: None,
+            shove: None,
+            operators: Rc::clone(&self.operators),
+            hsize: self.hsize,
+            closed_hsize: None,
+            size: self.size,
+        };
+        let result = sub.parse_row(End::Input);
+        self.tag = sub.tag;
+        result.map_err(|e| match e {
+            Error::Parse { message, .. } => Error::parse(message, at),
+            other => other,
+        })
+    }
+
     /// A root's degree, with amsmath's leading `\uproot{n}` and
     /// `\leftroot{n}` (in mu) moving it.
     fn parse_degree(&self, text: &str, at: usize) -> Result<Node, Error> {
@@ -2535,6 +2866,8 @@ struct Rows {
 
 /// LaTeX's array strut: 70% and 30% of the 12pt \baselineskip.
 const ARRAY_STRUT: (f32, f32) = (0.84, 0.36);
+/// amsmath's subarray strut: 70% and 30% of the script \baselineskip.
+const SUBARRAY_STRUT: (f32, f32) = (0.49, 0.21);
 /// amsmath's \minalignsep: 10pt between the column pairs of an alignment.
 const MIN_ALIGN_SEP: f32 = 1.0;
 
@@ -2546,6 +2879,8 @@ fn grid(rows: &Rows) -> Array {
         columns: Vec::new(),
         column_gaps: vec![0.0],
         edge: 0.0,
+        edge_right: None,
+        rule_offsets: Vec::new(),
         style: Style::Text,
         strut: ARRAY_STRUT,
         interline: Interline::NONE,
@@ -2665,30 +3000,414 @@ fn delimited(open: Option<char>, node: Node, close: Option<char>) -> Node {
     }
 }
 
-/// The columns of an `array`: `l`, `c` and `r`, and the rules between
-/// them (`|` solid, `:` dashed, as in arydshln).
-fn column_spec(spec: &str, at: usize) -> Result<(Vec<ColumnAlign>, Vec<Vec<LineStyle>>), Error> {
-    let mut columns = Vec::new();
-    let mut lines = vec![Vec::new()];
-    for c in spec.chars() {
+/// How the cells of an `array` column are set.
+#[derive(Debug, Clone, PartialEq)]
+enum ColumnKind {
+    /// `l`, `c`, `r`: math.
+    Math,
+    /// `p{w}`, `m{w}`, `b{w}`: a paragraph of text `w` wide (LaTeX's
+    /// \parbox), standing on its first line, centered, or on its last.
+    Paragraph(Length, Position),
+    /// `w{a}{w}`, `W{a}{w}`: math in a box `w` wide (array.sty).
+    Fixed(Length),
+    /// `@{...}` (no \arraycolsep beside it) and `!{...}` (kept): the same
+    /// math in every row.
+    Extra { content: String, spaced: bool },
+}
+
+/// One column of an `array` preamble.
+#[derive(Debug, Clone)]
+struct ColumnSpec {
+    align: ColumnAlign,
+    kind: ColumnKind,
+    /// `>{...}` and `<{...}`: source put before and after each cell.
+    pre: String,
+    post: String,
+}
+
+/// An `array` preamble: its columns, and the rules before each column and
+/// after the last.
+#[derive(Debug, Clone)]
+struct Preamble {
+    columns: Vec<ColumnSpec>,
+    lines: Vec<Vec<LineStyle>>,
+}
+
+/// How many column specifiers a preamble may expand to (MathJax's guard
+/// against looping `\newcolumntype`s).
+const MAX_COLUMN_TOKENS: usize = 10000;
+/// How long, in bytes, a preamble may grow as it is expanded: a bound on
+/// the work and memory of `*{n}{...}` and column types (an error like
+/// MathJax's for too many specifiers beyond it).
+const MAX_PREAMBLE_LEN: usize = 20000;
+
+/// The error for a preamble that expands too far.
+fn too_many_columns(at: usize) -> Error {
+    Error::parse(
+        "too many column specifiers (perhaps looping column definitions?)",
+        at,
+    )
+}
+
+/// `head` and then `rest`, the preamble still to read, if not too long.
+fn expanded(head: &str, rest: &str, at: usize) -> Result<String, Error> {
+    if head.len().saturating_add(rest.len()) > MAX_PREAMBLE_LEN {
+        return Err(too_many_columns(at));
+    }
+    Ok(join_source(head, rest))
+}
+
+/// A braced argument of a column specifier `c` at `*i` in `template` (or a
+/// single character), after white space.
+fn column_arg(template: &str, i: &mut usize, c: char, at: usize) -> Result<String, Error> {
+    let rest = &template[*i..];
+    // Any white space, which TeX reads as a space.
+    let skipped = rest.len() - rest.trim_start().len();
+    *i += skipped;
+    let rest = &template[*i..];
+    let Some(first) = rest.chars().next() else {
+        return Err(Error::parse(
+            format!("missing argument for {c} column declaration"),
+            at,
+        ));
+    };
+    if first != '{' {
+        *i += first.len_utf8();
+        return Ok(first.to_string());
+    }
+    let mut depth = 0;
+    let mut chars = rest.char_indices();
+    while let Some((k, ch)) = chars.next() {
+        match ch {
+            '\\' => {
+                chars.next();
+            }
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    *i += k + 1;
+                    return Ok(rest[1..k].to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    Err(Error::parse("missing close brace", at))
+}
+
+/// `text` with each `#k` replaced by the `k`th of `args`, and `##` by `#`,
+/// as TeX reads a macro's replacement text.
+fn substitute_args(text: &str, args: &[String]) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    // Whether `out` ends with an argument, which a letter must not continue.
+    let mut after_arg = false;
+    while let Some(c) = chars.next() {
+        if c != '#' {
+            if std::mem::take(&mut after_arg) {
+                out = join_source(&out, c.encode_utf8(&mut [0; 4]));
+            } else {
+                out.push(c);
+            }
+            continue;
+        }
+        match chars.peek().copied() {
+            Some('#') => {
+                chars.next();
+                out.push('#');
+            }
+            Some(d) => match d
+                .to_digit(10)
+                .and_then(|k| args.get((k as usize).checked_sub(1)?))
+            {
+                Some(arg) => {
+                    chars.next();
+                    out = join_source(&out, arg);
+                    after_arg = true;
+                }
+                None => out.push('#'),
+            },
+            None => out.push('#'),
+        }
+    }
+    out
+}
+
+/// A width argument of a `p`, `m`, `b`, `w` or `W` column.
+fn column_width(template: &str, i: &mut usize, c: char, at: usize) -> Result<Length, Error> {
+    let arg = column_arg(template, i, c, at)?;
+    let em = dimen(&arg, at).map_err(|_| {
+        Error::parse(
+            format!("missing dimension or its units for {c} column declaration"),
+            at,
+        )
+    })?;
+    Ok(Length {
+        em,
+        absolute: !relative_unit(&arg),
+    })
+}
+
+/// Parses an `array` preamble, as MathJax's ColumnParser reads it: `l c r`,
+/// `p m b` paragraphs, `w W` fixed widths, `| :` rules, `> <` source around
+/// cells, `@ !` material between columns, `*{n}{...}` repetition, `{...}`
+/// groups, MathJax's `P M B` (math paragraphs) and the column types of
+/// `\newcolumntype`.
+fn column_spec(
+    spec: &str,
+    at: usize,
+    defined: &BTreeMap<char, (usize, String)>,
+) -> Result<Preamble, Error> {
+    let mut template = spec.trim().to_string();
+    let mut i = 0;
+    let mut columns: Vec<ColumnSpec> = Vec::new();
+    let mut lines: Vec<Vec<LineStyle>> = vec![Vec::new()];
+    let mut pending_pre = String::new();
+    let mut steps = 0;
+    let push = |columns: &mut Vec<ColumnSpec>,
+                lines: &mut Vec<Vec<LineStyle>>,
+                pre: &mut String,
+                align: ColumnAlign,
+                kind: ColumnKind| {
+        columns.push(ColumnSpec {
+            align,
+            kind,
+            pre: std::mem::take(pre),
+            post: String::new(),
+        });
+        lines.push(Vec::new());
+    };
+    while let Some(c) = template[i..].chars().next() {
+        steps += 1;
+        if steps > MAX_COLUMN_TOKENS {
+            return Err(too_many_columns(at));
+        }
+        i += c.len_utf8();
+        // A column type of \newcolumntype, which can redefine any other.
+        if let Some((n, replacement)) = defined.get(&c) {
+            let mut args = Vec::with_capacity(*n);
+            for _ in 0..*n {
+                args.push(column_arg(&template, &mut i, c, at)?);
+            }
+            let text = substitute_args(replacement, &args);
+            template = expanded(&text, &template[i..], at)?;
+            i = 0;
+            continue;
+        }
         match c {
             'l' | 'c' | 'r' => {
-                columns.push(match c {
+                let align = match c {
                     'l' => ColumnAlign::Left,
                     'c' => ColumnAlign::Center,
                     _ => ColumnAlign::Right,
-                });
-                lines.push(Vec::new());
+                };
+                push(
+                    &mut columns,
+                    &mut lines,
+                    &mut pending_pre,
+                    align,
+                    ColumnKind::Math,
+                );
             }
-            '|' => lines.last_mut().unwrap().push(LineStyle::Solid),
-            ':' => lines.last_mut().unwrap().push(LineStyle::Dashed),
+            'p' | 'm' | 'b' => {
+                let width = column_width(&template, &mut i, c, at)?;
+                let position = match c {
+                    'p' => Position::Top,
+                    'm' => Position::Center,
+                    _ => Position::Bottom,
+                };
+                push(
+                    &mut columns,
+                    &mut lines,
+                    &mut pending_pre,
+                    ColumnAlign::Left,
+                    ColumnKind::Paragraph(width, position),
+                );
+            }
+            'w' | 'W' => {
+                let align = match column_arg(&template, &mut i, c, at)?.trim() {
+                    "l" => ColumnAlign::Left,
+                    "c" => ColumnAlign::Center,
+                    "r" => ColumnAlign::Right,
+                    other => {
+                        return Err(Error::parse(
+                            format!("illegal alignment '{other}' for {c} column declaration"),
+                            at,
+                        ));
+                    }
+                };
+                let width = column_width(&template, &mut i, c, at)?;
+                push(
+                    &mut columns,
+                    &mut lines,
+                    &mut pending_pre,
+                    align,
+                    ColumnKind::Fixed(width),
+                );
+            }
+            '|' | ':' => {
+                let style = if c == '|' {
+                    LineStyle::Solid
+                } else {
+                    LineStyle::Dashed
+                };
+                lines.last_mut().expect("a boundary").push(style);
+            }
+            '>' => {
+                let arg = column_arg(&template, &mut i, c, at)?;
+                pending_pre = join_source(&arg, &pending_pre);
+            }
+            '<' => {
+                let arg = column_arg(&template, &mut i, c, at)?;
+                if let Some(last) = columns.last_mut() {
+                    last.post = join_source(&arg, &last.post);
+                }
+            }
+            '@' | '!' => {
+                let content = column_arg(&template, &mut i, c, at)?;
+                push(
+                    &mut columns,
+                    &mut lines,
+                    &mut String::new(),
+                    ColumnAlign::Center,
+                    ColumnKind::Extra {
+                        content,
+                        spaced: c == '!',
+                    },
+                );
+            }
+            '*' => {
+                let count = column_arg(&template, &mut i, c, at)?;
+                let body = column_arg(&template, &mut i, c, at)?;
+                let n: usize = count
+                    .parse()
+                    .ok()
+                    .filter(|n: &usize| n.to_string() == count)
+                    .ok_or_else(|| {
+                        Error::parse("first argument to * column specifier must be a number", at)
+                    })?;
+                // Bounded before it is built.
+                if n.saturating_mul(body.len()) > MAX_PREAMBLE_LEN {
+                    return Err(too_many_columns(at));
+                }
+                template = expanded(&body.repeat(n), &template[i..], at)?;
+                i = 0;
+            }
+            '{' => {
+                i -= 1;
+                let group = column_arg(&template, &mut i, c, at)?;
+                template = format!("{group}{}", &template[i..]);
+                i = 0;
+            }
+            // MathJax's paragraph columns of math.
+            'P' | 'M' | 'B' => {
+                let width = column_arg(&template, &mut i, c, at)?;
+                let kind = c.to_ascii_lowercase();
+                template = expanded(
+                    &format!(">{{$}}{kind}{{{width}}}<{{$}}"),
+                    &template[i..],
+                    at,
+                )?;
+                i = 0;
+            }
             c if c.is_whitespace() => {}
-            _ => {
-                return Err(Error::parse(format!("unsupported array column '{c}'"), at));
-            }
+            _ => return Err(Error::parse(format!("illegal pream-token ({c})"), at)),
         }
     }
-    Ok((columns, lines))
+    Ok(Preamble { columns, lines })
+}
+
+/// `a` followed by `b`, a space between them if `a` ends with a control
+/// word that `b` would continue (MathJax's ParseUtil.addArgs).
+fn join_source(a: &str, b: &str) -> String {
+    let trailing_letters = a.len() - a.trim_end_matches(|c: char| c.is_ascii_alphabetic()).len();
+    let head = &a[..a.len() - trailing_letters];
+    let backslashes = head.len() - head.trim_end_matches('\\').len();
+    let control_word = trailing_letters > 0 && backslashes % 2 == 1;
+    if control_word && b.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        format!("{a} {b}")
+    } else {
+        format!("{a}{b}")
+    }
+}
+
+/// Cell modes with column `n` in text mode (plain TeX's `\cases` and
+/// `\eqalignno`), the others math.
+fn text_column(n: usize) -> Vec<CellMode> {
+    let mut modes = vec![CellMode::Math; n];
+    modes.push(CellMode::Text {
+        pre: String::new(),
+        post: String::new(),
+        paragraph: None,
+    });
+    modes
+}
+
+/// How the cells of a column are read.
+#[derive(Debug, Clone, PartialEq)]
+enum CellMode {
+    /// Math, parsed in place.
+    Math,
+    /// Math with source around it (`>{...}`, `<{...}`), parsed again.
+    Wrapped { pre: String, post: String },
+    /// Text, with source around it, set as a paragraph of the given width
+    /// and position if any.
+    Text {
+        pre: String,
+        post: String,
+        paragraph: Option<(Length, Position)>,
+    },
+}
+
+impl Preamble {
+    /// How the cells written in the source are read: one mode per column
+    /// that is not `@{}` or `!{}`.
+    fn cell_modes(&self) -> Vec<CellMode> {
+        self.columns
+            .iter()
+            .filter_map(|col| {
+                let (pre, post) = (col.pre.clone(), col.post.clone());
+                match &col.kind {
+                    ColumnKind::Extra { .. } => None,
+                    ColumnKind::Paragraph(width, position) => Some(CellMode::Text {
+                        pre,
+                        post,
+                        paragraph: Some((*width, *position)),
+                    }),
+                    _ if pre.is_empty() && post.is_empty() => Some(CellMode::Math),
+                    _ => Some(CellMode::Wrapped { pre, post }),
+                }
+            })
+            .collect()
+    }
+
+    /// The space on each side of each column: `colsep` (half the space
+    /// between two columns), none beside `@{}` material, none around `@{}`
+    /// or `!{}` material itself.
+    fn pads(&self, colsep: f32) -> Vec<(f32, f32)> {
+        let mut pads: Vec<(f32, f32)> = self
+            .columns
+            .iter()
+            .map(|col| match col.kind {
+                ColumnKind::Extra { .. } => (0.0, 0.0),
+                _ => (colsep, colsep),
+            })
+            .collect();
+        // A rule between `@{}` and a column keeps the column's space, as
+        // MathJax's ColumnParser has it.
+        for (k, col) in self.columns.iter().enumerate() {
+            if matches!(col.kind, ColumnKind::Extra { spaced: false, .. }) {
+                if k > 0 && self.lines[k].is_empty() {
+                    pads[k - 1].1 = 0.0;
+                }
+                if k + 1 < pads.len() && self.lines[k + 1].is_empty() {
+                    pads[k + 1].0 = 0.0;
+                }
+            }
+        }
+        pads
+    }
 }
 
 /// The only cell of each row of a one-column environment.
@@ -2737,6 +3456,9 @@ fn outside_tag(at: usize) -> Error {
     )
 }
 
+/// The character `~` becomes in text: a space no line breaks at.
+pub(crate) const NO_BREAK_SPACE: char = '\u{a0}';
+
 /// A piece of text-mode material, as in `\tag{...}`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum TextPart<'a> {
@@ -2769,18 +3491,24 @@ pub(crate) fn text_parts(text: &str) -> Vec<TextPart<'_>> {
                 Some((_, c)) => plain.push(c),
                 None => {}
             },
-            // Braces group, as in TeX; `~` is a (non-breaking) space.
+            // Braces group, as in TeX; `~` is a space no line breaks at
+            // (a no-break space).
             '{' | '}' => {}
-            '~' => plain.push(' '),
+            '~' => plain.push(NO_BREAK_SPACE),
             '$' => {
+                // As MathJax's internalMath, a `$` in braces does not end
+                // the math.
                 let start = i + 1;
                 let mut end = text.len();
+                let mut depth = 0usize;
                 while let Some((j, c)) = chars.next() {
                     match c {
                         '\\' => {
                             chars.next();
                         }
-                        '$' => {
+                        '{' => depth += 1,
+                        '}' => depth = depth.saturating_sub(1),
+                        '$' if depth == 0 => {
                             end = j;
                             break;
                         }
@@ -3340,6 +4068,163 @@ mod tests {
     }
 
     #[test]
+    fn reads_array_preambles() {
+        let err = |src: &str| match parse(src) {
+            Err(Error::Parse { message, .. }) => message,
+            other => panic!("{other:?}"),
+        };
+        // MathJax's errors.
+        assert_eq!(
+            err(r"\begin{array}{cp} a \end{array}"),
+            "missing argument for p column declaration"
+        );
+        assert_eq!(
+            err(r"\begin{array}{p{wide}} a \end{array}"),
+            "missing dimension or its units for p column declaration"
+        );
+        assert_eq!(
+            err(r"\begin{array}{*{x}{c}} a \end{array}"),
+            "first argument to * column specifier must be a number"
+        );
+        assert_eq!(
+            err(r"\newcolumntype{X}{XX} \begin{array}{X} a \end{array}"),
+            "too many column specifiers (perhaps looping column definitions?)"
+        );
+        assert_eq!(
+            err(r"\begin{array}{w{x}{1em}} a \end{array}"),
+            "illegal alignment 'x' for w column declaration"
+        );
+        assert_eq!(
+            err(r"\newcolumntype{XY}{c}"),
+            "column specifier must be exactly one character: XY"
+        );
+        assert_eq!(
+            err(r"\begin{array}{cc} 1 & \breakAlign{r}{t} 2 \end{array}"),
+            r"\breakAlign{r} must be at the beginning of an alignment row"
+        );
+        assert_eq!(
+            err(r"\begin{array}{c} 1 \\ \breakAlign{t}{t} 2 \end{array}"),
+            r"\breakAlign{t} must be at the beginning of an alignment"
+        );
+        assert_eq!(
+            err(r"\begin{array}{c} 1 \breakAlign{c}{t} \end{array}"),
+            r"\breakAlign{c} must be at the beginning of an alignment entry"
+        );
+        assert_eq!(
+            err(r"\begin{array}{c} \breakAlign{c}{tb} 1 \end{array}"),
+            "too many alignment characters: tb"
+        );
+        assert_eq!(
+            err(r"\begin{array}{c} \breakAlign{x}{t} 1 \end{array}"),
+            r"first argument to \breakAlign must be one of c, r, or t"
+        );
+        assert_eq!(
+            err(r"\begin{array}{c} \breakAlign{c}{q} 1 \end{array}"),
+            "invalid alignment character: q"
+        );
+        // A huge repetition is an error, not an allocation.
+        assert_eq!(
+            err(r"\begin{array}{*{18446744073709551615}{cc}} x \end{array}"),
+            "too many column specifiers (perhaps looping column definitions?)"
+        );
+        assert_eq!(
+            err(r"\begin{array}{*{100000}{c}} x \end{array}"),
+            "too many column specifiers (perhaps looping column definitions?)"
+        );
+        assert_eq!(
+            err(r"\begin{array}{*{1000}{*{1000}{*{1000}{c}}}} x \end{array}"),
+            "too many column specifiers (perhaps looping column definitions?)"
+        );
+        // An argument ending in a control word stays one token.
+        assert!(
+            parse(r"\newcolumntype{Z}[1]{>{#1x}c}\begin{array}{Z{\mathbf}}y\end{array}").is_ok()
+        );
+        assert_eq!(substitute_args(r"#1x", &[r"\bf".into()]), r"\bf x");
+        assert_eq!(substitute_args(r"#1x", &[r"\,".into()]), r"\,x");
+        // In math in text, a `$` in braces does not end it (MathJax's
+        // internalMath).
+        assert_eq!(
+            text_parts(r"a $x{$}y$ b"),
+            [
+                TextPart::Text("a ".into()),
+                TextPart::Math("x{$}y"),
+                TextPart::Text(" b".into())
+            ]
+        );
+        // Operators in column types reach math in text.
+        assert!(
+            parse(r"\DeclareMathOperator{\foo}{foo}\newcolumntype{Z}{>{\foo}c}\parbox{4em}{$\begin{array}{Z}x\end{array}$}")
+                .is_ok()
+        );
+        // A trailing `\\` starts no row, whatever the columns.
+        let rows = |src: &str| match parse(src) {
+            Ok(Node::Row(items)) => match &items[..] {
+                [Node::Array(a)] => a.rows.len(),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        };
+        for spec in ["c", "p{4em}", ">{x}c", "c<{x}", "w{l}{2em}", "c@{x}"] {
+            let src = format!(r"\begin{{array}}{{{spec}}} a \\ \end{{array}}");
+            assert_eq!(rows(&src), 1, "{spec}");
+            let src = format!(r"\begin{{array}}{{{spec}}} a \\ \\ \end{{array}}");
+            assert_eq!(rows(&src), 2, "{spec}");
+        }
+        // An `\end` with no `\begin` in a text cell is an error, not a panic.
+        assert!(parse(r"\cases{1 & \end{x}}").is_err());
+        assert!(parse(r"\begin{array}{>{}c} a \end{x} \end{array}").is_err());
+        // A \label in a re-read cell labels the equation.
+        let label = |src: &str| match parse(src) {
+            Ok(Node::Equations(eq)) => eq.tags[0].label.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            label(r"\begin{equation}\begin{array}{>{x}c}y\label{foo}\end{array}\end{equation}"),
+            label(r"\begin{equation}\begin{array}{c}y\label{foo}\end{array}\end{equation}")
+        );
+        assert!(
+            label(r"\begin{equation}\begin{array}{>{x}c}y\label{foo}\end{array}\end{equation}")
+                .is_some()
+        );
+        // A newline or tab before an argument is a space, as in TeX.
+        assert!(parse("\\begin{array}{p\n{4em}} hello \\end{array}").is_ok());
+        assert!(parse("\\begin{array}{w\t{l}\n\t{4em}} hello \\end{array}").is_ok());
+        assert!(parse("\\begin{array}{*\n{2}\n{c}} a & b \\end{array}").is_ok());
+        // At most nine arguments, as in TeX.
+        assert_eq!(
+            err(r"\newcolumntype{Z}[18446744073709551615]{c}\begin{array}{Z}x\end{array}"),
+            r"\newcolumntype takes at most 9 arguments"
+        );
+        assert_eq!(
+            err(r"\newcolumntype{Z}[10]{c}"),
+            r"\newcolumntype takes at most 9 arguments"
+        );
+        // Column types reach math in text.
+        assert!(parse(r"\newcolumntype{Z}{c}\parbox{4em}{$\begin{array}{Z}x\end{array}$}").is_ok());
+        assert!(parse(r"\newcolumntype{Z}{c}\text{$\begin{array}{Z}x\end{array}$}").is_ok());
+        // Arguments are substituted, `##` is `#`, and a control word stays
+        // one: >{\bf}c reads `\bf x`, not `\bfx`.
+        assert_eq!(
+            substitute_args("#1@{#2}##", &["c".into(), "x".into()]),
+            "c@{x}#"
+        );
+        assert_eq!(join_source(r"\mathbf", "x"), r"\mathbf x");
+        assert_eq!(join_source(r"\\", "x"), r"\\x");
+        assert_eq!(join_source(r"\,", "x"), r"\,x");
+        assert_eq!(
+            parse(r"\begin{array}{>{\mathbf}c} x \end{array}"),
+            parse(r"\begin{array}{c} \mathbf x \end{array}")
+        );
+        // Environments in a re-read cell keep their own `&` and `\\`.
+        assert!(
+            parse(r"\begin{array}{>{}c} \begin{matrix} a & b \\ c & d \end{matrix} \end{array}")
+                .is_ok()
+        );
+        // A text cell of plain TeX's \cases.
+        assert!(parse(r"\cases{1 & if $x > 0$ \cr 0 & otherwise}").is_ok());
+    }
+
+    #[test]
     fn reports_environment_errors() {
         assert_eq!(
             parse(r"\begin{matrix} a"),
@@ -3355,7 +4240,7 @@ mod tests {
         );
         assert_eq!(
             parse(r"\begin{array}{lx} a \end{array}"),
-            Err(Error::parse("unsupported array column 'x'", 13))
+            Err(Error::parse("illegal pream-token (x)", 13))
         );
         assert_eq!(
             parse("a & b"),
@@ -3769,7 +4654,7 @@ mod tests {
         // Braces group; escapes are their character; ~ is a space.
         assert_eq!(
             text_parts(r"a{b}\{c\}~\textbf{d}"),
-            [TextPart::Text("ab{c} d".into())]
+            [TextPart::Text("ab{c}\u{a0}d".into())]
         );
     }
 

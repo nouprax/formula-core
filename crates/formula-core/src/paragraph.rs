@@ -1,0 +1,418 @@
+//! Paragraphs of text, as in `\parbox` and `p{...}` columns: words broken
+//! into justified lines with TeX's paragraph algorithm (TeXbook chapter 14,
+//! tex.web §813–890), without hyphenation.
+//!
+//! The interword glue is the font's space with TeX's proportions for cmr10
+//! (stretch 1/2, shrink 1/3 of the space). Lines are justified except the
+//! last of the paragraph and the one before a `\\`, which end with
+//! `\parfillskip`-like fill. Math in `$...$` breaks where in-line math
+//! breaks. LaTeX's \tolerance (200) bounds the first pass; if no set of
+//! lines meets it, any badness is allowed, and overfull lines come last.
+
+use crate::layout::{Ctx, LBox, Ms};
+use crate::linebreak::segment_boxes_with;
+use crate::parser::{FORCE_BREAK, NO_BREAK, NO_BREAK_SPACE, TextPart};
+use crate::variants::Variant;
+
+/// LaTeX's \tolerance.
+const TOLERANCE: f32 = 200.0;
+/// TeX's \linepenalty.
+const LINE_PENALTY: f32 = 10.0;
+/// TeX's inf_bad: the badness of a line that cannot stretch enough.
+const INF_BAD: f32 = 10000.0;
+/// Plain TeX's \doublehyphendemerits and \finalhyphendemerits.
+const DOUBLE_HYPHEN_DEMERITS: f64 = 10000.0;
+const FINAL_HYPHEN_DEMERITS: f64 = 5000.0;
+
+/// An item of a paragraph's horizontal list.
+enum Item {
+    Box(LBox),
+    /// Glue: natural width, stretch and shrink, and whether a line may
+    /// break at it (not at `~`, nor inside math, which breaks at its
+    /// penalties).
+    Glue {
+        width: f32,
+        stretch: f32,
+        shrink: f32,
+        breakable: bool,
+    },
+    /// A place to break, with its penalty (inside math), and what ends the
+    /// line if it breaks there (the × of `\*`).
+    Penalty(i32, Option<LBox>),
+}
+
+/// Breaks `text` (text mode, with `$...$` math) into lines `width` wide.
+pub(crate) fn text_lines(
+    ctx: &Ctx,
+    text: &str,
+    variant: Option<Variant>,
+    style: Ms,
+    width: f32,
+) -> Vec<LBox> {
+    let mut lines = Vec::new();
+    for group in forced_lines(text) {
+        // A forced break in math (`\break`) ends a justified line; a `\\`
+        // ends one filled with \parfillskip, like the end of the paragraph.
+        let mut items = items(ctx, group, variant, style);
+        let mut pieces = Vec::new();
+        while let Some(k) = items
+            .iter()
+            .position(|i| matches!(i, Item::Penalty(p, _) if *p <= FORCE_BREAK))
+        {
+            let rest = items.split_off(k + 1);
+            items.pop();
+            pieces.push(std::mem::replace(&mut items, rest));
+        }
+        pieces.push(items);
+        let n = pieces.len();
+        for (k, mut piece) in pieces.into_iter().enumerate() {
+            // What follows a break is discarded up to the next box (tex.web
+            // §879).
+            let start = line_start(&piece, 0);
+            piece.drain(..start);
+            // Nothing between two breaks is still a line, an empty one, as
+            // TeX sets it.
+            let set = justify(piece, width, k + 1 == n);
+            if set.is_empty() {
+                lines.push(LBox::default());
+            }
+            lines.extend(set);
+        }
+    }
+    lines
+}
+
+/// `text` split at `\\` and `\newline` outside math (in text groups too):
+/// lines that end where the author ended them.
+fn forced_lines(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut depth, mut start) = (0, 0);
+    // The brace depth math began at: a `$` in braces within it does not
+    // end it (MathJax's internalMath).
+    let mut math: Option<i32> = None;
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => {
+                let rest = &text[i + 1..];
+                let newline = rest.starts_with("newline")
+                    && !rest[7..].starts_with(|c: char| c.is_ascii_alphabetic());
+                // A group in text does not keep a line from ending; math
+                // does.
+                if math.is_none() && (rest.starts_with('\\') || newline) {
+                    out.push(&text[start..i]);
+                    i += if newline { 8 } else { 2 };
+                    start = i;
+                    continue;
+                }
+                // An escaped character or a command name.
+                i += 1 + rest.chars().next().map_or(0, char::len_utf8);
+                continue;
+            }
+            b'{' => depth += 1,
+            b'}' => depth -= 1,
+            b'$' if math.is_none() => math = Some(depth),
+            b'$' if math == Some(depth) => math = None,
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push(&text[start..]);
+    out
+}
+
+/// The paragraph's items: words, interword glue, and math cut at its
+/// in-line break points.
+fn items(ctx: &Ctx, text: &str, variant: Option<Variant>, style: Ms) -> Vec<Item> {
+    let s = ctx.scale(style);
+    let space = ctx.plain_text(" ", None, s).width;
+    let glue = |breakable| Item::Glue {
+        width: space,
+        stretch: space / 2.0,
+        shrink: space / 3.0,
+        breakable,
+    };
+    let mut items = Vec::new();
+    // Space before the next box, and whether a line may break there.
+    let mut pending_glue: Option<bool> = None;
+    let push_box = |items: &mut Vec<Item>, b: LBox, pending: &mut Option<bool>| {
+        if let Some(breakable) = pending.take()
+            && !items.is_empty()
+        {
+            items.push(glue(breakable));
+        }
+        items.push(Item::Box(b));
+    };
+    for part in crate::parser::text_parts(text) {
+        match part {
+            TextPart::Text(t) => {
+                let mut word = String::new();
+                for ch in t.chars() {
+                    if ch.is_whitespace() {
+                        if !word.is_empty() {
+                            let b = ctx.plain_text(&word, variant, s);
+                            push_box(&mut items, b, &mut pending_glue);
+                            word.clear();
+                        }
+                        // Spaces run together; a `~` among them ties.
+                        let tie = ch == NO_BREAK_SPACE;
+                        pending_glue = Some(!tie && pending_glue.unwrap_or(true));
+                    } else {
+                        word.push(ch);
+                    }
+                }
+                if !word.is_empty() {
+                    let b = ctx.plain_text(&word, variant, s);
+                    push_box(&mut items, b, &mut pending_glue);
+                }
+            }
+            TextPart::Math(m) => {
+                let Ok(node) = crate::parser::parse_at_size(m, style.size) else {
+                    let b = ctx.plain_text(m, None, s);
+                    push_box(&mut items, b, &mut pending_glue);
+                    continue;
+                };
+                let math_style = ctx.text_math_style(style);
+                let list = match &node {
+                    crate::ast::Node::Row(nodes) => nodes.as_slice(),
+                    other => std::slice::from_ref(other),
+                };
+                // The paragraph goes on after the math: a break that ends it
+                // stays.
+                let (segments, _) = segment_boxes_with(ctx, list, math_style, true);
+                let n = segments.len();
+                for (k, seg) in segments.into_iter().enumerate() {
+                    push_box(&mut items, seg.b, &mut pending_glue);
+                    if seg.penalty < NO_BREAK {
+                        items.push(Item::Penalty(seg.penalty, seg.pre_break));
+                    }
+                    if k + 1 < n {
+                        items.push(Item::Glue {
+                            width: seg.glue_after,
+                            stretch: 0.0,
+                            shrink: 0.0,
+                            breakable: false,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    items
+}
+
+/// Where a line from break `a` starts: after the glue and penalties that
+/// follow a break (tex.web §879).
+fn line_start(items: &[Item], a: usize) -> usize {
+    let mut i = a;
+    while i < items.len() && !matches!(items[i], Item::Box(_)) {
+        i += 1;
+    }
+    i
+}
+
+/// TeX's paragraph algorithm: the lines of `items`, `width` wide, the last
+/// at its natural width if `fill_last` (\parfillskip), else justified.
+fn justify(items: Vec<Item>, width: f32, fill_last: bool) -> Vec<LBox> {
+    let n = items.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    // Prefix sums of width, stretch and shrink.
+    let (mut w, mut y, mut z) = (
+        vec![0.0f32; n + 1],
+        vec![0.0f32; n + 1],
+        vec![0.0f32; n + 1],
+    );
+    for (i, item) in items.iter().enumerate() {
+        let (iw, iy, iz) = match item {
+            Item::Box(b) => (b.width, 0.0, 0.0),
+            Item::Glue {
+                width,
+                stretch,
+                shrink,
+                ..
+            } => (*width, *stretch, *shrink),
+            Item::Penalty(..) => (0.0, 0.0, 0.0),
+        };
+        w[i + 1] = w[i] + iw;
+        y[i + 1] = y[i] + iy;
+        z[i + 1] = z[i] + iz;
+    }
+    // Break candidates: glue after a box, penalties; and the end.
+    let mut breaks: Vec<(usize, i32)> = vec![(0, 0)];
+    for (i, item) in items.iter().enumerate() {
+        match item {
+            Item::Glue {
+                breakable: true, ..
+            } if i > 0 && matches!(items[i - 1], Item::Box(_)) => {
+                breaks.push((i, 0));
+            }
+            Item::Penalty(p, _) if *p < NO_BREAK => breaks.push((i, *p)),
+            _ => {}
+        }
+    }
+    breaks.push((n, 0));
+    let m = breaks.len();
+    // The width of what a break at each place adds to the end of its line
+    // (a discretionary's pre-break material), if any: such a break is
+    // "flagged" (TeX's hyphenated lines).
+    let pre: Vec<Option<f32>> = breaks
+        .iter()
+        .map(|&(i, _)| match items.get(i) {
+            Some(Item::Penalty(_, Some(b))) => Some(b.width),
+            _ => None,
+        })
+        .collect();
+    // Where the line after each break starts.
+    let starts: Vec<usize> = breaks
+        .iter()
+        .enumerate()
+        .map(|(k, &(i, _))| if k == 0 { 0 } else { line_start(&items, i) })
+        .collect();
+
+    // The adjustment ratio and badness of a line from break `a` to `b`.
+    let fit = |a: usize, b: usize| -> (f32, f32) {
+        let start = starts[a];
+        let end = breaks[b].0;
+        if start >= end {
+            return (0.0, 0.0);
+        }
+        let nat = w[end] - w[start] + pre[b].unwrap_or(0.0);
+        let (st, sh) = (y[end] - y[start], z[end] - z[start]);
+        let last = b == m - 1 && fill_last;
+        if nat <= width {
+            if last {
+                // \parfillskip: the last line is set at its natural width.
+                return (0.0, 0.0);
+            }
+            if st <= 0.0 {
+                return (f32::INFINITY, INF_BAD);
+            }
+            let r = (width - nat) / st;
+            (r, (100.0 * r.powi(3)).min(INF_BAD))
+        } else {
+            if sh <= 0.0 {
+                return (f32::NEG_INFINITY, f32::INFINITY);
+            }
+            let r = (width - nat) / sh;
+            if r < -1.0 {
+                return (r, f32::INFINITY);
+            }
+            (r, (100.0 * (-r).powi(3)).min(INF_BAD))
+        }
+    };
+
+    let search = |tolerance: f32, allow_overfull: bool| -> Option<Vec<usize>> {
+        let mut best: Vec<(f64, usize)> = vec![(f64::INFINITY, 0); m];
+        best[0] = (0.0, 0);
+        for a in 0..m - 1 {
+            if !best[a].0.is_finite() {
+                continue;
+            }
+            for b in a + 1..m {
+                let (_, badness) = fit(a, b);
+                let overfull = badness.is_infinite();
+                // Later lines are only wider, unless what overflows is a
+                // discretionary's material, which they leave out.
+                let stop = overfull && pre[b].is_none();
+                if overfull && !allow_overfull {
+                    if stop {
+                        break;
+                    }
+                    continue;
+                }
+                if !overfull && badness > tolerance {
+                    continue;
+                }
+                let p = breaks[b].1 as f32;
+                let mut d = f64::from((LINE_PENALTY + badness.min(INF_BAD)).powi(2));
+                if b < m - 1 && p > 0.0 {
+                    d += f64::from(p * p);
+                } else if b < m - 1 && p < 0.0 {
+                    d -= f64::from(p * p);
+                }
+                // Plain TeX's \doublehyphendemerits and \finalhyphendemerits
+                // (tex.web §859).
+                if pre[a].is_some() && pre[b].is_some() {
+                    d += DOUBLE_HYPHEN_DEMERITS;
+                }
+                if b == m - 1 && pre[a].is_some() {
+                    d += FINAL_HYPHEN_DEMERITS;
+                }
+                if overfull {
+                    // A last resort: by how much it sticks out.
+                    let start = starts[a];
+                    let excess = w[breaks[b].0] - w[start] + pre[b].unwrap_or(0.0) - z[breaks[b].0]
+                        + z[start]
+                        - width;
+                    d += 1e9 * f64::from(excess.max(0.0));
+                }
+                if best[a].0 + d < best[b].0 {
+                    best[b] = (best[a].0 + d, a);
+                }
+                if stop {
+                    break;
+                }
+            }
+        }
+        if !best[m - 1].0.is_finite() {
+            return None;
+        }
+        let mut cuts = vec![m - 1];
+        let mut b = m - 1;
+        while b > 0 {
+            b = best[b].1;
+            cuts.push(b);
+        }
+        cuts.reverse();
+        Some(cuts)
+    };
+    let cuts = search(TOLERANCE, false)
+        .or_else(|| search(INF_BAD, false))
+        .or_else(|| search(INF_BAD, true))
+        .unwrap_or_else(|| (0..m).collect());
+
+    // Set each line, justified with its adjustment ratio.
+    let mut items: Vec<Option<Item>> = items.into_iter().map(Some).collect();
+    cuts.windows(2)
+        .map(|c| {
+            let (a, b) = (c[0], c[1]);
+            let (r, _) = fit(a, b);
+            let r = if r.is_finite() { r.max(-1.0) } else { 0.0 };
+            let start = starts[a];
+            let end = breaks[b].0;
+            let mut line = LBox::default();
+            for item in items[start..end].iter_mut() {
+                match item.take() {
+                    Some(Item::Box(bx)) => {
+                        let at = line.width;
+                        line.ascent = line.ascent.max(bx.ascent);
+                        line.descent = line.descent.max(bx.descent);
+                        line.width += bx.width;
+                        line.append(bx, at, 0.0);
+                    }
+                    Some(Item::Glue {
+                        width,
+                        stretch,
+                        shrink,
+                        ..
+                    }) => {
+                        line.width += width + if r >= 0.0 { r * stretch } else { r * shrink };
+                    }
+                    Some(Item::Penalty(..)) | None => {}
+                }
+            }
+            // The discretionary's material at the end of a line broken there.
+            if let Some(Some(Item::Penalty(_, Some(bx)))) = items.get_mut(end).map(Option::take) {
+                let at = line.width;
+                line.ascent = line.ascent.max(bx.ascent);
+                line.descent = line.descent.max(bx.descent);
+                line.width += bx.width;
+                line.append(bx, at, 0.0);
+            }
+            line
+        })
+        .collect()
+}

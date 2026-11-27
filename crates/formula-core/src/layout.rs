@@ -21,7 +21,7 @@ pub(crate) struct Ms {
     cramped: bool,
     /// The font size relative to the base size (`\large`, ...), on top of
     /// the style's script scaling.
-    size: f32,
+    pub(crate) size: f32,
 }
 
 impl Ms {
@@ -266,15 +266,7 @@ impl<'a> Ctx<'a> {
     /// in-line math.
     pub(crate) fn text(&self, text: &str, variant: Option<Variant>, style: Ms) -> LBox {
         let s = self.scale(style);
-        let math_style = Ms {
-            level: if style.level == Style::Display {
-                Style::Text
-            } else {
-                style.level
-            },
-            cramped: style.cramped,
-            size: style.size,
-        };
+        let math_style = self.text_math_style(style);
         let mut out = LBox::default();
         for part in crate::parser::text_parts(text) {
             let b = match part {
@@ -293,7 +285,21 @@ impl<'a> Ctx<'a> {
         out
     }
 
-    fn plain_text(&self, text: &str, variant: Option<Variant>, s: f32) -> LBox {
+    /// The style of `$...$` math in text set in `style`: in-line, so text
+    /// style in a display.
+    pub(crate) fn text_math_style(&self, style: Ms) -> Ms {
+        Ms {
+            level: if style.level == Style::Display {
+                Style::Text
+            } else {
+                style.level
+            },
+            cramped: style.cramped,
+            size: style.size,
+        }
+    }
+
+    pub(crate) fn plain_text(&self, text: &str, variant: Option<Variant>, s: f32) -> LBox {
         let mut out = LBox::default();
         for ch in text.chars() {
             if ch.is_whitespace() {
@@ -410,6 +416,22 @@ impl<'a> Ctx<'a> {
                 let w = width * self.scale(style) / style.size;
                 let (lines, end) = crate::linebreak::paragraph(self, items, style, w);
                 self.stack_lines(lines, w, *position, style, end.size)
+            }
+            Node::ParBox {
+                text,
+                width,
+                position,
+                strut,
+            } => {
+                let w = self.length(*width, style);
+                let mut lines = crate::paragraph::text_lines(self, text, None, style, w);
+                if let Some(first) = lines.first_mut() {
+                    first.ascent = first.ascent.max(strut.0 * style.size);
+                }
+                if let Some(last) = lines.last_mut() {
+                    last.descent = last.descent.max(strut.1 * style.size);
+                }
+                self.stack_lines(lines, w, *position, style, style.size)
             }
             Node::VBox { body, position, .. } => {
                 let mut b = self.node(body, style);
@@ -1757,13 +1779,17 @@ impl<'a> Ctx<'a> {
         let mut x = extra(vlines(0)) + array.edge * s;
         for (j, w) in widths.iter().enumerate() {
             if j > 0 {
-                rule_x.push(x + gap(j - 1) / 2.0);
+                let offset = array
+                    .rule_offsets
+                    .get(j - 1)
+                    .map_or(gap(j - 1) / 2.0, |o| o * s);
+                rule_x.push(x + offset);
                 x += gap(j - 1) + extra(vlines(j));
             }
             column_x.push(x);
             x += w;
         }
-        x += array.edge * s;
+        x += array.edge_right.unwrap_or(array.edge) * s;
         rule_x.push(x);
         let width = x + extra(vlines(columns));
 

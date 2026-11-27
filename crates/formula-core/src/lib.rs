@@ -20,6 +20,7 @@ pub mod font;
 pub mod layout;
 pub mod linebreak;
 pub mod opentype;
+mod paragraph;
 pub mod parser;
 pub mod svg;
 #[rustfmt::skip]
@@ -77,7 +78,8 @@ pub fn render_latex(
 }
 
 /// [`render_latex`], also returning the labels referred to but not known;
-/// `operators` are the `\DeclareMathOperator`s defined so far.
+/// `operators` are the `\DeclareMathOperator`s and `\newcolumntype`s
+/// defined so far.
 fn render(
     latex: &str,
     font: &dyn MathFont,
@@ -107,7 +109,8 @@ fn render(
 /// `\label`, even one defined further on (such formulas are laid out a
 /// second time, keeping their own numbers). A label defined twice is an
 /// error for the formula that defines it again. Operators defined with
-/// `\DeclareMathOperator` can be used in the formulas after the definition.
+/// `\DeclareMathOperator` and column types defined with `\newcolumntype`
+/// can be used in the formulas after the definition.
 pub fn render_document(
     formulas: &[(&str, Style)],
     font: &dyn MathFont,
