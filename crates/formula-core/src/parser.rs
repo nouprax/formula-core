@@ -1261,10 +1261,12 @@ impl Parser {
             }
             // `\Aboxed{left & right}`: the boxed equation over both cells,
             // `left` in the left one as wide as it is with \fboxsep and
-            // \fboxrule before it, the rest in the right one. The parts are
-            // measured apart (\MTAboxedphantom) before the box sets them, so
-            // their labels, tags and definitions take effect once; the box
-            // hangs back from the end of the right cell over both.
+            // \fboxrule before it, the rest in the right one. As TeX's
+            // \@Aboxed, `left` is set twice, measured (in a group: its
+            // definitions there are its own, its labels and tags count)
+            // and in the box, and `right` once, in the box: its \phantom
+            // here only lays it out (\MTAboxedphantom, without effects).
+            // The box hangs back from the end of the right cell over both.
             "Aboxed" => {
                 in_eqn_array(self, name)?;
                 let arg = self.raw_command_arg()?;
@@ -1273,7 +1275,7 @@ impl Parser {
                 push_joined(&mut boxed, left);
                 push_joined(&mut boxed, right);
                 format!(
-                    r"\kern3.4pt\MTAboxedphantom{{{left}{{}}}}&\MTAboxedphantom{{{{}}{right}}}\kern3.4pt\mathllap{{\boxed{{{boxed}}}}}"
+                    r"\kern3.4pt\MTAboxedphantom*{{{left}{{}}}}&\MTAboxedphantom{{{{}}{right}}}\kern3.4pt\mathllap{{\boxed{{{boxed}}}}}"
                 )
             }
             // `\ArrowBetweenLines*[symbol]` (`\Updownarrow`), on a row of
@@ -1367,19 +1369,33 @@ impl Parser {
         }
     }
 
-    /// The `\phantom` of a braced argument parsed apart: with a copy of
-    /// the definitions, and labels and tags of its own, so that its
-    /// commands take effect only where the material is set (`\Aboxed`
-    /// measures its parts so).
+    /// The `\phantom` of a braced argument parsed apart, with a copy of
+    /// the definitions (a group's), and labels and tags of its own
+    /// (starred: the equation's, as when TeX measures material in a box):
+    /// `\Aboxed`'s measures of its parts.
     #[inline(never)]
     fn measured_phantom(&mut self) -> Result<Node, Error> {
+        self.skip_ws();
+        let counts = self.peek() == Some('*');
+        if counts {
+            self.bump();
+        }
         self.skip_ws();
         let at = self.pos;
         let arg = self.parse_raw_arg()?;
         let mut sub = self.sub_parser(&arg);
         sub.operators = Rc::new(RefCell::new(self.operators.borrow().clone()));
-        sub.untaggable = None;
-        let body = sub.parse_row(End::Input).map_err(|e| match e {
+        if counts {
+            sub.tag = std::mem::take(&mut self.tag);
+            sub.untaggable = self.untaggable.clone();
+        } else {
+            sub.untaggable = None;
+        }
+        let body = sub.parse_row(End::Input);
+        if counts {
+            self.tag = std::mem::take(&mut sub.tag);
+        }
+        let body = body.map_err(|e| match e {
             Error::Parse { message, .. } => Error::parse(message, at),
             other => other,
         })?;
@@ -8899,8 +8915,9 @@ mod tests {
             r"\begin{aligned}\kern3.4pt\phantom{{\begin{matrix}a&b\end{matrix}}{}}&
             \phantom{{}=c}\kern3.4pt\mathllap{\boxed{{\begin{matrix}a&b\end{matrix}}=c}}\end{aligned}",
         );
-        // The parts' labels, tags and definitions take effect once, where
-        // the box sets them.
+        // As in TeX, the right part is set once (its labels and tags count
+        // once), the left one twice: its definitions are a group's when it
+        // is measured, but a label in it is given twice.
         let numbered = parse(
             r"\begin{align}\Aboxed{a&=b\label{foo}}\\\Aboxed{\DeclarePairedDelimiter{\pp}{(}{)}\pp{c}&=d\tag{T}}\end{align}",
         )
@@ -8910,6 +8927,10 @@ mod tests {
         };
         assert_eq!(eq.tags[0].label.as_deref(), Some("foo"));
         assert_eq!(eq.tags[1].tag, Some(("T".to_string(), false)));
+        assert_eq!(
+            err(r"\begin{align}\Aboxed{a\label{foo}&=b}\end{align}"),
+            r"multiple \label"
+        );
         assert_eq!(
             err(r"\Aboxed{a&b}"),
             r"\Aboxed can only be used in aligment environments"
