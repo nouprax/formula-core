@@ -224,18 +224,21 @@ pub(crate) fn paragraph(ctx: &Ctx, items: &[Node], style: Ms, width: f32) -> Vec
     }
     // Lines are segments s..e (e exclusive); a break after segment e - 1.
     let hyphenated = |e: usize| e > 0 && e < m && segments[e - 1].pre_break.is_some();
-    let line_width = |s: usize, e: usize| {
-        let mut w = 0.0;
-        for (k, seg) in segments[s..e].iter().enumerate() {
-            if k > 0 {
-                w += segments[s + k - 1].glue_after;
-            }
-            w += seg.b.width;
-        }
+    // Where each segment starts on one line, so a line's width takes
+    // constant time.
+    let mut xs = Vec::with_capacity(m);
+    let mut at = 0.0;
+    for seg in &segments {
+        xs.push(at);
+        at += seg.b.width + seg.glue_after;
+    }
+    let natural = |s: usize, e: usize| xs[e - 1] + segments[e - 1].b.width - xs[s];
+    let pre_width = |e: usize| {
         if e < m {
-            w += segments[e - 1].pre_break.as_ref().map_or(0.0, |b| b.width);
+            segments[e - 1].pre_break.as_ref().map_or(0.0, |b| b.width)
+        } else {
+            0.0
         }
-        w
     };
     let mut best: Vec<(f64, usize)> = vec![(f64::INFINITY, 0); m + 1];
     best[0] = (0.0, 0);
@@ -247,7 +250,7 @@ pub(crate) fn paragraph(ctx: &Ctx, items: &[Node], style: Ms, width: f32) -> Vec
         for e in s + 1..=m {
             let last = e == m;
             let penalty = if last { 0 } else { segments[e - 1].penalty };
-            let w = line_width(s, e);
+            let w = natural(s, e) + pre_width(e);
             let slack = width - w;
             let badness = if last || slack < 0.0 {
                 0.0
@@ -272,8 +275,9 @@ pub(crate) fn paragraph(ctx: &Ctx, items: &[Node], style: Ms, width: f32) -> Vec
                 best[e] = (best[s].0 + demerits, s);
             }
             // A line cannot run past a forced break, and longer lines are
-            // only more overfull.
-            if slack < 0.0 || (!last && penalty <= FORCE_BREAK) {
+            // only more overfull: unless this one is overfull only for the
+            // material of the discretionary it breaks at.
+            if natural(s, e) > width || (!last && penalty <= FORCE_BREAK) {
                 break;
             }
         }
@@ -658,8 +662,10 @@ fn break_display(
                 best[e] = (total, s);
             }
             // Longer lines from here are only more overfull: like TeX, keep
-            // the first overfull line as a last resort and stop.
-            if slack < 0.0 {
+            // the first overfull line as a last resort and stop. Not when it
+            // is overfull only for its discretionary's material, which a
+            // longer line does not have.
+            if w - pre_width(e) > limit {
                 break;
             }
         }
@@ -950,6 +956,29 @@ mod tests {
         assert!(dl.width <= 6.0 + 1e-4);
         assert!(lines(&dl).len() > 100);
         assert!(elapsed.as_secs_f32() < 2.0, "{elapsed:?}");
+    }
+
+    #[test]
+    fn wide_paragraphs_break_in_quadratic_time() {
+        // A \vtop as wide as everything: each candidate line's width is
+        // found in constant time (it was cubic when each was re-summed).
+        let src = format!(r"\vtop{{\hsize=100000em {}a}}", "a+".repeat(2000));
+        let start = std::time::Instant::now();
+        let dl = display(&src, None, Overflow::Linebreak);
+        let elapsed = start.elapsed();
+        assert!(dl.width > 0.0);
+        assert!(elapsed.as_secs_f32() < 5.0, "{elapsed:?}");
+    }
+
+    #[test]
+    fn a_wider_discretionary_line_does_not_stop_the_search() {
+        // Breaking at `\*` adds a ×, so that line can be too wide where the
+        // longer, unbroken one fits.
+        let dl = display(r"\vtop{\hsize=1.2em a\*b}", None, Overflow::Linebreak);
+        assert_eq!(lines(&dl).len(), 1);
+        assert!(!lines(&dl)[0].iter().any(|(c, _)| *c == '×'));
+        let dl = display(r"a\*b", Some(1.2), Overflow::Linebreak);
+        assert_eq!(lines(&dl).len(), 1, "{:?}", lines(&dl));
     }
 
     #[test]
