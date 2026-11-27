@@ -307,8 +307,14 @@ fn justify(items: Vec<Item>, width: f32, fill_last: bool) -> Vec<LBox> {
             for b in a + 1..m {
                 let (_, badness) = fit(a, b);
                 let overfull = badness.is_infinite();
+                // Later lines are only wider, unless what overflows is a
+                // discretionary's material, which they leave out.
+                let stop = overfull && pre[b].is_none();
                 if overfull && !allow_overfull {
-                    break;
+                    if stop {
+                        break;
+                    }
+                    continue;
                 }
                 if !overfull && badness > tolerance {
                     continue;
@@ -339,7 +345,7 @@ fn justify(items: Vec<Item>, width: f32, fill_last: bool) -> Vec<LBox> {
                 if best[a].0 + d < best[b].0 {
                     best[b] = (best[a].0 + d, a);
                 }
-                if overfull {
+                if stop {
                     break;
                 }
             }

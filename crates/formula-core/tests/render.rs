@@ -2064,4 +2064,9 @@ fn parbox() {
             .iter()
             .any(|i| matches!(i, Item::Glyph(g) if g.codepoint == '×'))
     );
+    // A break at \* whose × would stick out does not stop the search: the
+    // formula unbroken fits.
+    let natural = at(r"\text{$aaaa\*i$}").width;
+    let snug = at(&format!(r"\parbox{{{}em}}{{$aaaa\*i$}}", natural + 0.01));
+    assert_eq!(lines(&snug), 1);
 }
