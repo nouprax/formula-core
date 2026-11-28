@@ -224,17 +224,13 @@ impl StackItem for PrimeItem {
         let primes = nodes.pop().unwrap_or(Node::Row(Vec::new(), Span::NONE));
         let base = nodes.pop().unwrap_or(Node::Row(Vec::new(), Span::NONE));
         let node = match base {
-            Node::Scripts {
-                base,
-                sup: None,
-                sub,
-                ..
-            } => Node::Scripts {
-                base,
-                sup: Some(Box::new(primes)),
-                sub,
-                span: Span::NONE,
-            },
+            mut scripts @ Node::Scripts { sup: None, .. } => {
+                if let Node::Scripts { sup, span, .. } = &mut scripts {
+                    *sup = Some(Box::new(primes));
+                    *span = Span::NONE;
+                }
+                scripts
+            }
             base => Node::Scripts {
                 base: Box::new(base),
                 sup: Some(Box::new(primes)),
@@ -1368,7 +1364,7 @@ impl ArrayItem {
                         let tag = (row.len() == 3).then(|| row.pop()).flatten().map(|cell| {
                             let source = sources.get(i).cloned().flatten().unwrap_or_default();
                             let parts = match cell {
-                                Node::Row(items, _) if items.is_empty() => Vec::new(),
+                                Node::Row(ref items, _) if items.is_empty() => Vec::new(),
                                 cell => vec![crate::ast::TextPiece::Math(cell)],
                             };
                             (
@@ -1496,9 +1492,9 @@ impl ArrayItem {
                             if n > 1 && i + 1 == n {
                                 items.push(Node::Kern(gaps.1, Span::NONE));
                             }
-                            for cell in row {
+                            for mut cell in row {
                                 match cell {
-                                    Node::Row(mut r, _) => items.append(&mut r),
+                                    Node::Row(ref mut r, _) => items.append(r),
                                     other => items.push(other),
                                 }
                             }
@@ -1627,9 +1623,9 @@ impl ArrayItem {
                             .into_iter()
                             .map(|row| {
                                 let mut items = vec![Node::Row(Vec::new(), Span::NONE)];
-                                for cell in row {
+                                for mut cell in row {
                                     match cell {
-                                        Node::Row(mut r, _) => items.append(&mut r),
+                                        Node::Row(ref mut r, _) => items.append(r),
                                         other => items.push(other),
                                     }
                                 }

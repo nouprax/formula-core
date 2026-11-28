@@ -7,6 +7,8 @@
 //! not overflow the caller's stack, whatever its size. The parser's
 //! [`MAX_DEPTH`](crate::tex::parse_options::MAX_DEPTH) still bounds nesting: a formula too deep is
 //! the same error everywhere, and the memory it takes stays bounded.
+//! Dropping an AST does not recurse at all (`Node`'s `Drop`), since the
+//! compiler's drop of nested nodes cannot be wrapped by [`grown`].
 
 /// The stack a step may need before the next one checks again: a few
 /// frames of the parser or layout, at most some tens of KB in a debug

@@ -77,12 +77,13 @@ pub(crate) fn aligned(base: Array, pair_gap: f32, jot: f32) -> Array {
         .map(|row| {
             row.into_iter()
                 .enumerate()
-                .map(|(j, cell)| match cell {
-                    Node::Row(mut items, _) if j % 2 == 1 => {
+                .map(|(j, mut cell)| match &mut cell {
+                    Node::Row(items, _) if j % 2 == 1 => {
+                        let mut items = std::mem::take(items);
                         items.insert(0, Node::Row(Vec::new(), Span::NONE));
                         Node::Row(items, Span::NONE)
                     }
-                    other => other,
+                    _ => cell,
                 })
                 .collect()
         })
@@ -220,12 +221,13 @@ pub(crate) fn eqnarray(base: Array, jot: f32) -> Array {
         .map(|row| {
             row.into_iter()
                 .enumerate()
-                .map(|(j, cell)| match cell {
-                    Node::Row(mut items, _) if j == 1 => {
+                .map(|(j, mut cell)| match &mut cell {
+                    Node::Row(items, _) if j == 1 => {
+                        let mut items = std::mem::take(items);
                         items.insert(0, Node::StyleSwitch(Style::Text, Span::NONE));
                         Node::Row(items, Span::NONE)
                     }
-                    other => other,
+                    _ => cell,
                 })
                 .collect()
         })
