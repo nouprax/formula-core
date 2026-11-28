@@ -181,7 +181,9 @@ Early. Working end to end:
   (`\mathds`) and `bboldx` (`\mathbb`, `\mathbfbb`, `\textbb`, its Greek
   letters and delimiters), in Unicode's double-struck letters; `units`
   (`\unit`, also as MathJax's `\units`, `\unitfrac`, and `\nicefrac` as
-  nicefrac.sty sets it); and `fontsizev3`.
+  nicefrac.sty sets it); `fontsizev3`; and `tagformat` (loaded by the
+  host: equation numbers, tags and `\eqref` from templates in its options,
+  `number = "A{n}"`, `tag = "[{tag}]"`, `ref = "**{tag}**"`).
 - mathtools' commands, as mathtools.dtx defines them: its extensible
   arrows (`\xleftrightarrow`, `\xLeftarrow`, `\xhookrightarrow`, the
   harpoons and harpoon pairs, `\xlongrightarrow`, ...), `\mathllap`,

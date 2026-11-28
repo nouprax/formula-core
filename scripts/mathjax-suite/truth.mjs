@@ -45,6 +45,23 @@ const escape = (s) => s.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/\t
 const entities = (s) =>
   s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
 
+// formula-core's tagformat templates as MathJax's functions: `number` with
+// {n} for the number, `tag` ([left, tag, right]) and `ref` with {tag}.
+const tagformat = (templates) => {
+  const parts = (t) => [t.slice(0, t.indexOf('{tag}')), t.slice(t.indexOf('{tag}') + 5)];
+  const out = {};
+  if (templates.number) out.number = (n) => templates.number.replaceAll('{n}', String(n));
+  if (templates.tag) {
+    const [left, right] = parts(templates.tag);
+    out.tag = (tag) => [left, tag, right];
+  }
+  if (templates.ref) {
+    const [left, right] = parts(templates.ref);
+    out.ref = (tag) => left + tag + right;
+  }
+  return out;
+};
+
 const [input, output] = process.argv.slice(2);
 const lines = fs.readFileSync(input, 'utf8').split('\n').filter((l) => l);
 const out = [];
@@ -55,6 +72,8 @@ for (const line of lines) {
     options = JSON.parse(f[5] || '{}');
   } catch (e) {}
   if (typeof options.digits === 'string') options.digits = new RegExp(options.digits);
+  // tagformat's templates (see select.py) as the functions MathJax takes.
+  if (options.tagformat) options.tagformat = tagformat(options.tagformat);
   let result;
   try {
     const doc = mathjax.document('', {InputJax: new TeX({packages: f[0].split(','), ...options})});

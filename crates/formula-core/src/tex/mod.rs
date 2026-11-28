@@ -49,6 +49,7 @@ pub(crate) mod newcommand;
 pub(crate) mod noundefined;
 pub(crate) mod physics;
 pub(crate) mod require;
+pub(crate) mod tagformat;
 pub(crate) mod textcomp;
 pub(crate) mod textmacros;
 pub(crate) mod unicode;

@@ -40,7 +40,9 @@ pub struct RenderOptions {
     /// gives them in a block named after the package: physics's `arrowdel`
     /// and `italicdiff`, mathtools's (those `\mathtoolsset` sets), units's
     /// `loose` and `ugly`, bbm's `bold`, dsfont's `sans`, bboldx's `bfbb`
-    /// and `light`. They are the values a document starts with.
+    /// and `light`, tagformat's templates (`number = "A{n}"`, `tag =
+    /// "[{tag}]"`, `ref = "**{tag}**"`; MathJax's functions). They are the
+    /// values a document starts with.
     pub package_options: BTreeMap<String, BTreeMap<String, String>>,
 }
 
@@ -56,19 +58,25 @@ pub fn render_latex(
     render(latex, font, options, &tex).map(|(list, _)| list)
 }
 
-/// A formula parsed: its AST, and the tag form in effect after it (which
-/// its equation numbers take).
+/// A formula parsed: its AST, and how its equations are tagged after it
+/// (the tag form in effect, which its equation numbers take, and
+/// tagformat's number template).
 struct Parsed {
     ast: crate::ast::Node,
-    tag_form: crate::ast::TagForm,
+    tagging: equations::Tagging,
 }
 
 /// Parses `latex` as `options.style` says, with the TeX parser `tex`
 /// (whose definitions persist from formula to formula).
 fn parse_formula(latex: &str, options: &RenderOptions, tex: &tex::TeX) -> Result<Parsed, Error> {
     let ast = parse(latex, options.style == Style::Display, tex)?;
-    let tag_form = tex::mathtools::methods::current_tag_form(tex.parse_options());
-    Ok(Parsed { ast, tag_form })
+    let parse_options = tex.parse_options();
+    let tagging = equations::Tagging {
+        form: tex::mathtools::methods::current_tag_form(parse_options),
+        number: tex::tagformat::configuration::number_format(parse_options),
+        side: options.tag_side,
+    };
+    Ok(Parsed { ast, tagging })
 }
 
 /// Lays out a parsed formula, also returning the labels referred to but
@@ -80,7 +88,7 @@ fn lay_out(
     options: &RenderOptions,
 ) -> (DisplayList, std::collections::BTreeSet<String>) {
     if options.style == Style::Display {
-        return equations::display(&parsed.ast, font, options, parsed.tag_form.clone());
+        return equations::display(&parsed.ast, font, options, &parsed.tagging);
     }
     // In-line formulas have no equation numbers.
     let ctx = layout::Ctx::with_labels(font, &options.labels);

@@ -206,6 +206,9 @@ the source that decides it.
 | `\newcommand{\hlinefoo}{x}\begin{array}{c<{+1}}\hlinefoo\end{array}` (a control word beginning with `\hline`, `\hdashline` or `\hfil` at a decorated cell's start) | `\hline`, then `foo`: a rule and `foo+1` | `\hlinefoo`: `x+1` | The TeXbook, chapter 3: a control word is `\` and all the letters after it. |
 | `\begin{array}{c<{+1}}\verb\|&\|\end{array}` (an `&` in `\verb` text in a decorated cell) | The `&` ends the cell: `\verb\|+1&\|` | Verbatim text: `&` then `+1` | The TeXbook, chapter 7 and LaTeX's `\verb`: its text is read as other characters, so an `&` in it is no alignment tab. |
 | `\medspace`, `\Hat`, `\DOTSB`, `\hdotsfor`, `\intertext`, `\displaybreak`, `\raisetag` and amsmath's other commands MathJax lacks (with `ams`) | Error: "Undefined control sequence" | amsmath's (see [Features from amsmath](#features-from-amsmath)) | amsmath.dtx. |
+| tagformat's options `number`, `tag`, `ref` | JavaScript functions (`number: n => 'A' + n`, `tag: t => ['[', t, ']']`) | Templates, strings in `RenderOptions::package_options["tagformat"]`: `number` with `{n}` for the number (`A{n}`), `tag` and `ref` with one `{tag}` for the tag (`[{tag}]`, `**{tag}**`; an error without it). `tag` splits at `{tag}` into the default tag form (mathtools' `\newtagform` structure); the number a template makes is plain text (MathJax parses it as `\text{...}`) | A host's options are plain data in every binding (C, Swift, Kotlin, JSON), which cannot carry functions. |
+| tagformat's options `id` and `url` | Functions making the MathML `id` of a tag and the URL of a reference | Error (`Error::Options`): "tagformat's 'id' option is not supported" | formula-core makes no MathML: a tag has no id, and a reference's link is its label (`Link::label`). |
+| `\newtagform{b}{<}{>}\usetagform{b}` with tagformat loaded | The tag form ignored: tagformat's `Tags` class, configured after mathtools' (priority 10), replaces its `formatTag` | The form numbers the equations; `\usetagform{default}` (or none) is tagformat's `tag` template; `\eqref` takes the `ref` template if one is given, the form in effect if not | mathtools.dtx: `\usetagform` sets the tag form in any document; tagformat has no LaTeX counterpart, and its `tag` is the document's default form. |
 | `\dots\sum`, `\dots\int`, `\dots\implies` and `\dots` before the other commands amsmath marks with `\DOTSB` or `\DOTSI`, or a macro the user defines with a mark (with `ams`) | `\ldots` (an operator is not a binary operator or a relation) | `\dotsb`, `\dotsi` (`\dotso\,` for `\DOTSX`) | amsmath.dtx: `\mdots@@` looks for `\DOTSB`, `\DOTSI` and `\DOTSX` at the start of the next command's definition (`\gdef\sum{\DOTSB\sum@\slimits@}`). |
 
 ## Not translated yet
@@ -214,19 +217,23 @@ MathJax's testsuite gives these errors only because the code is not
 there yet; they are to come in pull requests of their own.
 
 - The packages action, amscd, begingroup, bussproofs, cases, empheq,
-  html, mhchem, noerrors, setoptions, tagformat and texhtml: `\require`
+  html, mhchem, noerrors, setoptions and texhtml: `\require`
   and autoload give "Extension "%1" failed to load" (2 testsuite inputs:
-  amscd, html). The 419 testsuite inputs that configure them are not
+  amscd, html). The 411 testsuite inputs that configure them are not
   checked yet.
 
 ## Checking it
 
 `crates/formula-core/testdata/mathjax-suite/suite.tsv` holds the
-testsuite's inputs whose packages formula-core has (2530 of 2949), each
+testsuite's inputs whose packages formula-core has (2538 of 2949), each
 with MathJax 4.1.3's own result: `scripts/mathjax-suite/update.sh` runs
 the testsuite's tests in Node to record their inputs, then runs each
 input in MathJax with its packages and options (the tests check some
-errors as a rendered `merror`, not as a thrown error). The test
+errors as a rendered `merror`, not as a thrown error). Inputs whose
+options are functions are left out, except tagformat's: `select.py`
+writes each of its tests' functions by hand as the templates
+formula-core takes (`n => 'A' + n` is `number: "A{n}"`), and `truth.mjs`
+turns them back into functions for MathJax. The test
 `tex::tests::mathjax_testsuite_differs_only_where_recorded` parses every
 record and requires the records where formula-core differs to be exactly
 those of `differences.tsv` next to it (38): each is a departure above

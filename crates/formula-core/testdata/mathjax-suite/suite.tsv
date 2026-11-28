@@ -2296,6 +2296,14 @@ ams,base	1	\\begin{align}a\\tag{A}\\label{A}\\end{align}\\ref{A}	OK	Tag.test.ts 
 ams,base	1	\\begin{align}a\\tag{A}\\label{A}\\\\b\\label{B}\\end{align}\\ref{A}\\ref{B}	OK	Tag.test.ts > TagAms > Ref Named Default	{"tags": "ams"}
 ams,base	1	\\begin{align}a\\tag{A}\\label{A}\\\\b\\tag{B}\\label{B}\\end{align}\\ref{A}\\ref{B}	OK	Tag.test.ts > TagAms > Ref Named Named	{"tags": "ams"}
 base,ams	1	a\\label{eq1}\\tag{1}	OK	Tag.test.ts > Page References > LabelIds	{"useLabelIds": false}
+base,ams,tagformat	1	x \\tag{1}	OK	TagFormat.test.ts > Tagformat > Basic tag	{"tagformat": {"number": "A{n}", "tag": "[{tag}]"}, "tags": "ams"}
+base,ams,tagformat	1	x \\tag{x}	OK	TagFormat.test.ts > Tagformat > Text tag	{"tagformat": {"number": "A{n}", "tag": "[{tag}]"}, "tags": "ams"}
+base,ams,tagformat	1	\\begin{align}x \\label{test}\\tag{x}\\\\ \\ref{test} \\end{align}	OK	TagFormat.test.ts > Tagformat > Ref	{"tagformat": {"number": "A{n}", "tag": "[{tag}]"}, "tags": "ams"}
+base,ams,tagformat	1	\\begin{align}x \\label{test}\\tag{x}\\\\ \\eqref{test} \\end{align}	OK	TagFormat.test.ts > Tagformat > Eqref	{"tagformat": {"number": "A{n}", "tag": "[{tag}]"}, "tags": "ams"}
+base,ams,tagformat	1	\\begin{align}x \\label{test}\\tag{x}\\\\ \\eqref{test} \\end{align}	OK	TagFormat.test.ts > Tagformat > Custom ref	{"tagformat": {"ref": "**{tag}**"}, "tags": "ams"}
+base,ams,tagformat	1	x \\tag{1}	OK	TagFormat.test.ts > Tagformat > Array tag	{"tagformat": {"tag": "|{tag}|"}, "tags": "ams"}
+base,ams,tagformat	1	x \\tag{1}	OK	TagFormat.test.ts > Tagformat > Array tag with empty entry	{"tagformat": {"tag": "{tag}."}, "tags": "ams"}
+base,ams,tagformat	1	x \\tag{1}	OK	TagFormat.test.ts > Tagformat > Array tag with null entry	{"tagformat": {"tag": "{tag}."}, "tags": "ams"}
 base,ams	1	\\xrightarrow[{[x]}]{a}	OK	Tex.test.ts > TexParser > GetBrackets nested [	{}
 base,ams,newcommand	1	\\let\\vert=x \\begin{vmatrix} a \\end{vmatrix}	OK	Tex.test.ts > TexParser > Removed delimiter	{}
 base,textcomp	1	\\textasciicircum	OK	Textcomp.test.ts > Textcomp > textasciicircum	{}

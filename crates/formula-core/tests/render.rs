@@ -4442,3 +4442,121 @@ fn dots_looks_past_comments() {
         render(r"x\dots\int y")
     );
 }
+
+/// The options of a package, as `RenderOptions::package_options` takes
+/// them.
+fn package_options(
+    package: &str,
+    values: &[(&str, &str)],
+) -> std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>> {
+    [(
+        package.to_string(),
+        values
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    )]
+    .into()
+}
+
+/// The characters a display list draws, in order.
+fn drawn(dl: &DisplayList) -> String {
+    dl.items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) => Some(g.codepoint),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn tagformat_formats_numbers_tags_and_references() {
+    // MathJax's TagFormat tests, with their functions as templates:
+    // `number: n => "A"+n`, `tag: t => "["+t+"]"`.
+    let font = bundled_font();
+    let options = RenderOptions {
+        tags: TagMode::Ams,
+        packages: vec!["tagformat".into()],
+        package_options: package_options("tagformat", &[("number", "A{n}"), ("tag", "[{tag}]")]),
+        ..Default::default()
+    };
+    let results = render_document(
+        &[
+            (r"\begin{equation}x\label{a}\end{equation}", Style::Display),
+            (r"x \tag{x}", Style::Display),
+            (r"\ref{a}, \eqref{a}", Style::Text),
+        ],
+        font,
+        &options,
+    );
+    let first = results[0].as_ref().unwrap();
+    // The number in `number`'s template, the tag in `tag`'s; `\ref` shows
+    // the number unformatted, `\eqref` in the tag's form.
+    assert_eq!(first.tags[0].text, "[A1]");
+    assert_eq!(first.tags[0].reference, "A1");
+    assert_eq!(first.tags[0].number, Some(1));
+    assert_eq!(results[1].as_ref().unwrap().tags[0].text, "[x]");
+    assert_eq!(drawn(results[2].as_ref().unwrap()), "A1,[A1]");
+    // `ref` formats `\eqref` alone.
+    let custom = RenderOptions {
+        package_options: package_options("tagformat", &[("ref", "**{tag}**")]),
+        ..options.clone()
+    };
+    let results = render_document(
+        &[(
+            r"\begin{align}x \label{test}\tag{x}\\ \eqref{test} \end{align}",
+            Style::Display,
+        )],
+        font,
+        &custom,
+    );
+    let list = results[0].as_ref().unwrap();
+    assert_eq!(list.tags[0].text, "(x)");
+    assert!(drawn(list).contains("**x**"), "{}", drawn(list));
+    // `tag` is mathtools' default tag form: \usetagform{default} goes back
+    // to it, another form replaces it.
+    let mathtools = RenderOptions {
+        package_options: package_options("tagformat", &[("tag", "|{tag}|")]),
+        ..options.clone()
+    };
+    let results = render_document(
+        &[
+            (
+                r"\newtagform{b}{<}{>}\usetagform{b}\begin{equation}x\end{equation}",
+                Style::Display,
+            ),
+            (
+                r"\usetagform{default}\begin{equation}y\end{equation}",
+                Style::Display,
+            ),
+        ],
+        font,
+        &mathtools,
+    );
+    assert_eq!(results[0].as_ref().unwrap().tags[0].text, "<1>");
+    assert_eq!(results[1].as_ref().unwrap().tags[0].text, "|2|");
+    // MathJax's `id` and `url` make MathML ids and URLs: not supported; a
+    // template without `{tag}` has nowhere to put the tag.
+    for bad in [("id", "x"), ("url", "y"), ("tag", "[]"), ("ref", "**")] {
+        let options = RenderOptions {
+            package_options: package_options("tagformat", &[bad]),
+            ..options.clone()
+        };
+        assert!(
+            matches!(
+                render_latex("x", font, &options),
+                Err(formula_core::Error::Options(_))
+            ),
+            "{bad:?}"
+        );
+    }
+    // Not loaded, its options change nothing.
+    let unloaded = RenderOptions {
+        style: Style::Display,
+        packages: Vec::new(),
+        ..options.clone()
+    };
+    let dl = render_latex(r"x\tag{1}", font, &unloaded).unwrap();
+    assert_eq!(dl.tags[0].text, "(1)");
+}

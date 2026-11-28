@@ -93,6 +93,9 @@ pub(crate) fn tex_engine(options: &RenderOptions) -> Result<tex::TeX, Error> {
             if package == "mathtools" {
                 tex::mathtools::methods::mt_option_check(key, value).map_err(Error::Options)?;
             }
+            if package == "tagformat" {
+                tex::tagformat::configuration::check_option(key, value).map_err(Error::Options)?;
+            }
         }
         let mut block = OptionList::new();
         for (key, value) in values {
