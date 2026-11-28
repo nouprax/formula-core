@@ -210,23 +210,25 @@ the source that decides it.
 | `\href{url}{math}`, `\class{name}{math}`, `\cssId{id}{math}`, `\data{key=value,...}{math}` (html) | The attribute (`href`, `class`, `id`, `data-key`) on the body's MathML node, for the page | The body, typeset; the attribute dropped (`\data`'s keys still checked: "Invalid HTML attribute: %1") | formula-core lays out a formula and makes no HTML or MathML. hyperref's `\href` typesets its text; the link is the PDF's. |
 | `\style{css}{math}` (html) | The CSS on the body's node, for the browser | `color` as `\textcolor` colors; `background` and `background-color` behind the body as `\bbox[color]` draws them; `border`, `border-width`, `border-style`, `border-color` as `\bbox`'s style draws them; CSS's color names and hex values only; every other declaration (and a value that cannot be read) dropped | formula-core has no CSS layout: what it draws of CSS is what `\bbox` draws. |
 | `\style{color:red}{\style{color:blue}{x}}`, and `\style` on a body that is one `\style`d node | The two styles merged on one node, the outer's after the inner's (`red`) | The inner style inside the outer (`blue`) | CSS: an element's own style wins over the one it inherits. |
-| `x\class{c}{+y}`: a body of more than one atom in `\href`, `\class`, `\cssId`, `\data`, `\style` | An `mrow`, spaced as its children would be outside it (`+` binary) | A row, an Ord atom (as `{+y}`) | The AST has no row that its neighbours space through; a braced list is an Ord atom (the TeXbook, chapter 17). A body of one atom keeps its class in both. |
+| `x\class{c}{+y}`: a body of more than one atom in `\href`, `\class`, `\cssId`, `\data`, `\style`, and a state of `\toggle` or `\mathtip` | An `mrow`, spaced as its children would be outside it (`+` binary) | A row, an Ord atom (as `{+y}`) | The AST has no row that its neighbours space through; a braced list is an Ord atom (the TeXbook, chapter 17). A body of one atom keeps its class in both. |
+| `\toggle A B C \endtoggle` (action) | An `maction` whose state a click changes | The first state, which MathML shows of it before any click (`selection` is 1); the other states are parsed and dropped | formula-core lays out a static formula. |
+| `\mathtip{A}{B}`, `\texttip{A}{text}` (action) | An `maction` that shows `B` (or `\text{text}`) on hover | `A`; the tip is parsed and dropped | formula-core lays out a static formula. |
 
 ## Not translated yet
 
 MathJax's testsuite gives these errors only because the code is not
 there yet; they are to come in pull requests of their own.
 
-- The packages action, amscd, begingroup, bussproofs, cases, empheq,
+- The packages amscd, begingroup, bussproofs, cases, empheq,
   mhchem, noerrors, setoptions, tagformat and texhtml: `\require`
   and autoload give "Extension "%1" failed to load" (1 testsuite input:
-  amscd). The 371 testsuite inputs that configure them are not
+  amscd). The 368 testsuite inputs that configure them are not
   checked yet.
 
 ## Checking it
 
 `crates/formula-core/testdata/mathjax-suite/suite.tsv` holds the
-testsuite's inputs whose packages formula-core has (2578 of 2949), each
+testsuite's inputs whose packages formula-core has (2581 of 2949), each
 with MathJax 4.1.3's own result: `scripts/mathjax-suite/update.sh` runs
 the testsuite's tests in Node to record their inputs, then runs each
 input in MathJax with its packages and options (the tests check some

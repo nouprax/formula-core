@@ -186,7 +186,9 @@ Early. Working end to end:
   is used), rendered without HTML: `\href`, `\class`, `\cssId` and
   `\data` typeset their body and drop the attribute; `\style` draws its
   `color`, `background` and border (as `\textcolor` and `\bbox` do) and
-  drops the rest of the CSS.
+  drops the rest of the CSS. And `action`, also autoloaded, rendered
+  statically: `\toggle` shows its first state, `\mathtip` and `\texttip`
+  their math without the tip.
 - mathtools' commands, as mathtools.dtx defines them: its extensible
   arrows (`\xleftrightarrow`, `\xLeftarrow`, `\xhookrightarrow`, the
   harpoons and harpoon pairs, `\xlongrightarrow`, ...), `\mathllap`,

@@ -4496,3 +4496,38 @@ fn html_package_typesets_the_body() {
     assert_ne!(at(r"\style{color:red}{x}"), at("x"));
     assert_ne!(at(r"\style{background:red}{x}"), at("x"));
 }
+
+#[test]
+fn action_package_shows_the_first_state() {
+    // MathJax's action package, which autoload loads, rendered statically:
+    // what MathML shows of an maction before anything is done with it.
+    let font = bundled_font();
+    let render = |src: &str| render_latex(src, font, &RenderOptions::default());
+    let at = |src: &str| render(src).unwrap();
+    for (with, without) in [
+        (r"\toggle A B C \endtoggle", "A"),
+        (r"x+\toggle{a+b}{c}\endtoggle^2", r"x+{a+b}^2"),
+        (r"x\toggle{=}{<}\endtoggle y", r"x=y"),
+        (r"\toggle\endtoggle x", r"{}x"),
+        (r"\mathtip{A}{B}", "A"),
+        (r"\texttip{A}{a tip}", "A"),
+        (r"x\mathtip{+}{\text{plus}}y", r"x+y"),
+    ] {
+        assert_eq!(at(with), at(without), "{with}");
+    }
+    // The states and tips that are not shown are parsed all the same.
+    for (src, error) in [
+        (
+            r"\toggle a \frac{b}\endtoggle",
+            "Missing argument for \\frac",
+        ),
+        (r"\toggle a b", "Missing argument for \\toggle"),
+        (
+            r"\mathtip{a}{\undefinedtip}",
+            "Undefined control sequence \\undefinedtip",
+        ),
+    ] {
+        let err = render(src).unwrap_err().to_string();
+        assert!(err.contains(error), "{src}: {err}");
+    }
+}

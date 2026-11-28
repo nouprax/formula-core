@@ -25,6 +25,7 @@ pub(crate) mod token_map;
 pub(crate) mod types;
 pub(crate) mod unit_util;
 
+pub(crate) mod action;
 pub(crate) mod ams;
 pub(crate) mod autoload;
 pub(crate) mod base;
@@ -605,5 +606,23 @@ mod span_checks {
         assert!(
             matches!(&node, Node::Row(r, _) if r[1].class() == Some(crate::ast::AtomClass::Bin))
         );
+    }
+
+    /// action's commands: the row of a state of more than one atom has
+    /// the command's span; a state of one node is that node.
+    #[test]
+    fn action_commands_have_spans() {
+        let parse = |src: &str| {
+            let mut node = crate::parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+            let len = src.len() as u32;
+            check(&mut node, Span::new(0, len), len).unwrap_or_else(|e| panic!("{src}: {e}"));
+            node
+        };
+        let row = |n: &Node| matches!(n, Node::Row(..));
+        let src = r"x\toggle{a+b}c\endtoggle\mathtip{a+b}{c}\texttip{y}{z}";
+        let mut node = parse(src);
+        assert_eq!(spans(&mut node, &row), [(0, 54), (1, 24), (24, 40)]);
+        let y = |n: &Node| matches!(n, Node::Symbol { ch: '𝑦', .. });
+        assert_eq!(spans(&mut node, &y), [(49, 50)]);
     }
 }

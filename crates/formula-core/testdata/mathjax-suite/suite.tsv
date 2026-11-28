@@ -1,3 +1,6 @@
+base,action	1	\\texttip{A}{B}	OK	Action.test.ts > Action > TextTip	{}
+base,action	1	\\mathtip{A}{B}	OK	Action.test.ts > Action > MathTip	{}
+base,action	1	\\toggle A B C \\endtoggle	OK	Action.test.ts > Action > Toggle	{}
 base,ams	1	\\digamma	OK	Ams.test.ts > Ams > Symbol	{}
 base,ams	1	\\dotplus	OK	Ams.test.ts > Ams > Operator	{}
 base,ams	1	\\ulcorner	OK	Ams.test.ts > Ams > Delimiter	{}

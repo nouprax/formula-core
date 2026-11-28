@@ -38,4 +38,5 @@ pub(crate) static ALL: &[&Configuration] = &[
     &super::fontsizev3::configuration::CONFIGURATION,
     &super::units::configuration::CONFIGURATION,
     &super::html::configuration::CONFIGURATION,
+    &super::action::configuration::CONFIGURATION,
 ];
