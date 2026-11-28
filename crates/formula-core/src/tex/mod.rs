@@ -1,6 +1,7 @@
 //! The TeX input: a translation of MathJax 4's TeX input jax. See
 //! `docs/mathjax-architecture.md` for how its parts map to MathJax's.
 
+pub mod arrays;
 pub mod column_parser;
 pub mod configuration;
 pub mod map_handler;
