@@ -40,4 +40,6 @@ pub(crate) static ALL: &[&Configuration] = &[
     &super::tagformat::configuration::CONFIGURATION,
     &super::setoptions::configuration::CONFIGURATION,
     &super::noerrors::configuration::CONFIGURATION,
+    &super::mhchem::configuration::CONFIGURATION,
+    &super::bussproofs::configuration::CONFIGURATION,
 ];

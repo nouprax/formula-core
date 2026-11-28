@@ -1,0 +1,1367 @@
+pattern	empty	re	^$
+pattern	else	re	^.
+pattern	else2	re	^.
+pattern	space	re	^\s
+pattern	space A	re	^\s(?=[A-Z\\$])
+pattern	space$	re	^\s$
+pattern	a-z	re	^[a-z]
+pattern	x	re	^x
+pattern	x$	re	^x$
+pattern	i$	re	^i$
+pattern	letters	re	^(?:[a-zA-Z\u03B1-\u03C9\u0391-\u03A9?@]|(?:\\(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|omicron|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Upsilon|Phi|Psi|Omega)(?:\s+|\{\}|(?![a-zA-Z]))))+
+pattern	\greek	re	^\\(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|omicron|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Upsilon|Phi|Psi|Omega)(?:\s+|\{\}|(?![a-zA-Z]))
+pattern	one lowercase latin letter $	re	^(?:([a-z])(?:$|[^a-zA-Z]))$
+pattern	$one lowercase latin letter$ $	re	^\$(?:([a-z])(?:$|[^a-zA-Z]))\$$
+pattern	one lowercase greek letter $	re	^(?:\$?[\u03B1-\u03C9]\$?|\$?\\(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|omicron|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega)\s*\$?)(?:\s+|\{\}|(?![a-zA-Z]))$
+pattern	digits	re	^[0-9]+
+pattern	-9.,9	re	^[+\-]?(?:[0-9]+(?:[,.][0-9]+)?|[0-9]*(?:\.[0-9]+))
+pattern	-9.,9 no missing 0	re	^[+\-]?[0-9]+(?:[.,][0-9]+)?
+pattern	(-)(9.,9)(e)(99)	fn	
+pattern	(-)(9)^(-9)	re	^(\+\-|\+\/\-|\+|\-|\\pm\s?)?([0-9]+(?:[,.][0-9]+)?|[0-9]*(?:\.[0-9]+)?)\^([+\-]?[0-9]+|\{[+\-]?[0-9]+\})
+pattern	state of aggregation $	fn	
+pattern	_{(state of aggregation)}$	re	^_\{(\([a-z]{1,3}\))\}
+pattern	{[(	re	^(?:\\\{|\[|\()
+pattern	)]}	re	^(?:\)|\]|\\\})
+pattern	, 	re	^[,;]\s*
+pattern	,	re	^[,;]
+pattern	.	re	^[.]
+pattern	. __* 	re	^([.\u22C5\u00B7\u2022]|[*])\s*
+pattern	...	re	^\.\.\.(?=$|[^.])
+pattern	^{(...)}	fn	
+pattern	^($...$)	fn	
+pattern	^a	re	^\^([0-9]+|[^\\_])
+pattern	^\x{}{}	fn	
+pattern	^\x{}	fn	
+pattern	^\x	re	^\^(\\[a-zA-Z]+)\s*
+pattern	^(-1)	re	^\^(-?\d+)
+pattern	'	re	^'
+pattern	_{(...)}	fn	
+pattern	_($...$)	fn	
+pattern	_9	re	^_([+\-]?[0-9]+|[^\\])
+pattern	_\x{}{}	fn	
+pattern	_\x{}	fn	
+pattern	_\x	re	^_(\\[a-zA-Z]+)\s*
+pattern	^_	re	^(?:\^(?=_)|\_(?=\^)|[\^_]$)
+pattern	{}^	re	^\{\}(?=\^)
+pattern	{}	re	^\{\}
+pattern	{...}	fn	
+pattern	{(...)}	fn	
+pattern	$...$	fn	
+pattern	${(...)}$__$(...)$	fn	
+pattern	=<>	re	^[=<>]
+pattern	#	re	^[#\u2261]
+pattern	+	re	^\+
+pattern	-$	re	^-(?=[\s_},;\]/]|$|\([a-z]+\))
+pattern	-9	re	^-(?=[0-9])
+pattern	- orbital overlap	re	^-(?=(?:[spd]|sp)(?:$|[\s,;\)\]\}]))
+pattern	-	re	^-
+pattern	pm-operator	re	^(?:\\pm|\$\\pm\$|\+-|\+\/-)
+pattern	operator	re	^(?:\+|(?:[\-=<>]|<<|>>|\\approx|\$\\approx\$)(?=\s|$|-?[0-9]))
+pattern	arrowUpDown	re	^(?:v|\(v\)|\^|\(\^\))(?=$|[\s,;\)\]\}])
+pattern	\bond{(...)}	fn	
+pattern	->	re	^(?:<->|<-->|->|<-|<=>>|<<=>|<=>|[\u2192\u27F6\u21CC])
+pattern	CMT	re	^[CMT](?=\[)
+pattern	[(...)]	fn	
+pattern	1st-level escape	re	^(&|\\\\|\\hline)\s*
+pattern	\,	re	^(?:\\[,\ ;:])
+pattern	\x{}{}	fn	
+pattern	\x{}	fn	
+pattern	\ca	re	^\\ca(?:\s+|(?![a-zA-Z]))
+pattern	\x	re	^(?:\\[a-zA-Z]+\s*|\\[_&{}%])
+pattern	orbital	re	^(?:[0-9]{1,2}[spdfgh]|[0-9]{0,2}sp)(?=$|[^a-zA-Z])
+pattern	others	re	^[\/~|]
+pattern	\frac{(...)}	fn	
+pattern	\overset{(...)}	fn	
+pattern	\underset{(...)}	fn	
+pattern	\underbrace{(...)}	fn	
+pattern	\color{(...)}	fn	
+pattern	\color{(...)}{(...)}	fn	
+pattern	\ce{(...)}	fn	
+pattern	\pu{(...)}	fn	
+pattern	oxidation$	re	^(?:[+-][IVX]+|(?:\\pm|\$\\pm\$|\+-|\+\/-)\s*0)$
+pattern	d-oxidation$	re	^(?:[+-]?[IVX]+|(?:\\pm|\$\\pm\$|\+-|\+\/-)\s*0)$
+pattern	1/2$	re	^[+\-]?(?:[0-9]+|\$[a-z]\$|[a-z])\/[0-9]+(?:\$[a-z]\$|[a-z])?$
+pattern	amount	fn	
+pattern	amount2	fn	
+pattern	(KV letters),	re	^(?:[A-Z][a-z]{0,2}|i)(?=,)
+pattern	formula$	fn	
+pattern	uprightEntities	re	^(?:pH|pOH|pC|pK|iPr|iBu)(?=$|[^a-zA-Z])
+pattern	/	re	^\s*(\/)\s*
+pattern	//	re	^\s*(\/\/)\s*
+pattern	*	re	^\s*[*.]\s*
+transition	tex	0	empty	copy		0	0
+transition	tex	0	\ce{(...)}	write="{";ce;write="}"		0	0
+transition	tex	0	\pu{(...)}	write="{";pu;write="}"		0	0
+transition	tex	0	else	copy		0	0
+transition	ce	0	empty	output		0	0
+transition	ce	0	else	beginsWithBond=false		1	1
+transition	ce	0	oxidation$	oxidation-output		0	0
+transition	ce	0	arrowUpDown	sb=false;output;operator	1	0	0
+transition	ce	0	uprightEntities	o=;output	1	0	0
+transition	ce	0	orbital	o=	o	0	0
+transition	ce	0	->	r=	r	0	0
+transition	ce	0	->	output;r=	r	0	0
+transition	ce	0	amount	a=	a	0	0
+transition	ce	0	pm-operator	sb=false;output;operator="\\pm"	0	0	0
+transition	ce	0	operator	sb=false;output;operator	0	0	0
+transition	ce	0	-	output=1;beginsWithBond=true;bond="-"	3	0	0
+transition	ce	0	letters	o=	o	0	0
+transition	ce	0	space	sb=false		0	0
+transition	ce	0	space	output;sb=true	1	0	0
+transition	ce	0	1st-level escape	output;insert+p1="1st-level escape"	0	0	0
+transition	ce	0	...	output=1;insert="ellipsis"	1	0	0
+transition	ce	0	. __* 	output;insert="addition compound"	1	0	0
+transition	ce	0	state of aggregation $	output;state of aggregation	1	0	0
+transition	ce	0	{[(	o=;output;parenthesisLevel++	2	0	0
+transition	ce	0	{[(	output;o=;output;parenthesisLevel++	2	0	0
+transition	ce	0	)]}	o=;parenthesisLevel--	o	0	0
+transition	ce	0	, 	output;comma	0	0	0
+transition	ce	0	^_			0	0
+transition	ce	0	^{(...)}	b=	b	0	0
+transition	ce	0	^($...$)	b=	b	0	0
+transition	ce	0	^a	b=	b	0	0
+transition	ce	0	^\x{}{}	b=	b	0	0
+transition	ce	0	^\x{}	b=	b	0	0
+transition	ce	0	^\x	b=	b	0	0
+transition	ce	0	'	b=	b	0	0
+transition	ce	0	_{(...)}	p=	p	0	0
+transition	ce	0	_($...$)	p=	p	0	0
+transition	ce	0	_9	p=	p	0	0
+transition	ce	0	_\x{}{}	p=	p	0	0
+transition	ce	0	_\x{}	p=	p	0	0
+transition	ce	0	_\x	p=	p	0	0
+transition	ce	0	=<>	output=2;bond	3	0	0
+transition	ce	0	#	output=2;bond="#"	3	0	0
+transition	ce	0	{}^	output=1;insert="tinySkip"	1	0	0
+transition	ce	0	{}	output=1	1	0	0
+transition	ce	0	{...}	o=	o	0	0
+transition	ce	0	$...$	o=	o	0	0
+transition	ce	0	\bond{(...)}	output=2;bond	3	0	0
+transition	ce	0	\frac{(...)}	output=1;frac-output	3	0	0
+transition	ce	0	\overset{(...)}	output=2;overset-output	3	0	0
+transition	ce	0	\underset{(...)}	output=2;underset-output	3	0	0
+transition	ce	0	\underbrace{(...)}	output=2;underbrace-output	3	0	0
+transition	ce	0	\color{(...)}{(...)}	output=2;color-output	3	0	0
+transition	ce	0	\color{(...)}	output=2;color0-output		0	0
+transition	ce	0	\ce{(...)}	output=2;ce	3	0	0
+transition	ce	0	\,	output=1;copy	1	0	0
+transition	ce	0	\pu{(...)}	output;write="{";pu;write="}"	3	0	0
+transition	ce	0	\x{}{}	o=;output	3	0	0
+transition	ce	0	\x{}	o=;output	3	0	0
+transition	ce	0	\x	o=;output	3	0	0
+transition	ce	0	\x{}{}	output;o=;output	3	0	0
+transition	ce	0	\x{}	output;o=;output	3	0	0
+transition	ce	0	\x	output;o=;output	3	0	0
+transition	ce	0	others	output=1;copy	3	0	0
+transition	ce	0	else2	output;copy	3	0	0
+transition	ce	1	empty	output		0	0
+transition	ce	1	else	beginsWithBond=false		1	1
+transition	ce	1	arrowUpDown	sb=false;output;operator	1	0	0
+transition	ce	1	uprightEntities	o=;output	1	0	0
+transition	ce	1	orbital	o=	o	0	0
+transition	ce	1	->	r=	r	0	0
+transition	ce	1	->	output;r=	r	0	0
+transition	ce	1	pm-operator	sb=false;output;operator="\\pm"	0	0	0
+transition	ce	1	operator	sb=false;output;operator	0	0	0
+transition	ce	1	-	output=1;beginsWithBond=true;bond="-"	3	0	0
+transition	ce	1	amount2	a=	a	0	0
+transition	ce	1	letters	o=	o	0	0
+transition	ce	1	space	sb=true		0	0
+transition	ce	1	space	output;sb=true	1	0	0
+transition	ce	1	1st-level escape	output;insert+p1="1st-level escape"		0	0
+transition	ce	1	1st-level escape	output;insert+p1="1st-level escape"	0	0	0
+transition	ce	1	...	output=1;insert="ellipsis"	1	0	0
+transition	ce	1	. __* 	output;insert="addition compound"	1	0	0
+transition	ce	1	state of aggregation $	output;state of aggregation	1	0	0
+transition	ce	1	{[(	o=;output;parenthesisLevel++	2	0	0
+transition	ce	1	{[(	output;o=;output;parenthesisLevel++	2	0	0
+transition	ce	1	)]}	o=;parenthesisLevel--	o	0	0
+transition	ce	1	, 	output;comma	0	0	0
+transition	ce	1	^_			0	0
+transition	ce	1	^{(...)}	b=	b	0	0
+transition	ce	1	^($...$)	b=	b	0	0
+transition	ce	1	^a	b=	b	0	0
+transition	ce	1	^\x{}{}	b=	b	0	0
+transition	ce	1	^\x{}	b=	b	0	0
+transition	ce	1	^\x	b=	b	0	0
+transition	ce	1	'	b=	b	0	0
+transition	ce	1	_{(...)}	p=	p	0	0
+transition	ce	1	_($...$)	p=	p	0	0
+transition	ce	1	_9	p=	p	0	0
+transition	ce	1	_\x{}{}	p=	p	0	0
+transition	ce	1	_\x{}	p=	p	0	0
+transition	ce	1	_\x	p=	p	0	0
+transition	ce	1	=<>	output=2;bond	3	0	0
+transition	ce	1	#	output=2;bond="#"	3	0	0
+transition	ce	1	{}^	output=1;insert="tinySkip"	1	0	0
+transition	ce	1	{}	output=1	1	0	0
+transition	ce	1	{...}	o=	o	0	0
+transition	ce	1	$...$	o=	o	0	0
+transition	ce	1	\bond{(...)}	output=2;bond	3	0	0
+transition	ce	1	\frac{(...)}	output=1;frac-output	3	0	0
+transition	ce	1	\overset{(...)}	output=2;overset-output	3	0	0
+transition	ce	1	\underset{(...)}	output=2;underset-output	3	0	0
+transition	ce	1	\underbrace{(...)}	output=2;underbrace-output	3	0	0
+transition	ce	1	\color{(...)}{(...)}	output=2;color-output	3	0	0
+transition	ce	1	\color{(...)}	output=2;color0-output		0	0
+transition	ce	1	\ce{(...)}	output=2;ce	3	0	0
+transition	ce	1	\,	output=1;copy	1	0	0
+transition	ce	1	\pu{(...)}	output;write="{";pu;write="}"	3	0	0
+transition	ce	1	\x{}{}	o=;output	3	0	0
+transition	ce	1	\x{}	o=;output	3	0	0
+transition	ce	1	\x	o=;output	3	0	0
+transition	ce	1	\x{}{}	output;o=;output	3	0	0
+transition	ce	1	\x{}	output;o=;output	3	0	0
+transition	ce	1	\x	output;o=;output	3	0	0
+transition	ce	1	others	output=1;copy	3	0	0
+transition	ce	1	else2	output;copy	3	0	0
+transition	ce	2	empty	output		0	0
+transition	ce	2	else	beginsWithBond=false		1	1
+transition	ce	2	arrowUpDown	sb=false;output;operator	1	0	0
+transition	ce	2	uprightEntities	o=;output	1	0	0
+transition	ce	2	orbital	o=	o	0	0
+transition	ce	2	->	r=	r	0	0
+transition	ce	2	->	output;r=	r	0	0
+transition	ce	2	amount	a=	a	0	0
+transition	ce	2	pm-operator	sb=false;output;operator="\\pm"	0	0	0
+transition	ce	2	operator	sb=false;output;operator	0	0	0
+transition	ce	2	-	output=1;beginsWithBond=true;bond="-"	3	0	0
+transition	ce	2	letters	o=	o	0	0
+transition	ce	2	space	sb=true		0	0
+transition	ce	2	space	output;sb=true	1	0	0
+transition	ce	2	1st-level escape	output;insert+p1="1st-level escape"		0	0
+transition	ce	2	1st-level escape	output;insert+p1="1st-level escape"	0	0	0
+transition	ce	2	...	output=1;insert="ellipsis"	1	0	0
+transition	ce	2	. __* 	output;insert="addition compound"	1	0	0
+transition	ce	2	state of aggregation $	output;state of aggregation	1	0	0
+transition	ce	2	{[(	o=;output;parenthesisLevel++	2	0	0
+transition	ce	2	{[(	output;o=;output;parenthesisLevel++	2	0	0
+transition	ce	2	)]}	o=;parenthesisLevel--	o	0	0
+transition	ce	2	, 	output;comma	0	0	0
+transition	ce	2	^_			0	0
+transition	ce	2	^{(...)}	b=	b	0	0
+transition	ce	2	^($...$)	b=	b	0	0
+transition	ce	2	^a	b=	b	0	0
+transition	ce	2	^\x{}{}	b=	b	0	0
+transition	ce	2	^\x{}	b=	b	0	0
+transition	ce	2	^\x	b=	b	0	0
+transition	ce	2	'	b=	b	0	0
+transition	ce	2	_{(...)}	p=	p	0	0
+transition	ce	2	_($...$)	p=	p	0	0
+transition	ce	2	_9	p=	p	0	0
+transition	ce	2	_\x{}{}	p=	p	0	0
+transition	ce	2	_\x{}	p=	p	0	0
+transition	ce	2	_\x	p=	p	0	0
+transition	ce	2	=<>	output=2;bond	3	0	0
+transition	ce	2	#	output=2;bond="#"	3	0	0
+transition	ce	2	{}^	output=1;insert="tinySkip"	1	0	0
+transition	ce	2	{}	output=1	1	0	0
+transition	ce	2	{...}	o=	o	0	0
+transition	ce	2	$...$	o=	o	0	0
+transition	ce	2	\bond{(...)}	output=2;bond	3	0	0
+transition	ce	2	\frac{(...)}	output=1;frac-output	3	0	0
+transition	ce	2	\overset{(...)}	output=2;overset-output	3	0	0
+transition	ce	2	\underset{(...)}	output=2;underset-output	3	0	0
+transition	ce	2	\underbrace{(...)}	output=2;underbrace-output	3	0	0
+transition	ce	2	\color{(...)}{(...)}	output=2;color-output	3	0	0
+transition	ce	2	\color{(...)}	output=2;color0-output		0	0
+transition	ce	2	\ce{(...)}	output=2;ce	3	0	0
+transition	ce	2	\,	output=1;copy	1	0	0
+transition	ce	2	\pu{(...)}	output;write="{";pu;write="}"	3	0	0
+transition	ce	2	\x{}{}	o=;output	3	0	0
+transition	ce	2	\x{}	o=;output	3	0	0
+transition	ce	2	\x	o=;output	3	0	0
+transition	ce	2	\x{}{}	output;o=;output	3	0	0
+transition	ce	2	\x{}	output;o=;output	3	0	0
+transition	ce	2	\x	output;o=;output	3	0	0
+transition	ce	2	others	output=1;copy	3	0	0
+transition	ce	2	else2	output;copy	3	0	0
+transition	ce	3	empty	output		0	0
+transition	ce	3	orbital	o=	o	0	0
+transition	ce	3	->	r=	r	0	0
+transition	ce	3	->	output;r=	r	0	0
+transition	ce	3	+	sb=false;output;operator	0	0	0
+transition	ce	3	-9	output;insert="hyphen"	3	0	0
+transition	ce	3	-	bond="-"		0	0
+transition	ce	3	amount2	a=	a	0	0
+transition	ce	3	letters	o=	o	0	0
+transition	ce	3	space	output;sb=true	1	0	0
+transition	ce	3	1st-level escape	output;insert+p1="1st-level escape"	0	0	0
+transition	ce	3	...	output=1;insert="ellipsis"	1	0	0
+transition	ce	3	. __* 	output;insert="addition compound"	1	0	0
+transition	ce	3	state of aggregation $	output;state of aggregation	1	0	0
+transition	ce	3	{[(	o=;output;parenthesisLevel++	2	0	0
+transition	ce	3	{[(	output;o=;output;parenthesisLevel++	2	0	0
+transition	ce	3	)]}	o=;parenthesisLevel--	o	0	0
+transition	ce	3	, 	output;comma	0	0	0
+transition	ce	3	^_			0	0
+transition	ce	3	^{(...)}	d= kv	D	0	0
+transition	ce	3	^($...$)	d= kv	D	0	0
+transition	ce	3	^a	d= kv	d	0	0
+transition	ce	3	^\x{}{}	d= kv	d	0	0
+transition	ce	3	^\x{}	d= kv	d	0	0
+transition	ce	3	^\x	d= kv	d	0	0
+transition	ce	3	'	d= kv	d	0	0
+transition	ce	3	_{(...)}	q=	q	0	0
+transition	ce	3	_($...$)	q=	q	0	0
+transition	ce	3	_9	q=	q	0	0
+transition	ce	3	_\x{}{}	q=	q	0	0
+transition	ce	3	_\x{}	q=	q	0	0
+transition	ce	3	_\x	q=	q	0	0
+transition	ce	3	=<>	output=2;bond	3	0	0
+transition	ce	3	#	output=2;bond="#"	3	0	0
+transition	ce	3	{}^	output=1;insert="tinySkip"	1	0	0
+transition	ce	3	{}	output=1	1	0	0
+transition	ce	3	{...}	o=	o	0	0
+transition	ce	3	$...$	o=	o	0	0
+transition	ce	3	\bond{(...)}	output=2;bond	3	0	0
+transition	ce	3	\frac{(...)}	output=1;frac-output	3	0	0
+transition	ce	3	\overset{(...)}	output=2;overset-output	3	0	0
+transition	ce	3	\underset{(...)}	output=2;underset-output	3	0	0
+transition	ce	3	\underbrace{(...)}	output=2;underbrace-output	3	0	0
+transition	ce	3	\color{(...)}{(...)}	output=2;color-output	3	0	0
+transition	ce	3	\color{(...)}	output=2;color0-output		0	0
+transition	ce	3	\ce{(...)}	output=2;ce	3	0	0
+transition	ce	3	\,	output=1;copy	1	0	0
+transition	ce	3	\pu{(...)}	output;write="{";pu;write="}"	3	0	0
+transition	ce	3	\x{}{}	o=;output	3	0	0
+transition	ce	3	\x{}	o=;output	3	0	0
+transition	ce	3	\x	o=;output	3	0	0
+transition	ce	3	\x{}{}	output;o=;output	3	0	0
+transition	ce	3	\x{}	output;o=;output	3	0	0
+transition	ce	3	\x	output;o=;output	3	0	0
+transition	ce	3	others	output=1;copy	3	0	0
+transition	ce	3	else2	output;copy	3	0	0
+transition	ce	*	empty	output		0	0
+transition	ce	*	->	output;r=	r	0	0
+transition	ce	*	space	output;sb=true	1	0	0
+transition	ce	*	1st-level escape	output;insert+p1="1st-level escape"	0	0	0
+transition	ce	*	...	output=1;insert="ellipsis"	1	0	0
+transition	ce	*	. __* 	output;insert="addition compound"	1	0	0
+transition	ce	*	state of aggregation $	output;state of aggregation	1	0	0
+transition	ce	*	{[(	output;o=;output;parenthesisLevel++	2	0	0
+transition	ce	*	, 	output;comma	0	0	0
+transition	ce	*	^_			0	0
+transition	ce	*	{}^	output=1;insert="tinySkip"	1	0	0
+transition	ce	*	{}	output=1	1	0	0
+transition	ce	*	\bond{(...)}	output=2;bond	3	0	0
+transition	ce	*	\frac{(...)}	output=1;frac-output	3	0	0
+transition	ce	*	\overset{(...)}	output=2;overset-output	3	0	0
+transition	ce	*	\underset{(...)}	output=2;underset-output	3	0	0
+transition	ce	*	\underbrace{(...)}	output=2;underbrace-output	3	0	0
+transition	ce	*	\color{(...)}{(...)}	output=2;color-output	3	0	0
+transition	ce	*	\color{(...)}	output=2;color0-output		0	0
+transition	ce	*	\ce{(...)}	output=2;ce	3	0	0
+transition	ce	*	\,	output=1;copy	1	0	0
+transition	ce	*	\pu{(...)}	output;write="{";pu;write="}"	3	0	0
+transition	ce	*	\x{}{}	output;o=;output	3	0	0
+transition	ce	*	\x{}	output;o=;output	3	0	0
+transition	ce	*	\x	output;o=;output	3	0	0
+transition	ce	*	others	output=1;copy	3	0	0
+transition	ce	*	else2	output;copy	3	0	0
+transition	ce	r	empty	output		0	0
+transition	ce	r	CMT	rdt=	rt	0	0
+transition	ce	r	->	output;r=	r	0	0
+transition	ce	r	space	output	0	0	0
+transition	ce	r	space	output;sb=true	1	0	0
+transition	ce	r	1st-level escape	output;insert+p1="1st-level escape"	0	0	0
+transition	ce	r	[(...)]	rd=	rd	0	0
+transition	ce	r	...	output=1;insert="ellipsis"	1	0	0
+transition	ce	r	. __* 	output;insert="addition compound"	1	0	0
+transition	ce	r	state of aggregation $	output;state of aggregation	1	0	0
+transition	ce	r	{[(	output;o=;output;parenthesisLevel++	2	0	0
+transition	ce	r	, 	output;comma	0	0	0
+transition	ce	r	^_			0	0
+transition	ce	r	{}^	output=1;insert="tinySkip"	1	0	0
+transition	ce	r	{}	output=1	1	0	0
+transition	ce	r	\bond{(...)}	output=2;bond	3	0	0
+transition	ce	r	\frac{(...)}	output=1;frac-output	3	0	0
+transition	ce	r	\overset{(...)}	output=2;overset-output	3	0	0
+transition	ce	r	\underset{(...)}	output=2;underset-output	3	0	0
+transition	ce	r	\underbrace{(...)}	output=2;underbrace-output	3	0	0
+transition	ce	r	\color{(...)}{(...)}	output=2;color-output	3	0	0
+transition	ce	r	\color{(...)}	output=2;color0-output		0	0
+transition	ce	r	\ce{(...)}	output=2;ce	3	0	0
+transition	ce	r	\,	output=1;copy	1	0	0
+transition	ce	r	\pu{(...)}	output;write="{";pu;write="}"	3	0	0
+transition	ce	r	\x{}{}	output;o=;output	3	0	0
+transition	ce	r	\x{}	output;o=;output	3	0	0
+transition	ce	r	\x	output;o=;output	3	0	0
+transition	ce	r	others	output=1;copy	3	0	0
+transition	ce	r	else2	output	0	1	0
+transition	ce	r	else2	output;copy	3	0	0
+transition	ce	rd	empty	output		0	0
+transition	ce	rd	CMT	rqt=	rdt	0	0
+transition	ce	rd	->	output;r=	r	0	0
+transition	ce	rd	space	output	0	0	0
+transition	ce	rd	space	output;sb=true	1	0	0
+transition	ce	rd	1st-level escape	output;insert+p1="1st-level escape"	0	0	0
+transition	ce	rd	[(...)]	rq=	rdq	0	0
+transition	ce	rd	...	output=1;insert="ellipsis"	1	0	0
+transition	ce	rd	. __* 	output;insert="addition compound"	1	0	0
+transition	ce	rd	state of aggregation $	output;state of aggregation	1	0	0
+transition	ce	rd	{[(	output;o=;output;parenthesisLevel++	2	0	0
+transition	ce	rd	, 	output;comma	0	0	0
+transition	ce	rd	^_			0	0
+transition	ce	rd	{}^	output=1;insert="tinySkip"	1	0	0
+transition	ce	rd	{}	output=1	1	0	0
+transition	ce	rd	\bond{(...)}	output=2;bond	3	0	0
+transition	ce	rd	\frac{(...)}	output=1;frac-output	3	0	0
+transition	ce	rd	\overset{(...)}	output=2;overset-output	3	0	0
+transition	ce	rd	\underset{(...)}	output=2;underset-output	3	0	0
+transition	ce	rd	\underbrace{(...)}	output=2;underbrace-output	3	0	0
+transition	ce	rd	\color{(...)}{(...)}	output=2;color-output	3	0	0
+transition	ce	rd	\color{(...)}	output=2;color0-output		0	0
+transition	ce	rd	\ce{(...)}	output=2;ce	3	0	0
+transition	ce	rd	\,	output=1;copy	1	0	0
+transition	ce	rd	\pu{(...)}	output;write="{";pu;write="}"	3	0	0
+transition	ce	rd	\x{}{}	output;o=;output	3	0	0
+transition	ce	rd	\x{}	output;o=;output	3	0	0
+transition	ce	rd	\x	output;o=;output	3	0	0
+transition	ce	rd	others	output=1;copy	3	0	0
+transition	ce	rd	else2	output	0	1	0
+transition	ce	rd	else2	output;copy	3	0	0
+transition	ce	as	empty	output		0	0
+transition	ce	as	arrowUpDown	sb=false;output;operator	1	0	0
+transition	ce	as	->	output;r=	r	0	0
+transition	ce	as	->	output;r=	r	0	0
+transition	ce	as	pm-operator	sb=false;output;operator="\\pm"	0	0	0
+transition	ce	as	operator	sb=false;output;operator	0	0	0
+transition	ce	as	-	output=2;bond="-"	3	0	0
+transition	ce	as	letters	o=	o	0	0
+transition	ce	as	space	output;sb=true	1	0	0
+transition	ce	as	1st-level escape	output;insert+p1="1st-level escape"	0	0	0
+transition	ce	as	...	output=1;insert="ellipsis"	1	0	0
+transition	ce	as	. __* 	output;insert="addition compound"	1	0	0
+transition	ce	as	state of aggregation $	output;state of aggregation	1	0	0
+transition	ce	as	{[(	o=;output;parenthesisLevel++	2	0	0
+transition	ce	as	{[(	output;o=;output;parenthesisLevel++	2	0	0
+transition	ce	as	)]}	output;o=;parenthesisLevel--	o	0	0
+transition	ce	as	, 	output;comma	0	0	0
+transition	ce	as	^_			0	0
+transition	ce	as	^{(...)}	b=	b	0	0
+transition	ce	as	^($...$)	b=	b	0	0
+transition	ce	as	^a	b=	b	0	0
+transition	ce	as	^\x{}{}	b=	b	0	0
+transition	ce	as	^\x{}	b=	b	0	0
+transition	ce	as	^\x	b=	b	0	0
+transition	ce	as	'	b=	b	0	0
+transition	ce	as	_{(...)}	p=	p	0	0
+transition	ce	as	_($...$)	p=	p	0	0
+transition	ce	as	_9	p=	p	0	0
+transition	ce	as	_\x{}{}	p=	p	0	0
+transition	ce	as	_\x{}	p=	p	0	0
+transition	ce	as	_\x	p=	p	0	0
+transition	ce	as	=<>	output=2;bond	3	0	0
+transition	ce	as	#	output=2;bond="#"	3	0	0
+transition	ce	as	{}^	output=1;insert="tinySkip"	1	0	0
+transition	ce	as	{}	output=1	1	0	0
+transition	ce	as	{...}	o=	o	0	0
+transition	ce	as	$...$	o=	o	0	0
+transition	ce	as	$...$	o=		0	0
+transition	ce	as	\bond{(...)}	output=2;bond	3	0	0
+transition	ce	as	\frac{(...)}	output=1;frac-output	3	0	0
+transition	ce	as	\overset{(...)}	output=2;overset-output	3	0	0
+transition	ce	as	\underset{(...)}	output=2;underset-output	3	0	0
+transition	ce	as	\underbrace{(...)}	output=2;underbrace-output	3	0	0
+transition	ce	as	\color{(...)}{(...)}	output=2;color-output	3	0	0
+transition	ce	as	\color{(...)}	output=2;color0-output		0	0
+transition	ce	as	\ce{(...)}	output=2;ce	3	0	0
+transition	ce	as	\,	output=1;copy	1	0	0
+transition	ce	as	\pu{(...)}	output;write="{";pu;write="}"	3	0	0
+transition	ce	as	\x{}{}	o=;output	3	0	0
+transition	ce	as	\x{}	o=;output	3	0	0
+transition	ce	as	\x	o=;output	3	0	0
+transition	ce	as	\x{}{}	output;o=;output	3	0	0
+transition	ce	as	\x{}	output;o=;output	3	0	0
+transition	ce	as	\x	output;o=;output	3	0	0
+transition	ce	as	others	output=1;copy	3	0	0
+transition	ce	as	else2	output;sb=true	1	1	0
+transition	ce	as	else2	output;copy	3	0	0
+transition	ce	a	empty	output		0	0
+transition	ce	a	->	output;r=	r	0	0
+transition	ce	a	->	output;r=	r	0	0
+transition	ce	a	pm-operator	sb=false;output;operator="\\pm"	0	0	0
+transition	ce	a	operator	sb=false;output;operator	0	0	0
+transition	ce	a	-	output;insert="hyphen"	2	0	0
+transition	ce	a	letters	o=	o	0	0
+transition	ce	a	digits	o=	o	0	0
+transition	ce	a	space		as	0	0
+transition	ce	a	space	output;sb=true	1	0	0
+transition	ce	a	1st-level escape	output;insert+p1="1st-level escape"	0	0	0
+transition	ce	a	...	output=1;insert="ellipsis"	1	0	0
+transition	ce	a	. __* 	output;insert="addition compound"	1	0	0
+transition	ce	a	state of aggregation $	output;state of aggregation	1	0	0
+transition	ce	a	{[(	o=;output;parenthesisLevel++	2	0	0
+transition	ce	a	{[(	output;o=;output;parenthesisLevel++	2	0	0
+transition	ce	a	)]}	output;o=;parenthesisLevel--	o	0	0
+transition	ce	a	, 	output;comma	0	0	0
+transition	ce	a	^_			0	0
+transition	ce	a	=<>	output=2;bond	3	0	0
+transition	ce	a	#	output=2;bond="#"	3	0	0
+transition	ce	a	{}^	output=1;insert="tinySkip"	1	0	0
+transition	ce	a	{}	output=1	1	0	0
+transition	ce	a	{...}	o=	o	0	0
+transition	ce	a	$...$	a=		0	0
+transition	ce	a	\bond{(...)}	output=2;bond	3	0	0
+transition	ce	a	\frac{(...)}	output=1;frac-output	3	0	0
+transition	ce	a	\overset{(...)}	output=2;overset-output	3	0	0
+transition	ce	a	\underset{(...)}	output=2;underset-output	3	0	0
+transition	ce	a	\underbrace{(...)}	output=2;underbrace-output	3	0	0
+transition	ce	a	\color{(...)}{(...)}	output=2;color-output	3	0	0
+transition	ce	a	\color{(...)}	output=2;color0-output		0	0
+transition	ce	a	\ce{(...)}	output=2;ce	3	0	0
+transition	ce	a	\,	output=1;copy	1	0	0
+transition	ce	a	\pu{(...)}	output;write="{";pu;write="}"	3	0	0
+transition	ce	a	\x{}{}	o=;output	3	0	0
+transition	ce	a	\x{}	o=;output	3	0	0
+transition	ce	a	\x	o=;output	3	0	0
+transition	ce	a	\x{}{}	output;o=;output	3	0	0
+transition	ce	a	\x{}	output;o=;output	3	0	0
+transition	ce	a	\x	output;o=;output	3	0	0
+transition	ce	a	others	output=1;copy	3	0	0
+transition	ce	a	else2	a to o	o	1	0
+transition	ce	a	else2	output;copy	3	0	0
+transition	ce	o	empty	output		0	0
+transition	ce	o	->	output;r=	r	0	0
+transition	ce	o	+	d= kv	d	0	0
+transition	ce	o	-$	charge or bond;output	qd	0	0
+transition	ce	o	-9	output;insert="hyphen"	3	0	0
+transition	ce	o	- orbital overlap	output;insert="hyphen"	2	0	0
+transition	ce	o	-	- after o/d=false	2	0	0
+transition	ce	o	letters	o=	o	0	0
+transition	ce	o	digits	q=	q	0	0
+transition	ce	o	space	output;sb=true	1	0	0
+transition	ce	o	1st-level escape	output;insert+p1="1st-level escape"	0	0	0
+transition	ce	o	...	output;bond="..."	3	0	0
+transition	ce	o	...	output=1;insert="ellipsis"	1	0	0
+transition	ce	o	. __* 	output;insert="addition compound"	1	0	0
+transition	ce	o	state of aggregation $	output;state of aggregation	1	0	0
+transition	ce	o	{[(	o=;output;parenthesisLevel++	2	0	0
+transition	ce	o	{[(	output;o=;output;parenthesisLevel++	2	0	0
+transition	ce	o	)]}	o=;parenthesisLevel--	o	0	0
+transition	ce	o	, 	output;comma	0	0	0
+transition	ce	o	^_			0	0
+transition	ce	o	^{(...)}	d= kv	D	0	0
+transition	ce	o	^($...$)	d= kv	D	0	0
+transition	ce	o	^a	d= kv	d	0	0
+transition	ce	o	^\x{}{}	d= kv	d	0	0
+transition	ce	o	^\x{}	d= kv	d	0	0
+transition	ce	o	^\x	d= kv	d	0	0
+transition	ce	o	'	d= kv	d	0	0
+transition	ce	o	_{(...)}	q=	q	0	0
+transition	ce	o	_($...$)	q=	q	0	0
+transition	ce	o	_9	q=	q	0	0
+transition	ce	o	_\x{}{}	q=	q	0	0
+transition	ce	o	_\x{}	q=	q	0	0
+transition	ce	o	_\x	q=	q	0	0
+transition	ce	o	=<>	output=2;bond	3	0	0
+transition	ce	o	#	output=2;bond="#"	3	0	0
+transition	ce	o	{}^	output=1;insert="tinySkip"	1	0	0
+transition	ce	o	{}	output=1	1	0	0
+transition	ce	o	{...}	output;o=	o	0	0
+transition	ce	o	$...$	o=	o	0	0
+transition	ce	o	$...$	o=		0	0
+transition	ce	o	\bond{(...)}	output=2;bond	3	0	0
+transition	ce	o	\frac{(...)}	output=1;frac-output	3	0	0
+transition	ce	o	\overset{(...)}	output=2;overset-output	3	0	0
+transition	ce	o	\underset{(...)}	output=2;underset-output	3	0	0
+transition	ce	o	\underbrace{(...)}	output=2;underbrace-output	3	0	0
+transition	ce	o	\color{(...)}{(...)}	output=2;color-output	3	0	0
+transition	ce	o	\color{(...)}	output=2;color0-output		0	0
+transition	ce	o	\ce{(...)}	output=2;ce	3	0	0
+transition	ce	o	\,	output=1;copy	1	0	0
+transition	ce	o	\pu{(...)}	output;write="{";pu;write="}"	3	0	0
+transition	ce	o	\x{}{}	o=;output	3	0	0
+transition	ce	o	\x{}	o=;output	3	0	0
+transition	ce	o	\x	o=;output	3	0	0
+transition	ce	o	\x{}{}	output;o=;output	3	0	0
+transition	ce	o	\x{}	output;o=;output	3	0	0
+transition	ce	o	\x	output;o=;output	3	0	0
+transition	ce	o	others	output=1;copy	3	0	0
+transition	ce	o	else2	output;copy	3	0	0
+transition	ce	d	empty	output		0	0
+transition	ce	d	->	output;r=	r	0	0
+transition	ce	d	+	d=	d	0	0
+transition	ce	d	-$	d=	d	0	0
+transition	ce	d	- orbital overlap	output;insert="hyphen"	2	0	0
+transition	ce	d	-	- after o/d=true	2	0	0
+transition	ce	d	letters	o after d	o	0	0
+transition	ce	d	digits	q=	dq	0	0
+transition	ce	d	space	output;sb=true	1	0	0
+transition	ce	d	1st-level escape	output;insert+p1="1st-level escape"	0	0	0
+transition	ce	d	...	output;bond="..."	3	0	0
+transition	ce	d	...	output=1;insert="ellipsis"	1	0	0
+transition	ce	d	. __* 	output;insert="addition compound"	1	0	0
+transition	ce	d	state of aggregation $	output;state of aggregation	1	0	0
+transition	ce	d	{[(	output;o=;output;parenthesisLevel++	2	0	0
+transition	ce	d	)]}	output;o=;parenthesisLevel--	o	0	0
+transition	ce	d	, 	output;comma	0	0	0
+transition	ce	d	^_			0	0
+transition	ce	d	^{(...)}	output;d=	D	0	0
+transition	ce	d	^($...$)	output;d=	D	0	0
+transition	ce	d	^a	d=		0	0
+transition	ce	d	^\x{}{}	d=		0	0
+transition	ce	d	^\x{}	d=		0	0
+transition	ce	d	^\x	d=		0	0
+transition	ce	d	'	d=		0	0
+transition	ce	d	_{(state of aggregation)}$	output;q=	q	0	0
+transition	ce	d	_{(...)}	q=	dq	0	0
+transition	ce	d	_($...$)	q=	dq	0	0
+transition	ce	d	_9	q=	dq	0	0
+transition	ce	d	_\x{}{}	q=	dq	0	0
+transition	ce	d	_\x{}	q=	dq	0	0
+transition	ce	d	_\x	q=	dq	0	0
+transition	ce	d	=<>	output=2;bond	3	0	0
+transition	ce	d	{}^	output=1;insert="tinySkip"	1	0	0
+transition	ce	d	{}	output=1	1	0	0
+transition	ce	d	{...}	output;o=	o	0	0
+transition	ce	d	$...$	output;o=	o	0	0
+transition	ce	d	\bond{(...)}	output=2;bond	3	0	0
+transition	ce	d	\frac{(...)}	output=1;frac-output	3	0	0
+transition	ce	d	\overset{(...)}	output=2;overset-output	3	0	0
+transition	ce	d	\underset{(...)}	output=2;underset-output	3	0	0
+transition	ce	d	\underbrace{(...)}	output=2;underbrace-output	3	0	0
+transition	ce	d	\color{(...)}{(...)}	output=2;color-output	3	0	0
+transition	ce	d	\color{(...)}	output=2;color0-output		0	0
+transition	ce	d	\ce{(...)}	output=2;ce	3	0	0
+transition	ce	d	\,	output=1;copy	1	0	0
+transition	ce	d	\pu{(...)}	output;write="{";pu;write="}"	3	0	0
+transition	ce	d	\x{}{}	output;o=;output	3	0	0
+transition	ce	d	\x{}	output;o=;output	3	0	0
+transition	ce	d	\x	output;o=;output	3	0	0
+transition	ce	d	others	output=1;copy	3	0	0
+transition	ce	d	else2	output;copy	3	0	0
+transition	ce	D	empty	output		0	0
+transition	ce	D	->	output;r=	r	0	0
+transition	ce	D	+	d=	d	0	0
+transition	ce	D	-$	output;bond="-"	3	0	0
+transition	ce	D	-	output;bond="-"	3	0	0
+transition	ce	D	letters	o after d	o	0	0
+transition	ce	D	digits	q=	dq	0	0
+transition	ce	D	space	output;sb=true	1	0	0
+transition	ce	D	1st-level escape	output;insert+p1="1st-level escape"	0	0	0
+transition	ce	D	...	output;bond="..."	3	0	0
+transition	ce	D	...	output=1;insert="ellipsis"	1	0	0
+transition	ce	D	. __* 	output;insert="addition compound"	1	0	0
+transition	ce	D	state of aggregation $	output;state of aggregation	1	0	0
+transition	ce	D	{[(	output;o=;output;parenthesisLevel++	2	0	0
+transition	ce	D	)]}	output;o=;parenthesisLevel--	o	0	0
+transition	ce	D	, 	output;comma	0	0	0
+transition	ce	D	^_			0	0
+transition	ce	D	^{(...)}	output;d=	D	0	0
+transition	ce	D	^($...$)	output;d=	D	0	0
+transition	ce	D	^a	d=		0	0
+transition	ce	D	^\x{}{}	d=		0	0
+transition	ce	D	^\x{}	d=		0	0
+transition	ce	D	^\x	d=		0	0
+transition	ce	D	'	d=		0	0
+transition	ce	D	_{(state of aggregation)}$	output;q=	q	0	0
+transition	ce	D	_{(...)}	q=	dq	0	0
+transition	ce	D	_($...$)	q=	dq	0	0
+transition	ce	D	_9	q=	dq	0	0
+transition	ce	D	_\x{}{}	q=	dq	0	0
+transition	ce	D	_\x{}	q=	dq	0	0
+transition	ce	D	_\x	q=	dq	0	0
+transition	ce	D	=<>	output=2;bond	3	0	0
+transition	ce	D	{}^	output=1;insert="tinySkip"	1	0	0
+transition	ce	D	{}	output=1	1	0	0
+transition	ce	D	{...}	output;o=	o	0	0
+transition	ce	D	$...$	output;o=	o	0	0
+transition	ce	D	\bond{(...)}	output=2;bond	3	0	0
+transition	ce	D	\frac{(...)}	output=1;frac-output	3	0	0
+transition	ce	D	\overset{(...)}	output=2;overset-output	3	0	0
+transition	ce	D	\underset{(...)}	output=2;underset-output	3	0	0
+transition	ce	D	\underbrace{(...)}	output=2;underbrace-output	3	0	0
+transition	ce	D	\color{(...)}{(...)}	output=2;color-output	3	0	0
+transition	ce	D	\color{(...)}	output=2;color0-output		0	0
+transition	ce	D	\ce{(...)}	output=2;ce	3	0	0
+transition	ce	D	\,	output=1;copy	1	0	0
+transition	ce	D	\pu{(...)}	output;write="{";pu;write="}"	3	0	0
+transition	ce	D	\x{}{}	output;o=;output	3	0	0
+transition	ce	D	\x{}	output;o=;output	3	0	0
+transition	ce	D	\x	output;o=;output	3	0	0
+transition	ce	D	others	output=1;copy	3	0	0
+transition	ce	D	else2	output;copy	3	0	0
+transition	ce	q	empty	output		0	0
+transition	ce	q	->	output;r=	r	0	0
+transition	ce	q	+	d=	qd	0	0
+transition	ce	q	-$	charge or bond;output	qd	0	0
+transition	ce	q	-$	d=	qd	0	0
+transition	ce	q	-	- after o/d=false	2	0	0
+transition	ce	q	letters	output;o=	o	0	0
+transition	ce	q	digits	output;o=	o	0	0
+transition	ce	q	space	output;sb=true	1	0	0
+transition	ce	q	1st-level escape	output;insert+p1="1st-level escape"	0	0	0
+transition	ce	q	...	output=1;insert="ellipsis"	1	0	0
+transition	ce	q	. __* 	output;insert="addition compound"	1	0	0
+transition	ce	q	state of aggregation $	output;state of aggregation	1	0	0
+transition	ce	q	{[(	output;o=;output;parenthesisLevel++	2	0	0
+transition	ce	q	)]}	output;o=;parenthesisLevel--	o	0	0
+transition	ce	q	, 	output;comma	0	0	0
+transition	ce	q	^_			0	0
+transition	ce	q	^{(...)}	d=	qD	0	0
+transition	ce	q	^($...$)	d=	qD	0	0
+transition	ce	q	^a	d=	qd	0	0
+transition	ce	q	^\x{}{}	d=	qd	0	0
+transition	ce	q	^\x{}	d=	qd	0	0
+transition	ce	q	^\x	d=	qd	0	0
+transition	ce	q	'	d=	qd	0	0
+transition	ce	q	_{(state of aggregation)}$	output;q=	q	0	0
+transition	ce	q	_{(...)}	output;q=	q	0	0
+transition	ce	q	_($...$)	output;q=	q	0	0
+transition	ce	q	_9	output;q=	q	0	0
+transition	ce	q	_\x{}{}	output;q=	q	0	0
+transition	ce	q	_\x{}	output;q=	q	0	0
+transition	ce	q	_\x	output;q=	q	0	0
+transition	ce	q	=<>	output=2;bond	3	0	0
+transition	ce	q	{}^	output=1;insert="tinySkip"	1	0	0
+transition	ce	q	{}	output=1	1	0	0
+transition	ce	q	{...}	output;o=	o	0	0
+transition	ce	q	$...$	output;o=	o	0	0
+transition	ce	q	\bond{(...)}	output=2;bond	3	0	0
+transition	ce	q	\frac{(...)}	output=1;frac-output	3	0	0
+transition	ce	q	\overset{(...)}	output=2;overset-output	3	0	0
+transition	ce	q	\underset{(...)}	output=2;underset-output	3	0	0
+transition	ce	q	\underbrace{(...)}	output=2;underbrace-output	3	0	0
+transition	ce	q	\color{(...)}{(...)}	output=2;color-output	3	0	0
+transition	ce	q	\color{(...)}	output=2;color0-output		0	0
+transition	ce	q	\ce{(...)}	output=2;ce	3	0	0
+transition	ce	q	\,	output=1;copy	1	0	0
+transition	ce	q	\pu{(...)}	output;write="{";pu;write="}"	3	0	0
+transition	ce	q	\x{}{}	output;o=;output	3	0	0
+transition	ce	q	\x{}	output;o=;output	3	0	0
+transition	ce	q	\x	output;o=;output	3	0	0
+transition	ce	q	others	output=1;copy	3	0	0
+transition	ce	q	else2	output;copy	3	0	0
+transition	ce	qd	empty	output		0	0
+transition	ce	qd	->	output;r=	r	0	0
+transition	ce	qd	+	d=	qd	0	0
+transition	ce	qd	-$	d=	qd	0	0
+transition	ce	qd	-	- after o/d=true	2	0	0
+transition	ce	qd	letters	o after d	o	0	0
+transition	ce	qd	space	output;sb=true	1	0	0
+transition	ce	qd	1st-level escape	output;insert+p1="1st-level escape"	0	0	0
+transition	ce	qd	...	output;bond="..."	3	0	0
+transition	ce	qd	...	output=1;insert="ellipsis"	1	0	0
+transition	ce	qd	. __* 	output;insert="addition compound"	1	0	0
+transition	ce	qd	state of aggregation $	output;state of aggregation	1	0	0
+transition	ce	qd	{[(	output;o=;output;parenthesisLevel++	2	0	0
+transition	ce	qd	)]}	output;o=;parenthesisLevel--	o	0	0
+transition	ce	qd	, 	output;comma	0	0	0
+transition	ce	qd	^_			0	0
+transition	ce	qd	^{(...)}	output;d=	D	0	0
+transition	ce	qd	^($...$)	output;d=	D	0	0
+transition	ce	qd	^a	d=		0	0
+transition	ce	qd	^\x{}{}	d=		0	0
+transition	ce	qd	^\x{}	d=		0	0
+transition	ce	qd	^\x	d=		0	0
+transition	ce	qd	'	d=		0	0
+transition	ce	qd	_{(state of aggregation)}$	output;q=	q	0	0
+transition	ce	qd	_{(...)}	output;q=	q	0	0
+transition	ce	qd	_($...$)	output;q=	q	0	0
+transition	ce	qd	_9	output;q=	q	0	0
+transition	ce	qd	_\x{}{}	output;q=	q	0	0
+transition	ce	qd	_\x{}	output;q=	q	0	0
+transition	ce	qd	_\x	output;q=	q	0	0
+transition	ce	qd	=<>	output=2;bond	3	0	0
+transition	ce	qd	{}^	output=1;insert="tinySkip"	1	0	0
+transition	ce	qd	{}	output=1	1	0	0
+transition	ce	qd	{...}	output;o=	o	0	0
+transition	ce	qd	$...$	output;o=	o	0	0
+transition	ce	qd	\bond{(...)}	output=2;bond	3	0	0
+transition	ce	qd	\frac{(...)}	output=1;frac-output	3	0	0
+transition	ce	qd	\overset{(...)}	output=2;overset-output	3	0	0
+transition	ce	qd	\underset{(...)}	output=2;underset-output	3	0	0
+transition	ce	qd	\underbrace{(...)}	output=2;underbrace-output	3	0	0
+transition	ce	qd	\color{(...)}{(...)}	output=2;color-output	3	0	0
+transition	ce	qd	\color{(...)}	output=2;color0-output		0	0
+transition	ce	qd	\ce{(...)}	output=2;ce	3	0	0
+transition	ce	qd	\,	output=1;copy	1	0	0
+transition	ce	qd	\pu{(...)}	output;write="{";pu;write="}"	3	0	0
+transition	ce	qd	\x{}{}	output;o=;output	3	0	0
+transition	ce	qd	\x{}	output;o=;output	3	0	0
+transition	ce	qd	\x	output;o=;output	3	0	0
+transition	ce	qd	others	output=1;copy	3	0	0
+transition	ce	qd	else2	output;copy	3	0	0
+transition	ce	qD	empty	output		0	0
+transition	ce	qD	->	output;r=	r	0	0
+transition	ce	qD	+	d=	qd	0	0
+transition	ce	qD	-$	output;bond="-"	3	0	0
+transition	ce	qD	-	output;bond="-"	3	0	0
+transition	ce	qD	letters	o after d	o	0	0
+transition	ce	qD	space	output;sb=true	1	0	0
+transition	ce	qD	1st-level escape	output;insert+p1="1st-level escape"	0	0	0
+transition	ce	qD	...	output;bond="..."	3	0	0
+transition	ce	qD	...	output=1;insert="ellipsis"	1	0	0
+transition	ce	qD	. __* 	output;insert="addition compound"	1	0	0
+transition	ce	qD	state of aggregation $	output;state of aggregation	1	0	0
+transition	ce	qD	{[(	output;o=;output;parenthesisLevel++	2	0	0
+transition	ce	qD	)]}	output;o=;parenthesisLevel--	o	0	0
+transition	ce	qD	, 	output;comma	0	0	0
+transition	ce	qD	^_			0	0
+transition	ce	qD	^{(...)}	output;d=	D	0	0
+transition	ce	qD	^($...$)	output;d=	D	0	0
+transition	ce	qD	^a	d=		0	0
+transition	ce	qD	^\x{}{}	d=		0	0
+transition	ce	qD	^\x{}	d=		0	0
+transition	ce	qD	^\x	d=		0	0
+transition	ce	qD	'	d=		0	0
+transition	ce	qD	_{(state of aggregation)}$	output;q=	q	0	0
+transition	ce	qD	_{(...)}	output;q=	q	0	0
+transition	ce	qD	_($...$)	output;q=	q	0	0
+transition	ce	qD	_9	output;q=	q	0	0
+transition	ce	qD	_\x{}{}	output;q=	q	0	0
+transition	ce	qD	_\x{}	output;q=	q	0	0
+transition	ce	qD	_\x	output;q=	q	0	0
+transition	ce	qD	=<>	output=2;bond	3	0	0
+transition	ce	qD	{}^	output=1;insert="tinySkip"	1	0	0
+transition	ce	qD	{}	output=1	1	0	0
+transition	ce	qD	{...}	output;o=	o	0	0
+transition	ce	qD	$...$	output;o=	o	0	0
+transition	ce	qD	\bond{(...)}	output=2;bond	3	0	0
+transition	ce	qD	\frac{(...)}	output=1;frac-output	3	0	0
+transition	ce	qD	\overset{(...)}	output=2;overset-output	3	0	0
+transition	ce	qD	\underset{(...)}	output=2;underset-output	3	0	0
+transition	ce	qD	\underbrace{(...)}	output=2;underbrace-output	3	0	0
+transition	ce	qD	\color{(...)}{(...)}	output=2;color-output	3	0	0
+transition	ce	qD	\color{(...)}	output=2;color0-output		0	0
+transition	ce	qD	\ce{(...)}	output=2;ce	3	0	0
+transition	ce	qD	\,	output=1;copy	1	0	0
+transition	ce	qD	\pu{(...)}	output;write="{";pu;write="}"	3	0	0
+transition	ce	qD	\x{}{}	output;o=;output	3	0	0
+transition	ce	qD	\x{}	output;o=;output	3	0	0
+transition	ce	qD	\x	output;o=;output	3	0	0
+transition	ce	qD	others	output=1;copy	3	0	0
+transition	ce	qD	else2	output;copy	3	0	0
+transition	ce	dq	empty	output		0	0
+transition	ce	dq	->	output;r=	r	0	0
+transition	ce	dq	+	output;d=	d	0	0
+transition	ce	dq	-$	output;bond="-"	3	0	0
+transition	ce	dq	-	- after o/d=true	2	0	0
+transition	ce	dq	letters	output;o=	o	0	0
+transition	ce	dq	space	output;sb=true	1	0	0
+transition	ce	dq	1st-level escape	output;insert+p1="1st-level escape"	0	0	0
+transition	ce	dq	...	output;bond="..."	3	0	0
+transition	ce	dq	...	output=1;insert="ellipsis"	1	0	0
+transition	ce	dq	. __* 	output;insert="addition compound"	1	0	0
+transition	ce	dq	state of aggregation $	output;state of aggregation	1	0	0
+transition	ce	dq	{[(	output;o=;output;parenthesisLevel++	2	0	0
+transition	ce	dq	)]}	output;o=;parenthesisLevel--	o	0	0
+transition	ce	dq	, 	output;comma	0	0	0
+transition	ce	dq	^_			0	0
+transition	ce	dq	^{(...)}	output;d=	D	0	0
+transition	ce	dq	^($...$)	output;d=	D	0	0
+transition	ce	dq	^a	output;d=	d	0	0
+transition	ce	dq	^\x{}{}	output;d=	d	0	0
+transition	ce	dq	^\x{}	output;d=	d	0	0
+transition	ce	dq	^\x	output;d=	d	0	0
+transition	ce	dq	'	output;d=	d	0	0
+transition	ce	dq	_{(state of aggregation)}$	output;q=	q	0	0
+transition	ce	dq	_{(...)}	output;q=	q	0	0
+transition	ce	dq	_($...$)	output;q=	q	0	0
+transition	ce	dq	_9	output;q=	q	0	0
+transition	ce	dq	_\x{}{}	output;q=	q	0	0
+transition	ce	dq	_\x{}	output;q=	q	0	0
+transition	ce	dq	_\x	output;q=	q	0	0
+transition	ce	dq	=<>	output=2;bond	3	0	0
+transition	ce	dq	{}^	output=1;insert="tinySkip"	1	0	0
+transition	ce	dq	{}	output=1	1	0	0
+transition	ce	dq	{...}	output;o=	o	0	0
+transition	ce	dq	$...$	output;o=	o	0	0
+transition	ce	dq	\bond{(...)}	output=2;bond	3	0	0
+transition	ce	dq	\frac{(...)}	output=1;frac-output	3	0	0
+transition	ce	dq	\overset{(...)}	output=2;overset-output	3	0	0
+transition	ce	dq	\underset{(...)}	output=2;underset-output	3	0	0
+transition	ce	dq	\underbrace{(...)}	output=2;underbrace-output	3	0	0
+transition	ce	dq	\color{(...)}{(...)}	output=2;color-output	3	0	0
+transition	ce	dq	\color{(...)}	output=2;color0-output		0	0
+transition	ce	dq	\ce{(...)}	output=2;ce	3	0	0
+transition	ce	dq	\,	output=1;copy	1	0	0
+transition	ce	dq	\pu{(...)}	output;write="{";pu;write="}"	3	0	0
+transition	ce	dq	\x{}{}	output;o=;output	3	0	0
+transition	ce	dq	\x{}	output;o=;output	3	0	0
+transition	ce	dq	\x	output;o=;output	3	0	0
+transition	ce	dq	others	output=1;copy	3	0	0
+transition	ce	dq	else2	output;copy	3	0	0
+transition	ce	b	empty	output		0	0
+transition	ce	b	->	output;r=	r	0	0
+transition	ce	b	-	b=		0	0
+transition	ce	b	letters	o=	o	0	0
+transition	ce	b	space A			0	0
+transition	ce	b	space	output;sb=true	1	0	0
+transition	ce	b	1st-level escape	output;insert+p1="1st-level escape"	0	0	0
+transition	ce	b	...	output=1;insert="ellipsis"	1	0	0
+transition	ce	b	. __* 	output;insert="addition compound"	1	0	0
+transition	ce	b	state of aggregation $	output;state of aggregation	1	0	0
+transition	ce	b	{[(	output;o=;output;parenthesisLevel++	2	0	0
+transition	ce	b	)]}	o=;parenthesisLevel--	o	0	0
+transition	ce	b	, 	output;comma	0	0	0
+transition	ce	b	^_			0	0
+transition	ce	b	_{(...)}	p=	bp	0	0
+transition	ce	b	_($...$)	p=	bp	0	0
+transition	ce	b	_9	p=	bp	0	0
+transition	ce	b	_\x{}{}	p=	bp	0	0
+transition	ce	b	_\x{}	p=	bp	0	0
+transition	ce	b	_\x	p=	bp	0	0
+transition	ce	b	{}^	output=1;insert="tinySkip"	1	0	0
+transition	ce	b	{}	output=1	1	0	0
+transition	ce	b	{...}	o=	o	0	0
+transition	ce	b	$...$	o=	o	0	0
+transition	ce	b	\bond{(...)}	output=2;bond	3	0	0
+transition	ce	b	\frac{(...)}	output=1;frac-output	3	0	0
+transition	ce	b	\overset{(...)}	output=2;overset-output	3	0	0
+transition	ce	b	\underset{(...)}	output=2;underset-output	3	0	0
+transition	ce	b	\underbrace{(...)}	output=2;underbrace-output	3	0	0
+transition	ce	b	\color{(...)}{(...)}	output=2;color-output	3	0	0
+transition	ce	b	\color{(...)}	output=2;color0-output		0	0
+transition	ce	b	\ce{(...)}	output=2;ce	3	0	0
+transition	ce	b	\,	output=1;copy	1	0	0
+transition	ce	b	\pu{(...)}	output;write="{";pu;write="}"	3	0	0
+transition	ce	b	\x{}{}	o=;output	3	0	0
+transition	ce	b	\x{}	o=;output	3	0	0
+transition	ce	b	\x	o=;output	3	0	0
+transition	ce	b	\x{}{}	output;o=;output	3	0	0
+transition	ce	b	\x{}	output;o=;output	3	0	0
+transition	ce	b	\x	output;o=;output	3	0	0
+transition	ce	b	others	output=1;copy	3	0	0
+transition	ce	b	else2	output;copy	3	0	0
+transition	ce	p	empty	output		0	0
+transition	ce	p	->	output;r=	r	0	0
+transition	ce	p	-	output;bond="-"	3	0	0
+transition	ce	p	letters	o=	o	0	0
+transition	ce	p	space A			0	0
+transition	ce	p	space	output;sb=true	1	0	0
+transition	ce	p	1st-level escape	output;insert+p1="1st-level escape"	0	0	0
+transition	ce	p	...	output=1;insert="ellipsis"	1	0	0
+transition	ce	p	. __* 	output;insert="addition compound"	1	0	0
+transition	ce	p	state of aggregation $	output;state of aggregation	1	0	0
+transition	ce	p	{[(	output;o=;output;parenthesisLevel++	2	0	0
+transition	ce	p	)]}	o=;parenthesisLevel--	o	0	0
+transition	ce	p	, 	output;comma	0	0	0
+transition	ce	p	^_			0	0
+transition	ce	p	^{(...)}	b=	bp	0	0
+transition	ce	p	^($...$)	b=	bp	0	0
+transition	ce	p	^a	b=	bp	0	0
+transition	ce	p	^\x{}{}	b=	bp	0	0
+transition	ce	p	^\x{}	b=	bp	0	0
+transition	ce	p	^\x	b=	bp	0	0
+transition	ce	p	'	b=	bp	0	0
+transition	ce	p	{}^	output=1;insert="tinySkip"	1	0	0
+transition	ce	p	{}	output=1	1	0	0
+transition	ce	p	{...}	o=	o	0	0
+transition	ce	p	$...$	o=	o	0	0
+transition	ce	p	\bond{(...)}	output=2;bond	3	0	0
+transition	ce	p	\frac{(...)}	output=1;frac-output	3	0	0
+transition	ce	p	\overset{(...)}	output=2;overset-output	3	0	0
+transition	ce	p	\underset{(...)}	output=2;underset-output	3	0	0
+transition	ce	p	\underbrace{(...)}	output=2;underbrace-output	3	0	0
+transition	ce	p	\color{(...)}{(...)}	output=2;color-output	3	0	0
+transition	ce	p	\color{(...)}	output=2;color0-output		0	0
+transition	ce	p	\ce{(...)}	output=2;ce	3	0	0
+transition	ce	p	\,	output=1;copy	1	0	0
+transition	ce	p	\pu{(...)}	output;write="{";pu;write="}"	3	0	0
+transition	ce	p	\x{}{}	o=;output	3	0	0
+transition	ce	p	\x{}	o=;output	3	0	0
+transition	ce	p	\x	o=;output	3	0	0
+transition	ce	p	\x{}{}	output;o=;output	3	0	0
+transition	ce	p	\x{}	output;o=;output	3	0	0
+transition	ce	p	\x	output;o=;output	3	0	0
+transition	ce	p	others	output=1;copy	3	0	0
+transition	ce	p	else2	output;copy	3	0	0
+transition	ce	bp	empty	output		0	0
+transition	ce	bp	->	output;r=	r	0	0
+transition	ce	bp	letters	o=	o	0	0
+transition	ce	bp	space A			0	0
+transition	ce	bp	space	output;sb=true	1	0	0
+transition	ce	bp	1st-level escape	output;insert+p1="1st-level escape"	0	0	0
+transition	ce	bp	...	output=1;insert="ellipsis"	1	0	0
+transition	ce	bp	. __* 	output;insert="addition compound"	1	0	0
+transition	ce	bp	state of aggregation $	output;state of aggregation	1	0	0
+transition	ce	bp	{[(	output;o=;output;parenthesisLevel++	2	0	0
+transition	ce	bp	)]}	o=;parenthesisLevel--	o	0	0
+transition	ce	bp	, 	output;comma	0	0	0
+transition	ce	bp	^_			0	0
+transition	ce	bp	{}^	output=1;insert="tinySkip"	1	0	0
+transition	ce	bp	{}	output=1	1	0	0
+transition	ce	bp	{...}	o=	o	0	0
+transition	ce	bp	$...$	o=	o	0	0
+transition	ce	bp	\bond{(...)}	output=2;bond	3	0	0
+transition	ce	bp	\frac{(...)}	output=1;frac-output	3	0	0
+transition	ce	bp	\overset{(...)}	output=2;overset-output	3	0	0
+transition	ce	bp	\underset{(...)}	output=2;underset-output	3	0	0
+transition	ce	bp	\underbrace{(...)}	output=2;underbrace-output	3	0	0
+transition	ce	bp	\color{(...)}{(...)}	output=2;color-output	3	0	0
+transition	ce	bp	\color{(...)}	output=2;color0-output		0	0
+transition	ce	bp	\ce{(...)}	output=2;ce	3	0	0
+transition	ce	bp	\,	output=1;copy	1	0	0
+transition	ce	bp	\pu{(...)}	output;write="{";pu;write="}"	3	0	0
+transition	ce	bp	\x{}{}	o=;output	3	0	0
+transition	ce	bp	\x{}	o=;output	3	0	0
+transition	ce	bp	\x	o=;output	3	0	0
+transition	ce	bp	\x{}{}	output;o=;output	3	0	0
+transition	ce	bp	\x{}	output;o=;output	3	0	0
+transition	ce	bp	\x	output;o=;output	3	0	0
+transition	ce	bp	others	output=1;copy	3	0	0
+transition	ce	bp	else2	output;copy	3	0	0
+transition	ce	rt	empty	output		0	0
+transition	ce	rt	->	output;r=	r	0	0
+transition	ce	rt	space	output	0	0	0
+transition	ce	rt	space	output;sb=true	1	0	0
+transition	ce	rt	1st-level escape	output;insert+p1="1st-level escape"	0	0	0
+transition	ce	rt	[(...)]	rd=	rd	0	0
+transition	ce	rt	...	output=1;insert="ellipsis"	1	0	0
+transition	ce	rt	. __* 	output;insert="addition compound"	1	0	0
+transition	ce	rt	state of aggregation $	output;state of aggregation	1	0	0
+transition	ce	rt	{[(	output;o=;output;parenthesisLevel++	2	0	0
+transition	ce	rt	, 	output;comma	0	0	0
+transition	ce	rt	^_			0	0
+transition	ce	rt	{}^	output=1;insert="tinySkip"	1	0	0
+transition	ce	rt	{}	output=1	1	0	0
+transition	ce	rt	\bond{(...)}	output=2;bond	3	0	0
+transition	ce	rt	\frac{(...)}	output=1;frac-output	3	0	0
+transition	ce	rt	\overset{(...)}	output=2;overset-output	3	0	0
+transition	ce	rt	\underset{(...)}	output=2;underset-output	3	0	0
+transition	ce	rt	\underbrace{(...)}	output=2;underbrace-output	3	0	0
+transition	ce	rt	\color{(...)}{(...)}	output=2;color-output	3	0	0
+transition	ce	rt	\color{(...)}	output=2;color0-output		0	0
+transition	ce	rt	\ce{(...)}	output=2;ce	3	0	0
+transition	ce	rt	\,	output=1;copy	1	0	0
+transition	ce	rt	\pu{(...)}	output;write="{";pu;write="}"	3	0	0
+transition	ce	rt	\x{}{}	output;o=;output	3	0	0
+transition	ce	rt	\x{}	output;o=;output	3	0	0
+transition	ce	rt	\x	output;o=;output	3	0	0
+transition	ce	rt	others	output=1;copy	3	0	0
+transition	ce	rt	else2	output	0	1	0
+transition	ce	rt	else2	output;copy	3	0	0
+transition	ce	rdt	empty	output		0	0
+transition	ce	rdt	->	output;r=	r	0	0
+transition	ce	rdt	space	output	0	0	0
+transition	ce	rdt	space	output;sb=true	1	0	0
+transition	ce	rdt	1st-level escape	output;insert+p1="1st-level escape"	0	0	0
+transition	ce	rdt	[(...)]	rq=	rdq	0	0
+transition	ce	rdt	...	output=1;insert="ellipsis"	1	0	0
+transition	ce	rdt	. __* 	output;insert="addition compound"	1	0	0
+transition	ce	rdt	state of aggregation $	output;state of aggregation	1	0	0
+transition	ce	rdt	{[(	output;o=;output;parenthesisLevel++	2	0	0
+transition	ce	rdt	, 	output;comma	0	0	0
+transition	ce	rdt	^_			0	0
+transition	ce	rdt	{}^	output=1;insert="tinySkip"	1	0	0
+transition	ce	rdt	{}	output=1	1	0	0
+transition	ce	rdt	\bond{(...)}	output=2;bond	3	0	0
+transition	ce	rdt	\frac{(...)}	output=1;frac-output	3	0	0
+transition	ce	rdt	\overset{(...)}	output=2;overset-output	3	0	0
+transition	ce	rdt	\underset{(...)}	output=2;underset-output	3	0	0
+transition	ce	rdt	\underbrace{(...)}	output=2;underbrace-output	3	0	0
+transition	ce	rdt	\color{(...)}{(...)}	output=2;color-output	3	0	0
+transition	ce	rdt	\color{(...)}	output=2;color0-output		0	0
+transition	ce	rdt	\ce{(...)}	output=2;ce	3	0	0
+transition	ce	rdt	\,	output=1;copy	1	0	0
+transition	ce	rdt	\pu{(...)}	output;write="{";pu;write="}"	3	0	0
+transition	ce	rdt	\x{}{}	output;o=;output	3	0	0
+transition	ce	rdt	\x{}	output;o=;output	3	0	0
+transition	ce	rdt	\x	output;o=;output	3	0	0
+transition	ce	rdt	others	output=1;copy	3	0	0
+transition	ce	rdt	else2	output	0	1	0
+transition	ce	rdt	else2	output;copy	3	0	0
+transition	ce	rdq	empty	output		0	0
+transition	ce	rdq	->	output;r=	r	0	0
+transition	ce	rdq	space	output	0	0	0
+transition	ce	rdq	space	output;sb=true	1	0	0
+transition	ce	rdq	1st-level escape	output;insert+p1="1st-level escape"	0	0	0
+transition	ce	rdq	...	output=1;insert="ellipsis"	1	0	0
+transition	ce	rdq	. __* 	output;insert="addition compound"	1	0	0
+transition	ce	rdq	state of aggregation $	output;state of aggregation	1	0	0
+transition	ce	rdq	{[(	output;o=;output;parenthesisLevel++	2	0	0
+transition	ce	rdq	, 	output;comma	0	0	0
+transition	ce	rdq	^_			0	0
+transition	ce	rdq	{}^	output=1;insert="tinySkip"	1	0	0
+transition	ce	rdq	{}	output=1	1	0	0
+transition	ce	rdq	\bond{(...)}	output=2;bond	3	0	0
+transition	ce	rdq	\frac{(...)}	output=1;frac-output	3	0	0
+transition	ce	rdq	\overset{(...)}	output=2;overset-output	3	0	0
+transition	ce	rdq	\underset{(...)}	output=2;underset-output	3	0	0
+transition	ce	rdq	\underbrace{(...)}	output=2;underbrace-output	3	0	0
+transition	ce	rdq	\color{(...)}{(...)}	output=2;color-output	3	0	0
+transition	ce	rdq	\color{(...)}	output=2;color0-output		0	0
+transition	ce	rdq	\ce{(...)}	output=2;ce	3	0	0
+transition	ce	rdq	\,	output=1;copy	1	0	0
+transition	ce	rdq	\pu{(...)}	output;write="{";pu;write="}"	3	0	0
+transition	ce	rdq	\x{}{}	output;o=;output	3	0	0
+transition	ce	rdq	\x{}	output;o=;output	3	0	0
+transition	ce	rdq	\x	output;o=;output	3	0	0
+transition	ce	rdq	others	output=1;copy	3	0	0
+transition	ce	rdq	else2	output	0	1	0
+transition	ce	rdq	else2	output;copy	3	0	0
+transition	ce	c0	empty	output		0	0
+transition	ce	c0	->	output;r=	r	0	0
+transition	ce	c0	space	output;sb=true	1	0	0
+transition	ce	c0	1st-level escape	output;insert+p1="1st-level escape"	0	0	0
+transition	ce	c0	...	output=1;insert="ellipsis"	1	0	0
+transition	ce	c0	. __* 	output;insert="addition compound"	1	0	0
+transition	ce	c0	state of aggregation $	output;state of aggregation	1	0	0
+transition	ce	c0	{[(	output;o=;output;parenthesisLevel++	2	0	0
+transition	ce	c0	, 	output;comma	0	0	0
+transition	ce	c0	^_			0	0
+transition	ce	c0	{}^	output=1;insert="tinySkip"	1	0	0
+transition	ce	c0	{}	output=1	1	0	0
+transition	ce	c0	\bond{(...)}	output=2;bond	3	0	0
+transition	ce	c0	\frac{(...)}	output=1;frac-output	3	0	0
+transition	ce	c0	\overset{(...)}	output=2;overset-output	3	0	0
+transition	ce	c0	\underset{(...)}	output=2;underset-output	3	0	0
+transition	ce	c0	\underbrace{(...)}	output=2;underbrace-output	3	0	0
+transition	ce	c0	\color{(...)}{(...)}	output=2;color-output	3	0	0
+transition	ce	c0	\color{(...)}	output=2;color0-output		0	0
+transition	ce	c0	\ce{(...)}	output=2;ce	3	0	0
+transition	ce	c0	\,	output=1;copy	1	0	0
+transition	ce	c0	\pu{(...)}	output;write="{";pu;write="}"	3	0	0
+transition	ce	c0	\x{}{}	o=;output	3	0	0
+transition	ce	c0	\x{}	o=;output	3	0	0
+transition	ce	c0	\x	o=;output	3	0	0
+transition	ce	c0	\x{}{}	output;o=;output	3	0	0
+transition	ce	c0	\x{}	output;o=;output	3	0	0
+transition	ce	c0	\x	output;o=;output	3	0	0
+transition	ce	c0	others	output=1;copy	3	0	0
+transition	ce	c0	else2	output;copy	3	0	0
+transition	a	0	empty			0	0
+transition	a	0	1/2$	1/2		0	0
+transition	a	0	else		1	1	0
+transition	a	0	${(...)}$__$(...)$	tex-math tight	1	0	0
+transition	a	0	,	insert="commaDecimal"		0	0
+transition	a	0	else2	copy		0	0
+transition	a	*	empty			0	0
+transition	a	*	${(...)}$__$(...)$	tex-math tight	1	0	0
+transition	a	*	,	insert="commaDecimal"		0	0
+transition	a	*	else2	copy		0	0
+transition	o	0	empty			0	0
+transition	o	0	1/2$	1/2		0	0
+transition	o	0	else		1	1	0
+transition	o	0	letters	rm		0	0
+transition	o	0	\ca	insert="circa"		0	0
+transition	o	0	\pu{(...)}	write="{";pu;write="}"		0	0
+transition	o	0	\x{}{}	copy		0	0
+transition	o	0	\x{}	copy		0	0
+transition	o	0	\x	copy		0	0
+transition	o	0	${(...)}$__$(...)$	tex-math		0	0
+transition	o	0	{(...)}	write="{";text;write="}"		0	0
+transition	o	0	else2	copy		0	0
+transition	o	*	empty			0	0
+transition	o	*	letters	rm		0	0
+transition	o	*	\ca	insert="circa"		0	0
+transition	o	*	\pu{(...)}	write="{";pu;write="}"		0	0
+transition	o	*	\x{}{}	copy		0	0
+transition	o	*	\x{}	copy		0	0
+transition	o	*	\x	copy		0	0
+transition	o	*	${(...)}$__$(...)$	tex-math		0	0
+transition	o	*	{(...)}	write="{";text;write="}"		0	0
+transition	o	*	else2	copy		0	0
+transition	text	*	empty	output		0	0
+transition	text	*	{...}	text=		0	0
+transition	text	*	${(...)}$__$(...)$	tex-math		0	0
+transition	text	*	\greek	output;rm		0	0
+transition	text	*	\pu{(...)}	output;write="{";pu;write="}"		0	0
+transition	text	*	\,	output;copy		0	0
+transition	text	*	\x{}{}	output;copy		0	0
+transition	text	*	\x{}	output;copy		0	0
+transition	text	*	\x	output;copy		0	0
+transition	text	*	else	text=		0	0
+transition	pq	0	empty			0	0
+transition	pq	0	state of aggregation $	state of aggregation		0	0
+transition	pq	0	i$		!f	1	0
+transition	pq	0	(KV letters),	rm	0	0	0
+transition	pq	0	formula$		f	1	0
+transition	pq	0	1/2$	1/2		0	0
+transition	pq	0	else		!f	1	0
+transition	pq	0	${(...)}$__$(...)$	tex-math		0	0
+transition	pq	0	{(...)}	text		0	0
+transition	pq	0	letters	rm		0	0
+transition	pq	0	-9.,9	9,9		0	0
+transition	pq	0	,	insert+p1="comma enumeration S"		0	0
+transition	pq	0	\color{(...)}{(...)}	color-output		0	0
+transition	pq	0	\color{(...)}	color0-output		0	0
+transition	pq	0	\ce{(...)}	ce		0	0
+transition	pq	0	\pu{(...)}	write="{";pu;write="}"		0	0
+transition	pq	0	\,	copy		0	0
+transition	pq	0	\x{}{}	copy		0	0
+transition	pq	0	\x{}	copy		0	0
+transition	pq	0	\x	copy		0	0
+transition	pq	0	else2	copy		0	0
+transition	pq	*	empty			0	0
+transition	pq	*	state of aggregation $	state of aggregation		0	0
+transition	pq	*	${(...)}$__$(...)$	tex-math		0	0
+transition	pq	*	{(...)}	text		0	0
+transition	pq	*	letters	rm		0	0
+transition	pq	*	-9.,9	9,9		0	0
+transition	pq	*	,	insert+p1="comma enumeration S"		0	0
+transition	pq	*	\color{(...)}{(...)}	color-output		0	0
+transition	pq	*	\color{(...)}	color0-output		0	0
+transition	pq	*	\ce{(...)}	ce		0	0
+transition	pq	*	\pu{(...)}	write="{";pu;write="}"		0	0
+transition	pq	*	\,	copy		0	0
+transition	pq	*	\x{}{}	copy		0	0
+transition	pq	*	\x{}	copy		0	0
+transition	pq	*	\x	copy		0	0
+transition	pq	*	else2	copy		0	0
+transition	pq	f	empty			0	0
+transition	pq	f	state of aggregation $	state of aggregation		0	0
+transition	pq	f	${(...)}$__$(...)$	tex-math		0	0
+transition	pq	f	{(...)}	text		0	0
+transition	pq	f	a-z	tex-math		0	0
+transition	pq	f	letters	rm		0	0
+transition	pq	f	-9.,9	9,9		0	0
+transition	pq	f	,	insert+p1="comma enumeration S"		0	0
+transition	pq	f	\color{(...)}{(...)}	color-output		0	0
+transition	pq	f	\color{(...)}	color0-output		0	0
+transition	pq	f	\ce{(...)}	ce		0	0
+transition	pq	f	\pu{(...)}	write="{";pu;write="}"		0	0
+transition	pq	f	\,	copy		0	0
+transition	pq	f	\x{}{}	copy		0	0
+transition	pq	f	\x{}	copy		0	0
+transition	pq	f	\x	copy		0	0
+transition	pq	f	else2	copy		0	0
+transition	bd	0	empty			0	0
+transition	bd	0	x$		!f	1	0
+transition	bd	0	formula$		f	1	0
+transition	bd	0	else		!f	1	0
+transition	bd	0	-9.,9 no missing 0	9,9		0	0
+transition	bd	0	.	insert="electron dot"		0	0
+transition	bd	0	x	insert="KV x"		0	0
+transition	bd	0	letters	rm		0	0
+transition	bd	0	'	insert="prime"		0	0
+transition	bd	0	${(...)}$__$(...)$	tex-math		0	0
+transition	bd	0	{(...)}	text		0	0
+transition	bd	0	\color{(...)}{(...)}	color-output		0	0
+transition	bd	0	\color{(...)}	color0-output		0	0
+transition	bd	0	\ce{(...)}	ce		0	0
+transition	bd	0	\pu{(...)}	write="{";pu;write="}"		0	0
+transition	bd	0	\,	copy		0	0
+transition	bd	0	\x{}{}	copy		0	0
+transition	bd	0	\x{}	copy		0	0
+transition	bd	0	\x	copy		0	0
+transition	bd	0	else2	copy		0	0
+transition	bd	*	empty			0	0
+transition	bd	*	-9.,9 no missing 0	9,9		0	0
+transition	bd	*	.	insert="electron dot"		0	0
+transition	bd	*	x	insert="KV x"		0	0
+transition	bd	*	letters	rm		0	0
+transition	bd	*	'	insert="prime"		0	0
+transition	bd	*	${(...)}$__$(...)$	tex-math		0	0
+transition	bd	*	{(...)}	text		0	0
+transition	bd	*	\color{(...)}{(...)}	color-output		0	0
+transition	bd	*	\color{(...)}	color0-output		0	0
+transition	bd	*	\ce{(...)}	ce		0	0
+transition	bd	*	\pu{(...)}	write="{";pu;write="}"		0	0
+transition	bd	*	\,	copy		0	0
+transition	bd	*	\x{}{}	copy		0	0
+transition	bd	*	\x{}	copy		0	0
+transition	bd	*	\x	copy		0	0
+transition	bd	*	else2	copy		0	0
+transition	bd	f	empty			0	0
+transition	bd	f	-9.,9 no missing 0	9,9		0	0
+transition	bd	f	.	insert="electron dot"		0	0
+transition	bd	f	a-z	tex-math		0	0
+transition	bd	f	x	insert="KV x"		0	0
+transition	bd	f	letters	rm		0	0
+transition	bd	f	'	insert="prime"		0	0
+transition	bd	f	${(...)}$__$(...)$	tex-math		0	0
+transition	bd	f	{(...)}	text		0	0
+transition	bd	f	\color{(...)}{(...)}	color-output		0	0
+transition	bd	f	\color{(...)}	color0-output		0	0
+transition	bd	f	\ce{(...)}	ce		0	0
+transition	bd	f	\pu{(...)}	write="{";pu;write="}"		0	0
+transition	bd	f	\,	copy		0	0
+transition	bd	f	\x{}{}	copy		0	0
+transition	bd	f	\x{}	copy		0	0
+transition	bd	f	\x	copy		0	0
+transition	bd	f	else2	copy		0	0
+transition	oxidation	*	empty	roman-numeral		0	0
+transition	oxidation	*	pm-operator	o=+p1="\\pm"		0	0
+transition	oxidation	*	else	o=		0	0
+transition	tex-math	*	empty	output		0	0
+transition	tex-math	*	\ce{(...)}	output;ce		0	0
+transition	tex-math	*	\pu{(...)}	output;write="{";pu;write="}"		0	0
+transition	tex-math	*	{...}	o=		0	0
+transition	tex-math	*	\,	o=		0	0
+transition	tex-math	*	\x{}{}	o=		0	0
+transition	tex-math	*	\x{}	o=		0	0
+transition	tex-math	*	\x	o=		0	0
+transition	tex-math	*	else	o=		0	0
+transition	tex-math tight	*	empty	output		0	0
+transition	tex-math tight	*	\ce{(...)}	output;ce		0	0
+transition	tex-math tight	*	\pu{(...)}	output;write="{";pu;write="}"		0	0
+transition	tex-math tight	*	{...}	o=		0	0
+transition	tex-math tight	*	\,	o=		0	0
+transition	tex-math tight	*	\x{}{}	o=		0	0
+transition	tex-math tight	*	\x{}	o=		0	0
+transition	tex-math tight	*	\x	o=		0	0
+transition	tex-math tight	*	-	tight operator		0	0
+transition	tex-math tight	*	+	tight operator		0	0
+transition	tex-math tight	*	else	o=		0	0
+transition	9,9	*	empty			0	0
+transition	9,9	*	,	comma		0	0
+transition	9,9	*	else	copy		0	0
+transition	pu	0	empty	output		0	0
+transition	pu	0	space$	output;space		0	0
+transition	pu	0	{[(	copy		0	0
+transition	pu	0	)]}	copy		0	0
+transition	pu	0	(-)(9)^(-9)	number^	a	0	0
+transition	pu	0	(-)(9.,9)(e)(99)	enumber	a	0	0
+transition	pu	0	space			0	0
+transition	pu	0	pm-operator	operator="\\pm"	0	0	0
+transition	pu	0	operator	copy	0	0	0
+transition	pu	0	{...}	d=	d	0	0
+transition	pu	0	else	d=	d	0	0
+transition	pu	*	empty	output		0	0
+transition	pu	*	space$	output;space		0	0
+transition	pu	a	empty	output		0	0
+transition	pu	a	space$	output;space		0	0
+transition	pu	a	{[(	copy		0	0
+transition	pu	a	)]}	copy		0	0
+transition	pu	a	space			0	0
+transition	pu	a	pm-operator	operator="\\pm"	0	0	0
+transition	pu	a	operator	copy	0	0	0
+transition	pu	a	{...}	space;d=	d	0	0
+transition	pu	a	else	space;d=	d	0	0
+transition	pu	d	empty	output		0	0
+transition	pu	d	space$	output;space		0	0
+transition	pu	d	//	o=	/	0	0
+transition	pu	d	/	o=	/	0	0
+transition	pu	d	{...}	d=	d	0	0
+transition	pu	d	else	d=	d	0	0
+transition	pu	/	empty	output		0	0
+transition	pu	/	space$	output;space		0	0
+transition	pu	/	{...}	q=	q	0	0
+transition	pu	/	else	q=	q	0	0
+transition	pu	q	empty	output		0	0
+transition	pu	q	space$	output;space		0	0
+transition	pu	q	{...}	q=	q	0	0
+transition	pu	q	else	q=	q	0	0
+transition	pu-2	0	empty	output		0	0
+transition	pu-2	0	*	output;cdot	0	0	0
+transition	pu-2	0	\x	rm=		0	0
+transition	pu-2	0	space	output;space	0	0	0
+transition	pu-2	0	-9.,9	rm=	0	0	0
+transition	pu-2	0	{...}	rm=	1	0	0
+transition	pu-2	0	else	rm=	1	0	0
+transition	pu-2	1	empty	output		0	0
+transition	pu-2	1	*	output;cdot	0	0	0
+transition	pu-2	1	\x	rm=		0	0
+transition	pu-2	1	space	output;space	0	0	0
+transition	pu-2	1	^{(...)}	^(-1)		0	0
+transition	pu-2	1	^(-1)	^(-1)		0	0
+transition	pu-2	1	-9.,9	^(-1)	0	0	0
+transition	pu-2	1	{...}	rm=	1	0	0
+transition	pu-2	1	else	rm=	1	0	0
+transition	pu-2	*	empty	output		0	0
+transition	pu-2	*	*	output;cdot	0	0	0
+transition	pu-2	*	\x	rm=		0	0
+transition	pu-2	*	space	output;space	0	0	0
+transition	pu-2	*	{...}	rm=	1	0	0
+transition	pu-2	*	else	rm=	1	0	0
+transition	pu-9,9	0	empty	output-0		0	0
+transition	pu-9,9	0	,	output-0;comma	o	0	0
+transition	pu-9,9	0	.	output-0;copy	o	0	0
+transition	pu-9,9	0	else	text=		0	0
+transition	pu-9,9	o	empty	output-o		0	0
+transition	pu-9,9	o	else	text=		0	0
+transition	pu-9,9	*	else	text=		0	0

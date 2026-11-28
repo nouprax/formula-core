@@ -33,6 +33,7 @@ pub(crate) mod bboldx;
 pub(crate) mod bbox;
 pub(crate) mod boldsymbol;
 pub(crate) mod braket;
+pub(crate) mod bussproofs;
 pub(crate) mod cancel;
 pub(crate) mod centernot;
 pub(crate) mod color;
@@ -45,6 +46,7 @@ pub(crate) mod extpfeil;
 pub(crate) mod fontsizev3;
 pub(crate) mod gensymb;
 pub(crate) mod mathtools;
+pub(crate) mod mhchem;
 pub(crate) mod newcommand;
 pub(crate) mod noerrors;
 pub(crate) mod noundefined;
@@ -611,5 +613,84 @@ mod span_checks {
         assert_eq!(spans(&mut node, &text).len(), 1);
         let tex = TeX::new(&packages(&["base"])).expect("base loads");
         assert!(tex.format_error("m", "id", src).is_none());
+    }
+
+    /// Parses `src` with `packages` (and base) and checks its spans.
+    fn parse_with(src: &str, packages: &[&str]) -> Node {
+        let mut list = vec![OptValue::from("base")];
+        list.extend(packages.iter().map(|p| OptValue::from(*p)));
+        let options = crate::options! { "packages" => OptValue::List(list) };
+        let tex = TeX::new(&options).expect("packages load");
+        let mut node = tex
+            .compile(src, true)
+            .unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        let len = src.len() as u32;
+        check(&mut node, Span::new(0, len), len).unwrap_or_else(|e| panic!("{src}: {e}"));
+        node
+    }
+
+    /// The TeX `\ce` and `\pu` make has the span of the call: so does
+    /// every node made from it.
+    #[test]
+    fn mhchem_nodes_have_the_calls_spans() {
+        let src = r"x+\ce{H2O ->[aq] H+}=\pu{1 kJ}";
+        let mut node = parse_with(src, &["ams", "mhchem"]);
+        let symbol = |n: &Node| matches!(n, Node::Symbol { .. } | Node::XArrow { .. });
+        let all = spans(&mut node, &symbol);
+        let ce = (2, 20);
+        let pu = (21, 30);
+        assert_eq!(all[..2], [(0, 1), (1, 2)]);
+        assert!(
+            all[2..]
+                .iter()
+                .all(|s| *s == ce || *s == pu || *s == (20, 21)),
+            "{all:?}"
+        );
+        assert!(all.contains(&(20, 21)));
+        let arrow = |n: &Node| matches!(n, Node::XArrow { .. });
+        assert_eq!(spans(&mut node, &arrow), [ce]);
+        let mhchem_char = |n: &Node| {
+            matches!(
+                n,
+                Node::Symbol {
+                    ch: '\u{E408}'..='\u{E42E}',
+                    ..
+                }
+            )
+        };
+        let mut node = parse_with(r"\ce{A <=> B}", &["mhchem"]);
+        assert_eq!(spans(&mut node, &mhchem_char), [(0, 12)]);
+    }
+
+    /// A proof tree spans its environment; an inference its premises, its
+    /// labels and its call; an axiom and a label their calls; a sequent's
+    /// parts what they are typed as.
+    #[test]
+    fn bussproofs_nodes_have_spans() {
+        let src = r"\begin{prooftree}\AxiomC{A}\RightLabel{R}\UnaryInfC{B}\end{prooftree}";
+        let mut node = parse_with(src, &["bussproofs"]);
+        let tree = |n: &Node| matches!(n, Node::ProofTree(..));
+        assert_eq!(spans(&mut node, &tree), [(0, 69)]);
+        let inference = |n: &Node| matches!(n, Node::Inference(..));
+        assert_eq!(spans(&mut node, &inference), [(17, 54)]);
+        let text = |n: &Node| matches!(n, Node::Text { .. });
+        assert_eq!(spans(&mut node, &text), [(17, 27), (41, 54), (27, 41)]);
+        let src = r"\begin{prooftree}\Axiom$\Gamma\fCenter A$\UnaryInf$\fCenter B$\end{prooftree}";
+        let mut node = parse_with(src, &["bussproofs"]);
+        let sequent = |n: &Node| matches!(n, Node::Sequent(..));
+        assert_eq!(spans(&mut node, &sequent), [(24, 40), (51, 61)]);
+        let symbol = |n: &Node| matches!(n, Node::Symbol { .. });
+        assert_eq!(spans(&mut node, &symbol), [(24, 30), (39, 40), (60, 61)]);
+        // What is not the proof's goes before it.
+        let src = r"\begin{prooftree}\AxiomC{A}x\end{prooftree}";
+        let mut node = parse_with(src, &["bussproofs"]);
+        let Node::Row(items, span) = &mut node else {
+            panic!("{node:?}")
+        };
+        assert_eq!(*span, Span::new(0, 43));
+        assert!(
+            matches!(&items[..], [Node::Row(row, _)] if matches!(&row[..], [Node::Symbol { .. }, Node::ProofTree(..)])),
+            "{items:?}"
+        );
     }
 }

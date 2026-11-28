@@ -194,6 +194,17 @@ Early. Working end to end:
   `renderRecoverJson`) and `render_document` show a formula with an error
   as its source, red on yellow as MathJax shows it, and return the error
   with it.
+- mhchem (`\ce`, `\pu`), loaded on request or by autoload at its first
+  command: mhchemParser 4.2.1, the library MathJax's mhchem uses, translated
+  to Rust and checked against it (formulae, charges, isotopes, reaction
+  arrows with labels, bonds, states of aggregation, physical units),
+  with MathJax's mhchem arrows and bonds drawn from the math font's
+  arrows and from rules.
+- bussproofs' proof trees (`prooftree`, `\AxiomC`, `\UnaryInfC` ...
+  `\QuinaryInfC`, `\Axiom$...\fCenter...$` and the `Inf` forms,
+  `\LeftLabel`, `\RightLabel`, `\noLine`, `\dashedLine`, `\dottedLine`,
+  `\doubleLine` and their `\always` forms, `\rootAtTop`), laid out as
+  bussproofs.sty lays them out.
 - mathtools' commands, as mathtools.dtx defines them: its extensible
   arrows (`\xleftrightarrow`, `\xLeftarrow`, `\xhookrightarrow`, the
   harpoons and harpoon pairs, `\xlongrightarrow`, ...), `\mathllap`,
@@ -250,12 +261,9 @@ Early. Working end to end:
 
 Next steps, roughly in order:
 
-1. The rest of MathJax's extensions (`mathtools`, `physics`, `amscd`,
-   `textmacros`, `mhchem`, ...).
-2. Physics notation (`physics` macros, `siunitx` units).
-3. Chemistry: an mhchem (`\ce{...}`) parser. Biology needs are covered by
-   the math, chemistry and units support.
-4. Platform renderers and accessibility.
+1. The rest of MathJax's extensions (`amscd`, `cases`, `empheq`, ...).
+2. Physics notation (`siunitx` units).
+3. Platform renderers and accessibility.
 
 ## License
 
