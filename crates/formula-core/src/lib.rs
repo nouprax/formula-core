@@ -1,7 +1,8 @@
 //! `formula-core`: a platform-independent math formula layout engine.
 //!
-//! Pipeline ([`render_latex`], in `render.rs`): LaTeX → the TeX parser (`tex`, a translation of MathJax's TeX
-//! input) → [`ast::Node`] → [`layout`] → [`DisplayList`].
+//! Pipeline ([`render_latex`], in `render.rs`): LaTeX → the TeX parser
+//! (`tex`, a translation of MathJax's TeX input) → [`ast::Node`] →
+//! [`layout`] → [`DisplayList`].
 //!
 //! The [`DisplayList`] is the platform-independent IR: positioned glyph ids
 //! and rules in em units. Platform renderers (CoreText, Android Canvas,
