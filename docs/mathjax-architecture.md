@@ -183,7 +183,7 @@ the source that decides it.
 | `\adjustlimits\lim_{n}\max_{p}` | A template: each operator with the other's `\vphantom`, each limit with the other's | As mathtools.sty: the deeper operator decides (its limit as it is, the other operator and limit given its depth, the limit smashed), compared at layout; a superscript and `\limits` after it are the second operator's | mathtools.dtx: `\adjustlimits` compares `\dp` of the two operators set in `\displaystyle`. |
 | `\mmlToken{mo}[lspace=1em]{x}` and other attributes | Set on the MathML element | Checked as MathJax checks them; only `mathvariant` is kept (`mo`'s spacing comes from its class, as TeX's) | The AST has no MathML attributes. |
 | `\xLeftarrow`, `\xRightarrow`, `\xLeftrightarrow`, `\xlongrightarrow`, `\xLongleftarrow` and the other long arrows, `\xleftrightharpoons`, `\xrightleftharpoons` | MathJax's spaces (`\xLeftarrow` as `\xleftarrow`'s); the long arrows as long as their labels | mathtools.sty's: `\ext@arrow 0055` and a `\ ` beside the labels for the double arrows, the long ones at least as wide as `\longrightarrow`, the harpoons two arrows each with its label | mathtools.dtx (`\xLeftarrow` is `\ext@arrow 0055{\Leftarrowfill@}{\ #1}{\ #2}`). |
-| physics's automatic bracing, vector notation, operators and quick quad text (`\qty`, `\abs`, `\eval`, `\comm`, `\vb`, `\grad`, `\sin(x)`, `\qq`, ...) | MathJax's own: an `AutoOpen` item for `\qty(` that a `)` closes, `\vdot` a bold `mo`, and so on | physics.sty's: each command reads its arguments by its xparse specification and is replaced by what physics.sty expands it to (`\vdot` is `\boldsymbol\cdot`, `\sin(x)` is `\operatorname{sin}\mathopen{}\mathclose{\left(x\right)}`) | physics.sty 1.3, sections 2.1 to 2.4. Sections 2.5 to 2.7 (derivatives, Dirac notation, matrices) are not translated yet. |
+| physics's automatic bracing, vector notation, operators and quick quad text (`\qty`, `\abs`, `\eval`, `\comm`, `\vb`, `\grad`, `\sin(x)`, `\qq`, ...) | MathJax's own: an `AutoOpen` item for `\qty(` that a `)` closes, `\vdot` a bold `mo`, and so on | physics.sty's: each command reads its arguments by its xparse specification and is replaced by what physics.sty expands it to (`\vdot` is `\boldsymbol\cdot`, `\sin(x)` is `\operatorname{sin}\mathopen{}\mathclose{\left(x\right)}`) | physics.sty 1.3, sections 2.1 to 2.7 (derivatives, Dirac notation and matrices too: `\dv`, `\pdv`, `\bra`, `\ev`, `\mqty`, `\imat`, `\dmat`, ...), with MathJax's checks of a matrix's size ("Invalid number"). `\flatfrac` stays MathJax's (MathJax has no `\slash`). Packages that `RenderOptions::packages` adds are looked up before the default ones (MathJax's `[name, priority]`), so physics's `\bra`, `\ket` and `\braket` replace braket's, which MathJax looks up first by its priority. |
 | `\Aboxed{left & right}` and the commands `\MakeAboxedCommand` makes | `\rlap{\boxed{left{}right}}\kern.267em\phantom{left}&\phantom{{}right}\kern.267em`, after an empty cell if in a right one; `left` and `right` are parsed twice, so a definition in them is made twice (`Command \pq already defined`) and a label or tag counted twice | mathtools.sty's `\@Aboxed`: `\fboxsep` and `\fboxrule` (3.4pt) before `left` and after `right` (half the width of an empty box for a made command, whose box is `box{$\displaystyle left right$}`, or MathJax's `box{left{}right}` starred), the box hanging back over both cells from the end of the right one; the parts are measured in a group (their definitions undone, their labels and tags counted once) | mathtools.dtx: `\@Aboxed` measures `#1` and `#2` with `\settowidth` (in a group) and sets the box with `\llap`. |
 | `\Aboxed`, `\ArrowBetweenLines`, `\MTFlushSpaceAbove` after a style switch in the cell (`\scriptstyle\Aboxed`) | Error: `can only be used in aligment environments` (the style item is on the stack) | Allowed | In TeX a style switch is not a group: the command is still in the alignment's cell. |
 | `\ArrowBetweenLines` | The row keeps its number and the space around it | The row is not numbered (`\notag`) and `\lineskip` closer to the rows around | mathtools.dtx: `\ArrowBetweenLines` ends an empty row and takes back its `\baselineskip` and `\lineskip`, sets its row with `\notag` (outside `aligned`, `alignedat`, `gathered`), and ends it with `\noalign{\vskip-\lineskip}`. |
@@ -205,10 +205,6 @@ the source that decides it.
 MathJax's testsuite gives these errors only because the code is not
 there yet; they are to come in pull requests of their own.
 
-- physics's derivatives, bra-ket and matrices (`\dv`, `\pdv`, `\dd`,
-  `\var`, `\fdv`, `\bra`, `\ket`, `\braket`, `\ketbra`, `\ev`, `\mel`,
-  `\op`, `\mqty`, `\smqty` and their long names): "%1 is not yet
-  translated" (314 testsuite inputs).
 - The packages action, amscd, bbm, bboldx, begingroup, bussproofs,
   cases, dsfont, empheq, fontsizev3, html, mhchem, noerrors, setoptions,
   tagformat, texhtml and units: `\require` and autoload give "Extension
@@ -225,7 +221,7 @@ input in MathJax with its packages and options (the tests check some
 errors as a rendered `merror`, not as a thrown error). The test
 `tex::tests::mathjax_testsuite_differs_only_where_recorded` parses every
 record and requires the records where formula-core differs to be exactly
-those of `differences.tsv` next to it (352): each is a departure above
+those of `differences.tsv` next to it (38): each is a departure above
 or a feature not translated yet. `tex::span_checks::testsuite_nodes_have_spans`
 checks every node's span on the same records.
 

@@ -3716,6 +3716,85 @@ fn a_line_separator_after_a_backslash_is_a_control_symbol() {
 }
 
 #[test]
+fn physics_derivatives_dirac_notation_and_matrices() {
+    // physics.sty's sections 2.5 to 2.7, as physics.sty expands them.
+    let physics = RenderOptions {
+        style: Style::Display,
+        packages: vec!["physics".to_string()],
+        ..Default::default()
+    };
+    check_with(
+        "physics_derivatives_dirac_matrices",
+        r"\dv{f}{x} \qc \pdv[2]{f}{x} \qc \pdv{f}{x}{y} \qc \dv*{f}{x} \qc \dd(\cos x)
+        \qc \bra{\phi}\ket{\psi} \qc \ev{A}{\psi} \qc \mel{n}{H}{m} \qc \dyad{a}{b}
+        \qc \mqty(\imat{2}) \qc \mqty[\xmat*{a}{2}{2}] \qc \mqty(\dmat[0]{a,b}) \qc \smqty|\pmat{y}|",
+        &physics,
+    );
+    let font = bundled_font();
+    let glyphs = |src: &str| -> String {
+        render_latex(src, font, &physics)
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some(g.codepoint),
+                Item::Rule(_) => Some('—'),
+                _ => None,
+            })
+            .collect()
+    };
+    for (src, expected) in [
+        (r"\dd x", "d𝑥"),
+        (r"\dd[3]{x}", "d3𝑥"),
+        (r"\dv{x}", "—dd𝑥"),
+        (r"\dv[2]{f}{x}", "—d2𝑓d𝑥2"),
+        (r"\dv*{f}{x}", "d𝑓/d𝑥"),
+        (r"\pdv{f}{x}{y}", "—∂2𝑓∂𝑥∂𝑦"),
+        (r"\fdv{F}{g}", "—𝛿𝐹𝛿𝑔"),
+        (r"\var{F}", "𝛿𝐹"),
+        // A bra before a ket is their inner product, physics's \braket
+        // (not braket's, a default package).
+        (r"\bra{\phi}\ket{\psi}", "⟨𝜙|𝜓⟩"),
+        (r"\braket{a}", "⟨𝑎|𝑎⟩"),
+        (r"\op{a}", "|𝑎⟩⟨𝑎|"),
+        (r"\ev{A}{\psi}", "⟨𝜓|𝐴|𝜓⟩"),
+        (r"\mel{n}{H}{m}", "⟨𝑛|𝐻|𝑚⟩"),
+        (r"\mqty{a&b\\c&d}", "𝑎𝑏𝑐𝑑"),
+        (r"\mqty*(a&b\\c&d)", "⟮𝑎𝑏𝑐𝑑⟯"),
+        (r"\mqty(\xmat*{a}{2}{3})", "(𝑎11𝑎12𝑎13𝑎21𝑎22𝑎23)"),
+        (r"\mqty(\zmat{2})", "(0000)"),
+        (r"\mqty(\pmat{x})", "(0110)"),
+        (r"\mqty(\dmat[0]{a,b})", "(𝑎00𝑏)"),
+    ] {
+        assert_eq!(glyphs(src), expected, "{src}");
+    }
+    // Entries past eight follow the matrix, however many there are.
+    assert_eq!(
+        glyphs(r"\mqty(\dmat{1,2,3,4,5,6,7,8,9})")
+            .chars()
+            .filter(|c| *c == '9')
+            .count(),
+        1
+    );
+    let many = format!(r"\dmat{{{}}}", ",".repeat(140_000));
+    assert!(std::panic::catch_unwind(|| render_latex(&many, font, &physics).map(|_| ())).is_ok());
+    // A matrix's size is checked as MathJax checks it.
+    for src in [r"\imat{a}", r"\xmat{a}{2.0}{2}", r"\xmat{a}{2}{+2}"] {
+        assert!(
+            matches!(render_latex(src, font, &physics), Err(formula_core::Error::Parse { message, .. }) if message == "Invalid number"),
+            "{src}"
+        );
+    }
+    // One too large to set is the bound on expansions, before it is made:
+    // the matrix's own length (50 by 50 is 5048 bytes, 51 by 51 is 5251, and
+    // maxBuffer is 5120).
+    assert!(render_latex(r"\imat{100000}", font, &physics).is_err());
+    assert!(render_latex(r"\mqty(\xmat{a}{24}{24})", font, &physics).is_ok());
+    assert!(render_latex(r"\mqty(\xmat{a}{50}{50})", font, &physics).is_ok());
+    assert!(render_latex(r"\mqty(\xmat{a}{51}{51})", font, &physics).is_err());
+}
+
+#[test]
 fn a_column_type_defined_in_a_tag_stays_in_it() {
     // A tag is set in a group, as TeX sets it in a box: what it defines,
     // column types too, is its own.

@@ -23,7 +23,8 @@ fn maps(registry: &mut MapHandler) {
 
 /// `PhysicsConfiguration`; `Physics-tex`, listed last and so looked in
 /// first, has physics.sty's definitions of the commands of its sections
-/// 2.1 to 2.4 (MathJax's are its own).
+/// 2.1 to 2.7 (MathJax's are its own; `\flatfrac` stays MathJax's, as
+/// MathJax has no `\slash`).
 pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "physics",
     handler: &[
