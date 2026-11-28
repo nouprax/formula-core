@@ -390,10 +390,18 @@ impl Placement<'_> {
         let z = o.max_width.unwrap_or_default();
         let ms = Ms::new(Style::Display);
         let (cells, widths) = self.ctx.array_cells(array, ms);
-        let fields: Vec<Vec<f32>> = cells
-            .iter()
-            .map(|row| row.iter().map(|c| c.width).collect())
-            .collect();
+        // empheq sets its tags beside the whole display, sides included
+        // (one `\tag*` of its tag box, `\EQ_place_tag:N`, in an `equation*`
+        // around `left`, the display and `right`): with sides, every row
+        // takes the grid's whole width for its tag's room.
+        let fields: Vec<Vec<f32>> = if array.sides.is_some() {
+            vec![widths.clone(); cells.len()]
+        } else {
+            cells
+                .iter()
+                .map(|row| row.iter().map(|c| c.width).collect())
+                .collect()
+        };
         let pairs = widths.len().div_ceil(2);
         let total: f32 = widths.iter().sum();
         let min_sep = if matches!(spacing, PairSpacing::Natural | PairSpacing::Fixed) {

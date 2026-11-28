@@ -4678,6 +4678,84 @@ fn empheq_sides_keep_clear_of_multline_rows() {
 }
 
 #[test]
+fn empheq_align_tags_clear_the_sides() {
+    // empheq sets the tags beside the whole display, its sides included
+    // (`\EQ_place_tag:N` in an `equation*` around the box): a short row's
+    // tag does not go over the right side, but on a line of its own when
+    // the display and the tag do not fit side by side.
+    let z = 10.0;
+    let options = RenderOptions {
+        style: Style::Display,
+        max_width: Some(z),
+        packages: vec!["empheq".to_string()],
+        ..numbered(z)
+    };
+    let dl = render_latex(
+        r"\begin{empheq}[right={\rule[-2em]{2em}{4em}}]{align}&\rule{8em}{1em}\notag\\&x\tag{A}\end{empheq}",
+        bundled_font(),
+        &options,
+    )
+    .unwrap();
+    let side = dl
+        .items
+        .iter()
+        .find_map(|i| match i {
+            Item::Rule(r) if (r.width - 2.0).abs() < 1e-3 => Some(r.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let a = dl
+        .items
+        .iter()
+        .find_map(|i| match i {
+            Item::Glyph(g) if g.codepoint == 'A' => Some(g.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let (top, bottom) = (
+        side.y.min(side.y + side.height),
+        side.y.max(side.y + side.height),
+    );
+    let beside = a.x + 0.5 > side.x && a.x < side.x + side.width;
+    assert!(
+        !(beside && a.y > top && a.y < bottom),
+        "tag at ({}, {}), side {side:?}",
+        a.x,
+        a.y
+    );
+    // With room, the tag stays on its row, after the side.
+    let dl = render_latex(
+        r"\begin{empheq}[right={\rule[-2em]{2em}{4em}}]{align}&\rule{8em}{1em}\notag\\&x\tag{A}\end{empheq}",
+        bundled_font(),
+        &RenderOptions {
+            max_width: Some(16.0),
+            ..options.clone()
+        },
+    )
+    .unwrap();
+    let find = |c: char| {
+        dl.items
+            .iter()
+            .find_map(|i| match i {
+                Item::Glyph(g) if g.codepoint == c => Some(g.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let side_end = dl
+        .items
+        .iter()
+        .find_map(|i| match i {
+            Item::Rule(r) if (r.width - 2.0).abs() < 1e-3 => Some(r.x + r.width),
+            _ => None,
+        })
+        .unwrap();
+    let (a, x) = (find('A'), find('𝑥'));
+    assert!(a.x > side_end, "{} {side_end}", a.x);
+    assert!((a.y - x.y).abs() < 1e-3, "{} {}", a.y, x.y);
+}
+
+#[test]
 fn empheq_multline_sides_wider_than_the_width_are_scaled() {
     // Sides wider than the display width shrink with the lines, by one
     // factor: only the gaps stay as they are.
