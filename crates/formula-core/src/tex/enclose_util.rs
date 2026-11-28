@@ -39,7 +39,7 @@ pub(crate) fn centered_class(base: &Node) -> AtomClass {
 /// MathJax's `readKeyval`: `key=value` pairs separated by commas outside
 /// braces, each trimmed and its outer braces removed; a key alone is
 /// `true`.
-fn keyval(text: &str) -> Vec<(String, String)> {
+pub(crate) fn keyval(text: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut parts = Vec::new();
     let (mut depth, mut from) = (0usize, 0);

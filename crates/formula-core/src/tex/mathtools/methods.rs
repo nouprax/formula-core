@@ -594,6 +594,70 @@ pub fn handle_shove(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PRe
     DONE
 }
 
+/// `SetOptions`: `\mathtoolsset{key=value,...}`: mathtools' options from
+/// here on (and in the formulas after).
+pub fn set_options(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    if !flag(parser, "allow-mathtoolsset") {
+        return Err(TexError::new("ForbiddenMathtoolsSet", "%1 is disabled", &[name]));
+    }
+    let text = parser.get_arg(name)?.to_string();
+    let mut set = Vec::new();
+    for (key, value) in crate::tex::enclose_util::keyval(&text) {
+        if matches!(key.as_str(), "pairedDelimiters" | "tagforms" | "allow-mathtoolsset") {
+            return Err(TexError::new("InvalidOption", "Invalid option: %1", &[&key]));
+        }
+        mt_option_check(&key, &value).map_err(|e| TexError::new("InvalidOption", &e, &[]))?;
+        let value = value.trim().to_string();
+        let value = match value.as_str() {
+            "true" => OptValue::Bool(true),
+            "false" => OptValue::Bool(false),
+            _ => OptValue::Str(value),
+        };
+        set.push((key, value));
+    }
+    {
+        let mut options = parser.configuration.options_mut();
+        if let Some(OptValue::Map(mt)) = options.get_mut("mathtools") {
+            for (key, value) in set {
+                mt.insert(key, value);
+            }
+        }
+    }
+    null(parser)
+}
+
+/// `MathtoolsUtil.getScript`: a part of `\prescript`, `format{part}` with
+/// mathtools' `prescript-pos-format` (in a group, as mathtools measures it
+/// in a box); `None` if empty.
+fn prescript_part(parser: &mut TexParser<'_>, name: &str, pos: &str) -> Result<Node, TexError> {
+    let format = option(parser, &format!("prescript-{pos}-format"))
+        .and_then(|v| v.as_str().map(String::from))
+        .filter(|f| !f.is_empty());
+    let Some(format) = format else {
+        return math_field(parser, name);
+    };
+    let part = parser.get_arg(name)?;
+    let at = parser.origin();
+    let mml = parser.sub_parse(Source::synthetic(&format!("{{{format}{{{part}}}}}"), at))?;
+    Ok(mml.map_or(Node::Row(Vec::new()), Mml::into_node))
+}
+
+/// `Prescript`: `\prescript{sup}{sub}{arg}`: mathtools' `{}^{sup}_{sub}`
+/// before `arg`, as its macro expands: `\mathop{}`, the scripts, the
+/// argument.
+pub fn prescript(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let sup = prescript_part(parser, name, "sup")?;
+    let sub = prescript_part(parser, name, "sub")?;
+    let arg = prescript_part(parser, name, "arg")?;
+    parser.push_node(Node::Operator {
+        op: Operator::Body(Box::new(Node::Row(Vec::new()))),
+        limits: Limits::Never,
+    })?;
+    parser.push_node(Node::PreScripts(Box::new([sup, sub])))?;
+    parser.push_node(arg)?;
+    DONE
+}
+
 /// `MacroWithTemplate`: newcommand's.
 pub use crate::tex::newcommand::methods::macro_with_template;
 
@@ -609,7 +673,7 @@ macro_rules! pending {
     };
 }
 
-pending!(aboxed, arrow_between_lines, flush_space_above, flush_space_below, make_aboxed_command, prescript, set_options, short_v_dots_within);
+pending!(aboxed, arrow_between_lines, flush_space_above, flush_space_below, make_aboxed_command, short_v_dots_within);
 
 /// An environment method not yet translated.
 macro_rules! pending_env {
@@ -712,4 +776,57 @@ fn vdots_within(width: Vec<Node>, vdots: Node) -> Node {
         over: Box::new(vdots),
         class: AtomClass::Ord,
     }])
+}
+
+/// The keys of MathJax's mathtools options `\mathtoolsset` sets (its
+/// `pairedDelimiters`, `tagforms` and `allow-mathtoolsset` are the host's),
+/// with what their values must be.
+const MT_OPTIONS: [(&str, MtValue); 17] = [
+    ("multlined-gap", MtValue::Dimen),
+    ("multlined-pos", MtValue::OneOf("tcb")),
+    ("multlined-width", MtValue::Dimen),
+    ("firstline-afterskip", MtValue::Dimen),
+    ("lastline-preskip", MtValue::Dimen),
+    ("smallmatrix-align", MtValue::OneOf("lcr")),
+    ("shortvdotsadjustabove", MtValue::Dimen),
+    ("shortvdotsadjustbelow", MtValue::Dimen),
+    ("centercolon", MtValue::Boolean),
+    ("centercolon-offset", MtValue::Dimen),
+    ("thincolon-dx", MtValue::Dimen),
+    ("thincolon-dw", MtValue::Dimen),
+    ("use-unicode", MtValue::Boolean),
+    ("legacycolonsymbols", MtValue::Boolean),
+    ("prescript-sub-format", MtValue::Text),
+    ("prescript-sup-format", MtValue::Text),
+    ("prescript-arg-format", MtValue::Text),
+];
+
+/// What a mathtools option's value may be: a dimension (or nothing, for
+/// the default), one of some letters, `true` or `false`, or any text (a
+/// command).
+#[derive(Debug, Clone, Copy)]
+enum MtValue {
+    Dimen,
+    OneOf(&'static str),
+    Boolean,
+    Text,
+}
+
+/// Whether `value` is one mathtools option `key` may have: MathJax's error
+/// if not, as its `keyvalOptions` gives.
+fn mt_option_check(key: &str, value: &str) -> Result<(), String> {
+    let Some(&(_, kind)) = MT_OPTIONS.iter().find(|(k, _)| *k == key) else {
+        return Err(format!("Invalid option: {key}"));
+    };
+    let valid = match kind {
+        MtValue::Dimen => value.trim().is_empty() || unit_util::length(value.trim()).is_some(),
+        MtValue::OneOf(letters) => value.trim().len() == 1 && letters.contains(value.trim()),
+        MtValue::Boolean => value == "true" || value == "false",
+        MtValue::Text => true,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(format!("Value for key '{key}' is not of the expected type"))
+    }
 }
