@@ -1,7 +1,6 @@
 //! MathJax's `ParseMethods.ts`: the parse methods of the base maps that
 //! other packages use as well.
 
-
 use crate::ast::{AtomClass, Node, Operator};
 use crate::symbols::{self, Kind};
 
@@ -17,7 +16,7 @@ fn env(parser: &TexParser<'_>) -> super::stack_item::EnvList {
 }
 
 /// `variable`: a letter.
-pub fn variable(parser: &mut TexParser<'_>, c: &str) -> PResult {
+pub(crate) fn variable(parser: &mut TexParser<'_>, c: &str) -> PResult {
     let ch = c.chars().next().unwrap_or_default();
     let node = node_factory::typed_char(ch, &env(parser));
     parser.push_node(node)?;
@@ -27,7 +26,7 @@ pub fn variable(parser: &mut TexParser<'_>, c: &str) -> PResult {
 /// `digit`: a number, as `numberPattern` matches it. TeX sets each digit
 /// (and the decimal point) as an Ord atom of its own, so the number is its
 /// characters; `{,}` is a grouped comma.
-pub fn digit(parser: &mut TexParser<'_>, _c: &str) -> PResult {
+pub(crate) fn digit(parser: &mut TexParser<'_>, _c: &str) -> PResult {
     let start = parser.i - 1;
     let rest = &parser.string()[start..];
     let Some(n) = number_pattern(rest) else {
@@ -42,7 +41,9 @@ pub fn digit(parser: &mut TexParser<'_>, _c: &str) -> PResult {
             // `{,}`: the comma in a group (an Ord).
             let comma = chars.next().unwrap_or(',');
             chars.next();
-            parser.push_node(node_factory::ord_atom(vec![node_factory::typed_char(comma, &env)]))?;
+            parser.push_node(node_factory::ord_atom(vec![node_factory::typed_char(
+                comma, &env,
+            )]))?;
         } else {
             parser.push_node(node_factory::typed_char(c, &env))?;
         }
@@ -53,7 +54,7 @@ pub fn digit(parser: &mut TexParser<'_>, _c: &str) -> PResult {
 /// base's `numberPattern`,
 /// `/^(?:[0-9]+(?:\{,\}[0-9]{3})*(?:\.[0-9]*)?|\.[0-9]+)/`: the length of
 /// the number at the start of `s`.
-pub fn number_pattern(s: &str) -> Option<usize> {
+pub(crate) fn number_pattern(s: &str) -> Option<usize> {
     let b = s.as_bytes();
     let digits = |from: usize| b[from..].iter().take_while(|c| c.is_ascii_digit()).count();
     let n = digits(0);
@@ -74,7 +75,7 @@ pub fn number_pattern(s: &str) -> Option<usize> {
 }
 
 /// `controlSequence`: a control sequence, by its name.
-pub fn control_sequence(parser: &mut TexParser<'_>, _c: &str) -> PResult {
+pub(crate) fn control_sequence(parser: &mut TexParser<'_>, _c: &str) -> PResult {
     let name = parser.get_cs();
     // Handled, by a map or the fallback (MathJax's returns nothing).
     parser.parse(HandlerType::Macro, &name)?;
@@ -83,7 +84,11 @@ pub fn control_sequence(parser: &mut TexParser<'_>, _c: &str) -> PResult {
 
 /// A map's character as a `char`.
 fn char_of(token: &Token) -> char {
-    token.char.as_deref().and_then(|c| c.chars().next()).unwrap_or_default()
+    token
+        .char
+        .as_deref()
+        .and_then(|c| c.chars().next())
+        .unwrap_or_default()
 }
 
 /// A symbol command's class and kind: TeX's (the generated table), or
@@ -93,22 +98,27 @@ fn tex_symbol(token: &Token, class: AtomClass) -> (char, AtomClass, Kind) {
 }
 
 /// `lcGreek`: lowercase Greek, which TeX sets in italic.
-pub fn lc_greek(parser: &mut TexParser<'_>, mchar: &Token) -> PResult {
-    let node = node_factory::symbol(char_of(mchar), AtomClass::Ord, Kind::GreekLower, &env(parser));
+pub(crate) fn lc_greek(parser: &mut TexParser<'_>, mchar: &Token) -> PResult {
+    let node = node_factory::symbol(
+        char_of(mchar),
+        AtomClass::Ord,
+        Kind::GreekLower,
+        &env(parser),
+    );
     parser.push_node(node)?;
     DONE
 }
 
 /// `ucGreek`: uppercase Greek, upright and in the math font (TeX's class
 /// 7).
-pub fn uc_greek(parser: &mut TexParser<'_>, mchar: &Token) -> PResult {
+pub(crate) fn uc_greek(parser: &mut TexParser<'_>, mchar: &Token) -> PResult {
     let node = node_factory::symbol(char_of(mchar), AtomClass::Ord, Kind::Variable, &env(parser));
     parser.push_node(node)?;
     DONE
 }
 
 /// `mathchar0mi`: an ordinary symbol.
-pub fn mathchar0mi(parser: &mut TexParser<'_>, mchar: &Token) -> PResult {
+pub(crate) fn mathchar0mi(parser: &mut TexParser<'_>, mchar: &Token) -> PResult {
     let (ch, class, kind) = tex_symbol(mchar, AtomClass::Ord);
     let node = node_factory::symbol(ch, class, kind, &env(parser));
     parser.push_node(node)?;
@@ -117,7 +127,7 @@ pub fn mathchar0mi(parser: &mut TexParser<'_>, mchar: &Token) -> PResult {
 
 /// `mathchar0mo`: an operator symbol: a large operator (`movesupsub`), or
 /// a symbol of the class TeX gives it.
-pub fn mathchar0mo(parser: &mut TexParser<'_>, mchar: &Token) -> PResult {
+pub(crate) fn mathchar0mo(parser: &mut TexParser<'_>, mchar: &Token) -> PResult {
     if let Some((ch, limits)) = symbols::large_operator(&mchar.token) {
         parser.push_node(Node::Operator {
             op: Operator::Large(ch),
@@ -143,7 +153,7 @@ pub fn mathchar0mo(parser: &mut TexParser<'_>, mchar: &Token) -> PResult {
 }
 
 /// `mathchar7`: a symbol in the current math font.
-pub fn mathchar7(parser: &mut TexParser<'_>, mchar: &Token) -> PResult {
+pub(crate) fn mathchar7(parser: &mut TexParser<'_>, mchar: &Token) -> PResult {
     let (ch, class, _) = tex_symbol(mchar, AtomClass::Ord);
     let node = node_factory::symbol(ch, class, Kind::Variable, &env(parser));
     parser.push_node(node)?;
@@ -151,7 +161,7 @@ pub fn mathchar7(parser: &mut TexParser<'_>, mchar: &Token) -> PResult {
 }
 
 /// `delimiter`: a delimiter used on its own.
-pub fn delimiter(parser: &mut TexParser<'_>, delim: &Token) -> PResult {
+pub(crate) fn delimiter(parser: &mut TexParser<'_>, delim: &Token) -> PResult {
     let name = delim.token.strip_prefix('\\').unwrap_or(&delim.token);
     let node = match symbols::symbol_command(name) {
         Some((ch, class, kind)) => node_factory::symbol(ch, class, kind, &env(parser)),
@@ -167,7 +177,12 @@ pub fn delimiter(parser: &mut TexParser<'_>, delim: &Token) -> PResult {
 /// `environment`: an environment's `begin` item, given to its method,
 /// which gives the item to push. The first of `args` says whether the
 /// environment is a user's (newcommand's), which the method does not get.
-pub fn environment(parser: &mut TexParser<'_>, env: &str, func: EnvMethod, args: &[Arg]) -> PResult {
+pub(crate) fn environment(
+    parser: &mut TexParser<'_>,
+    env: &str,
+    func: EnvMethod,
+    args: &[Arg],
+) -> PResult {
     let mut begin = parser.item_factory_create("begin");
     begin.base_mut().set_property("name", env.to_string());
     let rest = args.get(1..).unwrap_or(&[]);
@@ -177,7 +192,6 @@ pub fn environment(parser: &mut TexParser<'_>, env: &str, func: EnvMethod, args:
     }
     DONE
 }
-
 
 #[cfg(test)]
 mod tests {

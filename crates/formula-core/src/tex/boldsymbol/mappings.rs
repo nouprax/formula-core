@@ -14,13 +14,15 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `boldsymbol`.
-pub static BOLDSYMBOL: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
-    macro_map(&[
-        ("boldsymbol", crate::tex::boldsymbol::configuration::boldsymbol as _, &[]),
-    ])
+pub(crate) static BOLDSYMBOL: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
+    macro_map(&[(
+        "boldsymbol",
+        crate::tex::boldsymbol::configuration::boldsymbol as _,
+        &[],
+    )])
 });
 
 /// Registers the package's maps.
-pub fn register(r: &mut MapHandler) {
+pub(crate) fn register(r: &mut MapHandler) {
     r.register(Rc::new(CommandMap::new("boldsymbol", Some(&*BOLDSYMBOL))));
 }

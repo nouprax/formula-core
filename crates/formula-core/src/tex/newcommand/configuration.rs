@@ -13,15 +13,18 @@ use crate::tex::types::HandlerType;
 use super::{mappings, util};
 
 /// `NewcommandPriority`: the maps of definitions come before all others.
-pub const NEWCOMMAND_PRIORITY: i32 = -100;
+pub(crate) const NEWCOMMAND_PRIORITY: i32 = -100;
 
 /// `NewcommandConfig`: makes the maps that definitions go in (once per
 /// parse options; they last from formula to formula), and puts them first.
-pub fn newcommand_config(options: &ParseOptions) {
+pub(crate) fn newcommand_config(options: &ParseOptions) {
     if options.package_data.borrow().contains_key("newcommand") {
         return;
     }
-    options.package_data.borrow_mut().insert("newcommand".into(), super::super::parse_options::PackageData::new(()));
+    options.package_data.borrow_mut().insert(
+        "newcommand".into(),
+        super::super::parse_options::PackageData::new(()),
+    );
     let mut configuration = options.configuration_mut();
     let registry = Rc::make_mut(&mut configuration.registry);
     registry.register(Rc::new(DelimiterMap(CharacterMap::new(
@@ -41,7 +44,10 @@ pub fn newcommand_config(options: &ParseOptions) {
         &[
             (HandlerType::Character, &[]),
             (HandlerType::Delimiter, &[util::NEW_DELIMITER]),
-            (HandlerType::Macro, &[util::NEW_DELIMITER, util::NEW_COMMAND]),
+            (
+                HandlerType::Macro,
+                &[util::NEW_DELIMITER, util::NEW_COMMAND],
+            ),
             (HandlerType::Environment, &[util::NEW_ENVIRONMENT]),
         ],
         &[],
@@ -61,10 +67,12 @@ fn maps(registry: &mut MapHandler) {
 }
 
 /// `NewcommandConfiguration`.
-pub static NEWCOMMAND: Configuration = Configuration {
+pub(crate) static NEWCOMMAND: Configuration = Configuration {
     name: "newcommand",
     handler: &[(HandlerType::Macro, &["Newcommand-macros"])],
-    items: &[("beginEnv", || Box::new(super::items::BeginEnvItem::default()))],
+    items: &[("beginEnv", || {
+        Box::new(super::items::BeginEnvItem::default())
+    })],
     options,
     maps,
     config: Some((newcommand_config, None)),

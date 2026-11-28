@@ -16,16 +16,14 @@ use super::options::OptionList;
 use super::stack_item::{Env, EnvProp};
 
 /// Makes a kind of tags (`TagsClass`).
-pub type TagsConstructor = fn() -> Box<dyn Tags>;
+pub(crate) type TagsConstructor = fn() -> Box<dyn Tags>;
 
 /// `TagInfo`: what the environment being parsed says about its tags.
 #[derive(Debug, Clone, Default)]
-pub struct TagInfo {
+pub(crate) struct TagInfo {
     /// `env`: the environment's name (empty for the formula itself).
     pub env: String,
     pub taggable: bool,
-    /// `defaultTags`: the environment numbers its equations.
-    pub default_tags: bool,
     /// `tag`: `\tag{...}`'s text, and whether it is shown as is (`\tag*`).
     pub tag: Option<(Text, bool)>,
     /// `noTag`: `\notag`.
@@ -35,12 +33,13 @@ pub struct TagInfo {
 }
 
 /// `Tags`.
-pub trait Tags {
+pub(crate) trait Tags {
     /// The state they share (MathJax's `AbstractTags` fields).
     fn state(&mut self) -> &mut AbstractTags;
 
-    /// `start(env, taggable, defaultTags)`.
-    fn start(&mut self, env: &str, taggable: bool, default_tags: bool) {
+    /// `start(env, taggable, defaultTags)`. Equations are numbered at
+    /// layout, so `defaultTags` is not kept.
+    fn start(&mut self, env: &str, taggable: bool, _default_tags: bool) {
         let s = self.state();
         let label = std::mem::take(&mut s.current.label);
         let current = std::mem::take(&mut s.current);
@@ -48,15 +47,9 @@ pub trait Tags {
         s.current = TagInfo {
             env: env.to_string(),
             taggable,
-            default_tags,
             label,
             ..TagInfo::default()
         };
-    }
-
-    /// `env`.
-    fn env(&mut self) -> String {
-        self.state().current.env.clone()
     }
 
     /// `end`.
@@ -110,13 +103,6 @@ pub trait Tags {
         }
     }
 
-    /// `clearTag`.
-    fn clear_tag(&mut self) {
-        let s = self.state();
-        s.current.tag = None;
-        s.current.no_tag = false;
-    }
-
     /// `resetTag`.
     fn reset_tag(&mut self) {
         let s = self.state();
@@ -132,7 +118,10 @@ pub trait Tags {
         let display = env.borrow().get("display").is_some_and(EnvProp::truthy);
         let s = self.state();
         // A `\notag` too, which the layout's numbering (`tags: all`) heeds.
-        if !display || !s.current.env.is_empty() || (s.current.tag.is_none() && s.current.label.is_empty() && !s.current.no_tag) {
+        if !display
+            || !s.current.env.is_empty()
+            || (s.current.tag.is_none() && s.current.label.is_empty() && !s.current.no_tag)
+        {
             return node;
         }
         let spec = self.get_tag();
@@ -146,7 +135,7 @@ pub trait Tags {
 }
 
 /// `enTag`: a display of `nodes` with the tag `spec`.
-pub fn en_tag(nodes: Vec<Node>, spec: TagSpec, form: crate::ast::TagForm) -> Node {
+pub(crate) fn en_tag(nodes: Vec<Node>, spec: TagSpec, form: crate::ast::TagForm) -> Node {
     Node::Equations(Box::new(crate::ast::Equations {
         kind: crate::ast::EquationKind::Display,
         numbered: false,
@@ -161,7 +150,7 @@ pub fn en_tag(nodes: Vec<Node>, spec: TagSpec, form: crate::ast::TagForm) -> Nod
 
 /// `AbstractTags`' state.
 #[derive(Debug, Default, Clone)]
-pub struct AbstractTags {
+pub(crate) struct AbstractTags {
     pub current: TagInfo,
     pub history: Vec<TagInfo>,
     stack: Vec<TagInfo>,
@@ -172,7 +161,7 @@ pub struct AbstractTags {
 /// `NoTags` (`tags: 'none'`), and the tags all kinds are here: what is
 /// numbered is decided at layout.
 #[derive(Default)]
-pub struct NoTags(AbstractTags);
+pub(crate) struct NoTags(AbstractTags);
 
 impl Tags for NoTags {
     fn state(&mut self) -> &mut AbstractTags {
@@ -181,12 +170,12 @@ impl Tags for NoTags {
 }
 
 /// `TagsFactory`: the kinds of tags, by name.
-pub struct TagsFactory {
+pub(crate) struct TagsFactory {
     tags: HashMap<&'static str, TagsConstructor>,
 }
 
 impl TagsFactory {
-    pub fn new(tags: &HashMap<&'static str, TagsConstructor>) -> Self {
+    pub(crate) fn new(tags: &HashMap<&'static str, TagsConstructor>) -> Self {
         let mut all: HashMap<&'static str, TagsConstructor> = HashMap::new();
         all.insert("none", || Box::new(NoTags::default()));
         all.insert("all", || Box::new(NoTags::default()));
@@ -195,7 +184,7 @@ impl TagsFactory {
     }
 
     /// `TagsFactory.OPTIONS`.
-    pub fn options() -> OptionList {
+    pub(crate) fn options() -> OptionList {
         crate::options! {
             "tags" => "none",
             "tagSide" => "right",
@@ -207,19 +196,26 @@ impl TagsFactory {
     }
 
     /// Tags that do nothing.
-    pub fn none() -> Box<dyn Tags> {
+    pub(crate) fn none() -> Box<dyn Tags> {
         Box::new(NoTags::default())
     }
 
     /// `addTags`.
-    pub fn add_tags(&mut self, tags: &[(&'static str, TagsConstructor)]) {
+    pub(crate) fn add_tags(&mut self, tags: &[(&'static str, TagsConstructor)]) {
         self.tags.extend(tags.iter().copied());
     }
 
     /// `create(name)` for the `tags` option, `none` for a name not known.
-    pub fn create(&self, options: &OptionList) -> Result<Box<dyn Tags>, String> {
-        let name = options.get("tags").and_then(|t| t.as_str()).unwrap_or("none");
-        let constructor = self.tags.get(name).or_else(|| self.tags.get("none")).expect("none");
+    pub(crate) fn create(&self, options: &OptionList) -> Result<Box<dyn Tags>, String> {
+        let name = options
+            .get("tags")
+            .and_then(|t| t.as_str())
+            .unwrap_or("none");
+        let constructor = self
+            .tags
+            .get(name)
+            .or_else(|| self.tags.get("none"))
+            .expect("none");
         Ok(constructor())
     }
 }

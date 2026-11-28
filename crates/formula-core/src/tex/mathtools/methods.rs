@@ -13,8 +13,13 @@ use crate::tex::types::{Arg, DONE, HandlerType, PResult};
 use crate::tex::unit_util;
 
 /// mathtools' option `key`.
-pub fn option(parser: &TexParser<'_>, key: &str) -> Option<OptValue> {
-    parser.options().get("mathtools")?.as_map()?.get(key).cloned()
+pub(crate) fn option(parser: &TexParser<'_>, key: &str) -> Option<OptValue> {
+    parser
+        .options()
+        .get("mathtools")?
+        .as_map()?
+        .get(key)
+        .cloned()
 }
 
 /// Whether mathtools' option `key` is set.
@@ -43,7 +48,7 @@ fn arg_str(args: &[Arg], i: usize) -> Option<&str> {
 /// `\mathopen{}\mathclose\bgroup\left open body\right close\egroup`, where
 /// `\delimsize` is `\middle`. (MathJax sets the unstarred pair without
 /// `\mathopen` and `\mathclose`, and the starred one in `\mathopen`.)
-pub fn paired_delimiters(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+pub(crate) fn paired_delimiters(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let open = arg_str(args, 0).unwrap_or("").to_string();
     let close = arg_str(args, 1).unwrap_or("").to_string();
     let body = arg_str(args, 2).unwrap_or("#1").to_string();
@@ -51,9 +56,17 @@ pub fn paired_delimiters(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -
     let pre = arg_str(args, 4).unwrap_or("").to_string();
     let post = arg_str(args, 5).unwrap_or("").to_string();
     let star = parser.get_star();
-    let size = if star { None } else { parser.get_brackets(name, false)?.map(|s| s.to_string()) };
+    let size = if star {
+        None
+    } else {
+        parser.get_brackets(name, false)?.map(|s| s.to_string())
+    };
     let at = parser.origin();
-    let (mut pre, mut body, mut post) = (Source::synthetic(&pre, at), Source::synthetic(&body, at), Source::synthetic(&post, at));
+    let (mut pre, mut body, mut post) = (
+        Source::synthetic(&pre, at),
+        Source::synthetic(&body, at),
+        Source::synthetic(&post, at),
+    );
     if n > 0 {
         let mut values = Vec::new();
         for _ in 0..n {
@@ -63,7 +76,11 @@ pub fn paired_delimiters(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -
         body = parse_util::substitute_args(parser, &values, &body)?;
         post = parse_util::substitute_args(parser, &values, &post)?;
     }
-    let delim = if star { "\\middle".to_string() } else { size.clone().unwrap_or_default() };
+    let delim = if star {
+        "\\middle".to_string()
+    } else {
+        size.clone().unwrap_or_default()
+    };
     let body = body.replace("\\delimsize", &delim);
     let text = if star {
         format!("{pre}\\mathopen{{}}\\mathclose{{\\left{open}{body}\\right{close}}}{post}")
@@ -78,7 +95,11 @@ pub fn paired_delimiters(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -
 /// `MathtoolsUtil.addPairedDelims`.
 fn add_paired_delims(parser: &mut TexParser<'_>, cs: &str, args: Vec<Arg>) -> Result<(), TexError> {
     if parser.contains(HandlerType::Macro, cs) {
-        return Err(TexError::new("CommadExists", "Command %1 already defined", &[&format!("\\{cs}")]));
+        return Err(TexError::new(
+            "CommadExists",
+            "Command %1 already defined",
+            &[&format!("\\{cs}")],
+        ));
     }
     crate::tex::newcommand::util::add_macro(parser, cs, paired_delimiters, args)
 }
@@ -90,7 +111,11 @@ fn null(parser: &mut TexParser<'_>) -> PResult {
 }
 
 /// `DeclarePairedDelimiter`: `\DeclarePairedDelimiter{\cs}{open}{close}`.
-pub fn declare_paired_delimiter(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn declare_paired_delimiter(
+    parser: &mut TexParser<'_>,
+    name: &str,
+    _: &[Arg],
+) -> PResult {
     let cs = crate::tex::newcommand::util::get_cs_name_argument(parser, name)?;
     let open = parser.get_arg(name)?.to_string();
     let close = parser.get_arg(name)?.to_string();
@@ -99,7 +124,11 @@ pub fn declare_paired_delimiter(parser: &mut TexParser<'_>, name: &str, _: &[Arg
 }
 
 /// `DeclarePairedDelimiterX`: `\DeclarePairedDelimiterX{\cs}[n]{open}{close}{body}`.
-pub fn declare_paired_delimiter_x(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn declare_paired_delimiter_x(
+    parser: &mut TexParser<'_>,
+    name: &str,
+    _: &[Arg],
+) -> PResult {
     let cs = crate::tex::newcommand::util::get_cs_name_argument(parser, name)?;
     let n = crate::tex::newcommand::util::get_arg_count(parser, name)?;
     let open = parser.get_arg(name)?.to_string();
@@ -111,7 +140,11 @@ pub fn declare_paired_delimiter_x(parser: &mut TexParser<'_>, name: &str, _: &[A
 }
 
 /// `DeclarePairedDelimiterXPP`: `...{\cs}[n]{pre}{open}{close}{post}{body}`.
-pub fn declare_paired_delimiter_xpp(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn declare_paired_delimiter_xpp(
+    parser: &mut TexParser<'_>,
+    name: &str,
+    _: &[Arg],
+) -> PResult {
     let cs = crate::tex::newcommand::util::get_cs_name_argument(parser, name)?;
     let n = crate::tex::newcommand::util::get_arg_count(parser, name)?;
     let pre = parser.get_arg(name)?.to_string();
@@ -120,7 +153,18 @@ pub fn declare_paired_delimiter_xpp(parser: &mut TexParser<'_>, name: &str, _: &
     let post = parser.get_arg(name)?.to_string();
     let body = parser.get_arg(name)?.to_string();
     let n = n.map_or(Arg::Num(0.0), Arg::from);
-    add_paired_delims(parser, &cs, vec![open.into(), close.into(), body.into(), n, pre.into(), post.into()])?;
+    add_paired_delims(
+        parser,
+        &cs,
+        vec![
+            open.into(),
+            close.into(),
+            body.into(),
+            n,
+            pre.into(),
+            post.into(),
+        ],
+    )?;
     null(parser)
 }
 
@@ -139,20 +183,26 @@ fn style_option(parser: &mut TexParser<'_>, name: &str) -> Result<Option<Style>,
 
 /// `MathLap`: `\mathllap[style]{math}` and friends (`cramped` for the
 /// `\crampedllap` ones).
-pub fn math_lap(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+pub(crate) fn math_lap(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let pos = arg_str(args, 0).unwrap_or("c");
     let cramped = args.get(1).is_some_and(Arg::truthy);
     let level = style_option(parser, name)?;
     let body = math_field(parser, name)?;
     let body = if cramped {
-        Node::Cramped { level, body: Box::new(body) }
+        Node::Cramped {
+            level,
+            body: Box::new(body),
+        }
     } else {
         match level {
             Some(level) => Node::Row(vec![Node::StyleSwitch(level), body]),
             None => body,
         }
     };
-    parser.push_node(Node::Lap { side: lap_side(pos), body: Box::new(body) })?;
+    parser.push_node(Node::Lap {
+        side: lap_side(pos),
+        body: Box::new(body),
+    })?;
     DONE
 }
 
@@ -165,15 +215,18 @@ fn lap_side(pos: &str) -> LapSide {
 }
 
 /// `Cramped`: `\cramped[style]{math}`.
-pub fn cramped(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn cramped(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let level = style_option(parser, name)?;
     let body = math_field(parser, name)?;
-    parser.push_node(Node::Cramped { level, body: Box::new(body) })?;
+    parser.push_node(Node::Cramped {
+        level,
+        body: Box::new(body),
+    })?;
     DONE
 }
 
 /// `MtLap`: `\clap{text}`, `\textllap` and friends.
-pub fn mt_lap(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+pub(crate) fn mt_lap(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let text = parser.get_arg(name)?;
     let body = parse_util::internal_math(parser, &text, None)?.unwrap_or(Node::Row(Vec::new()));
     parser.push_node(Node::Lap {
@@ -184,14 +237,18 @@ pub fn mt_lap(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
 }
 
 /// `MathMakeBox`: `\mathmakebox[width][pos]{math}`.
-pub fn math_make_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn math_make_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let width = parser.get_brackets(name, false)?;
     let pos = parser.get_brackets(name, false)?;
     let body = math_field(parser, name)?;
     let node = match width {
         None => Node::Row(vec![body]),
         Some(w) => {
-            let width = if w.trim().is_empty() { None } else { unit_util::length(&w) };
+            let width = if w.trim().is_empty() {
+                None
+            } else {
+                unit_util::length(&w)
+            };
             let align = match pos.as_deref().map(str::trim) {
                 Some("l") => ColumnAlign::Left,
                 Some("r") => ColumnAlign::Right,
@@ -214,20 +271,25 @@ pub fn math_make_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResu
 }
 
 /// `MathMBox`: `\mathmbox{math}`.
-pub fn math_m_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn math_m_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let body = math_field(parser, name)?;
     parser.push_node(Node::Row(vec![body]))?;
     DONE
 }
 
 /// `SplitFrac`: `\splitfrac{num}{den}`, `\splitdfrac`.
-pub fn split_frac(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn split_frac(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let num = parser.get_arg(name)?;
     let den = parser.get_arg(name)?;
-    let text = if name == "\\splitfrac" { "\\textstyle " } else { "" };
+    let text = if name == "\\splitfrac" {
+        "\\textstyle "
+    } else {
+        ""
+    };
     let at = parser.origin();
     let parse = |p: &TexParser<'_>, s: String| -> Result<Vec<Node>, TexError> {
-        Ok(p.sub_parse(Source::synthetic(&s, at))?.map_or(Vec::new(), Mml::into_nodes))
+        Ok(p.sub_parse(Source::synthetic(&s, at))?
+            .map_or(Vec::new(), Mml::into_nodes))
     };
     let num = parse(parser, format!("{text}{num}\\quad"))?;
     let den = parse(parser, format!("{text}\\quad\\mathstrut {den}"))?;
@@ -236,7 +298,7 @@ pub fn split_frac(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult 
 }
 
 /// `XMathStrut`: `\xmathstrut[down]{up}`.
-pub fn x_math_strut(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn x_math_strut(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let down = parser.get_brackets(name, false)?;
     let up = parser.get_arg(name)?;
     let number = |n: &str| -> Result<f32, TexError> {
@@ -262,11 +324,15 @@ pub fn x_math_strut(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResul
 
 /// `UnderOverBracket`: `\overbracket[thickness][height]{math}`,
 /// `\underbracket`.
-pub fn under_over_bracket(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn under_over_bracket(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let mut length = |default: f32| -> Result<Length, TexError> {
         Ok(match parser.get_brackets(name, false)? {
             Some(d) if !d.trim().is_empty() => unit_util::length(&d).ok_or_else(|| {
-                TexError::new("MissingDimOrUnits", "Missing dimension or its units for %1", &[name])
+                TexError::new(
+                    "MissingDimOrUnits",
+                    "Missing dimension or its units for %1",
+                    &[name],
+                )
             })?,
             _ => Length::font(default),
         })
@@ -287,24 +353,50 @@ pub fn under_over_bracket(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
 }
 
 /// `NArrow`: `\nuparrow`, `\ndownarrow`: the arrow with a slash.
-pub fn n_arrow(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn n_arrow(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     use crate::ast::{AtomClass, Enclose, LengthUnit, Notation};
     // As MathJax builds it: the arrow, with a struck-out space centered on
     // it, raised (without the centernot and enclose packages it uses).
-    let (arrow, dy) = if name == "\\nuparrow" { ('↑', 0.06) } else { ('↓', 0.25) };
-    let font = |em: f32| Length { em, unit: LengthUnit::Font };
+    let (arrow, dy) = if name == "\\nuparrow" {
+        ('↑', 0.06)
+    } else {
+        ('↓', 0.25)
+    };
+    let font = |em: f32| Length {
+        em,
+        unit: LengthUnit::Font,
+    };
     let strike = Node::Enclose(Box::new(Enclose {
         notations: vec![Notation::UpDiagonalStrike],
-        body: Node::Row(vec![Node::Rule { width: font(0.4), height: font(0.2), depth: font(0.0), raise: font(0.0), visible: false }]),
-        padding: Some(Length { em: 0.0, unit: LengthUnit::Math }),
-        thickness: Some(Length { em: 0.05, unit: LengthUnit::Math }),
+        body: Node::Row(vec![Node::Rule {
+            width: font(0.4),
+            height: font(0.2),
+            depth: font(0.0),
+            raise: font(0.0),
+            visible: false,
+        }]),
+        padding: Some(Length {
+            em: 0.0,
+            unit: LengthUnit::Math,
+        }),
+        thickness: Some(Length {
+            em: 0.05,
+            unit: LengthUnit::Math,
+        }),
         arrowhead: [4.0, 2.0, 1.0],
     }));
-    let over = Node::Row(vec![Node::Shift { dx: font(0.0), dy: font(dy), body: Box::new(Node::Row(vec![strike])) }]);
+    let over = Node::Row(vec![Node::Shift {
+        dx: font(0.0),
+        dy: font(dy),
+        body: Box::new(Node::Row(vec![strike])),
+    }]);
     parser.push_node(Node::Atom {
         class: AtomClass::Rel,
         body: Box::new(Node::Row(vec![Node::CenterOver {
-            base: Box::new(Node::Row(vec![Node::Symbol { ch: arrow, class: AtomClass::Rel }])),
+            base: Box::new(Node::Row(vec![Node::Symbol {
+                ch: arrow,
+                class: AtomClass::Rel,
+            }])),
             over: Box::new(over),
             class: AtomClass::Rel,
         }])),
@@ -314,38 +406,48 @@ pub fn n_arrow(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
 
 /// `VDotsWithin`: `\vdotswithin{symbol}`: `\vdots` centered in a box as
 /// wide as the symbol.
-pub fn v_dots_within(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn v_dots_within(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let symbol = parser.get_arg(name)?;
     let at = parser.origin();
-    let width = parser.sub_parse(Source::synthetic(&format!("{{}}{symbol}{{}}"), at))?.map_or(Vec::new(), Mml::into_nodes);
-    let vdots = parser.sub_parse(Source::synthetic("\\vdots", at))?.map_or(Node::Row(Vec::new()), Mml::into_node);
+    let width = parser
+        .sub_parse(Source::synthetic(&format!("{{}}{symbol}{{}}"), at))?
+        .map_or(Vec::new(), Mml::into_nodes);
+    let vdots = parser
+        .sub_parse(Source::synthetic("\\vdots", at))?
+        .map_or(Node::Row(Vec::new()), Mml::into_node);
     parser.push_node(vdots_within(width, vdots))?;
     DONE
 }
 
 /// `CenterColon`: `:` (when `centercolon` is set), `\vcentcolon`,
 /// `\ordinarycolon`.
-pub fn center_colon(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+pub(crate) fn center_colon(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let center = args.first().is_some_and(Arg::truthy);
     let force = args.get(1).is_some_and(Arg::truthy);
     if center && (flag(parser, "centercolon") || force) {
         return expand(parser, "\\mathrel{\\mathop\\ordinarycolon}");
     }
     let _ = name;
-    parser.push_node(Node::Symbol { ch: ':', class: AtomClass::Rel })?;
+    parser.push_node(Node::Symbol {
+        ch: ':',
+        class: AtomClass::Rel,
+    })?;
     DONE
 }
 
 /// `Relation`: mathtools' colon relations (`\coloneqq` and friends), as
 /// mathtools.sty builds them; with `use-unicode`, the Unicode character
 /// for them (where there is one).
-pub fn relation(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn relation(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let name = &name[1..];
     let legacy = flag(parser, "legacycolonsymbols");
     if flag(parser, "use-unicode")
         && let Some(ch) = mt_colon_char(name, legacy)
     {
-        parser.push_node(Node::Symbol { ch, class: AtomClass::Rel })?;
+        parser.push_node(Node::Symbol {
+            ch,
+            class: AtomClass::Rel,
+        })?;
         return DONE;
     }
     let source = mt_colon(name, legacy).unwrap_or(":");
@@ -355,89 +457,150 @@ pub fn relation(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
 /// mathtools' tag forms (`MathtoolsTags`' `mtFormats` and `mtCurrent`),
 /// which last from formula to formula.
 #[derive(Default, Clone)]
-pub struct TagForms {
+pub(crate) struct TagForms {
     pub forms: std::collections::BTreeMap<String, crate::ast::TagForm>,
     pub current: Option<String>,
 }
 
 /// The tag form in effect: the current one, or amsmath's.
-pub fn current_tag_form(options: &crate::tex::parse_options::ParseOptions) -> crate::ast::TagForm {
+pub(crate) fn current_tag_form(
+    options: &crate::tex::parse_options::ParseOptions,
+) -> crate::ast::TagForm {
     options.package_data("mathtools-tagforms", TagForms::default, |t| {
-        t.current.as_ref().and_then(|c| t.forms.get(c)).cloned().unwrap_or_default()
+        t.current
+            .as_ref()
+            .and_then(|c| t.forms.get(c))
+            .cloned()
+            .unwrap_or_default()
     })
 }
 
 /// Text in a tag form, as text in math.
 fn form_text(parser: &TexParser<'_>, text: &str) -> Result<crate::ast::Text, TexError> {
-    Ok(parse_util::as_text(parse_util::internal_math(parser, text, None)?, text))
+    Ok(parse_util::as_text(
+        parse_util::internal_math(parser, text, None)?,
+        text,
+    ))
 }
 
 /// `NewTagForm`: `\newtagform{name}[format]{left}{right}` (`renew` for
 /// `\renewtagform`). The `default` form is amsmath's, which may be renewed
 /// (as mathtools.sty has it).
-pub fn new_tag_form(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+pub(crate) fn new_tag_form(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let renew = args.first().is_some_and(Arg::truthy);
     let id = parser.get_arg(name)?.trim().to_string();
     if id.is_empty() {
-        return Err(TexError::new("InvalidTagFormID", "Tag form name can't be empty", &[]));
+        return Err(TexError::new(
+            "InvalidTagFormID",
+            "Tag form name can't be empty",
+            &[],
+        ));
     }
     let format = parser.get_brackets_or(name, "")?.trim().to_string();
     let left = parser.get_arg(name)?.to_string();
     let right = parser.get_arg(name)?.to_string();
     let exists = id == "default"
-        || parser.configuration.package_data("mathtools-tagforms", TagForms::default, |t| t.forms.contains_key(&id));
+        || parser
+            .configuration
+            .package_data("mathtools-tagforms", TagForms::default, |t| {
+                t.forms.contains_key(&id)
+            });
     if !renew && exists {
-        return Err(TexError::new("DuplicateTagForm", "Duplicate tag form: %1", &[&id]));
+        return Err(TexError::new(
+            "DuplicateTagForm",
+            "Duplicate tag form: %1",
+            &[&id],
+        ));
     }
     if renew && !exists {
-        return Err(TexError::new("UndefinedTagForm", "Undefined tag form: %1", &[&id]));
+        return Err(TexError::new(
+            "UndefinedTagForm",
+            "Undefined tag form: %1",
+            &[&id],
+        ));
     }
     let form = tag_form_of(parser, &left, &right, &format)?;
     parser
         .configuration
-        .package_data("mathtools-tagforms", TagForms::default, |t| t.forms.insert(id, form));
+        .package_data("mathtools-tagforms", TagForms::default, |t| {
+            t.forms.insert(id, form)
+        });
     null(parser)
 }
 
 /// A tag form: `left` and `right` as text, `format` the command applied
 /// to the tag.
-pub fn tag_form_of(parser: &TexParser<'_>, left: &str, right: &str, format: &str) -> Result<crate::ast::TagForm, TexError> {
-    Ok(crate::ast::TagForm { left: form_text(parser, left)?, right: form_text(parser, right)?, format: format.to_string() })
+pub(crate) fn tag_form_of(
+    parser: &TexParser<'_>,
+    left: &str,
+    right: &str,
+    format: &str,
+) -> Result<crate::ast::TagForm, TexError> {
+    Ok(crate::ast::TagForm {
+        left: form_text(parser, left)?,
+        right: form_text(parser, right)?,
+        format: format.to_string(),
+    })
 }
 
 /// `UseTagForm`: `\usetagform{name}` (`default` or empty: amsmath's).
-pub fn use_tag_form(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn use_tag_form(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let id = parser.get_arg(name)?.trim().to_string();
-    let known = parser.configuration.package_data("mathtools-tagforms", TagForms::default, |t| t.forms.contains_key(&id));
+    let known = parser
+        .configuration
+        .package_data("mathtools-tagforms", TagForms::default, |t| {
+            t.forms.contains_key(&id)
+        });
     if !id.is_empty() && id != "default" && !known {
-        return Err(TexError::new("UndefinedTagForm", "Undefined tag form: %1", &[&id]));
+        return Err(TexError::new(
+            "UndefinedTagForm",
+            "Undefined tag form: %1",
+            &[&id],
+        ));
     }
-    parser.configuration.package_data("mathtools-tagforms", TagForms::default, |t| {
-        t.current = (!id.is_empty() && (id != "default" || t.forms.contains_key("default"))).then_some(id);
-    });
+    parser
+        .configuration
+        .package_data("mathtools-tagforms", TagForms::default, |t| {
+            t.current = (!id.is_empty() && (id != "default" || t.forms.contains_key("default")))
+                .then_some(id);
+        });
     null(parser)
 }
 
 /// The `\jot` mathtools' `spreadlines` set, inside one.
-pub fn spread_jot(options: &crate::tex::parse_options::ParseOptions) -> Option<f32> {
+pub(crate) fn spread_jot(options: &crate::tex::parse_options::ParseOptions) -> Option<f32> {
     options.package_data("mathtools-spread", Vec::<f32>::new, |s| s.last().copied())
 }
 
 /// `SpreadLines`: `\begin{spreadlines}{dimen}`: `\jot` is the dimension
 /// in the amsmath alignments in it (mathtools.sty sets `\jot`; MathJax adds
 /// the dimension to the row spacing of the tables right inside it).
-pub fn spread_lines(parser: &mut TexParser<'_>, mut begin: Box<dyn StackItem>, _: &[Arg]) -> PResult {
+pub(crate) fn spread_lines(
+    parser: &mut TexParser<'_>,
+    mut begin: Box<dyn StackItem>,
+    _: &[Arg],
+) -> PResult {
     let name = begin.get_name();
-    if parser.stack.env_get("closing").and_then(|c| c.as_str().map(String::from)).as_deref() == Some(name.as_str()) {
+    if parser
+        .stack
+        .env_get("closing")
+        .and_then(|c| c.as_str().map(String::from))
+        .as_deref()
+        == Some(name.as_str())
+    {
         parser.stack.env().borrow_mut().remove("closing");
-        parser.configuration.package_data("mathtools-spread", Vec::<f32>::new, |s| s.pop());
+        parser
+            .configuration
+            .package_data("mathtools-spread", Vec::<f32>::new, |s| s.pop());
         // Style switches in it (`\color`) end with it, as a group's do
         // (MathJax pops the switch's item in place of the environment's,
         // and reports "Missing \end{spreadlines}").
         while parser.stack.top(1).is_some_and(|t| t.is_kind("style")) {
             let mut style = parser.stack.pop().expect("a style item");
             let mut nodes = Vec::new();
-            if let Some(crate::tex::stack_item::Prop::Node(switch)) = style.base_mut().take_property("switch") {
+            if let Some(crate::tex::stack_item::Prop::Node(switch)) =
+                style.base_mut().take_property("switch")
+            {
                 nodes.push(switch);
             }
             nodes.extend(style.base_mut().take_nodes());
@@ -457,9 +620,19 @@ pub fn spread_lines(parser: &mut TexParser<'_>, mut begin: Box<dyn StackItem>, _
     }
     let dimen = parser.get_dimen(&format!("\\begin{{{name}}}"))?;
     let length = unit_util::length(&dimen).unwrap_or_default();
-    let size = parser.stack.env_get("size").and_then(|s| s.as_num()).unwrap_or(1.0) as f32;
-    let jot = if length.unit == crate::ast::LengthUnit::Absolute { length.em / size } else { length.em };
-    parser.configuration.package_data("mathtools-spread", Vec::<f32>::new, |s| s.push(jot));
+    let size = parser
+        .stack
+        .env_get("size")
+        .and_then(|s| s.as_num())
+        .unwrap_or(1.0) as f32;
+    let jot = if length.unit == crate::ast::LengthUnit::Absolute {
+        length.em / size
+    } else {
+        length.em
+    };
+    parser
+        .configuration
+        .package_data("mathtools-spread", Vec::<f32>::new, |s| s.push(jot));
     // A display environment may be its first thing (MathJax's `nestStart`).
     // MathJax also checks that `spreadlines` is the formula's first thing,
     // as for a display; in mathtools.sty it is a group, which may be
@@ -477,7 +650,11 @@ fn column_align(name: &str, a: &str) -> Result<ColumnAlign, TexError> {
         "r" => ColumnAlign::Right,
         other => {
             let _ = name;
-            return Err(TexError::new("BadPreamToken", "Illegal pream-token (%1)", &[other]));
+            return Err(TexError::new(
+                "BadPreamToken",
+                "Illegal pream-token (%1)",
+                &[other],
+            ));
         }
     })
 }
@@ -487,10 +664,13 @@ fn delim(parser: &TexParser<'_>, d: Option<&str>) -> Option<char> {
     let d = d.filter(|d| !d.is_empty())?;
     // A delimiter's name (`\{`), or the character itself (`cases*`'s `{`,
     // which MathJax gives `fenced` as it is).
-    parser.convert_delimiter(d).and_then(|c| c.chars().next()).or_else(|| {
-        let mut chars = d.chars();
-        chars.next().filter(|_| chars.next().is_none())
-    })
+    parser
+        .convert_delimiter(d)
+        .and_then(|c| c.chars().next())
+        .or_else(|| {
+            let mut chars = d.chars();
+            chars.next().filter(|_| chars.next().is_none())
+        })
 }
 
 /// An array item of `layout` with delimiters, after the `begin` item.
@@ -515,37 +695,72 @@ fn array_after(
 }
 
 /// `MtMatrix`: `matrix*[align]` and the fenced ones.
-pub fn mt_matrix(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[Arg]) -> PResult {
+pub(crate) fn mt_matrix(
+    parser: &mut TexParser<'_>,
+    begin: Box<dyn StackItem>,
+    args: &[Arg],
+) -> PResult {
     let name = format!("\\begin{{{}}}", begin.get_name());
     let align = column_align(&name, &parser.get_brackets_or(&name, "c")?)?;
-    let (open, close) = (delim(parser, arg_str(args, 0)), delim(parser, arg_str(args, 1)));
-    let layout = crate::tex::base::items::Layout::Ams(crate::tex::base::items::AmsArray::MtMatrix(align));
-    Ok(crate::tex::types::ParseResult::Item(array_after(parser, begin, layout, open, close)?))
+    let (open, close) = (
+        delim(parser, arg_str(args, 0)),
+        delim(parser, arg_str(args, 1)),
+    );
+    let layout =
+        crate::tex::base::items::Layout::Ams(crate::tex::base::items::AmsArray::MtMatrix(align));
+    Ok(crate::tex::types::ParseResult::Item(array_after(
+        parser, begin, layout, open, close,
+    )?))
 }
 
 /// `MtSmallMatrix`: `smallmatrix*[align]`, `psmallmatrix` and friends.
-pub fn mt_small_matrix(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[Arg]) -> PResult {
+pub(crate) fn mt_small_matrix(
+    parser: &mut TexParser<'_>,
+    begin: Box<dyn StackItem>,
+    args: &[Arg],
+) -> PResult {
     let name = format!("\\begin{{{}}}", begin.get_name());
     let align = match arg_str(args, 2) {
         Some(a) => a.to_string(),
         None => {
-            let default = option(parser, "smallmatrix-align").and_then(|v| v.as_str().map(String::from)).unwrap_or("c".into());
+            let default = option(parser, "smallmatrix-align")
+                .and_then(|v| v.as_str().map(String::from))
+                .unwrap_or("c".into());
             parser.get_brackets_or(&name, &default)?.to_string()
         }
     };
     let align = column_align(&name, &align)?;
-    let (open, close) = (delim(parser, arg_str(args, 0)), delim(parser, arg_str(args, 1)));
-    let layout = crate::tex::base::items::Layout::Ams(crate::tex::base::items::AmsArray::MtSmallMatrix { align, open, close });
-    Ok(crate::tex::types::ParseResult::Item(array_after(parser, begin, layout, None, None)?))
+    let (open, close) = (
+        delim(parser, arg_str(args, 0)),
+        delim(parser, arg_str(args, 1)),
+    );
+    let layout =
+        crate::tex::base::items::Layout::Ams(crate::tex::base::items::AmsArray::MtSmallMatrix {
+            align,
+            open,
+            close,
+        });
+    Ok(crate::tex::types::ParseResult::Item(array_after(
+        parser, begin, layout, None, None,
+    )?))
 }
 
 /// `Cases`: mathtools' starred cases (`cases*`, `dcases*`, ...), whose
 /// second column is text.
-pub fn cases(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[Arg]) -> PResult {
+pub(crate) fn cases(
+    parser: &mut TexParser<'_>,
+    begin: Box<dyn StackItem>,
+    args: &[Arg],
+) -> PResult {
     let display = arg_str(args, 2) == Some("D");
-    let (open, close) = (delim(parser, arg_str(args, 0)), delim(parser, arg_str(args, 1)));
+    let (open, close) = (
+        delim(parser, arg_str(args, 0)),
+        delim(parser, arg_str(args, 1)),
+    );
     let name = begin.get_name();
-    let layout = crate::tex::base::items::Layout::Ams(crate::tex::base::items::AmsArray::MtCases { display });
+    let layout = crate::tex::base::items::Layout::Ams(crate::tex::base::items::AmsArray::MtCases {
+        display,
+    });
     let mut array = array_after(parser, begin, layout, open, close)?;
     array.base_mut().set_property("casesEnv", name);
     Ok(crate::tex::types::ParseResult::Item(array))
@@ -553,14 +768,26 @@ pub fn cases(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[Arg]
 
 /// A mathtools length option, if set.
 fn length_option(parser: &TexParser<'_>, key: &str) -> Option<Length> {
-    option(parser, key).and_then(|v| v.as_str().map(String::from)).filter(|v| !v.trim().is_empty()).and_then(|v| unit_util::length(&v))
+    option(parser, key)
+        .and_then(|v| v.as_str().map(String::from))
+        .filter(|v| !v.trim().is_empty())
+        .and_then(|v| unit_util::length(&v))
 }
 
 /// `MtMultlined`: `\begin{multlined}[pos][width]`.
-pub fn mt_multlined(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, _: &[Arg]) -> PResult {
+pub(crate) fn mt_multlined(
+    parser: &mut TexParser<'_>,
+    begin: Box<dyn StackItem>,
+    _: &[Arg],
+) -> PResult {
     let name = format!("\\begin{{{}}}", begin.get_name());
-    let mut pos = option(parser, "multlined-pos").and_then(|v| v.as_str().map(String::from)).filter(|p| !p.is_empty()).unwrap_or("c".into());
-    let mut width = option(parser, "multlined-width").and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+    let mut pos = option(parser, "multlined-pos")
+        .and_then(|v| v.as_str().map(String::from))
+        .filter(|p| !p.is_empty())
+        .unwrap_or("c".into());
+    let mut width = option(parser, "multlined-width")
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_default();
     // As mathtools.sty: `[pos][width]`, each if given (MathJax's takes the
     // default position for a `[pos]` given, and drops the set width).
     if !parser.next_is_space() && parser.peek_char() == Some('[') {
@@ -574,7 +801,11 @@ pub fn mt_multlined(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, _: &[
             width = arg;
         }
         if !width.is_empty() && unit_util::match_dimen(&width, false).is_none() {
-            return Err(TexError::new("BadWidth", "Width for %1 must be a dimension", &[&name]));
+            return Err(TexError::new(
+                "BadWidth",
+                "Width for %1 must be a dimension",
+                &[&name],
+            ));
         }
     }
     let gap = length_option(parser, "multlined-gap").unwrap_or(Length::absolute(1.0));
@@ -582,8 +813,16 @@ pub fn mt_multlined(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, _: &[
         length_option(parser, "firstline-afterskip").unwrap_or(gap),
         length_option(parser, "lastline-preskip").unwrap_or(gap),
     );
-    let width = if width.trim().is_empty() { None } else { unit_util::length(&width) };
-    let layout = crate::tex::base::items::Layout::Ams(crate::tex::base::items::AmsArray::Multlined { width, gaps });
+    let width = if width.trim().is_empty() {
+        None
+    } else {
+        unit_util::length(&width)
+    };
+    let layout =
+        crate::tex::base::items::Layout::Ams(crate::tex::base::items::AmsArray::Multlined {
+            width,
+            gaps,
+        });
     parser.push(begin)?;
     let mut item = Box::new(crate::tex::base::items::EqnArrayItem::default());
     item.1 = "multlined";
@@ -595,7 +834,7 @@ pub fn mt_multlined(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, _: &[
 
 /// `HandleShove`: mathtools' `\shoveleft[dimen]{math}` and
 /// `\shoveright`, in `multline` and `multlined`.
-pub fn handle_shove(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+pub(crate) fn handle_shove(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let shove = arg_str(args, 0).unwrap_or("left").to_string();
     let top = parser.stack.top_mut(1).expect("a start item");
     if !top.is_kind("multline") && !top.is_kind("multlined") {
@@ -606,7 +845,11 @@ pub fn handle_shove(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PRe
         ));
     }
     if top.size() > 0 {
-        return Err(TexError::new("CommandAtTheBeginingOfLine", "%1 must come at the beginning of the line", &[name]));
+        return Err(TexError::new(
+            "CommandAtTheBeginingOfLine",
+            "%1 must come at the beginning of the line",
+            &[name],
+        ));
     }
     top.base_mut().set_property("shove", shove.clone());
     let shift = parser.get_brackets(name, false)?;
@@ -628,15 +871,26 @@ pub fn handle_shove(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PRe
 
 /// `SetOptions`: `\mathtoolsset{key=value,...}`: mathtools' options from
 /// here on (and in the formulas after).
-pub fn set_options(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn set_options(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     if !flag(parser, "allow-mathtoolsset") {
-        return Err(TexError::new("ForbiddenMathtoolsSet", "%1 is disabled", &[name]));
+        return Err(TexError::new(
+            "ForbiddenMathtoolsSet",
+            "%1 is disabled",
+            &[name],
+        ));
     }
     let text = parser.get_arg(name)?.to_string();
     let mut set = Vec::new();
     for (key, value) in crate::tex::enclose_util::keyval(&text) {
-        if matches!(key.as_str(), "pairedDelimiters" | "tagforms" | "allow-mathtoolsset") {
-            return Err(TexError::new("InvalidOption", "Invalid option: %1", &[&key]));
+        if matches!(
+            key.as_str(),
+            "pairedDelimiters" | "tagforms" | "allow-mathtoolsset"
+        ) {
+            return Err(TexError::new(
+                "InvalidOption",
+                "Invalid option: %1",
+                &[&key],
+            ));
         }
         mt_option_check(&key, &value).map_err(|e| TexError::new("InvalidOption", &e, &[]))?;
         let value = value.trim().to_string();
@@ -677,7 +931,7 @@ fn prescript_part(parser: &mut TexParser<'_>, name: &str, pos: &str) -> Result<N
 /// `Prescript`: `\prescript{sup}{sub}{arg}`: mathtools' `{}^{sup}_{sub}`
 /// before `arg`, as its macro expands: `\mathop{}`, the scripts, the
 /// argument.
-pub fn prescript(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn prescript(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let sup = prescript_part(parser, name, "sup")?;
     let sub = prescript_part(parser, name, "sub")?;
     let arg = prescript_part(parser, name, "arg")?;
@@ -694,9 +948,15 @@ pub fn prescript(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
 /// operators' lower limits on one baseline, which the deeper operator
 /// decides at layout (`\adjustlimits` compares the operators' depths).
 /// (MathJax's is a template of `\vphantom`s that does not compare them.)
-pub fn adjust_limits(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
-    let mismatch = || TexError::new("MismatchUseDef", "Use of %1 doesn't match its definition", &[name]);
-    let mut sub = |parser: &mut TexParser<'_>| -> Result<Node, TexError> {
+pub(crate) fn adjust_limits(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let mismatch = || {
+        TexError::new(
+            "MismatchUseDef",
+            "Use of %1 doesn't match its definition",
+            &[name],
+        )
+    };
+    let sub = |parser: &mut TexParser<'_>| -> Result<Node, TexError> {
         if parser.get_next() != Some('_') {
             return Err(mismatch());
         }
@@ -707,21 +967,26 @@ pub fn adjust_limits(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResu
     let lim1 = sub(parser)?;
     let op2 = parser.parse_arg(name)?.into_node();
     let lim2 = sub(parser)?;
-    parser.push_node(Node::AdjustLimits(std::rc::Rc::new(crate::ast::AdjustedLimits {
-        parts: [op1, lim1, op2, lim2],
-        sup: None,
-        limits: Limits::Always,
-    })))?;
+    parser.push_node(Node::AdjustLimits(std::rc::Rc::new(
+        crate::ast::AdjustedLimits {
+            parts: [op1, lim1, op2, lim2],
+            sup: None,
+            limits: Limits::Always,
+        },
+    )))?;
     DONE
 }
 
-/// mathtools.sty's extensible arrows that MathJax sets otherwise: by name,
-/// the arrow, `\ext@arrow`'s spaces over and under it, the arrow whose
-/// natural width it has at least (the long ones, `\arrowfill@` of
-/// `\longrightarrow`), and the `\ ` before and after the labels
-/// (`\xLeftarrow`'s `{\ #1}{\ #2}`). The harpoons are two arrows with a
-/// label each, over the upper with its spaces, under the lower with its.
-fn mt_arrow_spec(name: &str) -> Option<(char, [u16; 4], [u16; 4], Option<char>, (bool, bool))> {
+/// An arrow of [`mt_arrow_spec`]: the arrow, `\ext@arrow`'s spaces over
+/// and under it, the arrow whose natural width it has at least (the long
+/// ones, `\arrowfill@` of `\longrightarrow`), and the `\ ` before and
+/// after the labels (`\xLeftarrow`'s `{\ #1}{\ #2}`).
+type MtArrowSpec = (char, [u16; 4], [u16; 4], Option<char>, (bool, bool));
+
+/// mathtools.sty's extensible arrows that MathJax sets otherwise, by name
+/// ([`MtArrowSpec`]). The harpoons are two arrows with a label each, over
+/// the upper with its spaces, under the lower with its.
+fn mt_arrow_spec(name: &str) -> Option<MtArrowSpec> {
     const A0359: [u16; 4] = [0, 3, 5, 9];
     const A3095: [u16; 4] = [3, 0, 9, 5];
     const A0055: [u16; 4] = [0, 0, 5, 5];
@@ -740,22 +1005,27 @@ fn mt_arrow_spec(name: &str) -> Option<(char, [u16; 4], [u16; 4], Option<char>, 
 }
 
 /// mathtools.sty's arrows of [`mt_arrow_spec`]: `\name[under]{over}`.
-pub fn mt_arrow(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
-    let (ch, kerns, under_kerns, natural, pad) = mt_arrow_spec(&name[1..]).expect("a mathtools arrow");
+pub(crate) fn mt_arrow(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let (ch, kerns, under_kerns, natural, pad) =
+        mt_arrow_spec(&name[1..]).expect("a mathtools arrow");
     let at = parser.origin();
     let under = match parser.get_brackets(name, false)? {
-        Some(text) => Some(Node::Row(parser.sub_parse(text)?.map_or(Vec::new(), Mml::into_nodes))),
+        Some(text) => Some(Node::Row(
+            parser.sub_parse(text)?.map_or(Vec::new(), Mml::into_nodes),
+        )),
         None => None,
     };
     let over = math_field(parser, name)?;
     let over = (!matches!(&over, Node::Row(items) if items.is_empty())).then_some(over);
     // mathtools' `{\ #1}`: the label is never empty then.
-    let mut padded = |label: Option<Node>| -> Result<Option<std::rc::Rc<Node>>, TexError> {
+    let padded = |label: Option<Node>| -> Result<Option<std::rc::Rc<Node>>, TexError> {
         if !pad.0 && !pad.1 {
             return Ok(label.map(std::rc::Rc::new));
         }
-        let mut space = || -> Result<Vec<Node>, TexError> {
-            Ok(parser.sub_parse(Source::synthetic("\\ ", at))?.map_or(Vec::new(), Mml::into_nodes))
+        let space = || -> Result<Vec<Node>, TexError> {
+            Ok(parser
+                .sub_parse(Source::synthetic("\\ ", at))?
+                .map_or(Vec::new(), Mml::into_nodes))
         };
         let mut items = Vec::new();
         if pad.0 {
@@ -768,24 +1038,44 @@ pub fn mt_arrow(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
         Ok(Some(std::rc::Rc::new(Node::Row(items))))
     };
     let (over, under) = (padded(over)?, padded(under)?);
-    parser.push_node(Node::XArrow { ch, over, under, kerns, under_kerns, natural })?;
+    parser.push_node(Node::XArrow {
+        ch,
+        over,
+        under,
+        kerns,
+        under_kerns,
+        natural,
+    })?;
     DONE
 }
 
 /// `MacroWithTemplate`: newcommand's.
-pub use crate::tex::newcommand::methods::macro_with_template;
+pub(crate) use crate::tex::newcommand::methods::macro_with_template;
 
 /// `MathtoolsUtil.checkAlignment`: the equation array the command is in
 /// (its cell, not a group in one). As in TeX, a style switch before it in
 /// the cell (`\scriptstyle`) is not a group (MathJax's style item is in
 /// the way).
-fn check_alignment<'p>(parser: &'p mut TexParser<'_>, name: &str) -> Result<&'p mut crate::tex::base::items::ArrayItem, TexError> {
-    let error = || TexError::new("NotInAlignment", "%1 can only be used in aligment environments", &[name]);
+fn check_alignment<'p>(
+    parser: &'p mut TexParser<'_>,
+    name: &str,
+) -> Result<&'p mut crate::tex::base::items::ArrayItem, TexError> {
+    let error = || {
+        TexError::new(
+            "NotInAlignment",
+            "%1 can only be used in aligment environments",
+            &[name],
+        )
+    };
     let mut n = 1;
     while parser.stack.top(n).is_some_and(|t| t.is_kind("style")) {
         n += 1;
     }
-    let top = parser.stack.top_mut(n).filter(|t| t.is_kind("eqnarray")).ok_or_else(error)?;
+    let top = parser
+        .stack
+        .top_mut(n)
+        .filter(|t| t.is_kind("eqnarray"))
+        .ok_or_else(error)?;
     crate::tex::base::items::as_array_mut(top.as_mut()).ok_or_else(error)
 }
 
@@ -798,7 +1088,12 @@ fn size(parser: &TexParser<'_>) -> f32 {
     }
     let mut n = 1;
     while let Some(item) = parser.stack.top(n) {
-        if let Some(size) = item.base().env.as_ref().and_then(|e| e.borrow().get("size").cloned()) {
+        if let Some(size) = item
+            .base()
+            .env
+            .as_ref()
+            .and_then(|e| e.borrow().get("size").cloned())
+        {
             return size.as_num().unwrap_or(1.0) as f32;
         }
         n += 1;
@@ -874,7 +1169,7 @@ fn push_str_joined(out: &mut Source, text: &str, at: u32) {
 /// the box. (MathJax sets `\rlap{\box{left{}right}}\kern.267em
 /// \phantom{left}&\phantom{{}right}\kern.267em`, the parts twice, after an
 /// empty cell if in a right one.)
-pub fn aboxed(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+pub(crate) fn aboxed(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     check_alignment(parser, name)?;
     let made = arg_str(args, 0).map(|b| (format!("\\{b}"), args.get(1).is_some_and(Arg::truthy)));
     let arg = parser.get_arg(name)?;
@@ -925,7 +1220,7 @@ pub fn aboxed(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
 /// style (as `\@Aboxed` measures `$\displaystyle#1{}$`), parsed after
 /// `before`, which is parsed with it but not kept; its labels and tags
 /// count only starred (as when TeX measures material in a box).
-pub fn aboxed_phantom(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn aboxed_phantom(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let counts = parser.get_star();
     let before = parser.get_brackets(name, false)?;
     let body = parser.get_arg(name)?;
@@ -935,7 +1230,11 @@ pub fn aboxed_phantom(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PRes
         // In braces, which keep a `]` in it from ending the argument.
         let b = before.as_str();
         let before = match (b.find('{'), b.rfind('}')) {
-            (Some(i), Some(j)) if b[..i].trim().is_empty() && b[j + 1..].trim().is_empty() && i < j => before.slice(i + 1..j),
+            (Some(i), Some(j))
+                if b[..i].trim().is_empty() && b[j + 1..].trim().is_empty() && i < j =>
+            {
+                before.slice(i + 1..j)
+            }
             _ => before,
         };
         tex.push(&before);
@@ -952,13 +1251,17 @@ pub fn aboxed_phantom(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PRes
     definitions.restore();
     let mut items = vec![Node::StyleSwitch(Style::Display)];
     items.extend(parsed?.map_or(Vec::new(), Mml::into_nodes));
-    parser.push_node(Node::Phantom { body: Box::new(Node::Row(items)), h: true, v: true })?;
+    parser.push_node(Node::Phantom {
+        body: Box::new(Node::Row(items)),
+        h: true,
+        v: true,
+    })?;
     DONE
 }
 
 /// `\MTAboxedcut`: drops what is parsed before it in its list (the part
 /// of `\MTAboxedphantom` parsed only for what it defines).
-pub fn aboxed_cut(parser: &mut TexParser<'_>, _: &str, _: &[Arg]) -> PResult {
+pub(crate) fn aboxed_cut(parser: &mut TexParser<'_>, _: &str, _: &[Arg]) -> PResult {
     if let Some(top) = parser.stack.top_mut(1) {
         top.base_mut().take_nodes();
     }
@@ -967,7 +1270,7 @@ pub fn aboxed_cut(parser: &mut TexParser<'_>, _: &str, _: &[Arg]) -> PResult {
 
 /// `\MTAboxedhalf{box}`: half the width of `box`, which is not shown
 /// (TeX's `\settowidth\@tempdimc{#2{}}` and `\kern0.5\@tempdimc`).
-pub fn aboxed_half(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn aboxed_half(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let body = math_field(parser, name)?;
     parser.push_node(Node::HalfPhantom(Box::new(body)))?;
     DONE
@@ -975,14 +1278,23 @@ pub fn aboxed_half(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult
 
 /// `MakeAboxedCommand`: `\MakeAboxedCommand*\cs\box`, `\cs` as `\Aboxed`
 /// with `\box`.
-pub fn make_aboxed_command(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn make_aboxed_command(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let star = parser.get_star();
     let cs = crate::tex::newcommand::util::get_cs_name(parser, name)?;
     let boxer = crate::tex::newcommand::util::get_cs_name(parser, &format!("{name}\\{cs}"))?;
     if parser.contains(HandlerType::Macro, &cs) {
-        return Err(TexError::new("AlreadyDefined", "%1 is already defined", &[&format!("\\{cs}")]));
+        return Err(TexError::new(
+            "AlreadyDefined",
+            "%1 is already defined",
+            &[&format!("\\{cs}")],
+        ));
     }
-    crate::tex::newcommand::util::add_macro(parser, &cs, aboxed, vec![boxer.into(), Arg::Bool(star)])?;
+    crate::tex::newcommand::util::add_macro(
+        parser,
+        &cs,
+        aboxed,
+        vec![boxer.into(), Arg::Bool(star)],
+    )?;
     null(parser)
 }
 
@@ -991,11 +1303,15 @@ pub fn make_aboxed_command(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) ->
 /// first column (after a `\quad` in the third, starred), the row not
 /// numbered and `\lineskip` closer to the rows around. (MathJax numbers
 /// the row and keeps the spaces.)
-pub fn arrow_between_lines(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn arrow_between_lines(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let size = size(parser);
     let top = check_alignment(parser, name)?;
     if top.base().size() > 0 || !top.row.is_empty() {
-        return Err(TexError::new("BetweenLines", "%1 must be on a row by itself", &[name]));
+        return Err(TexError::new(
+            "BetweenLines",
+            "%1 must be on a row by itself",
+            &[name],
+        ));
     }
     let jot = top.jot.unwrap_or(crate::tex::arrays::JOT);
     let lineskip = crate::ast::Interline::openup(jot).lineskip;
@@ -1020,21 +1336,51 @@ pub fn arrow_between_lines(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) ->
 /// `ShortVDotsWithin`: `\shortvdotswithin*{symbol}`: `\MTFlushSpaceAbove`,
 /// `&\vdotswithin{symbol}` (`\vdotswithin{symbol}&` starred), then
 /// `\MTFlushSpaceBelow`; outside an alignment, `\vdotswithin` alone.
-pub fn short_v_dots_within(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
-    let in_table = parser.stack.top(1).and_then(|t| t.as_any().downcast_ref::<crate::tex::base::items::EqnArrayItem>()).is_some()
-        || parser.stack.top(1).and_then(|t| t.as_any().downcast_ref::<crate::tex::base::items::ArrayItem>()).is_some();
+pub(crate) fn short_v_dots_within(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let in_table = parser
+        .stack
+        .top(1)
+        .and_then(|t| {
+            t.as_any()
+                .downcast_ref::<crate::tex::base::items::EqnArrayItem>()
+        })
+        .is_some()
+        || parser
+            .stack
+            .top(1)
+            .and_then(|t| {
+                t.as_any()
+                    .downcast_ref::<crate::tex::base::items::ArrayItem>()
+            })
+            .is_some();
     let star = parser.get_star();
     let symbol = parser.get_arg(name)?;
     let at = parser.origin();
     let mut tex = Source::synthetic("", at);
     if in_table {
-        push_str_joined(&mut tex, if star { "\\MTFlushSpaceAbove" } else { "\\MTFlushSpaceAbove&" }, at);
+        push_str_joined(
+            &mut tex,
+            if star {
+                "\\MTFlushSpaceAbove"
+            } else {
+                "\\MTFlushSpaceAbove&"
+            },
+            at,
+        );
     }
     push_str_joined(&mut tex, "\\vdotswithin{", at);
     tex.push(&symbol);
     push_str_joined(&mut tex, "}", at);
     if in_table {
-        push_str_joined(&mut tex, if star { "&\\MTFlushSpaceBelow" } else { "\\MTFlushSpaceBelow" }, at);
+        push_str_joined(
+            &mut tex,
+            if star {
+                "&\\MTFlushSpaceBelow"
+            } else {
+                "\\MTFlushSpaceBelow"
+            },
+            at,
+        );
     }
     push_joined(&mut tex, &parser.rest());
     parser.splice(tex);
@@ -1043,7 +1389,7 @@ pub fn short_v_dots_within(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) ->
 
 /// `FlushSpaceAbove`: the space above the row less `shortvdotsadjustabove`
 /// (.2em), and, as mathtools.sty, the row not numbered.
-pub fn flush_space_above(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn flush_space_above(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let adjust = font_relative_option(parser, "shortvdotsadjustabove", 0.2);
     let size = size(parser);
     let top = check_alignment(parser, name)?;
@@ -1055,7 +1401,7 @@ pub fn flush_space_above(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> P
 
 /// `FlushSpaceBelow`: the end of the row, the space below it less
 /// `shortvdotsadjustbelow` (.2em).
-pub fn flush_space_below(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn flush_space_below(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let adjust = font_relative_option(parser, "shortvdotsadjustbelow", 0.2);
     let size = size(parser);
     let top = check_alignment(parser, name)?;
@@ -1203,7 +1549,9 @@ pub(crate) fn mt_option_check(key: &str, value: &str) -> Result<(), String> {
         MtValue::Dimen => value.trim().is_empty() || unit_util::length(value.trim()).is_some(),
         // Empty (`{}`) too, which MathJax's string option takes; it is
         // the default then.
-        MtValue::OneOf(letters) => value.trim().is_empty() || (value.trim().len() == 1 && letters.contains(value.trim())),
+        MtValue::OneOf(letters) => {
+            value.trim().is_empty() || (value.trim().len() == 1 && letters.contains(value.trim()))
+        }
         MtValue::Boolean => value == "true" || value == "false",
         MtValue::Text => true,
     };

@@ -16,7 +16,7 @@ use super::mappings;
 
 /// `CenterOver`: MathJax's `\centerOver{base}{over}`: `over` centered on
 /// `base`, of `base`'s class.
-pub fn center_over(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn center_over(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let base = math_field(parser, name)?;
     let over = math_field(parser, name)?;
     let class = crate::tex::enclose_util::centered_class(&base);
@@ -32,26 +32,35 @@ pub fn center_over(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult
 /// centered on the argument, a relation (`\mathrel`). (MathJax's is
 /// `\centerOver{#1}{⧸}`, of the class of the argument's first atom: an
 /// Ord for `\implies`, whose first atom is a space.)
-pub fn centernot(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn centernot(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let base = math_field(parser, name)?;
     parser.push_node(Node::CenterOver {
         base: Box::new(base),
-        over: Box::new(Node::Symbol { ch: '\u{29F8}', class: crate::ast::AtomClass::Ord }),
+        over: Box::new(Node::Symbol {
+            ch: '\u{29F8}',
+            class: crate::ast::AtomClass::Ord,
+        }),
         class: crate::ast::AtomClass::Rel,
     })?;
     DONE
 }
 
-static CENTERNOT_TEX: std::sync::LazyLock<std::collections::HashMap<&'static str, crate::tex::token::Macro>> =
-    std::sync::LazyLock::new(|| crate::tex::token_map::macro_map(&[("centernot", centernot as _, &[])]));
+static CENTERNOT_TEX: std::sync::LazyLock<
+    std::collections::HashMap<&'static str, crate::tex::token::Macro>,
+> = std::sync::LazyLock::new(|| {
+    crate::tex::token_map::macro_map(&[("centernot", centernot as _, &[])])
+});
 
 fn maps(registry: &mut MapHandler) {
     mappings::register(registry);
-    registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new("centernot-tex", Some(&*CENTERNOT_TEX))));
+    registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new(
+        "centernot-tex",
+        Some(&*CENTERNOT_TEX),
+    )));
 }
 
 /// The `centernot` package's configuration.
-pub static CONFIGURATION: Configuration = Configuration {
+pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "centernot",
     handler: &[(HandlerType::Macro, &["centernot", "centernot-tex"])],
     maps,

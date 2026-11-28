@@ -24,18 +24,23 @@ fn null(parser: &mut TexParser<'_>) -> Result<(), TexError> {
 
 /// `NewCommand`: `\newcommand{\cs}[n][default]{definition}` (and
 /// `\renewcommand`).
-pub fn new_command(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn new_command(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let cs = util::get_cs_name_argument(parser, name)?;
     let n = util::get_arg_count(parser, name)?;
     let default = parser.get_brackets(name, false)?.map(|s| s.to_string());
     let def = parser.get_arg(name)?.to_string();
-    util::add_macro(parser, &cs, crate::tex::base::methods::r#macro, vec![def.into(), opt(n), opt(default)])?;
+    util::add_macro(
+        parser,
+        &cs,
+        crate::tex::base::methods::r#macro,
+        vec![def.into(), opt(n), opt(default)],
+    )?;
     null(parser)?;
     DONE
 }
 
 /// `NewEnvironment`: `\newenvironment{name}[n][default]{begin}{end}`.
-pub fn new_environment(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn new_environment(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let env = unit_util::trim_spaces(&parser.get_arg(name)?);
     let n = util::get_arg_count(parser, name)?;
     let default = parser.get_brackets(name, false)?.map(|s| s.to_string());
@@ -45,14 +50,20 @@ pub fn new_environment(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PRe
         parser,
         &env,
         begin_env,
-        vec![Arg::Bool(true), bdef.into(), edef.into(), opt(n), opt(default)],
+        vec![
+            Arg::Bool(true),
+            bdef.into(),
+            edef.into(),
+            opt(n),
+            opt(default),
+        ],
     )?;
     null(parser)?;
     DONE
 }
 
 /// `MacroDef`: `\def\cs<parameters>{definition}`.
-pub fn macro_def(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn macro_def(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let cs = util::get_cs_name(parser, name)?;
     let params = util::get_template(parser, name, &format!("\\{cs}"))?;
     let def = parser.get_arg(name)?.to_string();
@@ -74,7 +85,7 @@ pub fn macro_def(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
 }
 
 /// `Let`: `\let\cs=token`: `\cs` is what `token` is now.
-pub fn r#let(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn r#let(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let cs = util::get_cs_name(parser, name)?;
     let mut c = parser.get_next();
     if c == Some('=') {
@@ -88,7 +99,9 @@ pub fn r#let(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
             return DONE;
         }
         let handlers = parser.configuration.handlers();
-        let map = handlers.get(HandlerType::Macro).and_then(|h| h.applicable(&other));
+        let map = handlers
+            .get(HandlerType::Macro)
+            .and_then(|h| h.applicable(&other));
         if let Some(map) = map {
             match map.lookup(&other) {
                 Some(Entry::Macro(m)) => {
@@ -99,13 +112,20 @@ pub fn r#let(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
                     if map.as_any().is::<CharacterMap>() && !map.as_any().is::<DelimiterMap>() =>
                 {
                     let map_name = map.name().to_string();
-                    util::add_macro(parser, &cs, util::let_character, vec![map_name.into(), other.into()])?;
+                    util::add_macro(
+                        parser,
+                        &cs,
+                        util::let_character,
+                        vec![map_name.into(), other.into()],
+                    )?;
                     return DONE;
                 }
                 _ => {}
             }
         }
-        let delim = handlers.get(HandlerType::Delimiter).and_then(|h| h.lookup(&format!("\\{other}")));
+        let delim = handlers
+            .get(HandlerType::Delimiter)
+            .and_then(|h| h.lookup(&format!("\\{other}")));
         if let Some(Entry::Token(token)) = delim {
             util::add_delimiter(parser, &format!("\\{cs}"), token.char, token.attributes)?;
             return DONE;
@@ -118,34 +138,56 @@ pub fn r#let(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let ch = parser.peek_char().unwrap_or(' ');
     parser.i += ch.len_utf8();
     let ch = ch.to_string();
-    let delim = parser.configuration.handlers().get(HandlerType::Delimiter).and_then(|h| h.lookup(&ch));
+    let delim = parser
+        .configuration
+        .handlers()
+        .get(HandlerType::Delimiter)
+        .and_then(|h| h.lookup(&ch));
     if let Some(Entry::Token(token)) = delim {
         util::add_delimiter(parser, &format!("\\{cs}"), token.char, token.attributes)?;
         return DONE;
     }
-    util::add_macro(parser, &cs, crate::tex::base::methods::r#macro, vec![ch.into()])?;
+    util::add_macro(
+        parser,
+        &cs,
+        crate::tex::base::methods::r#macro,
+        vec![ch.into()],
+    )?;
     DONE
 }
 
 /// `MacroWithTemplate`: a `\def` with delimited parameters:
 /// `[text, n, params...]`.
-pub fn macro_with_template(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+pub(crate) fn macro_with_template(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let at = parser.origin();
     let mut text = Source::synthetic(args.first().and_then(Arg::as_str).unwrap_or(""), at);
     let count = args.get(1).and_then(Arg::as_num).unwrap_or(0.0) as usize;
-    let params: Vec<Option<&str>> = args.get(2..).unwrap_or(&[]).iter().map(Arg::as_str).collect();
+    let params: Vec<Option<&str>> = args
+        .get(2..)
+        .unwrap_or(&[])
+        .iter()
+        .map(Arg::as_str)
+        .collect();
     if !params.is_empty() {
         parser.get_next();
         if let Some(first) = params[0]
             && !first.is_empty()
             && !util::match_param(parser, first)
         {
-            return Err(TexError::new("MismatchUseDef", "Use of %1 doesn't match its definition", &[name]));
+            return Err(TexError::new(
+                "MismatchUseDef",
+                "Use of %1 doesn't match its definition",
+                &[name],
+            ));
         }
         if count > 0 {
             let mut values = Vec::new();
             for i in 0..count {
-                values.push(util::get_parameter(parser, name, params.get(i + 1).copied().flatten())?);
+                values.push(util::get_parameter(
+                    parser,
+                    name,
+                    params.get(i + 1).copied().flatten(),
+                )?);
             }
             text = parse_util::substitute_args(parser, &values, &text)?;
         }
@@ -160,17 +202,30 @@ pub fn macro_with_template(parser: &mut TexParser<'_>, name: &str, args: &[Arg])
 /// `BeginEnv`: a user's environment, `[bdef, edef, n, default]`: at
 /// `\begin`, its begin text in place, and a `beginEnv` item; at `\end`, its
 /// end text parsed, and an `end` item.
-pub fn begin_env(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[Arg]) -> PResult {
+pub(crate) fn begin_env(
+    parser: &mut TexParser<'_>,
+    begin: Box<dyn StackItem>,
+    args: &[Arg],
+) -> PResult {
     let name = begin.get_name();
     let at = parser.origin();
     let mut bdef = Source::synthetic(args.first().and_then(Arg::as_str).unwrap_or(""), at);
     let mut edef = Source::synthetic(args.get(1).and_then(Arg::as_str).unwrap_or(""), at);
     let n = args.get(2).and_then(Arg::as_num).unwrap_or(0.0) as usize;
     let default = args.get(3).and_then(Arg::as_str).map(String::from);
-    let closing = parser.stack.env_get("closing").and_then(|c| c.as_str().map(String::from));
+    let closing = parser
+        .stack
+        .env_get("closing")
+        .and_then(|c| c.as_str().map(String::from));
     if closing.as_deref() == Some(name.as_str()) {
         parser.stack.env().borrow_mut().remove("closing");
-        let open = parser.stack.global.borrow().get("beginEnv").and_then(EnvProp::as_num).unwrap_or(0.0);
+        let open = parser
+            .stack
+            .global
+            .borrow()
+            .get("beginEnv")
+            .and_then(EnvProp::as_num)
+            .unwrap_or(0.0);
         if open > 0.0 {
             parser
                 .stack
@@ -206,7 +261,13 @@ pub fn begin_env(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[
     let rest = parser.rest();
     let spliced = parse_util::add_args(parser, &bdef, &rest)?;
     parser.splice(spliced);
-    let count = parser.stack.global.borrow().get("beginEnv").and_then(EnvProp::as_num).unwrap_or(0.0);
+    let count = parser
+        .stack
+        .global
+        .borrow()
+        .get("beginEnv")
+        .and_then(EnvProp::as_num)
+        .unwrap_or(0.0);
     parser
         .stack
         .global

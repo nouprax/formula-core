@@ -1,12 +1,12 @@
 //! MathJax's `util/PrioritizedList.ts` and `util/FunctionList.ts`.
 
 /// The priority items get unless they are given one.
-pub const DEFAULT_PRIORITY: i32 = 5;
+pub(crate) const DEFAULT_PRIORITY: i32 = 5;
 
 /// `PrioritizedList`: items in order of priority, lowest first; items of
 /// equal priority in the order they were added.
 #[derive(Clone)]
-pub struct PrioritizedList<T> {
+pub(crate) struct PrioritizedList<T> {
     items: Vec<(T, i32)>,
 }
 
@@ -17,7 +17,7 @@ impl<T> Default for PrioritizedList<T> {
 }
 
 impl<T> PrioritizedList<T> {
-    pub fn add(&mut self, item: T, priority: i32) {
+    pub(crate) fn add(&mut self, item: T, priority: i32) {
         let at = self
             .items
             .iter()
@@ -26,31 +26,20 @@ impl<T> PrioritizedList<T> {
         self.items.insert(at, (item, priority));
     }
 
-    /// Removes the last item `same` says is `item`.
-    pub fn remove_by(&mut self, same: impl Fn(&T) -> bool) {
-        if let Some(i) = self.items.iter().rposition(|(t, _)| same(t)) {
-            self.items.remove(i);
-        }
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = &T> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
         self.items.iter().map(|(t, _)| t)
     }
 
-    pub fn iter_with_priority(&self) -> impl Iterator<Item = (&T, i32)> {
+    pub(crate) fn iter_with_priority(&self) -> impl Iterator<Item = (&T, i32)> {
         self.items.iter().map(|(t, p)| (t, *p))
     }
 
-    pub fn get(&self, i: usize) -> Option<&T> {
+    pub(crate) fn get(&self, i: usize) -> Option<&T> {
         self.items.get(i).map(|(t, _)| t)
     }
 
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.items.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
     }
 }
 
@@ -66,6 +55,9 @@ mod tests {
         list.add("c", 5);
         list.add("d", 10);
         list.add("e", 3);
-        assert_eq!(list.iter().copied().collect::<Vec<_>>(), ["b", "e", "a", "c", "d"]);
+        assert_eq!(
+            list.iter().copied().collect::<Vec<_>>(),
+            ["b", "e", "a", "c", "d"]
+        );
     }
 }

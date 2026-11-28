@@ -20,11 +20,16 @@ const ENVIRONMENTS: &str = "autoload-environments";
 /// `[[macros], [environments]]`.
 fn split(def: &OptValue) -> (Vec<String>, Vec<String>) {
     let names = |v: &OptValue| match v {
-        OptValue::List(l) => l.iter().filter_map(|n| n.as_str().map(String::from)).collect(),
+        OptValue::List(l) => l
+            .iter()
+            .filter_map(|n| n.as_str().map(String::from))
+            .collect(),
         _ => Vec::new(),
     };
     match def {
-        OptValue::List(l) if l.len() == 2 && matches!(l[0], OptValue::List(_)) => (names(&l[0]), names(&l[1])),
+        OptValue::List(l) if l.len() == 2 && matches!(l[0], OptValue::List(_)) => {
+            (names(&l[0]), names(&l[1]))
+        }
         other => (names(other), Vec::new()),
     }
 }
@@ -44,14 +49,27 @@ fn autoload(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let extension = args.first().and_then(Arg::as_str).unwrap_or("").to_string();
     let is_macro = args.get(1).is_some_and(Arg::truthy);
     if crate::tex::configuration::configuration_handler::get(&extension).is_some() {
-        let def = parser.options().get("autoload").and_then(OptValue::as_map).and_then(|a| a.get(&extension)).cloned();
+        let def = parser
+            .options()
+            .get("autoload")
+            .and_then(OptValue::as_map)
+            .and_then(|a| a.get(&extension))
+            .cloned();
         if let Some(def) = def {
             let (macros, envs) = split(&def);
-            with_map(parser.configuration, MACROS, |m| macros.iter().for_each(|n| m.0.map.remove(n)));
-            with_map(parser.configuration, ENVIRONMENTS, |m| envs.iter().for_each(|n| m.0.map.remove(n)));
+            with_map(parser.configuration, MACROS, |m| {
+                macros.iter().for_each(|n| m.0.map.remove(n))
+            });
+            with_map(parser.configuration, ENVIRONMENTS, |m| {
+                envs.iter().for_each(|n| m.0.map.remove(n))
+            });
         }
         let at = parser.origin();
-        let again = if is_macro { format!("{name} ") } else { format!("\\begin{{{}}}", &name[1..]) };
+        let again = if is_macro {
+            format!("{name} ")
+        } else {
+            format!("\\begin{{{}}}", &name[1..])
+        };
         let mut text = Source::synthetic(&again, at);
         text.push(&parser.rest());
         parser.splice(text);
@@ -69,26 +87,38 @@ fn maps(registry: &mut MapHandler) {
 /// (and `\color`) loads it.
 fn config(options: &ParseOptions) {
     let defs: Vec<(String, OptValue)> = match options.options().get("autoload") {
-        Some(OptValue::Map(m)) => {
-            m.iter().filter(|(k, _)| *k != crate::tex::options::EXPANDABLE).map(|(k, v)| (k.clone(), v.clone())).collect()
-        }
+        Some(OptValue::Map(m)) => m
+            .iter()
+            .filter(|(k, _)| *k != crate::tex::options::EXPANDABLE)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
         _ => Vec::new(),
     };
     let handlers = options.handlers();
     for (extension, def) in defs {
         let (macros, envs) = split(&def);
         for name in macros {
-            let defined = handlers.get(HandlerType::Macro).is_some_and(|h| h.lookup(&name).is_some());
+            let defined = handlers
+                .get(HandlerType::Macro)
+                .is_some_and(|h| h.lookup(&name).is_some());
             if !defined || name == "color" {
                 let args = vec![Arg::from(extension.clone()), Arg::Bool(true)];
-                with_map(options, MACROS, |m| m.0.map.add(name.clone(), Macro::new(name.clone(), autoload as _, args)));
+                with_map(options, MACROS, |m| {
+                    m.0.map
+                        .add(name.clone(), Macro::new(name.clone(), autoload as _, args))
+                });
             }
         }
         for name in envs {
-            let defined = handlers.get(HandlerType::Environment).is_some_and(|h| h.lookup(&name).is_some());
+            let defined = handlers
+                .get(HandlerType::Environment)
+                .is_some_and(|h| h.lookup(&name).is_some());
             if !defined {
                 let args = vec![Arg::from(extension.clone()), Arg::Bool(false)];
-                with_map(options, ENVIRONMENTS, |m| m.0.map.add(name.clone(), Macro::new(name.clone(), autoload as _, args)));
+                with_map(options, ENVIRONMENTS, |m| {
+                    m.0.map
+                        .add(name.clone(), Macro::new(name.clone(), autoload as _, args))
+                });
             }
         }
     }
@@ -125,9 +155,12 @@ fn options() -> OptionList {
 }
 
 /// `AutoloadConfiguration`.
-pub static CONFIGURATION: Configuration = Configuration {
+pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "autoload",
-    handler: &[(HandlerType::Macro, &[MACROS]), (HandlerType::Environment, &[ENVIRONMENTS])],
+    handler: &[
+        (HandlerType::Macro, &[MACROS]),
+        (HandlerType::Environment, &[ENVIRONMENTS]),
+    ],
     options,
     maps,
     config: Some((config, None)),

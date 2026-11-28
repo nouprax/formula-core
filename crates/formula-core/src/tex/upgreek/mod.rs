@@ -1,4 +1,4 @@
 //! MathJax's `upgreek` package.
 
-pub mod configuration;
-pub mod mappings;
+pub(crate) mod configuration;
+pub(crate) mod mappings;

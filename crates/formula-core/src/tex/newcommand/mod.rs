@@ -1,8 +1,8 @@
 //! MathJax's `newcommand` package: `\newcommand`, `\def`, `\let` and
 //! friends.
 
-pub mod configuration;
-pub mod items;
-pub mod mappings;
-pub mod methods;
-pub mod util;
+pub(crate) mod configuration;
+pub(crate) mod items;
+pub(crate) mod mappings;
+pub(crate) mod methods;
+pub(crate) mod util;

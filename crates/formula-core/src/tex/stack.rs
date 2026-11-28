@@ -5,11 +5,11 @@ use std::rc::Rc;
 use crate::ast::Node;
 
 use super::parse_options::{MAX_DEPTH, ParseOptions};
-use super::stack_item::{Env, EnvList, Prop, Pushed, StackItem, new_env};
+use super::stack_item::{Env, EnvList, Pushed, StackItem, new_env};
 use super::tex_error::TexError;
 
 /// `Stack`.
-pub struct Stack<'a> {
+pub(crate) struct Stack<'a> {
     options: &'a ParseOptions,
     /// `global`: what all of the parse's items share (`isInner`).
     pub global: Env,
@@ -19,7 +19,7 @@ pub struct Stack<'a> {
 
 impl<'a> Stack<'a> {
     /// `new Stack(factory, env, inner)`: a stack with a `start` item.
-    pub fn new(options: &'a ParseOptions, env: Option<EnvList>, inner: bool) -> Self {
+    pub(crate) fn new(options: &'a ParseOptions, env: Option<EnvList>, inner: bool) -> Self {
         let global = new_env();
         global
             .borrow_mut()
@@ -41,21 +41,21 @@ impl<'a> Stack<'a> {
     }
 
     /// `env`: the environment in effect.
-    pub fn env(&self) -> &Env {
+    pub(crate) fn env(&self) -> &Env {
         &self.env
     }
 
-    pub fn set_env(&mut self, env: Env) {
+    pub(crate) fn set_env(&mut self, env: Env) {
         self.env = env;
     }
 
     /// A setting of the environment in effect.
-    pub fn env_get(&self, key: &str) -> Option<super::stack_item::EnvProp> {
+    pub(crate) fn env_get(&self, key: &str) -> Option<super::stack_item::EnvProp> {
         self.env.borrow().get(key).cloned()
     }
 
     /// `Push(...args)` for one item.
-    pub fn push(&mut self, mut item: Box<dyn StackItem>) -> Result<(), TexError> {
+    pub(crate) fn push(&mut self, mut item: Box<dyn StackItem>) -> Result<(), TexError> {
         item.base_mut().global = Some(Rc::clone(&self.global));
         let check = match self.stack.last_mut() {
             Some(top) => top.check_item(item.as_mut(), self.options)?,
@@ -105,15 +105,17 @@ impl<'a> Stack<'a> {
     }
 
     /// `Push(node)`: a node, as an `mml` item.
-    pub fn push_node(&mut self, node: Node) -> Result<(), TexError> {
+    pub(crate) fn push_node(&mut self, node: Node) -> Result<(), TexError> {
         let item = self.options.item_factory().create_mml(node);
         self.push(item)
     }
 
     /// `Pop`.
-    pub fn pop(&mut self) -> Option<Box<dyn StackItem>> {
+    pub(crate) fn pop(&mut self) -> Option<Box<dyn StackItem>> {
         let mut item = self.stack.pop()?;
-        self.options.levels.set(self.options.levels.get().saturating_sub(1));
+        self.options
+            .levels
+            .set(self.options.levels.get().saturating_sub(1));
         if !item.is_open() {
             item.base_mut().env = None;
         }
@@ -125,12 +127,12 @@ impl<'a> Stack<'a> {
     }
 
     /// `Top(n)`.
-    pub fn top(&self, n: usize) -> Option<&dyn StackItem> {
+    pub(crate) fn top(&self, n: usize) -> Option<&dyn StackItem> {
         let len = self.stack.len();
         (n >= 1 && len >= n).then(|| self.stack[len - n].as_ref())
     }
 
-    pub fn top_mut(&mut self, n: usize) -> Option<&mut Box<dyn StackItem>> {
+    pub(crate) fn top_mut(&mut self, n: usize) -> Option<&mut Box<dyn StackItem>> {
         let len = self.stack.len();
         if n >= 1 && len >= n {
             Some(&mut self.stack[len - n])
@@ -140,28 +142,13 @@ impl<'a> Stack<'a> {
     }
 
     /// `Prev()`: takes the top item's last node.
-    pub fn prev(&mut self) -> Option<Node> {
+    pub(crate) fn prev(&mut self) -> Option<Node> {
         self.stack.last_mut()?.base_mut().pop()
     }
 
-    /// `Prev(true)`: the top item's `First` node, left in place.
-    pub fn prev_peek(&self) -> Option<&Node> {
-        self.stack.last()?.base().first()
-    }
-
     /// `Prev(true)`, to change it.
-    pub fn prev_peek_mut(&mut self) -> Option<&mut Node> {
+    pub(crate) fn prev_peek_mut(&mut self) -> Option<&mut Node> {
         self.stack.last_mut()?.base_mut().first_mut()
-    }
-
-    /// `height`.
-    pub fn height(&self) -> usize {
-        self.stack.len()
-    }
-
-    /// The top item's property, which methods read often.
-    pub fn top_property(&self, key: &str) -> Option<&Prop> {
-        self.stack.last()?.base().get_property(key)
     }
 }
 

@@ -13,14 +13,14 @@ use std::ops::{Deref, Range};
 /// A string and, for each of its bytes, the offset in the formula it comes
 /// from.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Source {
+pub(crate) struct Source {
     text: String,
     origin: Vec<u32>,
 }
 
 impl Source {
     /// The formula itself: each byte is where it is.
-    pub fn new(text: &str) -> Self {
+    pub(crate) fn new(text: &str) -> Self {
         Source {
             text: text.to_string(),
             origin: (0..text.len() as u32).collect(),
@@ -28,19 +28,19 @@ impl Source {
     }
 
     /// Text produced at `at` (a macro's expansion, text a method makes).
-    pub fn synthetic(text: &str, at: u32) -> Self {
+    pub(crate) fn synthetic(text: &str, at: u32) -> Self {
         Source {
             text: text.to_string(),
             origin: vec![at; text.len()],
         }
     }
 
-    pub fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.text
     }
 
     /// The part `range` (byte offsets) of the string.
-    pub fn slice(&self, range: Range<usize>) -> Source {
+    pub(crate) fn slice(&self, range: Range<usize>) -> Source {
         Source {
             text: self.text[range.clone()].to_string(),
             origin: self.origin[range].to_vec(),
@@ -48,31 +48,31 @@ impl Source {
     }
 
     /// The string from `start` on.
-    pub fn slice_from(&self, start: usize) -> Source {
+    pub(crate) fn slice_from(&self, start: usize) -> Source {
         self.slice(start..self.text.len())
     }
 
     /// `a + b`.
-    pub fn concat(&self, other: &Source) -> Source {
+    pub(crate) fn concat(&self, other: &Source) -> Source {
         let mut s = self.clone();
         s.push(other);
         s
     }
 
-    pub fn push(&mut self, other: &Source) {
+    pub(crate) fn push(&mut self, other: &Source) {
         self.text.push_str(&other.text);
         self.origin.extend_from_slice(&other.origin);
     }
 
     /// Appends text produced at `at`.
-    pub fn push_str_at(&mut self, text: &str, at: u32) {
+    pub(crate) fn push_str_at(&mut self, text: &str, at: u32) {
         self.text.push_str(text);
         self.origin.extend(std::iter::repeat_n(at, text.len()));
     }
 
     /// The offset in the formula of byte `i` (the end of the formula for
     /// the end of the string).
-    pub fn origin(&self, i: usize) -> u32 {
+    pub(crate) fn origin(&self, i: usize) -> u32 {
         match self.origin.get(i) {
             Some(&o) => o,
             None => self.origin.last().map_or(0, |&o| o + 1),
@@ -81,7 +81,8 @@ impl Source {
 
     /// The span in the formula of bytes `range`: from the first byte's
     /// offset to just past the last's.
-    pub fn span(&self, range: Range<usize>) -> Range<u32> {
+    #[cfg_attr(not(test), expect(dead_code, reason = "for the AST's spans"))]
+    pub(crate) fn span(&self, range: Range<usize>) -> Range<u32> {
         if range.is_empty() {
             let at = self.origin(range.start);
             return at..at;
@@ -93,7 +94,7 @@ impl Source {
     }
 
     /// `trim()`, keeping origins.
-    pub fn trim_source(&self) -> Source {
+    pub(crate) fn trim_source(&self) -> Source {
         let start = self.text.len() - self.text.trim_start().len();
         let end = self.text.trim_end().len().max(start);
         self.slice(start..end)

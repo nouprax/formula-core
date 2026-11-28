@@ -5,7 +5,7 @@ use std::fmt;
 /// `TexError`: `id` names the error (`'MissingArgFor'`), `message` is the
 /// text with its `%1`, `%2` arguments filled in.
 #[derive(Debug, Clone, PartialEq)]
-pub struct TexError {
+pub(crate) struct TexError {
     pub id: &'static str,
     pub message: String,
     /// Where the parser was in the formula, as a byte offset: the
@@ -15,7 +15,7 @@ pub struct TexError {
 
 impl TexError {
     /// `new TexError(id, message, ...rest)`.
-    pub fn new(id: &'static str, message: &str, args: &[&str]) -> Self {
+    pub(crate) fn new(id: &'static str, message: &str, args: &[&str]) -> Self {
         TexError {
             id,
             message: process_string(message, args),
@@ -79,6 +79,15 @@ fn process_string(message: &str, args: &[&str]) -> String {
     out
 }
 
+impl TexError {
+    /// Sets where the error is, in the formula, if no inner parser has.
+    pub(crate) fn locate(&mut self, at: u32) {
+        if self.at.is_none() {
+            self.at = Some(at);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,13 +102,3 @@ mod tests {
         assert_eq!(e.message, "one and 100%");
     }
 }
-
-impl TexError {
-    /// Sets where the error is, in the formula, if no inner parser has.
-    pub fn locate(&mut self, at: u32) {
-        if self.at.is_none() {
-            self.at = Some(at);
-        }
-    }
-}
-

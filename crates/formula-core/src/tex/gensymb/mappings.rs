@@ -14,7 +14,7 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `gensymb-symbols`.
-pub static GENSYMB_SYMBOLS: LazyLock<HashMap<&'static str, Token>> = LazyLock::new(|| {
+pub(crate) static GENSYMB_SYMBOLS: LazyLock<HashMap<&'static str, Token>> = LazyLock::new(|| {
     char_map(&[
         ("ohm", Some("Ω"), None),
         ("degree", Some("°"), None),
@@ -25,6 +25,10 @@ pub static GENSYMB_SYMBOLS: LazyLock<HashMap<&'static str, Token>> = LazyLock::n
 });
 
 /// Registers the package's maps.
-pub fn register(r: &mut MapHandler) {
-    r.register(Rc::new(CharacterMap::new("gensymb-symbols", Some(crate::tex::gensymb::configuration::mathchar_unit), Some(&*GENSYMB_SYMBOLS))));
+pub(crate) fn register(r: &mut MapHandler) {
+    r.register(Rc::new(CharacterMap::new(
+        "gensymb-symbols",
+        Some(crate::tex::gensymb::configuration::mathchar_unit),
+        Some(&*GENSYMB_SYMBOLS),
+    )));
 }

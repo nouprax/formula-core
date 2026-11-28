@@ -23,13 +23,13 @@ use super::tags::{Tags, TagsConstructor, TagsFactory};
 const PARSER_LEVELS: usize = 2;
 
 /// A package's data, and how it is copied.
-pub struct PackageData {
+pub(crate) struct PackageData {
     pub value: Box<dyn Any>,
     copy: fn(&dyn Any) -> Box<dyn Any>,
 }
 
 impl PackageData {
-    pub fn new<T: Any + Clone>(value: T) -> Self {
+    pub(crate) fn new<T: Any + Clone>(value: T) -> Self {
         PackageData {
             value: Box::new(value),
             copy: |v| Box::new(v.downcast_ref::<T>().expect("its own type").clone()),
@@ -39,18 +39,21 @@ impl PackageData {
 
 impl Clone for PackageData {
     fn clone(&self) -> Self {
-        PackageData { value: (self.copy)(self.value.as_ref()), copy: self.copy }
+        PackageData {
+            value: (self.copy)(self.value.as_ref()),
+            copy: self.copy,
+        }
     }
 }
 
 /// [`ParseOptions::snapshot`]'s.
-pub struct Snapshot {
+pub(crate) struct Snapshot {
     definitions: super::map_handler::SavedDefinitions,
     data: HashMap<String, PackageData>,
     options: OptionList,
 }
 
-pub struct ParseOptions {
+pub(crate) struct ParseOptions {
     configuration: RefCell<ParserConfiguration>,
     options: RefCell<OptionList>,
     item_factory: RefCell<StackItemFactory>,
@@ -81,13 +84,13 @@ pub struct ParseOptions {
 /// How deep a formula may nest, in items on the stacks of its parsers: an
 /// error beyond it, not a stack overflow (MathJax has no bound; its
 /// browser's stack is its bound).
-pub const MAX_DEPTH: usize = 800;
+pub(crate) const MAX_DEPTH: usize = 800;
 
 impl ParseOptions {
     /// `new ParseOptions(configuration, options)`: the options are the
     /// given ones over the packages' defaults. The tags are set once the
     /// packages are configured ([`ParseOptions::set_tags`]).
-    pub fn new(configuration: ParserConfiguration, defaults: &[&OptionList]) -> Self {
+    pub(crate) fn new(configuration: ParserConfiguration, defaults: &[&OptionList]) -> Self {
         let mut options = OptionList::new();
         default_options(&mut options, defaults);
         default_options(&mut options, &[&configuration.options]);
@@ -110,81 +113,81 @@ impl ParseOptions {
 
     /// `configuration.config(jax)`: runs the packages' config methods and
     /// adds their filters.
-    pub fn config(&self) {
+    pub(crate) fn config(&self) {
         let methods = self.configuration().config_methods();
         for method in methods {
             method(self);
         }
-        let configured: Vec<_> = self.configuration().configurations.iter().copied().collect();
+        let configured: Vec<_> = self
+            .configuration()
+            .configurations
+            .iter()
+            .copied()
+            .collect();
         for conf in configured {
             self.configuration_mut().add_filters(conf);
         }
     }
 
     /// `TeX.tags`: the tags the `tags` option names.
-    pub fn set_tags(&self) -> Result<(), String> {
+    pub(crate) fn set_tags(&self) -> Result<(), String> {
         let tags = self.tags_factory.borrow().create(&self.options())?;
         *self.tags.borrow_mut() = tags;
         Ok(())
     }
 
-    pub fn configuration(&self) -> Ref<'_, ParserConfiguration> {
+    pub(crate) fn configuration(&self) -> Ref<'_, ParserConfiguration> {
         self.configuration.borrow()
     }
 
-    pub fn configuration_mut(&self) -> RefMut<'_, ParserConfiguration> {
+    pub(crate) fn configuration_mut(&self) -> RefMut<'_, ParserConfiguration> {
         self.configuration.borrow_mut()
     }
 
     /// `handlers`: a snapshot, so that a handler can change them (as
     /// `\require` does) while a token is being parsed.
-    pub fn handlers(&self) -> Rc<SubHandlers> {
+    pub(crate) fn handlers(&self) -> Rc<SubHandlers> {
         Rc::clone(&self.configuration.borrow().handlers)
     }
 
     /// Shares the parse options, which [`ParseOptions::shared`] gives then.
-    pub fn share(self) -> Rc<ParseOptions> {
+    pub(crate) fn share(self) -> Rc<ParseOptions> {
         let rc = Rc::new(self);
         *rc.this.borrow_mut() = Rc::downgrade(&rc);
         rc
     }
 
     /// The parse options, if they are shared.
-    pub fn shared(&self) -> Option<Rc<ParseOptions>> {
+    pub(crate) fn shared(&self) -> Option<Rc<ParseOptions>> {
         self.this.borrow().upgrade()
     }
 
     /// textmacros' handlers for text, if it is loaded.
-    pub fn text_handlers(&self) -> Option<Rc<SubHandlers>> {
+    pub(crate) fn text_handlers(&self) -> Option<Rc<SubHandlers>> {
         self.text_handlers.borrow().clone()
     }
 
     /// Sets textmacros' handlers for text.
-    pub fn set_text_handlers(&self, handlers: Rc<SubHandlers>) {
+    pub(crate) fn set_text_handlers(&self, handlers: Rc<SubHandlers>) {
         *self.text_handlers.borrow_mut() = Some(handlers);
     }
 
-    /// Changes the handlers.
-    pub fn handlers_mut(&self) -> RefMut<'_, SubHandlers> {
-        RefMut::map(self.configuration.borrow_mut(), |c| Rc::make_mut(&mut c.handlers))
-    }
-
     /// `options`.
-    pub fn options(&self) -> Ref<'_, OptionList> {
+    pub(crate) fn options(&self) -> Ref<'_, OptionList> {
         self.options.borrow()
     }
 
-    pub fn options_mut(&self) -> RefMut<'_, OptionList> {
+    pub(crate) fn options_mut(&self) -> RefMut<'_, OptionList> {
         self.options.borrow_mut()
     }
 
     /// `itemFactory`.
-    pub fn item_factory(&self) -> Ref<'_, StackItemFactory> {
+    pub(crate) fn item_factory(&self) -> Ref<'_, StackItemFactory> {
         self.item_factory.borrow()
     }
 
     /// `itemFactory.setNodeClass` for each of a package's items.
-    pub fn set_item_classes(&self, items: &[(&'static str, ItemConstructor)]) {
+    pub(crate) fn set_item_classes(&self, items: &[(&'static str, ItemConstructor)]) {
         let mut factory = self.item_factory.borrow_mut();
         for &(kind, constructor) in items {
             factory.set_node_class(kind, constructor);
@@ -192,42 +195,43 @@ impl ParseOptions {
     }
 
     /// `tags`.
-    pub fn tags(&self) -> RefMut<'_, Box<dyn Tags>> {
+    pub(crate) fn tags(&self) -> RefMut<'_, Box<dyn Tags>> {
         self.tags.borrow_mut()
     }
 
     /// `TagsFactory.addTags`.
-    pub fn add_tags(&self, tags: &[(&'static str, TagsConstructor)]) {
+    pub(crate) fn add_tags(&self, tags: &[(&'static str, TagsConstructor)]) {
         self.tags_factory.borrow_mut().add_tags(tags);
     }
 
     /// `pushParser`.
     /// A parser of text (textmacros') makes text, not nested nodes, and
     /// counts only for its items.
-    pub fn push_parser(&self, text: bool) {
+    pub(crate) fn push_parser(&self, text: bool) {
         self.parsers.set(self.parsers.get() + 1);
-        self.levels.set(self.levels.get() + self.parser_levels(text));
+        self.levels
+            .set(self.levels.get() + self.parser_levels(text));
     }
 
     /// `popParser`.
-    pub fn pop_parser(&self, text: bool) {
-        self.levels.set(self.levels.get().saturating_sub(self.parser_levels(text)));
+    pub(crate) fn pop_parser(&self, text: bool) {
+        self.levels
+            .set(self.levels.get().saturating_sub(self.parser_levels(text)));
         self.parsers.set(self.parsers.get().saturating_sub(1));
     }
 
     /// The levels the latest parser counts for besides its items: none
     /// for the formula's own parser or a parser of text.
     fn parser_levels(&self, text: bool) -> usize {
-        if text || self.parsers.get() <= 1 { 0 } else { PARSER_LEVELS }
-    }
-
-    /// How many parsers are running.
-    pub fn depth(&self) -> usize {
-        self.parsers.get()
+        if text || self.parsers.get() <= 1 {
+            0
+        } else {
+            PARSER_LEVELS
+        }
     }
 
     /// `clear`: ready for the next formula.
-    pub fn clear(&self) {
+    pub(crate) fn clear(&self) {
         self.parsers.set(0);
         self.error.set(false);
         self.levels.set(0);
@@ -237,7 +241,7 @@ impl ParseOptions {
 
     /// `ParserConfiguration.add` (as `\require` calls it): loads a package
     /// into the configuration in use, with the user's options for it.
-    pub fn add_package(&self, name: &str, user: &OptionList) -> Result<(), String> {
+    pub(crate) fn add_package(&self, name: &str, user: &OptionList) -> Result<(), String> {
         let conf = {
             let mut configuration = self.configuration_mut();
             let Some(conf) = configuration.get_package(name)? else {
@@ -264,33 +268,61 @@ impl ParseOptions {
 
     /// The data `name` keeps for the formula being parsed, made with
     /// `make` the first time in it.
-    pub fn formula_data<T: Any, R>(&self, name: &str, make: impl FnOnce() -> T, f: impl FnOnce(&mut T) -> R) -> R {
+    pub(crate) fn formula_data<T: Any, R>(
+        &self,
+        name: &str,
+        make: impl FnOnce() -> T,
+        f: impl FnOnce(&mut T) -> R,
+    ) -> R {
         let mut data = self.formula_data.borrow_mut();
-        let entry = data.entry(name.to_string()).or_insert_with(|| Box::new(make()));
-        f(entry.downcast_mut::<T>().expect("formula data of the package's own type"))
+        let entry = data
+            .entry(name.to_string())
+            .or_insert_with(|| Box::new(make()));
+        f(entry
+            .downcast_mut::<T>()
+            .expect("formula data of the package's own type"))
     }
 
     /// The package data `name` keeps, made with `make` the first time.
-    pub fn package_data<T: Any + Clone, R>(&self, name: &str, make: impl FnOnce() -> T, f: impl FnOnce(&mut T) -> R) -> R {
+    pub(crate) fn package_data<T: Any + Clone, R>(
+        &self,
+        name: &str,
+        make: impl FnOnce() -> T,
+        f: impl FnOnce(&mut T) -> R,
+    ) -> R {
         let mut data = self.package_data.borrow_mut();
-        let entry = data.entry(name.to_string()).or_insert_with(|| PackageData::new(make()));
-        f(entry.value.downcast_mut::<T>().expect("package data of the package's own type"))
+        let entry = data
+            .entry(name.to_string())
+            .or_insert_with(|| PackageData::new(make()));
+        f(entry
+            .value
+            .downcast_mut::<T>()
+            .expect("package data of the package's own type"))
     }
 
     /// What the formulas so far defined: the token maps' definitions, the
     /// packages' data and the options (`\mathtoolsset`'s).
-    pub fn snapshot(&self) -> Snapshot {
+    pub(crate) fn snapshot(&self) -> Snapshot {
         Snapshot {
             definitions: self.handlers().save(),
-            data: self.package_data.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            data: self
+                .package_data
+                .borrow()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
             options: self.options().clone(),
         }
     }
 
     /// Puts back what [`ParseOptions::snapshot`] took.
-    pub fn restore(&self, snapshot: &Snapshot) {
+    pub(crate) fn restore(&self, snapshot: &Snapshot) {
         snapshot.definitions.restore();
-        *self.package_data.borrow_mut() = snapshot.data.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        *self.package_data.borrow_mut() = snapshot
+            .data
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         *self.options_mut() = snapshot.options.clone();
     }
 }

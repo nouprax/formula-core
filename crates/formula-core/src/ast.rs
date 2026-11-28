@@ -316,14 +316,14 @@ pub struct Text {
 /// there): a tag's text as written and the size it is set at, as text.
 /// Not part of what a node is: any two compare equal.
 #[derive(Clone, Default)]
-pub struct RefContext(pub Option<std::rc::Rc<RefParse>>);
+pub struct RefContext(pub Option<Rc<RefParse>>);
 
 /// [`RefContext`]'s parser (boxed, so that a node keeps a thin pointer).
 pub type RefParse = Box<dyn Fn(&str, f32) -> Text>;
 
 impl RefContext {
     pub fn new(parse: impl Fn(&str, f32) -> Text + 'static) -> Self {
-        RefContext(Some(std::rc::Rc::new(Box::new(parse))))
+        RefContext(Some(Rc::new(Box::new(parse))))
     }
 
     /// `text` parsed, plain if there is nothing to parse it with.
@@ -641,8 +641,8 @@ pub enum Node {
     XArrow {
         ch: char,
         /// Shared: layout keeps the labels it laid out by them.
-        over: Option<std::rc::Rc<Node>>,
-        under: Option<std::rc::Rc<Node>>,
+        over: Option<Rc<Node>>,
+        under: Option<Rc<Node>>,
         kerns: [u16; 4],
         under_kerns: [u16; 4],
         natural: Option<char>,

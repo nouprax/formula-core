@@ -18,7 +18,13 @@ use super::tex_error::TexError;
 fn dimen(text: &str, _at: usize) -> Result<f32, TexError> {
     super::unit_util::length(text.trim())
         .map(|l| l.em)
-        .ok_or_else(|| TexError::new("MissingDimOrUnits", "Missing dimension or its units for %1", &[text]))
+        .ok_or_else(|| {
+            TexError::new(
+                "MissingDimOrUnits",
+                "Missing dimension or its units for %1",
+                &[text],
+            )
+        })
 }
 
 /// The unit kind of a dimension.
@@ -285,7 +291,13 @@ pub(crate) fn notations(names: &str) -> Vec<Notation> {
 /// MathJax's `\bbox[options]{math}` of `body`, its options given at `at`.
 #[inline(never)]
 pub(crate) fn bbox(options: &str, at: usize, body: Node) -> Result<Node, TexError> {
-    let twice = |what: &str| TexError::new("MultipleBBoxProperty", "%1 specified twice in %2", &[what, "\\bbox"]);
+    let twice = |what: &str| {
+        TexError::new(
+            "MultipleBBoxProperty",
+            "%1 specified twice in %2",
+            &[what, "\\bbox"],
+        )
+    };
     let (mut padding, mut background, mut border) = (None, None, None);
     for part in options.split(',').map(str::trim) {
         if part.is_empty() {
@@ -308,10 +320,10 @@ pub(crate) fn bbox(options: &str, at: usize, body: Node) -> Result<Node, TexErro
             if background.is_some() {
                 return Err(twice("Background"));
             }
-            background = Some(
-                crate::color::css(part)
-                    .ok_or_else(|| TexError::new("BBox", &format!("undefined color '{part}'"), &[]))?,
-            );
+            background =
+                Some(crate::color::css(part).ok_or_else(|| {
+                    TexError::new("BBox", &format!("undefined color '{part}'"), &[])
+                })?);
         } else if part.split_once(':').is_some_and(|(k, _)| {
             !k.is_empty() && k.chars().all(|c| c.is_ascii_alphabetic() || c == '-')
         }) {
@@ -320,7 +332,11 @@ pub(crate) fn bbox(options: &str, at: usize, body: Node) -> Result<Node, TexErro
             }
             border = Some(css_border(part, at)?);
         } else {
-            return Err(TexError::new("BBox", &format!("\"{part}\" doesn't look like a color, a padding dimension, or a style"), &[]));
+            return Err(TexError::new(
+                "BBox",
+                &format!("\"{part}\" doesn't look like a color, a padding dimension, or a style"),
+                &[],
+            ));
         }
     }
     let border = border.unwrap_or_default();
@@ -399,10 +415,9 @@ fn css_border(style: &str, at: usize) -> Result<Border, TexError> {
                 };
                 width = Some(Length::absolute(px * 7.227 / 72.0));
             } else if all(&["border-color"]) {
-                color = Some(
-                    crate::color::css(word)
-                        .ok_or_else(|| TexError::new("BBox", &format!("undefined color '{word}'"), &[]))?,
-                );
+                color = Some(crate::color::css(word).ok_or_else(|| {
+                    TexError::new("BBox", &format!("undefined color '{word}'"), &[])
+                })?);
             }
         }
     }

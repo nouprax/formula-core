@@ -4,12 +4,14 @@ use crate::ast::{ColumnAlign, Node, Style};
 use crate::stack_item_basics;
 use crate::tex::node_factory::{self, Mml};
 use crate::tex::parse_options::ParseOptions;
-use crate::tex::stack_item::{BaseItem, Check, Prop, Pushed, StackItem, base_check_item, base_errors};
+use crate::tex::stack_item::{
+    BaseItem, Check, Prop, Pushed, StackItem, base_check_item, base_errors,
+};
 use crate::tex::tex_error::TexError;
 
 /// The node an `mml` item stands for: its node, or a row of its nodes if
 /// it holds an inferred row.
-pub fn item_node(item: &mut dyn StackItem) -> Option<Node> {
+pub(crate) fn item_node(item: &mut dyn StackItem) -> Option<Node> {
     if item.get_property("inferred").is_some() {
         return Some(Node::Row(item.base_mut().take_nodes()));
     }
@@ -17,7 +19,7 @@ pub fn item_node(item: &mut dyn StackItem) -> Option<Node> {
 }
 
 /// An `mml` item for what a parse made.
-pub fn mml_item(options: &ParseOptions, mml: Mml) -> Box<dyn StackItem> {
+pub(crate) fn mml_item(options: &ParseOptions, mml: Mml) -> Box<dyn StackItem> {
     match mml {
         Mml::Node(node) => options.item_factory().create_mml(node),
         Mml::Inferred(nodes) => {
@@ -35,7 +37,7 @@ macro_rules! item {
     ($(#[$doc:meta])* $name:ident, $kind:literal) => {
         $(#[$doc])*
         #[derive(Default)]
-        pub struct $name {
+        pub(crate) struct $name {
             base: BaseItem,
         }
     };
@@ -53,7 +55,11 @@ impl StackItem for StartItem {
         true
     }
 
-    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+    fn check_item(
+        &mut self,
+        item: &mut dyn StackItem,
+        options: &ParseOptions,
+    ) -> Result<Check, TexError> {
         if item.is_kind("stop") {
             let nodes = self.base.take_nodes();
             let mut mml = node_factory::to_mml_inferred(nodes, false);
@@ -64,7 +70,11 @@ impl StackItem for StartItem {
                 .and_then(|g| g.borrow().get("isInner").cloned())
                 .is_some_and(|p| p.truthy());
             if !inner {
-                let env = self.base.env.clone().unwrap_or_else(crate::tex::stack_item::new_env);
+                let env = self
+                    .base
+                    .env
+                    .clone()
+                    .unwrap_or_else(crate::tex::stack_item::new_env);
                 let form = crate::tex::mathtools::methods::current_tag_form(options);
                 mml = options.tags().finalize(mml, &env, form);
             }
@@ -86,7 +96,11 @@ impl StackItem for StopItem {
         true
     }
 
-    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+    fn check_item(
+        &mut self,
+        item: &mut dyn StackItem,
+        options: &ParseOptions,
+    ) -> Result<Check, TexError> {
         base_check_item(self, item, options)
     }
 }
@@ -105,12 +119,19 @@ impl StackItem for OpenItem {
 
     fn errors(&self, kind: &str) -> Option<(&'static str, &'static str)> {
         match kind {
-            "stop" => Some(("ExtraOpenMissingClose", "Extra open brace or missing close brace")),
+            "stop" => Some((
+                "ExtraOpenMissingClose",
+                "Extra open brace or missing close brace",
+            )),
             _ => base_errors(kind),
         }
     }
 
-    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+    fn check_item(
+        &mut self,
+        item: &mut dyn StackItem,
+        options: &ParseOptions,
+    ) -> Result<Check, TexError> {
         if item.is_kind("close") {
             let nodes = self.base.take_nodes();
             let node = node_factory::ord_atom(nodes);
@@ -132,7 +153,11 @@ impl StackItem for CloseItem {
         true
     }
 
-    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+    fn check_item(
+        &mut self,
+        item: &mut dyn StackItem,
+        options: &ParseOptions,
+    ) -> Result<Check, TexError> {
         base_check_item(self, item, options)
     }
 }
@@ -145,7 +170,11 @@ item!(
 impl StackItem for NullItem {
     stack_item_basics!("null");
 
-    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+    fn check_item(
+        &mut self,
+        item: &mut dyn StackItem,
+        options: &ParseOptions,
+    ) -> Result<Check, TexError> {
         base_check_item(self, item, options)
     }
 }
@@ -162,15 +191,19 @@ impl StackItem for MmlItem {
         true
     }
 
-    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+    fn check_item(
+        &mut self,
+        item: &mut dyn StackItem,
+        options: &ParseOptions,
+    ) -> Result<Check, TexError> {
         base_check_item(self, item, options)
     }
 }
 
 /// Where a script goes: `msubsup`'s `sup` or `sub` (and `munderover`'s
 /// `over` or `under`: in the AST both are [`Node::Scripts`]).
-pub const SUP: &str = "sup";
-pub const SUB: &str = "sub";
+pub(crate) const SUP: &str = "sup";
+pub(crate) const SUB: &str = "sub";
 
 item!(
     /// `PrimeItem`: a base and its primes, waiting to see whether a
@@ -181,12 +214,20 @@ item!(
 impl StackItem for PrimeItem {
     stack_item_basics!("prime");
 
-    fn check_item(&mut self, item: &mut dyn StackItem, _options: &ParseOptions) -> Result<Check, TexError> {
+    fn check_item(
+        &mut self,
+        item: &mut dyn StackItem,
+        _options: &ParseOptions,
+    ) -> Result<Check, TexError> {
         let mut nodes = self.base.take_nodes();
         let primes = nodes.pop().unwrap_or(Node::Row(Vec::new()));
         let base = nodes.pop().unwrap_or(Node::Row(Vec::new()));
         let node = match base {
-            Node::Scripts { base, sup: None, sub } => Node::Scripts {
+            Node::Scripts {
+                base,
+                sup: None,
+                sub,
+            } => Node::Scripts {
                 base,
                 sup: Some(Box::new(primes)),
                 sub,
@@ -219,7 +260,11 @@ impl StackItem for SubsupItem {
         }
     }
 
-    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+    fn check_item(
+        &mut self,
+        item: &mut dyn StackItem,
+        options: &ParseOptions,
+    ) -> Result<Check, TexError> {
         if item.is_kind("open") || item.is_kind("left") {
             return Ok(Check::SUCCESS);
         }
@@ -255,7 +300,7 @@ impl StackItem for SubsupItem {
 /// `NodeUtil.setChild(top, position, script)` on a [`Node::Scripts`].
 /// After mathtools' `\adjustlimits`, a superscript is its second
 /// operator's (whose subscript is set).
-pub fn set_script(top: &mut Node, position: &str, script: Node) {
+pub(crate) fn set_script(top: &mut Node, position: &str, script: Node) {
     match top {
         Node::Scripts { sup, sub, .. } => {
             let slot = if position == SUB { sub } else { sup };
@@ -267,7 +312,7 @@ pub fn set_script(top: &mut Node, position: &str, script: Node) {
 }
 
 /// The script of `position` of a [`Node::Scripts`] (`getChildAt`).
-pub fn script_of<'n>(node: &'n Node, position: &str) -> Option<&'n Node> {
+pub(crate) fn script_of<'n>(node: &'n Node, position: &str) -> Option<&'n Node> {
     match node {
         Node::Scripts { sup, sub, .. } => {
             let slot = if position == SUB { sub } else { sup };
@@ -285,7 +330,7 @@ item!(
 );
 
 impl OverItem {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut item = OverItem::default();
         item.base.set_property("name", "\\over");
         item
@@ -299,9 +344,17 @@ impl StackItem for OverItem {
         true
     }
 
-    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+    fn check_item(
+        &mut self,
+        item: &mut dyn StackItem,
+        options: &ParseOptions,
+    ) -> Result<Check, TexError> {
         if item.is_kind("over") {
-            return Err(TexError::new("AmbiguousUseOf", "Ambiguous use of %1", &[&item.get_name()]));
+            return Err(TexError::new(
+                "AmbiguousUseOf",
+                "Ambiguous use of %1",
+                &[&item.get_name()],
+            ));
         }
         if item.is_close() {
             let num = match self.base.take_property("num") {
@@ -309,10 +362,23 @@ impl StackItem for OverItem {
                 _ => Vec::new(),
             };
             let den = self.base.take_nodes();
-            let thickness = self.base.get_property("thickness").and_then(Prop::as_num).map(|t| t as f32);
-            let ldelim = self.base.get_property("ldelim").and_then(Prop::as_str).map(String::from);
-            let rdelim = self.base.get_property("rdelim").and_then(Prop::as_str).map(String::from);
-            let node = node_factory::over(num, den, thickness, ldelim.as_deref(), rdelim.as_deref());
+            let thickness = self
+                .base
+                .get_property("thickness")
+                .and_then(Prop::as_num)
+                .map(|t| t as f32);
+            let ldelim = self
+                .base
+                .get_property("ldelim")
+                .and_then(Prop::as_str)
+                .map(String::from);
+            let rdelim = self
+                .base
+                .get_property("rdelim")
+                .and_then(Prop::as_str)
+                .map(String::from);
+            let node =
+                node_factory::over(num, den, thickness, ldelim.as_deref(), rdelim.as_deref());
             return Ok(Check::replace(vec![Pushed::Node(node), Pushed::Item]));
         }
         base_check_item(self, item, options)
@@ -338,17 +404,32 @@ impl StackItem for LeftItem {
         }
     }
 
-    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+    fn check_item(
+        &mut self,
+        item: &mut dyn StackItem,
+        options: &ParseOptions,
+    ) -> Result<Check, TexError> {
         if item.is_kind("right") {
-            let open = self.base.get_property("delim").and_then(Prop::as_str).map(String::from);
-            let close = item.get_property("delim").and_then(Prop::as_str).map(String::from);
+            let open = self
+                .base
+                .get_property("delim")
+                .and_then(Prop::as_str)
+                .map(String::from);
+            let close = item
+                .get_property("delim")
+                .and_then(Prop::as_str)
+                .map(String::from);
             let body = self.base.take_nodes();
             let node = node_factory::fenced(open.as_deref(), body, close.as_deref());
             return Ok(Check::replace(vec![Pushed::Node(node)]));
         }
         if item.is_kind("middle") {
-            let delim = item.get_property("delim").and_then(Prop::as_str).map(String::from);
-            self.base.push(Node::Middle(node_factory::delimiter_char(delim.as_deref())));
+            let delim = item
+                .get_property("delim")
+                .and_then(Prop::as_str)
+                .map(String::from);
+            self.base
+                .push(Node::Middle(node_factory::delimiter_char(delim.as_deref())));
             // \middle closes the group: the environment starts over.
             if let Some(env) = &self.base.env {
                 env.borrow_mut().clear();
@@ -371,7 +452,11 @@ impl StackItem for MiddleItem {
         true
     }
 
-    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+    fn check_item(
+        &mut self,
+        item: &mut dyn StackItem,
+        options: &ParseOptions,
+    ) -> Result<Check, TexError> {
         base_check_item(self, item, options)
     }
 }
@@ -388,7 +473,11 @@ impl StackItem for RightItem {
         true
     }
 
-    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+    fn check_item(
+        &mut self,
+        item: &mut dyn StackItem,
+        options: &ParseOptions,
+    ) -> Result<Check, TexError> {
         base_check_item(self, item, options)
     }
 }
@@ -405,7 +494,11 @@ impl StackItem for BeginItem {
         true
     }
 
-    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+    fn check_item(
+        &mut self,
+        item: &mut dyn StackItem,
+        options: &ParseOptions,
+    ) -> Result<Check, TexError> {
         if item.is_kind("end") {
             if item.get_name() != self.get_name() {
                 return Err(TexError::new(
@@ -419,7 +512,11 @@ impl StackItem for BeginItem {
             return Ok(Check::replace(vec![Pushed::New(mml_item(options, mml))]));
         }
         if item.is_kind("stop") {
-            return Err(TexError::new("EnvMissingEnd", "Missing \\end{%1}", &[&self.get_name()]));
+            return Err(TexError::new(
+                "EnvMissingEnd",
+                "Missing \\end{%1}",
+                &[&self.get_name()],
+            ));
         }
         base_check_item(self, item, options)
     }
@@ -427,7 +524,7 @@ impl StackItem for BeginItem {
 
 /// `MstyleItem`: `indentalign`'s, a `begin` item whose contents, when its
 /// `\end` comes, are set with the alignments and shifts of their lines.
-pub struct MstyleItem {
+pub(crate) struct MstyleItem {
     base: BaseItem,
     pub aligns: [ColumnAlign; 3],
     pub shifts: [crate::ast::Length; 3],
@@ -435,7 +532,11 @@ pub struct MstyleItem {
 
 impl Default for MstyleItem {
     fn default() -> Self {
-        MstyleItem { base: BaseItem::default(), aligns: [ColumnAlign::Center; 3], shifts: Default::default() }
+        MstyleItem {
+            base: BaseItem::default(),
+            aligns: [ColumnAlign::Center; 3],
+            shifts: Default::default(),
+        }
     }
 }
 
@@ -446,10 +547,18 @@ impl StackItem for MstyleItem {
         true
     }
 
-    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+    fn check_item(
+        &mut self,
+        item: &mut dyn StackItem,
+        options: &ParseOptions,
+    ) -> Result<Check, TexError> {
         if item.is_kind("end") && item.get_name() == self.get_name() {
             let body = Node::Row(self.base.take_nodes());
-            let node = Node::IndentAlign { body: Box::new(body), aligns: self.aligns, shifts: self.shifts };
+            let node = Node::IndentAlign {
+                body: Box::new(body),
+                aligns: self.aligns,
+                shifts: self.shifts,
+            };
             return Ok(Check::replace(vec![Pushed::Node(node)]));
         }
         // `BeginItem.checkItem`.
@@ -461,7 +570,11 @@ impl StackItem for MstyleItem {
             ));
         }
         if item.is_kind("stop") {
-            return Err(TexError::new("EnvMissingEnd", "Missing \\end{%1}", &[&self.get_name()]));
+            return Err(TexError::new(
+                "EnvMissingEnd",
+                "Missing \\end{%1}",
+                &[&self.get_name()],
+            ));
         }
         base_check_item(self, item, options)
     }
@@ -479,7 +592,11 @@ impl StackItem for EndItem {
         true
     }
 
-    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+    fn check_item(
+        &mut self,
+        item: &mut dyn StackItem,
+        options: &ParseOptions,
+    ) -> Result<Check, TexError> {
         base_check_item(self, item, options)
     }
 }
@@ -494,7 +611,11 @@ item!(
 impl StackItem for StyleItem {
     stack_item_basics!("style");
 
-    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+    fn check_item(
+        &mut self,
+        item: &mut dyn StackItem,
+        options: &ParseOptions,
+    ) -> Result<Check, TexError> {
         if !item.is_close() {
             return base_check_item(self, item, options);
         }
@@ -512,7 +633,7 @@ impl StackItem for StyleItem {
 
 /// The style switch `\displaystyle` and friends make, by MathJax's names
 /// (`D`, `T`, `S`, `SS`).
-pub fn style_switch(tex_style: &str) -> Node {
+pub(crate) fn style_switch(tex_style: &str) -> Node {
     Node::StyleSwitch(match tex_style {
         "D" => Style::Display,
         "T" => Style::Text,
@@ -533,7 +654,11 @@ impl StackItem for CellItem {
         true
     }
 
-    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+    fn check_item(
+        &mut self,
+        item: &mut dyn StackItem,
+        options: &ParseOptions,
+    ) -> Result<Check, TexError> {
         base_check_item(self, item, options)
     }
 }
@@ -548,7 +673,11 @@ item!(
 impl StackItem for FnItem {
     stack_item_basics!("fn");
 
-    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+    fn check_item(
+        &mut self,
+        item: &mut dyn StackItem,
+        options: &ParseOptions,
+    ) -> Result<Check, TexError> {
         if let Some(top) = self.base.take_first() {
             if item.is_open() {
                 self.base.push(top);
@@ -569,9 +698,17 @@ item!(
 impl StackItem for PositionItem {
     stack_item_basics!("position");
 
-    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+    fn check_item(
+        &mut self,
+        item: &mut dyn StackItem,
+        options: &ParseOptions,
+    ) -> Result<Check, TexError> {
         if item.is_close() {
-            return Err(TexError::new("MissingBoxFor", "Missing box for %1", &[&self.get_name()]));
+            return Err(TexError::new(
+                "MissingBoxFor",
+                "Missing box for %1",
+                &[&self.get_name()],
+            ));
         }
         if item.is_final() {
             let length = |p: Option<Prop>| match p {
@@ -599,8 +736,15 @@ item!(
 impl StackItem for NonscriptItem {
     stack_item_basics!("nonscript");
 
-    fn check_item(&mut self, _item: &mut dyn StackItem, _options: &ParseOptions) -> Result<Check, TexError> {
-        Ok(Check::replace(vec![Pushed::Node(Node::NonScript), Pushed::Item]))
+    fn check_item(
+        &mut self,
+        _item: &mut dyn StackItem,
+        _options: &ParseOptions,
+    ) -> Result<Check, TexError> {
+        Ok(Check::replace(vec![
+            Pushed::Node(Node::NonScript),
+            Pushed::Item,
+        ]))
     }
 }
 
@@ -613,7 +757,11 @@ item!(
 impl StackItem for NotItem {
     stack_item_basics!("not");
 
-    fn check_item(&mut self, item: &mut dyn StackItem, _options: &ParseOptions) -> Result<Check, TexError> {
+    fn check_item(
+        &mut self,
+        item: &mut dyn StackItem,
+        _options: &ParseOptions,
+    ) -> Result<Check, TexError> {
         if item.is_kind("open") || item.is_kind("left") {
             return Ok(Check::SUCCESS);
         }
@@ -621,7 +769,8 @@ impl StackItem for NotItem {
             if let Some(Node::Symbol { ch, class }) = item.first().cloned()
                 && let Some(negated) = crate::symbols::negated(ch)
             {
-                item.base_mut().set_first(Node::Symbol { ch: negated, class });
+                item.base_mut()
+                    .set_first(Node::Symbol { ch: negated, class });
                 return Ok(Check::replace(vec![Pushed::Item]));
             }
             let next = item_node(item).unwrap_or(Node::Row(Vec::new()));
@@ -659,7 +808,11 @@ item!(
 impl StackItem for DotsItem {
     stack_item_basics!("dots");
 
-    fn check_item(&mut self, item: &mut dyn StackItem, _options: &ParseOptions) -> Result<Check, TexError> {
+    fn check_item(
+        &mut self,
+        item: &mut dyn StackItem,
+        _options: &ParseOptions,
+    ) -> Result<Check, TexError> {
         if item.is_kind("open") || item.is_kind("left") {
             return Ok(Check::SUCCESS);
         }
@@ -688,19 +841,34 @@ item!(
 impl StackItem for BreakItem {
     stack_item_basics!("break");
 
-    fn check_item(&mut self, _item: &mut dyn StackItem, _options: &ParseOptions) -> Result<Check, TexError> {
-        let penalty = self.base.get_property("linebreak").and_then(Prop::as_num).unwrap_or(0.0);
-        Ok(Check::replace(vec![Pushed::Node(Node::Penalty(penalty as i32)), Pushed::Item]))
+    fn check_item(
+        &mut self,
+        _item: &mut dyn StackItem,
+        _options: &ParseOptions,
+    ) -> Result<Check, TexError> {
+        let penalty = self
+            .base
+            .get_property("linebreak")
+            .and_then(Prop::as_num)
+            .unwrap_or(0.0);
+        Ok(Check::replace(vec![
+            Pushed::Node(Node::Penalty(penalty as i32)),
+            Pushed::Item,
+        ]))
     }
 }
 
 /// How an `array` item's rows become the AST: the environment or macro
 /// that made it, with TeX's measures for it.
 #[derive(Debug, Clone, Default)]
-pub enum Layout {
+pub(crate) enum Layout {
     /// LaTeX's `array` (and MathJax's `darray`): the preamble's columns,
     /// `colsep` (`\arraycolsep`) on each side of each, in `style`.
-    Preamble { colsep: f32, strut: (f32, f32), style: Style },
+    Preamble {
+        colsep: f32,
+        strut: (f32, f32),
+        style: Style,
+    },
     /// A plain TeX alignment macro (`\matrix`, `\cases`, `\eqalign`, ...).
     Plain(&'static str),
     /// An amsmath matrix, `cases`, or alignment in a formula.
@@ -719,7 +887,7 @@ pub enum Layout {
 /// The array of a display environment, or of amsmath's alignments in a
 /// formula.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum EqnLayout {
+pub(crate) enum EqnLayout {
     /// LaTeX's `eqnarray`.
     EqnArray,
     /// amsmath's `align` and friends: column pairs `pair_gap` apart
@@ -738,7 +906,7 @@ pub enum EqnLayout {
 
 /// The matrices and arrays of amsmath, by environment.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum AmsArray {
+pub(crate) enum AmsArray {
     /// `matrix` and the fenced ones: amsmath's `\matrix@check\matrix`, an
     /// array of centered columns a `\quad` apart, no `\arraycolsep` at its
     /// ends.
@@ -781,7 +949,7 @@ pub enum AmsArray {
 /// What `StartEntry` reads and changes of an array: the preamble's
 /// templates and where the row is.
 #[derive(Debug, Default, Clone)]
-pub struct EntryState {
+pub(crate) struct EntryState {
     pub columns: crate::tex::column_parser::ColumnState,
     /// The cells of the row so far.
     pub n: usize,
@@ -793,7 +961,7 @@ pub struct EntryState {
 
 /// `ArrayItem`: an alignment's rows, as they are parsed.
 #[derive(Default)]
-pub struct ArrayItem {
+pub(crate) struct ArrayItem {
     base: BaseItem,
     pub table: crate::tex::arrays::Rows,
     pub row: Vec<Node>,
@@ -835,7 +1003,7 @@ impl ArrayItem {
     /// in a box of the column's width, standing on its first line,
     /// centered, or on its last; array.sty's `w` cell is its math in a box
     /// of the width, aligned as the column says.
-    pub fn end_entry(&mut self) {
+    pub(crate) fn end_entry(&mut self) {
         let nodes = self.base.take_nodes();
         let n = self.row.len();
         let cols = &self.entry.columns;
@@ -891,7 +1059,10 @@ impl ArrayItem {
         };
         // A cramped style's cells (mathtools' `crampedsubarray`).
         let cell = if self.base.get_property("cramped").is_some_and(Prop::truthy) {
-            Node::Cramped { level: None, body: Box::new(cell) }
+            Node::Cramped {
+                level: None,
+                body: Box::new(cell),
+            }
         } else {
             cell
         };
@@ -900,18 +1071,25 @@ impl ArrayItem {
         // `ColorArrayItem.EndEntry`: the cell's color, else the row's, else
         // the column's.
         if let Some(data) = self.color.as_mut() {
-            let color = data.cell.take().or(data.row).or(data.col.get(n).copied().flatten());
+            let color = data
+                .cell
+                .take()
+                .or(data.row)
+                .or(data.col.get(n).copied().flatten());
             self.row_colors.resize(n, None);
             self.row_colors.push(color);
         }
     }
 
     /// `EndRow`.
-    pub fn end_row(&mut self) -> Result<(), TexError> {
+    pub(crate) fn end_row(&mut self) -> Result<(), TexError> {
         let row = std::mem::take(&mut self.row);
         let n = row.len();
         let pairs = match self.layout {
-            Layout::Equations { array: EqnLayout::Align { pairs, .. }, .. } => pairs,
+            Layout::Equations {
+                array: EqnLayout::Align { pairs, .. },
+                ..
+            } => pairs,
             Layout::Ams(AmsArray::Aligned { pairs, .. }) => pairs,
             _ => None,
         };
@@ -919,11 +1097,22 @@ impl ArrayItem {
             // `FlalignItem.EndEntry`'s for xalignat and xxalignat; amsmath's
             // for `&`s beyond alignat's pairs.
             if let Some(name) = self.base.get_property("xalignat").and_then(Prop::as_str) {
-                return Err(TexError::new("XalignOverflow", "Extra %1 in row of %2", &["&", name]));
+                return Err(TexError::new(
+                    "XalignOverflow",
+                    "Extra %1 in row of %2",
+                    &["&", name],
+                ));
             }
             return Err(TexError::new("ExtraAmp", "Extra & on this line", &[]));
         }
-        if matches!(self.layout, Layout::Equations { array: EqnLayout::Multline, .. }) && n != 1 {
+        if matches!(
+            self.layout,
+            Layout::Equations {
+                array: EqnLayout::Multline,
+                ..
+            }
+        ) && n != 1
+        {
             return Err(TexError::new(
                 "MultlineRowsOneCol",
                 "The rows within the %1 environment must have exactly one column",
@@ -952,7 +1141,11 @@ impl ArrayItem {
         let (above, below, size) = std::mem::take(&mut self.row_adjust);
         let row = self.table.cells.len() - 1;
         if let Some(i) = row.checked_sub(1).filter(|_| above != 0.0) {
-            self.table.extra_gaps[i] += if self.table.absolute_gaps[i] { above * size } else { above };
+            self.table.extra_gaps[i] += if self.table.absolute_gaps[i] {
+                above * size
+            } else {
+                above
+            };
         }
         self.table.extra_gaps[row] += below;
         self.below_adjust = (below, size);
@@ -966,7 +1159,7 @@ impl ArrayItem {
     }
 
     /// `EndTable`.
-    pub fn end_table(&mut self) -> Result<(), TexError> {
+    pub(crate) fn end_table(&mut self) -> Result<(), TexError> {
         if self.base.size() > 0 || !self.row.is_empty() {
             self.end_entry();
             self.end_row()?;
@@ -977,12 +1170,18 @@ impl ArrayItem {
     /// Whether the rows take one tag between them (`multline`) rather than
     /// one each.
     fn single_tag(&self) -> bool {
-        matches!(self.layout, Layout::Equations { array: EqnLayout::Multline, .. })
+        matches!(
+            self.layout,
+            Layout::Equations {
+                array: EqnLayout::Multline,
+                ..
+            }
+        )
     }
 
     /// `addRowSpacing`: the space after the row just ended, from
     /// `\\[dimen]`.
-    pub fn add_row_spacing(&mut self, gap: crate::ast::Length) {
+    pub(crate) fn add_row_spacing(&mut self, gap: crate::ast::Length) {
         let absolute = gap.unit == crate::ast::LengthUnit::Absolute;
         let (below, size) = self.below_adjust;
         if let Some(last) = self.table.extra_gaps.last_mut() {
@@ -994,7 +1193,7 @@ impl ArrayItem {
     }
 
     /// `\hline` and friends, above the row to come.
-    pub fn add_hline(&mut self, style: crate::ast::LineStyle) {
+    pub(crate) fn add_hline(&mut self, style: crate::ast::LineStyle) {
         let row = self.table.cells.len();
         if self.table.hlines.len() <= row {
             self.table.hlines.resize(row + 1, Vec::new());
@@ -1003,9 +1202,17 @@ impl ArrayItem {
     }
 
     /// `createMml`.
-    pub fn create_mml(&mut self) -> Node {
-        let open = self.base.get_property("open").and_then(Prop::as_str).map(String::from);
-        let close = self.base.get_property("close").and_then(Prop::as_str).map(String::from);
+    pub(crate) fn create_mml(&mut self) -> Node {
+        let open = self
+            .base
+            .get_property("open")
+            .and_then(Prop::as_str)
+            .map(String::from);
+        let close = self
+            .base
+            .get_property("close")
+            .and_then(Prop::as_str)
+            .map(String::from);
         let mut rows = std::mem::take(&mut self.table);
         let position = match self.base.get_property("position").and_then(Prop::as_str) {
             Some("top") => crate::ast::Position::Top,
@@ -1028,14 +1235,27 @@ impl ArrayItem {
                                 Node::Row(items) if items.is_empty() => Vec::new(),
                                 cell => vec![crate::ast::TextPiece::Math(cell)],
                             };
-                            (crate::ast::Text { source: format!("${source}$"), parts }, true)
+                            (
+                                crate::ast::Text {
+                                    source: format!("${source}$"),
+                                    parts,
+                                },
+                                true,
+                            )
                         });
-                        crate::ast::TagSpec { tag, ..crate::ast::TagSpec::default() }
+                        crate::ast::TagSpec {
+                            tag,
+                            ..crate::ast::TagSpec::default()
+                        }
                     })
                     .collect::<Vec<_>>();
                 let array = crate::ast::Array {
                     strut: (0.0, 0.0),
-                    ..crate::tex::arrays::aligned(crate::tex::arrays::grid(&mut rows), 0.0, crate::tex::arrays::JOT)
+                    ..crate::tex::arrays::aligned(
+                        crate::tex::arrays::grid(&mut rows),
+                        0.0,
+                        crate::tex::arrays::JOT,
+                    )
                 };
                 let tag_forms = vec![crate::ast::TagForm::default(); tags.len()];
                 Node::Equations(Box::new(crate::ast::Equations {
@@ -1050,11 +1270,19 @@ impl ArrayItem {
                 }))
             }
             Layout::Plain(name) => crate::tex::arrays::plain(name, rows),
-            Layout::Preamble { colsep, strut, style } => Node::Array(Box::new(crate::ast::Array {
+            Layout::Preamble {
+                colsep,
+                strut,
+                style,
+            } => Node::Array(Box::new(crate::ast::Array {
                 style,
                 strut,
                 position,
-                ..preamble_array(&self.entry.columns, colsep, crate::tex::arrays::grid(&mut rows))
+                ..preamble_array(
+                    &self.entry.columns,
+                    colsep,
+                    crate::tex::arrays::grid(&mut rows),
+                )
             })),
             Layout::Ams(ams) => {
                 use crate::tex::arrays::{aligned, gathered, grid};
@@ -1085,10 +1313,15 @@ impl ArrayItem {
                             small
                         } else {
                             Node::Row(vec![
-                                Node::Atom { class: crate::ast::AtomClass::Open, body: Box::new(Node::Row(Vec::new())) },
+                                Node::Atom {
+                                    class: crate::ast::AtomClass::Open,
+                                    body: Box::new(Node::Row(Vec::new())),
+                                },
                                 Node::Atom {
                                     class: crate::ast::AtomClass::Close,
-                                    body: Box::new(crate::tex::arrays::delimited(open, small, close)),
+                                    body: Box::new(crate::tex::arrays::delimited(
+                                        open, small, close,
+                                    )),
                                 },
                             ])
                         }
@@ -1137,21 +1370,34 @@ impl ArrayItem {
                     AmsArray::Cases => Node::Array(Box::new(crate::ast::Array {
                         columns: vec![ColumnAlign::Left; 2],
                         column_gaps: vec![1.0],
-                        strut: (1.2 * crate::tex::arrays::ARRAY_STRUT.0, 1.2 * crate::tex::arrays::ARRAY_STRUT.1),
+                        strut: (
+                            1.2 * crate::tex::arrays::ARRAY_STRUT.0,
+                            1.2 * crate::tex::arrays::ARRAY_STRUT.1,
+                        ),
                         ..base
                     })),
-                    AmsArray::Aligned { pair_gap, .. } => Node::Array(Box::new(crate::ast::Array {
-                        position,
-                        ..aligned(base, pair_gap, jot)
-                    })),
+                    AmsArray::Aligned { pair_gap, .. } => {
+                        Node::Array(Box::new(crate::ast::Array {
+                            position,
+                            ..aligned(base, pair_gap, jot)
+                        }))
+                    }
                     AmsArray::Gathered(align) => {
                         let array = gathered(base, jot);
                         let columns = vec![align; array.columns.len().max(1)];
-                        Node::Array(Box::new(crate::ast::Array { position, columns, ..array }))
+                        Node::Array(Box::new(crate::ast::Array {
+                            position,
+                            columns,
+                            ..array
+                        }))
                     }
                 }
             }
-            Layout::Equations { kind, numbered, array } => {
+            Layout::Equations {
+                kind,
+                numbered,
+                array,
+            } => {
                 use crate::tex::arrays::{aligned, gathered, grid};
                 let jot = self.jot.unwrap_or(crate::tex::arrays::JOT);
                 let n = rows.cells.len();
@@ -1159,8 +1405,15 @@ impl ArrayItem {
                 let mut spacing = crate::ast::PairSpacing::Natural;
                 let mut tags = std::mem::take(&mut self.row_tags);
                 let (body, shoves) = match array {
-                    EqnLayout::EqnArray => (crate::tex::arrays::eqnarray(grid(&mut rows), jot), Vec::new()),
-                    EqnLayout::Align { pair_gap, spacing: s, .. } => {
+                    EqnLayout::EqnArray => (
+                        crate::tex::arrays::eqnarray(grid(&mut rows), jot),
+                        Vec::new(),
+                    ),
+                    EqnLayout::Align {
+                        pair_gap,
+                        spacing: s,
+                        ..
+                    } => {
                         spacing = s;
                         (aligned(grid(&mut rows), pair_gap, jot), Vec::new())
                     }
@@ -1227,12 +1480,24 @@ fn line_styles(lines: &str) -> Vec<crate::ast::LineStyle> {
 /// An array's columns from its preamble: `colsep` (`\arraycolsep`) on each
 /// side of a column, none beside `@{}` material (unless a rule is between),
 /// none around `@{}` or `!{}` material itself.
-fn preamble_array(state: &crate::tex::column_parser::ColumnState, colsep: f32, base: crate::ast::Array) -> crate::ast::Array {
+fn preamble_array(
+    state: &crate::tex::column_parser::ColumnState,
+    colsep: f32,
+    base: crate::ast::Array,
+) -> crate::ast::Array {
     let n = state.calign.len();
     let extra = |k: usize| state.cextra.get(k).copied().unwrap_or(false);
     let unspaced = |k: usize| extra(k) && state.cspace.get(k).is_some_and(|s| s == "0");
     let line = |k: usize| state.clines.get(k).map_or("", String::as_str);
-    let mut pads: Vec<(f32, f32)> = (0..n).map(|k| if extra(k) { (0.0, 0.0) } else { (colsep, colsep) }).collect();
+    let mut pads: Vec<(f32, f32)> = (0..n)
+        .map(|k| {
+            if extra(k) {
+                (0.0, 0.0)
+            } else {
+                (colsep, colsep)
+            }
+        })
+        .collect();
     for k in 0..n {
         if unspaced(k) {
             if k > 0 && line(k).is_empty() {
@@ -1277,13 +1542,19 @@ impl StackItem for ArrayItem {
         false
     }
 
-    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+    fn check_item(
+        &mut self,
+        item: &mut dyn StackItem,
+        options: &ParseOptions,
+    ) -> Result<Check, TexError> {
         if item.is_close() && !item.is_kind("over") {
             // colortbl: a `\cellcolor` from an argument parsed apart in the
             // cell that ends.
             if let Some(data) = self.color.as_mut() {
                 use crate::tex::colortbl::configuration::Cells;
-                if let Some(color) = options.formula_data("colortbl", Cells::default, |c| c.pending.take()) {
+                if let Some(color) =
+                    options.formula_data("colortbl", Cells::default, |c| c.pending.take())
+                {
                     data.cell = Some(color);
                 }
             }
@@ -1293,14 +1564,21 @@ impl StackItem for ArrayItem {
                 // Plain TeX's alignment macros have as many columns as their
                 // templates (`\eqalign` two, `\eqalignno` three).
                 let columns = match self.layout {
-                    Layout::Equations { array: EqnLayout::EqnArray, .. } => Some(3),
+                    Layout::Equations {
+                        array: EqnLayout::EqnArray,
+                        ..
+                    } => Some(3),
                     Layout::Plain("eqalign") => Some(2),
                     Layout::Plain("eqalignno" | "leqalignno") => Some(3),
                     Layout::Plain("displaylines") => Some(1),
                     _ => None,
                 };
                 if columns.is_some_and(|c| self.row.len() + 1 >= c) {
-                    return Err(TexError::new("ExtraAlignTab", "Extra alignment tab has been changed to \\cr", &[]));
+                    return Err(TexError::new(
+                        "ExtraAlignTab",
+                        "Extra alignment tab has been changed to \\cr",
+                        &[],
+                    ));
                 }
                 self.end_entry();
                 self.base.clear_env();
@@ -1313,7 +1591,8 @@ impl StackItem for ArrayItem {
                 if self.eqn && !self.single_tag() {
                     let tag = options.tags().get_tag();
                     self.row_tags.push(tag);
-                    self.row_forms.push(crate::tex::mathtools::methods::current_tag_form(options));
+                    self.row_forms
+                        .push(crate::tex::mathtools::methods::current_tag_form(options));
                 }
                 self.base.clear_env();
                 self.start_pending = true;
@@ -1323,14 +1602,15 @@ impl StackItem for ArrayItem {
             self.end_table()?;
             if self.color.is_some() {
                 use crate::tex::colortbl::configuration::Cells;
-                options.formula_data("colortbl", Cells::default, |c| c.open = c.open.saturating_sub(1));
+                options.formula_data("colortbl", Cells::default, |c| {
+                    c.open = c.open.saturating_sub(1)
+                });
             }
-            if self.eqn {
-                if self.table.cells.len() > rows || self.single_tag() {
-                    let tag = options.tags().get_tag();
-                    self.row_tags.push(tag);
-                    self.row_forms.push(crate::tex::mathtools::methods::current_tag_form(options));
-                }
+            if self.eqn && (self.table.cells.len() > rows || self.single_tag()) {
+                let tag = options.tags().get_tag();
+                self.row_tags.push(tag);
+                self.row_forms
+                    .push(crate::tex::mathtools::methods::current_tag_form(options));
             }
             // `EqnArrayItem.EndTable`: the tags the item started end (an
             // inner alignment's, which take none, too).
@@ -1340,11 +1620,19 @@ impl StackItem for ArrayItem {
             self.base.clear_env();
             self.jot = crate::tex::mathtools::methods::spread_jot(options);
             let node = self.create_mml();
-            if self.base.get_property("requireClose").is_some_and(Prop::truthy) {
+            if self
+                .base
+                .get_property("requireClose")
+                .is_some_and(Prop::truthy)
+            {
                 if item.is_kind("close") {
                     return Ok(Check::replace(vec![Pushed::Node(node)]));
                 }
-                return Err(TexError::new("MissingCloseBrace", "Missing close brace", &[]));
+                return Err(TexError::new(
+                    "MissingCloseBrace",
+                    "Missing close brace",
+                    &[],
+                ));
             }
             return Ok(Check::replace(vec![Pushed::Node(node), Pushed::Item]));
         }
@@ -1355,7 +1643,10 @@ impl StackItem for ArrayItem {
 /// `ArrayItem.StartEntry` and `getEntry`: puts the preamble's material for
 /// the next cell (`>{...}`, `<{...}`, `@{...}`, a paragraph column's
 /// `\text`) around its source, in the parser's string.
-pub fn start_entry(state: &mut EntryState, parser: &mut crate::tex::tex_parser::TexParser<'_>) -> Result<(), TexError> {
+pub(crate) fn start_entry(
+    state: &mut EntryState,
+    parser: &mut crate::tex::tex_parser::TexParser<'_>,
+) -> Result<(), TexError> {
     use crate::tex::parse_util::add_args;
     use crate::tex::source::Source;
     let n = state.n;
@@ -1437,7 +1728,12 @@ pub fn start_entry(state: &mut EntryState, parser: &mut crate::tex::tex_parser::
 /// does not end in it.
 fn get_entry(
     parser: &mut crate::tex::tex_parser::TexParser<'_>,
-) -> Option<(crate::tex::source::Source, crate::tex::source::Source, String, bool)> {
+) -> Option<(
+    crate::tex::source::Source,
+    crate::tex::source::Source,
+    String,
+    bool,
+)> {
     let s = parser.string().clone();
     let b = s.as_bytes();
     let (mut braces, mut envs) = (0usize, 0usize);
@@ -1458,8 +1754,8 @@ fn get_entry(
             (t.0, Some(t.1))
         } else if rest.starts_with("\\cr") {
             (3, Some("\\cr"))
-        } else if rest.starts_with('\\') {
-            let c = rest[1..].chars().next().map_or(0, char::len_utf8);
+        } else if let Some(after) = rest.strip_prefix('\\') {
+            let c = after.chars().next().map_or(0, char::len_utf8);
             i += 1 + c;
             continue;
         } else {
@@ -1540,7 +1836,7 @@ fn prefix_len(entry: &str) -> usize {
 }
 
 /// `EqnArrayItem`: an [`ArrayItem`] whose rows take tags.
-pub struct EqnArrayItem(pub ArrayItem, pub &'static str);
+pub(crate) struct EqnArrayItem(pub ArrayItem, pub &'static str);
 
 impl Default for EqnArrayItem {
     fn default() -> Self {
@@ -1573,7 +1869,11 @@ impl StackItem for EqnArrayItem {
     fn copy_env(&self) -> bool {
         false
     }
-    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+    fn check_item(
+        &mut self,
+        item: &mut dyn StackItem,
+        options: &ParseOptions,
+    ) -> Result<Check, TexError> {
         self.0.check_item(item, options)
     }
 }
@@ -1581,7 +1881,9 @@ impl StackItem for EqnArrayItem {
 /// The colortbl commands (`\cellcolor`, `\rowcolor`, `\columncolor` and
 /// their arguments) in a text cell's source outside its math, and the
 /// source without them.
-fn table_colors_in_text(text: &crate::tex::source::Source) -> (crate::tex::source::Source, crate::tex::source::Source) {
+fn table_colors_in_text(
+    text: &crate::tex::source::Source,
+) -> (crate::tex::source::Source, crate::tex::source::Source) {
     use crate::tex::source::Source;
     const NAMES: [&str; 3] = ["cellcolor", "rowcolor", "columncolor"];
     let s = text.as_str();
@@ -1632,9 +1934,10 @@ fn table_colors_in_text(text: &crate::tex::source::Source) -> (crate::tex::sourc
             continue;
         }
         let after = &s[i + 1..];
-        let name = NAMES
-            .iter()
-            .find(|n| after.starts_with(**n) && !after[n.len()..].starts_with(|c: char| c.is_ascii_alphabetic()));
+        let name = NAMES.iter().find(|n| {
+            after.starts_with(**n)
+                && !after[n.len()..].starts_with(|c: char| c.is_ascii_alphabetic())
+        });
         let Some(name) = name.filter(|_| !in_math) else {
             i += 1 + after.chars().next().map_or(0, char::len_utf8);
             continue;
@@ -1667,12 +1970,16 @@ fn table_colors_in_text(text: &crate::tex::source::Source) -> (crate::tex::sourc
 
 /// A new `array` item, as the item factory makes it (colortbl's, which
 /// takes colors, with that package).
-pub fn new_array(parser: &crate::tex::tex_parser::TexParser<'_>) -> Box<ArrayItem> {
-    parser.item_factory_create("array").into_any().downcast::<ArrayItem>().unwrap_or_default()
+pub(crate) fn new_array(parser: &crate::tex::tex_parser::TexParser<'_>) -> Box<ArrayItem> {
+    parser
+        .item_factory_create("array")
+        .into_any()
+        .downcast::<ArrayItem>()
+        .unwrap_or_default()
 }
 
 /// The array item `item` is, if it is one (an `array` or an `eqnarray`).
-pub fn as_array_mut(item: &mut dyn StackItem) -> Option<&mut ArrayItem> {
+pub(crate) fn as_array_mut(item: &mut dyn StackItem) -> Option<&mut ArrayItem> {
     if item.as_any().is::<EqnArrayItem>() {
         return item.downcast_mut::<EqnArrayItem>().map(|e| &mut e.0);
     }
@@ -1692,7 +1999,11 @@ impl StackItem for EquationItem {
         true
     }
 
-    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+    fn check_item(
+        &mut self,
+        item: &mut dyn StackItem,
+        options: &ParseOptions,
+    ) -> Result<Check, TexError> {
         if item.is_kind("end") {
             let nodes = self.base.take_nodes();
             if self.base.get_property("inline").is_some_and(Prop::truthy) {
@@ -1717,37 +2028,41 @@ impl StackItem for EquationItem {
             return Ok(Check::replace(vec![Pushed::Node(node), Pushed::Item]));
         }
         if item.is_kind("stop") {
-            return Err(TexError::new("EnvMissingEnd", "Missing \\end{%1}", &[&self.get_name()]));
+            return Err(TexError::new(
+                "EnvMissingEnd",
+                "Missing \\end{%1}",
+                &[&self.get_name()],
+            ));
         }
         base_check_item(self, item, options)
     }
 }
 
 /// The items of the base package (`BaseConfiguration`'s `items`).
-pub static KINDS: &[(&str, crate::tex::stack_item_factory::ItemConstructor)] = &[
-        ("start", || Box::new(StartItem::default())),
-        ("stop", || Box::new(StopItem::default())),
-        ("open", || Box::new(OpenItem::default())),
-        ("close", || Box::new(CloseItem::default())),
-        ("null", || Box::new(NullItem::default())),
-        ("prime", || Box::new(PrimeItem::default())),
-        ("subsup", || Box::new(SubsupItem::default())),
-        ("over", || Box::new(OverItem::new())),
-        ("left", || Box::new(LeftItem::default())),
-        ("middle", || Box::new(MiddleItem::default())),
-        ("right", || Box::new(RightItem::default())),
-        ("begin", || Box::new(BeginItem::default())),
-        ("end", || Box::new(EndItem::default())),
-        ("style", || Box::new(StyleItem::default())),
-        ("cell", || Box::new(CellItem::default())),
-        ("mml", || Box::new(MmlItem::default())),
-        ("fn", || Box::new(FnItem::default())),
-        ("position", || Box::new(PositionItem::default())),
-        ("nonscript", || Box::new(NonscriptItem::default())),
-        ("not", || Box::new(NotItem::default())),
-        ("dots", || Box::new(DotsItem::default())),
-        ("break", || Box::new(BreakItem::default())),
-        ("array", || Box::new(ArrayItem::default())),
-        ("eqnarray", || Box::new(EqnArrayItem::default())),
-        ("equation", || Box::new(EquationItem::default())),
+pub(crate) static KINDS: &[(&str, crate::tex::stack_item_factory::ItemConstructor)] = &[
+    ("start", || Box::new(StartItem::default())),
+    ("stop", || Box::new(StopItem::default())),
+    ("open", || Box::new(OpenItem::default())),
+    ("close", || Box::new(CloseItem::default())),
+    ("null", || Box::new(NullItem::default())),
+    ("prime", || Box::new(PrimeItem::default())),
+    ("subsup", || Box::new(SubsupItem::default())),
+    ("over", || Box::new(OverItem::new())),
+    ("left", || Box::new(LeftItem::default())),
+    ("middle", || Box::new(MiddleItem::default())),
+    ("right", || Box::new(RightItem::default())),
+    ("begin", || Box::new(BeginItem::default())),
+    ("end", || Box::new(EndItem::default())),
+    ("style", || Box::new(StyleItem::default())),
+    ("cell", || Box::new(CellItem::default())),
+    ("mml", || Box::new(MmlItem::default())),
+    ("fn", || Box::new(FnItem::default())),
+    ("position", || Box::new(PositionItem::default())),
+    ("nonscript", || Box::new(NonscriptItem::default())),
+    ("not", || Box::new(NotItem::default())),
+    ("dots", || Box::new(DotsItem::default())),
+    ("break", || Box::new(BreakItem::default())),
+    ("array", || Box::new(ArrayItem::default())),
+    ("eqnarray", || Box::new(EqnArrayItem::default())),
+    ("equation", || Box::new(EquationItem::default())),
 ];

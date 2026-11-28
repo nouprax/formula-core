@@ -12,27 +12,39 @@ use crate::tex::types::{Arg, DONE, HandlerType, PResult};
 /// MathJax takes it).
 fn color(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let spec = parser.get_arg(name)?.to_string();
-    let color = crate::color::color("", &spec, &Default::default()).map_err(|e| TexError::new("BadColor", &e, &[]))?;
+    let color = crate::color::color("", &spec, &Default::default())
+        .map_err(|e| TexError::new("BadColor", &e, &[]))?;
     let old = parser.stack.env_get("color");
-    parser.stack.env().borrow_mut().insert("color".into(), EnvProp::Str(spec));
+    parser
+        .stack
+        .env()
+        .borrow_mut()
+        .insert("color".into(), EnvProp::Str(spec));
     let math = parser.parse_arg(name);
     match old {
         Some(old) => parser.stack.env().borrow_mut().insert("color".into(), old),
         None => parser.stack.env().borrow_mut().remove("color"),
     };
-    parser.push_node(Node::Colored { color, body: Box::new(math?.into_node()) })?;
+    parser.push_node(Node::Colored {
+        color,
+        body: Box::new(math?.into_node()),
+    })?;
     DONE
 }
 
-static COLORV2: std::sync::LazyLock<std::collections::HashMap<&'static str, crate::tex::token::Macro>> =
-    std::sync::LazyLock::new(|| crate::tex::token_map::macro_map(&[("color", color as _, &[])]));
+static COLORV2: std::sync::LazyLock<
+    std::collections::HashMap<&'static str, crate::tex::token::Macro>,
+> = std::sync::LazyLock::new(|| crate::tex::token_map::macro_map(&[("color", color as _, &[])]));
 
 fn maps(registry: &mut MapHandler) {
-    registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new("colorv2", Some(&*COLORV2))));
+    registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new(
+        "colorv2",
+        Some(&*COLORV2),
+    )));
 }
 
 /// `ColorConfiguration` (colorv2's).
-pub static CONFIGURATION: Configuration = Configuration {
+pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "colorv2",
     handler: &[(HandlerType::Macro, &["colorv2"])],
     maps,

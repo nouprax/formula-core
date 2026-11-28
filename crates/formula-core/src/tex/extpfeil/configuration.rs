@@ -16,12 +16,15 @@ use super::mappings;
 
 /// `ExtpfeilMethods.NewExtArrow`: `\Newextarrow{\cs}{l,r}{char}`: an
 /// extensible arrow like extpfeil's.
-pub fn new_ext_arrow(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn new_ext_arrow(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let cs = parser.get_arg(name)?.to_string();
     let space = parser.get_arg(name)?.to_string();
     let chr = parser.get_arg(name)?.to_string();
     let single = cs.len() > 1 && cs[1..].chars().count() == 1;
-    if !cs.starts_with('\\') || cs.len() < 2 || !(single || cs[1..].bytes().all(|b| b.is_ascii_alphabetic())) {
+    if !cs.starts_with('\\')
+        || cs.len() < 2
+        || !(single || cs[1..].bytes().all(|b| b.is_ascii_alphabetic()))
+    {
         return Err(TexError::new(
             "NewextarrowArg1",
             "First argument to %1 must be a control sequence name",
@@ -29,7 +32,10 @@ pub fn new_ext_arrow(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResu
         ));
     }
     let parts: Vec<&str> = space.split(',').collect();
-    let ok = parts.len() == 2 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    let ok = parts.len() == 2
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
     if !ok {
         return Err(TexError::new(
             "NewextarrowArg2",
@@ -38,9 +44,14 @@ pub fn new_ext_arrow(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResu
         ));
     }
     let code = match chr.strip_prefix("0x").or_else(|| chr.strip_prefix("0X")) {
-        Some(hex) if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) => u32::from_str_radix(hex, 16).ok(),
+        Some(hex) if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            u32::from_str_radix(hex, 16).ok()
+        }
         Some(_) => None,
-        None => chr.parse::<u32>().ok().filter(|_| !chr.is_empty() && chr.bytes().all(|b| b.is_ascii_digit())),
+        None => chr
+            .parse::<u32>()
+            .ok()
+            .filter(|_| !chr.is_empty() && chr.bytes().all(|b| b.is_ascii_digit())),
     };
     let Some(code) = code else {
         return Err(TexError::new(
@@ -49,12 +60,20 @@ pub fn new_ext_arrow(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResu
             &[name],
         ));
     };
-    let (l, r): (f64, f64) = (parts[0].trim().parse().unwrap_or(0.0), parts[1].trim().parse().unwrap_or(0.0));
+    let (l, r): (f64, f64) = (
+        parts[0].trim().parse().unwrap_or(0.0),
+        parts[1].trim().parse().unwrap_or(0.0),
+    );
     crate::tex::newcommand::util::add_macro(
         parser,
         &cs[1..],
         crate::tex::ams::methods::x_arrow,
-        vec![Arg::Num(f64::from(code)), Arg::Num(l), Arg::Num(r), Arg::Bool(true)],
+        vec![
+            Arg::Num(f64::from(code)),
+            Arg::Num(l),
+            Arg::Num(r),
+            Arg::Bool(true),
+        ],
     )?;
     DONE
 }
@@ -64,10 +83,13 @@ fn maps(registry: &mut MapHandler) {
 }
 
 /// The `extpfeil` package's configuration.
-pub static CONFIGURATION: Configuration = Configuration {
+pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "extpfeil",
     handler: &[(HandlerType::Macro, &["extpfeil"])],
     maps,
-    config: Some((crate::tex::newcommand::configuration::newcommand_config, None)),
+    config: Some((
+        crate::tex::newcommand::configuration::newcommand_config,
+        None,
+    )),
     ..Configuration::EMPTY
 };

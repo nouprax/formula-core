@@ -19,7 +19,7 @@ fn maps(registry: &mut MapHandler) {
 }
 
 /// The `gensymb` package's configuration.
-pub static CONFIGURATION: Configuration = Configuration {
+pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "gensymb",
     handler: &[(HandlerType::Macro, &["gensymb-symbols"])],
     maps,
@@ -29,6 +29,9 @@ pub static CONFIGURATION: Configuration = Configuration {
 
 /// `mathcharUnit`: a unit symbol (`\degree`, `\ohm`), upright, as the
 /// symbol table gives it.
-pub fn mathchar_unit(parser: &mut TexParser<'_>, mchar: &crate::tex::token::Token) -> PResult {
+pub(crate) fn mathchar_unit(
+    parser: &mut TexParser<'_>,
+    mchar: &crate::tex::token::Token,
+) -> PResult {
     crate::tex::parse_methods::mathchar0mi(parser, mchar)
 }

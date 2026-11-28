@@ -1897,7 +1897,10 @@ impl<'a> Ctx<'a> {
     fn remember_label(&self, n: &Rc<Node>, style: Ms, b: LBox) {
         let key: *const Node = Rc::as_ptr(n);
         let mut labels = self.arrow_labels.borrow_mut();
-        labels.entry(key).or_default().push((Rc::clone(n), style, self.in_reference.get(), b));
+        labels
+            .entry(key)
+            .or_default()
+            .push((Rc::clone(n), style, self.in_reference.get(), b));
     }
 
     /// `\fbox`, `\boxed`, `\framebox`, `\makebox`.

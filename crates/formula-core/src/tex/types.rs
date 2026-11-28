@@ -8,7 +8,7 @@ use super::tex_error::TexError;
 
 /// `HandlerType`: the four kinds of token a configuration handles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum HandlerType {
+pub(crate) enum HandlerType {
     Delimiter,
     Macro,
     Character,
@@ -17,7 +17,7 @@ pub enum HandlerType {
 
 impl HandlerType {
     /// MathJax's name for the kind (`'delimiter'`, ...).
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             HandlerType::Delimiter => "delimiter",
             HandlerType::Macro => "macro",
@@ -25,19 +25,12 @@ impl HandlerType {
             HandlerType::Environment => "environment",
         }
     }
-
-    pub const ALL: [HandlerType; 4] = [
-        HandlerType::Delimiter,
-        HandlerType::Macro,
-        HandlerType::Character,
-        HandlerType::Environment,
-    ];
 }
 
 /// `Args`: an extra argument a token map gives a parse method
 /// (`boolean | number | string | null`).
 #[derive(Debug, Clone, PartialEq)]
-pub enum Arg {
+pub(crate) enum Arg {
     Null,
     Bool(bool),
     Num(f64),
@@ -46,7 +39,7 @@ pub enum Arg {
 
 impl Arg {
     /// The argument as a string, or `None` for any other kind.
-    pub fn as_str(&self) -> Option<&str> {
+    pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             Arg::Str(s) => Some(s),
             _ => None,
@@ -55,7 +48,7 @@ impl Arg {
 
     /// The argument as a number: a number, or a string of one (as
     /// JavaScript compares a string with a number).
-    pub fn as_num(&self) -> Option<f64> {
+    pub(crate) fn as_num(&self) -> Option<f64> {
         match self {
             Arg::Num(n) => Some(*n),
             Arg::Str(s) => s.trim().parse().ok(),
@@ -65,7 +58,7 @@ impl Arg {
 
     /// JavaScript's truthiness, which MathJax's methods test their
     /// arguments with.
-    pub fn truthy(&self) -> bool {
+    pub(crate) fn truthy(&self) -> bool {
         match self {
             Arg::Null => false,
             Arg::Bool(b) => *b,
@@ -101,7 +94,7 @@ impl From<f64> for Arg {
 
 /// `ParseResult`: what a parse method gives back
 /// (`void | boolean | StackItem | symbol`).
-pub enum ParseResult {
+pub(crate) enum ParseResult {
     /// `true` (and `void`, which `parseResult` turns into `true`): the
     /// token was handled. `false`: it was not, and the next map is tried.
     Done(bool),
@@ -113,7 +106,7 @@ pub enum ParseResult {
 
 impl ParseResult {
     /// JavaScript's truthiness of the result, as `SubHandler.parse` tests it.
-    pub fn truthy(&self) -> bool {
+    pub(crate) fn truthy(&self) -> bool {
         !matches!(self, ParseResult::Done(false))
     }
 }
@@ -129,7 +122,7 @@ impl std::fmt::Debug for ParseResult {
 }
 
 /// The result of a parse method.
-pub type PResult = Result<ParseResult, TexError>;
+pub(crate) type PResult = Result<ParseResult, TexError>;
 
 /// `parseResult`: a method that returns nothing has handled its token.
-pub const DONE: PResult = Ok(ParseResult::Done(true));
+pub(crate) const DONE: PResult = Ok(ParseResult::Done(true));

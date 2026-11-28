@@ -15,21 +15,21 @@ use super::tags::TagsConstructor;
 use super::types::HandlerType;
 
 /// A pre-filter: changes the TeX string before it is parsed.
-pub type PreFilter = fn(&mut String, &ParseOptions);
+pub(crate) type PreFilter = fn(&mut String, &ParseOptions);
 /// A post-filter: changes the AST after it is parsed.
-pub type PostFilter = fn(&mut Node, &ParseOptions);
+pub(crate) type PostFilter = fn(&mut Node, &ParseOptions);
 /// `InitMethod`.
-pub type InitMethod = fn(&mut ParserConfiguration);
+pub(crate) type InitMethod = fn(&mut ParserConfiguration);
 /// `ConfigMethod`: run once the parse options exist. MathJax gives it the
 /// configuration and the jax; the parse options give both here.
-pub type ConfigMethod = fn(&ParseOptions);
+pub(crate) type ConfigMethod = fn(&ParseOptions);
 
 /// `Configuration`: a package (`Configuration.create(name, {...})`).
 ///
 /// MathJax's packages make their token maps when their modules load, and
 /// name them in `handler`; here `maps` makes them, into the registry of
 /// the configuration that loads the package.
-pub struct Configuration {
+pub(crate) struct Configuration {
     pub name: &'static str,
     pub handler: &'static [(HandlerType, &'static [&'static str])],
     pub fallback: FallbackConfig,
@@ -49,7 +49,7 @@ pub struct Configuration {
 
 impl Configuration {
     /// A package with nothing configured, to fill in with `..`.
-    pub const EMPTY: Configuration = Configuration {
+    pub(crate) const EMPTY: Configuration = Configuration {
         name: "",
         handler: &[],
         fallback: &[],
@@ -66,7 +66,7 @@ impl Configuration {
     };
 
     /// `priority`: the package's, or the default.
-    pub fn priority(&self) -> i32 {
+    pub(crate) fn priority(&self) -> i32 {
         self.priority.unwrap_or(DEFAULT_PRIORITY)
     }
 
@@ -78,23 +78,21 @@ impl Configuration {
 }
 
 /// `ConfigurationHandler`: the packages there are, by name.
-pub mod configuration_handler {
+pub(crate) mod configuration_handler {
     use super::Configuration;
 
     /// `ConfigurationHandler.get`.
-    pub fn get(name: &str) -> Option<&'static Configuration> {
-        crate::tex::packages::ALL.iter().copied().find(|c| c.name == name)
-    }
-
-    /// `ConfigurationHandler.keys`.
-    pub fn keys() -> impl Iterator<Item = &'static str> {
-        crate::tex::packages::ALL.iter().map(|c| c.name)
+    pub(crate) fn get(name: &str) -> Option<&'static Configuration> {
+        crate::tex::packages::ALL
+            .iter()
+            .copied()
+            .find(|c| c.name == name)
     }
 }
 
 /// `ParserConfiguration`: the packages loaded, merged.
 #[derive(Clone)]
-pub struct ParserConfiguration {
+pub(crate) struct ParserConfiguration {
     init_method: PrioritizedList<InitMethod>,
     config_method: PrioritizedList<ConfigMethod>,
     pub configurations: PrioritizedList<&'static Configuration>,
@@ -113,7 +111,10 @@ impl ParserConfiguration {
     /// `new ParserConfiguration(packages, parsers)`: the packages are added
     /// last first, then merged in order of priority. A package not known
     /// is left out (MathJax warns "Package '<name>' not found. Omitted.").
-    pub fn new(packages: &[(&str, Option<i32>)], parsers: &[&'static str]) -> Result<Self, String> {
+    pub(crate) fn new(
+        packages: &[(&str, Option<i32>)],
+        parsers: &[&'static str],
+    ) -> Result<Self, String> {
         let mut config = ParserConfiguration {
             init_method: PrioritizedList::default(),
             config_method: PrioritizedList::default(),
@@ -142,7 +143,7 @@ impl ParserConfiguration {
     }
 
     /// `init`.
-    pub fn init(&mut self) {
+    pub(crate) fn init(&mut self) {
         let methods: Vec<_> = self.init_method.iter().copied().collect();
         for method in methods {
             method(self);
@@ -150,12 +151,12 @@ impl ParserConfiguration {
     }
 
     /// The config methods, in order (`configMethod`).
-    pub fn config_methods(&self) -> Vec<ConfigMethod> {
+    pub(crate) fn config_methods(&self) -> Vec<ConfigMethod> {
         self.config_method.iter().copied().collect()
     }
 
     /// `addPackage`.
-    pub fn add_package(&mut self, name: &str, priority: Option<i32>) -> Result<(), String> {
+    pub(crate) fn add_package(&mut self, name: &str, priority: Option<i32>) -> Result<(), String> {
         if let Some(conf) = self.get_package(name)? {
             self.configurations
                 .add(conf, priority.unwrap_or_else(|| conf.priority()));
@@ -176,8 +177,10 @@ impl ParserConfiguration {
 
     /// `append`: merges a package's handlers, items, tags, options and
     /// methods.
-    pub fn append(&mut self, conf: &'static Configuration, priority: Option<i32>) {
-        let priority = priority.filter(|p| *p != 0).unwrap_or_else(|| conf.priority());
+    pub(crate) fn append(&mut self, conf: &'static Configuration, priority: Option<i32>) {
+        let priority = priority
+            .filter(|p| *p != 0)
+            .unwrap_or_else(|| conf.priority());
         if let Some((init, p)) = conf.init {
             self.init_method.add(init, conf.processor_priority(p));
         }

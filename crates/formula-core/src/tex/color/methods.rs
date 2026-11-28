@@ -13,28 +13,34 @@ use crate::tex::types::{Arg, DONE, PResult};
 
 /// The colors `\definecolor` defined (the color package's data, its
 /// `ColorModel`): they last from formula to formula.
-pub type Defined = BTreeMap<String, Color>;
+pub(crate) type Defined = BTreeMap<String, Color>;
 
 /// `ColorModel.getColor(model, def)`.
-pub fn get_color(parser: &TexParser<'_>, model: &str, def: &str) -> Result<Color, TexError> {
+pub(crate) fn get_color(parser: &TexParser<'_>, model: &str, def: &str) -> Result<Color, TexError> {
     parser
         .configuration
-        .package_data("color", Defined::new, |defined| crate::color::color(model, def, defined))
+        .package_data("color", Defined::new, |defined| {
+            crate::color::color(model, def, defined)
+        })
         // MathJax's messages start with a capital.
         .map_err(|e| {
             let mut chars = e.chars();
-            let message: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
+            let message: String = chars
+                .next()
+                .map(|c| c.to_uppercase().chain(chars).collect())
+                .unwrap_or_default();
             TexError::new("BadColor", &message, &[])
         })
 }
 
 /// `Color`: `\color[model]{spec}`, for the rest of the group.
-pub fn color(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn color(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let model = parser.get_brackets_or(name, "")?.to_string();
     let def = parser.get_arg(name)?.to_string();
     let color = get_color(parser, &model, &def)?;
     let mut item = parser.item_factory_create("style");
-    item.base_mut().set_property("switch", Node::ColorSwitch(Some(color)));
+    item.base_mut()
+        .set_property("switch", Node::ColorSwitch(Some(color)));
     parser
         .stack
         .env()
@@ -45,7 +51,7 @@ pub fn color(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
 }
 
 /// `TextColor`: `\textcolor[model]{spec}{math}`.
-pub fn text_color(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn text_color(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let model = parser.get_brackets_or(name, "")?.to_string();
     let def = parser.get_arg(name)?.to_string();
     let color = get_color(parser, &model, &def)?;
@@ -72,14 +78,16 @@ pub fn text_color(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult 
 }
 
 /// `DefineColor`: `\definecolor{name}{model}{spec}`.
-pub fn define_color(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn define_color(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let cname = parser.get_arg(name)?.to_string();
     let model = parser.get_arg(name)?.to_string();
     let def = parser.get_arg(name)?.to_string();
     let color = get_color(parser, &model, &def)?;
     parser
         .configuration
-        .package_data("color", Defined::new, |defined| defined.insert(cname, color));
+        .package_data("color", Defined::new, |defined| {
+            defined.insert(cname, color)
+        });
     let item = parser.item_factory_create("null");
     parser.push(item)?;
     DONE
@@ -88,7 +96,12 @@ pub fn define_color(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResul
 /// A box of color around text, `\fboxsep` (3pt) around it as LaTeX's
 /// color package sets it (MathJax pads by its `padding` option, 5px), and
 /// a `\fboxrule` (.4pt) frame if it has a frame color.
-fn color_box_node(parser: &TexParser<'_>, text: &str, background: Color, frame: Option<Color>) -> Result<Node, TexError> {
+fn color_box_node(
+    parser: &TexParser<'_>,
+    text: &str,
+    background: Color,
+    frame: Option<Color>,
+) -> Result<Node, TexError> {
     let body = parse_util::internal_math(parser, text, None)?.unwrap_or(Node::Row(Vec::new()));
     Ok(Node::Frame {
         body: Box::new(body),
@@ -103,7 +116,7 @@ fn color_box_node(parser: &TexParser<'_>, text: &str, background: Color, frame: 
 }
 
 /// `ColorBox`: `\colorbox[model]{spec}{text}`.
-pub fn color_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn color_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let model = parser.get_brackets_or(name, "")?.to_string();
     let def = parser.get_arg(name)?.to_string();
     let text = parser.get_arg(name)?.to_string();
@@ -114,7 +127,7 @@ pub fn color_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
 }
 
 /// `FColorBox`: `\fcolorbox[model]{frame}[model]{background}{text}`.
-pub fn f_color_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn f_color_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let fmodel = parser.get_brackets_or(name, "")?.to_string();
     let fname = parser.get_arg(name)?.to_string();
     let cmodel = parser.get_brackets_or(name, &fmodel)?.to_string();

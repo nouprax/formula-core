@@ -25,10 +25,10 @@ pub mod layout;
 pub mod linebreak;
 pub mod opentype;
 mod paragraph;
-pub(crate) mod tex;
 mod shapes;
 mod stack;
 pub mod svg;
+pub(crate) mod tex;
 #[rustfmt::skip]
 mod symbol_table;
 mod symbols;
@@ -100,8 +100,25 @@ pub fn render_latex(
 /// The packages a formula always has: MathJax's defaults and the
 /// extensions formula-core has always loaded.
 const DEFAULT_PACKAGES: [&str; 19] = [
-    "base", "ams", "newcommand", "textmacros", "require", "autoload", "configmacros", "color", "colortbl", "cancel",
-    "enclose", "bbox", "boldsymbol", "centernot", "upgreek", "gensymb", "extpfeil", "mathtools", "braket",
+    "base",
+    "ams",
+    "newcommand",
+    "textmacros",
+    "require",
+    "autoload",
+    "configmacros",
+    "color",
+    "colortbl",
+    "cancel",
+    "enclose",
+    "bbox",
+    "boldsymbol",
+    "centernot",
+    "upgreek",
+    "gensymb",
+    "extpfeil",
+    "mathtools",
+    "braket",
 ];
 
 /// The TeX parser for `options`: the default packages, the packages
@@ -118,20 +135,36 @@ fn tex_engine(options: &RenderOptions) -> Result<tex::TeX, Error> {
         }
     }
     let mut user = OptionList::new();
-    user.insert("packages".into(), OptValue::List(packages.iter().map(|p| OptValue::from(p.as_str())).collect()));
+    user.insert(
+        "packages".into(),
+        OptValue::List(
+            packages
+                .iter()
+                .map(|p| OptValue::from(p.as_str()))
+                .collect(),
+        ),
+    );
     for (package, values) in &options.package_options {
         if tex::configuration::configuration_handler::get(package).is_none() {
             return Err(Error::Options(format!("unknown package '{package}'")));
         }
         // Checked against the package's own options (loaded or not: a
         // formula may load it with `\require`).
-        let defaults = tex::configuration::configuration_handler::get(package).map(|c| (c.options)()).unwrap_or_default();
-        let own = defaults.get(package).and_then(OptValue::as_map).cloned().unwrap_or_default();
+        let defaults = tex::configuration::configuration_handler::get(package)
+            .map(|c| (c.options)())
+            .unwrap_or_default();
+        let own = defaults
+            .get(package)
+            .and_then(OptValue::as_map)
+            .cloned()
+            .unwrap_or_default();
         for (key, value) in values {
             match own.get(key) {
                 None => return Err(Error::Options(format!("Invalid option: {key}"))),
                 Some(OptValue::Bool(_)) if !matches!(value.trim(), "true" | "false") => {
-                    return Err(Error::Options(format!("Value for key '{key}' is not of the expected type")));
+                    return Err(Error::Options(format!(
+                        "Value for key '{key}' is not of the expected type"
+                    )));
                 }
                 _ => {}
             }
@@ -156,7 +189,9 @@ fn tex_engine(options: &RenderOptions) -> Result<tex::TeX, Error> {
 /// A formula parsed as a display with the default packages (for tests).
 #[cfg(test)]
 pub(crate) fn parse(latex: &str) -> Result<ast::Node, Error> {
-    tex_engine(&RenderOptions::default())?.compile(latex, true).map_err(tex_error)
+    tex_engine(&RenderOptions::default())?
+        .compile(latex, true)
+        .map_err(tex_error)
 }
 
 /// A TeX parser's error as formula-core's.
@@ -252,7 +287,9 @@ pub fn render_document(
         };
         // The definitions made before it: the formulas before it, parsed
         // again in a parser of its own.
-        let Ok(again) = tex_engine(options) else { continue };
+        let Ok(again) = tex_engine(options) else {
+            continue;
+        };
         for &(before, style) in &formulas[..i] {
             let _ = again.compile(before, style == Style::Display);
         }
@@ -271,7 +308,9 @@ pub fn render_latex_segments(
     options: &RenderOptions,
 ) -> Result<Vec<Segment>, Error> {
     let tex = tex_engine(options)?;
-    let ast = tex.compile(latex, options.style == Style::Display).map_err(tex_error)?;
+    let ast = tex
+        .compile(latex, options.style == Style::Display)
+        .map_err(tex_error)?;
     let ctx = layout::Ctx::with_labels(font, &options.labels);
     Ok(linebreak::segments_with(&ctx, &ast, options.style))
 }

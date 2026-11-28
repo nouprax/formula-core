@@ -19,7 +19,7 @@ fn maps(registry: &mut MapHandler) {
 }
 
 /// The `upgreek` package's configuration.
-pub static CONFIGURATION: Configuration = Configuration {
+pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "upgreek",
     handler: &[(HandlerType::Macro, &["upgreek"])],
     maps,
@@ -29,6 +29,9 @@ pub static CONFIGURATION: Configuration = Configuration {
 
 /// `mathchar0miNormal`: an upright Greek letter, as the symbol table gives
 /// it.
-pub fn mathchar0mi_normal(parser: &mut TexParser<'_>, mchar: &crate::tex::token::Token) -> PResult {
+pub(crate) fn mathchar0mi_normal(
+    parser: &mut TexParser<'_>,
+    mchar: &crate::tex::token::Token,
+) -> PResult {
     crate::tex::parse_methods::mathchar0mi(parser, mchar)
 }

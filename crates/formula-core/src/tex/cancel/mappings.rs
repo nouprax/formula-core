@@ -14,16 +14,34 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `cancel`.
-pub static CANCEL: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
+pub(crate) static CANCEL: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
     macro_map(&[
-        ("cancel", crate::tex::cancel::configuration::cancel as _, &[Arg::Str(Cow::Borrowed("updiagonalstrike"))]),
-        ("bcancel", crate::tex::cancel::configuration::cancel as _, &[Arg::Str(Cow::Borrowed("downdiagonalstrike"))]),
-        ("xcancel", crate::tex::cancel::configuration::cancel as _, &[Arg::Str(Cow::Borrowed("updiagonalstrike downdiagonalstrike"))]),
-        ("cancelto", crate::tex::cancel::configuration::cancel_to as _, &[]),
+        (
+            "cancel",
+            crate::tex::cancel::configuration::cancel as _,
+            &[Arg::Str(Cow::Borrowed("updiagonalstrike"))],
+        ),
+        (
+            "bcancel",
+            crate::tex::cancel::configuration::cancel as _,
+            &[Arg::Str(Cow::Borrowed("downdiagonalstrike"))],
+        ),
+        (
+            "xcancel",
+            crate::tex::cancel::configuration::cancel as _,
+            &[Arg::Str(Cow::Borrowed(
+                "updiagonalstrike downdiagonalstrike",
+            ))],
+        ),
+        (
+            "cancelto",
+            crate::tex::cancel::configuration::cancel_to as _,
+            &[],
+        ),
     ])
 });
 
 /// Registers the package's maps.
-pub fn register(r: &mut MapHandler) {
+pub(crate) fn register(r: &mut MapHandler) {
     r.register(Rc::new(CommandMap::new("cancel", Some(&*CANCEL))));
 }

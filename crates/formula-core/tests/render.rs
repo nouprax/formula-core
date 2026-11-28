@@ -1436,7 +1436,14 @@ fn array_preambles() {
     // *{n}{...} repeats; a column type stands for its spec. A group is one
     // preamble token, as LaTeX's \@mkpream takes it: not a column.
     assert_eq!(array("*{3}{c}", "1 & 2 & 3"), array("ccc", "1 & 2 & 3"));
-    assert!(render_latex(r"\begin{array}{{c{c}}c} 1 & 2 & 3 \end{array}", font, &RenderOptions::default()).is_err());
+    assert!(
+        render_latex(
+            r"\begin{array}{{c{c}}c} 1 & 2 & 3 \end{array}",
+            font,
+            &RenderOptions::default()
+        )
+        .is_err()
+    );
     assert_eq!(
         width(r"\newcolumntype{Q}[2]{#1@{}#2} \begin{array}{Q{c}{r}} 1 & 2 \end{array}"),
         array("c@{}r", "1 & 2")

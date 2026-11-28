@@ -1,3 +1,3 @@
 //! MathJax's `braket` package.
 
-pub mod configuration;
+pub(crate) mod configuration;

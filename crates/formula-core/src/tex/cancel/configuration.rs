@@ -25,7 +25,7 @@ fn strike(notation: &str) -> crate::ast::Strike {
 
 /// `CancelMethods.Cancel`: `\cancel`, `\bcancel`, `\xcancel`
 /// (`[attributes]{math}`, the attributes being `\enclose`'s).
-pub fn cancel(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+pub(crate) fn cancel(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let attr = parser.get_brackets_or(name, "")?;
     let options = EncloseOptions::read(&attr);
     let body = math_field(parser, name)?;
@@ -40,7 +40,7 @@ pub fn cancel(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
 }
 
 /// `CancelMethods.CancelTo`: `\cancelto[attributes]{value}{math}`.
-pub fn cancel_to(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn cancel_to(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let attr = parser.get_brackets_or(name, "")?;
     let options = EncloseOptions::read(&attr);
     let to = math_field(parser, name)?;
@@ -60,7 +60,7 @@ fn maps(registry: &mut MapHandler) {
 }
 
 /// The `cancel` package's configuration.
-pub static CONFIGURATION: Configuration = Configuration {
+pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "cancel",
     handler: &[(HandlerType::Macro, &["cancel"])],
     maps,

@@ -14,13 +14,15 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `enclose`.
-pub static ENCLOSE: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
-    macro_map(&[
-        ("enclose", crate::tex::enclose::configuration::enclose as _, &[]),
-    ])
+pub(crate) static ENCLOSE: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
+    macro_map(&[(
+        "enclose",
+        crate::tex::enclose::configuration::enclose as _,
+        &[],
+    )])
 });
 
 /// Registers the package's maps.
-pub fn register(r: &mut MapHandler) {
+pub(crate) fn register(r: &mut MapHandler) {
     r.register(Rc::new(CommandMap::new("enclose", Some(&*ENCLOSE))));
 }

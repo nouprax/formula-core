@@ -296,12 +296,6 @@ for name in sorted(large):
     print(f'    ("{name}", {rust_char(ch)}, {limits}),')
 print("];")
 print()
-print("/// Delimiters for `\\left`, `\\right` and `\\big`: `(command, character)`.")
-print("pub(crate) static DELIMITERS: &[(&str, char)] = &[")
-for name in sorted(delimiters):
-    print(f'    ("{name.replace(chr(92), chr(92) * 2)}", {rust_char(delimiters[name])}),')
-print("];")
-print()
 print("/// `\\not` before a character with a negated form: `(character, negated)`,")
 print("/// sorted by character.")
 print("pub(crate) static NOT_REMAP: &[(char, char)] = &[")

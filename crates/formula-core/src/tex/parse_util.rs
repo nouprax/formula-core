@@ -7,7 +7,11 @@ use super::tex_parser::TexParser;
 /// `addArgs(parser, s1, s2)`: `s1` then `s2`, with a space between a
 /// control word ending `s1` and a letter starting `s2`; an error past
 /// `maxBuffer`.
-pub fn add_args(parser: &TexParser<'_>, s1: &Source, s2: &Source) -> Result<Source, TexError> {
+pub(crate) fn add_args(
+    parser: &TexParser<'_>,
+    s1: &Source,
+    s2: &Source,
+) -> Result<Source, TexError> {
     let mut s1 = s1.clone();
     if s2.starts_with(|c: char| c.is_ascii_alphabetic()) && ends_with_control_word(&s1) {
         let at = s1.origin(s1.len().saturating_sub(1));
@@ -32,7 +36,11 @@ pub fn add_args(parser: &TexParser<'_>, s1: &Source, s2: &Source) -> Result<Sour
 /// after a backslash that is not itself escaped).
 fn ends_with_control_word(s: &str) -> bool {
     let b = s.as_bytes();
-    let letters = b.iter().rev().take_while(|c| c.is_ascii_alphabetic()).count();
+    let letters = b
+        .iter()
+        .rev()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .count();
     if letters == 0 || letters == b.len() {
         return false;
     }
@@ -43,7 +51,7 @@ fn ends_with_control_word(s: &str) -> bool {
 
 /// `checkMaxMacros(parser, isMacro)`: counts a substitution; an error past
 /// `maxMacros`.
-pub fn check_max_macros(parser: &mut TexParser<'_>, is_macro: bool) -> Result<(), TexError> {
+pub(crate) fn check_max_macros(parser: &mut TexParser<'_>, is_macro: bool) -> Result<(), TexError> {
     parser.macro_count += 1;
     let max = parser
         .options()
@@ -70,7 +78,11 @@ pub fn check_max_macros(parser: &mut TexParser<'_>, is_macro: bool) -> Result<()
 
 /// `substituteArgs(parser, args, str)`: `str` with `#1`... replaced by the
 /// arguments and `##` by `#`.
-pub fn substitute_args(parser: &TexParser<'_>, args: &[Source], s: &Source) -> Result<Source, TexError> {
+pub(crate) fn substitute_args(
+    parser: &TexParser<'_>,
+    args: &[Source],
+    s: &Source,
+) -> Result<Source, TexError> {
     let mut text = Source::default();
     let mut newstring = Source::default();
     let mut i = 0;
@@ -90,12 +102,22 @@ pub fn substitute_args(parser: &TexParser<'_>, args: &[Source], s: &Source) -> R
             i += 1;
             match next {
                 Some((at2, '#')) => text.push(&piece(at2, 1)),
-                Some((_, d)) if ('1'..='9').contains(&d) && (d as usize - '0' as usize) <= args.len() => {
-                    newstring = add_args(parser, &add_args(parser, &newstring, &text)?, &args[d as usize - '1' as usize])?;
+                Some((_, d))
+                    if ('1'..='9').contains(&d) && (d as usize - '0' as usize) <= args.len() =>
+                {
+                    newstring = add_args(
+                        parser,
+                        &add_args(parser, &newstring, &text)?,
+                        &args[d as usize - '1' as usize],
+                    )?;
                     text = Source::default();
                 }
                 _ => {
-                    return Err(TexError::new("IllegalMacroParam", "Illegal macro parameter reference", &[]));
+                    return Err(TexError::new(
+                        "IllegalMacroParam",
+                        "Illegal macro parameter reference",
+                        &[],
+                    ));
                 }
             }
         } else {
@@ -103,19 +125,6 @@ pub fn substitute_args(parser: &TexParser<'_>, args: &[Source], s: &Source) -> R
         }
     }
     add_args(parser, &newstring, &text)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn control_words_are_found_at_the_end() {
-        assert!(ends_with_control_word(r"a\foo"));
-        assert!(!ends_with_control_word(r"a\\foo"));
-        assert!(ends_with_control_word(r"\\\foo"));
-        assert!(!ends_with_control_word("foo"));
-    }
 }
 
 use crate::ast::{Node, Text, TextPiece};
@@ -130,7 +139,11 @@ use super::stack_item::EnvList;
 /// their characters, and `\U{hex}` the character of that code point.
 /// MathJax turns the spaces at the ends of its `mtext` nodes into no-break
 /// spaces so that MathML keeps them; the AST keeps them as they are.
-pub fn internal_math(parser: &TexParser<'_>, text: &str, font: Option<&str>) -> Result<Option<Node>, TexError> {
+pub(crate) fn internal_math(
+    parser: &TexParser<'_>,
+    text: &str,
+    font: Option<&str>,
+) -> Result<Option<Node>, TexError> {
     // textmacros' `internalMath`: the text in its text parser.
     if parser.configuration.text_handlers().is_some() {
         let mut env = EnvList::new();
@@ -139,9 +152,17 @@ pub fn internal_math(parser: &TexParser<'_>, text: &str, font: Option<&str>) -> 
             env.insert("size".into(), size);
         }
         if let Some(font) = font {
-            env.insert("mathvariant".into(), super::stack_item::EnvProp::Str(font.to_string()));
+            env.insert(
+                "mathvariant".into(),
+                super::stack_item::EnvProp::Str(font.to_string()),
+            );
         }
-        let mut nodes = TexParser::new_text(Source::synthetic(text, parser.origin()), &env, parser.configuration)?.text_nodes(text);
+        let mut nodes = TexParser::new_text(
+            Source::synthetic(text, parser.origin()),
+            &env,
+            parser.configuration,
+        )?
+        .text_nodes(text);
         return Ok(match nodes.len() {
             0 => None,
             1 => nodes.pop(),
@@ -172,8 +193,15 @@ pub fn internal_math(parser: &TexParser<'_>, text: &str, font: Option<&str>) -> 
     };
     let math = |t: &[char]| -> Result<TextPiece, TexError> {
         let src: String = t.iter().collect();
-        let mml = TexParser::new(Source::synthetic(&src, parser.origin()), &EnvList::new(), parser.configuration)?.mml();
-        Ok(TextPiece::Math(node_factory::ord_atom(mml.map_or(Vec::new(), Mml::into_nodes))))
+        let mml = TexParser::new(
+            Source::synthetic(&src, parser.origin()),
+            &EnvList::new(),
+            parser.configuration,
+        )?
+        .mml();
+        Ok(TextPiece::Math(node_factory::ord_atom(
+            mml.map_or(Vec::new(), Mml::into_nodes),
+        )))
     };
     let special = {
         let s: String = text.iter().collect();
@@ -258,7 +286,11 @@ pub fn internal_math(parser: &TexParser<'_>, text: &str, font: Option<&str>) -> 
             }
         }
         if !matching.is_empty() {
-            return Err(TexError::new("MathNotTerminated", "Math mode is not properly terminated", &[]));
+            return Err(TexError::new(
+                "MathNotTerminated",
+                "Math mode is not properly terminated",
+                &[],
+            ));
         }
     }
     if k < text.len() {
@@ -276,10 +308,13 @@ pub fn internal_math(parser: &TexParser<'_>, text: &str, font: Option<&str>) -> 
 /// `node`, the text [`internal_math`] made, as one [`Text`] (`source` as
 /// written): a row's text nodes' parts, its other nodes (text in another
 /// font, sizes, accents) as parts of their own, set in place.
-pub fn as_text(node: Option<Node>, source: &str) -> Text {
+pub(crate) fn as_text(node: Option<Node>, source: &str) -> Text {
     let mut parts = Vec::new();
-    let mut add = |node: Node, parts: &mut Vec<TextPiece>| match node {
-        Node::Text { text, variant: None } => parts.extend(text.parts),
+    let add = |node: Node, parts: &mut Vec<TextPiece>| match node {
+        Node::Text {
+            text,
+            variant: None,
+        } => parts.extend(text.parts),
         other => parts.push(TextPiece::Math(other)),
     };
     match node {
@@ -288,11 +323,22 @@ pub fn as_text(node: Option<Node>, source: &str) -> Text {
                 add(item, &mut parts);
             }
         }
-        Some(Node::Text { text, variant: None }) => return Text { source: source.to_string(), parts: text.parts },
+        Some(Node::Text {
+            text,
+            variant: None,
+        }) => {
+            return Text {
+                source: source.to_string(),
+                parts: text.parts,
+            };
+        }
         Some(other) => add(other, &mut parts),
         None => {}
     }
-    Text { source: source.to_string(), parts }
+    Text {
+        source: source.to_string(),
+        parts,
+    }
 }
 
 /// `text.replace(/ +/g, ' ')`.
@@ -315,11 +361,31 @@ fn raw_unicode(rest: &str) -> Option<(char, usize)> {
     if let Some(inner) = t.strip_prefix('{') {
         let close = inner.find('}')?;
         let digits = inner[..close].trim();
-        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b)) {
+        if digits.is_empty()
+            || !digits
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
+        {
             return None;
         }
         return Some((hex(digits)?, ws + close + 2));
     }
-    let c = t.chars().next().filter(|c| c.is_ascii_digit() || ('A'..='F').contains(c))?;
+    let c = t
+        .chars()
+        .next()
+        .filter(|c| c.is_ascii_digit() || ('A'..='F').contains(c))?;
     Some((hex(&c.to_string())?, ws + 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_words_are_found_at_the_end() {
+        assert!(ends_with_control_word(r"a\foo"));
+        assert!(!ends_with_control_word(r"a\\foo"));
+        assert!(ends_with_control_word(r"\\\foo"));
+        assert!(!ends_with_control_word("foo"));
+    }
 }

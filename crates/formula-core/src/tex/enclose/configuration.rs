@@ -16,7 +16,7 @@ use super::mappings;
 
 /// `EncloseMethods.Enclose`: `\enclose{notations}[attributes]{math}`.
 /// Unknown notations are dropped, as MathJax drops them.
-pub fn enclose(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn enclose(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let notation = parser.get_arg(name)?;
     let attr = parser.get_brackets_or(name, "")?;
     let body = math_field(parser, name)?;
@@ -31,7 +31,7 @@ fn maps(registry: &mut MapHandler) {
 }
 
 /// The `enclose` package's configuration.
-pub static CONFIGURATION: Configuration = Configuration {
+pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "enclose",
     handler: &[(HandlerType::Macro, &["enclose"])],
     maps,

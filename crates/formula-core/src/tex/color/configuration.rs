@@ -18,7 +18,7 @@ fn maps(registry: &mut MapHandler) {
 }
 
 /// `ColorConfiguration`.
-pub static CONFIGURATION: Configuration = Configuration {
+pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "color",
     handler: &[(HandlerType::Macro, &["color"])],
     options,

@@ -14,13 +14,10 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `bbox`.
-pub static BBOX: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
-    macro_map(&[
-        ("bbox", crate::tex::bbox::configuration::b_box as _, &[]),
-    ])
-});
+pub(crate) static BBOX: LazyLock<HashMap<&'static str, Macro>> =
+    LazyLock::new(|| macro_map(&[("bbox", crate::tex::bbox::configuration::b_box as _, &[])]));
 
 /// Registers the package's maps.
-pub fn register(r: &mut MapHandler) {
+pub(crate) fn register(r: &mut MapHandler) {
     r.register(Rc::new(CommandMap::new("bbox", Some(&*BBOX))));
 }

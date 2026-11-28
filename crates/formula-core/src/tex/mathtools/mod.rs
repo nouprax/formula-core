@@ -1,5 +1,5 @@
 //! MathJax's `mathtools` package.
 
-pub mod configuration;
-pub mod mappings;
-pub mod methods;
+pub(crate) mod configuration;
+pub(crate) mod mappings;
+pub(crate) mod methods;

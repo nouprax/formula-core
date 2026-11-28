@@ -1,3 +1,3 @@
 //! MathJax's `require` package: `\require{package}`.
 
-pub mod configuration;
+pub(crate) mod configuration;

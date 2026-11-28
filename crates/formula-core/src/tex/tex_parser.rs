@@ -13,11 +13,11 @@ use super::stack::Stack;
 use super::stack_item::{EnvList, EnvProp, StackItem};
 use super::tex_error::TexError;
 use super::token_map::Entry;
-use super::types::{HandlerType, PResult, ParseResult};
+use super::types::{HandlerType, PResult};
 use super::unit_util;
 
 /// `TexParser`.
-pub struct TexParser<'a> {
+pub(crate) struct TexParser<'a> {
     /// `macroCount`.
     pub macro_count: usize,
     pub stack: Stack<'a>,
@@ -36,7 +36,7 @@ pub struct TexParser<'a> {
 }
 
 /// JavaScript's `\s`: Unicode's white space and the byte-order mark.
-pub fn is_space(c: char) -> bool {
+pub(crate) fn is_space(c: char) -> bool {
     c.is_whitespace() || c == '\u{FEFF}'
 }
 
@@ -44,12 +44,20 @@ impl<'a> TexParser<'a> {
     /// `new TexParser(string, env, configuration)`: parses `string`. An
     /// `isInner` setting in `env` says whether the parse is of a whole
     /// formula or of part of one (an argument; the default).
-    pub fn new(string: Source, env: &EnvList, configuration: &'a ParseOptions) -> Result<Self, TexError> {
+    pub(crate) fn new(
+        string: Source,
+        env: &EnvList,
+        configuration: &'a ParseOptions,
+    ) -> Result<Self, TexError> {
         Self::new_parser(string, env, configuration, None)
     }
 
     /// textmacros' `new TextParser(text, env, configuration)`: parses text.
-    pub fn new_text(string: Source, env: &EnvList, configuration: &'a ParseOptions) -> Result<Self, TexError> {
+    pub(crate) fn new_text(
+        string: Source,
+        env: &EnvList,
+        configuration: &'a ParseOptions,
+    ) -> Result<Self, TexError> {
         let state = Box::new(super::textmacros::text_parser::TextState::new());
         Self::new_parser(string, env, configuration, Some(state))
     }
@@ -97,28 +105,28 @@ impl<'a> TexParser<'a> {
     }
 
     /// `options`.
-    pub fn options(&self) -> std::cell::Ref<'_, super::options::OptionList> {
+    pub(crate) fn options(&self) -> std::cell::Ref<'_, super::options::OptionList> {
         self.configuration.options()
     }
 
     /// `itemFactory.create(kind)`.
-    pub fn item_factory_create(&self, kind: &str) -> Box<dyn StackItem> {
+    pub(crate) fn item_factory_create(&self, kind: &str) -> Box<dyn StackItem> {
         self.configuration.item_factory().create(kind)
     }
 
     /// `string`.
-    pub fn string(&self) -> &Source {
+    pub(crate) fn string(&self) -> &Source {
         &self.string
     }
 
     /// `string = ...`.
-    pub fn set_string(&mut self, string: Source) {
+    pub(crate) fn set_string(&mut self, string: Source) {
         self.string = string;
         self.snapshot = None;
     }
 
     /// `parse(kind, input)`: has the handlers of `kind` parse `token`.
-    pub fn parse(&mut self, kind: HandlerType, token: &str) -> PResult {
+    pub(crate) fn parse(&mut self, kind: HandlerType, token: &str) -> PResult {
         let i = self.save_i;
         self.save_i = self.i
             - if kind == HandlerType::Character && token != "&" {
@@ -135,35 +143,38 @@ impl<'a> TexParser<'a> {
     /// The handlers the parser parses with: textmacros' for text.
     fn handlers(&self) -> Rc<super::map_handler::SubHandlers> {
         match &self.text {
-            Some(_) => self.configuration.text_handlers().unwrap_or_else(|| self.configuration.handlers()),
+            Some(_) => self
+                .configuration
+                .text_handlers()
+                .unwrap_or_else(|| self.configuration.handlers()),
             None => self.configuration.handlers(),
         }
     }
 
     /// `parse(kind, input)` with the math handlers (textmacros' `texParser`'s
     /// handlers, with this parser).
-    pub fn parse_math(&mut self, kind: HandlerType, token: &str) -> PResult {
+    pub(crate) fn parse_math(&mut self, kind: HandlerType, token: &str) -> PResult {
         let handlers = self.configuration.handlers();
         handler(&handlers, kind)?.parse(self, token)
     }
 
     /// `lookup(kind, token)`.
-    pub fn lookup(&self, kind: HandlerType, token: &str) -> Option<Entry> {
+    pub(crate) fn lookup(&self, kind: HandlerType, token: &str) -> Option<Entry> {
         self.handlers().get(kind)?.lookup(token)
     }
 
     /// `lookup(kind, token)` in the math handlers (textmacros' `texParser`).
-    pub fn lookup_math(&self, kind: HandlerType, token: &str) -> Option<Entry> {
+    pub(crate) fn lookup_math(&self, kind: HandlerType, token: &str) -> Option<Entry> {
         self.configuration.handlers().get(kind)?.lookup(token)
     }
 
     /// `contains(kind, token)`.
-    pub fn contains(&self, kind: HandlerType, token: &str) -> bool {
+    pub(crate) fn contains(&self, kind: HandlerType, token: &str) -> bool {
         self.handlers().get(kind).is_some_and(|h| h.contains(token))
     }
 
     /// `Parse`: parses the string, one character at a time.
-    pub fn parse_all(&mut self) -> Result<(), TexError> {
+    pub(crate) fn parse_all(&mut self) -> Result<(), TexError> {
         while self.i < self.string.len() {
             let c = self.get_code_point();
             self.i += c.len_utf8();
@@ -174,13 +185,15 @@ impl<'a> TexParser<'a> {
     }
 
     /// `Push(item)`.
-    pub fn push(&mut self, mut item: Box<dyn StackItem>) -> Result<(), TexError> {
+    pub(crate) fn push(&mut self, mut item: Box<dyn StackItem>) -> Result<(), TexError> {
         // `TextParser.Push`: what a macro makes is the text's; a style
         // item's switch (`\color`) applies to the rest of its group.
         if self.text.is_some() && !item.is_kind("stop") {
             self.save_text();
             if item.is_kind("style") {
-                if let Some(super::stack_item::Prop::Node(switch)) = item.base_mut().take_property("switch") {
+                if let Some(super::stack_item::Prop::Node(switch)) =
+                    item.base_mut().take_property("switch")
+                {
                     self.push_text_node(switch);
                     if let Some(state) = self.text.as_mut() {
                         state.frames.last_mut().expect("a group").switched = true;
@@ -227,18 +240,23 @@ impl<'a> TexParser<'a> {
         // commands in arguments parsed apart).
         if array.color.is_some() && array.table.cells.is_empty() && array.row.is_empty() {
             use super::colortbl::configuration::Cells;
-            self.configuration.formula_data("colortbl", Cells::default, |c| c.open += 1);
+            self.configuration
+                .formula_data("colortbl", Cells::default, |c| c.open += 1);
         }
         let mut state = std::mem::take(&mut array.entry);
         let result = start_entry(&mut state, self);
-        if let Some(array) = self.stack.top_mut(1).and_then(|t| t.downcast_mut::<ArrayItem>()) {
+        if let Some(array) = self
+            .stack
+            .top_mut(1)
+            .and_then(|t| t.downcast_mut::<ArrayItem>())
+        {
             array.entry = state;
         }
         result
     }
 
     /// `Push(node)`.
-    pub fn push_node(&mut self, node: Node) -> Result<(), TexError> {
+    pub(crate) fn push_node(&mut self, node: Node) -> Result<(), TexError> {
         if self.text.is_some() {
             self.save_text();
             self.push_text_node(node);
@@ -249,8 +267,11 @@ impl<'a> TexParser<'a> {
 
     /// `TextParser.saveText`: the characters so far as text, in the font
     /// set (`mathvariant`).
-    pub fn save_text(&mut self) {
-        let variant = self.stack.env_get("mathvariant").and_then(|v| v.as_str().map(String::from));
+    pub(crate) fn save_text(&mut self) {
+        let variant = self
+            .stack
+            .env_get("mathvariant")
+            .and_then(|v| v.as_str().map(String::from));
         if let Some(state) = self.text.as_mut() {
             state.save_text(variant);
         }
@@ -259,19 +280,23 @@ impl<'a> TexParser<'a> {
     /// A node a macro made, in the text.
     fn push_text_node(&mut self, node: Node) {
         if let Some(state) = self.text.as_mut() {
-            state.pieces().push(super::textmacros::text_parser::Piece::Node(node));
+            state
+                .pieces()
+                .push(super::textmacros::text_parser::Piece::Node(node));
         }
     }
 
     /// textmacros' `TextParser.mml()`: the text parsed (`source`), as
     /// nodes.
-    pub fn text_nodes(mut self, source: &str) -> Vec<Node> {
+    pub(crate) fn text_nodes(mut self, source: &str) -> Vec<Node> {
         self.configuration.pop_parser(self.text.is_some());
-        self.text.take().map_or(Vec::new(), |t| t.into_nodes(source))
+        self.text
+            .take()
+            .map_or(Vec::new(), |t| t.into_nodes(source))
     }
 
     /// `Push(mml)`: a node, or an inferred row's nodes one by one.
-    pub fn push_mml(&mut self, mml: Mml) -> Result<(), TexError> {
+    pub(crate) fn push_mml(&mut self, mml: Mml) -> Result<(), TexError> {
         match mml {
             Mml::Node(node) => self.push_node(node),
             Mml::Inferred(nodes) => self.push_all(nodes),
@@ -279,7 +304,7 @@ impl<'a> TexParser<'a> {
     }
 
     /// `PushAll`.
-    pub fn push_all(&mut self, nodes: Vec<Node>) -> Result<(), TexError> {
+    pub(crate) fn push_all(&mut self, nodes: Vec<Node>) -> Result<(), TexError> {
         for node in nodes {
             self.push_node(node)?;
         }
@@ -287,7 +312,7 @@ impl<'a> TexParser<'a> {
     }
 
     /// `mml()`: what the parse made, if it made a node.
-    pub fn mml(mut self) -> Option<Mml> {
+    pub(crate) fn mml(mut self) -> Option<Mml> {
         self.configuration.pop_parser(self.text.is_some());
         let top = self.stack.top_mut(1)?;
         if !top.is_kind("mml") {
@@ -301,29 +326,31 @@ impl<'a> TexParser<'a> {
     }
 
     /// `convertDelimiter`: the character a delimiter stands for.
-    pub fn convert_delimiter(&self, c: &str) -> Option<String> {
-        self.lookup(HandlerType::Delimiter, c)
-            .and_then(|e| e.as_token().and_then(|t| t.char.as_ref().map(|c| c.to_string())))
+    pub(crate) fn convert_delimiter(&self, c: &str) -> Option<String> {
+        self.lookup(HandlerType::Delimiter, c).and_then(|e| {
+            e.as_token()
+                .and_then(|t| t.char.as_ref().map(|c| c.to_string()))
+        })
     }
 
     /// `getCodePoint`: the character at `i` (`'\0'` at the end, MathJax's
     /// empty string; callers test for the end first).
-    pub fn get_code_point(&self) -> char {
+    pub(crate) fn get_code_point(&self) -> char {
         self.string[self.i..].chars().next().unwrap_or('\0')
     }
 
     /// The character at `i`, if there is one.
-    pub fn peek_char(&self) -> Option<char> {
+    pub(crate) fn peek_char(&self) -> Option<char> {
         self.string.get(self.i..)?.chars().next()
     }
 
     /// `nextIsSpace`.
-    pub fn next_is_space(&self) -> bool {
+    pub(crate) fn next_is_space(&self) -> bool {
         self.peek_char().is_some_and(is_space)
     }
 
     /// `GetNext`: skips spaces; the next character, if any.
-    pub fn get_next(&mut self) -> Option<char> {
+    pub(crate) fn get_next(&mut self) -> Option<char> {
         while let Some(c) = self.peek_char().filter(|c| is_space(*c)) {
             self.i += c.len_utf8();
         }
@@ -333,7 +360,7 @@ impl<'a> TexParser<'a> {
     /// `GetCS`: the name of the control sequence at `i` (after its
     /// backslash): letters, and a space after them skipped, or one
     /// character. A line break (which `.` does not match) is a space.
-    pub fn get_cs(&mut self) -> String {
+    pub(crate) fn get_cs(&mut self) -> String {
         let rest = &self.string[self.i..];
         let letters = rest.bytes().take_while(u8::is_ascii_alphabetic).count();
         if letters > 0 {
@@ -360,7 +387,11 @@ impl<'a> TexParser<'a> {
     /// `GetArgument(name, noneOK)`: the next argument, a group's contents
     /// or one token. At the end or at a `}`, an error, or `None` if
     /// `none_ok`.
-    pub fn get_argument(&mut self, _name: &str, none_ok: bool) -> Result<Option<Source>, TexError> {
+    pub(crate) fn get_argument(
+        &mut self,
+        _name: &str,
+        none_ok: bool,
+    ) -> Result<Option<Source>, TexError> {
         match self.get_next() {
             None => {
                 if !none_ok {
@@ -411,7 +442,11 @@ impl<'a> TexParser<'a> {
                         _ => {}
                     }
                 }
-                Err(TexError::new("MissingCloseBrace", "Missing close brace", &[]))
+                Err(TexError::new(
+                    "MissingCloseBrace",
+                    "Missing close brace",
+                    &[],
+                ))
             }
             Some(c) => {
                 let start = self.i;
@@ -422,8 +457,10 @@ impl<'a> TexParser<'a> {
     }
 
     /// `GetArgument(name)`: an argument that must be there.
-    pub fn get_arg(&mut self, name: &str) -> Result<Source, TexError> {
-        Ok(self.get_argument(name, false)?.expect("an argument or an error"))
+    pub(crate) fn get_arg(&mut self, name: &str) -> Result<Source, TexError> {
+        Ok(self
+            .get_argument(name, false)?
+            .expect("an argument or an error"))
     }
 
     /// A control sequence's name as `GetArgument` gives it: `\` and the
@@ -439,7 +476,11 @@ impl<'a> TexParser<'a> {
 
     /// `GetBrackets(name, def, matchBrackets)`: an optional argument in
     /// brackets, or `None` (MathJax's `def`) if there is none.
-    pub fn get_brackets(&mut self, _name: &str, match_brackets: bool) -> Result<Option<Source>, TexError> {
+    pub(crate) fn get_brackets(
+        &mut self,
+        _name: &str,
+        match_brackets: bool,
+    ) -> Result<Option<Source>, TexError> {
         if self.get_next() != Some('[') {
             return Ok(None);
         }
@@ -471,13 +512,11 @@ impl<'a> TexParser<'a> {
                         brackets += 1;
                     }
                 }
-                ']' => {
-                    if braces == 0 {
-                        if !match_brackets || brackets == 0 {
-                            return Ok(Some(self.string.slice(j..self.i - 1)));
-                        }
-                        brackets -= 1;
+                ']' if braces == 0 => {
+                    if !match_brackets || brackets == 0 {
+                        return Ok(Some(self.string.slice(j..self.i - 1)));
                     }
+                    brackets -= 1;
                 }
                 _ => {}
             }
@@ -490,7 +529,7 @@ impl<'a> TexParser<'a> {
     }
 
     /// `GetBrackets(name, def)` with a default.
-    pub fn get_brackets_or(&mut self, name: &str, def: &str) -> Result<Source, TexError> {
+    pub(crate) fn get_brackets_or(&mut self, name: &str, def: &str) -> Result<Source, TexError> {
         let at = self.string.origin(self.i);
         Ok(self
             .get_brackets(name, false)?
@@ -499,7 +538,7 @@ impl<'a> TexParser<'a> {
 
     /// `GetDelimiter(name, braceOK)`: the character the next delimiter
     /// stands for.
-    pub fn get_delimiter(&mut self, name: &str, brace_ok: bool) -> Result<String, TexError> {
+    pub(crate) fn get_delimiter(&mut self, name: &str, brace_ok: bool) -> Result<String, TexError> {
         let c = self.get_next();
         let mut token = c.map(String::from).unwrap_or_default();
         self.i += c.map_or(0, char::len_utf8);
@@ -523,7 +562,7 @@ impl<'a> TexParser<'a> {
 
     /// `GetDimen(name)`: a dimension, in braces or not, as MathJax writes
     /// it (`"1.5em"`).
-    pub fn get_dimen(&mut self, name: &str) -> Result<String, TexError> {
+    pub(crate) fn get_dimen(&mut self, name: &str) -> Result<String, TexError> {
         if self.get_next() == Some('{') {
             let dimen = self.get_arg(name)?;
             if let Some((value, unit, _)) = unit_util::match_dimen(&dimen, false) {
@@ -545,7 +584,7 @@ impl<'a> TexParser<'a> {
 
     /// `GetUpTo(name, token)`: the text up to `token` at the top level of
     /// braces.
-    pub fn get_up_to(&mut self, _name: &str, token: &str) -> Result<Source, TexError> {
+    pub(crate) fn get_up_to(&mut self, _name: &str, token: &str) -> Result<Source, TexError> {
         while self.next_is_space() {
             self.i += self.get_code_point().len_utf8();
         }
@@ -584,7 +623,7 @@ impl<'a> TexParser<'a> {
 
     /// Parses `string` in a parser of its own, with the environment in
     /// effect (`new TexParser(string, this.stack.env, configuration).mml()`).
-    pub fn sub_parse(&self, string: Source) -> Result<Option<Mml>, TexError> {
+    pub(crate) fn sub_parse(&self, string: Source) -> Result<Option<Mml>, TexError> {
         let env = self.stack.env().borrow().clone();
         if self.text.is_some() {
             // `TextParser.ParseArg`: text, in a text parser.
@@ -596,20 +635,20 @@ impl<'a> TexParser<'a> {
     }
 
     /// `ParseArg(name)`.
-    pub fn parse_arg(&mut self, name: &str) -> Result<Mml, TexError> {
+    pub(crate) fn parse_arg(&mut self, name: &str) -> Result<Mml, TexError> {
         let arg = self.get_arg(name)?;
         Ok(self.sub_parse(arg)?.unwrap_or(Mml::Inferred(Vec::new())))
     }
 
     /// `ParseUpTo(name, token)`.
-    pub fn parse_up_to(&mut self, name: &str, token: &str) -> Result<Mml, TexError> {
+    pub(crate) fn parse_up_to(&mut self, name: &str, token: &str) -> Result<Mml, TexError> {
         let arg = self.get_up_to(name, token)?;
         Ok(self.sub_parse(arg)?.unwrap_or(Mml::Inferred(Vec::new())))
     }
 
     /// `GetDelimiterArg(name)`: a delimiter in braces; `None` for empty
     /// braces.
-    pub fn get_delimiter_arg(&mut self, name: &str) -> Result<Option<String>, TexError> {
+    pub(crate) fn get_delimiter_arg(&mut self, name: &str) -> Result<Option<String>, TexError> {
         let c = unit_util::trim_spaces(&self.get_arg(name)?);
         if c.is_empty() {
             return Ok(None);
@@ -625,7 +664,7 @@ impl<'a> TexParser<'a> {
     }
 
     /// `GetStar`.
-    pub fn get_star(&mut self) -> bool {
+    pub(crate) fn get_star(&mut self) -> bool {
         let star = self.get_next() == Some('*');
         if star {
             self.i += 1;
@@ -634,25 +673,20 @@ impl<'a> TexParser<'a> {
     }
 
     /// The offset in the formula of the parser's position.
-    pub fn origin(&self) -> u32 {
+    pub(crate) fn origin(&self) -> u32 {
         self.string.origin(self.i)
     }
 
     /// The text from `i` on (`string.slice(i)`).
-    pub fn rest(&self) -> Source {
+    pub(crate) fn rest(&self) -> Source {
         self.string.slice_from(self.i.min(self.string.len()))
     }
 
     /// Replaces the text from `i` on with `text`, and parses on from its
     /// start (`string = addArgs(parser, text, string.slice(i)); i = 0` is
     /// written `splice`).
-    pub fn splice(&mut self, text: Source) {
+    pub(crate) fn splice(&mut self, text: Source) {
         self.set_string(text);
         self.i = 0;
     }
-}
-
-/// A result's `ParseResult`, for methods that push.
-pub fn done(result: Result<(), TexError>) -> PResult {
-    result.map(|()| ParseResult::Done(true))
 }

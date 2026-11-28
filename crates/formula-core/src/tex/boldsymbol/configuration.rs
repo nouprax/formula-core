@@ -17,7 +17,7 @@ use super::mappings;
 /// `BoldsymbolMethods.Boldsymbol`: `\boldsymbol{math}`: its symbols bold
 /// (MathJax marks its tokens and makes them bold in a filter of the MathML
 /// tree; the AST's symbols are made bold as they are made).
-pub fn boldsymbol(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn boldsymbol(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let old = parser.stack.env_get("boldsymbol");
     parser
         .stack
@@ -42,7 +42,7 @@ fn maps(registry: &mut MapHandler) {
 }
 
 /// The `boldsymbol` package's configuration.
-pub static CONFIGURATION: Configuration = Configuration {
+pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "boldsymbol",
     handler: &[(HandlerType::Macro, &["boldsymbol"])],
     maps,

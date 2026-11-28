@@ -17,7 +17,7 @@ use super::unit_util;
 /// `ColumnState`: what the preamble says, column by column (`j`), as it is
 /// read (`template` from `i` on).
 #[derive(Debug, Default, Clone)]
-pub struct ColumnState {
+pub(crate) struct ColumnState {
     pub template: String,
     pub i: usize,
     /// The current column specifier, for error messages.
@@ -48,7 +48,7 @@ pub struct ColumnState {
 /// A column specifier defined by `\newcolumntype`: its replacement and
 /// number of arguments.
 #[derive(Debug, Clone)]
-pub struct MacroColumn {
+pub(crate) struct MacroColumn {
     pub macro_text: String,
     pub n: usize,
 }
@@ -56,7 +56,7 @@ pub struct MacroColumn {
 /// `ColumnParser`. Its `columnHandler` table is MathJax's; the column types
 /// `\newcolumntype` defines are kept beside it.
 #[derive(Debug, Default)]
-pub struct ColumnParser {
+pub(crate) struct ColumnParser {
     pub defined: RefCell<HashMap<char, MacroColumn>>,
 }
 
@@ -80,7 +80,12 @@ impl ColumnParser {
     /// `process(parser, template, array)`: the state the preamble gives,
     /// starting from what the array already has in `state` (`cstart`,
     /// `cend`, `ralign`, `cextra`).
-    pub fn process(&self, parser: &TexParser<'_>, template: &str, mut state: ColumnState) -> Result<ColumnState, TexError> {
+    pub(crate) fn process(
+        &self,
+        parser: &TexParser<'_>,
+        template: &str,
+        mut state: ColumnState,
+    ) -> Result<ColumnState, TexError> {
         state.template = template.to_string();
         state.i = 0;
         state.j = 0;
@@ -110,7 +115,12 @@ impl ColumnParser {
     }
 
     /// `processColumn`.
-    fn process_column(&self, parser: &TexParser<'_>, state: &mut ColumnState, c: char) -> Result<(), TexError> {
+    fn process_column(
+        &self,
+        parser: &TexParser<'_>,
+        state: &mut ColumnState,
+        c: char,
+    ) -> Result<(), TexError> {
         let j = state.j;
         match c {
             'l' => self.align(state, "left"),
@@ -151,7 +161,13 @@ impl ColumnParser {
                 let mut chars = braces.chars();
                 match (chars.next(), chars.next()) {
                     (Some(c), None) => self.process_column(parser, state, c)?,
-                    _ => return Err(TexError::new("BadPreamToken", "Illegal pream-token (%1)", &[&braces])),
+                    _ => {
+                        return Err(TexError::new(
+                            "BadPreamToken",
+                            "Illegal pream-token (%1)",
+                            &[&braces],
+                        ));
+                    }
                 }
             }
             'P' => self.macro_column(parser, state, ">{$}p{#1}<{$}", 1)?,
@@ -163,7 +179,11 @@ impl ColumnParser {
                 match defined {
                     Some(m) => self.macro_column(parser, state, &m.macro_text, m.n)?,
                     None => {
-                        return Err(TexError::new("BadPreamToken", "Illegal pream-token (%1)", &[&c.to_string()]));
+                        return Err(TexError::new(
+                            "BadPreamToken",
+                            "Illegal pream-token (%1)",
+                            &[&c.to_string()],
+                        ));
                     }
                 }
             }
@@ -177,7 +197,12 @@ impl ColumnParser {
     }
 
     /// `getColumn`.
-    fn get_column(&self, state: &mut ColumnState, ralign: &str, calign: &str) -> Result<(), TexError> {
+    fn get_column(
+        &self,
+        state: &mut ColumnState,
+        ralign: &str,
+        calign: &str,
+    ) -> Result<(), TexError> {
         let calign = if calign.is_empty() {
             self.get_align(state)?
         } else {
@@ -187,7 +212,11 @@ impl ColumnParser {
         let j = state.j;
         set(&mut state.calign, j, calign.clone());
         set(&mut state.cwidth, j, width.clone());
-        set(&mut state.ralign, j, Some((ralign.to_string(), width, calign)));
+        set(
+            &mut state.ralign,
+            j,
+            Some((ralign.to_string(), width, calign)),
+        );
         state.j += 1;
         Ok(())
     }
@@ -219,7 +248,7 @@ impl ColumnParser {
 
     /// `getBraces`: the next argument of the template, a group's contents
     /// or one character.
-    pub fn get_braces(&self, state: &mut ColumnState) -> Result<String, TexError> {
+    pub(crate) fn get_braces(&self, state: &mut ColumnState) -> Result<String, TexError> {
         // Spaces, a line break and tabs too, as TeX reads them (MathJax
         // skips the space character only).
         while state.template[state.i..].starts_with(|c: char| c.is_ascii_whitespace()) {
@@ -258,12 +287,22 @@ impl ColumnParser {
             }
         }
         state.i = state.template.len();
-        Err(TexError::new("MissingCloseBrace", "Missing close brace", &[]))
+        Err(TexError::new(
+            "MissingCloseBrace",
+            "Missing close brace",
+            &[],
+        ))
     }
 
     /// `macroColumn`: a column type defined by a macro, its arguments
     /// substituted into the template in its place.
-    fn macro_column(&self, parser: &TexParser<'_>, state: &mut ColumnState, macro_text: &str, n: usize) -> Result<(), TexError> {
+    fn macro_column(
+        &self,
+        parser: &TexParser<'_>,
+        state: &mut ColumnState,
+        macro_text: &str,
+        n: usize,
+    ) -> Result<(), TexError> {
         let mut args = Vec::new();
         for _ in 0..n {
             args.push(Source::synthetic(&self.get_braces(state)?, 0));
@@ -328,7 +367,13 @@ impl ColumnParser {
         };
         // More copies than there may be specifiers, or a template too long
         // to go through: the error the loop would come to.
-        let too_many = || TexError::new("MaxColumns", "Too many column specifiers (perhaps looping column definitions?)", &[]);
+        let too_many = || {
+            TexError::new(
+                "MaxColumns",
+                "Too many column specifiers (perhaps looping column definitions?)",
+                &[],
+            )
+        };
         if !cols.is_empty() && n > MAX_COLUMNS {
             return Err(too_many());
         }

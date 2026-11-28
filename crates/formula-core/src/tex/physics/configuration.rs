@@ -24,7 +24,7 @@ fn maps(registry: &mut MapHandler) {
 /// `PhysicsConfiguration`; `Physics-tex`, listed last and so looked in
 /// first, has physics.sty's definitions of the commands of its sections
 /// 2.1 to 2.4 (MathJax's are its own).
-pub static CONFIGURATION: Configuration = Configuration {
+pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "physics",
     handler: &[
         (

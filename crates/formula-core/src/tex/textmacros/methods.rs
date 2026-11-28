@@ -21,7 +21,7 @@ fn add(parser: &mut TexParser<'_>, s: &str) {
 }
 
 /// text-base's fallback for a character: it is text.
-pub fn character(parser: &mut TexParser<'_>, c: &str) -> PResult {
+pub(crate) fn character(parser: &mut TexParser<'_>, c: &str) -> PResult {
     add(parser, c);
     DONE
 }
@@ -29,30 +29,39 @@ pub fn character(parser: &mut TexParser<'_>, c: &str) -> PResult {
 /// text-base's fallback for a macro: one the math parser defines by a
 /// replacement text (`\newcommand`) is expanded; any other is an error
 /// (undefined ones the math parser's: "Undefined control sequence").
-pub fn macro_fallback(parser: &mut TexParser<'_>, name: &str) -> PResult {
+pub(crate) fn macro_fallback(parser: &mut TexParser<'_>, name: &str) -> PResult {
     if let Some(entry) = parser.lookup_math(HandlerType::Macro, name) {
         let replacement = |f: MacroMethod| {
             std::ptr::fn_addr_eq(f, crate::tex::base::methods::r#macro as MacroMethod)
-                || std::ptr::fn_addr_eq(f, crate::tex::newcommand::methods::macro_with_template as MacroMethod)
+                || std::ptr::fn_addr_eq(
+                    f,
+                    crate::tex::newcommand::methods::macro_with_template as MacroMethod,
+                )
         };
         if !matches!(&entry, Entry::Macro(m) if replacement(m.func)) {
-            return Err(TexError::new("MathMacro", "%1 is only supported in math mode", &[&format!("\\{name}")]));
+            return Err(TexError::new(
+                "MathMacro",
+                "%1 is only supported in math mode",
+                &[&format!("\\{name}")],
+            ));
         }
     }
     parser.parse_math(HandlerType::Macro, name)
 }
 
 /// `Comment`: `%`, to the end of the line.
-pub fn comment(parser: &mut TexParser<'_>, _c: &str, _: &[Arg]) -> PResult {
+pub(crate) fn comment(parser: &mut TexParser<'_>, _c: &str, _: &[Arg]) -> PResult {
     let s = parser.string().as_str();
-    let end = s[parser.i..].find('\n').map_or(s.len(), |j| parser.i + j + 1);
+    let end = s[parser.i..]
+        .find('\n')
+        .map_or(s.len(), |j| parser.i + j + 1);
     parser.i = end;
     DONE
 }
 
 /// `Math`: `$...$` and `\(...\)`: the math in a parser of its own, with the
 /// text's environment, an Ord atom in the text.
-pub fn math(parser: &mut TexParser<'_>, open: &str, _: &[Arg]) -> PResult {
+pub(crate) fn math(parser: &mut TexParser<'_>, open: &str, _: &[Arg]) -> PResult {
     parser.save_text();
     let open = if open == "$" { "$" } else { "\\(" };
     let s = parser.string().clone();
@@ -66,7 +75,9 @@ pub fn math(parser: &mut TexParser<'_>, open: &str, _: &[Arg]) -> PResult {
             '\\' => {
                 let rest = &b[j + 1..];
                 let len = match rest.chars().next() {
-                    Some(c) if c.is_ascii_alphabetic() => rest.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(rest.len()),
+                    Some(c) if c.is_ascii_alphabetic() => rest
+                        .find(|c: char| !c.is_ascii_alphabetic())
+                        .unwrap_or(rest.len()),
                     Some(c) => c.len_utf8(),
                     None => 0,
                 };
@@ -76,11 +87,17 @@ pub fn math(parser: &mut TexParser<'_>, open: &str, _: &[Arg]) -> PResult {
                 j += 1 + len;
                 continue;
             }
-            '$' if braces == 0 && open == "$" => return math_found(parser, &s, open, start, j, j + 1),
+            '$' if braces == 0 && open == "$" => {
+                return math_found(parser, &s, open, start, j, j + 1);
+            }
             '{' => braces += 1,
             '}' => {
                 if braces == 0 {
-                    return Err(TexError::new("ExtraCloseMissingOpen", "Extra close brace or missing open brace", &[]));
+                    return Err(TexError::new(
+                        "ExtraCloseMissingOpen",
+                        "Extra close brace or missing open brace",
+                        &[],
+                    ));
                 }
                 braces -= 1;
             }
@@ -88,14 +105,27 @@ pub fn math(parser: &mut TexParser<'_>, open: &str, _: &[Arg]) -> PResult {
         }
         j += c.len_utf8();
     }
-    Err(TexError::new("MathNotTerminated", "Math mode is not properly terminated", &[]))
+    Err(TexError::new(
+        "MathNotTerminated",
+        "Math mode is not properly terminated",
+        &[],
+    ))
 }
 
 /// The math of [`math`], `start..end` of `s`, which goes on at `next`.
-fn math_found(parser: &mut TexParser<'_>, s: &Source, open: &str, start: usize, end: usize, next: usize) -> PResult {
+fn math_found(
+    parser: &mut TexParser<'_>,
+    s: &Source,
+    open: &str,
+    start: usize,
+    end: usize,
+    next: usize,
+) -> PResult {
     let env = parser.stack.env().borrow().clone();
     let mml = TexParser::new(s.slice(start..end), &env, parser.configuration)?.mml();
-    let node = crate::tex::node_factory::ord_atom(mml.map_or(Vec::new(), crate::tex::node_factory::Mml::into_nodes));
+    let node = crate::tex::node_factory::ord_atom(
+        mml.map_or(Vec::new(), crate::tex::node_factory::Mml::into_nodes),
+    );
     let close = if open == "$" { "$" } else { "\\)" };
     let source = format!("{open}{}{close}", &s.as_str()[start..end]);
     state(parser).pieces().push(Piece::Math { node, source });
@@ -104,28 +134,40 @@ fn math_found(parser: &mut TexParser<'_>, s: &Source, open: &str, start: usize, 
 }
 
 /// `MathModeOnly`: `^` and `_`.
-pub fn math_mode_only(_parser: &mut TexParser<'_>, c: &str, _: &[Arg]) -> PResult {
-    Err(TexError::new("MathModeOnly", "'%1' allowed only in math mode", &[c]))
+pub(crate) fn math_mode_only(_parser: &mut TexParser<'_>, c: &str, _: &[Arg]) -> PResult {
+    Err(TexError::new(
+        "MathModeOnly",
+        "'%1' allowed only in math mode",
+        &[c],
+    ))
 }
 
 /// `Misplaced`: `&` and `#`.
-pub fn misplaced(_parser: &mut TexParser<'_>, c: &str, _: &[Arg]) -> PResult {
+pub(crate) fn misplaced(_parser: &mut TexParser<'_>, c: &str, _: &[Arg]) -> PResult {
     Err(TexError::new("Misplaced", "Misplaced '%1'", &[c]))
 }
 
 /// `OpenBrace`: a group, with a copy of the environment.
-pub fn open_brace(parser: &mut TexParser<'_>, _c: &str, _: &[Arg]) -> PResult {
+pub(crate) fn open_brace(parser: &mut TexParser<'_>, _c: &str, _: &[Arg]) -> PResult {
     let env = std::rc::Rc::clone(parser.stack.env());
     let copy = std::rc::Rc::new(std::cell::RefCell::new(env.borrow().clone()));
     parser.stack.set_env(copy);
-    state(parser).frames.push(super::text_parser::Frame { pieces: Vec::new(), env: Some(env), switched: false });
+    state(parser).frames.push(super::text_parser::Frame {
+        pieces: Vec::new(),
+        env: Some(env),
+        switched: false,
+    });
     DONE
 }
 
 /// `CloseBrace`: the group ends, and its environment with it.
-pub fn close_brace(parser: &mut TexParser<'_>, _c: &str, _: &[Arg]) -> PResult {
+pub(crate) fn close_brace(parser: &mut TexParser<'_>, _c: &str, _: &[Arg]) -> PResult {
     if state(parser).frames.len() < 2 {
-        return Err(TexError::new("ExtraCloseMissingOpen", "Extra close brace or missing open brace", &[]));
+        return Err(TexError::new(
+            "ExtraCloseMissingOpen",
+            "Extra close brace or missing open brace",
+            &[],
+        ));
     }
     parser.save_text();
     if let Some(env) = state(parser).close_group() {
@@ -135,12 +177,12 @@ pub fn close_brace(parser: &mut TexParser<'_>, _c: &str, _: &[Arg]) -> PResult {
 }
 
 /// `OpenQuote`: `` ` `` and ``` `` ```.
-pub fn open_quote(parser: &mut TexParser<'_>, c: &str, _: &[Arg]) -> PResult {
+pub(crate) fn open_quote(parser: &mut TexParser<'_>, c: &str, _: &[Arg]) -> PResult {
     quote(parser, c, "\u{201C}", "\u{2018}")
 }
 
 /// `CloseQuote`: `'` and `''`.
-pub fn close_quote(parser: &mut TexParser<'_>, c: &str, _: &[Arg]) -> PResult {
+pub(crate) fn close_quote(parser: &mut TexParser<'_>, c: &str, _: &[Arg]) -> PResult {
     quote(parser, c, "\u{201D}", "\u{2019}")
 }
 
@@ -155,36 +197,44 @@ fn quote(parser: &mut TexParser<'_>, c: &str, double: &str, single: &str) -> PRe
 }
 
 /// `Tilde`: a no-break space.
-pub fn tilde(parser: &mut TexParser<'_>, _c: &str, _: &[Arg]) -> PResult {
+pub(crate) fn tilde(parser: &mut TexParser<'_>, _c: &str, _: &[Arg]) -> PResult {
     add(parser, "\u{a0}");
     DONE
 }
 
 /// `Space`: one space for any run of them.
-pub fn space(parser: &mut TexParser<'_>, _c: &str, _: &[Arg]) -> PResult {
+pub(crate) fn space(parser: &mut TexParser<'_>, _c: &str, _: &[Arg]) -> PResult {
     add(parser, " ");
     parser.get_next();
     DONE
 }
 
 /// `SelfQuote`: `\$`, `\{`, ...: the character.
-pub fn self_quote(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn self_quote(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     add(parser, &name[1..]);
     DONE
 }
 
 /// `Insert`: a character.
-pub fn insert(parser: &mut TexParser<'_>, _name: &str, args: &[Arg]) -> PResult {
+pub(crate) fn insert(parser: &mut TexParser<'_>, _name: &str, args: &[Arg]) -> PResult {
     let c = args.first().and_then(Arg::as_str).unwrap_or("").to_string();
     add(parser, &c);
     DONE
 }
 
 /// `Accent`: `\'e` and friends: the accent over the argument.
-pub fn accent(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
-    let accent = args.first().and_then(Arg::as_str).and_then(|a| a.chars().next()).unwrap_or('´');
+pub(crate) fn accent(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+    let accent = args
+        .first()
+        .and_then(Arg::as_str)
+        .and_then(|a| a.chars().next())
+        .unwrap_or('´');
     let body = parser.parse_arg(name)?.into_node();
-    parser.push_node(Node::Accent { accent, body: Box::new(body), stretchy: false })?;
+    parser.push_node(Node::Accent {
+        accent,
+        body: Box::new(body),
+        stretchy: false,
+    })?;
     DONE
 }
 
@@ -201,31 +251,54 @@ fn text_arg(parser: &mut TexParser<'_>, name: &str, variant: &str) -> PResult {
 }
 
 /// `Emph`: the argument in italic, or upright in italic text.
-pub fn emph(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
-    let italic = parser.stack.env_get("mathvariant").and_then(|v| v.as_str().map(String::from)).as_deref() == Some("-tex-mathit");
+pub(crate) fn emph(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let italic = parser
+        .stack
+        .env_get("mathvariant")
+        .and_then(|v| v.as_str().map(String::from))
+        .as_deref()
+        == Some("-tex-mathit");
     text_arg(parser, name, if italic { "normal" } else { "-tex-mathit" })
 }
 
 /// `TextFont`: `\frak{...}`, `\Bbb{...}`.
-pub fn text_font(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
-    let variant = args.first().and_then(Arg::as_str).unwrap_or("normal").to_string();
+pub(crate) fn text_font(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+    let variant = args
+        .first()
+        .and_then(Arg::as_str)
+        .unwrap_or("normal")
+        .to_string();
     text_arg(parser, name, &variant)
 }
 
 /// `SetFont`: `\bf` and friends, for the rest of the group.
-pub fn set_font(parser: &mut TexParser<'_>, _name: &str, args: &[Arg]) -> PResult {
+pub(crate) fn set_font(parser: &mut TexParser<'_>, _name: &str, args: &[Arg]) -> PResult {
     parser.save_text();
-    let variant = args.first().and_then(Arg::as_str).unwrap_or("normal").to_string();
-    parser.stack.env().borrow_mut().insert("mathvariant".into(), EnvProp::Str(variant));
+    let variant = args
+        .first()
+        .and_then(Arg::as_str)
+        .unwrap_or("normal")
+        .to_string();
+    parser
+        .stack
+        .env()
+        .borrow_mut()
+        .insert("mathvariant".into(), EnvProp::Str(variant));
     DONE
 }
 
 /// `SetSize`: `\large` and friends, for the rest of the group.
 /// The sizes are LaTeX's, as in math (MathJax's text has its own).
-pub fn set_size(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+pub(crate) fn set_size(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     parser.save_text();
-    let size = crate::tex::base::methods::latex_size(name).or_else(|| args.first().and_then(Arg::as_num)).unwrap_or(1.0);
-    parser.stack.env().borrow_mut().insert("mathsize".into(), EnvProp::Num(size));
+    let size = crate::tex::base::methods::latex_size(name)
+        .or_else(|| args.first().and_then(Arg::as_num))
+        .unwrap_or(1.0);
+    parser
+        .stack
+        .env()
+        .borrow_mut()
+        .insert("mathsize".into(), EnvProp::Num(size));
     let st = state(parser);
     st.pieces().push(Piece::Node(Node::SizeSwitch(size as f32)));
     st.frames.last_mut().expect("a group").switched = true;
@@ -234,6 +307,6 @@ pub fn set_size(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult
 
 /// `CheckAutoload`: `\color`, `\ref`, ...: the math parser's command, with
 /// the text parser.
-pub fn check_autoload(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn check_autoload(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     parser.parse_math(HandlerType::Macro, &name[1..])
 }

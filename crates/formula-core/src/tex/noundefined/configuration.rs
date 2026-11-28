@@ -21,9 +21,15 @@ fn no_undefined(parser: &mut TexParser<'_>, name: &str) -> PResult {
     };
     let (color, background, size) = (option("color"), option("background"), option("size"));
     let color_of = |c: &str| crate::tex::color::methods::get_color(parser, "", c).ok();
-    let mut node = Node::Text { text: Box::new(Text::plain(&format!("\\{name}"))), variant: None };
+    let mut node = Node::Text {
+        text: Box::new(Text::plain(&format!("\\{name}"))),
+        variant: None,
+    };
     if let Some(color) = color.as_deref().and_then(color_of) {
-        node = Node::Colored { color, body: Box::new(node) };
+        node = Node::Colored {
+            color,
+            body: Box::new(node),
+        };
     }
     if let Some(background) = background.as_deref().and_then(color_of) {
         node = Node::Frame {
@@ -37,7 +43,14 @@ fn no_undefined(parser: &mut TexParser<'_>, name: &str) -> PResult {
             rule_style: crate::ast::LineStyle::Solid,
         };
     }
-    if let Some(size) = size.as_deref().and_then(|s| crate::tex::unit_util::length(s).or_else(|| s.parse().ok().map(|f| crate::ast::Length { em: f, unit: crate::ast::LengthUnit::Font }))) {
+    if let Some(size) = size.as_deref().and_then(|s| {
+        crate::tex::unit_util::length(s).or_else(|| {
+            s.parse().ok().map(|f| crate::ast::Length {
+                em: f,
+                unit: crate::ast::LengthUnit::Font,
+            })
+        })
+    }) {
         node = Node::Row(vec![Node::SizeSwitch(size.em), node]);
     }
     parser.push_node(node)?;
@@ -51,7 +64,7 @@ fn options() -> OptionList {
 }
 
 /// `NoUndefinedConfiguration`.
-pub static CONFIGURATION: Configuration = Configuration {
+pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "noundefined",
     fallback: &[(HandlerType::Macro, no_undefined)],
     options,

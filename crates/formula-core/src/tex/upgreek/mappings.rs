@@ -14,7 +14,7 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `upgreek`.
-pub static UPGREEK: LazyLock<HashMap<&'static str, Token>> = LazyLock::new(|| {
+pub(crate) static UPGREEK: LazyLock<HashMap<&'static str, Token>> = LazyLock::new(|| {
     char_map(&[
         ("upalpha", Some("α"), None),
         ("upbeta", Some("β"), None),
@@ -61,6 +61,10 @@ pub static UPGREEK: LazyLock<HashMap<&'static str, Token>> = LazyLock::new(|| {
 });
 
 /// Registers the package's maps.
-pub fn register(r: &mut MapHandler) {
-    r.register(Rc::new(CharacterMap::new("upgreek", Some(crate::tex::upgreek::configuration::mathchar0mi_normal), Some(&*UPGREEK))));
+pub(crate) fn register(r: &mut MapHandler) {
+    r.register(Rc::new(CharacterMap::new(
+        "upgreek",
+        Some(crate::tex::upgreek::configuration::mathchar0mi_normal),
+        Some(&*UPGREEK),
+    )));
 }

@@ -35,18 +35,28 @@ static AMSMATH_TABLE: crate::tex::token_map::MacroTable<crate::tex::token_map::M
     (
         "pod",
         crate::tex::base::methods::r#macro as _,
-        &[Arg::Str(Cow::Borrowed("\\allowbreak\\mathchoice{\\mkern18mu}{\\mkern8mu}{\\mkern8mu}{\\mkern8mu}(#1)")), Arg::Num(1.0)],
+        &[
+            Arg::Str(Cow::Borrowed(
+                "\\allowbreak\\mathchoice{\\mkern18mu}{\\mkern8mu}{\\mkern8mu}{\\mkern8mu}(#1)",
+            )),
+            Arg::Num(1.0),
+        ],
     ),
     (
         "pmod",
         crate::tex::base::methods::r#macro as _,
-        &[Arg::Str(Cow::Borrowed("\\pod{\\mathord{\\rm mod}\\mkern6mu #1}")), Arg::Num(1.0)],
+        &[
+            Arg::Str(Cow::Borrowed("\\pod{\\mathord{\\rm mod}\\mkern6mu #1}")),
+            Arg::Num(1.0),
+        ],
     ),
     (
         "mod",
         crate::tex::base::methods::r#macro as _,
         &[
-            Arg::Str(Cow::Borrowed("\\allowbreak\\mathchoice{\\mkern18mu}{\\mkern12mu}{\\mkern12mu}{\\mkern12mu}\\mathord{\\rm mod}\\,\\,#1")),
+            Arg::Str(Cow::Borrowed(
+                "\\allowbreak\\mathchoice{\\mkern18mu}{\\mkern12mu}{\\mkern12mu}{\\mkern12mu}\\mathord{\\rm mod}\\,\\,#1",
+            )),
             Arg::Num(1.0),
         ],
     ),
@@ -55,28 +65,53 @@ static AMSMATH_TABLE: crate::tex::token_map::MacroTable<crate::tex::token_map::M
     ("pmb", super::methods::pmb as _, &[]),
     // amsopn.sty's: `\operator@font lim` (set as `\lim` is) with a line or
     // arrow under or over it, in a `\mathop` (MathJax's is `\mmlToken{mi}`).
-    ("varliminf", crate::tex::base::methods::r#macro as _, &[Arg::Str(Cow::Borrowed("\\mathop{\\underline{\\lim}}"))]),
-    ("varlimsup", crate::tex::base::methods::r#macro as _, &[Arg::Str(Cow::Borrowed("\\mathop{\\overline{\\lim}}"))]),
-    ("varinjlim", crate::tex::base::methods::r#macro as _, &[Arg::Str(Cow::Borrowed("\\mathop{\\underrightarrow{\\lim}}"))]),
-    ("varprojlim", crate::tex::base::methods::r#macro as _, &[Arg::Str(Cow::Borrowed("\\mathop{\\underleftarrow{\\lim}}"))]),
+    (
+        "varliminf",
+        crate::tex::base::methods::r#macro as _,
+        &[Arg::Str(Cow::Borrowed("\\mathop{\\underline{\\lim}}"))],
+    ),
+    (
+        "varlimsup",
+        crate::tex::base::methods::r#macro as _,
+        &[Arg::Str(Cow::Borrowed("\\mathop{\\overline{\\lim}}"))],
+    ),
+    (
+        "varinjlim",
+        crate::tex::base::methods::r#macro as _,
+        &[Arg::Str(Cow::Borrowed(
+            "\\mathop{\\underrightarrow{\\lim}}",
+        ))],
+    ),
+    (
+        "varprojlim",
+        crate::tex::base::methods::r#macro as _,
+        &[Arg::Str(Cow::Borrowed("\\mathop{\\underleftarrow{\\lim}}"))],
+    ),
 ];
 
 /// amsmath's definitions of commands MathJax defines otherwise: the map,
 /// listed last, is looked in first.
-static AMSMATH: std::sync::LazyLock<std::collections::HashMap<&'static str, crate::tex::token::Macro>> =
-    std::sync::LazyLock::new(|| crate::tex::token_map::macro_map(AMSMATH_TABLE));
+static AMSMATH: std::sync::LazyLock<
+    std::collections::HashMap<&'static str, crate::tex::token::Macro>,
+> = std::sync::LazyLock::new(|| crate::tex::token_map::macro_map(AMSMATH_TABLE));
 
 fn maps(registry: &mut MapHandler) {
     mappings::register(registry);
-    registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new("AMSmath-amsmath", Some(&*AMSMATH))));
+    registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new(
+        "AMSmath-amsmath",
+        Some(&*AMSMATH),
+    )));
 }
 
 /// `AmsConfiguration`.
-pub static AMS: Configuration = Configuration {
+pub(crate) static AMS: Configuration = Configuration {
     name: "ams",
     handler: &[
         (HandlerType::Character, &["AMSmath-operatorLetter"]),
-        (HandlerType::Delimiter, &["AMSsymbols-delimiter", "AMSmath-delimiter"]),
+        (
+            HandlerType::Delimiter,
+            &["AMSsymbols-delimiter", "AMSmath-delimiter"],
+        ),
         (
             HandlerType::Macro,
             &[
@@ -95,6 +130,9 @@ pub static AMS: Configuration = Configuration {
     tags: &[("ams", ams_tags)],
     options,
     maps,
-    config: Some((crate::tex::newcommand::configuration::newcommand_config, None)),
+    config: Some((
+        crate::tex::newcommand::configuration::newcommand_config,
+        None,
+    )),
     ..Configuration::EMPTY
 };

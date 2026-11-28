@@ -1,55 +1,55 @@
 //! The TeX input: a translation of MathJax 4's TeX input jax. See
 //! `docs/mathjax-architecture.md` for how its parts map to MathJax's.
 
-pub mod arrays;
-pub mod column_parser;
-pub mod enclose_util;
-pub mod configuration;
-pub mod map_handler;
-pub mod node_factory;
-pub mod options;
-pub mod packages;
-pub mod parse_methods;
-pub mod parse_options;
-pub mod parse_util;
-pub mod prioritized_list;
-pub mod source;
-pub mod stack;
-pub mod stack_item;
-pub mod stack_item_factory;
-pub mod tags;
-pub mod tex_error;
-pub mod tex_parser;
-pub mod token;
-pub mod token_map;
-pub mod types;
-pub mod unit_util;
+pub(crate) mod arrays;
+pub(crate) mod column_parser;
+pub(crate) mod configuration;
+pub(crate) mod enclose_util;
+pub(crate) mod map_handler;
+pub(crate) mod node_factory;
+pub(crate) mod options;
+pub(crate) mod packages;
+pub(crate) mod parse_methods;
+pub(crate) mod parse_options;
+pub(crate) mod parse_util;
+pub(crate) mod prioritized_list;
+pub(crate) mod source;
+pub(crate) mod stack;
+pub(crate) mod stack_item;
+pub(crate) mod stack_item_factory;
+pub(crate) mod tags;
+pub(crate) mod tex_error;
+pub(crate) mod tex_parser;
+pub(crate) mod token;
+pub(crate) mod token_map;
+pub(crate) mod types;
+pub(crate) mod unit_util;
 
-pub mod ams;
-pub mod base;
-pub mod braket;
-pub mod mathtools;
-pub mod color;
-pub mod colortbl;
-pub mod require;
-pub mod physics;
-pub mod textmacros;
-pub mod textcomp;
-pub mod noundefined;
-pub mod configmacros;
-pub mod autoload;
-pub mod verb;
-pub mod colorv2;
-pub mod unicode;
-pub mod extpfeil;
-pub mod boldsymbol;
-pub mod bbox;
-pub mod enclose;
-pub mod cancel;
-pub mod centernot;
-pub mod gensymb;
-pub mod upgreek;
-pub mod newcommand;
+pub(crate) mod ams;
+pub(crate) mod autoload;
+pub(crate) mod base;
+pub(crate) mod bbox;
+pub(crate) mod boldsymbol;
+pub(crate) mod braket;
+pub(crate) mod cancel;
+pub(crate) mod centernot;
+pub(crate) mod color;
+pub(crate) mod colortbl;
+pub(crate) mod colorv2;
+pub(crate) mod configmacros;
+pub(crate) mod enclose;
+pub(crate) mod extpfeil;
+pub(crate) mod gensymb;
+pub(crate) mod mathtools;
+pub(crate) mod newcommand;
+pub(crate) mod noundefined;
+pub(crate) mod physics;
+pub(crate) mod require;
+pub(crate) mod textcomp;
+pub(crate) mod textmacros;
+pub(crate) mod unicode;
+pub(crate) mod upgreek;
+pub(crate) mod verb;
 
 use crate::ast::Node;
 
@@ -63,7 +63,7 @@ use tex_error::TexError;
 use tex_parser::TexParser;
 
 /// `TeX.OPTIONS`: the jax's own options.
-pub fn tex_options() -> OptionList {
+pub(crate) fn tex_options() -> OptionList {
     crate::options! {
         "packages" => OptValue::List(vec!["base".into()]),
         "maxBuffer" => 5.0 * 1024.0,
@@ -73,7 +73,7 @@ pub fn tex_options() -> OptionList {
 }
 
 /// `TeX`: the input jax.
-pub struct TeX {
+pub(crate) struct TeX {
     parse_options: std::rc::Rc<ParseOptions>,
 }
 
@@ -81,14 +81,18 @@ impl TeX {
     /// `new TeX(options)`: loads `options.packages` and sets the options,
     /// which are the jax's, the packages' (each in a block named after the
     /// package), and the tags'.
-    pub fn new(user: &OptionList) -> Result<Self, String> {
+    pub(crate) fn new(user: &OptionList) -> Result<Self, String> {
         let mut options = tex_options();
         let tags_options = tags::TagsFactory::options();
         let packages: Vec<String> = match user.get("packages") {
-            Some(OptValue::List(list)) => list.iter().filter_map(|p| p.as_str().map(String::from)).collect(),
+            Some(OptValue::List(list)) => list
+                .iter()
+                .filter_map(|p| p.as_str().map(String::from))
+                .collect(),
             _ => vec!["base".to_string()],
         };
-        let packages: Vec<(&str, Option<i32>)> = packages.iter().map(|p| (p.as_str(), None)).collect();
+        let packages: Vec<(&str, Option<i32>)> =
+            packages.iter().map(|p| (p.as_str(), None)).collect();
         let configuration = ParserConfiguration::new(&packages, &["tex"])?;
         let mut configuration = configuration;
         configuration.init();
@@ -114,15 +118,17 @@ impl TeX {
         user_options(&mut parse_options.options_mut(), &[&rest])?;
         parse_options.config();
         parse_options.set_tags()?;
-        Ok(TeX { parse_options: parse_options.share() })
+        Ok(TeX {
+            parse_options: parse_options.share(),
+        })
     }
 
-    pub fn parse_options(&self) -> &ParseOptions {
+    pub(crate) fn parse_options(&self) -> &ParseOptions {
         &self.parse_options
     }
 
     /// `compile`: parses a formula, displayed or not.
-    pub fn compile(&self, latex: &str, display: bool) -> Result<Node, TexError> {
+    pub(crate) fn compile(&self, latex: &str, display: bool) -> Result<Node, TexError> {
         self.parse_options.clear();
         let mut env = EnvList::new();
         env.insert("display".into(), EnvProp::Bool(display));
@@ -159,7 +165,12 @@ mod tests {
     #[test]
     #[ignore]
     fn suite() {
-        std::thread::Builder::new().stack_size(1 << 30).spawn(run_suite).unwrap().join().unwrap();
+        std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn(run_suite)
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     /// A JSON value as an option value (the suite's options).
@@ -181,7 +192,9 @@ mod tests {
                             *i += 1;
                             break;
                         }
-                        let OptValue::Str(key) = value(c, i) else { break };
+                        let OptValue::Str(key) = value(c, i) else {
+                            break;
+                        };
                         ws(i);
                         *i += 1; // :
                         let v = value(c, i);
@@ -221,7 +234,10 @@ mod tests {
                                 't' => out.push('\t'),
                                 'u' => {
                                     let hex: String = c[*i + 1..*i + 5].iter().collect();
-                                    out.push(char::from_u32(u32::from_str_radix(&hex, 16).unwrap_or(63)).unwrap_or('?'));
+                                    out.push(
+                                        char::from_u32(u32::from_str_radix(&hex, 16).unwrap_or(63))
+                                            .unwrap_or('?'),
+                                    );
                                     *i += 4;
                                 }
                                 other => out.push(other),
@@ -236,7 +252,10 @@ mod tests {
                 }
                 _ => {
                     let start = *i;
-                    while *i < c.len() && !matches!(c[*i], ',' | '}' | ']') && !c[*i].is_whitespace() {
+                    while *i < c.len()
+                        && !matches!(c[*i], ',' | '}' | ']')
+                        && !c[*i].is_whitespace()
+                    {
                         *i += 1;
                     }
                     let word: String = c[start..*i].iter().collect();
@@ -253,8 +272,11 @@ mod tests {
         value(&chars, &mut 0)
     }
 
+    #[expect(clippy::print_stdout, reason = "the report is the output")]
     fn run_suite() {
-        let Ok(path) = std::env::var("SUITE") else { return };
+        let Ok(path) = std::env::var("SUITE") else {
+            return;
+        };
         let text = std::fs::read_to_string(path).unwrap();
         let (mut same, mut differ) = (0, 0);
         for line in text.lines() {
@@ -289,10 +311,14 @@ mod tests {
         ) };
         let tex = TeX::new(&packages).expect("base loads");
         let first = tex.compile(r"\cancel{x}", true).map_err(|e| e.message);
-        assert!(matches!(first, Ok(Node::Row(ref r)) if matches!(r[..], [Node::Cancel { .. }])), "{first:?}");
+        assert!(
+            matches!(first, Ok(Node::Row(ref r)) if matches!(r[..], [Node::Cancel { .. }])),
+            "{first:?}"
+        );
         assert!(tex.compile(r"\bcancel{y}", true).is_ok());
         assert_eq!(
-            tex.compile(r"\begin{CD}a\end{CD}", true).map_err(|e| e.message),
+            tex.compile(r"\begin{CD}a\end{CD}", true)
+                .map_err(|e| e.message),
             Err(r#"Extension "amscd" failed to load"#.to_string())
         );
     }

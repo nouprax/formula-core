@@ -9,7 +9,7 @@ use crate::tex::tex_error::TexError;
 
 /// `BeginEnvItem`: a user's environment, waiting for its `\end`.
 #[derive(Default)]
-pub struct BeginEnvItem {
+pub(crate) struct BeginEnvItem {
     base: BaseItem,
 }
 
@@ -20,7 +20,11 @@ impl StackItem for BeginEnvItem {
         true
     }
 
-    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+    fn check_item(
+        &mut self,
+        item: &mut dyn StackItem,
+        options: &ParseOptions,
+    ) -> Result<Check, TexError> {
         if item.is_kind("end") {
             if item.get_name() != self.get_name() {
                 return Err(TexError::new(
@@ -33,7 +37,11 @@ impl StackItem for BeginEnvItem {
             return Ok(Check::replace(vec![Pushed::New(mml_item(options, mml))]));
         }
         if item.is_kind("stop") {
-            return Err(TexError::new("EnvMissingEnd", "Missing \\end{%1}", &[&self.get_name()]));
+            return Err(TexError::new(
+                "EnvMissingEnd",
+                "Missing \\end{%1}",
+                &[&self.get_name()],
+            ));
         }
         base_check_item(self, item, options)
     }

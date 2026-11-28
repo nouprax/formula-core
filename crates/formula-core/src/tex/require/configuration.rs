@@ -11,18 +11,26 @@ use crate::tex::types::{Arg, DONE, HandlerType, PResult};
 
 /// The packages loaded so far (MathJax's `packageData.require.required`).
 #[derive(Debug, Default, Clone)]
-pub struct Required(pub Vec<String>);
+pub(crate) struct Required(pub Vec<String>);
 
 /// `RequireLoad`: loads `name` if it is allowed, and not loaded yet, for
 /// the rest of the formula and the formulas after it.
-pub fn require_load(parser: &mut TexParser<'_>, name: &str) -> Result<(), TexError> {
+pub(crate) fn require_load(parser: &mut TexParser<'_>, name: &str) -> Result<(), TexError> {
     let (allowed, prefix) = {
         let options = parser.options();
         let require = options.get("require").and_then(OptValue::as_map);
-        let prefix = require.and_then(|r| r.get("prefix")).and_then(OptValue::as_str).unwrap_or("tex").to_string();
+        let prefix = require
+            .and_then(|r| r.get("prefix"))
+            .and_then(OptValue::as_str)
+            .unwrap_or("tex")
+            .to_string();
         let extension = format!("[{prefix}]/{name}");
-        let allow = require.and_then(|r| r.get("allow")).and_then(OptValue::as_map);
-        let default = require.and_then(|r| r.get("defaultAllow")).is_none_or(OptValue::truthy);
+        let allow = require
+            .and_then(|r| r.get("allow"))
+            .and_then(OptValue::as_map);
+        let default = require
+            .and_then(|r| r.get("defaultAllow"))
+            .is_none_or(OptValue::truthy);
         let allowed = allow
             .and_then(|a| a.get(&extension).or_else(|| a.get(name)))
             .map_or(default, OptValue::truthy);
@@ -30,14 +38,28 @@ pub fn require_load(parser: &mut TexParser<'_>, name: &str) -> Result<(), TexErr
     };
     let extension = format!("[{prefix}]/{name}");
     if !allowed {
-        return Err(TexError::new("BadRequire", "Extension \"%1\" is not allowed to be loaded", &[&extension]));
+        return Err(TexError::new(
+            "BadRequire",
+            "Extension \"%1\" is not allowed to be loaded",
+            &[&extension],
+        ));
     }
     if crate::tex::configuration::configuration_handler::get(name).is_none() {
-        return Err(TexError::new("RequireFail", "Extension \"%1\" failed to load", &[name]));
+        return Err(TexError::new(
+            "RequireFail",
+            "Extension \"%1\" failed to load",
+            &[name],
+        ));
     }
-    let required = parser.configuration.package_data("require", Required::default, |r| r.0.iter().any(|p| p == name));
+    let required = parser
+        .configuration
+        .package_data("require", Required::default, |r| {
+            r.0.iter().any(|p| p == name)
+        });
     if !required {
-        parser.configuration.package_data("require", Required::default, |r| r.0.push(name.to_string()));
+        parser
+            .configuration
+            .package_data("require", Required::default, |r| r.0.push(name.to_string()));
         let user = OptionList::new();
         parser
             .configuration
@@ -50,8 +72,16 @@ pub fn require_load(parser: &mut TexParser<'_>, name: &str) -> Result<(), TexErr
 /// `Require`: `\require{package}`.
 fn require(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let required = parser.get_arg(name)?.to_string();
-    if required.is_empty() || !required.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        return Err(TexError::new("BadPackageName", "Argument for %1 is not a valid package name", &[name]));
+    if required.is_empty()
+        || !required
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(TexError::new(
+            "BadPackageName",
+            "Argument for %1 is not a valid package name",
+            &[name],
+        ));
     }
     require_load(parser, &required)?;
     let item = parser.item_factory_create("null");
@@ -59,14 +89,20 @@ fn require(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     DONE
 }
 
-static REQUIRE: std::sync::LazyLock<std::collections::HashMap<&'static str, crate::tex::token::Macro>> =
-    std::sync::LazyLock::new(|| crate::tex::token_map::macro_map(&[("require", require as _, &[])]));
+static REQUIRE: std::sync::LazyLock<
+    std::collections::HashMap<&'static str, crate::tex::token::Macro>,
+> = std::sync::LazyLock::new(|| {
+    crate::tex::token_map::macro_map(&[("require", require as _, &[])])
+});
 
 fn maps(registry: &mut MapHandler) {
-    registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new("require", Some(&*REQUIRE))));
+    registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new(
+        "require",
+        Some(&*REQUIRE),
+    )));
 }
 
-pub fn options() -> OptionList {
+pub(crate) fn options() -> OptionList {
     crate::options! {
         "require" => crate::options! {
             "allow" => crate::tex::options::expandable(crate::options! {
@@ -84,12 +120,16 @@ pub fn options() -> OptionList {
 }
 
 /// `config`: the packages the configuration has are loaded already.
-pub fn config(options: &ParseOptions) {
+pub(crate) fn config(options: &ParseOptions) {
     let packages: Vec<String> = options
         .options()
         .get("packages")
         .and_then(|p| match p {
-            OptValue::List(list) => Some(list.iter().filter_map(|v| v.as_str().map(String::from)).collect()),
+            OptValue::List(list) => Some(
+                list.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect(),
+            ),
             _ => None,
         })
         .unwrap_or_default();
@@ -97,7 +137,7 @@ pub fn config(options: &ParseOptions) {
 }
 
 /// `RequireConfiguration`.
-pub static CONFIGURATION: Configuration = Configuration {
+pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "require",
     handler: &[(HandlerType::Macro, &["require"])],
     options,

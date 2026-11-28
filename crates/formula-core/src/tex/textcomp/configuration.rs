@@ -12,9 +12,13 @@ use super::mappings;
 
 /// `Insert`: the character `c`, in the font given if one is; in text, the
 /// text's.
-pub fn insert(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+pub(crate) fn insert(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let c = args.first().and_then(Arg::as_str).unwrap_or("").to_string();
-    let font = args.get(1).and_then(Arg::as_str).filter(|f| !f.is_empty()).map(String::from);
+    let font = args
+        .get(1)
+        .and_then(Arg::as_str)
+        .filter(|f| !f.is_empty())
+        .map(String::from);
     if parser.text.is_some() {
         if font.is_none() {
             return crate::tex::textmacros::methods::insert(parser, name, args);
@@ -23,7 +27,10 @@ pub fn insert(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     }
     // `ParseUtil.internalText`.
     let variant = font.as_deref().and_then(crate::tex::node_factory::variant);
-    parser.push_node(Node::Text { text: Box::new(Text::plain(&c)), variant })?;
+    parser.push_node(Node::Text {
+        text: Box::new(Text::plain(&c)),
+        variant,
+    })?;
     DONE
 }
 
@@ -37,7 +44,7 @@ fn config(options: &ParseOptions) {
 }
 
 /// `text-textcomp`: the commands in text.
-pub static TEXT: Configuration = Configuration {
+pub(crate) static TEXT: Configuration = Configuration {
     name: "text-textcomp",
     parser: "text",
     handler: &[(HandlerType::Macro, &["textcomp-macros"])],
@@ -46,7 +53,7 @@ pub static TEXT: Configuration = Configuration {
 };
 
 /// `TextcompConfiguration`.
-pub static CONFIGURATION: Configuration = Configuration {
+pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "textcomp",
     handler: &[(HandlerType::Macro, &["textcomp-macros"])],
     maps,

@@ -11,12 +11,18 @@ fn text_base_maps(registry: &mut MapHandler) {
 }
 
 /// `TextBaseConfiguration`: the text parser's.
-pub static TEXT_BASE: Configuration = Configuration {
+pub(crate) static TEXT_BASE: Configuration = Configuration {
     name: "text-base",
     parser: "text",
     priority: Some(1),
-    handler: &[(HandlerType::Character, &["command", "text-special"]), (HandlerType::Macro, &["text-macros"])],
-    fallback: &[(HandlerType::Character, super::methods::character), (HandlerType::Macro, super::methods::macro_fallback)],
+    handler: &[
+        (HandlerType::Character, &["command", "text-special"]),
+        (HandlerType::Macro, &["text-macros"]),
+    ],
+    fallback: &[
+        (HandlerType::Character, super::methods::character),
+        (HandlerType::Macro, super::methods::macro_fallback),
+    ],
     maps: text_base_maps,
     ..Configuration::EMPTY
 };
@@ -39,7 +45,7 @@ fn config(options: &ParseOptions) {
 
 /// Adds the text package `name` (`text-textcomp`) to the text parser's
 /// (`textmacros.packages`), and configures it if textmacros is.
-pub fn add_text_package(options: &ParseOptions, name: &str) {
+pub(crate) fn add_text_package(options: &ParseOptions, name: &str) {
     {
         let mut all = options.options_mut();
         if let Some(OptValue::Map(t)) = all.get_mut("textmacros") {
@@ -63,7 +69,11 @@ fn build_text_handlers(options: &ParseOptions) {
         .and_then(OptValue::as_map)
         .and_then(|t| t.get("packages"))
         .and_then(|p| match p {
-            OptValue::List(list) => Some(list.iter().filter_map(|v| v.as_str().map(String::from)).collect()),
+            OptValue::List(list) => Some(
+                list.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect(),
+            ),
             _ => None,
         })
         .unwrap_or_else(|| vec!["text-base".to_string()]);
@@ -75,7 +85,7 @@ fn build_text_handlers(options: &ParseOptions) {
 }
 
 /// `TextMacrosConfiguration`.
-pub static CONFIGURATION: Configuration = Configuration {
+pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "textmacros",
     priority: Some(1),
     options,

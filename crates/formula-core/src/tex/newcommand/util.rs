@@ -8,13 +8,16 @@ use crate::tex::types::Arg;
 use crate::tex::unit_util;
 
 /// `NewcommandTables`.
-pub const NEW_DELIMITER: &str = "new-Delimiter";
-pub const NEW_COMMAND: &str = "new-Command";
-pub const NEW_ENVIRONMENT: &str = "new-Environment";
+pub(crate) const NEW_DELIMITER: &str = "new-Delimiter";
+pub(crate) const NEW_COMMAND: &str = "new-Command";
+pub(crate) const NEW_ENVIRONMENT: &str = "new-Environment";
 
 /// `GetCsNameArgument`: a control sequence's name, from an argument
 /// (`{\cs}`, `\cs`).
-pub fn get_cs_name_argument(parser: &mut TexParser<'_>, name: &str) -> Result<String, TexError> {
+pub(crate) fn get_cs_name_argument(
+    parser: &mut TexParser<'_>,
+    name: &str,
+) -> Result<String, TexError> {
     let mut cs = unit_util::trim_spaces(&parser.get_arg(name)?);
     if let Some(rest) = cs.strip_prefix('\\') {
         cs = rest.to_string();
@@ -39,11 +42,14 @@ pub fn get_cs_name_argument(parser: &mut TexParser<'_>, name: &str) -> Result<St
 }
 
 /// `checkProtectedMacros`.
-pub fn check_protected_macros(parser: &TexParser<'_>, cs: &str) -> Result<(), TexError> {
+pub(crate) fn check_protected_macros(parser: &TexParser<'_>, cs: &str) -> Result<(), TexError> {
     let protected = parser
         .options()
         .get("protectedMacros")
-        .and_then(|p| p.as_list().map(|l| l.iter().any(|m| m.as_str() == Some(cs))))
+        .and_then(|p| {
+            p.as_list()
+                .map(|l| l.iter().any(|m| m.as_str() == Some(cs)))
+        })
         .unwrap_or(false);
     if protected {
         return Err(TexError::new(
@@ -56,7 +62,12 @@ pub fn check_protected_macros(parser: &TexParser<'_>, cs: &str) -> Result<(), Te
 }
 
 /// `addMacro`: defines `\cs`, parsed by `func` with `attr`.
-pub fn add_macro(parser: &mut TexParser<'_>, cs: &str, func: MacroMethod, attr: Vec<Arg>) -> Result<(), TexError> {
+pub(crate) fn add_macro(
+    parser: &mut TexParser<'_>,
+    cs: &str,
+    func: MacroMethod,
+    attr: Vec<Arg>,
+) -> Result<(), TexError> {
     add_macro_token(parser, cs, func, attr, "")
 }
 
@@ -68,9 +79,13 @@ use crate::tex::token_map::{DelimiterMap, EnvMethod, EnvironmentMap};
 use crate::tex::types::HandlerType;
 
 /// `GetCSname`: the control sequence after `\def`, `\let`.
-pub fn get_cs_name(parser: &mut TexParser<'_>, cmd: &str) -> Result<String, TexError> {
+pub(crate) fn get_cs_name(parser: &mut TexParser<'_>, cmd: &str) -> Result<String, TexError> {
     if parser.get_next() != Some('\\') {
-        return Err(TexError::new("MissingCS", "%1 must be followed by a control sequence", &[cmd]));
+        return Err(TexError::new(
+            "MissingCS",
+            "%1 must be followed by a control sequence",
+            &[cmd],
+        ));
     }
     let cs = unit_util::trim_spaces(&parser.get_arg(cmd)?);
     let cs = cs.get(1..).unwrap_or("").to_string();
@@ -79,7 +94,10 @@ pub fn get_cs_name(parser: &mut TexParser<'_>, cmd: &str) -> Result<String, TexE
 }
 
 /// `GetArgCount`: `[n]`, a number of parameters.
-pub fn get_arg_count(parser: &mut TexParser<'_>, name: &str) -> Result<Option<String>, TexError> {
+pub(crate) fn get_arg_count(
+    parser: &mut TexParser<'_>,
+    name: &str,
+) -> Result<Option<String>, TexError> {
     let Some(n) = parser.get_brackets(name, false)? else {
         return Ok(None);
     };
@@ -100,13 +118,17 @@ pub fn get_arg_count(parser: &mut TexParser<'_>, name: &str) -> Result<Option<St
 /// What `\def`'s parameter text is: a number of undelimited parameters, or
 /// the number and the text before and after each (`None` where there is
 /// none).
-pub enum Template {
+pub(crate) enum Template {
     Count(usize),
     Params(usize, Vec<Option<String>>),
 }
 
 /// `GetTemplate`.
-pub fn get_template(parser: &mut TexParser<'_>, cmd: &str, cs: &str) -> Result<Template, TexError> {
+pub(crate) fn get_template(
+    parser: &mut TexParser<'_>,
+    cmd: &str,
+    cs: &str,
+) -> Result<Template, TexError> {
     parser.get_next();
     let mut params: Vec<Option<String>> = Vec::new();
     let mut n = 0usize;
@@ -128,7 +150,11 @@ pub fn get_template(parser: &mut TexParser<'_>, cmd: &str, cs: &str) -> Result<T
                 parser.i += 1;
                 let d = parser.peek_char();
                 let Some(d) = d.filter(|d| ('1'..='9').contains(d)) else {
-                    return Err(TexError::new("CantUseHash2", "Illegal use of # in template for %1", &[cs]));
+                    return Err(TexError::new(
+                        "CantUseHash2",
+                        "Illegal use of # in template for %1",
+                        &[cs],
+                    ));
                 };
                 n += 1;
                 if d as usize - '0' as usize != n {
@@ -144,7 +170,9 @@ pub fn get_template(parser: &mut TexParser<'_>, cmd: &str, cs: &str) -> Result<T
                 if i != parser.i {
                     let text = parser.string()[i..parser.i].to_string();
                     set(&mut params, n, text.clone());
-                    let before_empty = params[..n].iter().all(|p| p.as_deref().is_none_or(str::is_empty));
+                    let before_empty = params[..n]
+                        .iter()
+                        .all(|p| p.as_deref().is_none_or(str::is_empty));
                     if text.trim_start_matches(' ').is_empty() && before_empty {
                         return Ok(Template::Count(n));
                     }
@@ -168,7 +196,11 @@ pub fn get_template(parser: &mut TexParser<'_>, cmd: &str, cs: &str) -> Result<T
 
 /// `GetParameter`: a parameter delimited by `param` (undelimited if
 /// `None`).
-pub fn get_parameter(parser: &mut TexParser<'_>, name: &str, param: Option<&str>) -> Result<Source, TexError> {
+pub(crate) fn get_parameter(
+    parser: &mut TexParser<'_>,
+    name: &str,
+    param: Option<&str>,
+) -> Result<Source, TexError> {
     let Some(param) = param else {
         return parser.get_arg(name);
     };
@@ -189,11 +221,14 @@ pub fn get_parameter(parser: &mut TexParser<'_>, name: &str, param: Option<&str>
             return Ok(parser.string().slice(i..i + j));
         } else if c == '\\' {
             parser.i += 1;
-            j += 1;
             has_braces = false;
             let rest = &parser.string()[parser.i..];
             let letters = rest.bytes().take_while(u8::is_ascii_alphabetic).count();
-            let len = if letters > 0 { letters } else { rest.chars().next().map_or(0, char::len_utf8) };
+            let len = if letters > 0 {
+                letters
+            } else {
+                rest.chars().next().map_or(0, char::len_utf8)
+            };
             parser.i += len;
             j = parser.i - i;
         } else {
@@ -202,18 +237,26 @@ pub fn get_parameter(parser: &mut TexParser<'_>, name: &str, param: Option<&str>
             has_braces = false;
         }
     }
-    Err(TexError::new("RunawayArgument", "Runaway argument for %1?", &[name]))
+    Err(TexError::new(
+        "RunawayArgument",
+        "Runaway argument for %1?",
+        &[name],
+    ))
 }
 
 /// `MatchParam`: whether `param` is next (and is not the start of a
 /// longer control word), going past it if it is.
-pub fn match_param(parser: &mut TexParser<'_>, param: &str) -> bool {
+pub(crate) fn match_param(parser: &mut TexParser<'_>, param: &str) -> bool {
     let s = &parser.string()[parser.i..];
     if !s.starts_with(param) {
         return false;
     }
     let ends_in_word = {
-        let letters = param.bytes().rev().take_while(u8::is_ascii_alphabetic).count();
+        let letters = param
+            .bytes()
+            .rev()
+            .take_while(u8::is_ascii_alphabetic)
+            .count();
         letters > 0 && param[..param.len() - letters].ends_with('\\')
     };
     if ends_in_word && s[param.len()..].starts_with(|c: char| c.is_ascii_alphabetic()) {
@@ -224,20 +267,23 @@ pub fn match_param(parser: &mut TexParser<'_>, param: &str) -> bool {
 }
 
 /// newcommand's map `name`, of type `T`.
-fn with_map<T: 'static, R>(parser: &TexParser<'_>, name: &str, f: impl FnOnce(&T) -> R) -> Result<R, TexError> {
+fn with_map<T: 'static, R>(
+    parser: &TexParser<'_>,
+    name: &str,
+    f: impl FnOnce(&T) -> R,
+) -> Result<R, TexError> {
     let handlers = parser.configuration.handlers();
-    let map = handlers
-        .retrieve(name)
-        .ok_or_else(|| TexError::new("NoNewcommand", "The newcommand package is not loaded", &[]))?;
-    let map = map
-        .as_any()
-        .downcast_ref::<T>()
-        .ok_or_else(|| TexError::new("NoNewcommand", "The newcommand package is not loaded", &[]))?;
+    let map = handlers.retrieve(name).ok_or_else(|| {
+        TexError::new("NoNewcommand", "The newcommand package is not loaded", &[])
+    })?;
+    let map = map.as_any().downcast_ref::<T>().ok_or_else(|| {
+        TexError::new("NoNewcommand", "The newcommand package is not loaded", &[])
+    })?;
     Ok(f(map))
 }
 
 /// `addDelimiter`: `\cs` is the delimiter `char`.
-pub fn add_delimiter(
+pub(crate) fn add_delimiter(
     parser: &mut TexParser<'_>,
     cs: &str,
     char: Option<Cow<'static, str>>,
@@ -247,14 +293,15 @@ pub fn add_delimiter(
     check_protected_macros(parser, name)?;
     with_map::<CommandMap, _>(parser, NEW_COMMAND, |m| m.0.map.remove(name))?;
     with_map::<DelimiterMap, _>(parser, NEW_DELIMITER, |m| {
-        m.0.map.add(cs.to_string(), Token::new(cs.to_string(), char, attributes))
+        m.0.map
+            .add(cs.to_string(), Token::new(cs.to_string(), char, attributes))
     })?;
     parser.stack.env().borrow_mut().remove("isGlobal");
     Ok(())
 }
 
 /// `addMacro` with the token the macro gives its method.
-pub fn add_macro_token(
+pub(crate) fn add_macro_token(
     parser: &mut TexParser<'_>,
     cs: &str,
     func: MacroMethod,
@@ -265,16 +312,23 @@ pub fn add_macro_token(
     undefine_delimiter(parser, &format!("\\{cs}"))?;
     let token = if token.is_empty() { cs } else { token };
     with_map::<CommandMap, _>(parser, NEW_COMMAND, |m| {
-        m.0.map.add(cs.to_string(), Macro::new(token.to_string(), func, attr))
+        m.0.map
+            .add(cs.to_string(), Macro::new(token.to_string(), func, attr))
     })?;
     parser.stack.env().borrow_mut().remove("isGlobal");
     Ok(())
 }
 
 /// `addEnvironment`.
-pub fn add_environment(parser: &mut TexParser<'_>, env: &str, func: EnvMethod, attr: Vec<Arg>) -> Result<(), TexError> {
+pub(crate) fn add_environment(
+    parser: &mut TexParser<'_>,
+    env: &str,
+    func: EnvMethod,
+    attr: Vec<Arg>,
+) -> Result<(), TexError> {
     with_map::<EnvironmentMap, _>(parser, NEW_ENVIRONMENT, |m| {
-        m.map.add(env.to_string(), Macro::new(env.to_string(), func, attr))
+        m.map
+            .add(env.to_string(), Macro::new(env.to_string(), func, attr))
     })?;
     parser.stack.env().borrow_mut().remove("isGlobal");
     Ok(())
@@ -286,7 +340,7 @@ fn undefined(_parser: &mut TexParser<'_>, _name: &str, _: &[Arg]) -> crate::tex:
 }
 
 /// `undefineMacro`.
-pub fn undefine_macro(parser: &mut TexParser<'_>, cs: &str) -> Result<(), TexError> {
+pub(crate) fn undefine_macro(parser: &mut TexParser<'_>, cs: &str) -> Result<(), TexError> {
     with_map::<CommandMap, _>(parser, NEW_COMMAND, |m| m.0.map.remove(cs))?;
     let defined = parser
         .configuration
@@ -295,7 +349,10 @@ pub fn undefine_macro(parser: &mut TexParser<'_>, cs: &str) -> Result<(), TexErr
         .is_some_and(|h| h.applicable(cs).is_some());
     if defined {
         with_map::<CommandMap, _>(parser, NEW_COMMAND, |m| {
-            m.0.map.add(cs.to_string(), Macro::new(cs.to_string(), undefined, Vec::new()))
+            m.0.map.add(
+                cs.to_string(),
+                Macro::new(cs.to_string(), undefined, Vec::new()),
+            )
         })?;
         undefine_delimiter(parser, &format!("\\{cs}"))?;
     }
@@ -304,7 +361,7 @@ pub fn undefine_macro(parser: &mut TexParser<'_>, cs: &str) -> Result<(), TexErr
 }
 
 /// `undefineDelimiter`.
-pub fn undefine_delimiter(parser: &mut TexParser<'_>, cs: &str) -> Result<(), TexError> {
+pub(crate) fn undefine_delimiter(parser: &mut TexParser<'_>, cs: &str) -> Result<(), TexError> {
     with_map::<DelimiterMap, _>(parser, NEW_DELIMITER, |m| m.0.map.remove(cs))?;
     let defined = parser
         .configuration
@@ -313,7 +370,8 @@ pub fn undefine_delimiter(parser: &mut TexParser<'_>, cs: &str) -> Result<(), Te
         .is_some_and(|h| h.applicable(cs).is_some());
     if defined {
         with_map::<DelimiterMap, _>(parser, NEW_DELIMITER, |m| {
-            m.0.map.add(cs.to_string(), Token::new(cs.to_string(), None, Some(&[])))
+            m.0.map
+                .add(cs.to_string(), Token::new(cs.to_string(), None, Some(&[])))
         })?;
     }
     parser.stack.env().borrow_mut().remove("isGlobal");
@@ -323,12 +381,18 @@ pub fn undefine_delimiter(parser: &mut TexParser<'_>, cs: &str) -> Result<(), Te
 /// The character map `name`'s method for a token `\let` copied
 /// (`(p) => map.parser(p, macro)`): `args` are the map's name and the
 /// token's name.
-pub fn let_character(parser: &mut TexParser<'_>, _name: &str, args: &[Arg]) -> crate::tex::types::PResult {
+pub(crate) fn let_character(
+    parser: &mut TexParser<'_>,
+    _name: &str,
+    args: &[Arg],
+) -> crate::tex::types::PResult {
     let map = args.first().and_then(Arg::as_str).unwrap_or("");
     let token = args.get(1).and_then(Arg::as_str).unwrap_or("");
     let map = parser.configuration.configuration().registry.get_map(map);
     match map {
-        Some(map) => Ok(map.parse(parser, token)?.unwrap_or(crate::tex::types::ParseResult::Done(false))),
+        Some(map) => Ok(map
+            .parse(parser, token)?
+            .unwrap_or(crate::tex::types::ParseResult::Done(false))),
         None => Ok(crate::tex::types::ParseResult::Done(false)),
     }
 }

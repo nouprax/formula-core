@@ -16,7 +16,7 @@ use super::mappings;
 
 /// `BboxMethods.BBox`: `\bbox[options]{math}`: a padding, a background
 /// color and a CSS style, of which the border is drawn.
-pub fn b_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn b_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let options = parser.get_brackets_or(name, "")?;
     let body = math_field(parser, name)?;
     let node = crate::tex::enclose_util::bbox(&options, 0, body)?;
@@ -29,7 +29,7 @@ fn maps(registry: &mut MapHandler) {
 }
 
 /// The `bbox` package's configuration.
-pub static CONFIGURATION: Configuration = Configuration {
+pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "bbox",
     handler: &[(HandlerType::Macro, &["bbox"])],
     maps,

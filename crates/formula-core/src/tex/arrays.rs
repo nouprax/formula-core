@@ -7,18 +7,18 @@ use crate::ast::{Array, ColumnAlign, Interline, LineStyle, Node, Position, Style
 use crate::display::Color;
 
 /// LaTeX's array strut: 70% and 30% of the 12pt `\baselineskip`.
-pub const ARRAY_STRUT: (f32, f32) = (0.84, 0.36);
+pub(crate) const ARRAY_STRUT: (f32, f32) = (0.84, 0.36);
 /// amsmath's subarray strut: 70% and 30% of the script `\baselineskip`.
-pub const SUBARRAY_STRUT: (f32, f32) = (0.49, 0.21);
+pub(crate) const SUBARRAY_STRUT: (f32, f32) = (0.49, 0.21);
 /// amsmath's `\minalignsep`: 10pt between the column pairs of an
 /// alignment.
-pub const MIN_ALIGN_SEP: f32 = 1.0;
+pub(crate) const MIN_ALIGN_SEP: f32 = 1.0;
 /// `\jot`: 3pt.
-pub const JOT: f32 = 0.3;
+pub(crate) const JOT: f32 = 0.3;
 
 /// The rows of an alignment, as its item collects them.
 #[derive(Debug, Default, Clone)]
-pub struct Rows {
+pub(crate) struct Rows {
     pub cells: Vec<Vec<Node>>,
     /// Space after each row, from `\\[<dimen>]`.
     pub extra_gaps: Vec<f32>,
@@ -34,7 +34,7 @@ pub struct Rows {
 
 /// A grid of `rows` as a LaTeX array sets it: centered text-style cells
 /// with struts, touching rows, no space between columns.
-pub fn grid(rows: &mut Rows) -> Array {
+pub(crate) fn grid(rows: &mut Rows) -> Array {
     let n = rows.cells.len();
     rows.extra_gaps.resize(n, 0.0);
     rows.absolute_gaps.resize(n, false);
@@ -64,7 +64,7 @@ pub fn grid(rows: &mut Rows) -> Array {
 /// columns aligned right and left, `pair_gap` apart, in display style,
 /// with `\strut@` and `\openup\jot` (`jot`). Each left-aligned cell starts
 /// with an empty Ord (`{}#`), so `&=` keeps the space before the relation.
-pub fn aligned(base: Array, pair_gap: f32, jot: f32) -> Array {
+pub(crate) fn aligned(base: Array, pair_gap: f32, jot: f32) -> Array {
     let columns = base.rows.iter().map(Vec::len).max().unwrap_or(0);
     let rows = base
         .rows
@@ -85,7 +85,13 @@ pub fn aligned(base: Array, pair_gap: f32, jot: f32) -> Array {
     Array {
         rows,
         columns: (0..columns)
-            .map(|j| if j % 2 == 0 { ColumnAlign::Right } else { ColumnAlign::Left })
+            .map(|j| {
+                if j % 2 == 0 {
+                    ColumnAlign::Right
+                } else {
+                    ColumnAlign::Left
+                }
+            })
             .collect(),
         column_gaps: (0..columns.saturating_sub(1).max(1))
             .map(|j| if j % 2 == 0 { 0.0 } else { pair_gap })
@@ -98,7 +104,7 @@ pub fn aligned(base: Array, pair_gap: f32, jot: f32) -> Array {
 
 /// `gathered` (and `gather`, `multline`): centered rows in display style,
 /// with `\strut@` and `\openup\jot` (`jot`).
-pub fn gathered(base: Array, jot: f32) -> Array {
+pub(crate) fn gathered(base: Array, jot: f32) -> Array {
     Array {
         columns: Vec::new(),
         column_gaps: vec![0.0],
@@ -109,7 +115,7 @@ pub fn gathered(base: Array, jot: f32) -> Array {
 }
 
 /// `open node close`, if there are delimiters.
-pub fn delimited(open: Option<char>, node: Node, close: Option<char>) -> Node {
+pub(crate) fn delimited(open: Option<char>, node: Node, close: Option<char>) -> Node {
     if open.is_some() || close.is_some() {
         Node::Delimited {
             open,
@@ -127,7 +133,7 @@ fn thin() -> Node {
 }
 
 /// Plain TeX's alignment macros (the TeXbook, appendix B), by name.
-pub fn plain(name: &str, mut rows: Rows) -> Node {
+pub(crate) fn plain(name: &str, mut rows: Rows) -> Node {
     match name {
         "matrix" | "pmatrix" => {
             // \null\,\vcenter{\normalbaselines \ialign{\hfil$#$\hfil&&
@@ -141,7 +147,12 @@ pub fn plain(name: &str, mut rows: Rows) -> Node {
                 mathstrut: true,
                 ..grid(&mut rows)
             };
-            let matrix = Node::Row(vec![Node::Row(Vec::new()), thin(), Node::Array(Box::new(array)), thin()]);
+            let matrix = Node::Row(vec![
+                Node::Row(Vec::new()),
+                thin(),
+                Node::Array(Box::new(array)),
+                thin(),
+            ]);
             if name == "pmatrix" {
                 delimited(Some('('), matrix, Some(')'))
             } else {
@@ -167,7 +178,12 @@ pub fn plain(name: &str, mut rows: Rows) -> Node {
                 strut: (0.85, 0.35),
                 ..aligned(grid(&mut rows), 0.0, JOT)
             };
-            Node::Row(vec![Node::Row(Vec::new()), thin(), Node::Array(Box::new(array)), thin()])
+            Node::Row(vec![
+                Node::Row(Vec::new()),
+                thin(),
+                Node::Array(Box::new(array)),
+                thin(),
+            ])
         }
         _ => Node::Array(Box::new(Array {
             strut: (0.0, 0.0),
@@ -180,7 +196,7 @@ pub fn plain(name: &str, mut rows: Rows) -> Node {
 /// \hfil${#}$\hfil` & `\hskip2\arraycolsep$\displaystyle{#}$\hfil`, the
 /// middle column in text style, at \normalbaselines with \jot more after
 /// each `\\`.
-pub fn eqnarray(base: Array, jot: f32) -> Array {
+pub(crate) fn eqnarray(base: Array, jot: f32) -> Array {
     let n = base.rows.len();
     let rows = base
         .rows
@@ -219,7 +235,7 @@ pub fn eqnarray(base: Array, jot: f32) -> Array {
 /// amsmath's smallmatrix: `\null\,\vcenter{\baselineskip6\ex@
 /// \lineskip1.5\ex@ \lineskiplimit\lineskip ...}\,`, script-style cells a
 /// \thickspace apart; \ex@ is 1pt at 10pt.
-pub fn small_matrix(base: Array) -> Node {
+pub(crate) fn small_matrix(base: Array) -> Node {
     let array = Array {
         column_gaps: vec![5.0 / 18.0],
         style: Style::Script,

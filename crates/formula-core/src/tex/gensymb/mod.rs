@@ -1,4 +1,4 @@
 //! MathJax's `gensymb` package.
 
-pub mod configuration;
-pub mod mappings;
+pub(crate) mod configuration;
+pub(crate) mod mappings;

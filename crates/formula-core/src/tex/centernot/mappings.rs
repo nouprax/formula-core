@@ -14,14 +14,25 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `centernot`.
-pub static CENTERNOT: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
+pub(crate) static CENTERNOT: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
     macro_map(&[
-        ("centerOver", crate::tex::centernot::configuration::center_over as _, &[]),
-        ("centernot", crate::tex::base::methods::r#macro as _, &[Arg::Str(Cow::Borrowed("\\centerOver{#1}{{⧸}}")), Arg::Num(1.0)]),
+        (
+            "centerOver",
+            crate::tex::centernot::configuration::center_over as _,
+            &[],
+        ),
+        (
+            "centernot",
+            crate::tex::base::methods::r#macro as _,
+            &[
+                Arg::Str(Cow::Borrowed("\\centerOver{#1}{{⧸}}")),
+                Arg::Num(1.0),
+            ],
+        ),
     ])
 });
 
 /// Registers the package's maps.
-pub fn register(r: &mut MapHandler) {
+pub(crate) fn register(r: &mut MapHandler) {
     r.register(Rc::new(CommandMap::new("centernot", Some(&*CENTERNOT))));
 }

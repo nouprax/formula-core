@@ -48,7 +48,11 @@ fn xp_size(parser: &mut TexParser<'_>) -> Option<&'static str> {
     for name in ["big", "Big", "bigg", "Bigg"] {
         parser.get_next();
         let rest = &parser.string()[parser.i..];
-        let word = rest.strip_prefix('\\').map(|r| &r[..r.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(r.len())]);
+        let word = rest.strip_prefix('\\').map(|r| {
+            &r[..r
+                .find(|c: char| !c.is_ascii_alphabetic())
+                .unwrap_or(r.len())]
+        });
         if word == Some(name) {
             parser.i += 1 + name.len();
             size = Some(name);
@@ -80,7 +84,11 @@ fn xp_brackets(parser: &mut TexParser<'_>, name: &str) -> Result<Option<String>,
 /// xparse's `d<open><close>`: what is between `open` and the `close` that
 /// matches it (outside groups; nested pairs when they differ), if `open`
 /// is next.
-fn xp_delimited(parser: &mut TexParser<'_>, open: char, close: char) -> Result<Option<String>, TexError> {
+fn xp_delimited(
+    parser: &mut TexParser<'_>,
+    open: char,
+    close: char,
+) -> Result<Option<String>, TexError> {
     let before = parser.i;
     if parser.get_next() != Some(open) {
         parser.i = before;
@@ -106,7 +114,11 @@ fn xp_delimited(parser: &mut TexParser<'_>, open: char, close: char) -> Result<O
             _ => {}
         }
     }
-    Err(TexError::new("MissingCloseDelim", "Missing %1", &[&close.to_string()]))
+    Err(TexError::new(
+        "MissingCloseDelim",
+        "Missing %1",
+        &[&close.to_string()],
+    ))
 }
 
 /// physics.sty's `\qqtext`: `text` with a `\quad` after it, and before it
@@ -133,9 +145,18 @@ fn braces(star: bool, size: Option<&str>, open: &str, close: &str, body: &str) -
 /// physics.sty's `\fbraces`: `function`, then `body` between `open` and
 /// `close` as its argument (`\argopen` ... `\argclose`: a closing atom, so
 /// no space between the function and it).
-fn fbraces(star: bool, size: Option<&str>, open: &str, close: &str, function: &str, body: &str) -> String {
+fn fbraces(
+    star: bool,
+    size: Option<&str>,
+    open: &str,
+    close: &str,
+    function: &str,
+    body: &str,
+) -> String {
     let argument = if star {
-        format!(r"\mathopen{{}}\mathclose{{\left{open}\smash{{{body}}}\right{close}}}\vphantom{{{body}}}")
+        format!(
+            r"\mathopen{{}}\mathclose{{\left{open}\smash{{{body}}}\right{close}}}\vphantom{{{body}}}"
+        )
     } else if let Some(size) = size {
         // \argopen*\bigl( {body} \argclose*\bigr): the \bigr after the
         // group \argclose* ends.
@@ -152,7 +173,12 @@ fn argument(text: &str) -> String {
 }
 
 /// The others of `[...]`, `(...)`, `|...|` after the first, as they are.
-fn rest_args(out: &mut String, bracket: Option<String>, paren: Option<String>, bar: Option<String>) {
+fn rest_args(
+    out: &mut String,
+    bracket: Option<String>,
+    paren: Option<String>,
+    bar: Option<String>,
+) {
     if let Some(b) = bracket {
         out.push_str(&format!("[{b}]"));
     }
@@ -203,8 +229,16 @@ fn evaluated_source(parser: &mut TexParser<'_>, name: &str) -> Result<String, Te
     let bracket = xp_delimited(parser, '[', '|')?;
     let paren = xp_delimited(parser, '(', '|')?;
     let fenced = |open: &str, body: &str| {
-        let phantom = if star { format!(r"\vphantom{{{body}}}") } else { String::new() };
-        let body = if star { format!(r"\smash{{{body}}}") } else { body.to_string() };
+        let phantom = if star {
+            format!(r"\vphantom{{{body}}}")
+        } else {
+            String::new()
+        };
+        let body = if star {
+            format!(r"\smash{{{body}}}")
+        } else {
+            body.to_string()
+        };
         format!(r"{phantom}\left{open}{body}\vphantom{{\int}}\right\rvert ")
     };
     Ok(match (group, bracket, paren) {
@@ -226,13 +260,19 @@ fn evaluated_source(parser: &mut TexParser<'_>, name: &str) -> Result<String, Te
             out
         }
         (None, None, Some(p)) => fenced("(", &p),
-        (None, None, None) => r"\mathopen{}\mathclose{\left.\vphantom{\int}\right\rvert}".to_string(),
+        (None, None, None) => {
+            r"\mathopen{}\mathclose{\left.\vphantom{\int}\right\rvert}".to_string()
+        }
     })
 }
 
 /// physics.sty's `\gradient` and `\laplacian` (`g o d()`): `op`, then its
 /// argument.
-fn operator_application_source(parser: &mut TexParser<'_>, name: &str, op: &str) -> Result<String, TexError> {
+fn operator_application_source(
+    parser: &mut TexParser<'_>,
+    name: &str,
+    op: &str,
+) -> Result<String, TexError> {
     let group = xp_group(parser, name)?;
     let bracket = xp_brackets(parser, name)?;
     let paren = xp_delimited(parser, '(', ')')?;
@@ -254,7 +294,11 @@ fn operator_application_source(parser: &mut TexParser<'_>, name: &str, op: &str)
 
 /// physics.sty's `\divergence` and `\curl` (`g o d()`): `op`, then its
 /// argument as a `\quantity`.
-fn vector_operator_source(parser: &mut TexParser<'_>, name: &str, op: &str) -> Result<String, TexError> {
+fn vector_operator_source(
+    parser: &mut TexParser<'_>,
+    name: &str,
+    op: &str,
+) -> Result<String, TexError> {
     let group = xp_group(parser, name)?;
     let bracket = xp_brackets(parser, name)?;
     let paren = xp_delimited(parser, '(', ')')?;
@@ -277,7 +321,11 @@ fn vector_operator_source(parser: &mut TexParser<'_>, name: &str, op: &str) -> R
 /// physics.sty's `\trigbraces` (`o d()`): `op`, with `[power]` a power of
 /// it before `(argument)`, the argument in parentheses sized to it;
 /// without one, `[...]` stays as it is.
-fn trig_braces_source(parser: &mut TexParser<'_>, name: &str, op: &str) -> Result<String, TexError> {
+fn trig_braces_source(
+    parser: &mut TexParser<'_>,
+    name: &str,
+    op: &str,
+) -> Result<String, TexError> {
     let power = xp_brackets(parser, name)?;
     let paren = xp_delimited(parser, '(', ')')?;
     Ok(match (power, paren) {
@@ -315,8 +363,9 @@ fn op_braces_source(parser: &mut TexParser<'_>, name: &str, op: &str) -> Result<
 
 /// The operators physics.sty gives automatic parentheses (`\trigbraces`).
 const TRIG: [&str; 26] = [
-    "sin", "cos", "tan", "csc", "sec", "cot", "arcsin", "arccos", "arctan", "arccsc", "arcsec", "arccot", "asin", "acos",
-    "atan", "acsc", "asec", "acot", "sinh", "cosh", "tanh", "csch", "sech", "coth", "log", "ln",
+    "sin", "cos", "tan", "csc", "sec", "cot", "arcsin", "arccos", "arctan", "arccsc", "arcsec",
+    "arccot", "asin", "acos", "atan", "acsc", "asec", "acot", "sinh", "cosh", "tanh", "csch",
+    "sech", "coth", "log", "ln",
 ];
 
 /// The operators physics.sty renames before redefining them (`\let\sine
@@ -386,7 +435,7 @@ fn quick_quad_word(name: &str) -> Option<&'static str> {
 /// physics.sty's commands of its sections 2.1 to 2.4 (automatic bracing,
 /// vector notation, operators, quick quad text), by name: what each
 /// expands to in place.
-pub fn physics_tex(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn physics_tex(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let cs = &name[1..];
     let source = match cs {
         "quantity" | "qty" => quantity_source(parser, name)?,
@@ -409,7 +458,11 @@ pub fn physics_tex(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult
         }
         "evaluated" | "eval" => evaluated_source(parser, name)?,
         "commutator" | "comm" | "anticommutator" | "acomm" | "poissonbracket" | "pb" => {
-            let (open, close) = if cs.starts_with("comm") { (r"\lbrack", r"\rbrack") } else { (r"\lbrace", r"\rbrace") };
+            let (open, close) = if cs.starts_with("comm") {
+                (r"\lbrack", r"\rbrack")
+            } else {
+                (r"\lbrace", r"\rbrace")
+            };
             let (star, size) = xp_braces_options(parser);
             let a = parser.get_arg(name)?.to_string();
             let b = parser.get_arg(name)?.to_string();
@@ -428,9 +481,12 @@ pub fn physics_tex(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult
             }
         }
         // physics.sty's `bolddel`, or `arrowdel`.
-        "vnabla" | "gradientnabla" => {
-            if flag(parser, "arrowdel") { r"\vec{\boldsymbol\nabla}" } else { r"\boldsymbol\nabla" }.to_string()
+        "vnabla" | "gradientnabla" => if flag(parser, "arrowdel") {
+            r"\vec{\boldsymbol\nabla}"
+        } else {
+            r"\boldsymbol\nabla"
         }
+        .to_string(),
         "dotproduct" | "vdot" => r"\boldsymbol\cdot".to_string(),
         "crossproduct" | "cross" | "cp" => r"\boldsymbol\times".to_string(),
         // MathJax's `divsymbol` is physics2's name for `\divisionsymbol`.
@@ -438,15 +494,27 @@ pub fn physics_tex(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult
         "real" => "ℜ".to_string(),
         "imaginary" => "ℑ".to_string(),
         "gradient" | "grad" | "laplacian" => {
-            let op = if cs == "laplacian" { r"\nabla^2" } else { r"\vnabla" };
+            let op = if cs == "laplacian" {
+                r"\nabla^2"
+            } else {
+                r"\vnabla"
+            };
             operator_application_source(parser, name, op)?
         }
         "divergence" | "div" | "curl" => {
-            let op = if cs == "curl" { r"\vnabla \cross" } else { r"\vnabla \vdot" };
+            let op = if cs == "curl" {
+                r"\vnabla \cross"
+            } else {
+                r"\vnabla \vdot"
+            };
             vector_operator_source(parser, name, op)?
         }
-        _ if TRIG.contains(&cs) => trig_braces_source(parser, name, &format!(r"\operatorname{{{cs}}}"))?,
-        "exp" | "det" | "Pr" | "tr" | "Tr" | "Res" => op_braces_source(parser, name, &format!(r"\operatorname{{{cs}}}"))?,
+        _ if TRIG.contains(&cs) => {
+            trig_braces_source(parser, name, &format!(r"\operatorname{{{cs}}}"))?
+        }
+        "exp" | "det" | "Pr" | "tr" | "Tr" | "Res" => {
+            op_braces_source(parser, name, &format!(r"\operatorname{{{cs}}}"))?
+        }
         "trace" | "Trace" | "rank" | "erf" | "Residue" => {
             let text = match cs {
                 "trace" => "tr",
@@ -457,7 +525,11 @@ pub fn physics_tex(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult
             format!(r"\operatorname{{{text}}}")
         }
         "principalvalue" | "pv" | "PV" => {
-            let symbol = if cs == "PV" { r"\mathrm{P.V.}" } else { r"\mathcal{P}" };
+            let symbol = if cs == "PV" {
+                r"\mathrm{P.V.}"
+            } else {
+                r"\mathcal{P}"
+            };
             match xp_group(parser, name)? {
                 Some(arg) => format!(r"{symbol}\mathord{{{arg}}}"),
                 None => symbol.to_string(),
@@ -470,7 +542,10 @@ pub fn physics_tex(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult
                 None => op,
             }
         }
-        _ if renamed_operator(cs).is_some() => format!(r"\operatorname{{{}}}", renamed_operator(cs).expect("renamed")),
+        _ if renamed_operator(cs).is_some() => format!(
+            r"\operatorname{{{}}}",
+            renamed_operator(cs).expect("renamed")
+        ),
         "qqtext" | "qq" => {
             let star = xp_star(parser);
             let text = parser.get_arg(name)?.to_string();
@@ -488,28 +563,136 @@ pub fn physics_tex(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult
 
 /// The commands [`physics_tex`] defines.
 const TEX_NAMES: &[&str] = &[
-    "quantity", "qty", "pqty", "bqty", "vqty", "Bqty", "absolutevalue", "abs", "norm", "order", "evaluated", "eval", "commutator",
-    "comm", "anticommutator", "acomm", "poissonbracket", "pb", "vectorbold", "vb", "vectorarrow", "va", "vectorunit", "vu",
-    "vnabla", "gradientnabla", "dotproduct", "vdot", "crossproduct", "cross", "cp", "divisionsymbol", "divsymbol", "real",
-    "imaginary", "gradient", "grad", "laplacian", "divergence", "div", "curl", "exp", "det", "Pr", "tr", "Tr", "Res", "trace",
-    "Trace", "rank", "erf", "Residue", "principalvalue", "pv", "PV", "Re", "Im", "qqtext", "qq", "qcomma", "qc", "sine",
-    "hypsine", "arcsine", "asine", "cosine", "hypcosine", "arccosine", "acosine", "tangent", "hyptangent", "arctangent",
-    "atangent", "cosecant", "hypcosecant", "arccosecant", "acosecant", "secant", "hypsecant", "arcsecant", "asecant",
-    "cotangent", "hypcotangent", "arccotangent", "acotangent", "exponential", "logarithm", "naturallogarithm", "determinant",
-    "Probability", "qif", "qthen", "qelse", "qotherwise", "qunless", "qgiven", "qusing", "qassume", "qsince", "qlet", "qfor",
-    "qall", "qeven", "qodd", "qinteger", "qand", "qor", "qas", "qin", "qcc",
+    "quantity",
+    "qty",
+    "pqty",
+    "bqty",
+    "vqty",
+    "Bqty",
+    "absolutevalue",
+    "abs",
+    "norm",
+    "order",
+    "evaluated",
+    "eval",
+    "commutator",
+    "comm",
+    "anticommutator",
+    "acomm",
+    "poissonbracket",
+    "pb",
+    "vectorbold",
+    "vb",
+    "vectorarrow",
+    "va",
+    "vectorunit",
+    "vu",
+    "vnabla",
+    "gradientnabla",
+    "dotproduct",
+    "vdot",
+    "crossproduct",
+    "cross",
+    "cp",
+    "divisionsymbol",
+    "divsymbol",
+    "real",
+    "imaginary",
+    "gradient",
+    "grad",
+    "laplacian",
+    "divergence",
+    "div",
+    "curl",
+    "exp",
+    "det",
+    "Pr",
+    "tr",
+    "Tr",
+    "Res",
+    "trace",
+    "Trace",
+    "rank",
+    "erf",
+    "Residue",
+    "principalvalue",
+    "pv",
+    "PV",
+    "Re",
+    "Im",
+    "qqtext",
+    "qq",
+    "qcomma",
+    "qc",
+    "sine",
+    "hypsine",
+    "arcsine",
+    "asine",
+    "cosine",
+    "hypcosine",
+    "arccosine",
+    "acosine",
+    "tangent",
+    "hyptangent",
+    "arctangent",
+    "atangent",
+    "cosecant",
+    "hypcosecant",
+    "arccosecant",
+    "acosecant",
+    "secant",
+    "hypsecant",
+    "arcsecant",
+    "asecant",
+    "cotangent",
+    "hypcotangent",
+    "arccotangent",
+    "acotangent",
+    "exponential",
+    "logarithm",
+    "naturallogarithm",
+    "determinant",
+    "Probability",
+    "qif",
+    "qthen",
+    "qelse",
+    "qotherwise",
+    "qunless",
+    "qgiven",
+    "qusing",
+    "qassume",
+    "qsince",
+    "qlet",
+    "qfor",
+    "qall",
+    "qeven",
+    "qodd",
+    "qinteger",
+    "qand",
+    "qor",
+    "qas",
+    "qin",
+    "qcc",
 ];
 
 /// `Physics-tex`: physics.sty's definitions of [`TEX_NAMES`] and of the
 /// operators of [`TRIG`].
-pub static PHYSICS_TEX: std::sync::LazyLock<std::collections::HashMap<&'static str, crate::tex::token::Macro>> =
-    std::sync::LazyLock::new(|| {
-        let mut map = std::collections::HashMap::new();
-        for name in TEX_NAMES.iter().chain(TRIG.iter()) {
-            map.insert(*name, crate::tex::token::Macro::new(*name, physics_tex as crate::tex::token_map::MacroMethod, &[]));
-        }
-        map
-    });
+pub(crate) static PHYSICS_TEX: std::sync::LazyLock<
+    std::collections::HashMap<&'static str, crate::tex::token::Macro>,
+> = std::sync::LazyLock::new(|| {
+    let mut map = std::collections::HashMap::new();
+    for name in TEX_NAMES.iter().chain(TRIG.iter()) {
+        map.insert(
+            *name,
+            crate::tex::token::Macro::new(
+                *name,
+                physics_tex as crate::tex::token_map::MacroMethod,
+                &[],
+            ),
+        );
+    }
+    map
+});
 
 /// MathJax's methods for the commands `Physics-tex` defines (it is looked
 /// in first): physics.sty's.
@@ -517,19 +700,30 @@ macro_rules! physics_sty {
     ($($name:ident),* $(,)?) => {
         $(
             #[doc = concat!("`", stringify!($name), "`: physics.sty's definition ([`physics_tex`]).")]
-            pub fn $name(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+            pub(crate) fn $name(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
                 physics_tex(parser, name, args)
             }
         )*
     };
 }
 
-physics_sty!(quantity, eval, commutator, vnabla, vector_bold, star_macro, operator_application, vector_operator, expression, qqtext);
+physics_sty!(
+    quantity,
+    eval,
+    commutator,
+    vnabla,
+    vector_bold,
+    star_macro,
+    operator_application,
+    vector_operator,
+    expression,
+    qqtext
+);
 
 /// `AutoClose`: closes MathJax's `\qty(` and friends' auto-open items. Here
 /// the delimited arguments are read as physics.sty reads them, so there
 /// are none: the character is the next map's.
-pub fn auto_close(_parser: &mut TexParser<'_>, _name: &str, _: &[Arg]) -> PResult {
+pub(crate) fn auto_close(_parser: &mut TexParser<'_>, _name: &str, _: &[Arg]) -> PResult {
     Ok(ParseResult::Done(false))
 }
 
@@ -538,7 +732,7 @@ macro_rules! pending {
     ($($name:ident),* $(,)?) => {
         $(
             #[doc = concat!("`", stringify!($name), "`: not yet translated.")]
-            pub fn $name(_parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+            pub(crate) fn $name(_parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
                 Err(TexError::new("NotYet", "%1 is not yet translated", &[name]))
             }
         )*
@@ -546,6 +740,18 @@ macro_rules! pending {
 }
 
 pending!(
-    bra, bra_ket, derivative, diagonal_matrix, diff_d, differential, expectation, identity_matrix, ket, ket_bra, matrix_element,
-    matrix_quantity, pauli_matrix, x_matrix,
+    bra,
+    bra_ket,
+    derivative,
+    diagonal_matrix,
+    diff_d,
+    differential,
+    expectation,
+    identity_matrix,
+    ket,
+    ket_bra,
+    matrix_element,
+    matrix_quantity,
+    pauli_matrix,
+    x_matrix,
 );

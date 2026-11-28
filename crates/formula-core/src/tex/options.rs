@@ -5,7 +5,11 @@ use std::collections::BTreeMap;
 
 /// An option's value.
 #[derive(Debug, Clone, PartialEq)]
-pub enum OptValue {
+pub(crate) enum OptValue {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the testsuite's JSON options have null")
+    )]
     Null,
     Bool(bool),
     Num(f64),
@@ -15,35 +19,28 @@ pub enum OptValue {
 }
 
 impl OptValue {
-    pub fn as_str(&self) -> Option<&str> {
+    pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             OptValue::Str(s) => Some(s),
             _ => None,
         }
     }
 
-    pub fn as_num(&self) -> Option<f64> {
+    pub(crate) fn as_num(&self) -> Option<f64> {
         match self {
             OptValue::Num(n) => Some(*n),
             _ => None,
         }
     }
 
-    pub fn as_bool(&self) -> Option<bool> {
-        match self {
-            OptValue::Bool(b) => Some(*b),
-            _ => None,
-        }
-    }
-
-    pub fn as_map(&self) -> Option<&OptionList> {
+    pub(crate) fn as_map(&self) -> Option<&OptionList> {
         match self {
             OptValue::Map(m) => Some(m),
             _ => None,
         }
     }
 
-    pub fn as_list(&self) -> Option<&[OptValue]> {
+    pub(crate) fn as_list(&self) -> Option<&[OptValue]> {
         match self {
             OptValue::List(l) => Some(l),
             _ => None,
@@ -51,7 +48,7 @@ impl OptValue {
     }
 
     /// JavaScript's truthiness.
-    pub fn truthy(&self) -> bool {
+    pub(crate) fn truthy(&self) -> bool {
         match self {
             OptValue::Null => false,
             OptValue::Bool(b) => *b,
@@ -93,26 +90,26 @@ impl From<OptionList> for OptValue {
 }
 
 /// `OptionList`.
-pub type OptionList = BTreeMap<String, OptValue>;
+pub(crate) type OptionList = BTreeMap<String, OptValue>;
 
 /// The key that appends to a list (`[+]`).
-pub const APPEND: &str = "[+]";
+pub(crate) const APPEND: &str = "[+]";
 /// The key that marks a map of options as `expandable` (it takes keys it
 /// has no defaults for); readers of the map's entries skip it.
-pub const EXPANDABLE: &str = "[expandable]";
+pub(crate) const EXPANDABLE: &str = "[expandable]";
 
 /// `expandable(map)`.
-pub fn expandable(mut map: OptionList) -> OptValue {
+pub(crate) fn expandable(mut map: OptionList) -> OptValue {
     map.insert(EXPANDABLE.to_string(), OptValue::Bool(true));
     OptValue::Map(map)
 }
 /// The key that removes from a list (`[-]`).
-pub const REMOVE: &str = "[-]";
+pub(crate) const REMOVE: &str = "[-]";
 
 /// `insert(dst, src, warn)`: merges `src` into `dst`. With `warn`, a key
 /// `dst` has no default for is an error (MathJax's `invalidOption` set to
 /// `fatal`), and the message is MathJax's.
-pub fn insert(dst: &mut OptionList, src: &OptionList, warn: bool) -> Result<(), String> {
+pub(crate) fn insert(dst: &mut OptionList, src: &OptionList, warn: bool) -> Result<(), String> {
     // An expandable map takes keys it has no default for.
     let warn = warn && !dst.contains_key(EXPANDABLE);
     for (key, sval) in src {
@@ -146,14 +143,14 @@ fn is_list_edit(s: &OptionList) -> bool {
 }
 
 /// `defaultOptions`.
-pub fn default_options(options: &mut OptionList, defs: &[&OptionList]) {
+pub(crate) fn default_options(options: &mut OptionList, defs: &[&OptionList]) {
     for def in defs {
         insert(options, def, false).expect("defaults do not warn");
     }
 }
 
 /// `userOptions`.
-pub fn user_options(options: &mut OptionList, defs: &[&OptionList]) -> Result<(), String> {
+pub(crate) fn user_options(options: &mut OptionList, defs: &[&OptionList]) -> Result<(), String> {
     for def in defs {
         insert(options, def, true)?;
     }
