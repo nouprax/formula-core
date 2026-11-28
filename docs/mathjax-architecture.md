@@ -236,6 +236,17 @@ the source that decides it.
 | `\begin{array}{c<{+1}}\verb\|&\|\end{array}` (an `&` in `\verb` text in a decorated cell) | The `&` ends the cell: `\verb\|+1&\|` | Verbatim text: `&` then `+1` | The TeXbook, chapter 7 and LaTeX's `\verb`: its text is read as other characters, so an `&` in it is no alignment tab. |
 | `\medspace`, `\Hat`, `\DOTSB`, `\hdotsfor`, `\intertext`, `\displaybreak`, `\raisetag` and amsmath's other commands MathJax lacks (with `ams`) | Error: "Undefined control sequence" | amsmath's (see [Features from amsmath](#features-from-amsmath)) | amsmath.dtx. |
 | `\dots\sum`, `\dots\int`, `\dots\implies` and `\dots` before the other commands amsmath marks with `\DOTSB` or `\DOTSI`, or a macro the user defines with a mark (with `ams`) | `\ldots` (an operator is not a binary operator or a relation) | `\dotsb`, `\dotsi` (`\dotso\,` for `\DOTSX`) | amsmath.dtx: `\mdots@@` looks for `\DOTSB`, `\DOTSI` and `\DOTSX` at the start of the next command's definition (`\gdef\sum{\DOTSB\sum@\slimits@}`). |
+| `\begin{CD}...\end{CD}`'s cells and rows | Display style; `rowspace` (5pt) between rows, and a strut 8.5pt high and 2pt deep in the first cell of each object row | Text style; rows `\baselineskip` 20`\ex@` (2em) apart, at least `rowspace` (as `\lineskip` and `\lineskiplimit`) between them; `colspace` between columns, for the `\enskip` beside amscd.sty's horizontal arrows | amscd.sty: `\vcenter{\baselineskip20\ex@ \lineskip3\ex@ \lineskiplimit3\ex@ \halign{&\hfill$#$\hfill\crcr ...}}`; a `$...$` cell of an `\halign` is in text style. |
+| `@>a>b>`, `@<<<` in `CD` | A stretchy `mo` at least `harrowsize` (2.75em) long and as long as its column, the labels padded `+.67em` | `\mathop{\hbox to w{\rightarrowfill@}}\limits^{a}_{b}`, `w` the largest of `\minCDarrowwidth` and the labels set as `\scriptstyle\;{a}\;\;`: each arrow as long as it needs (the `harrowsize` option's default is amscd.sty's 2.5pc) | amscd.sty's `\atdef@>` and `\minCDarrowwidth2.5pc`. |
+| `@VaVbV`, `@AaAbA`, `@\|` in `CD` | A stretchy arrow (or `∥`) as tall as its row, at least `varrowsize` (1.75em); the labels raised .125em | `\Big\downarrow` (`\Big\Vert`), or `\minCDarrowheight` (MathJax's) if taller; the labels `\llap{$\vcenter{\hbox{$\scriptstyle a$}}$}` and `\rlap{...}` | amscd.sty's `\atdef@ V`, `\atdef@ A`, `\atdef@\|`. |
+| `@=` in `CD` | A stretchy `=` at least `harrowsize` long | Two rules `\minCDarrowwidth` long, `2\ex@` apart, on the baseline | amscd.sty: `\mathrel{\vbox{\hrule\@width\minCDarrowwidth\vskip2\ex@\hrule\@width\minCDarrowwidth}}`. |
+| `\begin{numcases}{f(x)=} 1 & if $x>0$ \\ 0 & else \end{numcases}` | Rows .2em apart in text style; the left-hand side and a stretchy `{` with `\,` in a column of the table | The first column in display style, the second text after a `\quad`, at `\normalbaselines` with `\jot` after each `\\`; the left-hand side (`\displaystyle{#1{}}`) and `\left\lbrace\vcenter to h{}\,\right.` (`h` the rows' height and depth, at least 1.5em) in a 10pt box before them | cases.sty's `numcases` (`\numc@dispstyle` is `\displaystyle`). |
+| `\&`, `\}` in numcases' and subnumcases' text column; `\{`, `\}` in a group in it (`{A \} B}`) | Read again as a tab or a brace: "Extra alignment tab in text for numcase environment", "Extra close brace or missing open brace"; in a group, counted as braces ("Extra close brace or missing open brace", "Missing \end{numcases}") | The characters `&`, `{`, `}` | cases.sty: the text column is ordinary text, where `\&`, `\{` and `\}` are characters. (MathJax's scan looks at commands only outside groups, and moves on by the command's name from the backslash, onto its last character.) |
+| `subnumcases` | Rows numbered `1a`, `1b` with `tags: 'cases'`, as other rows with the other tags | Rows numbered `1a`, `1b` whenever rows are numbered | cases.sty's `\subnumcases` (`\subequations`). |
+| A `\label` in `numcases`' left-hand side | The number the tags give the left-hand side after the rows | The first numbered row's (for `subnumcases` too, where cases.sty gives the main number, which the AST has no row for) | cases.sty: `\refstepcounter{equation}` before the left-hand side. |
+| `\empheqlbrace` and the other delimiters of empheq | A stretchy `mo`, as tall as the cell's row; the `big` ones the same | empheq.sty's `\left\lbrace\mkern-\thinmuskip\vphantom{display}\right.\kern-\nulldelimiterspace` (mirrored for a right one), an Inner atom, with `\delimiterfactor` 950 and `\delimitershortfall` 1pt; the `big` ones the same (they also cover the `innerbox`, which MathJax does not have); as small as can be outside an `empheq` | empheq.dtx's `\EQ_declare_left_delimiter:nnnn`, `\EmphEqdelimiterfactor`. |
+| `\begin{empheq}[left=L\Rightarrow]{align}...` | `left` and `right` in columns of the table, spanning its rows | `left` and `right` in text style beside the display, which takes part in their spacing as an Ord (the space after `\Rightarrow`); the display width less theirs for `align`'s columns; the tags beside the whole of it, sides included (on lines of their own when they do not fit) | empheq.dtx: `$\EQ_left_side:\EQ_innerbox:{display}\EQ_right_side:$`, `\EQ_modify_linewidth`; the tags set apart (`\EQ_typeset_tags:`) and placed as one `\tag*` of the `equation*` around the display (`\EQ_place_tag:N`). |
+| `\intertext` in `empheq` | Error: "Undefined control sequence \intertext" (MathJax has no `\intertext`) | Error: "You cannot use \intertext inside the \`empheq' environment, as \`empheq' creates an unbreakable box" | empheq.dtx's `\EQ_intertext:`. |
 | `\ce{A -> B}`, `\ce{A <=>> B}`, `\ce{A\bond{~-}B}` and mhchem's other arrows and bonds | Characters of MathJax's mhchem font (U+E408 to U+E42E, its Private Use Area): `\mhchemlongrightarrow`, `\tripledash`, `\mhchemBondTD`, ... | The same characters in the AST, drawn from the math font's arrows and harpoons (`⟶`, `⟵`, `⟷`, `⇌`, `⇆`, `→`, ...; `<=>>` and `<<=>` as `⇀` over `↽`, one half as long as the other) and from rules (`\tripledash` three dashes as wide as a `−`, the bonds `-` lines `.1em` and `.2em` from the axis, as mhchemParser's TeX for them places them) | formula-core sets math in a Unicode math font, which has no mhchem font; mhchemParser's TeX (`{\rlap{\lower.2em{-}}\rlap{\raise.2em{\tripledash}}-}` and so on) says where the lines go. |
 | `\ce{A ->[x][y] B}` (mhchem's extensible arrows, `\mhchemxrightarrow` and friends) | MathJax's `xArrow` spaces: each label padded by MathJax's `l` and `r` | amsmath's `\ext@arrow`, with MathJax's `l` and `r` as the spaces the labels are measured with, and the labels set as amsmath sets those of an arrow pointing the same way (`0359`, `3095`; `3399` both ways) | amsmath.dtx: `\ext@arrow`, as formula-core's other extensible arrows. |
 | `\ce` and `\pu` whose TeX is longer than `maxBuffer` and 256 times their argument (`\ce{^{\ce{^{\ce{...}}}}}`, whose superscripts mhchemParser writes twice, doubling the TeX at each level) | No bound | Error: "MathJax internal buffer size exceeded; is there a recursive macro call?" | A bound on the work a formula can make, as for macros; without nesting, mhchem's TeX is about 100 times its input at most (a `\pu` of fractions, each set four times in a `\mathchoice`). |
@@ -249,16 +260,16 @@ the source that decides it.
 MathJax's testsuite gives these errors only because the code is not
 there yet; they are to come in pull requests of their own.
 
-- The packages action, amscd, begingroup, cases, empheq, html,
-  noerrors, setoptions, tagformat and texhtml: `\require` and autoload
-  give "Extension "%1" failed to load" (2 testsuite inputs: amscd,
-  html). The 280 testsuite inputs that configure them are not checked
-  yet.
+- The packages action, html, noerrors, setoptions, tagformat and
+  texhtml: `\require` and autoload give "Extension "%1" failed to load"
+  (1 testsuite input: html). The 143 testsuite inputs that configure
+  them, and the 35 that use the testsuite's own `retry` package (the
+  begingroup tests, checked here in Node by hand), are not checked yet.
 
 ## Checking it
 
 `crates/formula-core/testdata/mathjax-suite/suite.tsv` holds the
-testsuite's inputs whose packages formula-core has (2669 of 2949), each
+testsuite's inputs whose packages formula-core has (2735 of 2949), each
 with MathJax 4.1.3's own result: `scripts/mathjax-suite/update.sh` runs
 the testsuite's tests in Node to record their inputs, then runs each
 input in MathJax with its packages and options (the tests check some
@@ -266,7 +277,7 @@ errors as a rendered `merror`, not as a thrown error; bussproofs, which
 measures its trees, with MathJax's SVG output jax). The test
 `tex::tests::mathjax_testsuite_differs_only_where_recorded` parses every
 record and requires the records where formula-core differs to be exactly
-those of `differences.tsv` next to it (38): each is a departure above
+those of `differences.tsv` next to it (36): each is a departure above
 or a feature not translated yet. `tex::span_checks::testsuite_nodes_have_spans`
 checks every node's span on the same records.
 

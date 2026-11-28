@@ -41,6 +41,11 @@ impl<T> PrioritizedList<T> {
     pub(crate) fn len(&self) -> usize {
         self.items.len()
     }
+
+    /// `remove(item)`: takes out the items `is` says are it.
+    pub(crate) fn remove(&mut self, is: impl Fn(&T) -> bool) {
+        self.items.retain(|(t, _)| !is(t));
+    }
 }
 
 #[cfg(test)]

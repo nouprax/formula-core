@@ -504,27 +504,37 @@ impl StackItem for BeginItem {
         item: &mut dyn StackItem,
         options: &ParseOptions,
     ) -> Result<Check, TexError> {
-        if item.is_kind("end") {
-            if item.get_name() != self.get_name() {
-                return Err(TexError::new(
-                    "EnvBadEnd",
-                    "\\begin{%1} ended with \\end{%2}",
-                    &[&self.get_name(), &item.get_name()],
-                ));
-            }
-            let nodes = self.base.take_nodes();
-            let mml = node_factory::to_mml_inferred(nodes, false);
-            return Ok(Check::replace(vec![Pushed::New(mml_item(options, mml))]));
-        }
-        if item.is_kind("stop") {
+        begin_check_item(self, item, options)
+    }
+}
+
+/// `BeginItem.checkItem`, for `this` (a `begin` item or one of its
+/// subclasses, as cases' `CasesBeginItem`).
+pub(crate) fn begin_check_item(
+    this: &mut dyn StackItem,
+    item: &mut dyn StackItem,
+    options: &ParseOptions,
+) -> Result<Check, TexError> {
+    if item.is_kind("end") {
+        if item.get_name() != this.get_name() {
             return Err(TexError::new(
-                "EnvMissingEnd",
-                "Missing \\end{%1}",
-                &[&self.get_name()],
+                "EnvBadEnd",
+                "\\begin{%1} ended with \\end{%2}",
+                &[&this.get_name(), &item.get_name()],
             ));
         }
-        base_check_item(self, item, options)
+        let nodes = this.base_mut().take_nodes();
+        let mml = node_factory::to_mml_inferred(nodes, false);
+        return Ok(Check::replace(vec![Pushed::New(mml_item(options, mml))]));
     }
+    if item.is_kind("stop") {
+        return Err(TexError::new(
+            "EnvMissingEnd",
+            "Missing \\end{%1}",
+            &[&this.get_name()],
+        ));
+    }
+    base_check_item(this, item, options)
 }
 
 /// `MstyleItem`: `indentalign`'s, a `begin` item whose contents, when its
@@ -922,6 +932,12 @@ pub(crate) enum EqnLayout {
     Gather,
     /// amsmath's `multline`.
     Multline,
+    /// cases.sty's `numcases` (`subnumcases` with `sub`): `$\displaystyle
+    /// #$\hfil` & `\quad #\hfil` (the second column text), at
+    /// `\normalbaselines` with `\jot` after each `\\` (LaTeX's `\@eqncr`).
+    /// MathJax's `CasesMethods.NumCases` makes it with `EqnArray(parser,
+    /// begin, true, true, 'll', 'tt')`.
+    NumCases { sub: bool },
 }
 
 /// The matrices and arrays of amsmath, by environment.
@@ -964,6 +980,13 @@ pub(crate) enum AmsArray {
     /// `gathered`, and mathtools' `lgathered` and `rgathered`: its rows
     /// aligned as given.
     Gathered(ColumnAlign),
+    /// amscd's `CD`: amscd.sty's `\vcenter{\baselineskip20\ex@ \lineskip
+    /// 3\ex@ \lineskiplimit3\ex@ \halign{&\hfill$#$\hfill\crcr ...}}`,
+    /// centered text-style cells, `column_gap` apart (MathJax's
+    /// `colspace`, the `\enskip` amscd.sty puts beside its horizontal
+    /// arrows) and at least `lineskip` (MathJax's `rowspace`) apart.
+    /// MathJax's `AmsCdMethods.CD` sets the array's `arraydef`.
+    Cd { column_gap: f32, lineskip: f32 },
 }
 
 /// What `StartEntry` reads and changes of an array: the preamble's
@@ -1377,6 +1400,7 @@ impl ArrayItem {
                         tags_left: name == "leqalignno",
                         shoves: Vec::new(),
                         tag_forms,
+                        sub_numbered: false,
                     }),
                     Span::NONE,
                 )
@@ -1518,6 +1542,22 @@ impl ArrayItem {
                         }),
                         Span::NONE,
                     ),
+                    AmsArray::Cd {
+                        column_gap,
+                        lineskip,
+                    } => Node::Array(
+                        Box::new(crate::ast::Array {
+                            column_gaps: vec![column_gap],
+                            strut: (0.0, 0.0),
+                            interline: crate::ast::Interline {
+                                baselineskip: 2.0,
+                                lineskip,
+                                lineskiplimit: lineskip,
+                            },
+                            ..base
+                        }),
+                        Span::NONE,
+                    ),
                     AmsArray::Gathered(align) => {
                         let array = gathered(base, jot);
                         let columns = vec![align; array.columns.len().max(1)];
@@ -1557,6 +1597,26 @@ impl ArrayItem {
                         (aligned(grid(&mut rows), pair_gap, jot), Vec::new())
                     }
                     EqnLayout::Gather => (gathered(grid(&mut rows), jot), Vec::new()),
+                    EqnLayout::NumCases { .. } => {
+                        let base = grid(&mut rows);
+                        let n = base.rows.len();
+                        let extra_gaps = base
+                            .extra_gaps
+                            .iter()
+                            .enumerate()
+                            .map(|(i, gap)| if i + 1 < n { gap + jot } else { *gap })
+                            .collect();
+                        let array = crate::ast::Array {
+                            columns: vec![ColumnAlign::Left; 2],
+                            column_gaps: vec![1.0],
+                            style: Style::Display,
+                            strut: (0.0, 0.0),
+                            interline: crate::ast::Interline::NORMAL,
+                            extra_gaps,
+                            ..base
+                        };
+                        (array, Vec::new())
+                    }
                     EqnLayout::Multline => {
                         let mut base = grid(&mut rows);
                         base.rows = std::mem::take(&mut base.rows)
@@ -1594,6 +1654,7 @@ impl ArrayItem {
                         spacing,
                         tags_left: false,
                         shoves,
+                        sub_numbered: array == EqnLayout::NumCases { sub: true },
                     }),
                     Span::NONE,
                 )
@@ -2233,6 +2294,7 @@ impl StackItem for EquationItem {
                     tags_left: false,
                     shoves: Vec::new(),
                     tag_forms: vec![crate::tex::mathtools::methods::current_tag_form(options)],
+                    sub_numbered: false,
                 }),
                 Span::NONE,
             );
