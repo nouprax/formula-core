@@ -30,7 +30,15 @@ pub struct ParseOptions {
     parsers: Cell<usize>,
     /// `error`.
     pub error: Cell<bool>,
+    /// The items on the stacks of the parsers running: how deep the
+    /// formula nests so far (see [`MAX_DEPTH`]).
+    pub levels: Cell<usize>,
 }
+
+/// How deep a formula may nest, in items on the stacks of its parsers: an
+/// error beyond it, not a stack overflow (MathJax has no bound; its
+/// browser's stack is its bound).
+pub const MAX_DEPTH: usize = 800;
 
 impl ParseOptions {
     /// `new ParseOptions(configuration, options)`: the options are the
@@ -50,6 +58,7 @@ impl ParseOptions {
             column_parser: ColumnParser::default(),
             parsers: Cell::new(0),
             error: Cell::new(false),
+            levels: Cell::new(0),
         }
     }
 
@@ -143,6 +152,7 @@ impl ParseOptions {
     pub fn clear(&self) {
         self.parsers.set(0);
         self.error.set(false);
+        self.levels.set(0);
         self.tags.borrow_mut().reset_tag();
     }
 

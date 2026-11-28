@@ -47,8 +47,14 @@ pub fn bar(parser: &mut TexParser<'_>, c: &str, _: &[Arg]) -> PResult {
 }
 
 /// `Tilde`: `~`, plain TeX's `\penalty\@M\ `: a space where the line may
-/// not break.
-pub fn tilde(parser: &mut TexParser<'_>, _c: &str, _: &[Arg]) -> PResult {
+/// not break. MathJax gives `\ ` (and `\` before a line break) the same
+/// method; in TeX it is the control space, interword glue where a line may
+/// break.
+pub fn tilde(parser: &mut TexParser<'_>, c: &str, _: &[Arg]) -> PResult {
+    if c != "~" {
+        parser.push_node(Node::Kern(Length::font(0.25)))?;
+        return DONE;
+    }
     parser.push_node(Node::Penalty(10000))?;
     parser.push_node(Node::Kern(Length::font(0.25)))?;
     DONE
@@ -321,8 +327,8 @@ pub fn over(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
 
 /// `Frac`: `\frac{num}{den}`.
 pub fn frac(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
-    let num = parser.parse_arg(name)?.into_node();
-    let den = parser.parse_arg(name)?.into_node();
+    let num = node_factory::ord_atom(parser.parse_arg(name)?.into_nodes());
+    let den = node_factory::ord_atom(parser.parse_arg(name)?.into_nodes());
     parser.push_node(Node::Frac {
         num: Box::new(num),
         den: Box::new(den),
@@ -344,7 +350,7 @@ pub fn sqrt(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
         arg.push(&b);
         arg.push_str_at("}", at);
     }
-    let radicand = parser.sub_parse(arg)?.map_or(Node::Row(Vec::new()), Mml::into_node);
+    let radicand = node_factory::ord_atom(parser.sub_parse(arg)?.map_or(Vec::new(), Mml::into_nodes));
     let node = match n.filter(|n| !n.is_empty()) {
         None => Node::Sqrt(Box::new(radicand)),
         Some(n) => Node::Root {
@@ -359,7 +365,7 @@ pub fn sqrt(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
 /// `Root`: `\root n \of {arg}`.
 pub fn root(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let n = parser.get_up_to(name, "\\of")?;
-    let radicand = parser.parse_arg(name)?.into_node();
+    let radicand = node_factory::ord_atom(parser.parse_arg(name)?.into_nodes());
     let degree = parse_root(parser, n)?;
     parser.push_node(Node::Root {
         degree: Box::new(degree),

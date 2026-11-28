@@ -39,7 +39,13 @@ impl StackItemFactory {
             .get(kind)
             .or_else(|| self.kinds.get("dummy"))
             .expect("the dummy kind is always defined");
-        constructor()
+        let mut item = constructor();
+        // `BaseItem`'s constructor: an open item has an environment of its
+        // own.
+        if item.is_open() && item.base().env.is_none() {
+            item.base_mut().env = Some(super::stack_item::new_env());
+        }
+        item
     }
 
     /// `create('mml', node)`.

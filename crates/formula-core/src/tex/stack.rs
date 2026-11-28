@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::ast::Node;
 
-use super::parse_options::ParseOptions;
+use super::parse_options::{MAX_DEPTH, ParseOptions};
 use super::stack_item::{Env, EnvList, Prop, Pushed, StackItem, new_env};
 use super::tex_error::TexError;
 
@@ -31,6 +31,7 @@ impl<'a> Stack<'a> {
         }
         let env = start.base().env.clone().unwrap_or_else(new_env);
         start.base_mut().env = Some(Rc::clone(&env));
+        options.levels.set(options.levels.get() + 1);
         Stack {
             options,
             global,
@@ -89,6 +90,15 @@ impl<'a> Stack<'a> {
             None => item.base_mut().env = Some(Rc::clone(&self.env)),
         }
         if !is_null {
+            let levels = self.options.levels.get() + 1;
+            if levels > MAX_DEPTH {
+                return Err(TexError::new(
+                    "MaxDepth",
+                    "formula nested too deeply (more than %1 levels)",
+                    &[&MAX_DEPTH.to_string()],
+                ));
+            }
+            self.options.levels.set(levels);
             self.stack.push(item);
         }
         Ok(())
@@ -103,6 +113,7 @@ impl<'a> Stack<'a> {
     /// `Pop`.
     pub fn pop(&mut self) -> Option<Box<dyn StackItem>> {
         let mut item = self.stack.pop()?;
+        self.options.levels.set(self.options.levels.get().saturating_sub(1));
         if !item.is_open() {
             item.base_mut().env = None;
         }
@@ -151,5 +162,12 @@ impl<'a> Stack<'a> {
     /// The top item's property, which methods read often.
     pub fn top_property(&self, key: &str) -> Option<&Prop> {
         self.stack.last()?.base().get_property(key)
+    }
+}
+
+impl Drop for Stack<'_> {
+    fn drop(&mut self) {
+        let levels = self.options.levels.get().saturating_sub(self.stack.len());
+        self.options.levels.set(levels);
     }
 }

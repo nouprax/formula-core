@@ -125,16 +125,47 @@ mod oracle {
         }
     }
 
+    /// A line of the inputs file: `\\` is a backslash, `\n` a line break.
+    fn unescape(line: &str) -> String {
+        let mut out = String::new();
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            match (c, c == '\\') {
+                (_, true) => match chars.next() {
+                    Some('n') => out.push('\n'),
+                    Some(d) => out.push(d),
+                    None => out.push('\\'),
+                },
+                _ => out.push(c),
+            }
+        }
+        out
+    }
+
     #[test]
     #[ignore]
     fn inputs_match_the_old_parser() {
+        // Comparing and printing deep trees recurses deeply.
+        std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn(compare_inputs)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn compare_inputs() {
         let Ok(path) = std::env::var("ORACLE_INPUTS") else { return };
         let text = std::fs::read_to_string(path).unwrap();
         let (mut same, mut both_err, mut differ) = (0, 0, 0);
         for line in text.lines() {
-            let src: String = line.to_string();
-            let old = crate::parser::parse(&src);
+            let src = unescape(line);
             let new = std::panic::catch_unwind(|| new_parse(&src));
+            if std::env::var("ORACLE_NEW_ONLY").is_ok() {
+                println!("{:?}", new.map(|r| r.map_err(|e| e.message).map(|_| ())));
+                continue;
+            }
+            let old = crate::parser::parse(&src);
             match (old, new) {
                 (Ok(o), Ok(Ok(n))) if o == n => same += 1,
                 (Err(_), Ok(Err(_))) => both_err += 1,
@@ -144,7 +175,9 @@ mod oracle {
                         Ok(r) => format!("{:?}", r.map_err(|e| e.message)),
                         Err(_) => "PANIC".into(),
                     };
-                    println!("DIFF {src:?}\n  old {:?}\n  new {n}", o.map_err(|e| e.to_string()));
+                    let cut = |s: String| s.chars().take(200).collect::<String>();
+                    let o = format!("{:?}", o.map_err(|e| e.to_string()));
+                    println!("DIFF\t{}\t{}\t{}", cut(format!("{src:?}")), cut(o), cut(n));
                 }
             }
         }
