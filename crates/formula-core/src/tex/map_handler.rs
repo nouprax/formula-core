@@ -145,6 +145,13 @@ impl SubHandlers {
                 .or_default()
                 .add(registry, maps, fallback, priority);
         }
+        // A fallback of a kind the configuration has no maps of
+        // (noundefined's): MathJax adds it with an empty list of maps.
+        for &(kind, fallback) in fallbacks {
+            if !handlers.iter().any(|(k, _)| *k == kind) {
+                self.map.entry(kind).or_default().add(registry, &[], Some(fallback), priority);
+            }
+        }
     }
 
     /// `remove`.

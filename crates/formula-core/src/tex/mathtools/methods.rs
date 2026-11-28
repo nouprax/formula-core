@@ -392,15 +392,17 @@ pub fn new_tag_form(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PRe
     if renew && !exists {
         return Err(TexError::new("UndefinedTagForm", "Undefined tag form: %1", &[&id]));
     }
-    let form = crate::ast::TagForm {
-        left: form_text(parser, &left)?,
-        right: form_text(parser, &right)?,
-        format,
-    };
+    let form = tag_form_of(parser, &left, &right, &format)?;
     parser
         .configuration
         .package_data("mathtools-tagforms", TagForms::default, |t| t.forms.insert(id, form));
     null(parser)
+}
+
+/// A tag form: `left` and `right` as text, `format` the command applied
+/// to the tag.
+pub fn tag_form_of(parser: &TexParser<'_>, left: &str, right: &str, format: &str) -> Result<crate::ast::TagForm, TexError> {
+    Ok(crate::ast::TagForm { left: form_text(parser, left)?, right: form_text(parser, right)?, format: format.to_string() })
 }
 
 /// `UseTagForm`: `\usetagform{name}` (`default` or empty: amsmath's).

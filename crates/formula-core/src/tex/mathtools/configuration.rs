@@ -32,8 +32,8 @@ fn options() -> OptionList {
             "prescript-sup-format" => "",
             "prescript-arg-format" => "",
             "allow-mathtoolsset" => true,
-            "pairedDelimiters" => OptValue::Map(OptionList::new()),
-            "tagforms" => OptValue::Map(OptionList::new()),
+            "pairedDelimiters" => crate::tex::options::expandable(OptionList::new()),
+            "tagforms" => crate::tex::options::expandable(OptionList::new()),
         },
     }
 }
@@ -79,6 +79,57 @@ fn maps(registry: &mut MapHandler) {
     )));
 }
 
+/// `MathtoolsConfig`: newcommand's configuration, then the paired
+/// delimiters and tag forms the `pairedDelimiters` and `tagforms` options
+/// define.
+fn config(options: &crate::tex::parse_options::ParseOptions) {
+    crate::tex::newcommand::configuration::newcommand_config(options);
+    let entries = |key: &str| -> Vec<(String, Vec<OptValue>)> {
+        let all = options.options();
+        let Some(OptValue::Map(map)) = all.get("mathtools").and_then(OptValue::as_map).and_then(|m| m.get(key)) else {
+            return Vec::new();
+        };
+        map.iter()
+            .filter(|(k, _)| *k != crate::tex::options::EXPANDABLE)
+            .filter_map(|(k, v)| match v {
+                OptValue::List(l) => Some((k.clone(), l.clone())),
+                _ => None,
+            })
+            .collect()
+    };
+    let arg = |v: &OptValue| match v {
+        OptValue::Str(s) => crate::tex::types::Arg::Str(std::borrow::Cow::Owned(s.clone())),
+        OptValue::Num(n) => crate::tex::types::Arg::Num(*n),
+        _ => crate::tex::types::Arg::Null,
+    };
+    if let Some(map) = options.handlers().retrieve("new-Command") {
+        if let Some(map) = map.as_any().downcast_ref::<crate::tex::token_map::CommandMap>() {
+            for (cs, def) in entries("pairedDelimiters") {
+                let args: Vec<_> = def.iter().map(arg).collect();
+                map.0.map.add(cs.clone(), crate::tex::token::Macro::new(cs, super::methods::paired_delimiters as _, args));
+            }
+        }
+    }
+    let forms = entries("tagforms");
+    if !forms.is_empty() {
+        let Ok(parser) = crate::tex::tex_parser::TexParser::new(
+            crate::tex::source::Source::new(""),
+            &crate::tex::stack_item::EnvList::new(),
+            options,
+        ) else {
+            return;
+        };
+        for (id, def) in forms {
+            let text = |i: usize| def.get(i).and_then(OptValue::as_str).unwrap_or("").to_string();
+            let form = super::methods::tag_form_of(&parser, &text(0), &text(1), &text(2));
+            if let Ok(form) = form {
+                options.package_data("mathtools-tagforms", super::methods::TagForms::default, |t| t.forms.insert(id, form));
+            }
+        }
+        parser.mml();
+    }
+}
+
 /// `MathtoolsConfiguration`.
 pub static CONFIGURATION: Configuration = Configuration {
     name: "mathtools",
@@ -91,6 +142,6 @@ pub static CONFIGURATION: Configuration = Configuration {
     items: &[("multlined", || Box::new(crate::tex::base::items::EqnArrayItem::default()))],
     options,
     maps,
-    config: Some((crate::tex::newcommand::configuration::newcommand_config, None)),
+    config: Some((config, None)),
     ..Configuration::EMPTY
 };

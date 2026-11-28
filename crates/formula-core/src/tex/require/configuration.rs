@@ -69,14 +69,14 @@ fn maps(registry: &mut MapHandler) {
 fn options() -> OptionList {
     crate::options! {
         "require" => crate::options! {
-            "allow" => crate::options! {
+            "allow" => crate::tex::options::expandable(crate::options! {
                 "base" => false,
                 "autoload" => false,
                 "configmacros" => false,
                 "tagformat" => false,
                 "setoptions" => false,
                 "texhtml" => false,
-            },
+            }),
             "defaultAllow" => true,
             "prefix" => "tex",
         },

@@ -35,6 +35,8 @@ pub mod require;
 pub mod physics;
 pub mod textmacros;
 pub mod textcomp;
+pub mod noundefined;
+pub mod configmacros;
 pub mod extpfeil;
 pub mod boldsymbol;
 pub mod bbox;
@@ -159,13 +161,107 @@ mod oracle {
         std::thread::Builder::new().stack_size(1 << 30).spawn(run_suite).unwrap().join().unwrap();
     }
 
+    /// A JSON value as an option value (the suite's options).
+    fn json(text: &str) -> OptValue {
+        fn value(c: &[char], i: &mut usize) -> OptValue {
+            let ws = |i: &mut usize| {
+                while *i < c.len() && c[*i].is_whitespace() {
+                    *i += 1;
+                }
+            };
+            ws(i);
+            match c.get(*i) {
+                Some('{') => {
+                    *i += 1;
+                    let mut map = OptionList::new();
+                    loop {
+                        ws(i);
+                        if c.get(*i) == Some(&'}') {
+                            *i += 1;
+                            break;
+                        }
+                        let OptValue::Str(key) = value(c, i) else { break };
+                        ws(i);
+                        *i += 1; // :
+                        let v = value(c, i);
+                        map.insert(key, v);
+                        ws(i);
+                        if c.get(*i) == Some(&',') {
+                            *i += 1;
+                        }
+                    }
+                    OptValue::Map(map)
+                }
+                Some('[') => {
+                    *i += 1;
+                    let mut list = Vec::new();
+                    loop {
+                        ws(i);
+                        if c.get(*i) == Some(&']') {
+                            *i += 1;
+                            break;
+                        }
+                        list.push(value(c, i));
+                        ws(i);
+                        if c.get(*i) == Some(&',') {
+                            *i += 1;
+                        }
+                    }
+                    OptValue::List(list)
+                }
+                Some('"') => {
+                    *i += 1;
+                    let mut out = String::new();
+                    while *i < c.len() && c[*i] != '"' {
+                        if c[*i] == '\\' {
+                            *i += 1;
+                            match c[*i] {
+                                'n' => out.push('\n'),
+                                't' => out.push('\t'),
+                                'u' => {
+                                    let hex: String = c[*i + 1..*i + 5].iter().collect();
+                                    out.push(char::from_u32(u32::from_str_radix(&hex, 16).unwrap_or(63)).unwrap_or('?'));
+                                    *i += 4;
+                                }
+                                other => out.push(other),
+                            }
+                        } else {
+                            out.push(c[*i]);
+                        }
+                        *i += 1;
+                    }
+                    *i += 1;
+                    OptValue::Str(out)
+                }
+                _ => {
+                    let start = *i;
+                    while *i < c.len() && !matches!(c[*i], ',' | '}' | ']') && !c[*i].is_whitespace() {
+                        *i += 1;
+                    }
+                    let word: String = c[start..*i].iter().collect();
+                    match word.as_str() {
+                        "true" => OptValue::Bool(true),
+                        "false" => OptValue::Bool(false),
+                        "null" => OptValue::Null,
+                        n => n.parse().map(OptValue::Num).unwrap_or(OptValue::Null),
+                    }
+                }
+            }
+        }
+        let chars: Vec<char> = text.chars().collect();
+        value(&chars, &mut 0)
+    }
+
     fn run_suite() {
         let Ok(path) = std::env::var("SUITE") else { return };
         let text = std::fs::read_to_string(path).unwrap();
         let (mut same, mut differ) = (0, 0);
         for line in text.lines() {
             let f: Vec<&str> = line.split('\t').collect();
-            let packages = crate::options! { "packages" => OptValue::List(f[0].split(',').map(OptValue::from).collect()) };
+            let mut packages = crate::options! { "packages" => OptValue::List(f[0].split(',').map(OptValue::from).collect()) };
+            if let Some(OptValue::Map(options)) = f.get(5).map(|o| json(o)) {
+                packages.extend(options);
+            }
             let (src, expected) = (unescape(f[2]), unescape(f[3]));
             let got = std::panic::catch_unwind(|| {
                 let tex = TeX::new(&packages).expect("packages load");

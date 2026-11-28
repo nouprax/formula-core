@@ -20,6 +20,8 @@ pub static ALL: &[&Configuration] = &[&super::base::configuration::BASE, &super:
     &super::textmacros::configuration::TEXT_BASE,
     &super::textcomp::configuration::CONFIGURATION,
     &super::textcomp::configuration::TEXT,
+    &super::noundefined::configuration::CONFIGURATION,
+    &super::configmacros::configuration::CONFIGURATION,
     &super::mathtools::configuration::CONFIGURATION,
     &super::braket::configuration::CONFIGURATION,
 ];
