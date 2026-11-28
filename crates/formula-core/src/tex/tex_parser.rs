@@ -495,12 +495,13 @@ impl<'a> TexParser<'a> {
     /// A control sequence's name as `GetArgument` gives it: `\` and the
     /// name, without the space `GetCS` skipped, mapped to where it was.
     fn cs_source(&self, start: usize, name: &str) -> Source {
+        // `GetCS` makes a line separator a space, so the name can be shorter
+        // than what it read: then it is text made at `start`.
         let end = (start + name.len()).min(self.string.len());
-        let mut s = self.string.slice(start..end);
-        if s.as_str() != name {
-            s = Source::synthetic(name, self.string.byte_span(start));
+        if self.string.is_char_boundary(end) && &self.string[start..end] == name {
+            return self.string.slice(start..end);
         }
-        s
+        Source::synthetic(name, self.string.byte_span(start))
     }
 
     /// `GetBrackets(name, def, matchBrackets)`: an optional argument in

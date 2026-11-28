@@ -3674,3 +3674,43 @@ fn newextarrow_checks_a_name_beginning_with_any_character() {
     ));
     assert!(render(r"\Newextarrow{\é}{5,5}{8594}\é{a}").is_ok());
 }
+
+#[test]
+fn a_forward_reference_has_its_own_bound_on_expansions() {
+    // A reference laid out again after the formula defining its label
+    // parses the tag with a budget of its own, not what that formula left.
+    let font = bundled_font();
+    // 998 expansions and the tag's: that formula's budget all but used.
+    let later = format!(
+        r"\begin{{equation}}{}\tag{{$\a$}}\label{{t}}\end{{equation}}",
+        r"\a".repeat(998)
+    );
+    let results = render_document(
+        &[(r"\def\a{x}\ref{t}", Style::Text), (&later, Style::Display)],
+        font,
+        &RenderOptions::default(),
+    );
+    let glyphs = |dl: &DisplayList| -> String {
+        dl.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some(g.codepoint),
+                _ => None,
+            })
+            .collect()
+    };
+    let first = glyphs(results[0].as_ref().unwrap());
+    assert!(!first.contains('$'), "{first:?}");
+}
+
+#[test]
+fn a_line_separator_after_a_backslash_is_a_control_symbol() {
+    // `\` and U+2028 (which TeX reads as a space): an argument, not a panic.
+    let font = bundled_font();
+    for latex in ["\\frac\\\u{2028}x", "\\frac\\\u{2029}x", "\\sqrt\\\u{2028}"] {
+        let r = std::panic::catch_unwind(|| {
+            render_latex(latex, font, &RenderOptions::default()).map(|_| ())
+        });
+        assert!(r.is_ok(), "{latex:?}");
+    }
+}

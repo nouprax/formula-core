@@ -1844,6 +1844,9 @@ fn ref_context(parser: &TexParser<'_>) -> crate::ast::RefContext {
         env.insert("size".into(), EnvProp::Num(f64::from(size)));
         let now = options.snapshot();
         options.restore(&here);
+        // A tag of its own, with its own bounds on expansions and nesting
+        // (not those the last formula parsed left).
+        let counts = (options.macros.replace(0), options.levels.replace(0));
         let text = match TexParser::new(Source::new(""), &env, &options) {
             Ok(p) => parse_util::internal_math(&p, &Source::synthetic(text, Span::NONE), None)
                 .map_or_else(
@@ -1852,6 +1855,8 @@ fn ref_context(parser: &TexParser<'_>) -> crate::ast::RefContext {
                 ),
             Err(_) => crate::ast::Text::plain(text),
         };
+        options.macros.set(counts.0);
+        options.levels.set(counts.1);
         options.restore(&now);
         text
     })
