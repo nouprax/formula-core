@@ -781,6 +781,10 @@ pub struct ArrayItem {
     /// The item started tags of its own (`EqnArrayItem`'s
     /// `tags.start`), which end with it.
     pub tags_started: bool,
+    /// colortbl's colors (`ColorArrayItem`), if the item takes them, and
+    /// the colors of the current row's cells.
+    pub color: Option<crate::tex::colortbl::configuration::ColorData>,
+    row_colors: Vec<Option<crate::display::Color>>,
 }
 
 impl ArrayItem {
@@ -844,6 +848,13 @@ impl ArrayItem {
         };
         self.row.push(cell);
         self.entry.n = self.row.len();
+        // `ColorArrayItem.EndEntry`: the cell's color, else the row's, else
+        // the column's.
+        if let Some(data) = self.color.as_mut() {
+            let color = data.cell.take().or(data.row).or(data.col.get(n).copied().flatten());
+            self.row_colors.resize(n, None);
+            self.row_colors.push(color);
+        }
     }
 
     /// `EndRow`.
@@ -867,7 +878,13 @@ impl ArrayItem {
             ));
         }
         self.table.cells.push(row);
-        self.table.backgrounds.push(vec![None; n]);
+        let mut colors = std::mem::take(&mut self.row_colors);
+        colors.resize(n, None);
+        self.table.backgrounds.push(colors);
+        // `ColorArrayItem.EndRow`.
+        if let Some(data) = self.color.as_mut() {
+            data.row = None;
+        }
         let shove = match self.base.take_property("shove") {
             Some(Prop::Str(s)) if s == "left" => Some(ColumnAlign::Left),
             Some(Prop::Str(s)) if s == "right" => Some(ColumnAlign::Right),
@@ -1208,6 +1225,14 @@ impl StackItem for ArrayItem {
 
     fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
         if item.is_close() && !item.is_kind("over") {
+            // colortbl: a `\cellcolor` from an argument parsed apart in the
+            // cell that ends.
+            if let Some(data) = self.color.as_mut() {
+                use crate::tex::colortbl::configuration::Cells;
+                if let Some(color) = options.formula_data("colortbl", Cells::default, |c| c.pending.take()) {
+                    data.cell = Some(color);
+                }
+            }
             if item.get_property("isEntry").is_some_and(Prop::truthy) {
                 // LaTeX's eqnarray has three columns; a fourth `&` is TeX's
                 // error (MathJax adds columns).
@@ -1242,6 +1267,10 @@ impl StackItem for ArrayItem {
             }
             let rows = self.table.cells.len();
             self.end_table()?;
+            if self.color.is_some() {
+                use crate::tex::colortbl::configuration::Cells;
+                options.formula_data("colortbl", Cells::default, |c| c.open = c.open.saturating_sub(1));
+            }
             if self.eqn {
                 if self.table.cells.len() > rows || self.single_tag() {
                     let tag = options.tags().get_tag();
@@ -1315,8 +1344,12 @@ pub fn start_entry(state: &mut EntryState, parser: &mut crate::tex::tex_parser::
             entry = add_args(parser, &entry, &Source::synthetic(&end, at))?;
         }
         if ralign.is_some() {
-            let mut text = Source::synthetic("\\text{", at);
-            text.push(&entry.trim_source());
+            // colortbl's commands, which act on the cell from anywhere in
+            // it (colortbl.dtx), done in math before the text.
+            let (commands, rest) = table_colors_in_text(&entry.trim_source());
+            let mut text = commands;
+            text.push_str_at("\\text{", at);
+            text.push(&rest);
             text.push_str_at("}", at);
             entry = text;
         }
@@ -1489,6 +1522,99 @@ impl StackItem for EqnArrayItem {
     fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
         self.0.check_item(item, options)
     }
+}
+
+/// The colortbl commands (`\cellcolor`, `\rowcolor`, `\columncolor` and
+/// their arguments) in a text cell's source outside its math, and the
+/// source without them.
+fn table_colors_in_text(text: &crate::tex::source::Source) -> (crate::tex::source::Source, crate::tex::source::Source) {
+    use crate::tex::source::Source;
+    const NAMES: [&str; 3] = ["cellcolor", "rowcolor", "columncolor"];
+    let s = text.as_str();
+    let end = s.len();
+    let mut commands = Source::synthetic("", text.origin(0));
+    let mut rest = Source::synthetic("", text.origin(0));
+    if !NAMES.iter().any(|n| s.contains(n)) {
+        return (commands, text.clone());
+    }
+    // The end of a `[...]` or `{...}` group starting at `i`, if one does.
+    let group = |i: usize, open: u8, close: u8| -> Option<usize> {
+        let b = s.as_bytes();
+        let mut j = i;
+        while j < end && b[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j >= end || b[j] != open {
+            return None;
+        }
+        let mut depth = 0usize;
+        while j < end {
+            match b[j] {
+                b'\\' => j += 1,
+                c if c == open && open == b'{' => depth += 1,
+                c if c == close => {
+                    if depth <= 1 {
+                        return Some(j + 1);
+                    }
+                    depth -= 1;
+                }
+                _ => {}
+            }
+            j += 1;
+        }
+        None
+    };
+    let (mut i, mut last) = (0, 0);
+    let mut in_math = false;
+    while i < end {
+        let c = s.as_bytes()[i];
+        if c == b'$' {
+            in_math = !in_math;
+            i += 1;
+            continue;
+        }
+        if c != b'\\' {
+            i += 1;
+            continue;
+        }
+        let after = &s[i + 1..];
+        let name = NAMES
+            .iter()
+            .find(|n| after.starts_with(**n) && !after[n.len()..].starts_with(|c: char| c.is_ascii_alphabetic()));
+        let Some(name) = name.filter(|_| !in_math) else {
+            i += 1 + after.chars().next().map_or(0, char::len_utf8);
+            continue;
+        };
+        let mut j = i + 1 + name.len();
+        if let Some(k) = group(j, b'[', b']') {
+            j = k;
+        }
+        let Some(k) = group(j, b'{', b'}') else {
+            i = j;
+            continue;
+        };
+        j = k;
+        if *name == "columncolor" {
+            if let Some(k) = group(j, b'[', b']') {
+                j = k;
+                if let Some(k) = group(j, b'[', b']') {
+                    j = k;
+                }
+            }
+        }
+        rest.push(&text.slice(last..i));
+        commands.push(&text.slice(i..j));
+        last = j;
+        i = j;
+    }
+    rest.push(&text.slice(last..end));
+    (commands, rest)
+}
+
+/// A new `array` item, as the item factory makes it (colortbl's, which
+/// takes colors, with that package).
+pub fn new_array(parser: &crate::tex::tex_parser::TexParser<'_>) -> Box<ArrayItem> {
+    parser.item_factory_create("array").into_any().downcast::<ArrayItem>().unwrap_or_default()
 }
 
 /// The array item `item` is, if it is one (an `array` or an `eqnarray`).

@@ -164,6 +164,12 @@ impl<'a> TexParser<'a> {
             return Ok(());
         };
         array.start_pending = false;
+        // A colorable array's first cell: it is open (for colortbl's
+        // commands in arguments parsed apart).
+        if array.color.is_some() && array.table.cells.is_empty() && array.row.is_empty() {
+            use super::colortbl::configuration::Cells;
+            self.configuration.formula_data("colortbl", Cells::default, |c| c.open += 1);
+        }
         let mut state = std::mem::take(&mut array.entry);
         let result = start_entry(&mut state, self);
         if let Some(array) = self.stack.top_mut(1).and_then(|t| t.downcast_mut::<ArrayItem>()) {

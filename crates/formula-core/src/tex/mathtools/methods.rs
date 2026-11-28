@@ -473,7 +473,7 @@ fn array_after(
     open: Option<char>,
     close: Option<char>,
 ) -> Result<Box<crate::tex::base::items::ArrayItem>, TexError> {
-    let mut array = Box::new(crate::tex::base::items::ArrayItem::default());
+    let mut array = crate::tex::base::items::new_array(parser);
     array.base_mut().env = Some(crate::tex::stack_item::new_env());
     if let Some(open) = open {
         array.base_mut().set_property("open", open.to_string());

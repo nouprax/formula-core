@@ -841,7 +841,7 @@ pub fn matrix(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
         s.push(&parser.string().slice_from(parser.i + c.len_utf8()));
         parser.splice(s);
     }
-    let mut array = Box::new(crate::tex::base::items::ArrayItem::default());
+    let mut array = crate::tex::base::items::new_array(parser);
     array.base_mut().env = Some(crate::tex::stack_item::new_env());
     array.base_mut().set_property("requireClose", true);
     array.layout = crate::tex::base::items::Layout::Plain(plain_name(name));
@@ -1109,7 +1109,7 @@ pub fn array_item(
         Some(a) => a.to_string(),
         None => parser.get_arg(&format!("\\begin{{{}}}", begin.get_name()))?.to_string(),
     };
-    let mut array = Box::new(crate::tex::base::items::ArrayItem::default());
+    let mut array = crate::tex::base::items::new_array(parser);
     array.base_mut().env = Some(crate::tex::stack_item::new_env());
     let columns = std::mem::take(&mut array.entry.columns);
     array.entry.columns = parser.configuration.column_parser.process(parser, &align, columns)?;
@@ -1123,6 +1123,11 @@ pub fn array_item(
     array.layout = layout;
     parser.push(begin)?;
     start_entry(&mut array.entry, parser)?;
+    if array.color.is_some() {
+        // Open, for colortbl's commands in arguments parsed apart.
+        use crate::tex::colortbl::configuration::Cells;
+        parser.configuration.formula_data("colortbl", Cells::default, |c| c.open += 1);
+    }
     Ok(array)
 }
 

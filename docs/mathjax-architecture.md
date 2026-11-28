@@ -66,6 +66,12 @@ These are changes of form, not of behavior.
   numbered and what `\tag` and `\label` give them, and numbers are
   given when a document is laid out, so a formula's AST does not depend
   on where it is in a document.
+- **Subclasses of an item are its fields.** Where a package subclasses
+  a stack item and puts the subclass in the factory in its place
+  (colortbl's `ColorArrayItem` for `array`), the Rust item has the
+  subclass's state as an optional field, which the package's factory
+  entry fills in; the item's methods do the subclass's part when it is
+  there.
 - **Errors are values.** `TexError` is a `Result` error. Its id and its
   message, with MathJax's `%1` arguments filled in, are MathJax's.
 
@@ -113,6 +119,7 @@ the source that decides it.
 | --- | --- | --- | --- |
 | `\cfrac[c]{a}{b}` | Error: "Illegal alignment specified in \cfrac" | Centered fraction | amsmath.dtx: `\DeclareRobustCommand{\cfrac}[3][c]`; `c` is the default, and any letter other than `l` and `r` centers. |
 | `a\hfill b` outside an alignment | Error: "Unsupported use of \hfill" | Accepted; the glue has nothing to fill | The TeXbook, chapter 25: `\hfill` is horizontal glue, allowed in math mode. |
+| `\cellcolor`, `\rowcolor`, `\columncolor` in a `p`, `m` or `b` column's cell | Text in the cell's `\text{...}` | Act on the cell | colortbl.dtx: the commands work in a paragraph cell too. |
 | `\cellcolor` inside a group in a cell (`\frac{\cellcolor{red}a}{b}`) | Error: "Unsupported use of \cellcolor" | Colors the cell | colortbl.dtx: `\cellcolor` "can be placed anywhere in the tabular cell"; `\CT@cellc` sets the color with `\gdef`. |
 | `\tiny`, `\large`, `\Large`, `\LARGE`, `\huge`, `\Huge` | 0.6, 1.095, 1.2, 1.44, 1.728, 2.074 | 0.5, 1.2, 1.44, 1.728, 2.074, 2.488 | LaTeX's `size10.clo` (5pt, 12pt, 14.4pt, 17.28pt, 20.74pt, 24.88pt at 10pt). `\Tiny`, `\SMALL`, `\Small` and `\HUGE`, which only MathJax has, keep MathJax's sizes. |
 | Physical units | 7.2em to the inch (72pt); `ex` is .43em; `bp`, `dd`, `cc`, `sp` are errors (`Missing dimension or its units`) | TeX's: 72.27pt to the inch (`cm`, `mm` from it), `bp` (and `px`) 1/72in, `dd` 1238/1157pt, `cc` 12dd, `sp` 1/65536pt; `ex` .431em | The TeXbook, chapter 10; Computer Modern's x-height is 4.31pt. |

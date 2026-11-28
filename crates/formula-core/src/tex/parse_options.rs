@@ -25,6 +25,9 @@ pub struct ParseOptions {
     tags: RefCell<Box<dyn Tags>>,
     /// `packageData`: what packages keep, by package.
     pub package_data: RefCell<HashMap<String, Box<dyn Any>>>,
+    /// What packages keep while a formula is parsed, by package, which
+    /// [`ParseOptions::clear`] drops (state its parsers share).
+    formula_data: RefCell<HashMap<String, Box<dyn Any>>>,
     pub column_parser: ColumnParser,
     /// The number of parsers running (MathJax's `parsers` list).
     parsers: Cell<usize>,
@@ -55,6 +58,7 @@ impl ParseOptions {
             options: RefCell::new(options),
             tags: RefCell::new(TagsFactory::none()),
             package_data: RefCell::new(HashMap::new()),
+            formula_data: RefCell::new(HashMap::new()),
             column_parser: ColumnParser::default(),
             parsers: Cell::new(0),
             error: Cell::new(false),
@@ -154,6 +158,7 @@ impl ParseOptions {
         self.error.set(false);
         self.levels.set(0);
         self.tags.borrow_mut().reset_tag();
+        self.formula_data.borrow_mut().clear();
     }
 
     /// `ParserConfiguration.add` (as `\require` calls it): loads a package
@@ -181,6 +186,14 @@ impl ParseOptions {
             config(self);
         }
         Ok(())
+    }
+
+    /// The data `name` keeps for the formula being parsed, made with
+    /// `make` the first time in it.
+    pub fn formula_data<T: Any, R>(&self, name: &str, make: impl FnOnce() -> T, f: impl FnOnce(&mut T) -> R) -> R {
+        let mut data = self.formula_data.borrow_mut();
+        let entry = data.entry(name.to_string()).or_insert_with(|| Box::new(make()));
+        f(entry.downcast_mut::<T>().expect("formula data of the package's own type"))
     }
 
     /// The package data `name` keeps, made with `make` the first time.
