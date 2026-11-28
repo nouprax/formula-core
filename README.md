@@ -188,7 +188,9 @@ Early. Working end to end:
   `color`, `background` and border (as `\textcolor` and `\bbox` do) and
   drops the rest of the CSS. And `action`, also autoloaded, rendered
   statically: `\toggle` shows its first state, `\mathtip` and `\texttip`
-  their math without the tip.
+  their math without the tip. `texhtml` loads with `allowTexHTML` off,
+  as MathJax ships it, and cannot be turned on: formula-core has no HTML
+  layout.
 - mathtools' commands, as mathtools.dtx defines them: its extensible
   arrows (`\xleftrightarrow`, `\xLeftarrow`, `\xhookrightarrow`, the
   harpoons and harpoon pairs, `\xlongrightarrow`, ...), `\mathllap`,

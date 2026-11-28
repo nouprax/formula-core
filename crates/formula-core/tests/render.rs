@@ -4531,3 +4531,44 @@ fn action_package_shows_the_first_state() {
         assert!(err.contains(error), "{src}: {err}");
     }
 }
+
+#[test]
+fn texhtml_keeps_allow_tex_html_off() {
+    // texhtml loads, with allowTexHTML false as MathJax ships it: `<` is
+    // `<`, and a <tex-html> tag is the characters typed.
+    let font = bundled_font();
+    let texhtml = RenderOptions {
+        packages: vec!["texhtml".to_string()],
+        ..Default::default()
+    };
+    let with_option = |value: &str| RenderOptions {
+        package_options: [(
+            "texhtml".to_string(),
+            [("allowTexHTML".to_string(), value.to_string())].into(),
+        )]
+        .into(),
+        ..texhtml.clone()
+    };
+    for src in [r"x < y", r"x + <tex-html><b>a</b></tex-html> + y"] {
+        let plain = render_latex(src, font, &RenderOptions::default()).unwrap();
+        assert_eq!(render_latex(src, font, &texhtml).unwrap(), plain, "{src}");
+        assert_eq!(
+            render_latex(src, font, &with_option("false")).unwrap(),
+            plain,
+            "{src}"
+        );
+    }
+    // allowTexHTML would put the HTML in the formula for a browser to lay
+    // out: it cannot be set.
+    match render_latex("x", font, &with_option("true")) {
+        Err(formula_core::Error::Options(message)) => {
+            assert!(message.contains("allowTexHTML"), "{message}")
+        }
+        other => panic!("{other:?}"),
+    }
+    // \require does not load it, as MathJax's require does not.
+    let err = render_latex(r"\require{texhtml}", font, &RenderOptions::default())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("not allowed to be loaded"), "{err}");
+}

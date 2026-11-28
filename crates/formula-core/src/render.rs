@@ -40,7 +40,9 @@ pub struct RenderOptions {
     /// gives them in a block named after the package: physics's `arrowdel`
     /// and `italicdiff`, mathtools's (those `\mathtoolsset` sets), units's
     /// `loose` and `ugly`, bbm's `bold`, dsfont's `sans`, bboldx's `bfbb`
-    /// and `light`. They are the values a document starts with.
+    /// and `light`. They are the values a document starts with. texhtml's
+    /// `allowTexHTML` may only be `"false"`: formula-core has no HTML
+    /// layout, so `"true"` is an [`Error::Options`](crate::Error::Options).
     pub package_options: BTreeMap<String, BTreeMap<String, String>>,
 }
 

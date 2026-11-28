@@ -2318,6 +2318,13 @@ ams,base	1	\\begin{align}a\\tag{A}\\label{A}\\\\b\\tag{B}\\label{B}\\end{align}\
 base,ams	1	a\\label{eq1}\\tag{1}	OK	Tag.test.ts > Page References > LabelIds	{"useLabelIds": false}
 base,ams	1	\\xrightarrow[{[x]}]{a}	OK	Tex.test.ts > TexParser > GetBrackets nested [	{}
 base,ams,newcommand	1	\\let\\vert=x \\begin{vmatrix} a \\end{vmatrix}	OK	Tex.test.ts > TexParser > Removed delimiter	{}
+base,texhtml	1	x + <tex-html><b>bold</b></tex-html> + y	OK	TexHtml.test.ts > Texhtml > Html	{"allowTexHTML": true}
+base,texhtml	1	x + <tex-html><b>bold</b></tex-html> + <tex-html><i>italic</i></tex-html>y	OK	TexHtml.test.ts > Texhtml > Html multiple	{"allowTexHTML": true}
+base,texhtml	1	x + <tex-html><b>bold</b> and <tex-html>html</tex-html></tex-html> + y	OK	TexHtml.test.ts > Texhtml > Html nested	{"allowTexHTML": true}
+base,texhtml	1	x + <tex-html></tex-html> + y	OK	TexHtml.test.ts > Texhtml > Html empty tag	{"allowTexHTML": true}
+base,texhtml	1	x < y	OK	TexHtml.test.ts > Texhtml > Html no tag	{"allowTexHTML": true}
+base,texhtml	1	x + <tex-html n="1"><b>bold</b></tex-html> + y	ERR:Could not find <!1></tex-html> for <tex-html n="1">	TexHtml.test.ts > Texhtml error > Html missing comment tag	{"allowTexHTML": true}
+base,texhtml	1	x + <tex-html><b>a</b></tex-html> + y	OK	TexHtml.test.ts > Texhtml not enabled > Html not allowed	{"allowTexHTML": false}
 base,textcomp	1	\\textasciicircum	OK	Textcomp.test.ts > Textcomp > textasciicircum	{}
 base,textcomp	1	\\textasciitilde	OK	Textcomp.test.ts > Textcomp > textasciitilde	{}
 base,textcomp	1	\\textasteriskcentered	OK	Textcomp.test.ts > Textcomp > textasteriskcentered	{}

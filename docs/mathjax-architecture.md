@@ -213,6 +213,7 @@ the source that decides it.
 | `x\class{c}{+y}`: a body of more than one atom in `\href`, `\class`, `\cssId`, `\data`, `\style`, and a state of `\toggle` or `\mathtip` | An `mrow`, spaced as its children would be outside it (`+` binary) | A row, an Ord atom (as `{+y}`) | The AST has no row that its neighbours space through; a braced list is an Ord atom (the TeXbook, chapter 17). A body of one atom keeps its class in both. |
 | `\toggle A B C \endtoggle` (action) | An `maction` whose state a click changes | The first state, which MathML shows of it before any click (`selection` is 1); the other states are parsed and dropped | formula-core lays out a static formula. |
 | `\mathtip{A}{B}`, `\texttip{A}{text}` (action) | An `maction` that shows `B` (or `\text{text}`) on hover | `A`; the tip is parsed and dropped | formula-core lays out a static formula. |
+| `allowTexHTML: true` (texhtml), and `<tex-html>...</tex-html>` with it (6 testsuite inputs) | The tag's HTML put in the formula as it is, for the browser to lay out | The option cannot be set: `Error::Options` (`RenderOptions::package_options`); with `false`, the only value, `<` is `<` and the tag the characters typed, as in MathJax | Laying out HTML needs an HTML layout engine, which a math core does not have, and the option puts unfiltered HTML in the output, which is why MathJax ships it off. |
 
 ## Not translated yet
 
@@ -220,23 +221,24 @@ MathJax's testsuite gives these errors only because the code is not
 there yet; they are to come in pull requests of their own.
 
 - The packages amscd, begingroup, bussproofs, cases, empheq,
-  mhchem, noerrors, setoptions, tagformat and texhtml: `\require`
+  mhchem, noerrors, setoptions and tagformat: `\require`
   and autoload give "Extension "%1" failed to load" (1 testsuite input:
-  amscd). The 368 testsuite inputs that configure them are not
+  amscd). The 361 testsuite inputs that configure them are not
   checked yet.
 
 ## Checking it
 
 `crates/formula-core/testdata/mathjax-suite/suite.tsv` holds the
-testsuite's inputs whose packages formula-core has (2581 of 2949), each
+testsuite's inputs whose packages formula-core has (2588 of 2949), each
 with MathJax 4.1.3's own result: `scripts/mathjax-suite/update.sh` runs
 the testsuite's tests in Node to record their inputs, then runs each
 input in MathJax with its packages and options (the tests check some
 errors as a rendered `merror`, not as a thrown error). The test
 `tex::tests::mathjax_testsuite_differs_only_where_recorded` parses every
 record and requires the records where formula-core differs to be exactly
-those of `differences.tsv` next to it (36): each is a departure above
-or a feature not translated yet. `tex::span_checks::testsuite_nodes_have_spans`
+those of `differences.tsv` next to it (42): each is a departure above
+or a feature not translated yet (`OPTIONS:` where formula-core refuses the
+record's options). `tex::span_checks::testsuite_nodes_have_spans`
 checks every node's span on the same records.
 
 ## Features from amsmath

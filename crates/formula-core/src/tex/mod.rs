@@ -51,6 +51,7 @@ pub(crate) mod newcommand;
 pub(crate) mod noundefined;
 pub(crate) mod physics;
 pub(crate) mod require;
+pub(crate) mod texhtml;
 pub(crate) mod textcomp;
 pub(crate) mod textmacros;
 pub(crate) mod unicode;
@@ -149,6 +150,7 @@ impl TeX {
         defaults.extend(extra.iter());
         let parse_options = ParseOptions::new(configuration, &defaults);
         user_options(&mut parse_options.options_mut(), &[&rest])?;
+        texhtml::configuration::check_options(&parse_options.options())?;
         parse_options.config();
         parse_options.set_tags()?;
         Ok(TeX {
@@ -341,7 +343,11 @@ mod tests {
         let mut differences = String::new();
         for r in records() {
             let got = std::panic::catch_unwind(|| {
-                let tex = TeX::new(&r.options).expect("packages load");
+                // Options formula-core refuses (texhtml's `allowTexHTML`).
+                let tex = match TeX::new(&r.options) {
+                    Ok(tex) => tex,
+                    Err(e) => return format!("OPTIONS:{e}"),
+                };
                 match tex.compile(&r.tex, r.display) {
                     Ok(_) => "OK".to_string(),
                     Err(e) => format!("ERR:{}", e.message),

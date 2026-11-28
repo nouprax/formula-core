@@ -39,4 +39,5 @@ pub(crate) static ALL: &[&Configuration] = &[
     &super::units::configuration::CONFIGURATION,
     &super::html::configuration::CONFIGURATION,
     &super::action::configuration::CONFIGURATION,
+    &super::texhtml::configuration::CONFIGURATION,
 ];
