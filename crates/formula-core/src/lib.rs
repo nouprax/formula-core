@@ -1,8 +1,8 @@
 //! `formula-core`: a platform-independent math formula layout engine.
 //!
-//! Pipeline ([`render_latex`], in `render.rs`): LaTeX → the TeX parser
-//! (`tex`, a translation of MathJax's TeX input) → [`ast::Node`] →
-//! [`layout`] → [`DisplayList`].
+//! Pipeline ([`render_latex`], in `render.rs`; the parser's set-up in
+//! `parse.rs`): LaTeX → the TeX parser (`tex`, a translation of MathJax's
+//! TeX input) → [`ast::Node`] → [`layout`] → [`DisplayList`].
 //!
 //! The [`DisplayList`] is the platform-independent IR: positioned glyph ids
 //! and rules in em units. Platform renderers (CoreText, Android Canvas,
@@ -26,6 +26,7 @@ pub mod layout;
 pub mod linebreak;
 pub mod opentype;
 mod paragraph;
+mod parse;
 mod render;
 mod shapes;
 mod stack;
@@ -54,5 +55,5 @@ pub use linebreak::{Overflow, Segment};
 pub use opentype::{BUNDLED_FONT_DATA, bundled_font};
 pub use opentype::{FontError, OpenTypeMathFont};
 #[cfg(test)]
-pub(crate) use render::parse;
+pub(crate) use parse::parse_default as parse;
 pub use render::{RenderOptions, render_document, render_latex, render_latex_segments};

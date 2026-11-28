@@ -7,6 +7,7 @@ use crate::equations::{self, TagMode, TagSide};
 use crate::error::Error;
 use crate::font::MathFont;
 use crate::linebreak::{self, Overflow, Segment};
+use crate::parse::{parse, tex_engine};
 use crate::{layout, tex};
 use std::collections::BTreeMap;
 
@@ -54,108 +55,6 @@ pub fn render_latex(
     render(latex, font, options, &tex).map(|(list, _)| list)
 }
 
-/// The packages a formula always has: MathJax's defaults and the
-/// extensions formula-core has always loaded.
-const DEFAULT_PACKAGES: [&str; 19] = [
-    "base",
-    "ams",
-    "newcommand",
-    "textmacros",
-    "require",
-    "autoload",
-    "configmacros",
-    "color",
-    "colortbl",
-    "cancel",
-    "enclose",
-    "bbox",
-    "boldsymbol",
-    "centernot",
-    "upgreek",
-    "gensymb",
-    "extpfeil",
-    "mathtools",
-    "braket",
-];
-
-/// The TeX parser for `options`: the default packages, the packages
-/// `options.packages` adds, with `options.package_options`.
-fn tex_engine(options: &RenderOptions) -> Result<tex::TeX, Error> {
-    use tex::options::{OptValue, OptionList};
-    let mut packages: Vec<String> = DEFAULT_PACKAGES.iter().map(|p| p.to_string()).collect();
-    for package in &options.packages {
-        if tex::configuration::configuration_handler::get(package).is_none() {
-            return Err(Error::Options(format!("unknown package '{package}'")));
-        }
-        if !packages.contains(package) {
-            packages.push(package.clone());
-        }
-    }
-    let mut user = OptionList::new();
-    user.insert(
-        "packages".into(),
-        OptValue::List(
-            packages
-                .iter()
-                .map(|p| OptValue::from(p.as_str()))
-                .collect(),
-        ),
-    );
-    for (package, values) in &options.package_options {
-        if tex::configuration::configuration_handler::get(package).is_none() {
-            return Err(Error::Options(format!("unknown package '{package}'")));
-        }
-        // Checked against the package's own options (loaded or not: a
-        // formula may load it with `\require`).
-        let defaults = tex::configuration::configuration_handler::get(package)
-            .map(|c| (c.options)())
-            .unwrap_or_default();
-        let own = defaults
-            .get(package)
-            .and_then(OptValue::as_map)
-            .cloned()
-            .unwrap_or_default();
-        for (key, value) in values {
-            match own.get(key) {
-                None => return Err(Error::Options(format!("Invalid option: {key}"))),
-                Some(OptValue::Bool(_)) if !matches!(value.trim(), "true" | "false") => {
-                    return Err(Error::Options(format!(
-                        "Value for key '{key}' is not of the expected type"
-                    )));
-                }
-                _ => {}
-            }
-            if package == "mathtools" {
-                tex::mathtools::methods::mt_option_check(key, value).map_err(Error::Options)?;
-            }
-        }
-        let mut block = OptionList::new();
-        for (key, value) in values {
-            let value = match value.trim() {
-                "true" => OptValue::Bool(true),
-                "false" => OptValue::Bool(false),
-                v => OptValue::Str(v.to_string()),
-            };
-            block.insert(key.clone(), value);
-        }
-        user.insert(package.clone(), OptValue::Map(block));
-    }
-    tex::TeX::new(&user).map_err(Error::Options)
-}
-
-/// A formula parsed as a display with the default packages (for tests).
-#[cfg(test)]
-pub(crate) fn parse(latex: &str) -> Result<crate::ast::Node, Error> {
-    tex_engine(&RenderOptions::default())?
-        .compile(latex, true)
-        .map_err(tex_error)
-}
-
-/// A TeX parser's error as formula-core's.
-fn tex_error(e: tex::tex_error::TexError) -> Error {
-    Error::parse(e.message, e.at.unwrap_or(0) as usize)
-}
-
 /// [`render_latex`] with the TeX parser `tex` (whose definitions persist
 /// from formula to formula), also returning the labels referred to but
 /// not known.
@@ -166,7 +65,7 @@ fn render(
     tex: &tex::TeX,
 ) -> Result<(DisplayList, std::collections::BTreeSet<String>), Error> {
     let display = options.style == Style::Display;
-    let ast = tex.compile(latex, display).map_err(tex_error)?;
+    let ast = parse(latex, display, tex)?;
     if display {
         let tag_form = tex::mathtools::methods::current_tag_form(tex.parse_options());
         return Ok(equations::display(&ast, font, options, tag_form));
@@ -248,7 +147,7 @@ pub fn render_document(
             continue;
         };
         for &(before, style) in &formulas[..i] {
-            let _ = again.compile(before, style == Style::Display);
+            let _ = parse(before, style == Style::Display, &again);
         }
         results[i] = render(latex, font, &opts, &again).map(|(list, _)| list);
     }
@@ -265,9 +164,7 @@ pub fn render_latex_segments(
     options: &RenderOptions,
 ) -> Result<Vec<Segment>, Error> {
     let tex = tex_engine(options)?;
-    let ast = tex
-        .compile(latex, options.style == Style::Display)
-        .map_err(tex_error)?;
+    let ast = parse(latex, options.style == Style::Display, &tex)?;
     let ctx = layout::Ctx::with_labels(font, &options.labels);
     Ok(linebreak::segments_with(&ctx, &ast, options.style))
 }
