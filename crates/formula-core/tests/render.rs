@@ -3775,8 +3775,13 @@ fn physics_derivatives_dirac_notation_and_matrices() {
             "{src}"
         );
     }
-    // One too large to set is the bound on expansions, before it is made.
+    // One too large to set is the bound on expansions, before it is made:
+    // the matrix's own length (50 by 50 is 5048 bytes, 51 by 51 is 5251, and
+    // maxBuffer is 5120).
     assert!(render_latex(r"\imat{100000}", font, &physics).is_err());
+    assert!(render_latex(r"\mqty(\xmat{a}{24}{24})", font, &physics).is_ok());
+    assert!(render_latex(r"\mqty(\xmat{a}{50}{50})", font, &physics).is_ok());
+    assert!(render_latex(r"\mqty(\xmat{a}{51}{51})", font, &physics).is_err());
 }
 
 #[test]

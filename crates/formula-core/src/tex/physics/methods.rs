@@ -949,6 +949,29 @@ fn check_size(parser: &TexParser<'_>, len: usize) -> Result<(), TexError> {
     Ok(())
 }
 
+/// The length of a `rows` by `cols` matrix whose cells are `cells` long
+/// in all: with their `&` and `\\`.
+fn grid_len(rows: usize, cols: usize, cells: usize) -> usize {
+    rows.saturating_mul(cols.saturating_sub(1))
+        .saturating_add(rows.saturating_sub(1).saturating_mul(2))
+        .saturating_add(cells)
+}
+
+/// The digits of the numbers 1 to `n`, written out.
+fn digits_up_to(n: usize) -> usize {
+    let (mut total, mut from, mut width) = (0usize, 1usize, 1usize);
+    while from <= n {
+        let to = from.saturating_mul(10).saturating_sub(1).min(n);
+        total = total.saturating_add((to - from + 1).saturating_mul(width));
+        if to == n {
+            break;
+        }
+        from = to + 1;
+        width += 1;
+    }
+    total
+}
+
 /// physics.sty's `\identitymatrix` (`\imat`, `m`): the cells of the `n` by
 /// `n` identity matrix (MathJax's checks of `n`).
 fn identity_matrix_source(parser: &mut TexParser<'_>, name: &str) -> Result<String, TexError> {
@@ -957,7 +980,7 @@ fn identity_matrix_source(parser: &mut TexParser<'_>, name: &str) -> Result<Stri
         return Ok("1".to_string());
     }
     let n = n as usize;
-    check_size(parser, n.saturating_mul(n).saturating_mul(2))?;
+    check_size(parser, grid_len(n, n, n.saturating_mul(n)))?;
     Ok((0..n)
         .map(|i| {
             (0..n)
@@ -981,10 +1004,20 @@ fn x_matrix_source(
     let entry = parser.get_arg(name)?;
     let rows = matrix_size(&parser.get_arg(name)?, true)?.max(1) as usize;
     let cols = matrix_size(&parser.get_arg(name)?, true)?.max(1) as usize;
-    check_size(
-        parser,
-        rows.saturating_mul(cols).saturating_mul(entry.len() + 8),
-    )?;
+    // The cells' length: the entry each, and starred `_{ij}`, the indices
+    // of a dimension larger than one.
+    let cells = rows.saturating_mul(cols);
+    let mut len = cells.saturating_mul(entry.len());
+    if star {
+        len = len.saturating_add(cells.saturating_mul(3));
+        if rows > 1 {
+            len = len.saturating_add(cols.saturating_mul(digits_up_to(rows)));
+        }
+        if cols > 1 {
+            len = len.saturating_add(rows.saturating_mul(digits_up_to(cols)));
+        }
+    }
+    check_size(parser, grid_len(rows, cols, len))?;
     let entry = slots.put(entry);
     let cell = |i: usize, j: usize| {
         if !star {
