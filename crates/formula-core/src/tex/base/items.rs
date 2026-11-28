@@ -731,8 +731,9 @@ pub enum AmsArray {
     /// `aligned`, `alignedat` (`pairs`), `split`: amsmath's alignments in a
     /// formula.
     Aligned { pair_gap: f32, pairs: Option<usize> },
-    /// `gathered`.
-    Gathered,
+    /// `gathered`, and mathtools' `lgathered` and `rgathered`: its rows
+    /// aligned as given.
+    Gathered(ColumnAlign),
 }
 
 /// What `StartEntry` reads and changes of an array: the preamble's
@@ -845,6 +846,12 @@ impl ArrayItem {
                 }])
             }
             _ => Node::Row(nodes),
+        };
+        // A cramped style's cells (mathtools' `crampedsubarray`).
+        let cell = if self.base.get_property("cramped").is_some_and(Prop::truthy) {
+            Node::Cramped { level: None, body: Box::new(cell) }
+        } else {
+            cell
         };
         self.row.push(cell);
         self.entry.n = self.row.len();
@@ -1091,10 +1098,11 @@ impl ArrayItem {
                         position,
                         ..aligned(base, pair_gap, jot)
                     })),
-                    AmsArray::Gathered => Node::Array(Box::new(crate::ast::Array {
-                        position,
-                        ..gathered(base, jot)
-                    })),
+                    AmsArray::Gathered(align) => {
+                        let array = gathered(base, jot);
+                        let columns = vec![align; array.columns.len().max(1)];
+                        Node::Array(Box::new(crate::ast::Array { position, columns, ..array }))
+                    }
                 }
             }
             Layout::Equations { kind, numbered, array } => {

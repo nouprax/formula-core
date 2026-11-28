@@ -420,6 +420,18 @@ pub fn spread_lines(parser: &mut TexParser<'_>, mut begin: Box<dyn StackItem>, _
     if parser.stack.env_get("closing").and_then(|c| c.as_str().map(String::from)).as_deref() == Some(name.as_str()) {
         parser.stack.env().borrow_mut().remove("closing");
         parser.configuration.package_data("mathtools-spread", Vec::<f32>::new, |s| s.pop());
+        // Style switches in it (`\color`) end with it, as a group's do
+        // (MathJax pops the switch's item in place of the environment's,
+        // and reports "Missing \end{spreadlines}").
+        while parser.stack.top(1).is_some_and(|t| t.is_kind("style")) {
+            let mut style = parser.stack.pop().expect("a style item");
+            let mut nodes = Vec::new();
+            if let Some(crate::tex::stack_item::Prop::Node(switch)) = style.base_mut().take_property("switch") {
+                nodes.push(switch);
+            }
+            nodes.extend(style.base_mut().take_nodes());
+            parser.push_all(nodes)?;
+        }
         let mut top = parser.stack.pop().expect("the spreadlines item");
         let mut nodes = top.base_mut().take_nodes();
         // A display environment in it is its whole body, and stays the
@@ -462,7 +474,12 @@ fn column_align(name: &str, a: &str) -> Result<ColumnAlign, TexError> {
 /// A delimiter given by name (`\{`, `\vert`) as its character.
 fn delim(parser: &TexParser<'_>, d: Option<&str>) -> Option<char> {
     let d = d.filter(|d| !d.is_empty())?;
-    parser.convert_delimiter(d).and_then(|c| c.chars().next())
+    // A delimiter's name (`\{`), or the character itself (`cases*`'s `{`,
+    // which MathJax gives `fenced` as it is).
+    parser.convert_delimiter(d).and_then(|c| c.chars().next()).or_else(|| {
+        let mut chars = d.chars();
+        chars.next().filter(|_| chars.next().is_none())
+    })
 }
 
 /// An array item of `layout` with delimiters, after the `begin` item.

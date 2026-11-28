@@ -48,7 +48,9 @@ fn eqn_layout(name: &str, numbered: bool) -> Layout {
             pair_gap: MIN_ALIGN_SEP,
             pairs: None,
         }),
-        "gathered" => Layout::Ams(AmsArray::Gathered),
+        "gathered" => Layout::Ams(AmsArray::Gathered(ColumnAlign::Center)),
+        "lgathered" => Layout::Ams(AmsArray::Gathered(ColumnAlign::Left)),
+        "rgathered" => Layout::Ams(AmsArray::Gathered(ColumnAlign::Right)),
         _ => equations(
             crate::ast::EquationKind::Align,
             EqnLayout::Align {

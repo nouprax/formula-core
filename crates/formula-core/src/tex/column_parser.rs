@@ -62,6 +62,8 @@ pub struct ColumnParser {
 
 /// `MAXCOLUMNS`.
 const MAX_COLUMNS: usize = 10000;
+/// The longest a preamble may grow to as `*{n}{cols}` expands.
+const MAX_TEMPLATE: usize = 1 << 20;
 
 fn set<T: Default + Clone>(v: &mut Vec<T>, j: usize, value: T) {
     if v.len() <= j {
@@ -270,14 +272,16 @@ impl ColumnParser {
         Ok(())
     }
 
-    /// `addRule`.
+    /// `addRule`. Rules side by side (`||`) are in one gap, as array.sty
+    /// sets them, `\doublerulesep` apart (MathJax puts a column of `\,`
+    /// between them).
     fn add_rule(&self, state: &mut ColumnState, rule: &str) {
         let j = state.j;
-        if !get(&state.clines, j).is_empty() {
-            self.add_at(state, "\\,");
-        }
-        let j = state.j;
-        set(&mut state.clines, j, rule.to_string());
+        let rules = match get(&state.clines, j) {
+            "" => rule.to_string(),
+            before => format!("{before} {rule}"),
+        };
+        set(&mut state.clines, j, rules);
     }
 
     /// `addAt`: `@{...}`, a column of its own with no space around it.
@@ -309,8 +313,9 @@ impl ColumnParser {
     fn repeat(&self, state: &mut ColumnState) -> Result<(), TexError> {
         let num = self.get_braces(state)?;
         let cols = self.get_braces(state)?;
-        let n: usize = match num.parse::<usize>() {
-            Ok(n) if n.to_string() == num => n,
+        // `parseInt`: a number JavaScript holds exactly (not past 2^53).
+        let n: usize = match num.parse::<u64>() {
+            Ok(n) if n.to_string() == num && n <= 1 << 53 => n as usize,
             _ => {
                 return Err(TexError::new(
                     "ColArgNotNum",
@@ -319,7 +324,17 @@ impl ColumnParser {
                 ));
             }
         };
-        state.template = cols.repeat(n) + &state.template[state.i..];
+        // More copies than there may be specifiers, or a template too long
+        // to go through: the error the loop would come to.
+        let too_many = || TexError::new("MaxColumns", "Too many column specifiers (perhaps looping column definitions?)", &[]);
+        if !cols.is_empty() && n > MAX_COLUMNS {
+            return Err(too_many());
+        }
+        let rest = &state.template[state.i..];
+        if cols.len().saturating_mul(n).saturating_add(rest.len()) > MAX_TEMPLATE {
+            return Err(too_many());
+        }
+        state.template = cols.repeat(n) + rest;
         state.i = 0;
         Ok(())
     }

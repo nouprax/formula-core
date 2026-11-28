@@ -613,6 +613,11 @@ pub fn move_left_right(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PRe
 /// alignment glue has nothing to stretch or shrink to, so the AST keeps
 /// its natural width.
 pub fn hskip(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+    // LaTeX's `\hspace*`, a space a line break keeps: in a formula, the
+    // same (MathJax has no star).
+    if name == "\\hspace" {
+        parser.get_star();
+    }
     let length = get_length(parser, name)?;
     if !args.first().is_some_and(Arg::truthy) {
         for keyword in ["plus", "minus"] {
@@ -1551,7 +1556,8 @@ pub fn array(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[Arg]
     let align = arg_str(args, 2).map(String::from);
     let style = arg_str(args, 5).unwrap_or("").to_string();
     let layout = match begin.get_name().as_str() {
-        "subarray" => Layout::Preamble {
+        // mathtools' `crampedsubarray` (style `S'`): its cells cramped.
+        "subarray" | "crampedsubarray" => Layout::Preamble {
             colsep: 0.0,
             strut: crate::tex::arrays::SUBARRAY_STRUT,
             style: crate::ast::Style::Script,
@@ -1562,7 +1568,10 @@ pub fn array(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[Arg]
         "cases" => Layout::Ams(AmsArray::Cases),
         _ => Layout::Ams(AmsArray::Matrix),
     };
-    let item = array_item(parser, begin, open.as_deref(), close.as_deref(), align.as_deref(), &style, layout)?;
+    let mut item = array_item(parser, begin, open.as_deref(), close.as_deref(), align.as_deref(), &style, layout)?;
+    if style.ends_with('\'') {
+        item.base_mut().set_property("cramped", true);
+    }
     Ok(crate::tex::types::ParseResult::Item(item))
 }
 
