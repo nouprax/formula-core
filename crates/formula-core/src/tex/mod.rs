@@ -34,6 +34,7 @@ pub mod colortbl;
 pub mod require;
 pub mod physics;
 pub mod textmacros;
+pub mod textcomp;
 pub mod extpfeil;
 pub mod boldsymbol;
 pub mod bbox;

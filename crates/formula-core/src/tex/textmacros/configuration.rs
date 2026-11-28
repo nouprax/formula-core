@@ -34,6 +34,29 @@ fn options() -> OptionList {
 /// parse options keep (MathJax's text parser has parse options of its own,
 /// which share these' options and package data; here they are these).
 fn config(options: &ParseOptions) {
+    build_text_handlers(options);
+}
+
+/// Adds the text package `name` (`text-textcomp`) to the text parser's
+/// (`textmacros.packages`), and configures it if textmacros is.
+pub fn add_text_package(options: &ParseOptions, name: &str) {
+    {
+        let mut all = options.options_mut();
+        if let Some(OptValue::Map(t)) = all.get_mut("textmacros") {
+            if let Some(OptValue::List(list)) = t.get_mut("packages") {
+                if !list.iter().any(|p| p.as_str() == Some(name)) {
+                    list.push(OptValue::from(name));
+                }
+            }
+        }
+    }
+    if options.text_handlers().is_some() {
+        build_text_handlers(options);
+    }
+}
+
+/// The text parser's handlers, of the packages `textmacros.packages` names.
+fn build_text_handlers(options: &ParseOptions) {
     let packages: Vec<String> = options
         .options()
         .get("textmacros")
