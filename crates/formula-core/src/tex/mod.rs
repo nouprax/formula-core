@@ -31,6 +31,7 @@ pub mod braket;
 pub mod mathtools;
 pub mod color;
 pub mod colortbl;
+pub mod require;
 pub mod extpfeil;
 pub mod boldsymbol;
 pub mod bbox;
@@ -137,13 +138,28 @@ mod oracle {
 
     fn new_parse(src: &str) -> Result<Node, TexError> {
         let packages = crate::options! { "packages" => OptValue::List(
-            ["base", "ams", "newcommand", "color", "colortbl", "cancel", "enclose", "bbox", "boldsymbol", "centernot", "upgreek", "gensymb", "extpfeil", "mathtools", "braket"]
+            ["base", "ams", "newcommand", "require", "color", "colortbl", "cancel", "enclose", "bbox", "boldsymbol", "centernot", "upgreek", "gensymb", "extpfeil", "mathtools", "braket"]
                 .into_iter()
                 .map(OptValue::from)
                 .collect(),
         ) };
         let tex = TeX::new(&packages).expect("base loads");
         tex.compile(src, true)
+    }
+
+    #[test]
+    fn require_loads_a_package_for_the_formulas_after() {
+        let packages = crate::options! { "packages" => OptValue::List(
+            ["base", "require"].into_iter().map(OptValue::from).collect(),
+        ) };
+        let tex = TeX::new(&packages).expect("base loads");
+        assert!(tex.compile(r"\cancel{x}", true).is_err());
+        assert!(tex.compile(r"\require{cancel}\cancel{x}", true).is_ok());
+        assert!(tex.compile(r"\cancel{y}", true).is_ok());
+        assert_eq!(
+            tex.compile(r"\require{base}", true).map_err(|e| e.message),
+            Err(r#"Extension "[tex]/base" is not allowed to be loaded"#.to_string())
+        );
     }
 
     #[test]
