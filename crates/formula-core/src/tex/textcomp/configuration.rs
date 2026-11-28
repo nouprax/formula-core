@@ -1,6 +1,7 @@
 //! MathJax's `textcomp/TextcompConfiguration.ts` and the `Insert` of its
 //! mappings.
 
+use crate::ast::Span;
 use crate::ast::{Node, Text};
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
@@ -30,6 +31,7 @@ pub(crate) fn insert(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PR
     parser.push_node(Node::Text {
         text: Box::new(Text::plain(&c)),
         variant,
+        span: Span::NONE,
     })?;
     DONE
 }

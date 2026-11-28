@@ -1,6 +1,7 @@
 //! MathJax's `colorv2/ColorV2Configuration.ts`.
 
 use crate::ast::Node;
+use crate::ast::Span;
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
 use crate::tex::stack_item::EnvProp;
@@ -28,6 +29,7 @@ fn color(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     parser.push_node(Node::Colored {
         color,
         body: Box::new(math?.into_node()),
+        span: Span::NONE,
     })?;
     DONE
 }

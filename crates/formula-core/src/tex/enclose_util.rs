@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+use crate::ast::Span;
 use crate::ast::{AtomClass, ColumnAlign, Enclose, Length, LineStyle, Node, Notation};
 
 const THICKNESS: f32 = 0.067;
@@ -36,7 +37,7 @@ fn length_unit(text: &str) -> crate::ast::LengthUnit {
 /// atom in the base's braces, else Ord.
 pub(crate) fn centered_class(base: &Node) -> AtomClass {
     match base {
-        Node::Row(items) => items.first().and_then(Node::class),
+        Node::Row(items, _) => items.first().and_then(Node::class),
         other => other.class(),
     }
     .unwrap_or(AtomClass::Ord)
@@ -218,13 +219,16 @@ impl EncloseOptions {
     /// `body` enclosed in the `notations` with these options.
     #[inline(never)]
     pub(crate) fn enclose(&self, notations: Vec<Notation>, body: Node) -> Node {
-        self.wrap(Node::Enclose(Box::new(Enclose {
-            notations,
-            body,
-            padding: self.padding,
-            thickness: self.thickness,
-            arrowhead: self.arrowhead(),
-        })))
+        self.wrap(Node::Enclose(
+            Box::new(Enclose {
+                notations,
+                body,
+                padding: self.padding,
+                thickness: self.thickness,
+                arrowhead: self.arrowhead(),
+            }),
+            Span::NONE,
+        ))
     }
 
     pub(crate) fn wrap(&self, node: Node) -> Node {
@@ -239,6 +243,7 @@ impl EncloseOptions {
                 background: Some(background),
                 rule_color: None,
                 rule_style: LineStyle::Solid,
+                span: Span::NONE,
             },
             None => node,
         };
@@ -246,6 +251,7 @@ impl EncloseOptions {
             Some(color) => Node::Colored {
                 color,
                 body: Box::new(node),
+                span: Span::NONE,
             },
             None => node,
         };
@@ -253,6 +259,7 @@ impl EncloseOptions {
             Some(class) if node.class() != Some(class) => Node::Atom {
                 class,
                 body: Box::new(node),
+                span: Span::NONE,
             },
             _ => node,
         }
@@ -349,6 +356,7 @@ pub(crate) fn bbox(options: &str, at: usize, body: Node) -> Result<Node, TexErro
         background,
         rule_color: border.color,
         rule_style: border.style,
+        span: Span::NONE,
     })
 }
 

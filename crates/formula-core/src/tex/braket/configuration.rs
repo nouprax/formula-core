@@ -6,7 +6,7 @@
 
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
-use crate::tex::parse_util;
+use crate::tex::parse_util::{self, Slots};
 use crate::tex::source::Source;
 use crate::tex::tex_error::TexError;
 use crate::tex::tex_parser::TexParser;
@@ -16,30 +16,39 @@ use crate::tex::types::{Arg, DONE, HandlerType, PResult};
 /// each `|` in the argument (outside inner braces) for a `\\middle|` between
 /// groups, `||` and `\\|` for a `\\middle\\|`, spaced by `\\,` or `\\;`;
 /// `\\set` takes each `|` for a `\\mid` between groups.
-fn braket_source(parser: &mut TexParser<'_>, name: &str) -> Result<String, TexError> {
-    let arg = parser.get_arg(name)?.to_string();
-    let bars = |middle: &dyn Fn(bool) -> String, double: bool| -> String {
-        let mut out = String::from("{");
+fn braket_source(parser: &mut TexParser<'_>, name: &str) -> Result<Source, TexError> {
+    let source = parser.get_arg(name)?;
+    let at = parser.call_span();
+    let mut slots = Slots::default();
+    let arg = slots.put(source.clone());
+    // The argument with its bars replaced, as an argument of its own
+    // (each character keeps where it was typed).
+    let bars = |slots: &mut Slots, middle: &dyn Fn(bool) -> String, double: bool| -> String {
+        let mut out = Source::synthetic("{", at);
         let mut depth = 0usize;
-        let mut chars = arg.char_indices().peekable();
-        while let Some((_, c)) = chars.next() {
+        let mut chars = source.char_indices().peekable();
+        let copy =
+            |out: &mut Source, i: usize, c: char| out.push(&source.slice(i..i + c.len_utf8()));
+        while let Some((i, c)) = chars.next() {
             match c {
                 '\\' => {
-                    let next = chars.next().map(|(_, n)| n);
-                    if depth == 0 && double && next == Some('|') {
-                        out.push_str(&middle(true));
+                    let next = chars.next();
+                    if depth == 0 && double && next.is_some_and(|(_, n)| n == '|') {
+                        out.push_str_at(&middle(true), at);
                     } else {
-                        out.push('\\');
-                        out.extend(next);
+                        copy(&mut out, i, c);
+                        if let Some((j, n)) = next {
+                            copy(&mut out, j, n);
+                        }
                     }
                 }
                 '{' => {
                     depth += 1;
-                    out.push(c);
+                    copy(&mut out, i, c);
                 }
                 '}' => {
                     depth = depth.saturating_sub(1);
-                    out.push(c);
+                    copy(&mut out, i, c);
                 }
                 '|' if depth == 0 => {
                     // \@ifnextchar: `|`, spaces skipped, then `|`.
@@ -50,18 +59,18 @@ fn braket_source(parser: &mut TexParser<'_>, name: &str) -> Result<String, TexEr
                     if double && look.peek().is_some_and(|(_, n)| *n == '|') {
                         look.next();
                         chars = look;
-                        out.push_str(&middle(true));
+                        out.push_str_at(&middle(true), at);
                     } else {
-                        out.push_str(&middle(false));
+                        out.push_str_at(&middle(false), at);
                     }
                 }
-                _ => out.push(c),
+                _ => copy(&mut out, i, c),
             }
         }
-        out.push('}');
-        out
+        out.push_str_at("}", at);
+        slots.put(out)
     };
-    Ok(match &name[1..] {
+    let text = match &name[1..] {
         "bra" => format!(r"\mathinner{{\langle{{{arg}}}|}}"),
         "ket" => format!(r"\mathinner{{|{{{arg}}}\rangle}}"),
         "braket" => format!(r"\mathinner{{\langle{{{arg}}}\rangle}}"),
@@ -69,15 +78,16 @@ fn braket_source(parser: &mut TexParser<'_>, name: &str) -> Result<String, TexEr
         "Bra" => format!(r"\left\langle {arg}\right|"),
         "Ket" => format!(r"\left|{arg}\right\rangle"),
         "ketbra" => {
-            let second = parser.get_arg(name)?.to_string();
+            let second = slots.put(parser.get_arg(name)?);
             format!(r"{{\vert {{{arg}}} \rangle\langle {{{second}}} \vert}}")
         }
         "Ketbra" => {
-            let second = parser.get_arg(name)?.to_string();
+            let second = slots.put(parser.get_arg(name)?);
             format!(r"{{\left\vert {{{arg}}} \right\rangle\left\langle {{{second}}} \right\vert}}")
         }
         "Braket" => {
             let body = bars(
+                &mut slots,
                 &|double| {
                     let bar = if double { r"\|" } else { "|" };
                     format!(r"}}\,\middle{bar}\,{{")
@@ -88,6 +98,7 @@ fn braket_source(parser: &mut TexParser<'_>, name: &str) -> Result<String, TexEr
         }
         "Set" => {
             let body = bars(
+                &mut slots,
                 &|double| {
                     let bar = if double { r"\|" } else { "|" };
                     format!(r"}}\;\middle{bar}\;{{")
@@ -97,20 +108,20 @@ fn braket_source(parser: &mut TexParser<'_>, name: &str) -> Result<String, TexEr
             format!(r"\left\{{\:{body}\:\right\}}")
         }
         "set" => {
-            let body = bars(&|_| r"}\mid{".to_string(), false);
+            let body = bars(&mut slots, &|_| r"}\mid{".to_string(), false);
             format!(r"\mathinner{{\lbrace\,{body}\,\rbrace}}")
         }
         _ => unreachable!("braket command"),
-    })
+    };
+    Ok(slots.fill(&text, at))
 }
 
 /// `Braket`: `\\bra`, `\\ket`, `\\braket`, `\\set` and the others: their
 /// braket.sty expansion in their place.
 pub(crate) fn braket(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let source = braket_source(parser, name)?;
-    let at = parser.origin();
     let rest = parser.rest();
-    let spliced = parse_util::add_args(parser, &Source::synthetic(&source, at), &rest)?;
+    let spliced = parse_util::add_args(parser, &source, &rest)?;
     parser.splice(spliced);
     parse_util::check_max_macros(parser, true)?;
     DONE

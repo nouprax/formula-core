@@ -7,6 +7,7 @@
 //! being pushed (`item`): here [`Pushed::This`] and [`Pushed::Item`] stand
 //! for those, and [`Stack`](super::stack::Stack) moves them.
 
+use crate::ast::Span;
 use std::any::Any;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -197,6 +198,9 @@ pub(crate) struct BaseItem {
     pub start_i: usize,
     pub stop_i: usize,
     pub start_str: Option<Rc<str>>,
+    /// The span of the call that pushed the item: a node it makes when it
+    /// is closed spans from its call to the closing item's.
+    pub span: Span,
 }
 
 impl BaseItem {

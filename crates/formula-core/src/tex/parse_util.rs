@@ -3,6 +3,7 @@
 use super::source::Source;
 use super::tex_error::TexError;
 use super::tex_parser::TexParser;
+use crate::ast::Span;
 
 /// `addArgs(parser, s1, s2)`: `s1` then `s2`, with a space between a
 /// control word ending `s1` and a letter starting `s2`; an error past
@@ -14,7 +15,7 @@ pub(crate) fn add_args(
 ) -> Result<Source, TexError> {
     let mut s1 = s1.clone();
     if s2.starts_with(|c: char| c.is_ascii_alphabetic()) && ends_with_control_word(&s1) {
-        let at = s1.origin(s1.len().saturating_sub(1));
+        let at = s1.byte_span(s1.len().saturating_sub(1));
         s1.push_str_at(" ", at);
     }
     let max = parser
@@ -141,7 +142,7 @@ use super::stack_item::EnvList;
 /// spaces so that MathML keeps them; the AST keeps them as they are.
 pub(crate) fn internal_math(
     parser: &TexParser<'_>,
-    text: &str,
+    text: &Source,
     font: Option<&str>,
 ) -> Result<Option<Node>, TexError> {
     // textmacros' `internalMath`: the text in its text parser.
@@ -157,16 +158,12 @@ pub(crate) fn internal_math(
                 super::stack_item::EnvProp::Str(font.to_string()),
             );
         }
-        let mut nodes = TexParser::new_text(
-            Source::synthetic(text, parser.origin()),
-            &env,
-            parser.configuration,
-        )?
-        .text_nodes(text);
+        let mut nodes =
+            TexParser::new_text(text.clone(), &env, parser.configuration)?.text_nodes(text);
         return Ok(match nodes.len() {
             0 => None,
             1 => nodes.pop(),
-            _ => Some(Node::Row(nodes)),
+            _ => Some(Node::Row(nodes, Span::NONE)),
         });
     }
     let source = text.to_string();
@@ -194,7 +191,7 @@ pub(crate) fn internal_math(
     let math = |t: &[char]| -> Result<TextPiece, TexError> {
         let src: String = t.iter().collect();
         let mml = TexParser::new(
-            Source::synthetic(&src, parser.origin()),
+            Source::synthetic(&src, parser.call_span()),
             &EnvList::new(),
             parser.configuration,
         )?
@@ -302,6 +299,7 @@ pub(crate) fn internal_math(
     Ok(Some(Node::Text {
         text: Box::new(Text { source, parts }),
         variant: font.and_then(node_factory::variant),
+        span: Span::NONE,
     }))
 }
 
@@ -314,11 +312,12 @@ pub(crate) fn as_text(node: Option<Node>, source: &str) -> Text {
         Node::Text {
             text,
             variant: None,
+            ..
         } => parts.extend(text.parts),
         other => parts.push(TextPiece::Math(other)),
     };
     match node {
-        Some(Node::Row(items)) => {
+        Some(Node::Row(items, _)) => {
             for item in items {
                 add(item, &mut parts);
             }
@@ -326,6 +325,7 @@ pub(crate) fn as_text(node: Option<Node>, source: &str) -> Text {
         Some(Node::Text {
             text,
             variant: None,
+            ..
         }) => {
             return Text {
                 source: source.to_string(),
@@ -387,5 +387,41 @@ mod tests {
         assert!(!ends_with_control_word(r"a\\foo"));
         assert!(ends_with_control_word(r"\\\foo"));
         assert!(!ends_with_control_word("foo"));
+    }
+}
+
+/// Arguments put into text a method builds as a string (physics's and
+/// braket's expansions): each is a placeholder in the string, and the
+/// string's [`Source`] has the argument, with where it was typed, in its
+/// place.
+#[derive(Default)]
+pub(crate) struct Slots(Vec<Source>);
+
+impl Slots {
+    /// The first placeholder (a private-use character).
+    const FIRST: u32 = 0xF0000;
+
+    /// The placeholder for `arg`.
+    pub(crate) fn put(&mut self, arg: Source) -> String {
+        let c = char::from_u32(Self::FIRST + self.0.len() as u32).expect("a placeholder");
+        self.0.push(arg);
+        c.to_string()
+    }
+
+    /// `text`, made by the call at `at`, with the arguments in place of
+    /// their placeholders.
+    pub(crate) fn fill(&self, text: &str, at: Span) -> Source {
+        let mut out = Source::default();
+        let mut last = 0;
+        for (i, c) in text.char_indices() {
+            let k = (c as u32).wrapping_sub(Self::FIRST) as usize;
+            if let Some(arg) = self.0.get(k) {
+                out.push_str_at(&text[last..i], at);
+                out.push(arg);
+                last = i + c.len_utf8();
+            }
+        }
+        out.push_str_at(&text[last..], at);
+        out
     }
 }

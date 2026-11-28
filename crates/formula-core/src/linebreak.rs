@@ -85,13 +85,13 @@ pub struct Segment {
 /// The top-level items of a formula.
 fn top_level(node: &Node) -> &[Node] {
     match node {
-        Node::Row(items) => items,
+        Node::Row(items, _) => items,
         // An in-line formula with `\tag` or `\label` breaks like any other.
-        Node::Equations(eq)
+        Node::Equations(eq, _)
             if matches!(eq.kind, EquationKind::Display | EquationKind::Equation) =>
         {
             match eq.body.as_slice() {
-                [Node::Row(items)] => items,
+                [Node::Row(items, _)] => items,
                 body => body,
             }
         }
@@ -429,7 +429,7 @@ pub(crate) fn display_lines(
         .take_while(|n| {
             matches!(
                 n,
-                Node::StyleSwitch(_) | Node::SizeSwitch(_) | Node::ColorSwitch(_)
+                Node::StyleSwitch(_, _) | Node::SizeSwitch(_, _) | Node::ColorSwitch(_, _)
             )
         })
         .count();
@@ -438,6 +438,7 @@ pub(crate) fn display_lines(
             body,
             aligns,
             shifts,
+            ..
         },
     ] = &items[switches..]
     {
@@ -452,7 +453,7 @@ pub(crate) fn display_lines(
             .iter()
             .rev()
             .find_map(|n| match n {
-                Node::SizeSwitch(size) => Some(*size),
+                Node::SizeSwitch(size, _) => Some(*size),
                 _ => None,
             })
             .unwrap_or(1.0);
@@ -467,7 +468,7 @@ pub(crate) fn display_lines(
     }
     let forced = items
         .iter()
-        .any(|n| matches!(n, Node::Penalty(p) if *p <= FORCE_BREAK));
+        .any(|n| matches!(n, Node::Penalty(p, _) if *p <= FORCE_BREAK));
     let natural = finish(ctx.node(node, Ms::new(style)));
     let too_wide = max_width.is_some_and(|w| natural.width > w);
     let broken = |max_width| {

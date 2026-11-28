@@ -1,5 +1,7 @@
 //! MathJax's `color/ColorMethods.ts`.
 
+use crate::ast::Span;
+use crate::tex::source::Source;
 use std::collections::BTreeMap;
 
 use crate::ast::{ColumnAlign, Length, LineStyle, Node};
@@ -40,7 +42,7 @@ pub(crate) fn color(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResul
     let color = get_color(parser, &model, &def)?;
     let mut item = parser.item_factory_create("style");
     item.base_mut()
-        .set_property("switch", Node::ColorSwitch(Some(color)));
+        .set_property("switch", Node::ColorSwitch(Some(color), Span::NONE));
     parser
         .stack
         .env()
@@ -73,6 +75,7 @@ pub(crate) fn text_color(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> P
     parser.push_node(Node::Colored {
         color,
         body: Box::new(body?),
+        span: Span::NONE,
     })?;
     DONE
 }
@@ -98,11 +101,12 @@ pub(crate) fn define_color(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) ->
 /// a `\fboxrule` (.4pt) frame if it has a frame color.
 fn color_box_node(
     parser: &TexParser<'_>,
-    text: &str,
+    text: &Source,
     background: Color,
     frame: Option<Color>,
 ) -> Result<Node, TexError> {
-    let body = parse_util::internal_math(parser, text, None)?.unwrap_or(Node::Row(Vec::new()));
+    let body =
+        parse_util::internal_math(parser, text, None)?.unwrap_or(Node::Row(Vec::new(), Span::NONE));
     Ok(Node::Frame {
         body: Box::new(body),
         padding: Length::absolute(0.3),
@@ -112,6 +116,7 @@ fn color_box_node(
         background: Some(background),
         rule_color: frame,
         rule_style: LineStyle::Solid,
+        span: Span::NONE,
     })
 }
 
@@ -119,7 +124,7 @@ fn color_box_node(
 pub(crate) fn color_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let model = parser.get_brackets_or(name, "")?.to_string();
     let def = parser.get_arg(name)?.to_string();
-    let text = parser.get_arg(name)?.to_string();
+    let text = parser.get_arg(name)?;
     let background = get_color(parser, &model, &def)?;
     let node = color_box_node(parser, &text, background, None)?;
     parser.push_node(node)?;
@@ -132,7 +137,7 @@ pub(crate) fn f_color_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
     let fname = parser.get_arg(name)?.to_string();
     let cmodel = parser.get_brackets_or(name, &fmodel)?.to_string();
     let cname = parser.get_arg(name)?.to_string();
-    let text = parser.get_arg(name)?.to_string();
+    let text = parser.get_arg(name)?;
     let frame = get_color(parser, &fmodel, &fname)?;
     let background = get_color(parser, &cmodel, &cname)?;
     let node = color_box_node(parser, &text, background, Some(frame))?;

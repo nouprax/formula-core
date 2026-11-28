@@ -7,6 +7,7 @@
 //! parts, as the AST has text; the runs in other fonts, and what else the
 //! text has, are the row's other nodes.
 
+use crate::ast::Span;
 use crate::ast::{Node, Text, TextPiece};
 
 use crate::tex::stack_item::Env;
@@ -72,7 +73,7 @@ impl TextState {
         let frame = self.frames.pop().expect("an open group");
         let parent = self.pieces();
         if frame.switched {
-            parent.push(Piece::Node(Node::Row(finish(frame.pieces))));
+            parent.push(Piece::Node(Node::Row(finish(frame.pieces), Span::NONE)));
         } else {
             parent.extend(frame.pieces);
         }
@@ -116,6 +117,7 @@ pub(crate) fn finish(pieces: Vec<Piece>) -> Vec<Node> {
                     parts: std::mem::take(run),
                 }),
                 variant,
+                span: Span::NONE,
             });
         }
         *font = None;

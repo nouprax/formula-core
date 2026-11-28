@@ -4,18 +4,19 @@
 //! MathJax parses arguments as substrings and expands macros by splicing
 //! text into the string it parses; it keeps no positions (its `data-latex`
 //! attributes hold source text instead). Here each byte of a parsed string
-//! remembers its offset in the formula; text a macro produces takes the
-//! offset where the macro was called. A node's span is thus always a span
-//! of what was typed.
+//! remembers the span of the formula it comes from; text a macro
+//! produces takes the span of the macro's call. A node's span is thus
+//! always a span of what was typed.
 
+use crate::ast::Span;
 use std::ops::{Deref, Range};
 
-/// A string and, for each of its bytes, the offset in the formula it comes
-/// from.
+/// A string and, for each of its bytes, the span of the formula it comes
+/// from (its own byte, or the call of the macro that made it).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Source {
     text: String,
-    origin: Vec<u32>,
+    origin: Vec<Span>,
 }
 
 impl Source {
@@ -23,12 +24,15 @@ impl Source {
     pub(crate) fn new(text: &str) -> Self {
         Source {
             text: text.to_string(),
-            origin: (0..text.len() as u32).collect(),
+            origin: (0..text.len() as u32)
+                .map(|i| Span::new(i, i + 1))
+                .collect(),
         }
     }
 
-    /// Text produced at `at` (a macro's expansion, text a method makes).
-    pub(crate) fn synthetic(text: &str, at: u32) -> Self {
+    /// Text produced by the call at `at` (a macro's expansion, text a
+    /// method makes).
+    pub(crate) fn synthetic(text: &str, at: Span) -> Self {
         Source {
             text: text.to_string(),
             origin: vec![at; text.len()],
@@ -64,8 +68,8 @@ impl Source {
         self.origin.extend_from_slice(&other.origin);
     }
 
-    /// Appends text produced at `at`.
-    pub(crate) fn push_str_at(&mut self, text: &str, at: u32) {
+    /// Appends text produced by the call at `at`.
+    pub(crate) fn push_str_at(&mut self, text: &str, at: Span) {
         self.text.push_str(text);
         self.origin.extend(std::iter::repeat_n(at, text.len()));
     }
@@ -73,24 +77,50 @@ impl Source {
     /// The offset in the formula of byte `i` (the end of the formula for
     /// the end of the string).
     pub(crate) fn origin(&self, i: usize) -> u32 {
+        self.byte_span(i).start
+    }
+
+    /// The span byte `i` comes from (empty, at the end of the formula, for
+    /// the end of the string).
+    pub(crate) fn byte_span(&self, i: usize) -> Span {
         match self.origin.get(i) {
             Some(&o) => o,
-            None => self.origin.last().map_or(0, |&o| o + 1),
+            None => {
+                let end = self.origin.last().map_or(0, |o| o.end);
+                Span::new(end, end)
+            }
         }
     }
 
-    /// The span in the formula of bytes `range`: from the first byte's
-    /// offset to just past the last's.
-    #[cfg_attr(not(test), expect(dead_code, reason = "for the AST's spans"))]
-    pub(crate) fn span(&self, range: Range<usize>) -> Range<u32> {
-        if range.is_empty() {
-            let at = self.origin(range.start);
-            return at..at;
+    /// Gives the bytes made by the call `call` (those whose span starts
+    /// where it does) its whole span.
+    pub(crate) fn widen_from(&mut self, call: Span) {
+        for o in &mut self.origin {
+            if o.start == call.start {
+                *o = o.union(call);
+            }
         }
-        let part = &self.origin[range.start..range.end.min(self.origin.len())];
-        let start = part.iter().copied().min().unwrap_or(0);
-        let end = part.iter().copied().max().map_or(start, |o| o + 1);
-        start..end
+    }
+
+    /// `replace(pattern, with)`: `with` made by the call at `at`.
+    pub(crate) fn replace_str(&self, pattern: &str, with: &str, at: Span) -> Source {
+        let mut out = Source::default();
+        let mut last = 0;
+        for (i, _) in self.text.match_indices(pattern) {
+            out.push(&self.slice(last..i));
+            out.push_str_at(with, at);
+            last = i + pattern.len();
+        }
+        out.push(&self.slice_from(last));
+        out
+    }
+
+    /// `trimSpaces` ([`trim_spaces`](super::unit_util::trim_spaces)),
+    /// keeping origins: the result is a part of the string.
+    pub(crate) fn trim_spaces(&self) -> Source {
+        let start = self.text.len() - self.text.trim_start().len();
+        let len = super::unit_util::trim_spaces(&self.text).len();
+        self.slice(start..(start + len).min(self.text.len()))
     }
 
     /// `trim()`, keeping origins.
@@ -122,11 +152,11 @@ mod tests {
     #[test]
     fn spliced_text_maps_to_where_it_was_made() {
         let formula = Source::new(r"\x+y");
-        let expansion = Source::synthetic("ab", 0);
+        let expansion = Source::synthetic("ab", Span::new(0, 2));
         let spliced = expansion.concat(&formula.slice_from(2));
         assert_eq!(spliced.as_str(), "ab+y");
-        assert_eq!(spliced.span(0..2), 0..1);
-        assert_eq!(spliced.span(2..4), 2..4);
-        assert_eq!(spliced.span(0..4), 0..4);
+        assert_eq!(spliced.byte_span(1), Span::new(0, 2));
+        assert_eq!(spliced.byte_span(3), Span::new(3, 4));
+        assert_eq!(spliced.byte_span(4), Span::new(4, 4));
     }
 }

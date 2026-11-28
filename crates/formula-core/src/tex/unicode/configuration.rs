@@ -1,5 +1,6 @@
 //! MathJax's `unicode/UnicodeConfiguration.ts`.
 
+use crate::ast::Span;
 use crate::ast::{Node, Text};
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
@@ -64,6 +65,7 @@ fn unicode(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     parser.push_node(Node::Text {
         text: Box::new(Text::plain(&ch.to_string())),
         variant,
+        span: Span::NONE,
     })?;
     DONE
 }
@@ -88,7 +90,7 @@ fn raw_unicode(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
         .ok()
         .and_then(char::from_u32)
         .unwrap_or('\u{fffd}');
-    let mut text = Source::synthetic(&c.to_string(), parser.origin());
+    let mut text = Source::synthetic(&c.to_string(), parser.call_span());
     text.push(&parser.rest());
     parser.splice(text);
     DONE
@@ -166,7 +168,7 @@ fn char_command(parser: &mut TexParser<'_>, _name: &str, _: &[Arg]) -> PResult {
         ));
     };
     parser.i += len;
-    let mut text = Source::synthetic(&c.to_string(), parser.origin());
+    let mut text = Source::synthetic(&c.to_string(), parser.call_span());
     text.push(&parser.rest());
     parser.splice(text);
     DONE

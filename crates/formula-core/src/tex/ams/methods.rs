@@ -1,5 +1,6 @@
 //! MathJax's `ams/AmsMethods.ts`.
 
+use crate::ast::Span;
 use crate::ast::{
     AtomClass, ColumnAlign, GenFrac, Limits, Node, Operator, PairSpacing, SideSet, Style,
 };
@@ -287,6 +288,7 @@ pub(crate) fn genfrac(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> P
         parser.push_node(Node::Frac {
             num: Box::new(num),
             den: Box::new(den),
+            span: Span::NONE,
         })?;
         return DONE;
     }
@@ -316,18 +318,21 @@ pub(crate) fn genfrac(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> P
         parser.convert_delimiter(d).and_then(|c| c.chars().next())
     };
     let (open, close) = (delim(&left), delim(&right));
-    parser.push_node(Node::GenFrac(Box::new(GenFrac {
-        num,
-        den,
-        thickness,
-        style,
-        open,
-        close,
-        num_align: ColumnAlign::Center,
-        den_align: ColumnAlign::Center,
-        size: None,
-        color: None,
-    })))?;
+    parser.push_node(Node::GenFrac(
+        Box::new(GenFrac {
+            num,
+            den,
+            thickness,
+            style,
+            open,
+            close,
+            num_align: ColumnAlign::Center,
+            den_align: ColumnAlign::Center,
+            size: None,
+            color: None,
+        }),
+        Span::NONE,
+    ))?;
     DONE
 }
 
@@ -365,7 +370,7 @@ pub(crate) fn handle_tag(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> P
         }
     }
     let star = parser.get_star();
-    let tag = crate::tex::unit_util::trim_spaces(&parser.get_arg(name)?);
+    let tag = parser.get_arg(name)?.trim_spaces();
     // The tag is set before its text is parsed (MathJax parses it when the
     // equation is finished): a `\tag` in it is a second one. Its text is
     // set in a group, as TeX sets a tag in a box: what it defines is its
@@ -415,12 +420,13 @@ pub(crate) fn x_arrow(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> P
     let under = match parser.get_brackets(name, false)? {
         Some(text) => Some(std::rc::Rc::new(Node::Row(
             parser.sub_parse(text)?.map_or(Vec::new(), Mml::into_nodes),
+            Span::NONE,
         ))),
         None => None,
     };
     let over = math_field(parser, name)?;
     let over =
-        (!matches!(&over, Node::Row(items) if items.is_empty())).then(|| std::rc::Rc::new(over));
+        (!matches!(&over, Node::Row(items, _) if items.is_empty())).then(|| std::rc::Rc::new(over));
     parser.push_node(Node::XArrow {
         ch,
         over,
@@ -428,6 +434,7 @@ pub(crate) fn x_arrow(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> P
         kerns,
         under_kerns: kerns,
         natural: None,
+        span: Span::NONE,
     })?;
     DONE
 }
@@ -438,17 +445,23 @@ pub(crate) fn multi_integral(parser: &mut TexParser<'_>, _name: &str, _: &[Arg])
     let int = || Node::Operator {
         op: Operator::Large('∫'),
         limits: Limits::Never,
+        span: Span::NONE,
     };
     parser.push_node(Node::Operator {
-        op: Operator::Body(Box::new(Node::Row(vec![
-            int(),
-            Node::Symbol {
-                ch: '⋯',
-                class: AtomClass::Inner,
-            },
-            int(),
-        ]))),
+        op: Operator::Body(Box::new(Node::Row(
+            vec![
+                int(),
+                Node::Symbol {
+                    ch: '⋯',
+                    class: AtomClass::Inner,
+                    span: Span::NONE,
+                },
+                int(),
+            ],
+            Span::NONE,
+        ))),
         limits: Limits::Never,
+        span: Span::NONE,
     })?;
     DONE
 }
@@ -480,13 +493,14 @@ pub(crate) fn handle_operator_name(parser: &mut TexParser<'_>, name: &str, _: &[
         Node::Operator {
             op: Operator::Name(letters),
             limits,
+            span: Span::NONE,
         }
     } else {
         let mut env = parser.stack.env().borrow().clone();
         env.insert("font".into(), EnvProp::Str("normal".into()));
         env.insert("operatorLetters".into(), EnvProp::Bool(true));
         env.insert("noAutoOP".into(), EnvProp::Bool(true));
-        let at = parser.origin();
+        let at = parser.call_span();
         let mml = TexParser::new(
             crate::tex::source::Source::synthetic(&op, at),
             &env,
@@ -494,8 +508,12 @@ pub(crate) fn handle_operator_name(parser: &mut TexParser<'_>, name: &str, _: &[
         )?
         .mml();
         Node::Operator {
-            op: Operator::Body(Box::new(Node::Row(mml.map_or(Vec::new(), Mml::into_nodes)))),
+            op: Operator::Body(Box::new(Node::Row(
+                mml.map_or(Vec::new(), Mml::into_nodes),
+                Span::NONE,
+            ))),
             limits,
+            span: Span::NONE,
         }
     };
     let mut item = parser.item_factory_create("fn");
@@ -547,19 +565,22 @@ pub(crate) fn operator_letter(parser: &mut TexParser<'_>, c: &str) -> PResult {
 fn sideset(pre: Node, post: Node, base: Node) -> Node {
     let (pre_sub, pre_sup) = side_scripts(pre);
     let (post_sub, post_sup) = side_scripts(post);
-    Node::SideSet(Box::new(SideSet {
-        base,
-        pre_sub,
-        pre_sup,
-        post_sub,
-        post_sup,
-    }))
+    Node::SideSet(
+        Box::new(SideSet {
+            base,
+            pre_sub,
+            pre_sup,
+            post_sub,
+            post_sup,
+        }),
+        Span::NONE,
+    )
 }
 
 /// `\sideset`'s scripts: `{_a^b}` parses to scripts on an empty base.
 fn side_scripts(arg: Node) -> (Option<Node>, Option<Node>) {
     let scripts = match arg {
-        Node::Row(mut items) if items.len() == 1 => items.remove(0),
+        Node::Row(mut items, _) if items.len() == 1 => items.remove(0),
         other => other,
     };
     match scripts {
@@ -572,21 +593,27 @@ fn side_scripts(arg: Node) -> (Option<Node>, Option<Node>) {
 /// {\displaystyle\frac{\strut[\hfill]#2[\hfill]}{#3}}\kern-\nulldelimiterspace.
 #[inline(never)]
 fn cfrac(num_align: ColumnAlign, num: Node, den: Node) -> Node {
-    Node::Row(vec![
-        Node::GenFrac(Box::new(GenFrac {
-            num: Node::Row(vec![strut(), num]),
-            den,
-            thickness: None,
-            style: Some(Style::Display),
-            open: None,
-            close: None,
-            num_align,
-            den_align: ColumnAlign::Center,
-            size: None,
-            color: None,
-        })),
-        Node::Space(-0.12),
-    ])
+    Node::Row(
+        vec![
+            Node::GenFrac(
+                Box::new(GenFrac {
+                    num: Node::Row(vec![strut(), num], Span::NONE),
+                    den,
+                    thickness: None,
+                    style: Some(Style::Display),
+                    open: None,
+                    close: None,
+                    num_align,
+                    den_align: ColumnAlign::Center,
+                    size: None,
+                    color: None,
+                }),
+                Span::NONE,
+            ),
+            Node::Space(-0.12, Span::NONE),
+        ],
+        Span::NONE,
+    )
 }
 
 /// LaTeX's `\strut`.
@@ -594,6 +621,7 @@ fn strut() -> Node {
     Node::Strut {
         height: 0.84,
         depth: 0.36,
+        span: Span::NONE,
     }
 }
 
@@ -601,7 +629,7 @@ fn strut() -> Node {
 /// \mathbin{\operator@font mod}\penalty900\mkern5mu\nonscript
 /// \mskip-\medmuskip`.
 pub(crate) fn bmod(parser: &mut TexParser<'_>, _name: &str, _: &[Arg]) -> PResult {
-    let at = parser.origin();
+    let at = parser.call_span();
     let part = |parser: &mut TexParser<'_>, tex: &str| -> Result<(), TexError> {
         let nodes = parser
             .sub_parse(crate::tex::source::Source::synthetic(tex, at))?
@@ -612,7 +640,7 @@ pub(crate) fn bmod(parser: &mut TexParser<'_>, _name: &str, _: &[Arg]) -> PResul
         parser,
         "\\nonscript\\mskip-4mu\\mkern5mu\\mathbin{\\rm mod}",
     )?;
-    parser.push_node(Node::Penalty(900))?;
+    parser.push_node(Node::Penalty(900, Span::NONE))?;
     part(parser, "\\mkern5mu\\nonscript\\mskip-4mu")?;
     DONE
 }
@@ -635,24 +663,27 @@ pub(crate) fn pmb(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult 
     let lap = |body: &Node| Node::Lap {
         side: LapSide::Right,
         body: Box::new(body.clone()),
+        span: Span::NONE,
     };
     let items = vec![
-        Node::Kern(mu(-0.8)),
+        Node::Kern(mu(-0.8), Span::NONE),
         lap(&body),
-        Node::Kern(mu(0.4)),
+        Node::Kern(mu(0.4), Span::NONE),
         Node::Shift {
             dx: Length::default(),
             dy: mu(0.5),
             body: Box::new(lap(&body)),
+            span: Span::NONE,
         },
-        Node::Kern(mu(0.4)),
+        Node::Kern(mu(0.4), Span::NONE),
         body,
     ];
     parser.push_node(match class {
-        AtomClass::Ord => Node::Row(items),
+        AtomClass::Ord => Node::Row(items, Span::NONE),
         class => Node::Atom {
             class,
-            body: Box::new(Node::Row(items)),
+            body: Box::new(Node::Row(items, Span::NONE)),
+            span: Span::NONE,
         },
     })?;
     DONE

@@ -1,5 +1,6 @@
 //! MathJax's `verb/VerbConfiguration.ts`.
 
+use crate::ast::Span;
 use crate::ast::{Node, Text};
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
@@ -32,6 +33,7 @@ fn verb(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     parser.push_node(Node::Text {
         text: Box::new(Text::plain(&text)),
         variant: Some(crate::variants::Variant::Monospace),
+        span: Span::NONE,
     })?;
     DONE
 }

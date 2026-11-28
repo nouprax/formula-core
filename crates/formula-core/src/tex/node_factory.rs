@@ -6,6 +6,7 @@
 //! in one place.
 
 use crate::ast::Node;
+use crate::ast::Span;
 
 /// What a parser gives back (`TexParser.mml()`, `ParseArg`): a node, or
 /// MathJax's inferred row, the nodes of a list that has no node of its own
@@ -22,7 +23,7 @@ impl Mml {
     pub(crate) fn into_node(self) -> Node {
         match self {
             Mml::Node(node) => node,
-            Mml::Inferred(nodes) => Node::Row(nodes),
+            Mml::Inferred(nodes) => Node::Row(nodes, Span::NONE),
         }
     }
 
@@ -87,6 +88,7 @@ pub(crate) fn symbol(c: char, class: AtomClass, kind: Kind, env: &EnvList) -> No
     Node::Symbol {
         ch: symbols::styled(c, kind, font, bold),
         class,
+        span: Span::NONE,
     }
 }
 
@@ -111,7 +113,7 @@ pub(crate) fn ord_atom(mut items: Vec<Node>) -> Node {
     {
         return items.remove(0);
     }
-    Node::Row(items)
+    Node::Row(items, Span::NONE)
 }
 
 use crate::ast::{ColumnAlign, GenFrac};
@@ -136,25 +138,28 @@ pub(crate) fn over(
     close: Option<&str>,
 ) -> Node {
     let size = num.iter().rev().find_map(|n| match n {
-        Node::SizeSwitch(size) => Some(*size),
+        Node::SizeSwitch(size, _) => Some(*size),
         _ => None,
     });
     let color = num.iter().rev().find_map(|n| match n {
-        Node::ColorSwitch(color) => Some(*color),
+        Node::ColorSwitch(color, _) => Some(*color),
         _ => None,
     });
-    Node::GenFrac(Box::new(GenFrac {
-        num: Node::Row(num),
-        den: Node::Row(den),
-        thickness,
-        style: None,
-        open: delimiter_char(open),
-        close: delimiter_char(close),
-        num_align: ColumnAlign::Center,
-        den_align: ColumnAlign::Center,
-        size,
-        color: color.flatten(),
-    }))
+    Node::GenFrac(
+        Box::new(GenFrac {
+            num: Node::Row(num, Span::NONE),
+            den: Node::Row(den, Span::NONE),
+            thickness,
+            style: None,
+            open: delimiter_char(open),
+            close: delimiter_char(close),
+            num_align: ColumnAlign::Center,
+            den_align: ColumnAlign::Center,
+            size,
+            color: color.flatten(),
+        }),
+        Span::NONE,
+    )
 }
 
 /// `ParseUtil.fenced`: `\left open body \right close`.
@@ -163,5 +168,6 @@ pub(crate) fn fenced(open: Option<&str>, body: Vec<Node>, close: Option<&str>) -
         open: delimiter_char(open),
         body,
         close: delimiter_char(close),
+        span: Span::NONE,
     }
 }

@@ -64,7 +64,7 @@ fn autoload(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
                 envs.iter().for_each(|n| m.0.map.remove(n))
             });
         }
-        let at = parser.origin();
+        let at = parser.call_span();
         let again = if is_macro {
             format!("{name} ")
         } else {

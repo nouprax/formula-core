@@ -38,7 +38,7 @@ pub mod variants;
 
 pub use ast::{
     Array, ColumnAlign, GenFrac, Interline, Length, LengthUnit, Limits, LineStyle, Operator,
-    PairSpacing, Position, Style,
+    PairSpacing, Position, Span, Style,
 };
 pub use display::{
     Color, DisplayList, FontId, Glyph, IR_VERSION, Item, Link, Path, Rule, Tag, parse_path_data,

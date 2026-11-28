@@ -1,5 +1,6 @@
 //! MathJax's `base/BaseItems.ts`: the stack items of the base package.
 
+use crate::ast::Span;
 use crate::ast::{ColumnAlign, Node, Style};
 use crate::stack_item_basics;
 use crate::tex::node_factory::{self, Mml};
@@ -13,7 +14,7 @@ use crate::tex::tex_error::TexError;
 /// it holds an inferred row.
 pub(crate) fn item_node(item: &mut dyn StackItem) -> Option<Node> {
     if item.get_property("inferred").is_some() {
-        return Some(Node::Row(item.base_mut().take_nodes()));
+        return Some(Node::Row(item.base_mut().take_nodes(), Span::NONE));
     }
     item.base_mut().take_first()
 }
@@ -220,22 +221,25 @@ impl StackItem for PrimeItem {
         _options: &ParseOptions,
     ) -> Result<Check, TexError> {
         let mut nodes = self.base.take_nodes();
-        let primes = nodes.pop().unwrap_or(Node::Row(Vec::new()));
-        let base = nodes.pop().unwrap_or(Node::Row(Vec::new()));
+        let primes = nodes.pop().unwrap_or(Node::Row(Vec::new(), Span::NONE));
+        let base = nodes.pop().unwrap_or(Node::Row(Vec::new(), Span::NONE));
         let node = match base {
             Node::Scripts {
                 base,
                 sup: None,
                 sub,
+                ..
             } => Node::Scripts {
                 base,
                 sup: Some(Box::new(primes)),
                 sub,
+                span: Span::NONE,
             },
             base => Node::Scripts {
                 base: Box::new(base),
                 sup: Some(Box::new(primes)),
                 sub: None,
+                span: Span::NONE,
             },
         };
         let _ = item;
@@ -275,17 +279,20 @@ impl StackItem for SubsupItem {
             .unwrap_or(SUP)
             .to_string();
         if item.is_kind("mml") {
-            let mut script = item_node(item).unwrap_or(Node::Row(Vec::new()));
+            let mut script = item_node(item).unwrap_or(Node::Row(Vec::new(), Span::NONE));
             let primes = self.base.take_property("primes").and_then(|p| match p {
                 Prop::Node(n) => Some(n),
                 _ => None,
             });
-            let mut top = self.base.take_first().unwrap_or(Node::Row(Vec::new()));
+            let mut top = self
+                .base
+                .take_first()
+                .unwrap_or(Node::Row(Vec::new(), Span::NONE));
             if let Some(primes) = primes {
                 if position != SUP {
                     set_script(&mut top, SUP, primes);
                 } else {
-                    script = Node::Row(vec![primes, script]);
+                    script = Node::Row(vec![primes, script], Span::NONE);
                 }
             }
             set_script(&mut top, &position, script);
@@ -306,7 +313,7 @@ pub(crate) fn set_script(top: &mut Node, position: &str, script: Node) {
             let slot = if position == SUB { sub } else { sup };
             *slot = Some(Box::new(script));
         }
-        Node::AdjustLimits(a) if position == SUP => std::rc::Rc::make_mut(a).sup = Some(script),
+        Node::AdjustLimits(a, _) if position == SUP => std::rc::Rc::make_mut(a).sup = Some(script),
         _ => {}
     }
 }
@@ -318,8 +325,8 @@ pub(crate) fn script_of<'n>(node: &'n Node, position: &str) -> Option<&'n Node> 
             let slot = if position == SUB { sub } else { sup };
             slot.as_deref()
         }
-        Node::AdjustLimits(a) if position == SUB => Some(&a.parts[3]),
-        Node::AdjustLimits(a) => a.sup.as_ref(),
+        Node::AdjustLimits(a, _) if position == SUB => Some(&a.parts[3]),
+        Node::AdjustLimits(a, _) => a.sup.as_ref(),
         _ => None,
     }
 }
@@ -428,8 +435,10 @@ impl StackItem for LeftItem {
                 .get_property("delim")
                 .and_then(Prop::as_str)
                 .map(String::from);
-            self.base
-                .push(Node::Middle(node_factory::delimiter_char(delim.as_deref())));
+            self.base.push(Node::Middle(
+                node_factory::delimiter_char(delim.as_deref()),
+                Span::NONE,
+            ));
             // \middle closes the group: the environment starts over.
             if let Some(env) = &self.base.env {
                 env.borrow_mut().clear();
@@ -553,11 +562,12 @@ impl StackItem for MstyleItem {
         options: &ParseOptions,
     ) -> Result<Check, TexError> {
         if item.is_kind("end") && item.get_name() == self.get_name() {
-            let body = Node::Row(self.base.take_nodes());
+            let body = Node::Row(self.base.take_nodes(), Span::NONE);
             let node = Node::IndentAlign {
                 body: Box::new(body),
                 aligns: self.aligns,
                 shifts: self.shifts,
+                span: Span::NONE,
             };
             return Ok(Check::replace(vec![Pushed::Node(node)]));
         }
@@ -634,12 +644,15 @@ impl StackItem for StyleItem {
 /// The style switch `\displaystyle` and friends make, by MathJax's names
 /// (`D`, `T`, `S`, `SS`).
 pub(crate) fn style_switch(tex_style: &str) -> Node {
-    Node::StyleSwitch(match tex_style {
-        "D" => Style::Display,
-        "T" => Style::Text,
-        "S" => Style::Script,
-        _ => Style::ScriptScript,
-    })
+    Node::StyleSwitch(
+        match tex_style {
+            "D" => Style::Display,
+            "T" => Style::Text,
+            "S" => Style::Script,
+            _ => Style::ScriptScript,
+        },
+        Span::NONE,
+    )
 }
 
 item!(
@@ -712,16 +725,17 @@ impl StackItem for PositionItem {
         }
         if item.is_final() {
             let length = |p: Option<Prop>| match p {
-                Some(Prop::Node(Node::Kern(l))) => l,
+                Some(Prop::Node(Node::Kern(l, _))) => l,
                 _ => crate::ast::Length::default(),
             };
             let dx = length(self.base.take_property("dx"));
             let dy = length(self.base.take_property("dy"));
-            let body = item_node(item).unwrap_or(Node::Row(Vec::new()));
+            let body = item_node(item).unwrap_or(Node::Row(Vec::new(), Span::NONE));
             return Ok(Check::replace(vec![Pushed::Node(Node::Shift {
                 dx,
                 dy,
                 body: Box::new(body),
+                span: Span::NONE,
             })]));
         }
         base_check_item(self, item, options)
@@ -742,7 +756,7 @@ impl StackItem for NonscriptItem {
         _options: &ParseOptions,
     ) -> Result<Check, TexError> {
         Ok(Check::replace(vec![
-            Pushed::Node(Node::NonScript),
+            Pushed::Node(Node::NonScript { span: Span::NONE }),
             Pushed::Item,
         ]))
     }
@@ -766,33 +780,43 @@ impl StackItem for NotItem {
             return Ok(Check::SUCCESS);
         }
         if item.is_kind("mml") && item.size() == 1 {
-            if let Some(Node::Symbol { ch, class }) = item.first().cloned()
+            if let Some(Node::Symbol { ch, class, .. }) = item.first().cloned()
                 && let Some(negated) = crate::symbols::negated(ch)
             {
-                item.base_mut()
-                    .set_first(Node::Symbol { ch: negated, class });
+                item.base_mut().set_first(Node::Symbol {
+                    ch: negated,
+                    class,
+                    span: Span::NONE,
+                });
                 return Ok(Check::replace(vec![Pushed::Item]));
             }
-            let next = item_node(item).unwrap_or(Node::Row(Vec::new()));
+            let next = item_node(item).unwrap_or(Node::Row(Vec::new(), Span::NONE));
             let class = next.class().unwrap_or(crate::ast::AtomClass::Rel);
             return Ok(Check::replace(vec![Pushed::Node(Node::Atom {
                 class,
-                body: Box::new(Node::Row(vec![
-                    Node::Atom {
-                        class: crate::ast::AtomClass::Rel,
-                        body: Box::new(next),
-                    },
-                    Node::Symbol {
-                        ch: '\u{0338}',
-                        class: crate::ast::AtomClass::Rel,
-                    },
-                ])),
+                body: Box::new(Node::Row(
+                    vec![
+                        Node::Atom {
+                            class: crate::ast::AtomClass::Rel,
+                            body: Box::new(next),
+                            span: Span::NONE,
+                        },
+                        Node::Symbol {
+                            ch: '\u{0338}',
+                            class: crate::ast::AtomClass::Rel,
+                            span: Span::NONE,
+                        },
+                    ],
+                    Span::NONE,
+                )),
+                span: Span::NONE,
             })]));
         }
         Ok(Check::replace(vec![
             Pushed::Node(Node::Symbol {
                 ch: '\u{29F8}',
                 class: crate::ast::AtomClass::Rel,
+                span: Span::NONE,
             }),
             Pushed::Item,
         ]))
@@ -827,7 +851,7 @@ impl StackItem for DotsItem {
         }
         let dots = match dots {
             Some(Prop::Node(n)) => n,
-            _ => Node::Row(Vec::new()),
+            _ => Node::Row(Vec::new(), Span::NONE),
         };
         Ok(Check::replace(vec![Pushed::Node(dots), Pushed::Item]))
     }
@@ -852,7 +876,7 @@ impl StackItem for BreakItem {
             .and_then(Prop::as_num)
             .unwrap_or(0.0);
         Ok(Check::replace(vec![
-            Pushed::Node(Node::Penalty(penalty as i32)),
+            Pushed::Node(Node::Penalty(penalty as i32, Span::NONE)),
             Pushed::Item,
         ]))
     }
@@ -1020,16 +1044,20 @@ impl ArrayItem {
                     Some("right") => ColumnAlign::Right,
                     _ => ColumnAlign::Center,
                 };
-                Node::Row(vec![Node::Frame {
-                    body: Box::new(Node::Row(nodes)),
-                    padding: crate::ast::Length::default(),
-                    rule: crate::ast::Length::default(),
-                    width: Some(width),
-                    align,
-                    background: None,
-                    rule_color: None,
-                    rule_style: crate::ast::LineStyle::Solid,
-                }])
+                Node::Row(
+                    vec![Node::Frame {
+                        body: Box::new(Node::Row(nodes, Span::NONE)),
+                        padding: crate::ast::Length::default(),
+                        rule: crate::ast::Length::default(),
+                        width: Some(width),
+                        align,
+                        background: None,
+                        rule_color: None,
+                        rule_style: crate::ast::LineStyle::Solid,
+                        span: Span::NONE,
+                    }],
+                    Span::NONE,
+                )
             }
             (Some((valign, _, _)), Some(width)) => {
                 let position = match valign.as_str() {
@@ -1048,20 +1076,25 @@ impl ArrayItem {
                     Layout::Preamble { strut, .. } => strut,
                     _ => crate::tex::arrays::ARRAY_STRUT,
                 };
-                Node::Row(vec![Node::ParBox {
-                    text: text.into_boxed_slice(),
-                    width,
-                    position,
-                    strut,
-                }])
+                Node::Row(
+                    vec![Node::ParBox {
+                        text: text.into_boxed_slice(),
+                        width,
+                        position,
+                        strut,
+                        span: Span::NONE,
+                    }],
+                    Span::NONE,
+                )
             }
-            _ => Node::Row(nodes),
+            _ => Node::Row(nodes, Span::NONE),
         };
         // A cramped style's cells (mathtools' `crampedsubarray`).
         let cell = if self.base.get_property("cramped").is_some_and(Prop::truthy) {
             Node::Cramped {
                 level: None,
                 body: Box::new(cell),
+                span: Span::NONE,
             }
         } else {
             cell
@@ -1232,7 +1265,7 @@ impl ArrayItem {
                         let tag = (row.len() == 3).then(|| row.pop()).flatten().map(|cell| {
                             let source = sources.get(i).cloned().flatten().unwrap_or_default();
                             let parts = match cell {
-                                Node::Row(items) if items.is_empty() => Vec::new(),
+                                Node::Row(items, _) if items.is_empty() => Vec::new(),
                                 cell => vec![crate::ast::TextPiece::Math(cell)],
                             };
                             (
@@ -1258,32 +1291,38 @@ impl ArrayItem {
                     )
                 };
                 let tag_forms = vec![crate::ast::TagForm::default(); tags.len()];
-                Node::Equations(Box::new(crate::ast::Equations {
-                    kind: crate::ast::EquationKind::Align,
-                    numbered: false,
-                    body: vec![Node::Array(Box::new(array))],
-                    tags,
-                    spacing: crate::ast::PairSpacing::Natural,
-                    tags_left: name == "leqalignno",
-                    shoves: Vec::new(),
-                    tag_forms,
-                }))
+                Node::Equations(
+                    Box::new(crate::ast::Equations {
+                        kind: crate::ast::EquationKind::Align,
+                        numbered: false,
+                        body: vec![Node::Array(Box::new(array), Span::NONE)],
+                        tags,
+                        spacing: crate::ast::PairSpacing::Natural,
+                        tags_left: name == "leqalignno",
+                        shoves: Vec::new(),
+                        tag_forms,
+                    }),
+                    Span::NONE,
+                )
             }
             Layout::Plain(name) => crate::tex::arrays::plain(name, rows),
             Layout::Preamble {
                 colsep,
                 strut,
                 style,
-            } => Node::Array(Box::new(crate::ast::Array {
-                style,
-                strut,
-                position,
-                ..preamble_array(
-                    &self.entry.columns,
-                    colsep,
-                    crate::tex::arrays::grid(&mut rows),
-                )
-            })),
+            } => Node::Array(
+                Box::new(crate::ast::Array {
+                    style,
+                    strut,
+                    position,
+                    ..preamble_array(
+                        &self.entry.columns,
+                        colsep,
+                        crate::tex::arrays::grid(&mut rows),
+                    )
+                }),
+                Span::NONE,
+            ),
             Layout::Ams(ams) => {
                 use crate::tex::arrays::{aligned, gathered, grid};
                 let jot = self.jot.unwrap_or(crate::tex::arrays::JOT);
@@ -1292,18 +1331,24 @@ impl ArrayItem {
                 let columns = |n: usize, a: ColumnAlign| vec![a; n];
                 let width = base.rows.iter().map(Vec::len).max().unwrap_or(0);
                 match ams {
-                    AmsArray::MtCases { display } => Node::Array(Box::new(crate::ast::Array {
-                        columns: vec![ColumnAlign::Left; 2],
-                        column_gaps: vec![1.0],
-                        style: if display { Style::Display } else { Style::Text },
-                        interline: crate::ast::Interline::openup(jot),
-                        ..base
-                    })),
-                    AmsArray::MtMatrix(align) => Node::Array(Box::new(crate::ast::Array {
-                        columns: columns(width, align),
-                        column_gaps: vec![1.0],
-                        ..base
-                    })),
+                    AmsArray::MtCases { display } => Node::Array(
+                        Box::new(crate::ast::Array {
+                            columns: vec![ColumnAlign::Left; 2],
+                            column_gaps: vec![1.0],
+                            style: if display { Style::Display } else { Style::Text },
+                            interline: crate::ast::Interline::openup(jot),
+                            ..base
+                        }),
+                        Span::NONE,
+                    ),
+                    AmsArray::MtMatrix(align) => Node::Array(
+                        Box::new(crate::ast::Array {
+                            columns: columns(width, align),
+                            column_gaps: vec![1.0],
+                            ..base
+                        }),
+                        Span::NONE,
+                    ),
                     AmsArray::MtSmallMatrix { align, open, close } => {
                         let small = crate::tex::arrays::small_matrix(crate::ast::Array {
                             columns: columns(width, align),
@@ -1312,18 +1357,23 @@ impl ArrayItem {
                         if open.is_none() && close.is_none() {
                             small
                         } else {
-                            Node::Row(vec![
-                                Node::Atom {
-                                    class: crate::ast::AtomClass::Open,
-                                    body: Box::new(Node::Row(Vec::new())),
-                                },
-                                Node::Atom {
-                                    class: crate::ast::AtomClass::Close,
-                                    body: Box::new(crate::tex::arrays::delimited(
-                                        open, small, close,
-                                    )),
-                                },
-                            ])
+                            Node::Row(
+                                vec![
+                                    Node::Atom {
+                                        class: crate::ast::AtomClass::Open,
+                                        body: Box::new(Node::Row(Vec::new(), Span::NONE)),
+                                        span: Span::NONE,
+                                    },
+                                    Node::Atom {
+                                        class: crate::ast::AtomClass::Close,
+                                        body: Box::new(crate::tex::arrays::delimited(
+                                            open, small, close,
+                                        )),
+                                        span: Span::NONE,
+                                    },
+                                ],
+                                Span::NONE,
+                            )
                         }
                     }
                     AmsArray::Multlined { width, gaps } => {
@@ -1331,7 +1381,7 @@ impl ArrayItem {
                         let mut row_aligns = Vec::with_capacity(n);
                         let mut out = Vec::with_capacity(n);
                         for (i, row) in std::mem::take(&mut base.rows).into_iter().enumerate() {
-                            let mut items = vec![Node::Row(Vec::new())];
+                            let mut items = vec![Node::Row(Vec::new(), Span::NONE)];
                             let shove = shoves.get(i).copied().flatten();
                             let align = match shove {
                                 Some(a) => a,
@@ -1340,56 +1390,69 @@ impl ArrayItem {
                                 None => ColumnAlign::Center,
                             };
                             if n > 1 && i + 1 == n {
-                                items.push(Node::Kern(gaps.1));
+                                items.push(Node::Kern(gaps.1, Span::NONE));
                             }
                             for cell in row {
                                 match cell {
-                                    Node::Row(mut r) => items.append(&mut r),
+                                    Node::Row(mut r, _) => items.append(&mut r),
                                     other => items.push(other),
                                 }
                             }
                             if n > 1 && i == 0 {
-                                items.push(Node::Kern(gaps.0));
+                                items.push(Node::Kern(gaps.0, Span::NONE));
                             }
                             row_aligns.push(Some(align));
-                            out.push(vec![Node::Row(items)]);
+                            out.push(vec![Node::Row(items, Span::NONE)]);
                         }
-                        Node::Array(Box::new(crate::ast::Array {
-                            rows: out,
-                            position,
-                            row_aligns,
-                            min_width: width,
-                            ..gathered(base, jot)
-                        }))
+                        Node::Array(
+                            Box::new(crate::ast::Array {
+                                rows: out,
+                                position,
+                                row_aligns,
+                                min_width: width,
+                                ..gathered(base, jot)
+                            }),
+                            Span::NONE,
+                        )
                     }
-                    AmsArray::Matrix => Node::Array(Box::new(crate::ast::Array {
-                        column_gaps: vec![1.0],
-                        ..base
-                    })),
+                    AmsArray::Matrix => Node::Array(
+                        Box::new(crate::ast::Array {
+                            column_gaps: vec![1.0],
+                            ..base
+                        }),
+                        Span::NONE,
+                    ),
                     AmsArray::SmallMatrix => crate::tex::arrays::small_matrix(base),
-                    AmsArray::Cases => Node::Array(Box::new(crate::ast::Array {
-                        columns: vec![ColumnAlign::Left; 2],
-                        column_gaps: vec![1.0],
-                        strut: (
-                            1.2 * crate::tex::arrays::ARRAY_STRUT.0,
-                            1.2 * crate::tex::arrays::ARRAY_STRUT.1,
-                        ),
-                        ..base
-                    })),
-                    AmsArray::Aligned { pair_gap, .. } => {
-                        Node::Array(Box::new(crate::ast::Array {
+                    AmsArray::Cases => Node::Array(
+                        Box::new(crate::ast::Array {
+                            columns: vec![ColumnAlign::Left; 2],
+                            column_gaps: vec![1.0],
+                            strut: (
+                                1.2 * crate::tex::arrays::ARRAY_STRUT.0,
+                                1.2 * crate::tex::arrays::ARRAY_STRUT.1,
+                            ),
+                            ..base
+                        }),
+                        Span::NONE,
+                    ),
+                    AmsArray::Aligned { pair_gap, .. } => Node::Array(
+                        Box::new(crate::ast::Array {
                             position,
                             ..aligned(base, pair_gap, jot)
-                        }))
-                    }
+                        }),
+                        Span::NONE,
+                    ),
                     AmsArray::Gathered(align) => {
                         let array = gathered(base, jot);
                         let columns = vec![align; array.columns.len().max(1)];
-                        Node::Array(Box::new(crate::ast::Array {
-                            position,
-                            columns,
-                            ..array
-                        }))
+                        Node::Array(
+                            Box::new(crate::ast::Array {
+                                position,
+                                columns,
+                                ..array
+                            }),
+                            Span::NONE,
+                        )
                     }
                 }
             }
@@ -1423,14 +1486,14 @@ impl ArrayItem {
                         base.rows = std::mem::take(&mut base.rows)
                             .into_iter()
                             .map(|row| {
-                                let mut items = vec![Node::Row(Vec::new())];
+                                let mut items = vec![Node::Row(Vec::new(), Span::NONE)];
                                 for cell in row {
                                     match cell {
-                                        Node::Row(mut r) => items.append(&mut r),
+                                        Node::Row(mut r, _) => items.append(&mut r),
                                         other => items.push(other),
                                     }
                                 }
-                                vec![Node::Row(items)]
+                                vec![Node::Row(items, Span::NONE)]
                             })
                             .collect();
                         (gathered(base, jot), shoves)
@@ -1445,18 +1508,21 @@ impl ArrayItem {
                 let mut tag_forms = std::mem::take(&mut self.row_forms);
                 tag_forms.resize(tags.len(), tag_forms.last().cloned().unwrap_or_default());
                 tag_forms.truncate(tags.len());
-                Node::Equations(Box::new(crate::ast::Equations {
-                    kind,
-                    numbered,
-                    body: vec![Node::Array(Box::new(body))],
-                    tag_forms,
-                    tags,
-                    spacing,
-                    tags_left: false,
-                    shoves,
-                }))
+                Node::Equations(
+                    Box::new(crate::ast::Equations {
+                        kind,
+                        numbered,
+                        body: vec![Node::Array(Box::new(body), Span::NONE)],
+                        tag_forms,
+                        tags,
+                        spacing,
+                        tags_left: false,
+                        shoves,
+                    }),
+                    Span::NONE,
+                )
             }
-            Layout::Grid => Node::Array(Box::new(crate::tex::arrays::grid(&mut rows))),
+            Layout::Grid => Node::Array(Box::new(crate::tex::arrays::grid(&mut rows)), Span::NONE),
         };
         if open.is_some() || close.is_some() {
             return node_factory::fenced(open.as_deref(), vec![node], close.as_deref());
@@ -1680,7 +1746,7 @@ pub(crate) fn start_entry(
     if !found && prefix.is_empty() {
         return Ok(());
     }
-    let at = parser.origin();
+    let at = parser.call_span();
     if found {
         if !start.is_empty() {
             entry = add_args(parser, &Source::synthetic(&start, at), &entry)?;
@@ -1888,8 +1954,8 @@ fn table_colors_in_text(
     const NAMES: [&str; 3] = ["cellcolor", "rowcolor", "columncolor"];
     let s = text.as_str();
     let end = s.len();
-    let mut commands = Source::synthetic("", text.origin(0));
-    let mut rest = Source::synthetic("", text.origin(0));
+    let mut commands = Source::synthetic("", text.byte_span(0));
+    let mut rest = Source::synthetic("", text.byte_span(0));
     if !NAMES.iter().any(|n| s.contains(n)) {
         return (commands, text.clone());
     }
@@ -2009,22 +2075,31 @@ impl StackItem for EquationItem {
             if self.base.get_property("inline").is_some_and(Prop::truthy) {
                 // `\begin{math}`: in-line math, a group in text style.
                 options.tags().end();
-                let node = Node::Row(vec![Node::StyleSwitch(Style::Text), Node::Row(nodes)]);
+                let node = Node::Row(
+                    vec![
+                        Node::StyleSwitch(Style::Text, Span::NONE),
+                        Node::Row(nodes, Span::NONE),
+                    ],
+                    Span::NONE,
+                );
                 return Ok(Check::replace(vec![Pushed::Node(node), Pushed::Item]));
             }
             let numbered = self.base.get_property("numbered").is_some_and(Prop::truthy);
             let tag = options.tags().get_tag();
             options.tags().end();
-            let node = Node::Equations(Box::new(crate::ast::Equations {
-                kind: crate::ast::EquationKind::Equation,
-                numbered,
-                body: vec![Node::Row(nodes)],
-                tags: vec![tag],
-                spacing: crate::ast::PairSpacing::Natural,
-                tags_left: false,
-                shoves: Vec::new(),
-                tag_forms: vec![crate::tex::mathtools::methods::current_tag_form(options)],
-            }));
+            let node = Node::Equations(
+                Box::new(crate::ast::Equations {
+                    kind: crate::ast::EquationKind::Equation,
+                    numbered,
+                    body: vec![Node::Row(nodes, Span::NONE)],
+                    tags: vec![tag],
+                    spacing: crate::ast::PairSpacing::Natural,
+                    tags_left: false,
+                    shoves: Vec::new(),
+                    tag_forms: vec![crate::tex::mathtools::methods::current_tag_form(options)],
+                }),
+                Span::NONE,
+            );
             return Ok(Check::replace(vec![Pushed::Node(node), Pushed::Item]));
         }
         if item.is_kind("stop") {

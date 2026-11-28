@@ -305,9 +305,16 @@ impl ColumnParser {
     ) -> Result<(), TexError> {
         let mut args = Vec::new();
         for _ in 0..n {
-            args.push(Source::synthetic(&self.get_braces(state)?, 0));
+            args.push(Source::synthetic(
+                &self.get_braces(state)?,
+                parser.call_span(),
+            ));
         }
-        let text = parse_util::substitute_args(parser, &args, &Source::synthetic(macro_text, 0))?;
+        let text = parse_util::substitute_args(
+            parser,
+            &args,
+            &Source::synthetic(macro_text, parser.call_span()),
+        )?;
         state.template = format!("{}{}", text.as_str(), &state.template[state.i..]);
         state.i = 0;
         Ok(())

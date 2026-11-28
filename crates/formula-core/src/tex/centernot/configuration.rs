@@ -3,6 +3,7 @@
 #![allow(unused_imports)]
 
 use crate::ast::Node;
+use crate::ast::Span;
 use crate::tex::base::methods::math_field;
 use crate::tex::configuration::Configuration;
 use crate::tex::enclose_util::EncloseOptions;
@@ -24,6 +25,7 @@ pub(crate) fn center_over(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
         base: Box::new(base),
         over: Box::new(over),
         class,
+        span: Span::NONE,
     })?;
     DONE
 }
@@ -39,8 +41,10 @@ pub(crate) fn centernot(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PR
         over: Box::new(Node::Symbol {
             ch: '\u{29F8}',
             class: crate::ast::AtomClass::Ord,
+            span: Span::NONE,
         }),
         class: crate::ast::AtomClass::Rel,
+        span: Span::NONE,
     })?;
     DONE
 }

@@ -3,6 +3,7 @@
 #![allow(unused_imports)]
 
 use crate::ast::Node;
+use crate::ast::Span;
 use crate::tex::base::methods::math_field;
 use crate::tex::configuration::Configuration;
 use crate::tex::enclose_util::EncloseOptions;
@@ -34,6 +35,7 @@ pub(crate) fn cancel(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PR
         body: Box::new(body),
         to: None,
         thickness: options.thickness,
+        span: Span::NONE,
     };
     parser.push_node(options.wrap(node))?;
     DONE
@@ -50,6 +52,7 @@ pub(crate) fn cancel_to(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PR
         body: Box::new(body),
         to: Some(Box::new(to)),
         thickness: options.thickness,
+        span: Span::NONE,
     };
     parser.push_node(options.wrap(node))?;
     DONE

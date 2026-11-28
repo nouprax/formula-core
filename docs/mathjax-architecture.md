@@ -57,10 +57,22 @@ These are changes of form, not of behavior.
   Rust code changes the node in place through the item that owns it.
 - **The source is a mapped string.** MathJax expands macros by splicing
   their bodies into the string it parses, and it parses arguments as
-  substrings in parsers of their own. Here the parsed string keeps a map
-  from its positions to positions in the original input. Spliced text
-  maps to the span of the macro call that produced it, so every node's
-  span is a span of what the user typed.
+  substrings in parsers of their own. Here each byte of the parsed string
+  keeps the span of the input it comes from: its own byte, or, for text a
+  macro spliced in, the whole call (arguments included; the arguments'
+  own bytes keep theirs). Methods that build their expansion as a string
+  (physics, braket, mathtools' paired delimiters) put the arguments in
+  with their spans. Every node then carries a span of what the user
+  typed (`Node::span`):
+  - a node a command pushes has the command's span, from its first token
+    to what the command read;
+  - a node made when an item closes (a group, `\left`...`\right`) spans
+    from the opening command to the closing one;
+  - every node's span covers the nodes in it (`x^2`'s scripts, made at
+    the `^`, span `x^2`), and a node made from nothing typed has the
+    span of the node it is in.
+  The formula's own node spans the whole input. A `\ref`'s text, parsed
+  at layout, has no span.
 - **Equation numbers are given at layout.** MathJax's tags number
   equations as they are parsed. Here the AST says which rows are
   numbered and what `\tag` and `\label` give them, and numbers are

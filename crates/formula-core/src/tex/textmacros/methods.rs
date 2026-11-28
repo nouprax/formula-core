@@ -1,6 +1,7 @@
 //! MathJax's `textmacros/TextMacrosMethods.ts`, and text-base's fallbacks.
 
 use crate::ast::Node;
+use crate::ast::Span;
 use crate::tex::source::Source;
 use crate::tex::stack_item::EnvProp;
 use crate::tex::tex_error::TexError;
@@ -234,6 +235,7 @@ pub(crate) fn accent(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PR
         accent,
         body: Box::new(body),
         stretchy: false,
+        span: Span::NONE,
     })?;
     DONE
 }
@@ -300,7 +302,8 @@ pub(crate) fn set_size(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> 
         .borrow_mut()
         .insert("mathsize".into(), EnvProp::Num(size));
     let st = state(parser);
-    st.pieces().push(Piece::Node(Node::SizeSwitch(size as f32)));
+    st.pieces()
+        .push(Piece::Node(Node::SizeSwitch(size as f32, Span::NONE)));
     st.frames.last_mut().expect("a group").switched = true;
     DONE
 }

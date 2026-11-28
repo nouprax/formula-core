@@ -1,5 +1,6 @@
 //! MathJax's `Stack.ts`: the parser's stack of items.
 
+use crate::ast::Span;
 use std::rc::Rc;
 
 use crate::ast::Node;
@@ -66,11 +67,23 @@ impl<'a> Stack<'a> {
         }
         if let Some(pushed) = check.top {
             let mut this = self.pop();
+            // What closing the top item makes spans from its call to the
+            // item's (unless the item goes on the stack after it, not
+            // closing anything).
+            let mut span = this.as_ref().map_or(Span::NONE, |t| t.base().span);
+            if !pushed.iter().any(|p| matches!(p, Pushed::Item)) {
+                span = span.union(item.base().span);
+            }
             let mut item = Some(item);
             for p in pushed {
                 let next = match p {
                     Pushed::New(new) => new,
-                    Pushed::Node(node) => self.options.item_factory().create_mml(node),
+                    Pushed::Node(mut node) => {
+                        if node.span().is_none() {
+                            *node.span_mut() = span;
+                        }
+                        self.create_mml(node)
+                    }
                     Pushed::This => this.take().expect("this is pushed once"),
                     Pushed::Item => item.take().expect("item is pushed once"),
                 };
@@ -106,8 +119,16 @@ impl<'a> Stack<'a> {
 
     /// `Push(node)`: a node, as an `mml` item.
     pub(crate) fn push_node(&mut self, node: Node) -> Result<(), TexError> {
-        let item = self.options.item_factory().create_mml(node);
+        let item = self.create_mml(node);
         self.push(item)
+    }
+
+    /// An `mml` item of `node`, with the node's span.
+    fn create_mml(&self, node: Node) -> Box<dyn StackItem> {
+        let span = node.span();
+        let mut item = self.options.item_factory().create_mml(node);
+        item.base_mut().span = span;
+        item
     }
 
     /// `Pop`.

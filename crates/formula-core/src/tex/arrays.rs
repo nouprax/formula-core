@@ -3,6 +3,7 @@
 //! MathML attributes (`columnspacing`, `rowspacing`); the AST has TeX's
 //! own (`\arraycolsep`, struts, `\baselineskip`), set here.
 
+use crate::ast::Span;
 use crate::ast::{Array, ColumnAlign, Interline, LineStyle, Node, Position, Style};
 use crate::display::Color;
 
@@ -73,9 +74,9 @@ pub(crate) fn aligned(base: Array, pair_gap: f32, jot: f32) -> Array {
             row.into_iter()
                 .enumerate()
                 .map(|(j, cell)| match cell {
-                    Node::Row(mut items) if j % 2 == 1 => {
-                        items.insert(0, Node::Row(Vec::new()));
-                        Node::Row(items)
+                    Node::Row(mut items, _) if j % 2 == 1 => {
+                        items.insert(0, Node::Row(Vec::new(), Span::NONE));
+                        Node::Row(items, Span::NONE)
                     }
                     other => other,
                 })
@@ -121,6 +122,7 @@ pub(crate) fn delimited(open: Option<char>, node: Node, close: Option<char>) -> 
             open,
             body: vec![node],
             close,
+            span: Span::NONE,
         }
     } else {
         node
@@ -129,7 +131,7 @@ pub(crate) fn delimited(open: Option<char>, node: Node, close: Option<char>) -> 
 
 /// The thin space plain TeX's alignment macros put around them (`\,`).
 fn thin() -> Node {
-    Node::Space(3.0 / 18.0)
+    Node::Space(3.0 / 18.0, Span::NONE)
 }
 
 /// Plain TeX's alignment macros (the TeXbook, appendix B), by name.
@@ -147,12 +149,15 @@ pub(crate) fn plain(name: &str, mut rows: Rows) -> Node {
                 mathstrut: true,
                 ..grid(&mut rows)
             };
-            let matrix = Node::Row(vec![
-                Node::Row(Vec::new()),
-                thin(),
-                Node::Array(Box::new(array)),
-                thin(),
-            ]);
+            let matrix = Node::Row(
+                vec![
+                    Node::Row(Vec::new(), Span::NONE),
+                    thin(),
+                    Node::Array(Box::new(array), Span::NONE),
+                    thin(),
+                ],
+                Span::NONE,
+            );
             if name == "pmatrix" {
                 delimited(Some('('), matrix, Some(')'))
             } else {
@@ -169,8 +174,9 @@ pub(crate) fn plain(name: &str, mut rows: Rows) -> Node {
             };
             Node::Delimited {
                 open: Some('{'),
-                body: vec![thin(), Node::Array(Box::new(array))],
+                body: vec![thin(), Node::Array(Box::new(array), Span::NONE)],
                 close: None,
+                span: Span::NONE,
             }
         }
         "eqalign" => {
@@ -178,17 +184,23 @@ pub(crate) fn plain(name: &str, mut rows: Rows) -> Node {
                 strut: (0.85, 0.35),
                 ..aligned(grid(&mut rows), 0.0, JOT)
             };
-            Node::Row(vec![
-                Node::Row(Vec::new()),
-                thin(),
-                Node::Array(Box::new(array)),
-                thin(),
-            ])
+            Node::Row(
+                vec![
+                    Node::Row(Vec::new(), Span::NONE),
+                    thin(),
+                    Node::Array(Box::new(array), Span::NONE),
+                    thin(),
+                ],
+                Span::NONE,
+            )
         }
-        _ => Node::Array(Box::new(Array {
-            strut: (0.0, 0.0),
-            ..gathered(grid(&mut rows), JOT)
-        })),
+        _ => Node::Array(
+            Box::new(Array {
+                strut: (0.0, 0.0),
+                ..gathered(grid(&mut rows), JOT)
+            }),
+            Span::NONE,
+        ),
     }
 }
 
@@ -205,9 +217,9 @@ pub(crate) fn eqnarray(base: Array, jot: f32) -> Array {
             row.into_iter()
                 .enumerate()
                 .map(|(j, cell)| match cell {
-                    Node::Row(mut items) if j == 1 => {
-                        items.insert(0, Node::StyleSwitch(Style::Text));
-                        Node::Row(items)
+                    Node::Row(mut items, _) if j == 1 => {
+                        items.insert(0, Node::StyleSwitch(Style::Text, Span::NONE));
+                        Node::Row(items, Span::NONE)
                     }
                     other => other,
                 })
@@ -247,10 +259,13 @@ pub(crate) fn small_matrix(base: Array) -> Node {
         },
         ..base
     };
-    Node::Row(vec![
-        Node::Row(Vec::new()),
-        Node::Space(3.0 / 18.0),
-        Node::Array(Box::new(array)),
-        Node::Space(3.0 / 18.0),
-    ])
+    Node::Row(
+        vec![
+            Node::Row(Vec::new(), Span::NONE),
+            Node::Space(3.0 / 18.0, Span::NONE),
+            Node::Array(Box::new(array), Span::NONE),
+            Node::Space(3.0 / 18.0, Span::NONE),
+        ],
+        Span::NONE,
+    )
 }

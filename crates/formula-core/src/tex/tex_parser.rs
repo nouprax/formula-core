@@ -1,6 +1,7 @@
 //! MathJax's `TexParser.ts`: parses a string with the configured handlers
 //! onto a stack of items.
 
+use crate::ast::Span;
 use std::rc::Rc;
 
 use crate::ast::Node;
@@ -26,6 +27,9 @@ pub(crate) struct TexParser<'a> {
     /// `currentCS`: the control sequence being parsed, for error messages.
     pub current_cs: String,
     save_i: usize,
+    /// The span of the token being parsed (its first byte's), where the
+    /// call that the nodes it makes come from starts.
+    token_span: Span,
     string: Source,
     /// `startStr` of the items pushed: the string as it was then.
     snapshot: Option<Rc<str>>,
@@ -85,6 +89,7 @@ impl<'a> TexParser<'a> {
             i: 0,
             current_cs: String::new(),
             save_i: 0,
+            token_span: Span::NONE,
             string,
             snapshot: None,
             configuration,
@@ -176,6 +181,7 @@ impl<'a> TexParser<'a> {
     /// `Parse`: parses the string, one character at a time.
     pub(crate) fn parse_all(&mut self) -> Result<(), TexError> {
         while self.i < self.string.len() {
+            self.token_span = self.string.byte_span(self.i);
             let c = self.get_code_point();
             self.i += c.len_utf8();
             let mut buf = [0; 4];
@@ -218,6 +224,7 @@ impl<'a> TexParser<'a> {
         let base = item.base_mut();
         base.start_i = self.save_i;
         base.stop_i = self.i;
+        base.span = self.call_span();
         base.start_str = Some(snapshot);
         self.stack.push(item)?;
         self.start_pending_entry()
@@ -256,7 +263,12 @@ impl<'a> TexParser<'a> {
     }
 
     /// `Push(node)`.
-    pub(crate) fn push_node(&mut self, node: Node) -> Result<(), TexError> {
+    pub(crate) fn push_node(&mut self, mut node: Node) -> Result<(), TexError> {
+        // A node the call makes has the call's span (one parsed apart, an
+        // argument's, keeps its own).
+        if node.span().is_none() {
+            *node.span_mut() = self.call_span();
+        }
         if self.text.is_some() {
             self.save_text();
             self.push_text_node(node);
@@ -469,7 +481,7 @@ impl<'a> TexParser<'a> {
         let end = (start + name.len()).min(self.string.len());
         let mut s = self.string.slice(start..end);
         if s.as_str() != name {
-            s = Source::synthetic(name, self.string.origin(start));
+            s = Source::synthetic(name, self.string.byte_span(start));
         }
         s
     }
@@ -530,7 +542,7 @@ impl<'a> TexParser<'a> {
 
     /// `GetBrackets(name, def)` with a default.
     pub(crate) fn get_brackets_or(&mut self, name: &str, def: &str) -> Result<Source, TexError> {
-        let at = self.string.origin(self.i);
+        let at = self.call_span();
         Ok(self
             .get_brackets(name, false)?
             .unwrap_or_else(|| Source::synthetic(def, at)))
@@ -673,8 +685,14 @@ impl<'a> TexParser<'a> {
     }
 
     /// The offset in the formula of the parser's position.
-    pub(crate) fn origin(&self) -> u32 {
-        self.string.origin(self.i)
+    /// The span of the call being parsed: from the token that started it
+    /// to what has been read of it.
+    pub(crate) fn call_span(&self) -> Span {
+        let read = match self.i {
+            0 => Span::NONE,
+            i => self.string.byte_span(i - 1),
+        };
+        self.token_span.union(read)
     }
 
     /// The text from `i` on (`string.slice(i)`).
@@ -685,7 +703,10 @@ impl<'a> TexParser<'a> {
     /// Replaces the text from `i` on with `text`, and parses on from its
     /// start (`string = addArgs(parser, text, string.slice(i)); i = 0` is
     /// written `splice`).
-    pub(crate) fn splice(&mut self, text: Source) {
+    pub(crate) fn splice(&mut self, mut text: Source) {
+        // The text the call made (its bytes start where the call does; its
+        // arguments' come after) has the whole call's span, arguments read.
+        text.widen_from(self.call_span());
         self.set_string(text);
         self.i = 0;
     }

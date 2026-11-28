@@ -8,8 +8,7 @@
 //! expands a macro. The commands of physics.sty's sections 2.5 to 2.7
 //! (derivatives, Dirac notation, matrices) are not translated yet.
 
-use crate::tex::parse_util;
-use crate::tex::source::Source;
+use crate::tex::parse_util::{self, Slots};
 use crate::tex::tex_error::TexError;
 use crate::tex::tex_parser::TexParser;
 use crate::tex::types::{Arg, DONE, PResult, ParseResult};
@@ -24,10 +23,10 @@ fn flag(parser: &TexParser<'_>, key: &str) -> bool {
 }
 
 /// Puts `text` in place of the command, as its expansion.
-fn expand(parser: &mut TexParser<'_>, text: &str) -> PResult {
-    let at = parser.origin();
+fn expand(parser: &mut TexParser<'_>, text: &str, slots: &Slots) -> PResult {
+    let at = parser.call_span();
     let rest = parser.rest();
-    let spliced = parse_util::add_args(parser, &Source::synthetic(text, at), &rest)?;
+    let spliced = parse_util::add_args(parser, &slots.fill(text, at), &rest)?;
     parser.splice(spliced);
     parse_util::check_max_macros(parser, true)?;
     DONE
@@ -68,17 +67,25 @@ fn xp_braces_options(parser: &mut TexParser<'_>) -> (bool, Option<&'static str>)
 }
 
 /// xparse's `g`: a group, if one is next.
-fn xp_group(parser: &mut TexParser<'_>, name: &str) -> Result<Option<String>, TexError> {
+fn xp_group(
+    parser: &mut TexParser<'_>,
+    name: &str,
+    slots: &mut Slots,
+) -> Result<Option<String>, TexError> {
     if parser.get_next() == Some('{') {
-        Ok(Some(parser.get_arg(name)?.to_string()))
+        Ok(Some(slots.put(parser.get_arg(name)?)))
     } else {
         Ok(None)
     }
 }
 
 /// xparse's `o`: `[...]`, if next.
-fn xp_brackets(parser: &mut TexParser<'_>, name: &str) -> Result<Option<String>, TexError> {
-    Ok(parser.get_brackets(name, false)?.map(|s| s.to_string()))
+fn xp_brackets(
+    parser: &mut TexParser<'_>,
+    name: &str,
+    slots: &mut Slots,
+) -> Result<Option<String>, TexError> {
+    Ok(parser.get_brackets(name, false)?.map(|s| slots.put(s)))
 }
 
 /// xparse's `d<open><close>`: what is between `open` and the `close` that
@@ -88,6 +95,7 @@ fn xp_delimited(
     parser: &mut TexParser<'_>,
     open: char,
     close: char,
+    slots: &mut Slots,
 ) -> Result<Option<String>, TexError> {
     let before = parser.i;
     if parser.get_next() != Some(open) {
@@ -107,7 +115,7 @@ fn xp_delimited(
             '}' => groups = groups.saturating_sub(1),
             c if c == close && groups == 0 && nested == 0 => {
                 parser.i = start + j + close.len_utf8();
-                return Ok(Some(s[start..start + j].to_string()));
+                return Ok(Some(slots.put(parser.string().slice(start..start + j))));
             }
             c if c == close && groups == 0 => nested -= 1,
             c if c == open && open != close && groups == 0 => nested += 1,
@@ -193,12 +201,16 @@ fn rest_args(
 /// physics.sty's `\@quantity` (`t\big t\Big t\bigg t\Bigg g o d() d||`):
 /// the first of `{...}`, `[...]`, `(...)` and `|...|` given sized by its
 /// content, the others after it as they are; `()` if none.
-fn quantity_source(parser: &mut TexParser<'_>, name: &str) -> Result<String, TexError> {
+fn quantity_source(
+    parser: &mut TexParser<'_>,
+    name: &str,
+    slots: &mut Slots,
+) -> Result<String, TexError> {
     let size = xp_size(parser);
-    let brace = xp_group(parser, name)?;
-    let bracket = xp_brackets(parser, name)?;
-    let paren = xp_delimited(parser, '(', ')')?;
-    let bar = xp_delimited(parser, '|', '|')?;
+    let brace = xp_group(parser, name, slots)?;
+    let bracket = xp_brackets(parser, name, slots)?;
+    let paren = xp_delimited(parser, '(', ')', slots)?;
+    let bar = xp_delimited(parser, '|', '|', slots)?;
     let (left, right) = match size {
         Some(size) => (format!(r"\{size}l"), format!(r"\{size}r")),
         None => (r"\left".to_string(), r"\right".to_string()),
@@ -223,11 +235,15 @@ fn quantity_source(parser: &mut TexParser<'_>, name: &str) -> Result<String, Tex
 
 /// physics.sty's `\evaluated` (`s g d[| d(|`): the expression, sized to it
 /// and at least to an integral, and a bar sized with it.
-fn evaluated_source(parser: &mut TexParser<'_>, name: &str) -> Result<String, TexError> {
+fn evaluated_source(
+    parser: &mut TexParser<'_>,
+    name: &str,
+    slots: &mut Slots,
+) -> Result<String, TexError> {
     let star = xp_star(parser);
-    let group = xp_group(parser, name)?;
-    let bracket = xp_delimited(parser, '[', '|')?;
-    let paren = xp_delimited(parser, '(', '|')?;
+    let group = xp_group(parser, name, slots)?;
+    let bracket = xp_delimited(parser, '[', '|', slots)?;
+    let paren = xp_delimited(parser, '(', '|', slots)?;
     let fenced = |open: &str, body: &str| {
         let phantom = if star {
             format!(r"\vphantom{{{body}}}")
@@ -272,10 +288,11 @@ fn operator_application_source(
     parser: &mut TexParser<'_>,
     name: &str,
     op: &str,
+    slots: &mut Slots,
 ) -> Result<String, TexError> {
-    let group = xp_group(parser, name)?;
-    let bracket = xp_brackets(parser, name)?;
-    let paren = xp_delimited(parser, '(', ')')?;
+    let group = xp_group(parser, name, slots)?;
+    let bracket = xp_brackets(parser, name, slots)?;
+    let paren = xp_delimited(parser, '(', ')', slots)?;
     Ok(match (group, bracket, paren) {
         (Some(g), bracket, paren) => {
             let mut out = format!("{op} {g}");
@@ -298,10 +315,11 @@ fn vector_operator_source(
     parser: &mut TexParser<'_>,
     name: &str,
     op: &str,
+    slots: &mut Slots,
 ) -> Result<String, TexError> {
-    let group = xp_group(parser, name)?;
-    let bracket = xp_brackets(parser, name)?;
-    let paren = xp_delimited(parser, '(', ')')?;
+    let group = xp_group(parser, name, slots)?;
+    let bracket = xp_brackets(parser, name, slots)?;
+    let paren = xp_delimited(parser, '(', ')', slots)?;
     Ok(match (group, bracket, paren) {
         (Some(g), bracket, paren) => {
             let mut out = format!("{op} {g}");
@@ -325,9 +343,10 @@ fn trig_braces_source(
     parser: &mut TexParser<'_>,
     name: &str,
     op: &str,
+    slots: &mut Slots,
 ) -> Result<String, TexError> {
-    let power = xp_brackets(parser, name)?;
-    let paren = xp_delimited(parser, '(', ')')?;
+    let power = xp_brackets(parser, name, slots)?;
+    let paren = xp_delimited(parser, '(', ')', slots)?;
     Ok(match (power, paren) {
         (power, Some(p)) => {
             let power = power.map(|n| format!("^{{{n}}}")).unwrap_or_default();
@@ -341,10 +360,15 @@ fn trig_braces_source(
 /// physics.sty's `\opbraces` (`g o d()`): `op`, then the first of `{...}`,
 /// `[...]` and `(...)` given as its argument, sized to it, the others
 /// after it as they are.
-fn op_braces_source(parser: &mut TexParser<'_>, name: &str, op: &str) -> Result<String, TexError> {
-    let group = xp_group(parser, name)?;
-    let bracket = xp_brackets(parser, name)?;
-    let paren = xp_delimited(parser, '(', ')')?;
+fn op_braces_source(
+    parser: &mut TexParser<'_>,
+    name: &str,
+    op: &str,
+    slots: &mut Slots,
+) -> Result<String, TexError> {
+    let group = xp_group(parser, name, slots)?;
+    let bracket = xp_brackets(parser, name, slots)?;
+    let paren = xp_delimited(parser, '(', ')', slots)?;
     Ok(match (group, bracket, paren) {
         (Some(g), bracket, paren) => {
             let mut out = fbraces(false, None, r"\lbrace", r"\rbrace", op, &g);
@@ -437,8 +461,9 @@ fn quick_quad_word(name: &str) -> Option<&'static str> {
 /// expands to in place.
 pub(crate) fn physics_tex(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let cs = &name[1..];
+    let mut slots = Slots::default();
     let source = match cs {
-        "quantity" | "qty" => quantity_source(parser, name)?,
+        "quantity" | "qty" => quantity_source(parser, name, &mut slots)?,
         "pqty" | "bqty" | "vqty" | "Bqty" | "absolutevalue" | "abs" | "norm" => {
             let (open, close) = match cs {
                 "pqty" => ("(", ")"),
@@ -448,15 +473,15 @@ pub(crate) fn physics_tex(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
                 _ => (r"\lVert", r"\rVert"),
             };
             let (star, size) = xp_braces_options(parser);
-            let body = parser.get_arg(name)?.to_string();
+            let body = slots.put(parser.get_arg(name)?);
             braces(star, size, open, close, &body)
         }
         "order" => {
             let (star, size) = xp_braces_options(parser);
-            let body = parser.get_arg(name)?.to_string();
+            let body = slots.put(parser.get_arg(name)?);
             fbraces(star, size, "(", ")", r"\mathcal{O}", &body)
         }
-        "evaluated" | "eval" => evaluated_source(parser, name)?,
+        "evaluated" | "eval" => evaluated_source(parser, name, &mut slots)?,
         "commutator" | "comm" | "anticommutator" | "acomm" | "poissonbracket" | "pb" => {
             let (open, close) = if cs.starts_with("comm") {
                 (r"\lbrack", r"\rbrack")
@@ -464,13 +489,13 @@ pub(crate) fn physics_tex(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
                 (r"\lbrace", r"\rbrace")
             };
             let (star, size) = xp_braces_options(parser);
-            let a = parser.get_arg(name)?.to_string();
-            let b = parser.get_arg(name)?.to_string();
+            let a = slots.put(parser.get_arg(name)?);
+            let b = slots.put(parser.get_arg(name)?);
             braces(star, size, open, close, &format!("{a},{b}"))
         }
         "vectorbold" | "vb" | "vectorarrow" | "va" | "vectorunit" | "vu" => {
             let star = xp_star(parser);
-            let arg = parser.get_arg(name)?.to_string();
+            let arg = slots.put(parser.get_arg(name)?);
             match (cs, star) {
                 ("vectorbold" | "vb", true) => format!(r"\boldsymbol{{{arg}}}"),
                 ("vectorbold" | "vb", false) => format!(r"\mathbf{{{arg}}}"),
@@ -499,7 +524,7 @@ pub(crate) fn physics_tex(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
             } else {
                 r"\vnabla"
             };
-            operator_application_source(parser, name, op)?
+            operator_application_source(parser, name, op, &mut slots)?
         }
         "divergence" | "div" | "curl" => {
             let op = if cs == "curl" {
@@ -507,13 +532,13 @@ pub(crate) fn physics_tex(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
             } else {
                 r"\vnabla \vdot"
             };
-            vector_operator_source(parser, name, op)?
+            vector_operator_source(parser, name, op, &mut slots)?
         }
         _ if TRIG.contains(&cs) => {
-            trig_braces_source(parser, name, &format!(r"\operatorname{{{cs}}}"))?
+            trig_braces_source(parser, name, &format!(r"\operatorname{{{cs}}}"), &mut slots)?
         }
         "exp" | "det" | "Pr" | "tr" | "Tr" | "Res" => {
-            op_braces_source(parser, name, &format!(r"\operatorname{{{cs}}}"))?
+            op_braces_source(parser, name, &format!(r"\operatorname{{{cs}}}"), &mut slots)?
         }
         "trace" | "Trace" | "rank" | "erf" | "Residue" => {
             let text = match cs {
@@ -530,14 +555,14 @@ pub(crate) fn physics_tex(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
             } else {
                 r"\mathcal{P}"
             };
-            match xp_group(parser, name)? {
+            match xp_group(parser, name, &mut slots)? {
                 Some(arg) => format!(r"{symbol}\mathord{{{arg}}}"),
                 None => symbol.to_string(),
             }
         }
         "Re" | "Im" => {
             let op = format!(r"\operatorname{{{cs}}}");
-            match xp_group(parser, name)? {
+            match xp_group(parser, name, &mut slots)? {
                 Some(arg) => fbraces(false, None, r"\lbrace", r"\rbrace", &op, &arg),
                 None => op,
             }
@@ -548,7 +573,7 @@ pub(crate) fn physics_tex(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
         ),
         "qqtext" | "qq" => {
             let star = xp_star(parser);
-            let text = parser.get_arg(name)?.to_string();
+            let text = slots.put(parser.get_arg(name)?);
             qq(star, &text)
         }
         "qcomma" | "qc" => r",\quad".to_string(),
@@ -558,7 +583,7 @@ pub(crate) fn physics_tex(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
         }
         _ => return Err(TexError::new("NotYet", "%1 is not yet translated", &[name])),
     };
-    expand(parser, &source)
+    expand(parser, &source, &slots)
 }
 
 /// The commands [`physics_tex`] defines.

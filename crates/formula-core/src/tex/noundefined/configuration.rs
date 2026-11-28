@@ -1,5 +1,6 @@
 //! MathJax's `noundefined/NoUndefinedConfiguration.ts`.
 
+use crate::ast::Span;
 use crate::ast::{Node, Text};
 use crate::tex::configuration::Configuration;
 use crate::tex::options::{OptValue, OptionList};
@@ -24,11 +25,13 @@ fn no_undefined(parser: &mut TexParser<'_>, name: &str) -> PResult {
     let mut node = Node::Text {
         text: Box::new(Text::plain(&format!("\\{name}"))),
         variant: None,
+        span: Span::NONE,
     };
     if let Some(color) = color.as_deref().and_then(color_of) {
         node = Node::Colored {
             color,
             body: Box::new(node),
+            span: Span::NONE,
         };
     }
     if let Some(background) = background.as_deref().and_then(color_of) {
@@ -41,6 +44,7 @@ fn no_undefined(parser: &mut TexParser<'_>, name: &str) -> PResult {
             background: Some(background),
             rule_color: None,
             rule_style: crate::ast::LineStyle::Solid,
+            span: Span::NONE,
         };
     }
     if let Some(size) = size.as_deref().and_then(|s| {
@@ -51,7 +55,10 @@ fn no_undefined(parser: &mut TexParser<'_>, name: &str) -> PResult {
             })
         })
     }) {
-        node = Node::Row(vec![Node::SizeSwitch(size.em), node]);
+        node = Node::Row(
+            vec![Node::SizeSwitch(size.em, Span::NONE), node],
+            Span::NONE,
+        );
     }
     parser.push_node(node)?;
     DONE

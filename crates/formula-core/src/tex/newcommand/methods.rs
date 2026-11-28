@@ -159,7 +159,7 @@ pub(crate) fn r#let(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResul
 /// `MacroWithTemplate`: a `\def` with delimited parameters:
 /// `[text, n, params...]`.
 pub(crate) fn macro_with_template(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
-    let at = parser.origin();
+    let at = parser.call_span();
     let mut text = Source::synthetic(args.first().and_then(Arg::as_str).unwrap_or(""), at);
     let count = args.get(1).and_then(Arg::as_num).unwrap_or(0.0) as usize;
     let params: Vec<Option<&str>> = args
@@ -208,7 +208,7 @@ pub(crate) fn begin_env(
     args: &[Arg],
 ) -> PResult {
     let name = begin.get_name();
-    let at = parser.origin();
+    let at = parser.call_span();
     let mut bdef = Source::synthetic(args.first().and_then(Arg::as_str).unwrap_or(""), at);
     let mut edef = Source::synthetic(args.get(1).and_then(Arg::as_str).unwrap_or(""), at);
     let n = args.get(2).and_then(Arg::as_num).unwrap_or(0.0) as usize;

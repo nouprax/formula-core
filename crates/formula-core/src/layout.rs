@@ -1,6 +1,7 @@
 //! TeX-style math layout (simplified TeXbook Appendix G) driven by OpenType
 //! `MATH` constants. Produces a [`DisplayList`].
 
+use crate::ast::Span;
 use crate::ast::{
     AdjustedLimits, Array, AtomClass, ColumnAlign, Enclose, EquationKind, GenFrac, Interline,
     LapSide, Length, LengthUnit, Limits, LineStyle, Node, Notation, Operator, Position, Strike,
@@ -533,7 +534,7 @@ impl<'a> Ctx<'a> {
         match eq.kind {
             EquationKind::Display | EquationKind::Equation => self.row(&eq.body, style),
             _ => match eq.body.as_slice() {
-                [Node::Array(array)] => self.array(array.as_ref(), style),
+                [Node::Array(array, _)] => self.array(array.as_ref(), style),
                 other => self.row(other, style),
             },
         }
@@ -543,7 +544,7 @@ impl<'a> Ctx<'a> {
     /// lines of that width.
     fn paragraph_box(&self, body: &Node, position: Position, width: f32, style: Ms) -> LBox {
         let items = match body {
-            Node::Row(items) => items.as_slice(),
+            Node::Row(items, _) => items.as_slice(),
             other => std::slice::from_ref(other),
         };
         // \hsize already carries the font size it was set at; only a
@@ -664,6 +665,7 @@ impl<'a> Ctx<'a> {
             kerns,
             under_kerns,
             natural,
+            ..
         } = node
         else {
             unreachable!("an extensible arrow")
@@ -739,6 +741,7 @@ impl<'a> Ctx<'a> {
             background,
             rule_color,
             rule_style,
+            ..
         } = node
         else {
             unreachable!("a frame")
@@ -786,6 +789,7 @@ impl<'a> Ctx<'a> {
             depth,
             raise,
             visible,
+            ..
         } = node
         else {
             unreachable!("a rule")
@@ -943,7 +947,7 @@ impl<'a> Ctx<'a> {
             b: b.painted(style),
             space_before,
             class,
-            discardable: matches!(node, Node::Space(_) | Node::Kern(_)),
+            discardable: matches!(node, Node::Space(_, _) | Node::Kern(_, _)),
         }));
     }
 
@@ -951,7 +955,7 @@ impl<'a> Ctx<'a> {
     /// keeping explicit penalties: the row, before it is joined into a line.
     pub(crate) fn elems(&self, nodes: &[Node], style: Ms) -> (Vec<Elem>, Ms) {
         let resolved;
-        let nodes = if nodes.iter().any(|n| matches!(n, Node::Choice(_))) {
+        let nodes = if nodes.iter().any(|n| matches!(n, Node::Choice(_, _))) {
             resolved = resolve_choices(nodes, style);
             &resolved[..]
         } else {
@@ -974,7 +978,7 @@ impl<'a> Ctx<'a> {
             // The one recursive call (or the prescripts'), so that this
             // frame, paid at every level of nesting, holds one call's
             // temporaries.
-            let b = if ahead.is_some() || matches!(node, Node::PreScripts(_)) {
+            let b = if ahead.is_some() || matches!(node, Node::PreScripts(_, _)) {
                 self.prescript_piece(nodes, i, &mut ahead, style)
             } else {
                 self.node(node, style)
@@ -1001,13 +1005,15 @@ impl<'a> Ctx<'a> {
         let drop_space = std::mem::take(nonscript);
         match node {
             // Not cramped, as in TeX; the spacing context carries on.
-            Node::StyleSwitch(level) => *style = style.with_level(*level),
-            Node::SizeSwitch(size) => style.size = *size,
-            Node::ColorSwitch(color) => style.color = *color,
-            Node::NonScript => *nonscript = style.is_script(),
-            Node::Space(_) | Node::Kern(_) if drop_space => {}
-            Node::Penalty(p) => out.push(Elem::Penalty(*p)),
-            Node::Discretionary { pre_break } => out.push(self.discretionary(pre_break, *style)),
+            Node::StyleSwitch(level, _) => *style = style.with_level(*level),
+            Node::SizeSwitch(size, _) => style.size = *size,
+            Node::ColorSwitch(color, _) => style.color = *color,
+            Node::NonScript { .. } => *nonscript = style.is_script(),
+            Node::Space(_, _) | Node::Kern(_, _) if drop_space => {}
+            Node::Penalty(p, _) => out.push(Elem::Penalty(*p)),
+            Node::Discretionary { pre_break, .. } => {
+                out.push(self.discretionary(pre_break, *style))
+            }
             _ => return false,
         }
         true
@@ -1030,7 +1036,7 @@ impl<'a> Ctx<'a> {
             }
         }
         match &nodes[i] {
-            Node::PreScripts(parts) => {
+            Node::PreScripts(parts, _) => {
                 let (b, next) = self.prescripts_ahead(parts, nodes.get(i + 1), style);
                 *ahead = next.map(|n| Box::new((i + 1, n)));
                 b
@@ -1063,7 +1069,7 @@ impl<'a> Ctx<'a> {
     /// without scripts attached to it (`\vphantom{arg}`), and its box.
     fn atom_after_prescript(&self, n: &Node, style: Ms) -> ((f32, f32), LBox) {
         match n {
-            Node::Scripts { base, sup, sub } => {
+            Node::Scripts { base, sup, sub, .. } => {
                 let b = self.script_base(base, style);
                 let size = (b.ascent, b.descent);
                 (
@@ -1084,7 +1090,7 @@ impl<'a> Ctx<'a> {
             // Labels on \overbrace / \underbrace go above / below.
             Node::Brace { limits, .. } => *limits,
             // As TeX's \displaylimits.
-            Node::SideSet(_) => style.is_display(),
+            Node::SideSet(_, _) => style.is_display(),
             Node::Operator { limits, .. } => match limits {
                 Limits::Always => true,
                 Limits::Never => false,
@@ -1137,6 +1143,7 @@ impl<'a> Ctx<'a> {
             accent,
             body,
             stretchy,
+            ..
         } = base
         {
             if let Node::Symbol { ch, .. } = body.as_ref() {
@@ -2110,7 +2117,10 @@ impl<'a> Ctx<'a> {
 
     /// The depth of `n` in display style, set in `style`.
     fn display_depth(&self, n: &Node, style: Ms) -> f32 {
-        let display = Node::Row(vec![Node::StyleSwitch(Style::Display), n.clone()]);
+        let display = Node::Row(
+            vec![Node::StyleSwitch(Style::Display, Span::NONE), n.clone()],
+            Span::NONE,
+        );
         self.node(&display, style).descent
     }
 
@@ -3237,9 +3247,9 @@ type Middle<'a> = (Option<char>, Option<&'a Node>, Option<&'a Node>);
 
 fn middle_of(n: &Node) -> Option<Middle<'_>> {
     match n {
-        Node::Middle(delim) => Some((*delim, None, None)),
-        Node::Scripts { base, sup, sub } => match base.as_ref() {
-            Node::Middle(delim) => Some((*delim, sup.as_deref(), sub.as_deref())),
+        Node::Middle(delim, _) => Some((*delim, None, None)),
+        Node::Scripts { base, sup, sub, .. } => match base.as_ref() {
+            Node::Middle(delim, _) => Some((*delim, sup.as_deref(), sub.as_deref())),
             _ => None,
         },
         _ => None,
@@ -3404,98 +3414,98 @@ macro_rules! layouts {
 fn layout_of<'a>(node: &Node) -> Layout<'a> {
     layouts!(node, |c, node, style| {
             Node::Symbol { ch, .. } => c.symbol(*ch, style),
-            Node::Text { text, variant } => c.text(text, *variant, style),
+            Node::Text { text, variant, .. } => c.text(text, *variant, style),
             Node::Atom { body, .. } => c.node(body, style),
             Node::Ref {
                 label,
                 eq,
-                definitions,
+                definitions, ..
             } => c.reference(label, eq.as_deref(), definitions, style),
-            Node::Equations(eq) => c.inline_equations(eq, style),
+            Node::Equations(eq, _) => c.inline_equations(eq, style),
             // Handled by `row`; on its own it is empty.
             // Only a broken display uses its alignment (`linebreak.rs`).
             Node::IndentAlign { body, .. } => c.node(body, style),
-            Node::StyleSwitch(_)
-            | Node::SizeSwitch(_)
-            | Node::NonScript
-            | Node::ColorSwitch(_)
+            Node::StyleSwitch(_, _)
+            | Node::SizeSwitch(_, _)
+            | Node::NonScript { .. }
+            | Node::ColorSwitch(_, _)
             | Node::Discretionary { .. } => LBox::default(),
             // Penalties only matter to line breaking; see `elems`.
-            Node::Penalty(_) => LBox::default(),
+            Node::Penalty(_, _) => LBox::default(),
             Node::VBox {
                 body,
                 position,
-                width: Some(width),
+                width: Some(width), ..
             } => c.paragraph_box(body, *position, *width, style),
             Node::VBox { body, position, .. } => c.vbox(body, *position, style),
             Node::ParBox {
                 text,
                 width,
                 position,
-                strut,
+                strut, ..
             } => c.par_box(text, *width, *position, *strut, style),
-            Node::Space(em) => c.space(*em, style),
-            Node::Kern(length) => c.kern(*length, style),
-            Node::Row(items) => c.row(items, style),
-            Node::Scripts { base, sup, sub } => {
+            Node::Space(em, _) => c.space(*em, style),
+            Node::Kern(length, _) => c.kern(*length, style),
+            Node::Row(items, _) => c.row(items, style),
+            Node::Scripts { base, sup, sub, .. } => {
                 c.scripted(base, sup.as_deref(), sub.as_deref(), None, style)
             },
-            Node::Frac { num, den } => c.plain_frac(num, den, style),
-            Node::GenFrac(g) => c.genfrac(g, style),
-            Node::Sqrt(body) => c.sqrt(body, None, style),
-            Node::Root { degree, radicand } => c.sqrt(radicand, Some(degree), style),
+            Node::Frac { num, den, .. } => c.plain_frac(num, den, style),
+            Node::GenFrac(g, _) => c.genfrac(g, style),
+            Node::Sqrt(body, _) => c.sqrt(body, None, style),
+            Node::Root { degree, radicand, .. } => c.sqrt(radicand, Some(degree), style),
             Node::Accent {
                 accent,
                 body,
-                stretchy,
+                stretchy, ..
             } => c.accent(*accent, body, *stretchy, style),
-            Node::Overline(body) => c.overline(body, style),
-            Node::Underline(body) => c.underline(body, style),
-            Node::Phantom { body, h, v } => c.phantom(body, *h, *v, style),
-            Node::HalfPhantom(body) => c.half_phantom(body, style),
-            Node::Smash { body, top, bottom } => c.smash(body, *top, *bottom, style),
-            Node::Strut { height, depth } => c.strut(*height, *depth, style),
+            Node::Overline(body, _) => c.overline(body, style),
+            Node::Underline(body, _) => c.underline(body, style),
+            Node::Phantom { body, h, v, .. } => c.phantom(body, *h, *v, style),
+            Node::HalfPhantom(body, _) => c.half_phantom(body, style),
+            Node::Smash { body, top, bottom, .. } => c.smash(body, *top, *bottom, style),
+            Node::Strut { height, depth, .. } => c.strut(*height, *depth, style),
             Node::Brace {
                 body,
                 over,
                 ch,
-                limits,
+                limits, ..
             } => c.brace(body, *over, *ch, *limits, style),
             Node::XArrow { .. } => c.xarrow_node(node, style),
-            Node::Choice(choices) => c.node(chosen(choices, style), style),
-            Node::Shift { dx, dy, body } => c.shift(*dx, *dy, body, style),
-            Node::Lap { side, body } => c.lap(*side, body, style),
+            Node::Choice(choices, _) => c.node(chosen(choices, style), style),
+            Node::Shift { dx, dy, body, .. } => c.shift(*dx, *dy, body, style),
+            Node::Lap { side, body, .. } => c.lap(*side, body, style),
             Node::Bracket {
                 body,
                 over,
                 thickness,
-                height,
+                height, ..
             } => c.bracket(body, *over, (*thickness, *height), style),
-            Node::XMathStrut { up, down } => c.xmathstrut(*up, *down, style),
-            Node::Cramped { level, body } => c.cramped(*level, body, style),
+            Node::XMathStrut { up, down, .. } => c.xmathstrut(*up, *down, style),
+            Node::Cramped { level, body, .. } => c.cramped(*level, body, style),
             Node::Frame { .. } => c.frame_node(node, style),
             Node::Cancel {
                 strike,
                 body,
                 to,
-                thickness,
+                thickness, ..
             } => c.cancel_node(*strike, body, to.as_deref(), *thickness, style),
-            Node::Enclose(e) => c.enclose(e, style),
+            Node::Enclose(e, _) => c.enclose(e, style),
             Node::CenterOver { base, over, .. } => c.center_over(base, over, style),
-            Node::PreScripts(parts) => c.prescripts(parts, None, style),
-            Node::AdjustLimits(parts) => c.adjust_limits(parts, style),
-            Node::Colored { color, body } => c.colored(*color, body, style),
+            Node::PreScripts(parts, _) => c.prescripts(parts, None, style),
+            Node::AdjustLimits(parts, _) => c.adjust_limits(parts, style),
+            Node::Colored { color, body, .. } => c.colored(*color, body, style),
             Node::Rule { .. } => c.rule_node(node, style),
-            Node::SideSet(set) => c.sideset(set, style),
+            Node::SideSet(set, _) => c.sideset(set, style),
             Node::Stack {
                 base, over, under, ..
             } => c.stack(base, over.as_deref(), under.as_deref(), style),
             Node::Operator { op, .. } => c.operator(op, style),
-            Node::Delimited { open, body, close } => c.delimited(*open, body, *close, style),
+            Node::Delimited { open, body, close, .. } => c.delimited(*open, body, *close, style),
             // Outside \left ... \right (which lays it out itself) it has
             // nothing to grow with.
-            Node::Middle(delim) => c.delimiter(*delim, 0.0, style),
-            Node::Array(array) => c.array(array, style),
+            Node::Middle(delim, _) => c.delimiter(*delim, 0.0, style),
+            Node::Array(array, _) => c.array(array, style),
             Node::SizedDelimiter { delim, height, .. } => {
                 c.sized_delimiter(*delim, *height, style)
             },
@@ -3520,41 +3530,54 @@ fn pad_label(b: &LBox, k: [u16; 4], scale: f32) -> LBox {
 /// display style deeper than the second if `first_deeper`.
 fn adjusted_row(adjusted_limits: &AdjustedLimits, first_deeper: bool) -> Node {
     let [op1, lim1, op2, lim2] = &adjusted_limits.parts;
-    let display = |n: &Node| Node::Row(vec![Node::StyleSwitch(Style::Display), n.clone()]);
+    let display = |n: &Node| {
+        Node::Row(
+            vec![Node::StyleSwitch(Style::Display, Span::NONE), n.clone()],
+            Span::NONE,
+        )
+    };
     let cramped = |n: &Node| Node::Cramped {
         level: Some(Style::Script),
         body: Box::new(n.clone()),
+        span: Span::NONE,
     };
     let vphantom = |n: Node| Node::Phantom {
         body: Box::new(n),
         h: false,
         v: true,
+        span: Span::NONE,
     };
     // `\mathop{#1\vphantom{\displaystyle #2}}\limits`; the second
     // with what follows the pair (`^{sup}`, `\nolimits`).
     let op = |n: &Node, other: Option<&Node>, limits: Limits| Node::Operator {
         op: Operator::Body(Box::new(match other {
-            Some(other) => Node::Row(vec![n.clone(), vphantom(display(other))]),
+            Some(other) => Node::Row(vec![n.clone(), vphantom(display(other))], Span::NONE),
             None => n.clone(),
         })),
         limits,
+        span: Span::NONE,
     };
     let second = adjusted_limits.limits;
     // `\mathsm@sh` (no height) of `limit` and the `\vphantom` of `other`.
     let adjusted = |limit: &Node, other: &Node| {
-        Node::Row(vec![
-            Node::Smash {
-                body: Box::new(cramped(limit)),
-                top: true,
-                bottom: false,
-            },
-            vphantom(cramped(other)),
-        ])
+        Node::Row(
+            vec![
+                Node::Smash {
+                    body: Box::new(cramped(limit)),
+                    top: true,
+                    bottom: false,
+                    span: Span::NONE,
+                },
+                vphantom(cramped(other)),
+            ],
+            Span::NONE,
+        )
     };
     let scripts = |base: Node, sup: Option<&Node>, sub: Node| Node::Scripts {
         base: Box::new(base),
         sup: sup.map(|n| Box::new(n.clone())),
         sub: Some(Box::new(sub)),
+        span: Span::NONE,
     };
     let sup = adjusted_limits.sup.as_ref();
     let row = if first_deeper {
@@ -3572,7 +3595,7 @@ fn adjusted_row(adjusted_limits: &AdjustedLimits, first_deeper: bool) -> Node {
             scripts(op(op2, None, second), sup, lim2.clone()),
         ]
     };
-    Node::Row(row)
+    Node::Row(row, Span::NONE)
 }
 
 /// Whether `n`, after `\prescript`'s scripts, is the atom they are
@@ -3580,15 +3603,15 @@ fn adjusted_row(adjusted_limits: &AdjustedLimits, first_deeper: bool) -> Node {
 fn atom_after_prescript(n: &Node) -> bool {
     !matches!(
         n,
-        Node::StyleSwitch(_)
-            | Node::SizeSwitch(_)
-            | Node::ColorSwitch(_)
-            | Node::NonScript
-            | Node::Penalty(_)
+        Node::StyleSwitch(_, _)
+            | Node::SizeSwitch(_, _)
+            | Node::ColorSwitch(_, _)
+            | Node::NonScript { .. }
+            | Node::Penalty(_, _)
             | Node::Discretionary { .. }
-            | Node::Space(_)
-            | Node::Kern(_)
-            | Node::PreScripts(_)
+            | Node::Space(_, _)
+            | Node::Kern(_, _)
+            | Node::PreScripts(_, _)
     )
 }
 
@@ -3628,33 +3651,33 @@ fn resolve_choices(nodes: &[Node], style: Ms) -> Vec<Node> {
     fn walk(nodes: &[Node], style: &mut Ms, out: &mut Vec<Node>) {
         for node in nodes {
             match node {
-                Node::StyleSwitch(level) => {
+                Node::StyleSwitch(level, _) => {
                     *style = style.with_level(*level);
                     out.push(node.clone());
                 }
-                Node::SizeSwitch(size) => {
+                Node::SizeSwitch(size, _) => {
                     style.size = *size;
                     out.push(node.clone());
                 }
-                Node::ColorSwitch(color) => {
+                Node::ColorSwitch(color, _) => {
                     style.color = *color;
                     out.push(node.clone());
                 }
-                Node::Choice(choices) => {
+                Node::Choice(choices, _) => {
                     // A size or color set in the branch ends with it, as a
                     // font or color change ends with its group.
                     let (size, color) = (style.size, style.color);
                     match chosen(choices, *style) {
-                        Node::Row(items) => walk(items, style, out),
+                        Node::Row(items, _) => walk(items, style, out),
                         other => walk(std::slice::from_ref(other), style, out),
                     }
                     if style.size != size {
                         style.size = size;
-                        out.push(Node::SizeSwitch(size));
+                        out.push(Node::SizeSwitch(size, Span::NONE));
                     }
                     if style.color != color {
                         style.color = color;
-                        out.push(Node::ColorSwitch(color));
+                        out.push(Node::ColorSwitch(color, Span::NONE));
                     }
                 }
                 other => out.push(other.clone()),

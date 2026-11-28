@@ -7,6 +7,7 @@
 //! wherever it is in a document. The tags here collect what `\tag`,
 //! `\notag` and `\label` say, environment by environment, as MathJax's do.
 
+use crate::ast::Span;
 use std::collections::HashMap;
 
 use crate::ast::{Node, TagSpec, Text};
@@ -136,16 +137,19 @@ pub(crate) trait Tags {
 
 /// `enTag`: a display of `nodes` with the tag `spec`.
 pub(crate) fn en_tag(nodes: Vec<Node>, spec: TagSpec, form: crate::ast::TagForm) -> Node {
-    Node::Equations(Box::new(crate::ast::Equations {
-        kind: crate::ast::EquationKind::Display,
-        numbered: false,
-        body: vec![Node::Row(nodes)],
-        tags: vec![spec],
-        spacing: crate::ast::PairSpacing::Natural,
-        tags_left: false,
-        shoves: Vec::new(),
-        tag_forms: vec![form],
-    }))
+    Node::Equations(
+        Box::new(crate::ast::Equations {
+            kind: crate::ast::EquationKind::Display,
+            numbered: false,
+            body: vec![Node::Row(nodes, Span::NONE)],
+            tags: vec![spec],
+            spacing: crate::ast::PairSpacing::Natural,
+            tags_left: false,
+            shoves: Vec::new(),
+            tag_forms: vec![form],
+        }),
+        Span::NONE,
+    )
 }
 
 /// `AbstractTags`' state.

@@ -1,6 +1,7 @@
 //! MathJax's `ParseMethods.ts`: the parse methods of the base maps that
 //! other packages use as well.
 
+use crate::ast::Span;
 use crate::ast::{AtomClass, Node, Operator};
 use crate::symbols::{self, Kind};
 
@@ -132,6 +133,7 @@ pub(crate) fn mathchar0mo(parser: &mut TexParser<'_>, mchar: &Token) -> PResult 
         parser.push_node(Node::Operator {
             op: Operator::Large(ch),
             limits,
+            span: Span::NONE,
         })?;
         return DONE;
     }
@@ -144,6 +146,7 @@ pub(crate) fn mathchar0mo(parser: &mut TexParser<'_>, mchar: &Token) -> PResult 
         parser.push_node(Node::Operator {
             op: Operator::Small(symbols::styled(ch, kind, font, bold)),
             limits: crate::ast::Limits::Display,
+            span: Span::NONE,
         })?;
         return DONE;
     }
@@ -166,7 +169,7 @@ pub(crate) fn delimiter(parser: &mut TexParser<'_>, delim: &Token) -> PResult {
     let node = match symbols::symbol_command(name) {
         Some((ch, class, kind)) => node_factory::symbol(ch, class, kind, &env(parser)),
         None => match char_of(delim) {
-            '\0' => Node::Row(Vec::new()),
+            '\0' => Node::Row(Vec::new(), Span::NONE),
             c => node_factory::typed_char(c, &env(parser)),
         },
     };
