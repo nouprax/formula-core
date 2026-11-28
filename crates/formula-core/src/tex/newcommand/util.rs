@@ -266,20 +266,49 @@ pub(crate) fn match_param(parser: &mut TexParser<'_>, param: &str) -> bool {
     true
 }
 
-/// newcommand's map `name`, of type `T`.
-fn with_map<T: 'static, R>(
+/// The error for newcommand's maps missing.
+fn not_loaded() -> TexError {
+    TexError::new("NoNewcommand", "The newcommand package is not loaded", &[])
+}
+
+/// `checkGlobal(parser, tokens, maps)`: the maps the definitions of
+/// `tokens` go in, by name: the innermost group's (`handlers.retrieve`),
+/// or, after `\global`, begingroup's global ones (the tokens taken out of
+/// the groups' maps).
+fn check_global(
     parser: &TexParser<'_>,
-    name: &str,
-    f: impl FnOnce(&T) -> R,
-) -> Result<R, TexError> {
-    let handlers = parser.configuration.handlers();
-    let map = handlers.retrieve(name).ok_or_else(|| {
-        TexError::new("NoNewcommand", "The newcommand package is not loaded", &[])
-    })?;
-    let map = map.as_any().downcast_ref::<T>().ok_or_else(|| {
-        TexError::new("NoNewcommand", "The newcommand package is not loaded", &[])
-    })?;
-    Ok(f(map))
+    tokens: &[&str],
+    maps: &[&str],
+) -> Result<Vec<std::rc::Rc<dyn crate::tex::token_map::TokenMap>>, TexError> {
+    let global = parser.stack.env_get("isGlobal").is_some_and(|g| g.truthy());
+    let options = parser.configuration;
+    let found = if global {
+        crate::tex::begingroup::stack::with_stack(options, |s| {
+            s.check_global(options, tokens, maps)
+        })
+    } else {
+        None
+    };
+    let found = match found {
+        Some(found) => found,
+        None => {
+            let handlers = options.handlers();
+            maps.iter()
+                .map(|name| handlers.retrieve(name).ok_or_else(not_loaded))
+                .collect::<Result<_, _>>()?
+        }
+    };
+    if found.len() != maps.len() {
+        return Err(not_loaded());
+    }
+    Ok(found)
+}
+
+/// A map of definitions as its type.
+fn map_as<T: 'static>(
+    map: &std::rc::Rc<dyn crate::tex::token_map::TokenMap>,
+) -> Result<&T, TexError> {
+    map.as_any().downcast_ref::<T>().ok_or_else(not_loaded)
 }
 
 /// `addDelimiter`: `\cs` is the delimiter `char`.
@@ -291,11 +320,12 @@ pub(crate) fn add_delimiter(
 ) -> Result<(), TexError> {
     let name = &cs[1..];
     check_protected_macros(parser, name)?;
-    with_map::<CommandMap, _>(parser, NEW_COMMAND, |m| m.0.map.remove(name))?;
-    with_map::<DelimiterMap, _>(parser, NEW_DELIMITER, |m| {
-        m.0.map
-            .add(cs.to_string(), Token::new(cs.to_string(), char, attributes))
-    })?;
+    let maps = check_global(parser, &[name, cs], &[NEW_COMMAND, NEW_DELIMITER])?;
+    map_as::<CommandMap>(&maps[0])?.0.map.remove(name);
+    map_as::<DelimiterMap>(&maps[1])?
+        .0
+        .map
+        .add(cs.to_string(), Token::new(cs.to_string(), char, attributes));
     parser.stack.env().borrow_mut().remove("isGlobal");
     Ok(())
 }
@@ -309,12 +339,13 @@ pub(crate) fn add_macro_token(
     token: &str,
 ) -> Result<(), TexError> {
     check_protected_macros(parser, cs)?;
+    let macros = check_global(parser, &[cs], &[NEW_COMMAND])?;
     undefine_delimiter(parser, &format!("\\{cs}"))?;
     let token = if token.is_empty() { cs } else { token };
-    with_map::<CommandMap, _>(parser, NEW_COMMAND, |m| {
-        m.0.map
-            .add(cs.to_string(), Macro::new(token.to_string(), func, attr))
-    })?;
+    map_as::<CommandMap>(&macros[0])?
+        .0
+        .map
+        .add(cs.to_string(), Macro::new(token.to_string(), func, attr));
     parser.stack.env().borrow_mut().remove("isGlobal");
     Ok(())
 }
@@ -326,10 +357,10 @@ pub(crate) fn add_environment(
     func: EnvMethod,
     attr: Vec<Arg>,
 ) -> Result<(), TexError> {
-    with_map::<EnvironmentMap, _>(parser, NEW_ENVIRONMENT, |m| {
-        m.map
-            .add(env.to_string(), Macro::new(env.to_string(), func, attr))
-    })?;
+    let envs = check_global(parser, &[env], &[NEW_ENVIRONMENT])?;
+    map_as::<EnvironmentMap>(&envs[0])?
+        .map
+        .add(env.to_string(), Macro::new(env.to_string(), func, attr));
     parser.stack.env().borrow_mut().remove("isGlobal");
     Ok(())
 }
@@ -341,19 +372,19 @@ fn undefined(_parser: &mut TexParser<'_>, _name: &str, _: &[Arg]) -> crate::tex:
 
 /// `undefineMacro`.
 pub(crate) fn undefine_macro(parser: &mut TexParser<'_>, cs: &str) -> Result<(), TexError> {
-    with_map::<CommandMap, _>(parser, NEW_COMMAND, |m| m.0.map.remove(cs))?;
+    let macros = check_global(parser, &[cs], &[NEW_COMMAND])?;
+    let macros = map_as::<CommandMap>(&macros[0])?;
+    macros.0.map.remove(cs);
     let defined = parser
         .configuration
         .handlers()
         .get(HandlerType::Macro)
         .is_some_and(|h| h.applicable(cs).is_some());
     if defined {
-        with_map::<CommandMap, _>(parser, NEW_COMMAND, |m| {
-            m.0.map.add(
-                cs.to_string(),
-                Macro::new(cs.to_string(), undefined, Vec::new()),
-            )
-        })?;
+        macros.0.map.add(
+            cs.to_string(),
+            Macro::new(cs.to_string(), undefined, Vec::new()),
+        );
         undefine_delimiter(parser, &format!("\\{cs}"))?;
     }
     parser.stack.env().borrow_mut().remove("isGlobal");
@@ -362,17 +393,19 @@ pub(crate) fn undefine_macro(parser: &mut TexParser<'_>, cs: &str) -> Result<(),
 
 /// `undefineDelimiter`.
 pub(crate) fn undefine_delimiter(parser: &mut TexParser<'_>, cs: &str) -> Result<(), TexError> {
-    with_map::<DelimiterMap, _>(parser, NEW_DELIMITER, |m| m.0.map.remove(cs))?;
+    let delims = check_global(parser, &[cs], &[NEW_DELIMITER])?;
+    let delims = map_as::<DelimiterMap>(&delims[0])?;
+    delims.0.map.remove(cs);
     let defined = parser
         .configuration
         .handlers()
         .get(HandlerType::Delimiter)
         .is_some_and(|h| h.applicable(cs).is_some());
     if defined {
-        with_map::<DelimiterMap, _>(parser, NEW_DELIMITER, |m| {
-            m.0.map
-                .add(cs.to_string(), Token::new(cs.to_string(), None, Some(&[])))
-        })?;
+        delims
+            .0
+            .map
+            .add(cs.to_string(), Token::new(cs.to_string(), None, Some(&[])));
     }
     parser.stack.env().borrow_mut().remove("isGlobal");
     Ok(())

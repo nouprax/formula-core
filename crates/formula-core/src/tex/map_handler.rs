@@ -108,6 +108,21 @@ impl SubHandler {
             .find(|m| m.name() == name)
             .cloned()
     }
+
+    /// `remove(maps)`: takes the maps `maps` (by their registered
+    /// names) out.
+    pub(crate) fn remove(&mut self, registry: &MapHandler, maps: &[&str]) {
+        for name in maps {
+            if let Some(map) = registry.get_map(name) {
+                self.configuration.remove(|m| Rc::ptr_eq(m, &map));
+            }
+        }
+    }
+
+    /// The maps, in order of priority.
+    pub(crate) fn maps(&self) -> impl Iterator<Item = &Rc<dyn TokenMap>> {
+        self.configuration.iter()
+    }
 }
 
 /// `SubHandlers`: a sub-handler for each kind.
@@ -140,6 +155,16 @@ impl SubHandlers {
                     .entry(kind)
                     .or_default()
                     .add(registry, &[], Some(fallback), priority);
+            }
+        }
+    }
+
+    /// `remove(config)`: takes a configuration's maps out (fallbacks are
+    /// not taken out: begingroup, which uses this, has none).
+    pub(crate) fn remove(&mut self, registry: &MapHandler, handlers: &[(HandlerType, &[&str])]) {
+        for &(kind, maps) in handlers {
+            if let Some(handler) = self.map.get_mut(&kind) {
+                handler.remove(registry, maps);
             }
         }
     }

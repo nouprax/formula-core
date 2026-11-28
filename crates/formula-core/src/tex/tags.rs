@@ -155,6 +155,7 @@ pub(crate) fn en_tag(nodes: Vec<Node>, spec: TagSpec, form: crate::ast::TagForm)
             tags_left: false,
             shoves: Vec::new(),
             tag_forms: vec![form],
+            sub_numbered: false,
         }),
         Span::NONE,
     )

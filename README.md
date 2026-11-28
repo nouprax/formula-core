@@ -181,7 +181,17 @@ Early. Working end to end:
   (`\mathds`) and `bboldx` (`\mathbb`, `\mathbfbb`, `\textbb`, its Greek
   letters and delimiters), in Unicode's double-struck letters; `units`
   (`\unit`, also as MathJax's `\units`, `\unitfrac`, and `\nicefrac` as
-  nicefrac.sty sets it); `fontsizev3`; and `tagformat` (loaded by the
+  nicefrac.sty sets it); `fontsizev3`; `amscd` (the `CD` environment's
+  commutative diagrams, `@>>>`, `@VVV`, `@=` and the others, with
+  `\minCDarrowwidth` and MathJax's `\minCDarrowheight`, as amscd.sty draws
+  them); `cases` (cases.sty's `numcases` and `subnumcases`, each row
+  numbered, `1a`, `1b`, ... for `subnumcases`); `empheq` (the `empheq`
+  environment, with `left` and `right` material beside `equation`,
+  `align`, `gather`, `flalign`, `alignat` or `multline`, and its
+  delimiters `\empheqlbrace`, `\empheql<delim>`, ... as tall as the
+  display); `begingroup` (`\begingroup`, `\endgroup`, `\global`,
+  `\gdef`, `\begingroupReset` and `\begingroupSandbox`, the groups lasting
+  from formula to formula); `tagformat` (loaded by the
   host: equation numbers, tags and `\eqref` from templates in its options,
   `number = "A{n}"`, `tag = "[{tag}]"`, `ref = "**{tag}**"`); and
   `setoptions` (`\setOptions[package]{key=value}` and
@@ -261,7 +271,7 @@ Early. Working end to end:
 
 Next steps, roughly in order:
 
-1. The rest of MathJax's extensions (`amscd`, `cases`, `empheq`, ...).
+1. The rest of MathJax's extensions (`html`, `tagformat`, `setoptions`, ...).
 2. Physics notation (`siunitx` units).
 3. Platform renderers and accessibility.
 

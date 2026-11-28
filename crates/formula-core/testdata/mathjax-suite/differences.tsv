@@ -1,5 +1,4 @@
 Ams.test.ts > Amserror > Center Fraction Error	\\cfrac[c]{a}{b}	ERR:Illegal alignment specified in \\cfrac	OK
-Autoload.test.ts > Autoload > Autoload environment	\\begin{CD} a @>>> b\\end{CD}	OK	ERR:Extension "amscd" failed to load
 Base.test.ts > Error > UnsupportedHFill	a\\hfill b	ERR:Unsupported use of \\hfill	OK
 Base.test.ts > Matrix > Matrix Not Numbered	\\eqalign{a&b&c}	OK	ERR:Extra alignment tab has been changed to \\cr
 Base.test.ts > Complete Array > eqnarray extend last row	\\begin{eqnarray}{rcl}a & b \\\\d&c&c&c \\\\\\end{eqnarray}	OK	ERR:Extra alignment tab has been changed to \\cr

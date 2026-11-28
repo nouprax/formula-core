@@ -247,7 +247,11 @@ pub fn render_document_recover(
             }
             labels.extend(defined);
             let list = &rendered.list;
-            counter += list.tags.iter().filter(|t| t.number.is_some()).count() as u32;
+            // The numbers the formula took (one for a block of subnumcases'
+            // lettered rows, which share it).
+            if let Some(last) = list.tags.iter().filter_map(|t| t.number).max() {
+                counter = counter.max(last);
+            }
             Ok(rendered)
         });
         results.push(result);
