@@ -37,6 +37,9 @@ pub(crate) struct TexParser<'a> {
     /// textmacros' `TextParser`: the parser parses text, with textmacros'
     /// handlers, and keeps what it makes here (its subclass's fields).
     pub text: Option<Box<super::textmacros::text_parser::TextState>>,
+    /// Whether the parser has left the parsers running (`popParser`),
+    /// which it does once: when its result is taken, or when it is dropped.
+    released: bool,
 }
 
 /// JavaScript's `\s`: Unicode's white space and the byte-order mark.
@@ -97,6 +100,7 @@ impl<'a> TexParser<'a> {
             snapshot: None,
             configuration,
             text,
+            released: false,
         };
         let parsed = crate::stack::grown(|| parser.parse_all());
         if let Err(mut e) = parsed {
@@ -304,10 +308,23 @@ impl<'a> TexParser<'a> {
     /// textmacros' `TextParser.mml()`: the text parsed (`source`), as
     /// nodes.
     pub(crate) fn text_nodes(mut self, source: &str) -> Vec<Node> {
-        self.configuration.pop_parser(self.text.is_some());
+        self.release();
         self.text
             .take()
             .map_or(Vec::new(), |t| t.into_nodes(source))
+    }
+
+    /// `popParser`, once, with the levels of the text groups still open.
+    fn release(&mut self) {
+        if std::mem::replace(&mut self.released, true) {
+            return;
+        }
+        if let Some(text) = &self.text {
+            let open = text.frames.len().saturating_sub(1);
+            let levels = &self.configuration.levels;
+            levels.set(levels.get().saturating_sub(open));
+        }
+        self.configuration.pop_parser(self.text.is_some());
     }
 
     /// `Push(mml)`: a node, or an inferred row's nodes one by one.
@@ -328,7 +345,7 @@ impl<'a> TexParser<'a> {
 
     /// `mml()`: what the parse made, if it made a node.
     pub(crate) fn mml(mut self) -> Option<Mml> {
-        self.configuration.pop_parser(self.text.is_some());
+        self.release();
         let top = self.stack.top_mut(1)?;
         if !top.is_kind("mml") {
             return None;
@@ -712,5 +729,13 @@ impl<'a> TexParser<'a> {
         text.widen_from(self.call_span());
         self.set_string(text);
         self.i = 0;
+    }
+}
+
+impl Drop for TexParser<'_> {
+    /// A parser whose result is never taken (it failed, or a reference's
+    /// text was parsed with it) leaves the parsers running too.
+    fn drop(&mut self) {
+        self.release();
     }
 }

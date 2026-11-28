@@ -148,8 +148,14 @@ pub(crate) fn misplaced(_parser: &mut TexParser<'_>, c: &str, _: &[Arg]) -> PRes
     Err(TexError::new("Misplaced", "Misplaced '%1'", &[c]))
 }
 
-/// `OpenBrace`: a group, with a copy of the environment.
+/// `OpenBrace`: a group, with a copy of the environment. It nests the
+/// formula a level deeper (its text becomes a row of its own).
 pub(crate) fn open_brace(parser: &mut TexParser<'_>, _c: &str, _: &[Arg]) -> PResult {
+    let levels = &parser.configuration.levels;
+    if levels.get() + 1 > crate::tex::parse_options::MAX_DEPTH {
+        return Err(crate::tex::stack::too_deep());
+    }
+    levels.set(levels.get() + 1);
     let env = std::rc::Rc::clone(parser.stack.env());
     let copy = std::rc::Rc::new(std::cell::RefCell::new(env.borrow().clone()));
     parser.stack.set_env(copy);
@@ -171,6 +177,8 @@ pub(crate) fn close_brace(parser: &mut TexParser<'_>, _c: &str, _: &[Arg]) -> PR
         ));
     }
     parser.save_text();
+    let levels = &parser.configuration.levels;
+    levels.set(levels.get().saturating_sub(1));
     if let Some(env) = state(parser).close_group() {
         parser.stack.set_env(env);
     }

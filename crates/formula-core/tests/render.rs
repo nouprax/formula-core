@@ -3585,3 +3585,26 @@ fn a_column_type_can_be_redefined() {
             if message == "Too many column specifiers (perhaps looping column definitions?)"
     ));
 }
+
+#[test]
+fn many_references_to_a_tag_with_math_all_show_the_math() {
+    // Each reference's tag is parsed at layout, in a parser of its own that
+    // leaves when it is done: the hundredth shows the math as the first.
+    let font = bundled_font();
+    let options = RenderOptions {
+        labels: [("a".to_string(), "$x^2$".to_string())].into(),
+        ..RenderOptions::default()
+    };
+    let one = render_latex(r"\ref{a}", font, &options).unwrap();
+    let many = render_latex(&r"\ref{a}".repeat(450), font, &options).unwrap();
+    let glyphs = |dl: &DisplayList| -> Vec<char> {
+        dl.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some(g.codepoint),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(glyphs(&many), glyphs(&one).repeat(450));
+}

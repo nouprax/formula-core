@@ -474,3 +474,20 @@ fn macros_that_call_themselves_are_errors() {
         );
     }
 }
+
+#[test]
+fn groups_nested_in_text_are_bounded() {
+    // Each `{` in text is a level of nesting (its text is a row of its
+    // own): nested past the bound it is an error, on a small stack.
+    let nested = |n: usize| format!(r"\text{{{}x{}}}", r"{\large ".repeat(n), "}".repeat(n));
+    assert!(render_on_small_stack(
+        "700 text groups",
+        nested(700),
+        Style::Display
+    ));
+    assert!(!render_on_small_stack(
+        "100000 text groups",
+        nested(100_000),
+        Style::Display
+    ));
+}
