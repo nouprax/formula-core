@@ -4442,3 +4442,155 @@ fn dots_looks_past_comments() {
         render(r"x\dots\int y")
     );
 }
+
+/// The glyphs of a display list, in order.
+fn glyph_text(list: &DisplayList) -> String {
+    list.items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) => Some(g.codepoint),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn amscd_commutative_diagram() {
+    // amscd (amscd.sty, MathJax's `amscd`), loaded when asked for: `CD`'s
+    // arrows as amscd.sty draws them.
+    let amscd = RenderOptions {
+        style: Style::Display,
+        packages: vec!["amscd".to_string()],
+        ..Default::default()
+    };
+    let dl = check_with(
+        "amscd",
+        r"\begin{CD}A @>a>b> B @<<< C\\@VlVrV @| @AAA\\D @= E @>\text{long label}>> F\end{CD}",
+        &amscd,
+    );
+    // `@VlVrV` and `@AAA`, `\Big` arrows (assembled from pieces).
+    let text = glyph_text(&dl);
+    assert!(text.contains('↓') && text.contains('↑'), "{text}");
+    // `@=`: two rules \minCDarrowwidth (2.5pc) long.
+    let rules = dl
+        .items
+        .iter()
+        .filter(|i| matches!(i, Item::Rule(r) if (r.width - 3.0).abs() < 1e-3))
+        .count();
+    assert_eq!(rules, 2);
+    let font = bundled_font();
+    let width = |src: &str| render_latex(src, font, &amscd).unwrap().width;
+    // An arrow is at least \minCDarrowwidth long, and as long as its
+    // labels need.
+    let plain = width(r"\begin{CD}A @>>> B\end{CD}");
+    assert!(plain > 3.0, "{plain}");
+    let wide = width(r"\minCDarrowwidth{5em}\begin{CD}A @>>> B\end{CD}");
+    assert!((wide - plain - 2.0).abs() < 0.05, "{plain} {wide}");
+    let label = width(r"\begin{CD}A @>\text{a much longer label}>> B\end{CD}");
+    assert!(label > plain + 1.0, "{plain} {label}");
+    // Not loaded by default, but `CD` loads it (MathJax's autoload), as
+    // `\require{amscd}` does; `@` outside a diagram is misplaced.
+    let plain_options = RenderOptions::default();
+    assert!(render_latex(r"A @>>> B", font, &plain_options).is_ok());
+    assert!(render_latex(r"\begin{CD}A @>>> B\end{CD}", font, &plain_options).is_ok());
+    assert!(render_latex(r"\require{amscd}A @>>> B", font, &plain_options).is_err());
+    assert!(render_latex(r"A @>>> B", font, &amscd).is_err());
+}
+
+#[test]
+fn cases_numcases() {
+    // cases.sty's `numcases` and `subnumcases`: each row numbered, after
+    // a left-hand side and a brace as tall as the rows.
+    let cases = RenderOptions {
+        style: Style::Display,
+        tags: TagMode::Ams,
+        max_width: Some(30.0),
+        packages: vec!["cases".to_string()],
+        ..Default::default()
+    };
+    let dl = check_with(
+        "numcases",
+        r"\begin{numcases}{|x| =} x & for $x \geq 0$ \\ -x & for $x < 0$ \end{numcases}",
+        &cases,
+    );
+    let tags: Vec<_> = dl.tags.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(tags, ["(1)", "(2)"]);
+    let font = bundled_font();
+    let sub = render_latex(
+        r"\begin{subnumcases}{f(x)=} 1 & if $x > 0$ \\ 0 \tag{Z} & else \\ 2 & otherwise \end{subnumcases}",
+        font,
+        &RenderOptions {
+            equation_counter: 4,
+            ..cases.clone()
+        },
+    )
+    .unwrap();
+    let tags: Vec<_> = sub.tags.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(tags, ["(5a)", "(Z)", "(5b)"]);
+    // The second column is text, with no `&` in it.
+    let err = render_latex(r"\begin{numcases}{A} x & y & z\end{numcases}", font, &cases);
+    assert!(err.is_err());
+}
+
+#[test]
+fn empheq_material_beside_a_display() {
+    // empheq.sty's `empheq`: material on either side of a display, its
+    // delimiters as tall as the display; the equation numbers stay at the
+    // margin.
+    let empheq = RenderOptions {
+        style: Style::Display,
+        tags: TagMode::Ams,
+        max_width: Some(30.0),
+        packages: vec!["empheq".to_string()],
+        ..Default::default()
+    };
+    let dl = check_with(
+        "empheq",
+        r"\begin{empheq}[left={L \Rightarrow \empheqlbrace}, right=\empheqrbrace]{align}
+        E &= mc^2 \\ Y &= \sum_{n=1}^\infty \frac{1}{n^2}
+        \end{empheq}",
+        &empheq,
+    );
+    let tags: Vec<_> = dl.tags.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(tags, ["(1)", "(2)"]);
+    // The braces are as tall as the display: taller than one alone.
+    let font = bundled_font();
+    let alone = render_latex(r"\empheqlbrace", font, &empheq).unwrap();
+    assert!(dl.ascent + dl.descent > 2.0 * (alone.ascent + alone.descent));
+    // Each environment empheq takes, with its sides.
+    for src in [
+        r"\begin{empheq}[left=x\empheql(,right=\empheqr)y]{equation} a=b \end{empheq}",
+        r"\begin{empheq}[left=x\empheql(,right=\empheqr)y]{align*} a&=b\\c&=d \end{empheq}",
+        r"\begin{empheq}[left=x\empheql(,right=\empheqr)y]{gather} a=b\\c=d \end{empheq}",
+        r"\begin{empheq}[left=x\empheql(,right=\empheqr)y]{flalign} a&=b\\c&=d \end{empheq}",
+        r"\begin{empheq}[left=x\empheql(,right=\empheqr)y]{alignat=2} a&=b&c&=d \end{empheq}",
+        r"\begin{empheq}[left=x\empheql(,right=\empheqr)y]{multline} a+b\\c+d \end{empheq}",
+    ] {
+        render_latex(src, font, &empheq).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    }
+    assert!(
+        render_latex(r"\begin{empheq}{split} a \end{empheq}", font, &empheq).is_err(),
+        "split is not one of empheq's environments"
+    );
+}
+
+#[test]
+fn begingroup_groups_definitions() {
+    // MathJax's begingroup: definitions in `\begingroup ... \endgroup` last
+    // to its end, from formula to formula, unless `\global`.
+    let options = RenderOptions {
+        style: Style::Display,
+        packages: vec!["begingroup".to_string()],
+        ..Default::default()
+    };
+    let formulas = [
+        (r"\def\x{A}\x\begingroup\def\x{B}\x", Style::Display),
+        (r"\x\global\def\y{C}\endgroup\x\y", Style::Display),
+        (r"\endgroup", Style::Display),
+    ];
+    let results = render_document(&formulas, bundled_font(), &options);
+    let text = |i: usize| glyph_text(results[i].as_ref().unwrap());
+    assert_eq!(text(0), "𝐴𝐵");
+    assert_eq!(text(1), "𝐵𝐴𝐶");
+    assert!(results[2].is_err());
+}
