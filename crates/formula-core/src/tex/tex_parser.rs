@@ -127,7 +127,7 @@ impl<'a> TexParser<'a> {
     }
 
     /// `Parse`: parses the string, one character at a time.
-    fn parse_all(&mut self) -> Result<(), TexError> {
+    pub fn parse_all(&mut self) -> Result<(), TexError> {
         while self.i < self.string.len() {
             let c = self.get_code_point();
             self.i += c.len_utf8();

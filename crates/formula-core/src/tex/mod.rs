@@ -123,7 +123,7 @@ mod oracle {
     use super::*;
 
     fn new_parse(src: &str) -> Result<Node, TexError> {
-        let packages = crate::options! { "packages" => OptValue::List(vec!["base".into(), "ams".into()]) };
+        let packages = crate::options! { "packages" => OptValue::List(vec!["base".into(), "ams".into(), "newcommand".into()]) };
         let tex = TeX::new(&packages).expect("base loads");
         tex.compile(src, true)
     }

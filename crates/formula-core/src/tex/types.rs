@@ -53,9 +53,12 @@ impl Arg {
         }
     }
 
+    /// The argument as a number: a number, or a string of one (as
+    /// JavaScript compares a string with a number).
     pub fn as_num(&self) -> Option<f64> {
         match self {
             Arg::Num(n) => Some(*n),
+            Arg::Str(s) => s.trim().parse().ok(),
             _ => None,
         }
     }

@@ -64,6 +64,7 @@ fn maps(registry: &mut MapHandler) {
 pub static NEWCOMMAND: Configuration = Configuration {
     name: "newcommand",
     handler: &[(HandlerType::Macro, &["Newcommand-macros"])],
+    items: &[("beginEnv", || Box::new(super::items::BeginEnvItem::default()))],
     options,
     maps,
     config: Some((newcommand_config, None)),
