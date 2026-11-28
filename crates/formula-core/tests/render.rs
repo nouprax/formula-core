@@ -3760,3 +3760,26 @@ fn a_tag_ending_in_a_control_space_of_any_white_character() {
     });
     assert!(r.is_ok());
 }
+
+#[test]
+fn a_decorated_cell_may_end_in_a_comment() {
+    // The comment ends at its line break, before what the column adds.
+    let font = bundled_font();
+    let render = |latex: &str| render_latex(latex, font, &RenderOptions::default()).unwrap();
+    assert_eq!(
+        render("\\begin{array}{c<{+1}}a% comment\n\\end{array}"),
+        render(r"\begin{array}{c}a+1\end{array}")
+    );
+    assert_eq!(
+        render("\\begin{array}{>{1+}c}a% comment\n\\end{array}"),
+        render(r"\begin{array}{c}1+a\end{array}")
+    );
+    assert!(
+        render_latex(
+            "\\begin{array}{p{2em}}a% comment\n\\end{array}",
+            font,
+            &RenderOptions::default()
+        )
+        .is_ok()
+    );
+}
