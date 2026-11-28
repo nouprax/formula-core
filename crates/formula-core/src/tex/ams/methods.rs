@@ -381,12 +381,14 @@ pub(crate) fn handle_tag(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> P
         .tag(crate::ast::Text::plain(&tag), star);
     // At normal size, whatever size the formula is at.
     let definitions = parser.configuration.handlers().save();
+    let columns = parser.configuration.column_parser.defined.borrow().clone();
     let size = parser.stack.env().borrow_mut().remove("size");
     let parsed = crate::tex::parse_util::internal_math(parser, &tag, None);
     if let Some(size) = size {
         parser.stack.env().borrow_mut().insert("size".into(), size);
     }
     definitions.restore();
+    *parser.configuration.column_parser.defined.borrow_mut() = columns;
     let text = crate::tex::parse_util::as_text(parsed?, &tag);
     parser.configuration.tags().tag(text, star);
     let item = parser.item_factory_create("null");

@@ -1846,6 +1846,12 @@ fn get_entry(
                     i += 1;
                     continue;
                 }
+                // A comment, to the end of its line (`\%` is a control
+                // symbol, gone past above).
+                b'%' => {
+                    i = rest.find('\n').map_or(b.len(), |n| i + n + 1);
+                    continue;
+                }
                 _ => {
                     i += rest.chars().next().map_or(1, char::len_utf8);
                     continue;
