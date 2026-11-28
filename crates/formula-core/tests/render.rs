@@ -4160,7 +4160,8 @@ fn raisetag_moves_a_tag_on_its_own_line() {
 #[test]
 fn hdotsfor_skips_the_column_template() {
     // \hdotsfor is \multispan: its cell is not wrapped in the column's
-    // template, so a fixed-width or cramped column still draws its dots.
+    // template, so a fixed-width, paragraph, `>{...}` or cramped column
+    // still draws its dots.
     let font = bundled_font();
     let dots = |src: &str| -> usize {
         render_latex(src, font, &RenderOptions::default())
@@ -4172,10 +4173,28 @@ fn hdotsfor_skips_the_column_template() {
     };
     for src in [
         r"\begin{array}{w{c}{3em}}a\\\hdotsfor{1}\end{array}",
+        r"\begin{array}{p{3em}}a\\\hdotsfor{1}\end{array}",
+        r"\begin{array}{m{3em}}a\\ \hdotsfor{1}\end{array}",
+        r"\begin{array}{>{x}c<{y}}a\\\hdotsfor{1}\end{array}",
         r"\begin{crampedsubarray}{c}a\\\hdotsfor{1}\end{crampedsubarray}",
     ] {
         assert!(dots(src) > 0, "{src}");
     }
+    // The `>{x}` and `<{y}` around the column's cells are left out of it.
+    let glyphs: String = render_latex(
+        r"\begin{array}{>{x}c<{y}}a\\\hdotsfor{1}\end{array}",
+        font,
+        &RenderOptions::default(),
+    )
+    .unwrap()
+    .items
+    .iter()
+    .filter_map(|i| match i {
+        Item::Glyph(g) if g.codepoint != '.' => Some(g.codepoint),
+        _ => None,
+    })
+    .collect();
+    assert_eq!(glyphs, "𝑥𝑎𝑦");
 }
 
 #[test]
@@ -4344,4 +4363,33 @@ fn font_and_unit_packages() {
         render(r"\small x \LARGE y", &Default::default())
     );
     assert_eq!(positions(&render(r"\Tiny x", &v3))[0].2, 0.6);
+}
+
+#[test]
+fn intertext_leaves_the_rows_where_they_are() {
+    // The text of `\intertext` takes no part in where the rows go: a long
+    // one neither moves `gather`'s centered rows nor shrinks them or puts
+    // their tags on lines of their own.
+    let font = bundled_font();
+    let options = RenderOptions {
+        style: Style::Display,
+        max_width: Some(30.0),
+        tags: TagMode::All,
+        ..Default::default()
+    };
+    let at = |src: &str, c: char| -> (f32, f32) {
+        render_latex(src, font, &options)
+            .unwrap()
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Glyph(g) if g.codepoint == c => Some((g.x, g.scale)),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let short = r"\begin{gather} a = b \\ \intertext{so} c = d \end{gather}";
+    let long = r"\begin{gather} a = b \\ \intertext{so, by the lemma above and a long argument, we have} c = d \end{gather}";
+    assert_eq!(at(short, '𝑎'), at(long, '𝑎'));
+    assert_eq!(at(short, '𝑐'), at(long, '𝑐'));
 }

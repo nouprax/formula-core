@@ -3044,12 +3044,11 @@ impl<'a> Ctx<'a> {
         }
         x += array.edge_right.unwrap_or(array.edge) * s;
         rule_x.push(x);
-        // `\intertext` lines, at the left edge, may be wider than the rows.
-        let width = array
-            .intertexts
-            .iter()
-            .filter_map(|&i| cells.get(i)?.first())
-            .fold(x + extra(vlines(columns)), |w, c| w.max(c.width));
+        // The rows' width. `\intertext` lines, at the left edge, take no
+        // part in it (amsmath sets them apart from the alignment, which
+        // stays centered in the display): a longer one sticks out to the
+        // right, in the ink bounds.
+        let width = x + extra(vlines(columns));
 
         // Struts, interline glue and `\\[<dimen>]` follow the font size; the
         // rules (\arrayrulewidth, \doublerulesep) do not, as in LaTeX.

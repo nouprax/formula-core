@@ -1791,7 +1791,7 @@ pub(crate) fn start_entry(
     let mut start = cols.cstart.get(n).cloned().unwrap_or_default();
     let mut end = cols.cend.get(n).cloned().unwrap_or_default();
     let fixed = cols.cfixed.get(n).copied().unwrap_or(false);
-    let ralign = cols.ralign.get(n).cloned().flatten().filter(|_| !fixed);
+    let mut ralign = cols.ralign.get(n).cloned().flatten().filter(|_| !fixed);
     let cextra = |k: usize| cols.cextra.get(k).copied().unwrap_or(false);
     if start.is_empty() && end.is_empty() && ralign.is_none() && !cextra(n) && !cextra(n + 1) {
         return Ok(());
@@ -1799,6 +1799,17 @@ pub(crate) fn start_entry(
     let Some((prefix, mut entry, term, mut found)) = get_entry(parser) else {
         return Ok(());
     };
+    // A cell that starts with `\hdotsfor` is amsmath's `\multispan`, which
+    // leaves out the column's template: no `>{...}`, `<{...}` or paragraph.
+    let rest = entry.trim_start();
+    if rest
+        .strip_prefix("\\hdotsfor")
+        .is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphabetic()))
+    {
+        start.clear();
+        end.clear();
+        ralign = None;
+    }
     if cextra(n) && (!state.at_end || cextra(n + 1)) {
         start.push('&');
     }
