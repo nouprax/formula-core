@@ -12,7 +12,9 @@ use super::mappings;
 fn options() -> OptionList {
     crate::options! {
         "mathtools" => crate::options! {
-            "multlined-gap" => "1em",
+            // Unset: `\\multlinegap`, 10pt, as mathtools.sty has it
+            // (MathJax's default is 1em).
+            "multlined-gap" => "",
             "multlined-pos" => "c",
             "multlined-width" => "",
             "firstline-afterskip" => "",

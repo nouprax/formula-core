@@ -407,6 +407,193 @@ pub fn use_tag_form(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResul
     null(parser)
 }
 
+/// The `\jot` mathtools' `spreadlines` set, inside one.
+pub fn spread_jot(options: &crate::tex::parse_options::ParseOptions) -> Option<f32> {
+    options.package_data("mathtools-spread", Vec::<f32>::new, |s| s.last().copied())
+}
+
+/// `SpreadLines`: `\begin{spreadlines}{dimen}`: `\jot` is the dimension
+/// in the amsmath alignments in it (mathtools.sty sets `\jot`; MathJax adds
+/// the dimension to the row spacing of the tables right inside it).
+pub fn spread_lines(parser: &mut TexParser<'_>, mut begin: Box<dyn StackItem>, _: &[Arg]) -> PResult {
+    let name = begin.get_name();
+    if parser.stack.env_get("closing").and_then(|c| c.as_str().map(String::from)).as_deref() == Some(name.as_str()) {
+        parser.stack.env().borrow_mut().remove("closing");
+        parser.configuration.package_data("mathtools-spread", Vec::<f32>::new, |s| s.pop());
+        let mut top = parser.stack.pop().expect("the spreadlines item");
+        let mut nodes = top.base_mut().take_nodes();
+        // A display environment in it is its whole body, and stays the
+        // whole formula; anything else is a group, as the environment is.
+        let node = if nodes.len() == 1 && matches!(nodes[0], Node::Equations(_)) {
+            nodes.remove(0)
+        } else {
+            Node::Row(nodes)
+        };
+        parser.push_node(node)?;
+        return DONE;
+    }
+    let dimen = parser.get_dimen(&format!("\\begin{{{name}}}"))?;
+    let length = unit_util::length(&dimen).unwrap_or_default();
+    let size = parser.stack.env_get("size").and_then(|s| s.as_num()).unwrap_or(1.0) as f32;
+    let jot = if length.unit == crate::ast::LengthUnit::Absolute { length.em / size } else { length.em };
+    parser.configuration.package_data("mathtools-spread", Vec::<f32>::new, |s| s.push(jot));
+    // A display environment may be its first thing (MathJax's `nestStart`).
+    // MathJax also checks that `spreadlines` is the formula's first thing,
+    // as for a display; in mathtools.sty it is a group, which may be
+    // anywhere.
+    begin.base_mut().set_property("nestStart", true);
+    parser.push(begin)?;
+    DONE
+}
+
+/// A column alignment `l`, `c` or `r`.
+fn column_align(name: &str, a: &str) -> Result<ColumnAlign, TexError> {
+    Ok(match a.trim() {
+        "l" => ColumnAlign::Left,
+        "c" => ColumnAlign::Center,
+        "r" => ColumnAlign::Right,
+        other => {
+            let _ = name;
+            return Err(TexError::new("BadPreamToken", "Illegal pream-token (%1)", &[other]));
+        }
+    })
+}
+
+/// A delimiter given by name (`\{`, `\vert`) as its character.
+fn delim(parser: &TexParser<'_>, d: Option<&str>) -> Option<char> {
+    let d = d.filter(|d| !d.is_empty())?;
+    parser.convert_delimiter(d).and_then(|c| c.chars().next())
+}
+
+/// An array item of `layout` with delimiters, after the `begin` item.
+fn array_after(
+    parser: &mut TexParser<'_>,
+    begin: Box<dyn StackItem>,
+    layout: crate::tex::base::items::Layout,
+    open: Option<char>,
+    close: Option<char>,
+) -> Result<Box<crate::tex::base::items::ArrayItem>, TexError> {
+    let mut array = Box::new(crate::tex::base::items::ArrayItem::default());
+    array.base_mut().env = Some(crate::tex::stack_item::new_env());
+    if let Some(open) = open {
+        array.base_mut().set_property("open", open.to_string());
+    }
+    if let Some(close) = close {
+        array.base_mut().set_property("close", close.to_string());
+    }
+    array.layout = layout;
+    parser.push(begin)?;
+    Ok(array)
+}
+
+/// `MtMatrix`: `matrix*[align]` and the fenced ones.
+pub fn mt_matrix(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[Arg]) -> PResult {
+    let name = format!("\\begin{{{}}}", begin.get_name());
+    let align = column_align(&name, &parser.get_brackets_or(&name, "c")?)?;
+    let (open, close) = (delim(parser, arg_str(args, 0)), delim(parser, arg_str(args, 1)));
+    let layout = crate::tex::base::items::Layout::Ams(crate::tex::base::items::AmsArray::MtMatrix(align));
+    Ok(crate::tex::types::ParseResult::Item(array_after(parser, begin, layout, open, close)?))
+}
+
+/// `MtSmallMatrix`: `smallmatrix*[align]`, `psmallmatrix` and friends.
+pub fn mt_small_matrix(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[Arg]) -> PResult {
+    let name = format!("\\begin{{{}}}", begin.get_name());
+    let align = match arg_str(args, 2) {
+        Some(a) => a.to_string(),
+        None => {
+            let default = option(parser, "smallmatrix-align").and_then(|v| v.as_str().map(String::from)).unwrap_or("c".into());
+            parser.get_brackets_or(&name, &default)?.to_string()
+        }
+    };
+    let align = column_align(&name, &align)?;
+    let (open, close) = (delim(parser, arg_str(args, 0)), delim(parser, arg_str(args, 1)));
+    let layout = crate::tex::base::items::Layout::Ams(crate::tex::base::items::AmsArray::MtSmallMatrix { align, open, close });
+    Ok(crate::tex::types::ParseResult::Item(array_after(parser, begin, layout, None, None)?))
+}
+
+/// `Cases`: mathtools' starred cases (`cases*`, `dcases*`, ...), whose
+/// second column is text.
+pub fn cases(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[Arg]) -> PResult {
+    let display = arg_str(args, 2) == Some("D");
+    let (open, close) = (delim(parser, arg_str(args, 0)), delim(parser, arg_str(args, 1)));
+    let name = begin.get_name();
+    let layout = crate::tex::base::items::Layout::Ams(crate::tex::base::items::AmsArray::MtCases { display });
+    let mut array = array_after(parser, begin, layout, open, close)?;
+    array.base_mut().set_property("casesEnv", name);
+    Ok(crate::tex::types::ParseResult::Item(array))
+}
+
+/// A mathtools length option, if set.
+fn length_option(parser: &TexParser<'_>, key: &str) -> Option<Length> {
+    option(parser, key).and_then(|v| v.as_str().map(String::from)).filter(|v| !v.trim().is_empty()).and_then(|v| unit_util::length(&v))
+}
+
+/// `MtMultlined`: `\begin{multlined}[pos][width]`.
+pub fn mt_multlined(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, _: &[Arg]) -> PResult {
+    let name = format!("\\begin{{{}}}", begin.get_name());
+    let mut pos = option(parser, "multlined-pos").and_then(|v| v.as_str().map(String::from)).filter(|p| !p.is_empty()).unwrap_or("c".into());
+    let mut width = option(parser, "multlined-width").and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+    if !parser.next_is_space() {
+        let arg = parser.get_brackets_or(&name, &pos)?.to_string();
+        if matches!(arg.as_str(), "c" | "t" | "b") {
+            pos = arg;
+            width = if parser.next_is_space() { String::new() } else { parser.get_brackets_or(&name, "")?.to_string() };
+        } else {
+            width = arg;
+        }
+        if !width.is_empty() && unit_util::match_dimen(&width, false).is_none() {
+            return Err(TexError::new("BadWidth", "Width for %1 must be a dimension", &[&name]));
+        }
+    }
+    let gap = length_option(parser, "multlined-gap").unwrap_or(Length::absolute(1.0));
+    let gaps = (
+        length_option(parser, "firstline-afterskip").unwrap_or(gap),
+        length_option(parser, "lastline-preskip").unwrap_or(gap),
+    );
+    let width = if width.trim().is_empty() { None } else { unit_util::length(&width) };
+    let layout = crate::tex::base::items::Layout::Ams(crate::tex::base::items::AmsArray::Multlined { width, gaps });
+    parser.push(begin)?;
+    let mut item = Box::new(crate::tex::base::items::EqnArrayItem::default());
+    item.1 = "multlined";
+    item.0.base_mut().env = Some(crate::tex::stack_item::new_env());
+    item.0.layout = layout;
+    crate::tex::base::methods::set_array_align(item.as_mut(), Some(&pos));
+    Ok(crate::tex::types::ParseResult::Item(item))
+}
+
+/// `HandleShove`: mathtools' `\shoveleft[dimen]{math}` and
+/// `\shoveright`, in `multline` and `multlined`.
+pub fn handle_shove(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+    let shove = arg_str(args, 0).unwrap_or("left").to_string();
+    let top = parser.stack.top_mut(1).expect("a start item");
+    if !top.is_kind("multline") && !top.is_kind("multlined") {
+        return Err(TexError::new(
+            "CommandInMultlined",
+            "%1 can only appear within the multline or multlined environments",
+            &[name],
+        ));
+    }
+    if top.size() > 0 {
+        return Err(TexError::new("CommandAtTheBeginingOfLine", "%1 must come at the beginning of the line", &[name]));
+    }
+    top.base_mut().set_property("shove", shove.clone());
+    let shift = parser.get_brackets(name, false)?;
+    let mml = parser.parse_arg(name)?;
+    match shift.and_then(|s| unit_util::length(&s)) {
+        Some(shift) => {
+            let mut nodes = mml.into_nodes();
+            if shove == "left" {
+                nodes.insert(0, Node::Kern(shift));
+            } else {
+                nodes.push(Node::Kern(shift));
+            }
+            parser.push_node(Node::Row(nodes))?;
+        }
+        None => parser.push_mml(mml)?,
+    }
+    DONE
+}
+
 /// `MacroWithTemplate`: newcommand's.
 pub use crate::tex::newcommand::methods::macro_with_template;
 
@@ -422,7 +609,7 @@ macro_rules! pending {
     };
 }
 
-pending!(aboxed, arrow_between_lines, flush_space_above, flush_space_below, handle_shove, make_aboxed_command, prescript, set_options, short_v_dots_within);
+pending!(aboxed, arrow_between_lines, flush_space_above, flush_space_below, make_aboxed_command, prescript, set_options, short_v_dots_within);
 
 /// An environment method not yet translated.
 macro_rules! pending_env {
@@ -436,7 +623,6 @@ macro_rules! pending_env {
     };
 }
 
-pending_env!(cases, mt_matrix, mt_multlined, mt_small_matrix, spread_lines);
 /// mathtools' colon relations: the source of each, pieces of relations
 /// with negative kerns between; with `legacycolonsymbols`, \coloneq,
 /// \Coloneq, \eqcolon and \Eqcolon are its older ones, with a dash.

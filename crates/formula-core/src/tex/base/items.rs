@@ -698,6 +698,28 @@ pub enum AmsArray {
     /// `cases`: `\left\{` and two left-aligned columns, `\quad` apart, with
     /// `\arraystretch` 1.2.
     Cases,
+    /// mathtools' `dcases`, `rcases` and friends: two left-aligned columns
+    /// `\quad` apart, with `\strut@` and `\spread@equation`, in display
+    /// style for the `d` ones.
+    MtCases { display: bool },
+    /// mathtools' `matrix*` and friends: amsmath's matrix with its columns
+    /// aligned as given.
+    MtMatrix(ColumnAlign),
+    /// mathtools' `smallmatrix*` and the fenced small matrices:
+    /// `\mathopen{}\mathclose\bgroup\left( ... \right)\egroup`.
+    MtSmallMatrix {
+        align: ColumnAlign,
+        open: Option<char>,
+        close: Option<char>,
+    },
+    /// mathtools' `multlined`: one line per row in display style, with
+    /// `\strut@` and `\spread@equation`, the first flush left and `gaps.0`
+    /// from the right, the last flush right and `gaps.1` from the left, the
+    /// others centered unless shoved; at least `width` wide.
+    Multlined {
+        width: Option<crate::ast::Length>,
+        gaps: (crate::ast::Length, crate::ast::Length),
+    },
     /// `aligned`, `alignedat` (`pairs`), `split`: amsmath's alignments in a
     /// formula.
     Aligned { pair_gap: f32, pairs: Option<usize> },
@@ -731,6 +753,8 @@ pub struct ArrayItem {
     pub start_pending: bool,
     /// `EqnArrayItem`: the item is one (its rows take tags).
     pub eqn: bool,
+    /// `\\jot`, which mathtools' `spreadlines` sets.
+    pub jot: Option<f32>,
     /// The tags of the rows, as `EqnArrayItem.EndRow` gets them, and the
     /// tag form in effect as each row ended (mathtools').
     pub row_tags: Vec<crate::ast::TagSpec>,
@@ -893,9 +917,78 @@ impl ArrayItem {
                 ..preamble_array(&self.entry.columns, colsep, crate::tex::arrays::grid(&mut rows))
             })),
             Layout::Ams(ams) => {
-                use crate::tex::arrays::{JOT, aligned, gathered, grid};
+                use crate::tex::arrays::{aligned, gathered, grid};
+                let jot = self.jot.unwrap_or(crate::tex::arrays::JOT);
+                let shoves = std::mem::take(&mut rows.shoves);
                 let base = grid(&mut rows);
+                let columns = |n: usize, a: ColumnAlign| vec![a; n];
+                let width = base.rows.iter().map(Vec::len).max().unwrap_or(0);
                 match ams {
+                    AmsArray::MtCases { display } => Node::Array(Box::new(crate::ast::Array {
+                        columns: vec![ColumnAlign::Left; 2],
+                        column_gaps: vec![1.0],
+                        style: if display { Style::Display } else { Style::Text },
+                        interline: crate::ast::Interline::openup(jot),
+                        ..base
+                    })),
+                    AmsArray::MtMatrix(align) => Node::Array(Box::new(crate::ast::Array {
+                        columns: columns(width, align),
+                        column_gaps: vec![1.0],
+                        ..base
+                    })),
+                    AmsArray::MtSmallMatrix { align, open, close } => {
+                        let small = crate::tex::arrays::small_matrix(crate::ast::Array {
+                            columns: columns(width, align),
+                            ..base
+                        });
+                        if open.is_none() && close.is_none() {
+                            small
+                        } else {
+                            Node::Row(vec![
+                                Node::Atom { class: crate::ast::AtomClass::Open, body: Box::new(Node::Row(Vec::new())) },
+                                Node::Atom {
+                                    class: crate::ast::AtomClass::Close,
+                                    body: Box::new(crate::tex::arrays::delimited(open, small, close)),
+                                },
+                            ])
+                        }
+                    }
+                    AmsArray::Multlined { width, gaps } => {
+                        let n = base.rows.len();
+                        let mut row_aligns = Vec::with_capacity(n);
+                        let mut out = Vec::with_capacity(n);
+                        for (i, row) in base.rows.iter().cloned().enumerate() {
+                            let mut items = vec![Node::Row(Vec::new())];
+                            let shove = shoves.get(i).copied().flatten();
+                            let align = match shove {
+                                Some(a) => a,
+                                None if n == 1 || i == 0 => ColumnAlign::Left,
+                                None if i + 1 == n => ColumnAlign::Right,
+                                None => ColumnAlign::Center,
+                            };
+                            if n > 1 && i + 1 == n {
+                                items.push(Node::Kern(gaps.1));
+                            }
+                            for cell in row {
+                                match cell {
+                                    Node::Row(mut r) => items.append(&mut r),
+                                    other => items.push(other),
+                                }
+                            }
+                            if n > 1 && i == 0 {
+                                items.push(Node::Kern(gaps.0));
+                            }
+                            row_aligns.push(Some(align));
+                            out.push(vec![Node::Row(items)]);
+                        }
+                        Node::Array(Box::new(crate::ast::Array {
+                            rows: out,
+                            position,
+                            row_aligns,
+                            min_width: width,
+                            ..gathered(base, jot)
+                        }))
+                    }
                     AmsArray::Matrix => Node::Array(Box::new(crate::ast::Array {
                         column_gaps: vec![1.0],
                         ..base
@@ -909,27 +1002,28 @@ impl ArrayItem {
                     })),
                     AmsArray::Aligned { pair_gap, .. } => Node::Array(Box::new(crate::ast::Array {
                         position,
-                        ..aligned(base, pair_gap, JOT)
+                        ..aligned(base, pair_gap, jot)
                     })),
                     AmsArray::Gathered => Node::Array(Box::new(crate::ast::Array {
                         position,
-                        ..gathered(base, JOT)
+                        ..gathered(base, jot)
                     })),
                 }
             }
             Layout::Equations { kind, numbered, array } => {
-                use crate::tex::arrays::{JOT, aligned, gathered, grid};
+                use crate::tex::arrays::{aligned, gathered, grid};
+                let jot = self.jot.unwrap_or(crate::tex::arrays::JOT);
                 let n = rows.cells.len();
                 let shoves = std::mem::take(&mut rows.shoves);
                 let mut spacing = crate::ast::PairSpacing::Natural;
                 let mut tags = std::mem::take(&mut self.row_tags);
                 let (body, shoves) = match array {
-                    EqnLayout::EqnArray => (crate::tex::arrays::eqnarray(grid(&mut rows), JOT), Vec::new()),
+                    EqnLayout::EqnArray => (crate::tex::arrays::eqnarray(grid(&mut rows), jot), Vec::new()),
                     EqnLayout::Align { pair_gap, spacing: s, .. } => {
                         spacing = s;
-                        (aligned(grid(&mut rows), pair_gap, JOT), Vec::new())
+                        (aligned(grid(&mut rows), pair_gap, jot), Vec::new())
                     }
-                    EqnLayout::Gather => (gathered(grid(&mut rows), JOT), Vec::new()),
+                    EqnLayout::Gather => (gathered(grid(&mut rows), jot), Vec::new()),
                     EqnLayout::Multline => {
                         let mut base = grid(&mut rows);
                         base.rows = std::mem::take(&mut base.rows)
@@ -945,7 +1039,7 @@ impl ArrayItem {
                                 vec![Node::Row(items)]
                             })
                             .collect();
-                        (gathered(base, JOT), shoves)
+                        (gathered(base, jot), shoves)
                     }
                 };
                 if array == EqnLayout::Multline {
@@ -1078,6 +1172,7 @@ impl StackItem for ArrayItem {
                 options.tags().end();
             }
             self.base.clear_env();
+            self.jot = crate::tex::mathtools::methods::spread_jot(options);
             let node = self.create_mml();
             if self.base.get_property("requireClose").is_some_and(Prop::truthy) {
                 if item.is_kind("close") {

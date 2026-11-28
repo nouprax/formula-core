@@ -1411,7 +1411,9 @@ pub fn move_root(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResul
 pub fn check_eqn_env(parser: &TexParser<'_>, nestable: bool) -> Result<(), TexError> {
     let top = parser.stack.top(1).expect("a stack has a start item");
     let first = top.first().is_some();
-    if top.get_property("nestable").is_some_and(crate::tex::stack_item::Prop::truthy) && nestable && !first {
+    if (top.get_property("nestable").is_some_and(crate::tex::stack_item::Prop::truthy) && nestable && !first)
+        || top.get_property("nestStart").is_some_and(crate::tex::stack_item::Prop::truthy)
+    {
         return Ok(());
     }
     if !top.is_kind("start") || first {
@@ -1491,6 +1493,8 @@ pub fn array(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[Arg]
             style: crate::ast::Style::Script,
         },
         "smallmatrix" => Layout::Ams(AmsArray::SmallMatrix),
+        "dcases" | "drcases" => Layout::Ams(AmsArray::MtCases { display: true }),
+        "rcases" => Layout::Ams(AmsArray::MtCases { display: false }),
         "cases" => Layout::Ams(AmsArray::Cases),
         _ => Layout::Ams(AmsArray::Matrix),
     };
