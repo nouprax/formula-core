@@ -1592,13 +1592,167 @@ macro_rules! pending {
     };
 }
 
-pending!(
-      break_align,
-     
-         
-    mml_token, 
-           
-);
+pending!(break_align);
+
+/// The attributes each MathML token element has defaults for (MathJax's
+/// `node.attributes.hasDefault`, read from MathJax), and those
+/// `MmlTokenAllow` allows on any.
+const MML_TOKENS: &[(&str, &str)] = &[
+    ("mi", ""),
+    ("mn", ""),
+    ("mo", "accent fence form largeop linebreak linebreakstyle lspace maxsize minsize movablelimits rspace separator stretchy symmetric"),
+    ("mtext", ""),
+    ("mspace", "depth height linebreak width"),
+    ("ms", "lquote rquote"),
+    ("mglyph", "alt height index src valign width"),
+];
+const MML_TOKEN_DEFAULTS: &str = "altimg alttext cdgroup dir display displaystyle indentalign indentalignfirst indentalignlast indentshift indentshiftfirst indentshiftlast indenttarget infixlinebreakstyle linebreakmultchar lineleading mathbackground mathcolor mathsize mathvariant maxwidth overflow scriptlevel scriptminsize scriptsizemultiplier";
+const MML_TOKEN_ALLOW: &str = "fontfamily fontsize fontweight fontstyle color background id class href style";
+
+/// `replaceUnicode`: `\U{hex}` and `\Uhhhh` as their characters, `\\` as
+/// a backslash.
+fn replace_unicode(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find('\\') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        let hex = |s: &str| u32::from_str_radix(s, 16).ok().and_then(char::from_u32);
+        if let Some(u) = after.strip_prefix('U') {
+            if let Some(inner) = u.strip_prefix('{') {
+                let t = inner.trim_start();
+                let n = t.bytes().take_while(u8::is_ascii_hexdigit).count();
+                let tail = t[n..].trim_start();
+                if (1..=6).contains(&n) && tail.starts_with('}') {
+                    if let Some(c) = hex(&t[..n]) {
+                        out.push(c);
+                        rest = &tail[1..];
+                        continue;
+                    }
+                }
+            } else if u.len() >= 4 && u.as_bytes()[..4].iter().all(u8::is_ascii_hexdigit) {
+                if let Some(c) = hex(&u[..4]) {
+                    out.push(c);
+                    rest = &u[4..];
+                    continue;
+                }
+            }
+        }
+        if let Some(r) = after.strip_prefix('\\') {
+            out.push('\\');
+            rest = r;
+            continue;
+        }
+        out.push('\\');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `MmlToken`: `\mmlToken{kind}[attributes]{text}`, a MathML token element
+/// as the AST has it: `mi` a letter (italic alone, upright otherwise), `mn`
+/// upright, `mo` an atom of the class TeX's math codes give its character
+/// (a relation otherwise, as MathJax's `mo` not in its dictionary), `mtext`
+/// and `ms` text, `mspace` a kern of its width. Of the attributes, which
+/// are checked as MathJax checks them, `mathvariant` is kept; the AST has
+/// no place for the others.
+pub fn mml_token(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let kind = parser.get_arg(name)?.to_string();
+    let attr = parser.get_brackets_or(name, "")?.to_string();
+    let text = parser.get_arg(name)?.to_string();
+    let Some((_, own)) = MML_TOKENS.iter().find(|(k, _)| *k == kind) else {
+        return Err(TexError::new("NotMathMLToken", "%1 is not a token element", &[&kind]));
+    };
+    let mut attr = attr.trim_start();
+    let mut values = Vec::new();
+    while !attr.is_empty() {
+        let n = attr.bytes().take_while(u8::is_ascii_alphabetic).count();
+        let key = &attr[..n];
+        let after = attr[n..].trim_start();
+        let Some(after) = after.strip_prefix('=').filter(|_| n > 0) else {
+            let word = attr.split(|c: char| c.is_whitespace() || c == '=').next().unwrap_or("");
+            return Err(TexError::new("InvalidMathMLAttr", "Invalid MathML attribute: %1", &[word]));
+        };
+        let after = after.trim_start();
+        let (value, len) = match after.chars().next() {
+            Some(q @ ('\'' | '"')) => match after[1..].find(|c| c == q || c == '\n') {
+                Some(j) if after[1..].as_bytes()[j] == q as u8 => (&after[1..j + 1], j + 2),
+                _ => {
+                    return Err(TexError::new("InvalidMathMLAttr", "Invalid MathML attribute: %1", &[key]));
+                }
+            },
+            _ => {
+                let j = after.find([' ', ',', '\n']).unwrap_or(after.len());
+                (&after[..j], j)
+            }
+        };
+        let lower = key.to_ascii_lowercase();
+        let known = |list: &str| list.split(' ').any(|k| k == lower);
+        if !known(own) && !known(MML_TOKEN_DEFAULTS) && !known(MML_TOKEN_ALLOW) {
+            return Err(TexError::new("UnknownAttrForElement", "%1 is not a recognized attribute for %2", &[key, &kind]));
+        }
+        if !value.is_empty() {
+            values.push((lower, value.to_string()));
+        }
+        let rest = after[len..].trim_start();
+        attr = rest.strip_prefix(',').unwrap_or(rest).trim_start();
+    }
+    let text = replace_unicode(&text);
+    let get = |k: &str| values.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str());
+    let variant = get("mathvariant").and_then(crate::tex::node_factory::variant);
+    let chars: Vec<char> = text.chars().collect();
+    let upright = |c: char| crate::variants::styled(c, variant.unwrap_or(crate::variants::Variant::Normal));
+    let word = |class: AtomClass, chars: &[char]| Node::Atom {
+        class,
+        body: Box::new(Node::Row(chars.iter().map(|&c| Node::Symbol { ch: upright(c), class: AtomClass::Ord }).collect())),
+    };
+    let node = match kind.as_str() {
+        "mi" | "mn" => match chars[..] {
+            [c] if kind == "mi" => {
+                let (ch, _, k) = crate::symbols::classify_char(c);
+                let ch = match variant {
+                    Some(v) => crate::variants::styled(ch, v),
+                    None => crate::symbols::styled(ch, k, None, false),
+                };
+                Node::Symbol { ch, class: AtomClass::Ord }
+            }
+            [c] => Node::Symbol { ch: upright(c), class: AtomClass::Ord },
+            _ => word(AtomClass::Ord, &chars),
+        },
+        "mo" => {
+            let class = match chars[..] {
+                [c] => match crate::symbols::classify_char(c) {
+                    (_, AtomClass::Ord, _) => crate::symbol_table::SYMBOLS
+                        .iter()
+                        .find(|(_, ch, ..)| *ch == c)
+                        .map_or(AtomClass::Rel, |(_, _, class, _)| *class),
+                    (_, class, _) => class,
+                },
+                _ => AtomClass::Rel,
+            };
+            match chars[..] {
+                [c] => {
+                    let (ch, ..) = crate::symbols::classify_char(c);
+                    Node::Symbol { ch: variant.map_or(ch, |v| crate::variants::styled(ch, v)), class }
+                }
+                _ => word(class, &chars),
+            }
+        }
+        "mspace" => match get("width").and_then(unit_util::length) {
+            Some(width) => Node::Kern(width),
+            None => Node::Row(Vec::new()),
+        },
+        "ms" => {
+            let text = format!("{}{text}{}", get("lquote").unwrap_or("\""), get("rquote").unwrap_or("\""));
+            Node::Text { text: Box::new(crate::ast::Text::plain(&text)), variant }
+        }
+        "mglyph" => Node::Row(Vec::new()),
+        _ => Node::Text { text: Box::new(crate::ast::Text::plain(&text)), variant },
+    };
+    parser.push_node(node)?;
+    DONE
+}
 
 /// An environment method not yet translated.
 macro_rules! pending_env {

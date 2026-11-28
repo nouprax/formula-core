@@ -199,6 +199,32 @@ mod oracle {
         std::panic::catch_unwind(|| crate::equations::display(ast, font, &options, tag_form).0).ok()
     }
 
+    /// `text` with its numbers rounded to 1e-4: layouts the same but for
+    /// the order of float operations compare equal.
+    fn rounded(text: &str) -> String {
+        let mut out = String::new();
+        let mut num = String::new();
+        let flush = |num: &mut String, out: &mut String| {
+            if !num.is_empty() {
+                match num.parse::<f64>() {
+                    Ok(v) if num.contains('.') => out.push_str(&format!("{:.4}", (v * 1e4).round() / 1e4 + 0.0)),
+                    _ => out.push_str(num),
+                }
+                num.clear();
+            }
+        };
+        for c in text.chars() {
+            if c.is_ascii_digit() || c == '.' || (c == '-' && num.is_empty()) {
+                num.push(c);
+            } else {
+                flush(&mut num, &mut out);
+                out.push(c);
+            }
+        }
+        flush(&mut num, &mut out);
+        out
+    }
+
     fn compare_inputs() {
         let Ok(path) = std::env::var("ORACLE_INPUTS") else { return };
         let text = std::fs::read_to_string(path).unwrap();
@@ -207,13 +233,15 @@ mod oracle {
             let src = unescape(line);
             let new = std::panic::catch_unwind(|| new_parse(&src));
             if std::env::var("ORACLE_NEW_ONLY").is_ok() {
-                println!("{:?}", new.map(|r| r.map_err(|e| e.message).map(|_| ())));
+                println!("{src:?}\t{:?}", new.map(|r| r.map_err(|e| e.message)));
                 continue;
             }
             let old = crate::parser::parse(&src);
             match (old, new) {
                 (Ok(o), Ok(Ok(n))) if o == n => same += 1,
-                (Ok(o), Ok(Ok(n))) if laid_out(&o) == laid_out(&n) => same_render += 1,
+                (Ok(o), Ok(Ok(n))) if rounded(&format!("{:?}", laid_out(&o))) == rounded(&format!("{:?}", laid_out(&n))) => {
+                    same_render += 1;
+                }
                 (Err(_), Ok(Err(_))) => both_err += 1,
                 (o, n) => {
                     differ += 1;
@@ -225,6 +253,12 @@ mod oracle {
                     let cut = |s: String| s.chars().take(max).collect::<String>();
                     let o = format!("{:?}", o.map_err(|e| e.to_string()));
                     println!("DIFF\t{}\t{}\t{}", cut(format!("{src:?}")), cut(o), cut(n));
+                    if std::env::var("ORACLE_LAYOUT").is_ok() {
+                        if let (Ok(o), Ok(n)) = (crate::parser::parse(&src), new_parse(&src)) {
+                            println!("LAYOUT-OLD\t{:?}", laid_out(&o));
+                            println!("LAYOUT-NEW\t{:?}", laid_out(&n));
+                        }
+                    }
                 }
             }
         }

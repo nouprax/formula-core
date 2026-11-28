@@ -139,7 +139,10 @@ the source that decides it.
 | `\DeclarePairedDelimiter`'s commands | Unstarred: `open body close`; starred: `\mathopen{\left open body \right close}\mathclose{}` | mathtools.sty's: `\mathopen{open}body\mathclose{close}`; starred `\mathopen{}\mathclose\bgroup\left open body\right close\egroup` | mathtools.dtx (`\MT_delim_default_inner_wrappers`, `\MT_delim_star_wrapper`). |
 | `\vcentcolon` | Not defined (MathJax has `\vcentercolon`) | Defined, as `\vcentercolon` | mathtools.dtx: `\def\vcentcolon{\mathrel{\mathop\ordinarycolon}}`, which its colon relations use. |
 | `multlined`'s gap with no `multlined-gap` set | 1em | `\multlinegap`, 10pt | mathtools.dtx and amsmath.dtx: `\multlinegap` is 10pt. |
+| `\pmod{n}`, `\mod{n}`, `\pod{n}`, `\bmod` (with `ams`) | `\pod` without `\allowbreak`; `mod` an `mi` (`\mmlToken{mi}{mod}`); `\bmod` an `mo` with spaces | amsmath's: `\allowbreak` before `\pod`, `\pmod`, `\mod`; `\operator@font mod`; `\bmod` with `\nonscript\mskip-\medmuskip\mkern5mu` around it and `\penalty900` after it | amsmath.dtx. Its `\if@display` (18mu in a display) is a `\mathchoice`, as MathJax has it. |
+| `\varliminf`, `\varlimsup`, `\varinjlim`, `\varprojlim` | `\mathop{\underline{\mmlToken{mi}{lim}}}` and so on | `lim` set as `\lim` (`\operator@font lim`), the line or arrow under or over it | amsopn.sty's `\varlim@`. |
 | `\adjustlimits\lim_{n}\max_{p}` | A template: each operator with the other's `\vphantom`, each limit with the other's | As mathtools.sty: the deeper operator decides (its limit as it is, the other operator and limit given its depth, the limit smashed), compared at layout; a superscript and `\limits` after it are the second operator's | mathtools.dtx: `\adjustlimits` compares `\dp` of the two operators set in `\displaystyle`. |
+| `\mmlToken{mo}[lspace=1em]{x}` and other attributes | Set on the MathML element | Checked as MathJax checks them; only `mathvariant` is kept (`mo`'s spacing comes from its class, as TeX's) | The AST has no MathML attributes. |
 | `\Aboxed{left & right}` and the commands `\MakeAboxedCommand` makes | `\rlap{\boxed{left{}right}}\kern.267em\phantom{left}&\phantom{{}right}\kern.267em`, after an empty cell if in a right one; `left` and `right` are parsed twice, so a definition in them is made twice (`Command \pq already defined`) and a label or tag counted twice | mathtools.sty's `\@Aboxed`: `\fboxsep` and `\fboxrule` (3.4pt) before `left` and after `right` (half the width of an empty box for a made command, whose box is `box{$\displaystyle left right$}`, or MathJax's `box{left{}right}` starred), the box hanging back over both cells from the end of the right one; the parts are measured in a group (their definitions undone, their labels and tags counted once) | mathtools.dtx: `\@Aboxed` measures `#1` and `#2` with `\settowidth` (in a group) and sets the box with `\llap`. |
 | `\Aboxed`, `\ArrowBetweenLines`, `\MTFlushSpaceAbove` after a style switch in the cell (`\scriptstyle\Aboxed`) | Error: `can only be used in aligment environments` (the style item is on the stack) | Allowed | In TeX a style switch is not a group: the command is still in the alignment's cell. |
 | `\ArrowBetweenLines` | The row keeps its number and the space around it | The row is not numbered (`\notag`) and `\lineskip` closer to the rows around | mathtools.dtx: `\ArrowBetweenLines` ends an empty row and takes back its `\baselineskip` and `\lineskip`, sets its row with `\notag` (outside `aligned`, `alignedat`, `gathered`), and ends it with `\noalign{\vskip-\lineskip}`. |
@@ -149,8 +152,10 @@ the source that decides it.
 
 amsmath's user commands that MathJax 4.1.3 does not have, found by
 comparing amsmath.dtx's definitions with MathJax's token maps. They go in a
-map of the `ams` package's own (`AMSmath-amsmath`), after MathJax's, each
-with amsmath's definition.
+map of the `ams` package's own (`AMSmath-amsmath`), each with amsmath's
+definition. The map is listed last, so it is looked in first: it also holds
+amsmath's definitions of commands MathJax defines otherwise (in the
+departures above).
 
 | Command | amsmath's definition |
 | --- | --- |

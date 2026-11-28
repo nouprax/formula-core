@@ -500,3 +500,20 @@ fn strut() -> Node {
         depth: 0.36,
     }
 }
+
+/// amsmath's `\bmod`: `\nonscript\mskip-\medmuskip\mkern5mu
+/// \mathbin{\operator@font mod}\penalty900\mkern5mu\nonscript
+/// \mskip-\medmuskip`.
+pub fn bmod(parser: &mut TexParser<'_>, _name: &str, _: &[Arg]) -> PResult {
+    let at = parser.origin();
+    let part = |parser: &mut TexParser<'_>, tex: &str| -> Result<(), TexError> {
+        let nodes = parser
+            .sub_parse(crate::tex::source::Source::synthetic(tex, at))?
+            .map_or(Vec::new(), crate::tex::node_factory::Mml::into_nodes);
+        parser.push_all(nodes)
+    };
+    part(parser, "\\nonscript\\mskip-4mu\\mkern5mu\\mathbin{\\rm mod}")?;
+    parser.push_node(Node::Penalty(900))?;
+    part(parser, "\\mkern5mu\\nonscript\\mskip-4mu")?;
+    DONE
+}
