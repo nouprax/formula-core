@@ -61,6 +61,7 @@ pub(crate) fn grid(rows: &mut Rows) -> Array {
         row_aligns: Vec::new(),
         min_width: None,
         intertexts: std::mem::take(&mut rows.intertexts),
+        sides: None,
     }
 }
 

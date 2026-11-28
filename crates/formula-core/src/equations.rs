@@ -78,6 +78,9 @@ fn assign(eq: &Equations, mode: TagMode, counter: &mut u32) -> Vec<Option<Assign
         TagMode::Ams => eq.numbered,
         TagMode::All => eq.numbered || eq.kind == EquationKind::Display,
     };
+    // `subnumcases`: one number for its rows, taken at the first row
+    // numbered automatically, and a letter for each such row.
+    let mut letter = 0u8;
     eq.tags
         .iter()
         .enumerate()
@@ -89,6 +92,15 @@ fn assign(eq: &Equations, mode: TagMode, counter: &mut u32) -> Vec<Option<Assign
             let (text, tag, number) = match &spec.tag {
                 Some((tag, true)) => (tag.source.clone(), tag.clone(), None),
                 Some((tag, false)) => (form.apply(&tag.source), tag.clone(), None),
+                None if auto && eq.sub_numbered => {
+                    if letter == 0 {
+                        *counter += 1;
+                    }
+                    letter = letter.saturating_add(1);
+                    let n = *counter;
+                    let tag = Text::plain(&format!("{n}{}", sub_letter(letter)));
+                    (form.apply(&tag.source), tag, Some(n))
+                }
                 None if auto => {
                     *counter += 1;
                     let n = *counter;
@@ -116,6 +128,13 @@ fn assign(eq: &Equations, mode: TagMode, counter: &mut u32) -> Vec<Option<Assign
         .collect()
 }
 
+/// LaTeX's `\alph`: the `n`th letter (from 1), as `subequations` letters
+/// its equations; past `z`, what MathJax's `String.fromCharCode(0x60 + n)`
+/// gives.
+fn sub_letter(n: u8) -> char {
+    char::from_u32(0x60 + u32::from(n)).unwrap_or('?')
+}
+
 /// Lays out a displayed formula with its equation numbers and tags, and
 /// returns the labels it refers to that are not known.
 /// `tag_form` is the tag form in effect, for a display numbered by `tags:
@@ -140,6 +159,7 @@ pub(crate) fn display(
                 tags_left: false,
                 shoves: Vec::new(),
                 tag_forms: vec![tag_form],
+                sub_numbered: false,
             };
             &all
         }
@@ -388,7 +408,10 @@ impl Placement<'_> {
             .flatten()
             .map(|(l, _)| l.width)
             .fold(0.0, f32::max);
-        let tightest = total + pairs.saturating_sub(1) as f32 * min_sep;
+        // empheq's sides take their width from the display's (its
+        // `\EQ_modify_linewidth`): the alignment is placed in what is left.
+        let sides = self.ctx.sides_width(array, ms);
+        let tightest = total + sides + pairs.saturating_sub(1) as f32 * min_sep;
         let k = if e > 0.0 {
             self.fit(tightest, z - e - 2.0 * MIN_TAG_SEP)
         } else {
@@ -398,7 +421,14 @@ impl Placement<'_> {
             .iter()
             .map(|t| t.as_ref().map(|(l, _)| l.width / k))
             .collect();
-        let placed = align_shift(spacing, z / k, &widths, &fields, &tag_widths, self.left);
+        let placed = align_shift(
+            spacing,
+            z / k - sides,
+            &widths,
+            &fields,
+            &tag_widths,
+            self.left,
+        );
 
         let mut spaced = array.clone();
         spaced.column_gaps = (0..widths.len().saturating_sub(1).max(1))
@@ -566,6 +596,20 @@ impl Placement<'_> {
             .map(|row| finish(self.ctx.node(&row[0], ms)))
             .collect();
         let n = lines.len();
+        // empheq's sides: beside the lines, on the baseline of their block
+        // centered on the axis (a \parbox[c] of the display), from the
+        // lines' margins.
+        let sides = array.sides.as_ref().map(|sides| {
+            let (_, rows) = self.ctx.array_rows(array, ms);
+            let top = rows.first().map_or(0.0, |r| r.baseline - r.ascent);
+            let bottom = rows.last().map_or(0.0, |r| r.baseline + r.descent);
+            let y = (top + bottom) / 2.0 + self.ctx.axis(ms);
+            let (left, right) = self.ctx.sides(sides, (y - top, bottom - y), ms);
+            (finish(left), finish(right), y)
+        });
+        let (lw, rw) = sides
+            .as_ref()
+            .map_or((0.0, 0.0), |(l, r, _)| (l.width, r.width));
         let e = tag.as_ref().map_or(0.0, |(l, _)| l.width);
         let q = e + QUAD;
         let has_tag = tag.is_some();
@@ -579,12 +623,12 @@ impl Placement<'_> {
             q.max(gap)
         } else {
             gap
-        };
+        } + lw;
         let trail = if has_tag && !self.left {
             q.max(gap)
         } else {
             gap
-        };
+        } + rw;
         // A line's margins: the first starts at `lead`, the last ends at
         // `trail`; a shoved line takes theirs on its side, as amsmath's
         // \shoveleft and \shoveright reserve the number's room too.
@@ -595,7 +639,7 @@ impl Placement<'_> {
             } else {
                 gap
             };
-            let right = if i == n - 1 || shove == Some(ColumnAlign::Right) {
+            let right = if i + 1 == n || shove == Some(ColumnAlign::Right) {
                 trail
             } else {
                 gap
@@ -604,17 +648,21 @@ impl Placement<'_> {
         };
         // The tagged line, if it does not fit beside the tag (scaling makes
         // it fit, unless the tag leaves no room at all).
-        let tagged = if self.left { 0 } else { n - 1 };
+        let tagged = if self.left { 0 } else { n.saturating_sub(1) };
         let own_line = has_tag
             && o.max_width.is_some_and(|z| {
                 let room = z - margins(tagged, lead, trail);
                 if o.overflow == Overflow::Scale {
                     room <= EPS
                 } else {
-                    lines[tagged].width > room + EPS
+                    lines.get(tagged).is_some_and(|l| l.width > room + EPS)
                 }
             });
-        let (lead, trail) = if own_line { (gap, gap) } else { (lead, trail) };
+        let (lead, trail) = if own_line {
+            (gap + lw, gap + rw)
+        } else {
+            (lead, trail)
+        };
         // With Overflow::Scale, every line shrinks by the same factor until
         // the widest fits between its margins.
         let k = o.max_width.map_or(1.0, |z| {
@@ -627,8 +675,8 @@ impl Placement<'_> {
         }
         // A tag beside its line is part of it, as in `align`.
         let mut mins = vec![(0.0, 0.0); n];
-        if let (Some((t, _)), false) = (&tag, own_line) {
-            mins[tagged] = (t.ascent / k, t.descent / k);
+        if let (Some((t, _)), false, Some(min)) = (&tag, own_line, mins.get_mut(tagged)) {
+            *min = (t.ascent / k, t.descent / k);
         }
         let (_, rows) = self.ctx.array_rows_with(array, ms, &mins);
         let need = lines
@@ -647,13 +695,16 @@ impl Placement<'_> {
                 (Some(ColumnAlign::Left), _) => lead + self.shove_left_fix(&array.rows[i][0]) * k,
                 (Some(ColumnAlign::Right), _) => z - trail - w,
                 (_, 0) => lead,
-                (_, i) if i == n - 1 => z - trail - w,
-                _ => (z - w) / 2.0,
+                (_, i) if i + 1 == n => z - trail - w,
+                _ => lw + (z - lw - rw - w) / 2.0,
             };
             put(&mut out, line, x.max(0.0), row.baseline * k);
         }
-        if let Some(tag) = tag {
-            let row = rows[tagged];
+        if let Some((left, right, y)) = sides {
+            put(&mut out, left, lead - lw, y * k);
+            put(&mut out, right, z - trail, y * k);
+        }
+        if let (Some(tag), Some(&row)) = (tag, rows.get(tagged)) {
             let (baseline, ascent, descent) = (row.baseline * k, row.ascent * k, row.descent * k);
             let (x, y) = match (self.left, own_line) {
                 (false, false) => (z - e, baseline),
@@ -709,7 +760,9 @@ fn align_shift(
         other => other,
     };
     let flush = spacing == PairSpacing::Flush;
-    let pairs = max_fields / 2;
+    // At least one pair: an alignment with no cells (`\begin{align}
+    // \end{align}`) is placed as one of empty ones.
+    let pairs = (max_fields / 2).max(1);
     let total: f32 = widths.iter().sum();
     let room = z - total;
     // \@tempcnta and \@tempcntb: the shares of the spare room, and the

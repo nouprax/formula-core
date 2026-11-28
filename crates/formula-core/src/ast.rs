@@ -239,6 +239,14 @@ pub struct Array {
     /// one cell, set at the alignment's left edge, which takes no part in
     /// the columns' widths, so the rows around it keep their alignment.
     pub intertexts: Vec<usize>,
+    /// empheq's `left` and `right` material, and the left-hand side and
+    /// brace of cases.sty's `numcases` (`[left, right]`): math lists in text
+    /// style set before and after the grid on its baseline, the grid
+    /// itself taking part in their spacing as an Ord atom would (empheq's
+    /// `$left\EQ_innerbox:{display}right$`). A
+    /// [`Node::DisplayDelimiter`] in them is as tall as the grid. (MathJax
+    /// puts them in a column of the table, `EmpheqUtil.left` and `right`.)
+    pub sides: Option<Box<[Node; 2]>>,
 }
 
 /// The vertical position of a grid, as amsmath's `[t]`, `[c]` and `[b]`.
@@ -307,6 +315,10 @@ pub struct Equations {
     /// mathtools' tag form in effect (`\usetagform`) for each of `tags`,
     /// when its row ended, for its number or `\tag` (not `\tag*`).
     pub tag_forms: Vec<TagForm>,
+    /// cases.sty's `subnumcases`: the rows numbered automatically share
+    /// one equation number, each with a letter after it (`3a`, `3b`, ...),
+    /// as LaTeX's `subequations` numbers them (MathJax's `CasesTags`).
+    pub sub_numbered: bool,
 }
 
 /// Text-mode material (`\text`, a tag): text, with `$...$` math in it,
@@ -729,8 +741,9 @@ pub enum Node {
     /// after them (left over, right over, left measure, right measure);
     /// the label under gets `under_kerns` (the same but for mathtools'
     /// harpoon pairs, whose two arrows space their labels differently).
-    /// The arrow is at least as wide as `natural` (default `ch`), mathtools'
-    /// long arrows being as wide as `\longrightarrow`.
+    /// The arrow is at least as wide as `natural` (default `ch`): another
+    /// arrow (mathtools' long arrows being as wide as `\longrightarrow`),
+    /// or a length (amscd's `\minCDarrowwidth`).
     XArrow {
         ch: char,
         /// Shared: layout keeps the labels it laid out by them.
@@ -738,7 +751,7 @@ pub enum Node {
         under: Option<Rc<Node>>,
         kerns: [u16; 4],
         under_kerns: [u16; 4],
-        natural: Option<char>,
+        natural: Option<ArrowWidth>,
         /// The source span the node comes from.
         span: Span,
     },
@@ -885,6 +898,24 @@ pub enum Node {
         /// The source span the node comes from.
         span: Span,
     },
+    /// empheq's `\empheqlbrace` and friends (`open`: a left one), and the
+    /// brace of cases.sty's `numcases` (`numcases`): `delim` as tall as the
+    /// display beside it, when it is in an [`Array`]'s `sides` (else as
+    /// for an empty display). empheq's is `\left delim\mkern-\thinmuskip
+    /// \vphantom{display}\right.\kern-\nulldelimiterspace` (mirrored for a
+    /// right one), with \delimiterfactor 950 and \delimitershortfall 1pt,
+    /// an Inner atom; numcases' is `\hbox to10pt{\hss$\left\lbrace
+    /// \vcenter to h{}\,\right.$\hss}`, `h` the display's height and depth
+    /// (at least 1.5em), an Ord atom. (MathJax's are stretchy `mo`s:
+    /// `EmpheqMethods.EmpheqMO` and `EmpheqDelim`, and the
+    /// `\mmlToken{mo}{\U{7B}}` of `CasesMethods.NumCases`.)
+    DisplayDelimiter {
+        delim: Option<char>,
+        open: bool,
+        numcases: bool,
+        /// The source span the node comes from.
+        span: Span,
+    },
     /// `\centernot` and MathJax's `\centerOver{base}{over}`: `over`
     /// centered on `base`, adding no width; an atom of class `class`.
     CenterOver {
@@ -953,6 +984,7 @@ impl Node {
             | Node::PreScripts(.., span)
             | Node::AdjustLimits(.., span)
             | Node::CenterOver { span, .. }
+            | Node::DisplayDelimiter { span, .. }
             | Node::DotsFor { span, .. } => *span,
         }
     }
@@ -1013,6 +1045,7 @@ impl Node {
             | Node::PreScripts(.., span)
             | Node::AdjustLimits(.., span)
             | Node::CenterOver { span, .. }
+            | Node::DisplayDelimiter { span, .. }
             | Node::DotsFor { span, .. } => span,
         }
     }
@@ -1155,6 +1188,15 @@ impl Notation {
     }
 }
 
+/// How wide a [`Node::XArrow`] is at least.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ArrowWidth {
+    /// As wide as this arrow's glyph.
+    Glyph(char),
+    /// This long.
+    Length(Length),
+}
+
 /// Which way a [`Node::Lap`] sticks out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LapSide {
@@ -1203,6 +1245,11 @@ impl Node {
             | Node::Discretionary { .. }
             | Node::DotsFor { .. }
             | Node::Penalty(_, _) => None,
+            Node::DisplayDelimiter { numcases, .. } => Some(if *numcases {
+                AtomClass::Ord
+            } else {
+                AtomClass::Inner
+            }),
             Node::VBox { .. } | Node::ParBox { .. } => Some(AtomClass::Ord),
             Node::IndentAlign { body, .. } => body.class(),
             Node::Scripts { base, .. } => base.class(),
@@ -1282,6 +1329,7 @@ impl Node {
             | Node::ColorSwitch(..)
             | Node::Rule { .. }
             | Node::DotsFor { .. }
+            | Node::DisplayDelimiter { .. }
             | Node::XMathStrut { .. } => {}
             Node::Row(nodes, _) | Node::Delimited { body: nodes, .. } => {
                 nodes.iter_mut().for_each(f)
@@ -1346,7 +1394,12 @@ impl Node {
                     text(&mut form.right, f);
                 }
             }
-            Node::Array(array, _) => array.rows.iter_mut().flatten().for_each(f),
+            Node::Array(array, _) => {
+                array.rows.iter_mut().flatten().for_each(&mut *f);
+                if let Some(sides) = &mut array.sides {
+                    sides.iter_mut().for_each(f);
+                }
+            }
             Node::Equations(eq, _) => {
                 eq.body.iter_mut().for_each(&mut *f);
                 for spec in &mut eq.tags {

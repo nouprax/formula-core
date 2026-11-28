@@ -333,6 +333,10 @@ pub(crate) struct Ctx<'a> {
     /// would be set again and again.
     /// (Keyed by whether a reference's tag is being laid out too.)
     adjusted: std::cell::RefCell<Vec<Adjusted>>,
+    /// The height and depth of the display whose sides are being laid out
+    /// (an [`Array`]'s `sides`), for the [`Node::DisplayDelimiter`]s in
+    /// them.
+    display_extent: std::cell::Cell<Option<(f32, f32)>>,
 }
 
 /// [`Ctx`]'s arrow labels.
@@ -357,6 +361,7 @@ impl<'a> Ctx<'a> {
             missing: Default::default(),
             arrow_labels: Default::default(),
             adjusted: Default::default(),
+            display_extent: Default::default(),
         }
     }
 
@@ -670,8 +675,13 @@ impl<'a> Ctx<'a> {
         else {
             unreachable!("an extensible arrow")
         };
+        let (natural, least) = match natural {
+            Some(crate::ast::ArrowWidth::Glyph(c)) => (*c, 0.0),
+            Some(crate::ast::ArrowWidth::Length(w)) => (*ch, self.length(*w, style)),
+            None => (*ch, 0.0),
+        };
         self.xarrow(
-            (*ch, natural.unwrap_or(*ch)),
+            (*ch, natural, least),
             over.as_ref(),
             under.as_ref(),
             (*kerns, *under_kerns),
@@ -1829,7 +1839,7 @@ impl<'a> Ctx<'a> {
     /// `kerns[1]` mu around them.
     fn xarrow(
         &self,
-        (ch, natural_ch): (char, char),
+        (ch, natural_ch, least): (char, char, f32),
         over: Option<&Rc<Node>>,
         under: Option<&Rc<Node>>,
         (kerns, under_kerns): ([u16; 4], [u16; 4]),
@@ -1847,7 +1857,7 @@ impl<'a> Ctx<'a> {
             Some(n) => Some(self.xarrow_label(n, under_kerns, style.sub(), style)),
             None => None,
         };
-        self.xarrow_box((ch, natural_ch), over, under, style)
+        self.xarrow_box((ch, natural_ch, least), over, under, style)
     }
 
     /// A label `n` of an extensible arrow in `style`, set in `at`: the box,
@@ -1869,11 +1879,12 @@ impl<'a> Ctx<'a> {
         (padded.painted(at), measured)
     }
 
-    /// The arrow `ch` (at least `natural_ch` wide) of the laid out labels
-    /// `over` and `under` with their measured widths, in `style`.
+    /// The arrow `ch` (at least `natural_ch` and `least` wide) of the laid
+    /// out labels `over` and `under` with their measured widths, in
+    /// `style`.
     fn xarrow_box(
         &self,
-        (ch, natural_ch): (char, char),
+        (ch, natural_ch, least): (char, char, f32),
         over: Option<(LBox, f32)>,
         under: Option<(LBox, f32)>,
         style: Ms,
@@ -1881,6 +1892,7 @@ impl<'a> Ctx<'a> {
         let s = self.scale(style);
         let natural = self.font.glyph(natural_ch).map_or(0.0, |m| m.advance * s);
         let width = natural
+            .max(least)
             .max(over.as_ref().map_or(0.0, |l| l.1))
             .max(under.as_ref().map_or(0.0, |l| l.1));
         let arrow = self.stretch_horizontal(ch, width, s).b;
@@ -2997,7 +3009,106 @@ impl<'a> Ctx<'a> {
         mins: &[(f32, f32)],
     ) -> (LBox, Vec<RowExtent>) {
         let (cells, widths) = self.array_cells(array, style);
-        self.grid(array, style, mins, (cells, widths))
+        let (grid, rows) = self.grid(array, style, mins, (cells, widths));
+        match &array.sides {
+            Some(sides) => (self.beside(sides, grid, style), rows),
+            None => (grid, rows),
+        }
+    }
+
+    /// An array's `sides` laid out beside its laid out `grid` (empheq's
+    /// `left` and `right`, numcases' left-hand side and brace), on its
+    /// baseline.
+    fn beside(&self, sides: &[Node; 2], grid: LBox, style: Ms) -> LBox {
+        let (left, right) = self.sides(sides, (grid.ascent, grid.descent), style);
+        let mut out = LBox {
+            width: left.width + grid.width + right.width,
+            ascent: grid.ascent.max(left.ascent).max(right.ascent),
+            descent: grid.descent.max(left.descent).max(right.descent),
+            ..LBox::default()
+        };
+        let (lw, gw) = (left.width, grid.width);
+        out.append(left, 0.0, 0.0);
+        out.append(grid, lw, 0.0);
+        out.append(right, lw + gw, 0.0);
+        out
+    }
+
+    /// An array's `sides`, in text style (empheq's `$left ... right$`),
+    /// beside a display `extent` high and deep.
+    pub(crate) fn sides(&self, sides: &[Node; 2], extent: (f32, f32), style: Ms) -> (LBox, LBox) {
+        let side_style = style.with_level(Style::Text);
+        let outer = self.display_extent.replace(Some(extent));
+        let left = self.node(&sides[0], side_style);
+        let right = self.node(&sides[1], side_style);
+        self.display_extent.set(outer);
+        (left, right)
+    }
+
+    /// The height of the math axis above the baseline in `style`.
+    pub(crate) fn axis(&self, style: Ms) -> f32 {
+        self.c.axis_height * self.scale(style)
+    }
+
+    /// The width an array's `sides` add to it, in `style`.
+    pub(crate) fn sides_width(&self, array: &Array, style: Ms) -> f32 {
+        if array.sides.is_none() {
+            return 0.0;
+        }
+        // Laid out as `beside` lays them out.
+        let (cells, widths) = self.array_cells(array, style);
+        let (grid, _) = self.grid(array, style, &[], (cells, widths));
+        let sides = array.sides.as_ref().expect("sides");
+        let (left, right) = self.sides(sides, (grid.ascent, grid.descent), style);
+        left.width + right.width
+    }
+
+    /// [`Node::DisplayDelimiter`]: `delim` as tall as the display whose
+    /// sides are being laid out (empheq's `\empheqlbrace` and friends,
+    /// numcases' brace).
+    fn display_delimiter(
+        &self,
+        delim: Option<char>,
+        open: bool,
+        numcases: bool,
+        style: Ms,
+    ) -> LBox {
+        let s = self.scale(style);
+        let axis = self.c.axis_height * s;
+        let (h, d) = self.display_extent.get().unwrap_or((0.0, 0.0));
+        if numcases {
+            // \hbox to10pt{\hss$\left\lbrace\vcenter to h{\vfil}\,
+            // \right.\n@space$\hss}, h at least 1.5em: TeX's
+            // \delimiterfactor 901 and \delimitershortfall 5pt.
+            let total = (h + d).max(1.5 * style.size);
+            let target = (total * 0.901).max(total - 0.5 * s);
+            let brace = self.delimiter(delim, target, style);
+            let inner = brace.width + 3.0 / 18.0 * s;
+            let width = style.size;
+            let mut out = LBox {
+                width,
+                ascent: brace.ascent.max(total / 2.0 + axis),
+                descent: brace.descent.max(total / 2.0 - axis),
+                ..LBox::default()
+            };
+            out.append(brace, (width - inner) / 2.0, 0.0);
+            return out;
+        }
+        // empheq: \left delim\mkern-\thinmuskip\vphantom{display}\right.
+        // \kern-\nulldelimiterspace, with \delimiterfactor 950 and
+        // \delimitershortfall 1pt (mirrored for a right one).
+        let delta = (h - axis).max(d + axis);
+        let target = (2.0 * delta * 0.95).max(2.0 * delta - 0.1 * s);
+        let b = self.delimiter(delim, target, style);
+        let thin = 3.0 / 18.0 * s;
+        let mut out = LBox {
+            width: b.width - thin,
+            ascent: b.ascent.max(h),
+            descent: b.descent.max(d),
+            ..LBox::default()
+        };
+        out.append(b, if open { 0.0 } else { -thin }, 0.0);
+        out
     }
 
     /// The array of the laid out `cells`, with its columns' `widths`, as
@@ -3658,6 +3769,9 @@ fn layout_of<'a>(node: &Node) -> Layout<'a> {
             // Its array lays its dots out (`Ctx::dots_for`); its own box is
             // empty, as its natural width is its leaders'.
             Node::DotsFor { .. } => LBox::default(),
+            Node::DisplayDelimiter { delim, open, numcases, .. } => {
+                c.display_delimiter(*delim, *open, *numcases, style)
+            },
     })
 }
 
