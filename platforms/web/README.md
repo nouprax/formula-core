@@ -45,3 +45,10 @@ an `id` on each tag's position as the target. For a page,
 `renderDocumentJson('[{"latex": "...", "display": true}, ...]', maxWidth,
 overflow, numbering)` numbers all formulas in order and resolves
 references, even to later equations.
+
+Packages: `numbering` also takes `"packages": [...]` (MathJax's names) and
+each package's options in a block named after it, as MathJax's
+configuration has them: `{"packages": ["tagformat", "setoptions"],
+"tagformat": {"number": "A{n}", "tag": "[{tag}]"}, "setoptions":
+{"allowOptions": {"ams": false}}}` (tagformat's functions are templates;
+a nested object is read as dotted keys, `allowOptions.ams`).

@@ -13,7 +13,9 @@ fn js_error(e: impl std::fmt::Display) -> JsError {
 /// "equationCounter": 0, "labels": {"name": "reference", ...},
 /// "packages": ["physics"], "physics": {"arrowdel": true}, ...}`, as
 /// MathJax 4's `tags`, `tagSide` and `packages` (those to load beyond the
-/// default ones), and a package's options in a block named after it.
+/// default ones), and a package's options in a block named after it (an
+/// object in it, as setoptions' `"allowOptions": {"ams": {"multlineWidth":
+/// true}}`, is given as dotted keys, `allowOptions.ams.multlineWidth`).
 fn numbering(
     json: Option<String>,
     options: &mut formula_core::RenderOptions,
@@ -66,12 +68,28 @@ fn numbering(
                 continue;
             };
             let values = options.package_options.entry(name.clone()).or_default();
+            // A nested object (setoptions' `allowOptions`) as dotted keys.
+            fn add(
+                values: &mut std::collections::BTreeMap<String, String>,
+                key: String,
+                v: &Value,
+            ) {
+                match v {
+                    Value::String(s) => {
+                        values.insert(key, s.clone());
+                    }
+                    Value::Object(object) => {
+                        for (k, v) in object {
+                            add(values, format!("{key}.{k}"), v);
+                        }
+                    }
+                    other => {
+                        values.insert(key, other.to_string());
+                    }
+                }
+            }
             for (key, v) in block {
-                let text = match v {
-                    Value::String(s) => s.clone(),
-                    other => other.to_string(),
-                };
-                values.insert(key.clone(), text);
+                add(values, key.clone(), v);
             }
         }
     }
@@ -228,6 +246,19 @@ pub fn render_svg(
 #[cfg(test)]
 mod tests {
     use formula_core::{Color, Item, RenderOptions, bundled_font, render_latex};
+
+    #[test]
+    fn nested_package_options_are_dotted_keys() {
+        let mut options = RenderOptions::default();
+        let json = r#"{"packages": ["setoptions", "units"], "setoptions": {"allowPackageDefault": false,
+            "allowOptions": {"units": true, "ams": {"multlineWidth": true}}}}"#;
+        assert!(super::numbering(Some(json.into()), &mut options).is_ok());
+        let block = &options.package_options["setoptions"];
+        assert_eq!(block["allowPackageDefault"], "false");
+        assert_eq!(block["allowOptions.units"], "true");
+        assert_eq!(block["allowOptions.ams.multlineWidth"], "true");
+        assert!(render_latex(r"\setOptions[units]{loose}", bundled_font(), &options).is_ok());
+    }
 
     #[test]
     fn colors_in_json() {

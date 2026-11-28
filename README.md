@@ -183,7 +183,12 @@ Early. Working end to end:
   (`\unit`, also as MathJax's `\units`, `\unitfrac`, and `\nicefrac` as
   nicefrac.sty sets it); `fontsizev3`; and `tagformat` (loaded by the
   host: equation numbers, tags and `\eqref` from templates in its options,
-  `number = "A{n}"`, `tag = "[{tag}]"`, `ref = "**{tag}**"`).
+  `number = "A{n}"`, `tag = "[{tag}]"`, `ref = "**{tag}**"`); and
+  `setoptions` (`\setOptions[package]{key=value}` and
+  `\require[options]{package}`, lasting for the formulas after it, with
+  MathJax's policy, `allowPackageDefault`, `allowOptionsDefault` and
+  `allowOptions.<package>[.<option>]`, in its options; the jax's bounds
+  may not be raised, and an option the layout does not read is an error).
 - mathtools' commands, as mathtools.dtx defines them: its extensible
   arrows (`\xleftrightarrow`, `\xLeftarrow`, `\xhookrightarrow`, the
   harpoons and harpoon pairs, `\xlongrightarrow`, ...), `\mathllap`,

@@ -23,7 +23,8 @@ pub struct RenderOptions {
     pub overflow: Overflow,
     /// Which displays get automatic equation numbers.
     pub tags: TagMode,
-    /// Which margin equation numbers and tags go in.
+    /// Which margin equation numbers and tags go in (MathJax's `tagSide`,
+    /// which setoptions' `\setOptions{tagSide=left}` changes from there on).
     pub tag_side: TagSide,
     /// The number of equations before this formula, like LaTeX's equation
     /// counter: the first automatic number is one more.
@@ -41,8 +42,12 @@ pub struct RenderOptions {
     /// and `italicdiff`, mathtools's (those `\mathtoolsset` sets), units's
     /// `loose` and `ugly`, bbm's `bold`, dsfont's `sans`, bboldx's `bfbb`
     /// and `light`, tagformat's templates (`number = "A{n}"`, `tag =
-    /// "[{tag}]"`, `ref = "**{tag}**"`; MathJax's functions). They are the
-    /// values a document starts with.
+    /// "[{tag}]"`, `ref = "**{tag}**"`; MathJax's functions), setoptions'
+    /// policy (`allowPackageDefault`, `allowOptionsDefault`, and
+    /// `allowOptions` with dotted keys: `allowOptions.ams = "false"`,
+    /// `allowOptions.units.loose = "true"`). They are the values a
+    /// document starts with (setoptions' `\setOptions` changes them for
+    /// the formulas after it).
     pub package_options: BTreeMap<String, BTreeMap<String, String>>,
 }
 
@@ -74,7 +79,16 @@ fn parse_formula(latex: &str, options: &RenderOptions, tex: &tex::TeX) -> Result
     let tagging = equations::Tagging {
         form: tex::mathtools::methods::current_tag_form(parse_options),
         number: tex::tagformat::configuration::number_format(parse_options),
-        side: options.tag_side,
+        // The jax's `tagSide`: the host's, unless `\setOptions` changed it.
+        side: match parse_options
+            .options()
+            .get("tagSide")
+            .and_then(tex::options::OptValue::as_str)
+        {
+            Some("left") => TagSide::Left,
+            Some("right") => TagSide::Right,
+            _ => options.tag_side,
+        },
     };
     Ok(Parsed { ast, tagging })
 }

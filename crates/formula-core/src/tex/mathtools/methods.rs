@@ -1610,6 +1610,11 @@ enum MtValue {
     Text,
 }
 
+/// Whether `key` is one of the mathtools options `\mathtoolsset` sets.
+pub(crate) fn is_mt_option(key: &str) -> bool {
+    MT_OPTIONS.iter().any(|(k, _)| *k == key)
+}
+
 /// Whether `value` is one mathtools option `key` may have: MathJax's error
 /// if not, as its `keyvalOptions` gives.
 pub(crate) fn mt_option_check(key: &str, value: &str) -> Result<(), String> {

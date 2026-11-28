@@ -4560,3 +4560,184 @@ fn tagformat_formats_numbers_tags_and_references() {
     let dl = render_latex(r"x\tag{1}", font, &unloaded).unwrap();
     assert_eq!(dl.tags[0].text, "(1)");
 }
+
+/// The message of the parse error `latex` gives.
+fn parse_error_of(latex: &str, options: &RenderOptions) -> String {
+    match render_latex(latex, bundled_font(), options) {
+        Err(formula_core::Error::Parse { message, .. }) => message,
+        other => panic!("{latex}: {other:?}"),
+    }
+}
+
+#[test]
+fn setoptions_sets_options_from_the_formula() {
+    let font = bundled_font();
+    let options = RenderOptions {
+        style: Style::Display,
+        packages: vec!["setoptions".into(), "units".into()],
+        ..Default::default()
+    };
+    let render = |src: &str, options: &RenderOptions| render_latex(src, font, options).unwrap();
+    // `tagSide` moves the tag, as the host's `tag_side` does.
+    let left = RenderOptions {
+        tag_side: TagSide::Left,
+        ..options.clone()
+    };
+    let set = render(r"\setOptions{tagSide=left} a=b\tag{1}", &options);
+    let host = render(r"a=b\tag{1}", &left);
+    assert_eq!(set.tags[0].x, host.tags[0].x);
+    assert!(set.tags[0].x < render(r"a=b\tag{1}", &options).tags[0].x);
+    assert_eq!(
+        render(
+            r"\setOptions[tex]{tagSide=left}\setOptions{tagSide=right} a\tag{1}",
+            &left
+        )
+        .tags[0]
+            .x,
+        render(r"a\tag{1}", &options).tags[0].x
+    );
+    // A package's option, as its configuration sets it.
+    assert_eq!(
+        render(r"\setOptions[units]{loose=true} \units[1]{kg}", &options),
+        render(r"1~\mathrm{kg}", &options)
+    );
+    assert_eq!(
+        render(r"\setOptions[units]{loose} \units[1]{kg}", &options),
+        render(r"1~\mathrm{kg}", &options)
+    );
+    // `\require[options]{package}` loads it and sets them.
+    let require = RenderOptions {
+        packages: vec!["setoptions".into()],
+        ..options.clone()
+    };
+    assert_eq!(
+        render(r"\require[ugly=true]{units} \nicefrac{a}{b}", &require),
+        render(r"\frac{a}{b}", &options)
+    );
+    assert!(render_latex(r"\Require{cancel}\cancel{x}", font, &require).is_ok());
+    // In a document they last for the formulas after; in `render_latex`,
+    // for the one formula.
+    let results = render_document(
+        &[
+            (
+                r"\setOptions{tagSide=left}\setOptions[units]{loose}",
+                Style::Text,
+            ),
+            (r"a=b\tag{1}", Style::Display),
+            (r"\units[1]{kg}", Style::Text),
+        ],
+        font,
+        &options,
+    );
+    assert_eq!(results[1].as_ref().unwrap().tags[0].x, host.tags[0].x);
+    assert_eq!(
+        results[2].as_ref().unwrap(),
+        &render(
+            r"1~\mathrm{kg}",
+            &RenderOptions {
+                style: Style::Text,
+                ..options.clone()
+            }
+        )
+    );
+    assert_eq!(
+        render(r"\units[1]{kg}", &options),
+        render(r"1\,\mathrm{kg}", &options)
+    );
+    // MathJax's errors.
+    for (src, message) in [
+        (r"\setOptions{x=y}", r#"Invalid TeX option "x""#),
+        (
+            r"\setOptions{tags=all}",
+            r#"Option "tags" is not allowed to be set"#,
+        ),
+        (r"\setOptions[abc]{x=y}", "Not a defined package: abc"),
+        (
+            r"\setOptions[setoptions]{setoptions=true}",
+            r#"Options can't be set for package "setoptions""#,
+        ),
+        (
+            r"\setOptions[ams]{x=y}",
+            r#"Invalid option "x" for package "ams""#,
+        ),
+        (
+            r"\require[x=1]{units}",
+            r#"Invalid option "x" for package "units""#,
+        ),
+        // Not MathJax's: the jax's bounds may not be raised (MathJax's
+        // list has `maxMaxros`), ...
+        (
+            r"\setOptions{maxMacros=100000}",
+            r#"Option "maxMacros" is not allowed to be set"#,
+        ),
+        (
+            r"\setOptions{maxTemplateSubtitutions=1}",
+            r#"Option "maxTemplateSubtitutions" is not allowed to be set"#,
+        ),
+        (
+            r"\setOptions{maxBuffer=1}",
+            r#"Option "maxBuffer" is not allowed to be set"#,
+        ),
+        (
+            r"\setOptions{packages=x}",
+            r#"Option "packages" is not allowed to be set"#,
+        ),
+        // ... an option formula-core does not read is an error, ...
+        (
+            r"\setOptions[ams]{multlineWidth=50%}",
+            r#"Option "multlineWidth" of package "ams" has no effect when set in a formula"#,
+        ),
+        (
+            r"\setOptions{tagIndent=1em}",
+            r#"Option "tagIndent" has no effect when set in a formula"#,
+        ),
+        (
+            r"\setOptions{tagSide=top}",
+            "Value for key 'tagSide' is not of the expected type",
+        ),
+        // ... and so is a regular expression.
+        (
+            r"\setOptions[ams]{operatornamePattern=/^[a-z0-9]+/i}",
+            r#"Option "operatornamePattern" can't be set to a regular expression"#,
+        ),
+    ] {
+        assert_eq!(parse_error_of(src, &options), message, "{src}");
+    }
+    // The host's policy, `allowOptions` with dotted keys.
+    let policy = |values: &[(&str, &str)]| RenderOptions {
+        package_options: package_options("setoptions", values),
+        ..options.clone()
+    };
+    let closed = policy(&[
+        ("allowPackageDefault", "false"),
+        ("allowOptions.units", "true"),
+    ]);
+    assert_eq!(
+        parse_error_of(r"\setOptions[physics]{arrowdel=true}", &closed),
+        r#"Options can't be set for package "physics""#
+    );
+    assert!(render_latex(r"\setOptions[units]{loose=true}", font, &closed).is_ok());
+    let one = policy(&[
+        ("allowOptionsDefault", "false"),
+        ("allowOptions.units.ugly", "true"),
+    ]);
+    assert!(render_latex(r"\setOptions[units]{ugly=true}", font, &one).is_ok());
+    assert_eq!(
+        parse_error_of(r"\setOptions[units]{loose=true}", &one),
+        r#"Option "loose" is not allowed to be set for package units"#
+    );
+    for bad in [
+        policy(&[("allowOptions", "true")]),
+        policy(&[("allowOptions.nope", "true")]),
+        policy(&[("allowOptions.units", "yes")]),
+        policy(&[
+            ("allowOptions.units", "true"),
+            ("allowOptions.units.ugly", "true"),
+        ]),
+    ] {
+        assert!(matches!(
+            render_latex("x", font, &bad),
+            Err(formula_core::Error::Options(_))
+        ));
+    }
+}

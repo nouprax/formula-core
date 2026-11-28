@@ -2208,6 +2208,24 @@ base,require	1	\\require{upgreek}	OK	Require.test.ts > Require > Dependency erro
 base,require	1	\\require{xyz}	ERR:Extension "xyz" failed to load	Require.test.ts > Require > Failed to load error	{}
 base,require	1	\\require{bbox} \\bbox[red]{x}	OK	Require.test.ts > Require Options > DefaultAllow with allow	{"require": {"defaultAllow": false, "allow": {"bbox": true}}}
 base,require	1	\\require{bbox} \\bbox[red]{x}	OK	Require.test.ts > Require Options > Prefixed options	{"require": {"defaultAllow": false, "allow": {"[tex]/bbox": true}}}
+base,ams,units,setoptions	1	\\setOptions{tagSide=left} a=b\\tag{1}	OK	SetOptions.test.ts > Setoptions > Set TeX option	{}
+base,ams,units,setoptions	1	\\setOptions{x=y}	ERR:Invalid TeX option "x"	SetOptions.test.ts > Setoptions > Set invalid option	{}
+base,ams,units,setoptions	1	\\setOptions{tags=all}	ERR:Option "tags" is not allowed to be set	SetOptions.test.ts > Setoptions > Set prohibited option	{}
+base,ams,units,setoptions	1	\\setOptions[abc]{x=y}	ERR:Not a defined package: abc	SetOptions.test.ts > Setoptions > Set invalid package	{}
+base,ams,units,setoptions	1	\\setOptions[setoptions]{setoptions=true}	ERR:Options can't be set for package "setoptions"	SetOptions.test.ts > Setoptions > Set prohibited package	{}
+base,ams,units,setoptions	1	\\setOptions[ams]{multlineWidth=50%} \\begin{multline} a \\end{multline}	OK	SetOptions.test.ts > Setoptions > Set package string option	{}
+base,ams,units,setoptions	1	\\setOptions[units]{loose=true} \\units[1]{kg}	OK	SetOptions.test.ts > Setoptions > Set package boolean option	{}
+base,ams,units,setoptions	1	\\setOptions[ams]{operatornamePattern=/^[a-z0-9]+/} \\operatorname{ab1}	OK	SetOptions.test.ts > Setoptions > Set pacjage regexp option	{}
+base,ams,units,setoptions	1	\\setOptions[ams]{operatornamePattern=/^[a-z0-9]+/i} \\operatorname{ab1}	OK	SetOptions.test.ts > Setoptions > Set regexp option with flags	{}
+base,ams,units,setoptions	1	\\setOptions[ams]{x=y}	ERR:Invalid option "x" for package "ams"	SetOptions.test.ts > Setoptions > Set invalid package option	{}
+base,ams,setoptions	1	\\setOptions[ams]{multlineWidth=50%}	ERR:Options can't be set for package "ams"	SetOptions.test.ts > Setoptions options > allowPackageDefault false	{"setoptions": {"allowPackageDefault": false}}
+base,ams,setoptions	1	\\setOptions[ams]{multlineWidth=50%} \\begin{multline} a \\end{multline}	OK	SetOptions.test.ts > Setoptions options > allowPackageDefault false ams true	{"setoptions": {"allowPackageDefault": false, "allowOptions": {"ams": true}}}
+base,ams,setoptions	1	\\setOptions[ams]{multlineWidth=50%}	ERR:Option "multlineWidth" is not allowed to be set for package ams	SetOptions.test.ts > Setoptions options > allowOptionsDefault false	{"setoptions": {"allowOptionsDefault": false}}
+base,ams,setoptions	1	\\setOptions[ams]{multlineWidth=50%} \\begin{multline} a \\end{multline}	ERR:Option "multlineWidth" is not allowed to be set for package ams	SetOptions.test.ts > Setoptions options > allowOptionsDefault false ams true	{"setoptions": {"allowOptionsDefault": false, "allowOptions": {"ams": true}}}
+base,ams,setoptions	1	\\setOptions[ams]{multlineWidth=50%} \\begin{multline} a \\end{multline}	OK	SetOptions.test.ts > Setoptions options > allowOptionsDefault false ams multlineWidth true	{"setoptions": {"allowOptionsDefault": false, "allowOptions": {"ams": {"multlineWidth": true}}}}
+base,ams,setoptions	1	\\setOptions[ams]{multlineIndent=50%} \\begin{multline} a \\end{multline}	ERR:Option "multlineIndent" is not allowed to be set for package ams	SetOptions.test.ts > Setoptions options > allowOptionsDefault false ams multlineWidth true	{"setoptions": {"allowOptionsDefault": false, "allowOptions": {"ams": {"multlineWidth": true}}}}
+base,require,setoptions	1	\\require{bbox} \\bbox[red]{x}	OK	SetOptions.test.ts > Setoptions Require > Require	{}
+base,require,setoptions	1	\\require[ugly=true]{units} \\nicefrac{a}{b}	OK	SetOptions.test.ts > Setoptions Require > Require with option	{}
 ams,base	1	a	OK	Tag.test.ts > TagAll > Single Expression	{"tags": "all"}
 ams,base	1	\\begin{align}a\\end{align}	OK	Tag.test.ts > TagAll > Align	{"tags": "all"}
 ams,base	1	\\begin{multline}a\\\\ b\\\\ c\\end{multline}	OK	Tag.test.ts > TagAll > MultLine	{"tags": "all"}
