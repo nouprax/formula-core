@@ -130,6 +130,12 @@ the source that decides it.
 | Text in `\text` and friends without textmacros: `a~b`, `{a}` | Shown as typed | `~` a no-break space; braces group and are not shown | The TeXbook, chapter 5 and appendix B: braces group, `~` is a tie. |
 | `\operatorname{f}\limits_x` | `\limits` dropped | Limits above and below | amsmath.dtx: `\operatorname` is `\mathop{...}\nolimits`; a `\limits` after it wins. |
 | `\idotsint` | Three atoms, `\int\cdots\int` | One operator | amsmath.dtx: `\MultiIntegral` builds the integrals as one `\mathop`. |
+| `x\begin{spreadlines}{1em}...\end{spreadlines}`, `\large\begin{spreadlines}...`, `spreadlines` in `equation` | Error: "Erroneous nesting of equation structures" (its `SpreadLines` checks it is the formula's first thing, as for a display) | Accepted, a group | mathtools.dtx: `\newenvironment{spreadlines}[1]{\setlength{\jot}{#1}\ignorespaces}{\ignorespacesafterend}`, an ordinary environment. |
+| Alignments in `spreadlines` | Its tables right inside it get more row spacing | Every amsmath alignment in it, however deep, has `\jot` the dimension | mathtools.dtx: `spreadlines` sets `\jot`, which amsmath's alignments use. |
+| `\bra`, `\ket`, `\braket`, `\set`, `\Bra`, `\Ket`, `\Braket`, `\Set` | MathJax's own stack item and definitions (`\bra` is `{\langle {#1} \vert}`) | braket.sty's macros (`\bra` is `\mathinner{\langle#1|}`; `\Braket`'s bars are `\middle|` spaced by `\,`) | braket.sty. `\ketbra` and `\Ketbra`, which braket.sty lacks, are MathJax's. |
+| `\DeclarePairedDelimiter`'s commands | Unstarred: `open body close`; starred: `\mathopen{\left open body \right close}\mathclose{}` | mathtools.sty's: `\mathopen{open}body\mathclose{close}`; starred `\mathopen{}\mathclose\bgroup\left open body\right close\egroup` | mathtools.dtx (`\MT_delim_default_inner_wrappers`, `\MT_delim_star_wrapper`). |
+| `\vcentcolon` | Not defined (MathJax has `\vcentercolon`) | Defined, as `\vcentercolon` | mathtools.dtx: `\def\vcentcolon{\mathrel{\mathop\ordinarycolon}}`, which its colon relations use. |
+| `multlined`'s gap with no `multlined-gap` set | 1em | `\multlinegap`, 10pt | mathtools.dtx and amsmath.dtx: `\multlinegap` is 10pt. |
 
 ## Features from amsmath
 

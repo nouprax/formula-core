@@ -27,6 +27,7 @@ pub mod unit_util;
 
 pub mod ams;
 pub mod base;
+pub mod braket;
 pub mod mathtools;
 pub mod color;
 pub mod extpfeil;
@@ -135,7 +136,7 @@ mod oracle {
 
     fn new_parse(src: &str) -> Result<Node, TexError> {
         let packages = crate::options! { "packages" => OptValue::List(
-            ["base", "ams", "newcommand", "color", "cancel", "enclose", "bbox", "boldsymbol", "centernot", "upgreek", "gensymb", "extpfeil", "mathtools"]
+            ["base", "ams", "newcommand", "color", "cancel", "enclose", "bbox", "boldsymbol", "centernot", "upgreek", "gensymb", "extpfeil", "mathtools", "braket"]
                 .into_iter()
                 .map(OptValue::from)
                 .collect(),
