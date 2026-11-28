@@ -5,7 +5,7 @@
 //! `\style`'s colors and border are drawn, and the other attributes are
 //! dropped.
 
-use crate::ast::{ColumnAlign, Length, Node};
+use crate::ast::Node;
 use crate::display::Color;
 use crate::tex::enclose_util::{self, keyval};
 use crate::tex::tex_error::TexError;
@@ -113,65 +113,26 @@ fn css_colors(style: &str) -> (Option<Color>, Option<Color>) {
     (color, background)
 }
 
-/// `HtmlMethods.Style`: `\style{style}{math}`. Of the style, `color` colors
-/// the body as `\textcolor` does, `background` and `background-color` are
-/// drawn behind it as `\bbox[color]` draws them, and the border as
-/// `\bbox`'s style gives it; the rest is dropped. The body keeps its class,
-/// as MathJax's node does, and an operator (or a brace with its labels
-/// above or below) stays an operator, with its
-/// limits (as `\mathop` of the styled body), so that scripts, `\limits`
-/// and `\nolimits` work on it as on the operator.
+/// `HtmlMethods.Style`: `\style{style}{math}`, a style on the node itself,
+/// as MathJax's `style` attribute is ([`Node::Styled`]). Of the style,
+/// `color` draws the body in the color, `background` and
+/// `background-color` behind it as `\bbox[color]` draws them, and the
+/// border as `\bbox`'s style gives it; the rest is dropped. Otherwise the
+/// node is the body: its class, its scripts and limits.
 pub(crate) fn style(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let style = parser.get_arg(name)?.to_string();
-    let arg = get_argument_mml(parser, name)?;
-    let class = arg.class();
-    let limits = match &arg {
-        Node::Operator { limits, .. } => Some(*limits),
-        // `\overbrace` and friends: `\mathop{...}\limits`.
-        Node::Brace { limits: true, .. } => Some(crate::ast::Limits::Always),
-        _ => None,
-    };
+    let body = get_argument_mml(parser, name)?;
     let (color, background) = css_colors(&style);
     let border = enclose_util::css_border(&style, 0, false)?;
-    let span = parser.call_span();
-    let mut node = arg;
-    if background.is_some() || border.width.em != 0.0 {
-        node = Node::Frame {
-            body: Box::new(node),
-            padding: Length::default(),
-            rule: border.width,
-            width: None,
-            align: ColumnAlign::Center,
-            background,
-            rule_color: border.color,
-            rule_style: border.style,
-            span,
-        };
-    }
-    if let Some(color) = color {
-        node = Node::Colored {
-            on_node: true,
-            color,
-            body: Box::new(node),
-            span,
-        };
-    }
-    if let Some(limits) = limits {
-        node = Node::Operator {
-            op: crate::ast::Operator::Body(Box::new(node)),
-            limits,
-            span,
-        };
-    } else if let Some(class) = class
-        && node.class() != Some(class)
-    {
-        node = Node::Atom {
-            class,
-            body: Box::new(node),
-            span,
-        };
-    }
-    parser.push_node(node)?;
+    parser.push_node(Node::Styled {
+        body: Box::new(body),
+        color,
+        background,
+        rule: border.width,
+        rule_color: border.color,
+        rule_style: border.style,
+        span: parser.call_span(),
+    })?;
     DONE
 }
 

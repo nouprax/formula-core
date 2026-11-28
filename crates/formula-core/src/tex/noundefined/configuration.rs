@@ -29,7 +29,6 @@ fn no_undefined(parser: &mut TexParser<'_>, name: &str) -> PResult {
     };
     if let Some(color) = color.as_deref().and_then(color_of) {
         node = Node::Colored {
-            on_node: false,
             color,
             body: Box::new(node),
             span: Span::NONE,

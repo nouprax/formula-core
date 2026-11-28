@@ -4658,7 +4658,25 @@ fn style_keeps_an_operator_an_operator() {
         ),
         (r"\style{color:red}{f}_2", r"f_2"),
         (r"\style{color:red}{f}^2_i", r"f^2_i"),
+        (r"\style{color:red}{\hat{f}}_2", r"\hat{f}_2"),
+        (r"\style{color:red}{\hat{f}}^2", r"\hat{f}^2"),
     ] {
         assert_eq!(glyphs(styled), glyphs(plain), "{styled}");
+    }
+    // Only the styled node is in the color, not its scripts.
+    for src in [r"\style{color:red}{\hat{f}}_2", r"\style{color:red}{f}_2"] {
+        let colored: Vec<(char, bool)> = render_latex(src, font, &text)
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some((g.codepoint, g.color.is_some())),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            colored.iter().all(|&(c, red)| red == (c != '2')),
+            "{src}: {colored:?}"
+        );
     }
 }

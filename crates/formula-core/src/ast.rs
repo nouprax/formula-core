@@ -807,13 +807,25 @@ pub enum Node {
     /// atom: like TeX's color specials, it takes no part in spacing.
     ColorSwitch(Option<Color>, Span),
     /// `\textcolor`: `body` in `color`, an Ord atom as LaTeX's
-    /// `{\color{..}..}` group is; or, `on_node`, html's `\style` color,
-    /// which MathJax puts on the node itself: the body in `color`, of its
-    /// own class, its scripts placed as on it.
+    /// `{\color{..}..}` group is.
     Colored {
         color: Color,
         body: Box<Node>,
-        on_node: bool,
+        /// The source span the node comes from.
+        span: Span,
+    },
+    /// html's `\style`: `body` with a style on the node itself, where
+    /// MathJax puts its `style` attribute: drawn in `color`, on
+    /// `background`, in a border `rule` thick, and otherwise the body: of
+    /// its class, its scripts and limits placed as on it
+    /// ([`Node::unstyled`]).
+    Styled {
+        body: Box<Node>,
+        color: Option<Color>,
+        background: Option<Color>,
+        rule: Length,
+        rule_color: Option<Color>,
+        rule_style: LineStyle,
         /// The source span the node comes from.
         span: Span,
     },
@@ -945,6 +957,7 @@ impl Node {
             | Node::Cramped { span, .. }
             | Node::NiceFrac { span, .. }
             | Node::Frame { span, .. }
+            | Node::Styled { span, .. }
             | Node::ColorSwitch(.., span)
             | Node::Colored { span, .. }
             | Node::Rule { span, .. }
@@ -1005,6 +1018,7 @@ impl Node {
             | Node::Cramped { span, .. }
             | Node::NiceFrac { span, .. }
             | Node::Frame { span, .. }
+            | Node::Styled { span, .. }
             | Node::ColorSwitch(.., span)
             | Node::Colored { span, .. }
             | Node::Rule { span, .. }
@@ -1193,6 +1207,24 @@ pub struct SideSet {
 impl Node {
     /// The atom class used for spacing, or `None` for nodes that do not take
     /// part in inter-atom spacing (explicit spaces).
+    /// The node a style is on (html's `\style`, [`Node::Styled`]): what it
+    /// is as far as spacing, scripts and limits go.
+    pub fn unstyled(&self) -> &Node {
+        let mut node = self;
+        while let Node::Styled { body, .. } = node {
+            node = body;
+        }
+        node
+    }
+
+    /// [`Node::unstyled`], to change.
+    pub fn unstyled_mut(&mut self) -> &mut Node {
+        match self {
+            Node::Styled { body, .. } => body.unstyled_mut(),
+            node => node,
+        }
+    }
+
     pub fn class(&self) -> Option<AtomClass> {
         match self {
             Node::Symbol { class, .. } | Node::SizedDelimiter { class, .. } => Some(*class),
@@ -1229,8 +1261,8 @@ impl Node {
             | Node::Frame { .. }
             | Node::Cancel { .. }
             | Node::Rule { .. }
-            | Node::Colored { on_node: false, .. } => Some(AtomClass::Ord),
-            Node::Colored { body, .. } => body.class(),
+            | Node::Colored { .. } => Some(AtomClass::Ord),
+            Node::Styled { body, .. } => body.class(),
             Node::Stack { class, .. }
             | Node::Atom { class, .. }
             | Node::CenterOver { class, .. } => Some(*class),
@@ -1323,6 +1355,7 @@ impl Node {
             | Node::Cramped { body, .. }
             | Node::Frame { body, .. }
             | Node::Colored { body, .. }
+            | Node::Styled { body, .. }
             | Node::Bracket { body, .. } => f(body),
             Node::Stack {
                 base, over, under, ..

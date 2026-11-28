@@ -813,6 +813,48 @@ impl<'a> Ctx<'a> {
     }
 
     /// `body` in `color`.
+    /// html's `\style` ([`Node::Styled`]): the body's box, decorated.
+    fn styled(&self, node: &Node, style: Ms) -> LBox {
+        let Node::Styled { body, .. } = node else {
+            unreachable!("a styled node")
+        };
+        let b = self.node(body, style);
+        self.decorated(b, node, style)
+    }
+
+    /// `b`, the box of a [`Node::Styled`]'s body (or of the node it is
+    /// on, laid out for its scripts), in the style's border, background and
+    /// color; the border, as CSS's, in the color unless it has its own.
+    fn decorated(&self, b: LBox, node: &Node, style: Ms) -> LBox {
+        let Node::Styled {
+            color,
+            background,
+            rule,
+            rule_color,
+            rule_style,
+            ..
+        } = node
+        else {
+            return b;
+        };
+        let mut b = if background.is_some() || rule.em != 0.0 {
+            self.frame_box(
+                b,
+                (Length::default(), *rule),
+                None,
+                ColumnAlign::Center,
+                (*background, *rule_color, *rule_style),
+                style,
+            )
+        } else {
+            b
+        };
+        if let Some(color) = color {
+            b.paint(*color);
+        }
+        b
+    }
+
     fn colored(&self, color: Color, body: &Node, style: Ms) -> LBox {
         let inner = Ms {
             color: Some(color),
@@ -1126,12 +1168,7 @@ impl<'a> Ctx<'a> {
 
     /// Whether scripts on `base` are limits, above and below it.
     fn takes_limits(base: &Node, style: Ms) -> bool {
-        match base {
-            Node::Colored {
-                body,
-                on_node: true,
-                ..
-            } => Self::takes_limits(body, style),
+        match base.unstyled() {
             // Labels on \overbrace / \underbrace go above / below.
             Node::Brace { limits, .. } => *limits,
             // As TeX's \displaylimits.
@@ -1149,19 +1186,10 @@ impl<'a> Ctx<'a> {
     fn script_base(&self, base: &Node, style: Ms) -> LBox {
         match base {
             Node::Symbol { ch, .. } => self.glyph(*ch, style),
-            // html's `\style` color, on the node itself: the node's box,
-            // in the color.
-            Node::Colored {
-                color,
-                body,
-                on_node: true,
-                ..
-            } => {
-                let inner = Ms {
-                    color: Some(*color),
-                    ..style
-                };
-                self.script_base(body, inner).painted(inner)
+            // The box of the node the style is on, decorated.
+            Node::Styled { body, .. } => {
+                let b = self.script_base(body, style);
+                self.decorated(b, base, style)
             }
             other => self.node(other, style),
         }
@@ -1198,15 +1226,25 @@ impl<'a> Ctx<'a> {
         base_box: Option<LBox>,
         style: Ms,
     ) -> LBox {
+        // What the scripts are on: the node a style (html's `\style`) is on.
+        let core = base.unstyled();
         if let Node::Accent {
             accent,
             body,
             stretchy,
             ..
-        } = base
+        } = core
         {
-            if let Node::Symbol { ch, .. } = body.as_ref() {
-                return self.accented_char_scripts(*accent, *ch, *stretchy, sup, sub, style);
+            // A styled one keeps its color; a border or background makes
+            // it a box, below.
+            if let (Node::Symbol { ch, .. }, Some(color)) = (body.as_ref(), style_color(base)) {
+                return self.accented_char_scripts(
+                    (*accent, *ch, *stretchy),
+                    sup,
+                    sub,
+                    color,
+                    style,
+                );
             }
         }
         // TeX rule 18a: scripts on a box (not a single character) are placed
@@ -1215,10 +1253,6 @@ impl<'a> Ctx<'a> {
         // SubscriptBaselineDropMin (0.2 em in Latin Modern and New Computer
         // Modern Math, versus TeX's
         // 0.05 em) `\log_2` would get a far too low subscript.
-        // What the scripts see of an operator made of a styled operator
-        // (html's `\style`, `\mathop` of a single operator): the operator,
-        // as TeX's rule 13 sees a `\mathop` of one character.
-        let core = op_core(base);
         let char_base = matches!(
             core,
             Node::Symbol { .. }
@@ -1729,21 +1763,29 @@ impl<'a> Ctx<'a> {
     /// moves the scripts.
     fn accented_char_scripts(
         &self,
-        accent: char,
-        ch: char,
-        stretchy: bool,
+        (accent, ch, stretchy): (char, char, bool),
         sup: Option<&Node>,
         sub: Option<&Node>,
+        color: Option<Color>,
         style: Ms,
     ) -> LBox {
         let s = self.scale(style);
-        let glyph = self.glyph(ch, style);
+        let mut glyph = self.glyph(ch, style);
+        if let Some(color) = color {
+            glyph.paint(color);
+        }
         let (width, ascent) = (glyph.width, glyph.ascent);
         let attach = self
             .metrics(ch, style)
             .map_or(width / 2.0, |m| m.accent_attachment() * s);
         let mut out = self.attach_scripts(glyph, true, false, sup, sub, style);
+        let accent_from = out.items.len();
         self.put_accent(&mut out, accent, stretchy, width, ascent, attach, style);
+        if let Some(color) = color {
+            out.items[accent_from..]
+                .iter_mut()
+                .for_each(|i| i.paint(color));
+        }
         out
     }
 
@@ -1983,8 +2025,28 @@ impl<'a> Ctx<'a> {
         (background, rule_color, rule_style): (Option<Color>, Option<Color>, LineStyle),
         style: Ms,
     ) -> LBox {
-        let (p, r) = (self.length(padding, style), self.length(rule, style));
         let inner = self.node(body, style);
+        self.frame_box(
+            inner,
+            (padding, rule),
+            width,
+            align,
+            (background, rule_color, rule_style),
+            style,
+        )
+    }
+
+    /// [`Ctx::frame`] of a body already laid out.
+    fn frame_box(
+        &self,
+        inner: LBox,
+        (padding, rule): (Length, Length),
+        width: Option<Length>,
+        align: ColumnAlign,
+        (background, rule_color, rule_style): (Option<Color>, Option<Color>, LineStyle),
+        style: Ms,
+    ) -> LBox {
+        let (p, r) = (self.length(padding, style), self.length(rule, style));
         let w = width.map_or(inner.width, |w| self.length(w, style));
         let total = w + 2.0 * (p + r);
         let (ascent, descent) = (inner.ascent + p + r, inner.descent + p + r);
@@ -3664,6 +3726,7 @@ fn layout_of<'a>(node: &Node) -> Layout<'a> {
             Node::PreScripts(parts, _) => c.prescripts(parts, None, style),
             Node::AdjustLimits(parts, _) => c.adjust_limits(parts, style),
             Node::Colored { color, body, .. } => c.colored(*color, body, style),
+            Node::Styled { .. } => c.styled(node, style),
             Node::Rule { .. } => c.rule_node(node, style),
             Node::SideSet(set, _) => c.sideset(set, style),
             Node::Stack {
@@ -3864,34 +3927,21 @@ fn chosen(choices: &[Node; 4], style: Ms) -> &Node {
     }]
 }
 
-/// The operator inside an operator made of one (`Operator::Body` of a
-/// styled or grouped operator: html's `\style`, `\mathop{\int}`), or
-/// `node` itself.
-fn op_core(node: &Node) -> &Node {
-    fn inner(node: &Node) -> Option<&Node> {
-        match node {
-            Node::Operator {
-                op: Operator::Body(body),
-                ..
-            } => inner(body),
-            Node::Operator { .. } => Some(node),
-            Node::Colored { body, .. } | Node::Frame { body, .. } => inner(body),
-            Node::Row(items, _) if items.len() == 1 => inner(&items[0]),
-            _ => None,
-        }
-    }
+/// The color html's `\style` puts on `node`: `Some(None)` for a node with
+/// no style, `Some(color)` for a style of color only (the innermost
+/// color, painted first), `None` for one with a border or background,
+/// which makes the node a box.
+fn style_color(node: &Node) -> Option<Option<Color>> {
     match node {
-        Node::Operator {
-            op: Operator::Body(body),
-            ..
-        } => inner(body).unwrap_or(node),
-        // html's `\style` color, on the node itself.
-        Node::Colored {
+        Node::Styled {
             body,
-            on_node: true,
+            color,
+            background: None,
+            rule,
             ..
-        } => op_core(body),
-        _ => node,
+        } if rule.em == 0.0 => style_color(body).map(|inner| inner.or(*color)),
+        Node::Styled { .. } => None,
+        _ => Some(None),
     }
 }
 

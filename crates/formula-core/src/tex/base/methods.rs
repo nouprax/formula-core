@@ -308,6 +308,8 @@ pub(crate) fn named_op(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> 
 /// The operator `node` is or has as its base, to change its limits.
 fn operator_mut(node: &mut Node) -> Option<&mut Limits> {
     match node {
+        // html's `\style`, on the operator itself.
+        Node::Styled { body, .. } => operator_mut(body),
         Node::Operator { limits, .. } => Some(limits),
         Node::Scripts { base, .. } => operator_mut(base),
         // After mathtools' `\adjustlimits`, its second operator's.

@@ -27,7 +27,6 @@ fn color(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
         None => parser.stack.env().borrow_mut().remove("color"),
     };
     parser.push_node(Node::Colored {
-        on_node: false,
         color,
         body: Box::new(math?.into_node()),
         span: Span::NONE,

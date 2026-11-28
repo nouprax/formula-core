@@ -249,7 +249,6 @@ impl EncloseOptions {
         };
         let node = match self.color {
             Some(color) => Node::Colored {
-                on_node: false,
                 color,
                 body: Box::new(node),
                 span: Span::NONE,

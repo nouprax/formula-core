@@ -602,13 +602,8 @@ mod span_checks {
         assert_eq!(spans(&mut node, &y), [(24, 25)]);
         let src = r"a\style{color:red;background:blue;border:1px solid}{+}";
         let mut node = parse(src);
-        let made = |n: &Node| {
-            matches!(
-                n,
-                Node::Atom { .. } | Node::Colored { .. } | Node::Frame { .. }
-            )
-        };
-        assert_eq!(spans(&mut node, &made), [(1, 54), (1, 54), (1, 54)]);
+        let made = |n: &Node| matches!(n, Node::Styled { .. });
+        assert_eq!(spans(&mut node, &made), [(1, 54)]);
         assert!(
             matches!(&node, Node::Row(r, _) if r[1].class() == Some(crate::ast::AtomClass::Bin))
         );
