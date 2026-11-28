@@ -1,9 +1,12 @@
 //! MathJax's `units/UnitsConfiguration.ts`.
 
+use crate::ast::{Node, Span};
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
+use crate::tex::node_factory::{self, Mml};
 use crate::tex::options::{OptValue, OptionList};
 use crate::tex::parse_util::{self, Slots};
+use crate::tex::tex_error::TexError;
 use crate::tex::tex_parser::TexParser;
 use crate::tex::types::{Arg, DONE, HandlerType, PResult};
 
@@ -30,11 +33,7 @@ fn expand(parser: &mut TexParser<'_>, text: &str, slots: &Slots) -> PResult {
 
 /// The value before a unit (`[value]`), if one is given: the value and
 /// the space after it, `~` with the `loose` option and `\,` without.
-fn value(
-    parser: &mut TexParser<'_>,
-    name: &str,
-    slots: &mut Slots,
-) -> Result<String, crate::tex::tex_error::TexError> {
+fn value(parser: &mut TexParser<'_>, name: &str, slots: &mut Slots) -> Result<String, TexError> {
     let val = parser.get_brackets(name, false)?;
     Ok(match val.filter(|v| !v.is_empty()) {
         Some(v) => {
@@ -69,16 +68,11 @@ pub(crate) fn unit_frac(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PR
 }
 
 /// `UnitsMethods.NiceFrac`: `\nicefrac[font]{num}{den}`, as nicefrac.sty
-/// sets it in math (`\@UnitsNiceFrac`): the numerator one style smaller
-/// (script in display and text, scriptscript in script and
-/// scriptscript), raised so that its top is a full-size `M`'s; then a
-/// slash, `\mkern-2mu` and `\mkern-1mu` from them; then the denominator
-/// in the numerator's style, on the baseline. The raise is the difference
-/// of Computer Modern's `M` heights (cmr10's, cmr7's and cmr5's
-/// 6.83pt, 4.78pt and 3.42pt): 2.05pt in display and text, 1.37pt in
-/// script and scriptscript, where nicefrac.sty raises as in script. The
-/// font is nicefrac.sty's default, none (MathJax's is `\mathrm`). With
-/// the `ugly` option, `\frac{font{num}}{font{den}}` (`\@UnitsUglyFrac`).
+/// sets it in math (`\@UnitsNiceFrac`): [`Node::NiceFrac`] of `font{num}`
+/// and `font{den}`, each parsed once (as MathJax parses them, in parsers
+/// of their own), which layout sets in the style it is in. The font is
+/// nicefrac.sty's default, none (MathJax's is `\mathrm`). With the `ugly`
+/// option, `\frac{font{num}}{font{den}}` (`\@UnitsUglyFrac`).
 pub(crate) fn nice_frac(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let mut slots = Slots::default();
     let font = parser
@@ -94,19 +88,23 @@ pub(crate) fn nice_frac(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PR
             &slots,
         );
     }
-    let part = |raise: &str, style: &str| {
-        format!(
-            "{{\\raise{raise}{{\\{style}{font}{{{num}}}}}\\mkern-2mu/\\mkern-1mu{{\\{style}{font}{{{den}}}}}}}"
-        )
+    let at = parser.call_span();
+    let part = |arg: &str| -> Result<Node, TexError> {
+        let text = slots.fill(&format!("{font}{{{arg}}}"), at);
+        let env = parser.stack.env().borrow().clone();
+        let mml = TexParser::new(text, &env, parser.configuration)?.mml();
+        Ok(node_factory::ord_atom(
+            mml.map_or(Vec::new(), Mml::into_nodes),
+        ))
     };
-    let text = format!(
-        "\\mathchoice{}{}{}{}",
-        part(".205em", "scriptstyle"),
-        part(".205em", "scriptstyle"),
-        part(".137em", "scriptscriptstyle"),
-        part(".137em", "scriptscriptstyle"),
-    );
-    expand(parser, &text, &slots)
+    let num = part(&num)?;
+    let den = part(&den)?;
+    parser.push_node(Node::NiceFrac {
+        num: Box::new(num),
+        den: Box::new(den),
+        span: Span::NONE,
+    })?;
+    DONE
 }
 
 fn options() -> OptionList {

@@ -3990,6 +3990,14 @@ fn font_and_unit_packages() {
     let script = positions(&render(r"x^{\nicefrac12}", &units));
     assert!((script[1].1 - script[2].1 + 0.137).abs() < 1e-3 && script[1].2 == 0.5);
     assert_eq!(glyphs(&render(r"\nicefrac{a}{b}", &units)), "𝑎/𝑏");
+    // Each part is parsed once, whatever the style it is set in: nested
+    // fractions are not parsed four times per level (which 6 levels would
+    // take past the macro limit).
+    let mut nested = "1".to_string();
+    for _ in 0..40 {
+        nested = format!(r"\nicefrac{{{nested}}}{{2}}");
+    }
+    assert_eq!(glyphs(&render(&nested, &units)).matches('/').count(), 40);
     // fontsizev3: LaTeX's commands keep LaTeX's sizes; its \Tiny is 0.6.
     let v3 = with(&["fontsizev3"]);
     assert_eq!(
