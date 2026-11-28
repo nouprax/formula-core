@@ -9,6 +9,13 @@ use super::parse_options::{MAX_DEPTH, ParseOptions};
 use super::stack_item::{Env, EnvList, Pushed, StackItem, new_env};
 use super::tex_error::TexError;
 
+/// A [`Stack`] set aside ([`Stack::suspend`]).
+pub(crate) struct Suspended {
+    global: Env,
+    env: Env,
+    stack: Vec<Box<dyn StackItem>>,
+}
+
 /// `Stack`.
 pub(crate) struct Stack<'a> {
     options: &'a ParseOptions,
@@ -41,6 +48,31 @@ impl<'a> Stack<'a> {
         }
     }
 
+    /// The stack `saved` set aside with [`Stack::suspend`], to push onto
+    /// again: a stack an item keeps (bussproofs' `innerStack`), its items
+    /// counting towards the nesting bound while it is in use.
+    pub(crate) fn resume(options: &'a ParseOptions, saved: Suspended) -> Self {
+        options.levels.set(options.levels.get() + saved.stack.len());
+        Stack {
+            options,
+            global: saved.global,
+            stack: saved.stack,
+            env: saved.env,
+        }
+    }
+
+    /// Sets the stack aside, for an item to keep.
+    pub(crate) fn suspend(mut self) -> Suspended {
+        let stack = std::mem::take(&mut self.stack);
+        let levels = self.options.levels.get().saturating_sub(stack.len());
+        self.options.levels.set(levels);
+        Suspended {
+            global: Rc::clone(&self.global),
+            env: Rc::clone(&self.env),
+            stack,
+        }
+    }
+
     /// `env`: the environment in effect.
     pub(crate) fn env(&self) -> &Env {
         &self.env
@@ -62,6 +94,12 @@ impl<'a> Stack<'a> {
             Some(top) => top.check_item(item.as_mut(), self.options)?,
             None => super::stack_item::Check::SUCCESS,
         };
+        if check.keep {
+            if let Some(top) = self.stack.last_mut() {
+                top.keep(item, self.options)?;
+            }
+            return Ok(());
+        }
         if !check.success {
             return Ok(());
         }
