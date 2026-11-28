@@ -1196,8 +1196,12 @@ impl<'a> Ctx<'a> {
         // SubscriptBaselineDropMin (0.2 em in Latin Modern and New Computer
         // Modern Math, versus TeX's
         // 0.05 em) `\log_2` would get a far too low subscript.
+        // What the scripts see of an operator made of a styled operator
+        // (html's `\style`, `\mathop` of a single operator): the operator,
+        // as TeX's rule 13 sees a `\mathop` of one character.
+        let core = op_core(base);
         let char_base = matches!(
-            base,
+            core,
             Node::Symbol { .. }
                 | Node::Operator {
                     op: Operator::Name(_),
@@ -1207,7 +1211,7 @@ impl<'a> Ctx<'a> {
         // OpenType large operators (integrals) already include their slant in
         // the advance; the italic correction instead moves the subscript left.
         let large_op = matches!(
-            base,
+            core,
             Node::Operator {
                 op: Operator::Large(_),
                 ..
@@ -3839,6 +3843,31 @@ fn chosen(choices: &[Node; 4], style: Ms) -> &Node {
         Style::Script => 2,
         Style::ScriptScript => 3,
     }]
+}
+
+/// The operator inside an operator made of one (`Operator::Body` of a
+/// styled or grouped operator: html's `\style`, `\mathop{\int}`), or
+/// `node` itself.
+fn op_core(node: &Node) -> &Node {
+    fn inner(node: &Node) -> Option<&Node> {
+        match node {
+            Node::Operator {
+                op: Operator::Body(body),
+                ..
+            } => inner(body),
+            Node::Operator { .. } => Some(node),
+            Node::Colored { body, .. } | Node::Frame { body, .. } => inner(body),
+            Node::Row(items, _) if items.len() == 1 => inner(&items[0]),
+            _ => None,
+        }
+    }
+    match node {
+        Node::Operator {
+            op: Operator::Body(body),
+            ..
+        } => inner(body).unwrap_or(node),
+        _ => node,
+    }
 }
 
 /// Replaces each `\mathchoice` in a list by the items of the branch for the

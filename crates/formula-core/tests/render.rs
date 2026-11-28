@@ -4625,4 +4625,30 @@ fn style_keeps_an_operator_an_operator() {
         let ys = |v: &[(char, f32, f32)]| v.iter().map(|g| (g.0, g.2)).collect::<Vec<_>>();
         assert_eq!(ys(&s), ys(&p), "{styled}");
     }
+    // Scripts beside a styled operator go where they go beside the
+    // operator: an integral's subscript moved left by its italic
+    // correction, an operator name's scripts as a character's.
+    let text = RenderOptions {
+        style: Style::Text,
+        ..display.clone()
+    };
+    let glyphs = |src: &str| -> Vec<(char, f32, f32)> {
+        render_latex(src, font, &text)
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some((g.codepoint, g.x, g.y)),
+                _ => None,
+            })
+            .collect()
+    };
+    for (styled, plain) in [
+        (r"\style{}{\int}_0^1", r"\int_0^1"),
+        (r"\style{color:red}{\int}_0^1", r"\int_0^1"),
+        (r"\style{color:red}{\log}_2 x", r"\log_2 x"),
+        (r"\style{background:yellow}{\sum}_i^n", r"\sum_i^n"),
+    ] {
+        assert_eq!(glyphs(styled), glyphs(plain), "{styled}");
+    }
 }
