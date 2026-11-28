@@ -3717,7 +3717,7 @@ fn spacing_mu(left: AtomClass, right: AtomClass, style: Ms) -> f32 {
 mod tests {
     use super::*;
     use crate::font::StubFont;
-    use crate::parser::parse;
+    use crate::parse;
 
     fn lay(src: &str, style: Style) -> DisplayList {
         layout(&parse(src).unwrap(), &StubFont::default(), style)

@@ -5,7 +5,7 @@
 //! the step goes on on a new [`SEGMENT`] allocated on the heap (stacker,
 //! through psm: on every target, wasm32 included), so a deep formula does
 //! not overflow the caller's stack, whatever its size. The parser's
-//! [`MAX_DEPTH`](crate::parser) still bounds nesting: a formula too deep is
+//! [`MAX_DEPTH`](crate::tex::parse_options::MAX_DEPTH) still bounds nesting: a formula too deep is
 //! the same error everywhere, and the memory it takes stays bounded.
 
 /// The stack a step may need before the next one checks again: a few

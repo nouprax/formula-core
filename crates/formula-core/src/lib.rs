@@ -25,7 +25,6 @@ pub mod layout;
 pub mod linebreak;
 pub mod opentype;
 mod paragraph;
-pub mod parser;
 pub(crate) mod tex;
 mod shapes;
 mod stack;
@@ -152,6 +151,12 @@ fn tex_engine(options: &RenderOptions) -> Result<tex::TeX, Error> {
         user.insert(package.clone(), OptValue::Map(block));
     }
     tex::TeX::new(&user).map_err(Error::Options)
+}
+
+/// A formula parsed as a display with the default packages (for tests).
+#[cfg(test)]
+pub(crate) fn parse(latex: &str) -> Result<ast::Node, Error> {
+    tex_engine(&RenderOptions::default())?.compile(latex, true).map_err(tex_error)
 }
 
 /// A TeX parser's error as formula-core's.

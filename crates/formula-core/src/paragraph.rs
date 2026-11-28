@@ -12,7 +12,10 @@
 use crate::ast::{Node, Text, TextPiece};
 use crate::layout::{Ctx, LBox, Ms};
 use crate::linebreak::{SegmentBox, segment_boxes_with};
-use crate::parser::{FORCE_BREAK, NO_BREAK, NO_BREAK_SPACE};
+use crate::linebreak::{FORCE_BREAK, NO_BREAK};
+
+/// The character `~` becomes in text: a space no line breaks at.
+pub(crate) const NO_BREAK_SPACE: char = '\u{a0}';
 use crate::variants::Variant;
 
 /// LaTeX's \tolerance.

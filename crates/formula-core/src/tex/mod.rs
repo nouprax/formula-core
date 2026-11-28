@@ -148,22 +148,10 @@ impl TeX {
 }
 
 #[cfg(test)]
-mod oracle {
-    //! Compares the new parser's AST with the old parser's, on the inputs
-    //! of a file (one JSON string per line) named by `ORACLE_INPUTS`.
+mod tests {
+    //! The parser on MathJax's testsuite and on loading packages.
 
     use super::*;
-
-    fn new_parse(src: &str) -> Result<Node, TexError> {
-        let packages = crate::options! { "packages" => OptValue::List(
-            ["base", "ams", "newcommand", "require", "textmacros", "color", "colortbl", "cancel", "enclose", "bbox", "boldsymbol", "centernot", "upgreek", "gensymb", "extpfeil", "mathtools", "braket"]
-                .into_iter()
-                .map(OptValue::from)
-                .collect(),
-        ) };
-        let tex = TeX::new(&packages).expect("base loads");
-        tex.compile(src, true)
-    }
 
     /// The MathJax testsuite's records in `SUITE` (a TSV file: packages,
     /// display, TeX, `OK` or `ERR:message`, test name, `\\` and `\n`
@@ -324,20 +312,6 @@ mod oracle {
         );
     }
 
-    #[test]
-    fn simple_formulas_match_the_old_parser() {
-        for src in [
-            "a", "{a}", "{ab}", "ab", "x^2", "x^{2}", "x_1^2", r"\alpha", r"\Gamma", "12.5", "1{,}000",
-            r"\frac ab", r"\sqrt[3]{x}", r"{a \over b}", r"\left( a \middle| b \right.", r"\sum_i",
-            r"\mathbf{\Gamma a 1}", r"a\displaystyle b{c\scriptstyle d}e", r"\large a", r"\mathrel{x}",
-            r"\sin x", r"\lim_x", r"\sum\nolimits_i", r"\hat x", r"\,", r"\quad", "~", "|", r"\|",
-        ] {
-            let old = crate::parser::parse(src).map_err(|e| e.to_string());
-            let new = new_parse(src).map_err(|e| e.message);
-            assert_eq!(new, old, "{src}");
-        }
-    }
-
     /// A line of the inputs file: `\\` is a backslash, `\n` a line break.
     fn unescape(line: &str) -> String {
         let mut out = String::new();
@@ -353,94 +327,5 @@ mod oracle {
             }
         }
         out
-    }
-
-    #[test]
-    #[ignore]
-    fn inputs_match_the_old_parser() {
-        // Comparing and printing deep trees recurses deeply.
-        std::thread::Builder::new()
-            .stack_size(1 << 30)
-            .spawn(compare_inputs)
-            .unwrap()
-            .join()
-            .unwrap();
-    }
-
-    /// The display list of `ast`, displayed, with the default options.
-    fn laid_out(ast: &Node) -> Option<crate::display::DisplayList> {
-        let font = crate::bundled_font();
-        let options = crate::RenderOptions {
-            style: crate::Style::Display,
-            ..Default::default()
-        };
-        let tag_form = crate::parser::tag_form_in_effect(&crate::parser::Operators::default());
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::equations::display(ast, font, &options, tag_form).0)).ok()
-    }
-
-    /// `text` with its numbers rounded to 1e-4: layouts the same but for
-    /// the order of float operations compare equal.
-    fn rounded(text: &str) -> String {
-        let mut out = String::new();
-        let mut num = String::new();
-        let flush = |num: &mut String, out: &mut String| {
-            if !num.is_empty() {
-                match num.parse::<f64>() {
-                    Ok(v) if num.contains('.') => out.push_str(&format!("{:.4}", (v * 1e4).round() / 1e4 + 0.0)),
-                    _ => out.push_str(num),
-                }
-                num.clear();
-            }
-        };
-        for c in text.chars() {
-            if c.is_ascii_digit() || c == '.' || (c == '-' && num.is_empty()) {
-                num.push(c);
-            } else {
-                flush(&mut num, &mut out);
-                out.push(c);
-            }
-        }
-        flush(&mut num, &mut out);
-        out
-    }
-
-    fn compare_inputs() {
-        let Ok(path) = std::env::var("ORACLE_INPUTS") else { return };
-        let text = std::fs::read_to_string(path).unwrap();
-        let (mut same, mut same_render, mut both_err, mut differ) = (0, 0, 0, 0);
-        for line in text.lines() {
-            let src = unescape(line);
-            let new = std::panic::catch_unwind(|| new_parse(&src));
-            if std::env::var("ORACLE_NEW_ONLY").is_ok() {
-                println!("{src:?}\t{:?}", new.map(|r| r.map_err(|e| e.message)));
-                continue;
-            }
-            let old = crate::parser::parse(&src);
-            match (old, new) {
-                (Ok(o), Ok(Ok(n))) if o == n => same += 1,
-                (Ok(o), Ok(Ok(n))) if rounded(&format!("{:?}", laid_out(&o))) == rounded(&format!("{:?}", laid_out(&n))) => {
-                    same_render += 1;
-                }
-                (Err(_), Ok(Err(_))) => both_err += 1,
-                (o, n) => {
-                    differ += 1;
-                    let n = match n {
-                        Ok(r) => format!("{:?}", r.map_err(|e| e.message)),
-                        Err(_) => "PANIC".into(),
-                    };
-                    let max = std::env::var("ORACLE_CUT").ok().and_then(|c| c.parse().ok()).unwrap_or(200);
-                    let cut = |s: String| s.chars().take(max).collect::<String>();
-                    let o = format!("{:?}", o.map_err(|e| e.to_string()));
-                    println!("DIFF\t{}\t{}\t{}", cut(format!("{src:?}")), cut(o), cut(n));
-                    if std::env::var("ORACLE_LAYOUT").is_ok() {
-                        if let (Ok(o), Ok(n)) = (crate::parser::parse(&src), new_parse(&src)) {
-                            println!("LAYOUT-OLD\t{:?}", laid_out(&o));
-                            println!("LAYOUT-NEW\t{:?}", laid_out(&n));
-                        }
-                    }
-                }
-            }
-        }
-        println!("same {same} same-render {same_render} both-err {both_err} differ {differ}");
     }
 }

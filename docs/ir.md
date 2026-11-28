@@ -111,8 +111,8 @@ Line breaking follows The TeXbook; the feature set follows MathJax 4.
 - `Overflow` leaves the formula as is; the host may scroll it.
 
 A top-level `\\` (or `\break`) always breaks, aligning the relations of
-the lines as `aligned` would. `\allowbreak`, `\nobreak`, `\goodbreak`,
-`\badbreak` and `\penalty n` adjust or add break points. `\*` is plain
+the lines as `aligned` would. `\allowbreak`, `\nobreak`, `\goodbreak`
+and `\badbreak` adjust or add break points. `\*` is plain
 TeX's discretionary times: a break point (`\hyphenpenalty`, 50) that shows
 a thin space and `×` at the end of a line broken there, and nothing
 otherwise; TeX's `\doublehyphendemerits` and `\finalhyphendemerits`

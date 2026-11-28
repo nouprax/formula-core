@@ -19,7 +19,11 @@ use crate::ast::{AtomClass, ColumnAlign, EquationKind, LengthUnit, Node};
 use crate::display::DisplayList;
 use crate::font::MathFont;
 use crate::layout::{Ctx, Elem, LBox, Ms, Piece, finish};
-use crate::parser::{FORCE_BREAK, NO_BREAK};
+
+/// TeX's infinite penalty: never break here.
+pub const NO_BREAK: i32 = 10000;
+/// TeX's minus-infinite penalty: always break here.
+pub const FORCE_BREAK: i32 = -10000;
 
 /// TeX's `\relpenalty` and `\binoppenalty` (plain TeX values).
 pub const REL_PENALTY: i32 = 500;
@@ -937,7 +941,7 @@ mod tests {
     use super::*;
     use crate::display::Item;
     use crate::font::StubFont;
-    use crate::parser::parse;
+    use crate::parse;
 
     fn segs(src: &str) -> Vec<Segment> {
         segments(&parse(src).unwrap(), &StubFont::default(), Style::Text)
@@ -1004,10 +1008,6 @@ mod tests {
         assert_eq!(penalties(r"a + \nobreak b"), [10000]);
         assert_eq!(penalties(r"a \\ b"), [-10000, 10000]);
         assert_eq!(penalties(r"a \goodbreak b \badbreak c"), [-500, 500, 10000]);
-        assert_eq!(
-            penalties(r"a \penalty-250 b \penalty{99} c"),
-            [-250, 99, 10000]
-        );
         // A penalty before anything has nothing to break.
         assert_eq!(penalties(r"\allowbreak a"), [10000]);
     }

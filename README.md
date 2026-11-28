@@ -134,7 +134,7 @@ Early. Working end to end:
   operators with TeX's paragraph algorithm (chapter 19 layout), or scale to
   fit; in-line formulas are cut into segments at TeX's break points for the
   host's text engine; `\\`, `\allowbreak`, `\nobreak`, `\goodbreak`,
-  `\badbreak`, `\penalty`, plain TeX's discretionary `\*`, MathJax's
+  `\badbreak`, plain TeX's discretionary `\*`, MathJax's
   `indentalign` environment and `\hsize` for multi-line `\vbox` / `\vtop` /
   `\vcenter`. See [`docs/ir.md`](docs/ir.md#line-breaking).
 - Equation numbers with MathJax 4's commands, placed as TeX places

@@ -205,8 +205,10 @@ amsmath, such as TeX's `\penalty`, are not in formula-core.
 
 ## Fixes to the parser this replaces
 
-The parser formula-core had before followed TeX by hand. Where its AST
-differs from the new parser's, the new one is right, as follows.
+The parser formula-core had before followed TeX by hand (`src/parser.rs`,
+removed after commit `021f06a`, where the tests that compared the two
+parsers still run). Where its AST differs from the new parser's, the new
+one is right, as follows.
 
 | Input | Before | Now | Source |
 | --- | --- | --- | --- |

@@ -177,7 +177,7 @@ pub(crate) fn accent_command(name: &str) -> Option<(char, bool)> {
 mod tests {
     use super::*;
     use crate::font::MathFont;
-    use crate::parser::parse;
+    use crate::parse;
 
     #[test]
     fn tables_are_sorted_for_binary_search() {
