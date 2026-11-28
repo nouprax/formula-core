@@ -3778,3 +3778,35 @@ fn physics_derivatives_dirac_notation_and_matrices() {
     // One too large to set is the bound on expansions, before it is made.
     assert!(render_latex(r"\imat{100000}", font, &physics).is_err());
 }
+
+#[test]
+fn a_column_type_defined_in_a_tag_stays_in_it() {
+    // A tag is set in a group, as TeX sets it in a box: what it defines,
+    // column types too, is its own.
+    let font = bundled_font();
+    let options = RenderOptions {
+        style: Style::Display,
+        ..RenderOptions::default()
+    };
+    // The array's glyphs (the tags' texts differ).
+    let render = |latex: &str| render_latex(latex, font, &options).unwrap().items;
+    let array = r"\begin{array}{C}a\\bbb\end{array}";
+    assert_eq!(
+        render(&format!(
+            r"\newcolumntype{{C}}{{l}}\tag{{$\newcolumntype{{C}}{{r}}$}}{array}"
+        )),
+        render(&format!(r"\newcolumntype{{C}}{{l}}\tag{{$$}}{array}"))
+    );
+}
+
+#[test]
+fn a_comment_in_a_decorated_cell_is_skipped() {
+    // An `&` in a comment does not end the cell: the column's `<{+1}` comes
+    // after the whole cell.
+    let font = bundled_font();
+    let render = |latex: &str| render_latex(latex, font, &RenderOptions::default()).unwrap();
+    assert_eq!(
+        render("\\begin{array}{c<{+1}}a% &\nb\\end{array}"),
+        render(r"\begin{array}{c}ab+1\end{array}")
+    );
+}
