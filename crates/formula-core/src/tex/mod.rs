@@ -24,7 +24,9 @@ pub mod token_map;
 pub mod types;
 pub mod unit_util;
 
+pub mod ams;
 pub mod base;
+pub mod newcommand;
 
 use crate::ast::Node;
 
@@ -121,7 +123,7 @@ mod oracle {
     use super::*;
 
     fn new_parse(src: &str) -> Result<Node, TexError> {
-        let packages = crate::options! { "packages" => OptValue::List(vec!["base".into()]) };
+        let packages = crate::options! { "packages" => OptValue::List(vec!["base".into(), "ams".into()]) };
         let tex = TeX::new(&packages).expect("base loads");
         tex.compile(src, true)
     }
@@ -202,7 +204,8 @@ mod oracle {
                         Ok(r) => format!("{:?}", r.map_err(|e| e.message)),
                         Err(_) => "PANIC".into(),
                     };
-                    let cut = |s: String| s.chars().take(200).collect::<String>();
+                    let max = std::env::var("ORACLE_CUT").ok().and_then(|c| c.parse().ok()).unwrap_or(200);
+                    let cut = |s: String| s.chars().take(max).collect::<String>();
                     let o = format!("{:?}", o.map_err(|e| e.to_string()));
                     println!("DIFF\t{}\t{}\t{}", cut(format!("{src:?}")), cut(o), cut(n));
                 }

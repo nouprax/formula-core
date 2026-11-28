@@ -652,6 +652,8 @@ pub enum Layout {
     Preamble { colsep: f32, strut: (f32, f32), style: Style },
     /// A plain TeX alignment macro (`\matrix`, `\cases`, `\eqalign`, ...).
     Plain(&'static str),
+    /// An amsmath matrix, `cases`, or alignment in a formula.
+    Ams(AmsArray),
     /// A display environment's alignment (`eqnarray`, amsmath's
     /// `align`, ...): its kind of equations and its array.
     Equations {
@@ -663,11 +665,43 @@ pub enum Layout {
     Grid,
 }
 
-/// The array of a display environment.
+/// The array of a display environment, or of amsmath's alignments in a
+/// formula.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum EqnLayout {
     /// LaTeX's `eqnarray`.
     EqnArray,
+    /// amsmath's `align` and friends: column pairs `pair_gap` apart
+    /// (`\minalignsep`, or none for `alignat`), spread across the display
+    /// as `spacing` says; `pairs` for `alignat{n}`.
+    Align {
+        pair_gap: f32,
+        spacing: crate::ast::PairSpacing,
+        pairs: Option<usize>,
+    },
+    /// amsmath's `gather`.
+    Gather,
+    /// amsmath's `multline`.
+    Multline,
+}
+
+/// The matrices and arrays of amsmath, by environment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AmsArray {
+    /// `matrix` and the fenced ones: amsmath's `\matrix@check\matrix`, an
+    /// array of centered columns a `\quad` apart, no `\arraycolsep` at its
+    /// ends.
+    Matrix,
+    /// `smallmatrix`.
+    SmallMatrix,
+    /// `cases`: `\left\{` and two left-aligned columns, `\quad` apart, with
+    /// `\arraystretch` 1.2.
+    Cases,
+    /// `aligned`, `alignedat` (`pairs`), `split`: amsmath's alignments in a
+    /// formula.
+    Aligned { pair_gap: f32, pairs: Option<usize> },
+    /// `gathered`.
+    Gathered,
 }
 
 /// What `StartEntry` reads and changes of an array: the preamble's
@@ -701,20 +735,96 @@ pub struct ArrayItem {
 }
 
 impl ArrayItem {
-    /// `EndEntry`.
+    /// `EndEntry`. A paragraph column's cell (`p`, `m`, `b`) is its text
+    /// in a box of the column's width, standing on its first line,
+    /// centered, or on its last; array.sty's `w` cell is its math in a box
+    /// of the width, aligned as the column says.
     pub fn end_entry(&mut self) {
         let nodes = self.base.take_nodes();
-        self.row.push(Node::Row(nodes));
+        let n = self.row.len();
+        let cols = &self.entry.columns;
+        let width = cols
+            .cwidth
+            .get(n)
+            .filter(|w| !w.is_empty())
+            .and_then(|w| crate::tex::unit_util::length(w));
+        let fixed = cols.cfixed.get(n).copied().unwrap_or(false);
+        let cell = match (cols.ralign.get(n).cloned().flatten(), width) {
+            (Some(_), Some(width)) if fixed => {
+                let align = match cols.calign.get(n).map(String::as_str) {
+                    Some("left") => ColumnAlign::Left,
+                    Some("right") => ColumnAlign::Right,
+                    _ => ColumnAlign::Center,
+                };
+                Node::Row(vec![Node::Frame {
+                    body: Box::new(Node::Row(nodes)),
+                    padding: crate::ast::Length::default(),
+                    rule: crate::ast::Length::default(),
+                    width: Some(width),
+                    align,
+                    background: None,
+                    rule_color: None,
+                    rule_style: crate::ast::LineStyle::Solid,
+                }])
+            }
+            (Some((valign, _, _)), Some(width)) => {
+                let position = match valign.as_str() {
+                    "middle" => crate::ast::Position::Center,
+                    "bottom" => crate::ast::Position::Bottom,
+                    _ => crate::ast::Position::Top,
+                };
+                let text: Vec<crate::ast::Text> = nodes
+                    .into_iter()
+                    .filter_map(|node| match node {
+                        Node::Text { text, .. } => Some(*text),
+                        _ => None,
+                    })
+                    .collect();
+                let strut = match self.layout {
+                    Layout::Preamble { strut, .. } => strut,
+                    _ => crate::tex::arrays::ARRAY_STRUT,
+                };
+                Node::Row(vec![Node::ParBox {
+                    text: text.into_boxed_slice(),
+                    width,
+                    position,
+                    strut,
+                }])
+            }
+            _ => Node::Row(nodes),
+        };
+        self.row.push(cell);
         self.entry.n = self.row.len();
     }
 
     /// `EndRow`.
-    pub fn end_row(&mut self) {
+    pub fn end_row(&mut self) -> Result<(), TexError> {
         let row = std::mem::take(&mut self.row);
         let n = row.len();
+        let pairs = match self.layout {
+            Layout::Equations { array: EqnLayout::Align { pairs, .. }, .. } => pairs,
+            Layout::Ams(AmsArray::Aligned { pairs, .. }) => pairs,
+            _ => None,
+        };
+        if pairs.is_some_and(|p| n > 2 * p) {
+            // amsmath's error for `&`s beyond alignat's pairs.
+            return Err(TexError::new("ExtraAmp", "Extra & on this line", &[]));
+        }
+        if matches!(self.layout, Layout::Equations { array: EqnLayout::Multline, .. }) && n != 1 {
+            return Err(TexError::new(
+                "MultlineRowsOneCol",
+                "The rows within the %1 environment must have exactly one column",
+                &["multline"],
+            ));
+        }
         self.table.cells.push(row);
         self.table.backgrounds.push(vec![None; n]);
-        self.table.shoves.push(None);
+        let shove = match self.base.take_property("shove") {
+            Some(Prop::Str(s)) if s == "left" => Some(ColumnAlign::Left),
+            Some(Prop::Str(s)) if s == "right" => Some(ColumnAlign::Right),
+            _ => None,
+        };
+        self.table.shoves.push(shove);
         self.table.extra_gaps.push(0.0);
         self.table.absolute_gaps.push(false);
         if self.table.hlines.len() < self.table.cells.len() {
@@ -723,14 +833,22 @@ impl ArrayItem {
         self.entry.n = 0;
         self.entry.rows = self.table.cells.len();
         self.entry.at_end = false;
+        Ok(())
     }
 
     /// `EndTable`.
-    pub fn end_table(&mut self) {
+    pub fn end_table(&mut self) -> Result<(), TexError> {
         if self.base.size() > 0 || !self.row.is_empty() {
             self.end_entry();
-            self.end_row();
+            self.end_row()?;
         }
+        Ok(())
+    }
+
+    /// Whether the rows take one tag between them (`multline`) rather than
+    /// one each.
+    fn single_tag(&self) -> bool {
+        matches!(self.layout, Layout::Equations { array: EqnLayout::Multline, .. })
     }
 
     /// `addRowSpacing`: the space after the row just ended, from
@@ -771,22 +889,77 @@ impl ArrayItem {
                 position,
                 ..preamble_array(&self.entry.columns, colsep, crate::tex::arrays::grid(&mut rows))
             })),
+            Layout::Ams(ams) => {
+                use crate::tex::arrays::{JOT, aligned, gathered, grid};
+                let base = grid(&mut rows);
+                match ams {
+                    AmsArray::Matrix => Node::Array(Box::new(crate::ast::Array {
+                        column_gaps: vec![1.0],
+                        ..base
+                    })),
+                    AmsArray::SmallMatrix => crate::tex::arrays::small_matrix(base),
+                    AmsArray::Cases => Node::Array(Box::new(crate::ast::Array {
+                        columns: vec![ColumnAlign::Left; 2],
+                        column_gaps: vec![1.0],
+                        strut: (1.2 * crate::tex::arrays::ARRAY_STRUT.0, 1.2 * crate::tex::arrays::ARRAY_STRUT.1),
+                        ..base
+                    })),
+                    AmsArray::Aligned { pair_gap, .. } => Node::Array(Box::new(crate::ast::Array {
+                        position,
+                        ..aligned(base, pair_gap, JOT)
+                    })),
+                    AmsArray::Gathered => Node::Array(Box::new(crate::ast::Array {
+                        position,
+                        ..gathered(base, JOT)
+                    })),
+                }
+            }
             Layout::Equations { kind, numbered, array } => {
+                use crate::tex::arrays::{JOT, aligned, gathered, grid};
                 let n = rows.cells.len();
-                let body = match array {
-                    EqnLayout::EqnArray => crate::tex::arrays::eqnarray(crate::tex::arrays::grid(&mut rows), crate::tex::arrays::JOT),
-                };
+                let shoves = std::mem::take(&mut rows.shoves);
+                let mut spacing = crate::ast::PairSpacing::Natural;
                 let mut tags = std::mem::take(&mut self.row_tags);
-                tags.resize(n, crate::ast::TagSpec::default());
+                let (body, shoves) = match array {
+                    EqnLayout::EqnArray => (crate::tex::arrays::eqnarray(grid(&mut rows), JOT), Vec::new()),
+                    EqnLayout::Align { pair_gap, spacing: s, .. } => {
+                        spacing = s;
+                        (aligned(grid(&mut rows), pair_gap, JOT), Vec::new())
+                    }
+                    EqnLayout::Gather => (gathered(grid(&mut rows), JOT), Vec::new()),
+                    EqnLayout::Multline => {
+                        let mut base = grid(&mut rows);
+                        base.rows = std::mem::take(&mut base.rows)
+                            .into_iter()
+                            .map(|row| {
+                                let mut items = vec![Node::Row(Vec::new())];
+                                for cell in row {
+                                    match cell {
+                                        Node::Row(mut r) => items.append(&mut r),
+                                        other => items.push(other),
+                                    }
+                                }
+                                vec![Node::Row(items)]
+                            })
+                            .collect();
+                        (gathered(base, JOT), shoves)
+                    }
+                };
+                if array == EqnLayout::Multline {
+                    tags.truncate(1);
+                    tags.resize(1, crate::ast::TagSpec::default());
+                } else {
+                    tags.resize(n, crate::ast::TagSpec::default());
+                }
                 Node::Equations(Box::new(crate::ast::Equations {
                     kind,
                     numbered,
                     body: vec![Node::Array(Box::new(body))],
                     tag_forms: vec![crate::ast::TagForm::default(); tags.len()],
                     tags,
-                    spacing: crate::ast::PairSpacing::Natural,
+                    spacing,
                     tags_left: false,
-                    shoves: Vec::new(),
+                    shoves,
                 }))
             }
             Layout::Grid => Node::Array(Box::new(crate::tex::arrays::grid(&mut rows))),
@@ -878,8 +1051,8 @@ impl StackItem for ArrayItem {
             }
             if item.get_property("isCR").is_some_and(Prop::truthy) {
                 self.end_entry();
-                self.end_row();
-                if self.eqn {
+                self.end_row()?;
+                if self.eqn && !self.single_tag() {
                     let tag = options.tags().get_tag();
                     self.row_tags.push(tag);
                 }
@@ -888,9 +1061,9 @@ impl StackItem for ArrayItem {
                 return Ok(Check::FAIL);
             }
             let rows = self.table.cells.len();
-            self.end_table();
+            self.end_table()?;
             if self.eqn {
-                if self.table.cells.len() > rows {
+                if self.table.cells.len() > rows || self.single_tag() {
                     let tag = options.tags().get_tag();
                     self.row_tags.push(tag);
                 }
@@ -920,7 +1093,8 @@ pub fn start_entry(state: &mut EntryState, parser: &mut crate::tex::tex_parser::
     let cols = &state.columns;
     let mut start = cols.cstart.get(n).cloned().unwrap_or_default();
     let mut end = cols.cend.get(n).cloned().unwrap_or_default();
-    let ralign = cols.ralign.get(n).cloned().flatten();
+    let fixed = cols.cfixed.get(n).copied().unwrap_or(false);
+    let ralign = cols.ralign.get(n).cloned().flatten().filter(|_| !fixed);
     let cextra = |k: usize| cols.cextra.get(k).copied().unwrap_or(false);
     if start.is_empty() && end.is_empty() && ralign.is_none() && !cextra(n) && !cextra(n + 1) {
         return Ok(());
@@ -1089,12 +1263,17 @@ fn prefix_len(entry: &str) -> usize {
 }
 
 /// `EqnArrayItem`: an [`ArrayItem`] whose rows take tags.
-#[derive(Default)]
-pub struct EqnArrayItem(pub ArrayItem);
+pub struct EqnArrayItem(pub ArrayItem, pub &'static str);
+
+impl Default for EqnArrayItem {
+    fn default() -> Self {
+        EqnArrayItem(ArrayItem::default(), "eqnarray")
+    }
+}
 
 impl StackItem for EqnArrayItem {
     fn kind(&self) -> &'static str {
-        "eqnarray"
+        self.1
     }
     fn base(&self) -> &BaseItem {
         self.0.base()
@@ -1124,7 +1303,7 @@ impl StackItem for EqnArrayItem {
 
 /// The array item `item` is, if it is one (an `array` or an `eqnarray`).
 pub fn as_array_mut(item: &mut dyn StackItem) -> Option<&mut ArrayItem> {
-    if item.is_kind("eqnarray") {
+    if item.as_any().is::<EqnArrayItem>() {
         return item.downcast_mut::<EqnArrayItem>().map(|e| &mut e.0);
     }
     item.downcast_mut::<ArrayItem>()
@@ -1146,6 +1325,12 @@ impl StackItem for EquationItem {
     fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
         if item.is_kind("end") {
             let nodes = self.base.take_nodes();
+            if self.base.get_property("inline").is_some_and(Prop::truthy) {
+                // `\begin{math}`: in-line math, a group in text style.
+                options.tags().end();
+                let node = Node::Row(vec![Node::StyleSwitch(Style::Text), Node::Row(nodes)]);
+                return Ok(Check::replace(vec![Pushed::Node(node), Pushed::Item]));
+            }
             let numbered = self.base.get_property("numbered").is_some_and(Prop::truthy);
             let tag = options.tags().get_tag();
             options.tags().end();

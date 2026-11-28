@@ -869,6 +869,65 @@ pub fn entry(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     item.base_mut().set_property("isEntry", true);
     item.base_mut().set_property("name", name.to_string());
     parser.push(item)?;
+    let top = parser.stack.top(1).expect("a start item");
+    let env = top.get_property("casesEnv").and_then(crate::tex::stack_item::Prop::as_str).map(String::from);
+    let cases = top.get_property("isCases").is_some_and(crate::tex::stack_item::Prop::truthy);
+    if !cases && env.is_none() {
+        return DONE;
+    }
+    // The second column is text (unless it is all in a `\text{...}`).
+    let s = parser.string().clone();
+    let b = s.as_bytes();
+    let (mut braces, mut close) = (0usize, None);
+    let mut i = parser.i;
+    let mut m = b.len();
+    let end = env.map(|e| format!("\\end{{{e}}}"));
+    while i < m {
+        match b[i] {
+            b'{' => {
+                braces += 1;
+                i += 1;
+            }
+            b'}' => {
+                if braces == 0 {
+                    m = 0;
+                } else {
+                    braces -= 1;
+                    if braces == 0 && close.is_none() {
+                        close = Some(i - parser.i);
+                    }
+                    i += 1;
+                }
+            }
+            b'&' if braces == 0 => {
+                return Err(TexError::new("ExtraAlignTab", "Extra alignment tab in \\cases text", &[]));
+            }
+            b'\\' => {
+                let rest = &s[i..];
+                let cr = rest.starts_with("\\\\")
+                    || (rest.starts_with("\\cr") && !rest[3..].starts_with(|c: char| c.is_ascii_alphabetic()));
+                if cr || end.as_ref().is_some_and(|e| rest.starts_with(e.as_str())) {
+                    m = 0;
+                } else {
+                    i += 2;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    let i = i.min(b.len());
+    let text = s.slice(parser.i..i);
+    let trimmed = text.trim_end();
+    let in_text = text.trim_start().starts_with("\\text")
+        && !text.trim_start()[5..].starts_with(|c: char| c.is_ascii_alphabetic())
+        && close == Some(trimmed.len().saturating_sub(1));
+    if !in_text {
+        let t = unit_util::trim_spaces(&text);
+        if let Some(node) = parse_util::internal_math(parser, &t, None)? {
+            parser.push_node(node)?;
+        }
+        parser.i = i;
+    }
     DONE
 }
 
@@ -978,7 +1037,7 @@ pub fn new_column_type(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PRe
 
 /// `Array`: an array environment: its preamble (unless `align` gives
 /// it), delimiters and style.
-pub fn array(
+pub fn array_item(
     parser: &mut TexParser<'_>,
     begin: Box<dyn StackItem>,
     open: Option<&str>,
@@ -1013,13 +1072,13 @@ pub fn array(
 pub fn aligned_array(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[Arg]) -> PResult {
     let name = format!("\\begin{{{}}}", begin.get_name());
     let align = parser.get_brackets(&name, false)?;
-    let style = arg_str(args, 1).unwrap_or("");
+    let style = arg_str(args, 0).unwrap_or("");
     let layout = crate::tex::base::items::Layout::Preamble {
         colsep: 0.5,
         strut: crate::tex::arrays::ARRAY_STRUT,
         style: if style == "D" { crate::ast::Style::Display } else { crate::ast::Style::Text },
     };
-    let mut item = array(parser, begin, None, None, None, style, layout)?;
+    let mut item = array_item(parser, begin, None, None, None, style, layout)?;
     set_array_align(item.as_mut(), align.as_deref());
     Ok(crate::tex::types::ParseResult::Item(item))
 }
@@ -1376,6 +1435,9 @@ pub fn equation(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[A
     parser.configuration.tags().start("equation", true, numbered);
     let mut item = parser.item_factory_create("equation");
     item.base_mut().set_property("numbered", numbered);
+    if !display {
+        item.base_mut().set_property("inline", true);
+    }
     item.base_mut().set_property("name", name);
     Ok(crate::tex::types::ParseResult::Item(item))
 }
@@ -1385,25 +1447,8 @@ pub fn equation(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[A
 pub fn eqn_array(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[Arg]) -> PResult {
     let numbered = args.first().is_some_and(Arg::truthy);
     let taggable = args.get(1).is_some_and(Arg::truthy);
-    let name = begin.get_name();
-    let gather = name == "gather" || name == "gather*";
-    if taggable {
-        check_eqn_env(parser, !gather)?;
-    }
-    parser.push(begin)?;
-    parser.configuration.tags().start(&name, taggable, numbered);
-    let mut item = crate::tex::base::items::EqnArrayItem::default();
-    item.0.base_mut().env = Some(crate::tex::stack_item::new_env());
-    item.0.eqn = true;
-    item.0.layout = crate::tex::base::items::Layout::Equations {
-        kind: crate::ast::EquationKind::Align,
-        numbered,
-        array: crate::tex::base::items::EqnLayout::EqnArray,
-    };
-    if gather {
-        item.0.base_mut().set_property("nestable", true);
-    }
-    Ok(crate::tex::types::ParseResult::Item(Box::new(item)))
+    let item = crate::tex::ams::methods::eqn_array(parser, begin, numbered, taggable)?;
+    Ok(crate::tex::types::ParseResult::Item(item))
 }
 
 /// `HandleNoTag`: `\notag`, `\nonumber`.
@@ -1428,6 +1473,29 @@ pub fn handle_label(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResul
     }
     tags.set_label(&label);
     DONE
+}
+
+/// `Array` as an environment's method (amsmath's matrices, `cases`,
+/// `subarray`, `smallmatrix`): `[open, close, align, spacing, vspacing,
+/// style, raggedHeight]`, laid out as amsmath sets the environment.
+pub fn array(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[Arg]) -> PResult {
+    use crate::tex::base::items::{AmsArray, Layout};
+    let open = arg_str(args, 0).map(String::from);
+    let close = arg_str(args, 1).map(String::from);
+    let align = arg_str(args, 2).map(String::from);
+    let style = arg_str(args, 5).unwrap_or("").to_string();
+    let layout = match begin.get_name().as_str() {
+        "subarray" => Layout::Preamble {
+            colsep: 0.0,
+            strut: crate::tex::arrays::SUBARRAY_STRUT,
+            style: crate::ast::Style::Script,
+        },
+        "smallmatrix" => Layout::Ams(AmsArray::SmallMatrix),
+        "cases" => Layout::Ams(AmsArray::Cases),
+        _ => Layout::Ams(AmsArray::Matrix),
+    };
+    let item = array_item(parser, begin, open.as_deref(), close.as_deref(), align.as_deref(), &style, layout)?;
+    Ok(crate::tex::types::ParseResult::Item(item))
 }
 
 /// A method not yet translated.

@@ -215,3 +215,26 @@ pub fn eqnarray(base: Array, jot: f32) -> Array {
         ..base
     }
 }
+
+/// amsmath's smallmatrix: `\null\,\vcenter{\baselineskip6\ex@
+/// \lineskip1.5\ex@ \lineskiplimit\lineskip ...}\,`, script-style cells a
+/// \thickspace apart; \ex@ is 1pt at 10pt.
+pub fn small_matrix(base: Array) -> Node {
+    let array = Array {
+        column_gaps: vec![5.0 / 18.0],
+        style: Style::Script,
+        strut: (0.0, 0.0),
+        interline: Interline {
+            baselineskip: 0.6,
+            lineskip: 0.15,
+            lineskiplimit: 0.15,
+        },
+        ..base
+    };
+    Node::Row(vec![
+        Node::Row(Vec::new()),
+        Node::Space(3.0 / 18.0),
+        Node::Array(Box::new(array)),
+        Node::Space(3.0 / 18.0),
+    ])
+}

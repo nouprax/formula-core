@@ -126,6 +126,10 @@ the source that decides it.
 | `\sqrt[\uproot{2}\leftroot{1}3]{x}` | Moves the degree by `n`/15 em | Moves it by `n` mu | amsmath.dtx: `\mskip\uproot@ mu`. |
 | `\begin{eqnarray} a & b & c & d \end{eqnarray}` | Adds columns | Error: "Extra alignment tab has been changed to \cr" | LaTeX's eqnarray has three columns (`\@eqnarray`'s template), and TeX's error for a fourth. |
 | A display environment followed by more (`\begin{align}...\end{align}\ref{A}`) | Accepted | Error: "a numbered environment must be the whole formula" | Not TeX's: the AST has no equations inside a formula yet. To be lifted. |
+| `\begin{array}{w{l}{2em}}` (array.sty's `w` and `W` columns) | Text in a box of the width | Math in a box of the width | array.sty: `w{align}{width}` is `\makebox[width][align]{$...$}`. |
+| Text in `\text` and friends without textmacros: `a~b`, `{a}` | Shown as typed | `~` a no-break space; braces group and are not shown | The TeXbook, chapter 5 and appendix B: braces group, `~` is a tie. |
+| `\operatorname{f}\limits_x` | `\limits` dropped | Limits above and below | amsmath.dtx: `\operatorname` is `\mathop{...}\nolimits`; a `\limits` after it wins. |
+| `\idotsint` | Three atoms, `\int\cdots\int` | One operator | amsmath.dtx: `\MultiIntegral` builds the integrals as one `\mathop`. |
 
 ## Features from amsmath
 
@@ -159,5 +163,9 @@ differs from the new parser's, the new one is right, as follows.
 | Input | Before | Now | Source |
 | --- | --- | --- | --- |
 | `x'`, `x'^2`, `x''_1` | The prime is an atom of its own (an apostrophe), and the script goes on it | `x^{\prime}`, `x^{\prime 2}`, `x^{\prime\prime}_1` | The TeXbook, appendix B (`\pr@m@s`): `'` is `^\bgroup\prime`, and primes and a following superscript are one superscript. |
+| `\operatorname{arg\,max}`, `\operatorname{a+}` | The name as typed, commands and all | The name parsed as upright math | amsmath.dtx: `\operatorname`'s argument is math in `\operator@font`. |
+| `\sideset{}{'}\sum` | The prime lost | The prime after the sum | The TeXbook, appendix B: `'` is `^{\prime}`. |
+| `\text{\U{65}}`, `\mbox{a \(b\) c}` | `\U` and `\(...\)` kept as text | The character, and in-line math | MathJax's `internalMath`. |
+| `\TeX`, `\LaTeX` | Upright letters | MathJax's definitions: math letters, as LaTeX's `\TeX` gives in math | LaTeX's `\TeX` is `T\kern-.1667em\lower.5ex\hbox{E}\kern-.125emX`: in math its T and X are math letters. |
 | `\skew7\hat A`, `\Big{\{}`, `a\$b`, `A \` and a no-break space | Errors | Accepted | Macro arguments are single tokens or groups (`\skew#1#2#3`, amsmath's `\Big#1`); `\$` and a control space before any character are TeX's. |
 

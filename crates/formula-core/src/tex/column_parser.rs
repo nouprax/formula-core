@@ -40,6 +40,9 @@ pub struct ColumnState {
     /// `ralign`: a paragraph column's vertical alignment, width and
     /// alignment.
     pub ralign: Vec<Option<(String, String, String)>>,
+    /// array.sty's `w` and `W` columns: math in a box of the width (MathJax
+    /// sets them as text, as it sets `p` columns).
+    pub cfixed: Vec<bool>,
 }
 
 /// A column specifier defined by `\newcolumntype`: its replacement and
@@ -114,7 +117,10 @@ impl ColumnParser {
             'p' => self.get_column(state, "top", "left")?,
             'm' => self.get_column(state, "middle", "left")?,
             'b' => self.get_column(state, "bottom", "left")?,
-            'w' | 'W' => self.get_column(state, "top", "")?,
+            'w' | 'W' => {
+                set(&mut state.cfixed, j, true);
+                self.get_column(state, "top", "")?
+            }
             '|' => self.add_rule(state, "solid"),
             ':' => self.add_rule(state, "dashed"),
             '>' => {

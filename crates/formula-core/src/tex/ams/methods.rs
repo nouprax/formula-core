@@ -1,0 +1,490 @@
+//! MathJax's `ams/AmsMethods.ts`.
+
+use crate::ast::{AtomClass, ColumnAlign, GenFrac, Limits, Node, Operator, PairSpacing, SideSet, Style};
+use crate::tex::base::methods::math_field;
+use crate::tex::node_factory::Mml;
+use crate::tex::stack_item::EnvProp;
+use crate::tex::base::items::{AmsArray, EqnArrayItem, EqnLayout, Layout};
+use crate::tex::base::methods::{check_eqn_env, set_array_align};
+use crate::tex::stack_item::{StackItem, new_env};
+use crate::tex::tex_error::TexError;
+use crate::tex::tex_parser::TexParser;
+use crate::tex::types::{Arg, DONE, PResult, ParseResult};
+
+/// amsmath's `\minalignsep`.
+use crate::tex::arrays::MIN_ALIGN_SEP;
+
+/// An item for a display environment's or an alignment's rows, after its
+/// `begin` item.
+fn eqn_item(
+    parser: &mut TexParser<'_>,
+    begin: Box<dyn StackItem>,
+    kind: &'static str,
+    numbered: bool,
+    taggable: bool,
+    layout: Layout,
+) -> Result<Box<EqnArrayItem>, TexError> {
+    let name = begin.get_name();
+    parser.push(begin)?;
+    parser.configuration.tags().start(&name, taggable, numbered);
+    let mut item = Box::new(EqnArrayItem::default());
+    item.1 = kind;
+    item.0.base_mut().env = Some(new_env());
+    item.0.eqn = taggable;
+    item.0.layout = layout;
+    Ok(item)
+}
+
+/// The layout of an amsmath environment that `EqnArray` makes, by name.
+fn eqn_layout(name: &str, numbered: bool) -> Layout {
+    let base = name.trim_end_matches('*');
+    let equations = |kind, array| Layout::Equations { kind, numbered, array };
+    match base {
+        "eqnarray" => equations(crate::ast::EquationKind::Align, EqnLayout::EqnArray),
+        "gather" => equations(crate::ast::EquationKind::Gather, EqnLayout::Gather),
+        "split" => Layout::Ams(AmsArray::Aligned { pair_gap: 0.0, pairs: None }),
+        "aligned" => Layout::Ams(AmsArray::Aligned {
+            pair_gap: MIN_ALIGN_SEP,
+            pairs: None,
+        }),
+        "gathered" => Layout::Ams(AmsArray::Gathered),
+        _ => equations(
+            crate::ast::EquationKind::Align,
+            EqnLayout::Align {
+                pair_gap: MIN_ALIGN_SEP,
+                spacing: PairSpacing::Spread,
+                pairs: None,
+            },
+        ),
+    }
+}
+
+/// base's `EqnArray` for amsmath's environments: `align`, `gather`,
+/// `split` and friends.
+pub fn eqn_array(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, numbered: bool, taggable: bool) -> Result<Box<EqnArrayItem>, TexError> {
+    let name = begin.get_name();
+    let gather = name == "gather" || name == "gather*";
+    if taggable {
+        check_eqn_env(parser, !gather)?;
+    }
+    let layout = eqn_layout(&name, numbered);
+    let mut item = eqn_item(parser, begin, "eqnarray", numbered, taggable, layout)?;
+    if gather {
+        item.0.base_mut().set_property("nestable", true);
+    }
+    Ok(item)
+}
+
+/// `AmsEqnArray`: `aligned`, `gathered` (`[pos]`).
+pub fn ams_eqn_array(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[Arg]) -> PResult {
+    let pos = parser.get_brackets(&format!("\\begin{{{}}}", begin.get_name()), false)?;
+    let numbered = args.first().is_some_and(Arg::truthy);
+    let taggable = args.get(1).is_some_and(Arg::truthy);
+    let mut item = eqn_array(parser, begin, numbered, taggable)?;
+    set_array_align(item.as_mut(), pos.as_deref());
+    Ok(ParseResult::Item(item))
+}
+
+/// The number of column pairs of `alignat{n}` and friends.
+fn pair_count(parser: &mut TexParser<'_>, name: &str) -> Result<usize, TexError> {
+    let n = parser.get_arg(&format!("\\begin{{{name}}}"))?;
+    if !n.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(TexError::new(
+            "PositiveIntegerArg",
+            "Argument to %1 must be a positive integer",
+            &[&format!("\\begin{{{name}}}")],
+        ));
+    }
+    Ok(n.parse().unwrap_or(0))
+}
+
+/// `AlignAt`: `alignat{n}`, `alignat*{n}`, `alignedat[pos]{n}`: pairs of
+/// columns with no space between them.
+pub fn align_at(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[Arg]) -> PResult {
+    let numbered = args.first().is_some_and(Arg::truthy);
+    let taggable = args.get(1).is_some_and(Arg::truthy);
+    let name = begin.get_name();
+    let valign = if taggable {
+        None
+    } else {
+        parser.get_brackets(&format!("\\begin{{{name}}}"), false)?
+    };
+    let pairs = pair_count(parser, &name)?;
+    if taggable {
+        check_eqn_env(parser, true)?;
+    }
+    let layout = if taggable {
+        Layout::Equations {
+            kind: crate::ast::EquationKind::Align,
+            numbered,
+            array: EqnLayout::Align {
+                pair_gap: 0.0,
+                spacing: PairSpacing::Fixed,
+                pairs: Some(pairs),
+            },
+        }
+    } else {
+        Layout::Ams(AmsArray::Aligned {
+            pair_gap: 0.0,
+            pairs: Some(pairs),
+        })
+    };
+    let mut item = eqn_item(parser, begin, "eqnarray", numbered, taggable, layout)?;
+    if !taggable {
+        set_array_align(item.as_mut(), valign.as_deref());
+    }
+    Ok(ParseResult::Item(item))
+}
+
+/// `Multline`: `multline`, `multline*`.
+pub fn multline(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[Arg]) -> PResult {
+    let numbered = args.first().is_some_and(Arg::truthy);
+    check_eqn_env(parser, true)?;
+    let layout = Layout::Equations {
+        kind: crate::ast::EquationKind::Multline,
+        numbered,
+        array: EqnLayout::Multline,
+    };
+    let item = eqn_item(parser, begin, "multline", numbered, true, layout)?;
+    Ok(ParseResult::Item(item))
+}
+
+/// `FlalignArray`: `flalign`, `flalign*`: pairs spread to the margins.
+pub fn flalign_array(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[Arg]) -> PResult {
+    let numbered = args.first().is_some_and(Arg::truthy);
+    check_eqn_env(parser, true)?;
+    let layout = Layout::Equations {
+        kind: crate::ast::EquationKind::Align,
+        numbered,
+        array: EqnLayout::Align {
+            pair_gap: MIN_ALIGN_SEP,
+            spacing: PairSpacing::Flush,
+            pairs: None,
+        },
+    };
+    let item = eqn_item(parser, begin, "flalign", numbered, true, layout)?;
+    Ok(ParseResult::Item(item))
+}
+
+/// `XalignAt`: `xalignat{n}`, `xalignat*{n}`, `xxalignat{n}` (`padded`).
+pub fn xalign_at(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[Arg]) -> PResult {
+    let numbered = args.first().is_some_and(Arg::truthy);
+    let padded = args.get(1).is_some_and(Arg::truthy);
+    let name = begin.get_name();
+    let pairs = pair_count(parser, &name)?;
+    check_eqn_env(parser, true)?;
+    let layout = Layout::Equations {
+        kind: crate::ast::EquationKind::Align,
+        numbered,
+        array: EqnLayout::Align {
+            pair_gap: MIN_ALIGN_SEP,
+            spacing: if padded { PairSpacing::Flush } else { PairSpacing::Spread },
+            pairs: Some(pairs),
+        },
+    };
+    let item = eqn_item(parser, begin, "flalign", numbered, true, layout)?;
+    Ok(ParseResult::Item(item))
+}
+
+/// `HandleShove`: `\shoveleft`, `\shoveright` at the start of a line of
+/// `multline`.
+pub fn handle_shove(parser: &mut TexParser<'_>, _name: &str, args: &[Arg]) -> PResult {
+    let shove = args.first().and_then(Arg::as_str).unwrap_or("left").to_string();
+    let cs = parser.current_cs.clone();
+    let top = parser.stack.top_mut(1).expect("a start item");
+    if !top.is_kind("multline") {
+        return Err(TexError::new("CommandOnlyAllowedInEnv", "%1 only allowed in %2 environment", &[&cs, "multline"]));
+    }
+    if top.size() > 0 {
+        return Err(TexError::new("CommandAtTheBeginingOfLine", "%1 must come at the beginning of the line", &[&cs]));
+    }
+    top.base_mut().set_property("shove", shove);
+    DONE
+}
+
+
+
+/// `Genfrac`: `\genfrac{left}{right}{thickness}{style}{num}{den}`, and
+/// `\frac`, `\dfrac`, `\tfrac`, `\binom` and friends, which give its first
+/// four arguments (`\frac` is TeX's plain fraction).
+pub fn genfrac(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+    let given = |i: usize| args.get(i).and_then(Arg::as_str).map(String::from);
+    let left = match given(0) {
+        Some(l) => l,
+        None => parser.get_delimiter_arg(name)?.unwrap_or_default(),
+    };
+    let right = match given(1) {
+        Some(r) => r,
+        None => parser.get_delimiter_arg(name)?.unwrap_or_default(),
+    };
+    let thick = match given(2) {
+        Some(t) => t,
+        None => parser.get_arg(name)?.to_string(),
+    };
+    let style = match given(3) {
+        Some(s) => s,
+        None => crate::tex::unit_util::trim_spaces(&parser.get_arg(name)?),
+    };
+    let num = math_field(parser, name)?;
+    let den = math_field(parser, name)?;
+    if name == "\\frac" {
+        parser.push_node(Node::Frac {
+            num: Box::new(num),
+            den: Box::new(den),
+        })?;
+        return DONE;
+    }
+    let style = match style.as_str() {
+        "" => None,
+        "0" => Some(Style::Display),
+        "1" => Some(Style::Text),
+        "2" => Some(Style::Script),
+        "3" => Some(Style::ScriptScript),
+        _ => return Err(TexError::new("BadMathStyleFor", "Bad math style for %1", &[&parser.current_cs])),
+    };
+    let thickness = if thick.trim().is_empty() {
+        None
+    } else {
+        Some(crate::tex::unit_util::length(&thick).map_or(0.0, |l| l.em))
+    };
+    let delim = |d: &str| -> Option<char> {
+        if d.is_empty() || d == "." {
+            return None;
+        }
+        parser.convert_delimiter(d).and_then(|c| c.chars().next())
+    };
+    let (open, close) = (delim(&left), delim(&right));
+    parser.push_node(Node::GenFrac(Box::new(GenFrac {
+        num,
+        den,
+        thickness,
+        style,
+        open,
+        close,
+        num_align: ColumnAlign::Center,
+        den_align: ColumnAlign::Center,
+        size: None,
+        color: None,
+    })))?;
+    DONE
+}
+
+/// `CFrac`: amsmath's `\cfrac[pos]{num}{den}`: `l` and `r` set the
+/// numerator flush left or right; anything else centers it, as amsmath
+/// tests only for `l` and `r` (MathJax allows only those and none).
+pub fn c_frac(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let lr = crate::tex::unit_util::trim_spaces(&parser.get_brackets_or(name, "")?);
+    let align = match lr.as_str() {
+        "l" => ColumnAlign::Left,
+        "r" => ColumnAlign::Right,
+        _ => ColumnAlign::Center,
+    };
+    let num = math_field(parser, name)?;
+    let den = math_field(parser, name)?;
+    parser.push_node(cfrac(align, num, den))?;
+    DONE
+}
+
+/// `HandleTag`: `\tag{text}`, `\tag*{text}`.
+pub fn handle_tag(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let cs = parser.current_cs.clone();
+    {
+        let mut tags = parser.configuration.tags();
+        let current = tags.state().current.clone();
+        if !current.taggable && !current.env.is_empty() {
+            return Err(TexError::new("CommandNotAllowedInEnv", "%1 not allowed in %2 environment", &[&cs, &current.env]));
+        }
+        if current.tag.is_some() {
+            return Err(TexError::new("MultipleCommand", "Multiple %1", &[&cs]));
+        }
+    }
+    let star = parser.get_star();
+    let tag = crate::tex::unit_util::trim_spaces(&parser.get_arg(name)?);
+    let text = match crate::tex::parse_util::internal_math(parser, &tag, None)? {
+        Some(Node::Text { text, .. }) => *text,
+        _ => crate::ast::Text {
+            source: tag.clone(),
+            parts: Vec::new(),
+        },
+    };
+    parser.configuration.tags().tag(text, star);
+    let item = parser.item_factory_create("null");
+    parser.push(item)?;
+    DONE
+}
+
+/// `xArrow`: amsmath's `\xrightarrow[below]{above}` and
+/// `\xleftarrow`: `\ext@arrow` with its spaces, in mu, before and after
+/// each label and the arrow (0359 and 3095).
+pub fn x_arrow(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+    let ch = args
+        .first()
+        .and_then(Arg::as_num)
+        .and_then(|c| char::from_u32(c as u32))
+        .unwrap_or('→');
+    let kerns: [u16; 4] = if ch == '←' { [3, 0, 9, 5] } else { [0, 3, 5, 9] };
+    let under = match parser.get_brackets(name, false)? {
+        Some(text) => Some(Box::new(Node::Row(parser.sub_parse(text)?.map_or(Vec::new(), Mml::into_nodes)))),
+        None => None,
+    };
+    let over = math_field(parser, name)?;
+    let over = (!matches!(&over, Node::Row(items) if items.is_empty())).then(|| Box::new(over));
+    parser.push_node(Node::XArrow {
+        ch,
+        over,
+        under,
+        kerns,
+        under_kerns: kerns,
+        natural: None,
+    })?;
+    DONE
+}
+
+/// `MultiIntegral`: `\idotsint`: amsmath's `\MultiIntegral`, one operator
+/// of `\int\cdots\int` (MathJax sets three atoms).
+pub fn multi_integral(parser: &mut TexParser<'_>, _name: &str, _: &[Arg]) -> PResult {
+    let int = || Node::Operator {
+        op: Operator::Large('∫'),
+        limits: Limits::Never,
+    };
+    parser.push_node(Node::Operator {
+        op: Operator::Body(Box::new(Node::Row(vec![
+            int(),
+            Node::Symbol {
+                ch: '⋯',
+                class: AtomClass::Inner,
+            },
+            int(),
+        ]))),
+        limits: Limits::Never,
+    })?;
+    DONE
+}
+
+/// `SideSet`: `\sideset{pre}{post}{base}`.
+pub fn side_set(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let pre = math_field(parser, name)?;
+    let post = math_field(parser, name)?;
+    let base = math_field(parser, name)?;
+    parser.push_node(sideset(pre, post, base))?;
+    DONE
+}
+
+/// `HandleOperatorName`: `\operatorname{name}`, `\operatorname*{name}`:
+/// the name in upright letters (`-` and `*` as letters) as an operator,
+/// with limits in display style if starred. A name of letters is set as
+/// one word; any other is parsed as math.
+pub fn handle_operator_name(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let star = parser.get_star();
+    let op = crate::tex::unit_util::trim_spaces(&parser.get_arg(name)?);
+    let limits = if star { Limits::Display } else { Limits::Never };
+    // Braces group in TeX: `a{b}c` is the word `abc`.
+    let letters: String = op.chars().filter(|c| !matches!(c, '{' | '}')).collect();
+    let word = !letters.is_empty() && letters.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '*' | ' '));
+    let node = if word {
+        Node::Operator {
+            op: Operator::Name(letters),
+            limits,
+        }
+    } else {
+        let mut env = parser.stack.env().borrow().clone();
+        env.insert("font".into(), EnvProp::Str("normal".into()));
+        env.insert("operatorLetters".into(), EnvProp::Bool(true));
+        env.insert("noAutoOP".into(), EnvProp::Bool(true));
+        let at = parser.origin();
+        let mml = TexParser::new(crate::tex::source::Source::synthetic(&op, at), &env, parser.configuration)?.mml();
+        Node::Operator {
+            op: Operator::Body(Box::new(Node::Row(mml.map_or(Vec::new(), Mml::into_nodes)))),
+            limits,
+        }
+    };
+    let mut item = parser.item_factory_create("fn");
+    item.base_mut().push(node);
+    parser.push(item)?;
+    DONE
+}
+
+/// `HandleDeclareOp`: `\DeclareMathOperator{\cs}{name}` (and `*`): `\cs`
+/// is `\operatorname{name}`, from here on (newcommand's table, which lasts
+/// beyond the formula).
+pub fn handle_declare_op(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let star = if parser.get_star() { "*" } else { "" };
+    let cs = crate::tex::newcommand::util::get_cs_name_argument(parser, name)?;
+    let op = parser.get_arg(name)?.to_string();
+    crate::tex::newcommand::util::add_macro(
+        parser,
+        &cs,
+        crate::tex::base::methods::r#macro,
+        vec![Arg::from(format!("\\operatorname{star}{{{op}}}"))],
+    )?;
+    let item = parser.item_factory_create("null");
+    parser.push(item)?;
+    DONE
+}
+
+/// `operatorLetter`: `-` and `*` are letters in `\operatorname`'s name.
+pub fn operator_letter(parser: &mut TexParser<'_>, c: &str) -> PResult {
+    if parser.stack.env_get("operatorLetters").is_some_and(|p| p.truthy()) {
+        let env = parser.stack.env().borrow().clone();
+        let ch = c.chars().next().unwrap_or('-');
+        parser.push_node(crate::tex::node_factory::symbol(ch, AtomClass::Ord, crate::symbols::Kind::Fixed, &env))?;
+        return DONE;
+    }
+    Ok(ParseResult::Done(false))
+}
+
+/// amsmath's `\sideset{pre}{post}{base}`.
+#[inline(never)]
+fn sideset(pre: Node, post: Node, base: Node) -> Node {
+    let (pre_sub, pre_sup) = side_scripts(pre);
+    let (post_sub, post_sup) = side_scripts(post);
+    Node::SideSet(Box::new(SideSet {
+        base,
+        pre_sub,
+        pre_sup,
+        post_sub,
+        post_sup,
+    }))
+}
+
+/// `\sideset`'s scripts: `{_a^b}` parses to scripts on an empty base.
+fn side_scripts(arg: Node) -> (Option<Node>, Option<Node>) {
+    let scripts = match arg {
+        Node::Row(mut items) if items.len() == 1 => items.remove(0),
+        other => other,
+    };
+    match scripts {
+        Node::Scripts { sup, sub, .. } => (sub.map(|b| *b), sup.map(|b| *b)),
+        _ => (None, None),
+    }
+}
+
+/// amsmath's `\cfrac[num_align]{num}{den}`:
+/// {\displaystyle\frac{\strut[\hfill]#2[\hfill]}{#3}}\kern-\nulldelimiterspace.
+#[inline(never)]
+fn cfrac(num_align: ColumnAlign, num: Node, den: Node) -> Node {
+    Node::Row(vec![
+        Node::GenFrac(Box::new(GenFrac {
+            num: Node::Row(vec![strut(), num]),
+            den,
+            thickness: None,
+            style: Some(Style::Display),
+            open: None,
+            close: None,
+            num_align,
+            den_align: ColumnAlign::Center,
+            size: None,
+            color: None,
+        })),
+        Node::Space(-0.12),
+    ])
+}
+
+
+/// LaTeX's `\strut`.
+fn strut() -> Node {
+    Node::Strut {
+        height: 0.84,
+        depth: 0.36,
+    }
+}

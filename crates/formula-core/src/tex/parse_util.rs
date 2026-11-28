@@ -137,7 +137,22 @@ pub fn internal_math(parser: &TexParser<'_>, text: &str, font: Option<&str>) -> 
     let (mut i, mut k) = (0usize, 0usize);
     let mut matching: &str = "";
     let mut braces = 0usize;
-    let plain = |t: &[char]| TextPiece::Plain(t.iter().collect::<String>().replace('\n', " "));
+    // TeX's text: braces group (and are not shown), `~` is a space no line
+    // breaks at. (MathJax shows both as they are.)
+    let plain = |t: &[char]| {
+        let mut out = String::new();
+        let mut escaped = false;
+        for &c in t {
+            match c {
+                '{' | '}' if !escaped => {}
+                '~' if !escaped => out.push('\u{a0}'),
+                '\n' => out.push(' '),
+                c => out.push(c),
+            }
+            escaped = c == '\\' && !escaped;
+        }
+        TextPiece::Plain(out)
+    };
     let math = |t: &[char]| -> Result<TextPiece, TexError> {
         let src: String = t.iter().collect();
         let mml = TexParser::new(Source::synthetic(&src, parser.origin()), &EnvList::new(), parser.configuration)?.mml();
