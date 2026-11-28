@@ -4678,6 +4678,46 @@ fn empheq_sides_keep_clear_of_multline_rows() {
 }
 
 #[test]
+fn empheq_multline_sides_wider_than_the_width_are_scaled() {
+    // Sides wider than the display width shrink with the lines, by one
+    // factor: only the gaps stay as they are.
+    let z = 8.0;
+    let options = RenderOptions {
+        style: Style::Display,
+        max_width: Some(z),
+        overflow: Overflow::Scale,
+        packages: vec!["empheq".to_string()],
+        ..Default::default()
+    };
+    let dl = render_latex(
+        r"\begin{empheq}[left=LLLLLLLLLLLLLLLLLLLL]{multline*} a \\ b \end{empheq}",
+        bundled_font(),
+        &options,
+    )
+    .unwrap();
+    let glyphs: Vec<_> = dl
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) => Some(g),
+            _ => None,
+        })
+        .collect();
+    assert!(glyphs.iter().all(|g| g.scale < 1.0), "{glyphs:?}");
+    let ls: Vec<f32> = glyphs
+        .iter()
+        .filter(|g| g.codepoint == '𝐿')
+        .map(|g| g.x)
+        .collect();
+    let a = glyphs.iter().find(|g| g.codepoint == '𝑎').unwrap();
+    let b = glyphs.iter().find(|g| g.codepoint == '𝑏').unwrap();
+    assert!(ls[0] >= 0.0, "{ls:?}");
+    assert!(a.x > *ls.last().unwrap(), "{} {ls:?}", a.x);
+    assert!(b.x > a.x && b.x < z, "{} {}", a.x, b.x);
+    assert!(dl.width <= z + 1e-3, "{}", dl.width);
+}
+
+#[test]
 fn numcases_text_keeps_escaped_characters() {
     // `\&` and `\}` in numcases' text column are characters, as in
     // cases.sty (MathJax stops on the escaped character: an extra tab or

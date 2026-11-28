@@ -618,37 +618,38 @@ impl Placement<'_> {
         let gap = o
             .max_width
             .map_or(MULTLINE_GAP, |z| MULTLINE_GAP.min(z / 4.0));
-        // Space before the first line and after the last.
+        // Space before the first line and after the last, empheq's sides
+        // aside (they are scaled with the lines).
         let lead = if has_tag && self.left {
             q.max(gap)
         } else {
             gap
-        } + lw;
+        };
         let trail = if has_tag && !self.left {
             q.max(gap)
         } else {
             gap
-        } + rw;
-        // A line's margins: the first starts at `lead`, the last ends at
-        // `trail`; a shoved line takes theirs on its side, as amsmath's
+        };
+        // A line's fixed margins: the first starts at `lead`, the last ends
+        // at `trail`; a shoved line takes theirs on its side, as amsmath's
         // \shoveleft and \shoveright reserve the number's room too. Every
-        // line is set between empheq's sides.
+        // line is also set between empheq's sides, `lw + rw` more.
         let margins = |i: usize, lead: f32, trail: f32| {
             let shove = shoves.get(i).copied().flatten();
             let left = if i == 0 || shove == Some(ColumnAlign::Left) {
                 lead
             } else {
-                gap + lw
+                gap
             };
             let right = if i + 1 == n || shove == Some(ColumnAlign::Right) {
                 trail
             } else {
-                gap + rw
+                gap
             };
             left + right
         };
         // The tagged line, if it does not fit beside the tag (scaling makes
-        // it fit, unless the tag leaves no room at all).
+        // it and the sides fit, unless the tag leaves no room at all).
         let tagged = if self.left { 0 } else { n.saturating_sub(1) };
         let own_line = has_tag
             && o.max_width.is_some_and(|z| {
@@ -656,35 +657,36 @@ impl Placement<'_> {
                 if o.overflow == Overflow::Scale {
                     room <= EPS
                 } else {
-                    lines.get(tagged).is_some_and(|l| l.width > room + EPS)
+                    lines
+                        .get(tagged)
+                        .is_some_and(|l| l.width + lw + rw > room + EPS)
                 }
             });
-        let (lead, trail) = if own_line {
-            (gap + lw, gap + rw)
-        } else {
-            (lead, trail)
-        };
-        // With Overflow::Scale, every line shrinks by the same factor until
-        // the widest fits between its margins.
+        let (lead, trail) = if own_line { (gap, gap) } else { (lead, trail) };
+        // With Overflow::Scale, every line and the sides shrink by the same
+        // factor until the widest line fits between its margins and the
+        // sides.
         let k = o.max_width.map_or(1.0, |z| {
             (0..n)
-                .map(|i| self.fit(lines[i].width, z - margins(i, lead, trail)))
+                .map(|i| self.fit(lines[i].width + lw + rw, z - margins(i, lead, trail)))
                 .fold(1.0, f32::min)
         });
         if k < 1.0 {
             lines = lines.into_iter().map(|l| scale(l, k)).collect();
         }
+        let (lw, rw) = (lw * k, rw * k);
+        let need = lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| l.width + margins(i, lead, trail) + lw + rw)
+            .fold(0.0, f32::max);
+        let (lead, trail) = (lead + lw, trail + rw);
         // A tag beside its line is part of it, as in `align`.
         let mut mins = vec![(0.0, 0.0); n];
         if let (Some((t, _)), false, Some(min)) = (&tag, own_line, mins.get_mut(tagged)) {
             *min = (t.ascent / k, t.descent / k);
         }
         let (_, rows) = self.ctx.array_rows_with(array, ms, &mins);
-        let need = lines
-            .iter()
-            .enumerate()
-            .map(|(i, l)| l.width + margins(i, lead, trail))
-            .fold(0.0, f32::max);
         let z = o.max_width.unwrap_or(need);
         let mut out = empty(z);
         for (i, (line, row)) in lines.into_iter().zip(&rows).enumerate() {
