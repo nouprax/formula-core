@@ -2755,6 +2755,20 @@ impl<'a> Ctx<'a> {
         b.raise(axis - (b.ascent - b.descent) / 2.0);
     }
 
+    /// The body of an `Operator::Body` (`\mathop{...}`): TeX's rule 13 makes
+    /// a single character a large operator, a styled one too (html's
+    /// `\style`, decorated after).
+    fn operator_body(&self, body: &Node, style: Ms) -> LBox {
+        match body {
+            Node::Symbol { ch, .. } => self.operator(&Operator::Large(*ch), style),
+            Node::Styled { body: inner, .. } if matches!(inner.unstyled(), Node::Symbol { .. }) => {
+                let b = self.operator_body(inner, styled_style(body, style));
+                self.decorated(b, body, style)
+            }
+            other => self.node(other, style),
+        }
+    }
+
     fn operator(&self, op: &Operator, style: Ms) -> LBox {
         let s = self.scale(style);
         match op {
@@ -2785,10 +2799,7 @@ impl<'a> Ctx<'a> {
                 b
             }
             // TeX rule 13: a single character is a large operator.
-            Operator::Body(body) => match body.as_ref() {
-                Node::Symbol { ch, .. } => self.operator(&Operator::Large(*ch), style),
-                other => self.node(other, style),
-            },
+            Operator::Body(body) => self.operator_body(body, style),
             Operator::Name(name) => {
                 // Upright letters, set as one unit without inter-letter spacing.
                 let mut out = LBox::default();

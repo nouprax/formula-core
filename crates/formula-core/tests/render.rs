@@ -4933,3 +4933,31 @@ fn style_keeps_its_nodes_scripts_one() {
     assert!(err(r"\style{color:red}{x^2}^3").contains("Double exponent"));
     assert!(err(r"\style{color:red}{x_2}_3").contains("Double subscripts"));
 }
+
+#[test]
+fn style_keeps_a_one_character_operator() {
+    // `\mathop` of one character is that character as a large operator,
+    // on the axis: styled too.
+    let font = bundled_font();
+    let options = RenderOptions {
+        style: Style::Display,
+        packages: vec!["html".into()],
+        ..Default::default()
+    };
+    let at = |src: &str| -> Vec<(char, f32, f32)> {
+        render_latex(src, font, &options)
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some((g.codepoint, g.x, g.y)),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(at(r"\mathop{\style{}{g}}_i^n"), at(r"\mathop{g}_i^n"));
+    assert_eq!(
+        at(r"\mathop{\style{color:red}{\sum}}_i"),
+        at(r"\mathop{\sum}_i")
+    );
+}
