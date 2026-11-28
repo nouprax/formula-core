@@ -45,6 +45,7 @@ pub(crate) mod extpfeil;
 pub(crate) mod fontsizev3;
 pub(crate) mod gensymb;
 pub(crate) mod mathtools;
+pub(crate) mod mhchem;
 pub(crate) mod newcommand;
 pub(crate) mod noundefined;
 pub(crate) mod physics;

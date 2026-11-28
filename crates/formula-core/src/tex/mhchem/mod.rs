@@ -1,0 +1,10 @@
+//! MathJax's `mhchem` package: mhchem's `\ce` and `\pu`, which
+//! mhchemParser (4.2.1, translated in `parser`, `machines` and `texify`)
+//! writes as TeX, and the arrows and bonds of MathJax's mhchem font.
+
+pub(crate) mod machines;
+pub(crate) mod parser;
+pub(crate) mod regexp;
+pub(crate) mod texify;
+#[cfg(test)]
+mod tests;
