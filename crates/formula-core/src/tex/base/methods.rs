@@ -227,7 +227,7 @@ pub fn set_style(parser: &mut TexParser<'_>, _name: &str, args: &[Arg]) -> PResu
 
 /// LaTeX's sizes at 10pt (size10.clo), where MathJax's differ: MathJax
 /// 4's `\tiny` is 0.6, `\large` 1.095, `\Large` 1.2, and so on.
-fn latex_size(name: &str) -> Option<f64> {
+pub fn latex_size(name: &str) -> Option<f64> {
     Some(match name {
         "\\tiny" => 0.5,
         "\\large" => 1.2,
@@ -1355,15 +1355,23 @@ pub fn par_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
         _ => crate::ast::Position::Center,
     };
     let mut lines = Vec::new();
+    // A group a line break is in goes on in the next line, as in TeX: each
+    // line is in the groups open at its start, closed at its end.
+    let mut depth = 0usize;
     for line in crate::paragraph::forced_lines(&text) {
-        let text = match parse_util::internal_math(parser, line, None)? {
-            Some(Node::Text { text, .. }) => *text,
-            _ => crate::ast::Text {
-                source: line.to_string(),
-                parts: Vec::new(),
-            },
-        };
-        lines.push(text);
+        let mut d = depth;
+        let mut escaped = false;
+        for c in line.chars() {
+            match c {
+                '{' if !escaped => d += 1,
+                '}' if !escaped => d = d.saturating_sub(1),
+                _ => {}
+            }
+            escaped = c == '\\' && !escaped;
+        }
+        let balanced = format!("{}{line}{}", "{".repeat(depth), "}".repeat(d));
+        depth = d;
+        lines.push(parse_util::as_text(parse_util::internal_math(parser, &balanced, None)?, line));
     }
     parser.push_node(Node::ParBox {
         text: lines.into_boxed_slice(),

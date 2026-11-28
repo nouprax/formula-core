@@ -369,13 +369,7 @@ pub fn current_tag_form(options: &crate::tex::parse_options::ParseOptions) -> cr
 
 /// Text in a tag form, as text in math.
 fn form_text(parser: &TexParser<'_>, text: &str) -> Result<crate::ast::Text, TexError> {
-    Ok(match parse_util::internal_math(parser, text, None)? {
-        Some(Node::Text { text, .. }) => *text,
-        _ => crate::ast::Text {
-            source: text.to_string(),
-            parts: Vec::new(),
-        },
-    })
+    Ok(parse_util::as_text(parse_util::internal_math(parser, text, None)?, text))
 }
 
 /// `NewTagForm`: `\newtagform{name}[format]{left}{right}` (`renew` for

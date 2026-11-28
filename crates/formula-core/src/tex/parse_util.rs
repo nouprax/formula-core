@@ -131,6 +131,19 @@ use super::stack_item::EnvList;
 /// MathJax turns the spaces at the ends of its `mtext` nodes into no-break
 /// spaces so that MathML keeps them; the AST keeps them as they are.
 pub fn internal_math(parser: &TexParser<'_>, text: &str, font: Option<&str>) -> Result<Option<Node>, TexError> {
+    // textmacros' `internalMath`: the text in its text parser.
+    if parser.configuration.text_handlers().is_some() {
+        let mut env = EnvList::new();
+        if let Some(font) = font {
+            env.insert("mathvariant".into(), super::stack_item::EnvProp::Str(font.to_string()));
+        }
+        let mut nodes = TexParser::new_text(Source::synthetic(text, parser.origin()), &env, parser.configuration)?.text_nodes(text);
+        return Ok(match nodes.len() {
+            0 => None,
+            1 => nodes.pop(),
+            _ => Some(Node::Row(nodes)),
+        });
+    }
     let source = text.to_string();
     let mut text: Vec<char> = squeeze_spaces(text).chars().collect();
     let mut parts = Vec::new();
@@ -254,6 +267,28 @@ pub fn internal_math(parser: &TexParser<'_>, text: &str, font: Option<&str>) -> 
         text: Box::new(Text { source, parts }),
         variant: font.and_then(node_factory::variant),
     }))
+}
+
+/// `node`, the text [`internal_math`] made, as one [`Text`] (`source` as
+/// written): a row's text nodes' parts, its other nodes (text in another
+/// font, sizes, accents) as parts of their own, set in place.
+pub fn as_text(node: Option<Node>, source: &str) -> Text {
+    let mut parts = Vec::new();
+    let mut add = |node: Node, parts: &mut Vec<TextPiece>| match node {
+        Node::Text { text, variant: None } => parts.extend(text.parts),
+        other => parts.push(TextPiece::Math(other)),
+    };
+    match node {
+        Some(Node::Row(items)) => {
+            for item in items {
+                add(item, &mut parts);
+            }
+        }
+        Some(Node::Text { text, variant: None }) => return Text { source: source.to_string(), parts: text.parts },
+        Some(other) => add(other, &mut parts),
+        None => {}
+    }
+    Text { source: source.to_string(), parts }
 }
 
 /// `text.replace(/ +/g, ' ')`.

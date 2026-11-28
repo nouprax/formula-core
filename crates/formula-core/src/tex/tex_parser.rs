@@ -30,6 +30,9 @@ pub struct TexParser<'a> {
     /// `startStr` of the items pushed: the string as it was then.
     snapshot: Option<Rc<str>>,
     pub configuration: &'a ParseOptions,
+    /// textmacros' `TextParser`: the parser parses text, with textmacros'
+    /// handlers, and keeps what it makes here (its subclass's fields).
+    pub text: Option<Box<super::textmacros::text_parser::TextState>>,
 }
 
 /// JavaScript's `\s`: Unicode's white space and the byte-order mark.
@@ -42,6 +45,21 @@ impl<'a> TexParser<'a> {
     /// `isInner` setting in `env` says whether the parse is of a whole
     /// formula or of part of one (an argument; the default).
     pub fn new(string: Source, env: &EnvList, configuration: &'a ParseOptions) -> Result<Self, TexError> {
+        Self::new_parser(string, env, configuration, None)
+    }
+
+    /// textmacros' `new TextParser(text, env, configuration)`: parses text.
+    pub fn new_text(string: Source, env: &EnvList, configuration: &'a ParseOptions) -> Result<Self, TexError> {
+        let state = Box::new(super::textmacros::text_parser::TextState::new());
+        Self::new_parser(string, env, configuration, Some(state))
+    }
+
+    fn new_parser(
+        string: Source,
+        env: &EnvList,
+        configuration: &'a ParseOptions,
+        text: Option<Box<super::textmacros::text_parser::TextState>>,
+    ) -> Result<Self, TexError> {
         let mut env = env.clone();
         let inner = match env.remove("isInner") {
             Some(EnvProp::Bool(b)) => b,
@@ -62,6 +80,7 @@ impl<'a> TexParser<'a> {
             string,
             snapshot: None,
             configuration,
+            text,
         };
         let parsed = crate::stack::grown(|| parser.parse_all());
         if let Err(mut e) = parsed {
@@ -107,23 +126,40 @@ impl<'a> TexParser<'a> {
             } else {
                 0
             };
-        let handlers = self.configuration.handlers();
+        let handlers = self.handlers();
         let result = handler(&handlers, kind)?.parse(self, token);
         self.save_i = i;
         result
     }
 
+    /// The handlers the parser parses with: textmacros' for text.
+    fn handlers(&self) -> Rc<super::map_handler::SubHandlers> {
+        match &self.text {
+            Some(_) => self.configuration.text_handlers().unwrap_or_else(|| self.configuration.handlers()),
+            None => self.configuration.handlers(),
+        }
+    }
+
+    /// `parse(kind, input)` with the math handlers (textmacros' `texParser`'s
+    /// handlers, with this parser).
+    pub fn parse_math(&mut self, kind: HandlerType, token: &str) -> PResult {
+        let handlers = self.configuration.handlers();
+        handler(&handlers, kind)?.parse(self, token)
+    }
+
     /// `lookup(kind, token)`.
     pub fn lookup(&self, kind: HandlerType, token: &str) -> Option<Entry> {
+        self.handlers().get(kind)?.lookup(token)
+    }
+
+    /// `lookup(kind, token)` in the math handlers (textmacros' `texParser`).
+    pub fn lookup_math(&self, kind: HandlerType, token: &str) -> Option<Entry> {
         self.configuration.handlers().get(kind)?.lookup(token)
     }
 
     /// `contains(kind, token)`.
     pub fn contains(&self, kind: HandlerType, token: &str) -> bool {
-        self.configuration
-            .handlers()
-            .get(kind)
-            .is_some_and(|h| h.contains(token))
+        self.handlers().get(kind).is_some_and(|h| h.contains(token))
     }
 
     /// `Parse`: parses the string, one character at a time.
@@ -139,6 +175,29 @@ impl<'a> TexParser<'a> {
 
     /// `Push(item)`.
     pub fn push(&mut self, mut item: Box<dyn StackItem>) -> Result<(), TexError> {
+        // `TextParser.Push`: what a macro makes is the text's; a style
+        // item's switch (`\color`) applies to the rest of its group.
+        if self.text.is_some() && !item.is_kind("stop") {
+            self.save_text();
+            if item.is_kind("style") {
+                if let Some(super::stack_item::Prop::Node(switch)) = item.base_mut().take_property("switch") {
+                    self.push_text_node(switch);
+                    if let Some(state) = self.text.as_mut() {
+                        state.frames.last_mut().expect("a group").switched = true;
+                    }
+                }
+                return Ok(());
+            }
+            if item.is_kind("mml") {
+                for node in item.base_mut().take_nodes() {
+                    self.push_text_node(node);
+                }
+            }
+            return Ok(());
+        }
+        if self.text.is_some() {
+            self.save_text();
+        }
         let snapshot = Rc::clone(
             self.snapshot
                 .get_or_insert_with(|| Rc::from(self.string.as_str())),
@@ -180,7 +239,35 @@ impl<'a> TexParser<'a> {
 
     /// `Push(node)`.
     pub fn push_node(&mut self, node: Node) -> Result<(), TexError> {
+        if self.text.is_some() {
+            self.save_text();
+            self.push_text_node(node);
+            return Ok(());
+        }
         self.stack.push_node(node)
+    }
+
+    /// `TextParser.saveText`: the characters so far as text, in the font
+    /// set (`mathvariant`).
+    pub fn save_text(&mut self) {
+        let variant = self.stack.env_get("mathvariant").and_then(|v| v.as_str().map(String::from));
+        if let Some(state) = self.text.as_mut() {
+            state.save_text(variant);
+        }
+    }
+
+    /// A node a macro made, in the text.
+    fn push_text_node(&mut self, node: Node) {
+        if let Some(state) = self.text.as_mut() {
+            state.pieces().push(super::textmacros::text_parser::Piece::Node(node));
+        }
+    }
+
+    /// textmacros' `TextParser.mml()`: the text parsed (`source`), as
+    /// nodes.
+    pub fn text_nodes(mut self, source: &str) -> Vec<Node> {
+        self.configuration.pop_parser();
+        self.text.take().map_or(Vec::new(), |t| t.into_nodes(source))
     }
 
     /// `Push(mml)`: a node, or an inferred row's nodes one by one.
@@ -194,7 +281,7 @@ impl<'a> TexParser<'a> {
     /// `PushAll`.
     pub fn push_all(&mut self, nodes: Vec<Node>) -> Result<(), TexError> {
         for node in nodes {
-            self.stack.push_node(node)?;
+            self.push_node(node)?;
         }
         Ok(())
     }
@@ -499,6 +586,12 @@ impl<'a> TexParser<'a> {
     /// effect (`new TexParser(string, this.stack.env, configuration).mml()`).
     pub fn sub_parse(&self, string: Source) -> Result<Option<Mml>, TexError> {
         let env = self.stack.env().borrow().clone();
+        if self.text.is_some() {
+            // `TextParser.ParseArg`: text, in a text parser.
+            let source = string.as_str().to_string();
+            let nodes = TexParser::new_text(string, &env, self.configuration)?.text_nodes(&source);
+            return Ok(Some(super::node_factory::to_mml_inferred(nodes, false)));
+        }
         Ok(TexParser::new(string, &env, self.configuration)?.mml())
     }
 

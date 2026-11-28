@@ -72,6 +72,14 @@ These are changes of form, not of behavior.
   subclass's state as an optional field, which the package's factory
   entry fills in; the item's methods do the subclass's part when it is
   there.
+- **Text is text nodes.** textmacros' text parser is the TeX parser
+  with a text state (`TexParser::text`) and textmacros' handlers, which
+  the parse options keep beside the math ones (MathJax's text parser has
+  parse options of its own sharing the math parser's options and package
+  data). MathJax makes an `mtext` for each run of text and a `TeXAtom` for
+  its math; here a run of text and math in one font is one `Node::Text`
+  with the math among its parts, and a group that changes size or color
+  is a row of its own.
 - **Errors are values.** `TexError` is a `Result` error. Its id and its
   message, with MathJax's `%1` arguments filled in, are MathJax's.
 
@@ -123,6 +131,8 @@ the source that decides it.
 | `\hspace{--1em}`, `\MoveEqLeft[-1.5]` (whose `\hspace{-#1em}` is `--1.5em`) | Error: "Missing dimension or its units" | A run of signs, an odd number of `-` making it negative | The TeXbook, chapter 10: a number's `<optional signs>`. |
 | `\begin{array}{p {4em}}`, a line break or tab before a column's argument | Error: "Missing dimension or its units for p column declaration" (only a space is skipped) | Skipped | TeX reads a line break and a tab as a space, which array.sty skips before an argument. |
 | `\mathtoolsset{multlined-width=8em}` then `\begin{multlined}` without `[width]` | The set width is dropped | The set width | mathtools.dtx: `[pos][width]`, each optional, default to the `\mathtoolsset` keys. |
+| `\text{a {\large b}}` (textmacros) | MathJax's text sizes (`\large` 1.095) | LaTeX's, as in math (`\large` 1.2) | LaTeX's `size10.clo`. |
+| `\parbox{4em}{{\bf a\\b}}` | A group across `\\` | Each line in the groups open at its start | TeX: a group goes on past a line break. |
 | `\hspace*{1em}` | Error: "Missing dimension or its units for \hspace" | `\hspace{1em}` | LaTeX's `\hspace*` is a space a line break does not remove; a formula has no such breaks. |
 | A style switch in `spreadlines` (`\begin{spreadlines}{1em}\color{red}a\end{spreadlines}`) | Error: "Missing \end{spreadlines}" (the switch's item is taken for the environment's) | The switch ends with the environment | mathtools.dtx: `spreadlines` is a group. |
 | `\begin{array}{c||c}` | An extra column of `\,` between the two rules | The two rules in one gap, `\doublerulesep` apart | array.sty: `||` is two rules separated by `\doublerulesep`. |

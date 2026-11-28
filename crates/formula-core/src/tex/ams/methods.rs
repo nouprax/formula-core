@@ -305,13 +305,7 @@ pub fn handle_tag(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult 
     }
     let star = parser.get_star();
     let tag = crate::tex::unit_util::trim_spaces(&parser.get_arg(name)?);
-    let text = match crate::tex::parse_util::internal_math(parser, &tag, None)? {
-        Some(Node::Text { text, .. }) => *text,
-        _ => crate::ast::Text {
-            source: tag.clone(),
-            parts: Vec::new(),
-        },
-    };
+    let text = crate::tex::parse_util::as_text(crate::tex::parse_util::internal_math(parser, &tag, None)?, &tag);
     parser.configuration.tags().tag(text, star);
     let item = parser.item_factory_create("null");
     parser.push(item)?;

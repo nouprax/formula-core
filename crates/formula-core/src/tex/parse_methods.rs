@@ -76,7 +76,9 @@ pub fn number_pattern(s: &str) -> Option<usize> {
 /// `controlSequence`: a control sequence, by its name.
 pub fn control_sequence(parser: &mut TexParser<'_>, _c: &str) -> PResult {
     let name = parser.get_cs();
-    parser.parse(HandlerType::Macro, &name)
+    // Handled, by a map or the fallback (MathJax's returns nothing).
+    parser.parse(HandlerType::Macro, &name)?;
+    Ok(ParseResult::Done(true))
 }
 
 /// A map's character as a `char`.

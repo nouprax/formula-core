@@ -28,6 +28,10 @@ pub struct ParseOptions {
     /// What packages keep while a formula is parsed, by package, which
     /// [`ParseOptions::clear`] drops (state its parsers share).
     formula_data: RefCell<HashMap<String, Box<dyn Any>>>,
+    /// textmacros' handlers for text (its `TextParser`'s configuration;
+    /// MathJax's has parse options of its own, which share these' options
+    /// and package data).
+    text_handlers: RefCell<Option<Rc<SubHandlers>>>,
     pub column_parser: ColumnParser,
     /// The number of parsers running (MathJax's `parsers` list).
     parsers: Cell<usize>,
@@ -59,6 +63,7 @@ impl ParseOptions {
             tags: RefCell::new(TagsFactory::none()),
             package_data: RefCell::new(HashMap::new()),
             formula_data: RefCell::new(HashMap::new()),
+            text_handlers: RefCell::new(None),
             column_parser: ColumnParser::default(),
             parsers: Cell::new(0),
             error: Cell::new(false),
@@ -98,6 +103,16 @@ impl ParseOptions {
     /// `\require` does) while a token is being parsed.
     pub fn handlers(&self) -> Rc<SubHandlers> {
         Rc::clone(&self.configuration.borrow().handlers)
+    }
+
+    /// textmacros' handlers for text, if it is loaded.
+    pub fn text_handlers(&self) -> Option<Rc<SubHandlers>> {
+        self.text_handlers.borrow().clone()
+    }
+
+    /// Sets textmacros' handlers for text.
+    pub fn set_text_handlers(&self, handlers: Rc<SubHandlers>) {
+        *self.text_handlers.borrow_mut() = Some(handlers);
     }
 
     /// Changes the handlers.
