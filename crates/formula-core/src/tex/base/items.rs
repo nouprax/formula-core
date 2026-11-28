@@ -1,6 +1,6 @@
 //! MathJax's `base/BaseItems.ts`: the stack items of the base package.
 
-use crate::ast::{Node, Style};
+use crate::ast::{ColumnAlign, Node, Style};
 use crate::stack_item_basics;
 use crate::tex::node_factory::{self, Mml};
 use crate::tex::parse_options::ParseOptions;
@@ -643,6 +643,398 @@ impl StackItem for BreakItem {
     }
 }
 
+/// How an `array` item's rows become the AST: the environment or macro
+/// that made it, with TeX's measures for it.
+#[derive(Debug, Clone, Default)]
+pub enum Layout {
+    /// LaTeX's `array` (and MathJax's `darray`): the preamble's columns,
+    /// `colsep` (`\arraycolsep`) on each side of each, in `style`.
+    Preamble { colsep: f32, strut: (f32, f32), style: Style },
+    /// A plain TeX alignment macro (`\matrix`, `\cases`, `\eqalign`, ...).
+    Plain(&'static str),
+    #[default]
+    Grid,
+}
+
+/// What `StartEntry` reads and changes of an array: the preamble's
+/// templates and where the row is.
+#[derive(Debug, Default, Clone)]
+pub struct EntryState {
+    pub columns: crate::tex::column_parser::ColumnState,
+    /// The cells of the row so far.
+    pub n: usize,
+    pub at_end: bool,
+    pub template_subs: usize,
+    /// The rows ended so far.
+    pub rows: usize,
+}
+
+/// `ArrayItem`: an alignment's rows, as they are parsed.
+#[derive(Default)]
+pub struct ArrayItem {
+    base: BaseItem,
+    pub table: crate::tex::arrays::Rows,
+    pub row: Vec<Node>,
+    pub entry: EntryState,
+    pub layout: Layout,
+    /// A `StartEntry` to do once the cell item that asked for it is
+    /// pushed (MathJax does it in `checkItem`, which has the parser).
+    pub start_pending: bool,
+}
+
+impl ArrayItem {
+    /// `EndEntry`.
+    pub fn end_entry(&mut self) {
+        let nodes = self.base.take_nodes();
+        self.row.push(Node::Row(nodes));
+        self.entry.n = self.row.len();
+    }
+
+    /// `EndRow`.
+    pub fn end_row(&mut self) {
+        let row = std::mem::take(&mut self.row);
+        let n = row.len();
+        self.table.cells.push(row);
+        self.table.backgrounds.push(vec![None; n]);
+        self.table.shoves.push(None);
+        self.table.extra_gaps.push(0.0);
+        self.table.absolute_gaps.push(false);
+        if self.table.hlines.len() < self.table.cells.len() {
+            self.table.hlines.resize(self.table.cells.len(), Vec::new());
+        }
+        self.entry.n = 0;
+        self.entry.rows = self.table.cells.len();
+        self.entry.at_end = false;
+    }
+
+    /// `EndTable`.
+    pub fn end_table(&mut self) {
+        if self.base.size() > 0 || !self.row.is_empty() {
+            self.end_entry();
+            self.end_row();
+        }
+    }
+
+    /// `addRowSpacing`: the space after the row just ended, from
+    /// `\\[dimen]`.
+    pub fn add_row_spacing(&mut self, gap: crate::ast::Length) {
+        if let Some(last) = self.table.extra_gaps.last_mut() {
+            *last = gap.em;
+        }
+        if let Some(last) = self.table.absolute_gaps.last_mut() {
+            *last = gap.unit == crate::ast::LengthUnit::Absolute;
+        }
+    }
+
+    /// `\hline` and friends, above the row to come.
+    pub fn add_hline(&mut self, style: crate::ast::LineStyle) {
+        let row = self.table.cells.len();
+        if self.table.hlines.len() <= row {
+            self.table.hlines.resize(row + 1, Vec::new());
+        }
+        self.table.hlines[row].push(style);
+    }
+
+    /// `createMml`.
+    pub fn create_mml(&mut self) -> Node {
+        let open = self.base.get_property("open").and_then(Prop::as_str).map(String::from);
+        let close = self.base.get_property("close").and_then(Prop::as_str).map(String::from);
+        let mut rows = std::mem::take(&mut self.table);
+        let position = match self.base.get_property("position").and_then(Prop::as_str) {
+            Some("top") => crate::ast::Position::Top,
+            Some("bottom") => crate::ast::Position::Bottom,
+            _ => crate::ast::Position::Center,
+        };
+        let node = match self.layout.clone() {
+            Layout::Plain(name) => crate::tex::arrays::plain(name, rows),
+            Layout::Preamble { colsep, strut, style } => Node::Array(Box::new(crate::ast::Array {
+                style,
+                strut,
+                position,
+                ..preamble_array(&self.entry.columns, colsep, crate::tex::arrays::grid(&mut rows))
+            })),
+            Layout::Grid => Node::Array(Box::new(crate::tex::arrays::grid(&mut rows))),
+        };
+        if open.is_some() || close.is_some() {
+            return node_factory::fenced(open.as_deref(), vec![node], close.as_deref());
+        }
+        node
+    }
+}
+
+/// The line styles of a boundary (`solid dashed`: `|:`).
+fn line_styles(lines: &str) -> Vec<crate::ast::LineStyle> {
+    lines
+        .split(' ')
+        .filter_map(|l| match l {
+            "solid" => Some(crate::ast::LineStyle::Solid),
+            "dashed" => Some(crate::ast::LineStyle::Dashed),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An array's columns from its preamble: `colsep` (`\arraycolsep`) on each
+/// side of a column, none beside `@{}` material (unless a rule is between),
+/// none around `@{}` or `!{}` material itself.
+fn preamble_array(state: &crate::tex::column_parser::ColumnState, colsep: f32, base: crate::ast::Array) -> crate::ast::Array {
+    let n = state.calign.len();
+    let extra = |k: usize| state.cextra.get(k).copied().unwrap_or(false);
+    let unspaced = |k: usize| extra(k) && state.cspace.get(k).is_some_and(|s| s == "0");
+    let line = |k: usize| state.clines.get(k).map_or("", String::as_str);
+    let mut pads: Vec<(f32, f32)> = (0..n).map(|k| if extra(k) { (0.0, 0.0) } else { (colsep, colsep) }).collect();
+    for k in 0..n {
+        if unspaced(k) {
+            if k > 0 && line(k).is_empty() {
+                pads[k - 1].1 = 0.0;
+            }
+            if k + 1 < n && line(k + 1).is_empty() {
+                pads[k + 1].0 = 0.0;
+            }
+        }
+    }
+    let mut column_gaps: Vec<f32> = pads.windows(2).map(|p| p[0].1 + p[1].0).collect();
+    column_gaps.push(2.0 * colsep);
+    let columns = state
+        .calign
+        .iter()
+        .map(|a| match a.as_str() {
+            "left" => ColumnAlign::Left,
+            "right" => ColumnAlign::Right,
+            _ => ColumnAlign::Center,
+        })
+        .collect();
+    let vlines = (0..=n).map(|k| line_styles(line(k))).collect();
+    crate::ast::Array {
+        columns,
+        vlines,
+        column_gaps,
+        edge: pads.first().map_or(colsep, |p| p.0),
+        edge_right: pads.last().map(|p| p.1),
+        rule_offsets: pads.iter().map(|p| p.1).collect(),
+        ..base
+    }
+}
+
+impl StackItem for ArrayItem {
+    stack_item_basics!("array");
+
+    fn is_open(&self) -> bool {
+        true
+    }
+
+    fn copy_env(&self) -> bool {
+        false
+    }
+
+    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+        if item.is_close() && !item.is_kind("over") {
+            if item.get_property("isEntry").is_some_and(Prop::truthy) {
+                self.end_entry();
+                self.base.clear_env();
+                self.start_pending = true;
+                return Ok(Check::FAIL);
+            }
+            if item.get_property("isCR").is_some_and(Prop::truthy) {
+                self.end_entry();
+                self.end_row();
+                self.base.clear_env();
+                self.start_pending = true;
+                return Ok(Check::FAIL);
+            }
+            self.end_table();
+            self.base.clear_env();
+            let node = self.create_mml();
+            if self.base.get_property("requireClose").is_some_and(Prop::truthy) {
+                if item.is_kind("close") {
+                    return Ok(Check::replace(vec![Pushed::Node(node)]));
+                }
+                return Err(TexError::new("MissingCloseBrace", "Missing close brace", &[]));
+            }
+            return Ok(Check::replace(vec![Pushed::Node(node), Pushed::Item]));
+        }
+        base_check_item(self, item, options)
+    }
+}
+
+/// `ArrayItem.StartEntry` and `getEntry`: puts the preamble's material for
+/// the next cell (`>{...}`, `<{...}`, `@{...}`, a paragraph column's
+/// `\text`) around its source, in the parser's string.
+pub fn start_entry(state: &mut EntryState, parser: &mut crate::tex::tex_parser::TexParser<'_>) -> Result<(), TexError> {
+    use crate::tex::parse_util::add_args;
+    use crate::tex::source::Source;
+    let n = state.n;
+    let cols = &state.columns;
+    let mut start = cols.cstart.get(n).cloned().unwrap_or_default();
+    let mut end = cols.cend.get(n).cloned().unwrap_or_default();
+    let ralign = cols.ralign.get(n).cloned().flatten();
+    let cextra = |k: usize| cols.cextra.get(k).copied().unwrap_or(false);
+    if start.is_empty() && end.is_empty() && ralign.is_none() && !cextra(n) && !cextra(n + 1) {
+        return Ok(());
+    }
+    let Some((prefix, mut entry, term, mut found)) = get_entry(parser) else {
+        return Ok(());
+    };
+    if cextra(n) && (!state.at_end || cextra(n + 1)) {
+        start.push('&');
+    }
+    if term != "&" {
+        // An empty cell before `\end` starts no row, unless it is the first
+        // row: a LaTeX array has at least one (MathJax's has none then).
+        found = !entry.trim().is_empty()
+            || n > 0
+            || (!term.is_empty() && !term.starts_with("\\end"))
+            || state.rows == 0;
+        if cextra(n + 1) && !cextra(n) {
+            end.push('&');
+            state.at_end = true;
+        }
+    }
+    if !found && prefix.is_empty() {
+        return Ok(());
+    }
+    let at = parser.origin();
+    if found {
+        if !start.is_empty() {
+            entry = add_args(parser, &Source::synthetic(&start, at), &entry)?;
+        }
+        if !end.is_empty() {
+            entry = add_args(parser, &entry, &Source::synthetic(&end, at))?;
+        }
+        if ralign.is_some() {
+            let mut text = Source::synthetic("\\text{", at);
+            text.push(&entry.trim());
+            text.push_str_at("}", at);
+            entry = text;
+        }
+        if !start.is_empty() || !end.is_empty() || ralign.is_some() {
+            state.template_subs += 1;
+            let max = parser
+                .options()
+                .get("maxTemplateSubtitutions")
+                .and_then(|v| v.as_num())
+                .unwrap_or(10000.0) as usize;
+            if state.template_subs > max {
+                return Err(TexError::new(
+                    "MaxTemplateSubs",
+                    "Maximum template substitutions exceeded; is there an invalid use of \\\\ in the template?",
+                    &[],
+                ));
+            }
+        }
+    }
+    if !prefix.is_empty() {
+        entry = add_args(parser, &prefix, &entry)?;
+    }
+    let rest = parser.rest();
+    let spliced = add_args(parser, &entry, &rest)?;
+    parser.splice(spliced);
+    Ok(())
+}
+
+/// `getEntry`: the next cell's source (and the `\hline`s and such before
+/// it), what ends it, taken out of the parser's string. `None` if the cell
+/// does not end in it.
+fn get_entry(
+    parser: &mut crate::tex::tex_parser::TexParser<'_>,
+) -> Option<(crate::tex::source::Source, crate::tex::source::Source, String, bool)> {
+    let s = parser.string().clone();
+    let b = s.as_bytes();
+    let (mut braces, mut envs) = (0usize, 0usize);
+    let mut i = parser.i;
+    while i < b.len() {
+        let rest = &s[i..];
+        let (len, term): (usize, Option<&str>) = if rest.starts_with("\\\\") {
+            (2, Some("\\\\"))
+        } else if let Some(t) = ["\\begin", "\\end"].iter().find_map(|cmd| {
+            let r = rest.strip_prefix(cmd)?;
+            let r2 = r.trim_start();
+            r2.starts_with("{array}").then(|| (rest.len() - r2.len() + 7, *cmd))
+        }) {
+            (t.0, Some(t.1))
+        } else if rest.starts_with("\\cr") {
+            (3, Some("\\cr"))
+        } else if rest.starts_with('\\') {
+            let c = rest[1..].chars().next().map_or(0, char::len_utf8);
+            i += 1 + c;
+            continue;
+        } else {
+            match b[i] {
+                b'&' => (1, Some("&")),
+                b'{' => {
+                    braces += 1;
+                    i += 1;
+                    continue;
+                }
+                b'}' => {
+                    if braces == 0 {
+                        return None;
+                    }
+                    braces -= 1;
+                    i += 1;
+                    continue;
+                }
+                _ => {
+                    i += rest.chars().next().map_or(1, char::len_utf8);
+                    continue;
+                }
+            }
+        };
+        match term {
+            Some("\\begin") => {
+                if braces == 0 {
+                    envs += 1;
+                }
+                i += len;
+                continue;
+            }
+            Some("\\end") if braces == 0 && envs > 0 => {
+                envs -= 1;
+                i += len;
+                continue;
+            }
+            _ => {}
+        }
+        if braces > 0 || envs > 0 {
+            i += len;
+            continue;
+        }
+        let term_text = s[i..i + len].to_string();
+        let entry = s.slice(parser.i..i).trim();
+        let p = prefix_len(&entry);
+        let prefix = entry.slice(0..p);
+        let entry = entry.slice_from(p);
+        let rest = s.slice_from(i);
+        parser.splice(rest);
+        return Some((prefix, entry, term_text, true));
+    }
+    None
+}
+
+/// `/^(?:\s*\\(?:h(?:dash)?line|hfil{1,3}|rowcolor\s*\{.*?\}))+/`.
+fn prefix_len(entry: &str) -> usize {
+    let mut i = 0;
+    loop {
+        let rest = &entry[i..];
+        let t = rest.trim_start();
+        let ws = rest.len() - t.len();
+        let n = ["\\hdashline", "\\hline", "\\hfilll", "\\hfill", "\\hfil"]
+            .iter()
+            .find(|p| t.starts_with(*p))
+            .map(|p| p.len())
+            .or_else(|| {
+                let r = t.strip_prefix("\\rowcolor")?;
+                let r2 = r.trim_start();
+                let close = r2.strip_prefix('{')?.find('}')?;
+                Some(t.len() - r2.len() + close + 2)
+            });
+        match n {
+            Some(n) => i += ws + n,
+            None => return i,
+        }
+    }
+}
+
 /// The items of the base package (`BaseConfiguration`'s `items`).
 pub static KINDS: &[(&str, crate::tex::stack_item_factory::ItemConstructor)] = &[
         ("start", || Box::new(StartItem::default())),
@@ -667,4 +1059,5 @@ pub static KINDS: &[(&str, crate::tex::stack_item_factory::ItemConstructor)] = &
         ("not", || Box::new(NotItem::default())),
         ("dots", || Box::new(DotsItem::default())),
         ("break", || Box::new(BreakItem::default())),
+        ("array", || Box::new(ArrayItem::default())),
 ];

@@ -1,4 +1,9 @@
 //! MathJax's `ColumnParser.ts`: reads an array's preamble (`{l|c@{.}r}`).
+//!
+//! MathJax adds `\hspace` material to cells next to rules and `@{}` or
+//! `!{}` columns (`addRule`, `addAt`, `addBang`), to make up for the
+//! `\arraycolsep` MathML's tables lack. The AST has TeX's own column
+//! spaces (see [`crate::tex::base::items`]), so none is added here.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -267,9 +272,6 @@ impl ColumnParser {
         }
         let j = state.j;
         set(&mut state.clines, j, rule.to_string());
-        if get(&state.cspace, j) == "0" {
-            set(&mut state.cstart, j, "\\hspace{.5em}".to_string());
-        }
     }
 
     /// `addAt`: `@{...}`, a column of its own with no space around it.
@@ -277,15 +279,6 @@ impl ColumnParser {
         let j = state.j;
         set(&mut state.cextra, j, true);
         set(&mut state.calign, j, "center".to_string());
-        if !get(&state.clines, j).is_empty() && j > 0 {
-            if get(&state.cspace, j) == ".5em" {
-                let old = get(&state.cstart, j - 1).to_string();
-                set(&mut state.cstart, j - 1, old + "\\hspace{.25em}");
-            } else if get(&state.cspace, j).is_empty() {
-                let old = get(&state.cend, j - 1).to_string();
-                set(&mut state.cend, j - 1, old + "\\hspace{.5em}");
-            }
-        }
         set(&mut state.cstart, j, macro_text.to_string());
         set(&mut state.cspace, j, "0".to_string());
         state.j += 1;
@@ -298,12 +291,7 @@ impl ColumnParser {
         let j = state.j;
         set(&mut state.cextra, j, true);
         set(&mut state.calign, j, "center".to_string());
-        let prefix = if get(&state.cspace, j) == "0" && !get(&state.clines, j).is_empty() {
-            "\\hspace{.25em}"
-        } else {
-            ""
-        };
-        set(&mut state.cstart, j, format!("{prefix}{macro_text}"));
+        set(&mut state.cstart, j, macro_text.to_string());
         if get(&state.cspace, j).is_empty() {
             set(&mut state.cspace, j, ".5em".to_string());
         }

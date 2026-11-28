@@ -115,6 +115,9 @@ the source that decides it.
 | The number of macro expansions | Counted per parser (`maxMacros` for each argument's parser) | Counted for the whole formula | A bound on the work a formula can make: per parser, nested arguments multiply it. |
 | `\hskip 1em plus 1fil minus 2pt` (glue with stretch and shrink) | Reads `1em`, and sets `plus 1fil minus 2pt` as letters | Reads the whole glue; outside an alignment it is its natural width | The TeXbook, chapter 12: `plus` and `minus` are part of the glue specification. |
 | `\mathrel=` and `\mathrel{=}` (a math field, one token or a group) | Parsed alike | The token itself, or an Ord atom of the group's list | The TeXbook, chapter 17: a math field is a symbol or a math list in braces, and a braced list is an Ord atom (`{=}` is not a relation). |
+| `\begin{array}{c|@{}c}` and other rules next to `@{}` or `!{}` | Adds `\hspace{.5em}` or `\hspace{.25em}` to the cells beside them, for the `\arraycolsep` MathML lacks | Adds nothing; the columns have `\arraycolsep` as LaTeX gives it | array.sty: `\arraycolsep` is on each side of a column, except beside `@{}` material, which a rule keeps it from. |
+| `\begin{array}{>{x}c}\end{array}` (an empty first row) | No rows | One row, `x` | LaTeX's array has at least one row, and its template is set in it. |
+| `\begin{array}[t]{c}`, and `[b]`, `[c]` | Accepted | Accepted (the parser this replaces rejected it) | LaTeX's array takes the position. |
 
 ## Features from amsmath
 

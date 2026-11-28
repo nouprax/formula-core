@@ -144,7 +144,29 @@ impl<'a> TexParser<'a> {
         base.start_i = self.save_i;
         base.stop_i = self.i;
         base.start_str = Some(snapshot);
-        self.stack.push(item)
+        self.stack.push(item)?;
+        self.start_pending_entry()
+    }
+
+    /// Does the `StartEntry` an array item asked for when a cell ended
+    /// (see [`ArrayItem::start_pending`](super::base::items::ArrayItem)).
+    fn start_pending_entry(&mut self) -> Result<(), TexError> {
+        use super::base::items::{ArrayItem, start_entry};
+        let Some(array) = self
+            .stack
+            .top_mut(1)
+            .and_then(|t| t.downcast_mut::<ArrayItem>())
+            .filter(|a| a.start_pending)
+        else {
+            return Ok(());
+        };
+        array.start_pending = false;
+        let mut state = std::mem::take(&mut array.entry);
+        let result = start_entry(&mut state, self);
+        if let Some(array) = self.stack.top_mut(1).and_then(|t| t.downcast_mut::<ArrayItem>()) {
+            array.entry = state;
+        }
+        result
     }
 
     /// `Push(node)`.

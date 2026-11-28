@@ -11,6 +11,7 @@ use crate::tex::tex_error::TexError;
 use crate::tex::tex_parser::TexParser;
 use crate::tex::types::{Arg, DONE, PResult};
 use crate::tex::unit_util;
+use crate::tex::base::items::start_entry;
 
 /// The string argument `i`.
 fn arg_str(args: &[Arg], i: usize) -> Option<&str> {
@@ -778,6 +779,243 @@ pub fn math_choice(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult
     DONE
 }
 
+/// `BeginEnd`: `\begin{name}` and `\end{name}`.
+pub fn begin_end(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let env = parser.get_arg(name)?.to_string();
+    if env.contains('\\') {
+        return Err(TexError::new("InvalidEnv", "Invalid environment name '%1'", &[&env]));
+    }
+    let entry = parser.lookup(crate::tex::types::HandlerType::Environment, &env);
+    if let Some(entry) = entry
+        && name == "\\end"
+    {
+        if !entry.args().first().is_some_and(Arg::truthy) {
+            let mut item = parser.item_factory_create("end");
+            item.base_mut().set_property("name", env);
+            parser.push(item)?;
+            return DONE;
+        }
+        parser
+            .stack
+            .env()
+            .borrow_mut()
+            .insert("closing".into(), EnvProp::Str(env.clone()));
+    }
+    parse_util::check_max_macros(parser, false)?;
+    parser.parse(crate::tex::types::HandlerType::Environment, &env)
+}
+
+/// `Matrix`: plain TeX's `\matrix{...}` and the alignment macros like it.
+pub fn matrix(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+    let Some(c) = parser.get_next() else {
+        return Err(TexError::new("MissingArgFor", "Missing argument for %1", &[&parser.current_cs]));
+    };
+    if c == '{' {
+        parser.i += 1;
+    } else {
+        // A single token is the whole body.
+        let at = parser.origin();
+        let mut s = parser.string().slice(parser.i..parser.i + c.len_utf8());
+        s.push_str_at("}", at);
+        s.push(&parser.string().slice_from(parser.i + c.len_utf8()));
+        parser.splice(s);
+    }
+    let mut array = Box::new(crate::tex::base::items::ArrayItem::default());
+    array.base_mut().env = Some(crate::tex::stack_item::new_env());
+    array.base_mut().set_property("requireClose", true);
+    array.layout = crate::tex::base::items::Layout::Plain(plain_name(name));
+    if args.get(6).is_some_and(Arg::truthy) {
+        array.base_mut().set_property("isCases", true);
+    }
+    parser.push(array)?;
+    DONE
+}
+
+/// The plain TeX macro an alignment's name stands for.
+fn plain_name(name: &str) -> &'static str {
+    match name {
+        "\\pmatrix" => "pmatrix",
+        "\\cases" => "cases",
+        "\\eqalign" => "eqalign",
+        "\\displaylines" => "displaylines",
+        "\\eqalignno" => "eqalignno",
+        "\\leqalignno" => "leqalignno",
+        _ => "matrix",
+    }
+}
+
+/// `Entry`: `&`.
+pub fn entry(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let mut item = parser.item_factory_create("cell");
+    item.base_mut().set_property("isEntry", true);
+    item.base_mut().set_property("name", name.to_string());
+    parser.push(item)?;
+    DONE
+}
+
+/// `Cr`: `\cr`.
+pub fn cr(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let mut item = parser.item_factory_create("cell");
+    item.base_mut().set_property("isCR", true);
+    item.base_mut().set_property("name", name.to_string());
+    parser.push(item)?;
+    DONE
+}
+
+/// `CrLaTeX`: `\\`, `\\*`, `\\[dimen]` (and `\newline`, `nobrackets`).
+pub fn cr_latex(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+    let mut gap = None;
+    if !args.first().is_some_and(Arg::truthy) {
+        if parser.string()[parser.i..].starts_with('*') {
+            parser.i += 1;
+        }
+        if parser.string()[parser.i..].starts_with('[') {
+            let dim = parser.get_brackets_or(name, "")?;
+            if !dim.is_empty() {
+                gap = Some(unit_util::length(&dim).ok_or_else(|| {
+                    TexError::new(
+                        "BracketMustBeDimension",
+                        "Bracket argument to %1 must be a dimension",
+                        &[&parser.current_cs],
+                    )
+                })?);
+            }
+        }
+    }
+    let mut item = parser.item_factory_create("cell");
+    item.base_mut().set_property("isCR", true);
+    item.base_mut().set_property("name", name.to_string());
+    item.base_mut().set_property("linebreak", true);
+    parser.push(item)?;
+    let array = parser
+        .stack
+        .top_mut(1)
+        .and_then(|t| t.downcast_mut::<crate::tex::base::items::ArrayItem>());
+    match array {
+        Some(array) => {
+            if let Some(gap) = gap {
+                array.add_row_spacing(gap);
+            }
+        }
+        // A line break outside an alignment: TeX's forced break.
+        None => parser.push_node(Node::Penalty(-10000))?,
+    }
+    DONE
+}
+
+/// `HLine`: `\hline` and `\hdashline`, at the start of a row.
+pub fn h_line(parser: &mut TexParser<'_>, _name: &str, args: &[Arg]) -> PResult {
+    let style = match arg_str(args, 0) {
+        Some("dashed") => crate::ast::LineStyle::Dashed,
+        _ => crate::ast::LineStyle::Solid,
+    };
+    let cs = parser.current_cs.clone();
+    match parser
+        .stack
+        .top_mut(1)
+        .and_then(|t| t.downcast_mut::<crate::tex::base::items::ArrayItem>())
+    {
+        Some(array) if array.base().size() == 0 => array.add_hline(style),
+        _ => return Err(TexError::new("Misplaced", "Misplaced %1", &[&cs])),
+    }
+    DONE
+}
+
+/// `HFill`: `\hfill` and friends. Glue: in an alignment's cell it fills
+/// the cell; elsewhere it has nothing to fill (TeX allows it in math, where
+/// MathJax gives an error).
+pub fn h_fill(parser: &mut TexParser<'_>, _name: &str, _: &[Arg]) -> PResult {
+    parser.push_node(Node::Space(0.0))?;
+    DONE
+}
+
+/// `NewColumnType`: `\newcolumntype{c}[n]{spec}`.
+pub fn new_column_type(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let c = parser.get_arg(name)?.to_string();
+    let n = parser.get_brackets_or(name, "0")?.to_string();
+    let spec = parser.get_arg(name)?.to_string();
+    let mut chars = c.chars();
+    let (Some(ch), None) = (chars.next(), chars.next()) else {
+        return Err(TexError::new(
+            "BadColumnName",
+            "Column specifier must be exactly one character: %1",
+            &[&c],
+        ));
+    };
+    let Ok(count) = n.parse::<usize>().map_err(|_| ()).and_then(|v| if n.bytes().all(|b| b.is_ascii_digit()) { Ok(v) } else { Err(()) }) else {
+        return Err(TexError::new("PositiveIntegerArg", "Argument to %1 must be a positive integer", &[&n]));
+    };
+    parser.configuration.column_parser.defined.borrow_mut().insert(
+        ch,
+        crate::tex::column_parser::MacroColumn {
+            macro_text: spec,
+            n: count,
+        },
+    );
+    let item = parser.item_factory_create("null");
+    parser.push(item)?;
+    DONE
+}
+
+/// `Array`: an array environment: its preamble (unless `align` gives
+/// it), delimiters and style.
+pub fn array(
+    parser: &mut TexParser<'_>,
+    begin: Box<dyn StackItem>,
+    open: Option<&str>,
+    close: Option<&str>,
+    align: Option<&str>,
+    style: &str,
+    layout: crate::tex::base::items::Layout,
+) -> Result<Box<dyn StackItem>, TexError> {
+    let align = match align {
+        Some(a) => a.to_string(),
+        None => parser.get_arg(&format!("\\begin{{{}}}", begin.get_name()))?.to_string(),
+    };
+    let mut array = Box::new(crate::tex::base::items::ArrayItem::default());
+    array.base_mut().env = Some(crate::tex::stack_item::new_env());
+    let columns = std::mem::take(&mut array.entry.columns);
+    array.entry.columns = parser.configuration.column_parser.process(parser, &align, columns)?;
+    if let Some(open) = open {
+        array.base_mut().set_property("open", parser.convert_delimiter(open).unwrap_or_default());
+    }
+    if let Some(close) = close {
+        array.base_mut().set_property("close", parser.convert_delimiter(close).unwrap_or_default());
+    }
+    let _ = style;
+    array.layout = layout;
+    parser.push(begin)?;
+    start_entry(&mut array.entry, parser)?;
+    Ok(array)
+}
+
+/// `AlignedArray`: LaTeX's `array` (`[pos]{preamble}`) and MathJax's
+/// `darray`.
+pub fn aligned_array(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[Arg]) -> PResult {
+    let name = format!("\\begin{{{}}}", begin.get_name());
+    let align = parser.get_brackets(&name, false)?;
+    let style = arg_str(args, 1).unwrap_or("");
+    let layout = crate::tex::base::items::Layout::Preamble {
+        colsep: 0.5,
+        strut: crate::tex::arrays::ARRAY_STRUT,
+        style: if style == "D" { crate::ast::Style::Display } else { crate::ast::Style::Text },
+    };
+    let mut item = array(parser, begin, None, None, None, style, layout)?;
+    set_array_align(item.as_mut(), align.as_deref());
+    Ok(crate::tex::types::ParseResult::Item(item))
+}
+
+/// `ParseUtil.setArrayAlign`: `[t]`, `[b]`, `[c]` (LaTeX centers on any
+/// other letter).
+pub fn set_array_align(item: &mut dyn StackItem, align: Option<&str>) {
+    let position = match align.map(unit_util::trim_spaces).as_deref() {
+        Some("t") => "top",
+        Some("b") => "bottom",
+        _ => "center",
+    };
+    item.base_mut().set_property("position", position);
+}
+
 /// A method not yet translated.
 macro_rules! pending {
     ($($name:ident),* $(,)?) => {
@@ -792,10 +1030,10 @@ macro_rules! pending {
 }
 
 pending!(
-     begin_end, break_align, build_rel, cr, cr_latex,
-      entry, f_box, frame_box, h_box, h_fill, h_line, handle_label,
-    hsize,     make_box,  matrix,
-    mml_token,  move_root, new_column_type,   overset, overunderset,
+      break_align, build_rel,
+      f_box, frame_box, h_box, handle_label,
+    hsize,     make_box,
+    mml_token,  move_root,   overset, overunderset,
     par_box,      under_over, underset, v_box, 
     handle_ref, handle_no_tag,
 );
@@ -812,4 +1050,4 @@ macro_rules! pending_env {
     };
 }
 
-pending_env!(aligned_array, eqn_array, equation, indent_align);
+pending_env!(eqn_array, equation, indent_align);
