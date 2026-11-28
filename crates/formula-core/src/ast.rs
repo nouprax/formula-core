@@ -1723,6 +1723,28 @@ mod tests {
     }
 
     #[test]
+    fn deep_proofs_drop() {
+        // bussproofs' inferences nest their premises, conclusion and labels.
+        fn inference(premises: Vec<Node>, conclusion: Node, left: Option<Node>) -> Node {
+            Node::Inference(
+                Box::new(Inference {
+                    premises,
+                    conclusion,
+                    left,
+                    right: None,
+                    line: ProofLine::Solid,
+                    root_at_top: false,
+                }),
+                Span::NONE,
+            )
+        }
+        drops_on_small_stack("premises", |n| inference(vec![n], leaf(), None));
+        drops_on_small_stack("conclusions", |n| inference(Vec::new(), n, None));
+        drops_on_small_stack("labels", |n| inference(Vec::new(), leaf(), Some(n)));
+        drops_on_small_stack("proof trees", |n| Node::ProofTree(vec![n], Span::NONE));
+    }
+
+    #[test]
     fn deep_shared_nodes_drop() {
         drops_on_small_stack("xarrow", |n| Node::XArrow {
             ch: '→',
