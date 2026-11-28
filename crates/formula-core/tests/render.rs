@@ -3620,3 +3620,23 @@ fn a_control_word_beginning_with_cr_does_not_end_a_cell() {
         render(r"\begin{array}{c}\cramped{x}+1\end{array}")
     );
 }
+
+#[test]
+fn styled_text_in_a_paragraph_column_is_kept() {
+    // A `p` cell's text with a styled part is all there.
+    let font = bundled_font();
+    let glyphs = |latex: &str| -> String {
+        render_latex(latex, font, &RenderOptions::default())
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some(g.codepoint),
+                _ => None,
+            })
+            .collect()
+    };
+    let styled = glyphs(r"\begin{array}{p{3cm}}Hello \textbf{world}\end{array}");
+    assert_eq!(styled.chars().count(), "Helloworld".len(), "{styled:?}");
+    assert!(styled.starts_with("Hello"), "{styled:?}");
+}

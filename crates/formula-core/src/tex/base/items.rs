@@ -1065,13 +1065,16 @@ impl ArrayItem {
                     "bottom" => crate::ast::Position::Bottom,
                     _ => crate::ast::Position::Top,
                 };
-                let text: Vec<crate::ast::Text> = nodes
-                    .into_iter()
-                    .filter_map(|node| match node {
-                        Node::Text { text, .. } => Some(*text),
-                        _ => None,
-                    })
-                    .collect();
+                // The cell's `\text{...}`, one paragraph: a text node, or
+                // a row of them when a part is styled (`\textbf`).
+                let text: Vec<crate::ast::Text> = if nodes.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![crate::tex::parse_util::as_text(
+                        Some(Node::Row(nodes, Span::NONE)),
+                        "",
+                    )]
+                };
                 let strut = match self.layout {
                     Layout::Preamble { strut, .. } => strut,
                     _ => crate::tex::arrays::ARRAY_STRUT,
