@@ -38,8 +38,9 @@ pub struct RenderOptions {
     pub packages: Vec<String>,
     /// Packages' options, by package and key, as MathJax's configuration
     /// gives them in a block named after the package: physics's `arrowdel`
-    /// and `italicdiff`, mathtools's (those `\mathtoolsset` sets). They are
-    /// the values a document starts with.
+    /// and `italicdiff`, mathtools's (those `\mathtoolsset` sets), units's
+    /// `loose` and `ugly`, bbm's `bold`, dsfont's `sans`, bboldx's `bfbb`
+    /// and `light`. They are the values a document starts with.
     pub package_options: BTreeMap<String, BTreeMap<String, String>>,
 }
 

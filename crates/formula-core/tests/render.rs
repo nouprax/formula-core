@@ -3886,3 +3886,115 @@ fn a_decorated_cell_reads_control_words_and_verbatim_text_whole() {
         render(r"\begin{array}{c}\verb|&|+1\end{array}", &verb)
     );
 }
+
+#[test]
+fn font_and_unit_packages() {
+    // bbm, dsfont, bboldx, units and fontsizev3, loaded on request as
+    // MathJax loads them.
+    let font = bundled_font();
+    let with = |packages: &[&str]| RenderOptions {
+        packages: packages.iter().map(|p| p.to_string()).collect(),
+        ..Default::default()
+    };
+    let render = |src: &str, options: &RenderOptions| render_latex(src, font, options).unwrap();
+    let glyphs = |list: &DisplayList| -> String {
+        list.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some(g.codepoint),
+                _ => None,
+            })
+            .collect()
+    };
+    let positions = |list: &DisplayList| -> Vec<(char, f32, f32)> {
+        list.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some((g.codepoint, g.y, g.scale)),
+                _ => None,
+            })
+            .collect()
+    };
+    // Their fonts are Unicode's double-struck alphabet, whatever the
+    // version: bold, sans-serif, typewriter.
+    let bbm = with(&["bbm"]);
+    assert_eq!(
+        glyphs(&render(r"\mathbbm{R1}\mathbbmss{A}\mathbbmtt{k}", &bbm)),
+        "ℝ𝟙𝔸𝕜"
+    );
+    assert_eq!(glyphs(&render(r"\mathversion{bold}\mathbbm{N}", &bbm)), "ℕ");
+    assert_eq!(glyphs(&render(r"\mathds{1N}", &with(&["dsfont"]))), "𝟙ℕ");
+    // Without the package, the commands are undefined.
+    assert!(render_latex(r"\mathds{1}", font, &Default::default()).is_err());
+    // bboldx: Unicode's double-struck Greek letters and brackets where it
+    // has them, the letter as it is where not; MathJax's \bfbblambda is
+    // "οBB", a typo for λ.
+    let bboldx = with(&["bboldx", "textmacros"]);
+    assert_eq!(
+        glyphs(&render(
+            r"\mathbb{R}\bbGamma\bbPi\bbSigma\bbgamma\bbpi\bbalpha\bfbblambda\imathbb",
+            &bboldx
+        )),
+        "ℝℾℿ⅀ℽℼαλı"
+    );
+    assert_eq!(
+        glyphs(&render(
+            r"\bbLparen\bbLbrack x\bbRbrack\bbRparen\bbLangle\bbRangle",
+            &bboldx
+        )),
+        "⦅⟦𝑥⟧⦆⟪⟫"
+    );
+    assert_eq!(
+        glyphs(&render(r"\text{\textbb{A}\txtbbGamma}", &bboldx)),
+        "𝔸ℾ"
+    );
+    // units: the unit upright after the value and a thin space (`~` with
+    // `loose`); \unitfrac a nice fraction of upright units.
+    let units = with(&["units"]);
+    assert_eq!(
+        render(r"\units[5]{kg}", &units),
+        render(r"5\,\mathrm{kg}", &Default::default())
+    );
+    assert_eq!(
+        render(r"\unitfrac[3]{m}{s}", &units),
+        render(r"3\,\nicefrac[\mathrm]{m}{s}", &units)
+    );
+    let loose_ugly = RenderOptions {
+        package_options: [(
+            "units".to_string(),
+            [
+                ("loose".to_string(), "true".to_string()),
+                ("ugly".to_string(), "true".to_string()),
+            ]
+            .into(),
+        )]
+        .into(),
+        ..units.clone()
+    };
+    assert_eq!(
+        render(r"\units[5]{kg}", &loose_ugly),
+        render(r"5~\mathrm{kg}", &Default::default())
+    );
+    assert_eq!(
+        render(r"\nicefrac[\mathsf]{1}{2}", &loose_ugly),
+        render(r"\frac{\mathsf{1}}{\mathsf{2}}", &Default::default())
+    );
+    // \nicefrac as nicefrac.sty sets it: the parts a style smaller, the
+    // numerator raised to an M's top (2.05pt in text style, 1.37pt in
+    // script), the slash at the style's size; no font by default.
+    let frac = positions(&render(r"M\nicefrac{1}{2}", &units));
+    assert_eq!(frac[1].0, '1');
+    assert!((frac[1].1 + 0.205).abs() < 1e-3 && frac[1].2 == 0.7);
+    assert_eq!((frac[2].0, frac[2].1, frac[2].2), ('/', 0.0, 1.0));
+    assert_eq!((frac[3].0, frac[3].1, frac[3].2), ('2', 0.0, 0.7));
+    let script = positions(&render(r"x^{\nicefrac12}", &units));
+    assert!((script[1].1 - script[2].1 + 0.137).abs() < 1e-3 && script[1].2 == 0.5);
+    assert_eq!(glyphs(&render(r"\nicefrac{a}{b}", &units)), "𝑎/𝑏");
+    // fontsizev3: LaTeX's commands keep LaTeX's sizes; its \Tiny is 0.6.
+    let v3 = with(&["fontsizev3"]);
+    assert_eq!(
+        render(r"\small x \LARGE y", &v3),
+        render(r"\small x \LARGE y", &Default::default())
+    );
+    assert_eq!(positions(&render(r"\Tiny x", &v3))[0].2, 0.6);
+}
