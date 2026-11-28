@@ -4664,6 +4664,17 @@ fn style_keeps_an_operator_an_operator() {
         (r"\hat{\style{color:red}{f}}", r"\hat{f}"),
         (r"\style{}{x^2}_i", r"x^2_i"),
         (r"\style{color:red}{x_i}^2", r"x_i^2"),
+        (r"\style{}{x_i}'", r"x_i'"),
+        (r"\style{}{x_i}''", r"x_i''"),
+        (
+            r"\sideset{\style{}{_a^b}}{}{\sum}",
+            r"\sideset{_a^b}{}{\sum}",
+        ),
+        (
+            r"\sideset{}{\style{color:red}{'}}{\sum}",
+            r"\sideset{}{'}{\sum}",
+        ),
+        (r"\not\style{color:red}{=}", r"\not="),
     ] {
         assert_eq!(glyphs(styled), glyphs(plain), "{styled}");
     }
@@ -4907,6 +4918,18 @@ fn style_colors_its_node_inside_another_color() {
         (inner[0].1.clone(), inner[1].1.clone()),
         (red.clone(), blue)
     );
+    // `\sideset`'s styled scripts and a negated styled relation keep the
+    // style's color.
+    for src in [
+        r"\sideset{\style{color:red}{_a^b}}{}{\sum}",
+        r"\not\style{color:red}{=}",
+    ] {
+        let colored = colors(src);
+        assert!(
+            colored.iter().any(|(_, c)| *c == red),
+            "{src}: {colored:?}"
+        );
+    }
     // In an accent: the character in its color, the accent in the text's.
     let accented = colors(r"\hat{\style{color:red}{f}}_2");
     assert!(

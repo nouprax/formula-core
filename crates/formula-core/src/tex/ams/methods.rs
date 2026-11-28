@@ -591,6 +591,8 @@ fn sideset(pre: Node, post: Node, base: Node) -> Node {
 }
 
 /// `\sideset`'s scripts: `{_a^b}` parses to scripts on an empty base.
+/// Under html's `\style`, the scripts of the node it is on, each in the
+/// style.
 fn side_scripts(mut arg: Node) -> (Option<Node>, Option<Node>) {
     let mut scripts = match arg {
         Node::Row(ref mut items, _) if items.len() == 1 => items.remove(0),
@@ -598,6 +600,28 @@ fn side_scripts(mut arg: Node) -> (Option<Node>, Option<Node>) {
     };
     match &mut scripts {
         Node::Scripts { sup, sub, .. } => (sub.take().map(|b| *b), sup.take().map(|b| *b)),
+        Node::Styled {
+            body,
+            color,
+            background,
+            rule,
+            rule_color,
+            rule_style,
+            span,
+        } => {
+            let body = std::mem::replace(body.as_mut(), Node::Row(Vec::new(), Span::NONE));
+            let styled = |n: Node| Node::Styled {
+                body: Box::new(n),
+                color: *color,
+                background: *background,
+                rule: *rule,
+                rule_color: *rule_color,
+                rule_style: *rule_style,
+                span: *span,
+            };
+            let (sub, sup) = side_scripts(body);
+            (sub.map(styled), sup.map(styled))
+        }
         _ => (None, None),
     }
 }

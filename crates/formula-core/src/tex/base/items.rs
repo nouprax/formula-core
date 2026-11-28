@@ -223,9 +223,10 @@ impl StackItem for PrimeItem {
         let mut nodes = self.base.take_nodes();
         let primes = nodes.pop().unwrap_or(Node::Row(Vec::new(), Span::NONE));
         let base = nodes.pop().unwrap_or(Node::Row(Vec::new(), Span::NONE));
+        // (Under html's `\style`, the scripts of the node it is on.)
         let node = match base {
-            mut scripts @ Node::Scripts { sup: None, .. } => {
-                if let Node::Scripts { sup, span, .. } = &mut scripts {
+            mut scripts if matches!(scripts.unstyled(), Node::Scripts { sup: None, .. }) => {
+                if let Node::Scripts { sup, span, .. } = scripts.unstyled_mut() {
                     *sup = Some(Box::new(primes));
                     *span = Span::NONE;
                 }
@@ -777,14 +778,16 @@ impl StackItem for NotItem {
             return Ok(Check::SUCCESS);
         }
         if item.is_kind("mml") && item.size() == 1 {
-            if let Some(Node::Symbol { ch, class, .. }) = item.first().cloned()
-                && let Some(negated) = crate::symbols::negated(ch)
+            // (A symbol html's `\style` is on is negated in its style.)
+            if let Some(mut first) = item.first().cloned()
+                && let Node::Symbol { ch, .. } = first.unstyled_mut()
+                && let Some(negated) = crate::symbols::negated(*ch)
             {
-                item.base_mut().set_first(Node::Symbol {
-                    ch: negated,
-                    class,
-                    span: Span::NONE,
-                });
+                *ch = negated;
+                if let Node::Symbol { span, .. } = first.unstyled_mut() {
+                    *span = Span::NONE;
+                }
+                item.base_mut().set_first(first);
                 return Ok(Check::replace(vec![Pushed::Item]));
             }
             let next = item_node(item).unwrap_or(Node::Row(Vec::new(), Span::NONE));
