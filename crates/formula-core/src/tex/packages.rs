@@ -15,6 +15,7 @@ pub static ALL: &[&Configuration] = &[&super::base::configuration::BASE, &super:
     &super::color::configuration::CONFIGURATION,
     &super::colortbl::configuration::CONFIGURATION,
     &super::require::configuration::CONFIGURATION,
+    &super::physics::configuration::CONFIGURATION,
     &super::mathtools::configuration::CONFIGURATION,
     &super::braket::configuration::CONFIGURATION,
 ];

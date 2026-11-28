@@ -32,6 +32,7 @@ pub mod mathtools;
 pub mod color;
 pub mod colortbl;
 pub mod require;
+pub mod physics;
 pub mod extpfeil;
 pub mod boldsymbol;
 pub mod bbox;
