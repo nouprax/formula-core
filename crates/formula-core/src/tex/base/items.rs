@@ -652,8 +652,22 @@ pub enum Layout {
     Preamble { colsep: f32, strut: (f32, f32), style: Style },
     /// A plain TeX alignment macro (`\matrix`, `\cases`, `\eqalign`, ...).
     Plain(&'static str),
+    /// A display environment's alignment (`eqnarray`, amsmath's
+    /// `align`, ...): its kind of equations and its array.
+    Equations {
+        kind: crate::ast::EquationKind,
+        numbered: bool,
+        array: EqnLayout,
+    },
     #[default]
     Grid,
+}
+
+/// The array of a display environment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum EqnLayout {
+    /// LaTeX's `eqnarray`.
+    EqnArray,
 }
 
 /// What `StartEntry` reads and changes of an array: the preamble's
@@ -680,6 +694,10 @@ pub struct ArrayItem {
     /// A `StartEntry` to do once the cell item that asked for it is
     /// pushed (MathJax does it in `checkItem`, which has the parser).
     pub start_pending: bool,
+    /// `EqnArrayItem`: the item is one (its rows take tags).
+    pub eqn: bool,
+    /// The tags of the rows, as `EqnArrayItem.EndRow` gets them.
+    pub row_tags: Vec<crate::ast::TagSpec>,
 }
 
 impl ArrayItem {
@@ -753,6 +771,24 @@ impl ArrayItem {
                 position,
                 ..preamble_array(&self.entry.columns, colsep, crate::tex::arrays::grid(&mut rows))
             })),
+            Layout::Equations { kind, numbered, array } => {
+                let n = rows.cells.len();
+                let body = match array {
+                    EqnLayout::EqnArray => crate::tex::arrays::eqnarray(crate::tex::arrays::grid(&mut rows), crate::tex::arrays::JOT),
+                };
+                let mut tags = std::mem::take(&mut self.row_tags);
+                tags.resize(n, crate::ast::TagSpec::default());
+                Node::Equations(Box::new(crate::ast::Equations {
+                    kind,
+                    numbered,
+                    body: vec![Node::Array(Box::new(body))],
+                    tag_forms: vec![crate::ast::TagForm::default(); tags.len()],
+                    tags,
+                    spacing: crate::ast::PairSpacing::Natural,
+                    tags_left: false,
+                    shoves: Vec::new(),
+                }))
+            }
             Layout::Grid => Node::Array(Box::new(crate::tex::arrays::grid(&mut rows))),
         };
         if open.is_some() || close.is_some() {
@@ -830,6 +866,11 @@ impl StackItem for ArrayItem {
     fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
         if item.is_close() && !item.is_kind("over") {
             if item.get_property("isEntry").is_some_and(Prop::truthy) {
+                // LaTeX's eqnarray has three columns; a fourth `&` is TeX's
+                // error (MathJax adds columns).
+                if matches!(self.layout, Layout::Equations { array: EqnLayout::EqnArray, .. }) && self.row.len() >= 2 {
+                    return Err(TexError::new("ExtraAlignTab", "Extra alignment tab has been changed to \\cr", &[]));
+                }
                 self.end_entry();
                 self.base.clear_env();
                 self.start_pending = true;
@@ -838,11 +879,23 @@ impl StackItem for ArrayItem {
             if item.get_property("isCR").is_some_and(Prop::truthy) {
                 self.end_entry();
                 self.end_row();
+                if self.eqn {
+                    let tag = options.tags().get_tag();
+                    self.row_tags.push(tag);
+                }
                 self.base.clear_env();
                 self.start_pending = true;
                 return Ok(Check::FAIL);
             }
+            let rows = self.table.cells.len();
             self.end_table();
+            if self.eqn {
+                if self.table.cells.len() > rows {
+                    let tag = options.tags().get_tag();
+                    self.row_tags.push(tag);
+                }
+                options.tags().end();
+            }
             self.base.clear_env();
             let node = self.create_mml();
             if self.base.get_property("requireClose").is_some_and(Prop::truthy) {
@@ -1035,6 +1088,86 @@ fn prefix_len(entry: &str) -> usize {
     }
 }
 
+/// `EqnArrayItem`: an [`ArrayItem`] whose rows take tags.
+#[derive(Default)]
+pub struct EqnArrayItem(pub ArrayItem);
+
+impl StackItem for EqnArrayItem {
+    fn kind(&self) -> &'static str {
+        "eqnarray"
+    }
+    fn base(&self) -> &BaseItem {
+        self.0.base()
+    }
+    fn base_mut(&mut self) -> &mut BaseItem {
+        self.0.base_mut()
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
+        self
+    }
+    fn is_open(&self) -> bool {
+        true
+    }
+    fn copy_env(&self) -> bool {
+        false
+    }
+    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+        self.0.check_item(item, options)
+    }
+}
+
+/// The array item `item` is, if it is one (an `array` or an `eqnarray`).
+pub fn as_array_mut(item: &mut dyn StackItem) -> Option<&mut ArrayItem> {
+    if item.is_kind("eqnarray") {
+        return item.downcast_mut::<EqnArrayItem>().map(|e| &mut e.0);
+    }
+    item.downcast_mut::<ArrayItem>()
+}
+
+item!(
+    /// `EquationItem`: `\begin{equation}` and friends, a numbered (or not)
+    /// display.
+    EquationItem, "equation"
+);
+
+impl StackItem for EquationItem {
+    stack_item_basics!("equation");
+
+    fn is_open(&self) -> bool {
+        true
+    }
+
+    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+        if item.is_kind("end") {
+            let nodes = self.base.take_nodes();
+            let numbered = self.base.get_property("numbered").is_some_and(Prop::truthy);
+            let tag = options.tags().get_tag();
+            options.tags().end();
+            let node = Node::Equations(Box::new(crate::ast::Equations {
+                kind: crate::ast::EquationKind::Equation,
+                numbered,
+                body: vec![Node::Row(nodes)],
+                tags: vec![tag],
+                spacing: crate::ast::PairSpacing::Natural,
+                tags_left: false,
+                shoves: Vec::new(),
+                tag_forms: vec![crate::ast::TagForm::default()],
+            }));
+            return Ok(Check::replace(vec![Pushed::Node(node), Pushed::Item]));
+        }
+        if item.is_kind("stop") {
+            return Err(TexError::new("EnvMissingEnd", "Missing \\end{%1}", &[&self.get_name()]));
+        }
+        base_check_item(self, item, options)
+    }
+}
+
 /// The items of the base package (`BaseConfiguration`'s `items`).
 pub static KINDS: &[(&str, crate::tex::stack_item_factory::ItemConstructor)] = &[
         ("start", || Box::new(StartItem::default())),
@@ -1060,4 +1193,6 @@ pub static KINDS: &[(&str, crate::tex::stack_item_factory::ItemConstructor)] = &
         ("dots", || Box::new(DotsItem::default())),
         ("break", || Box::new(BreakItem::default())),
         ("array", || Box::new(ArrayItem::default())),
+        ("eqnarray", || Box::new(EqnArrayItem::default())),
+        ("equation", || Box::new(EquationItem::default())),
 ];

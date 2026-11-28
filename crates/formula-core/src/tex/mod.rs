@@ -94,8 +94,22 @@ impl TeX {
         env.insert("display".into(), EnvProp::Bool(display));
         env.insert("isInner".into(), EnvProp::Bool(false));
         let parser = TexParser::new(Source::new(latex), &env, &self.parse_options)?;
+        let mut nodes = parser.mml().map_or(Vec::new(), Mml::into_nodes);
+        // A display environment is the whole formula: the AST has no
+        // equations inside a formula (MathJax's input may go on after
+        // one).
+        if nodes.iter().any(|n| matches!(n, Node::Equations(_))) {
+            if nodes.len() > 1 {
+                return Err(TexError::new(
+                    "EquationsNotWhole",
+                    "a numbered environment must be the whole formula",
+                    &[],
+                ));
+            }
+            return Ok(nodes.pop().expect("one node"));
+        }
         // The formula is a list: its nodes, or its one node.
-        Ok(Node::Row(parser.mml().map_or(Vec::new(), Mml::into_nodes)))
+        Ok(Node::Row(nodes))
     }
 }
 

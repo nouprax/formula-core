@@ -1,31 +1,183 @@
 //! MathJax's `Tags.ts`: equation numbers, `\tag` and `\label`.
+//!
+//! MathJax numbers equations as it parses them. formula-core's AST says
+//! which rows are numbered and what `\tag` and `\label` give them
+//! ([`TagSpec`]), and the numbers are given when a document is laid out
+//! (`RenderOptions::tags`, `render_document`), so a formula parses the same
+//! wherever it is in a document. The tags here collect what `\tag`,
+//! `\notag` and `\label` say, environment by environment, as MathJax's do.
 
 use std::collections::HashMap;
 
-use super::node_factory::Mml;
+use crate::ast::{Node, TagSpec, Text};
 
+use super::node_factory::Mml;
 use super::options::OptionList;
-use super::stack_item::Env;
+use super::stack_item::{Env, EnvProp};
 
 /// Makes a kind of tags (`TagsClass`).
 pub type TagsConstructor = fn() -> Box<dyn Tags>;
 
+/// `TagInfo`: what the environment being parsed says about its tags.
+#[derive(Debug, Clone, Default)]
+pub struct TagInfo {
+    /// `env`: the environment's name (empty for the formula itself).
+    pub env: String,
+    pub taggable: bool,
+    /// `defaultTags`: the environment numbers its equations.
+    pub default_tags: bool,
+    /// `tag`: `\tag{...}`'s text, and whether it is shown as is (`\tag*`).
+    pub tag: Option<(Text, bool)>,
+    /// `noTag`: `\notag`.
+    pub no_tag: bool,
+    /// `labelId`: `\label{...}`.
+    pub label: String,
+}
+
 /// `Tags`.
 pub trait Tags {
-    /// `finalize(node, env)`: the formula's node, with its number or tag.
-    fn finalize(&mut self, node: Mml, _env: &Env) -> Mml {
-        node
+    /// The state they share (MathJax's `AbstractTags` fields).
+    fn state(&mut self) -> &mut AbstractTags;
+
+    /// `start(env, taggable, defaultTags)`.
+    fn start(&mut self, env: &str, taggable: bool, default_tags: bool) {
+        let s = self.state();
+        let label = std::mem::take(&mut s.current.label);
+        let current = std::mem::take(&mut s.current);
+        s.stack.push(current);
+        s.current = TagInfo {
+            env: env.to_string(),
+            taggable,
+            default_tags,
+            label,
+            ..TagInfo::default()
+        };
+    }
+
+    /// `env`.
+    fn env(&mut self) -> String {
+        self.state().current.env.clone()
+    }
+
+    /// `end`.
+    fn end(&mut self) {
+        let s = self.state();
+        let label = s.current.label.clone();
+        let current = s.stack.pop().unwrap_or_default();
+        let ended = std::mem::replace(&mut s.current, current);
+        s.history.push(ended);
+        if !label.is_empty() && s.current.label.is_empty() {
+            s.current.label = label;
+        }
+    }
+
+    /// `tag(tag, noFormat)`.
+    fn tag(&mut self, tag: Text, no_format: bool) {
+        let s = self.state();
+        s.current.tag = Some((tag, no_format));
+        s.current.no_tag = false;
+    }
+
+    /// `notag`.
+    fn notag(&mut self) {
+        let s = self.state();
+        s.current.tag = None;
+        s.current.no_tag = true;
+    }
+
+    /// `label`.
+    fn label(&mut self) -> String {
+        self.state().current.label.clone()
+    }
+
+    fn set_label(&mut self, label: &str) {
+        self.state().current.label = label.to_string();
+    }
+
+    /// `getTag`: what the row (or equation) gets, taken out of the current
+    /// tag info. A numbered environment's row with no `\tag` and no
+    /// `\notag` gets the next number when the document is laid out.
+    fn get_tag(&mut self) -> TagSpec {
+        let s = self.state();
+        let label = std::mem::take(&mut s.current.label);
+        if !label.is_empty() {
+            s.labels.insert(label.clone(), ());
+        }
+        TagSpec {
+            tag: s.current.tag.take(),
+            no_tag: std::mem::take(&mut s.current.no_tag),
+            label: (!label.is_empty()).then_some(label),
+        }
+    }
+
+    /// `clearTag`.
+    fn clear_tag(&mut self) {
+        let s = self.state();
+        s.current.tag = None;
+        s.current.no_tag = false;
     }
 
     /// `resetTag`.
-    fn reset_tag(&mut self) {}
+    fn reset_tag(&mut self) {
+        let s = self.state();
+        s.history.clear();
+        s.stack.clear();
+        s.current = TagInfo::default();
+        s.labels.clear();
+    }
+
+    /// `finalize(node, env)`: a displayed formula with a `\tag` or a
+    /// `\label` of its own is an equation with that tag.
+    fn finalize(&mut self, node: Mml, env: &Env) -> Mml {
+        let display = env.borrow().get("display").is_some_and(EnvProp::truthy);
+        let s = self.state();
+        if !display || !s.current.env.is_empty() || (s.current.tag.is_none() && s.current.label.is_empty()) {
+            return node;
+        }
+        let spec = self.get_tag();
+        Mml::Node(en_tag(node.into_nodes(), spec))
+    }
+
+    /// The labels the formula defines so far (`labels`).
+    fn has_label(&mut self, label: &str) -> bool {
+        self.state().labels.contains_key(label)
+    }
 }
 
-/// `NoTags`.
-#[derive(Default)]
-pub struct NoTags;
+/// `enTag`: a display of `nodes` with the tag `spec`.
+pub fn en_tag(nodes: Vec<Node>, spec: TagSpec) -> Node {
+    Node::Equations(Box::new(crate::ast::Equations {
+        kind: crate::ast::EquationKind::Display,
+        numbered: false,
+        body: vec![Node::Row(nodes)],
+        tags: vec![spec],
+        spacing: crate::ast::PairSpacing::Natural,
+        tags_left: false,
+        shoves: Vec::new(),
+        tag_forms: vec![crate::ast::TagForm::default()],
+    }))
+}
 
-impl Tags for NoTags {}
+/// `AbstractTags`' state.
+#[derive(Debug, Default)]
+pub struct AbstractTags {
+    pub current: TagInfo,
+    pub history: Vec<TagInfo>,
+    stack: Vec<TagInfo>,
+    /// `labels`: the formula's.
+    pub labels: HashMap<String, ()>,
+}
+
+/// `NoTags` (`tags: 'none'`), and the tags all kinds are here: what is
+/// numbered is decided at layout.
+#[derive(Default)]
+pub struct NoTags(AbstractTags);
+
+impl Tags for NoTags {
+    fn state(&mut self) -> &mut AbstractTags {
+        &mut self.0
+    }
+}
 
 /// `TagsFactory`: the kinds of tags, by name.
 pub struct TagsFactory {
@@ -35,19 +187,27 @@ pub struct TagsFactory {
 impl TagsFactory {
     pub fn new(tags: &HashMap<&'static str, TagsConstructor>) -> Self {
         let mut all: HashMap<&'static str, TagsConstructor> = HashMap::new();
-        all.insert("none", || Box::new(NoTags));
+        all.insert("none", || Box::new(NoTags::default()));
+        all.insert("all", || Box::new(NoTags::default()));
         all.extend(tags.iter().map(|(k, v)| (*k, *v)));
         TagsFactory { tags: all }
     }
 
     /// `TagsFactory.OPTIONS`.
     pub fn options() -> OptionList {
-        crate::options! { "tags" => "none" }
+        crate::options! {
+            "tags" => "none",
+            "tagSide" => "right",
+            "tagIndent" => "0.8em",
+            "useLabelIds" => true,
+            "ignoreDuplicateLabels" => false,
+            "tagAlign" => "baseline",
+        }
     }
 
     /// Tags that do nothing.
     pub fn none() -> Box<dyn Tags> {
-        Box::new(NoTags)
+        Box::new(NoTags::default())
     }
 
     /// `addTags`.

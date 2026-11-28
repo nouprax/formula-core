@@ -175,3 +175,43 @@ pub fn plain(name: &str, mut rows: Rows) -> Node {
         })),
     }
 }
+
+/// LaTeX's eqnarray: `\hfil$\displaystyle{#}$` & `\hskip2\arraycolsep
+/// \hfil${#}$\hfil` & `\hskip2\arraycolsep$\displaystyle{#}$\hfil`, the
+/// middle column in text style, at \normalbaselines with \jot more after
+/// each `\\`.
+pub fn eqnarray(base: Array, jot: f32) -> Array {
+    let n = base.rows.len();
+    let rows = base
+        .rows
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .enumerate()
+                .map(|(j, cell)| match cell {
+                    Node::Row(mut items) if j == 1 => {
+                        items.insert(0, Node::StyleSwitch(Style::Text));
+                        Node::Row(items)
+                    }
+                    other => other,
+                })
+                .collect()
+        })
+        .collect();
+    let extra_gaps = base
+        .extra_gaps
+        .iter()
+        .enumerate()
+        .map(|(i, gap)| if i + 1 < n { gap + jot } else { *gap })
+        .collect();
+    Array {
+        rows,
+        columns: vec![ColumnAlign::Right, ColumnAlign::Center, ColumnAlign::Left],
+        column_gaps: vec![1.0],
+        style: Style::Display,
+        strut: (0.0, 0.0),
+        interline: Interline::NORMAL,
+        extra_gaps,
+        ..base
+    }
+}

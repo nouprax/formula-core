@@ -58,7 +58,7 @@ fn env_undefined(_parser: &mut TexParser<'_>, env: &str) -> PResult {
 
 /// `BaseTags`.
 fn base_tags() -> Box<dyn Tags> {
-    Box::new(NoTags)
+    Box::new(NoTags::default())
 }
 
 /// base's options.

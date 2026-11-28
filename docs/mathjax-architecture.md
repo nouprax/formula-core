@@ -61,6 +61,11 @@ These are changes of form, not of behavior.
   from its positions to positions in the original input. Spliced text
   maps to the span of the macro call that produced it, so every node's
   span is a span of what the user typed.
+- **Equation numbers are given at layout.** MathJax's tags number
+  equations as they are parsed. Here the AST says which rows are
+  numbered and what `\tag` and `\label` give them, and numbers are
+  given when a document is laid out, so a formula's AST does not depend
+  on where it is in a document.
 - **Errors are values.** `TexError` is a `Result` error. Its id and its
   message, with MathJax's `%1` arguments filled in, are MathJax's.
 
@@ -119,6 +124,8 @@ the source that decides it.
 | `\begin{array}{>{x}c}\end{array}` (an empty first row) | No rows | One row, `x` | LaTeX's array has at least one row, and its template is set in it. |
 | `\begin{array}[t]{c}`, and `[b]`, `[c]` | Accepted | Accepted (the parser this replaces rejected it) | LaTeX's array takes the position. |
 | `\sqrt[\uproot{2}\leftroot{1}3]{x}` | Moves the degree by `n`/15 em | Moves it by `n` mu | amsmath.dtx: `\mskip\uproot@ mu`. |
+| `\begin{eqnarray} a & b & c & d \end{eqnarray}` | Adds columns | Error: "Extra alignment tab has been changed to \cr" | LaTeX's eqnarray has three columns (`\@eqnarray`'s template), and TeX's error for a fourth. |
+| A display environment followed by more (`\begin{align}...\end{align}\ref{A}`) | Accepted | Error: "a numbered environment must be the whole formula" | Not TeX's: the AST has no equations inside a formula yet. To be lifted. |
 
 ## Features from amsmath
 

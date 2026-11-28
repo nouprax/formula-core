@@ -909,7 +909,7 @@ pub fn cr_latex(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult
     let array = parser
         .stack
         .top_mut(1)
-        .and_then(|t| t.downcast_mut::<crate::tex::base::items::ArrayItem>());
+        .and_then(|t| crate::tex::base::items::as_array_mut(t.as_mut()));
     match array {
         Some(array) => {
             if let Some(gap) = gap {
@@ -932,7 +932,7 @@ pub fn h_line(parser: &mut TexParser<'_>, _name: &str, args: &[Arg]) -> PResult 
     match parser
         .stack
         .top_mut(1)
-        .and_then(|t| t.downcast_mut::<crate::tex::base::items::ArrayItem>())
+        .and_then(|t| crate::tex::base::items::as_array_mut(t.as_mut()))
     {
         Some(array) if array.base().size() == 0 => array.add_hline(style),
         _ => return Err(TexError::new("Misplaced", "Misplaced %1", &[&cs])),
@@ -1346,6 +1346,90 @@ pub fn move_root(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResul
     DONE
 }
 
+/// `ParseUtil.checkEqnEnv(parser, nestable)`: a display environment is the
+/// first thing in the formula (or, `nestable`, in a gathering
+/// environment).
+pub fn check_eqn_env(parser: &TexParser<'_>, nestable: bool) -> Result<(), TexError> {
+    let top = parser.stack.top(1).expect("a stack has a start item");
+    let first = top.first().is_some();
+    if top.get_property("nestable").is_some_and(crate::tex::stack_item::Prop::truthy) && nestable && !first {
+        return Ok(());
+    }
+    if !top.is_kind("start") || first {
+        return Err(TexError::new("ErroneousNestingEq", "Erroneous nesting of equation structures", &[]));
+    }
+    Ok(())
+}
+
+/// `Equation`: `\begin{equation}`, `displaymath`, `math`.
+pub fn equation(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[Arg]) -> PResult {
+    let numbered = args.first().is_some_and(Arg::truthy);
+    let display = args.get(1).is_none_or(Arg::truthy);
+    parser
+        .stack
+        .env()
+        .borrow_mut()
+        .insert("display".into(), EnvProp::Bool(display));
+    check_eqn_env(parser, true)?;
+    let name = begin.get_name();
+    parser.push(begin)?;
+    parser.configuration.tags().start("equation", true, numbered);
+    let mut item = parser.item_factory_create("equation");
+    item.base_mut().set_property("numbered", numbered);
+    item.base_mut().set_property("name", name);
+    Ok(crate::tex::types::ParseResult::Item(item))
+}
+
+/// `EqnArray`: `\begin{eqnarray}` (and amsmath's alignments, with their
+/// layouts): an alignment whose rows take tags.
+pub fn eqn_array(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[Arg]) -> PResult {
+    let numbered = args.first().is_some_and(Arg::truthy);
+    let taggable = args.get(1).is_some_and(Arg::truthy);
+    let name = begin.get_name();
+    let gather = name == "gather" || name == "gather*";
+    if taggable {
+        check_eqn_env(parser, !gather)?;
+    }
+    parser.push(begin)?;
+    parser.configuration.tags().start(&name, taggable, numbered);
+    let mut item = crate::tex::base::items::EqnArrayItem::default();
+    item.0.base_mut().env = Some(crate::tex::stack_item::new_env());
+    item.0.eqn = true;
+    item.0.layout = crate::tex::base::items::Layout::Equations {
+        kind: crate::ast::EquationKind::Align,
+        numbered,
+        array: crate::tex::base::items::EqnLayout::EqnArray,
+    };
+    if gather {
+        item.0.base_mut().set_property("nestable", true);
+    }
+    Ok(crate::tex::types::ParseResult::Item(Box::new(item)))
+}
+
+/// `HandleNoTag`: `\notag`, `\nonumber`.
+pub fn handle_no_tag(parser: &mut TexParser<'_>, _name: &str, _: &[Arg]) -> PResult {
+    parser.configuration.tags().notag();
+    DONE
+}
+
+/// `HandleLabel`: `\label{name}`.
+pub fn handle_label(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let label = parser.get_arg(name)?.to_string();
+    if label.is_empty() {
+        return DONE;
+    }
+    let cs = parser.current_cs.clone();
+    let mut tags = parser.configuration.tags();
+    if !tags.label().is_empty() {
+        return Err(TexError::new("MultipleCommand", "Multiple %1", &[&cs]));
+    }
+    if tags.has_label(&label) {
+        return Err(TexError::new("MultipleLabel", "Label '%1' multiply defined", &[&label]));
+    }
+    tags.set_label(&label);
+    DONE
+}
+
 /// A method not yet translated.
 macro_rules! pending {
     ($($name:ident),* $(,)?) => {
@@ -1361,11 +1445,11 @@ macro_rules! pending {
 
 pending!(
       break_align,
-      handle_label,
+     
          
     mml_token, 
            
-    handle_ref, handle_no_tag,
+    handle_ref,
 );
 
 /// An environment method not yet translated.
@@ -1380,4 +1464,4 @@ macro_rules! pending_env {
     };
 }
 
-pending_env!(eqn_array, equation, indent_align);
+pending_env!(indent_align);
