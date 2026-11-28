@@ -337,7 +337,7 @@ pub(crate) fn bbox(options: &str, at: usize, body: Node) -> Result<Node, TexErro
             if border.is_some() {
                 return Err(twice("Style"));
             }
-            border = Some(css_border(part, at)?);
+            border = Some(css_border(part, at, true)?);
         } else {
             return Err(TexError::new(
                 "BBox",
@@ -377,18 +377,20 @@ fn bbox_padding(part: &str) -> bool {
 
 /// The border of a CSS style, as `\bbox` takes it.
 #[derive(Debug, Clone, Copy, Default)]
-struct Border {
-    width: Length,
-    style: LineStyle,
-    color: Option<Color>,
+pub(crate) struct Border {
+    pub(crate) width: Length,
+    pub(crate) style: LineStyle,
+    pub(crate) color: Option<Color>,
 }
 
 /// The border that the CSS declarations `style` give: `border` (width,
 /// style and color, in any order) and `border-width`, `border-style`,
 /// `border-color`. Other properties have nothing to draw here. As in CSS,
 /// a border has a style or none at all, is 3px (`medium`) unless given,
-/// and is in the text's color unless given.
-fn css_border(style: &str, at: usize) -> Result<Border, TexError> {
+/// and is in the text's color unless given. `strict`: a color or width
+/// that cannot be read is `\bbox`'s error; otherwise it is dropped, as CSS
+/// drops what it cannot read (`\style`).
+pub(crate) fn css_border(style: &str, at: usize, strict: bool) -> Result<Border, TexError> {
     let mut width = None;
     let mut line = None;
     let mut color = None;
@@ -409,10 +411,16 @@ fn css_border(style: &str, at: usize) -> Result<Border, TexError> {
             {
                 line = Some(lower);
             } else if all(&["border-width"]) && (bbox_padding(word) || lower.ends_with("px")) {
-                width = Some(Length {
-                    em: dimen(word, at)?,
-                    unit: length_unit(word),
-                });
+                match dimen(word, at) {
+                    Ok(em) => {
+                        width = Some(Length {
+                            em,
+                            unit: length_unit(word),
+                        })
+                    }
+                    Err(e) if strict => return Err(e),
+                    Err(_) => {}
+                }
             } else if all(&["border-width"])
                 && matches!(lower.as_str(), "thin" | "medium" | "thick")
             {
@@ -423,9 +431,17 @@ fn css_border(style: &str, at: usize) -> Result<Border, TexError> {
                 };
                 width = Some(Length::absolute(px * 7.227 / 72.0));
             } else if all(&["border-color"]) {
-                color = Some(crate::color::css(word).ok_or_else(|| {
-                    TexError::new("BBox", &format!("undefined color '{word}'"), &[])
-                })?);
+                match crate::color::css(word) {
+                    Some(c) => color = Some(c),
+                    None if strict => {
+                        return Err(TexError::new(
+                            "BBox",
+                            &format!("undefined color '{word}'"),
+                            &[],
+                        ));
+                    }
+                    None => {}
+                }
             }
         }
     }

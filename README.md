@@ -204,6 +204,15 @@ Early. Working end to end:
   `renderRecoverJson`) and `render_document` show a formula with an error
   as its source, red on yellow as MathJax shows it, and return the error
   with it.
+- MathJax's `html` package (which autoload loads when one of its commands
+  is used), rendered without HTML: `\href`, `\class`, `\cssId` and
+  `\data` typeset their body and drop the attribute; `\style` draws its
+  `color`, `background` and border on the node it styles (which keeps its
+  class, scripts and limits) and drops the rest of the CSS. And
+  `action`, also autoloaded, rendered statically: `\toggle` shows its
+  first state, `\mathtip` and `\texttip` their math without the tip. `texhtml` loads with `allowTexHTML` off,
+  as MathJax ships it, and cannot be turned on: formula-core has no HTML
+  layout.
 - mhchem (`\ce`, `\pu`), loaded on request or by autoload at its first
   command: mhchemParser 4.2.1, the library MathJax's mhchem uses, translated
   to Rust and checked against it (formulae, charges, isotopes, reaction

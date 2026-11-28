@@ -115,8 +115,17 @@ fn script(parser: &mut TexParser<'_>, position: &'static str) -> PResult {
             )
         });
     }
+    // A node with scripts (under html's `\style` too, which is on it)
+    // takes another in the same scripts.
     let base = match base {
-        scripts @ (Node::Scripts { .. } | Node::AdjustLimits(_, _)) => scripts,
+        scripts
+            if matches!(
+                scripts.unstyled(),
+                Node::Scripts { .. } | Node::AdjustLimits(_, _)
+            ) =>
+        {
+            scripts
+        }
         base => Node::Scripts {
             base: Box::new(base),
             sup: None,
@@ -308,6 +317,8 @@ pub(crate) fn named_op(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> 
 /// The operator `node` is or has as its base, to change its limits.
 fn operator_mut(node: &mut Node) -> Option<&mut Limits> {
     match node {
+        // html's `\style`, on the operator itself.
+        Node::Styled { body, .. } => operator_mut(body),
         Node::Operator { limits, .. } => Some(limits),
         Node::Scripts { base, .. } => operator_mut(base),
         // After mathtools' `\adjustlimits`, its second operator's.

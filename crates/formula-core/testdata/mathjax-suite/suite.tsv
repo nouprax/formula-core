@@ -1,3 +1,6 @@
+base,action	1	\\texttip{A}{B}	OK	Action.test.ts > Action > TextTip	{}
+base,action	1	\\mathtip{A}{B}	OK	Action.test.ts > Action > MathTip	{}
+base,action	1	\\toggle A B C \\endtoggle	OK	Action.test.ts > Action > Toggle	{}
 base,ams	1	\\digamma	OK	Ams.test.ts > Ams > Symbol	{}
 base,ams	1	\\dotplus	OK	Ams.test.ts > Ams > Operator	{}
 base,ams	1	\\ulcorner	OK	Ams.test.ts > Ams > Delimiter	{}
@@ -1338,6 +1341,23 @@ base,gensymb	1	\\degree	OK	Gensymb.test.ts > Gensymb > degree	{}
 base,gensymb	1	\\celsius	OK	Gensymb.test.ts > Gensymb > celcius	{}
 base,gensymb	1	\\perthousand	OK	Gensymb.test.ts > Gensymb > perthousand	{}
 base,gensymb	1	\\micro	OK	Gensymb.test.ts > Gensymb > micro	{}
+base,html	1	\\href{https://mathjax.org}{a}	OK	Html.test.ts > Html > Html Href Simple	{}
+base,html	1	\\href{https://mathjax.org}{\\frac{a}{b}}	OK	Html.test.ts > Html > Html Href Complex	{}
+base,html	1	\\frac{a}{\\href{https://mathjax.org}{b}}	OK	Html.test.ts > Html > Html Href Inner	{}
+base,html	1	\\style{color:green;background-color:blue}{a}	OK	Html.test.ts > Html > Html Style Simple	{}
+base,html	1	\\style{color:green;background-color:blue}{\\frac{a}{b}}	OK	Html.test.ts > Html > Html Style Complex	{}
+base,html	1	\\frac{a}{\\style{color:green;background-color:blue}{b}}	OK	Html.test.ts > Html > Html Style Inner	{}
+base,html	1	\\style{color:red}{\\style{background:blue}{x}}	OK	Html.test.ts > Html > Html Style Nested	{}
+base,html	1	\\style{color:red}{x+y}	OK	Html.test.ts > Html > Html Style Row	{}
+base,html	1	\\class{myclass}{a}	OK	Html.test.ts > Html > Html Class Simple	{}
+base,html	1	\\class{myclass}{\\frac{a}{b}}	OK	Html.test.ts > Html > Html Class Medium	{}
+base,html	1	\\frac{a}{\\class{myclass}{b}}	OK	Html.test.ts > Html > Html Class Complex	{}
+base,html	1	\\class{class1}{\\class{class2}{x}}	OK	Html.test.ts > Html > Html Class nested	{}
+base,html	1	\\cssId{myid-0}{a}	OK	Html.test.ts > Html > Html Id Inner	{}
+base,html	1	\\cssId{myid-1}{\\frac{a}{b}}	OK	Html.test.ts > Html > Html Id Simple	{}
+base,html	1	\\frac{a}{\\cssId{myid-2}{b}}	OK	Html.test.ts > Html > Html Id Complex	{}
+base,html	1	\\data{test1=fu, test2=bar}{x}	OK	Html.test.ts > Html > Html Data	{}
+base,html	1	\\data{a/b=bar}{x}	ERR:Invalid HTML attribute: data-a/b	Html.test.ts > Html > Html Data Invalid	{}
 base,ams,boldsymbol,mathtools	1	\\mathord{=}\\mathllap{x}\\quad \\mathord{=}\\mathllap[\\scriptstyle]{x}	OK	Mathtools.test.ts > Mathtools Spacing Control > mathllap	{}
 base,ams,boldsymbol,mathtools	1	\\mathrlap{x}\\mathord{=}\\quad \\mathrlap[\\scriptstyle]{x}\\mathord{=}	OK	Mathtools.test.ts > Mathtools Spacing Control > mathrlap	{}
 base,ams,boldsymbol,mathtools	1	X = \\sum_{\\mathclap{1\\le i\\le j\\le n}} X_{ij}	OK	Mathtools.test.ts > Mathtools Spacing Control > mathclap	{}
@@ -2585,6 +2605,13 @@ base,ams,tagformat	1	x \\tag{1}	OK	TagFormat.test.ts > Tagformat > Array tag wit
 base,ams,tagformat	1	x \\tag{1}	OK	TagFormat.test.ts > Tagformat > Array tag with null entry	{"tagformat": {"tag": "{tag}."}, "tags": "ams"}
 base,ams	1	\\xrightarrow[{[x]}]{a}	OK	Tex.test.ts > TexParser > GetBrackets nested [	{}
 base,ams,newcommand	1	\\let\\vert=x \\begin{vmatrix} a \\end{vmatrix}	OK	Tex.test.ts > TexParser > Removed delimiter	{}
+base,texhtml	1	x + <tex-html><b>bold</b></tex-html> + y	OK	TexHtml.test.ts > Texhtml > Html	{"allowTexHTML": true}
+base,texhtml	1	x + <tex-html><b>bold</b></tex-html> + <tex-html><i>italic</i></tex-html>y	OK	TexHtml.test.ts > Texhtml > Html multiple	{"allowTexHTML": true}
+base,texhtml	1	x + <tex-html><b>bold</b> and <tex-html>html</tex-html></tex-html> + y	OK	TexHtml.test.ts > Texhtml > Html nested	{"allowTexHTML": true}
+base,texhtml	1	x + <tex-html></tex-html> + y	OK	TexHtml.test.ts > Texhtml > Html empty tag	{"allowTexHTML": true}
+base,texhtml	1	x < y	OK	TexHtml.test.ts > Texhtml > Html no tag	{"allowTexHTML": true}
+base,texhtml	1	x + <tex-html n="1"><b>bold</b></tex-html> + y	ERR:Could not find <!1></tex-html> for <tex-html n="1">	TexHtml.test.ts > Texhtml error > Html missing comment tag	{"allowTexHTML": true}
+base,texhtml	1	x + <tex-html><b>a</b></tex-html> + y	OK	TexHtml.test.ts > Texhtml not enabled > Html not allowed	{"allowTexHTML": false}
 base,textcomp	1	\\textasciicircum	OK	Textcomp.test.ts > Textcomp > textasciicircum	{}
 base,textcomp	1	\\textasciitilde	OK	Textcomp.test.ts > Textcomp > textasciitilde	{}
 base,textcomp	1	\\textasteriskcentered	OK	Textcomp.test.ts > Textcomp > textasteriskcentered	{}
@@ -2729,6 +2756,37 @@ base,textmacros	1	\\text{a~b}	OK	Textmacros.test.ts > Textmacros Specials > Tild
 base,textmacros	1	\\text{a b\t c d\n e f\\ g}	OK	Textmacros.test.ts > Textmacros Specials > Spaces	{}
 base,textmacros	1	\\text{a {b} c}	OK	Textmacros.test.ts > Textmacros Specials > Braces	{}
 base,textmacros	1	\\text{a ``b'' `c' d}	OK	Textmacros.test.ts > Textmacros Specials > Quotes	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{a\\(b\\)}	OK	Textmacros.test.ts > Textmacros Macros > Internal Math	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{a\\$b\\_c\\%d\\{e\\}f\\&g\\#h}	OK	Textmacros.test.ts > Textmacros Macros > Quoted Specials	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{a\\\\b}	OK	Textmacros.test.ts > Textmacros Macros > Newline	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{\\'a\\’a\\`a\\‘a\\^a\\"a\\~a\\=a\\.a\\u a\\v a}	OK	Textmacros.test.ts > Textmacros Macros > Accents	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{a\\emph{b\\emph{c}}d}	OK	Textmacros.test.ts > Textmacros Macros > emph	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{a{\\rm b}c}	OK	Textmacros.test.ts > Textmacros Macros > rm	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{a{\\mit b}c}	OK	Textmacros.test.ts > Textmacros Macros > mit	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{0{\\oldstyle 1}2}	OK	Textmacros.test.ts > Textmacros Macros > oldstyle	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{a{\\cal B}c}	OK	Textmacros.test.ts > Textmacros Macros > cal	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{a{\\it b}c}	OK	Textmacros.test.ts > Textmacros Macros > it	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{a{\\bf b}c}	OK	Textmacros.test.ts > Textmacros Macros > bf	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{a{\\sf b}c}	OK	Textmacros.test.ts > Textmacros Macros > sf	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{a{\\tt b}c}	OK	Textmacros.test.ts > Textmacros Macros > tt	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{a{\\frak b}c}	OK	Textmacros.test.ts > Textmacros Macros > frak	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{a{\\Bbb b}c}	OK	Textmacros.test.ts > Textmacros Macros > Bbb	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{{\\tiny a\\Tiny a \\scriptsize a \\small a\\normalsize a}a}	OK	Textmacros.test.ts > Textmacros Macros > Sizes small	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{a\\large a\\Large a\\LARGE a\\huge a\\Huge a}	OK	Textmacros.test.ts > Textmacros Macros > Sizes large	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{\\Bbb a\\textnormal{a}\\textup{a}\\textrm{a}\\textit{a}\\textbf{a}\\textsf{a}\\texttt{a}}	OK	Textmacros.test.ts > Textmacros Macros > Text fonts	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{\\dagger\\ddagger\\S\\AA a\\ldots b\\vdots c}	OK	Textmacros.test.ts > Textmacros Macros > Text symbols	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{a\\,b\\:c\\>d\\;e\\!f}	OK	Textmacros.test.ts > Textmacros Macros > Text space macros 1	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{a\\enspace b\\quad c\\qquad d\\thinspace e\\negthinspace f}	OK	Textmacros.test.ts > Textmacros Macros > Text space macros 2	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{a\\hskip 1emb\\hspace{1em}c\\kern{.1em}d\\mskip{1em}e\\mspace{1em}f\\mkern{.1em}g}	OK	Textmacros.test.ts > Textmacros Macros > Text spacing macros	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{\\Rule{1em}{.5em}{.5em}\\Space{1em}{.5em}{0em}\\rule[.25em]{1em}{.5em}}	OK	Textmacros.test.ts > Textmacros Macros > Text rules and spaces	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{{\\color{red}{x}}\\textcolor{yellow}{A}\\colorbox{green}{x}\\fcolorbox{blue}{orange}{x}}	OK	Textmacros.test.ts > Textmacros Macros > Color	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{\\href{tmp.html}{x}\\style{padding:3px}{x}\\class{test}{x}\\data{test=1}{x}\\cssId{test}{x}}	OK	Textmacros.test.ts > Textmacros Macros > HTML	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{\\unicode{x61}\\U{3333}\\char"65}	OK	Textmacros.test.ts > Textmacros Macros > Unicode	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{\\ref{a}\\eqref{b}}	OK	Textmacros.test.ts > Textmacros Macros > Ref and Eqref	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{a \\underline{b c} d}	OK	Textmacros.test.ts > Textmacros Macros > Underline	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{\\rlap{a}-- --\\llap{b}}	OK	Textmacros.test.ts > Textmacros Macros > lapping	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{\\phantom{a}a\\vphantom{a}a\\hphantom{a}a\\smash{a}}	OK	Textmacros.test.ts > Textmacros Macros > Phantoms	{}
+base,newcommand,color,html,unicode,textmacros	1	\\text{\\mmlToken{mo}{a}}	OK	Textmacros.test.ts > Textmacros Macros > mmlToken	{}
 base,textmacros	1	\\text{\\href{tmp.html}{a}}	ERR:Undefined control sequence \\href	Textmacros.test.ts > Textmacros Autoload > Autoload not present	{}
 base,textmacros,autoload	1	\\text{\\href{tmp.html}{a}}	OK	Textmacros.test.ts > Textmacros Autoload > Autoload	{}
 base,unicode	1	\\unicode{8922}	OK	Unicode.test.ts > Unicode > Unicode Dec	{}

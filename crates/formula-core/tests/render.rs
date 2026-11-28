@@ -5474,3 +5474,350 @@ fn empheq_sides_shrink_with_a_scaled_multline() {
         height(&plain)
     );
 }
+
+#[test]
+fn html_package_typesets_the_body() {
+    // MathJax's html package, which autoload loads: formula-core makes no
+    // HTML, so \href, \class, \cssId and \data typeset their body and drop
+    // the attribute; \style draws its colors and border.
+    let font = bundled_font();
+    let render = |src: &str| render_latex(src, font, &RenderOptions::default());
+    let at = |src: &str| render(src).unwrap();
+    for (with, without) in [
+        (r"\href{https://mathjax.org}{\frac{a}{b}}", r"\frac{a}{b}"),
+        (r"\class{myclass}{a} + b", r"a + b"),
+        (r"\cssId{myid}{x} = \data{test1=fu, test2=bar}{y}", r"x = y"),
+        (r"x\class{c}{=}y", r"x=y"),
+        (r"\class{c}{a+b}", r"{a+b}"),
+        (
+            r"\text{\href{tmp.html}{x}\class{test}{x}\data{test=1}{x}}",
+            r"\text{xxx}",
+        ),
+    ] {
+        assert_eq!(at(with), at(without), "{with}");
+    }
+    // \data's keys are checked as MathJax checks them.
+    let err = render(r"\data{a/b=bar}{x}").unwrap_err().to_string();
+    assert!(err.contains("Invalid HTML attribute: data-a/b"), "{err}");
+    // \style: `color` as \textcolor, the background as \bbox's, the
+    // border as \bbox's style; the rest is dropped.
+    for (with, without) in [
+        (r"\style{color:red}{x}", r"\textcolor{red}{x}"),
+        (r"\style{color: red}{x+y}", r"{\color{red}x+y}"),
+        (r"\style{background-color:yellow}{x}", r"\bbox[yellow]{x}"),
+        (r"\style{background: #ff0}{x}", r"\bbox[yellow]{x}"),
+        (
+            r"\style{border: 1px solid red; padding: 3px}{x}",
+            r"\bbox[border:1px solid red]{x}",
+        ),
+        (
+            r"\style{color:green;background-color:blue}{a}",
+            r"\textcolor{green}{\bbox[blue]{a}}",
+        ),
+        (r"\style{padding:3px; font-weight: bold}{x}", r"x"),
+        (r"\style{color: nonsense}{x}", r"x"),
+        // The body keeps its class, as MathJax's node does.
+        (r"a\style{color:red}{+}b", r"a\mathbin{\textcolor{red}{+}}b"),
+        (
+            r"\text{\style{color:red}{ab}}",
+            r"\text{\textcolor{red}{ab}}",
+        ),
+    ] {
+        assert_eq!(at(with), at(without), "{with}");
+    }
+    assert_ne!(at(r"\style{color:red}{x}"), at("x"));
+    assert_ne!(at(r"\style{background:red}{x}"), at("x"));
+}
+
+#[test]
+fn action_package_shows_the_first_state() {
+    // MathJax's action package, which autoload loads, rendered statically:
+    // what MathML shows of an maction before anything is done with it.
+    let font = bundled_font();
+    let render = |src: &str| render_latex(src, font, &RenderOptions::default());
+    let at = |src: &str| render(src).unwrap();
+    for (with, without) in [
+        (r"\toggle A B C \endtoggle", "A"),
+        (r"x+\toggle{a+b}{c}\endtoggle^2", r"x+{a+b}^2"),
+        (r"x\toggle{=}{<}\endtoggle y", r"x=y"),
+        (r"\toggle\endtoggle x", r"{}x"),
+        (r"\mathtip{A}{B}", "A"),
+        (r"\texttip{A}{a tip}", "A"),
+        (r"x\mathtip{+}{\text{plus}}y", r"x+y"),
+    ] {
+        assert_eq!(at(with), at(without), "{with}");
+    }
+    // The states and tips that are not shown are parsed all the same.
+    for (src, error) in [
+        (
+            r"\toggle a \frac{b}\endtoggle",
+            "Missing argument for \\frac",
+        ),
+        (r"\toggle a b", "Missing argument for \\toggle"),
+        (
+            r"\mathtip{a}{\undefinedtip}",
+            "Undefined control sequence \\undefinedtip",
+        ),
+    ] {
+        let err = render(src).unwrap_err().to_string();
+        assert!(err.contains(error), "{src}: {err}");
+    }
+}
+
+#[test]
+fn texhtml_keeps_allow_tex_html_off() {
+    // texhtml loads, with allowTexHTML false as MathJax ships it: `<` is
+    // `<`, and a <tex-html> tag is the characters typed.
+    let font = bundled_font();
+    let texhtml = RenderOptions {
+        packages: vec!["texhtml".to_string()],
+        ..Default::default()
+    };
+    let with_option = |value: &str| RenderOptions {
+        package_options: [(
+            "texhtml".to_string(),
+            [("allowTexHTML".to_string(), value.to_string())].into(),
+        )]
+        .into(),
+        ..texhtml.clone()
+    };
+    for src in [r"x < y", r"x + <tex-html><b>a</b></tex-html> + y"] {
+        let plain = render_latex(src, font, &RenderOptions::default()).unwrap();
+        assert_eq!(render_latex(src, font, &texhtml).unwrap(), plain, "{src}");
+        assert_eq!(
+            render_latex(src, font, &with_option("false")).unwrap(),
+            plain,
+            "{src}"
+        );
+    }
+    // allowTexHTML would put the HTML in the formula for a browser to lay
+    // out: it cannot be set.
+    match render_latex("x", font, &with_option("true")) {
+        Err(formula_core::Error::Options(message)) => {
+            assert!(message.contains("allowTexHTML"), "{message}")
+        }
+        other => panic!("{other:?}"),
+    }
+    // Its options are taken whether it is loaded or not, as other
+    // packages' are: false is its default, true an error.
+    let unloaded = |value: &str| RenderOptions {
+        packages: Vec::new(),
+        ..with_option(value)
+    };
+    assert_eq!(
+        render_latex("x", font, &unloaded("false")).unwrap(),
+        render_latex("x", font, &RenderOptions::default()).unwrap()
+    );
+    assert!(matches!(
+        render_latex("x", font, &unloaded("true")),
+        Err(formula_core::Error::Options(m)) if m.contains("allowTexHTML")
+    ));
+    // \require does not load it, as MathJax's require does not.
+    let err = render_latex(r"\require{texhtml}", font, &RenderOptions::default())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("not allowed to be loaded"), "{err}");
+}
+
+#[test]
+fn style_keeps_an_operator_an_operator() {
+    // `\style` puts its style on the node, as MathJax does: a styled
+    // operator still takes limits in display style, and `\limits` and
+    // `\nolimits`.
+    let font = bundled_font();
+    let display = RenderOptions {
+        style: Style::Display,
+        packages: vec!["html".to_string()],
+        ..Default::default()
+    };
+    let at = |src: &str| -> Vec<(char, f32, f32)> {
+        render_latex(src, font, &display)
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some((g.codepoint, g.x, g.y)),
+                _ => None,
+            })
+            .collect()
+    };
+    for (styled, plain) in [
+        (r"\style{color:red}{\sum}_{i=1}^n", r"\sum_{i=1}^n"),
+        (
+            r"\style{color:red}{\sum}\nolimits_{i=1}^n",
+            r"\sum\nolimits_{i=1}^n",
+        ),
+        (
+            r"\style{background:yellow}{\int}\limits_a^b",
+            r"\int\limits_a^b",
+        ),
+        (r"\style{color:red}{\lim}_{x\to0}", r"\lim_{x\to0}"),
+    ] {
+        let (s, p) = (at(styled), at(plain));
+        let ys = |v: &[(char, f32, f32)]| v.iter().map(|g| (g.0, g.2)).collect::<Vec<_>>();
+        assert_eq!(ys(&s), ys(&p), "{styled}");
+    }
+    // Scripts beside a styled operator go where they go beside the
+    // operator: an integral's subscript moved left by its italic
+    // correction, an operator name's scripts as a character's.
+    let text = RenderOptions {
+        style: Style::Text,
+        ..display.clone()
+    };
+    let glyphs = |src: &str| -> Vec<(char, f32, f32)> {
+        render_latex(src, font, &text)
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some((g.codepoint, g.x, g.y)),
+                _ => None,
+            })
+            .collect()
+    };
+    for (styled, plain) in [
+        (r"\style{}{\int}_0^1", r"\int_0^1"),
+        (r"\style{color:red}{\int}_0^1", r"\int_0^1"),
+        (r"\style{color:red}{\log}_2 x", r"\log_2 x"),
+        (r"\style{background:yellow}{\sum}_i^n", r"\sum_i^n"),
+        (
+            r"\style{color:red}{\overbrace{x+y}}^n",
+            r"\overbrace{x+y}^n",
+        ),
+        (
+            r"\style{color:red}{\underbrace{x+y}}_n",
+            r"\underbrace{x+y}_n",
+        ),
+        (r"\style{color:red}{f}_2", r"f_2"),
+        (r"\style{color:red}{f}^2_i", r"f^2_i"),
+        (r"\style{color:red}{\hat{f}}_2", r"\hat{f}_2"),
+        (r"\style{color:red}{\hat{f}}^2", r"\hat{f}^2"),
+        (r"\hat{\style{color:red}{f}}_2", r"\hat{f}_2"),
+        (r"\hat{\style{color:red}{f}}", r"\hat{f}"),
+        (r"\style{}{x^2}_i", r"x^2_i"),
+        (r"\style{color:red}{x_i}^2", r"x_i^2"),
+        (r"\style{}{x_i}'", r"x_i'"),
+        (r"\style{}{x_i}''", r"x_i''"),
+        (
+            r"\sideset{\style{}{_a^b}}{}{\sum}",
+            r"\sideset{_a^b}{}{\sum}",
+        ),
+        (
+            r"\sideset{}{\style{color:red}{'}}{\sum}",
+            r"\sideset{}{'}{\sum}",
+        ),
+        (r"\not\style{color:red}{=}", r"\not="),
+    ] {
+        assert_eq!(glyphs(styled), glyphs(plain), "{styled}");
+    }
+    // Only the styled node is in the color, not its scripts.
+    for src in [r"\style{color:red}{\hat{f}}_2", r"\style{color:red}{f}_2"] {
+        let colored: Vec<(char, bool)> = render_latex(src, font, &text)
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some((g.codepoint, g.color.is_some())),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            colored.iter().all(|&(c, red)| red == (c != '2')),
+            "{src}: {colored:?}"
+        );
+    }
+}
+
+#[test]
+fn style_colors_its_node_inside_another_color() {
+    // `\style`'s color is on the node itself: inside `\textcolor` it is
+    // the node's, and what the node holds keeps its own colors.
+    let font = bundled_font();
+    let options = RenderOptions {
+        packages: vec!["html".into()],
+        ..Default::default()
+    };
+    let colors = |src: &str| -> Vec<(char, Option<String>)> {
+        render_latex(src, font, &options)
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some((g.codepoint, g.color.map(|c| format!("{c:?}")))),
+                _ => None,
+            })
+            .collect()
+    };
+    let red = colors(r"\style{color:red}{x}")[0].1.clone();
+    let blue = colors(r"\textcolor{blue}{x}")[0].1.clone();
+    for (c, color) in colors(r"\textcolor{blue}{\style{color:red}{x+y}}") {
+        assert_eq!(color, red, "{c}");
+    }
+    let inner = colors(r"\style{color:red}{x\textcolor{blue}{y}}");
+    assert_eq!(
+        (inner[0].1.clone(), inner[1].1.clone()),
+        (red.clone(), blue)
+    );
+    // `\sideset`'s styled scripts and a negated styled relation keep the
+    // style's color.
+    for src in [
+        r"\sideset{\style{color:red}{_a^b}}{}{\sum}",
+        r"\not\style{color:red}{=}",
+    ] {
+        let colored = colors(src);
+        assert!(colored.iter().any(|(_, c)| *c == red), "{src}: {colored:?}");
+    }
+    // In an accent: the character in its color, the accent in the text's.
+    let accented = colors(r"\hat{\style{color:red}{f}}_2");
+    assert!(
+        accented
+            .iter()
+            .all(|(c, color)| (*c == '𝑓') == (*color == red)),
+        "{accented:?}"
+    );
+}
+
+#[test]
+fn style_keeps_its_nodes_scripts_one() {
+    // A script after a styled node with scripts goes in the same scripts,
+    // so a second one of a kind is TeX's error as without the style.
+    let options = RenderOptions {
+        packages: vec!["html".into()],
+        ..Default::default()
+    };
+    let err = |src: &str| {
+        render_latex(src, bundled_font(), &options)
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(err(r"\style{color:red}{x^2}^3").contains("Double exponent"));
+    assert!(err(r"\style{color:red}{x_2}_3").contains("Double subscripts"));
+}
+
+#[test]
+fn style_keeps_a_one_character_operator() {
+    // `\mathop` of one character is that character as a large operator,
+    // on the axis: styled too.
+    let font = bundled_font();
+    let options = RenderOptions {
+        style: Style::Display,
+        packages: vec!["html".into()],
+        ..Default::default()
+    };
+    let at = |src: &str| -> Vec<(char, f32, f32)> {
+        render_latex(src, font, &options)
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some((g.codepoint, g.x, g.y)),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(at(r"\mathop{\style{}{g}}_i^n"), at(r"\mathop{g}_i^n"));
+    assert_eq!(
+        at(r"\mathop{\style{color:red}{\sum}}_i"),
+        at(r"\mathop{\sum}_i")
+    );
+}

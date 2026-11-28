@@ -25,6 +25,7 @@ pub(crate) mod token_map;
 pub(crate) mod types;
 pub(crate) mod unit_util;
 
+pub(crate) mod action;
 pub(crate) mod ams;
 pub(crate) mod amscd;
 pub(crate) mod autoload;
@@ -49,6 +50,7 @@ pub(crate) mod enclose;
 pub(crate) mod extpfeil;
 pub(crate) mod fontsizev3;
 pub(crate) mod gensymb;
+pub(crate) mod html;
 pub(crate) mod mathtools;
 pub(crate) mod mhchem;
 pub(crate) mod newcommand;
@@ -58,6 +60,7 @@ pub(crate) mod physics;
 pub(crate) mod require;
 pub(crate) mod setoptions;
 pub(crate) mod tagformat;
+pub(crate) mod texhtml;
 pub(crate) mod textcomp;
 pub(crate) mod textmacros;
 pub(crate) mod unicode;
@@ -156,6 +159,7 @@ impl TeX {
         defaults.extend(extra.iter());
         let parse_options = ParseOptions::new(configuration, &defaults);
         user_options(&mut parse_options.options_mut(), &[&rest])?;
+        texhtml::configuration::check_options(&parse_options.options())?;
         parse_options.config();
         parse_options.set_tags()?;
         Ok(TeX {
@@ -393,7 +397,11 @@ mod tests {
         let mut differences = String::new();
         for r in records() {
             let got = std::panic::catch_unwind(|| {
-                let tex = TeX::new(&r.options).expect("packages load");
+                // Options formula-core refuses (texhtml's `allowTexHTML`).
+                let tex = match TeX::new(&r.options) {
+                    Ok(tex) => tex,
+                    Err(e) => return format!("OPTIONS:{e}"),
+                };
                 match tex.compile(&r.tex, r.display) {
                     Ok(_) => "OK".to_string(),
                     Err(e) => format!("ERR:{}", e.message),
@@ -476,10 +484,7 @@ mod tests {
             tex.compile(r"\begin{prooftree}\AxiomC{a}\end{prooftree}", true)
                 .is_ok()
         );
-        assert_eq!(
-            tex.compile(r"\href{a}{b}", true).map_err(|e| e.message),
-            Err(r#"Extension "html" failed to load"#.to_string())
-        );
+        assert!(tex.compile(r"\href{a}{b}", true).is_ok());
     }
 
     #[test]
@@ -633,6 +638,48 @@ mod span_checks {
         // `\displaybreak` and `\allowdisplaybreaks` make nothing.
         let mut node = parse(r"a\displaybreak[1]\allowdisplaybreaks b");
         assert_eq!(spans(&mut node, &any), [(0, 1), (37, 38)]);
+    }
+
+    /// The nodes html's commands make have the commands' spans; a body
+    /// of one node is that node, with its own.
+    #[test]
+    fn html_commands_have_spans() {
+        let parse = |src: &str| {
+            let mut node = crate::parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+            let len = src.len() as u32;
+            check(&mut node, Span::new(0, len), len).unwrap_or_else(|e| panic!("{src}: {e}"));
+            node
+        };
+        let row = |n: &Node| matches!(n, Node::Row(..));
+        let mut node = parse(r"x\class{c}{a+b}\href{u}{y}");
+        assert_eq!(spans(&mut node, &row), [(0, 26), (1, 15)]);
+        let y = |n: &Node| matches!(n, Node::Symbol { ch: '𝑦', .. });
+        assert_eq!(spans(&mut node, &y), [(24, 25)]);
+        let src = r"a\style{color:red;background:blue;border:1px solid}{+}";
+        let mut node = parse(src);
+        let made = |n: &Node| matches!(n, Node::Styled { .. });
+        assert_eq!(spans(&mut node, &made), [(1, 54)]);
+        assert!(
+            matches!(&node, Node::Row(r, _) if r[1].class() == Some(crate::ast::AtomClass::Bin))
+        );
+    }
+
+    /// action's commands: the row of a state of more than one atom has
+    /// the command's span; a state of one node is that node.
+    #[test]
+    fn action_commands_have_spans() {
+        let parse = |src: &str| {
+            let mut node = crate::parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+            let len = src.len() as u32;
+            check(&mut node, Span::new(0, len), len).unwrap_or_else(|e| panic!("{src}: {e}"));
+            node
+        };
+        let row = |n: &Node| matches!(n, Node::Row(..));
+        let src = r"x\toggle{a+b}c\endtoggle\mathtip{a+b}{c}\texttip{y}{z}";
+        let mut node = parse(src);
+        assert_eq!(spans(&mut node, &row), [(0, 54), (1, 24), (24, 40)]);
+        let y = |n: &Node| matches!(n, Node::Symbol { ch: '𝑦', .. });
+        assert_eq!(spans(&mut node, &y), [(49, 50)]);
     }
 
     /// noerrors' node for a formula with an error spans the formula, and

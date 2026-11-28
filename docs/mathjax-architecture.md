@@ -250,6 +250,13 @@ the source that decides it.
 | `\setOptions[ams]{operatornamePattern=/^[a-z0-9]+/i}` (a value `/re/flags`, setoptions) | Set to a `RegExp` | Error: "Option "operatornamePattern" can't be set to a regular expression" (`RegExpNotSupported`) | formula-core reads no option as a regular expression (amsmath's `\operatorname` has no pattern). |
 | setoptions' `filterPackage`, `filterOption` and `filterValue` options; its `allowOptions` | Functions a page may replace; `allowOptions` a nested object | Not options: the package's own functions, which read the policy (`allowPackageDefault`, `allowOptionsDefault`, `allowOptions`). A host gives `allowOptions` with dotted keys in `RenderOptions::package_options["setoptions"]` (`allowOptions.ams = true`, `allowOptions.ams.multlineWidth = true`) | A host's options are plain data in every binding. The suite's 3 inputs that replace the functions are left out. |
 | `\dots\sum`, `\dots\int`, `\dots\implies` and `\dots` before the other commands amsmath marks with `\DOTSB` or `\DOTSI`, or a macro the user defines with a mark (with `ams`) | `\ldots` (an operator is not a binary operator or a relation) | `\dotsb`, `\dotsi` (`\dotso\,` for `\DOTSX`) | amsmath.dtx: `\mdots@@` looks for `\DOTSB`, `\DOTSI` and `\DOTSX` at the start of the next command's definition (`\gdef\sum{\DOTSB\sum@\slimits@}`). |
+| `\href{url}{math}`, `\class{name}{math}`, `\cssId{id}{math}`, `\data{key=value,...}{math}` (html) | The attribute (`href`, `class`, `id`, `data-key`) on the body's MathML node, for the page | The body, typeset; the attribute dropped (`\data`'s keys still checked: "Invalid HTML attribute: %1") | formula-core lays out a formula and makes no HTML or MathML. hyperref's `\href` typesets its text; the link is the PDF's. |
+| `\style{css}{math}` (html) | The CSS on the body's node, for the browser | The style on the node itself, as MathJax's is (`Node::Styled`): the node keeps its class, scripts and limits; `color` draws it in the color; `background` and `background-color` behind it as `\bbox[color]` draws them; `border`, `border-width`, `border-style`, `border-color` as `\bbox`'s style draws them; CSS's color names and hex values only; every other declaration (and a value that cannot be read) dropped | formula-core has no CSS layout: what it draws of CSS is what `\bbox` draws. |
+| `\style{color:red}{\style{color:blue}{x}}`, and `\style` on a body that is one `\style`d node | The two styles merged on one node, the outer's after the inner's (`red`) | The inner style inside the outer (`blue`) | CSS: an element's own style wins over the one it inherits. |
+| `x\class{c}{+y}`: a body of more than one atom in `\href`, `\class`, `\cssId`, `\data`, `\style`, and a state of `\toggle` or `\mathtip` | An `mrow`, spaced as its children would be outside it (`+` binary) | A row, an Ord atom (as `{+y}`) | The AST has no row that its neighbours space through; a braced list is an Ord atom (the TeXbook, chapter 17). A body of one atom keeps its class in both. |
+| `\toggle A B C \endtoggle` (action) | An `maction` whose state a click changes | The first state, which MathML shows of it before any click (`selection` is 1); the other states are parsed and dropped | formula-core lays out a static formula. |
+| `\mathtip{A}{B}`, `\texttip{A}{text}` (action) | An `maction` that shows `B` (or `\text{text}`) on hover | `A`; the tip is parsed and dropped | formula-core lays out a static formula. |
+| `allowTexHTML: true` (texhtml), and `<tex-html>...</tex-html>` with it (6 testsuite inputs) | The tag's HTML put in the formula as it is, for the browser to lay out | The option cannot be set: `Error::Options` (`RenderOptions::package_options`); with `false`, the only value, `<` is `<` and the tag the characters typed, as in MathJax | Laying out HTML needs an HTML layout engine, which a math core does not have, and the option puts unfiltered HTML in the output, which is why MathJax ships it off. |
 | `\begin{CD}...\end{CD}`'s cells and rows | Display style; `rowspace` (5pt) between rows, and a strut 8.5pt high and 2pt deep in the first cell of each object row | Text style; rows `\baselineskip` 20`\ex@` (2em) apart, at least `rowspace` (as `\lineskip` and `\lineskiplimit`) between them; `colspace` between columns, for the `\enskip` beside amscd.sty's horizontal arrows | amscd.sty: `\vcenter{\baselineskip20\ex@ \lineskip3\ex@ \lineskiplimit3\ex@ \halign{&\hfill$#$\hfill\crcr ...}}`; a `$...$` cell of an `\halign` is in text style. |
 | `@>a>b>`, `@<<<` in `CD` | A stretchy `mo` at least `harrowsize` (2.75em) long and as long as its column, the labels padded `+.67em` | `\mathop{\hbox to w{\rightarrowfill@}}\limits^{a}_{b}`, `w` the largest of `\minCDarrowwidth` and the labels set as `\scriptstyle\;{a}\;\;`: each arrow as long as it needs (the `harrowsize` option's default is amscd.sty's 2.5pc) | amscd.sty's `\atdef@>` and `\minCDarrowwidth2.5pc`. |
 | `@VaVbV`, `@AaAbA`, `@\|` in `CD` | A stretchy arrow (or `∥`) as tall as its row, at least `varrowsize` (1.75em); the labels raised .125em | `\Big\downarrow` (`\Big\Vert`), or `\minCDarrowheight` (MathJax's) if taller; the labels `\llap{$\vcenter{\hbox{$\scriptstyle a$}}$}` and `\rlap{...}` | amscd.sty's `\atdef@ V`, `\atdef@ A`, `\atdef@\|`. |
@@ -271,19 +278,14 @@ the source that decides it.
 
 ## Not translated yet
 
-MathJax's testsuite gives these errors only because the code is not
-there yet; they are to come in pull requests of their own.
-
-- The packages action, html and texhtml: `\require` and autoload give
-  "Extension "%1" failed to load" (1 testsuite input: html). The 58
-  testsuite inputs that configure them, and the 35 that use the
-  testsuite's own `retry` package (the begingroup tests, checked here in
-  Node by hand), are not checked yet.
+Every package of MathJax 4.1.3's TeX input is translated. The 35
+testsuite inputs that use the testsuite's own `retry` package (the
+begingroup tests, checked here in Node by hand) are not checked yet.
 
 ## Checking it
 
 `crates/formula-core/testdata/mathjax-suite/suite.tsv` holds the
-testsuite's inputs whose packages formula-core has (2817 of 2949), each
+testsuite's inputs whose packages formula-core has (2875 of 2949), each
 with MathJax 4.1.3's own result: `scripts/mathjax-suite/update.sh` runs
 the testsuite's tests in Node to record their inputs, then runs each
 input in MathJax with its packages and options (the tests check some
@@ -295,8 +297,9 @@ formula-core takes (`n => 'A' + n` is `number: "A{n}"`), and `truth.mjs`
 turns them back into functions for MathJax. The test
 `tex::tests::mathjax_testsuite_differs_only_where_recorded` parses every
 record and requires the records where formula-core differs to be exactly
-those of `differences.tsv` next to it (42): each is a departure above
-or a feature not translated yet. `tex::span_checks::testsuite_nodes_have_spans`
+those of `differences.tsv` next to it (47): each is a departure above
+or a feature not translated yet (`OPTIONS:` where formula-core refuses the
+record's options). `tex::span_checks::testsuite_nodes_have_spans`
 checks every node's span on the same records.
 
 mhchem's translation of mhchemParser is checked against mhchemParser

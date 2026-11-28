@@ -48,6 +48,8 @@ pub struct RenderOptions {
     /// `allowOptions.units.loose = "true"`). They are the values a
     /// document starts with (setoptions' `\setOptions` changes them for
     /// the formulas after it).
+    /// texhtml's `allowTexHTML` may only be `"false"`: formula-core has no
+    /// HTML layout, so `"true"` is an [`Error::Options`](crate::Error::Options).
     pub package_options: BTreeMap<String, BTreeMap<String, String>>,
 }
 

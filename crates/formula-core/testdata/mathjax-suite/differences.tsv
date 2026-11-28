@@ -39,4 +39,9 @@ Tag.test.ts > TagAms > Ref Default	\\begin{align}a\\label{A}\\end{align}\\ref{A}
 Tag.test.ts > TagAms > Ref Named	\\begin{align}a\\tag{A}\\label{A}\\end{align}\\ref{A}	OK	ERR:a numbered environment must be the whole formula
 Tag.test.ts > TagAms > Ref Named Default	\\begin{align}a\\tag{A}\\label{A}\\\\b\\label{B}\\end{align}\\ref{A}\\ref{B}	OK	ERR:a numbered environment must be the whole formula
 Tag.test.ts > TagAms > Ref Named Named	\\begin{align}a\\tag{A}\\label{A}\\\\b\\tag{B}\\label{B}\\end{align}\\ref{A}\\ref{B}	OK	ERR:a numbered environment must be the whole formula
-Textmacros.test.ts > Textmacros Autoload > Autoload	\\text{\\href{tmp.html}{a}}	OK	ERR:Extension "html" failed to load
+TexHtml.test.ts > Texhtml > Html	x + <tex-html><b>bold</b></tex-html> + y	OK	OPTIONS:texhtml's allowTexHTML cannot be true: formula-core lays out math, not HTML
+TexHtml.test.ts > Texhtml > Html multiple	x + <tex-html><b>bold</b></tex-html> + <tex-html><i>italic</i></tex-html>y	OK	OPTIONS:texhtml's allowTexHTML cannot be true: formula-core lays out math, not HTML
+TexHtml.test.ts > Texhtml > Html nested	x + <tex-html><b>bold</b> and <tex-html>html</tex-html></tex-html> + y	OK	OPTIONS:texhtml's allowTexHTML cannot be true: formula-core lays out math, not HTML
+TexHtml.test.ts > Texhtml > Html empty tag	x + <tex-html></tex-html> + y	OK	OPTIONS:texhtml's allowTexHTML cannot be true: formula-core lays out math, not HTML
+TexHtml.test.ts > Texhtml > Html no tag	x < y	OK	OPTIONS:texhtml's allowTexHTML cannot be true: formula-core lays out math, not HTML
+TexHtml.test.ts > Texhtml error > Html missing comment tag	x + <tex-html n="1"><b>bold</b></tex-html> + y	ERR:Could not find <!1></tex-html> for <tex-html n="1">	OPTIONS:texhtml's allowTexHTML cannot be true: formula-core lays out math, not HTML

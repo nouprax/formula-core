@@ -89,11 +89,18 @@ pub(crate) fn tex_engine(options: &RenderOptions) -> Result<tex::TeX, Error> {
         let defaults = tex::configuration::configuration_handler::get(package)
             .map(|c| (c.options)())
             .unwrap_or_default();
-        let own = defaults
-            .get(package)
-            .and_then(OptValue::as_map)
-            .cloned()
-            .unwrap_or_default();
+        // A block named after the package; texhtml's `allowTexHTML` is
+        // one of the jax's own options, as MathJax has it.
+        let top_level = package == "texhtml";
+        let own = if top_level {
+            defaults
+        } else {
+            defaults
+                .get(package)
+                .and_then(OptValue::as_map)
+                .cloned()
+                .unwrap_or_default()
+        };
         for (key, value) in values {
             match own.get(key) {
                 None => return Err(Error::Options(format!("Invalid option: {key}"))),
@@ -123,7 +130,13 @@ pub(crate) fn tex_engine(options: &RenderOptions) -> Result<tex::TeX, Error> {
             };
             block.insert(key.clone(), value);
         }
-        user.insert(package.clone(), OptValue::Map(block));
+        if top_level {
+            // `allowTexHTML` can only be false, texhtml's default (loaded
+            // or not, so it need not be among the jax's options).
+            tex::texhtml::configuration::check_options(&block).map_err(Error::Options)?;
+        } else {
+            user.insert(package.clone(), OptValue::Map(block));
+        }
     }
     tex::TeX::new(&user).map_err(Error::Options)
 }
