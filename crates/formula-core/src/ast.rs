@@ -925,6 +925,49 @@ pub enum Node {
         /// The source span the node comes from.
         span: Span,
     },
+    /// bussproofs' `prooftree`: its proofs (one, unless it is badly
+    /// specified), each a formula (an axiom) or an [`Node::Inference`],
+    /// laid out as bussproofs.sty's `\DisplayProof` sets them. An Ord atom.
+    ProofTree(Vec<Node>, Span),
+    /// An inference of a bussproofs proof tree (`\UnaryInfC` and
+    /// friends): its premises, which are formulas and inferences, over its
+    /// line and its conclusion under it, laid out as bussproofs.sty lays it
+    /// out. An Ord atom.
+    Inference(Box<Inference>, Span),
+    /// bussproofs' `\Axiom$left \fCenter right$` (and the `Inf` forms'
+    /// conclusions): `[left, center, right]`, the sequent centered, in its
+    /// proof tree, where `center` (what `\fCenter` makes) ends. An Ord
+    /// atom.
+    Sequent(Box<[Node; 3]>, Span),
+}
+
+/// An inference of a bussproofs proof tree ([`Node::Inference`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Inference {
+    /// The premises, left to right: formulas (axioms, [`Node::Sequent`]s)
+    /// and inferences.
+    pub premises: Vec<Node>,
+    /// The formula inferred.
+    pub conclusion: Node,
+    /// `\LeftLabel` and `\RightLabel`, beside the line.
+    pub left: Option<Node>,
+    pub right: Option<Node>,
+    /// How the line between premises and conclusion is drawn.
+    pub line: ProofLine,
+    /// `\rootAtTop`: the conclusion above the line, the premises below.
+    pub root_at_top: bool,
+}
+
+/// The line of an inference: bussproofs' `\noLine`, `\solidLine`,
+/// `\dashedLine`, `\dottedLine` and `\doubleLine`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProofLine {
+    None,
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
+    Double,
 }
 
 impl Node {
@@ -985,6 +1028,9 @@ impl Node {
             | Node::AdjustLimits(.., span)
             | Node::CenterOver { span, .. }
             | Node::DisplayDelimiter { span, .. }
+            | Node::ProofTree(.., span)
+            | Node::Inference(.., span)
+            | Node::Sequent(.., span)
             | Node::DotsFor { span, .. } => *span,
         }
     }
@@ -1046,6 +1092,9 @@ impl Node {
             | Node::AdjustLimits(.., span)
             | Node::CenterOver { span, .. }
             | Node::DisplayDelimiter { span, .. }
+            | Node::ProofTree(.., span)
+            | Node::Inference(.., span)
+            | Node::Sequent(.., span)
             | Node::DotsFor { span, .. } => span,
         }
     }
@@ -1273,6 +1322,9 @@ impl Node {
             | Node::Frame { .. }
             | Node::Cancel { .. }
             | Node::Rule { .. }
+            | Node::ProofTree(_, _)
+            | Node::Inference(_, _)
+            | Node::Sequent(_, _)
             | Node::Colored { .. } => Some(AtomClass::Ord),
             Node::Stack { class, .. }
             | Node::Atom { class, .. }
@@ -1439,6 +1491,20 @@ impl Node {
                 }
             }
             Node::Enclose(e, _) => f(&mut e.body),
+            Node::Inference(inference, _) => {
+                let Inference {
+                    premises,
+                    conclusion,
+                    left,
+                    right,
+                    ..
+                } = &mut **inference;
+                premises.iter_mut().for_each(&mut *f);
+                f(conclusion);
+                left.iter_mut().chain(right.iter_mut()).for_each(f);
+            }
+            Node::Sequent(parts, _) => parts.iter_mut().for_each(f),
+            Node::ProofTree(proofs, _) => proofs.iter_mut().for_each(f),
             Node::AdjustLimits(limits, _) => {
                 if let Some(l) = Rc::get_mut(limits) {
                     l.parts.iter_mut().for_each(&mut *f);

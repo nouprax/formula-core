@@ -416,6 +416,17 @@ pub(crate) fn x_arrow(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> P
         "xmapsto" => [0, 5, 9, 9],
         "xlongequal" => [5, 5, 9, 9],
         "xtofrom" => [5, 5, 40, 0],
+        // mhchem's (MhchemMethods.xArrow): MathJax's spaces measure the
+        // labels, which are set as amsmath sets those of the arrows
+        // pointing the same way.
+        name if name.starts_with("mhchemx") => {
+            let (l, r) = (n(1), n(2));
+            match l.cmp(&r) {
+                std::cmp::Ordering::Less => [0, 3, l, r],
+                std::cmp::Ordering::Greater => [3, 0, l, r],
+                std::cmp::Ordering::Equal => [3, 3, l, r],
+            }
+        }
         _ if args.get(3).is_some_and(Arg::truthy) => [n(1), n(2), n(1), n(2)],
         _ => [0, 3, 5, 9],
     };
