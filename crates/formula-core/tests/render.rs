@@ -3955,6 +3955,11 @@ fn font_and_unit_packages() {
         render(r"\units[5]{kg}", &units),
         render(r"5\,\mathrm{kg}", &Default::default())
     );
+    // units.sty's name for it, \unit, too.
+    assert_eq!(
+        render(r"\unit[5]{kg}", &units),
+        render(r"\units[5]{kg}", &units)
+    );
     assert_eq!(
         render(r"\unitfrac[3]{m}{s}", &units),
         render(r"3\,\nicefrac[\mathrm]{m}{s}", &units)
