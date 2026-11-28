@@ -322,7 +322,19 @@ pub fn x_arrow(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult 
         .and_then(Arg::as_num)
         .and_then(|c| char::from_u32(c as u32))
         .unwrap_or('→');
-    let kerns: [u16; 4] = if ch == '←' { [3, 0, 9, 5] } else { [0, 3, 5, 9] };
+    // The spaces of the arrow's `\ext@arrow`: amsmath's and extpfeil's,
+    // and `l,r` for the arrows `\Newextarrow` defines.
+    let n = |i: usize| args.get(i).and_then(Arg::as_num).unwrap_or(0.0) as u16;
+    let kerns: [u16; 4] = match &name[1..] {
+        "xleftarrow" | "xleftrightarrow" | "xhookleftarrow" | "xhookrightarrow" | "xleftharpoondown" | "xleftharpoonup" => [3, 0, 9, 5],
+        "xtwoheadrightarrow" => [0, 5, 40, 0],
+        "xtwoheadleftarrow" => [5, 0, 0, 40],
+        "xmapsto" => [0, 5, 9, 9],
+        "xlongequal" => [5, 5, 9, 9],
+        "xtofrom" => [5, 5, 40, 0],
+        _ if args.get(3).is_some_and(Arg::truthy) => [n(1), n(2), n(1), n(2)],
+        _ => [0, 3, 5, 9],
+    };
     let under = match parser.get_brackets(name, false)? {
         Some(text) => Some(Box::new(Node::Row(parser.sub_parse(text)?.map_or(Vec::new(), Mml::into_nodes)))),
         None => None,

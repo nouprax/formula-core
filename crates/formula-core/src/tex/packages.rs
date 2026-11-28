@@ -3,4 +3,14 @@
 use super::configuration::Configuration;
 
 /// Every package, by name.
-pub static ALL: &[&Configuration] = &[&super::base::configuration::BASE, &super::ams::configuration::AMS, &super::newcommand::configuration::NEWCOMMAND];
+pub static ALL: &[&Configuration] = &[&super::base::configuration::BASE, &super::ams::configuration::AMS, &super::newcommand::configuration::NEWCOMMAND,
+    &super::upgreek::configuration::CONFIGURATION,
+    &super::gensymb::configuration::CONFIGURATION,
+    &super::centernot::configuration::CONFIGURATION,
+    &super::cancel::configuration::CONFIGURATION,
+    &super::enclose::configuration::CONFIGURATION,
+    &super::bbox::configuration::CONFIGURATION,
+    &super::boldsymbol::configuration::CONFIGURATION,
+    &super::extpfeil::configuration::CONFIGURATION,
+    &super::color::configuration::CONFIGURATION,
+];

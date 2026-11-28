@@ -3,6 +3,7 @@
 
 pub mod arrays;
 pub mod column_parser;
+pub mod enclose_util;
 pub mod configuration;
 pub mod map_handler;
 pub mod node_factory;
@@ -26,6 +27,15 @@ pub mod unit_util;
 
 pub mod ams;
 pub mod base;
+pub mod color;
+pub mod extpfeil;
+pub mod boldsymbol;
+pub mod bbox;
+pub mod enclose;
+pub mod cancel;
+pub mod centernot;
+pub mod gensymb;
+pub mod upgreek;
 pub mod newcommand;
 
 use crate::ast::Node;
@@ -123,7 +133,12 @@ mod oracle {
     use super::*;
 
     fn new_parse(src: &str) -> Result<Node, TexError> {
-        let packages = crate::options! { "packages" => OptValue::List(vec!["base".into(), "ams".into(), "newcommand".into()]) };
+        let packages = crate::options! { "packages" => OptValue::List(
+            ["base", "ams", "newcommand", "color", "cancel", "enclose", "bbox", "boldsymbol", "centernot", "upgreek", "gensymb", "extpfeil"]
+                .into_iter()
+                .map(OptValue::from)
+                .collect(),
+        ) };
         let tex = TeX::new(&packages).expect("base loads");
         tex.compile(src, true)
     }

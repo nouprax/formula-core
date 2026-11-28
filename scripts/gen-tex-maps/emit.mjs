@@ -24,9 +24,12 @@ const modOf = (file) => {
     : last.endsWith('Util') ? 'util' : snake(last);
   return ['crate::tex', ...parts.map(p => p.toLowerCase()), rustFile].join('::');
 };
+const packageDir = (name) => name.replace(/^text-/, 'textmacros/text_').replace(/-/g, '_');
+// A function a module does not export is its package's configuration's.
+let currentPackage = '';
 const fnPath = (owner) => {
   if (!owner) return null;
-  if (owner.startsWith('?')) return 'UNKNOWN_' + owner.slice(1);
+  if (owner.startsWith('?')) return `crate::tex::${packageDir(currentPackage).replace(/\//g, '::')}::configuration::${snake(owner.slice(1))}`;
   const m = owner.match(/^([^.#]*)[.#](?:[A-Za-z]+\.)?([A-Za-z0-9_]+)$/);
   if (!m) return 'UNKNOWN_' + owner;
   // MathJax names two methods \`Rule\` and \`rule\`.
@@ -39,9 +42,9 @@ const arg = (a) => a === null ? 'Arg::Null' : typeof a === 'boolean' ? `Arg::Boo
 const attrs = (o) => o ? `Some(&[${Object.entries(o).map(([k, v]) => `(${rustStr(k)}, ${arg(v)})`).join(', ')}])` : 'None';
 const regexps = {'/^\\\\/': "|t| t.starts_with('\\\\')", '/[-*]/i': "|t| t.contains(['-', '*'])"};
 
-const packageDir = (name) => name.replace(/^text-/, 'textmacros/text_').replace(/-/g, '_');
 for (const [pkg, conf] of Object.entries(dump)) {
   if (pkg.startsWith('@') || (only.length && !only.includes(pkg))) continue;
+  currentPackage = pkg;
   const seen = new Set();
   const statics = [], registers = [];
   for (const [name, list] of Object.entries(conf.maps)) {
