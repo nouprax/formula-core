@@ -8,22 +8,28 @@
 
 use crate::ast::{Length, LengthUnit};
 
-/// `emPerInch`: MathJax's `in` is 7.2 em (10 pt to an em, 72 pt to an
-/// inch).
-const EM_PER_INCH: f32 = 7.2;
-/// `pxPerInch`.
+/// `emPerInch`: an inch in em of a 10pt font, as TeX has it (72.27pt;
+/// MathJax's is 7.2 em, 72pt).
+const EM_PER_INCH: f32 = 7.227;
+/// TeX's big points (`bp`, and `px`, pdfTeX's `\pdfpxdimen`) to an inch.
 const PX_PER_INCH: f32 = 72.0;
 
-/// `UNIT_CASES`: the units, and each one in em.
-pub const UNIT_CASES: [(&str, f32); 9] = [
+/// `UNIT_CASES`: the units, and each one in em: TeX's units (MathJax lacks
+/// `bp`, `dd`, `cc` and `sp`; its `ex` is .43, TeX's Computer Modern
+/// x-height is 4.31pt).
+pub const UNIT_CASES: [(&str, f32); 13] = [
     ("em", 1.0),
-    ("ex", 0.43),
+    ("ex", 0.431),
     ("pt", 1.0 / 10.0),
     ("pc", 1.2),
     ("px", EM_PER_INCH / PX_PER_INCH),
+    ("bp", EM_PER_INCH / PX_PER_INCH),
     ("in", EM_PER_INCH),
     ("cm", EM_PER_INCH / 2.54),
     ("mm", EM_PER_INCH / 25.4),
+    ("dd", 0.1 * 1238.0 / 1157.0),
+    ("cc", 1.2 * 1238.0 / 1157.0),
+    ("sp", 0.1 / 65536.0),
     ("mu", 1.0 / 18.0),
 ];
 

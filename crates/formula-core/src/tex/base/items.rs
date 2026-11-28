@@ -767,6 +767,9 @@ pub struct ArrayItem {
     /// The space taken off below the row just ended, and the size it is in,
     /// which a `\\[dimen]` after it is added to.
     below_adjust: (f32, f32),
+    /// `\eqalignno`'s numbers as written, a row's third cell each (`None`
+    /// for a row without one): its tags' text.
+    pub tag_sources: Vec<Option<String>>,
 }
 
 impl ArrayItem {
@@ -929,6 +932,42 @@ impl ArrayItem {
             _ => crate::ast::Position::Center,
         };
         let node = match self.layout.clone() {
+            Layout::Plain(name @ ("eqalignno" | "leqalignno")) => {
+                // \eqalign's two columns at \openup\jot, without struts, and
+                // a third with the equation number, in math, in the margin.
+                let sources = std::mem::take(&mut self.tag_sources);
+                let tags = rows
+                    .cells
+                    .iter_mut()
+                    .enumerate()
+                    .map(|(i, row)| {
+                        let tag = (row.len() == 3).then(|| row.pop()).flatten().map(|cell| {
+                            let source = sources.get(i).cloned().flatten().unwrap_or_default();
+                            let parts = match cell {
+                                Node::Row(items) if items.is_empty() => Vec::new(),
+                                cell => vec![crate::ast::TextPiece::Math(cell)],
+                            };
+                            (crate::ast::Text { source: format!("${source}$"), parts }, true)
+                        });
+                        crate::ast::TagSpec { tag, ..crate::ast::TagSpec::default() }
+                    })
+                    .collect::<Vec<_>>();
+                let array = crate::ast::Array {
+                    strut: (0.0, 0.0),
+                    ..crate::tex::arrays::aligned(crate::tex::arrays::grid(&mut rows), 0.0, crate::tex::arrays::JOT)
+                };
+                let tag_forms = vec![crate::ast::TagForm::default(); tags.len()];
+                Node::Equations(Box::new(crate::ast::Equations {
+                    kind: crate::ast::EquationKind::Align,
+                    numbered: false,
+                    body: vec![Node::Array(Box::new(array))],
+                    tags,
+                    spacing: crate::ast::PairSpacing::Natural,
+                    tags_left: name == "leqalignno",
+                    shoves: Vec::new(),
+                    tag_forms,
+                }))
+            }
             Layout::Plain(name) => crate::tex::arrays::plain(name, rows),
             Layout::Preamble { colsep, strut, style } => Node::Array(Box::new(crate::ast::Array {
                 style,
@@ -1161,7 +1200,16 @@ impl StackItem for ArrayItem {
             if item.get_property("isEntry").is_some_and(Prop::truthy) {
                 // LaTeX's eqnarray has three columns; a fourth `&` is TeX's
                 // error (MathJax adds columns).
-                if matches!(self.layout, Layout::Equations { array: EqnLayout::EqnArray, .. }) && self.row.len() >= 2 {
+                // Plain TeX's alignment macros have as many columns as their
+                // templates (`\eqalign` two, `\eqalignno` three).
+                let columns = match self.layout {
+                    Layout::Equations { array: EqnLayout::EqnArray, .. } => Some(3),
+                    Layout::Plain("eqalign") => Some(2),
+                    Layout::Plain("eqalignno" | "leqalignno") => Some(3),
+                    Layout::Plain("displaylines") => Some(1),
+                    _ => None,
+                };
+                if columns.is_some_and(|c| self.row.len() + 1 >= c) {
                     return Err(TexError::new("ExtraAlignTab", "Extra alignment tab has been changed to \\cr", &[]));
                 }
                 self.end_entry();

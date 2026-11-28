@@ -843,11 +843,68 @@ pub fn matrix(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     array.base_mut().env = Some(crate::tex::stack_item::new_env());
     array.base_mut().set_property("requireClose", true);
     array.layout = crate::tex::base::items::Layout::Plain(plain_name(name));
+    if matches!(name, "\\eqalignno" | "\\leqalignno") {
+        // As plain TeX's, a display's whole alignment (MathJax's is
+        // anywhere), whose rows' third cells are their numbers.
+        check_eqn_env(parser, false)?;
+        array.tag_sources = number_sources(&parser.string()[parser.i..]);
+    }
     if args.get(6).is_some_and(Arg::truthy) {
         array.base_mut().set_property("isCases", true);
     }
     parser.push(array)?;
     DONE
+}
+
+/// The third cell of each row of an alignment's body (up to its closing
+/// brace), trimmed: `\eqalignno`'s numbers as written.
+fn number_sources(body: &str) -> Vec<Option<String>> {
+    let mut rows = Vec::new();
+    let (mut cells, mut cell, mut depth) = (Vec::<String>::new(), String::new(), 0usize);
+    let mut chars = body.chars().peekable();
+    let mut end_row = |cells: &mut Vec<String>, cell: &mut String| {
+        cells.push(std::mem::take(cell));
+        rows.push(cells.get(2).map(|c| c.trim().to_string()));
+        cells.clear();
+    };
+    while let Some(c) = chars.next() {
+        match c {
+            '{' => depth += 1,
+            '}' if depth == 0 => break,
+            '}' => depth -= 1,
+            '&' if depth == 0 => {
+                cells.push(std::mem::take(&mut cell));
+                continue;
+            }
+            '\\' => {
+                let mut name = String::new();
+                while let Some(&n) = chars.peek().filter(|n| n.is_ascii_alphabetic()) {
+                    name.push(n);
+                    chars.next();
+                }
+                if name.is_empty() {
+                    if let Some(n) = chars.next() {
+                        cell.push('\\');
+                        cell.push(n);
+                    }
+                    continue;
+                }
+                if depth == 0 && name == "cr" {
+                    end_row(&mut cells, &mut cell);
+                    continue;
+                }
+                cell.push('\\');
+                cell.push_str(&name);
+                continue;
+            }
+            _ => {}
+        }
+        cell.push(c);
+    }
+    if !cells.is_empty() || !cell.trim().is_empty() {
+        end_row(&mut cells, &mut cell);
+    }
+    rows
 }
 
 /// The plain TeX macro an alignment's name stands for.
