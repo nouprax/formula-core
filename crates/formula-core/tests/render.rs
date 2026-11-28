@@ -3568,3 +3568,20 @@ fn curly_apostrophes_are_primes() {
         assert_eq!(render(latex), primes, "{latex}");
     }
 }
+
+#[test]
+fn a_column_type_can_be_redefined() {
+    // `\newcolumntype` replaces a built-in type, as MathJax's handler does;
+    // one defined by itself stops at the bound on substitutions.
+    let font = bundled_font();
+    let render = |latex: &str| render_latex(latex, font, &RenderOptions::default());
+    assert_eq!(
+        render(r"\newcolumntype{c}{r}\begin{array}{c}a\\bbb\end{array}").unwrap(),
+        render(r"\begin{array}{r}a\\bbb\end{array}").unwrap()
+    );
+    assert!(matches!(
+        render(r"\newcolumntype{c}{>{x}c}\begin{array}{c}a\end{array}"),
+        Err(formula_core::Error::Parse { message, .. })
+            if message == "Too many column specifiers (perhaps looping column definitions?)"
+    ));
+}

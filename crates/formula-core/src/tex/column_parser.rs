@@ -121,6 +121,12 @@ impl ColumnParser {
         state: &mut ColumnState,
         c: char,
     ) -> Result<(), TexError> {
+        // A column type `\newcolumntype` defined, built-in ones too: MathJax
+        // puts its handler in `columnHandler` in place of the built-in one.
+        let defined = self.defined.borrow().get(&c).cloned();
+        if let Some(m) = defined {
+            return self.macro_column(parser, state, &m.macro_text, m.n);
+        }
         let j = state.j;
         match c {
             'l' => self.align(state, "left"),
@@ -175,17 +181,11 @@ impl ColumnParser {
             'B' => self.macro_column(parser, state, ">{$}b{#1}<{$}", 1)?,
             ' ' | '\n' => {}
             c => {
-                let defined = self.defined.borrow().get(&c).cloned();
-                match defined {
-                    Some(m) => self.macro_column(parser, state, &m.macro_text, m.n)?,
-                    None => {
-                        return Err(TexError::new(
-                            "BadPreamToken",
-                            "Illegal pream-token (%1)",
-                            &[&c.to_string()],
-                        ));
-                    }
-                }
+                return Err(TexError::new(
+                    "BadPreamToken",
+                    "Illegal pream-token (%1)",
+                    &[&c.to_string()],
+                ));
             }
         }
         Ok(())
