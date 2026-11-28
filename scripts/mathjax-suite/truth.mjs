@@ -10,6 +10,7 @@
 // loader, the record keeps the result the test recorded.
 import {mathjax} from '@mathjax/src/mjs/mathjax.js';
 import {TeX} from '@mathjax/src/mjs/input/tex.js';
+import {SVG} from '@mathjax/src/mjs/output/svg.js';
 import {liteAdaptor} from '@mathjax/src/mjs/adaptors/liteAdaptor.js';
 import {RegisterHTMLHandler} from '@mathjax/src/mjs/handlers/html.js';
 import {SerializedMmlVisitor} from '@mathjax/src/mjs/core/MmlTree/SerializedMmlVisitor.js';
@@ -57,7 +58,10 @@ for (const line of lines) {
   if (typeof options.digits === 'string') options.digits = new RegExp(options.digits);
   let result;
   try {
-    const doc = mathjax.document('', {InputJax: new TeX({packages: f[0].split(','), ...options})});
+    const packages = f[0].split(',');
+    const InputJax = new TeX({packages, ...options});
+    // bussproofs measures its trees with the output jax.
+    const doc = mathjax.document('', packages.includes('bussproofs') ? {InputJax, OutputJax: new SVG()} : {InputJax});
     const mml = visitor.visitTree(doc.convert(unescape(f[2]), {display: f[1] === '1', end: STATE.CONVERT}));
     const m = mml.match(/data-mjx-error="([^"]*)"/);
     result = m ? 'ERR:' + entities(m[1]) : 'OK';

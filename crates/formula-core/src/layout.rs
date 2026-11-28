@@ -15,6 +15,9 @@ use crate::shapes;
 use crate::variants::Variant;
 use std::rc::Rc;
 
+mod bussproofs;
+mod mhchem;
+
 /// Where something `slack` narrower than its space starts, aligned `align`.
 fn align_in(align: ColumnAlign, slack: f32) -> f32 {
     match align {
@@ -911,6 +914,9 @@ impl<'a> Ctx<'a> {
     }
 
     fn glyph(&self, ch: char, style: Ms) -> LBox {
+        if let Some(b) = self.mhchem_glyph(ch, style) {
+            return b;
+        }
         let s = self.scale(style);
         match self.metrics(ch, style) {
             Some(m) => self.glyph_box(m, ch, s),
@@ -1879,11 +1885,15 @@ impl<'a> Ctx<'a> {
         style: Ms,
     ) -> LBox {
         let s = self.scale(style);
+        let natural_ch = mhchem::natural(natural_ch).unwrap_or(natural_ch);
         let natural = self.font.glyph(natural_ch).map_or(0.0, |m| m.advance * s);
         let width = natural
             .max(over.as_ref().map_or(0.0, |l| l.1))
             .max(under.as_ref().map_or(0.0, |l| l.1));
-        let arrow = self.stretch_horizontal(ch, width, s).b;
+        let arrow = match self.mhchem_stretched(ch, width, s) {
+            Some(arrow) => arrow,
+            None => self.stretch_horizontal(ch, width, s).b,
+        };
         let mut op = LBox {
             width,
             ascent: arrow.ascent,
@@ -3658,6 +3668,9 @@ fn layout_of<'a>(node: &Node) -> Layout<'a> {
             // Its array lays its dots out (`Ctx::dots_for`); its own box is
             // empty, as its natural width is its leaders'.
             Node::DotsFor { .. } => LBox::default(),
+            Node::ProofTree(proofs, _) => c.proof_tree(proofs, style),
+            Node::Inference(..) => c.proof_box(node, style),
+            Node::Sequent(parts, _) => c.sequent(parts, style),
     })
 }
 
