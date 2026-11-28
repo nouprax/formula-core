@@ -1016,6 +1016,19 @@ pub fn set_array_align(item: &mut dyn StackItem, align: Option<&str>) {
     item.base_mut().set_property("position", position);
 }
 
+/// `HBox`: `\text`, `\mbox`, `\hbox`, `\textbf` and friends: text, in
+/// the font given.
+pub fn h_box(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+    let text = parser.get_arg(name)?;
+    let font = arg_str(args, 1).map(String::from).or_else(|| {
+        parser.stack.env_get("font").and_then(|f| f.as_str().map(String::from))
+    });
+    if let Some(node) = parse_util::internal_math(parser, &text, font.as_deref())? {
+        parser.push_node(node)?;
+    }
+    DONE
+}
+
 /// A method not yet translated.
 macro_rules! pending {
     ($($name:ident),* $(,)?) => {
@@ -1031,7 +1044,7 @@ macro_rules! pending {
 
 pending!(
       break_align, build_rel,
-      f_box, frame_box, h_box, handle_label,
+      f_box, frame_box, handle_label,
     hsize,     make_box,
     mml_token,  move_root,   overset, overunderset,
     par_box,      under_over, underset, v_box, 

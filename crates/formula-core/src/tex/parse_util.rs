@@ -117,3 +117,155 @@ mod tests {
         assert!(!ends_with_control_word("foo"));
     }
 }
+
+use crate::ast::{Node, Text, TextPiece};
+
+use super::node_factory::{self, Mml};
+use super::stack_item::EnvList;
+
+/// `internalMath(parser, text, level, font)`: text in math, with its
+/// `$...$`, `\(...\)` and `\ref{...}` parsed as math (in parsers of their
+/// own, with no settings in effect), as one [`Node::Text`] (MathJax's
+/// `mtext` and `TeXAtom` nodes, in a row). `\$`, `\{`, `\}` and `\\` are
+/// their characters, and `\U{hex}` the character of that code point.
+/// MathJax turns the spaces at the ends of its `mtext` nodes into no-break
+/// spaces so that MathML keeps them; the AST keeps them as they are.
+pub fn internal_math(parser: &TexParser<'_>, text: &str, font: Option<&str>) -> Result<Option<Node>, TexError> {
+    let source = text.to_string();
+    let mut text: Vec<char> = squeeze_spaces(text).chars().collect();
+    let mut parts = Vec::new();
+    let (mut i, mut k) = (0usize, 0usize);
+    let mut matching: &str = "";
+    let mut braces = 0usize;
+    let plain = |t: &[char]| TextPiece::Plain(t.iter().collect::<String>().replace('\n', " "));
+    let math = |t: &[char]| -> Result<TextPiece, TexError> {
+        let src: String = t.iter().collect();
+        let mml = TexParser::new(Source::synthetic(&src, parser.origin()), &EnvList::new(), parser.configuration)?.mml();
+        Ok(TextPiece::Math(node_factory::ord_atom(mml.map_or(Vec::new(), Mml::into_nodes))))
+    };
+    let special = {
+        let s: String = text.iter().collect();
+        s.contains(['$', '{', '}', '\\'])
+    };
+    if special {
+        while i < text.len() {
+            let c = text[i];
+            i += 1;
+            match c {
+                '$' => {
+                    if matching == "$" && braces == 0 {
+                        parts.push(math(&text[k..i - 1])?);
+                        matching = "";
+                        k = i;
+                    } else if matching.is_empty() {
+                        if k + 1 < i {
+                            parts.push(plain(&text[k..i - 1]));
+                        }
+                        matching = "$";
+                        k = i;
+                    }
+                }
+                '{' if !matching.is_empty() => braces += 1,
+                '}' => {
+                    if matching == "}" && braces == 0 {
+                        parts.push(math(&text[k..i])?);
+                        matching = "";
+                        k = i;
+                    } else if !matching.is_empty() && braces > 0 {
+                        braces -= 1;
+                    }
+                }
+                '\\' => {
+                    let rest: String = text[i..].iter().collect();
+                    let reference = ["eqref", "ref"].iter().find_map(|r| {
+                        let after = rest.strip_prefix(r)?;
+                        let t = after.trim_start();
+                        t.starts_with('{').then(|| rest.len() - t.len() + 1)
+                    });
+                    if matching.is_empty()
+                        && let Some(len) = reference
+                    {
+                        if k + 1 < i {
+                            parts.push(plain(&text[k..i - 1]));
+                        }
+                        matching = "}";
+                        k = i - 1;
+                        i += rest[..len].chars().count();
+                        continue;
+                    }
+                    let Some(&c) = text.get(i) else { continue };
+                    i += 1;
+                    if c == '(' && matching.is_empty() {
+                        if k + 2 < i {
+                            parts.push(plain(&text[k..i - 2]));
+                        }
+                        matching = ")";
+                        k = i;
+                    } else if c == ')' && matching == ")" && braces == 0 {
+                        parts.push(math(&text[k..i - 2])?);
+                        matching = "";
+                        k = i;
+                    } else if matches!(c, '$' | '{' | '}' | '\\') && matching.is_empty() {
+                        i -= 1;
+                        text.remove(i - 1);
+                    } else if c == 'U' {
+                        let rest: String = text[i..].iter().collect();
+                        let Some((code, len)) = raw_unicode(&rest) else {
+                            return Err(TexError::new(
+                                "BadRawUnicode",
+                                "Argument to %1 must a hexadecimal number with 1 to 6 digits",
+                                &["\\U"],
+                            ));
+                        };
+                        let len = rest[..len].chars().count();
+                        text.splice(i - 2..i + len, [code]);
+                        i -= 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !matching.is_empty() {
+            return Err(TexError::new("MathNotTerminated", "Math mode is not properly terminated", &[]));
+        }
+    }
+    if k < text.len() {
+        parts.push(plain(&text[k..]));
+    }
+    if parts.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Node::Text {
+        text: Box::new(Text { source, parts }),
+        variant: font.and_then(node_factory::variant),
+    }))
+}
+
+/// `text.replace(/ +/g, ' ')`.
+fn squeeze_spaces(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if !(c == ' ' && out.ends_with(' ')) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// `\U`'s argument, `/^\s*(?:([0-9A-F])|\{\s*([0-9A-F]+)\s*\})/`: the
+/// character and the length of the argument.
+fn raw_unicode(rest: &str) -> Option<(char, usize)> {
+    let t = rest.trim_start();
+    let ws = rest.len() - t.len();
+    let hex = |s: &str| u32::from_str_radix(s, 16).ok().and_then(char::from_u32);
+    if let Some(inner) = t.strip_prefix('{') {
+        let close = inner.find('}')?;
+        let digits = inner[..close].trim();
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b)) {
+            return None;
+        }
+        return Some((hex(digits)?, ws + close + 2));
+    }
+    let c = t.chars().next().filter(|c| c.is_ascii_digit() || ('A'..='F').contains(c))?;
+    Some((hex(&c.to_string())?, ws + 1))
+}
