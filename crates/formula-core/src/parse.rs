@@ -111,7 +111,9 @@ pub(crate) fn tex_engine(options: &RenderOptions) -> Result<tex::TeX, Error> {
             block.insert(key.clone(), value);
         }
         if top_level {
-            user.extend(block);
+            // `allowTexHTML` can only be false, texhtml's default (loaded
+            // or not, so it need not be among the jax's options).
+            tex::texhtml::configuration::check_options(&block).map_err(Error::Options)?;
         } else {
             user.insert(package.clone(), OptValue::Map(block));
         }

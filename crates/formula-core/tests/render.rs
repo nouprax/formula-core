@@ -4566,9 +4566,63 @@ fn texhtml_keeps_allow_tex_html_off() {
         }
         other => panic!("{other:?}"),
     }
+    // Its options are taken whether it is loaded or not, as other
+    // packages' are: false is its default, true an error.
+    let unloaded = |value: &str| RenderOptions {
+        packages: Vec::new(),
+        ..with_option(value)
+    };
+    assert_eq!(
+        render_latex("x", font, &unloaded("false")).unwrap(),
+        render_latex("x", font, &RenderOptions::default()).unwrap()
+    );
+    assert!(matches!(
+        render_latex("x", font, &unloaded("true")),
+        Err(formula_core::Error::Options(m)) if m.contains("allowTexHTML")
+    ));
     // \require does not load it, as MathJax's require does not.
     let err = render_latex(r"\require{texhtml}", font, &RenderOptions::default())
         .unwrap_err()
         .to_string();
     assert!(err.contains("not allowed to be loaded"), "{err}");
+}
+
+#[test]
+fn style_keeps_an_operator_an_operator() {
+    // `\style` puts its style on the node, as MathJax does: a styled
+    // operator still takes limits in display style, and `\limits` and
+    // `\nolimits`.
+    let font = bundled_font();
+    let display = RenderOptions {
+        style: Style::Display,
+        packages: vec!["html".to_string()],
+        ..Default::default()
+    };
+    let at = |src: &str| -> Vec<(char, f32, f32)> {
+        render_latex(src, font, &display)
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some((g.codepoint, g.x, g.y)),
+                _ => None,
+            })
+            .collect()
+    };
+    for (styled, plain) in [
+        (r"\style{color:red}{\sum}_{i=1}^n", r"\sum_{i=1}^n"),
+        (
+            r"\style{color:red}{\sum}\nolimits_{i=1}^n",
+            r"\sum\nolimits_{i=1}^n",
+        ),
+        (
+            r"\style{background:yellow}{\int}\limits_a^b",
+            r"\int\limits_a^b",
+        ),
+        (r"\style{color:red}{\lim}_{x\to0}", r"\lim_{x\to0}"),
+    ] {
+        let (s, p) = (at(styled), at(plain));
+        let ys = |v: &[(char, f32, f32)]| v.iter().map(|g| (g.0, g.2)).collect::<Vec<_>>();
+        assert_eq!(ys(&s), ys(&p), "{styled}");
+    }
 }

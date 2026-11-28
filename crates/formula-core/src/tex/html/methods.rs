@@ -117,11 +117,17 @@ fn css_colors(style: &str) -> (Option<Color>, Option<Color>) {
 /// the body as `\textcolor` does, `background` and `background-color` are
 /// drawn behind it as `\bbox[color]` draws them, and the border as
 /// `\bbox`'s style gives it; the rest is dropped. The body keeps its class,
-/// as MathJax's node does.
+/// as MathJax's node does, and an operator stays an operator, with its
+/// limits (as `\mathop` of the styled body), so that scripts, `\limits`
+/// and `\nolimits` work on it as on the operator.
 pub(crate) fn style(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let style = parser.get_arg(name)?.to_string();
     let arg = get_argument_mml(parser, name)?;
     let class = arg.class();
+    let limits = match &arg {
+        Node::Operator { limits, .. } => Some(*limits),
+        _ => None,
+    };
     let (color, background) = css_colors(&style);
     let border = enclose_util::css_border(&style, 0, false)?;
     let span = parser.call_span();
@@ -146,7 +152,13 @@ pub(crate) fn style(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResul
             span,
         };
     }
-    if let Some(class) = class
+    if let Some(limits) = limits {
+        node = Node::Operator {
+            op: crate::ast::Operator::Body(Box::new(node)),
+            limits,
+            span,
+        };
+    } else if let Some(class) = class
         && node.class() != Some(class)
     {
         node = Node::Atom {
