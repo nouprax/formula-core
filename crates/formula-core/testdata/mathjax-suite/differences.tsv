@@ -11,7 +11,6 @@ Newcommand.test.ts > NewcommandError > Recursive Environment	\\newenvironment{er
 Physics.test.ts > Physics1_0 > Quantities_Quantities_2	\\quantity\\bigg a	ERR:Missing or unrecognized delimiter for \\bigg	OK
 Physics.test.ts > Physics1_0 > Quantities_Quantities_5	\\qty\\Bigg ab	ERR:Missing or unrecognized delimiter for \\Bigg	OK
 Physics.test.ts > Physics1_0 > Quantities_Quantities_6	\\quantity\\bigg\\sin	ERR:Missing or unrecognized delimiter for \\bigg	OK
-Require.test.ts > Require > Require with menu extensions	\\require{bbm} \\mathbbm{A}	OK	ERR:Extension "bbm" failed to load
 Tag.test.ts > TagAll > Ref	\\begin{align}a\\label{A}\\end{align}\\ref{A}	OK	ERR:a numbered environment must be the whole formula
 Tag.test.ts > TagAll > Ref Unknown	\\begin{align}a\\label{A}\\end{align}\\ref{B}	OK	ERR:a numbered environment must be the whole formula
 Tag.test.ts > TagAll > Eqref	\\begin{align}a\\label{A}\\end{align}\\eqref{A}	OK	ERR:a numbered environment must be the whole formula

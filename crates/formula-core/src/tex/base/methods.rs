@@ -241,11 +241,16 @@ pub(crate) fn set_style(parser: &mut TexParser<'_>, _name: &str, args: &[Arg]) -
     DONE
 }
 
-/// LaTeX's sizes at 10pt (size10.clo), where MathJax's differ: MathJax
-/// 4's `\tiny` is 0.6, `\large` 1.095, `\Large` 1.2, and so on.
+/// LaTeX's sizes at 10pt (size10.clo): MathJax 4's `\tiny` is 0.6,
+/// `\large` 1.095, `\Large` 1.2, and so on, and fontsizev3's (MathJax
+/// 3's) `\small` 0.85 and `\LARGE` 1.73.
 pub(crate) fn latex_size(name: &str) -> Option<f64> {
     Some(match name {
         "\\tiny" => 0.5,
+        "\\scriptsize" => 0.7,
+        "\\footnotesize" => 0.8,
+        "\\small" => 0.9,
+        "\\normalsize" => 1.0,
         "\\large" => 1.2,
         "\\Large" => 1.44,
         "\\LARGE" => 1.728,

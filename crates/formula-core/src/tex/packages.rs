@@ -31,4 +31,10 @@ pub(crate) static ALL: &[&Configuration] = &[
     &super::unicode::configuration::CONFIGURATION,
     &super::mathtools::configuration::CONFIGURATION,
     &super::braket::configuration::CONFIGURATION,
+    &super::bbm::configuration::CONFIGURATION,
+    &super::bboldx::configuration::CONFIGURATION,
+    &super::bboldx::configuration::TEXT,
+    &super::dsfont::configuration::CONFIGURATION,
+    &super::fontsizev3::configuration::CONFIGURATION,
+    &super::units::configuration::CONFIGURATION,
 ];

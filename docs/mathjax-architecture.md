@@ -151,6 +151,11 @@ the source that decides it.
 | `\centernot\implies` | Of the class of the argument's first atom (an Ord here, `\implies` starting with a space) | A relation | centernot.sty: `\centernot` is `\mathrel{...}`. |
 | `\cellcolor` inside a group in a cell (`\frac{\cellcolor{red}a}{b}`) | Error: "Unsupported use of \cellcolor" | Colors the cell | colortbl.dtx: `\cellcolor` "can be placed anywhere in the tabular cell"; `\CT@cellc` sets the color with `\gdef`. |
 | `\tiny`, `\large`, `\Large`, `\LARGE`, `\huge`, `\Huge` | 0.6, 1.095, 1.2, 1.44, 1.728, 2.074 | 0.5, 1.2, 1.44, 1.728, 2.074, 2.488 | LaTeX's `size10.clo` (5pt, 12pt, 14.4pt, 17.28pt, 20.74pt, 24.88pt at 10pt). `\Tiny`, `\SMALL`, `\Small` and `\HUGE`, which only MathJax has, keep MathJax's sizes. |
+| `\scriptsize`, `\small`, `\LARGE`, `\huge`, `\Huge` with fontsizev3 | 0.7, 0.85, 1.73, 2.07, 2.49 (MathJax 3's) | 0.7, 0.9, 1.728, 2.074, 2.488 (LaTeX's, as without fontsizev3) | LaTeX's `size10.clo`, as above; fontsizev3's `\Tiny` (0.6), which LaTeX does not have, is kept. |
+| bbm's, dsfont's and bboldx's fonts (`\mathbbm`, `\mathbbmss`, `\mathbbmtt`, `\mathds`, `\mathbb` and `\mathbfbb` with bboldx; bold, light and sans-serif versions) | MathJax's own fonts for each (`-bbm-bold`, `-ds-ss`, `-bboldx-light`, ...) | Unicode's double-struck letters and digits, for all of them | formula-core sets text in a Unicode math font, which has one double-struck alphabet (upright, of normal weight): the versions bbm.sty, dsfont.sty and bboldx.sty draw are not in it. |
+| bboldx's Greek letters and delimiters (`\bbGamma`, `\bbpi`, `\bbLbrack`, ...) | The letter or delimiter in MathJax's bboldx font | Unicode's double-struck ℾ ℿ ⅀ ℽ ℼ and ⦅ ⦆ ⟦ ⟧ ⟪ ⟫ where it has one; the others as they are | As above; these are Unicode's double-struck Greek letters and brackets. |
+| `\bfbblambda` | `ο` then `BB` (MathJax's map has `οBB` for `λ`) | `λ` | bboldx.sty: `\bfbblambda` is a bold λ. |
+| `\nicefrac{num}{den}` | An `mfrac` with `bevelled`; the parts in `\mathrm` unless a font is given | nicefrac.sty's: the parts one style smaller, the numerator raised to the top of an `M`, a slash `\mkern-2mu` and `\mkern-1mu` from them; no font unless one is given (so `\nicefrac{a}{b}` is italic) | nicefrac.sty's `\@UnitsNiceFrac`, whose `#1` defaults to empty. `\unitfrac` gives `\mathrm`, as in both. With `ugly`, `\frac`, as in both. |
 | Physical units | 7.2em to the inch (72pt); `ex` is .43em; `bp`, `dd`, `cc`, `sp` are errors (`Missing dimension or its units`) | TeX's: 72.27pt to the inch (`cm`, `mm` from it), `bp` (and `px`) 1/72in, `dd` 1238/1157pt, `cc` 12dd, `sp` 1/65536pt; `ex` .431em | The TeXbook, chapter 10; Computer Modern's x-height is 4.31pt. |
 | Dimensions in `mu` (`\mkern3mu`, `\mskip`) | Converted to em when read, the same in every style | Kept in math units, smaller in script styles | The TeXbook, chapter 18: a `mu` is 1/18 of the quad of the current style's math font. |
 | `x'\rm^2` (a superscript after primes that something else ended) | Nests: `(x')^2` | Error: "Double exponent: use braces to clarify" | The TeXbook, appendix B: `'` is `^{\prime}`; once it is done, `^2` is a second superscript on the same atom. (`x'^2` is `x^{\prime 2}` in both.) |
@@ -207,16 +212,16 @@ the source that decides it.
 MathJax's testsuite gives these errors only because the code is not
 there yet; they are to come in pull requests of their own.
 
-- The packages action, amscd, bbm, bboldx, begingroup, bussproofs,
-  cases, dsfont, empheq, fontsizev3, html, mhchem, noerrors, setoptions,
-  tagformat, texhtml and units: `\require` and autoload give "Extension
-  "%1" failed to load" (3 testsuite inputs: amscd, bbm, html). The
-  468 testsuite inputs that configure them are not checked yet.
+- The packages action, amscd, begingroup, bussproofs, cases, empheq,
+  html, mhchem, noerrors, setoptions, tagformat and texhtml: `\require`
+  and autoload give "Extension "%1" failed to load" (2 testsuite inputs:
+  amscd, html). The 419 testsuite inputs that configure them are not
+  checked yet.
 
 ## Checking it
 
 `crates/formula-core/testdata/mathjax-suite/suite.tsv` holds the
-testsuite's inputs whose packages formula-core has (2481 of 2949), each
+testsuite's inputs whose packages formula-core has (2530 of 2949), each
 with MathJax 4.1.3's own result: `scripts/mathjax-suite/update.sh` runs
 the testsuite's tests in Node to record their inputs, then runs each
 input in MathJax with its packages and options (the tests check some

@@ -176,6 +176,12 @@ Early. Working end to end:
   (`\centernot`, MathJax's `\centerOver`); and `braket` (`\bra`, `\ket`,
   `\braket`, `\set` and the stretchy `\Bra`, `\Ket`, `\Braket`, `\Set`,
   as braket.sty expands them, with MathJax's `\ketbra` and `\Ketbra`).
+- Packages loaded on request (`RenderOptions::packages` or `\require`):
+  `bbm` (`\mathbbm`, `\mathbbmss`, `\mathbbmtt`, `\mathversion`), `dsfont`
+  (`\mathds`) and `bboldx` (`\mathbb`, `\mathbfbb`, `\textbb`, its Greek
+  letters and delimiters), in Unicode's double-struck letters; `units`
+  (MathJax's `\units`, `\unitfrac`, and `\nicefrac` as nicefrac.sty sets
+  it); and `fontsizev3`.
 - mathtools' commands, as mathtools.dtx defines them: its extensible
   arrows (`\xleftrightarrow`, `\xLeftarrow`, `\xhookrightarrow`, the
   harpoons and harpoon pairs, `\xlongrightarrow`, ...), `\mathllap`,

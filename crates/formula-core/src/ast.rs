@@ -762,6 +762,18 @@ pub enum Node {
         /// The source span the node comes from.
         span: Span,
     },
+    /// units' `\nicefrac` as nicefrac.sty sets it: `num` and `den` a style
+    /// smaller (script in display and text, scriptscript in script and
+    /// scriptscript), the numerator raised so that its top is a full-size
+    /// `M`'s, with a slash between them `\mkern-2mu` and `\mkern-1mu` from
+    /// them. Each part is parsed once and set in the style chosen when the
+    /// fraction is laid out (nicefrac.sty's `\mathchoice`).
+    NiceFrac {
+        num: Box<Node>,
+        den: Box<Node>,
+        /// The source span the node comes from.
+        span: Span,
+    },
     /// mathtools' `\cramped`: `body` in `level` (the current style if
     /// `None`), cramped. An Ord atom.
     Cramped {
@@ -928,6 +940,7 @@ impl Node {
             | Node::Shift { span, .. }
             | Node::Lap { span, .. }
             | Node::Cramped { span, .. }
+            | Node::NiceFrac { span, .. }
             | Node::Frame { span, .. }
             | Node::ColorSwitch(.., span)
             | Node::Colored { span, .. }
@@ -987,6 +1000,7 @@ impl Node {
             | Node::Shift { span, .. }
             | Node::Lap { span, .. }
             | Node::Cramped { span, .. }
+            | Node::NiceFrac { span, .. }
             | Node::Frame { span, .. }
             | Node::ColorSwitch(.., span)
             | Node::Colored { span, .. }
@@ -1206,6 +1220,7 @@ impl Node {
             Node::Shift { .. }
             | Node::Lap { .. }
             | Node::Cramped { .. }
+            | Node::NiceFrac { .. }
             | Node::Bracket { .. }
             | Node::XMathStrut { .. }
             | Node::Frame { .. }
@@ -1352,6 +1367,10 @@ impl Node {
                 }
             }
             Node::Choice(nodes, _) => nodes.iter_mut().for_each(f),
+            Node::NiceFrac { num, den, .. } => {
+                f(num);
+                f(den);
+            }
             Node::PreScripts(nodes, _) => nodes.iter_mut().for_each(f),
             Node::SideSet(side, _) => {
                 f(&mut side.base);
