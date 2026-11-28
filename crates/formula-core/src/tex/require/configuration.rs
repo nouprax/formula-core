@@ -66,7 +66,7 @@ fn maps(registry: &mut MapHandler) {
     registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new("require", Some(&*REQUIRE))));
 }
 
-fn options() -> OptionList {
+pub fn options() -> OptionList {
     crate::options! {
         "require" => crate::options! {
             "allow" => crate::tex::options::expandable(crate::options! {
@@ -84,7 +84,7 @@ fn options() -> OptionList {
 }
 
 /// `config`: the packages the configuration has are loaded already.
-fn config(options: &ParseOptions) {
+pub fn config(options: &ParseOptions) {
     let packages: Vec<String> = options
         .options()
         .get("packages")

@@ -37,6 +37,7 @@ pub mod textmacros;
 pub mod textcomp;
 pub mod noundefined;
 pub mod configmacros;
+pub mod autoload;
 pub mod extpfeil;
 pub mod boldsymbol;
 pub mod bbox;
@@ -279,6 +280,21 @@ mod oracle {
             }
         }
         println!("suite same {same} differ {differ}");
+    }
+
+    #[test]
+    fn autoload_loads_a_package_when_its_command_is_used() {
+        let packages = crate::options! { "packages" => OptValue::List(
+            ["base", "autoload", "require"].into_iter().map(OptValue::from).collect(),
+        ) };
+        let tex = TeX::new(&packages).expect("base loads");
+        let first = tex.compile(r"\cancel{x}", true).map_err(|e| e.message);
+        assert!(matches!(first, Ok(Node::Row(ref r)) if matches!(r[..], [Node::Cancel { .. }])), "{first:?}");
+        assert!(tex.compile(r"\bcancel{y}", true).is_ok());
+        assert_eq!(
+            tex.compile(r"\begin{CD}a\end{CD}", true).map_err(|e| e.message),
+            Err(r#"Extension "amscd" failed to load"#.to_string())
+        );
     }
 
     #[test]
