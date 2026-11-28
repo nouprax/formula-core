@@ -4421,3 +4421,19 @@ fn hdotsfor_counts_the_columns_of_the_preamble() {
     assert_eq!(gs.iter().filter(|g| g.0 == '+').count(), 1, "{gs:?}");
     assert!(gs.iter().any(|g| g.0 == '.'), "{gs:?}");
 }
+
+#[test]
+fn dots_looks_past_comments() {
+    // TeX drops a comment when it reads the line, so `\dots`'s lookahead
+    // sees the command after it.
+    let font = bundled_font();
+    let render = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
+    assert_eq!(
+        render("x\\dots% comment\n\\sum_i y"),
+        render(r"x\dots\sum_i y")
+    );
+    assert_eq!(
+        render("x\\dots % one\n  % two\n \\int y"),
+        render(r"x\dots\int y")
+    );
+}

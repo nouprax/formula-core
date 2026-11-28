@@ -756,7 +756,16 @@ fn dots_mark(definition: &str) -> Option<char> {
 fn next_dots_mark(parser: &TexParser<'_>) -> Option<char> {
     use crate::tex::token_map::Entry;
     use crate::tex::types::HandlerType;
-    let rest = parser.string()[parser.i..].trim_start_matches(crate::tex::tex_parser::is_space);
+    // What TeX reads next: past spaces and comments, which it drops when
+    // it reads a line.
+    let mut rest = &parser.string()[parser.i..];
+    loop {
+        rest = rest.trim_start_matches(crate::tex::tex_parser::is_space);
+        match rest.strip_prefix('%') {
+            Some(comment) => rest = comment.split_once('\n').map_or("", |(_, after)| after),
+            None => break,
+        }
+    }
     let rest = rest.strip_prefix('\\')?;
     let name = &rest[..rest.bytes().take_while(u8::is_ascii_alphabetic).count()];
     if name.is_empty() {
