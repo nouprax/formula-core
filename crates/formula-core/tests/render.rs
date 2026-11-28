@@ -3660,3 +3660,17 @@ fn a_reference_uses_the_column_types_defined_where_it_is() {
         render(r"\newcolumntype{C}{l}\ref{a}")
     );
 }
+
+#[test]
+fn newextarrow_checks_a_name_beginning_with_any_character() {
+    // A first argument that is not `\` and a name is MathJax's error, a
+    // character of several bytes too; `\é` (one character) is a name.
+    let font = bundled_font();
+    let render = |latex: &str| render_latex(latex, font, &RenderOptions::default());
+    assert!(matches!(
+        render(r"\Newextarrow{é}{5,5}{8594}"),
+        Err(formula_core::Error::Parse { message, .. })
+            if message == r"First argument to \Newextarrow must be a control sequence name"
+    ));
+    assert!(render(r"\Newextarrow{\é}{5,5}{8594}\é{a}").is_ok());
+}

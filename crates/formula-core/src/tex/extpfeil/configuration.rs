@@ -20,11 +20,11 @@ pub(crate) fn new_ext_arrow(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -
     let cs = parser.get_arg(name)?.to_string();
     let space = parser.get_arg(name)?.to_string();
     let chr = parser.get_arg(name)?.to_string();
-    let single = cs.len() > 1 && cs[1..].chars().count() == 1;
-    if !cs.starts_with('\\')
-        || cs.len() < 2
-        || !(single || cs[1..].bytes().all(|b| b.is_ascii_alphabetic()))
-    {
+    // `\` and a name: one character, or letters.
+    let named = cs.strip_prefix('\\').filter(|n| {
+        !n.is_empty() && (n.chars().count() == 1 || n.bytes().all(|b| b.is_ascii_alphabetic()))
+    });
+    if named.is_none() {
         return Err(TexError::new(
             "NewextarrowArg1",
             "First argument to %1 must be a control sequence name",
