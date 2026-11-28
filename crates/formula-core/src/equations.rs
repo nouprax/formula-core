@@ -631,18 +631,19 @@ impl Placement<'_> {
         } + rw;
         // A line's margins: the first starts at `lead`, the last ends at
         // `trail`; a shoved line takes theirs on its side, as amsmath's
-        // \shoveleft and \shoveright reserve the number's room too.
+        // \shoveleft and \shoveright reserve the number's room too. Every
+        // line is set between empheq's sides.
         let margins = |i: usize, lead: f32, trail: f32| {
             let shove = shoves.get(i).copied().flatten();
             let left = if i == 0 || shove == Some(ColumnAlign::Left) {
                 lead
             } else {
-                gap
+                gap + lw
             };
             let right = if i + 1 == n || shove == Some(ColumnAlign::Right) {
                 trail
             } else {
-                gap
+                gap + rw
             };
             left + right
         };

@@ -4594,3 +4594,66 @@ fn begingroup_groups_definitions() {
     assert_eq!(text(1), "𝐵𝐴𝐶");
     assert!(results[2].is_err());
 }
+
+#[test]
+fn subnumcases_take_one_number_in_a_document() {
+    // A subnumcases block is one equation, its rows lettered: the next
+    // equation of the document takes the next number.
+    let options = RenderOptions {
+        packages: vec!["cases".to_string()],
+        ..numbered(30.0)
+    };
+    let formulas = [
+        (
+            r"\begin{subnumcases}{f(x)=} 1 & if $x>0$ \\ 0 & otherwise \end{subnumcases}",
+            Style::Display,
+        ),
+        (
+            r"\begin{equation} y \label{y} \end{equation}",
+            Style::Display,
+        ),
+        (r"\ref{y}", Style::Text),
+    ];
+    let lists: Vec<DisplayList> = render_document(&formulas, bundled_font(), &options)
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
+    let texts = |dl: &DisplayList| dl.tags.iter().map(|t| t.text.clone()).collect::<Vec<_>>();
+    assert_eq!(texts(&lists[0]), ["(1a)", "(1b)"]);
+    assert_eq!(texts(&lists[1]), ["(2)"]);
+    assert_eq!(lists[1].tags[0].reference, "2");
+}
+
+#[test]
+fn empheq_sides_keep_clear_of_multline_rows() {
+    // Every line of an empheq multline is set between its sides: a wide
+    // middle line is scaled to fit between them, not over them.
+    let options = RenderOptions {
+        style: Style::Display,
+        max_width: Some(12.0),
+        overflow: Overflow::Scale,
+        packages: vec!["empheq".to_string()],
+        ..Default::default()
+    };
+    let dl = render_latex(
+        r"\begin{empheq}[left=L\Rightarrow,right=\Leftarrow R]{multline*} a \\ b+b+b+b+b+b+b+b+b+b+b+b+b+b \\ c \end{empheq}",
+        bundled_font(),
+        &options,
+    )
+    .unwrap();
+    let x = |c: char| -> Vec<f32> {
+        dl.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) if g.codepoint == c => Some(g.x),
+                _ => None,
+            })
+            .collect()
+    };
+    let left_side = x('⇒')[0];
+    let right_side = x('⇐')[0];
+    let b = x('𝑏');
+    let (first, last) = (b[0], *b.last().unwrap());
+    assert!(first > left_side, "{first} {left_side}");
+    assert!(last < right_side, "{last} {right_side}");
+}
