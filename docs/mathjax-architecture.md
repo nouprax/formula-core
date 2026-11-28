@@ -110,6 +110,17 @@ These are changes of form, not of behavior.
   quantifier taken as itself).
 - **Errors are values.** `TexError` is a `Result` error. Its id and its
   message, with MathJax's `%1` arguments filled in, are MathJax's.
+- **Deep nesting does not overflow the stack.** JavaScript's garbage
+  collector frees a tree of any depth; Rust's drop recurses once per
+  level. Parsing and layout recurse too, each step wrapped in
+  `stack::grown` (stacker), which goes on on a new segment of stack on
+  the heap when the stack runs low. The compiler's drop cannot be
+  wrapped that way, so `Node` implements `Drop` itself: it moves the
+  nodes in a node to a list and drops them one by one, each emptied of
+  its nodes first, so that an AST of any depth is dropped in bounded
+  stack. A node shared through an `Rc` is emptied only by its last
+  holder. The parser's nesting bound (800 levels) still bounds the time
+  and memory a formula takes; the drop no longer depends on it.
 
 ## Mapping
 

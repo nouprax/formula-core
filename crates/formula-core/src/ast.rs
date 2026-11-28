@@ -1527,6 +1527,86 @@ impl Node {
     }
 }
 
+impl Node {
+    /// A node with nothing in it, which owns no memory: what a child is
+    /// replaced with when it is moved out of a node dropped.
+    const fn empty() -> Node {
+        Node::Row(Vec::new(), Span::NONE)
+    }
+
+    /// Whether the node has no nodes in it.
+    fn is_leaf(&self) -> bool {
+        match self {
+            Node::Symbol { .. }
+            | Node::Space(..)
+            | Node::Penalty(..)
+            | Node::Strut { .. }
+            | Node::Middle(..)
+            | Node::StyleSwitch(..)
+            | Node::SizeSwitch(..)
+            | Node::NonScript { .. }
+            | Node::Kern(..)
+            | Node::SizedDelimiter { .. }
+            | Node::ColorSwitch(..)
+            | Node::Rule { .. }
+            | Node::DotsFor { .. }
+            | Node::XMathStrut { .. } => true,
+            Node::Operator { op, .. } => !matches!(op, Operator::Body(_)),
+            Node::Row(nodes, _) => nodes.is_empty(),
+            _ => false,
+        }
+    }
+
+    /// Moves the nodes in this one that have nodes in them to `out`,
+    /// leaving [`Node::empty`] in their place, and drops the others.
+    /// Children shared with another node (an `Rc` held twice) stay: the
+    /// other holder keeps them.
+    fn take_children(&mut self, out: &mut Vec<Node>) {
+        let mut take = |child: &mut Node| {
+            if !child.is_leaf() {
+                out.push(std::mem::replace(child, Node::empty()));
+            }
+        };
+        match self {
+            Node::Row(nodes, _) | Node::Delimited { body: nodes, .. } => {
+                nodes.drain(..).for_each(|mut n| take(&mut n));
+            }
+            Node::Array(array, _) => array
+                .rows
+                .drain(..)
+                .flatten()
+                .for_each(|mut n| take(&mut n)),
+            // `for_each_child_mut` leaves an operator's body out (so
+            // `fill_spans` does not reach it).
+            Node::Operator {
+                op: Operator::Body(body),
+                ..
+            } => take(body),
+            // Shared children are reached only if this node holds them
+            // alone (`Rc::get_mut`), else let go of.
+            _ => self.for_each_child_mut(&mut take),
+        }
+    }
+}
+
+/// The compiler's drop recurses once per level of nesting, which no
+/// [`crate::stack::grown`] can wrap: a formula nested deep enough would
+/// overflow the stack when it is dropped. Instead the nodes in a node are
+/// moved to a list of their own and dropped one by one, each emptied of
+/// its nodes first, so that the drop of each recurses at most one level.
+impl Drop for Node {
+    fn drop(&mut self) {
+        if self.is_leaf() {
+            return;
+        }
+        let mut pending = Vec::new();
+        self.take_children(&mut pending);
+        while let Some(mut node) = pending.pop() {
+            node.take_children(&mut pending);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1538,5 +1618,208 @@ mod tests {
         // sooner. Box the payload of a variant that would grow it (48 bytes
         // and the span).
         assert!(size_of::<Node>() <= 56, "{}", size_of::<Node>());
+    }
+
+    /// Deeper than a 2 MiB stack could drop recursively, in any build.
+    const DEEP: usize = 200_000;
+
+    fn leaf() -> Node {
+        Node::Symbol {
+            ch: 'x',
+            class: AtomClass::Ord,
+            span: Span::NONE,
+        }
+    }
+
+    /// `leaf` wrapped `DEEP` times by `wrap`, built and dropped on a
+    /// thread with a 2 MiB stack (a spawned thread's default). A recursive
+    /// drop overflows it, which aborts the process; the thread's name
+    /// says which chain did.
+    fn drops_on_small_stack(name: &str, wrap: fn(Node) -> Node) {
+        std::thread::Builder::new()
+            .name(name.into())
+            .stack_size(2 << 20)
+            .spawn(move || {
+                let mut node = leaf();
+                for _ in 0..DEEP {
+                    node = wrap(node);
+                }
+                drop(node);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn text_of(node: Node) -> Text {
+        Text {
+            source: String::new(),
+            parts: vec![TextPiece::Plain("a".into()), TextPiece::Math(node)],
+        }
+    }
+
+    #[test]
+    fn deep_rows_drop() {
+        drops_on_small_stack("rows", |n| Node::Row(vec![n], Span::NONE));
+    }
+
+    #[test]
+    fn deep_boxed_nodes_drop() {
+        drops_on_small_stack("scripts", |n| Node::Scripts {
+            base: Box::new(leaf()),
+            sup: Some(Box::new(n)),
+            sub: Some(Box::new(leaf())),
+            span: Span::NONE,
+        });
+        drops_on_small_stack("operator body", |n| Node::Operator {
+            op: Operator::Body(Box::new(n)),
+            limits: Limits::Never,
+            span: Span::NONE,
+        });
+        drops_on_small_stack("choice", |n| {
+            Node::Choice(Box::new([leaf(), leaf(), n, leaf()]), Span::NONE)
+        });
+    }
+
+    #[test]
+    fn deep_boxed_structs_drop() {
+        drops_on_small_stack("genfrac", |n| {
+            Node::GenFrac(
+                Box::new(GenFrac {
+                    num: leaf(),
+                    den: n,
+                    thickness: None,
+                    style: None,
+                    open: None,
+                    close: None,
+                    num_align: ColumnAlign::Center,
+                    den_align: ColumnAlign::Center,
+                    size: None,
+                    color: None,
+                }),
+                Span::NONE,
+            )
+        });
+        drops_on_small_stack("sideset", |n| {
+            Node::SideSet(
+                Box::new(SideSet {
+                    base: leaf(),
+                    pre_sub: None,
+                    pre_sup: Some(n),
+                    post_sub: None,
+                    post_sup: None,
+                }),
+                Span::NONE,
+            )
+        });
+        drops_on_small_stack("enclose", |n| {
+            Node::Enclose(
+                Box::new(Enclose {
+                    notations: vec![Notation::Box],
+                    body: n,
+                    padding: None,
+                    thickness: None,
+                    arrowhead: [4.0, 2.0, 1.0],
+                }),
+                Span::NONE,
+            )
+        });
+        drops_on_small_stack("array", |n| {
+            let mut rows = crate::tex::arrays::Rows {
+                cells: vec![vec![leaf(), n]],
+                ..Default::default()
+            };
+            Node::Array(Box::new(crate::tex::arrays::grid(&mut rows)), Span::NONE)
+        });
+    }
+
+    #[test]
+    fn deep_text_drops() {
+        drops_on_small_stack("text", |n| Node::Text {
+            text: Box::new(text_of(n)),
+            variant: None,
+            span: Span::NONE,
+        });
+        drops_on_small_stack("parbox", |n| Node::ParBox {
+            text: vec![text_of(n)].into_boxed_slice(),
+            width: Length::font(4.0),
+            position: Position::Top,
+            strut: (0.0, 0.0),
+            span: Span::NONE,
+        });
+        drops_on_small_stack("eqref", |n| Node::Ref {
+            label: String::new(),
+            eq: Some(Box::new(TagForm {
+                left: text_of(n),
+                right: Text::plain(")"),
+                format: String::new(),
+            })),
+            definitions: RefContext::default(),
+            span: Span::NONE,
+        });
+    }
+
+    #[test]
+    fn deep_proofs_drop() {
+        // bussproofs' inferences nest their premises, conclusion and labels.
+        fn inference(premises: Vec<Node>, conclusion: Node, left: Option<Node>) -> Node {
+            Node::Inference(
+                Box::new(Inference {
+                    premises,
+                    conclusion,
+                    left,
+                    right: None,
+                    line: ProofLine::Solid,
+                    root_at_top: false,
+                }),
+                Span::NONE,
+            )
+        }
+        drops_on_small_stack("premises", |n| inference(vec![n], leaf(), None));
+        drops_on_small_stack("conclusions", |n| inference(Vec::new(), n, None));
+        drops_on_small_stack("labels", |n| inference(Vec::new(), leaf(), Some(n)));
+        drops_on_small_stack("proof trees", |n| Node::ProofTree(vec![n], Span::NONE));
+    }
+
+    #[test]
+    fn deep_shared_nodes_drop() {
+        drops_on_small_stack("xarrow", |n| Node::XArrow {
+            ch: '→',
+            over: Some(Rc::new(n)),
+            under: None,
+            kerns: [0; 4],
+            under_kerns: [0; 4],
+            natural: None,
+            span: Span::NONE,
+        });
+        drops_on_small_stack("adjustlimits", |n| {
+            Node::AdjustLimits(
+                Rc::new(AdjustedLimits {
+                    parts: [leaf(), leaf(), leaf(), leaf()],
+                    sup: Some(n),
+                    limits: Limits::Always,
+                }),
+                Span::NONE,
+            )
+        });
+    }
+
+    #[test]
+    fn shared_nodes_outlive_a_drop() {
+        // A label held twice is only let go of by the node dropped: the
+        // other holder keeps it whole.
+        let label = Rc::new(Node::Row(vec![leaf(), leaf()], Span::NONE));
+        let arrow = Node::XArrow {
+            ch: '→',
+            over: Some(Rc::clone(&label)),
+            under: None,
+            kerns: [0; 4],
+            under_kerns: [0; 4],
+            natural: None,
+            span: Span::NONE,
+        };
+        drop(arrow);
+        assert_eq!(Rc::strong_count(&label), 1);
+        assert_eq!(*label, Node::Row(vec![leaf(), leaf()], Span::NONE));
     }
 }
