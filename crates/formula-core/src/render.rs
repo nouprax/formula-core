@@ -55,31 +55,53 @@ pub fn render_latex(
     render(latex, font, options, &tex).map(|(list, _)| list)
 }
 
-/// [`render_latex`] with the TeX parser `tex` (whose definitions persist
-/// from formula to formula), also returning the labels referred to but
-/// not known.
+/// A formula parsed: its AST, and the tag form in effect after it (which
+/// its equation numbers take).
+struct Parsed {
+    ast: crate::ast::Node,
+    tag_form: crate::ast::TagForm,
+}
+
+/// Parses `latex` as `options.style` says, with the TeX parser `tex`
+/// (whose definitions persist from formula to formula).
+fn parse_formula(latex: &str, options: &RenderOptions, tex: &tex::TeX) -> Result<Parsed, Error> {
+    let ast = parse(latex, options.style == Style::Display, tex)?;
+    let tag_form = tex::mathtools::methods::current_tag_form(tex.parse_options());
+    Ok(Parsed { ast, tag_form })
+}
+
+/// Lays out a parsed formula, also returning the labels referred to but
+/// not known. The labels are looked up here, so a formula can be laid out
+/// again once more of them are known.
+fn lay_out(
+    parsed: &Parsed,
+    font: &dyn MathFont,
+    options: &RenderOptions,
+) -> (DisplayList, std::collections::BTreeSet<String>) {
+    if options.style == Style::Display {
+        return equations::display(&parsed.ast, font, options, parsed.tag_form.clone());
+    }
+    // In-line formulas have no equation numbers.
+    let ctx = layout::Ctx::with_labels(font, &options.labels);
+    let (list, _) = linebreak::display_lines(
+        &ctx,
+        &parsed.ast,
+        options.style,
+        options.max_width,
+        options.overflow,
+    );
+    (list, ctx.take_missing())
+}
+
+/// [`render_latex`] with the TeX parser `tex`, also returning the labels
+/// referred to but not known.
 fn render(
     latex: &str,
     font: &dyn MathFont,
     options: &RenderOptions,
     tex: &tex::TeX,
 ) -> Result<(DisplayList, std::collections::BTreeSet<String>), Error> {
-    let display = options.style == Style::Display;
-    let ast = parse(latex, display, tex)?;
-    if display {
-        let tag_form = tex::mathtools::methods::current_tag_form(tex.parse_options());
-        return Ok(equations::display(&ast, font, options, tag_form));
-    }
-    // In-line formulas have no equation numbers.
-    let ctx = layout::Ctx::with_labels(font, &options.labels);
-    let (list, _) = linebreak::display_lines(
-        &ctx,
-        &ast,
-        options.style,
-        options.max_width,
-        options.overflow,
-    );
-    Ok((list, ctx.take_missing()))
+    Ok(lay_out(&parse_formula(latex, options, tex)?, font, options))
 }
 
 /// Renders the formulas of a document, each displayed or in-line, in order,
@@ -100,8 +122,8 @@ pub fn render_document(
     let mut counter = options.equation_counter;
     let mut counters = Vec::with_capacity(formulas.len());
     let mut results = Vec::with_capacity(formulas.len());
-    // Whether each formula referred to a label not yet defined.
-    let mut forward = Vec::with_capacity(formulas.len());
+    // The formulas that referred to a label not yet defined, parsed.
+    let mut forward: Vec<Option<Parsed>> = Vec::with_capacity(formulas.len());
     let tex = match tex_engine(options) {
         Ok(tex) => tex,
         Err(e) => return formulas.iter().map(|_| Err(e.clone())).collect(),
@@ -114,9 +136,15 @@ pub fn render_document(
             ..options.clone()
         };
         counters.push(counter);
-        let rendered = render(latex, font, &opts, &tex);
-        forward.push(matches!(&rendered, Ok((_, missing)) if !missing.is_empty()));
-        let result = rendered.and_then(|(list, _)| {
+        let rendered = parse_formula(latex, &opts, &tex).map(|parsed| {
+            let (list, missing) = lay_out(&parsed, font, &opts);
+            forward.push((!missing.is_empty()).then_some(parsed));
+            list
+        });
+        if rendered.is_err() {
+            forward.push(None);
+        }
+        let result = rendered.and_then(|list| {
             let defined = equations::defined_labels(&list);
             if let Some(label) = defined.keys().find(|l| labels.contains_key(*l)) {
                 return Err(Error::DuplicateLabel(label.clone()));
@@ -128,11 +156,12 @@ pub fn render_document(
         results.push(result);
     }
     // Forward references: lay those formulas out again, now that every
-    // label is known.
-    for (i, &(latex, style)) in formulas.iter().enumerate() {
+    // label is known (their ASTs are as parsed: only the labels change).
+    for (i, &(_, style)) in formulas.iter().enumerate() {
         // Including references drawn nowhere (in a \phantom), which still
         // size the formula.
-        if results[i].is_err() || !forward[i] {
+        let Some(parsed) = &forward[i] else { continue };
+        if results[i].is_err() {
             continue;
         }
         let opts = RenderOptions {
@@ -141,15 +170,7 @@ pub fn render_document(
             labels: labels.clone(),
             ..options.clone()
         };
-        // The definitions made before it: the formulas before it, parsed
-        // again in a parser of its own.
-        let Ok(again) = tex_engine(options) else {
-            continue;
-        };
-        for &(before, style) in &formulas[..i] {
-            let _ = parse(before, style == Style::Display, &again);
-        }
-        results[i] = render(latex, font, &opts, &again).map(|(list, _)| list);
+        results[i] = Ok(lay_out(parsed, font, &opts).0);
     }
     results
 }
