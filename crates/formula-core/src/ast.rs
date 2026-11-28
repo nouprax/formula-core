@@ -1782,6 +1782,20 @@ mod tests {
     }
 
     #[test]
+    fn deep_styled_nodes_drop() {
+        // html's `\style`, on a node that is itself styled.
+        drops_on_small_stack("styled", |n| Node::Styled {
+            body: Box::new(n),
+            color: None,
+            background: None,
+            rule: Length::default(),
+            rule_color: None,
+            rule_style: LineStyle::Solid,
+            span: Span::NONE,
+        });
+    }
+
+    #[test]
     fn deep_shared_nodes_drop() {
         drops_on_small_stack("xarrow", |n| Node::XArrow {
             ch: '→',
