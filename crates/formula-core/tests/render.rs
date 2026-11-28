@@ -3888,6 +3888,364 @@ fn a_decorated_cell_reads_control_words_and_verbatim_text_whole() {
 }
 
 #[test]
+fn amsmath_spaces_accents_dots_and_breaks() {
+    // amsmath's commands MathJax lacks, as amsmath.dtx defines them.
+    let font = bundled_font();
+    let options = RenderOptions {
+        style: Style::Display,
+        ..RenderOptions::default()
+    };
+    let render = |latex: &str| render_latex(latex, font, &options).unwrap();
+    for (src, same) in [
+        // `\let\medspace\:`, `\let\thickspace\;`.
+        (r"a\medspace b\thickspace c", r"a\:b\;c"),
+        // `\def\Hat{\hat}` and the others.
+        (
+            r"\Hat a\Check b\Tilde c\Acute d\Grave e\Dot f\Ddot g\Breve h\Bar i\Vec j",
+            r"\hat a\check b\tilde c\acute d\grave e\dot f\ddot g\breve h\bar i\vec j",
+        ),
+        // The marks are `\relax`.
+        (r"a\DOTSB b\DOTSI c\DOTSX d", "abcd"),
+        // `\dots` before a command whose definition starts with a mark.
+        (r"a_1+\dots+a_n", r"a_1+\dotsb+a_n"),
+        (r"x\dots\sum_i y", r"x\dotsb\sum_i y"),
+        (r"\int\dots\int", r"\int\dotsi\int"),
+        (r"A\dots\implies B", r"A\dotsb\implies B"),
+        (
+            r"\newcommand{\myop}{\DOTSB\mathop{\star}}x\dots\myop",
+            r"x\dotsb\mathop{\star}",
+        ),
+        (r"\def\myint{\DOTSI\int}\dots\myint", r"\dotsi\int"),
+        (
+            r"\newcommand{\myx}{\DOTSX\mathbin{\#}}a\dots\myx b",
+            r"a\dotso\,\mathbin{\#}b",
+        ),
+        // Without a mark, as MathJax's `\dots`.
+        (
+            r"\newcommand{\myy}{\mathop{y}}a,\dots\myy",
+            r"a,\ldots\mathop{y}",
+        ),
+        // A formula has no pages to break.
+        (r"a\displaybreak b\displaybreak[0]c", "abc"),
+        (r"\allowdisplaybreaks a\allowdisplaybreaks[4]", "a"),
+        (
+            r"\begin{align}a&=b\displaybreak[3]\\c&=d\end{align}",
+            r"\begin{align}a&=b\\c&=d\end{align}",
+        ),
+    ] {
+        assert_eq!(render(src), render(same), "{src}");
+    }
+    for (src, message) in [
+        (r"\allowdisplaybreaks[5]", "Invalid number"),
+        (r"\displaybreak[x]", "Invalid number"),
+        (
+            r"\raisetag{x}",
+            r"Missing dimension or its units for \raisetag",
+        ),
+    ] {
+        assert!(
+            matches!(render_latex(src, font, &options), Err(formula_core::Error::Parse { message: m, .. }) if m == message),
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn hdotsfor_fills_columns_with_dots() {
+    // amsmath's `\hdotsfor`: `\multicolumn{n}c` with leaders of dots
+    // `\dotsspace@` (1.5mu) apart on each side, times the spread.
+    let dl = check(
+        "hdotsfor",
+        r"\begin{pmatrix}
+            a_{11} & a_{12} & a_{13} & a_{14} \\
+            \hdotsfor{4} \\
+            a_{41} & \hdotsfor[3]{2} & a_{44}
+        \end{pmatrix}",
+        Style::Display,
+    );
+    let font = bundled_font();
+    let dots = |dl: &DisplayList| -> Vec<f32> {
+        dl.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) if g.codepoint == '.' => Some(g.x),
+                _ => None,
+            })
+            .collect()
+    };
+    let x = |dl: &DisplayList, c: char| -> Vec<f32> {
+        dl.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) if g.codepoint == c => Some(g.x),
+                _ => None,
+            })
+            .collect()
+    };
+    let all = dots(&dl);
+    // Across the four columns, from the first one's start to the last
+    // one's end, and fewer, further apart, across two.
+    let a = x(&dl, '𝑎');
+    let (first, last) = (a[0], a[3]);
+    // The rows' dots, in order: where x goes back is the next row's.
+    let split = (1..all.len()).find(|&i| all[i] < all[i - 1]).unwrap();
+    let wide = &all[..split];
+    assert!(wide.len() > 10, "{all:?}");
+    assert!(wide[0] >= first - 0.2 && wide[0] < first + 0.3, "{wide:?}");
+    assert!(*wide.last().unwrap() > last, "{wide:?}");
+    let narrow = &all[split..];
+    assert!(
+        narrow.len() >= 2 && narrow.len() < wide.len() / 2,
+        "{narrow:?}"
+    );
+    let step = |d: &[f32]| d[1] - d[0];
+    assert!(step(narrow) > 1.5 * step(wide));
+    // Between the cells beside it.
+    assert!(
+        narrow[0] > a[4] && *narrow.last().unwrap() < a[5],
+        "{narrow:?}"
+    );
+    // The cells after it come after the columns it spans.
+    let sub = render_latex(
+        r"\begin{matrix}a&b&c\\\hdotsfor{2}&x\end{matrix}",
+        font,
+        &RenderOptions::default(),
+    )
+    .unwrap();
+    let plain = render_latex(
+        r"\begin{matrix}a&b&c\\&&x\end{matrix}",
+        font,
+        &RenderOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(x(&sub, '𝑥'), x(&plain, '𝑥'));
+    // As `\multicolumn`, it starts a cell of an array, and is a number of
+    // columns.
+    for (src, message) in [
+        (r"\hdotsfor{2}", r"Misplaced \hdotsfor"),
+        (
+            r"\begin{matrix}a\hdotsfor{2}\end{matrix}",
+            r"Misplaced \hdotsfor",
+        ),
+        (
+            r"\begin{matrix}{\hdotsfor{2}}\end{matrix}",
+            r"Misplaced \hdotsfor",
+        ),
+        (r"\begin{matrix}\hdotsfor{0}\end{matrix}", "Invalid number"),
+        (
+            r"\begin{matrix}\hdotsfor{1.5}\end{matrix}",
+            "Invalid number",
+        ),
+        (r"\begin{matrix}\hdotsfor{n}\end{matrix}", "Invalid number"),
+        (
+            r"\begin{matrix}\hdotsfor[x]{2}\end{matrix}",
+            "Invalid number",
+        ),
+        (
+            r"\begin{eqnarray}a&\hdotsfor{3}\end{eqnarray}",
+            r"Extra alignment tab has been changed to \cr",
+        ),
+        (
+            r"\begin{alignat}{1}a&\hdotsfor{2}\end{alignat}",
+            "Extra & on this line",
+        ),
+        (
+            r"\begin{matrix}\hdotsfor{100000}\end{matrix}",
+            "MathJax internal buffer size exceeded; is there a recursive macro call?",
+        ),
+    ] {
+        assert!(
+            matches!(render_latex(src, font, &RenderOptions::default()), Err(formula_core::Error::Parse { message: m, .. }) if m == message),
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn intertext_keeps_the_alignment() {
+    // amsmath's `\intertext`: a line of text between the rows, not
+    // numbered, the rows on either side aligned as one alignment.
+    let dl = check_with(
+        "intertext",
+        r"\begin{align}
+            f(x) &= (x+1)^2 \\
+            \intertext{and, expanding the square, $f$ is}
+            f(x) &= x^2 + 2x + 1
+        \end{align}",
+        &numbered(24.0),
+    );
+    let x = |c: char| -> Vec<f32> {
+        dl.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) if g.codepoint == c => Some(g.x),
+                _ => None,
+            })
+            .collect()
+    };
+    let eq = x('=');
+    assert_eq!(eq.len(), 2);
+    assert!((eq[0] - eq[1]).abs() < 1e-4, "{eq:?}");
+    // The text starts at the alignment's left edge.
+    let f = x('𝑓');
+    assert!((x('a')[0] - f[0]).abs() < 1e-4, "{:?} {f:?}", x('a'));
+    let t = tags(&dl);
+    assert_eq!(t.len(), 2);
+    assert_eq!((t[0].1, t[1].1), (Some(1), Some(2)));
+    // \belowdisplayskip and \abovedisplayskip around the text.
+    assert!(t[1].3 - t[0].3 > 4.0, "{t:?}");
+    // A row not ended before it is ended (`\\` is added).
+    let font = bundled_font();
+    let render = |latex: &str| render_latex(latex, font, &numbered(24.0)).unwrap();
+    assert_eq!(
+        render(r"\begin{align}a&=b\intertext{so}c&=d\end{align}"),
+        render(r"\begin{align}a&=b\\\intertext{so}c&=d\end{align}"),
+    );
+    assert_eq!(
+        render(r"\begin{gather}\intertext{first}a\end{gather}")
+            .tags
+            .len(),
+        1
+    );
+    // Only in `align` and `gather` and their relatives.
+    for src in [
+        r"\intertext{x}",
+        r"\begin{aligned}a\\\intertext{x}b\end{aligned}",
+        r"\begin{multline}a\\\intertext{x}b\end{multline}",
+        r"\begin{align}a&={\intertext{x}}\end{align}",
+    ] {
+        assert!(
+            matches!(render_latex(src, font, &numbered(24.0)), Err(formula_core::Error::Parse { message, .. }) if message == r"Invalid use of \intertext"),
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn raisetag_moves_a_tag_on_its_own_line() {
+    // amsmath's `\raisetag`: only a tag shifted to a line of its own moves.
+    let font = bundled_font();
+    let narrow = RenderOptions {
+        overflow: Overflow::Overflow,
+        ..numbered(8.0)
+    };
+    let tag_y = |src: &str, options: &RenderOptions| -> f32 {
+        tags(&render_latex(src, font, options).unwrap())[0].3
+    };
+    let src = r"E = E^0 - \frac{RT}{zF} \ln Q \tag{Nernst}";
+    let raised = r"E = E^0 - \frac{RT}{zF} \ln Q \tag{Nernst}\raisetag{6pt}";
+    assert!((tag_y(src, &narrow) - tag_y(raised, &narrow) - 0.6).abs() < 1e-4);
+    assert_eq!(tag_y(src, &numbered(20.0)), tag_y(raised, &numbered(20.0)));
+    // In an alignment, the row's tag; the left tags move up too.
+    let rows = |raise: &str| {
+        format!(r"\begin{{align}}a&=b\\ x+y+z+w+v+u+t+s &= rrrrrrrrrrrrr {raise}\end{{align}}")
+    };
+    let left = RenderOptions {
+        tag_side: TagSide::Left,
+        ..narrow.clone()
+    };
+    for options in [&narrow, &left] {
+        let (before, after) = (
+            tag_y(&rows(""), options),
+            tag_y(&rows(r"\raisetag{-1em}"), options),
+        );
+        let t = |s: &str| tags(&render_latex(s, font, options).unwrap());
+        assert_eq!(t(&rows("")).len(), 2);
+        assert_eq!(before, after, "the first row's tag stays");
+        let (b, a) = (t(&rows(""))[1].3, t(&rows(r"\raisetag{-1em}"))[1].3);
+        assert!((a - b - 1.0).abs() < 1e-4, "{b} {a}");
+    }
+}
+
+#[test]
+fn hdotsfor_skips_the_column_template() {
+    // \hdotsfor is \multispan: its cell is not wrapped in the column's
+    // template, so a fixed-width, paragraph, `>{...}` or cramped column
+    // still draws its dots.
+    let font = bundled_font();
+    let dots = |src: &str| -> usize {
+        render_latex(src, font, &RenderOptions::default())
+            .unwrap()
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Glyph(g) if g.codepoint == '.'))
+            .count()
+    };
+    for src in [
+        r"\begin{array}{w{c}{3em}}a\\\hdotsfor{1}\end{array}",
+        r"\begin{array}{p{3em}}a\\\hdotsfor{1}\end{array}",
+        r"\begin{array}{m{3em}}a\\ \hdotsfor{1}\end{array}",
+        r"\begin{array}{>{x}c<{y}}a\\\hdotsfor{1}\end{array}",
+        r"\begin{crampedsubarray}{c}a\\\hdotsfor{1}\end{crampedsubarray}",
+    ] {
+        assert!(dots(src) > 0, "{src}");
+    }
+    // The `>{x}` and `<{y}` around the column's cells are left out of it.
+    let glyphs: String = render_latex(
+        r"\begin{array}{>{x}c<{y}}a\\\hdotsfor{1}\end{array}",
+        font,
+        &RenderOptions::default(),
+    )
+    .unwrap()
+    .items
+    .iter()
+    .filter_map(|i| match i {
+        Item::Glyph(g) if g.codepoint != '.' => Some(g.codepoint),
+        _ => None,
+    })
+    .collect();
+    assert_eq!(glyphs, "𝑥𝑎𝑦");
+}
+
+#[test]
+fn hdotsfor_leaves_out_the_rules_it_spans() {
+    // `\multispan` leaves out the templates of the columns it spans, and
+    // their rules with them: a rule between them, and the first column's
+    // leading one, stop at the dots' row; a rule before the span stays.
+    let font = bundled_font();
+    let vertical = |src: &str| -> Vec<(f32, f32, f32)> {
+        render_latex(src, font, &RenderOptions::default())
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Rule(r) if r.height > r.width => Some((r.x, r.y, r.height)),
+                _ => None,
+            })
+            .collect()
+    };
+    let dots_y = |src: &str| -> f32 {
+        render_latex(src, font, &RenderOptions::default())
+            .unwrap()
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Glyph(g) if g.codepoint == '.' => Some(g.y),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let crosses = |rule: &(f32, f32, f32), y: f32| rule.1 <= y && y <= rule.1 + rule.2;
+    // No rule through the dots, but the rule between a and b is there.
+    let src = r"\begin{array}{|c|c|}a&b\\\hdotsfor{2}\end{array}";
+    let (rules, y) = (vertical(src), dots_y(src));
+    assert!(rules.len() >= 3, "{rules:?}");
+    assert!(!rules.iter().any(|r| crosses(r, y)), "{rules:?} {y}");
+    // A span of the last two columns: the rule before it goes through.
+    let src = r"\begin{array}{c|c|c}a&b&c\\x&\hdotsfor{2}\end{array}";
+    let (rules, y) = (vertical(src), dots_y(src));
+    let first = rules.iter().map(|r| r.0).fold(f32::MAX, f32::min);
+    assert!(
+        rules.iter().any(|r| r.0 == first && crosses(r, y)),
+        "{rules:?}"
+    );
+    assert!(
+        !rules.iter().any(|r| r.0 != first && crosses(r, y)),
+        "{rules:?}"
+    );
+}
+
+#[test]
 fn font_and_unit_packages() {
     // bbm, dsfont, bboldx, units and fontsizev3, loaded on request as
     // MathJax loads them.
@@ -4010,4 +4368,77 @@ fn font_and_unit_packages() {
         render(r"\small x \LARGE y", &Default::default())
     );
     assert_eq!(positions(&render(r"\Tiny x", &v3))[0].2, 0.6);
+}
+
+#[test]
+fn intertext_leaves_the_rows_where_they_are() {
+    // The text of `\intertext` takes no part in where the rows go: a long
+    // one neither moves `gather`'s centered rows nor shrinks them or puts
+    // their tags on lines of their own.
+    let font = bundled_font();
+    let options = RenderOptions {
+        style: Style::Display,
+        max_width: Some(30.0),
+        tags: TagMode::All,
+        ..Default::default()
+    };
+    let at = |src: &str, c: char| -> (f32, f32) {
+        render_latex(src, font, &options)
+            .unwrap()
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Glyph(g) if g.codepoint == c => Some((g.x, g.scale)),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let short = r"\begin{gather} a = b \\ \intertext{so} c = d \end{gather}";
+    let long = r"\begin{gather} a = b \\ \intertext{so, by the lemma above and a long argument, we have} c = d \end{gather}";
+    assert_eq!(at(short, '𝑎'), at(long, '𝑎'));
+    assert_eq!(at(short, '𝑐'), at(long, '𝑐'));
+}
+
+#[test]
+fn hdotsfor_counts_the_columns_of_the_preamble() {
+    // `@{...}` and `!{...}` material is part of the template of the column
+    // before it (array.sty): `\hdotsfor{n}` spans `n` of the preamble's
+    // columns and the material after each, which `\multispan` leaves out.
+    let font = bundled_font();
+    let glyphs = |src: &str| -> Vec<(char, f32)> {
+        render_latex(src, font, &RenderOptions::default())
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some((g.codepoint, g.x)),
+                _ => None,
+            })
+            .collect()
+    };
+    let x_of = |gs: &[(char, f32)], c: char| gs.iter().find(|g| g.0 == c).unwrap().1;
+    let gs = glyphs(r"\begin{array}{c@{+}cc}a&b&c\\\hdotsfor{2}&x\end{array}");
+    // x under c, the dots before it, and no `+` in the dots' row.
+    assert!((x_of(&gs, '𝑥') - x_of(&gs, '𝑐')).abs() < 0.2, "{gs:?}");
+    assert_eq!(gs.iter().filter(|g| g.0 == '+').count(), 1, "{gs:?}");
+    // At the end of a row, the material after the last column too.
+    let gs = glyphs(r"\begin{array}{cc!{+}}a&b\\x&\hdotsfor{1}\end{array}");
+    assert_eq!(gs.iter().filter(|g| g.0 == '+').count(), 1, "{gs:?}");
+    assert!(gs.iter().any(|g| g.0 == '.'), "{gs:?}");
+}
+
+#[test]
+fn dots_looks_past_comments() {
+    // TeX drops a comment when it reads the line, so `\dots`'s lookahead
+    // sees the command after it.
+    let font = bundled_font();
+    let render = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
+    assert_eq!(
+        render("x\\dots% comment\n\\sum_i y"),
+        render(r"x\dots\sum_i y")
+    );
+    assert_eq!(
+        render("x\\dots % one\n  % two\n \\int y"),
+        render(r"x\dots\int y")
+    );
 }

@@ -496,4 +496,84 @@ mod span_checks {
             }
         }
     }
+
+    /// The spans of the nodes in `node` (itself included) that `pick` picks.
+    fn spans(node: &mut Node, pick: &dyn Fn(&Node) -> bool) -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        if pick(node) {
+            out.push((node.span().start, node.span().end));
+        }
+        node.for_each_child_mut(&mut |c| out.extend(spans(c, pick)));
+        out
+    }
+
+    /// amsmath's commands that MathJax lacks give nodes with the spans of
+    /// what was typed.
+    #[test]
+    fn amsmath_commands_have_spans() {
+        let parse = |src: &str| {
+            let mut node = crate::parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+            let len = src.len() as u32;
+            check(&mut node, Span::new(0, len), len).unwrap_or_else(|e| panic!("{src}: {e}"));
+            node
+        };
+        // `\medspace` and `\thickspace`: spaces, with the space after them.
+        let mut node = parse(r"a\medspace b\thickspace c");
+        let space = |n: &Node| matches!(n, Node::Space(..));
+        assert_eq!(spans(&mut node, &space), [(1, 11), (12, 24)]);
+        // `\Hat x`: the accent `\hat` makes, over the call and its argument.
+        let mut node = parse(r"\Hat x+\Vec{y}");
+        let accent = |n: &Node| matches!(n, Node::Accent { .. });
+        assert_eq!(spans(&mut node, &accent), [(0, 6), (7, 14)]);
+        // `\dots` before a mark: the dots `\dotsb` makes, at `\dots`; the
+        // marks themselves make nothing.
+        let mut node = parse(r"\newcommand{\op}{\DOTSB\mathop{x}}a\dots\op");
+        let symbol = |n: &Node| matches!(n, Node::Symbol { ch: '⋯', .. });
+        assert_eq!(spans(&mut node, &symbol), [(35, 40)]);
+        let mut node = parse(r"a\DOTSB b\DOTSX\DOTSI");
+        let any = |n: &Node| !matches!(n, Node::Row(..));
+        assert_eq!(spans(&mut node, &any), [(0, 1), (8, 9)]);
+        // `\hdotsfor`: its dots and the columns it spans after the first.
+        let src = r"\begin{matrix}a&b&c\\\hdotsfor[2]{2}&d\end{matrix}";
+        let mut node = parse(src);
+        let dots = |n: &Node| matches!(n, Node::DotsFor { .. });
+        assert_eq!(spans(&mut node, &dots), [(21, 36)]);
+        let Node::Row(items, _) = &mut node else {
+            panic!("{node:?}")
+        };
+        let Node::Array(array, _) = &mut items[0] else {
+            panic!("{items:?}")
+        };
+        assert_eq!(array.rows[1][1].span(), Span::new(21, 36));
+        assert!(
+            matches!(&array.rows[1][0], Node::Row(r, _) if matches!(r[..], [Node::DotsFor { columns: 2, spread: 2.0, .. }]))
+        );
+        // `\intertext`: its row, its text, and the math in it.
+        let src = r"\begin{align}a&=b\intertext{so $x$}c&=d\end{align}";
+        let mut node = parse(src);
+        let Node::Equations(eq, _) = &mut node else {
+            panic!("{node:?}")
+        };
+        let Node::Array(array, _) = &mut eq.body[0] else {
+            panic!("{eq:?}")
+        };
+        assert_eq!(array.intertexts, [1]);
+        assert_eq!(array.rows[1][0].span(), Span::new(17, 35));
+        let text = |n: &Node| matches!(n, Node::Text { .. });
+        assert_eq!(spans(&mut array.rows[1][0], &text), [(17, 35)]);
+        let x = |n: &Node| matches!(n, Node::Symbol { ch: '𝑥', .. });
+        assert_eq!(spans(&mut array.rows[1][0], &x), [(32, 33)]);
+        assert!(eq.tags[1].no_tag && !eq.tags[0].no_tag && !eq.tags[2].no_tag);
+        // `\raisetag`: on its equation's tag.
+        let mut node = parse(r"\begin{gather}a\raisetag{6pt}\\b\end{gather}");
+        let Node::Equations(eq, _) = &mut node else {
+            panic!("{node:?}")
+        };
+        let raise = eq.tags[0].raise.expect("raised");
+        assert!((raise.em - 0.6).abs() < 1e-2, "{raise:?}");
+        assert_eq!(eq.tags[1].raise, None);
+        // `\displaybreak` and `\allowdisplaybreaks` make nothing.
+        let mut node = parse(r"a\displaybreak[1]\allowdisplaybreaks b");
+        assert_eq!(spans(&mut node, &any), [(0, 1), (37, 38)]);
+    }
 }

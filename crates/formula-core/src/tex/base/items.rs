@@ -1020,6 +1020,10 @@ pub(crate) struct ArrayItem {
     /// the colors of the current row's cells.
     pub color: Option<crate::tex::colortbl::configuration::ColorData>,
     row_colors: Vec<Option<crate::display::Color>>,
+    /// The columns the cell being set spans, if more than one, and the
+    /// span of the command that says so: amsmath's `\hdotsfor{n}`
+    /// (`\multicolumn{n}c`) sets it.
+    pub spanned: Option<(usize, Span)>,
 }
 
 impl ArrayItem {
@@ -1037,7 +1041,12 @@ impl ArrayItem {
             .filter(|w| !w.is_empty())
             .and_then(|w| crate::tex::unit_util::length(w));
         let fixed = cols.cfixed.get(n).copied().unwrap_or(false);
+        // An `\hdotsfor` cell is amsmath's `\multispan`, which leaves out
+        // the column's template: no fixed width, paragraph or cramped
+        // style around its dots (which the array draws).
+        let dots = self.spanned.is_some();
         let cell = match (cols.ralign.get(n).cloned().flatten(), width) {
+            _ if dots => Node::Row(nodes, Span::NONE),
             (Some(_), Some(width)) if fixed => {
                 let align = match cols.calign.get(n).map(String::as_str) {
                     Some("left") => ColumnAlign::Left,
@@ -1093,7 +1102,7 @@ impl ArrayItem {
             _ => Node::Row(nodes, Span::NONE),
         };
         // A cramped style's cells (mathtools' `crampedsubarray`).
-        let cell = if self.base.get_property("cramped").is_some_and(Prop::truthy) {
+        let cell = if !dots && self.base.get_property("cramped").is_some_and(Prop::truthy) {
             Node::Cramped {
                 level: None,
                 body: Box::new(cell),
@@ -1103,9 +1112,15 @@ impl ArrayItem {
             cell
         };
         self.row.push(cell);
+        // A cell across columns (`\hdotsfor`): the columns after its first
+        // are empty cells, which the next `&` comes after, as TeX's `\span`.
+        let (spanned, at) = self.spanned.take().unwrap_or((1, Span::NONE));
+        for _ in 1..spanned {
+            self.row.push(Node::Row(Vec::new(), at));
+        }
         self.entry.n = self.row.len();
         // `ColorArrayItem.EndEntry`: the cell's color, else the row's, else
-        // the column's.
+        // the column's (on all the columns of a cell across them).
         if let Some(data) = self.color.as_mut() {
             let color = data
                 .cell
@@ -1113,8 +1128,70 @@ impl ArrayItem {
                 .or(data.row)
                 .or(data.col.get(n).copied().flatten());
             self.row_colors.resize(n, None);
-            self.row_colors.push(color);
+            self.row_colors.extend(std::iter::repeat_n(color, spanned));
         }
+    }
+
+    /// The columns the alignment's template has, if it has a fixed number
+    /// of them: LaTeX's eqnarray three, plain TeX's `\eqalign` two,
+    /// `\eqalignno` three, `\displaylines` one (MathJax adds columns).
+    pub(crate) fn column_limit(&self) -> Option<usize> {
+        match self.layout {
+            Layout::Equations {
+                array: EqnLayout::EqnArray,
+                ..
+            } => Some(3),
+            Layout::Plain("eqalign") => Some(2),
+            Layout::Plain("eqalignno" | "leqalignno") => Some(3),
+            Layout::Plain("displaylines") => Some(1),
+            _ => None,
+        }
+    }
+
+    /// Whether amsmath's `\intertext` may be used in the alignment: its
+    /// `align` and `gather` environments and their relatives
+    /// (`\intertext@`, which `\align@` and `\gather@` call).
+    pub(crate) fn takes_intertext(&self) -> bool {
+        matches!(
+            self.layout,
+            Layout::Equations {
+                array: EqnLayout::Align { .. } | EqnLayout::Gather,
+                ..
+            }
+        )
+    }
+
+    /// Whether the row being set is empty: no cell ended in it, nothing in
+    /// the current one.
+    pub(crate) fn row_is_empty(&self) -> bool {
+        self.row.is_empty() && self.base.size() == 0
+    }
+
+    /// amsmath's `\intertext{text}` (`\intertext@`), at the start of a row:
+    /// `line`, a row of its own (`\noalign{\vskip\belowdisplayskip
+    /// \vbox{text}\vskip\abovedisplayskip}`), with no number.
+    pub(crate) fn intertext(&mut self, line: Node, options: &ParseOptions) -> Result<(), TexError> {
+        self.row = vec![line];
+        self.end_row()?;
+        let row = self.table.cells.len() - 1;
+        self.table.intertexts.push(row);
+        // \belowdisplayskip and \abovedisplayskip: 10pt (at 10pt) each.
+        const DISPLAY_SKIP: f32 = 1.0;
+        if let Some(above) = row.checked_sub(1) {
+            self.table.extra_gaps[above] += DISPLAY_SKIP;
+        }
+        self.table.extra_gaps[row] += DISPLAY_SKIP;
+        if self.eqn && !self.single_tag() {
+            self.row_tags.push(crate::ast::TagSpec {
+                no_tag: true,
+                ..crate::ast::TagSpec::default()
+            });
+            self.row_forms
+                .push(crate::tex::mathtools::methods::current_tag_form(options));
+        }
+        self.base.clear_env();
+        self.start_pending = true;
+        Ok(())
     }
 
     /// `EndRow`.
@@ -1632,16 +1709,7 @@ impl StackItem for ArrayItem {
                 // error (MathJax adds columns).
                 // Plain TeX's alignment macros have as many columns as their
                 // templates (`\eqalign` two, `\eqalignno` three).
-                let columns = match self.layout {
-                    Layout::Equations {
-                        array: EqnLayout::EqnArray,
-                        ..
-                    } => Some(3),
-                    Layout::Plain("eqalign") => Some(2),
-                    Layout::Plain("eqalignno" | "leqalignno") => Some(3),
-                    Layout::Plain("displaylines") => Some(1),
-                    _ => None,
-                };
+                let columns = self.column_limit();
                 if columns.is_some_and(|c| self.row.len() + 1 >= c) {
                     return Err(TexError::new(
                         "ExtraAlignTab",
@@ -1723,7 +1791,7 @@ pub(crate) fn start_entry(
     let mut start = cols.cstart.get(n).cloned().unwrap_or_default();
     let mut end = cols.cend.get(n).cloned().unwrap_or_default();
     let fixed = cols.cfixed.get(n).copied().unwrap_or(false);
-    let ralign = cols.ralign.get(n).cloned().flatten().filter(|_| !fixed);
+    let mut ralign = cols.ralign.get(n).cloned().flatten().filter(|_| !fixed);
     let cextra = |k: usize| cols.cextra.get(k).copied().unwrap_or(false);
     if start.is_empty() && end.is_empty() && ralign.is_none() && !cextra(n) && !cextra(n + 1) {
         return Ok(());
@@ -1731,6 +1799,17 @@ pub(crate) fn start_entry(
     let Some((prefix, mut entry, term, mut found)) = get_entry(parser) else {
         return Ok(());
     };
+    // A cell that starts with `\hdotsfor` is amsmath's `\multispan`, which
+    // leaves out the column's template: no `>{...}`, `<{...}` or paragraph.
+    let rest = entry.trim_start();
+    let dots = rest
+        .strip_prefix("\\hdotsfor")
+        .is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphabetic()));
+    if dots {
+        start.clear();
+        end.clear();
+        ralign = None;
+    }
     if cextra(n) && (!state.at_end || cextra(n + 1)) {
         start.push('&');
     }
@@ -1741,7 +1820,8 @@ pub(crate) fn start_entry(
             || n > 0
             || (!term.is_empty() && !term.starts_with("\\end"))
             || state.rows == 0;
-        if cextra(n + 1) && !cextra(n) {
+        // (The material after an `\hdotsfor`'s columns is in its span.)
+        if cextra(n + 1) && !cextra(n) && !dots {
             end.push('&');
             state.at_end = true;
         }

@@ -66,6 +66,9 @@ struct Assigned {
     reference: String,
     number: Option<u32>,
     label: Option<String>,
+    /// amsmath's `\raisetag`: how far up the tag moves on a line of its
+    /// own (em).
+    raise: f32,
 }
 
 /// Numbers the equations of `eq`, counting on from `counter`.
@@ -107,6 +110,7 @@ fn assign(eq: &Equations, mode: TagMode, counter: &mut u32) -> Vec<Option<Assign
                 reference,
                 number,
                 label: spec.label.clone(),
+                raise: spec.raise.map_or(0.0, |l| l.em),
             })
         })
         .collect()
@@ -328,9 +332,15 @@ impl Placement<'_> {
             (false, false) => (z - e, 0.0),
             (true, false) => (0.0, 0.0),
             // On a line of its own: below the last line, flush right, or
-            // above the first, flush left.
-            (false, true) => (z - e, last + baseline_distance(last_depth, tag_ascent)),
-            (true, true) => (0.0, -baseline_distance(tag_descent, first_ascent)),
+            // above the first, flush left; `\raisetag` moves it up.
+            (false, true) => (
+                z - e,
+                last + baseline_distance(last_depth, tag_ascent) - tag.1.raise,
+            ),
+            (true, true) => (
+                0.0,
+                -baseline_distance(tag_descent, first_ascent) - tag.1.raise,
+            ),
         };
         put_tag(&mut out, tag, tag_x, tag_y);
         out
@@ -402,18 +412,21 @@ impl Placement<'_> {
         let mut mins = vec![(0.0, 0.0); n];
         let mut offsets = vec![0.0; n];
         for (i, row) in rows.iter().enumerate() {
-            let Some((t, _)) = &tags[i] else { continue };
+            let Some((t, assigned)) = &tags[i] else {
+                continue;
+            };
             let (ta, td) = (t.ascent, t.descent);
             let (ra, rd) = (row.ascent * k, row.descent * k);
+            // On a line of its own, `\raisetag` moves it up.
             if placed.own_line[i] && self.left {
                 let skip = baseline_distance(td, ra);
-                offsets[i] = -skip;
+                offsets[i] = -skip - assigned.raise;
                 if i > 0 {
                     spaced.extra_gaps[i - 1] += (skip - ra + ta) / k;
                 }
             } else if placed.own_line[i] {
                 let skip = baseline_distance(rd, ta);
-                offsets[i] = skip;
+                offsets[i] = skip - assigned.raise;
                 spaced.extra_gaps[i] += (skip - rd + td) / k;
             } else {
                 // Beside its row, the tag is part of it.
@@ -490,20 +503,21 @@ impl Placement<'_> {
         let mut mins = vec![(0.0, 0.0); n];
         let mut offsets = vec![0.0; n];
         for (i, row) in rows.iter().enumerate() {
-            if tags[i].is_none() {
+            let Some((_, assigned)) = &tags[i] else {
                 continue;
-            }
+            };
             let (ta, td) = extent(i);
             let (ra, rd) = (row.ascent * k, row.descent * k);
+            // On a line of its own, `\raisetag` moves it up.
             if own_line && self.left {
                 let skip = baseline_distance(td, ra);
-                offsets[i] = -skip;
+                offsets[i] = -skip - assigned.raise;
                 if i > 0 {
                     spaced.extra_gaps[i - 1] += (skip - ra + ta) / k;
                 }
             } else if own_line {
                 let skip = baseline_distance(rd, ta);
-                offsets[i] = skip;
+                offsets[i] = skip - assigned.raise;
                 spaced.extra_gaps[i] += (skip - rd + td) / k;
             } else {
                 // Beside its row, the tag is part of it.
@@ -644,8 +658,15 @@ impl Placement<'_> {
             let (x, y) = match (self.left, own_line) {
                 (false, false) => (z - e, baseline),
                 (true, false) => (0.0, baseline),
-                (false, true) => (z - e, baseline + baseline_distance(descent, tag.0.ascent)),
-                (true, true) => (0.0, baseline - baseline_distance(tag.0.descent, ascent)),
+                // On a line of its own, `\raisetag` moves it up.
+                (false, true) => (
+                    z - e,
+                    baseline + baseline_distance(descent, tag.0.ascent) - tag.1.raise,
+                ),
+                (true, true) => (
+                    0.0,
+                    baseline - baseline_distance(tag.0.descent, ascent) - tag.1.raise,
+                ),
             };
             put_tag(&mut out, tag, x, y);
         }

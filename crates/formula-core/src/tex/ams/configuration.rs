@@ -30,7 +30,8 @@ use std::borrow::Cow;
 
 /// amsmath.dtx's `\pod`, `\pmod`, `\mod` (`\if@display` as a
 /// `\mathchoice`, as MathJax has it), `\operator@font` as `\rm`; `\bmod`
-/// with its `\penalty900`.
+/// with its `\penalty900`; and amsmath's user commands MathJax lacks
+/// (`docs/mathjax-architecture.md`, "Features from amsmath").
 static AMSMATH_TABLE: crate::tex::token_map::MacroTable<crate::tex::token_map::MacroMethod> = &[
     (
         "pod",
@@ -87,6 +88,82 @@ static AMSMATH_TABLE: crate::tex::token_map::MacroTable<crate::tex::token_map::M
         crate::tex::base::methods::r#macro as _,
         &[Arg::Str(Cow::Borrowed("\\mathop{\\underleftarrow{\\lim}}"))],
     ),
+    // amsmath.dtx's `\let\medspace\:` and `\let\thickspace\;`.
+    (
+        "medspace",
+        crate::tex::base::methods::spacer as _,
+        &[Arg::Num(0.2222222222222222)],
+    ),
+    (
+        "thickspace",
+        crate::tex::base::methods::spacer as _,
+        &[Arg::Num(0.2777777777777778)],
+    ),
+    // amsmath.dtx's `\def\Hat{\hat}` and the other accents' synonyms.
+    (
+        "Hat",
+        crate::tex::base::methods::r#macro as _,
+        &[Arg::Str(Cow::Borrowed("\\hat"))],
+    ),
+    (
+        "Check",
+        crate::tex::base::methods::r#macro as _,
+        &[Arg::Str(Cow::Borrowed("\\check"))],
+    ),
+    (
+        "Tilde",
+        crate::tex::base::methods::r#macro as _,
+        &[Arg::Str(Cow::Borrowed("\\tilde"))],
+    ),
+    (
+        "Acute",
+        crate::tex::base::methods::r#macro as _,
+        &[Arg::Str(Cow::Borrowed("\\acute"))],
+    ),
+    (
+        "Grave",
+        crate::tex::base::methods::r#macro as _,
+        &[Arg::Str(Cow::Borrowed("\\grave"))],
+    ),
+    (
+        "Dot",
+        crate::tex::base::methods::r#macro as _,
+        &[Arg::Str(Cow::Borrowed("\\dot"))],
+    ),
+    (
+        "Ddot",
+        crate::tex::base::methods::r#macro as _,
+        &[Arg::Str(Cow::Borrowed("\\ddot"))],
+    ),
+    (
+        "Breve",
+        crate::tex::base::methods::r#macro as _,
+        &[Arg::Str(Cow::Borrowed("\\breve"))],
+    ),
+    (
+        "Bar",
+        crate::tex::base::methods::r#macro as _,
+        &[Arg::Str(Cow::Borrowed("\\bar"))],
+    ),
+    (
+        "Vec",
+        crate::tex::base::methods::r#macro as _,
+        &[Arg::Str(Cow::Borrowed("\\vec"))],
+    ),
+    // amsmath.dtx's `\let\DOTSB\relax` and its `\dots`, which looks for them.
+    ("DOTSB", super::methods::relax as _, &[]),
+    ("DOTSI", super::methods::relax as _, &[]),
+    ("DOTSX", super::methods::relax as _, &[]),
+    ("dots", super::methods::dots as _, &[]),
+    ("hdotsfor", super::methods::hdots_for as _, &[]),
+    ("intertext", super::methods::intertext as _, &[]),
+    ("displaybreak", super::methods::display_break as _, &[]),
+    (
+        "allowdisplaybreaks",
+        super::methods::display_break as _,
+        &[],
+    ),
+    ("raisetag", super::methods::raise_tag as _, &[]),
 ];
 
 /// amsmath's definitions of commands MathJax defines otherwise: the map,
