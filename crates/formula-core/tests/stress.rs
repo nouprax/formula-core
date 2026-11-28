@@ -616,4 +616,34 @@ fn proof_trees_stay_bounded() {
         tree(format!(r"\AxiomC{{A}}{}", nested("{", "}", 300))),
         Style::Display
     ));
+    // A proof in an axiom, a conclusion or a label nests as deep as its
+    // own inferences under the enclosing ones: 40 wrappings of 400
+    // inferences (16000 deep) are past the bound, not a deeper AST.
+    let bare = |body: String| format!(r"\begin{{prooftree}}{body}\end{{prooftree}}");
+    for (name, wrap) in [
+        ("proofs in axioms", r"\AxiomC{$X$}"),
+        ("proofs in conclusions", r"\AxiomC{A}\UnaryInfC{$X$}"),
+        (
+            "proofs in labels",
+            r"\AxiomC{A}\LeftLabel{$X$}\UnaryInfC{B}",
+        ),
+    ] {
+        let mut inner = String::from("A");
+        for _ in 0..40 {
+            let body = format!(
+                "{}{}",
+                wrap.replace('X', &inner),
+                r"\UnaryInfC{B}".repeat(400)
+            );
+            inner = bare(body);
+        }
+        assert!(
+            !render_on_small_stack(
+                name,
+                format!(r"\require{{bussproofs}}{inner}"),
+                Style::Display
+            ),
+            "{name}"
+        );
+    }
 }

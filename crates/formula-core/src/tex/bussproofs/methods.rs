@@ -46,6 +46,17 @@ fn padded_content(parser: &TexParser<'_>, content: &Source) -> Result<Node, TexE
     Ok(node)
 }
 
+/// How deep `node` nests: what it adds to the depth of a proof it is put
+/// in. A proof in an axiom, a conclusion or a label (`$...$`) nests its
+/// own inferences, which its parse does not count once it is done.
+fn ast_depth(node: &mut Node) -> usize {
+    crate::stack::grown(|| {
+        let mut depth = 0;
+        node.for_each_child_mut(&mut |child| depth = depth.max(ast_depth(child)));
+        depth + 1
+    })
+}
+
 /// A line style of MathJax's (`none`, `solid`, `dashed`) and of
 /// bussproofs.sty's (`dotted`, `double`).
 fn line_style(name: &str) -> ProofLine {
@@ -125,10 +136,11 @@ pub(crate) fn prooftree(
 pub(crate) fn axiom(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     proof_tree(parser)?;
     let arg = parser.get_arg(name)?;
-    let content = padded_content(parser, &arg)?;
+    let mut content = padded_content(parser, &arg)?;
+    let depth = ast_depth(&mut content);
     let top = proof_tree(parser)?;
     top.base_mut().push(content);
-    top.depths.push(1);
+    top.depths.push(depth);
     DONE
 }
 
@@ -178,14 +190,25 @@ fn infer(
     premises.reverse();
     // The proof nests one inference deeper than its premises: within the
     // parser's bound (not MathJax's), as other nesting is.
-    let depth = (0..n).filter_map(|_| top.depths.pop()).max().unwrap_or(0) + 1;
+    let premises_depth = (0..n).filter_map(|_| top.depths.pop()).max().unwrap_or(0);
+    if parser.configuration.levels.get() + premises_depth + 1 > MAX_DEPTH {
+        return Err(too_deep());
+    }
+    let mut conclusion = conclusion(parser)?;
+    let span = parser.call_span();
+    let top = proof_tree(parser)?;
+    let (line, mut left, mut right, root_at_top) = take_settings(top);
+    // As deep as the deepest of its premises, conclusion and labels.
+    let depth = [Some(&mut conclusion), left.as_mut(), right.as_mut()]
+        .into_iter()
+        .flatten()
+        .map(ast_depth)
+        .fold(premises_depth, usize::max)
+        + 1;
     if parser.configuration.levels.get() + depth > MAX_DEPTH {
         return Err(too_deep());
     }
-    let conclusion = conclusion(parser)?;
-    let span = parser.call_span();
     let top = proof_tree(parser)?;
-    let (line, left, right, root_at_top) = take_settings(top);
     top.depths.push(depth);
     top.base_mut().push(Node::Inference(
         Box::new(Inference {
@@ -259,10 +282,11 @@ pub(crate) fn root_at_top(parser: &mut TexParser<'_>, _: &str, args: &[Arg]) -> 
 /// `AxiomF`: `\Axiom$premise \fCenter conclusion$`.
 pub(crate) fn axiom_f(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     proof_tree(parser)?;
-    let line = parse_fcenter_line(parser, name)?;
+    let mut line = parse_fcenter_line(parser, name)?;
+    let depth = ast_depth(&mut line);
     let top = proof_tree(parser)?;
     top.base_mut().push(line);
-    top.depths.push(1);
+    top.depths.push(depth);
     DONE
 }
 
