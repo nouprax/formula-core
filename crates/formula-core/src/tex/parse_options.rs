@@ -1,0 +1,182 @@
+//! MathJax's `ParseOptions.ts`: what all the parsers of a formula share.
+
+use std::any::Any;
+use std::cell::{Cell, Ref, RefCell, RefMut};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use super::column_parser::ColumnParser;
+use super::configuration::ParserConfiguration;
+use super::map_handler::SubHandlers;
+use super::options::{OptionList, default_options, user_options};
+use super::stack_item_factory::{ItemConstructor, StackItemFactory};
+use super::tags::{Tags, TagsConstructor, TagsFactory};
+
+/// `ParseOptions`.
+///
+/// MathJax's TeX input jax keeps its `ParserConfiguration` and its
+/// `ParseOptions` side by side, and they share the handlers; here the parse
+/// options own the configuration, and its handlers are theirs.
+pub struct ParseOptions {
+    configuration: RefCell<ParserConfiguration>,
+    options: RefCell<OptionList>,
+    item_factory: RefCell<StackItemFactory>,
+    tags_factory: RefCell<TagsFactory>,
+    tags: RefCell<Box<dyn Tags>>,
+    /// `packageData`: what packages keep, by package.
+    pub package_data: RefCell<HashMap<String, Box<dyn Any>>>,
+    pub column_parser: ColumnParser,
+    /// The number of parsers running (MathJax's `parsers` list).
+    parsers: Cell<usize>,
+    /// `error`.
+    pub error: Cell<bool>,
+}
+
+impl ParseOptions {
+    /// `new ParseOptions(configuration, options)`: the options are the
+    /// given ones over the packages' defaults. The tags are set once the
+    /// packages are configured ([`ParseOptions::set_tags`]).
+    pub fn new(configuration: ParserConfiguration, defaults: &[&OptionList]) -> Self {
+        let mut options = OptionList::new();
+        default_options(&mut options, defaults);
+        default_options(&mut options, &[&configuration.options]);
+        ParseOptions {
+            item_factory: RefCell::new(StackItemFactory::new(&configuration.items)),
+            tags_factory: RefCell::new(TagsFactory::new(&configuration.tags)),
+            configuration: RefCell::new(configuration),
+            options: RefCell::new(options),
+            tags: RefCell::new(TagsFactory::none()),
+            package_data: RefCell::new(HashMap::new()),
+            column_parser: ColumnParser::default(),
+            parsers: Cell::new(0),
+            error: Cell::new(false),
+        }
+    }
+
+    /// `configuration.config(jax)`: runs the packages' config methods and
+    /// adds their filters.
+    pub fn config(&self) {
+        let methods = self.configuration().config_methods();
+        for method in methods {
+            method(self);
+        }
+        let configured: Vec<_> = self.configuration().configurations.iter().copied().collect();
+        for conf in configured {
+            self.configuration_mut().add_filters(conf);
+        }
+    }
+
+    /// `TeX.tags`: the tags the `tags` option names.
+    pub fn set_tags(&self) -> Result<(), String> {
+        let tags = self.tags_factory.borrow().create(&self.options())?;
+        *self.tags.borrow_mut() = tags;
+        Ok(())
+    }
+
+    pub fn configuration(&self) -> Ref<'_, ParserConfiguration> {
+        self.configuration.borrow()
+    }
+
+    pub fn configuration_mut(&self) -> RefMut<'_, ParserConfiguration> {
+        self.configuration.borrow_mut()
+    }
+
+    /// `handlers`: a snapshot, so that a handler can change them (as
+    /// `\require` does) while a token is being parsed.
+    pub fn handlers(&self) -> Rc<SubHandlers> {
+        Rc::clone(&self.configuration.borrow().handlers)
+    }
+
+    /// Changes the handlers.
+    pub fn handlers_mut(&self) -> RefMut<'_, SubHandlers> {
+        RefMut::map(self.configuration.borrow_mut(), |c| Rc::make_mut(&mut c.handlers))
+    }
+
+    /// `options`.
+    pub fn options(&self) -> Ref<'_, OptionList> {
+        self.options.borrow()
+    }
+
+    pub fn options_mut(&self) -> RefMut<'_, OptionList> {
+        self.options.borrow_mut()
+    }
+
+    /// `itemFactory`.
+    pub fn item_factory(&self) -> Ref<'_, StackItemFactory> {
+        self.item_factory.borrow()
+    }
+
+    /// `itemFactory.setNodeClass` for each of a package's items.
+    pub fn set_item_classes(&self, items: &[(&'static str, ItemConstructor)]) {
+        let mut factory = self.item_factory.borrow_mut();
+        for &(kind, constructor) in items {
+            factory.set_node_class(kind, constructor);
+        }
+    }
+
+    /// `tags`.
+    pub fn tags(&self) -> RefMut<'_, Box<dyn Tags>> {
+        self.tags.borrow_mut()
+    }
+
+    /// `TagsFactory.addTags`.
+    pub fn add_tags(&self, tags: &[(&'static str, TagsConstructor)]) {
+        self.tags_factory.borrow_mut().add_tags(tags);
+    }
+
+    /// `pushParser`.
+    pub fn push_parser(&self) {
+        self.parsers.set(self.parsers.get() + 1);
+    }
+
+    /// `popParser`.
+    pub fn pop_parser(&self) {
+        self.parsers.set(self.parsers.get().saturating_sub(1));
+    }
+
+    /// How many parsers are running.
+    pub fn depth(&self) -> usize {
+        self.parsers.get()
+    }
+
+    /// `clear`: ready for the next formula.
+    pub fn clear(&self) {
+        self.parsers.set(0);
+        self.error.set(false);
+        self.tags.borrow_mut().reset_tag();
+    }
+
+    /// `ParserConfiguration.add` (as `\require` calls it): loads a package
+    /// into the configuration in use, with the user's options for it.
+    pub fn add_package(&self, name: &str, user: &OptionList) -> Result<(), String> {
+        let conf = {
+            let mut configuration = self.configuration_mut();
+            let Some(conf) = configuration.get_package(name)? else {
+                return Ok(());
+            };
+            configuration.append(conf, None);
+            configuration.configurations.add(conf, conf.priority());
+            configuration.init();
+            conf
+        };
+        self.set_item_classes(conf.items);
+        self.add_tags(conf.tags);
+        {
+            let mut options = self.options_mut();
+            default_options(&mut options, &[&(conf.options)()]);
+            user_options(&mut options, &[user])?;
+        }
+        self.configuration_mut().add_filters(conf);
+        if let Some((config, _)) = conf.config {
+            config(self);
+        }
+        Ok(())
+    }
+
+    /// The package data `name` keeps, made with `make` the first time.
+    pub fn package_data<T: Any, R>(&self, name: &str, make: impl FnOnce() -> T, f: impl FnOnce(&mut T) -> R) -> R {
+        let mut data = self.package_data.borrow_mut();
+        let entry = data.entry(name.to_string()).or_insert_with(|| Box::new(make()));
+        f(entry.downcast_mut::<T>().expect("package data of the package's own type"))
+    }
+}

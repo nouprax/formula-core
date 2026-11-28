@@ -25,6 +25,7 @@ pub mod linebreak;
 pub mod opentype;
 mod paragraph;
 pub mod parser;
+pub(crate) mod tex;
 mod shapes;
 mod stack;
 pub mod svg;

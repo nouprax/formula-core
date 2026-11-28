@@ -1,0 +1,534 @@
+//! MathJax's `TexParser.ts`: parses a string with the configured handlers
+//! onto a stack of items.
+
+use std::rc::Rc;
+
+use crate::ast::Node;
+
+use super::map_handler::handler;
+use super::node_factory::Mml;
+use super::parse_options::ParseOptions;
+use super::source::Source;
+use super::stack::Stack;
+use super::stack_item::{EnvList, EnvProp, StackItem};
+use super::tex_error::TexError;
+use super::token_map::Entry;
+use super::types::{HandlerType, PResult, ParseResult};
+use super::unit_util;
+
+/// `TexParser`.
+pub struct TexParser<'a> {
+    /// `macroCount`.
+    pub macro_count: usize,
+    pub stack: Stack<'a>,
+    /// `i`: where the parser is in `string`, in bytes.
+    pub i: usize,
+    /// `currentCS`: the control sequence being parsed, for error messages.
+    pub current_cs: String,
+    save_i: usize,
+    string: Source,
+    /// `startStr` of the items pushed: the string as it was then.
+    snapshot: Option<Rc<str>>,
+    pub configuration: &'a ParseOptions,
+}
+
+/// JavaScript's `\s`: Unicode's white space and the byte-order mark.
+pub fn is_space(c: char) -> bool {
+    c.is_whitespace() || c == '\u{FEFF}'
+}
+
+impl<'a> TexParser<'a> {
+    /// `new TexParser(string, env, configuration)`: parses `string`. An
+    /// `isInner` setting in `env` says whether the parse is of a whole
+    /// formula or of part of one (an argument; the default).
+    pub fn new(string: Source, env: &EnvList, configuration: &'a ParseOptions) -> Result<Self, TexError> {
+        let mut env = env.clone();
+        let inner = match env.remove("isInner") {
+            Some(EnvProp::Bool(b)) => b,
+            Some(other) => other.truthy(),
+            None => true,
+        };
+        configuration.push_parser();
+        let stack = Stack::new(configuration, Some(env.clone()), inner);
+        let mut parser = TexParser {
+            macro_count: 0,
+            stack,
+            i: 0,
+            current_cs: String::new(),
+            save_i: 0,
+            string,
+            snapshot: None,
+            configuration,
+        };
+        let parsed = crate::stack::grown(|| parser.parse_all());
+        if let Err(mut e) = parsed {
+            e.locate(parser.string.origin(parser.i.min(parser.string.len())));
+            return Err(e);
+        }
+        let stop = parser.item_factory_create("stop");
+        if let Err(mut e) = parser.push(stop) {
+            e.locate(parser.string.origin(parser.string.len()));
+            return Err(e);
+        }
+        parser.stack.set_env(Rc::new(std::cell::RefCell::new(env)));
+        Ok(parser)
+    }
+
+    /// `options`.
+    pub fn options(&self) -> std::cell::Ref<'_, super::options::OptionList> {
+        self.configuration.options()
+    }
+
+    /// `itemFactory.create(kind)`.
+    pub fn item_factory_create(&self, kind: &str) -> Box<dyn StackItem> {
+        self.configuration.item_factory().create(kind)
+    }
+
+    /// `string`.
+    pub fn string(&self) -> &Source {
+        &self.string
+    }
+
+    /// `string = ...`.
+    pub fn set_string(&mut self, string: Source) {
+        self.string = string;
+        self.snapshot = None;
+    }
+
+    /// `parse(kind, input)`: has the handlers of `kind` parse `token`.
+    pub fn parse(&mut self, kind: HandlerType, token: &str) -> PResult {
+        let i = self.save_i;
+        self.save_i = self.i
+            - if kind == HandlerType::Character && token != "&" {
+                token.len()
+            } else {
+                0
+            };
+        let handlers = self.configuration.handlers();
+        let result = handler(&handlers, kind)?.parse(self, token);
+        self.save_i = i;
+        result
+    }
+
+    /// `lookup(kind, token)`.
+    pub fn lookup(&self, kind: HandlerType, token: &str) -> Option<Entry> {
+        self.configuration.handlers().get(kind)?.lookup(token)
+    }
+
+    /// `contains(kind, token)`.
+    pub fn contains(&self, kind: HandlerType, token: &str) -> bool {
+        self.configuration
+            .handlers()
+            .get(kind)
+            .is_some_and(|h| h.contains(token))
+    }
+
+    /// `Parse`: parses the string, one character at a time.
+    fn parse_all(&mut self) -> Result<(), TexError> {
+        while self.i < self.string.len() {
+            let c = self.get_code_point();
+            self.i += c.len_utf8();
+            let mut buf = [0; 4];
+            self.parse(HandlerType::Character, c.encode_utf8(&mut buf))?;
+        }
+        Ok(())
+    }
+
+    /// `Push(item)`.
+    pub fn push(&mut self, mut item: Box<dyn StackItem>) -> Result<(), TexError> {
+        let snapshot = Rc::clone(
+            self.snapshot
+                .get_or_insert_with(|| Rc::from(self.string.as_str())),
+        );
+        let base = item.base_mut();
+        base.start_i = self.save_i;
+        base.stop_i = self.i;
+        base.start_str = Some(snapshot);
+        self.stack.push(item)
+    }
+
+    /// `Push(node)`.
+    pub fn push_node(&mut self, node: Node) -> Result<(), TexError> {
+        self.stack.push_node(node)
+    }
+
+    /// `Push(mml)`: a node, or an inferred row's nodes one by one.
+    pub fn push_mml(&mut self, mml: Mml) -> Result<(), TexError> {
+        match mml {
+            Mml::Node(node) => self.push_node(node),
+            Mml::Inferred(nodes) => self.push_all(nodes),
+        }
+    }
+
+    /// `PushAll`.
+    pub fn push_all(&mut self, nodes: Vec<Node>) -> Result<(), TexError> {
+        for node in nodes {
+            self.stack.push_node(node)?;
+        }
+        Ok(())
+    }
+
+    /// `mml()`: what the parse made, if it made a node.
+    pub fn mml(mut self) -> Option<Mml> {
+        self.configuration.pop_parser();
+        let top = self.stack.top_mut(1)?;
+        if !top.is_kind("mml") {
+            return None;
+        }
+        let nodes = top.base_mut().take_nodes();
+        Some(match top.get_property("inferred") {
+            Some(_) => Mml::Inferred(nodes),
+            None => super::node_factory::to_mml_inferred(nodes, false),
+        })
+    }
+
+    /// `convertDelimiter`: the character a delimiter stands for.
+    pub fn convert_delimiter(&self, c: &str) -> Option<String> {
+        self.lookup(HandlerType::Delimiter, c)
+            .and_then(|e| e.as_token().and_then(|t| t.char.as_ref().map(|c| c.to_string())))
+    }
+
+    /// `getCodePoint`: the character at `i` (`'\0'` at the end, MathJax's
+    /// empty string; callers test for the end first).
+    pub fn get_code_point(&self) -> char {
+        self.string[self.i..].chars().next().unwrap_or('\0')
+    }
+
+    /// The character at `i`, if there is one.
+    pub fn peek_char(&self) -> Option<char> {
+        self.string.get(self.i..)?.chars().next()
+    }
+
+    /// `nextIsSpace`.
+    pub fn next_is_space(&self) -> bool {
+        self.peek_char().is_some_and(is_space)
+    }
+
+    /// `GetNext`: skips spaces; the next character, if any.
+    pub fn get_next(&mut self) -> Option<char> {
+        while let Some(c) = self.peek_char().filter(|c| is_space(*c)) {
+            self.i += c.len_utf8();
+        }
+        self.peek_char()
+    }
+
+    /// `GetCS`: the name of the control sequence at `i` (after its
+    /// backslash): letters, and a space after them skipped, or one
+    /// character. A line break (which `.` does not match) is a space.
+    pub fn get_cs(&mut self) -> String {
+        let rest = &self.string[self.i..];
+        let letters = rest.bytes().take_while(u8::is_ascii_alphabetic).count();
+        if letters > 0 {
+            let name = rest[..letters].to_string();
+            self.i += letters + usize::from(rest[letters..].starts_with(' '));
+            return name;
+        }
+        match rest.chars().next() {
+            Some(c) if !matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}') => {
+                self.i += c.len_utf8();
+                c.to_string()
+            }
+            Some(c) => {
+                self.i += c.len_utf8();
+                " ".to_string()
+            }
+            None => {
+                self.i += 1;
+                " ".to_string()
+            }
+        }
+    }
+
+    /// `GetArgument(name, noneOK)`: the next argument, a group's contents
+    /// or one token. At the end or at a `}`, an error, or `None` if
+    /// `none_ok`.
+    pub fn get_argument(&mut self, _name: &str, none_ok: bool) -> Result<Option<Source>, TexError> {
+        match self.get_next() {
+            None => {
+                if !none_ok {
+                    return Err(TexError::new(
+                        "MissingArgFor",
+                        "Missing argument for %1",
+                        &[&self.current_cs],
+                    ));
+                }
+                Ok(None)
+            }
+            Some('}') => {
+                if !none_ok {
+                    return Err(TexError::new(
+                        "ExtraCloseMissingOpen",
+                        "Extra close brace or missing open brace",
+                        &[],
+                    ));
+                }
+                Ok(None)
+            }
+            Some('\\') => {
+                let start = self.i;
+                self.i += 1;
+                let name = format!("\\{}", self.get_cs());
+                let name = self.cs_source(start, &name);
+                Ok(Some(name))
+            }
+            Some('{') => {
+                self.i += 1;
+                let j = self.i;
+                let mut parens = 1;
+                while let Some(c) = self.peek_char() {
+                    self.i += c.len_utf8();
+                    match c {
+                        '\\' => {
+                            if let Some(n) = self.peek_char() {
+                                self.i += n.len_utf8();
+                            }
+                        }
+                        '{' => parens += 1,
+                        '}' => {
+                            parens -= 1;
+                            if parens == 0 {
+                                return Ok(Some(self.string.slice(j..self.i - 1)));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Err(TexError::new("MissingCloseBrace", "Missing close brace", &[]))
+            }
+            Some(c) => {
+                let start = self.i;
+                self.i += c.len_utf8();
+                Ok(Some(self.string.slice(start..self.i)))
+            }
+        }
+    }
+
+    /// `GetArgument(name)`: an argument that must be there.
+    pub fn get_arg(&mut self, name: &str) -> Result<Source, TexError> {
+        Ok(self.get_argument(name, false)?.expect("an argument or an error"))
+    }
+
+    /// A control sequence's name as `GetArgument` gives it: `\` and the
+    /// name, without the space `GetCS` skipped, mapped to where it was.
+    fn cs_source(&self, start: usize, name: &str) -> Source {
+        let end = (start + name.len()).min(self.string.len());
+        let mut s = self.string.slice(start..end);
+        if s.as_str() != name {
+            s = Source::synthetic(name, self.string.origin(start));
+        }
+        s
+    }
+
+    /// `GetBrackets(name, def, matchBrackets)`: an optional argument in
+    /// brackets, or `None` (MathJax's `def`) if there is none.
+    pub fn get_brackets(&mut self, _name: &str, match_brackets: bool) -> Result<Option<Source>, TexError> {
+        if self.get_next() != Some('[') {
+            return Ok(None);
+        }
+        self.i += 1;
+        let j = self.i;
+        let mut braces = 0i32;
+        let mut brackets = 0i32;
+        while let Some(c) = self.peek_char() {
+            self.i += c.len_utf8();
+            match c {
+                '{' => braces += 1,
+                '\\' => {
+                    if let Some(n) = self.peek_char() {
+                        self.i += n.len_utf8();
+                    }
+                }
+                '}' => {
+                    if braces <= 0 {
+                        return Err(TexError::new(
+                            "ExtraCloseLooking",
+                            "Extra close brace while looking for %1",
+                            &["']'"],
+                        ));
+                    }
+                    braces -= 1;
+                }
+                '[' => {
+                    if braces == 0 {
+                        brackets += 1;
+                    }
+                }
+                ']' => {
+                    if braces == 0 {
+                        if !match_brackets || brackets == 0 {
+                            return Ok(Some(self.string.slice(j..self.i - 1)));
+                        }
+                        brackets -= 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Err(TexError::new(
+            "MissingCloseBracket",
+            "Could not find closing ']' for argument to %1",
+            &[&self.current_cs],
+        ))
+    }
+
+    /// `GetBrackets(name, def)` with a default.
+    pub fn get_brackets_or(&mut self, name: &str, def: &str) -> Result<Source, TexError> {
+        let at = self.string.origin(self.i);
+        Ok(self
+            .get_brackets(name, false)?
+            .unwrap_or_else(|| Source::synthetic(def, at)))
+    }
+
+    /// `GetDelimiter(name, braceOK)`: the character the next delimiter
+    /// stands for.
+    pub fn get_delimiter(&mut self, name: &str, brace_ok: bool) -> Result<String, TexError> {
+        let c = self.get_next();
+        let mut token = c.map(String::from).unwrap_or_default();
+        self.i += c.map_or(0, char::len_utf8);
+        if c.is_some() || self.i <= self.string.len() {
+            if c == Some('\\') {
+                token.push_str(&self.get_cs());
+            } else if c == Some('{') && brace_ok {
+                self.i -= 1;
+                token = self.get_arg(name)?.trim().to_string();
+            }
+            if c.is_some() && self.contains(HandlerType::Delimiter, &token) {
+                return Ok(self.convert_delimiter(&token).unwrap_or_default());
+            }
+        }
+        Err(TexError::new(
+            "MissingOrUnrecognizedDelim",
+            "Missing or unrecognized delimiter for %1",
+            &[&self.current_cs],
+        ))
+    }
+
+    /// `GetDimen(name)`: a dimension, in braces or not, as MathJax writes
+    /// it (`"1.5em"`).
+    pub fn get_dimen(&mut self, name: &str) -> Result<String, TexError> {
+        if self.get_next() == Some('{') {
+            let dimen = self.get_arg(name)?;
+            if let Some((value, unit, _)) = unit_util::match_dimen(&dimen, false) {
+                return Ok(format!("{value}{unit}"));
+            }
+        } else {
+            let rest = &self.string[self.i..];
+            if let Some((value, unit, length)) = unit_util::match_dimen(rest, true) {
+                self.i += length;
+                return Ok(format!("{value}{unit}"));
+            }
+        }
+        Err(TexError::new(
+            "MissingDimOrUnits",
+            "Missing dimension or its units for %1",
+            &[&self.current_cs],
+        ))
+    }
+
+    /// `GetUpTo(name, token)`: the text up to `token` at the top level of
+    /// braces.
+    pub fn get_up_to(&mut self, _name: &str, token: &str) -> Result<Source, TexError> {
+        while self.next_is_space() {
+            self.i += self.get_code_point().len_utf8();
+        }
+        let j = self.i;
+        let mut braces = 0;
+        while self.i < self.string.len() {
+            let k = self.i;
+            let Some(c) = self.get_next() else { break };
+            self.i += c.len_utf8();
+            let mut t = c.to_string();
+            match c {
+                '\\' => t.push_str(&self.get_cs()),
+                '{' => braces += 1,
+                '}' => {
+                    if braces == 0 {
+                        return Err(TexError::new(
+                            "ExtraCloseLooking",
+                            "Extra close brace while looking for %1",
+                            &[token],
+                        ));
+                    }
+                    braces -= 1;
+                }
+                _ => {}
+            }
+            if braces == 0 && t == token {
+                return Ok(self.string.slice(j..k));
+            }
+        }
+        Err(TexError::new(
+            "TokenNotFoundForCommand",
+            "Could not find %1 for %2",
+            &[token, &self.current_cs],
+        ))
+    }
+
+    /// Parses `string` in a parser of its own, with the environment in
+    /// effect (`new TexParser(string, this.stack.env, configuration).mml()`).
+    pub fn sub_parse(&self, string: Source) -> Result<Option<Mml>, TexError> {
+        let env = self.stack.env().borrow().clone();
+        Ok(TexParser::new(string, &env, self.configuration)?.mml())
+    }
+
+    /// `ParseArg(name)`.
+    pub fn parse_arg(&mut self, name: &str) -> Result<Mml, TexError> {
+        let arg = self.get_arg(name)?;
+        Ok(self.sub_parse(arg)?.unwrap_or(Mml::Inferred(Vec::new())))
+    }
+
+    /// `ParseUpTo(name, token)`.
+    pub fn parse_up_to(&mut self, name: &str, token: &str) -> Result<Mml, TexError> {
+        let arg = self.get_up_to(name, token)?;
+        Ok(self.sub_parse(arg)?.unwrap_or(Mml::Inferred(Vec::new())))
+    }
+
+    /// `GetDelimiterArg(name)`: a delimiter in braces; `None` for empty
+    /// braces.
+    pub fn get_delimiter_arg(&mut self, name: &str) -> Result<Option<String>, TexError> {
+        let c = unit_util::trim_spaces(&self.get_arg(name)?);
+        if c.is_empty() {
+            return Ok(None);
+        }
+        if self.contains(HandlerType::Delimiter, &c) {
+            return Ok(Some(c));
+        }
+        Err(TexError::new(
+            "MissingOrUnrecognizedDelim",
+            "Missing or unrecognized delimiter for %1",
+            &[&self.current_cs],
+        ))
+    }
+
+    /// `GetStar`.
+    pub fn get_star(&mut self) -> bool {
+        let star = self.get_next() == Some('*');
+        if star {
+            self.i += 1;
+        }
+        star
+    }
+
+    /// The offset in the formula of the parser's position.
+    pub fn origin(&self) -> u32 {
+        self.string.origin(self.i)
+    }
+
+    /// The text from `i` on (`string.slice(i)`).
+    pub fn rest(&self) -> Source {
+        self.string.slice_from(self.i.min(self.string.len()))
+    }
+
+    /// Replaces the text from `i` on with `text`, and parses on from its
+    /// start (`string = addArgs(parser, text, string.slice(i)); i = 0` is
+    /// written `splice`).
+    pub fn splice(&mut self, text: Source) {
+        self.set_string(text);
+        self.i = 0;
+    }
+}
+
+/// A result's `ParseResult`, for methods that push.
+pub fn done(result: Result<(), TexError>) -> PResult {
+    result.map(|()| ParseResult::Done(true))
+}

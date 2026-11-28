@@ -1,0 +1,153 @@
+//! The TeX input: a translation of MathJax 4's TeX input jax. See
+//! `docs/mathjax-architecture.md` for how its parts map to MathJax's.
+
+pub mod column_parser;
+pub mod configuration;
+pub mod map_handler;
+pub mod node_factory;
+pub mod options;
+pub mod packages;
+pub mod parse_methods;
+pub mod parse_options;
+pub mod parse_util;
+pub mod prioritized_list;
+pub mod source;
+pub mod stack;
+pub mod stack_item;
+pub mod stack_item_factory;
+pub mod tags;
+pub mod tex_error;
+pub mod tex_parser;
+pub mod token;
+pub mod token_map;
+pub mod types;
+pub mod unit_util;
+
+pub mod base;
+
+use crate::ast::Node;
+
+use configuration::ParserConfiguration;
+use node_factory::Mml;
+use options::{OptValue, OptionList, user_options};
+use parse_options::ParseOptions;
+use source::Source;
+use stack_item::{EnvList, EnvProp};
+use tex_error::TexError;
+use tex_parser::TexParser;
+
+/// `TeX.OPTIONS`: the jax's own options.
+pub fn tex_options() -> OptionList {
+    crate::options! {
+        "packages" => OptValue::List(vec!["base".into()]),
+        "maxBuffer" => 5.0 * 1024.0,
+        "maxTemplateSubtitutions" => 10000.0,
+        "mathStyle" => "TeX",
+    }
+}
+
+/// `TeX`: the input jax.
+pub struct TeX {
+    parse_options: ParseOptions,
+}
+
+impl TeX {
+    /// `new TeX(options)`: loads `options.packages` and sets the options,
+    /// which are the jax's, the packages' (each in a block named after the
+    /// package), and the tags'.
+    pub fn new(user: &OptionList) -> Result<Self, String> {
+        let mut options = tex_options();
+        let packages: Vec<String> = match user.get("packages") {
+            Some(OptValue::List(list)) => list.iter().filter_map(|p| p.as_str().map(String::from)).collect(),
+            _ => vec!["base".to_string()],
+        };
+        let packages: Vec<(&str, Option<i32>)> = packages.iter().map(|p| (p.as_str(), None)).collect();
+        let configuration = ParserConfiguration::new(&packages, &["tex"])?;
+        let mut configuration = configuration;
+        configuration.init();
+        let mut own = OptionList::new();
+        let mut rest = OptionList::new();
+        for (key, value) in user {
+            if options.contains_key(key) {
+                own.insert(key.clone(), value.clone());
+            } else {
+                rest.insert(key.clone(), value.clone());
+            }
+        }
+        user_options(&mut options, &[&own])?;
+        let parse_options = ParseOptions::new(configuration, &[&options, &tags::TagsFactory::options()]);
+        user_options(&mut parse_options.options_mut(), &[&rest])?;
+        parse_options.config();
+        parse_options.set_tags()?;
+        Ok(TeX { parse_options })
+    }
+
+    pub fn parse_options(&self) -> &ParseOptions {
+        &self.parse_options
+    }
+
+    /// `compile`: parses a formula, displayed or not.
+    pub fn compile(&self, latex: &str, display: bool) -> Result<Node, TexError> {
+        self.parse_options.clear();
+        let mut env = EnvList::new();
+        env.insert("display".into(), EnvProp::Bool(display));
+        env.insert("isInner".into(), EnvProp::Bool(false));
+        let parser = TexParser::new(Source::new(latex), &env, &self.parse_options)?;
+        // The formula is a list: its nodes, or its one node.
+        Ok(Node::Row(parser.mml().map_or(Vec::new(), Mml::into_nodes)))
+    }
+}
+
+#[cfg(test)]
+mod oracle {
+    //! Compares the new parser's AST with the old parser's, on the inputs
+    //! of a file (one JSON string per line) named by `ORACLE_INPUTS`.
+
+    use super::*;
+
+    fn new_parse(src: &str) -> Result<Node, TexError> {
+        let packages = crate::options! { "packages" => OptValue::List(vec!["base".into()]) };
+        let tex = TeX::new(&packages).expect("base loads");
+        tex.compile(src, true)
+    }
+
+    #[test]
+    fn simple_formulas_match_the_old_parser() {
+        for src in [
+            "a", "{a}", "{ab}", "ab", "x^2", "x^{2}", "x_1^2", r"\alpha", r"\Gamma", "12.5", "1{,}000",
+            r"\frac ab", r"\sqrt[3]{x}", r"{a \over b}", r"\left( a \middle| b \right.", r"\sum_i",
+            r"\mathbf{\Gamma a 1}", r"a\displaystyle b{c\scriptstyle d}e", r"\large a", r"\mathrel{x}",
+            r"\sin x", r"\lim_x", r"\sum\nolimits_i", r"\hat x", r"\,", r"\quad", "~", "|", r"\|",
+        ] {
+            let old = crate::parser::parse(src).map_err(|e| e.to_string());
+            let new = new_parse(src).map_err(|e| e.message);
+            assert_eq!(new, old, "{src}");
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn inputs_match_the_old_parser() {
+        let Ok(path) = std::env::var("ORACLE_INPUTS") else { return };
+        let text = std::fs::read_to_string(path).unwrap();
+        let (mut same, mut both_err, mut differ) = (0, 0, 0);
+        for line in text.lines() {
+            let src: String = line.to_string();
+            let old = crate::parser::parse(&src);
+            let new = std::panic::catch_unwind(|| new_parse(&src));
+            match (old, new) {
+                (Ok(o), Ok(Ok(n))) if o == n => same += 1,
+                (Err(_), Ok(Err(_))) => both_err += 1,
+                (o, n) => {
+                    differ += 1;
+                    let n = match n {
+                        Ok(r) => format!("{:?}", r.map_err(|e| e.message)),
+                        Err(_) => "PANIC".into(),
+                    };
+                    println!("DIFF {src:?}\n  old {:?}\n  new {n}", o.map_err(|e| e.to_string()));
+                }
+            }
+        }
+        println!("same {same} both-err {both_err} differ {differ}");
+    }
+}
