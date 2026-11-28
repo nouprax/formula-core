@@ -404,7 +404,8 @@ impl Slots {
     /// The first placeholder (a private-use character).
     const FIRST: u32 = 0xF0000;
 
-    /// The placeholder for `arg`.
+    /// The placeholder for `arg`. A method puts a few (at most nine), so
+    /// the private-use characters (65534 of them) are never used up.
     pub(crate) fn put(&mut self, arg: Source) -> String {
         let c = char::from_u32(Self::FIRST + self.0.len() as u32).expect("a placeholder");
         self.0.push(arg);

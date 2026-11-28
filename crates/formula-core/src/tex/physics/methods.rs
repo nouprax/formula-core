@@ -1101,11 +1101,20 @@ fn diagonal_matrix_source(
         }
     }
     items.push(list.slice_from(start).trim_source());
-    let after: Vec<String> = items
-        .split_off(items.len().min(8))
-        .into_iter()
-        .map(|i| format!("{{{}}}", slots.put(i)))
-        .collect();
+    // The entries past eight, each in braces, as one text (one slot,
+    // however many there are).
+    let at = parser.call_span();
+    let mut rest = crate::tex::source::Source::default();
+    for item in items.split_off(items.len().min(8)) {
+        rest.push_str_at("{", at);
+        rest.push(&item);
+        rest.push_str_at("}", at);
+    }
+    let after = if rest.is_empty() {
+        String::new()
+    } else {
+        slots.put(rest)
+    };
     let items: Vec<String> = items.into_iter().map(|i| slots.put(i)).collect();
     let n = items.len();
     let matrix = if n == 1 {
@@ -1128,7 +1137,7 @@ fn diagonal_matrix_source(
             .collect::<Vec<_>>()
             .join(r"\\")
     };
-    Ok(format!("{matrix}{}", after.concat()))
+    Ok(format!("{matrix}{after}"))
 }
 
 /// The commands [`physics_tex`] defines.

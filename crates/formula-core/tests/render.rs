@@ -3768,6 +3768,16 @@ fn physics_derivatives_dirac_notation_and_matrices() {
     ] {
         assert_eq!(glyphs(src), expected, "{src}");
     }
+    // Entries past eight follow the matrix, however many there are.
+    assert_eq!(
+        glyphs(r"\mqty(\dmat{1,2,3,4,5,6,7,8,9})")
+            .chars()
+            .filter(|c| *c == '9')
+            .count(),
+        1
+    );
+    let many = format!(r"\dmat{{{}}}", ",".repeat(140_000));
+    assert!(std::panic::catch_unwind(|| render_latex(&many, font, &physics).map(|_| ())).is_ok());
     // A matrix's size is checked as MathJax checks it.
     for src in [r"\imat{a}", r"\xmat{a}{2.0}{2}", r"\xmat{a}{2}{+2}"] {
         assert!(
