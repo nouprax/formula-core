@@ -1,0 +1,73 @@
+//! MathJax's `mathtools/MathtoolsConfiguration.ts`.
+
+use crate::tex::configuration::Configuration;
+use crate::tex::map_handler::MapHandler;
+use crate::tex::options::{OptValue, OptionList};
+use crate::tex::types::HandlerType;
+
+use super::mappings;
+
+/// mathtools' options (`\mathtoolsset` and the configuration's
+/// `mathtools` block).
+fn options() -> OptionList {
+    crate::options! {
+        "mathtools" => crate::options! {
+            "multlined-gap" => "1em",
+            "multlined-pos" => "c",
+            "multlined-width" => "",
+            "firstline-afterskip" => "",
+            "lastline-preskip" => "",
+            "smallmatrix-align" => "c",
+            "shortvdotsadjustabove" => ".2em",
+            "shortvdotsadjustbelow" => ".2em",
+            "centercolon" => false,
+            "centercolon-offset" => ".04em",
+            "thincolon-dx" => "-.04em",
+            "thincolon-dw" => "-.08em",
+            "use-unicode" => false,
+            "legacycolonsymbols" => false,
+            "prescript-sub-format" => "",
+            "prescript-sup-format" => "",
+            "prescript-arg-format" => "",
+            "allow-mathtoolsset" => true,
+            "pairedDelimiters" => OptValue::Map(OptionList::new()),
+            "tagforms" => OptValue::Map(OptionList::new()),
+        },
+    }
+}
+
+/// mathtools.sty's commands MathJax's mathtools lacks: `\vcentcolon`
+/// (MathJax has it as `\vcentercolon`), which mathtools documents and its
+/// colon relations are made of.
+static MATHTOOLS_TEX: std::sync::LazyLock<std::collections::HashMap<&'static str, crate::tex::token::Macro>> =
+    std::sync::LazyLock::new(|| {
+        crate::tex::token_map::macro_map(&[(
+            "vcentcolon",
+            super::methods::center_colon as _,
+            &[crate::tex::types::Arg::Bool(true), crate::tex::types::Arg::Bool(true)],
+        )])
+    });
+
+fn maps(registry: &mut MapHandler) {
+    mappings::register(registry);
+    registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new(
+        "mathtools-mathtools",
+        Some(&*MATHTOOLS_TEX),
+    )));
+}
+
+/// `MathtoolsConfiguration`.
+pub static CONFIGURATION: Configuration = Configuration {
+    name: "mathtools",
+    handler: &[
+        (HandlerType::Character, &["mathtools-characters"]),
+        (HandlerType::Delimiter, &["mathtools-delimiters"]),
+        (HandlerType::Macro, &["mathtools-macros", "mathtools-delimiters", "mathtools-mathtools"]),
+        (HandlerType::Environment, &["mathtools-environments"]),
+    ],
+    items: &[("multlined", || Box::new(crate::tex::base::items::EqnArrayItem::default()))],
+    options,
+    maps,
+    config: Some((crate::tex::newcommand::configuration::newcommand_config, None)),
+    ..Configuration::EMPTY
+};

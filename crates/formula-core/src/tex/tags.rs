@@ -128,14 +128,14 @@ pub trait Tags {
 
     /// `finalize(node, env)`: a displayed formula with a `\tag` or a
     /// `\label` of its own is an equation with that tag.
-    fn finalize(&mut self, node: Mml, env: &Env) -> Mml {
+    fn finalize(&mut self, node: Mml, env: &Env, form: crate::ast::TagForm) -> Mml {
         let display = env.borrow().get("display").is_some_and(EnvProp::truthy);
         let s = self.state();
         if !display || !s.current.env.is_empty() || (s.current.tag.is_none() && s.current.label.is_empty()) {
             return node;
         }
         let spec = self.get_tag();
-        Mml::Node(en_tag(node.into_nodes(), spec))
+        Mml::Node(en_tag(node.into_nodes(), spec, form))
     }
 
     /// The labels the formula defines so far (`labels`).
@@ -145,7 +145,7 @@ pub trait Tags {
 }
 
 /// `enTag`: a display of `nodes` with the tag `spec`.
-pub fn en_tag(nodes: Vec<Node>, spec: TagSpec) -> Node {
+pub fn en_tag(nodes: Vec<Node>, spec: TagSpec, form: crate::ast::TagForm) -> Node {
     Node::Equations(Box::new(crate::ast::Equations {
         kind: crate::ast::EquationKind::Display,
         numbered: false,
@@ -154,7 +154,7 @@ pub fn en_tag(nodes: Vec<Node>, spec: TagSpec) -> Node {
         spacing: crate::ast::PairSpacing::Natural,
         tags_left: false,
         shoves: Vec::new(),
-        tag_forms: vec![crate::ast::TagForm::default()],
+        tag_forms: vec![form],
     }))
 }
 

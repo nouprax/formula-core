@@ -93,7 +93,7 @@ impl Source {
     }
 
     /// `trim()`, keeping origins.
-    pub fn trim(&self) -> Source {
+    pub fn trim_source(&self) -> Source {
         let start = self.text.len() - self.text.trim_start().len();
         let end = self.text.trim_end().len().max(start);
         self.slice(start..end)

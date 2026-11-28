@@ -1498,6 +1498,24 @@ pub fn array(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[Arg]
     Ok(crate::tex::types::ParseResult::Item(item))
 }
 
+/// `HandleRef`: `\ref{label}`, `\eqref{label}` (`eqref`): the label's
+/// tag, which the document's layout finds (MathJax looks it up as it
+/// parses, and parses again what referred to a label it did not have yet).
+/// `\eqref`'s tag is in the tag form in effect.
+pub fn handle_ref(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+    let label = parser.get_arg(name)?.to_string();
+    let eq = args
+        .first()
+        .is_some_and(Arg::truthy)
+        .then(|| Box::new(crate::tex::mathtools::methods::current_tag_form(parser.configuration)));
+    parser.push_node(Node::Ref {
+        label,
+        eq,
+        definitions: crate::parser::DefinitionsAt::default(),
+    })?;
+    DONE
+}
+
 /// A method not yet translated.
 macro_rules! pending {
     ($($name:ident),* $(,)?) => {
@@ -1517,7 +1535,6 @@ pending!(
          
     mml_token, 
            
-    handle_ref,
 );
 
 /// An environment method not yet translated.

@@ -65,7 +65,8 @@ impl StackItem for StartItem {
                 .is_some_and(|p| p.truthy());
             if !inner {
                 let env = self.base.env.clone().unwrap_or_else(crate::tex::stack_item::new_env);
-                mml = options.tags().finalize(mml, &env);
+                let form = crate::tex::mathtools::methods::current_tag_form(options);
+                mml = options.tags().finalize(mml, &env, form);
             }
             return Ok(Check::replace(vec![Pushed::New(mml_item(options, mml))]));
         }
@@ -730,8 +731,10 @@ pub struct ArrayItem {
     pub start_pending: bool,
     /// `EqnArrayItem`: the item is one (its rows take tags).
     pub eqn: bool,
-    /// The tags of the rows, as `EqnArrayItem.EndRow` gets them.
+    /// The tags of the rows, as `EqnArrayItem.EndRow` gets them, and the
+    /// tag form in effect as each row ended (mathtools').
     pub row_tags: Vec<crate::ast::TagSpec>,
+    pub row_forms: Vec<crate::ast::TagForm>,
 }
 
 impl ArrayItem {
@@ -951,11 +954,14 @@ impl ArrayItem {
                 } else {
                     tags.resize(n, crate::ast::TagSpec::default());
                 }
+                let mut tag_forms = std::mem::take(&mut self.row_forms);
+                tag_forms.resize(tags.len(), tag_forms.last().cloned().unwrap_or_default());
+                tag_forms.truncate(tags.len());
                 Node::Equations(Box::new(crate::ast::Equations {
                     kind,
                     numbered,
                     body: vec![Node::Array(Box::new(body))],
-                    tag_forms: vec![crate::ast::TagForm::default(); tags.len()],
+                    tag_forms,
                     tags,
                     spacing,
                     tags_left: false,
@@ -1055,6 +1061,7 @@ impl StackItem for ArrayItem {
                 if self.eqn && !self.single_tag() {
                     let tag = options.tags().get_tag();
                     self.row_tags.push(tag);
+                    self.row_forms.push(crate::tex::mathtools::methods::current_tag_form(options));
                 }
                 self.base.clear_env();
                 self.start_pending = true;
@@ -1066,6 +1073,7 @@ impl StackItem for ArrayItem {
                 if self.table.cells.len() > rows || self.single_tag() {
                     let tag = options.tags().get_tag();
                     self.row_tags.push(tag);
+                    self.row_forms.push(crate::tex::mathtools::methods::current_tag_form(options));
                 }
                 options.tags().end();
             }
@@ -1130,7 +1138,7 @@ pub fn start_entry(state: &mut EntryState, parser: &mut crate::tex::tex_parser::
         }
         if ralign.is_some() {
             let mut text = Source::synthetic("\\text{", at);
-            text.push(&entry.trim());
+            text.push(&entry.trim_source());
             text.push_str_at("}", at);
             entry = text;
         }
@@ -1227,7 +1235,7 @@ fn get_entry(
             continue;
         }
         let term_text = s[i..i + len].to_string();
-        let entry = s.slice(parser.i..i).trim();
+        let entry = s.slice(parser.i..i).trim_source();
         let p = prefix_len(&entry);
         let prefix = entry.slice(0..p);
         let entry = entry.slice_from(p);
@@ -1342,7 +1350,7 @@ impl StackItem for EquationItem {
                 spacing: crate::ast::PairSpacing::Natural,
                 tags_left: false,
                 shoves: Vec::new(),
-                tag_forms: vec![crate::ast::TagForm::default()],
+                tag_forms: vec![crate::tex::mathtools::methods::current_tag_form(options)],
             }));
             return Ok(Check::replace(vec![Pushed::Node(node), Pushed::Item]));
         }
