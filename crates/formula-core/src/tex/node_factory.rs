@@ -59,7 +59,20 @@ pub(crate) fn variant(name: &str) -> Option<Variant> {
         "italic" | "-tex-mathit" => Variant::Italic,
         "bold" => Variant::Bold,
         "bold-italic" => Variant::BoldItalic,
-        "double-struck" => Variant::DoubleStruck,
+        // The bbm, dsfont and bboldx fonts: Unicode has one double-struck
+        // alphabet, upright and of normal weight, so their bold, light,
+        // sans-serif and typewriter ones are it too.
+        "double-struck"
+        | "-bbm-normal"
+        | "-bbm-bold"
+        | "-bbm-sans-serif"
+        | "-bbm-sans-serif-bold"
+        | "-bbm-monospace"
+        | "-ds-rm"
+        | "-ds-ss"
+        | "-bboldx"
+        | "-bboldx-light"
+        | "-bboldx-bold" => Variant::DoubleStruck,
         "fraktur" => Variant::Fraktur,
         "bold-fraktur" => Variant::BoldFraktur,
         "script" | "-tex-calligraphic" => Variant::Script,

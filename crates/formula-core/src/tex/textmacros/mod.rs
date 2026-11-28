@@ -4,4 +4,5 @@
 pub(crate) mod configuration;
 pub(crate) mod methods;
 pub(crate) mod text_base;
+pub(crate) mod text_bboldx;
 pub(crate) mod text_parser;

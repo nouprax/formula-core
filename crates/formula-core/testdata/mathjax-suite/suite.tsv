@@ -1054,6 +1054,43 @@ base	1	\\begin{array}{cW{c}{1cm}c}a&b}&c\\\\ d&e&f \\end{array}	ERR:MathJax inte
 base	1	\\begin{array}{cp{xyz}c}a&b&c\\end{array}	ERR:Missing dimension or its units for p column declaration	Base.test.ts > Complete Array > Bad Dimension	{}
 base	1	\\begin{array}{c@}a&b\\end{array}	ERR:Missing argument for @ column declaration	Base.test.ts > Complete Array > Missing argument	{}
 base	1	\\begin{array}{*{x}{x}} a&b \\end{array}	ERR:First argument to * column specifier must be a number	Base.test.ts > Complete Array > Bad * argument	{}
+base,bbm	1	\\mathbbm{Aa}	OK	Bbm.test.ts > Bbm > mathbbm	{}
+base,bbm	1	\\mathbbmss{Aa}	OK	Bbm.test.ts > Bbm > mathbbmss	{}
+base,bbm	1	\\mathbbmtt{Aa}	OK	Bbm.test.ts > Bbm > mathbbmtt	{}
+base,bbm	1	\\mathversion{bold}\\mathbbm{Aa}\\mathversion{normal}\\mathbbm{Aa}	OK	Bbm.test.ts > Bbm > mathbbm mathversion	{}
+base,bbm	1	\\mathversion{bold}\\mathbbmss{Aa}\\mathversion{normal}\\mathbbmss{Aa}	OK	Bbm.test.ts > Bbm > mathbbmss mathversion	{}
+base,bbm	1	\\mathversion{bold}\\mathbbmtt{Aa}\\mathversion{normal}\\mathbbmtt{Aa}	OK	Bbm.test.ts > Bbm > mathbbmtt mathversion	{}
+base,bbm	1	\\mathbbm{Aa}	OK	Bbm.test.ts > Bbm > mathbbm	{"bbm": {"bold": true}}
+base,bbm	1	\\mathbbmss{Aa}	OK	Bbm.test.ts > Bbm > mathbbmss	{"bbm": {"bold": true}}
+base,bbm	1	\\mathbbmtt{Aa}	OK	Bbm.test.ts > Bbm > mathbbmtt	{"bbm": {"bold": true}}
+base,bboldx	1	\\mathbb{AaΓγ}	OK	Bboldx.test.ts > Bboldx > mathbb	{}
+base,bboldx	1	\\mathbfbb{AaΓγ}	OK	Bboldx.test.ts > Bboldx > mathbfbb	{}
+base,bboldx	1	\\imathbb\\jmathbb\\imathbfbb\\jmathbfbb	OK	Bboldx.test.ts > Bboldx > dotless	{}
+base,bboldx	1	\\bbGamma\\bbDelta\\bbTheta\\bbLambda\\bbXi\\bbPi\\bbSigma\\bbUpsilon\\bbPhi\\bbPsi\\bbOmega	OK	Bboldx.test.ts > Bboldx > UC Greek	{}
+base,bboldx	1	\\bbalpha\\bbbeta\\bbgamma\\bbdelta\\bbepsilon\\bbzeta\\bbeta\\bbtheta\\bbiota\\bbkappa\\bblambda	OK	Bboldx.test.ts > Bboldx > LC Greek 1	{}
+base,bboldx	1	\\bbmu\\bbnu\\bbxi\\bbpi\\bbrho\\bbsigma\\bbtau\\bbupsilon\\bbphi\\bbchi\\bbpsi\\bbomega	OK	Bboldx.test.ts > Bboldx > LC Greek 2	{}
+base,bboldx	1	\\bfbbGamma\\bfbbDelta\\bfbbTheta\\bfbbLambda\\bfbbXi\\bfbbPi\\bfbbSigma\\bfbbUpsilon\\bfbbPhi\\bfbbPsi\\bfbbOmega	OK	Bboldx.test.ts > Bboldx > UC Greek Bf	{}
+base,bboldx	1	\\bfbbalpha\\bfbbbeta\\bfbbgamma\\bfbbdelta\\bfbbepsilon\\bfbbzeta\\bfbbeta\\bfbbtheta\\bfbbiota\\bfbbkappa\\bfbblambda	OK	Bboldx.test.ts > Bboldx > LC Greek Bf 1	{}
+base,bboldx	1	\\bfbbmu\\bfbbnu\\bfbbxi\\bfbbpi\\bfbbrho\\bfbbsigma\\bfbbtau\\bfbbupsilon\\bfbbphi\\bfbbchi\\bfbbpsi\\bfbbomega	OK	Bboldx.test.ts > Bboldx > LC Greek Bf 2	{}
+base,bboldx	1	\\bbLparen\\bbRparen\\bbLbrack\\bbRbrack\\bbLangle\\bbRangle	OK	Bboldx.test.ts > Bboldx > Delimiters	{}
+base,bboldx	1	\\bfbbLparen\\bfbbRparen\\bfbbLbrack\\bfbbRbrack\\bfbbLangle\\bfbbRangle	OK	Bboldx.test.ts > Bboldx > Delimiters Bf	{}
+base,bboldx,textmacros	1	\\text{\\textbb{AaΓγ}}	OK	Bboldx.test.ts > Bboldx Text > textbb	{}
+base,bboldx,textmacros	1	\\text{\\textbfbb{AaΓγ}}	OK	Bboldx.test.ts > Bboldx Text > textbfbb	{}
+base,bboldx,textmacros	1	\\text{\\itextbb\\jtextbb\\itextbfbb\\jtextbfbb}	OK	Bboldx.test.ts > Bboldx Text > dotless	{}
+base,bboldx,textmacros	1	\\text{\\txtbbGamma\\txtbbDelta\\txtbbTheta\\txtbbLambda\\txtbbXi\\txtbbPi\\txtbbSigma\\txtbbUpsilon\\txtbbPhi\\txtbbPsi\\txtbbOmega}	OK	Bboldx.test.ts > Bboldx Text > UC Greek	{}
+base,bboldx,textmacros	1	\\text{\\txtbbalpha\\txtbbbeta\\txtbbgamma\\txtbbdelta\\txtbbepsilon\\txtbbzeta\\txtbbeta\\txtbbtheta\\txtbbiota\\txtbbkappa\\txtbblambda}	OK	Bboldx.test.ts > Bboldx Text > LC Greek 1	{}
+base,bboldx,textmacros	1	\\text{\\txtbbmu\\txtbbnu\\txtbbxi\\txtbbpi\\txtbbrho\\txtbbsigma\\txtbbtau\\txtbbupsilon\\txtbbphi\\txtbbchi\\txtbbpsi\\txtbbomega}	OK	Bboldx.test.ts > Bboldx Text > LC Greek 2	{}
+base,bboldx,textmacros	1	\\text{\\txtbfbbGamma\\txtbfbbDelta\\txtbfbbTheta\\txtbfbbLambda\\txtbfbbXi\\txtbfbbPi\\txtbfbbSigma\\txtbfbbUpsilon\\txtbfbbPhi\\txtbfbbPsi\\txtbfbbOmega}	OK	Bboldx.test.ts > Bboldx Text > UC Greek Bf	{}
+base,bboldx,textmacros	1	\\text{\\txtbfbbalpha\\txtbfbbbeta\\txtbfbbgamma\\txtbfbbdelta\\txtbfbbepsilon\\txtbfbbzeta\\txtbfbbeta\\txtbfbbtheta\\txtbfbbiota\\txtbfbbkappa\\txtbfbblambda}	OK	Bboldx.test.ts > Bboldx Text > LC Greek Bf 1	{}
+base,bboldx,textmacros	1	\\text{\\txtbfbbmu\\txtbfbbnu\\txtbfbbxi\\txtbfbbpi\\txtbfbbrho\\txtbfbbsigma\\txtbfbbtau\\txtbfbbupsilon\\txtbfbbphi\\txtbfbbchi\\txtbfbbpsi\\txtbfbbomega}	OK	Bboldx.test.ts > Bboldx Text > LC Greek Bf 2	{}
+base,bboldx,textmacros	1	\\text{\\txtbbLparen\\txtbbRparen\\txtbbLbrack\\txtbbRbrack\\txtbbLangle\\txtbbRangle}	OK	Bboldx.test.ts > Bboldx Text > Delimiters	{}
+base,bboldx,textmacros	1	\\text{\\txtbfbbLparen\\txtbfbbRparen\\txtbfbbLbrack\\txtbfbbRbrack\\txtbfbbLangle\\txtbfbbRangle}	OK	Bboldx.test.ts > Bboldx Text > Delimiters Bf	{}
+base,bboldx,textmacros	1	\\mathbb{AaΓγ}	OK	Bboldx.test.ts > Bboldx light > mathbb	{"bboldx": {"light": true}}
+base,bboldx,textmacros	1	\\mathbfbb{AaΓγ}	OK	Bboldx.test.ts > Bboldx light > mathbfbb	{"bboldx": {"light": true}}
+base,bboldx,textmacros	1	\\bbGamma\\bbgamma\\bfbbGamma\\bfbbgamma	OK	Bboldx.test.ts > Bboldx light > Some Greek	{"bboldx": {"light": true}}
+base,bboldx,textmacros	1	\\mathbb{AaΓγ}	OK	Bboldx.test.ts > Bboldx bfbb > mathbb	{"bboldx": {"bfbb": true}}
+base,bboldx,textmacros	1	\\mathbfbb{AaΓγ}	OK	Bboldx.test.ts > Bboldx bfbb > mathbfbb	{"bboldx": {"bfbb": true}}
+base,bboldx,textmacros	1	\\bbGamma\\bbgamma\\bfbbGamma\\bfbbgamma	OK	Bboldx.test.ts > Bboldx bfbb > Some Greek	{"bboldx": {"bfbb": true}}
 base,bbox	1	\\bbox[yellow]{a}	OK	Bbox.test.ts > Bbox > Bbox-Background	{}
 base,bbox	1	\\bbox[5px]{a}	OK	Bbox.test.ts > Bbox > Bbox-Padding	{}
 base,bbox	1	\\bbox[border:5px solid red]{a}	OK	Bbox.test.ts > Bbox > Bbox-Frame	{}
@@ -1185,6 +1222,8 @@ base,configmacros	1	\\mbox{first } hi \\mbox{ second } there	OK	ConfigMacros.tes
 base,configmacros	1	\\foo[hi]{there}	OK	ConfigMacros.test.ts > Config Macros Commands > Commands Aux Argument	{"macros": {"foo": ["\\mbox{first } #1 \\mbox{ second } #2", 2, ["[", "]"]]}}
 base,configmacros	1	\\begin{myHeartEnv}a\\end{myHeartEnv}	OK	ConfigMacros.test.ts > Config Macros Environment > Environment Simple	{"environments": {"myHeartEnv": ["\\heartsuit", "\\spadesuit"]}}
 base,configmacros	1	\\begin{myHeartEnv}a\\end{myHeartEnv}	OK	ConfigMacros.test.ts > Config Macros Environment > Environment Simple	{"environments": {"myHeartEnv": ["\\heartsuit", "\\spadesuit"]}}
+base,dsfont	1	\\mathds{Aa}	OK	Dsfont.test.ts > Dsfont > mathds	{}
+base,dsfont	1	\\mathds{Aa}	OK	Dsfont.test.ts > Dsfont sans > mathds	{"dsfont": {"sans": true}}
 base,enclose	1	\\enclose{updiagonalstrike}{x}	OK	Enclose.test.ts > Enclose > Enclose 1	{}
 base,enclose	1	\\enclose{circle}{x}	OK	Enclose.test.ts > Enclose > Enclose 2	{}
 base,enclose	1	\\enclose{horizontalstrike}{x}	OK	Enclose.test.ts > Enclose > Enclose 3	{}
@@ -2431,6 +2470,16 @@ base,unicode	1	\\unicode{4A}	ERR:Argument to \\unicode must be a number	Unicode.
 base,unicode	1	\\U{892G}	ERR:Argument to \\U must a hexadecimal number with 1 to 6 digits	Unicode.test.ts > Unicode Errors > Unicode BadRawUnicode	{}
 base,unicode	1	\\char`\\nix	ERR:Invalid alphanumeric constant for \\char	Unicode.test.ts > Unicode Errors > Unicode InvalidAlphanumeric	{}
 base,unicode	1	\\char {40}	ERR:Missing numeric constant for \\char	Unicode.test.ts > Unicode Errors > Unicode MissingNumber	{}
+base,units	1	\\units{kg}	OK	Units.test.ts > Units > Unit	{}
+base,units	1	\\units{m^2}	OK	Units.test.ts > Units > Unit squared	{}
+base,units	1	\\units[2.5]{kg}	OK	Units.test.ts > Units > Unit with value	{}
+base,units	1	\\unitfrac{m}{s}	OK	Units.test.ts > Units > Unitfrac	{}
+base,units	1	\\unitfrac[9.8]{m}{s^2}	OK	Units.test.ts > Units > Unitfrac with value	{}
+base,units	1	\\nicefrac{1}{2}	OK	Units.test.ts > Units > Nicefrac	{}
+base,units	1	\\nicefrac[\\mathsf]{1}{2}	OK	Units.test.ts > Units > Nicefrac with font	{}
+base,units	1	\\units[5]{kg}	OK	Units.test.ts > Units loose ugly > Unit with value	{"units": {"loose": true, "ugly": true}}
+base,units	1	\\unitfrac[3]{ft}{min}	OK	Units.test.ts > Units loose ugly > Unitfrac with value	{"units": {"loose": true, "ugly": true}}
+base,units	1	\\nicefrac{1}{2}	OK	Units.test.ts > Units loose ugly > nicefrac	{"units": {"loose": true, "ugly": true}}
 base,upgreek	1	\\upalpha	OK	Upgreek.test.ts > Upgreek > upalpha	{}
 base,upgreek	1	\\upbeta	OK	Upgreek.test.ts > Upgreek > upbeta	{}
 base,upgreek	1	\\upgamma	OK	Upgreek.test.ts > Upgreek > upgamma	{}

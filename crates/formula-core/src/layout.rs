@@ -694,6 +694,46 @@ impl<'a> Ctx<'a> {
         out
     }
 
+    /// units' `\nicefrac` ([`Node::NiceFrac`]), as nicefrac.sty's
+    /// `\@UnitsNiceFrac` sets it in this style: the numerator, in
+    /// `\scriptstyle` (`\scriptscriptstyle` in script styles), raised by
+    /// the difference of Computer Modern's `M` heights (cmr10's, cmr7's and
+    /// cmr5's 6.83pt, 4.78pt and 3.42pt: 2.05pt in display and text, 1.37pt
+    /// in script and scriptscript); `\mkern-2mu/\mkern-1mu`; the
+    /// denominator in the numerator's style.
+    fn nice_frac(&self, num: &Node, den: &Node, style: Ms) -> LBox {
+        let (inner, raise) = match style.level {
+            Style::Display | Style::Text => (Style::Script, 0.205),
+            Style::Script | Style::ScriptScript => (Style::ScriptScript, 0.137),
+        };
+        let part = |body: &Node| {
+            Node::Row(
+                vec![Node::StyleSwitch(inner, Span::NONE), body.clone()],
+                Span::NONE,
+            )
+        };
+        let row = Node::Row(
+            vec![
+                Node::Shift {
+                    dx: Length::font(0.0),
+                    dy: Length::font(raise),
+                    body: Box::new(part(num)),
+                    span: Span::NONE,
+                },
+                Node::Space(-2.0 / 18.0, Span::NONE),
+                Node::Symbol {
+                    ch: '/',
+                    class: AtomClass::Ord,
+                    span: Span::NONE,
+                },
+                Node::Space(-1.0 / 18.0, Span::NONE),
+                part(den),
+            ],
+            Span::NONE,
+        );
+        self.node(&row, style)
+    }
+
     /// `\llap`, `\rlap`, `\clap`: `body` with no width, sticking out to
     /// the `side`.
     fn lap(&self, side: LapSide, body: &Node, style: Ms) -> LBox {
@@ -3483,6 +3523,7 @@ fn layout_of<'a>(node: &Node) -> Layout<'a> {
             } => c.bracket(body, *over, (*thickness, *height), style),
             Node::XMathStrut { up, down, .. } => c.xmathstrut(*up, *down, style),
             Node::Cramped { level, body, .. } => c.cramped(*level, body, style),
+            Node::NiceFrac { num, den, .. } => c.nice_frac(num, den, style),
             Node::Frame { .. } => c.frame_node(node, style),
             Node::Cancel {
                 strike,
