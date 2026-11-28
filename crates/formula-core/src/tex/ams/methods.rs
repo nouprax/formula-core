@@ -1007,6 +1007,21 @@ pub(crate) fn intertext(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PR
     if !allowed {
         return Err(TexError::new("InvalidUse", "Invalid use of %1", &[&cs]));
     }
+    // empheq's display is one box (empheq.sty's `\EQ_intertext:`).
+    let in_empheq = parser
+        .stack
+        .global
+        .borrow()
+        .get("empheq")
+        .and_then(|e| e.as_str().map(|e| !e.is_empty()))
+        .unwrap_or(false);
+    if in_empheq {
+        return Err(TexError::new(
+            "EmpheqIntertext",
+            "You cannot use %1 inside the `empheq' environment, as `empheq' creates an unbreakable box",
+            &[&cs],
+        ));
+    }
     let at = parser.call_span();
     if !empty {
         let mut line = crate::tex::source::Source::synthetic("\\\\\\intertext{", at);

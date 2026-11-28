@@ -1102,7 +1102,7 @@ pub(crate) fn mt_arrow(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PRe
         under,
         kerns,
         under_kerns,
-        natural,
+        natural: natural.map(crate::ast::ArrowWidth::Glyph),
         span: Span::NONE,
     })?;
     DONE

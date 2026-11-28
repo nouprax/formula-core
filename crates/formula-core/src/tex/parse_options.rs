@@ -48,6 +48,10 @@ impl Clone for PackageData {
 
 /// [`ParseOptions::snapshot`]'s.
 pub(crate) struct Snapshot {
+    /// The maps looked in and the registry, which begingroup's groups
+    /// change (each group adds maps of its own).
+    registry: Rc<super::map_handler::MapHandler>,
+    handlers: Rc<SubHandlers>,
     definitions: super::map_handler::SavedDefinitions,
     data: HashMap<String, PackageData>,
     options: OptionList,
@@ -319,11 +323,15 @@ impl ParseOptions {
             .expect("package data of the package's own type"))
     }
 
-    /// What the formulas so far defined: the token maps' definitions, the
-    /// packages' data and the options (`\mathtoolsset`'s).
+    /// What the formulas so far defined: the maps looked in (with
+    /// begingroup's groups open here) and their definitions, the packages'
+    /// data and the options (`\mathtoolsset`'s).
     pub(crate) fn snapshot(&self) -> Snapshot {
+        let handlers = self.handlers();
         Snapshot {
-            definitions: self.handlers().save(),
+            registry: Rc::clone(&self.configuration().registry),
+            definitions: handlers.save(),
+            handlers,
             data: self
                 .package_data
                 .borrow()
@@ -337,6 +345,11 @@ impl ParseOptions {
 
     /// Puts back what [`ParseOptions::snapshot`] took.
     pub(crate) fn restore(&self, snapshot: &Snapshot) {
+        {
+            let mut configuration = self.configuration_mut();
+            configuration.registry = Rc::clone(&snapshot.registry);
+            configuration.handlers = Rc::clone(&snapshot.handlers);
+        }
         snapshot.definitions.restore();
         *self.package_data.borrow_mut() = snapshot
             .data

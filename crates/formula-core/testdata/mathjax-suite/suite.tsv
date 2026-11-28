@@ -174,6 +174,19 @@ base,ams	1	\\looparrowleft\\looparrowright\\leftrightharpoons\\rightleftharpoons
 base,ams	1	\\circlearrowright\\Lsh\\Rsh\\upuparrows\\downdownarrows\\upharpoonleft\\upharpoonright\\downharpoonleft\\restriction	OK	Ams.test.ts > Ams symbols > math0mo 17	{}
 base,ams	1	\\multimap\\downharpoonright\\leftrightsquigarrow\\rightsquigarrow\\leadsto\\dashrightarrow\\dashleftarrow\\nleftarrow	OK	Ams.test.ts > Ams symbols > math0mo 18	{}
 base,ams	1	\\nrightarrow\\nLeftarrow\\nRightarrow\\nleftrightarrow\\nLeftrightarrow	OK	Ams.test.ts > Ams symbols > math0mo 19	{}
+base,amscd	1	\\begin{CD}A @>a>> B\\\\@VVbV @VVcV\\\\C @>d>> D\\end{CD}	OK	Amscd.test.ts > AmsCD > AmsCD-1	{}
+base,amscd	1	\\begin{CD}A @<<< B @>>> C\\\\@. @| @AAA\\\\@. D @= E\\end{CD}	OK	Amscd.test.ts > AmsCD > AmsCD-2	{}
+base,amscd	1	\\begin{CD}A @>a>b> B\\\\@VlVrV @AlArA\\\\C @<a<b< D\\end{CD}	OK	Amscd.test.ts > AmsCD > AmsCD-3	{}
+base,amscd	1	\\begin{CD}A @>>> B@>\\text{very long label}>>C\\\\@VVV @VVV @VVV\\\\D @>>> E@>>> F\\end{CD}	OK	Amscd.test.ts > AmsCD > AmsCD-4	{}
+base,amscd	1	\\begin{CD}A @>>> B @>{\\text{very long label}}>> C \\\\@VVV @VVV @VVV \\\\D @>>> E @>{\\phantom{\\text{very long label}}}>> F\\end{CD}	OK	Amscd.test.ts > AmsCD > AmsCD-5	{}
+base,amscd	1	\\begin{CD}A @>>> B @>{\\text{very long label}}>> C \\\\@VVV @VVV @VVV \\\\D @>>> E @>{\\rlap{\\scriptstyle{\\ \\ \\ \\text{shorter}}}\\phantom{\\text{very long label}}}>> F\\end{CD}	OK	Amscd.test.ts > AmsCD > AmsCD-6	{}
+base,amscd	1	\\minCDarrowwidth{5cm}\\begin{CD}A @>a>> B\\\\@VVbV @VVcV\\\\C @>d>> D\\end{CD}	OK	Amscd.test.ts > AmsCD > AmsCD-width	{}
+base,amscd	1	\\minCDarrowheight{4cm}\\begin{CD}A @>a>> B\\\\@VVbV @VVcV\\\\C @>d>> D\\end{CD}	OK	Amscd.test.ts > AmsCD > AmsCD-height	{}
+base,amscd	1	\\minCDarrowheight{4cm}\\minCDarrowwidth{5cm}\\begin{CD}A @>a>> B\\\\@VVbV @VVcV\\\\C @>d>> D\\end{CD}	OK	Amscd.test.ts > AmsCD > AmsCD-both	{}
+base,amscd	1	\\begin{CD}A @ > x > > B \\end{CD}	OK	Amscd.test.ts > AmsCD > Spaces	{}
+base,amscd	1	\\begin{CD}A @Ra>> BaD\\end{CD}	OK	Amscd.test.ts > AmsCD > Suspicious Return	{}
+base,amscd	1	\\begin{CD}A' @>>> B\\end{CD}	OK	Amscd.test.ts > AmsCD > Entry with prime (#3373)	{}
+base,amscd	1	\\begin{CD}A @>a>> B\\\\@VVbV @VVcV\\\\C @>d>> D\\end{CD}	OK	Amscd.test.ts > AmsCD Options > Hide Horizontal Labels	{"amscd": {"hideHorizontalLabels": true}}
 base,autoload	1	\\bbox[red]{x}	OK	Autoload.test.ts > Autoload > Autoload package	{}
 base,autoload	1	\\begin{CD} a @>>> b\\end{CD}	OK	Autoload.test.ts > Autoload > Autoload environment	{}
 base	1	x	OK	Base.test.ts > Identifiers > Identifier	{}
@@ -1177,6 +1190,14 @@ base,cancel	1	\\cancel[color=red]{x}	OK	Cancel.test.ts > Cancel > Cancel Attr	{}
 base,cancel	1	\\cancel[mathcolor=green,mathbackground=yellow]{x}	OK	Cancel.test.ts > Cancel > Cancel Attrs	{}
 base,cancel	1	\\cancel[nothing=green]{x}	OK	Cancel.test.ts > Cancel > Cancel Attr Not Allowed	{}
 base,cancel	1	\\cancelto[data-padding=5,data-arrowhead=15]{x}{y}	OK	Cancel.test.ts > Cancel > CancelTo Attrs	{}
+base,ams,cases	1	\\begin{numcases}{f(x)=} 1 & if $x > 0$ \\\\ 0 & otherwise \\end{numcases}	OK	Cases.test.ts > Cases > Numcases	{"tags": "cases"}
+base,ams,cases	1	\\begin{subnumcases}{f(x)=} 1 & if $x > 0$ \\\\ 0 & otherwise \\end{subnumcases}	OK	Cases.test.ts > Cases > subnumcases	{"tags": "cases"}
+base,ams,cases	1	\\begin{numcases}{A=} 1 & if {x\\\\y}\\$ \\end{numcases}	OK	Cases.test.ts > Cases > Numcases with macro	{"tags": "cases"}
+base,ams,cases	1	\\begin{numcases}{A=} x & } \\end{numcases}	ERR:Extra close brace or missing open brace	Cases.test.ts > Cases > numcases extra brace	{"tags": "cases"}
+base,ams,cases	1	\\begin{numcases}{A=} x & y & z \\end{numcases}	ERR:Extra alignment tab in text for numcase environment	Cases.test.ts > Cases > numcases extra column	{"tags": "cases"}
+base,ams,cases	1	\\begin{array}{cc} x & y \\end{array}	OK	Cases.test.ts > Cases > entry not in numcases	{"tags": "cases"}
+base,ams,cases	1	\\begin{numcases}{A=} x\\tag{A} & y \\end{numcases}	OK	Cases.test.ts > Cases > numcases with explicit tag	{"tags": "cases"}
+base,ams,cases	1	\\begin{numcases}{A=} x & y\\	ERR:Missing \\end{numcases}	Cases.test.ts > Cases > numcases not complete	{"tags": "cases"}
 base,centernot	1	\\centernot{\\longrightarrow}	OK	Centernot.test.ts > Centernot > Centernot	{}
 base,centernot	1	\\centerOver{\\bigcirc}{1}	OK	Centernot.test.ts > Centernot > Centerover	{}
 base,color	1	\\color{red} x+y	OK	Color.test.ts > Color named > Color extent	{}
@@ -1253,6 +1274,51 @@ base,configmacros	1	\\begin{myHeartEnv}a\\end{myHeartEnv}	OK	ConfigMacros.test.t
 base,configmacros	1	\\begin{myHeartEnv}a\\end{myHeartEnv}	OK	ConfigMacros.test.ts > Config Macros Environment > Environment Simple	{"environments": {"myHeartEnv": ["\\heartsuit", "\\spadesuit"]}}
 base,dsfont	1	\\mathds{Aa}	OK	Dsfont.test.ts > Dsfont > mathds	{}
 base,dsfont	1	\\mathds{Aa}	OK	Dsfont.test.ts > Dsfont sans > mathds	{"dsfont": {"sans": true}}
+base,ams,empheq,cases	1	\\begin{empheq}[left=L\\Rightarrow]{align} a&=b\\\\ c&=d \\end{empheq}	OK	Empheq.test.ts > Empheq > Empheq Left	{"tags": "ams"}
+base,ams,empheq,cases	1	\\begin{empheq}[right=\\Leftarrow R]{align} a&=b\\\\ c&=d \\end{empheq}	OK	Empheq.test.ts > Empheq > Empheq Right	{"tags": "ams"}
+base,ams,empheq,cases	1	\\begin{numcases}{A=\\label{test}} a&=b \\end{numcases}	OK	Empheq.test.ts > Empheq > Numcases with label	{"tags": "ams"}
+base,ams,empheq,cases	1	\\begin{empheq}[right=x]{align}  \\end{empheq}	OK	Empheq.test.ts > Empheq > Numcases empty right	{"tags": "ams"}
+base,ams,empheq,cases	1	\\begin{empheq}[left=x]{multline}  \\end{empheq}	OK	Empheq.test.ts > Empheq > Numcases empty left	{"tags": "ams"}
+base,ams,empheq,cases	1	\\begin{empheq}[right=x]{align} a \\\\ b&=c \\end{empheq}	OK	Empheq.test.ts > Empheq > Numcases 	{"tags": "ams"}
+base,ams,empheq,cases	1	\\begin{empheq}{alignat=2} a & b & c & d \\end{empheq}	OK	Empheq.test.ts > Empheq > Numcases alignedat	{"tags": "ams"}
+base,ams,empheq,cases	1	\\begin{empheq}{split} \\end{empheq}	ERR:Invalid environment "split" for empheq	Empheq.test.ts > Empheq > Numcases invalid env	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqlbrace	OK	Empheq.test.ts > Empheq Characters > empheqlbrace	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqlbrace	OK	Empheq.test.ts > Empheq Characters > empheqlbrace	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqrbrace	OK	Empheq.test.ts > Empheq Characters > empheqrbrace	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqlbrack	OK	Empheq.test.ts > Empheq Characters > empheqlbrack	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqrbrack	OK	Empheq.test.ts > Empheq Characters > empheqrbrack	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqlangle	OK	Empheq.test.ts > Empheq Characters > empheqlangle	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqrangle	OK	Empheq.test.ts > Empheq Characters > empheqrangle	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqlparen	OK	Empheq.test.ts > Empheq Characters > empheqlparen	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqrparen	OK	Empheq.test.ts > Empheq Characters > empheqrparen	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqlvert	OK	Empheq.test.ts > Empheq Characters > empheqlvert	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqrvert	OK	Empheq.test.ts > Empheq Characters > empheqrvert	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqlVert	OK	Empheq.test.ts > Empheq Characters >  empheqlVert	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqrVert	OK	Empheq.test.ts > Empheq Characters > empheqrVert	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqlfloor	OK	Empheq.test.ts > Empheq Characters > empheqlfloor	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqrfloor	OK	Empheq.test.ts > Empheq Characters > empheqrfloor	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqlceil	OK	Empheq.test.ts > Empheq Characters > empheqlceil	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqrceil	OK	Empheq.test.ts > Empheq Characters > empheqrceil	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqbiglbrace	OK	Empheq.test.ts > Empheq Characters > empheqbiglbrace	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqbigrbrace	OK	Empheq.test.ts > Empheq Characters > empheqbigrbrace	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqbiglbrack	OK	Empheq.test.ts > Empheq Characters > empheqbiglbrack	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqbigrbrack	OK	Empheq.test.ts > Empheq Characters > empheqbigrbrack	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqbiglangle	OK	Empheq.test.ts > Empheq Characters > empheqbiglangle	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqbigrangle	OK	Empheq.test.ts > Empheq Characters > empheqbigrangle	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqbiglparen	OK	Empheq.test.ts > Empheq Characters > empheqbiglparen	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqbigrparen	OK	Empheq.test.ts > Empheq Characters > empheqbigrparen	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqbiglvert	OK	Empheq.test.ts > Empheq Characters > empheqbiglvert	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqbigrvert	OK	Empheq.test.ts > Empheq Characters > empheqbigrvert	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqbiglVert	OK	Empheq.test.ts > Empheq Characters > empheqbiglVert	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqbigrVert	OK	Empheq.test.ts > Empheq Characters > empheqbigrVert	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqbiglfloor	OK	Empheq.test.ts > Empheq Characters > empheqbiglfloor	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqbigrfloor	OK	Empheq.test.ts > Empheq Characters > empheqbigrfloor	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqbiglceil	OK	Empheq.test.ts > Empheq Characters > empheqbiglceil	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqbigrceil	OK	Empheq.test.ts > Empheq Characters > empheqbigrceil	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheql(	OK	Empheq.test.ts > Empheq Characters > empheql	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqr)	OK	Empheq.test.ts > Empheq Characters > empheqr	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqbigl(	OK	Empheq.test.ts > Empheq Characters > empheqbigl	{"tags": "ams"}
+base,ams,empheq,cases	1	\\empheqbigr)	OK	Empheq.test.ts > Empheq Characters > empheqbigr	{"tags": "ams"}
 base,enclose	1	\\enclose{updiagonalstrike}{x}	OK	Enclose.test.ts > Enclose > Enclose 1	{}
 base,enclose	1	\\enclose{circle}{x}	OK	Enclose.test.ts > Enclose > Enclose 2	{}
 base,enclose	1	\\enclose{horizontalstrike}{x}	OK	Enclose.test.ts > Enclose > Enclose 3	{}

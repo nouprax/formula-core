@@ -27,21 +27,25 @@ pub(crate) mod unit_util;
 
 pub(crate) mod action;
 pub(crate) mod ams;
+pub(crate) mod amscd;
 pub(crate) mod autoload;
 pub(crate) mod base;
 pub(crate) mod bbm;
 pub(crate) mod bboldx;
 pub(crate) mod bbox;
+pub(crate) mod begingroup;
 pub(crate) mod boldsymbol;
 pub(crate) mod braket;
 pub(crate) mod bussproofs;
 pub(crate) mod cancel;
+pub(crate) mod cases;
 pub(crate) mod centernot;
 pub(crate) mod color;
 pub(crate) mod colortbl;
 pub(crate) mod colorv2;
 pub(crate) mod configmacros;
 pub(crate) mod dsfont;
+pub(crate) mod empheq;
 pub(crate) mod enclose;
 pub(crate) mod extpfeil;
 pub(crate) mod fontsizev3;
@@ -167,6 +171,41 @@ impl TeX {
     /// `compile`: parses a formula, displayed or not.
     pub(crate) fn compile(&self, latex: &str, display: bool) -> Result<Node, TexError> {
         self.parse_options.clear();
+        // `preFilters` (begingroup's), on the formula's text.
+        let pre: Vec<_> = self
+            .parse_options
+            .configuration()
+            .preprocessors
+            .iter()
+            .copied()
+            .collect();
+        let mut text = latex.to_string();
+        for filter in pre {
+            filter(&mut text, &self.parse_options);
+        }
+        let latex = text.as_str();
+        let mut result = self.parse(latex, display);
+        // `postFilters`, after an error too (MathJax runs them on the
+        // `merror` it makes).
+        let post: Vec<_> = self
+            .parse_options
+            .configuration()
+            .postprocessors
+            .iter()
+            .copied()
+            .collect();
+        let mut error = Node::Row(Vec::new(), Span::NONE);
+        for filter in post {
+            match &mut result {
+                Ok(node) => filter(node, &self.parse_options),
+                Err(_) => filter(&mut error, &self.parse_options),
+            }
+        }
+        result
+    }
+
+    /// Parses a formula (`compile` without its filters).
+    fn parse(&self, latex: &str, display: bool) -> Result<Node, TexError> {
         let mut env = EnvList::new();
         env.insert("display".into(), EnvProp::Bool(display));
         env.insert("isInner".into(), EnvProp::Bool(false));
@@ -427,11 +466,12 @@ mod tests {
             "{first:?}"
         );
         assert!(tex.compile(r"\bcancel{y}", true).is_ok());
-        assert_eq!(
-            tex.compile(r"\begin{CD}a\end{CD}", true)
-                .map_err(|e| e.message),
-            Err(r#"Extension "amscd" failed to load"#.to_string())
+        assert!(tex.compile(r"\begin{CD}a @>>> b\end{CD}", true).is_ok());
+        assert!(
+            tex.compile(r"\begin{prooftree}\AxiomC{a}\end{prooftree}", true)
+                .is_ok()
         );
+        assert!(tex.compile(r"\href{a}{b}", true).is_ok());
     }
 
     #[test]
@@ -641,6 +681,57 @@ mod span_checks {
         let len = src.len() as u32;
         check(&mut node, Span::new(0, len), len).unwrap_or_else(|e| panic!("{src}: {e}"));
         node
+    }
+
+    /// amscd's arrows, empheq's sides and delimiters and numcases' left-hand
+    /// side have the spans of what was typed.
+    #[test]
+    fn amscd_empheq_and_cases_nodes_have_spans() {
+        // A horizontal arrow: from its `@` to its last `>`; its label, its
+        // own.
+        let src = r"\begin{CD}A @>a>> B\end{CD}";
+        let mut node = parse_with(src, &["ams", "newcommand", "amscd"]);
+        let arrow = |n: &Node| matches!(n, Node::XArrow { .. });
+        assert_eq!(spans(&mut node, &arrow), [(12, 17)]);
+        let a = |n: &Node| matches!(n, Node::Symbol { ch: '𝑎', .. });
+        assert_eq!(spans(&mut node, &a), [(14, 15)]);
+        // A vertical arrow and its labels; `@=` and `@|`.
+        let src = r"\begin{CD}A @= B\\@VlVrV @|\end{CD}";
+        let mut node = parse_with(src, &["ams", "newcommand", "amscd"]);
+        let tall = |n: &Node| matches!(n, Node::SizedDelimiter { .. });
+        assert_eq!(spans(&mut node, &tall), [(18, 24), (25, 27)]);
+        let rule = |n: &Node| matches!(n, Node::Rule { .. });
+        assert_eq!(spans(&mut node, &rule), [(12, 14), (12, 14)]);
+        let label = |n: &Node| {
+            matches!(
+                n,
+                Node::Symbol {
+                    ch: '𝑙' | '𝑟', ..
+                }
+            )
+        };
+        assert_eq!(spans(&mut node, &label), [(20, 21), (22, 23)]);
+        // empheq's sides and their delimiters.
+        let src = r"\begin{empheq}[left=L\empheqlbrace]{align}a\end{empheq}";
+        let mut node = parse_with(src, &["ams", "newcommand", "empheq"]);
+        let delim = |n: &Node| matches!(n, Node::DisplayDelimiter { .. });
+        assert_eq!(spans(&mut node, &delim), [(21, 34)]);
+        let l = |n: &Node| matches!(n, Node::Symbol { ch: '𝐿', .. });
+        assert_eq!(spans(&mut node, &l), [(20, 21)]);
+        let Node::Equations(eq, _) = &mut node else {
+            panic!("{node:?}")
+        };
+        let Node::Array(array, _) = &mut eq.body[0] else {
+            panic!("{eq:?}")
+        };
+        let sides = array.sides.as_mut().expect("sides");
+        assert_eq!(sides[0].span(), Span::new(20, 34));
+        // numcases: its left-hand side, the brace with it.
+        let src = r"\begin{numcases}{f=} 1 & a \end{numcases}";
+        let mut node = parse_with(src, &["ams", "newcommand", "cases"]);
+        assert_eq!(spans(&mut node, &delim), [(17, 19)]);
+        let text = |n: &Node| matches!(n, Node::Text { .. });
+        assert_eq!(spans(&mut node, &text), [(23, 27)]);
     }
 
     /// The TeX `\ce` and `\pu` make has the span of the call: so does

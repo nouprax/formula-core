@@ -4443,6 +4443,423 @@ fn dots_looks_past_comments() {
     );
 }
 
+/// The glyphs of a display list, in order.
+fn glyph_text(list: &DisplayList) -> String {
+    list.items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) => Some(g.codepoint),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn amscd_commutative_diagram() {
+    // amscd (amscd.sty, MathJax's `amscd`), loaded when asked for: `CD`'s
+    // arrows as amscd.sty draws them.
+    let amscd = RenderOptions {
+        style: Style::Display,
+        packages: vec!["amscd".to_string()],
+        ..Default::default()
+    };
+    let dl = check_with(
+        "amscd",
+        r"\begin{CD}A @>a>b> B @<<< C\\@VlVrV @| @AAA\\D @= E @>\text{long label}>> F\end{CD}",
+        &amscd,
+    );
+    // `@VlVrV` and `@AAA`, `\Big` arrows (assembled from pieces).
+    let text = glyph_text(&dl);
+    assert!(text.contains('↓') && text.contains('↑'), "{text}");
+    // `@=`: two rules \minCDarrowwidth (2.5pc) long.
+    let rules = dl
+        .items
+        .iter()
+        .filter(|i| matches!(i, Item::Rule(r) if (r.width - 3.0).abs() < 1e-3))
+        .count();
+    assert_eq!(rules, 2);
+    let font = bundled_font();
+    let width = |src: &str| render_latex(src, font, &amscd).unwrap().width;
+    // An arrow is at least \minCDarrowwidth long, and as long as its
+    // labels need.
+    let plain = width(r"\begin{CD}A @>>> B\end{CD}");
+    assert!(plain > 3.0, "{plain}");
+    let wide = width(r"\minCDarrowwidth{5em}\begin{CD}A @>>> B\end{CD}");
+    assert!((wide - plain - 2.0).abs() < 0.05, "{plain} {wide}");
+    let label = width(r"\begin{CD}A @>\text{a much longer label}>> B\end{CD}");
+    assert!(label > plain + 1.0, "{plain} {label}");
+    // Not loaded by default, but `CD` loads it (MathJax's autoload), as
+    // `\require{amscd}` does; `@` outside a diagram is misplaced.
+    let plain_options = RenderOptions::default();
+    assert!(render_latex(r"A @>>> B", font, &plain_options).is_ok());
+    assert!(render_latex(r"\begin{CD}A @>>> B\end{CD}", font, &plain_options).is_ok());
+    assert!(render_latex(r"\require{amscd}A @>>> B", font, &plain_options).is_err());
+    assert!(render_latex(r"A @>>> B", font, &amscd).is_err());
+}
+
+#[test]
+fn cases_numcases() {
+    // cases.sty's `numcases` and `subnumcases`: each row numbered, after
+    // a left-hand side and a brace as tall as the rows.
+    let cases = RenderOptions {
+        style: Style::Display,
+        tags: TagMode::Ams,
+        max_width: Some(30.0),
+        packages: vec!["cases".to_string()],
+        ..Default::default()
+    };
+    let dl = check_with(
+        "numcases",
+        r"\begin{numcases}{|x| =} x & for $x \geq 0$ \\ -x & for $x < 0$ \end{numcases}",
+        &cases,
+    );
+    let tags: Vec<_> = dl.tags.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(tags, ["(1)", "(2)"]);
+    let font = bundled_font();
+    let sub = render_latex(
+        r"\begin{subnumcases}{f(x)=} 1 & if $x > 0$ \\ 0 \tag{Z} & else \\ 2 & otherwise \end{subnumcases}",
+        font,
+        &RenderOptions {
+            equation_counter: 4,
+            ..cases.clone()
+        },
+    )
+    .unwrap();
+    let tags: Vec<_> = sub.tags.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(tags, ["(5a)", "(Z)", "(5b)"]);
+    // The second column is text, with no `&` in it.
+    let err = render_latex(r"\begin{numcases}{A} x & y & z\end{numcases}", font, &cases);
+    assert!(err.is_err());
+}
+
+#[test]
+fn empheq_material_beside_a_display() {
+    // empheq.sty's `empheq`: material on either side of a display, its
+    // delimiters as tall as the display; the equation numbers stay at the
+    // margin.
+    let empheq = RenderOptions {
+        style: Style::Display,
+        tags: TagMode::Ams,
+        max_width: Some(30.0),
+        packages: vec!["empheq".to_string()],
+        ..Default::default()
+    };
+    let dl = check_with(
+        "empheq",
+        r"\begin{empheq}[left={L \Rightarrow \empheqlbrace}, right=\empheqrbrace]{align}
+        E &= mc^2 \\ Y &= \sum_{n=1}^\infty \frac{1}{n^2}
+        \end{empheq}",
+        &empheq,
+    );
+    let tags: Vec<_> = dl.tags.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(tags, ["(1)", "(2)"]);
+    // The braces are as tall as the display: taller than one alone.
+    let font = bundled_font();
+    let alone = render_latex(r"\empheqlbrace", font, &empheq).unwrap();
+    assert!(dl.ascent + dl.descent > 2.0 * (alone.ascent + alone.descent));
+    // Each environment empheq takes, with its sides.
+    for src in [
+        r"\begin{empheq}[left=x\empheql(,right=\empheqr)y]{equation} a=b \end{empheq}",
+        r"\begin{empheq}[left=x\empheql(,right=\empheqr)y]{align*} a&=b\\c&=d \end{empheq}",
+        r"\begin{empheq}[left=x\empheql(,right=\empheqr)y]{gather} a=b\\c=d \end{empheq}",
+        r"\begin{empheq}[left=x\empheql(,right=\empheqr)y]{flalign} a&=b\\c&=d \end{empheq}",
+        r"\begin{empheq}[left=x\empheql(,right=\empheqr)y]{alignat=2} a&=b&c&=d \end{empheq}",
+        r"\begin{empheq}[left=x\empheql(,right=\empheqr)y]{multline} a+b\\c+d \end{empheq}",
+    ] {
+        render_latex(src, font, &empheq).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    }
+    assert!(
+        render_latex(r"\begin{empheq}{split} a \end{empheq}", font, &empheq).is_err(),
+        "split is not one of empheq's environments"
+    );
+}
+
+#[test]
+fn begingroup_groups_definitions() {
+    // MathJax's begingroup: definitions in `\begingroup ... \endgroup` last
+    // to its end, from formula to formula, unless `\global`.
+    let options = RenderOptions {
+        style: Style::Display,
+        packages: vec!["begingroup".to_string()],
+        ..Default::default()
+    };
+    let formulas = [
+        (r"\def\x{A}\x\begingroup\def\x{B}\x", Style::Display),
+        (r"\x\global\def\y{C}\endgroup\x\y", Style::Display),
+        (r"\endgroup", Style::Display),
+    ];
+    let results = render_document(&formulas, bundled_font(), &options);
+    let text = |i: usize| glyph_text(results[i].as_ref().unwrap());
+    assert_eq!(text(0), "𝐴𝐵");
+    assert_eq!(text(1), "𝐵𝐴𝐶");
+    assert!(results[2].is_err());
+}
+
+#[test]
+fn begingroup_definitions_hold_for_references_in_the_group() {
+    // A reference's text is parsed with the definitions in force where the
+    // `\ref` is, a group's included (MathJax: `B` then `A`).
+    let options = RenderOptions {
+        style: Style::Display,
+        packages: vec!["begingroup".to_string()],
+        labels: [("e".to_string(), r"$\x$".to_string())].into(),
+        ..Default::default()
+    };
+    let list = render_latex(
+        r"\def\x{A}\begingroup\def\x{B}\ref{e}\endgroup\ref{e}",
+        bundled_font(),
+        &options,
+    )
+    .unwrap();
+    assert_eq!(glyph_text(&list), "𝐵𝐴");
+}
+
+#[test]
+fn subnumcases_take_one_number_in_a_document() {
+    // A subnumcases block is one equation, its rows lettered: the next
+    // equation of the document takes the next number.
+    let options = RenderOptions {
+        packages: vec!["cases".to_string()],
+        ..numbered(30.0)
+    };
+    let formulas = [
+        (
+            r"\begin{subnumcases}{f(x)=} 1 & if $x>0$ \\ 0 & otherwise \end{subnumcases}",
+            Style::Display,
+        ),
+        (
+            r"\begin{equation} y \label{y} \end{equation}",
+            Style::Display,
+        ),
+        (r"\ref{y}", Style::Text),
+    ];
+    let lists: Vec<DisplayList> = render_document(&formulas, bundled_font(), &options)
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
+    let texts = |dl: &DisplayList| dl.tags.iter().map(|t| t.text.clone()).collect::<Vec<_>>();
+    assert_eq!(texts(&lists[0]), ["(1a)", "(1b)"]);
+    assert_eq!(texts(&lists[1]), ["(2)"]);
+    assert_eq!(lists[1].tags[0].reference, "2");
+}
+
+#[test]
+fn empheq_sides_keep_clear_of_multline_rows() {
+    // Every line of an empheq multline is set between its sides: a wide
+    // middle line is scaled to fit between them, not over them.
+    let options = RenderOptions {
+        style: Style::Display,
+        max_width: Some(12.0),
+        overflow: Overflow::Scale,
+        packages: vec!["empheq".to_string()],
+        ..Default::default()
+    };
+    let dl = render_latex(
+        r"\begin{empheq}[left=L\Rightarrow,right=\Leftarrow R]{multline*} a \\ b+b+b+b+b+b+b+b+b+b+b+b+b+b \\ c \end{empheq}",
+        bundled_font(),
+        &options,
+    )
+    .unwrap();
+    let x = |c: char| -> Vec<f32> {
+        dl.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) if g.codepoint == c => Some(g.x),
+                _ => None,
+            })
+            .collect()
+    };
+    let left_side = x('⇒')[0];
+    let right_side = x('⇐')[0];
+    let b = x('𝑏');
+    let (first, last) = (b[0], *b.last().unwrap());
+    assert!(first > left_side, "{first} {left_side}");
+    assert!(last < right_side, "{last} {right_side}");
+}
+
+#[test]
+fn empheq_align_tags_clear_the_sides() {
+    // empheq sets the tags beside the whole display, its sides included
+    // (`\EQ_place_tag:N` in an `equation*` around the box): a short row's
+    // tag does not go over the right side, but on a line of its own when
+    // the display and the tag do not fit side by side.
+    let z = 10.0;
+    let options = RenderOptions {
+        style: Style::Display,
+        max_width: Some(z),
+        packages: vec!["empheq".to_string()],
+        ..numbered(z)
+    };
+    let dl = render_latex(
+        r"\begin{empheq}[right={\rule[-2em]{2em}{4em}}]{align}&\rule{8em}{1em}\notag\\&x\tag{A}\end{empheq}",
+        bundled_font(),
+        &options,
+    )
+    .unwrap();
+    let side = dl
+        .items
+        .iter()
+        .find_map(|i| match i {
+            Item::Rule(r) if (r.width - 2.0).abs() < 1e-3 => Some(r.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let a = dl
+        .items
+        .iter()
+        .find_map(|i| match i {
+            Item::Glyph(g) if g.codepoint == 'A' => Some(g.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let (top, bottom) = (
+        side.y.min(side.y + side.height),
+        side.y.max(side.y + side.height),
+    );
+    let beside = a.x + 0.5 > side.x && a.x < side.x + side.width;
+    assert!(
+        !(beside && a.y > top && a.y < bottom),
+        "tag at ({}, {}), side {side:?}",
+        a.x,
+        a.y
+    );
+    // With room, the tag stays on its row, after the side.
+    let dl = render_latex(
+        r"\begin{empheq}[right={\rule[-2em]{2em}{4em}}]{align}&\rule{8em}{1em}\notag\\&x\tag{A}\end{empheq}",
+        bundled_font(),
+        &RenderOptions {
+            max_width: Some(16.0),
+            ..options.clone()
+        },
+    )
+    .unwrap();
+    let find = |c: char| {
+        dl.items
+            .iter()
+            .find_map(|i| match i {
+                Item::Glyph(g) if g.codepoint == c => Some(g.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let side_end = dl
+        .items
+        .iter()
+        .find_map(|i| match i {
+            Item::Rule(r) if (r.width - 2.0).abs() < 1e-3 => Some(r.x + r.width),
+            _ => None,
+        })
+        .unwrap();
+    let (a, x) = (find('A'), find('𝑥'));
+    assert!(a.x > side_end, "{} {side_end}", a.x);
+    assert!((a.y - x.y).abs() < 1e-3, "{} {}", a.y, x.y);
+}
+
+#[test]
+fn empheq_multline_sides_wider_than_the_width_are_scaled() {
+    // Sides wider than the display width shrink with the lines, by one
+    // factor: only the gaps stay as they are.
+    let z = 8.0;
+    let options = RenderOptions {
+        style: Style::Display,
+        max_width: Some(z),
+        overflow: Overflow::Scale,
+        packages: vec!["empheq".to_string()],
+        ..Default::default()
+    };
+    let dl = render_latex(
+        r"\begin{empheq}[left=LLLLLLLLLLLLLLLLLLLL]{multline*} a \\ b \end{empheq}",
+        bundled_font(),
+        &options,
+    )
+    .unwrap();
+    let glyphs: Vec<_> = dl
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) => Some(g),
+            _ => None,
+        })
+        .collect();
+    assert!(glyphs.iter().all(|g| g.scale < 1.0), "{glyphs:?}");
+    let ls: Vec<f32> = glyphs
+        .iter()
+        .filter(|g| g.codepoint == '𝐿')
+        .map(|g| g.x)
+        .collect();
+    let a = glyphs.iter().find(|g| g.codepoint == '𝑎').unwrap();
+    let b = glyphs.iter().find(|g| g.codepoint == '𝑏').unwrap();
+    assert!(ls[0] >= 0.0, "{ls:?}");
+    assert!(a.x > *ls.last().unwrap(), "{} {ls:?}", a.x);
+    assert!(b.x > a.x && b.x < z, "{} {}", a.x, b.x);
+    assert!(dl.width <= z + 1e-3, "{}", dl.width);
+}
+
+#[test]
+fn numcases_text_keeps_escaped_characters() {
+    // `\&` and `\}` in numcases' text column are characters, as in
+    // cases.sty (MathJax stops on the escaped character: an extra tab or
+    // an extra brace).
+    let options = RenderOptions {
+        style: Style::Display,
+        packages: vec!["cases".to_string()],
+        ..Default::default()
+    };
+    let glyphs = |src: &str| -> String {
+        render_latex(src, bundled_font(), &options)
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some(g.codepoint),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(glyphs(r"\begin{numcases}{f=} 1 & A \& B \end{numcases}").contains('&'));
+    assert!(glyphs(r"\begin{numcases}{f=} 1 & A \} B \end{numcases}").contains('}'));
+    // In a group too: the escaped brace does not close the group, and the
+    // text ends at the row's end, not inside the group.
+    assert!(glyphs(r"\begin{numcases}{f=} 1 & {A \} B} \end{numcases}").contains('}'));
+    assert!(glyphs(r"\begin{numcases}{f=} 1 & {A \{ B} \end{numcases}").contains('{'));
+    let both = glyphs(r"\begin{numcases}{f=} 1 & {A \{ B} \\ 2 & {C \} D} \end{numcases}");
+    assert!(both.contains('{') && both.contains('}') && both.contains('D'));
+}
+
+#[test]
+fn empheq_sides_shrink_with_a_scaled_multline() {
+    // Scaled to fit, an empheq multline's sides shrink with its lines:
+    // a brace beside them is as tall as the scaled lines, not as the
+    // lines were before.
+    let options = |packages: &[&str]| RenderOptions {
+        style: Style::Display,
+        max_width: Some(12.0),
+        overflow: Overflow::Scale,
+        packages: packages.iter().map(|p| p.to_string()).collect(),
+        ..Default::default()
+    };
+    let lines = r"a \\ b+b+b+b+b+b+b+b+b+b+b+b+b+b+b+b+b+b+b+b \\ c";
+    let plain = render_latex(
+        &format!(r"\begin{{multline*}} {lines} \end{{multline*}}"),
+        bundled_font(),
+        &options(&[]),
+    )
+    .unwrap();
+    let braced = render_latex(
+        &format!(r"\begin{{empheq}}[left=\empheqlbrace]{{multline*}} {lines} \end{{empheq}}"),
+        bundled_font(),
+        &options(&["empheq"]),
+    )
+    .unwrap();
+    let height = |dl: &DisplayList| dl.ascent + dl.descent;
+    assert!(
+        height(&braced) < height(&plain) * 1.2,
+        "{} {}",
+        height(&braced),
+        height(&plain)
+    );
+}
+
 #[test]
 fn html_package_typesets_the_body() {
     // MathJax's html package, which autoload loads: formula-core makes no
