@@ -3179,19 +3179,55 @@ impl<'a> Ctx<'a> {
             }
         }
         let (grid_top, grid_bottom) = (y(top_edge), y(bottom_edge));
+        // The rows an `\hdotsfor` spans rule `j` in: `\multispan` leaves
+        // out the templates of the columns it spans, and with them their
+        // rules (array.sty puts a rule in the template of the column before
+        // it, the first column's also holding the rule before it).
+        let spans: Vec<(usize, usize, (f32, f32))> = (0..baselines.len())
+            .flat_map(|i| (0..columns).map(move |j| (i, j)))
+            .filter(|&(i, j)| dots_spread(array, i, j).is_some())
+            .map(|(i, j)| {
+                let n = cell_columns(array, i, j).min(columns - j);
+                let rows = (
+                    y(baselines[i] - extents[i].0),
+                    y(baselines[i] + extents[i].1),
+                );
+                (j, n, rows)
+            })
+            .collect();
         for (j, &center) in rule_x.iter().enumerate() {
             let lines = array.vlines.get(j).map_or(&[][..], Vec::as_slice);
+            if lines.is_empty() {
+                continue;
+            }
+            // The rule's pieces, from the grid's top to its bottom, but for
+            // the rows where a span leaves it out.
+            let mut gaps: Vec<(f32, f32)> = spans
+                .iter()
+                .filter(|&&(start, n, _)| {
+                    (start + 1..=start + n).contains(&j) || (j == 0 && start == 0)
+                })
+                .map(|&(_, _, rows)| rows)
+                .collect();
+            gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut pieces = Vec::new();
+            let mut from = grid_top;
+            for (top, bottom) in gaps {
+                if top > from {
+                    pieces.push((from, top));
+                }
+                from = from.max(bottom);
+            }
+            if grid_bottom > from {
+                pieces.push((from, grid_bottom));
+            }
             for (k, line) in lines.iter().enumerate() {
                 let x = center + k as f32 * DOUBLE_RULE_SEP - RULE_WIDTH / 2.0;
-                dashes(
-                    &mut out,
-                    *line,
-                    grid_top,
-                    grid_bottom - grid_top,
-                    |out, from, len| {
+                for &(top, bottom) in &pieces {
+                    dashes(&mut out, *line, top, bottom - top, |out, from, len| {
                         out.append(rule(x, from, RULE_WIDTH, len), 0.0, 0.0);
-                    },
-                );
+                    });
+                }
             }
         }
         let rows = baselines

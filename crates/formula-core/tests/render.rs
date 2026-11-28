@@ -4177,3 +4177,51 @@ fn hdotsfor_skips_the_column_template() {
         assert!(dots(src) > 0, "{src}");
     }
 }
+
+#[test]
+fn hdotsfor_leaves_out_the_rules_it_spans() {
+    // `\multispan` leaves out the templates of the columns it spans, and
+    // their rules with them: a rule between them, and the first column's
+    // leading one, stop at the dots' row; a rule before the span stays.
+    let font = bundled_font();
+    let vertical = |src: &str| -> Vec<(f32, f32, f32)> {
+        render_latex(src, font, &RenderOptions::default())
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Rule(r) if r.height > r.width => Some((r.x, r.y, r.height)),
+                _ => None,
+            })
+            .collect()
+    };
+    let dots_y = |src: &str| -> f32 {
+        render_latex(src, font, &RenderOptions::default())
+            .unwrap()
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Glyph(g) if g.codepoint == '.' => Some(g.y),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let crosses = |rule: &(f32, f32, f32), y: f32| rule.1 <= y && y <= rule.1 + rule.2;
+    // No rule through the dots, but the rule between a and b is there.
+    let src = r"\begin{array}{|c|c|}a&b\\\hdotsfor{2}\end{array}";
+    let (rules, y) = (vertical(src), dots_y(src));
+    assert!(rules.len() >= 3, "{rules:?}");
+    assert!(!rules.iter().any(|r| crosses(r, y)), "{rules:?} {y}");
+    // A span of the last two columns: the rule before it goes through.
+    let src = r"\begin{array}{c|c|c}a&b&c\\x&\hdotsfor{2}\end{array}";
+    let (rules, y) = (vertical(src), dots_y(src));
+    let first = rules.iter().map(|r| r.0).fold(f32::MAX, f32::min);
+    assert!(
+        rules.iter().any(|r| r.0 == first && crosses(r, y)),
+        "{rules:?}"
+    );
+    assert!(
+        !rules.iter().any(|r| r.0 != first && crosses(r, y)),
+        "{rules:?}"
+    );
+}
