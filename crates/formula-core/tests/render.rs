@@ -4442,3 +4442,57 @@ fn dots_looks_past_comments() {
         render(r"x\dots\int y")
     );
 }
+
+#[test]
+fn html_package_typesets_the_body() {
+    // MathJax's html package, which autoload loads: formula-core makes no
+    // HTML, so \href, \class, \cssId and \data typeset their body and drop
+    // the attribute; \style draws its colors and border.
+    let font = bundled_font();
+    let render = |src: &str| render_latex(src, font, &RenderOptions::default());
+    let at = |src: &str| render(src).unwrap();
+    for (with, without) in [
+        (r"\href{https://mathjax.org}{\frac{a}{b}}", r"\frac{a}{b}"),
+        (r"\class{myclass}{a} + b", r"a + b"),
+        (r"\cssId{myid}{x} = \data{test1=fu, test2=bar}{y}", r"x = y"),
+        (r"x\class{c}{=}y", r"x=y"),
+        (r"\class{c}{a+b}", r"{a+b}"),
+        (
+            r"\text{\href{tmp.html}{x}\class{test}{x}\data{test=1}{x}}",
+            r"\text{xxx}",
+        ),
+    ] {
+        assert_eq!(at(with), at(without), "{with}");
+    }
+    // \data's keys are checked as MathJax checks them.
+    let err = render(r"\data{a/b=bar}{x}").unwrap_err().to_string();
+    assert!(err.contains("Invalid HTML attribute: data-a/b"), "{err}");
+    // \style: `color` as \textcolor, the background as \bbox's, the
+    // border as \bbox's style; the rest is dropped.
+    for (with, without) in [
+        (r"\style{color:red}{x}", r"\textcolor{red}{x}"),
+        (r"\style{color: red}{x+y}", r"{\color{red}x+y}"),
+        (r"\style{background-color:yellow}{x}", r"\bbox[yellow]{x}"),
+        (r"\style{background: #ff0}{x}", r"\bbox[yellow]{x}"),
+        (
+            r"\style{border: 1px solid red; padding: 3px}{x}",
+            r"\bbox[border:1px solid red]{x}",
+        ),
+        (
+            r"\style{color:green;background-color:blue}{a}",
+            r"\textcolor{green}{\bbox[blue]{a}}",
+        ),
+        (r"\style{padding:3px; font-weight: bold}{x}", r"x"),
+        (r"\style{color: nonsense}{x}", r"x"),
+        // The body keeps its class, as MathJax's node does.
+        (r"a\style{color:red}{+}b", r"a\mathbin{\textcolor{red}{+}}b"),
+        (
+            r"\text{\style{color:red}{ab}}",
+            r"\text{\textcolor{red}{ab}}",
+        ),
+    ] {
+        assert_eq!(at(with), at(without), "{with}");
+    }
+    assert_ne!(at(r"\style{color:red}{x}"), at("x"));
+    assert_ne!(at(r"\style{background:red}{x}"), at("x"));
+}

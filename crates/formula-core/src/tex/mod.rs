@@ -44,6 +44,7 @@ pub(crate) mod enclose;
 pub(crate) mod extpfeil;
 pub(crate) mod fontsizev3;
 pub(crate) mod gensymb;
+pub(crate) mod html;
 pub(crate) mod mathtools;
 pub(crate) mod newcommand;
 pub(crate) mod noundefined;
@@ -575,5 +576,34 @@ mod span_checks {
         // `\displaybreak` and `\allowdisplaybreaks` make nothing.
         let mut node = parse(r"a\displaybreak[1]\allowdisplaybreaks b");
         assert_eq!(spans(&mut node, &any), [(0, 1), (37, 38)]);
+    }
+
+    /// The nodes html's commands make have the commands' spans; a body
+    /// of one node is that node, with its own.
+    #[test]
+    fn html_commands_have_spans() {
+        let parse = |src: &str| {
+            let mut node = crate::parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+            let len = src.len() as u32;
+            check(&mut node, Span::new(0, len), len).unwrap_or_else(|e| panic!("{src}: {e}"));
+            node
+        };
+        let row = |n: &Node| matches!(n, Node::Row(..));
+        let mut node = parse(r"x\class{c}{a+b}\href{u}{y}");
+        assert_eq!(spans(&mut node, &row), [(0, 26), (1, 15)]);
+        let y = |n: &Node| matches!(n, Node::Symbol { ch: '𝑦', .. });
+        assert_eq!(spans(&mut node, &y), [(24, 25)]);
+        let src = r"a\style{color:red;background:blue;border:1px solid}{+}";
+        let mut node = parse(src);
+        let made = |n: &Node| {
+            matches!(
+                n,
+                Node::Atom { .. } | Node::Colored { .. } | Node::Frame { .. }
+            )
+        };
+        assert_eq!(spans(&mut node, &made), [(1, 54), (1, 54), (1, 54)]);
+        assert!(
+            matches!(&node, Node::Row(r, _) if r[1].class() == Some(crate::ast::AtomClass::Bin))
+        );
     }
 }

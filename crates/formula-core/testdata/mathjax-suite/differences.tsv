@@ -34,4 +34,3 @@ Tag.test.ts > TagAms > Ref Default	\\begin{align}a\\label{A}\\end{align}\\ref{A}
 Tag.test.ts > TagAms > Ref Named	\\begin{align}a\\tag{A}\\label{A}\\end{align}\\ref{A}	OK	ERR:a numbered environment must be the whole formula
 Tag.test.ts > TagAms > Ref Named Default	\\begin{align}a\\tag{A}\\label{A}\\\\b\\label{B}\\end{align}\\ref{A}\\ref{B}	OK	ERR:a numbered environment must be the whole formula
 Tag.test.ts > TagAms > Ref Named Named	\\begin{align}a\\tag{A}\\label{A}\\\\b\\tag{B}\\label{B}\\end{align}\\ref{A}\\ref{B}	OK	ERR:a numbered environment must be the whole formula
-Textmacros.test.ts > Textmacros Autoload > Autoload	\\text{\\href{tmp.html}{a}}	OK	ERR:Extension "html" failed to load

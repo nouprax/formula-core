@@ -207,6 +207,10 @@ the source that decides it.
 | `\begin{array}{c<{+1}}\verb\|&\|\end{array}` (an `&` in `\verb` text in a decorated cell) | The `&` ends the cell: `\verb\|+1&\|` | Verbatim text: `&` then `+1` | The TeXbook, chapter 7 and LaTeX's `\verb`: its text is read as other characters, so an `&` in it is no alignment tab. |
 | `\medspace`, `\Hat`, `\DOTSB`, `\hdotsfor`, `\intertext`, `\displaybreak`, `\raisetag` and amsmath's other commands MathJax lacks (with `ams`) | Error: "Undefined control sequence" | amsmath's (see [Features from amsmath](#features-from-amsmath)) | amsmath.dtx. |
 | `\dots\sum`, `\dots\int`, `\dots\implies` and `\dots` before the other commands amsmath marks with `\DOTSB` or `\DOTSI`, or a macro the user defines with a mark (with `ams`) | `\ldots` (an operator is not a binary operator or a relation) | `\dotsb`, `\dotsi` (`\dotso\,` for `\DOTSX`) | amsmath.dtx: `\mdots@@` looks for `\DOTSB`, `\DOTSI` and `\DOTSX` at the start of the next command's definition (`\gdef\sum{\DOTSB\sum@\slimits@}`). |
+| `\href{url}{math}`, `\class{name}{math}`, `\cssId{id}{math}`, `\data{key=value,...}{math}` (html) | The attribute (`href`, `class`, `id`, `data-key`) on the body's MathML node, for the page | The body, typeset; the attribute dropped (`\data`'s keys still checked: "Invalid HTML attribute: %1") | formula-core lays out a formula and makes no HTML or MathML. hyperref's `\href` typesets its text; the link is the PDF's. |
+| `\style{css}{math}` (html) | The CSS on the body's node, for the browser | `color` as `\textcolor` colors; `background` and `background-color` behind the body as `\bbox[color]` draws them; `border`, `border-width`, `border-style`, `border-color` as `\bbox`'s style draws them; CSS's color names and hex values only; every other declaration (and a value that cannot be read) dropped | formula-core has no CSS layout: what it draws of CSS is what `\bbox` draws. |
+| `\style{color:red}{\style{color:blue}{x}}`, and `\style` on a body that is one `\style`d node | The two styles merged on one node, the outer's after the inner's (`red`) | The inner style inside the outer (`blue`) | CSS: an element's own style wins over the one it inherits. |
+| `x\class{c}{+y}`: a body of more than one atom in `\href`, `\class`, `\cssId`, `\data`, `\style` | An `mrow`, spaced as its children would be outside it (`+` binary) | A row, an Ord atom (as `{+y}`) | The AST has no row that its neighbours space through; a braced list is an Ord atom (the TeXbook, chapter 17). A body of one atom keeps its class in both. |
 
 ## Not translated yet
 
@@ -214,22 +218,22 @@ MathJax's testsuite gives these errors only because the code is not
 there yet; they are to come in pull requests of their own.
 
 - The packages action, amscd, begingroup, bussproofs, cases, empheq,
-  html, mhchem, noerrors, setoptions, tagformat and texhtml: `\require`
-  and autoload give "Extension "%1" failed to load" (2 testsuite inputs:
-  amscd, html). The 419 testsuite inputs that configure them are not
+  mhchem, noerrors, setoptions, tagformat and texhtml: `\require`
+  and autoload give "Extension "%1" failed to load" (1 testsuite input:
+  amscd). The 371 testsuite inputs that configure them are not
   checked yet.
 
 ## Checking it
 
 `crates/formula-core/testdata/mathjax-suite/suite.tsv` holds the
-testsuite's inputs whose packages formula-core has (2530 of 2949), each
+testsuite's inputs whose packages formula-core has (2578 of 2949), each
 with MathJax 4.1.3's own result: `scripts/mathjax-suite/update.sh` runs
 the testsuite's tests in Node to record their inputs, then runs each
 input in MathJax with its packages and options (the tests check some
 errors as a rendered `merror`, not as a thrown error). The test
 `tex::tests::mathjax_testsuite_differs_only_where_recorded` parses every
 record and requires the records where formula-core differs to be exactly
-those of `differences.tsv` next to it (38): each is a departure above
+those of `differences.tsv` next to it (36): each is a departure above
 or a feature not translated yet. `tex::span_checks::testsuite_nodes_have_spans`
 checks every node's span on the same records.
 

@@ -182,6 +182,11 @@ Early. Working end to end:
   letters and delimiters), in Unicode's double-struck letters; `units`
   (`\unit`, also as MathJax's `\units`, `\unitfrac`, and `\nicefrac` as
   nicefrac.sty sets it); and `fontsizev3`.
+- MathJax's `html` package (which autoload loads when one of its commands
+  is used), rendered without HTML: `\href`, `\class`, `\cssId` and
+  `\data` typeset their body and drop the attribute; `\style` draws its
+  `color`, `background` and border (as `\textcolor` and `\bbox` do) and
+  drops the rest of the CSS.
 - mathtools' commands, as mathtools.dtx defines them: its extensible
   arrows (`\xleftrightarrow`, `\xLeftarrow`, `\xhookrightarrow`, the
   harpoons and harpoon pairs, `\xlongrightarrow`, ...), `\mathllap`,
