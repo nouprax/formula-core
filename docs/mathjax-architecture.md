@@ -205,6 +205,7 @@ differs from the new parser's, the new one is right, as follows.
 | `\text{\U{65}}`, `\mbox{a \(b\) c}` | `\U` and `\(...\)` kept as text | The character, and in-line math | MathJax's `internalMath`. |
 | `\TeX`, `\LaTeX` | Upright letters | MathJax's definitions: math letters, as LaTeX's `\TeX` gives in math | LaTeX's `\TeX` is `T\kern-.1667em\lower.5ex\hbox{E}\kern-.125emX`: in math its T and X are math letters. |
 | `x_\begin{matrix}a\end{matrix}`, `x^\pmod n` | Accepted, the expansion as the script | Error: "Missing open brace for subscript" (as MathJax) | The TeXbook, chapter 17: a script is a math field, a character or a group; what a macro expands to after `^` must start with one. |
+| `\mathtoolsset{multlined-pos={}}` | Error: "Value for key 'multlined-pos' is not of the expected type" | The default position, as MathJax takes it | MathJax's `keyvalOptions`: the key's default is a string, which `{}` is. |
 | `\rule{2cm}{1cm}`, `\hspace{3mm}` | `cm` and `mm` rounded (2.845em, .2845em) | 72.27pt to the inch over 2.54 (2.84528em) | The TeXbook, chapter 10. |
 | `\skew7\hat A`, `\Big{\{}`, `a\$b`, `A \` and a no-break space | Errors | Accepted | Macro arguments are single tokens or groups (`\skew#1#2#3`, amsmath's `\Big#1`); `\$` and a control space before any character are TeX's. |
 
