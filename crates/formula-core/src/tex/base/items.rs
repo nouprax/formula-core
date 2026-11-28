@@ -1818,7 +1818,10 @@ fn get_entry(
             Some((rest.len() - r2.len() + close + 2, *cmd))
         }) {
             (t.0, Some(t.1))
-        } else if rest.starts_with("\\cr") {
+        } else if rest.starts_with("\\cr")
+            && !rest[3..].starts_with(|c: char| c.is_ascii_alphabetic())
+        {
+            // `\cr`, not a longer control word (`\cramped`).
             (3, Some("\\cr"))
         } else if let Some(after) = rest.strip_prefix('\\') {
             let c = after.chars().next().map_or(0, char::len_utf8);

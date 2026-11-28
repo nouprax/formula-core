@@ -196,6 +196,7 @@ the source that decides it.
 | `\newenvironment{error}{\begin{error}}{\end{error}}\begin{error}...` | Error: "MathJax maximum substitution count exceeded; is there a recursive macro call?" | Error: "formula nested too deeply (more than 800 levels)" | Each `\begin{error}` nests an environment: the nesting bound above is reached before the bound on substitutions. |
 | `\begin{align}a\label{A}\\ c\label{B}\end{align}` with `tags: none` | Error: "Multiple \label" | Accepted: each row has its label | amsmath.dtx: a `\label` per line of `align`; numbering (`tags`) does not change that. |
 | `\begin{align}a\label{A}\\ b\label{A}\end{align}` | Error: "Multiple \label" | Error: "Label 'A' multiply defined" | LaTeX's `\@newl@bel`: "Label `A' multiply defined". |
+| `\begin{array}{c<{+1}}\cramped{x}\end{array}` (a control word beginning with `\cr` in a cell) | The cell's text ends at `\cr`: `+1x` | `\cramped` is one control word: `x+1` | The TeXbook, chapter 3: a control word is `\` and all the letters after it. |
 
 ## Not translated yet
 

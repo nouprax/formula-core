@@ -3608,3 +3608,15 @@ fn many_references_to_a_tag_with_math_all_show_the_math() {
     };
     assert_eq!(glyphs(&many), glyphs(&one).repeat(450));
 }
+
+#[test]
+fn a_control_word_beginning_with_cr_does_not_end_a_cell() {
+    // `\cramped` is one control word, not `\cr` and `amped`: the column's
+    // `<{+1}` comes after the cell's content.
+    let font = bundled_font();
+    let render = |latex: &str| render_latex(latex, font, &RenderOptions::default()).unwrap();
+    assert_eq!(
+        render(r"\begin{array}{c<{+1}}\cramped{x}\end{array}"),
+        render(r"\begin{array}{c}\cramped{x}+1\end{array}")
+    );
+}

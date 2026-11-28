@@ -1833,7 +1833,13 @@ fn ref_context(parser: &TexParser<'_>) -> crate::ast::RefContext {
     };
     // The definitions in effect here, which the tag is parsed with.
     let here = options.snapshot();
+    // Held weakly: the parse options keep nodes with this context (a tag
+    // form with a `\ref` in it), which must not keep them alive.
+    let options = std::rc::Rc::downgrade(&options);
     crate::ast::RefContext::new(move |text, size| {
+        let Some(options) = options.upgrade() else {
+            return crate::ast::Text::plain(text);
+        };
         let mut env = crate::tex::stack_item::EnvList::new();
         env.insert("size".into(), EnvProp::Num(f64::from(size)));
         let now = options.snapshot();

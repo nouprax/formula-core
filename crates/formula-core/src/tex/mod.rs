@@ -374,6 +374,21 @@ mod tests {
     }
 
     #[test]
+    fn a_reference_kept_in_a_tag_form_does_not_keep_the_parser_alive() {
+        // `\newtagform` keeps its text, a `\ref` in it with the context it
+        // is parsed in: the context must not own the parse options.
+        let packages = crate::options! { "packages" => OptValue::List(
+            ["base", "ams", "mathtools"].into_iter().map(OptValue::from).collect(),
+        ) };
+        let tex = TeX::new(&packages).expect("packages load");
+        let ast = tex.compile(r"\newtagform{r}{$\ref{a}$}{}\usetagform{r}x", true);
+        assert!(ast.is_ok(), "{ast:?}");
+        let options = std::rc::Rc::downgrade(&tex.parse_options);
+        drop((ast, tex));
+        assert!(options.upgrade().is_none());
+    }
+
+    #[test]
     fn autoload_loads_a_package_when_its_command_is_used() {
         let packages = crate::options! { "packages" => OptValue::List(
             ["base", "autoload", "require"].into_iter().map(OptValue::from).collect(),
