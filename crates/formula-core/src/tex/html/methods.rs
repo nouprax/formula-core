@@ -117,7 +117,8 @@ fn css_colors(style: &str) -> (Option<Color>, Option<Color>) {
 /// the body as `\textcolor` does, `background` and `background-color` are
 /// drawn behind it as `\bbox[color]` draws them, and the border as
 /// `\bbox`'s style gives it; the rest is dropped. The body keeps its class,
-/// as MathJax's node does, and an operator stays an operator, with its
+/// as MathJax's node does, and an operator (or a brace with its labels
+/// above or below) stays an operator, with its
 /// limits (as `\mathop` of the styled body), so that scripts, `\limits`
 /// and `\nolimits` work on it as on the operator.
 pub(crate) fn style(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
@@ -126,6 +127,8 @@ pub(crate) fn style(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResul
     let class = arg.class();
     let limits = match &arg {
         Node::Operator { limits, .. } => Some(*limits),
+        // `\overbrace` and friends: `\mathop{...}\limits`.
+        Node::Brace { limits: true, .. } => Some(crate::ast::Limits::Always),
         _ => None,
     };
     let (color, background) = css_colors(&style);

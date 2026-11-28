@@ -4648,6 +4648,14 @@ fn style_keeps_an_operator_an_operator() {
         (r"\style{color:red}{\int}_0^1", r"\int_0^1"),
         (r"\style{color:red}{\log}_2 x", r"\log_2 x"),
         (r"\style{background:yellow}{\sum}_i^n", r"\sum_i^n"),
+        (
+            r"\style{color:red}{\overbrace{x+y}}^n",
+            r"\overbrace{x+y}^n",
+        ),
+        (
+            r"\style{color:red}{\underbrace{x+y}}_n",
+            r"\underbrace{x+y}_n",
+        ),
     ] {
         assert_eq!(glyphs(styled), glyphs(plain), "{styled}");
     }
