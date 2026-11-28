@@ -162,6 +162,10 @@ pub enum MathError {
     /// `render_document`: a `\label` defined twice.
     #[error("label '{label}' multiply defined")]
     DuplicateLabel { label: String },
+    /// A package not known, or an option it does not have or a value it
+    /// may not take.
+    #[error("render options: {message}")]
+    Options { message: String },
 }
 
 #[uniffi::export]
@@ -224,6 +228,15 @@ pub struct RenderOptions {
     /// Labels defined elsewhere, and what `\ref` shows for them.
     #[uniffi(default)]
     pub labels: std::collections::HashMap<String, String>,
+    /// Packages to load beyond the default ones, by MathJax's names
+    /// (`"physics"`), as MathJax's `packages`.
+    #[uniffi(default)]
+    pub packages: Vec<String>,
+    /// Packages' options, by package and key (`physics` → `arrowdel` →
+    /// `true`), as MathJax's configuration block named after the package.
+    #[uniffi(default)]
+    pub package_options:
+        std::collections::HashMap<String, std::collections::HashMap<String, String>>,
 }
 
 /// A piece of an in-line formula, the penalty for breaking the line after it
@@ -270,6 +283,17 @@ fn core_options(options: &RenderOptions) -> formula_core::RenderOptions {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
+        packages: options.packages.clone(),
+        package_options: options
+            .package_options
+            .iter()
+            .map(|(p, o)| {
+                (
+                    p.clone(),
+                    o.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                )
+            })
+            .collect(),
     }
 }
 
@@ -280,6 +304,7 @@ fn error(e: formula_core::Error) -> MathError {
             offset: offset as u64,
         },
         formula_core::Error::DuplicateLabel(label) => MathError::DuplicateLabel { label },
+        formula_core::Error::Options(message) => MathError::Options { message },
     }
 }
 

@@ -72,6 +72,16 @@ pub struct RenderOptions {
     /// Labels defined elsewhere and what `\ref` shows for them (the
     /// [`Tag::reference`] of the equation that defines them).
     pub labels: BTreeMap<String, String>,
+    /// The packages to load beyond the default ones, by MathJax's names, as
+    /// MathJax's `packages` configuration adds them (`"physics"`). Their
+    /// commands replace those of the same name. A formula can load one
+    /// itself with `\require{name}`.
+    pub packages: Vec<String>,
+    /// Packages' options, by package and key, as MathJax's configuration
+    /// gives them in a block named after the package: physics's `arrowdel`
+    /// and `italicdiff`, mathtools's (those `\mathtoolsset` sets). They are
+    /// the values a document starts with.
+    pub package_options: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// Parses and lays out a LaTeX math expression. Wider than
@@ -94,6 +104,7 @@ fn render(
     options: &RenderOptions,
     operators: &parser::Operators,
 ) -> Result<(DisplayList, std::collections::BTreeSet<String>), Error> {
+    parser::load_packages(operators, &options.packages, &options.package_options)?;
     let ast = parser::parse_with(latex, operators)?;
     if options.style == Style::Display {
         let tag_form = parser::tag_form_in_effect(operators);
@@ -186,6 +197,7 @@ pub fn render_latex_segments(
     options: &RenderOptions,
 ) -> Result<Vec<Segment>, Error> {
     let operators = parser::Operators::default();
+    parser::load_packages(&operators, &options.packages, &options.package_options)?;
     let ast = parser::parse_with(latex, &operators)?;
     let ctx = layout::Ctx::with_labels(font, &options.labels);
     Ok(linebreak::segments_with(&ctx, &ast, options.style))

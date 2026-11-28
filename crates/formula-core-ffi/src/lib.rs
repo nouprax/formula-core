@@ -225,6 +225,24 @@ pub struct FcRenderOptions {
     pub equation_counter: u32,
     pub labels: *const FcLabel,
     pub label_count: usize,
+    /// `package_count` names (NUL-terminated UTF-8) of packages to load
+    /// beyond the default ones, as MathJax's `packages` (`"physics"`), or
+    /// NULL.
+    pub packages: *const *const c_char,
+    pub package_count: usize,
+    /// `package_option_count` package options, or NULL.
+    pub package_options: *const FcPackageOption,
+    pub package_option_count: usize,
+}
+
+/// An option of a package (MathJax's configuration block named after it):
+/// e.g. `physics`, `arrowdel`, `true`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FcPackageOption {
+    pub package: *const c_char,
+    pub key: *const c_char,
+    pub value: *const c_char,
 }
 
 /// An equation number or tag. The strings are owned by the display list.
@@ -278,6 +296,35 @@ unsafe fn to_options(options: *const FcRenderOptions) -> Result<RenderOptions, F
             labels.insert(name.to_string(), reference.to_string());
         }
     }
+    let mut packages = Vec::new();
+    if !o.packages.is_null() {
+        // SAFETY: caller contract.
+        for &name in unsafe { std::slice::from_raw_parts(o.packages, o.package_count) } {
+            // SAFETY: caller contract.
+            packages.push(unsafe { source(name)? }.to_string());
+        }
+    }
+    let mut package_options =
+        std::collections::BTreeMap::<String, std::collections::BTreeMap<String, String>>::new();
+    if !o.package_options.is_null() {
+        // SAFETY: caller contract.
+        let options =
+            unsafe { std::slice::from_raw_parts(o.package_options, o.package_option_count) };
+        for option in options {
+            // SAFETY: caller contract.
+            let (package, key, value) = unsafe {
+                (
+                    source(option.package)?,
+                    source(option.key)?,
+                    source(option.value)?,
+                )
+            };
+            package_options
+                .entry(package.to_string())
+                .or_default()
+                .insert(key.to_string(), value.to_string());
+        }
+    }
     Ok(RenderOptions {
         style: match o.style {
             FcStyle::Text => Style::Text,
@@ -300,12 +347,15 @@ unsafe fn to_options(options: *const FcRenderOptions) -> Result<RenderOptions, F
         },
         equation_counter: o.equation_counter,
         labels,
+        packages,
+        package_options,
     })
 }
 
 fn status(e: &Error) -> FcStatus {
     match e {
         Error::DuplicateLabel(_) => FcStatus::DuplicateLabel,
+        Error::Options(_) => FcStatus::InvalidArgument,
         _ => FcStatus::ParseError,
     }
 }
@@ -1090,7 +1140,54 @@ mod tests {
         equation_counter: 0,
         labels: ptr::null(),
         label_count: 0,
+        packages: ptr::null(),
+        package_count: 0,
+        package_options: ptr::null(),
+        package_option_count: 0,
     };
+
+    #[test]
+    fn packages_load_physics() {
+        // SAFETY: every pointer passed is a C string literal or a handle this
+        // test got from the API and releases exactly once.
+        unsafe {
+            let mut dl = ptr::null_mut();
+            let src = c"\\abs{x}";
+            assert_eq!(
+                fc_render_latex(src.as_ptr(), &OPTIONS, &mut dl),
+                FcStatus::ParseError
+            );
+            let names = [c"physics".as_ptr()];
+            let arrow = FcPackageOption {
+                package: c"physics".as_ptr(),
+                key: c"arrowdel".as_ptr(),
+                value: c"true".as_ptr(),
+            };
+            let physics = FcRenderOptions {
+                packages: names.as_ptr(),
+                package_count: 1,
+                package_options: &arrow,
+                package_option_count: 1,
+                ..OPTIONS
+            };
+            assert_eq!(
+                fc_render_latex(src.as_ptr(), &physics, &mut dl),
+                FcStatus::Ok
+            );
+            fc_display_list_free(dl);
+            // A package not known is an invalid argument.
+            let unknown = [c"nope".as_ptr()];
+            let bad = FcRenderOptions {
+                packages: unknown.as_ptr(),
+                package_count: 1,
+                ..OPTIONS
+            };
+            assert_eq!(
+                fc_render_latex(src.as_ptr(), &bad, &mut dl),
+                FcStatus::InvalidArgument
+            );
+        }
+    }
 
     #[test]
     fn equation_numbers_and_references() {

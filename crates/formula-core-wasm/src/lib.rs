@@ -8,10 +8,12 @@ fn js_error(e: impl std::fmt::Display) -> JsError {
     JsError::new(&e.to_string())
 }
 
-/// Equation numbering from JSON, every field optional:
+/// Equation numbering and packages from JSON, every field optional:
 /// `{"tags": "none" | "ams" | "all", "tagSide": "right" | "left",
-/// "equationCounter": 0, "labels": {"name": "reference", ...}}`, as
-/// MathJax 4's `tags` and `tagSide`.
+/// "equationCounter": 0, "labels": {"name": "reference", ...},
+/// "packages": ["physics"], "physics": {"arrowdel": true}, ...}`, as
+/// MathJax 4's `tags`, `tagSide` and `packages` (those to load beyond the
+/// default ones), and a package's options in a block named after it.
 fn numbering(
     json: Option<String>,
     options: &mut formula_core::RenderOptions,
@@ -39,6 +41,39 @@ fn numbering(
             .as_u64()
             .and_then(|n| u32::try_from(n).ok())
             .ok_or_else(|| JsError::new("equationCounter must be a whole number"))?;
+    }
+    // MathJax's `packages`: those to load beyond the ones always loaded.
+    if let Some(packages) = field("packages") {
+        let packages = packages
+            .as_array()
+            .ok_or_else(|| JsError::new("packages must be an array"))?;
+        for package in packages {
+            let name = package
+                .as_str()
+                .ok_or_else(|| JsError::new("package names must be strings"))?;
+            options.packages.push(name.to_string());
+        }
+    }
+    // A package's options: a block named after it, as in MathJax's
+    // configuration (the core checks the package and its keys).
+    const KNOWN: [&str; 5] = ["tags", "tagSide", "equationCounter", "labels", "packages"];
+    if let Some(object) = value.as_object() {
+        for (name, block) in object {
+            let Some(block) = block
+                .as_object()
+                .filter(|_| !KNOWN.contains(&name.as_str()))
+            else {
+                continue;
+            };
+            let values = options.package_options.entry(name.clone()).or_default();
+            for (key, v) in block {
+                let text = match v {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                values.insert(key.clone(), text);
+            }
+        }
     }
     if let Some(labels) = field("labels") {
         let labels = labels

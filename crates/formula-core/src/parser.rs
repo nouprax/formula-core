@@ -55,7 +55,92 @@ pub(crate) struct Definitions {
     /// `\MakeAboxedCommand`: each command's box command and whether it is
     /// one of math (MathJax's starred form).
     aboxed: BTreeMap<String, (String, bool)>,
+    /// How physics was loaded, if it was: which of its commands are used
+    /// for names others define too ([`physics::wins`]).
+    physics: Option<physics::Load>,
+    /// physics's options (MathJax's): `\vnabla` an arrow (`arrowdel`),
+    /// and the differential `d` italic (`italicdiff`).
+    physics_options: physics::Options,
+    /// Whether the host's packages and options are loaded: once, before
+    /// the first formula, as MathJax configures its input.
+    host_loaded: bool,
+    /// Whether braket has been loaded: in MathJax, braket loads when one of
+    /// its commands is first used (autoload), and a package loaded after it
+    /// does not replace its commands.
+    braket_loaded: bool,
 }
+
+/// Loads the host's packages and their options for the formulas parsed
+/// with `operators`, once, before the first of them, as MathJax configures
+/// its input before it typesets: what the formulas set or load later stays.
+pub(crate) fn load_packages(
+    operators: &Operators,
+    packages: &[String],
+    options: &BTreeMap<String, BTreeMap<String, String>>,
+) -> Result<(), Error> {
+    let mut defs = operators.borrow_mut();
+    if defs.host_loaded {
+        return Ok(());
+    }
+    for package in packages {
+        match package.as_str() {
+            "physics" => defs.physics = Some(physics::Load::Configured),
+            name if LOADED_PACKAGES.contains(&name) => {}
+            name => return Err(Error::Options(format!("unknown package '{name}'"))),
+        }
+    }
+    for (package, values) in options {
+        for (key, value) in values {
+            match package.as_str() {
+                "physics" => defs
+                    .physics_options
+                    .set(key, value)
+                    .map_err(Error::Options)?,
+                "mathtools" => {
+                    mt_option_check(key, value).map_err(Error::Options)?;
+                    defs.mathtools.insert(key.clone(), value.trim().to_string());
+                }
+                name if LOADED_PACKAGES.contains(&name) => {
+                    return Err(Error::Options(format!("Invalid option: {key}")));
+                }
+                name => return Err(Error::Options(format!("unknown package '{name}'"))),
+            }
+        }
+    }
+    defs.host_loaded = true;
+    Ok(())
+}
+
+#[path = "physics.rs"]
+mod physics;
+
+/// MathJax's extensions this parser always has loaded, which `\require`
+/// loads again to no effect.
+const LOADED_PACKAGES: [&str; 13] = [
+    "ams",
+    "bbox",
+    "boldsymbol",
+    "braket",
+    "cancel",
+    "centernot",
+    "color",
+    "colortbl",
+    "enclose",
+    "extpfeil",
+    "gensymb",
+    "mathtools",
+    "upgreek",
+];
+
+/// MathJax's extensions its `\require` does not load (its `allow` option).
+const NOT_REQUIRABLE: [&str; 6] = [
+    "base",
+    "autoload",
+    "configmacros",
+    "tagformat",
+    "setoptions",
+    "texhtml",
+];
 
 /// The keys of MathJax's mathtools options `\mathtoolsset` sets (its
 /// `pairedDelimiters`, `tagforms` and `allow-mathtoolsset` are the host's),
@@ -79,6 +164,25 @@ const MT_OPTIONS: [(&str, MtValue); 17] = [
     ("prescript-sup-format", MtValue::Text),
     ("prescript-arg-format", MtValue::Text),
 ];
+
+/// Whether `value` is one mathtools option `key` may have: MathJax's error
+/// if not, as its `keyvalOptions` gives.
+fn mt_option_check(key: &str, value: &str) -> Result<(), String> {
+    let Some(&(_, kind)) = MT_OPTIONS.iter().find(|(k, _)| *k == key) else {
+        return Err(format!("Invalid option: {key}"));
+    };
+    let valid = match kind {
+        MtValue::Dimen => value.trim().is_empty() || dimen(value, 0).is_ok(),
+        MtValue::OneOf(letters) => value.trim().len() == 1 && letters.contains(value.trim()),
+        MtValue::Boolean => value == "true" || value == "false",
+        MtValue::Text => true,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(format!("Value for key '{key}' is not of the expected type"))
+    }
+}
 
 /// What a mathtools option's value may be: a dimension (or nothing, for
 /// the default), one of some letters, `true` or `false`, or any text (a
@@ -791,6 +895,11 @@ impl Parser {
             Some('\\') if self.at_command("DeclareMathOperator") => {
                 self.eat_command("DeclareMathOperator");
                 self.declare_operator(at)?;
+            }
+            // MathJax's \require: a statement, no atom.
+            Some('\\') if self.at_command("require") => {
+                self.eat_command("require");
+                self.require("require", at)?;
             }
             Some('\\')
                 if ["cellcolor", "rowcolor", "columncolor"]
@@ -1803,23 +1912,7 @@ impl Parser {
         let text = self.parse_raw_arg()?;
         let mut set = Vec::new();
         for (key, value) in keyval(&text) {
-            let Some(&(_, kind)) = MT_OPTIONS.iter().find(|(k, _)| *k == key) else {
-                return Err(Error::parse(format!("Invalid option: {key}"), at));
-            };
-            let valid = match kind {
-                MtValue::Dimen => value.trim().is_empty() || dimen(&value, at).is_ok(),
-                MtValue::OneOf(letters) => {
-                    value.trim().len() == 1 && letters.contains(value.trim())
-                }
-                MtValue::Boolean => value == "true" || value == "false",
-                MtValue::Text => true,
-            };
-            if !valid {
-                return Err(Error::parse(
-                    format!("Value for key '{key}' is not of the expected type"),
-                    at,
-                ));
-            }
+            mt_option_check(&key, &value).map_err(|e| Error::parse(e, at))?;
             set.push((key, value.trim().to_string()));
         }
         self.operators.borrow_mut().mathtools.extend(set);
@@ -1850,6 +1943,52 @@ impl Parser {
         // (`\color{red}`, `\scriptstyle`) keeps to the part.
         self.splice(at, &format!("{{{format}{{{part}}}}}"))?;
         self.parse_atom()
+    }
+
+    /// MathJax's `\require{package}` after its name, at `at`: loads the
+    /// package for the rest of the formula and the formulas after it, as
+    /// MathJax loads it for the rest of the page.
+    #[inline(never)]
+    fn require(&mut self, name: &str, at: usize) -> Result<(), Error> {
+        let package = self.parse_raw_arg()?;
+        let package = package.trim();
+        if package.is_empty()
+            || !package
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            return Err(Error::parse(
+                format!(r"Argument for \{name} is not a valid package name"),
+                at,
+            ));
+        }
+        if NOT_REQUIRABLE.contains(&package) {
+            return Err(Error::parse(
+                format!(r#"Extension "{package}" is not allowed to be loaded"#),
+                at,
+            ));
+        }
+        match package {
+            "physics" => {
+                // Registered after what is loaded so far, which keeps its
+                // commands (MathJax adds a required package's handlers
+                // after the others).
+                let mut defs = self.operators.borrow_mut();
+                if defs.physics.is_none() {
+                    defs.physics = Some(physics::Load::Required {
+                        after_braket: defs.braket_loaded,
+                    });
+                }
+            }
+            _ if LOADED_PACKAGES.contains(&package) => {}
+            _ => {
+                return Err(Error::parse(
+                    format!(r#"Extension "{package}" is not available"#),
+                    at,
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// A mathtools option that is a dimension, if set to one.
@@ -2698,6 +2837,12 @@ impl Parser {
 
     /// The parser of the command `\name`: what it reads after the name.
     fn command(&self, name: &str) -> Command {
+        if name == "require" {
+            return |p, name, at| {
+                p.require(name, at)?;
+                Ok(Node::Row(Vec::new()))
+            };
+        }
         {
             let defs = self.operators.borrow();
             // A paired delimiter where an argument is read: its atoms in
@@ -2725,6 +2870,12 @@ impl Parser {
                         },
                     })
                 };
+            }
+            // A package's commands, after the formula's own definitions,
+            // which MathJax looks up first (its newcommand table), whether
+            // the package is configured or required.
+            if let Some(command) = defs.physics.and_then(|load| physics::command(name, load)) {
+                return command;
             }
         }
         match name {
@@ -2930,6 +3081,9 @@ impl Parser {
             },
             "bra" | "ket" | "braket" | "set" | "Bra" | "Ket" | "Braket" | "Set" | "ketbra"
             | "Ketbra" => |p, name, _| {
+                // MathJax loads braket when one of its commands is first
+                // used.
+                p.operators.borrow_mut().braket_loaded = true;
                 let at = p.pos;
                 // The expansion is one atom: \mathinner, \left...\right
                 // or a group. It takes the place of the command, not a
