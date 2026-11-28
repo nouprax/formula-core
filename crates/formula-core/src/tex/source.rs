@@ -119,8 +119,14 @@ impl Source {
     /// keeping origins: the result is a part of the string.
     pub(crate) fn trim_spaces(&self) -> Source {
         let start = self.text.len() - self.text.trim_start().len();
-        let len = super::unit_util::trim_spaces(&self.text).len();
-        self.slice(start..(start + len).min(self.text.len()))
+        let end = self.text.trim_end().len().max(start);
+        let mut out = self.slice(start..end);
+        // A control space kept (`\` and the space trimmed): the space after
+        // the `\` may have been another white character, so it is made.
+        if super::unit_util::trim_spaces(&self.text).len() > end - start {
+            out.push_str_at(" ", self.byte_span(end));
+        }
+        out
     }
 
     /// `trim()`, keeping origins.
@@ -158,5 +164,17 @@ mod tests {
         assert_eq!(spliced.byte_span(1), Span::new(0, 2));
         assert_eq!(spliced.byte_span(3), Span::new(3, 4));
         assert_eq!(spliced.byte_span(4), Span::new(4, 4));
+    }
+
+    #[test]
+    fn trimming_keeps_a_control_space_whatever_white_character_it_was() {
+        for text in ["a\\ ", "a\\\u{2003} ", " a\\\u{2003}"] {
+            let t = Source::new(text).trim_spaces();
+            assert_eq!(
+                t.as_str(),
+                super::super::unit_util::trim_spaces(text),
+                "{text:?}"
+            );
+        }
     }
 }
