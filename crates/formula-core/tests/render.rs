@@ -4156,3 +4156,24 @@ fn raisetag_moves_a_tag_on_its_own_line() {
         assert!((a - b - 1.0).abs() < 1e-4, "{b} {a}");
     }
 }
+
+#[test]
+fn hdotsfor_skips_the_column_template() {
+    // \hdotsfor is \multispan: its cell is not wrapped in the column's
+    // template, so a fixed-width or cramped column still draws its dots.
+    let font = bundled_font();
+    let dots = |src: &str| -> usize {
+        render_latex(src, font, &RenderOptions::default())
+            .unwrap()
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Glyph(g) if g.codepoint == '.'))
+            .count()
+    };
+    for src in [
+        r"\begin{array}{w{c}{3em}}a\\\hdotsfor{1}\end{array}",
+        r"\begin{crampedsubarray}{c}a\\\hdotsfor{1}\end{crampedsubarray}",
+    ] {
+        assert!(dots(src) > 0, "{src}");
+    }
+}

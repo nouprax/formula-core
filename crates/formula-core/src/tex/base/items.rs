@@ -1041,7 +1041,12 @@ impl ArrayItem {
             .filter(|w| !w.is_empty())
             .and_then(|w| crate::tex::unit_util::length(w));
         let fixed = cols.cfixed.get(n).copied().unwrap_or(false);
+        // An `\hdotsfor` cell is amsmath's `\multispan`, which leaves out
+        // the column's template: no fixed width, paragraph or cramped
+        // style around its dots (which the array draws).
+        let dots = self.spanned.is_some();
         let cell = match (cols.ralign.get(n).cloned().flatten(), width) {
+            _ if dots => Node::Row(nodes, Span::NONE),
             (Some(_), Some(width)) if fixed => {
                 let align = match cols.calign.get(n).map(String::as_str) {
                     Some("left") => ColumnAlign::Left,
@@ -1097,7 +1102,7 @@ impl ArrayItem {
             _ => Node::Row(nodes, Span::NONE),
         };
         // A cramped style's cells (mathtools' `crampedsubarray`).
-        let cell = if self.base.get_property("cramped").is_some_and(Prop::truthy) {
+        let cell = if !dots && self.base.get_property("cramped").is_some_and(Prop::truthy) {
             Node::Cramped {
                 level: None,
                 body: Box::new(cell),
