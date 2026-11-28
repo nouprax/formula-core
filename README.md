@@ -181,7 +181,17 @@ Early. Working end to end:
   (`\mathds`) and `bboldx` (`\mathbb`, `\mathbfbb`, `\textbb`, its Greek
   letters and delimiters), in Unicode's double-struck letters; `units`
   (`\unit`, also as MathJax's `\units`, `\unitfrac`, and `\nicefrac` as
-  nicefrac.sty sets it); and `fontsizev3`.
+  nicefrac.sty sets it); `fontsizev3`; `amscd` (the `CD` environment's
+  commutative diagrams, `@>>>`, `@VVV`, `@=` and the others, with
+  `\minCDarrowwidth` and MathJax's `\minCDarrowheight`, as amscd.sty draws
+  them); `cases` (cases.sty's `numcases` and `subnumcases`, each row
+  numbered, `1a`, `1b`, ... for `subnumcases`); `empheq` (the `empheq`
+  environment, with `left` and `right` material beside `equation`,
+  `align`, `gather`, `flalign`, `alignat` or `multline`, and its
+  delimiters `\empheqlbrace`, `\empheql<delim>`, ... as tall as the
+  display); and `begingroup` (`\begingroup`, `\endgroup`, `\global`,
+  `\gdef`, `\begingroupReset` and `\begingroupSandbox`, the groups lasting
+  from formula to formula).
 - mathtools' commands, as mathtools.dtx defines them: its extensible
   arrows (`\xleftrightarrow`, `\xLeftarrow`, `\xhookrightarrow`, the
   harpoons and harpoon pairs, `\xlongrightarrow`, ...), `\mathllap`,
@@ -238,8 +248,8 @@ Early. Working end to end:
 
 Next steps, roughly in order:
 
-1. The rest of MathJax's extensions (`mathtools`, `physics`, `amscd`,
-   `textmacros`, `mhchem`, ...).
+1. The rest of MathJax's extensions (`mhchem`, `bussproofs`, `html`,
+   ...).
 2. Physics notation (`physics` macros, `siunitx` units).
 3. Chemistry: an mhchem (`\ce{...}`) parser. Biology needs are covered by
    the math, chemistry and units support.
