@@ -31,6 +31,7 @@ fn eqn_item(
     item.1 = kind;
     item.0.base_mut().env = Some(new_env());
     item.0.eqn = taggable;
+    item.0.tags_started = true;
     item.0.layout = layout;
     Ok(item)
 }

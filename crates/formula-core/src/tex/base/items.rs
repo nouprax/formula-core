@@ -778,6 +778,9 @@ pub struct ArrayItem {
     /// `\eqalignno`'s numbers as written, a row's third cell each (`None`
     /// for a row without one): its tags' text.
     pub tag_sources: Vec<Option<String>>,
+    /// The item started tags of its own (`EqnArrayItem`'s
+    /// `tags.start`), which end with it.
+    pub tags_started: bool,
 }
 
 impl ArrayItem {
@@ -1245,6 +1248,10 @@ impl StackItem for ArrayItem {
                     self.row_tags.push(tag);
                     self.row_forms.push(crate::tex::mathtools::methods::current_tag_form(options));
                 }
+            }
+            // `EqnArrayItem.EndTable`: the tags the item started end (an
+            // inner alignment's, which take none, too).
+            if self.tags_started {
                 options.tags().end();
             }
             self.base.clear_env();
