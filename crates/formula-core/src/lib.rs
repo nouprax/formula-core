@@ -1,6 +1,7 @@
 //! `formula-core`: a platform-independent math formula layout engine.
 //!
-//! Pipeline: LaTeX → [`parser`] → [`ast::Node`] → [`layout`] → [`DisplayList`].
+//! Pipeline: LaTeX → the TeX parser (`tex`, a translation of MathJax's TeX
+//! input) → [`ast::Node`] → [`layout`] → [`DisplayList`].
 //!
 //! The [`DisplayList`] is the platform-independent IR: positioned glyph ids
 //! and rules in em units. Platform renderers (CoreText, Android Canvas,
@@ -93,22 +94,84 @@ pub fn render_latex(
     font: &dyn MathFont,
     options: &RenderOptions,
 ) -> Result<DisplayList, Error> {
-    render(latex, font, options, &parser::Operators::default()).map(|(list, _)| list)
+    let tex = tex_engine(options)?;
+    render(latex, font, options, &tex).map(|(list, _)| list)
 }
 
-/// [`render_latex`], also returning the labels referred to but not known;
-/// `operators` are the `\DeclareMathOperator`s and `\newcolumntype`s
-/// defined so far.
+/// The packages a formula always has: MathJax's defaults and the
+/// extensions formula-core has always loaded.
+const DEFAULT_PACKAGES: [&str; 19] = [
+    "base", "ams", "newcommand", "textmacros", "require", "autoload", "configmacros", "color", "colortbl", "cancel",
+    "enclose", "bbox", "boldsymbol", "centernot", "upgreek", "gensymb", "extpfeil", "mathtools", "braket",
+];
+
+/// The TeX parser for `options`: the default packages, the packages
+/// `options.packages` adds, with `options.package_options`.
+fn tex_engine(options: &RenderOptions) -> Result<tex::TeX, Error> {
+    use tex::options::{OptValue, OptionList};
+    let mut packages: Vec<String> = DEFAULT_PACKAGES.iter().map(|p| p.to_string()).collect();
+    for package in &options.packages {
+        if tex::configuration::configuration_handler::get(package).is_none() {
+            return Err(Error::Options(format!("unknown package '{package}'")));
+        }
+        if !packages.contains(package) {
+            packages.push(package.clone());
+        }
+    }
+    let mut user = OptionList::new();
+    user.insert("packages".into(), OptValue::List(packages.iter().map(|p| OptValue::from(p.as_str())).collect()));
+    for (package, values) in &options.package_options {
+        if tex::configuration::configuration_handler::get(package).is_none() {
+            return Err(Error::Options(format!("unknown package '{package}'")));
+        }
+        // Checked against the package's own options (loaded or not: a
+        // formula may load it with `\require`).
+        let defaults = tex::configuration::configuration_handler::get(package).map(|c| (c.options)()).unwrap_or_default();
+        let own = defaults.get(package).and_then(OptValue::as_map).cloned().unwrap_or_default();
+        for (key, value) in values {
+            match own.get(key) {
+                None => return Err(Error::Options(format!("Invalid option: {key}"))),
+                Some(OptValue::Bool(_)) if !matches!(value.trim(), "true" | "false") => {
+                    return Err(Error::Options(format!("Value for key '{key}' is not of the expected type")));
+                }
+                _ => {}
+            }
+            if package == "mathtools" {
+                tex::mathtools::methods::mt_option_check(key, value).map_err(Error::Options)?;
+            }
+        }
+        let mut block = OptionList::new();
+        for (key, value) in values {
+            let value = match value.trim() {
+                "true" => OptValue::Bool(true),
+                "false" => OptValue::Bool(false),
+                v => OptValue::Str(v.to_string()),
+            };
+            block.insert(key.clone(), value);
+        }
+        user.insert(package.clone(), OptValue::Map(block));
+    }
+    tex::TeX::new(&user).map_err(Error::Options)
+}
+
+/// A TeX parser's error as formula-core's.
+fn tex_error(e: tex::tex_error::TexError) -> Error {
+    Error::parse(e.message, e.at.unwrap_or(0) as usize)
+}
+
+/// [`render_latex`] with the TeX parser `tex` (whose definitions persist
+/// from formula to formula), also returning the labels referred to but
+/// not known.
 fn render(
     latex: &str,
     font: &dyn MathFont,
     options: &RenderOptions,
-    operators: &parser::Operators,
+    tex: &tex::TeX,
 ) -> Result<(DisplayList, std::collections::BTreeSet<String>), Error> {
-    parser::load_packages(operators, &options.packages, &options.package_options)?;
-    let ast = parser::parse_with(latex, operators)?;
-    if options.style == Style::Display {
-        let tag_form = parser::tag_form_in_effect(operators);
+    let display = options.style == Style::Display;
+    let ast = tex.compile(latex, display).map_err(tex_error)?;
+    if display {
+        let tag_form = tex::mathtools::methods::current_tag_form(tex.parse_options());
         return Ok(equations::display(&ast, font, options, tag_form));
     }
     // In-line formulas have no equation numbers.
@@ -143,9 +206,10 @@ pub fn render_document(
     let mut results = Vec::with_capacity(formulas.len());
     // Whether each formula referred to a label not yet defined.
     let mut forward = Vec::with_capacity(formulas.len());
-    let operators = parser::Operators::default();
-    // The operators defined before each formula.
-    let mut defined_before = Vec::with_capacity(formulas.len());
+    let tex = match tex_engine(options) {
+        Ok(tex) => tex,
+        Err(e) => return formulas.iter().map(|_| Err(e.clone())).collect(),
+    };
     for &(latex, style) in formulas {
         let opts = RenderOptions {
             style,
@@ -154,8 +218,7 @@ pub fn render_document(
             ..options.clone()
         };
         counters.push(counter);
-        defined_before.push(operators.borrow().clone());
-        let rendered = render(latex, font, &opts, &operators);
+        let rendered = render(latex, font, &opts, &tex);
         forward.push(matches!(&rendered, Ok((_, missing)) if !missing.is_empty()));
         let result = rendered.and_then(|(list, _)| {
             let defined = equations::defined_labels(&list);
@@ -182,8 +245,13 @@ pub fn render_document(
             labels: labels.clone(),
             ..options.clone()
         };
-        let operators = std::rc::Rc::new(std::cell::RefCell::new(defined_before[i].clone()));
-        results[i] = render(latex, font, &opts, &operators).map(|(list, _)| list);
+        // The definitions made before it: the formulas before it, parsed
+        // again in a parser of its own.
+        let Ok(again) = tex_engine(options) else { continue };
+        for &(before, style) in &formulas[..i] {
+            let _ = again.compile(before, style == Style::Display);
+        }
+        results[i] = render(latex, font, &opts, &again).map(|(list, _)| list);
     }
     results
 }
@@ -197,9 +265,8 @@ pub fn render_latex_segments(
     font: &dyn MathFont,
     options: &RenderOptions,
 ) -> Result<Vec<Segment>, Error> {
-    let operators = parser::Operators::default();
-    parser::load_packages(&operators, &options.packages, &options.package_options)?;
-    let ast = parser::parse_with(latex, &operators)?;
+    let tex = tex_engine(options)?;
+    let ast = tex.compile(latex, options.style == Style::Display).map_err(tex_error)?;
     let ctx = layout::Ctx::with_labels(font, &options.labels);
     Ok(linebreak::segments_with(&ctx, &ast, options.style))
 }

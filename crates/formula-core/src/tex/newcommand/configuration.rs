@@ -21,7 +21,7 @@ pub fn newcommand_config(options: &ParseOptions) {
     if options.package_data.borrow().contains_key("newcommand") {
         return;
     }
-    options.package_data.borrow_mut().insert("newcommand".into(), Box::new(()));
+    options.package_data.borrow_mut().insert("newcommand".into(), super::super::parse_options::PackageData::new(()));
     let mut configuration = options.configuration_mut();
     let registry = Rc::make_mut(&mut configuration.registry);
     registry.register(Rc::new(DelimiterMap(CharacterMap::new(

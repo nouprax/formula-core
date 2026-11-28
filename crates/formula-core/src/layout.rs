@@ -335,7 +335,7 @@ pub(crate) struct Ctx<'a> {
 }
 
 /// [`Ctx`]'s arrow labels.
-type ArrowLabels = std::collections::HashMap<*const Node, Vec<(Node, Ms, bool, LBox)>>;
+type ArrowLabels = std::collections::HashMap<*const Node, Vec<(Rc<Node>, Ms, bool, LBox)>>;
 
 /// A row of a laid-out array: its baseline (down from the array's), and its
 /// height and depth (at least a strut's).
@@ -453,7 +453,7 @@ impl<'a> Ctx<'a> {
         &self,
         label: &str,
         eq: Option<&crate::ast::TagForm>,
-        definitions: &crate::parser::Definitions,
+        definitions: &crate::ast::RefContext,
         style: Ms,
     ) -> LBox {
         let known = self
@@ -466,7 +466,7 @@ impl<'a> Ctx<'a> {
         let outer = self.in_reference.replace(true);
         // The tag's text, its math parsed with the definitions in effect
         // where the reference is, as MathJax parses it there.
-        let tag = known.map(|tag| crate::parser::text_with(tag, definitions, style.size));
+        let tag = known.map(|tag| definitions.text(tag, style.size));
         let mut b = match (tag, eq) {
             (Some(tag), Some(form)) => self.tag_text(form, &tag, style),
             (Some(tag), None) => self.text(&tag, None, style),
@@ -670,8 +670,8 @@ impl<'a> Ctx<'a> {
         };
         self.xarrow(
             (*ch, natural.unwrap_or(*ch)),
-            over.as_deref(),
-            under.as_deref(),
+            over.as_ref(),
+            under.as_ref(),
             (*kerns, *under_kerns),
             style,
         )
@@ -1783,8 +1783,8 @@ impl<'a> Ctx<'a> {
     fn xarrow(
         &self,
         (ch, natural_ch): (char, char),
-        over: Option<&Node>,
-        under: Option<&Node>,
+        over: Option<&Rc<Node>>,
+        under: Option<&Rc<Node>>,
         (kerns, under_kerns): ([u16; 4], [u16; 4]),
         style: Ms,
     ) -> LBox {
@@ -1807,7 +1807,7 @@ impl<'a> Ctx<'a> {
     /// `k[0]` and `k[1]` mu before and after it, and its width as measured
     /// with `k[2]` and `k[3]` mu instead, in \scriptstyle wherever the
     /// arrow is, as amsmath's \ext@arrow measures it.
-    fn xarrow_label(&self, n: &Node, k: [u16; 4], at: Ms, style: Ms) -> (LBox, f32) {
+    fn xarrow_label(&self, n: &Rc<Node>, k: [u16; 4], at: Ms, style: Ms) -> (LBox, f32) {
         let label_style = Ms {
             level: Style::Script,
             cramped: style.cramped,
@@ -1855,7 +1855,7 @@ impl<'a> Ctx<'a> {
     /// which in a script is \scriptscriptstyle: laid out again each time,
     /// the labels of nested arrows would be laid out twice as often at
     /// each level. Both styles of each are laid out once.
-    fn with_arrow_label<T>(&self, n: &Node, style: Ms, f: impl FnOnce(&LBox) -> T) -> T {
+    fn with_arrow_label<T>(&self, n: &Rc<Node>, style: Ms, f: impl FnOnce(&LBox) -> T) -> T {
         // `f` lays nothing out: the labels can stay borrowed.
         let mut f = Some(f);
         if let Some(t) = self.known_label(n, style, |b| (f.take().expect("unused"))(b)) {
@@ -1869,7 +1869,7 @@ impl<'a> Ctx<'a> {
 
     /// The width of the label `n` of an extensible arrow in `style` (see
     /// [`Ctx::with_arrow_label`]).
-    fn arrow_label_width(&self, n: &Node, style: Ms) -> f32 {
+    fn arrow_label_width(&self, n: &Rc<Node>, style: Ms) -> f32 {
         if let Some(width) = self.known_label(n, style, |b| b.width) {
             return width;
         }
@@ -1879,26 +1879,25 @@ impl<'a> Ctx<'a> {
         width
     }
 
-    /// `f` of the box of the arrow label `n` in `style`, if laid out.
-    fn known_label<T>(&self, n: &Node, style: Ms, f: impl FnOnce(&LBox) -> T) -> Option<T> {
-        let key: *const Node = n;
+    /// `f` of the box of the arrow label `n` in `style`, if laid out. The
+    /// labels are kept by their `Rc`, which the cache holds: no other node
+    /// is at that address while it is there.
+    fn known_label<T>(&self, n: &Rc<Node>, style: Ms, f: impl FnOnce(&LBox) -> T) -> Option<T> {
+        let key: *const Node = Rc::as_ptr(n);
         let in_reference = self.in_reference.get();
         let labels = self.arrow_labels.borrow();
         let (.., b) = labels
             .get(&key)?
             .iter()
-            .find(|(node, s, r, _)| *s == style && *r == in_reference && node == n)?;
+            .find(|(_, s, r, _)| *s == style && *r == in_reference)?;
         Some(f(b))
     }
 
     /// Keeps `b`, the arrow label `n` laid out in `style`.
-    fn remember_label(&self, n: &Node, style: Ms, b: LBox) {
-        let key: *const Node = n;
+    fn remember_label(&self, n: &Rc<Node>, style: Ms, b: LBox) {
+        let key: *const Node = Rc::as_ptr(n);
         let mut labels = self.arrow_labels.borrow_mut();
-        let boxes = labels.entry(key).or_default();
-        // Another node that was at this address is gone.
-        boxes.retain(|(node, ..)| node == n);
-        boxes.push((n.clone(), style, self.in_reference.get(), b));
+        labels.entry(key).or_default().push((Rc::clone(n), style, self.in_reference.get(), b));
     }
 
     /// `\fbox`, `\boxed`, `\framebox`, `\makebox`.
@@ -3408,7 +3407,7 @@ fn layout_of<'a>(node: &Node) -> Layout<'a> {
                 label,
                 eq,
                 definitions,
-            } => c.reference(label, eq.as_deref(), &definitions.0, style),
+            } => c.reference(label, eq.as_deref(), definitions, style),
             Node::Equations(eq) => c.inline_equations(eq, style),
             // Handled by `row`; on its own it is empty.
             // Only a broken display uses its alignment (`linebreak.rs`).

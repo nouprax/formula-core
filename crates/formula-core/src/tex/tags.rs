@@ -126,12 +126,13 @@ pub trait Tags {
         s.labels.clear();
     }
 
-    /// `finalize(node, env)`: a displayed formula with a `\tag` or a
-    /// `\label` of its own is an equation with that tag.
+    /// `finalize(node, env)`: a displayed formula with a `\tag`, a
+    /// `\label` or a `\notag` of its own is an equation with that tag.
     fn finalize(&mut self, node: Mml, env: &Env, form: crate::ast::TagForm) -> Mml {
         let display = env.borrow().get("display").is_some_and(EnvProp::truthy);
         let s = self.state();
-        if !display || !s.current.env.is_empty() || (s.current.tag.is_none() && s.current.label.is_empty()) {
+        // A `\notag` too, which the layout's numbering (`tags: all`) heeds.
+        if !display || !s.current.env.is_empty() || (s.current.tag.is_none() && s.current.label.is_empty() && !s.current.no_tag) {
             return node;
         }
         let spec = self.get_tag();

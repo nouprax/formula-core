@@ -74,7 +74,7 @@ pub fn tex_options() -> OptionList {
 
 /// `TeX`: the input jax.
 pub struct TeX {
-    parse_options: ParseOptions,
+    parse_options: std::rc::Rc<ParseOptions>,
 }
 
 impl TeX {
@@ -83,6 +83,7 @@ impl TeX {
     /// package), and the tags'.
     pub fn new(user: &OptionList) -> Result<Self, String> {
         let mut options = tex_options();
+        let tags_options = tags::TagsFactory::options();
         let packages: Vec<String> = match user.get("packages") {
             Some(OptValue::List(list)) => list.iter().filter_map(|p| p.as_str().map(String::from)).collect(),
             _ => vec!["base".to_string()],
@@ -101,11 +102,19 @@ impl TeX {
             }
         }
         user_options(&mut options, &[&own])?;
-        let parse_options = ParseOptions::new(configuration, &[&options, &tags::TagsFactory::options()]);
+        // Options for a package not loaded (yet: `\require` may load it):
+        // its defaults, so that they are kept.
+        let extra: Vec<OptionList> = rest
+            .keys()
+            .filter_map(|k| configuration::configuration_handler::get(k).map(|c| (c.options)()))
+            .collect();
+        let mut defaults: Vec<&OptionList> = vec![&options, &tags_options];
+        defaults.extend(extra.iter());
+        let parse_options = ParseOptions::new(configuration, &defaults);
         user_options(&mut parse_options.options_mut(), &[&rest])?;
         parse_options.config();
         parse_options.set_tags()?;
-        Ok(TeX { parse_options })
+        Ok(TeX { parse_options: parse_options.share() })
     }
 
     pub fn parse_options(&self) -> &ParseOptions {
@@ -366,7 +375,7 @@ mod oracle {
             ..Default::default()
         };
         let tag_form = crate::parser::tag_form_in_effect(&crate::parser::Operators::default());
-        std::panic::catch_unwind(|| crate::equations::display(ast, font, &options, tag_form).0).ok()
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::equations::display(ast, font, &options, tag_form).0)).ok()
     }
 
     /// `text` with its numbers rounded to 1e-4: layouts the same but for

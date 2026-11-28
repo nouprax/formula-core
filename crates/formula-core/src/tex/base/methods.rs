@@ -1584,6 +1584,29 @@ pub fn array(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[Arg]
     Ok(crate::tex::types::ParseResult::Item(item))
 }
 
+/// What a reference's tag is parsed with at layout: these parse options,
+/// with the definitions in effect here (MathJax parses the tag where the
+/// reference is).
+fn ref_context(parser: &TexParser<'_>) -> crate::ast::RefContext {
+    let Some(options) = parser.configuration.shared() else {
+        return crate::ast::RefContext::default();
+    };
+    // The definitions in effect here, which the tag is parsed with.
+    let here = options.snapshot();
+    crate::ast::RefContext::new(move |text, size| {
+        let mut env = crate::tex::stack_item::EnvList::new();
+        env.insert("size".into(), EnvProp::Num(f64::from(size)));
+        let now = options.snapshot();
+        options.restore(&here);
+        let text = match TexParser::new(crate::tex::source::Source::new(""), &env, &options) {
+            Ok(p) => parse_util::internal_math(&p, text, None).map_or_else(|_| crate::ast::Text::plain(text), |n| parse_util::as_text(n, text)),
+            Err(_) => crate::ast::Text::plain(text),
+        };
+        options.restore(&now);
+        text
+    })
+}
+
 /// `HandleRef`: `\ref{label}`, `\eqref{label}` (`eqref`): the label's
 /// tag, which the document's layout finds (MathJax looks it up as it
 /// parses, and parses again what referred to a label it did not have yet).
@@ -1597,7 +1620,7 @@ pub fn handle_ref(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResu
     parser.push_node(Node::Ref {
         label,
         eq,
-        definitions: crate::parser::DefinitionsAt::default(),
+        definitions: ref_context(parser),
     })?;
     DONE
 }

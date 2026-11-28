@@ -181,11 +181,14 @@ pub fn xalign_at(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[
         numbered,
         array: EqnLayout::Align {
             pair_gap: MIN_ALIGN_SEP,
-            spacing: if padded { PairSpacing::Flush } else { PairSpacing::Spread },
+            // xalignat (padded) spreads its pairs as align does; xxalignat
+            // sets them flush with the margins.
+            spacing: if padded { PairSpacing::Spread } else { PairSpacing::Flush },
             pairs: Some(pairs),
         },
     };
-    let mut item = eqn_item(parser, begin, "flalign", numbered, true, layout)?;
+    // `FlalignItem`: taggable if numbered (xxalignat is not).
+    let mut item = eqn_item(parser, begin, "flalign", numbered, numbered, layout)?;
     // `FlalignItem`'s `xalignat`: its error for a cell too many.
     item.0.base_mut().set_property("xalignat", name);
     Ok(ParseResult::Item(item))
@@ -305,7 +308,20 @@ pub fn handle_tag(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult 
     }
     let star = parser.get_star();
     let tag = crate::tex::unit_util::trim_spaces(&parser.get_arg(name)?);
-    let text = crate::tex::parse_util::as_text(crate::tex::parse_util::internal_math(parser, &tag, None)?, &tag);
+    // The tag is set before its text is parsed (MathJax parses it when the
+    // equation is finished): a `\tag` in it is a second one. Its text is
+    // set in a group, as TeX sets a tag in a box: what it defines is its
+    // own.
+    parser.configuration.tags().tag(crate::ast::Text::plain(&tag), star);
+    // At normal size, whatever size the formula is at.
+    let definitions = parser.configuration.handlers().save();
+    let size = parser.stack.env().borrow_mut().remove("size");
+    let parsed = crate::tex::parse_util::internal_math(parser, &tag, None);
+    if let Some(size) = size {
+        parser.stack.env().borrow_mut().insert("size".into(), size);
+    }
+    definitions.restore();
+    let text = crate::tex::parse_util::as_text(parsed?, &tag);
     parser.configuration.tags().tag(text, star);
     let item = parser.item_factory_create("null");
     parser.push(item)?;
@@ -335,11 +351,11 @@ pub fn x_arrow(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult 
         _ => [0, 3, 5, 9],
     };
     let under = match parser.get_brackets(name, false)? {
-        Some(text) => Some(Box::new(Node::Row(parser.sub_parse(text)?.map_or(Vec::new(), Mml::into_nodes)))),
+        Some(text) => Some(std::rc::Rc::new(Node::Row(parser.sub_parse(text)?.map_or(Vec::new(), Mml::into_nodes)))),
         None => None,
     };
     let over = math_field(parser, name)?;
-    let over = (!matches!(&over, Node::Row(items) if items.is_empty())).then(|| Box::new(over));
+    let over = (!matches!(&over, Node::Row(items) if items.is_empty())).then(|| std::rc::Rc::new(over));
     parser.push_node(Node::XArrow {
         ch,
         over,

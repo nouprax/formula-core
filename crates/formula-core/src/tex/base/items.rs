@@ -1060,7 +1060,7 @@ impl ArrayItem {
                 use crate::tex::arrays::{aligned, gathered, grid};
                 let jot = self.jot.unwrap_or(crate::tex::arrays::JOT);
                 let shoves = std::mem::take(&mut rows.shoves);
-                let base = grid(&mut rows);
+                let mut base = grid(&mut rows);
                 let columns = |n: usize, a: ColumnAlign| vec![a; n];
                 let width = base.rows.iter().map(Vec::len).max().unwrap_or(0);
                 match ams {
@@ -1097,7 +1097,7 @@ impl ArrayItem {
                         let n = base.rows.len();
                         let mut row_aligns = Vec::with_capacity(n);
                         let mut out = Vec::with_capacity(n);
-                        for (i, row) in base.rows.iter().cloned().enumerate() {
+                        for (i, row) in std::mem::take(&mut base.rows).into_iter().enumerate() {
                             let mut items = vec![Node::Row(Vec::new())];
                             let shove = shoves.get(i).copied().flatten();
                             let align = match shove {

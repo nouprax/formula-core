@@ -58,6 +58,15 @@ static MATHTOOLS_TEX: std::sync::LazyLock<std::collections::HashMap<&'static str
             // As mathtools.sty (this map, listed last, is looked in before
             // MathJax's, whose `\adjustlimits` is a template).
             ("adjustlimits", super::methods::adjust_limits as _, &[]),
+            // mathtools.sty's `\bigtimes`: a `\times` of a size by style,
+            // centered on the axis (MathJax's is `\Large` in any style).
+            (
+                "bigtimes",
+                crate::tex::base::methods::r#macro as _,
+                &[crate::tex::types::Arg::Str(std::borrow::Cow::Borrowed(
+                    "\\mathop{\\mathchoice{{\\vcenter{\\huge\\textstyle\\mkern-2mu\\times\\mkern-2mu}}}{{\\vcenter{\\LARGE\\textstyle\\mkern-2mu\\times\\mkern-2mu}}}{{\\vcenter{\\textstyle\\mkern-2mu\\times\\mkern-2mu}}}{{\\vcenter{\\footnotesize\\textstyle\\mkern-2mu\\times\\mkern-2mu}}}}",
+                ))],
+            ),
             // Its arrows as mathtools.sty spaces and sizes them.
             ("xLeftarrow", super::methods::mt_arrow as _, &[]),
             ("xRightarrow", super::methods::mt_arrow as _, &[]),

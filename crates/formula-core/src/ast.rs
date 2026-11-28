@@ -311,6 +311,42 @@ pub struct Text {
     pub parts: Vec<TextPiece>,
 }
 
+/// What a reference's tag is parsed with when the reference is laid out
+/// (MathJax parses it where the reference is, with the definitions made
+/// there): a tag's text as written and the size it is set at, as text.
+/// Not part of what a node is: any two compare equal.
+#[derive(Clone, Default)]
+pub struct RefContext(pub Option<std::rc::Rc<RefParse>>);
+
+/// [`RefContext`]'s parser (boxed, so that a node keeps a thin pointer).
+pub type RefParse = Box<dyn Fn(&str, f32) -> Text>;
+
+impl RefContext {
+    pub fn new(parse: impl Fn(&str, f32) -> Text + 'static) -> Self {
+        RefContext(Some(std::rc::Rc::new(Box::new(parse))))
+    }
+
+    /// `text` parsed, plain if there is nothing to parse it with.
+    pub fn text(&self, text: &str, size: f32) -> Text {
+        match &self.0 {
+            Some(parse) => parse(text, size),
+            None => Text::plain(text),
+        }
+    }
+}
+
+impl std::fmt::Debug for RefContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RefContext")
+    }
+}
+
+impl PartialEq for RefContext {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 /// A piece of [`Text`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum TextPiece {
@@ -583,8 +619,9 @@ pub enum Node {
     Ref {
         label: String,
         eq: Option<Box<TagForm>>,
-        /// The definitions in effect here, for the math in the tag.
-        definitions: crate::parser::DefinitionsAt,
+        /// How the tag's text is parsed: with the definitions in effect
+        /// here, for the math in it.
+        definitions: RefContext,
     },
     /// A numbered display environment; only at the top level.
     Equations(Box<Equations>),
@@ -603,8 +640,9 @@ pub enum Node {
     /// long arrows being as wide as `\longrightarrow`.
     XArrow {
         ch: char,
-        over: Option<Box<Node>>,
-        under: Option<Box<Node>>,
+        /// Shared: layout keeps the labels it laid out by them.
+        over: Option<std::rc::Rc<Node>>,
+        under: Option<std::rc::Rc<Node>>,
         kerns: [u16; 4],
         under_kerns: [u16; 4],
         natural: Option<char>,

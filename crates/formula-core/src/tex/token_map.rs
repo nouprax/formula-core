@@ -82,7 +82,7 @@ pub trait TokenMap: Any {
     fn save(&self) -> Option<Box<dyn Any>> {
         None
     }
-    fn restore(&self, _saved: Box<dyn Any>) {}
+    fn restore(&self, _saved: &dyn Any) {}
 }
 
 /// `parseResult`: a method's result, `void` being `true`.
@@ -176,9 +176,9 @@ impl<K: Clone + 'static> ParseMap<K> {
     }
 
     /// [`TokenMap::restore`].
-    pub fn restore(&self, saved: Box<dyn Any>) {
-        if let Ok(local) = saved.downcast::<HashMap<String, Option<K>>>() {
-            *self.local.borrow_mut() = *local;
+    pub fn restore(&self, saved: &dyn Any) {
+        if let Some(local) = saved.downcast_ref::<HashMap<String, Option<K>>>() {
+            *self.local.borrow_mut() = local.clone();
         }
     }
 }
@@ -254,7 +254,7 @@ impl TokenMap for CharacterMap {
     fn save(&self) -> Option<Box<dyn Any>> {
         self.map.save()
     }
-    fn restore(&self, saved: Box<dyn Any>) {
+    fn restore(&self, saved: &dyn Any) {
         self.map.restore(saved)
     }
 }
@@ -286,7 +286,7 @@ impl TokenMap for DelimiterMap {
     fn save(&self) -> Option<Box<dyn Any>> {
         self.0.map.save()
     }
-    fn restore(&self, saved: Box<dyn Any>) {
+    fn restore(&self, saved: &dyn Any) {
         self.0.map.restore(saved)
     }
 }
@@ -332,7 +332,7 @@ impl TokenMap for MacroMap {
     fn save(&self) -> Option<Box<dyn Any>> {
         self.map.save()
     }
-    fn restore(&self, saved: Box<dyn Any>) {
+    fn restore(&self, saved: &dyn Any) {
         self.map.restore(saved)
     }
 }
@@ -377,7 +377,7 @@ impl TokenMap for CommandMap {
     fn save(&self) -> Option<Box<dyn Any>> {
         self.0.map.save()
     }
-    fn restore(&self, saved: Box<dyn Any>) {
+    fn restore(&self, saved: &dyn Any) {
         self.0.map.restore(saved)
     }
 }
@@ -430,7 +430,7 @@ impl TokenMap for EnvironmentMap {
     fn save(&self) -> Option<Box<dyn Any>> {
         self.map.save()
     }
-    fn restore(&self, saved: Box<dyn Any>) {
+    fn restore(&self, saved: &dyn Any) {
         self.map.restore(saved)
     }
 }

@@ -134,6 +134,10 @@ pub fn internal_math(parser: &TexParser<'_>, text: &str, font: Option<&str>) -> 
     // textmacros' `internalMath`: the text in its text parser.
     if parser.configuration.text_handlers().is_some() {
         let mut env = EnvList::new();
+        // The size around the text, for the math in it.
+        if let Some(size) = parser.stack.env_get("size") {
+            env.insert("size".into(), size);
+        }
         if let Some(font) = font {
             env.insert("mathvariant".into(), super::stack_item::EnvProp::Str(font.to_string()));
         }

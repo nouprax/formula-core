@@ -97,7 +97,7 @@ fn deep_nesting_renders_or_is_an_error() {
         let (mut ok, mut too_deep) = (1, 1000);
         while too_deep - ok > 1 {
             let n = (ok + too_deep) / 2;
-            match formula_core::parser::parse(&prefixed(n)) {
+            match render_latex(&prefixed(n), bundled_font(), &RenderOptions::default()) {
                 Ok(_) => ok = n,
                 Err(_) => too_deep = n,
             }
@@ -270,7 +270,7 @@ const LEAVES: &[&str] = &[
 const NODES: &[&str] = &[
     "{#}",
     "x^{#}",
-    "#_{#}^{#}",
+    "{#}_{#}^{#}",
     r"\frac{#}{#}",
     r"\sqrt{#}",
     r"\left(#\right)",
@@ -301,8 +301,8 @@ const NODES: &[&str] = &[
     r"\parbox{3em}{a $#$}",
     r"\bra{#}",
     r"\set{#\mid #}",
-    r"\xrightarrow[#]{#}",
-    r"\sideset{_#}{^#}\sum",
+    r"\xrightarrow[{#}]{#}",
+    r"\sideset{_{#}}{^{#}}\sum",
     r"\phantom{#}",
     r"\smash{#}",
 ];
@@ -352,7 +352,7 @@ fn formula(random: &mut Random, depth: u32, lead: &str, label: &str) -> (String,
         ),
         3 => (
             format!(
-                r"\begin{{spreadlines}}{{2pt}}\begin{{gather}}{a}\label{{{label}}}\\{b}\tag*{{{c}}}\end{{gather}}\end{{spreadlines}}"
+                r"\begin{{spreadlines}}{{2pt}}\begin{{gather}}{a}\label{{{label}}}\\{b}\tag*{{${c}$}}\end{{gather}}\end{{spreadlines}}"
             ),
             Style::Display,
         ),

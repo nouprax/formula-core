@@ -1078,7 +1078,7 @@ mod tests {
             assert_eq!(st, FcStatus::ParseError);
             assert!(dl.is_null());
             let msg = CStr::from_ptr(fc_last_error_message()).to_str().unwrap();
-            assert!(msg.contains("unknown command"));
+            assert!(msg.contains("Undefined control sequence"));
         }
     }
 

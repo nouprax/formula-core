@@ -66,7 +66,7 @@ impl<'a> TexParser<'a> {
             Some(other) => other.truthy(),
             None => true,
         };
-        configuration.push_parser();
+        configuration.push_parser(text.is_some());
         let stack = Stack::new(configuration, Some(env), inner);
         // `ENV`: the start item's environment, which the stack has again
         // at the end.
@@ -266,7 +266,7 @@ impl<'a> TexParser<'a> {
     /// textmacros' `TextParser.mml()`: the text parsed (`source`), as
     /// nodes.
     pub fn text_nodes(mut self, source: &str) -> Vec<Node> {
-        self.configuration.pop_parser();
+        self.configuration.pop_parser(self.text.is_some());
         self.text.take().map_or(Vec::new(), |t| t.into_nodes(source))
     }
 
@@ -288,7 +288,7 @@ impl<'a> TexParser<'a> {
 
     /// `mml()`: what the parse made, if it made a node.
     pub fn mml(mut self) -> Option<Mml> {
-        self.configuration.pop_parser();
+        self.configuration.pop_parser(self.text.is_some());
         let top = self.stack.top_mut(1)?;
         if !top.is_kind("mml") {
             return None;

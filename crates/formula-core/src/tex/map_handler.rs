@@ -200,9 +200,9 @@ impl SubHandlers {
 pub struct SavedDefinitions(Vec<(Rc<dyn TokenMap>, Box<dyn std::any::Any>)>);
 
 impl SavedDefinitions {
-    pub fn restore(self) {
-        for (map, state) in self.0 {
-            map.restore(state);
+    pub fn restore(&self) {
+        for (map, state) in &self.0 {
+            map.restore(state.as_ref());
         }
     }
 }

@@ -354,7 +354,7 @@ pub fn relation(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
 
 /// mathtools' tag forms (`MathtoolsTags`' `mtFormats` and `mtCurrent`),
 /// which last from formula to formula.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct TagForms {
     pub forms: std::collections::BTreeMap<String, crate::ast::TagForm>,
     pub current: Option<String>,
@@ -750,9 +750,9 @@ pub fn mt_arrow(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let over = math_field(parser, name)?;
     let over = (!matches!(&over, Node::Row(items) if items.is_empty())).then_some(over);
     // mathtools' `{\ #1}`: the label is never empty then.
-    let mut padded = |label: Option<Node>| -> Result<Option<Box<Node>>, TexError> {
+    let mut padded = |label: Option<Node>| -> Result<Option<std::rc::Rc<Node>>, TexError> {
         if !pad.0 && !pad.1 {
-            return Ok(label.map(Box::new));
+            return Ok(label.map(std::rc::Rc::new));
         }
         let mut space = || -> Result<Vec<Node>, TexError> {
             Ok(parser.sub_parse(Source::synthetic("\\ ", at))?.map_or(Vec::new(), Mml::into_nodes))
@@ -765,7 +765,7 @@ pub fn mt_arrow(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
         if pad.1 {
             items.extend(space()?);
         }
-        Ok(Some(Box::new(Node::Row(items))))
+        Ok(Some(std::rc::Rc::new(Node::Row(items))))
     };
     let (over, under) = (padded(over)?, padded(under)?);
     parser.push_node(Node::XArrow { ch, over, under, kerns, under_kerns, natural })?;
@@ -1195,7 +1195,7 @@ enum MtValue {
 
 /// Whether `value` is one mathtools option `key` may have: MathJax's error
 /// if not, as its `keyvalOptions` gives.
-fn mt_option_check(key: &str, value: &str) -> Result<(), String> {
+pub(crate) fn mt_option_check(key: &str, value: &str) -> Result<(), String> {
     let Some(&(_, kind)) = MT_OPTIONS.iter().find(|(k, _)| *k == key) else {
         return Err(format!("Invalid option: {key}"));
     };

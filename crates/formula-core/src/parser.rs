@@ -2302,9 +2302,9 @@ impl Parser {
         let over = self.parse_atom()?;
         let over = (!matches!(&over, Node::Row(items) if items.is_empty())).then_some(over);
         // mathtools' `{\ #1}`: the label is never empty then.
-        let padded = |label: Option<Node>, parser: &Self| -> Result<Option<Box<Node>>, Error> {
+        let padded = |label: Option<Node>, parser: &Self| -> Result<Option<Rc<Node>>, Error> {
             if !pad.0 && !pad.1 {
-                return Ok(label.map(Box::new));
+                return Ok(label.map(Rc::new));
             }
             let space = || parser.parse_source(r"\ ", at);
             let mut items = Vec::new();
@@ -2315,7 +2315,7 @@ impl Parser {
             if pad.1 {
                 items.extend(space()?);
             }
-            Ok(Some(Box::new(Node::Row(items))))
+            Ok(Some(Rc::new(Node::Row(items))))
         };
         let (over, under) = (padded(over, self)?, padded(under, self)?);
         Ok(Node::XArrow {
@@ -3592,7 +3592,8 @@ impl Parser {
             "ref" | "eqref" => |p, name, _| {
                 let label = p.parse_text_arg()?;
                 let eq = (name == "eqref").then(|| Box::new(p.tag_form_sized(p.size)));
-                let definitions = DefinitionsAt(Rc::new(p.operators.borrow().clone()));
+                let defs = Rc::new(p.operators.borrow().clone());
+                let definitions = crate::ast::RefContext::new(move |text, size| text_with(text, &defs, size));
                 Ok(Node::Ref {
                     label,
                     eq,
@@ -9306,7 +9307,7 @@ mod tests {
         // \xRightarrow's label is `#2\ `: never empty.
         let (ch, kerns, _, _, over) = arrow(r"\xRightarrow{}");
         assert_eq!((ch, kerns), ('⇒', [0, 0, 5, 5]));
-        assert_eq!(over.map(|o| *o), Some(Node::Row(row(r"\ "))));
+        assert_eq!(over.map(|o| (*o).clone()), Some(Node::Row(row(r"\ "))));
     }
 
     #[test]

@@ -17,6 +17,39 @@ use super::tags::{Tags, TagsConstructor, TagsFactory};
 /// MathJax's TeX input jax keeps its `ParserConfiguration` and its
 /// `ParseOptions` side by side, and they share the handlers; here the parse
 /// options own the configuration, and its handlers are theirs.
+/// The levels of nesting a parser of an argument counts for besides its
+/// items (the bound on nesting is on the formula's depth, which an
+/// argument parsed apart adds to as much as a group and its atom do).
+const PARSER_LEVELS: usize = 2;
+
+/// A package's data, and how it is copied.
+pub struct PackageData {
+    pub value: Box<dyn Any>,
+    copy: fn(&dyn Any) -> Box<dyn Any>,
+}
+
+impl PackageData {
+    pub fn new<T: Any + Clone>(value: T) -> Self {
+        PackageData {
+            value: Box::new(value),
+            copy: |v| Box::new(v.downcast_ref::<T>().expect("its own type").clone()),
+        }
+    }
+}
+
+impl Clone for PackageData {
+    fn clone(&self) -> Self {
+        PackageData { value: (self.copy)(self.value.as_ref()), copy: self.copy }
+    }
+}
+
+/// [`ParseOptions::snapshot`]'s.
+pub struct Snapshot {
+    definitions: super::map_handler::SavedDefinitions,
+    data: HashMap<String, PackageData>,
+    options: OptionList,
+}
+
 pub struct ParseOptions {
     configuration: RefCell<ParserConfiguration>,
     options: RefCell<OptionList>,
@@ -24,7 +57,7 @@ pub struct ParseOptions {
     tags_factory: RefCell<TagsFactory>,
     tags: RefCell<Box<dyn Tags>>,
     /// `packageData`: what packages keep, by package.
-    pub package_data: RefCell<HashMap<String, Box<dyn Any>>>,
+    pub package_data: RefCell<HashMap<String, PackageData>>,
     /// What packages keep while a formula is parsed, by package, which
     /// [`ParseOptions::clear`] drops (state its parsers share).
     formula_data: RefCell<HashMap<String, Box<dyn Any>>>,
@@ -32,6 +65,9 @@ pub struct ParseOptions {
     /// MathJax's has parse options of its own, which share these' options
     /// and package data).
     text_handlers: RefCell<Option<Rc<SubHandlers>>>,
+    /// The parse options themselves, once shared (what a `\ref` keeps, to
+    /// parse its tag when it is laid out).
+    this: RefCell<std::rc::Weak<ParseOptions>>,
     pub column_parser: ColumnParser,
     /// The number of parsers running (MathJax's `parsers` list).
     parsers: Cell<usize>,
@@ -64,6 +100,7 @@ impl ParseOptions {
             package_data: RefCell::new(HashMap::new()),
             formula_data: RefCell::new(HashMap::new()),
             text_handlers: RefCell::new(None),
+            this: RefCell::new(std::rc::Weak::new()),
             column_parser: ColumnParser::default(),
             parsers: Cell::new(0),
             error: Cell::new(false),
@@ -103,6 +140,18 @@ impl ParseOptions {
     /// `\require` does) while a token is being parsed.
     pub fn handlers(&self) -> Rc<SubHandlers> {
         Rc::clone(&self.configuration.borrow().handlers)
+    }
+
+    /// Shares the parse options, which [`ParseOptions::shared`] gives then.
+    pub fn share(self) -> Rc<ParseOptions> {
+        let rc = Rc::new(self);
+        *rc.this.borrow_mut() = Rc::downgrade(&rc);
+        rc
+    }
+
+    /// The parse options, if they are shared.
+    pub fn shared(&self) -> Option<Rc<ParseOptions>> {
+        self.this.borrow().upgrade()
     }
 
     /// textmacros' handlers for text, if it is loaded.
@@ -153,13 +202,23 @@ impl ParseOptions {
     }
 
     /// `pushParser`.
-    pub fn push_parser(&self) {
+    /// A parser of text (textmacros') makes text, not nested nodes, and
+    /// counts only for its items.
+    pub fn push_parser(&self, text: bool) {
         self.parsers.set(self.parsers.get() + 1);
+        self.levels.set(self.levels.get() + self.parser_levels(text));
     }
 
     /// `popParser`.
-    pub fn pop_parser(&self) {
+    pub fn pop_parser(&self, text: bool) {
+        self.levels.set(self.levels.get().saturating_sub(self.parser_levels(text)));
         self.parsers.set(self.parsers.get().saturating_sub(1));
+    }
+
+    /// The levels the latest parser counts for besides its items: none
+    /// for the formula's own parser or a parser of text.
+    fn parser_levels(&self, text: bool) -> usize {
+        if text || self.parsers.get() <= 1 { 0 } else { PARSER_LEVELS }
     }
 
     /// How many parsers are running.
@@ -212,9 +271,26 @@ impl ParseOptions {
     }
 
     /// The package data `name` keeps, made with `make` the first time.
-    pub fn package_data<T: Any, R>(&self, name: &str, make: impl FnOnce() -> T, f: impl FnOnce(&mut T) -> R) -> R {
+    pub fn package_data<T: Any + Clone, R>(&self, name: &str, make: impl FnOnce() -> T, f: impl FnOnce(&mut T) -> R) -> R {
         let mut data = self.package_data.borrow_mut();
-        let entry = data.entry(name.to_string()).or_insert_with(|| Box::new(make()));
-        f(entry.downcast_mut::<T>().expect("package data of the package's own type"))
+        let entry = data.entry(name.to_string()).or_insert_with(|| PackageData::new(make()));
+        f(entry.value.downcast_mut::<T>().expect("package data of the package's own type"))
+    }
+
+    /// What the formulas so far defined: the token maps' definitions, the
+    /// packages' data and the options (`\mathtoolsset`'s).
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            definitions: self.handlers().save(),
+            data: self.package_data.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            options: self.options().clone(),
+        }
+    }
+
+    /// Puts back what [`ParseOptions::snapshot`] took.
+    pub fn restore(&self, snapshot: &Snapshot) {
+        snapshot.definitions.restore();
+        *self.package_data.borrow_mut() = snapshot.data.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        *self.options_mut() = snapshot.options.clone();
     }
 }

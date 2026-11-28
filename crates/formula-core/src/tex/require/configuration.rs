@@ -10,7 +10,7 @@ use crate::tex::tex_parser::TexParser;
 use crate::tex::types::{Arg, DONE, HandlerType, PResult};
 
 /// The packages loaded so far (MathJax's `packageData.require.required`).
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Required(pub Vec<String>);
 
 /// `RequireLoad`: loads `name` if it is allowed, and not loaded yet, for

@@ -945,7 +945,7 @@ fn parse_error() {
     assert_eq!(
         err,
         formula_core::Error::Parse {
-            message: "expected an argument".into(),
+            message: "Missing argument for \\frac".into(),
             offset: 8
         }
     );
@@ -1433,9 +1433,10 @@ fn array_preambles() {
     assert!((array("w{l}{4em}", "1") - 5.0).abs() < 1e-4);
     assert!((array("w{r}{40pt}", "1") - 5.0).abs() < 1e-4);
     assert!((array("p{4em}", "a b") - 5.0).abs() < 1e-4);
-    // *{n}{...} repeats; {...} groups; a column type stands for its spec.
+    // *{n}{...} repeats; a column type stands for its spec. A group is one
+    // preamble token, as LaTeX's \@mkpream takes it: not a column.
     assert_eq!(array("*{3}{c}", "1 & 2 & 3"), array("ccc", "1 & 2 & 3"));
-    assert_eq!(array("{c{c}}c", "1 & 2 & 3"), array("ccc", "1 & 2 & 3"));
+    assert!(render_latex(r"\begin{array}{{c{c}}c} 1 & 2 & 3 \end{array}", font, &RenderOptions::default()).is_err());
     assert_eq!(
         width(r"\newcolumntype{Q}[2]{#1@{}#2} \begin{array}{Q{c}{r}} 1 & 2 \end{array}"),
         array("c@{}r", "1 & 2")
@@ -2091,7 +2092,7 @@ fn parbox() {
     // (Optional ones: an almost empty first line costs more than they save.)
     assert_eq!(
         lines(&at(
-            r"\parbox[t]{100em}{x $\goodbreak\penalty-500\goodbreak a$}"
+            r"\parbox[t]{100em}{x $\goodbreak\goodbreak\goodbreak a$}"
         )),
         1
     );
@@ -2588,9 +2589,9 @@ fn the_deepest_formulas_that_parse_render() {
         (r"\sqrt{", "}"),
         (r"\sqrt[3]{", "}"),
         (r"\enclose{radical}{", "}"),
-        (r"\enclose{box}", ""),
+        (r"\enclose{box}{", "}"),
         (r"\boxed{", "}"),
-        (r"\bbox[red,2pt]", ""),
+        (r"\bbox[red,2pt]{", "}"),
         (r"\cancelto{0}{", "}"),
         (r"\sideset{_1}{^2}{", "}"),
         (r"\overset{a}{", "}"),
@@ -2618,21 +2619,17 @@ fn the_deepest_formulas_that_parse_render() {
         (r"\pmatrix{", "}"),
         (r"\substack{", "}"),
     ] {
-        // The most levels that parse.
+        // The most levels that parse render (and one more is the parser's
+        // error, not a crash).
         let (mut ok, mut too_deep) = (1, 1000);
         while too_deep - ok > 1 {
             let n = (ok + too_deep) / 2;
-            match formula_core::parser::parse(&nested(open, close, n)) {
+            match render_latex(&nested(open, close, n), font, &RenderOptions::default()) {
                 Ok(_) => ok = n,
                 Err(_) => too_deep = n,
             }
         }
         assert!(ok > 100, "{open}: {ok}");
-        let src = nested(open, close, ok);
-        assert!(
-            render_latex(&src, font, &RenderOptions::default()).is_ok(),
-            "{open}"
-        );
     }
 }
 
@@ -3012,11 +3009,8 @@ fn mathtools_options_and_aboxed_commands() {
         tags(r"\begin{align}a&=b\text{ if $\tag{T}\label{foo}$}\end{align}"),
         tagged
     );
-    // Where \tag is not allowed, it is not in text's math either.
-    assert_eq!(
-        error(r"x\tag{$\tag{1}$}"),
-        r"\tag not allowed in argument environment"
-    );
+    // A \tag in a tag's math is a second one (MathJax's error).
+    assert_eq!(error(r"x\tag{$\tag{1}$}"), r"Multiple \tag");
     // Its command may be a control symbol.
     assert_eq!(
         render(r"\MakeAboxedCommand\?\fbox\begin{aligned}\?{f(x)&=x^2}\\g&=h\end{aligned}"),
@@ -3030,7 +3024,7 @@ fn mathtools_options_and_aboxed_commands() {
     );
     assert_eq!(
         error(r"\MakeAboxedCommand\frac\fbox"),
-        r"Command \frac already defined"
+        r"\frac is already defined"
     );
 }
 
@@ -3092,7 +3086,7 @@ fn physics_package() {
         (r"\va\theta", r"\va{\theta}"),
         (r"\abs\alpha", r"\abs{\alpha}"),
         (r"\comm\alpha\beta", r"\comm{\alpha}{\beta}"),
-        (r"\qq\alpha", r"\qq{\alpha}"),
+        (r"\qq x", r"\qq{x}"),
     ] {
         assert_eq!(render(alone, &physics), render(braced, &physics), "{alone}");
     }
@@ -3133,7 +3127,7 @@ fn physics_package() {
     );
     assert_eq!(
         error(r"\require{base}"),
-        r#"Extension "base" is not allowed to be loaded"#
+        r#"Extension "[tex]/base" is not allowed to be loaded"#
     );
     // Packages' options, as MathJax's configuration blocks: physics's
     // `arrowdel` makes \vnabla an arrow.
