@@ -220,7 +220,9 @@ impl ColumnParser {
     /// `getBraces`: the next argument of the template, a group's contents
     /// or one character.
     pub fn get_braces(&self, state: &mut ColumnState) -> Result<String, TexError> {
-        while state.template[state.i..].starts_with(' ') {
+        // Spaces, a line break and tabs too, as TeX reads them (MathJax
+        // skips the space character only).
+        while state.template[state.i..].starts_with(|c: char| c.is_ascii_whitespace()) {
             state.i += 1;
         }
         if state.i >= state.template.len() {

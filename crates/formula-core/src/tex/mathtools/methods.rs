@@ -550,11 +550,15 @@ pub fn mt_multlined(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, _: &[
     let name = format!("\\begin{{{}}}", begin.get_name());
     let mut pos = option(parser, "multlined-pos").and_then(|v| v.as_str().map(String::from)).filter(|p| !p.is_empty()).unwrap_or("c".into());
     let mut width = option(parser, "multlined-width").and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-    if !parser.next_is_space() {
+    // As mathtools.sty: `[pos][width]`, each if given (MathJax's takes the
+    // default position for a `[pos]` given, and drops the set width).
+    if !parser.next_is_space() && parser.peek_char() == Some('[') {
         let arg = parser.get_brackets_or(&name, &pos)?.to_string();
         if matches!(arg.as_str(), "c" | "t" | "b") {
             pos = arg;
-            width = if parser.next_is_space() { String::new() } else { parser.get_brackets_or(&name, "")?.to_string() };
+            if !parser.next_is_space() && parser.peek_char() == Some('[') {
+                width = parser.get_brackets_or(&name, "")?.to_string();
+            }
         } else {
             width = arg;
         }

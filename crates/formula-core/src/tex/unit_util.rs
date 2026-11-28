@@ -55,10 +55,15 @@ pub fn match_dimen(dim: &str, rest: bool) -> Option<(String, String, usize)> {
         }
     };
     spaces(&mut i);
-    let start = i;
-    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+    // TeX's `<optional signs>`: any run of `+` and `-` (and spaces), an odd
+    // number of `-` making the number negative (MathJax takes one sign).
+    let mut negative = false;
+    while i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+        negative ^= b[i] == b'-';
         i += 1;
+        spaces(&mut i);
     }
+    let start = i;
     let digits = |i: &mut usize| {
         let s = *i;
         while *i < b.len() && b[*i].is_ascii_digit() {
@@ -81,7 +86,7 @@ pub fn match_dimen(dim: &str, rest: bool) -> Option<(String, String, usize)> {
             digits(&mut i);
         }
     }
-    let value = dim[start..i].replacen(',', ".", 1);
+    let value = format!("{}{}", if negative { "-" } else { "" }, dim[start..i].replacen(',', ".", 1));
     spaces(&mut i);
     let unit = UNIT_CASES
         .iter()
