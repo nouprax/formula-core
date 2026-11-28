@@ -700,6 +700,63 @@ pub fn adjust_limits(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResu
     DONE
 }
 
+/// mathtools.sty's extensible arrows that MathJax sets otherwise: by name,
+/// the arrow, `\ext@arrow`'s spaces over and under it, the arrow whose
+/// natural width it has at least (the long ones, `\arrowfill@` of
+/// `\longrightarrow`), and the `\ ` before and after the labels
+/// (`\xLeftarrow`'s `{\ #1}{\ #2}`). The harpoons are two arrows with a
+/// label each, over the upper with its spaces, under the lower with its.
+fn mt_arrow_spec(name: &str) -> Option<(char, [u16; 4], [u16; 4], Option<char>, (bool, bool))> {
+    const A0359: [u16; 4] = [0, 3, 5, 9];
+    const A3095: [u16; 4] = [3, 0, 9, 5];
+    const A0055: [u16; 4] = [0, 0, 5, 5];
+    Some(match name {
+        "xLeftarrow" => ('⇐', A0055, A0055, None, (true, false)),
+        "xRightarrow" => ('⇒', A0055, A0055, None, (false, true)),
+        "xLeftrightarrow" => ('⇔', A0055, A0055, None, (true, true)),
+        "xleftrightharpoons" => ('⇋', A3095, A0359, None, (false, false)),
+        "xrightleftharpoons" => ('⇌', A0359, A3095, None, (false, false)),
+        "xlongrightarrow" => ('→', A0359, A0359, Some('⟶'), (false, false)),
+        "xlongleftarrow" => ('←', A3095, A3095, Some('⟵'), (false, false)),
+        "xLongrightarrow" => ('⇒', A0359, A0359, Some('⟹'), (false, true)),
+        "xLongleftarrow" => ('⇐', A3095, A3095, Some('⟸'), (true, false)),
+        _ => return None,
+    })
+}
+
+/// mathtools.sty's arrows of [`mt_arrow_spec`]: `\name[under]{over}`.
+pub fn mt_arrow(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let (ch, kerns, under_kerns, natural, pad) = mt_arrow_spec(&name[1..]).expect("a mathtools arrow");
+    let at = parser.origin();
+    let under = match parser.get_brackets(name, false)? {
+        Some(text) => Some(Node::Row(parser.sub_parse(text)?.map_or(Vec::new(), Mml::into_nodes))),
+        None => None,
+    };
+    let over = math_field(parser, name)?;
+    let over = (!matches!(&over, Node::Row(items) if items.is_empty())).then_some(over);
+    // mathtools' `{\ #1}`: the label is never empty then.
+    let mut padded = |label: Option<Node>| -> Result<Option<Box<Node>>, TexError> {
+        if !pad.0 && !pad.1 {
+            return Ok(label.map(Box::new));
+        }
+        let mut space = || -> Result<Vec<Node>, TexError> {
+            Ok(parser.sub_parse(Source::synthetic("\\ ", at))?.map_or(Vec::new(), Mml::into_nodes))
+        };
+        let mut items = Vec::new();
+        if pad.0 {
+            items.extend(space()?);
+        }
+        items.extend(label);
+        if pad.1 {
+            items.extend(space()?);
+        }
+        Ok(Some(Box::new(Node::Row(items))))
+    };
+    let (over, under) = (padded(over)?, padded(under)?);
+    parser.push_node(Node::XArrow { ch, over, under, kerns, under_kerns, natural })?;
+    DONE
+}
+
 /// `MacroWithTemplate`: newcommand's.
 pub use crate::tex::newcommand::methods::macro_with_template;
 

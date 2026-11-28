@@ -58,6 +58,16 @@ static MATHTOOLS_TEX: std::sync::LazyLock<std::collections::HashMap<&'static str
             // As mathtools.sty (this map, listed last, is looked in before
             // MathJax's, whose `\adjustlimits` is a template).
             ("adjustlimits", super::methods::adjust_limits as _, &[]),
+            // Its arrows as mathtools.sty spaces and sizes them.
+            ("xLeftarrow", super::methods::mt_arrow as _, &[]),
+            ("xRightarrow", super::methods::mt_arrow as _, &[]),
+            ("xLeftrightarrow", super::methods::mt_arrow as _, &[]),
+            ("xleftrightharpoons", super::methods::mt_arrow as _, &[]),
+            ("xrightleftharpoons", super::methods::mt_arrow as _, &[]),
+            ("xlongrightarrow", super::methods::mt_arrow as _, &[]),
+            ("xlongleftarrow", super::methods::mt_arrow as _, &[]),
+            ("xLongrightarrow", super::methods::mt_arrow as _, &[]),
+            ("xLongleftarrow", super::methods::mt_arrow as _, &[]),
         ])
     });
 
