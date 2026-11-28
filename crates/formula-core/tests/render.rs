@@ -4681,6 +4681,12 @@ fn numcases_text_keeps_escaped_characters() {
     };
     assert!(glyphs(r"\begin{numcases}{f=} 1 & A \& B \end{numcases}").contains('&'));
     assert!(glyphs(r"\begin{numcases}{f=} 1 & A \} B \end{numcases}").contains('}'));
+    // In a group too: the escaped brace does not close the group, and the
+    // text ends at the row's end, not inside the group.
+    assert!(glyphs(r"\begin{numcases}{f=} 1 & {A \} B} \end{numcases}").contains('}'));
+    assert!(glyphs(r"\begin{numcases}{f=} 1 & {A \{ B} \end{numcases}").contains('{'));
+    let both = glyphs(r"\begin{numcases}{f=} 1 & {A \{ B} \\ 2 & {C \} D} \end{numcases}");
+    assert!(both.contains('{') && both.contains('}') && both.contains('D'));
 }
 
 #[test]
