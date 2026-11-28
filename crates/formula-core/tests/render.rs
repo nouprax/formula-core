@@ -4443,6 +4443,621 @@ fn dots_looks_past_comments() {
     );
 }
 
+/// The options of a package, as `RenderOptions::package_options` takes
+/// them.
+fn package_options(
+    package: &str,
+    values: &[(&str, &str)],
+) -> std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>> {
+    [(
+        package.to_string(),
+        values
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    )]
+    .into()
+}
+
+/// The characters a display list draws, in order.
+fn drawn(dl: &DisplayList) -> String {
+    dl.items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) => Some(g.codepoint),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn tagformat_formats_numbers_tags_and_references() {
+    // MathJax's TagFormat tests, with their functions as templates:
+    // `number: n => "A"+n`, `tag: t => "["+t+"]"`.
+    let font = bundled_font();
+    let options = RenderOptions {
+        tags: TagMode::Ams,
+        packages: vec!["tagformat".into()],
+        package_options: package_options("tagformat", &[("number", "A{n}"), ("tag", "[{tag}]")]),
+        ..Default::default()
+    };
+    let results = render_document(
+        &[
+            (r"\begin{equation}x\label{a}\end{equation}", Style::Display),
+            (r"x \tag{x}", Style::Display),
+            (r"\ref{a}, \eqref{a}", Style::Text),
+        ],
+        font,
+        &options,
+    );
+    let first = results[0].as_ref().unwrap();
+    // The number in `number`'s template, the tag in `tag`'s; `\ref` shows
+    // the number unformatted, `\eqref` in the tag's form.
+    assert_eq!(first.tags[0].text, "[A1]");
+    assert_eq!(first.tags[0].reference, "A1");
+    assert_eq!(first.tags[0].number, Some(1));
+    assert_eq!(results[1].as_ref().unwrap().tags[0].text, "[x]");
+    assert_eq!(drawn(results[2].as_ref().unwrap()), "A1,[A1]");
+    // `ref` formats `\eqref` alone.
+    let custom = RenderOptions {
+        package_options: package_options("tagformat", &[("ref", "**{tag}**")]),
+        ..options.clone()
+    };
+    let results = render_document(
+        &[(
+            r"\begin{align}x \label{test}\tag{x}\\ \eqref{test} \end{align}",
+            Style::Display,
+        )],
+        font,
+        &custom,
+    );
+    let list = results[0].as_ref().unwrap();
+    assert_eq!(list.tags[0].text, "(x)");
+    assert!(drawn(list).contains("**x**"), "{}", drawn(list));
+    // `tag` is mathtools' default tag form: \usetagform{default} goes back
+    // to it, another form replaces it.
+    let mathtools = RenderOptions {
+        package_options: package_options("tagformat", &[("tag", "|{tag}|")]),
+        ..options.clone()
+    };
+    let results = render_document(
+        &[
+            (
+                r"\newtagform{b}{<}{>}\usetagform{b}\begin{equation}x\end{equation}",
+                Style::Display,
+            ),
+            (
+                r"\usetagform{default}\begin{equation}y\end{equation}",
+                Style::Display,
+            ),
+        ],
+        font,
+        &mathtools,
+    );
+    assert_eq!(results[0].as_ref().unwrap().tags[0].text, "<1>");
+    assert_eq!(results[1].as_ref().unwrap().tags[0].text, "|2|");
+    // MathJax's `id` and `url` make MathML ids and URLs: not supported; a
+    // template without `{tag}` has nowhere to put the tag.
+    for bad in [("id", "x"), ("url", "y"), ("tag", "[]"), ("ref", "**")] {
+        let options = RenderOptions {
+            package_options: package_options("tagformat", &[bad]),
+            ..options.clone()
+        };
+        assert!(
+            matches!(
+                render_latex("x", font, &options),
+                Err(formula_core::Error::Options(_))
+            ),
+            "{bad:?}"
+        );
+    }
+    // Not loaded, its options change nothing.
+    let unloaded = RenderOptions {
+        style: Style::Display,
+        packages: Vec::new(),
+        ..options.clone()
+    };
+    let dl = render_latex(r"x\tag{1}", font, &unloaded).unwrap();
+    assert_eq!(dl.tags[0].text, "(1)");
+}
+
+/// The message of the parse error `latex` gives.
+fn parse_error_of(latex: &str, options: &RenderOptions) -> String {
+    match render_latex(latex, bundled_font(), options) {
+        Err(formula_core::Error::Parse { message, .. }) => message,
+        other => panic!("{latex}: {other:?}"),
+    }
+}
+
+#[test]
+fn setoptions_sets_options_from_the_formula() {
+    let font = bundled_font();
+    let options = RenderOptions {
+        style: Style::Display,
+        packages: vec!["setoptions".into(), "units".into()],
+        ..Default::default()
+    };
+    let render = |src: &str, options: &RenderOptions| render_latex(src, font, options).unwrap();
+    // `tagSide` moves the tag, as the host's `tag_side` does.
+    let left = RenderOptions {
+        tag_side: TagSide::Left,
+        ..options.clone()
+    };
+    let set = render(r"\setOptions{tagSide=left} a=b\tag{1}", &options);
+    let host = render(r"a=b\tag{1}", &left);
+    assert_eq!(set.tags[0].x, host.tags[0].x);
+    assert!(set.tags[0].x < render(r"a=b\tag{1}", &options).tags[0].x);
+    assert_eq!(
+        render(
+            r"\setOptions[tex]{tagSide=left}\setOptions{tagSide=right} a\tag{1}",
+            &left
+        )
+        .tags[0]
+            .x,
+        render(r"a\tag{1}", &options).tags[0].x
+    );
+    // A package's option, as its configuration sets it.
+    assert_eq!(
+        render(r"\setOptions[units]{loose=true} \units[1]{kg}", &options),
+        render(r"1~\mathrm{kg}", &options)
+    );
+    assert_eq!(
+        render(r"\setOptions[units]{loose} \units[1]{kg}", &options),
+        render(r"1~\mathrm{kg}", &options)
+    );
+    // `\require[options]{package}` loads it and sets them.
+    let require = RenderOptions {
+        packages: vec!["setoptions".into()],
+        ..options.clone()
+    };
+    assert_eq!(
+        render(r"\require[ugly=true]{units} \nicefrac{a}{b}", &require),
+        render(r"\frac{a}{b}", &options)
+    );
+    assert!(render_latex(r"\Require{cancel}\cancel{x}", font, &require).is_ok());
+    // In a document they last for the formulas after; in `render_latex`,
+    // for the one formula.
+    let results = render_document(
+        &[
+            (
+                r"\setOptions{tagSide=left}\setOptions[units]{loose}",
+                Style::Text,
+            ),
+            (r"a=b\tag{1}", Style::Display),
+            (r"\units[1]{kg}", Style::Text),
+        ],
+        font,
+        &options,
+    );
+    assert_eq!(results[1].as_ref().unwrap().tags[0].x, host.tags[0].x);
+    assert_eq!(
+        results[2].as_ref().unwrap(),
+        &render(
+            r"1~\mathrm{kg}",
+            &RenderOptions {
+                style: Style::Text,
+                ..options.clone()
+            }
+        )
+    );
+    assert_eq!(
+        render(r"\units[1]{kg}", &options),
+        render(r"1\,\mathrm{kg}", &options)
+    );
+    // MathJax's errors.
+    for (src, message) in [
+        (r"\setOptions{x=y}", r#"Invalid TeX option "x""#),
+        (
+            r"\setOptions{tags=all}",
+            r#"Option "tags" is not allowed to be set"#,
+        ),
+        (r"\setOptions[abc]{x=y}", "Not a defined package: abc"),
+        (
+            r"\setOptions[setoptions]{setoptions=true}",
+            r#"Options can't be set for package "setoptions""#,
+        ),
+        (
+            r"\setOptions[ams]{x=y}",
+            r#"Invalid option "x" for package "ams""#,
+        ),
+        (
+            r"\require[x=1]{units}",
+            r#"Invalid option "x" for package "units""#,
+        ),
+        // Not MathJax's: the jax's bounds may not be raised (MathJax's
+        // list has `maxMaxros`), ...
+        (
+            r"\setOptions{maxMacros=100000}",
+            r#"Option "maxMacros" is not allowed to be set"#,
+        ),
+        (
+            r"\setOptions{maxTemplateSubtitutions=1}",
+            r#"Option "maxTemplateSubtitutions" is not allowed to be set"#,
+        ),
+        (
+            r"\setOptions{maxBuffer=1}",
+            r#"Option "maxBuffer" is not allowed to be set"#,
+        ),
+        (
+            r"\setOptions{packages=x}",
+            r#"Option "packages" is not allowed to be set"#,
+        ),
+        // ... an option formula-core does not read is an error, ...
+        (
+            r"\setOptions[ams]{multlineWidth=50%}",
+            r#"Option "multlineWidth" of package "ams" has no effect when set in a formula"#,
+        ),
+        (
+            r"\setOptions{tagIndent=1em}",
+            r#"Option "tagIndent" has no effect when set in a formula"#,
+        ),
+        (
+            r"\setOptions{tagSide=top}",
+            "Value for key 'tagSide' is not of the expected type",
+        ),
+        // ... and so is a regular expression.
+        (
+            r"\setOptions[ams]{operatornamePattern=/^[a-z0-9]+/i}",
+            r#"Option "operatornamePattern" can't be set to a regular expression"#,
+        ),
+    ] {
+        assert_eq!(parse_error_of(src, &options), message, "{src}");
+    }
+    // The host's policy, `allowOptions` with dotted keys.
+    let policy = |values: &[(&str, &str)]| RenderOptions {
+        package_options: package_options("setoptions", values),
+        ..options.clone()
+    };
+    let closed = policy(&[
+        ("allowPackageDefault", "false"),
+        ("allowOptions.units", "true"),
+    ]);
+    assert_eq!(
+        parse_error_of(r"\setOptions[physics]{arrowdel=true}", &closed),
+        r#"Options can't be set for package "physics""#
+    );
+    assert!(render_latex(r"\setOptions[units]{loose=true}", font, &closed).is_ok());
+    let one = policy(&[
+        ("allowOptionsDefault", "false"),
+        ("allowOptions.units.ugly", "true"),
+    ]);
+    assert!(render_latex(r"\setOptions[units]{ugly=true}", font, &one).is_ok());
+    assert_eq!(
+        parse_error_of(r"\setOptions[units]{loose=true}", &one),
+        r#"Option "loose" is not allowed to be set for package units"#
+    );
+    for bad in [
+        policy(&[("allowOptions", "true")]),
+        policy(&[("allowOptions.nope", "true")]),
+        policy(&[("allowOptions.units", "yes")]),
+        policy(&[
+            ("allowOptions.units", "true"),
+            ("allowOptions.units.ugly", "true"),
+        ]),
+    ] {
+        assert!(matches!(
+            render_latex("x", font, &bad),
+            Err(formula_core::Error::Options(_))
+        ));
+    }
+}
+
+#[test]
+fn noerrors_shows_the_source_of_a_formula_with_an_error() {
+    use formula_core::{Color, Error, Rendered, render_document_recover, render_latex_recover};
+    let font = bundled_font();
+    let options = RenderOptions {
+        style: Style::Display,
+        tags: TagMode::All,
+        packages: vec!["noerrors".into()],
+        ..Default::default()
+    };
+    let src = "x^\n\\frac{a}";
+    let Rendered { list, error } = render_latex_recover(src, font, &options).unwrap();
+    // The error, as render_latex gives it.
+    assert_eq!(Some(render_latex(src, font, &options).unwrap_err()), error);
+    assert!(matches!(error, Some(Error::Parse { .. })));
+    // The source as text (its line break a space), red on a yellow rule
+    // as wide and tall as it, not numbered (a space draws no glyph).
+    assert_eq!(drawn(&list), "x^\\frac{a}");
+    let red = Some(Color::rgb(255, 0, 0));
+    assert!(list.items.iter().all(|i| match i {
+        Item::Glyph(g) => g.color == red,
+        Item::Rule(r) => r.color == Some(Color::rgb(255, 255, 0)),
+        Item::Path(_) => false,
+    }));
+    let Item::Rule(background) = &list.items[0] else {
+        panic!("{:?}", list.items[0])
+    };
+    assert_eq!(
+        (background.x, background.width, background.height),
+        (0.0, list.width, list.ascent + list.descent)
+    );
+    assert!(list.tags.is_empty());
+    check_snapshot("noerrors", &list);
+    // A formula without an error, as render_latex gives it.
+    let ok = render_latex_recover(r"\frac{a}{b}", font, &options).unwrap();
+    assert_eq!(ok.error, None);
+    assert_eq!(
+        ok.list,
+        render_latex(r"\frac{a}{b}", font, &options).unwrap()
+    );
+    // Without noerrors, the error alone; an error in the options too.
+    let plain = RenderOptions {
+        packages: Vec::new(),
+        ..options.clone()
+    };
+    assert!(matches!(
+        render_latex_recover(src, font, &plain),
+        Err(Error::Parse { .. })
+    ));
+    let bad = RenderOptions {
+        packages: vec!["noerrors".into(), "nope".into()],
+        ..options.clone()
+    };
+    assert!(matches!(
+        render_latex_recover(src, font, &bad),
+        Err(Error::Options(_))
+    ));
+    // In a document: each formula with an error is its source, a label
+    // defined twice too (MathJax's "Label 'a' multiply defined"), and the
+    // numbering goes on.
+    let formulas = [
+        (r"\begin{equation}a\label{a}\end{equation}", Style::Display),
+        (r"\frac{", Style::Text),
+        (r"\begin{equation}b\label{a}\end{equation}", Style::Display),
+        (r"\begin{equation}c\end{equation}", Style::Display),
+    ];
+    let results = render_document_recover(&formulas, font, &options);
+    let rendered = |i: usize| results[i].as_ref().unwrap();
+    assert_eq!(rendered(0).error, None);
+    assert!(matches!(rendered(1).error, Some(Error::Parse { .. })));
+    assert_eq!(drawn(&rendered(1).list), r"\frac{");
+    assert_eq!(rendered(2).error, Some(Error::DuplicateLabel("a".into())));
+    assert_eq!(drawn(&rendered(2).list), formulas[2].0);
+    assert_eq!(rendered(3).list.tags[0].text, "(2)");
+    // render_document gives the lists.
+    let lists = render_document(&formulas, font, &options);
+    assert_eq!(lists[1].as_ref().unwrap(), &rendered(1).list);
+    let without = render_document(&formulas, font, &plain);
+    assert!(without[1].is_err() && without[2].is_err());
+}
+
+/// Checks `dl`'s SVG against `tests/snapshots/<name>.svg`.
+fn check_snapshot(name: &str, dl: &DisplayList) {
+    let font = bundled_font();
+    let actual = svg::to_svg(dl, font, 48.0);
+    let file: PathBuf = [
+        env!("CARGO_MANIFEST_DIR"),
+        "tests",
+        "snapshots",
+        &format!("{name}.svg"),
+    ]
+    .iter()
+    .collect();
+    if std::env::var_os("FORMULA_CORE_UPDATE_SNAPSHOTS").is_some() {
+        std::fs::write(&file, &actual).unwrap();
+    } else {
+        let expected = std::fs::read_to_string(&file)
+            .unwrap_or_else(|_| panic!("missing snapshot {}", file.display()));
+        assert!(expected == actual, "{name}: snapshot differs");
+    }
+}
+
+#[test]
+fn tagformat_templates_are_kept_as_given() {
+    // A template is text: "true" is a number like any other, and spaces
+    // around a template are kept.
+    let font = bundled_font();
+    let with = |number: &str| RenderOptions {
+        style: Style::Display,
+        tags: TagMode::Ams,
+        packages: vec!["tagformat".into()],
+        package_options: package_options("tagformat", &[("number", number)]),
+        ..Default::default()
+    };
+    let tag = |number: &str| {
+        render_latex(r"\begin{equation}x\end{equation}", font, &with(number))
+            .unwrap()
+            .tags[0]
+            .clone()
+    };
+    assert_eq!(tag("true").text, "(true)");
+    assert_eq!(tag("false").reference, "false");
+    assert_eq!(tag(" {n} ").reference, " 1 ");
+}
+
+#[test]
+fn mhchem() {
+    // mhchem, loaded on request (or by autoload, at its first \ce or \pu):
+    // \ce and \pu as mhchemParser writes them in TeX, MathJax's mhchem
+    // arrows and bonds drawn from the font's arrows and rules.
+    let font = bundled_font();
+    let with = RenderOptions {
+        packages: vec!["mhchem".to_string()],
+        ..Default::default()
+    };
+    check_with("mhchem_equation", r"\ce{CO2 + C -> 2 CO}", &with);
+    check_with(
+        "mhchem_formulas",
+        r"\ce{^{227}_{90}Th+}\quad\ce{[AgCl2]-}\quad\ce{CrO4^2-}\quad\ce{H2O(l)}\quad\ce{2H2 + O2 ->[\Delta] 2H2O v}",
+        &with,
+    );
+    let arrows = check_with(
+        "mhchem_arrows",
+        r"\ce{A <=> B <=>>[x][y] C <<=> D <--> E <-> F}",
+        &with,
+    );
+    check_with(
+        "mhchem_bonds",
+        r"\ce{A-B=C#D}\quad\ce{A\bond{~}B\bond{~-}C\bond{~=}D\bond{-~-}E\bond{...}F}",
+        &with,
+    );
+    check_with(
+        "mhchem_units",
+        r"\pu{1.2e3 kJ//mol} = \pu{123 J*s} = \pu{1234567 m}",
+        &with,
+    );
+    // The characters of MathJax's mhchem font (its Private Use Area) are
+    // not drawn as glyphs: the font has none of them.
+    let pua = |dl: &DisplayList| {
+        dl.items.iter().any(
+            |i| matches!(i, Item::Glyph(g) if ('\u{E000}'..='\u{F8FF}').contains(&g.codepoint)),
+        )
+    };
+    assert!(!pua(&arrows));
+    let render = |src: &str, options: &RenderOptions| render_latex(src, font, options).unwrap();
+    // Autoloaded by \ce, and \require{mhchem}: the same as loaded by the
+    // host.
+    assert_eq!(
+        render(r"\ce{H2O}", &Default::default()).items,
+        render(r"\ce{H2O}", &with).items
+    );
+    assert_eq!(
+        render(r"\require{mhchem}\ce{H2O}", &Default::default()).items,
+        render(r"\ce{H2O}", &with).items
+    );
+    // \ce{H2O} is mhchemParser's TeX.
+    assert_eq!(
+        render(r"\ce{H2O}", &with).items,
+        render(
+            r"{\mathrm{H}{\vphantom{A}}_{\smash[t]{2}}\mathrm{O}}",
+            &with
+        )
+        .items
+    );
+    // A reaction arrow is at least as long as \longrightarrow, and grows
+    // with its label.
+    let width = |src: &str| render(src, &with).width;
+    let plain = width(r"\ce{A -> B}");
+    assert!(
+        (plain - width(r"\mathrm{A} {}\mathrel{\longrightarrow}{} \mathrm{B}")).abs() < 1e-3,
+        "{plain}"
+    );
+    assert!(width(r"\ce{A ->[long label] B}") > plain + 1.0);
+    // mhchemParser's errors are TeX errors.
+    let err = render_latex(r"\ce{\bond{foo}}", font, &with).unwrap_err();
+    assert!(err.to_string().contains("mhchem bug T"), "{err}");
+}
+
+#[test]
+fn bussproofs() {
+    // bussproofs' proof trees, as bussproofs.sty lays them out: each line
+    // spans its premises' conclusions with 4pt beyond them, the conclusion
+    // centered under it, the labels beside it, 3pt from it and centered on
+    // it.
+    let font = bundled_font();
+    let with = RenderOptions {
+        packages: vec!["bussproofs".to_string()],
+        ..Default::default()
+    };
+    check_with(
+        "proof_tree",
+        r"\begin{prooftree}\AXC{$P$}\AXC{$P\to Q$}\RL{$\to_E$}\BIC{$Q$}\AXC{$Q\to R$}\LL{$\ast$}\BIC{$R$}\RL{$\to_I$}\UIC{$P\to R$}\end{prooftree}",
+        &with,
+    );
+    check_with(
+        "proof_tree_lines",
+        r"\begin{prooftree}\AXC{A}\doubleLine\UIC{B}\dottedLine\UIC{C}\dashedLine\UIC{D}\noLine\UIC{E}\end{prooftree}\qquad\begin{prooftree}\rootAtTop\AXC{A}\AXC{B}\BIC{C}\UIC{D}\end{prooftree}\qquad\begin{prooftree}\Axiom$\Gamma\fCenter\vdash A$\UnaryInf$\Gamma, B\fCenter\vdash A\land B$\end{prooftree}",
+        &with,
+    );
+    let render = |src: &str| render_latex(src, font, &with).unwrap();
+    let glyph = |dl: &DisplayList, c: char| -> (f32, f32, f32) {
+        dl.items
+            .iter()
+            .find_map(|i| match i {
+                Item::Glyph(g) if g.codepoint == c => {
+                    Some((g.x, g.y, font.glyph(c).map_or(0.0, |m| m.advance) * g.scale))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no {c}"))
+    };
+    let rules = |dl: &DisplayList| -> Vec<(f32, f32, f32, f32)> {
+        dl.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Rule(r) => Some((r.x, r.y, r.width, r.height)),
+                _ => None,
+            })
+            .collect()
+    };
+    let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    let dl = render(
+        r"\begin{prooftree}\AxiomC{A}\AxiomC{B}\LeftLabel{L}\RightLabel{R}\BinaryInfC{C}\end{prooftree}",
+    );
+    let [(x, y, width, height)] = rules(&dl)[..] else {
+        panic!("{:?}", rules(&dl))
+    };
+    let (a, b, c) = (glyph(&dl, 'A'), glyph(&dl, 'B'), glyph(&dl, 'C'));
+    // The line: from 4pt before A to 4pt after B, 0.4pt thick; A and B
+    // \defaultHypSeparation (.2in) apart, beside their overhangs.
+    assert!(
+        close(x, a.0 - 0.4) && close(x + width, b.0 + b.2 + 0.4),
+        "{x} {width}"
+    );
+    assert!(close(b.0 - (a.0 + a.2), 0.8 + 1.4454) && close(height, 0.04));
+    // C centered under it, `\extraVskip` below.
+    assert!(close(c.0 + c.2 / 2.0, x + width / 2.0));
+    assert!(c.1 > y + height && a.1 < y);
+    // The labels beside the line, 3pt from it, centered on it.
+    let (l, r) = (glyph(&dl, 'L'), glyph(&dl, 'R'));
+    assert!(close(l.0 + l.2, x - 0.3) && close(r.0, x + width + 0.3));
+    let middle = |c: char, at: (f32, f32, f32)| {
+        let m = font.glyph(c).unwrap();
+        at.1 - (m.ascent - m.descent) / 2.0
+    };
+    assert!(close(middle('L', l), y + height / 2.0), "{l:?} {y}");
+    assert!(close(middle('R', r), y + height / 2.0));
+    // A unary inference: the conclusion centered under the premise; a
+    // sequent's centered at their \fCenter.
+    let dl = render(r"\begin{prooftree}\AxiomC{Wide}\UnaryInfC{B}\end{prooftree}");
+    let (w, b) = (glyph(&dl, 'W'), glyph(&dl, 'B'));
+    let e = glyph(&dl, 'e');
+    assert!(close(b.0 + b.2 / 2.0, (w.0 + e.0 + e.2) / 2.0));
+    let dl =
+        render(r"\begin{prooftree}\Axiom$A\fCenter BBB$\UnaryInf$AAA\fCenter B$\end{prooftree}");
+    let as_: Vec<(f32, f32)> = dl
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) if g.codepoint == '𝐴' => Some((g.x, g.y)),
+            _ => None,
+        })
+        .collect();
+    let top = as_.iter().map(|a| a.1).fold(f32::INFINITY, f32::min);
+    let premise = as_.iter().find(|a| a.1 == top).unwrap().0;
+    let last = as_
+        .iter()
+        .filter(|a| a.1 > top)
+        .map(|a| a.0)
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert_eq!(as_.len(), 4);
+    assert!(close(premise, last), "{as_:?}");
+    // Proof commands outside a tree, and a tree badly specified, are
+    // MathJax's errors.
+    let err = render_latex(r"\AxiomC{A}", font, &with).unwrap_err();
+    assert!(
+        err.to_string().contains("Proof commands only allowed"),
+        "{err}"
+    );
+    let err = render_latex(
+        r"\begin{prooftree}\AxiomC{A}\BinaryInfC{B}\end{prooftree}",
+        font,
+        &with,
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("Proof tree badly specified"),
+        "{err}"
+    );
+    // Autoloaded by `prooftree`.
+    let src = r"\begin{prooftree}\AxiomC{A}\UnaryInfC{B}\end{prooftree}";
+    assert_eq!(
+        render_latex(src, font, &Default::default()).unwrap().items,
+        render(src).items
+    );
+}
 /// The glyphs of a display list, in order.
 fn glyph_text(list: &DisplayList) -> String {
     list.items
@@ -4857,197 +5472,5 @@ fn empheq_sides_shrink_with_a_scaled_multline() {
         "{} {}",
         height(&braced),
         height(&plain)
-    );
-}
-
-#[test]
-fn mhchem() {
-    // mhchem, loaded on request (or by autoload, at its first \ce or \pu):
-    // \ce and \pu as mhchemParser writes them in TeX, MathJax's mhchem
-    // arrows and bonds drawn from the font's arrows and rules.
-    let font = bundled_font();
-    let with = RenderOptions {
-        packages: vec!["mhchem".to_string()],
-        ..Default::default()
-    };
-    check_with("mhchem_equation", r"\ce{CO2 + C -> 2 CO}", &with);
-    check_with(
-        "mhchem_formulas",
-        r"\ce{^{227}_{90}Th+}\quad\ce{[AgCl2]-}\quad\ce{CrO4^2-}\quad\ce{H2O(l)}\quad\ce{2H2 + O2 ->[\Delta] 2H2O v}",
-        &with,
-    );
-    let arrows = check_with(
-        "mhchem_arrows",
-        r"\ce{A <=> B <=>>[x][y] C <<=> D <--> E <-> F}",
-        &with,
-    );
-    check_with(
-        "mhchem_bonds",
-        r"\ce{A-B=C#D}\quad\ce{A\bond{~}B\bond{~-}C\bond{~=}D\bond{-~-}E\bond{...}F}",
-        &with,
-    );
-    check_with(
-        "mhchem_units",
-        r"\pu{1.2e3 kJ//mol} = \pu{123 J*s} = \pu{1234567 m}",
-        &with,
-    );
-    // The characters of MathJax's mhchem font (its Private Use Area) are
-    // not drawn as glyphs: the font has none of them.
-    let pua = |dl: &DisplayList| {
-        dl.items.iter().any(
-            |i| matches!(i, Item::Glyph(g) if ('\u{E000}'..='\u{F8FF}').contains(&g.codepoint)),
-        )
-    };
-    assert!(!pua(&arrows));
-    let render = |src: &str, options: &RenderOptions| render_latex(src, font, options).unwrap();
-    // Autoloaded by \ce, and \require{mhchem}: the same as loaded by the
-    // host.
-    assert_eq!(
-        render(r"\ce{H2O}", &Default::default()).items,
-        render(r"\ce{H2O}", &with).items
-    );
-    assert_eq!(
-        render(r"\require{mhchem}\ce{H2O}", &Default::default()).items,
-        render(r"\ce{H2O}", &with).items
-    );
-    // \ce{H2O} is mhchemParser's TeX.
-    assert_eq!(
-        render(r"\ce{H2O}", &with).items,
-        render(
-            r"{\mathrm{H}{\vphantom{A}}_{\smash[t]{2}}\mathrm{O}}",
-            &with
-        )
-        .items
-    );
-    // A reaction arrow is at least as long as \longrightarrow, and grows
-    // with its label.
-    let width = |src: &str| render(src, &with).width;
-    let plain = width(r"\ce{A -> B}");
-    assert!(
-        (plain - width(r"\mathrm{A} {}\mathrel{\longrightarrow}{} \mathrm{B}")).abs() < 1e-3,
-        "{plain}"
-    );
-    assert!(width(r"\ce{A ->[long label] B}") > plain + 1.0);
-    // mhchemParser's errors are TeX errors.
-    let err = render_latex(r"\ce{\bond{foo}}", font, &with).unwrap_err();
-    assert!(err.to_string().contains("mhchem bug T"), "{err}");
-}
-
-#[test]
-fn bussproofs() {
-    // bussproofs' proof trees, as bussproofs.sty lays them out: each line
-    // spans its premises' conclusions with 4pt beyond them, the conclusion
-    // centered under it, the labels beside it, 3pt from it and centered on
-    // it.
-    let font = bundled_font();
-    let with = RenderOptions {
-        packages: vec!["bussproofs".to_string()],
-        ..Default::default()
-    };
-    check_with(
-        "proof_tree",
-        r"\begin{prooftree}\AXC{$P$}\AXC{$P\to Q$}\RL{$\to_E$}\BIC{$Q$}\AXC{$Q\to R$}\LL{$\ast$}\BIC{$R$}\RL{$\to_I$}\UIC{$P\to R$}\end{prooftree}",
-        &with,
-    );
-    check_with(
-        "proof_tree_lines",
-        r"\begin{prooftree}\AXC{A}\doubleLine\UIC{B}\dottedLine\UIC{C}\dashedLine\UIC{D}\noLine\UIC{E}\end{prooftree}\qquad\begin{prooftree}\rootAtTop\AXC{A}\AXC{B}\BIC{C}\UIC{D}\end{prooftree}\qquad\begin{prooftree}\Axiom$\Gamma\fCenter\vdash A$\UnaryInf$\Gamma, B\fCenter\vdash A\land B$\end{prooftree}",
-        &with,
-    );
-    let render = |src: &str| render_latex(src, font, &with).unwrap();
-    let glyph = |dl: &DisplayList, c: char| -> (f32, f32, f32) {
-        dl.items
-            .iter()
-            .find_map(|i| match i {
-                Item::Glyph(g) if g.codepoint == c => {
-                    Some((g.x, g.y, font.glyph(c).map_or(0.0, |m| m.advance) * g.scale))
-                }
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("no {c}"))
-    };
-    let rules = |dl: &DisplayList| -> Vec<(f32, f32, f32, f32)> {
-        dl.items
-            .iter()
-            .filter_map(|i| match i {
-                Item::Rule(r) => Some((r.x, r.y, r.width, r.height)),
-                _ => None,
-            })
-            .collect()
-    };
-    let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
-    let dl = render(
-        r"\begin{prooftree}\AxiomC{A}\AxiomC{B}\LeftLabel{L}\RightLabel{R}\BinaryInfC{C}\end{prooftree}",
-    );
-    let [(x, y, width, height)] = rules(&dl)[..] else {
-        panic!("{:?}", rules(&dl))
-    };
-    let (a, b, c) = (glyph(&dl, 'A'), glyph(&dl, 'B'), glyph(&dl, 'C'));
-    // The line: from 4pt before A to 4pt after B, 0.4pt thick; A and B
-    // \defaultHypSeparation (.2in) apart, beside their overhangs.
-    assert!(
-        close(x, a.0 - 0.4) && close(x + width, b.0 + b.2 + 0.4),
-        "{x} {width}"
-    );
-    assert!(close(b.0 - (a.0 + a.2), 0.8 + 1.4454) && close(height, 0.04));
-    // C centered under it, `\extraVskip` below.
-    assert!(close(c.0 + c.2 / 2.0, x + width / 2.0));
-    assert!(c.1 > y + height && a.1 < y);
-    // The labels beside the line, 3pt from it, centered on it.
-    let (l, r) = (glyph(&dl, 'L'), glyph(&dl, 'R'));
-    assert!(close(l.0 + l.2, x - 0.3) && close(r.0, x + width + 0.3));
-    let middle = |c: char, at: (f32, f32, f32)| {
-        let m = font.glyph(c).unwrap();
-        at.1 - (m.ascent - m.descent) / 2.0
-    };
-    assert!(close(middle('L', l), y + height / 2.0), "{l:?} {y}");
-    assert!(close(middle('R', r), y + height / 2.0));
-    // A unary inference: the conclusion centered under the premise; a
-    // sequent's centered at their \fCenter.
-    let dl = render(r"\begin{prooftree}\AxiomC{Wide}\UnaryInfC{B}\end{prooftree}");
-    let (w, b) = (glyph(&dl, 'W'), glyph(&dl, 'B'));
-    let e = glyph(&dl, 'e');
-    assert!(close(b.0 + b.2 / 2.0, (w.0 + e.0 + e.2) / 2.0));
-    let dl =
-        render(r"\begin{prooftree}\Axiom$A\fCenter BBB$\UnaryInf$AAA\fCenter B$\end{prooftree}");
-    let as_: Vec<(f32, f32)> = dl
-        .items
-        .iter()
-        .filter_map(|i| match i {
-            Item::Glyph(g) if g.codepoint == '𝐴' => Some((g.x, g.y)),
-            _ => None,
-        })
-        .collect();
-    let top = as_.iter().map(|a| a.1).fold(f32::INFINITY, f32::min);
-    let premise = as_.iter().find(|a| a.1 == top).unwrap().0;
-    let last = as_
-        .iter()
-        .filter(|a| a.1 > top)
-        .map(|a| a.0)
-        .fold(f32::NEG_INFINITY, f32::max);
-    assert_eq!(as_.len(), 4);
-    assert!(close(premise, last), "{as_:?}");
-    // Proof commands outside a tree, and a tree badly specified, are
-    // MathJax's errors.
-    let err = render_latex(r"\AxiomC{A}", font, &with).unwrap_err();
-    assert!(
-        err.to_string().contains("Proof commands only allowed"),
-        "{err}"
-    );
-    let err = render_latex(
-        r"\begin{prooftree}\AxiomC{A}\BinaryInfC{B}\end{prooftree}",
-        font,
-        &with,
-    )
-    .unwrap_err();
-    assert!(
-        err.to_string().contains("Proof tree badly specified"),
-        "{err}"
-    );
-    // Autoloaded by `prooftree`.
-    let src = r"\begin{prooftree}\AxiomC{A}\UnaryInfC{B}\end{prooftree}";
-    assert_eq!(
-        render_latex(src, font, &Default::default()).unwrap().items,
-        render(src).items
     );
 }

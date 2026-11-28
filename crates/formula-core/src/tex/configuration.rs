@@ -23,6 +23,10 @@ pub(crate) type InitMethod = fn(&mut ParserConfiguration);
 /// `ConfigMethod`: run once the parse options exist. MathJax gives it the
 /// configuration and the jax; the parse options give both here.
 pub(crate) type ConfigMethod = fn(&ParseOptions);
+/// A node creator of `NODES` for the node factory's `error` kind (the one
+/// kind a package gives one for, noerrors'): the node a formula that has
+/// an error shows, from the error's message, its id and the formula.
+pub(crate) type ErrorNodeMethod = fn(message: &str, id: &str, expr: &str) -> Node;
 
 /// `Configuration`: a package (`Configuration.create(name, {...})`).
 ///
@@ -35,6 +39,8 @@ pub(crate) struct Configuration {
     pub fallback: FallbackConfig,
     pub items: &'static [(&'static str, ItemConstructor)],
     pub tags: &'static [(&'static str, TagsConstructor)],
+    /// `nodes`: node creators by kind (`error` only).
+    pub nodes: &'static [(&'static str, ErrorNodeMethod)],
     pub options: fn() -> OptionList,
     pub maps: fn(&mut MapHandler),
     pub preprocessors: &'static [(PreFilter, Option<i32>)],
@@ -59,6 +65,7 @@ impl Configuration {
         fallback: &[],
         items: &[],
         tags: &[],
+        nodes: &[],
         options: OptionList::new,
         maps: |_| {},
         preprocessors: &[],
@@ -107,6 +114,9 @@ pub(crate) struct ParserConfiguration {
     pub handlers: Rc<SubHandlers>,
     pub items: HashMap<&'static str, ItemConstructor>,
     pub tags: HashMap<&'static str, TagsConstructor>,
+    /// `nodes`, which MathJax's TeX jax gives its node factory
+    /// (`setCreator`).
+    pub nodes: HashMap<&'static str, ErrorNodeMethod>,
     pub options: OptionList,
     pub preprocessors: PrioritizedList<PreFilter>,
     pub postprocessors: PrioritizedList<PostFilter>,
@@ -129,6 +139,7 @@ impl ParserConfiguration {
             handlers: Rc::new(SubHandlers::default()),
             items: HashMap::new(),
             tags: HashMap::new(),
+            nodes: HashMap::new(),
             options: OptionList::new(),
             preprocessors: PrioritizedList::default(),
             postprocessors: PrioritizedList::default(),
@@ -196,6 +207,7 @@ impl ParserConfiguration {
         Rc::make_mut(&mut self.handlers).add(&self.registry, conf.handler, conf.fallback, priority);
         self.items.extend(conf.items.iter().copied());
         self.tags.extend(conf.tags.iter().copied());
+        self.nodes.extend(conf.nodes.iter().copied());
         default_options(&mut self.options, &[&(conf.options)()]);
     }
 

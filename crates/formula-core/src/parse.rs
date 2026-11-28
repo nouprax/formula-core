@@ -2,6 +2,7 @@
 //! and parsing with it.
 
 use crate::ast::Node;
+use crate::equations::TagSide;
 use crate::error::Error;
 use crate::render::RenderOptions;
 use crate::tex;
@@ -66,9 +67,22 @@ pub(crate) fn tex_engine(options: &RenderOptions) -> Result<tex::TeX, Error> {
         "packages".into(),
         OptValue::List(packages.iter().map(entry).collect()),
     );
+    // The jax's `tagSide`, which setoptions' `\setOptions` may change.
+    let side = match options.tag_side {
+        TagSide::Right => "right",
+        TagSide::Left => "left",
+    };
+    user.insert("tagSide".into(), OptValue::from(side));
     for (package, values) in &options.package_options {
         if tex::configuration::configuration_handler::get(package).is_none() {
             return Err(Error::Options(format!("unknown package '{package}'")));
+        }
+        // setoptions' policy, whose `allowOptions` is nested (dotted keys).
+        if package == "setoptions" {
+            let block =
+                tex::setoptions::configuration::host_options(values).map_err(Error::Options)?;
+            user.insert(package.clone(), OptValue::Map(block));
+            continue;
         }
         // Checked against the package's own options (loaded or not: a
         // formula may load it with `\require`).
@@ -93,13 +107,19 @@ pub(crate) fn tex_engine(options: &RenderOptions) -> Result<tex::TeX, Error> {
             if package == "mathtools" {
                 tex::mathtools::methods::mt_option_check(key, value).map_err(Error::Options)?;
             }
+            if package == "tagformat" {
+                tex::tagformat::configuration::check_option(key, value).map_err(Error::Options)?;
+            }
         }
         let mut block = OptionList::new();
         for (key, value) in values {
-            let value = match value.trim() {
-                "true" => OptValue::Bool(true),
-                "false" => OptValue::Bool(false),
-                v => OptValue::Str(v.to_string()),
+            // A boolean option's "true" and "false"; any other is a string
+            // ("true" is a template like another for tagformat, whose
+            // templates are kept as given, spaces and all).
+            let value = match (own.get(key), value.trim()) {
+                (Some(OptValue::Bool(_)), v) => OptValue::Bool(v == "true"),
+                _ if package == "tagformat" => OptValue::Str(value.clone()),
+                (_, v) => OptValue::Str(v.to_string()),
             };
             block.insert(key.clone(), value);
         }
@@ -121,6 +141,6 @@ pub(crate) fn parse_default(latex: &str) -> Result<Node, Error> {
 }
 
 /// A TeX parser's error as formula-core's.
-fn tex_error(e: tex::tex_error::TexError) -> Error {
+pub(crate) fn tex_error(e: tex::tex_error::TexError) -> Error {
     Error::parse(e.message, e.at.unwrap_or(0) as usize)
 }

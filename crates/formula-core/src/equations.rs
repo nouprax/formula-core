@@ -71,8 +71,26 @@ struct Assigned {
     raise: f32,
 }
 
-/// Numbers the equations of `eq`, counting on from `counter`.
-fn assign(eq: &Equations, mode: TagMode, counter: &mut u32) -> Vec<Option<Assigned>> {
+/// How a formula's equations are tagged, as its parse left it: the tag
+/// form in effect after it (for a display numbered by `tags: all` without
+/// an environment), tagformat's `number` template, and the margin the tags
+/// go in (`RenderOptions::tag_side`, or what setoptions'
+/// `\setOptions{tagSide=...}` made it).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Tagging {
+    pub form: TagForm,
+    pub number: Option<String>,
+    pub side: TagSide,
+}
+
+/// Numbers the equations of `eq`, counting on from `counter`, each number
+/// in the `number` template (tagformat's `formatNumber`).
+fn assign(
+    eq: &Equations,
+    mode: TagMode,
+    counter: &mut u32,
+    number: Option<&str>,
+) -> Vec<Option<Assigned>> {
     let auto = match mode {
         TagMode::None => false,
         TagMode::Ams => eq.numbered,
@@ -98,13 +116,18 @@ fn assign(eq: &Equations, mode: TagMode, counter: &mut u32) -> Vec<Option<Assign
                     }
                     letter = letter.saturating_add(1);
                     let n = *counter;
-                    let tag = Text::plain(&format!("{n}{}", sub_letter(letter)));
+                    // cases.sty's `\theequation`: the parent's number, as
+                    // tagformat's `number` writes it, then the letter.
+                    let parent = crate::tex::tagformat::configuration::format_number(number, n);
+                    let tag = Text::plain(&format!("{parent}{}", sub_letter(letter)));
                     (form.apply(&tag.source), tag, Some(n))
                 }
                 None if auto => {
                     *counter += 1;
                     let n = *counter;
-                    let tag = Text::plain(&n.to_string());
+                    let tag = Text::plain(&crate::tex::tagformat::configuration::format_number(
+                        number, n,
+                    ));
                     (form.apply(&tag.source), tag, Some(n))
                 }
                 // As in LaTeX, a label without a tag defines nothing.
@@ -137,13 +160,12 @@ fn sub_letter(n: u8) -> char {
 
 /// Lays out a displayed formula with its equation numbers and tags, and
 /// returns the labels it refers to that are not known.
-/// `tag_form` is the tag form in effect, for a display numbered by `tags:
-/// all` without an environment.
+/// `tagging` is how the parse left the tags (see [`Tagging`]).
 pub(crate) fn display(
     node: &Node,
     font: &dyn MathFont,
     options: &RenderOptions,
-    tag_form: TagForm,
+    tagging: &Tagging,
 ) -> (DisplayList, BTreeSet<String>) {
     // With `tags: all`, a plain display is numbered as an equation.
     let all;
@@ -158,7 +180,7 @@ pub(crate) fn display(
                 spacing: PairSpacing::Natural,
                 tags_left: false,
                 shoves: Vec::new(),
-                tag_forms: vec![tag_form],
+                tag_forms: vec![tagging.form.clone()],
                 sub_numbered: false,
             };
             &all
@@ -177,7 +199,7 @@ pub(crate) fn display(
     };
 
     let mut counter = options.equation_counter;
-    let tags = assign(eq, options.tags, &mut counter);
+    let tags = assign(eq, options.tags, &mut counter, tagging.number.as_deref());
     // `\ref` sees the host's labels and this formula's own.
     let mut labels = options.labels.clone();
     for t in tags.iter().flatten() {
@@ -202,7 +224,7 @@ pub(crate) fn display(
     let layout = Placement {
         ctx: &ctx,
         options,
-        left: options.tag_side == TagSide::Left || eq.tags_left,
+        left: tagging.side == TagSide::Left || eq.tags_left,
     };
     let list = match (eq.kind, eq.body.as_slice()) {
         (EquationKind::Align, [Node::Array(array, _)])

@@ -208,3 +208,20 @@ this for a page of formulas, as MathJax does. It renders them in order,
 continues the numbering and collects the labels. Formulas that refer to a
 later label are laid out again once all labels are known. A label defined
 twice is an error for the formula that repeats it.
+
+## Formulas with errors
+
+With MathJax's `noerrors` package loaded (`packages: ["noerrors"]`),
+`render_latex_recover` (C: `fc_render_latex_recover`, Swift/Kotlin:
+`renderLatexRecover`, WASM: `renderRecoverJson`) lays a formula with an
+error out as its source, as MathJax's noerrors shows it: the source as
+text (line breaks as spaces), its glyphs colored red (`#ff0000`), on a
+yellow (`#ffff00`) `Rule` as wide and tall as the text, drawn first. It is
+not numbered. The error comes with the list (C: status
+`FC_STATUS_RECOVERED` and `fc_last_error_message`; WASM: `{"list": ...,
+"error": "message"}`). `render_document` does the same for each formula
+(a label defined twice too), and `render_document_recover` (C:
+`fc_document_status` is `FC_STATUS_RECOVERED`, with both
+`fc_document_list` and `fc_document_error`; Swift/Kotlin:
+`DocumentFormula.recovered`; WASM: an entry with both `list` and `error`)
+gives each one's error. `render_latex` still returns the error alone.

@@ -517,17 +517,17 @@ pub(crate) struct TagForms {
     pub current: Option<String>,
 }
 
-/// The tag form in effect: the current one, or amsmath's.
+/// The tag form in effect: the current one, or the default: tagformat's
+/// `tag` template if it has one, amsmath's otherwise (MathJax's
+/// `super.formatTag`).
 pub(crate) fn current_tag_form(
     options: &crate::tex::parse_options::ParseOptions,
 ) -> crate::ast::TagForm {
-    options.package_data("mathtools-tagforms", TagForms::default, |t| {
-        t.current
-            .as_ref()
-            .and_then(|c| t.forms.get(c))
-            .cloned()
-            .unwrap_or_default()
-    })
+    options
+        .package_data("mathtools-tagforms", TagForms::default, |t| {
+            t.current.as_ref().and_then(|c| t.forms.get(c)).cloned()
+        })
+        .unwrap_or_else(|| crate::tex::tagformat::configuration::default_tag_form(options))
 }
 
 /// Text in a tag form, as text in math.
@@ -1608,6 +1608,11 @@ enum MtValue {
     OneOf(&'static str),
     Boolean,
     Text,
+}
+
+/// Whether `key` is one of the mathtools options `\mathtoolsset` sets.
+pub(crate) fn is_mt_option(key: &str) -> bool {
+    MT_OPTIONS.iter().any(|(k, _)| *k == key)
 }
 
 /// Whether `value` is one mathtools option `key` may have: MathJax's error

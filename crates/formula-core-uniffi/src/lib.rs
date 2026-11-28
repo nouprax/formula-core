@@ -155,7 +155,7 @@ pub struct Link {
     pub height: f32,
 }
 
-#[derive(Debug, thiserror::Error, uniffi::Error)]
+#[derive(Debug, Clone, thiserror::Error, uniffi::Error)]
 pub enum MathError {
     #[error("parse error at byte {offset}: {message}")]
     Parse { message: String, offset: u64 },
@@ -311,8 +311,26 @@ fn error(e: formula_core::Error) -> MathError {
 /// One formula of [`render_document`]: laid out, or why not.
 #[derive(Debug, Clone, uniffi::Enum)]
 pub enum DocumentFormula {
-    Rendered { list: DisplayList },
-    Failed { message: String },
+    Rendered {
+        list: DisplayList,
+    },
+    /// With the `noerrors` package: the formula has an error, and `list`
+    /// shows its source, red on yellow.
+    Recovered {
+        list: DisplayList,
+        message: String,
+    },
+    Failed {
+        message: String,
+    },
+}
+
+/// A formula of [`render_latex_recover`]: its list, and its error if the
+/// `noerrors` package showed its source instead.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RecoveredFormula {
+    pub list: DisplayList,
+    pub error: Option<MathError>,
 }
 
 /// A formula of a document and its style.
@@ -334,21 +352,49 @@ pub fn render_document(
         .iter()
         .map(|f| (f.latex.as_str(), style(f.style)))
         .collect();
-    formula_core::render_document(
+    formula_core::render_document_recover(
         &sources,
         formula_core::bundled_font(),
         &core_options(&options),
     )
     .into_iter()
     .map(|r| match r {
-        Ok(list) => DocumentFormula::Rendered {
+        Ok(formula_core::Rendered { list, error: None }) => DocumentFormula::Rendered {
             list: convert(list),
+        },
+        Ok(formula_core::Rendered {
+            list,
+            error: Some(e),
+        }) => DocumentFormula::Recovered {
+            list: convert(list),
+            message: e.to_string(),
         },
         Err(e) => DocumentFormula::Failed {
             message: e.to_string(),
         },
     })
     .collect()
+}
+
+/// [`render_latex`], and with the `noerrors` package loaded
+/// (`options.packages`), a formula with an error is laid out as its
+/// source, red on yellow (MathJax's noerrors), and returned with its
+/// error.
+#[uniffi::export]
+pub fn render_latex_recover(
+    latex: String,
+    options: RenderOptions,
+) -> Result<RecoveredFormula, MathError> {
+    let rendered = formula_core::render_latex_recover(
+        &latex,
+        formula_core::bundled_font(),
+        &core_options(&options),
+    )
+    .map_err(error)?;
+    Ok(RecoveredFormula {
+        list: convert(rendered.list),
+        error: rendered.error.map(error),
+    })
 }
 
 /// Parses and lays out `latex`; wider than `options.max_width` it is broken

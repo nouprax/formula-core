@@ -110,6 +110,13 @@ These are changes of form, not of behavior.
   quantifier taken as itself).
 - **Errors are values.** `TexError` is a `Result` error. Its id and its
   message, with MathJax's `%1` arguments filled in, are MathJax's.
+  MathJax's `formatError` makes the node a formula with an error shows,
+  with the node factory's `error` creator (an `merror` of the message, or
+  noerrors' of the source). Here `TeX::format_error` gives that node only
+  when a package registers a creator (`Configuration::nodes`, MathJax's
+  `NODES`): `render_latex_recover` and `render_document_recover` lay it
+  out and return the error with it; otherwise the error is returned
+  alone.
 - **Deep nesting does not overflow the stack.** JavaScript's garbage
   collector frees a tree of any depth; Rust's drop recurses once per
   level. Parsing and layout recurse too, each step wrapped in
@@ -235,6 +242,13 @@ the source that decides it.
 | `\newcommand{\hlinefoo}{x}\begin{array}{c<{+1}}\hlinefoo\end{array}` (a control word beginning with `\hline`, `\hdashline` or `\hfil` at a decorated cell's start) | `\hline`, then `foo`: a rule and `foo+1` | `\hlinefoo`: `x+1` | The TeXbook, chapter 3: a control word is `\` and all the letters after it. |
 | `\begin{array}{c<{+1}}\verb\|&\|\end{array}` (an `&` in `\verb` text in a decorated cell) | The `&` ends the cell: `\verb\|+1&\|` | Verbatim text: `&` then `+1` | The TeXbook, chapter 7 and LaTeX's `\verb`: its text is read as other characters, so an `&` in it is no alignment tab. |
 | `\medspace`, `\Hat`, `\DOTSB`, `\hdotsfor`, `\intertext`, `\displaybreak`, `\raisetag` and amsmath's other commands MathJax lacks (with `ams`) | Error: "Undefined control sequence" | amsmath's (see [Features from amsmath](#features-from-amsmath)) | amsmath.dtx. |
+| tagformat's options `number`, `tag`, `ref` | JavaScript functions (`number: n => 'A' + n`, `tag: t => ['[', t, ']']`) | Templates, strings in `RenderOptions::package_options["tagformat"]`: `number` with `{n}` for the number (`A{n}`), `tag` and `ref` with one `{tag}` for the tag (`[{tag}]`, `**{tag}**`; an error without it). `tag` splits at `{tag}` into the default tag form (mathtools' `\newtagform` structure); the number a template makes is plain text (MathJax parses it as `\text{...}`) | A host's options are plain data in every binding (C, Swift, Kotlin, JSON), which cannot carry functions. |
+| tagformat's options `id` and `url` | Functions making the MathML `id` of a tag and the URL of a reference | Error (`Error::Options`): "tagformat's 'id' option is not supported" | formula-core makes no MathML: a tag has no id, and a reference's link is its label (`Link::label`). |
+| `\newtagform{b}{<}{>}\usetagform{b}` with tagformat loaded | The tag form ignored: tagformat's `Tags` class, configured after mathtools' (priority 10), replaces its `formatTag` | The form numbers the equations; `\usetagform{default}` (or none) is tagformat's `tag` template; `\eqref` takes the `ref` template if one is given, the form in effect if not | mathtools.dtx: `\usetagform` sets the tag form in any document; tagformat has no LaTeX counterpart, and its `tag` is the document's default form. |
+| `\setOptions{maxMacros=100000}`, `\setOptions{maxTemplateSubtitutions=...}`, `\setOptions{packages=...}` (setoptions) | Accepted: its list of the jax's options a formula may not set has `maxMaxros` and `package` (misspelled), so a formula can raise its own bound on macro expansions (and the formulas after it in the page: a large value hangs a recursive macro for as long as it allows) | Error: "Option "maxMacros" is not allowed to be set" (MathJax's `TeXOptionNotSettable`); `maxBuffer`, `tags` and MathJax's others too | MathJax's intent (its list names `maxMaxros` and `package`): the jax's bounds are the host's. A host may still allow one (`allowOptions.tex.maxMacros = true`). |
+| `\setOptions[ams]{multlineWidth=50%}`, `\setOptions{tagIndent=1em}`, `\setOptions[textmacros]{packages=...}` and any option formula-core does not read while it parses (setoptions) | Set: MathJax's output uses `multlineWidth`, `multlineIndent`, `tagIndent`, `tagAlign` and the like; options read when a package is configured are set to no effect | Error: "Option "multlineWidth" of package "ams" has no effect when set in a formula" (`OptionNoEffect`). The options that take effect are the jax's `tagSide` (which moves the formula's tags, as `RenderOptions::tag_side` does, and must be `left` or `right`: "Value for key 'tagSide' is not of the expected type"), mathtools' (`\mathtoolsset`'s, checked as it checks them, and `allow-mathtoolsset`), units' `loose` and `ugly`, physics' `italicdiff` and `arrowdel`, bbm's `bold`, dsfont's `sans`, bboldx's `bfbb` and `light`, noundefined's `color`, `background` and `size` | formula-core's layout has no counterpart for those options (amsmath's `multline` has `\multlinegap`); an option that silently does nothing would hide the mistake. |
+| `\setOptions[ams]{operatornamePattern=/^[a-z0-9]+/i}` (a value `/re/flags`, setoptions) | Set to a `RegExp` | Error: "Option "operatornamePattern" can't be set to a regular expression" (`RegExpNotSupported`) | formula-core reads no option as a regular expression (amsmath's `\operatorname` has no pattern). |
+| setoptions' `filterPackage`, `filterOption` and `filterValue` options; its `allowOptions` | Functions a page may replace; `allowOptions` a nested object | Not options: the package's own functions, which read the policy (`allowPackageDefault`, `allowOptionsDefault`, `allowOptions`). A host gives `allowOptions` with dotted keys in `RenderOptions::package_options["setoptions"]` (`allowOptions.ams = true`, `allowOptions.ams.multlineWidth = true`) | A host's options are plain data in every binding. The suite's 3 inputs that replace the functions are left out. |
 | `\dots\sum`, `\dots\int`, `\dots\implies` and `\dots` before the other commands amsmath marks with `\DOTSB` or `\DOTSI`, or a macro the user defines with a mark (with `ams`) | `\ldots` (an operator is not a binary operator or a relation) | `\dotsb`, `\dotsi` (`\dotso\,` for `\DOTSX`) | amsmath.dtx: `\mdots@@` looks for `\DOTSB`, `\DOTSI` and `\DOTSX` at the start of the next command's definition (`\gdef\sum{\DOTSB\sum@\slimits@}`). |
 | `\begin{CD}...\end{CD}`'s cells and rows | Display style; `rowspace` (5pt) between rows, and a strut 8.5pt high and 2pt deep in the first cell of each object row | Text style; rows `\baselineskip` 20`\ex@` (2em) apart, at least `rowspace` (as `\lineskip` and `\lineskiplimit`) between them; `colspace` between columns, for the `\enskip` beside amscd.sty's horizontal arrows | amscd.sty: `\vcenter{\baselineskip20\ex@ \lineskip3\ex@ \lineskiplimit3\ex@ \halign{&\hfill$#$\hfill\crcr ...}}`; a `$...$` cell of an `\halign` is in text style. |
 | `@>a>b>`, `@<<<` in `CD` | A stretchy `mo` at least `harrowsize` (2.75em) long and as long as its column, the labels padded `+.67em` | `\mathop{\hbox to w{\rightarrowfill@}}\limits^{a}_{b}`, `w` the largest of `\minCDarrowwidth` and the labels set as `\scriptstyle\;{a}\;\;`: each arrow as long as it needs (the `harrowsize` option's default is amscd.sty's 2.5pc) | amscd.sty's `\atdef@>` and `\minCDarrowwidth2.5pc`. |
@@ -260,24 +274,28 @@ the source that decides it.
 MathJax's testsuite gives these errors only because the code is not
 there yet; they are to come in pull requests of their own.
 
-- The packages action, html, noerrors, setoptions, tagformat and
-  texhtml: `\require` and autoload give "Extension "%1" failed to load"
-  (1 testsuite input: html). The 143 testsuite inputs that configure
-  them, and the 35 that use the testsuite's own `retry` package (the
-  begingroup tests, checked here in Node by hand), are not checked yet.
+- The packages action, html and texhtml: `\require` and autoload give
+  "Extension "%1" failed to load" (1 testsuite input: html). The 58
+  testsuite inputs that configure them, and the 35 that use the
+  testsuite's own `retry` package (the begingroup tests, checked here in
+  Node by hand), are not checked yet.
 
 ## Checking it
 
 `crates/formula-core/testdata/mathjax-suite/suite.tsv` holds the
-testsuite's inputs whose packages formula-core has (2735 of 2949), each
+testsuite's inputs whose packages formula-core has (2817 of 2949), each
 with MathJax 4.1.3's own result: `scripts/mathjax-suite/update.sh` runs
 the testsuite's tests in Node to record their inputs, then runs each
 input in MathJax with its packages and options (the tests check some
 errors as a rendered `merror`, not as a thrown error; bussproofs, which
-measures its trees, with MathJax's SVG output jax). The test
+measures its trees, with MathJax's SVG output jax). Inputs whose
+options are functions are left out, except tagformat's: `select.py`
+writes each of its tests' functions by hand as the templates
+formula-core takes (`n => 'A' + n` is `number: "A{n}"`), and `truth.mjs`
+turns them back into functions for MathJax. The test
 `tex::tests::mathjax_testsuite_differs_only_where_recorded` parses every
 record and requires the records where formula-core differs to be exactly
-those of `differences.tsv` next to it (36): each is a departure above
+those of `differences.tsv` next to it (42): each is a departure above
 or a feature not translated yet. `tex::span_checks::testsuite_nodes_have_spans`
 checks every node's span on the same records.
 
