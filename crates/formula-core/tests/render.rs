@@ -945,7 +945,7 @@ fn parse_error() {
     assert_eq!(
         err,
         formula_core::Error::Parse {
-            message: "expected an argument".into(),
+            message: "Missing argument for \\frac".into(),
             offset: 8
         }
     );
@@ -1433,9 +1433,17 @@ fn array_preambles() {
     assert!((array("w{l}{4em}", "1") - 5.0).abs() < 1e-4);
     assert!((array("w{r}{40pt}", "1") - 5.0).abs() < 1e-4);
     assert!((array("p{4em}", "a b") - 5.0).abs() < 1e-4);
-    // *{n}{...} repeats; {...} groups; a column type stands for its spec.
+    // *{n}{...} repeats; a column type stands for its spec. A group is one
+    // preamble token, as LaTeX's \@mkpream takes it: not a column.
     assert_eq!(array("*{3}{c}", "1 & 2 & 3"), array("ccc", "1 & 2 & 3"));
-    assert_eq!(array("{c{c}}c", "1 & 2 & 3"), array("ccc", "1 & 2 & 3"));
+    assert!(
+        render_latex(
+            r"\begin{array}{{c{c}}c} 1 & 2 & 3 \end{array}",
+            font,
+            &RenderOptions::default()
+        )
+        .is_err()
+    );
     assert_eq!(
         width(r"\newcolumntype{Q}[2]{#1@{}#2} \begin{array}{Q{c}{r}} 1 & 2 \end{array}"),
         array("c@{}r", "1 & 2")
@@ -2091,7 +2099,7 @@ fn parbox() {
     // (Optional ones: an almost empty first line costs more than they save.)
     assert_eq!(
         lines(&at(
-            r"\parbox[t]{100em}{x $\goodbreak\penalty-500\goodbreak a$}"
+            r"\parbox[t]{100em}{x $\goodbreak\goodbreak\goodbreak a$}"
         )),
         1
     );
@@ -2588,9 +2596,9 @@ fn the_deepest_formulas_that_parse_render() {
         (r"\sqrt{", "}"),
         (r"\sqrt[3]{", "}"),
         (r"\enclose{radical}{", "}"),
-        (r"\enclose{box}", ""),
+        (r"\enclose{box}{", "}"),
         (r"\boxed{", "}"),
-        (r"\bbox[red,2pt]", ""),
+        (r"\bbox[red,2pt]{", "}"),
         (r"\cancelto{0}{", "}"),
         (r"\sideset{_1}{^2}{", "}"),
         (r"\overset{a}{", "}"),
@@ -2618,21 +2626,17 @@ fn the_deepest_formulas_that_parse_render() {
         (r"\pmatrix{", "}"),
         (r"\substack{", "}"),
     ] {
-        // The most levels that parse.
+        // The most levels that parse render (and one more is the parser's
+        // error, not a crash).
         let (mut ok, mut too_deep) = (1, 1000);
         while too_deep - ok > 1 {
             let n = (ok + too_deep) / 2;
-            match formula_core::parser::parse(&nested(open, close, n)) {
+            match render_latex(&nested(open, close, n), font, &RenderOptions::default()) {
                 Ok(_) => ok = n,
                 Err(_) => too_deep = n,
             }
         }
         assert!(ok > 100, "{open}: {ok}");
-        let src = nested(open, close, ok);
-        assert!(
-            render_latex(&src, font, &RenderOptions::default()).is_ok(),
-            "{open}"
-        );
     }
 }
 
@@ -3012,11 +3016,8 @@ fn mathtools_options_and_aboxed_commands() {
         tags(r"\begin{align}a&=b\text{ if $\tag{T}\label{foo}$}\end{align}"),
         tagged
     );
-    // Where \tag is not allowed, it is not in text's math either.
-    assert_eq!(
-        error(r"x\tag{$\tag{1}$}"),
-        r"\tag not allowed in argument environment"
-    );
+    // A \tag in a tag's math is a second one (MathJax's error).
+    assert_eq!(error(r"x\tag{$\tag{1}$}"), r"Multiple \tag");
     // Its command may be a control symbol.
     assert_eq!(
         render(r"\MakeAboxedCommand\?\fbox\begin{aligned}\?{f(x)&=x^2}\\g&=h\end{aligned}"),
@@ -3030,7 +3031,7 @@ fn mathtools_options_and_aboxed_commands() {
     );
     assert_eq!(
         error(r"\MakeAboxedCommand\frac\fbox"),
-        r"Command \frac already defined"
+        r"\frac is already defined"
     );
 }
 
@@ -3092,7 +3093,7 @@ fn physics_package() {
         (r"\va\theta", r"\va{\theta}"),
         (r"\abs\alpha", r"\abs{\alpha}"),
         (r"\comm\alpha\beta", r"\comm{\alpha}{\beta}"),
-        (r"\qq\alpha", r"\qq{\alpha}"),
+        (r"\qq x", r"\qq{x}"),
     ] {
         assert_eq!(render(alone, &physics), render(braced, &physics), "{alone}");
     }
@@ -3133,7 +3134,7 @@ fn physics_package() {
     );
     assert_eq!(
         error(r"\require{base}"),
-        r#"Extension "base" is not allowed to be loaded"#
+        r#"Extension "[tex]/base" is not allowed to be loaded"#
     );
     // Packages' options, as MathJax's configuration blocks: physics's
     // `arrowdel` makes \vnabla an arrow.
@@ -3555,4 +3556,254 @@ fn mathtools_delimiters_and_tags() {
     assert_eq!(bold.tags[0].text, "(1)");
     assert_ne!(glyph_of(bold, '1'), glyph_of(plain, '1'));
     assert_eq!(glyph_of(bold, '('), glyph_of(plain, '('));
+}
+
+#[test]
+fn curly_apostrophes_are_primes() {
+    // `’` (three bytes in UTF-8) is a prime as `'` is, alone or after one.
+    let font = bundled_font();
+    let render = |latex: &str| render_latex(latex, font, &RenderOptions::default()).unwrap();
+    let primes = render("x''");
+    for latex in ["x\u{2019}\u{2019}", "x'\u{2019}", "x\u{2019}'"] {
+        assert_eq!(render(latex), primes, "{latex}");
+    }
+}
+
+#[test]
+fn a_column_type_can_be_redefined() {
+    // `\newcolumntype` replaces a built-in type, as MathJax's handler does;
+    // one defined by itself stops at the bound on substitutions.
+    let font = bundled_font();
+    let render = |latex: &str| render_latex(latex, font, &RenderOptions::default());
+    assert_eq!(
+        render(r"\newcolumntype{c}{r}\begin{array}{c}a\\bbb\end{array}").unwrap(),
+        render(r"\begin{array}{r}a\\bbb\end{array}").unwrap()
+    );
+    assert!(matches!(
+        render(r"\newcolumntype{c}{>{x}c}\begin{array}{c}a\end{array}"),
+        Err(formula_core::Error::Parse { message, .. })
+            if message == "Too many column specifiers (perhaps looping column definitions?)"
+    ));
+}
+
+#[test]
+fn many_references_to_a_tag_with_math_all_show_the_math() {
+    // Each reference's tag is parsed at layout, in a parser of its own that
+    // leaves when it is done: the hundredth shows the math as the first.
+    let font = bundled_font();
+    let options = RenderOptions {
+        labels: [("a".to_string(), "$x^2$".to_string())].into(),
+        ..RenderOptions::default()
+    };
+    let one = render_latex(r"\ref{a}", font, &options).unwrap();
+    let many = render_latex(&r"\ref{a}".repeat(450), font, &options).unwrap();
+    let glyphs = |dl: &DisplayList| -> Vec<char> {
+        dl.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some(g.codepoint),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(glyphs(&many), glyphs(&one).repeat(450));
+}
+
+#[test]
+fn a_control_word_beginning_with_cr_does_not_end_a_cell() {
+    // `\cramped` is one control word, not `\cr` and `amped`: the column's
+    // `<{+1}` comes after the cell's content.
+    let font = bundled_font();
+    let render = |latex: &str| render_latex(latex, font, &RenderOptions::default()).unwrap();
+    assert_eq!(
+        render(r"\begin{array}{c<{+1}}\cramped{x}\end{array}"),
+        render(r"\begin{array}{c}\cramped{x}+1\end{array}")
+    );
+}
+
+#[test]
+fn styled_text_in_a_paragraph_column_is_kept() {
+    // A `p` cell's text with a styled part is all there.
+    let font = bundled_font();
+    let glyphs = |latex: &str| -> String {
+        render_latex(latex, font, &RenderOptions::default())
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some(g.codepoint),
+                _ => None,
+            })
+            .collect()
+    };
+    let styled = glyphs(r"\begin{array}{p{3cm}}Hello \textbf{world}\end{array}");
+    assert_eq!(styled.chars().count(), "Helloworld".len(), "{styled:?}");
+    assert!(styled.starts_with("Hello"), "{styled:?}");
+}
+
+#[test]
+fn a_reference_uses_the_column_types_defined_where_it_is() {
+    // The tag's array is parsed with the column types of the `\ref`'s
+    // place, not with those defined after it.
+    let font = bundled_font();
+    let options = RenderOptions {
+        labels: [(
+            "a".to_string(),
+            r"$\begin{array}{C}a\\bbb\end{array}$".to_string(),
+        )]
+        .into(),
+        ..RenderOptions::default()
+    };
+    let render = |latex: &str| render_latex(latex, font, &options).unwrap();
+    assert_eq!(
+        render(r"\newcolumntype{C}{l}\ref{a}\newcolumntype{C}{r}"),
+        render(r"\newcolumntype{C}{l}\ref{a}")
+    );
+}
+
+#[test]
+fn newextarrow_checks_a_name_beginning_with_any_character() {
+    // A first argument that is not `\` and a name is MathJax's error, a
+    // character of several bytes too; `\é` (one character) is a name.
+    let font = bundled_font();
+    let render = |latex: &str| render_latex(latex, font, &RenderOptions::default());
+    assert!(matches!(
+        render(r"\Newextarrow{é}{5,5}{8594}"),
+        Err(formula_core::Error::Parse { message, .. })
+            if message == r"First argument to \Newextarrow must be a control sequence name"
+    ));
+    assert!(render(r"\Newextarrow{\é}{5,5}{8594}\é{a}").is_ok());
+}
+
+#[test]
+fn a_forward_reference_has_its_own_bound_on_expansions() {
+    // A reference laid out again after the formula defining its label
+    // parses the tag with a budget of its own, not what that formula left.
+    let font = bundled_font();
+    // 998 expansions and the tag's: that formula's budget all but used.
+    let later = format!(
+        r"\begin{{equation}}{}\tag{{$\a$}}\label{{t}}\end{{equation}}",
+        r"\a".repeat(998)
+    );
+    let results = render_document(
+        &[(r"\def\a{x}\ref{t}", Style::Text), (&later, Style::Display)],
+        font,
+        &RenderOptions::default(),
+    );
+    let glyphs = |dl: &DisplayList| -> String {
+        dl.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some(g.codepoint),
+                _ => None,
+            })
+            .collect()
+    };
+    let first = glyphs(results[0].as_ref().unwrap());
+    assert!(!first.contains('$'), "{first:?}");
+}
+
+#[test]
+fn a_line_separator_after_a_backslash_is_a_control_symbol() {
+    // `\` and U+2028 (which TeX reads as a space): an argument, not a panic.
+    let font = bundled_font();
+    for latex in ["\\frac\\\u{2028}x", "\\frac\\\u{2029}x", "\\sqrt\\\u{2028}"] {
+        let r = std::panic::catch_unwind(|| {
+            render_latex(latex, font, &RenderOptions::default()).map(|_| ())
+        });
+        assert!(r.is_ok(), "{latex:?}");
+    }
+}
+
+#[test]
+fn a_column_type_defined_in_a_tag_stays_in_it() {
+    // A tag is set in a group, as TeX sets it in a box: what it defines,
+    // column types too, is its own.
+    let font = bundled_font();
+    let options = RenderOptions {
+        style: Style::Display,
+        ..RenderOptions::default()
+    };
+    // The array's glyphs (the tags' texts differ).
+    let render = |latex: &str| render_latex(latex, font, &options).unwrap().items;
+    let array = r"\begin{array}{C}a\\bbb\end{array}";
+    assert_eq!(
+        render(&format!(
+            r"\newcolumntype{{C}}{{l}}\tag{{$\newcolumntype{{C}}{{r}}$}}{array}"
+        )),
+        render(&format!(r"\newcolumntype{{C}}{{l}}\tag{{$$}}{array}"))
+    );
+}
+
+#[test]
+fn a_comment_in_a_decorated_cell_is_skipped() {
+    // An `&` in a comment does not end the cell: the column's `<{+1}` comes
+    // after the whole cell.
+    let font = bundled_font();
+    let render = |latex: &str| render_latex(latex, font, &RenderOptions::default()).unwrap();
+    assert_eq!(
+        render("\\begin{array}{c<{+1}}a% &\nb\\end{array}"),
+        render(r"\begin{array}{c}ab+1\end{array}")
+    );
+}
+
+#[test]
+fn a_tag_ending_in_a_control_space_of_any_white_character() {
+    // `\` then U+2003 then a space: a control space, not a panic.
+    let font = bundled_font();
+    let options = RenderOptions {
+        style: Style::Display,
+        ..RenderOptions::default()
+    };
+    let r = std::panic::catch_unwind(|| {
+        render_latex("x\\tag{\\\u{2003} }", font, &options).map(|_| ())
+    });
+    assert!(r.is_ok());
+}
+
+#[test]
+fn a_decorated_cell_may_end_in_a_comment() {
+    // The comment ends at its line break, before what the column adds.
+    let font = bundled_font();
+    let render = |latex: &str| render_latex(latex, font, &RenderOptions::default()).unwrap();
+    assert_eq!(
+        render("\\begin{array}{c<{+1}}a% comment\n\\end{array}"),
+        render(r"\begin{array}{c}a+1\end{array}")
+    );
+    assert_eq!(
+        render("\\begin{array}{>{1+}c}a% comment\n\\end{array}"),
+        render(r"\begin{array}{c}1+a\end{array}")
+    );
+    assert!(
+        render_latex(
+            "\\begin{array}{p{2em}}a% comment\n\\end{array}",
+            font,
+            &RenderOptions::default()
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn a_decorated_cell_reads_control_words_and_verbatim_text_whole() {
+    // `\hlinefoo` is one control word, not `\hline` then `foo`; the `&` in
+    // `\verb|&|` is text, not the cell's end.
+    let font = bundled_font();
+    let verb = RenderOptions {
+        packages: vec!["verb".to_string()],
+        ..RenderOptions::default()
+    };
+    let render = |latex: &str, options: &RenderOptions| render_latex(latex, font, options).unwrap();
+    let plain = RenderOptions::default();
+    assert_eq!(
+        render(
+            r"\newcommand{\hlinefoo}{x}\begin{array}{c<{+1}}\hlinefoo\end{array}",
+            &plain
+        ),
+        render(r"\begin{array}{c}x+1\end{array}", &plain)
+    );
+    assert_eq!(
+        render(r"\begin{array}{c<{+1}}\verb|&|\end{array}", &verb),
+        render(r"\begin{array}{c}\verb|&|+1\end{array}", &verb)
+    );
 }

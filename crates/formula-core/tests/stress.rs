@@ -97,7 +97,7 @@ fn deep_nesting_renders_or_is_an_error() {
         let (mut ok, mut too_deep) = (1, 1000);
         while too_deep - ok > 1 {
             let n = (ok + too_deep) / 2;
-            match formula_core::parser::parse(&prefixed(n)) {
+            match render_latex(&prefixed(n), bundled_font(), &RenderOptions::default()) {
                 Ok(_) => ok = n,
                 Err(_) => too_deep = n,
             }
@@ -270,7 +270,7 @@ const LEAVES: &[&str] = &[
 const NODES: &[&str] = &[
     "{#}",
     "x^{#}",
-    "#_{#}^{#}",
+    "{#}_{#}^{#}",
     r"\frac{#}{#}",
     r"\sqrt{#}",
     r"\left(#\right)",
@@ -301,8 +301,8 @@ const NODES: &[&str] = &[
     r"\parbox{3em}{a $#$}",
     r"\bra{#}",
     r"\set{#\mid #}",
-    r"\xrightarrow[#]{#}",
-    r"\sideset{_#}{^#}\sum",
+    r"\xrightarrow[{#}]{#}",
+    r"\sideset{_{#}}{^{#}}\sum",
     r"\phantom{#}",
     r"\smash{#}",
 ];
@@ -352,7 +352,7 @@ fn formula(random: &mut Random, depth: u32, lead: &str, label: &str) -> (String,
         ),
         3 => (
             format!(
-                r"\begin{{spreadlines}}{{2pt}}\begin{{gather}}{a}\label{{{label}}}\\{b}\tag*{{{c}}}\end{{gather}}\end{{spreadlines}}"
+                r"\begin{{spreadlines}}{{2pt}}\begin{{gather}}{a}\label{{{label}}}\\{b}\tag*{{${c}$}}\end{{gather}}\end{{spreadlines}}"
             ),
             Style::Display,
         ),
@@ -452,4 +452,71 @@ fn definitions_carry_across_a_long_document() {
     assert!(ok * 4 >= count * 3, "{ok} of {count} rendered");
     assert!(rendered[count], "the first formula's definition is lost");
     assert!(elapsed < TIME, "long document: took {elapsed:?}");
+}
+
+#[test]
+fn macros_that_call_themselves_are_errors() {
+    // Each call nests one level deeper, many in an argument parsed apart
+    // (`\frac`'s numerator): the nesting bound ends them, on a small stack
+    // and in bounded memory, as an error.
+    for latex in [
+        r"\def\x{\frac{\x}{1}}\x",
+        r"\def\x{\sqrt{\x}}\x",
+        r"\def\x{x^{\x}}\x",
+        r"\def\x{{\x}}\x",
+        r"\def\x{\text{$\x$}}\x",
+        r"\newcommand{\x}{\boxed{\x}}\x",
+        r"\def\x{\left(\x\right)}\x",
+    ] {
+        assert!(
+            !render_on_small_stack(latex, latex.to_string(), Style::Display),
+            "{latex}"
+        );
+    }
+}
+
+#[test]
+fn groups_nested_in_text_are_bounded() {
+    // Each `{` in text is a level of nesting (its text is a row of its
+    // own): nested past the bound it is an error, on a small stack.
+    let nested = |n: usize| format!(r"\text{{{}x{}}}", r"{\large ".repeat(n), "}".repeat(n));
+    assert!(render_on_small_stack(
+        "700 text groups",
+        nested(700),
+        Style::Display
+    ));
+    assert!(!render_on_small_stack(
+        "100000 text groups",
+        nested(100_000),
+        Style::Display
+    ));
+}
+
+#[test]
+fn macros_doubling_in_arguments_are_bounded() {
+    // Each macro is two of the next in a fraction's arguments, each parsed
+    // apart: 2^18 expansions from a few hundred bytes. The bound on macro
+    // expansions is the formula's, not each argument's: an error, at once.
+    let names: Vec<String> = (0..=18)
+        .map(|i| format!("m{}", char::from(b'a' + i)))
+        .collect();
+    let mut latex = String::new();
+    for pair in names.windows(2) {
+        latex.push_str(&format!(
+            r"\def\{}{{\frac{{\{}}}{{\{}}}}}",
+            pair[0], pair[1], pair[1]
+        ));
+    }
+    latex.push_str(&format!(r"\def\{}{{x}}\{}", names[18], names[0]));
+    let start = Instant::now();
+    assert!(!render_on_small_stack(
+        "doubling macros",
+        latex,
+        Style::Display
+    ));
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
 }

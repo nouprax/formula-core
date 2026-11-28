@@ -311,6 +311,42 @@ pub struct Text {
     pub parts: Vec<TextPiece>,
 }
 
+/// What a reference's tag is parsed with when the reference is laid out
+/// (MathJax parses it where the reference is, with the definitions made
+/// there): a tag's text as written and the size it is set at, as text.
+/// Not part of what a node is: any two compare equal.
+#[derive(Clone, Default)]
+pub struct RefContext(pub Option<Rc<RefParse>>);
+
+/// [`RefContext`]'s parser (boxed, so that a node keeps a thin pointer).
+pub type RefParse = Box<dyn Fn(&str, f32) -> Text>;
+
+impl RefContext {
+    pub fn new(parse: impl Fn(&str, f32) -> Text + 'static) -> Self {
+        RefContext(Some(Rc::new(Box::new(parse))))
+    }
+
+    /// `text` parsed, plain if there is nothing to parse it with.
+    pub fn text(&self, text: &str, size: f32) -> Text {
+        match &self.0 {
+            Some(parse) => parse(text, size),
+            None => Text::plain(text),
+        }
+    }
+}
+
+impl std::fmt::Debug for RefContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RefContext")
+    }
+}
+
+impl PartialEq for RefContext {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 /// A piece of [`Text`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum TextPiece {
@@ -414,32 +450,81 @@ pub struct GenFrac {
     pub color: Option<Color>,
 }
 
+/// A span of the formula's source: bytes `start..end` of what the user
+/// typed. Nodes that text spliced in by a macro made have the span of the
+/// macro's call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Span {
+    pub start: u32,
+    pub end: u32,
+}
+
+impl Default for Span {
+    /// [`Span::NONE`].
+    fn default() -> Span {
+        Span::NONE
+    }
+}
+
+impl Span {
+    /// No span yet: the parser gives the node one.
+    pub const NONE: Span = Span {
+        start: u32::MAX,
+        end: u32::MAX,
+    };
+
+    pub fn new(start: u32, end: u32) -> Span {
+        Span { start, end }
+    }
+
+    pub fn is_none(self) -> bool {
+        self == Span::NONE
+    }
+
+    /// The span from the start of either to the end of either.
+    pub fn union(self, other: Span) -> Span {
+        match (self.is_none(), other.is_none()) {
+            (true, _) => other,
+            (_, true) => self,
+            _ => Span::new(self.start.min(other.start), self.end.max(other.end)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node {
     Symbol {
         ch: char,
         class: AtomClass,
+        /// The source span the node comes from.
+        span: Span,
     },
     /// Explicit horizontal space in math units, given in em: it follows
     /// the current style (`\,`, `\;`, the spaces TeX puts between atoms).
     /// Spaces in the text font's em (`\quad`) are [`Node::Kern`]s.
-    Space(f32),
+    Space(f32, Span),
     /// A sequence of nodes; also what a `{...}` group parses to.
-    Row(Vec<Node>),
+    Row(Vec<Node>, Span),
     Scripts {
         base: Box<Node>,
         sup: Option<Box<Node>>,
         sub: Option<Box<Node>>,
+        /// The source span the node comes from.
+        span: Span,
     },
     Frac {
         num: Box<Node>,
         den: Box<Node>,
+        /// The source span the node comes from.
+        span: Span,
     },
-    Sqrt(Box<Node>),
+    Sqrt(Box<Node>, Span),
     /// `\sqrt[degree]{radicand}`.
     Root {
         degree: Box<Node>,
         radicand: Box<Node>,
+        /// The source span the node comes from.
+        span: Span,
     },
     /// An accent over `body` (TeX rule 12): `\hat` uses the accent as is,
     /// `\widehat` (`stretchy`) a size variant as wide as the body.
@@ -447,11 +532,13 @@ pub enum Node {
         accent: char,
         body: Box<Node>,
         stretchy: bool,
+        /// The source span the node comes from.
+        span: Span,
     },
     /// `\overline` (rule 9).
-    Overline(Box<Node>),
+    Overline(Box<Node>, Span),
     /// `\underline` (rule 10).
-    Underline(Box<Node>),
+    Underline(Box<Node>, Span),
     /// `\overbrace`, `\underparen`, `\underrightarrow`, ...: `ch` stretched
     /// to the body's width above or below it. With `limits` (braces and
     /// parens) it is an operator whose scripts go above and below.
@@ -460,6 +547,8 @@ pub enum Node {
         over: bool,
         ch: char,
         limits: bool,
+        /// The source span the node comes from.
+        span: Span,
     },
     /// `\overset`, `\underset`, `\stackrel`: a base with material centered
     /// above or below it, spaced as `class`.
@@ -468,38 +557,48 @@ pub enum Node {
         over: Option<Box<Node>>,
         under: Option<Box<Node>>,
         class: AtomClass,
+        /// The source span the node comes from.
+        span: Span,
     },
-    GenFrac(Box<GenFrac>),
+    GenFrac(Box<GenFrac>, Span),
     /// `\phantom`, `\hphantom`, `\vphantom` (and `\mathstrut`): the body's
     /// width (`h`) and/or height and depth (`v`), drawing nothing.
     Phantom {
         body: Box<Node>,
         h: bool,
         v: bool,
+        /// The source span the node comes from.
+        span: Span,
     },
     /// Half the body's width, drawing nothing: the space mathtools'
     /// `\MakeAboxedCommand` puts on each side of its box's content.
-    HalfPhantom(Box<Node>),
+    HalfPhantom(Box<Node>, Span),
     /// `\smash` (`\smash[t]`, `\smash[b]`): draws the body but reports no
     /// height (`top`) and/or depth (`bottom`).
     Smash {
         body: Box<Node>,
         top: bool,
         bottom: bool,
+        /// The source span the node comes from.
+        span: Span,
     },
     /// A TeX penalty between atoms: where a line may (or must, or must not)
     /// break. `\allowbreak` is 0, `\nobreak` 10000 (never), `\break` and a
     /// top-level `\\` -10000 (always).
-    Penalty(i32),
+    Penalty(i32, Span),
     /// `\strut`: an invisible rule of the given height and depth, in em.
     Strut {
         height: f32,
         depth: f32,
+        /// The source span the node comes from.
+        span: Span,
     },
     /// A large operator (`\sum`, `\int`) or an operator name (`\lim`, `\sin`).
     Operator {
         op: Operator,
         limits: Limits,
+        /// The source span the node comes from.
+        span: Span,
     },
     /// `\left( ... \right)`: delimiters stretched to the height of `body`.
     /// `None` is the null delimiter `.`.
@@ -507,27 +606,34 @@ pub enum Node {
         open: Option<char>,
         body: Vec<Node>,
         close: Option<char>,
+        /// The source span the node comes from.
+        span: Span,
     },
     /// `\middle|` inside `\left ... \right`: grows with the outer delimiters.
-    Middle(Option<char>),
+    Middle(Option<char>, Span),
     /// `\displaystyle` and friends: the following items of the same list are
     /// set in this style. Like TeX's style nodes it stays inline, so spacing
     /// and `\middle` see the surrounding atoms.
-    StyleSwitch(Style),
+    StyleSwitch(Style, Span),
     /// `\large` and friends: the following items of the same list are set
     /// at this size, relative to the base size.
-    SizeSwitch(f32),
+    SizeSwitch(f32, Span),
     /// `\nonscript`: the space right after it is dropped in script styles.
-    NonScript,
+    NonScript {
+        /// The source span the node comes from.
+        span: Span,
+    },
     /// `\kern`, `\hskip`, `\hspace`, `\mkern`, ...: a space of a length
     /// given in the input.
-    Kern(Length),
+    Kern(Length, Span),
     /// A place to break a line that shows `pre_break` at the end of the
     /// line if it is broken there, and nothing otherwise (TeX's
     /// `\discretionary{pre_break}{}{}`, as in plain TeX's `\*`). The
     /// material is set at text size.
     Discretionary {
         pre_break: Box<Node>,
+        /// The source span the node comes from.
+        span: Span,
     },
     /// `\vbox`, `\vtop` and `\vcenter`: a box of its content, an Ord,
     /// centered on the math axis for `\vcenter`. With a `width` (MathJax's
@@ -538,6 +644,8 @@ pub enum Node {
         body: Box<Node>,
         position: Position,
         width: Option<f32>,
+        /// The source span the node comes from.
+        span: Span,
     },
     /// MathJax's `indentalign` environment: when a displayed formula is
     /// broken into lines, its first, middle and last lines are aligned
@@ -547,6 +655,8 @@ pub enum Node {
         body: Box<Node>,
         aligns: [ColumnAlign; 3],
         shifts: [Length; 3],
+        /// The source span the node comes from.
+        span: Span,
     },
     /// `\parbox[pos]{width}{text}`, and the cells of `p{...}`, `m{...}`
     /// and `b{...}` columns: a paragraph of text (with `$...$` math)
@@ -563,35 +673,46 @@ pub enum Node {
         /// (array.sty's \@arstrut and \@finalstrut), in em of the text
         /// size; (0, 0) for \parbox.
         strut: (f32, f32),
+        /// The source span the node comes from.
+        span: Span,
     },
     /// An environment's grid of cells, centered on the math axis.
-    Array(Box<Array>),
+    Array(Box<Array>, Span),
     /// `\big(` and friends: a delimiter of a fixed total height, in em.
     SizedDelimiter {
         delim: Option<char>,
         height: f32,
         class: AtomClass,
+        /// The source span the node comes from.
+        span: Span,
     },
     /// Text (`\text`, equation tags): upright, or in `variant`
     /// (`\textbf`, ...), with `$...$` as in-line math.
     Text {
         text: Box<Text>,
         variant: Option<crate::variants::Variant>,
+        /// The source span the node comes from.
+        span: Span,
     },
     /// `\ref{label}` (`eq: None`) or `\eqref{label}`: the label's tag,
     /// for `\eqref` in the tag form in effect.
     Ref {
         label: String,
         eq: Option<Box<TagForm>>,
-        /// The definitions in effect here, for the math in the tag.
-        definitions: crate::parser::DefinitionsAt,
+        /// How the tag's text is parsed: with the definitions in effect
+        /// here, for the math in it.
+        definitions: RefContext,
+        /// The source span the node comes from.
+        span: Span,
     },
     /// A numbered display environment; only at the top level.
-    Equations(Box<Equations>),
+    Equations(Box<Equations>, Span),
     /// `\mathbin{...}`, `\mathrel{...}`, ...: `body` as an atom of `class`.
     Atom {
         class: AtomClass,
         body: Box<Node>,
+        /// The source span the node comes from.
+        span: Span,
     },
     /// `\xrightarrow[under]{over}` (amsmath's `\ext@arrow`): `ch` stretched
     /// under and over script-style labels, which get `kerns` mu (whole, as
@@ -603,33 +724,42 @@ pub enum Node {
     /// long arrows being as wide as `\longrightarrow`.
     XArrow {
         ch: char,
-        over: Option<Box<Node>>,
-        under: Option<Box<Node>>,
+        /// Shared: layout keeps the labels it laid out by them.
+        over: Option<Rc<Node>>,
+        under: Option<Rc<Node>>,
         kerns: [u16; 4],
         under_kerns: [u16; 4],
         natural: Option<char>,
+        /// The source span the node comes from.
+        span: Span,
     },
     /// `\mathchoice`: one of four bodies by style (display, text, script,
     /// scriptscript).
-    Choice(Box<[Node; 4]>),
+    Choice(Box<[Node; 4]>, Span),
     /// `\raise`, `\lower`, `\uproot`, `\leftroot`: `body` moved right by `dx`
     /// and up by `dy` (em), its box moving with it.
     Shift {
         dx: Length,
         dy: Length,
         body: Box<Node>,
+        /// The source span the node comes from.
+        span: Span,
     },
     /// `\llap`, `\rlap`, mathtools' `\clap` and friends: `body` with no
     /// width, sticking out left, right, or both ways.
     Lap {
         side: LapSide,
         body: Box<Node>,
+        /// The source span the node comes from.
+        span: Span,
     },
     /// mathtools' `\cramped`: `body` in `level` (the current style if
     /// `None`), cramped. An Ord atom.
     Cramped {
         level: Option<Style>,
         body: Box<Node>,
+        /// The source span the node comes from.
+        span: Span,
     },
     /// `\fbox`, `\boxed`, `\framebox`, `\makebox`: `body` padded by `padding`
     /// and framed by rules `rule` thick (none if 0), optionally `width` wide
@@ -648,16 +778,20 @@ pub enum Node {
         rule_color: Option<Color>,
         /// `\bbox`'s dashed or dotted border is dashed.
         rule_style: LineStyle,
+        /// The source span the node comes from.
+        span: Span,
     },
     /// `\color`: the rest of the group in the color (`None`: back to the
     /// host's, where a `\mathchoice` branch that set one ends). Not an
     /// atom: like TeX's color specials, it takes no part in spacing.
-    ColorSwitch(Option<Color>),
+    ColorSwitch(Option<Color>, Span),
     /// `\textcolor`: `body` in `color`, an Ord atom as LaTeX's
     /// `{\color{..}..}` group is.
     Colored {
         color: Color,
         body: Box<Node>,
+        /// The source span the node comes from.
+        span: Span,
     },
     /// `\rule`, `\Rule`, `\Space`: a box of the given size, filled if
     /// `visible`.
@@ -668,9 +802,11 @@ pub enum Node {
         /// How far the box is raised (`\rule[<raise>]`).
         raise: Length,
         visible: bool,
+        /// The source span the node comes from.
+        span: Span,
     },
     /// `\sideset{_a^b}{_c^d}\sum`: scripts before and after an operator.
-    SideSet(Box<SideSet>),
+    SideSet(Box<SideSet>, Span),
     /// `\cancel`, `\bcancel`, `\xcancel` (`to: None`) and `\cancelto`:
     /// `body` struck out as cancel.sty strikes it, with lines `thickness`
     /// thick (cancel.sty's `\thinlines`, 0.4pt, if `None`); `\cancelto`
@@ -680,9 +816,11 @@ pub enum Node {
         body: Box<Node>,
         to: Option<Box<Node>>,
         thickness: Option<Length>,
+        /// The source span the node comes from.
+        span: Span,
     },
     /// MathJax's `\enclose` (MathML's `menclose`).
-    Enclose(Box<Enclose>),
+    Enclose(Box<Enclose>, Span),
     /// mathtools' `\overbracket` (`over`) and `\underbracket`: `body` in
     /// display style with a square bracket over or under it, its line
     /// `thickness` thick and its ends `height` long, `gap` away.
@@ -691,6 +829,8 @@ pub enum Node {
         over: bool,
         thickness: Length,
         height: Length,
+        /// The source span the node comes from.
+        span: Span,
     },
     /// mathtools' `\xmathstrut[down]{up}`: a phantom `(` of the style,
     /// its height and depth increased by `up` and `down` times its total
@@ -698,23 +838,145 @@ pub enum Node {
     XMathStrut {
         up: f32,
         down: f32,
+        /// The source span the node comes from.
+        span: Span,
     },
     /// mathtools' `\prescript` scripts `[sup, sub]`, each measured once and
     /// the narrower aligned right to the wider, on an `\mathopen` of no
     /// width as tall as the atom after it in the list (its `\vphantom`,
     /// taken from that atom's box rather than set again).
-    PreScripts(Box<[Node; 2]>),
+    PreScripts(Box<[Node; 2]>, Span),
     /// mathtools' `\adjustlimits{op}_{limit}{op}_{limit}`: two operators
     /// whose lower limits share a baseline. Shared, so that its layout in
     /// a style is made once however often it is measured.
-    AdjustLimits(Rc<AdjustedLimits>),
+    AdjustLimits(Rc<AdjustedLimits>, Span),
     /// `\centernot` and MathJax's `\centerOver{base}{over}`: `over`
     /// centered on `base`, adding no width; an atom of class `class`.
     CenterOver {
         base: Box<Node>,
         over: Box<Node>,
         class: AtomClass,
+        /// The source span the node comes from.
+        span: Span,
     },
+}
+
+impl Node {
+    /// The source span the node comes from.
+    pub fn span(&self) -> Span {
+        match self {
+            Node::Symbol { span, .. }
+            | Node::Space(.., span)
+            | Node::Row(.., span)
+            | Node::Scripts { span, .. }
+            | Node::Frac { span, .. }
+            | Node::Sqrt(.., span)
+            | Node::Root { span, .. }
+            | Node::Accent { span, .. }
+            | Node::Overline(.., span)
+            | Node::Underline(.., span)
+            | Node::Brace { span, .. }
+            | Node::Stack { span, .. }
+            | Node::GenFrac(.., span)
+            | Node::Phantom { span, .. }
+            | Node::HalfPhantom(.., span)
+            | Node::Smash { span, .. }
+            | Node::Penalty(.., span)
+            | Node::Strut { span, .. }
+            | Node::Operator { span, .. }
+            | Node::Delimited { span, .. }
+            | Node::Middle(.., span)
+            | Node::StyleSwitch(.., span)
+            | Node::SizeSwitch(.., span)
+            | Node::NonScript { span, .. }
+            | Node::Kern(.., span)
+            | Node::Discretionary { span, .. }
+            | Node::VBox { span, .. }
+            | Node::IndentAlign { span, .. }
+            | Node::ParBox { span, .. }
+            | Node::Array(.., span)
+            | Node::SizedDelimiter { span, .. }
+            | Node::Text { span, .. }
+            | Node::Ref { span, .. }
+            | Node::Equations(.., span)
+            | Node::Atom { span, .. }
+            | Node::XArrow { span, .. }
+            | Node::Choice(.., span)
+            | Node::Shift { span, .. }
+            | Node::Lap { span, .. }
+            | Node::Cramped { span, .. }
+            | Node::Frame { span, .. }
+            | Node::ColorSwitch(.., span)
+            | Node::Colored { span, .. }
+            | Node::Rule { span, .. }
+            | Node::SideSet(.., span)
+            | Node::Cancel { span, .. }
+            | Node::Enclose(.., span)
+            | Node::Bracket { span, .. }
+            | Node::XMathStrut { span, .. }
+            | Node::PreScripts(.., span)
+            | Node::AdjustLimits(.., span)
+            | Node::CenterOver { span, .. } => *span,
+        }
+    }
+
+    /// The node's span, to set it.
+    pub fn span_mut(&mut self) -> &mut Span {
+        match self {
+            Node::Symbol { span, .. }
+            | Node::Space(.., span)
+            | Node::Row(.., span)
+            | Node::Scripts { span, .. }
+            | Node::Frac { span, .. }
+            | Node::Sqrt(.., span)
+            | Node::Root { span, .. }
+            | Node::Accent { span, .. }
+            | Node::Overline(.., span)
+            | Node::Underline(.., span)
+            | Node::Brace { span, .. }
+            | Node::Stack { span, .. }
+            | Node::GenFrac(.., span)
+            | Node::Phantom { span, .. }
+            | Node::HalfPhantom(.., span)
+            | Node::Smash { span, .. }
+            | Node::Penalty(.., span)
+            | Node::Strut { span, .. }
+            | Node::Operator { span, .. }
+            | Node::Delimited { span, .. }
+            | Node::Middle(.., span)
+            | Node::StyleSwitch(.., span)
+            | Node::SizeSwitch(.., span)
+            | Node::NonScript { span, .. }
+            | Node::Kern(.., span)
+            | Node::Discretionary { span, .. }
+            | Node::VBox { span, .. }
+            | Node::IndentAlign { span, .. }
+            | Node::ParBox { span, .. }
+            | Node::Array(.., span)
+            | Node::SizedDelimiter { span, .. }
+            | Node::Text { span, .. }
+            | Node::Ref { span, .. }
+            | Node::Equations(.., span)
+            | Node::Atom { span, .. }
+            | Node::XArrow { span, .. }
+            | Node::Choice(.., span)
+            | Node::Shift { span, .. }
+            | Node::Lap { span, .. }
+            | Node::Cramped { span, .. }
+            | Node::Frame { span, .. }
+            | Node::ColorSwitch(.., span)
+            | Node::Colored { span, .. }
+            | Node::Rule { span, .. }
+            | Node::SideSet(.., span)
+            | Node::Cancel { span, .. }
+            | Node::Enclose(.., span)
+            | Node::Bracket { span, .. }
+            | Node::XMathStrut { span, .. }
+            | Node::PreScripts(.., span)
+            | Node::AdjustLimits(.., span)
+            | Node::CenterOver { span, .. } => span,
+        }
+    }
 }
 
 /// mathtools' `\adjustlimits{op}_{limit}{op}_{limit}`, and what follows it
@@ -892,27 +1154,29 @@ impl Node {
     pub fn class(&self) -> Option<AtomClass> {
         match self {
             Node::Symbol { class, .. } | Node::SizedDelimiter { class, .. } => Some(*class),
-            Node::Space(_)
-            | Node::Kern(_)
-            | Node::Middle(_)
-            | Node::StyleSwitch(_)
-            | Node::SizeSwitch(_)
-            | Node::ColorSwitch(_)
-            | Node::NonScript
+            Node::Space(_, _)
+            | Node::Kern(_, _)
+            | Node::Middle(_, _)
+            | Node::StyleSwitch(_, _)
+            | Node::SizeSwitch(_, _)
+            | Node::ColorSwitch(_, _)
+            | Node::NonScript { .. }
             | Node::Discretionary { .. }
-            | Node::Penalty(_) => None,
+            | Node::Penalty(_, _) => None,
             Node::VBox { .. } | Node::ParBox { .. } => Some(AtomClass::Ord),
             Node::IndentAlign { body, .. } => body.class(),
             Node::Scripts { base, .. } => base.class(),
-            Node::Operator { .. } | Node::SideSet(_) | Node::AdjustLimits(_) => Some(AtomClass::Op),
-            Node::PreScripts(_) => Some(AtomClass::Open),
+            Node::Operator { .. } | Node::SideSet(_, _) | Node::AdjustLimits(_, _) => {
+                Some(AtomClass::Op)
+            }
+            Node::PreScripts(_, _) => Some(AtomClass::Open),
             Node::Brace { limits, .. } => Some(if *limits {
                 AtomClass::Op
             } else {
                 AtomClass::Ord
             }),
             Node::XArrow { .. } => Some(AtomClass::Rel),
-            Node::Choice(_) => None,
+            Node::Choice(_, _) => None,
             Node::Shift { .. }
             | Node::Lap { .. }
             | Node::Cramped { .. }
@@ -925,28 +1189,192 @@ impl Node {
             Node::Stack { class, .. }
             | Node::Atom { class, .. }
             | Node::CenterOver { class, .. } => Some(*class),
-            Node::GenFrac(_) => Some(AtomClass::Inner),
+            Node::GenFrac(_, _) => Some(AtomClass::Inner),
             // MathJax's menclose takes its body's class: that of a single
             // atom in its braces (MathJax reads them as the argument's
             // delimiters, not as a group), else Ord.
-            Node::Enclose(e) => match &e.body {
-                Node::Row(items) if items.len() == 1 => items[0].class(),
+            Node::Enclose(e, _) => match &e.body {
+                Node::Row(items, _) if items.len() == 1 => items[0].class(),
                 body => body.class(),
             }
             .or(Some(AtomClass::Ord)),
             Node::Root { .. }
             | Node::Phantom { .. }
-            | Node::HalfPhantom(_)
+            | Node::HalfPhantom(_, _)
             | Node::Smash { .. }
             | Node::Strut { .. }
             | Node::Accent { .. }
-            | Node::Overline(_)
-            | Node::Underline(_) => Some(AtomClass::Ord),
+            | Node::Overline(_, _)
+            | Node::Underline(_, _) => Some(AtomClass::Ord),
             Node::Frac { .. } | Node::Delimited { .. } => Some(AtomClass::Inner),
             // In TeX a braced group is an Ord atom, and so is a radical.
-            Node::Row(_) | Node::Sqrt(_) | Node::Array(_) => Some(AtomClass::Ord),
-            Node::Text { .. } | Node::Ref { .. } | Node::Equations(_) => Some(AtomClass::Ord),
+            Node::Row(_, _) | Node::Sqrt(_, _) | Node::Array(_, _) => Some(AtomClass::Ord),
+            Node::Text { .. } | Node::Ref { .. } | Node::Equations(_, _) => Some(AtomClass::Ord),
         }
+    }
+}
+
+impl Node {
+    /// Calls `f` on each node directly in this one (in its fields, its
+    /// array's cells, the math in its text). Children shared with another
+    /// node (an `Rc` held twice) are skipped.
+    pub fn for_each_child_mut(&mut self, f: &mut dyn FnMut(&mut Node)) {
+        fn text(t: &mut Text, f: &mut dyn FnMut(&mut Node)) {
+            for part in &mut t.parts {
+                if let TextPiece::Math(n) = part {
+                    f(n);
+                }
+            }
+        }
+        match self {
+            Node::Symbol { .. }
+            | Node::Space(..)
+            | Node::Penalty(..)
+            | Node::Strut { .. }
+            | Node::Operator { .. }
+            | Node::Middle(..)
+            | Node::StyleSwitch(..)
+            | Node::SizeSwitch(..)
+            | Node::NonScript { .. }
+            | Node::Kern(..)
+            | Node::SizedDelimiter { .. }
+            | Node::ColorSwitch(..)
+            | Node::Rule { .. }
+            | Node::XMathStrut { .. } => {}
+            Node::Row(nodes, _) | Node::Delimited { body: nodes, .. } => {
+                nodes.iter_mut().for_each(f)
+            }
+            Node::Scripts { base, sup, sub, .. } => {
+                f(base);
+                sup.iter_mut().chain(sub.iter_mut()).for_each(|n| f(n));
+            }
+            Node::Frac { num, den, .. } => {
+                f(num);
+                f(den);
+            }
+            Node::Root {
+                degree, radicand, ..
+            } => {
+                f(degree);
+                f(radicand);
+            }
+            Node::Sqrt(body, _)
+            | Node::Overline(body, _)
+            | Node::Underline(body, _)
+            | Node::HalfPhantom(body, _)
+            | Node::Accent { body, .. }
+            | Node::Brace { body, .. }
+            | Node::Phantom { body, .. }
+            | Node::Smash { body, .. }
+            | Node::Discretionary {
+                pre_break: body, ..
+            }
+            | Node::VBox { body, .. }
+            | Node::IndentAlign { body, .. }
+            | Node::Atom { body, .. }
+            | Node::Shift { body, .. }
+            | Node::Lap { body, .. }
+            | Node::Cramped { body, .. }
+            | Node::Frame { body, .. }
+            | Node::Colored { body, .. }
+            | Node::Bracket { body, .. } => f(body),
+            Node::Stack {
+                base, over, under, ..
+            } => {
+                f(base);
+                over.iter_mut().chain(under.iter_mut()).for_each(|n| f(n));
+            }
+            Node::CenterOver { base, over, .. } => {
+                f(base);
+                f(over);
+            }
+            Node::Cancel { body, to, .. } => {
+                f(body);
+                to.iter_mut().for_each(|n| f(n));
+            }
+            Node::GenFrac(g, _) => {
+                f(&mut g.num);
+                f(&mut g.den);
+            }
+            Node::ParBox { text: texts, .. } => texts.iter_mut().for_each(|t| text(t, f)),
+            Node::Text { text: t, .. } => text(t, f),
+            Node::Ref { eq, .. } => {
+                if let Some(form) = eq {
+                    text(&mut form.left, f);
+                    text(&mut form.right, f);
+                }
+            }
+            Node::Array(array, _) => array.rows.iter_mut().flatten().for_each(f),
+            Node::Equations(eq, _) => {
+                eq.body.iter_mut().for_each(&mut *f);
+                for spec in &mut eq.tags {
+                    if let Some((t, _)) = &mut spec.tag {
+                        text(t, f);
+                    }
+                }
+                for form in &mut eq.tag_forms {
+                    text(&mut form.left, f);
+                    text(&mut form.right, f);
+                }
+            }
+            Node::XArrow { over, under, .. } => {
+                for label in over.iter_mut().chain(under.iter_mut()) {
+                    if let Some(n) = Rc::get_mut(label) {
+                        f(n);
+                    }
+                }
+            }
+            Node::Choice(nodes, _) => nodes.iter_mut().for_each(f),
+            Node::PreScripts(nodes, _) => nodes.iter_mut().for_each(f),
+            Node::SideSet(side, _) => {
+                f(&mut side.base);
+                let SideSet {
+                    pre_sub,
+                    pre_sup,
+                    post_sub,
+                    post_sup,
+                    ..
+                } = &mut **side;
+                for n in [pre_sub, pre_sup, post_sub, post_sup].into_iter().flatten() {
+                    f(n);
+                }
+            }
+            Node::Enclose(e, _) => f(&mut e.body),
+            Node::AdjustLimits(limits, _) => {
+                if let Some(l) = Rc::get_mut(limits) {
+                    l.parts.iter_mut().for_each(&mut *f);
+                    l.sup.iter_mut().for_each(f);
+                }
+            }
+        }
+    }
+
+    /// Makes every node's span cover the nodes in it (`x^2`'s scripts are
+    /// made at the `^`), and gives a node made from nothing typed the span
+    /// of the node it is in.
+    pub(crate) fn fill_spans(&mut self) {
+        fn up(node: &mut Node) {
+            crate::stack::grown(|| {
+                let mut inner = Span::NONE;
+                node.for_each_child_mut(&mut |child| {
+                    up(child);
+                    inner = inner.union(child.span());
+                });
+                let span = node.span_mut();
+                *span = span.union(inner);
+            })
+        }
+        fn down(node: &mut Node, outer: Span) {
+            crate::stack::grown(|| {
+                if node.span().is_none() {
+                    *node.span_mut() = outer;
+                }
+                let span = node.span();
+                node.for_each_child_mut(&mut |child| down(child, span));
+            })
+        }
+        up(self);
+        down(self, Span::NONE);
     }
 }
 
@@ -958,7 +1386,8 @@ mod tests {
     fn nodes_stay_small() {
         // Every level of nesting holds nodes on the stack, in the parser
         // and in layout: a larger node makes deep formulas overflow it
-        // sooner. Box the payload of a variant that would grow it.
-        assert!(size_of::<Node>() <= 48);
+        // sooner. Box the payload of a variant that would grow it (48 bytes
+        // and the span).
+        assert!(size_of::<Node>() <= 56, "{}", size_of::<Node>());
     }
 }

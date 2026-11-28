@@ -3,7 +3,7 @@
 use crate::ast::AtomClass::{self, *};
 use crate::ast::{Length, Limits};
 pub(crate) use crate::symbol_table::Kind;
-use crate::symbol_table::{DELIMITERS, LARGE_OPERATORS, NOT_REMAP, OPERATOR_NAMES, SYMBOLS};
+use crate::symbol_table::{LARGE_OPERATORS, NOT_REMAP, OPERATOR_NAMES, SYMBOLS};
 use crate::variants::Variant;
 
 /// The ASCII letter of a math italic one (used by the test font).
@@ -88,14 +88,6 @@ pub(crate) fn space_command(name: &str) -> Option<Length> {
     }
 }
 
-/// Looks `name` up in a generated table sorted by command.
-fn lookup<T: Copy>(table: &[(&str, T)], name: &str) -> Option<T> {
-    table
-        .binary_search_by(|(n, _)| (*n).cmp(name))
-        .ok()
-        .map(|i| table[i].1)
-}
-
 /// Control sequences that map to a single symbol: the character, its atom
 /// class, and how the math font changes it.
 pub(crate) fn symbol_command(name: &str) -> Option<(char, AtomClass, Kind)> {
@@ -130,22 +122,6 @@ pub(crate) fn negated(c: char) -> Option<char> {
     Some(NOT_REMAP[i].1)
 }
 
-/// Delimiters given as a control sequence after `\left`, `\right` or `\big`.
-pub(crate) fn delimiter_command(name: &str) -> Option<char> {
-    lookup(DELIMITERS, name)
-}
-
-/// Delimiters given as a literal character; `None` for the null delimiter `.`.
-pub(crate) fn delimiter_char(c: char) -> Option<Option<char>> {
-    Some(match c {
-        '.' => None,
-        '<' => Some('⟨'),
-        '>' => Some('⟩'),
-        '(' | ')' | '[' | ']' | '|' | '/' => Some(c),
-        _ => return None,
-    })
-}
-
 /// Accent commands: the combining accent character, and whether it stretches
 /// to the width of its body (`\\widehat`) or keeps its size (`\\hat`).
 pub(crate) fn accent_command(name: &str) -> Option<(char, bool)> {
@@ -177,14 +153,13 @@ pub(crate) fn accent_command(name: &str) -> Option<(char, bool)> {
 mod tests {
     use super::*;
     use crate::font::MathFont;
-    use crate::parser::parse;
+    use crate::parse;
 
     #[test]
     fn tables_are_sorted_for_binary_search() {
         assert!(SYMBOLS.windows(2).all(|w| w[0].0 < w[1].0));
         assert!(LARGE_OPERATORS.windows(2).all(|w| w[0].0 < w[1].0));
         assert!(OPERATOR_NAMES.windows(2).all(|w| w[0].0 < w[1].0));
-        assert!(DELIMITERS.windows(2).all(|w| w[0].0 < w[1].0));
         assert!(NOT_REMAP.windows(2).all(|w| w[0].0 < w[1].0));
     }
 

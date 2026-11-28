@@ -19,7 +19,11 @@ use crate::ast::{AtomClass, ColumnAlign, EquationKind, LengthUnit, Node};
 use crate::display::DisplayList;
 use crate::font::MathFont;
 use crate::layout::{Ctx, Elem, LBox, Ms, Piece, finish};
-use crate::parser::{FORCE_BREAK, NO_BREAK};
+
+/// TeX's infinite penalty: never break here.
+pub const NO_BREAK: i32 = 10000;
+/// TeX's minus-infinite penalty: always break here.
+pub const FORCE_BREAK: i32 = -10000;
 
 /// TeX's `\relpenalty` and `\binoppenalty` (plain TeX values).
 pub const REL_PENALTY: i32 = 500;
@@ -81,13 +85,13 @@ pub struct Segment {
 /// The top-level items of a formula.
 fn top_level(node: &Node) -> &[Node] {
     match node {
-        Node::Row(items) => items,
+        Node::Row(items, _) => items,
         // An in-line formula with `\tag` or `\label` breaks like any other.
-        Node::Equations(eq)
+        Node::Equations(eq, _)
             if matches!(eq.kind, EquationKind::Display | EquationKind::Equation) =>
         {
             match eq.body.as_slice() {
-                [Node::Row(items)] => items,
+                [Node::Row(items, _)] => items,
                 body => body,
             }
         }
@@ -425,7 +429,7 @@ pub(crate) fn display_lines(
         .take_while(|n| {
             matches!(
                 n,
-                Node::StyleSwitch(_) | Node::SizeSwitch(_) | Node::ColorSwitch(_)
+                Node::StyleSwitch(_, _) | Node::SizeSwitch(_, _) | Node::ColorSwitch(_, _)
             )
         })
         .count();
@@ -434,6 +438,7 @@ pub(crate) fn display_lines(
             body,
             aligns,
             shifts,
+            ..
         },
     ] = &items[switches..]
     {
@@ -448,7 +453,7 @@ pub(crate) fn display_lines(
             .iter()
             .rev()
             .find_map(|n| match n {
-                Node::SizeSwitch(size) => Some(*size),
+                Node::SizeSwitch(size, _) => Some(*size),
                 _ => None,
             })
             .unwrap_or(1.0);
@@ -463,7 +468,7 @@ pub(crate) fn display_lines(
     }
     let forced = items
         .iter()
-        .any(|n| matches!(n, Node::Penalty(p) if *p <= FORCE_BREAK));
+        .any(|n| matches!(n, Node::Penalty(p, _) if *p <= FORCE_BREAK));
     let natural = finish(ctx.node(node, Ms::new(style)));
     let too_wide = max_width.is_some_and(|w| natural.width > w);
     let broken = |max_width| {
@@ -937,7 +942,7 @@ mod tests {
     use super::*;
     use crate::display::Item;
     use crate::font::StubFont;
-    use crate::parser::parse;
+    use crate::parse;
 
     fn segs(src: &str) -> Vec<Segment> {
         segments(&parse(src).unwrap(), &StubFont::default(), Style::Text)
@@ -1004,10 +1009,6 @@ mod tests {
         assert_eq!(penalties(r"a + \nobreak b"), [10000]);
         assert_eq!(penalties(r"a \\ b"), [-10000, 10000]);
         assert_eq!(penalties(r"a \goodbreak b \badbreak c"), [-500, 500, 10000]);
-        assert_eq!(
-            penalties(r"a \penalty-250 b \penalty{99} c"),
-            [-250, 99, 10000]
-        );
         // A penalty before anything has nothing to break.
         assert_eq!(penalties(r"\allowbreak a"), [10000]);
     }

@@ -1,0 +1,278 @@
+# The TeX input: MathJax's architecture in Rust
+
+formula-core's TeX input is a translation of MathJax 4.1.3's TeX input
+jax (`ts/input/tex`). The configuration layer and the parsing layer,
+including the stack machine, are carried over one to one. The output is
+different: MathJax builds MathML nodes (`MmlNode`), while formula-core
+builds its own AST (`ast::Node`), with source spans for editors and
+language servers. Nothing of MathML is carried over: no `MmlNode`, no
+MathML serialization, no MathML filters.
+
+Features follow MathJax and amsmath: formula-core has MathJax's packages,
+and amsmath's commands and environments that MathJax lacks (see
+[Features from amsmath](#features-from-amsmath)). Nothing else is added.
+
+Behavior follows TeX and LaTeX's sources. Where MathJax departs from them,
+each case is decided on its own: either MathJax's choice is a reasonable
+adaptation and is kept, or TeX's behavior is followed. Every departure
+from MathJax is recorded under [Departures from MathJax](#departures-from-mathjax).
+
+## Goal (the bar a pull request must meet)
+
+1. **Structure.** Every class, method, stack item and token map of the
+   configuration and parsing layers has a Rust counterpart. The mapping
+   is listed in [Mapping](#mapping), and each Rust item's documentation
+   names its MathJax original.
+2. **Packages.** Each MathJax package is its own module, with MathJax's
+   map names, entries, options, priorities and dependencies. `\require`
+   and autoload work as MathJax's `require` and `autoload` packages do.
+3. **Behavior.** Checked without MathML:
+   - On the inputs of MathJax's TeX testsuite
+     (`testsuite/tests/input/tex`, 2949 inputs), formula-core accepts
+     what MathJax accepts and rejects what it rejects, with MathJax's
+     error messages.
+   - On every input of formula-core's own tests and of the testsuite, the
+     new parser gives the same AST as the parser it replaces.
+   - Either check may fail only for a recorded departure.
+4. **Spans.** AST nodes carry the source span they come from.
+5. **Departures.** Every difference from MathJax is recorded below, with
+   the source that justifies it.
+
+## Rust adaptations of MathJax's patterns
+
+These are changes of form, not of behavior.
+
+- **Registries are per configuration, not global.** MathJax's
+  `MapHandler` and `ConfigurationHandler` are global maps that later
+  registrations overwrite. In formula-core a package registers its token
+  maps when it is configured, into a registry that the
+  `ParserConfiguration` owns. The lookup order is the same as MathJax's.
+- **Stack items are trait objects.** MathJax's stack items are classes
+  that extensions add to a factory by kind. Here they implement the
+  `StackItem` trait, and `StackItemFactory` maps a kind to a constructor,
+  so packages can add kinds as MathJax's do.
+- **Nodes are owned.** MathJax's nodes are shared and mutable, and point
+  to their parents. Stack items here own their AST nodes. Where MathJax
+  changes a node that was already pushed (`\limits`, primes, `\not`), the
+  Rust code changes the node in place through the item that owns it.
+- **The source is a mapped string.** MathJax expands macros by splicing
+  their bodies into the string it parses, and it parses arguments as
+  substrings in parsers of their own. Here each byte of the parsed string
+  keeps the span of the input it comes from: its own byte, or, for text a
+  macro spliced in, the whole call (arguments included; the arguments'
+  own bytes keep theirs). Methods that build their expansion as a string
+  (physics, braket, mathtools' paired delimiters) put the arguments in
+  with their spans. Every node then carries a span of what the user
+  typed (`Node::span`):
+  - a node a command pushes has the command's span, from its first token
+    to what the command read;
+  - a node made when an item closes (a group, `\left`...`\right`) spans
+    from the opening command to the closing one;
+  - every node's span covers the nodes in it (`x^2`'s scripts, made at
+    the `^`, span `x^2`), and a node made from nothing typed has the
+    span of the node it is in.
+  The formula's own node spans the whole input. A `\ref`'s text, parsed
+  at layout, has no span.
+- **Equation numbers are given at layout.** MathJax's tags number
+  equations as they are parsed. Here the AST says which rows are
+  numbered and what `\tag` and `\label` give them, and numbers are
+  given when a document is laid out, so a formula's AST does not depend
+  on where it is in a document.
+- **Subclasses of an item are its fields.** Where a package subclasses
+  a stack item and puts the subclass in the factory in its place
+  (colortbl's `ColorArrayItem` for `array`), the Rust item has the
+  subclass's state as an optional field, which the package's factory
+  entry fills in; the item's methods do the subclass's part when it is
+  there.
+- **Text is text nodes.** textmacros' text parser is the TeX parser
+  with a text state (`TexParser::text`) and textmacros' handlers, which
+  the parse options keep beside the math ones (MathJax's text parser has
+  parse options of its own sharing the math parser's options and package
+  data). MathJax makes an `mtext` for each run of text and a `TeXAtom` for
+  its math; here a run of text and math in one font is one `Node::Text`
+  with the math among its parts, and a group that changes size or color
+  is a row of its own.
+- **Errors are values.** `TexError` is a `Result` error. Its id and its
+  message, with MathJax's `%1` arguments filled in, are MathJax's.
+
+## Mapping
+
+| MathJax (`ts/input/tex`) | Rust (`src/tex`) |
+| --- | --- |
+| `Types.ts`, `HandlerTypes.ts` | `types.rs` |
+| `Token.ts` | `token.rs` |
+| `TokenMap.ts` | `token_map.rs` |
+| `MapHandler.ts` | `map_handler.rs` |
+| `Configuration.ts` | `configuration.rs` |
+| `ParseOptions.ts` | `parse_options.rs` |
+| `TexParser.ts` | `tex_parser.rs` |
+| `Stack.ts` | `stack.rs` |
+| `StackItem.ts` | `stack_item.rs` |
+| `StackItemFactory.ts` | `stack_item_factory.rs` |
+| `NodeFactory.ts` | `node_factory.rs` (builds `ast::Node`) |
+| `ParseMethods.ts` | `parse_methods.rs` |
+| `ParseUtil.ts` | `parse_util.rs` |
+| `UnitUtil.ts` | `unit_util.rs` |
+| `TexError.ts` | `tex_error.rs` |
+| `Tags.ts` | `tags.rs` |
+| `ColumnParser.ts` | `column_parser.rs` |
+| `TexConstants.ts` | `tex_constants.rs` |
+| `<package>/*.ts` | `<package>/` (`configuration.rs`, `mappings.rs`, `methods.rs`, `items.rs`) |
+
+Not carried over, because they work on MathML or on a page rather than on
+a formula:
+
+| MathJax | Why |
+| --- | --- |
+| `NodeUtil.ts` | Accessors for `MmlNode`; the AST's own types take their place. |
+| `FilterUtil.ts` | Clean-ups of the MathML tree (`cleanStretchy`, `cleanAttributes`, `combineRelations`, `cleanSubSup`, `moveLimits`, `setInherited`, `checkScriptlevel`). The AST has none of the attributes they clean up. |
+| `FindTeX.ts` | Finds math in an HTML page; formula-core is given formulas. |
+| `ParseOptions.nodeLists`, `addNode`, `getList` | Lists of MathML nodes for the filters above. |
+| `TexParser.updateResult` and the `data-latex` attributes | MathJax's source map, in attributes; spans take its place. |
+
+## Departures from MathJax
+
+Each entry gives the input, what MathJax does, what formula-core does, and
+the source that decides it.
+
+| Input | MathJax | formula-core | Source |
+| --- | --- | --- | --- |
+| `\cfrac[c]{a}{b}` | Error: "Illegal alignment specified in \cfrac" | Centered fraction | amsmath.dtx: `\DeclareRobustCommand{\cfrac}[3][c]`; `c` is the default, and any letter other than `l` and `r` centers. |
+| `a\hfill b` outside an alignment | Error: "Unsupported use of \hfill" | Accepted; the glue has nothing to fill | The TeXbook, chapter 25: `\hfill` is horizontal glue, allowed in math mode. |
+| `\cellcolor`, `\rowcolor`, `\columncolor` in a `p`, `m` or `b` column's cell | Text in the cell's `\text{...}` | Act on the cell | colortbl.dtx: the commands work in a paragraph cell too. |
+| `\hspace{--1em}`, `\MoveEqLeft[-1.5]` (whose `\hspace{-#1em}` is `--1.5em`) | Error: "Missing dimension or its units" | A run of signs, an odd number of `-` making it negative | The TeXbook, chapter 10: a number's `<optional signs>`. |
+| `\begin{array}{p {4em}}`, a line break or tab before a column's argument | Error: "Missing dimension or its units for p column declaration" (only a space is skipped) | Skipped | TeX reads a line break and a tab as a space, which array.sty skips before an argument. |
+| `\mathtoolsset{multlined-width=8em}` then `\begin{multlined}` without `[width]` | The set width is dropped | The set width | mathtools.dtx: `[pos][width]`, each optional, default to the `\mathtoolsset` keys. |
+| `\text{a {\large b}}` (textmacros) | MathJax's text sizes (`\large` 1.095) | LaTeX's, as in math (`\large` 1.2) | LaTeX's `size10.clo`. |
+| `\parbox{4em}{{\bf a\\b}}` | A group across `\\` | Each line in the groups open at its start | TeX: a group goes on past a line break. |
+| `\hspace*{1em}` | Error: "Missing dimension or its units for \hspace" | `\hspace{1em}` | LaTeX's `\hspace*` is a space a line break does not remove; a formula has no such breaks. |
+| A style switch in `spreadlines` (`\begin{spreadlines}{1em}\color{red}a\end{spreadlines}`) | Error: "Missing \end{spreadlines}" (the switch's item is taken for the environment's) | The switch ends with the environment | mathtools.dtx: `spreadlines` is a group. |
+| `\begin{array}{c||c}` | An extra column of `\,` between the two rules | The two rules in one gap, `\doublerulesep` apart | array.sty: `||` is two rules separated by `\doublerulesep`. |
+| `\centernot\implies` | Of the class of the argument's first atom (an Ord here, `\implies` starting with a space) | A relation | centernot.sty: `\centernot` is `\mathrel{...}`. |
+| `\cellcolor` inside a group in a cell (`\frac{\cellcolor{red}a}{b}`) | Error: "Unsupported use of \cellcolor" | Colors the cell | colortbl.dtx: `\cellcolor` "can be placed anywhere in the tabular cell"; `\CT@cellc` sets the color with `\gdef`. |
+| `\tiny`, `\large`, `\Large`, `\LARGE`, `\huge`, `\Huge` | 0.6, 1.095, 1.2, 1.44, 1.728, 2.074 | 0.5, 1.2, 1.44, 1.728, 2.074, 2.488 | LaTeX's `size10.clo` (5pt, 12pt, 14.4pt, 17.28pt, 20.74pt, 24.88pt at 10pt). `\Tiny`, `\SMALL`, `\Small` and `\HUGE`, which only MathJax has, keep MathJax's sizes. |
+| Physical units | 7.2em to the inch (72pt); `ex` is .43em; `bp`, `dd`, `cc`, `sp` are errors (`Missing dimension or its units`) | TeX's: 72.27pt to the inch (`cm`, `mm` from it), `bp` (and `px`) 1/72in, `dd` 1238/1157pt, `cc` 12dd, `sp` 1/65536pt; `ex` .431em | The TeXbook, chapter 10; Computer Modern's x-height is 4.31pt. |
+| Dimensions in `mu` (`\mkern3mu`, `\mskip`) | Converted to em when read, the same in every style | Kept in math units, smaller in script styles | The TeXbook, chapter 18: a `mu` is 1/18 of the quad of the current style's math font. |
+| `x'\rm^2` (a superscript after primes that something else ended) | Nests: `(x')^2` | Error: "Double exponent: use braces to clarify" | The TeXbook, appendix B: `'` is `^{\prime}`; once it is done, `^2` is a second superscript on the same atom. (`x'^2` is `x^{\prime 2}` in both.) |
+| A formula nested hundreds of levels deep | No bound (the browser's stack decides) | Error: "formula nested too deeply (more than 800 levels)", counting the items on every parser's stack and 2 more for each math parser but the formula's own (so about 800 groups or `\left`, 266 fractions, radicals or accents, 133 `\boxed`) | A bound so that every formula that parses also lays out in bounded stack and memory (TeX's own limits, such as `grouping levels=255`, bound it too). |
+| The number of macro expansions | Counted per parser (`maxMacros` for each argument's parser) | Counted for the whole formula | A bound on the work a formula can make: per parser, nested arguments multiply it. |
+| `\hskip 1em plus 1fil minus 2pt` (glue with stretch and shrink) | Reads `1em`, and sets `plus 1fil minus 2pt` as letters | Reads the whole glue; outside an alignment it is its natural width | The TeXbook, chapter 12: `plus` and `minus` are part of the glue specification. |
+| `\mathrel=` and `\mathrel{=}` (a math field, one token or a group) | Parsed alike | The token itself, or an Ord atom of the group's list | The TeXbook, chapter 17: a math field is a symbol or a math list in braces, and a braced list is an Ord atom (`{=}` is not a relation). |
+| `\begin{array}{c|@{}c}` and other rules next to `@{}` or `!{}` | Adds `\hspace{.5em}` or `\hspace{.25em}` to the cells beside them, for the `\arraycolsep` MathML lacks | Adds nothing; the columns have `\arraycolsep` as LaTeX gives it | array.sty: `\arraycolsep` is on each side of a column, except beside `@{}` material, which a rule keeps it from. |
+| `\begin{array}{>{x}c}\end{array}` (an empty first row) | No rows | One row, `x` | LaTeX's array has at least one row, and its template is set in it. |
+| `\begin{array}[t]{c}`, and `[b]`, `[c]` | Accepted | Accepted (the parser this replaces rejected it) | LaTeX's array takes the position. |
+| `\sqrt[\uproot{2}\leftroot{1}3]{x}` | Moves the degree by `n`/15 em | Moves it by `n` mu | amsmath.dtx: `\mskip\uproot@ mu`. |
+| `\begin{eqnarray} a & b & c & d \end{eqnarray}` | Adds columns | Error: "Extra alignment tab has been changed to \cr" | LaTeX's eqnarray has three columns (`\@eqnarray`'s template), and TeX's error for a fourth. |
+| `x + \eqalignno{a & b & (1) \cr}`, `\leqalignno` | Anywhere: a table whose rows with three cells are labeled | The whole formula, a display numbered by the third cells (as written, in math, in the margin); elsewhere "Erroneous nesting of equation structures" | The TeXbook, appendix B: `\eqalignno` is `\displ@y \tabskip\centering \halign to\displaywidth{...}`, an alignment of a display. |
+| `\begin{array}{>{\left(}c<{\right)}} \begin{matrix}a\\b\end{matrix} \end{array}` | Error: "Missing \left or extra \right" (the inner `\\` ends the outer cell when the column's `<{...}` is placed) | Accepted | array.sty: `>{...}` and `<{...}` are in the template of the outer alignment; an inner environment's `\\` is in its own. MathJax's cell scan skips inner `array`s only. |
+| `\eqalign`, `\eqalignno`, `\displaylines` with a cell too many | Adds columns | Error: "Extra alignment tab has been changed to \cr" | The TeXbook, appendix B: their templates have two, three and one columns (`\cases`' second column is text, whose `&` MathJax already rejects). |
+| A display environment followed by more (`\begin{align}...\end{align}\ref{A}`) | Accepted | Error: "a numbered environment must be the whole formula" | Not TeX's: the AST has no equations inside a formula yet. To be lifted. |
+| `\begin{array}{w{l}{2em}}` (array.sty's `w` and `W` columns) | Text in a box of the width | Math in a box of the width | array.sty: `w{align}{width}` is `\makebox[width][align]{$...$}`. |
+| Text in `\text` and friends without textmacros: `a~b`, `{a}` | Shown as typed | `~` a no-break space; braces group and are not shown | The TeXbook, chapter 5 and appendix B: braces group, `~` is a tie. |
+| `\operatorname{f}\limits_x` | `\limits` dropped | Limits above and below | amsmath.dtx: `\operatorname` is `\mathop{...}\nolimits`; a `\limits` after it wins. |
+| `\idotsint` | Three atoms, `\int\cdots\int` | One operator | amsmath.dtx: `\MultiIntegral` builds the integrals as one `\mathop`. |
+| `x\begin{spreadlines}{1em}...\end{spreadlines}`, `\large\begin{spreadlines}...`, `spreadlines` in `equation` | Error: "Erroneous nesting of equation structures" (its `SpreadLines` checks it is the formula's first thing, as for a display) | Accepted, a group | mathtools.dtx: `\newenvironment{spreadlines}[1]{\setlength{\jot}{#1}\ignorespaces}{\ignorespacesafterend}`, an ordinary environment. |
+| Alignments in `spreadlines` | Its tables right inside it get more row spacing | Every amsmath alignment in it, however deep, has `\jot` the dimension | mathtools.dtx: `spreadlines` sets `\jot`, which amsmath's alignments use. |
+| `\bra`, `\ket`, `\braket`, `\set`, `\Bra`, `\Ket`, `\Braket`, `\Set` | MathJax's own stack item and definitions (`\bra` is `{\langle {#1} \vert}`) | braket.sty's macros (`\bra` is `\mathinner{\langle#1|}`; `\Braket`'s bars are `\middle|` spaced by `\,`) | braket.sty. `\ketbra` and `\Ketbra`, which braket.sty lacks, are MathJax's. |
+| `\DeclarePairedDelimiter`'s commands | Unstarred: `open body close`; starred: `\mathopen{\left open body \right close}\mathclose{}` | mathtools.sty's: `\mathopen{open}body\mathclose{close}`; starred `\mathopen{}\mathclose\bgroup\left open body\right close\egroup` | mathtools.dtx (`\MT_delim_default_inner_wrappers`, `\MT_delim_star_wrapper`). |
+| `\vcentcolon` | Not defined (MathJax has `\vcentercolon`) | Defined, as `\vcentercolon` | mathtools.dtx: `\def\vcentcolon{\mathrel{\mathop\ordinarycolon}}`, which its colon relations use. |
+| `multlined`'s gap with no `multlined-gap` set | 1em | `\multlinegap`, 10pt | mathtools.dtx and amsmath.dtx: `\multlinegap` is 10pt. |
+| `\pmod{n}`, `\mod{n}`, `\pod{n}`, `\bmod` (with `ams`) | `\pod` without `\allowbreak`; `mod` an `mi` (`\mmlToken{mi}{mod}`); `\bmod` an `mo` with spaces | amsmath's: `\allowbreak` before `\pod`, `\pmod`, `\mod`; `\operator@font mod`; `\bmod` with `\nonscript\mskip-\medmuskip\mkern5mu` around it and `\penalty900` after it | amsmath.dtx. Its `\if@display` (18mu in a display) is a `\mathchoice`, as MathJax has it. |
+| `\pmb{x}` (with `ams`) | `\rlap{#1}\kern1px{#1}` | amsbsy's: three copies, at -.8mu, at -.4mu raised .5mu, and in place; as wide as the argument, a relation or binary operator if it is one | amsbsy.dtx: `\pmb@` (`\binrel@@`). |
+| `\varliminf`, `\varlimsup`, `\varinjlim`, `\varprojlim` | `\mathop{\underline{\mmlToken{mi}{lim}}}` and so on | `lim` set as `\lim` (`\operator@font lim`), the line or arrow under or over it | amsopn.sty's `\varlim@`. |
+| `\adjustlimits\lim_{n}\max_{p}` | A template: each operator with the other's `\vphantom`, each limit with the other's | As mathtools.sty: the deeper operator decides (its limit as it is, the other operator and limit given its depth, the limit smashed), compared at layout; a superscript and `\limits` after it are the second operator's | mathtools.dtx: `\adjustlimits` compares `\dp` of the two operators set in `\displaystyle`. |
+| `\mmlToken{mo}[lspace=1em]{x}` and other attributes | Set on the MathML element | Checked as MathJax checks them; only `mathvariant` is kept (`mo`'s spacing comes from its class, as TeX's) | The AST has no MathML attributes. |
+| `\xLeftarrow`, `\xRightarrow`, `\xLeftrightarrow`, `\xlongrightarrow`, `\xLongleftarrow` and the other long arrows, `\xleftrightharpoons`, `\xrightleftharpoons` | MathJax's spaces (`\xLeftarrow` as `\xleftarrow`'s); the long arrows as long as their labels | mathtools.sty's: `\ext@arrow 0055` and a `\ ` beside the labels for the double arrows, the long ones at least as wide as `\longrightarrow`, the harpoons two arrows each with its label | mathtools.dtx (`\xLeftarrow` is `\ext@arrow 0055{\Leftarrowfill@}{\ #1}{\ #2}`). |
+| physics's automatic bracing, vector notation, operators and quick quad text (`\qty`, `\abs`, `\eval`, `\comm`, `\vb`, `\grad`, `\sin(x)`, `\qq`, ...) | MathJax's own: an `AutoOpen` item for `\qty(` that a `)` closes, `\vdot` a bold `mo`, and so on | physics.sty's: each command reads its arguments by its xparse specification and is replaced by what physics.sty expands it to (`\vdot` is `\boldsymbol\cdot`, `\sin(x)` is `\operatorname{sin}\mathopen{}\mathclose{\left(x\right)}`) | physics.sty 1.3, sections 2.1 to 2.4. Sections 2.5 to 2.7 (derivatives, Dirac notation, matrices) are not translated yet. |
+| `\Aboxed{left & right}` and the commands `\MakeAboxedCommand` makes | `\rlap{\boxed{left{}right}}\kern.267em\phantom{left}&\phantom{{}right}\kern.267em`, after an empty cell if in a right one; `left` and `right` are parsed twice, so a definition in them is made twice (`Command \pq already defined`) and a label or tag counted twice | mathtools.sty's `\@Aboxed`: `\fboxsep` and `\fboxrule` (3.4pt) before `left` and after `right` (half the width of an empty box for a made command, whose box is `box{$\displaystyle left right$}`, or MathJax's `box{left{}right}` starred), the box hanging back over both cells from the end of the right one; the parts are measured in a group (their definitions undone, their labels and tags counted once) | mathtools.dtx: `\@Aboxed` measures `#1` and `#2` with `\settowidth` (in a group) and sets the box with `\llap`. |
+| `\Aboxed`, `\ArrowBetweenLines`, `\MTFlushSpaceAbove` after a style switch in the cell (`\scriptstyle\Aboxed`) | Error: `can only be used in aligment environments` (the style item is on the stack) | Allowed | In TeX a style switch is not a group: the command is still in the alignment's cell. |
+| `\ArrowBetweenLines` | The row keeps its number and the space around it | The row is not numbered (`\notag`) and `\lineskip` closer to the rows around | mathtools.dtx: `\ArrowBetweenLines` ends an empty row and takes back its `\baselineskip` and `\lineskip`, sets its row with `\notag` (outside `aligned`, `alignedat`, `gathered`), and ends it with `\noalign{\vskip-\lineskip}`. |
+| `\MTFlushSpaceAbove` (and `\shortvdotswithin`) | The row keeps its number; the space is set, replacing a `\\[dimen]` | The row is not numbered, and the space is taken off what is there | mathtools.dtx: `\MTFlushSpaceAbove` is `\notag` (outside the inner environments), `\\` and `\noalign{\vskip-...}`, skips added to the others; `\MTFlushSpaceBelow` is `\\` and `\noalign{\vskip-...}`. |
+| physics without ams (`packages: base, physics`): `\vb*{a}`, `\Re` | Its own nodes, needing no other package | physics.sty's definitions, which use `\operatorname` and `\boldsymbol`: loading physics loads `ams` and `boldsymbol` first (`Configuration::requires`) | physics.sty: `\RequirePackage{amsmath}` (which loads amsopn and amsbsy). |
+| `\quantity\bigg a`, `\qty\Bigg ab`, `\quantity\bigg\sin` (a size and no bracket) | Error: "Missing or unrecognized delimiter for \bigg" | `()`, unsized, then what follows | physics.sty's `\@quantity`: with no `g o d() d||` argument it gives `()`; the size only sets `\ltag` and `\rtag`. |
+| `\braket \frac{a}{c}|b` (no braces) | The braket item takes what follows up to the end | `\frac` is the argument (`\mathinner{\langle{\frac}\rangle}`): an error | braket.sty: `\braket#1` takes one token without braces. |
+| `\begin{alignat*}{2}&& a &= b &&\\...` (five cells in `alignat{2}`) | Accepted | Error: "Extra & on this line" | amsmath.dtx: `alignat{n}` has `2n` columns, and `\maxfields@` reports `\extra@` for more. |
+| `\begin{array}{cW{c}{1cm}c}a&b}&c...` (an unmatched `}` in a table with a `W` column) | Error: "MathJax internal buffer size exceeded; is there a recursive macro call?" | Error: "Extra close brace or missing open brace" | The `}` closes nothing: the error TeX and MathJax give for it elsewhere. |
+| `\newenvironment{error}{\begin{error}}{\end{error}}\begin{error}...` | Error: "MathJax maximum substitution count exceeded; is there a recursive macro call?" | Error: "formula nested too deeply (more than 800 levels)" | Each `\begin{error}` nests an environment: the nesting bound above is reached before the bound on substitutions. |
+| `\begin{align}a\label{A}\\ c\label{B}\end{align}` with `tags: none` | Error: "Multiple \label" | Accepted: each row has its label | amsmath.dtx: a `\label` per line of `align`; numbering (`tags`) does not change that. |
+| `\begin{align}a\label{A}\\ b\label{A}\end{align}` | Error: "Multiple \label" | Error: "Label 'A' multiply defined" | LaTeX's `\@newl@bel`: "Label `A' multiply defined". |
+| `\begin{array}{c<{+1}}\cramped{x}\end{array}` (a control word beginning with `\cr` in a cell) | The cell's text ends at `\cr`: `+1x` | `\cramped` is one control word: `x+1` | The TeXbook, chapter 3: a control word is `\` and all the letters after it. |
+| `\newcommand{\hlinefoo}{x}\begin{array}{c<{+1}}\hlinefoo\end{array}` (a control word beginning with `\hline`, `\hdashline` or `\hfil` at a decorated cell's start) | `\hline`, then `foo`: a rule and `foo+1` | `\hlinefoo`: `x+1` | The TeXbook, chapter 3: a control word is `\` and all the letters after it. |
+| `\begin{array}{c<{+1}}\verb\|&\|\end{array}` (an `&` in `\verb` text in a decorated cell) | The `&` ends the cell: `\verb\|+1&\|` | Verbatim text: `&` then `+1` | The TeXbook, chapter 7 and LaTeX's `\verb`: its text is read as other characters, so an `&` in it is no alignment tab. |
+
+## Not translated yet
+
+MathJax's testsuite gives these errors only because the code is not
+there yet; they are to come in pull requests of their own.
+
+- physics's derivatives, bra-ket and matrices (`\dv`, `\pdv`, `\dd`,
+  `\var`, `\fdv`, `\bra`, `\ket`, `\braket`, `\ketbra`, `\ev`, `\mel`,
+  `\op`, `\mqty`, `\smqty` and their long names): "%1 is not yet
+  translated" (314 testsuite inputs).
+- The packages action, amscd, bbm, bboldx, begingroup, bussproofs,
+  cases, dsfont, empheq, fontsizev3, html, mhchem, noerrors, setoptions,
+  tagformat, texhtml and units: `\require` and autoload give "Extension
+  "%1" failed to load" (3 testsuite inputs: amscd, bbm, html). The
+  468 testsuite inputs that configure them are not checked yet.
+
+## Checking it
+
+`crates/formula-core/testdata/mathjax-suite/suite.tsv` holds the
+testsuite's inputs whose packages formula-core has (2481 of 2949), each
+with MathJax 4.1.3's own result: `scripts/mathjax-suite/update.sh` runs
+the testsuite's tests in Node to record their inputs, then runs each
+input in MathJax with its packages and options (the tests check some
+errors as a rendered `merror`, not as a thrown error). The test
+`tex::tests::mathjax_testsuite_differs_only_where_recorded` parses every
+record and requires the records where formula-core differs to be exactly
+those of `differences.tsv` next to it (352): each is a departure above
+or a feature not translated yet. `tex::span_checks::testsuite_nodes_have_spans`
+checks every node's span on the same records.
+
+## Features from amsmath
+
+amsmath's user commands that MathJax 4.1.3 does not have, found by
+comparing amsmath.dtx's definitions with MathJax's token maps. They go in a
+map of the `ams` package's own (`AMSmath-amsmath`), each with amsmath's
+definition. The map is listed last, so it is looked in first: it also holds
+amsmath's definitions of commands MathJax defines otherwise (in the
+departures above).
+
+| Command | amsmath's definition |
+| --- | --- |
+| `\medspace`, `\thickspace` | `\let\medspace\:`, `\let\thickspace\;` |
+| `\Hat`, `\Check`, `\Tilde`, `\Acute`, `\Grave`, `\Dot`, `\Ddot`, `\Breve`, `\Bar`, `\Vec` | `\def\Hat{\hat}` and so on |
+| `\DOTSB`, `\DOTSI`, `\DOTSX` | `\relax`: marks for `\dots`, which picks `\dotsb`, `\dotsi` or `\dotsx` from the one after it |
+| `\hdotsfor[spread]{n}` | Dots across `n` columns of a matrix |
+| `\intertext{text}` | A line of text between the rows of an alignment, which keeps its alignment |
+| `\displaybreak[n]`, `\allowdisplaybreaks[n]` | Page breaks in a display; a formula has no pages, so they take their arguments and do nothing |
+| `\raisetag{dimen}` | Moves the tag of the row up, where amsmath would have to place it on its own line |
+
+Not included: `\numberwithin` and the `subequations` environment, which
+number a document's equations rather than lay out a formula (a host can
+number formulas as it wishes); `\nobreakdash`, which is for text; and
+amsmath's internal lengths (`\minalignsep`, `\mintagsep`), which are
+used as amsmath uses them. Commands that are in neither MathJax nor
+amsmath, such as TeX's `\penalty`, are not in formula-core.
+
+## Fixes to the parser this replaces
+
+The parser formula-core had before followed TeX by hand (`src/parser.rs`,
+removed after commit `021f06a`, where the tests that compared the two
+parsers still run). Where its AST differs from the new parser's, the new
+one is right, as follows.
+
+| Input | Before | Now | Source |
+| --- | --- | --- | --- |
+| `x'`, `x'^2`, `x''_1` | The prime is an atom of its own (an apostrophe), and the script goes on it | `x^{\prime}`, `x^{\prime 2}`, `x^{\prime\prime}_1` | The TeXbook, appendix B (`\pr@m@s`): `'` is `^\bgroup\prime`, and primes and a following superscript are one superscript. |
+| `\operatorname{arg\,max}`, `\operatorname{a+}` | The name as typed, commands and all | The name parsed as upright math | amsmath.dtx: `\operatorname`'s argument is math in `\operator@font`. |
+| `\sideset{}{'}\sum` | The prime lost | The prime after the sum | The TeXbook, appendix B: `'` is `^{\prime}`. |
+| `\text{\U{65}}`, `\mbox{a \(b\) c}` | `\U` and `\(...\)` kept as text | The character, and in-line math | MathJax's `internalMath`. |
+| `\TeX`, `\LaTeX` | Upright letters | MathJax's definitions: math letters, as LaTeX's `\TeX` gives in math | LaTeX's `\TeX` is `T\kern-.1667em\lower.5ex\hbox{E}\kern-.125emX`: in math its T and X are math letters. |
+| `x_\begin{matrix}a\end{matrix}`, `x^\pmod n` | Accepted, the expansion as the script | Error: "Missing open brace for subscript" (as MathJax) | The TeXbook, chapter 17: a script is a math field, a character or a group; what a macro expands to after `^` must start with one. |
+| `\mathtoolsset{multlined-pos={}}` | Error: "Value for key 'multlined-pos' is not of the expected type" | The default position, as MathJax takes it | MathJax's `keyvalOptions`: the key's default is a string, which `{}` is. |
+| `\shoveleft[1em]{+ g}` in `multlined` | `+` a binary operator | `+` unary, the first atom of its line | mathtools.dtx: `\shoveleft[#1]#2` is `\hfilneg\kern#1 #2`; a kern is not an atom. |
+| `\begin{array}{{c{c}}c}` | Three columns | Error: "Illegal pream-token (c{c})" (as MathJax) | LaTeX's `\@mkpream`: a group is one preamble token. |
+| `\rule{2cm}{1cm}`, `\hspace{3mm}` | `cm` and `mm` rounded (2.845em, .2845em) | 72.27pt to the inch over 2.54 (2.84528em) | The TeXbook, chapter 10. |
+| `\skew7\hat A`, `\Big{\{}`, `a\$b`, `A \` and a no-break space | Errors | Accepted | Macro arguments are single tokens or groups (`\skew#1#2#3`, amsmath's `\Big#1`); `\$` and a control space before any character are TeX's. |
+

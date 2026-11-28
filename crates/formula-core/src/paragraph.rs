@@ -11,8 +11,11 @@
 
 use crate::ast::{Node, Text, TextPiece};
 use crate::layout::{Ctx, LBox, Ms};
+use crate::linebreak::{FORCE_BREAK, NO_BREAK};
 use crate::linebreak::{SegmentBox, segment_boxes_with};
-use crate::parser::{FORCE_BREAK, NO_BREAK, NO_BREAK_SPACE};
+
+/// The character `~` becomes in text: a space no line breaks at.
+pub(crate) const NO_BREAK_SPACE: char = '\u{a0}';
 use crate::variants::Variant;
 
 /// LaTeX's \tolerance.
@@ -203,7 +206,7 @@ fn math_items(
 ) {
     let math_style = ctx.text_math_style(style);
     let list = match node {
-        Node::Row(nodes) => nodes.as_slice(),
+        Node::Row(nodes, _) => nodes.as_slice(),
         other => std::slice::from_ref(other),
     };
     let Some(list) = lead_items(ctx, list, math_style, space, items, pending_glue) else {
@@ -236,14 +239,23 @@ fn lead_items<'n>(
     let switch = |n: &Node| {
         matches!(
             n,
-            Node::StyleSwitch(_) | Node::SizeSwitch(_) | Node::ColorSwitch(_)
+            Node::StyleSwitch(_, _) | Node::SizeSwitch(_, _) | Node::ColorSwitch(_, _)
         )
     };
     let lead = list
         .iter()
-        .take_while(|n| switch(n) || matches!(n, Node::Penalty(_) | Node::Space(_) | Node::Kern(_)))
+        .take_while(|n| {
+            switch(n)
+                || matches!(
+                    n,
+                    Node::Penalty(_, _) | Node::Space(_, _) | Node::Kern(_, _)
+                )
+        })
         .count();
-    if !list[..lead].iter().any(|n| matches!(n, Node::Penalty(_))) {
+    if !list[..lead]
+        .iter()
+        .any(|n| matches!(n, Node::Penalty(_, _)))
+    {
         return Some(list.into());
     }
     if let Some(breakable) = pending_glue.take() {
@@ -251,10 +263,10 @@ fn lead_items<'n>(
     }
     for node in &list[..lead] {
         match node {
-            Node::Penalty(p) if *p < NO_BREAK => {
+            Node::Penalty(p, _) if *p < NO_BREAK => {
                 items.push(Item::Penalty(*p, None));
             }
-            Node::Penalty(_) => {}
+            Node::Penalty(_, _) => {}
             n if switch(n) => {}
             space => items.push(Item::Glue {
                 width: ctx.node(space, math_style).width,

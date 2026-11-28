@@ -11,6 +11,7 @@
 //! gets the tag on a line of its own, below (above for tags on the left).
 //! Tags are part of their row's height and depth.
 
+use crate::ast::Span;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::RenderOptions;
@@ -124,7 +125,7 @@ pub(crate) fn display(
     // With `tags: all`, a plain display is numbered as an equation.
     let all;
     let eq = match node {
-        Node::Equations(eq) => eq.as_ref(),
+        Node::Equations(eq, _) => eq.as_ref(),
         other if options.tags == TagMode::All => {
             all = Equations {
                 kind: EquationKind::Display,
@@ -180,21 +181,21 @@ pub(crate) fn display(
         left: options.tag_side == TagSide::Left || eq.tags_left,
     };
     let list = match (eq.kind, eq.body.as_slice()) {
-        (EquationKind::Align, [Node::Array(array)])
+        (EquationKind::Align, [Node::Array(array, _)])
             if options.max_width.is_some() && eq.spacing != PairSpacing::Natural =>
         {
             layout.align_rows(array, eq.spacing, tag_lists)
         }
-        (EquationKind::Align | EquationKind::Gather, [Node::Array(array)]) => {
+        (EquationKind::Align | EquationKind::Gather, [Node::Array(array, _)]) => {
             layout.rows(array, tag_lists)
         }
-        (EquationKind::Multline, [Node::Array(array)]) => {
+        (EquationKind::Multline, [Node::Array(array, _)]) => {
             layout.multline(array, &eq.shoves, tag_lists.into_iter().next().flatten())
         }
         (_, body) => {
             let row = match body {
                 [one] => one.clone(),
-                many => Node::Row(many.to_vec()),
+                many => Node::Row(many.to_vec(), Span::NONE),
             };
             layout.single(&row, tag_lists.into_iter().next().flatten())
         }
@@ -437,8 +438,10 @@ impl Placement<'_> {
     fn shove_left_fix(&self, line: &Node) -> f32 {
         let ms = Ms::new(Style::Display);
         let plain = match line {
-            Node::Row(items) => match items.split_first() {
-                Some((Node::Row(empty), rest)) if empty.is_empty() => Node::Row(rest.to_vec()),
+            Node::Row(items, _) => match items.split_first() {
+                Some((Node::Row(empty, _), rest)) if empty.is_empty() => {
+                    Node::Row(rest.to_vec(), Span::NONE)
+                }
                 _ => return 0.0,
             },
             _ => return 0.0,
