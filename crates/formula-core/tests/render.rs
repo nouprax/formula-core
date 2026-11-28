@@ -3557,3 +3557,14 @@ fn mathtools_delimiters_and_tags() {
     assert_ne!(glyph_of(bold, '1'), glyph_of(plain, '1'));
     assert_eq!(glyph_of(bold, '('), glyph_of(plain, '('));
 }
+
+#[test]
+fn curly_apostrophes_are_primes() {
+    // `’` (three bytes in UTF-8) is a prime as `'` is, alone or after one.
+    let font = bundled_font();
+    let render = |latex: &str| render_latex(latex, font, &RenderOptions::default()).unwrap();
+    let primes = render("x''");
+    for latex in ["x\u{2019}\u{2019}", "x'\u{2019}", "x\u{2019}'"] {
+        assert_eq!(render(latex), primes, "{latex}");
+    }
+}

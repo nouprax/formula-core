@@ -105,11 +105,7 @@ impl<'a> Stack<'a> {
         if !is_null {
             let levels = self.options.levels.get() + 1;
             if levels > MAX_DEPTH {
-                return Err(TexError::new(
-                    "MaxDepth",
-                    "formula nested too deeply (more than %1 levels)",
-                    &[&MAX_DEPTH.to_string()],
-                ));
+                return Err(too_deep());
             }
             self.options.levels.set(levels);
             self.stack.push(item);
@@ -178,4 +174,13 @@ impl Drop for Stack<'_> {
         let levels = self.options.levels.get().saturating_sub(self.stack.len());
         self.options.levels.set(levels);
     }
+}
+
+/// The error for a formula nested deeper than [`MAX_DEPTH`].
+pub(crate) fn too_deep() -> TexError {
+    TexError::new(
+        "MaxDepth",
+        "formula nested too deeply (more than %1 levels)",
+        &[&MAX_DEPTH.to_string()],
+    )
 }

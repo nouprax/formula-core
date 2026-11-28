@@ -453,3 +453,24 @@ fn definitions_carry_across_a_long_document() {
     assert!(rendered[count], "the first formula's definition is lost");
     assert!(elapsed < TIME, "long document: took {elapsed:?}");
 }
+
+#[test]
+fn macros_that_call_themselves_are_errors() {
+    // Each call nests one level deeper, many in an argument parsed apart
+    // (`\frac`'s numerator): the nesting bound ends them, on a small stack
+    // and in bounded memory, as an error.
+    for latex in [
+        r"\def\x{\frac{\x}{1}}\x",
+        r"\def\x{\sqrt{\x}}\x",
+        r"\def\x{x^{\x}}\x",
+        r"\def\x{{\x}}\x",
+        r"\def\x{\text{$\x$}}\x",
+        r"\newcommand{\x}{\boxed{\x}}\x",
+        r"\def\x{\left(\x\right)}\x",
+    ] {
+        assert!(
+            !render_on_small_stack(latex, latex.to_string(), Style::Display),
+            "{latex}"
+        );
+    }
+}

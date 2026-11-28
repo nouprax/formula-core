@@ -150,15 +150,12 @@ pub(crate) fn prime(parser: &mut TexParser<'_>, _c: &str, _: &[Arg]) -> PResult 
             &[],
         ));
     }
-    let mut n = 0;
-    parser.i -= 1;
-    loop {
+    // MathJax's `do { n++; parser.i++; c = parser.GetNext() } while (...)`,
+    // going past each prime by its length (`’` is three bytes).
+    let mut n = 1;
+    while let Some(c @ ('\'' | '\u{2019}')) = parser.get_next() {
+        parser.i += c.len_utf8();
         n += 1;
-        parser.i += 1;
-        match parser.get_next() {
-            Some('\'' | '\u{2019}') => {}
-            _ => break,
-        }
     }
     let sup: String = match PRIMES.get(n) {
         Some(p) => p.to_string(),

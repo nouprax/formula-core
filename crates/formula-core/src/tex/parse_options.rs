@@ -213,6 +213,18 @@ impl ParseOptions {
             .set(self.levels.get() + self.parser_levels(text));
     }
 
+    /// Whether a new parser (with its start item) would nest the formula
+    /// deeper than [`MAX_DEPTH`]: an argument parsed apart, as a macro
+    /// that calls itself in one does, is checked before it starts.
+    pub(crate) fn parser_too_deep(&self, text: bool) -> bool {
+        let extra = if text || self.parsers.get() == 0 {
+            0
+        } else {
+            PARSER_LEVELS
+        };
+        self.levels.get() + 1 + extra > MAX_DEPTH
+    }
+
     /// `popParser`.
     pub(crate) fn pop_parser(&self, text: bool) {
         self.levels

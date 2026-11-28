@@ -78,6 +78,9 @@ impl<'a> TexParser<'a> {
             Some(other) => other.truthy(),
             None => true,
         };
+        if configuration.parser_too_deep(text.is_some()) {
+            return Err(super::stack::too_deep());
+        }
         configuration.push_parser(text.is_some());
         let stack = Stack::new(configuration, Some(env), inner);
         // `ENV`: the start item's environment, which the stack has again
