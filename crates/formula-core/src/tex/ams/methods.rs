@@ -580,13 +580,13 @@ fn sideset(pre: Node, post: Node, base: Node) -> Node {
 }
 
 /// `\sideset`'s scripts: `{_a^b}` parses to scripts on an empty base.
-fn side_scripts(arg: Node) -> (Option<Node>, Option<Node>) {
-    let scripts = match arg {
-        Node::Row(mut items, _) if items.len() == 1 => items.remove(0),
+fn side_scripts(mut arg: Node) -> (Option<Node>, Option<Node>) {
+    let mut scripts = match arg {
+        Node::Row(ref mut items, _) if items.len() == 1 => items.remove(0),
         other => other,
     };
-    match scripts {
-        Node::Scripts { sup, sub, .. } => (sub.map(|b| *b), sup.map(|b| *b)),
+    match &mut scripts {
+        Node::Scripts { sup, sub, .. } => (sub.take().map(|b| *b), sup.take().map(|b| *b)),
         _ => (None, None),
     }
 }
