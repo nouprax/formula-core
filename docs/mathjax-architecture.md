@@ -209,25 +209,22 @@ there yet; they are to come in pull requests of their own.
 - The packages action, amscd, bbm, bboldx, begingroup, bussproofs,
   cases, dsfont, empheq, fontsizev3, html, mhchem, noerrors, setoptions,
   tagformat, texhtml and units: `\require` and autoload give "Extension
-  "%1" failed to load" (3 testsuite inputs: amscd, bbm, html).
-
-## Testsuite records that do not apply
-
-- `\require{upgreek}` in "Require > Dependency error": the test makes the
-  loader fail to load a dependency ("Error in Dependency"). Packages are
-  built in here, so nothing can fail to load.
+  "%1" failed to load" (3 testsuite inputs: amscd, bbm, html). The
+  468 testsuite inputs that configure them are not checked yet.
 
 ## Checking it
 
-The testsuite's inputs are in a file of records (packages, display, TeX,
-`OK` or `ERR:message`, test name, options). The expected results are
-MathJax 4.1.3's own, run in Node on each record with its packages and
-options (the testsuite's tests check some errors as a rendered `merror`,
-not as a thrown error). `cargo test --lib tex::tests::suite -- --ignored`
-with `SUITE` naming the file lists the records formula-core differs on;
-each is a departure above, a feature not translated yet, or a record
-that does not apply. `tex::span_checks::suite_spans` checks every node's
-span on the same records.
+`crates/formula-core/testdata/mathjax-suite/suite.tsv` holds the
+testsuite's inputs whose packages formula-core has (2481 of 2949), each
+with MathJax 4.1.3's own result: `scripts/mathjax-suite/update.sh` runs
+the testsuite's tests in Node to record their inputs, then runs each
+input in MathJax with its packages and options (the tests check some
+errors as a rendered `merror`, not as a thrown error). The test
+`tex::tests::mathjax_testsuite_differs_only_where_recorded` parses every
+record and requires the records where formula-core differs to be exactly
+those of `differences.tsv` next to it (352): each is a departure above
+or a feature not translated yet. `tex::span_checks::testsuite_nodes_have_spans`
+checks every node's span on the same records.
 
 ## Features from amsmath
 

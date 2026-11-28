@@ -1,0 +1,9 @@
+{
+    "name": "formula-core-mathjax-suite",
+    "private": true,
+    "description": "Runs MathJax's TeX testsuite to record the expected results formula-core is checked against.",
+    "type": "module",
+    "dependencies": {
+        "@mathjax/src": "4.1.3"
+    }
+}
