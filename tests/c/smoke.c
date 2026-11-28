@@ -111,5 +111,14 @@ int main(void) {
         return 1;
     }
     printf("expected error: %s\n", fc_last_error_message());
+
+    /* noerrors: a formula with an error is shown as its source. */
+    const char *noerrors[] = {"noerrors"};
+    FcRenderOptions recover = {.packages = noerrors, .package_count = 1};
+    if (fc_render_latex_recover("\\nope", &recover, &dl) != FC_STATUS_RECOVERED || dl == NULL) {
+        return 1;
+    }
+    printf("recovered: %zu items, error: %s\n", fc_display_list_item_count(dl), fc_last_error_message());
+    fc_display_list_free(dl);
     return 0;
 }

@@ -188,7 +188,12 @@ Early. Working end to end:
   `\require[options]{package}`, lasting for the formulas after it, with
   MathJax's policy, `allowPackageDefault`, `allowOptionsDefault` and
   `allowOptions.<package>[.<option>]`, in its options; the jax's bounds
-  may not be raised, and an option the layout does not read is an error).
+  may not be raised, and an option the layout does not read is an error);
+  and `noerrors`, with which `render_latex_recover` (C:
+  `fc_render_latex_recover`, Swift/Kotlin: `renderLatexRecover`, WASM:
+  `renderRecoverJson`) and `render_document` show a formula with an error
+  as its source, red on yellow as MathJax shows it, and return the error
+  with it.
 - mathtools' commands, as mathtools.dtx defines them: its extensible
   arrows (`\xleftrightarrow`, `\xLeftarrow`, `\xhookrightarrow`, the
   harpoons and harpoon pairs, `\xlongrightarrow`, ...), `\mathllap`,

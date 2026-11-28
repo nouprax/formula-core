@@ -4741,3 +4741,105 @@ fn setoptions_sets_options_from_the_formula() {
         ));
     }
 }
+
+#[test]
+fn noerrors_shows_the_source_of_a_formula_with_an_error() {
+    use formula_core::{Color, Error, Rendered, render_document_recover, render_latex_recover};
+    let font = bundled_font();
+    let options = RenderOptions {
+        style: Style::Display,
+        tags: TagMode::All,
+        packages: vec!["noerrors".into()],
+        ..Default::default()
+    };
+    let src = "x^\n\\frac{a}";
+    let Rendered { list, error } = render_latex_recover(src, font, &options).unwrap();
+    // The error, as render_latex gives it.
+    assert_eq!(Some(render_latex(src, font, &options).unwrap_err()), error);
+    assert!(matches!(error, Some(Error::Parse { .. })));
+    // The source as text (its line break a space), red on a yellow rule
+    // as wide and tall as it, not numbered (a space draws no glyph).
+    assert_eq!(drawn(&list), "x^\\frac{a}");
+    let red = Some(Color::rgb(255, 0, 0));
+    assert!(list.items.iter().all(|i| match i {
+        Item::Glyph(g) => g.color == red,
+        Item::Rule(r) => r.color == Some(Color::rgb(255, 255, 0)),
+        Item::Path(_) => false,
+    }));
+    let Item::Rule(background) = &list.items[0] else {
+        panic!("{:?}", list.items[0])
+    };
+    assert_eq!(
+        (background.x, background.width, background.height),
+        (0.0, list.width, list.ascent + list.descent)
+    );
+    assert!(list.tags.is_empty());
+    check_snapshot("noerrors", &list);
+    // A formula without an error, as render_latex gives it.
+    let ok = render_latex_recover(r"\frac{a}{b}", font, &options).unwrap();
+    assert_eq!(ok.error, None);
+    assert_eq!(
+        ok.list,
+        render_latex(r"\frac{a}{b}", font, &options).unwrap()
+    );
+    // Without noerrors, the error alone; an error in the options too.
+    let plain = RenderOptions {
+        packages: Vec::new(),
+        ..options.clone()
+    };
+    assert!(matches!(
+        render_latex_recover(src, font, &plain),
+        Err(Error::Parse { .. })
+    ));
+    let bad = RenderOptions {
+        packages: vec!["noerrors".into(), "nope".into()],
+        ..options.clone()
+    };
+    assert!(matches!(
+        render_latex_recover(src, font, &bad),
+        Err(Error::Options(_))
+    ));
+    // In a document: each formula with an error is its source, a label
+    // defined twice too (MathJax's "Label 'a' multiply defined"), and the
+    // numbering goes on.
+    let formulas = [
+        (r"\begin{equation}a\label{a}\end{equation}", Style::Display),
+        (r"\frac{", Style::Text),
+        (r"\begin{equation}b\label{a}\end{equation}", Style::Display),
+        (r"\begin{equation}c\end{equation}", Style::Display),
+    ];
+    let results = render_document_recover(&formulas, font, &options);
+    let rendered = |i: usize| results[i].as_ref().unwrap();
+    assert_eq!(rendered(0).error, None);
+    assert!(matches!(rendered(1).error, Some(Error::Parse { .. })));
+    assert_eq!(drawn(&rendered(1).list), r"\frac{");
+    assert_eq!(rendered(2).error, Some(Error::DuplicateLabel("a".into())));
+    assert_eq!(drawn(&rendered(2).list), formulas[2].0);
+    assert_eq!(rendered(3).list.tags[0].text, "(2)");
+    // render_document gives the lists.
+    let lists = render_document(&formulas, font, &options);
+    assert_eq!(lists[1].as_ref().unwrap(), &rendered(1).list);
+    let without = render_document(&formulas, font, &plain);
+    assert!(without[1].is_err() && without[2].is_err());
+}
+
+/// Checks `dl`'s SVG against `tests/snapshots/<name>.svg`.
+fn check_snapshot(name: &str, dl: &DisplayList) {
+    let font = bundled_font();
+    let actual = svg::to_svg(dl, font, 48.0);
+    let file: PathBuf = [
+        env!("CARGO_MANIFEST_DIR"),
+        "tests",
+        "snapshots",
+        &format!("{name}.svg"),
+    ]
+    .iter()
+    .collect();
+    if std::env::var_os("FORMULA_CORE_UPDATE_SNAPSHOTS").is_some() {
+        std::fs::write(&file, &actual).unwrap();
+    } else {
+        let expected = std::fs::read_to_string(&file)
+            .unwrap_or_else(|_| panic!("missing snapshot {}", file.display()));
+        assert!(expected == actual, "{name}: snapshot differs");
+    }
+}

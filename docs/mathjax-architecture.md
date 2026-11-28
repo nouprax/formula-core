@@ -94,6 +94,13 @@ These are changes of form, not of behavior.
   is a row of its own.
 - **Errors are values.** `TexError` is a `Result` error. Its id and its
   message, with MathJax's `%1` arguments filled in, are MathJax's.
+  MathJax's `formatError` makes the node a formula with an error shows,
+  with the node factory's `error` creator (an `merror` of the message, or
+  noerrors' of the source). Here `TeX::format_error` gives that node only
+  when a package registers a creator (`Configuration::nodes`, MathJax's
+  `NODES`): `render_latex_recover` and `render_document_recover` lay it
+  out and return the error with it; otherwise the error is returned
+  alone.
 
 ## Mapping
 
@@ -221,15 +228,16 @@ MathJax's testsuite gives these errors only because the code is not
 there yet; they are to come in pull requests of their own.
 
 - The packages action, amscd, begingroup, bussproofs, cases, empheq,
-  html, mhchem, noerrors and texhtml: `\require`
+  html, mhchem and texhtml: `\require`
   and autoload give "Extension "%1" failed to load" (2 testsuite inputs:
-  amscd, html). The 393 testsuite inputs that configure them are not
-  checked yet.
+  amscd, html). The 337 testsuite inputs left out (those that configure
+  them, and the 3 of setoptions whose options are functions) are not
+  checked.
 
 ## Checking it
 
 `crates/formula-core/testdata/mathjax-suite/suite.tsv` holds the
-testsuite's inputs whose packages formula-core has (2556 of 2949), each
+testsuite's inputs whose packages formula-core has (2612 of 2949), each
 with MathJax 4.1.3's own result: `scripts/mathjax-suite/update.sh` runs
 the testsuite's tests in Node to record their inputs, then runs each
 input in MathJax with its packages and options (the tests check some
@@ -240,7 +248,7 @@ formula-core takes (`n => 'A' + n` is `number: "A{n}"`), and `truth.mjs`
 turns them back into functions for MathJax. The test
 `tex::tests::mathjax_testsuite_differs_only_where_recorded` parses every
 record and requires the records where formula-core differs to be exactly
-those of `differences.tsv` next to it (42): each is a departure above
+those of `differences.tsv` next to it (43): each is a departure above
 or a feature not translated yet. `tex::span_checks::testsuite_nodes_have_spans`
 checks every node's span on the same records.
 

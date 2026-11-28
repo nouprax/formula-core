@@ -1556,6 +1556,62 @@ base,ams,newcommand	1	\\newenvironment{a}{x}{y}\\begin{a} X \\end{cases}	ERR:\\b
 base,ams,newcommand	1	\\newenvironment{a}{a}{b\\end{a}}\\newenvironment{b}{x}{y}\\begin{a}\\begin{b}...\\end{b}\\end{a}	ERR:Missing \\begin{a} or extra \\end{a}	Newcommand.test.ts > Nested Environments > Unbalanced Ends 1	{}
 base,ams,newcommand	1	\\newenvironment{a}{a}{b\\end{a}}\\newenvironment{b}{x}{y}\\begin{b}\\begin{a}...\\end{a}\\end{b}	ERR:\\begin{b} ended with \\end{a}	Newcommand.test.ts > Nested Environments > Unbalanced Ends 2	{}
 base,ams,newcommand	1	\\newenvironment{c}{x}{\\end{a}y}\\newenvironment{b}{begin{c}x}{\\end{c}y}\\newenvironment{a}{\\begin{b}x}{\\end{b}y}\\begin{a} ... 	ERR:Missing \\end{b}	Newcommand.test.ts > Nested Environments > Triple Nesting	{}
+base,noerrors	1	&	ERR:Misplaced &	Noerrors.test.ts > NoError > Ampersand-error	{}
+base,noerrors	1	\\frac{b}	ERR:Missing argument for \\frac	Noerrors.test.ts > NoError > Argument-error	{}
+base,noerrors	1	\\nonsense	ERR:Undefined control sequence \\nonsense	Noerrors.test.ts > NoError > Undefined-CS	{}
+base,noerrors	1	\\begin{nonsense} a \\end{nonsense}	ERR:Unknown environment 'nonsense'	Noerrors.test.ts > NoError > Undefined-Env	{}
+base,noerrors	1	x^2^3	ERR:Double exponent: use braces to clarify	Noerrors.test.ts > NoError > Double-super-error	{}
+base,noerrors	1	\\sum^2^3	ERR:Double exponent: use braces to clarify	Noerrors.test.ts > NoError > Double-over-error	{}
+base,noerrors	1	+\\limits^2	ERR:\\limits is allowed only on operators	Noerrors.test.ts > NoError > Limits Error	{}
+base,noerrors	1	x_2_3	ERR:Double subscripts: use braces to clarify	Noerrors.test.ts > NoError > Double sub error	{}
+base,noerrors	1	\\sum_2_3	ERR:Double subscripts: use braces to clarify	Noerrors.test.ts > NoError > Double under error	{}
+base,noerrors	1	x'^'	ERR:Missing open brace for superscript	Noerrors.test.ts > NoError > Brace Superscript Error	{}
+base,noerrors	1	x^\\prime'	ERR:Prime causes double exponent: use braces to clarify	Noerrors.test.ts > NoError > Double Prime Error	{}
+base,noerrors	1	#	ERR:You can't use 'macro parameter character #' in math mode	Noerrors.test.ts > NoError > Hash Error	{}
+base,noerrors	1	\\left(\\middle|	ERR:Extra \\left or missing \\right	Noerrors.test.ts > NoError > Missing Right	{}
+base,noerrors	1	\\middle|	ERR:Extra \\middle	Noerrors.test.ts > NoError > Orphan Middle	{}
+base,noerrors	1	\\middle|\\right)	ERR:Extra \\middle	Noerrors.test.ts > NoError > Middle with Right	{}
+base,noerrors	1	\\uproot{2}\\sqrt[3]{a}	ERR:\\uproot can appear only within a root	Noerrors.test.ts > NoError > Misplaced Move Root	{}
+base,noerrors	1	\\sqrt[\\uproot{-2}\\uproot{2}\\beta]{k}	ERR:Multiple use of \\uproot	Noerrors.test.ts > NoError > Multiple Move Root	{}
+base,noerrors	1	\\sqrt[\\uproot-2.5\\beta]{k}	ERR:The argument to \\uproot must be an integer	Noerrors.test.ts > NoError > Incorrect Move Root	{}
+base,noerrors	1	1 \\over 2 \\over 3	ERR:Ambiguous use of \\over	Noerrors.test.ts > NoError > Double Over	{}
+base,noerrors	1	\\mmlToken{mk}[]{}	ERR:mk is not a token element	Noerrors.test.ts > NoError > Token Illegal Type	{}
+base,noerrors	1	\\mmlToken{mrow}[]{}	ERR:mrow is not a token element	Noerrors.test.ts > NoError > Token Wrong Type	{}
+base,noerrors	1	\\mmlToken{mi}[m1=true]{}	ERR:Invalid MathML attribute: m1	Noerrors.test.ts > NoError > Token Invalid Attribute	{}
+base,noerrors	1	\\mmlToken{mo}[nothing="something"]{}	ERR:nothing is not a recognized attribute for mo	Noerrors.test.ts > NoError > Token Unknown Attribute	{}
+base,noerrors	1	\\mmlToken{mi}[movablelimit=true]{}	ERR:movablelimit is not a recognized attribute for mi	Noerrors.test.ts > NoError > Token Wrong Attribute	{}
+base,noerrors	1	\\end{array}	ERR:Missing \\begin{array} or extra \\end{array}	Noerrors.test.ts > NoError > MissingBeginExtraEnd	{}
+base,noerrors	1	x}	ERR:Extra close brace or missing open brace	Noerrors.test.ts > NoError > ExtraCloseMissingOpen	{}
+base,noerrors	1	x\\right\\}	ERR:Missing \\left or extra \\right	Noerrors.test.ts > NoError > MissingLeftExtraRight	{}
+base,noerrors	1	{x	ERR:Extra open brace or missing close brace	Noerrors.test.ts > NoError > ExtraOpenMissingClose	{}
+base,noerrors	1	x_	ERR:Missing superscript or subscript argument	Noerrors.test.ts > NoError > MissingScript Sub	{}
+base,noerrors	1	x^	ERR:Missing superscript or subscript argument	Noerrors.test.ts > NoError > MissingScript Sup	{}
+base,noerrors	1	x^^	ERR:Missing open brace for superscript	Noerrors.test.ts > NoError > MissingOpenForSup	{}
+base,noerrors	1	x__	ERR:Missing open brace for subscript	Noerrors.test.ts > NoError > MissingOpenForSub	{}
+base,noerrors	1	\\left\\{x	ERR:Extra \\left or missing \\right	Noerrors.test.ts > NoError > ExtraLeftMissingRight	{}
+base,noerrors	1	a\\cr b	ERR:Misplaced \\cr	Noerrors.test.ts > NoError > Misplaced Cr	{}
+base,noerrors	1	a\\\\[abc] b	ERR:Bracket argument to \\\\ must be a dimension	Noerrors.test.ts > NoError > Dimension Error	{}
+base,noerrors	1	\\sqrt	ERR:Missing argument for \\sqrt	Noerrors.test.ts > NoError > MissingArgFor	{}
+base,noerrors	1	\\sqrt}	ERR:Extra close brace or missing open brace	Noerrors.test.ts > NoError > ExtraCloseMissingOpen 2	{}
+base,noerrors	1	\\sqrt{	ERR:Missing close brace	Noerrors.test.ts > NoError > MissingCloseBrace	{}
+base,noerrors	1	\\sqrt[3}	ERR:Extra close brace while looking for ']'	Noerrors.test.ts > NoError > ExtraCloseLooking1	{}
+base,noerrors	1	\\sqrt[3{x}	ERR:Could not find closing ']' for argument to \\sqrt	Noerrors.test.ts > NoError > MissingCloseBracket	{}
+base,noerrors	1	\\left\\alpha b	ERR:Missing or unrecognized delimiter for \\left	Noerrors.test.ts > NoError > MissingOrUnrecognizedDelim1	{}
+base,noerrors	1	\\left( b\\right	ERR:Missing or unrecognized delimiter for \\right	Noerrors.test.ts > NoError > MissingOrUnrecognizedDelim2	{}
+base,noerrors	1	\\rule{}	ERR:Missing dimension or its units for \\rule	Noerrors.test.ts > NoError > MissingDimOrUnits	{}
+base,noerrors	1	\\root {3] \\of 5	ERR:Could not find \\of for \\root	Noerrors.test.ts > NoError > TokenNotFoundForCommand	{}
+base,noerrors	1	\\root [3} \\of 5 	ERR:Extra close brace while looking for \\of	Noerrors.test.ts > NoError > ExtraCloseLooking2	{}
+base,noerrors	1	\\genfrac{(}{a}{}{2}{1}{2}	ERR:Undefined control sequence \\genfrac	Noerrors.test.ts > NoError > MissingOrUnrecognizedDelim	{}
+base,noerrors	1	\\begin{equation}\\begin{eqnarray}\\end{eqnarray}\\end{equation}	ERR:Erroneous nesting of equation structures	Noerrors.test.ts > NoError > ErroneousNestingEq	{}
+base,noerrors	1	\\cases{b & l & k}	ERR:Extra alignment tab in \\cases text	Noerrors.test.ts > NoError > ExtraAlignTab	{}
+base,noerrors	1	\\hline	ERR:Misplaced \\hline	Noerrors.test.ts > NoError > Misplaced hline	{}
+base,noerrors	1	a\\hfill b	ERR:Unsupported use of \\hfill	Noerrors.test.ts > NoError > UnsupportedHFill	{}
+base,noerrors	1	\\begin{\\ff}kk\\end{\\ff}	ERR:Invalid environment name '\\ff'	Noerrors.test.ts > NoError > InvalidEnv	{}
+base,noerrors	1	\\begin{equation}a\\end{array}	ERR:\\begin{equation} ended with \\end{array}	Noerrors.test.ts > NoError > EnvBadEnd	{}
+base,noerrors	1	\\begin{array}a	ERR:Illegal pream-token (a)	Noerrors.test.ts > NoError > EnvMissingEnd Array	{}
+base,noerrors	1	\\raise{2pt}	ERR:Missing box for \\raise	Noerrors.test.ts > NoError > MissingBoxFor	{}
+base,noerrors	1	\\begin{array}{c	ERR:Missing close brace	Noerrors.test.ts > NoError > MissingCloseBrace2	{}
+base,noerrors	1	\\begin{equation}a	ERR:Missing \\end{equation}	Noerrors.test.ts > NoError > EnvMissingEnd Equation	{}
 base,noundefined	1	\\a	OK	Noundefined.test.ts > Noundefined > Noundefined Single	{}
 base,noundefined	1	a\\b c	OK	Noundefined.test.ts > Noundefined > Noundefined Context	{}
 base,physics	1	\\quantity	OK	Physics.test.ts > Physics1_0 > Quantities_Quantities_0	{}

@@ -138,6 +138,6 @@ pub(crate) fn parse_default(latex: &str) -> Result<Node, Error> {
 }
 
 /// A TeX parser's error as formula-core's.
-fn tex_error(e: tex::tex_error::TexError) -> Error {
+pub(crate) fn tex_error(e: tex::tex_error::TexError) -> Error {
     Error::parse(e.message, e.at.unwrap_or(0) as usize)
 }

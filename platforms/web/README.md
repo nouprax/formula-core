@@ -16,6 +16,7 @@ Exports: `irVersion()`, `bundledFontData()`,
 `renderJson(latex, display, maxWidth?, overflow?, numbering?)`,
 `renderSegmentsJson(latex, numbering?)`,
 `renderDocumentJson(formulas, maxWidth?, overflow?, numbering?)`,
+`renderRecoverJson(latex, display, maxWidth?, overflow?, numbering?)`,
 `renderSvg(latex, display, fontSizePx, maxWidth?, overflow?, numbering?)`. The SVG already draws glyph outlines
 from the bundled font.
 
@@ -52,3 +53,9 @@ configuration has them: `{"packages": ["tagformat", "setoptions"],
 "tagformat": {"number": "A{n}", "tag": "[{tag}]"}, "setoptions":
 {"allowOptions": {"ams": false}}}` (tagformat's functions are templates;
 a nested object is read as dotted keys, `allowOptions.ams`).
+
+Errors: with `"packages": ["noerrors"]`, `renderRecoverJson` returns
+`{"list": {...}, "error": "message"}` for a formula with an error, the list
+showing its source (red on yellow), and `{"list": {...}, "error": null}`
+otherwise; `renderDocumentJson` gives such a formula both `list` and
+`error`.

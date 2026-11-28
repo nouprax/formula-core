@@ -171,6 +171,35 @@ pub fn render_json(
     serde_json::to_string(&dl).map_err(js_error)
 }
 
+/// `renderJson`, and with the `noerrors` package loaded (`numbering`'s
+/// `packages`), a formula with an error is laid out as its source, red on
+/// yellow (MathJax's noerrors). Returns JSON `{"list": {...}, "error":
+/// null}`, or `{"list": {...}, "error": "message"}` for a formula noerrors
+/// shows; throws for an error it does not show.
+#[wasm_bindgen(js_name = renderRecoverJson)]
+pub fn render_recover_json(
+    latex: &str,
+    display: bool,
+    max_width: Option<f32>,
+    overflow: Option<String>,
+    numbering: Option<String>,
+) -> Result<String, JsError> {
+    let mut options = options(display, max_width, overflow)?;
+    self::numbering(numbering, &mut options)?;
+    let rendered =
+        formula_core::render_latex_recover(latex, formula_core::bundled_font(), &options)
+            .map_err(js_error)?;
+    serde_json::to_string(&recovered_json(rendered)).map_err(js_error)
+}
+
+/// A recovered formula as JSON: `{"list": ..., "error": null | "message"}`.
+fn recovered_json(rendered: formula_core::Rendered) -> Value {
+    serde_json::json!({
+        "list": rendered.list,
+        "error": rendered.error.map(|e| e.to_string()),
+    })
+}
+
 /// Cuts an in-line formula where TeX allows a line break; returns JSON
 /// `[{list, penalty, glue_after, pre_break}, ...]` for the page to place as
 /// separate inline boxes; `pre_break` (or null) goes at the end of the line
@@ -188,7 +217,8 @@ pub fn render_segments_json(latex: &str, numbering: Option<String>) -> Result<St
 /// Renders the formulas of a page in order, as MathJax does: numbers
 /// continue from one to the next and `\ref` sees every `\label`.
 /// `formulas` is JSON `[{"latex": "...", "display": true}, ...]`; returns
-/// JSON `[{"list": {...}} or {"error": "..."}, ...]`.
+/// JSON `[{"list": {...}} or {"error": "..."}, ...]`, both `list` and
+/// `error` for a formula whose source the `noerrors` package shows.
 #[wasm_bindgen(js_name = renderDocumentJson)]
 pub fn render_document_json(
     formulas: &str,
@@ -216,10 +246,13 @@ pub fn render_document_json(
     let mut options = options(false, max_width, overflow)?;
     self::numbering(numbering, &mut options)?;
     let results: Vec<Value> =
-        formula_core::render_document(&sources, formula_core::bundled_font(), &options)
+        formula_core::render_document_recover(&sources, formula_core::bundled_font(), &options)
             .into_iter()
             .map(|r| match r {
-                Ok(list) => serde_json::json!({ "list": list }),
+                Ok(formula_core::Rendered { list, error: None }) => {
+                    serde_json::json!({ "list": list })
+                }
+                Ok(recovered) => recovered_json(recovered),
                 Err(e) => serde_json::json!({ "error": e.to_string() }),
             })
             .collect();
@@ -246,6 +279,30 @@ pub fn render_svg(
 #[cfg(test)]
 mod tests {
     use formula_core::{Color, Item, RenderOptions, bundled_font, render_latex};
+
+    #[test]
+    fn recovered_formulas_have_a_list_and_an_error() {
+        let numbering = r#"{"packages": ["noerrors"]}"#;
+        let json =
+            super::render_recover_json(r"\frac{a}", false, None, None, Some(numbering.into()))
+                .ok()
+                .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(value["error"].as_str().unwrap().contains("parse error"));
+        assert!(!value["list"]["items"].as_array().unwrap().is_empty());
+        let json = super::render_recover_json("x", false, None, None, Some(numbering.into()))
+            .ok()
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(value["error"].is_null() && value["list"].is_object());
+        let formulas = r#"[{"latex": "x"}, {"latex": "\\frac{a}"}]"#;
+        let json = super::render_document_json(formulas, None, None, Some(numbering.into()))
+            .ok()
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(value[0]["list"].is_object() && value[0].get("error").is_none());
+        assert!(value[1]["list"].is_object() && value[1]["error"].is_string());
+    }
 
     #[test]
     fn nested_package_options_are_dotted_keys() {

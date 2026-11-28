@@ -8,6 +8,7 @@ Braket.test.ts > Braket > Braket-No-Braces-Complex	\\braket \\frac{a}{c}|b	OK	ER
 Colortbl.test.ts > Colortbl > cellcolor nested	\\begin{array}{c} \\frac{\\cellcolor{red} a}{b} \\end{array}	ERR:Unsupported use of \\cellcolor	OK
 Mathtools.test.ts > Mathtools More Environments > ArrowBetweenLines*	\\begin{alignat*}{2}&& \\framebox[1.5cm]{} &= \\framebox[3cm]{} &&\\\\\\ArrowBetweenLines*[\\Downarrow]&& \\framebox[1.5cm]{} &= \\framebox[2cm]{} &&\\end{alignat*}	OK	ERR:Extra & on this line
 Newcommand.test.ts > NewcommandError > Recursive Environment	\\newenvironment{error}{\\begin{error}}{\\end{error}} \\begin{error}\\end{error}	ERR:MathJax maximum substitution count exceeded; is there a recursive latex environment?	ERR:formula nested too deeply (more than 800 levels)
+Noerrors.test.ts > NoError > UnsupportedHFill	a\\hfill b	ERR:Unsupported use of \\hfill	OK
 Physics.test.ts > Physics1_0 > Quantities_Quantities_2	\\quantity\\bigg a	ERR:Missing or unrecognized delimiter for \\bigg	OK
 Physics.test.ts > Physics1_0 > Quantities_Quantities_5	\\qty\\Bigg ab	ERR:Missing or unrecognized delimiter for \\Bigg	OK
 Physics.test.ts > Physics1_0 > Quantities_Quantities_6	\\quantity\\bigg\\sin	ERR:Missing or unrecognized delimiter for \\bigg	OK

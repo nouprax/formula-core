@@ -56,4 +56,7 @@ pub use opentype::{BUNDLED_FONT_DATA, bundled_font};
 pub use opentype::{FontError, OpenTypeMathFont};
 #[cfg(test)]
 pub(crate) use parse::parse_default as parse;
-pub use render::{RenderOptions, render_document, render_latex, render_latex_segments};
+pub use render::{
+    RenderOptions, Rendered, render_document, render_document_recover, render_latex,
+    render_latex_recover, render_latex_segments,
+};
