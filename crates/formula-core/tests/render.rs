@@ -4442,3 +4442,76 @@ fn dots_looks_past_comments() {
         render(r"x\dots\int y")
     );
 }
+
+#[test]
+fn mhchem() {
+    // mhchem, loaded on request (or by autoload, at its first \ce or \pu):
+    // \ce and \pu as mhchemParser writes them in TeX, MathJax's mhchem
+    // arrows and bonds drawn from the font's arrows and rules.
+    let font = bundled_font();
+    let with = RenderOptions {
+        packages: vec!["mhchem".to_string()],
+        ..Default::default()
+    };
+    check_with("mhchem_equation", r"\ce{CO2 + C -> 2 CO}", &with);
+    check_with(
+        "mhchem_formulas",
+        r"\ce{^{227}_{90}Th+}\quad\ce{[AgCl2]-}\quad\ce{CrO4^2-}\quad\ce{H2O(l)}\quad\ce{2H2 + O2 ->[\Delta] 2H2O v}",
+        &with,
+    );
+    let arrows = check_with(
+        "mhchem_arrows",
+        r"\ce{A <=> B <=>>[x][y] C <<=> D <--> E <-> F}",
+        &with,
+    );
+    check_with(
+        "mhchem_bonds",
+        r"\ce{A-B=C#D}\quad\ce{A\bond{~}B\bond{~-}C\bond{~=}D\bond{-~-}E\bond{...}F}",
+        &with,
+    );
+    check_with(
+        "mhchem_units",
+        r"\pu{1.2e3 kJ//mol} = \pu{123 J*s} = \pu{1234567 m}",
+        &with,
+    );
+    // The characters of MathJax's mhchem font (its Private Use Area) are
+    // not drawn as glyphs: the font has none of them.
+    let pua = |dl: &DisplayList| {
+        dl.items.iter().any(
+            |i| matches!(i, Item::Glyph(g) if ('\u{E000}'..='\u{F8FF}').contains(&g.codepoint)),
+        )
+    };
+    assert!(!pua(&arrows));
+    let render = |src: &str, options: &RenderOptions| render_latex(src, font, options).unwrap();
+    // Autoloaded by \ce, and \require{mhchem}: the same as loaded by the
+    // host.
+    assert_eq!(
+        render(r"\ce{H2O}", &Default::default()).items,
+        render(r"\ce{H2O}", &with).items
+    );
+    assert_eq!(
+        render(r"\require{mhchem}\ce{H2O}", &Default::default()).items,
+        render(r"\ce{H2O}", &with).items
+    );
+    // \ce{H2O} is mhchemParser's TeX.
+    assert_eq!(
+        render(r"\ce{H2O}", &with).items,
+        render(
+            r"{\mathrm{H}{\vphantom{A}}_{\smash[t]{2}}\mathrm{O}}",
+            &with
+        )
+        .items
+    );
+    // A reaction arrow is at least as long as \longrightarrow, and grows
+    // with its label.
+    let width = |src: &str| render(src, &with).width;
+    let plain = width(r"\ce{A -> B}");
+    assert!(
+        (plain - width(r"\mathrm{A} {}\mathrel{\longrightarrow}{} \mathrm{B}")).abs() < 1e-3,
+        "{plain}"
+    );
+    assert!(width(r"\ce{A ->[long label] B}") > plain + 1.0);
+    // mhchemParser's errors are TeX errors.
+    let err = render_latex(r"\ce{\bond{foo}}", font, &with).unwrap_err();
+    assert!(err.to_string().contains("mhchem bug T"), "{err}");
+}

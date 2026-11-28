@@ -21,6 +21,27 @@ pub(crate) struct RegExp {
     anchored: bool,
 }
 
+/// Whether a match can start with the character `c` (`None`: the end of
+/// the input), as far as the pattern's first node tells: `None` if it
+/// does not.
+fn can_start(seq: &[Node], c: Option<char>) -> Option<bool> {
+    let first = seq.first()?;
+    match first {
+        Node::Char(_) | Node::Any | Node::Class(_) => {
+            Some(c.is_some_and(|c| first.single(c) == Some(true)))
+        }
+        Node::Repeat { node, min, .. } if *min > 0 => can_start(std::slice::from_ref(node), c),
+        Node::Group(alt, _) => {
+            let mut any = false;
+            for seq in &alt.0 {
+                any |= can_start(seq, c)?;
+            }
+            Some(any)
+        }
+        _ => None,
+    }
+}
+
 /// Alternatives, each a sequence.
 #[derive(Debug)]
 struct Alt(Vec<Vec<Node>>);
@@ -61,20 +82,14 @@ enum ClassItem {
 pub(crate) fn is_js_space(c: char) -> bool {
     matches!(
         c,
-        '\t' | '\n'
-            | '\u{0B}'
-            | '\u{0C}'
-            | '\r'
-            | ' '
-            | '\u{A0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200A}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202F}'
-            | '\u{205F}'
-            | '\u{3000}'
-            | '\u{FEFF}'
+        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
     )
 }
 
@@ -408,14 +423,19 @@ impl Matcher<'_> {
                     && self.seq(std::slice::from_ref(node), i, caps, &mut |j, caps| {
                         // An empty iteration ends the repetition (as
                         // JavaScript's does).
-                        j != i
-                            && self.repeat(node, (min, max, greedy), count + 1, j, caps, &mut *k)
+                        j != i && self.repeat(node, (min, max, greedy), count + 1, j, caps, &mut *k)
                     })
             };
             if greedy {
-                more(caps, &mut *k) || (count >= min && k(i, caps))
+                if more(caps, &mut *k) {
+                    return true;
+                }
+                count >= min && k(i, caps)
             } else {
-                (count >= min && k(i, caps)) || more(caps, &mut *k)
+                if count >= min && k(i, caps) {
+                    return true;
+                }
+                more(caps, &mut *k)
             }
         })
     }
@@ -458,6 +478,18 @@ impl RegExp {
 
     /// The match starting at `i`, if any.
     fn match_at(&self, input: &str, i: usize) -> Option<Match> {
+        // Most patterns are anchored and start with a character or a
+        // class: most inputs fail at once.
+        let c = input[i..].chars().next();
+        let rest = |seq: &[Node]| -> Option<bool> {
+            match seq.split_first() {
+                Some((Node::Start, rest)) if i == 0 => can_start(rest, c),
+                _ => None,
+            }
+        };
+        if self.alt.0.iter().all(|seq| rest(seq) == Some(false)) {
+            return None;
+        }
         let matcher = Matcher { input };
         let mut caps: Captures = vec![None; self.groups + 1];
         let mut end = None;
@@ -563,11 +595,20 @@ mod tests {
     #[test]
     fn matches_as_javascript_does() {
         assert_eq!(m(r"^(?:[\-=<>]|<<)(?=\s|$)", "<<"), Some("<<".into()));
-        assert_eq!(m(r"^(?:[0-9]{1,2}[spdfgh]|[0-9]{0,2}sp)(?=$|[^a-zA-Z])", "2sp"), Some("2sp".into()));
+        assert_eq!(
+            m(
+                r"^(?:[0-9]{1,2}[spdfgh]|[0-9]{0,2}sp)(?=$|[^a-zA-Z])",
+                "2sp"
+            ),
+            Some("2sp".into())
+        );
         assert_eq!(m(r"^x{o}C", "x{o}C"), Some("x{o}C".into()));
         assert_eq!(m(r"^[^a-z]", "A"), Some("A".into()));
         assert_eq!(m(r"a(.*?)b", "xaxxbb"), Some("axxb".into()));
-        assert_eq!(m(r"^(?:left|[Ll]eftright)arrow", "leftrightarrow"), Some("leftrightarrow".into()));
+        assert_eq!(
+            m(r"^(?:left|[Ll]eftright)arrow", "leftrightarrow"),
+            Some("leftrightarrow".into())
+        );
         let re = RegExp::new(r"\\overset{(.*?)}{\\long(.*?)}");
         assert_eq!(
             re.replace_all_with(r"\overset{A}{\longrightarrow}x", "[$2:$1]"),

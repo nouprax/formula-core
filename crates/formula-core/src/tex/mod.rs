@@ -577,4 +577,51 @@ mod span_checks {
         let mut node = parse(r"a\displaybreak[1]\allowdisplaybreaks b");
         assert_eq!(spans(&mut node, &any), [(0, 1), (37, 38)]);
     }
+
+    /// Parses `src` with `packages` (and base) and checks its spans.
+    fn parse_with(src: &str, packages: &[&str]) -> Node {
+        let mut list = vec![OptValue::from("base")];
+        list.extend(packages.iter().map(|p| OptValue::from(*p)));
+        let options = crate::options! { "packages" => OptValue::List(list) };
+        let tex = TeX::new(&options).expect("packages load");
+        let mut node = tex
+            .compile(src, true)
+            .unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        let len = src.len() as u32;
+        check(&mut node, Span::new(0, len), len).unwrap_or_else(|e| panic!("{src}: {e}"));
+        node
+    }
+
+    /// The TeX `\ce` and `\pu` make has the span of the call: so does
+    /// every node made from it.
+    #[test]
+    fn mhchem_nodes_have_the_calls_spans() {
+        let src = r"x+\ce{H2O ->[aq] H+}=\pu{1 kJ}";
+        let mut node = parse_with(src, &["ams", "mhchem"]);
+        let symbol = |n: &Node| matches!(n, Node::Symbol { .. } | Node::XArrow { .. });
+        let all = spans(&mut node, &symbol);
+        let ce = (2, 20);
+        let pu = (21, 30);
+        assert_eq!(all[..2], [(0, 1), (1, 2)]);
+        assert!(
+            all[2..]
+                .iter()
+                .all(|s| *s == ce || *s == pu || *s == (20, 21)),
+            "{all:?}"
+        );
+        assert!(all.contains(&(20, 21)));
+        let arrow = |n: &Node| matches!(n, Node::XArrow { .. });
+        assert_eq!(spans(&mut node, &arrow), [ce]);
+        let mhchem_char = |n: &Node| {
+            matches!(
+                n,
+                Node::Symbol {
+                    ch: '\u{E408}'..='\u{E42E}',
+                    ..
+                }
+            )
+        };
+        let mut node = parse_with(r"\ce{A <=> B}", &["mhchem"]);
+        assert_eq!(spans(&mut node, &mhchem_char), [(0, 12)]);
+    }
 }

@@ -2,9 +2,11 @@
 //! mhchemParser (4.2.1, translated in `parser`, `machines` and `texify`)
 //! writes as TeX, and the arrows and bonds of MathJax's mhchem font.
 
+pub(crate) mod configuration;
 pub(crate) mod machines;
+pub(crate) mod mappings;
 pub(crate) mod parser;
 pub(crate) mod regexp;
-pub(crate) mod texify;
 #[cfg(test)]
 mod tests;
+pub(crate) mod texify;

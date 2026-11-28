@@ -134,10 +134,7 @@ static CE: TransitionsRaw = &[
         "pm-operator",
         &[(
             "0|1|2|a|as",
-            t!(
-                [a("sb=false"), a("output"), s("operator", "\\pm")],
-                "0"
-            ),
+            t!([a("sb=false"), a("output"), s("operator", "\\pm")], "0"),
         )],
     ),
     (
@@ -221,10 +218,7 @@ static CE: TransitionsRaw = &[
     (
         "1st-level escape",
         &[
-            (
-                "1|2",
-                t!([a("output"), s("insert+p1", "1st-level escape")]),
-            ),
+            ("1|2", t!([a("output"), s("insert+p1", "1st-level escape")])),
             (
                 "*",
                 t!([a("output"), s("insert+p1", "1st-level escape")], "0"),
@@ -241,10 +235,7 @@ static CE: TransitionsRaw = &[
     (
         "...",
         &[
-            (
-                "o|d|D|dq|qd|qD",
-                t!([a("output"), s("bond", "...")], "3"),
-            ),
+            ("o|d|D|dq|qd|qD", t!([a("output"), s("bond", "...")], "3")),
             ("*", t!([n("output", 1), s("insert", "ellipsis")], "1")),
         ],
     ),
@@ -339,10 +330,7 @@ static CE: TransitionsRaw = &[
     ),
     (
         "#",
-        &[(
-            "0|1|2|3|a|as|o",
-            t!([n("output", 2), s("bond", "#")], "3"),
-        )],
+        &[("0|1|2|3|a|as|o", t!([n("output", 2), s("bond", "#")], "3"))],
     ),
     (
         "{}^",
@@ -410,10 +398,7 @@ static CE: TransitionsRaw = &[
     (
         "\\x{}{}|\\x{}|\\x",
         &[
-            (
-                "0|1|2|3|a|as|b|p|bp|o|c0",
-                t!([a("o="), a("output")], "3"),
-            ),
+            ("0|1|2|3|a|as|b|p|bp|o|c0", t!([a("o="), a("output")], "3")),
             ("*", t!([a("output"), a("o="), a("output")], "3")),
         ],
     ),
@@ -433,7 +418,10 @@ static A: TransitionsRaw = &[
     ("empty", &[("*", t!([]))]),
     ("1/2$", &[("0", t!([a("1/2")]))]),
     ("else", &[("0", t!([], "1", revisit))]),
-    ("${(...)}$__$(...)$", &[("*", t!([a("tex-math tight")], "1"))]),
+    (
+        "${(...)}$__$(...)$",
+        &[("*", t!([a("tex-math tight")], "1"))],
+    ),
     (",", &[("*", t!([s("insert", "commaDecimal")]))]),
     ("else2", &[("*", t!([a("copy")]))]),
 ];
@@ -492,10 +480,7 @@ static PQ: TransitionsRaw = &[
     ("a-z", &[("f", t!([a("tex-math")]))]),
     ("letters", &[("*", t!([a("rm")]))]),
     ("-9.,9", &[("*", t!([a("9,9")]))]),
-    (
-        ",",
-        &[("*", t!([s("insert+p1", "comma enumeration S")]))],
-    ),
+    (",", &[("*", t!([s("insert+p1", "comma enumeration S")]))]),
     ("\\color{(...)}{(...)}", &[("*", t!([a("color-output")]))]),
     ("\\color{(...)}", &[("*", t!([a("color0-output")]))]),
     ("\\ce{(...)}", &[("*", t!([a("ce")]))]),
@@ -580,10 +565,7 @@ static PU: TransitionsRaw = &[
     ("(-)(9)^(-9)", &[("0", t!([a("number^")], "a"))]),
     ("(-)(9.,9)(e)(99)", &[("0", t!([a("enumber")], "a"))]),
     ("space", &[("0|a", t!([]))]),
-    (
-        "pm-operator",
-        &[("0|a", t!([s("operator", "\\pm")], "0"))],
-    ),
+    ("pm-operator", &[("0|a", t!([s("operator", "\\pm")], "0"))]),
     ("operator", &[("0|a", t!([a("copy")], "0"))]),
     ("//", &[("d", t!([a("o=")], "/"))]),
     ("/", &[("d", t!([a("o=")], "/"))]),
@@ -605,10 +587,7 @@ static PU_2: TransitionsRaw = &[
     ("^{(...)}|^(-1)", &[("1", t!([a("^(-1)")]))]),
     (
         "-9.,9",
-        &[
-            ("0", t!([a("rm=")], "0")),
-            ("1", t!([a("^(-1)")], "0")),
-        ],
+        &[("0", t!([a("rm=")], "0")), ("1", t!([a("^(-1)")], "0"))],
     ),
     ("{...}|else", &[("*", t!([a("rm=")], "1"))]),
 ];
@@ -618,10 +597,7 @@ static PU_NINE_NINE: TransitionsRaw = &[
         "empty",
         &[("0", t!([a("output-0")])), ("o", t!([a("output-o")]))],
     ),
-    (
-        ",",
-        &[("0", t!([a("output-0"), a("comma")], "o"))],
-    ),
+    (",", &[("0", t!([a("output-0"), a("comma")], "o"))]),
     (".", &[("0", t!([a("output-0"), a("copy")], "o"))]),
     ("else", &[("*", t!([a("text=")]))]),
 ];

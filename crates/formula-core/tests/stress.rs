@@ -520,3 +520,54 @@ fn macros_doubling_in_arguments_are_bounded() {
         start.elapsed()
     );
 }
+
+#[test]
+fn mhchem_stays_bounded() {
+    // mhchemParser's machines recurse into `\ce` in `\ce`, and its TeX
+    // writes a nuclide's superscript twice: nested superscripts would
+    // double the TeX at each level. Deep, long and unbalanced inputs
+    // render or are an error, in time, on a small stack.
+    let ce = |body: String| format!(r"\require{{mhchem}}\ce{{{body}}}");
+    let pu = |body: String| format!(r"\require{{mhchem}}\pu{{{body}}}");
+    // Doubling: an error past maxBuffer (and 256 times the input), at once.
+    let doubling = ce(nested(r"^{\ce{", r"}}Y", 40));
+    let start = Instant::now();
+    assert!(!render_on_small_stack(
+        "doubling \\ce",
+        doubling,
+        Style::Display
+    ));
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(render_on_small_stack(
+        "a few doublings",
+        ce(nested(r"^{\ce{", r"}}Y", 4)),
+        Style::Display
+    ));
+    // Deep: \ce in \ce, parentheses, braces, to and past the parser's bound.
+    for n in [100, 700, 5000] {
+        for (open, close) in [(r"\ce{", "}"), ("(", ")"), ("{", "}"), ("_{", "}")] {
+            render_on_small_stack(
+                &format!("{n} {open}"),
+                ce(nested(open, close, n)),
+                Style::Display,
+            );
+        }
+    }
+    // Long: a reaction of hundreds of parts, a long number, and dollar
+    // signs whose groups never close (each scanned to the end).
+    assert!(render_on_small_stack(
+        "long reaction",
+        ce("2 H2O + CO2 <=>[cat.] H2CO3 -> ".repeat(300)),
+        Style::Display
+    ));
+    assert!(render_on_small_stack(
+        "long number",
+        pu(format!("{} kJ", "1".repeat(3000))),
+        Style::Display
+    ));
+    render_on_small_stack("open dollars", ce(r"$\{".repeat(3000)), Style::Display);
+}

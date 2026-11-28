@@ -177,7 +177,11 @@ impl Texify {
                 format!("\\{name}{{{}}}{{{}}}", self.inner(p1)?, self.inner(p2)?)
             }
             Parsed::P1P2List("underbrace", p1, p2) => {
-                format!("\\underbrace{{{}}}_{{{}}}", self.inner(p1)?, self.inner(p2)?)
+                format!(
+                    "\\underbrace{{{}}}_{{{}}}",
+                    self.inner(p1)?,
+                    self.inner(p2)?
+                )
             }
             Parsed::Color(color1, color2) => {
                 format!("{{\\color{{{color1}}}{{{}}}}}", self.inner(color2)?)

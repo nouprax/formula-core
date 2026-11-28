@@ -10,8 +10,11 @@
 //! mhchemParser is Copyright (c) 2015-2023 Martin Hensel, under the Apache
 //! License 2.0.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::LazyLock;
+
+use crate::tex::parse_options::MAX_DEPTH;
 
 use super::regexp::{RegExp, is_js_space};
 
@@ -225,14 +228,23 @@ pub(crate) const REGEXP_PATTERNS: &[(&str, &str)] = &[
         "\\greek",
         r"^\\(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|omicron|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Upsilon|Phi|Psi|Omega)(?:\s+|\{\}|(?![a-zA-Z]))",
     ),
-    ("one lowercase latin letter $", r"^(?:([a-z])(?:$|[^a-zA-Z]))$"),
-    ("$one lowercase latin letter$ $", r"^\$(?:([a-z])(?:$|[^a-zA-Z]))\$$"),
+    (
+        "one lowercase latin letter $",
+        r"^(?:([a-z])(?:$|[^a-zA-Z]))$",
+    ),
+    (
+        "$one lowercase latin letter$ $",
+        r"^\$(?:([a-z])(?:$|[^a-zA-Z]))\$$",
+    ),
     (
         "one lowercase greek letter $",
         r"^(?:\$?[\u03B1-\u03C9]\$?|\$?\\(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|omicron|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega)\s*\$?)(?:\s+|\{\}|(?![a-zA-Z]))$",
     ),
     ("digits", r"^[0-9]+"),
-    ("-9.,9", r"^[+\-]?(?:[0-9]+(?:[,.][0-9]+)?|[0-9]*(?:\.[0-9]+))"),
+    (
+        "-9.,9",
+        r"^[+\-]?(?:[0-9]+(?:[,.][0-9]+)?|[0-9]*(?:\.[0-9]+))",
+    ),
     ("-9.,9 no missing 0", r"^[+\-]?[0-9]+(?:[.,][0-9]+)?"),
     (
         "(-)(9)^(-9)",
@@ -268,19 +280,37 @@ pub(crate) const REGEXP_PATTERNS: &[(&str, &str)] = &[
         r"^(?:\+|(?:[\-=<>]|<<|>>|\\approx|\$\\approx\$)(?=\s|$|-?[0-9]))",
     ),
     ("arrowUpDown", r"^(?:v|\(v\)|\^|\(\^\))(?=$|[\s,;\)\]\}])"),
-    ("->", r"^(?:<->|<-->|->|<-|<=>>|<<=>|<=>|[\u2192\u27F6\u21CC])"),
+    (
+        "->",
+        r"^(?:<->|<-->|->|<-|<=>>|<<=>|<=>|[\u2192\u27F6\u21CC])",
+    ),
     ("CMT", r"^[CMT](?=\[)"),
     ("1st-level escape", r"^(&|\\\\|\\hline)\s*"),
     ("\\,", r"^(?:\\[,\ ;:])"),
     ("\\ca", r"^\\ca(?:\s+|(?![a-zA-Z]))"),
     ("\\x", r"^(?:\\[a-zA-Z]+\s*|\\[_&{}%])"),
-    ("orbital", r"^(?:[0-9]{1,2}[spdfgh]|[0-9]{0,2}sp)(?=$|[^a-zA-Z])"),
+    (
+        "orbital",
+        r"^(?:[0-9]{1,2}[spdfgh]|[0-9]{0,2}sp)(?=$|[^a-zA-Z])",
+    ),
     ("others", r"^[\/~|]"),
-    ("oxidation$", r"^(?:[+-][IVX]+|(?:\\pm|\$\\pm\$|\+-|\+\/-)\s*0)$"),
-    ("d-oxidation$", r"^(?:[+-]?[IVX]+|(?:\\pm|\$\\pm\$|\+-|\+\/-)\s*0)$"),
-    ("1/2$", r"^[+\-]?(?:[0-9]+|\$[a-z]\$|[a-z])\/[0-9]+(?:\$[a-z]\$|[a-z])?$"),
+    (
+        "oxidation$",
+        r"^(?:[+-][IVX]+|(?:\\pm|\$\\pm\$|\+-|\+\/-)\s*0)$",
+    ),
+    (
+        "d-oxidation$",
+        r"^(?:[+-]?[IVX]+|(?:\\pm|\$\\pm\$|\+-|\+\/-)\s*0)$",
+    ),
+    (
+        "1/2$",
+        r"^[+\-]?(?:[0-9]+|\$[a-z]\$|[a-z])\/[0-9]+(?:\$[a-z]\$|[a-z])?$",
+    ),
     ("(KV letters),", r"^(?:[A-Z][a-z]{0,2}|i)(?=,)"),
-    ("uprightEntities", r"^(?:pH|pOH|pC|pK|iPr|iBu)(?=$|[^a-zA-Z])"),
+    (
+        "uprightEntities",
+        r"^(?:pH|pOH|pC|pK|iPr|iBu)(?=$|[^a-zA-Z])",
+    ),
     ("/", r"^\s*(\/)\s*"),
     ("//", r"^\s*(\/\/)\s*"),
     ("*", r"^\s*[*.]\s*"),
@@ -336,28 +366,29 @@ fn find_observe_groups(
     combine: bool,
 ) -> Result<MatchResult<'_>, Error> {
     // `_findObserveGroups`: where `end_chars` matches at brace level 0.
-    let find = |input: &str, mut i: usize, end_chars: Pat| -> Result<Option<(usize, usize)>, Error> {
-        let mut braces = 0usize;
-        while i < input.len() {
-            let a = input[i..].chars().next().expect("a character");
-            let found = end_chars.match_len(&input[i..]);
-            if let (Some(len), 0) = (found, braces) {
-                return Ok(Some((i, i + len)));
-            } else if a == '{' {
-                braces += 1;
-            } else if a == '}' {
-                if braces == 0 {
-                    return Err((
-                        "ExtraCloseMissingOpen",
-                        "Extra close brace or missing open brace".into(),
-                    ));
+    let find =
+        |input: &str, mut i: usize, end_chars: Pat| -> Result<Option<(usize, usize)>, Error> {
+            let mut braces = 0usize;
+            while i < input.len() {
+                let a = input[i..].chars().next().expect("a character");
+                let found = end_chars.match_len(&input[i..]);
+                if let (Some(len), 0) = (found, braces) {
+                    return Ok(Some((i, i + len)));
+                } else if a == '{' {
+                    braces += 1;
+                } else if a == '}' {
+                    if braces == 0 {
+                        return Err((
+                            "ExtraCloseMissingOpen",
+                            "Extra close brace or missing open brace".into(),
+                        ));
+                    }
+                    braces -= 1;
                 }
-                braces -= 1;
+                i += a.len_utf8();
             }
-            i += a.len_utf8();
-        }
-        Ok(None)
-    };
+            Ok(None)
+        };
     let Some(len) = beg_excl.match_len(input) else {
         return Ok(None);
     };
@@ -365,7 +396,11 @@ fn find_observe_groups(
     let Some(len) = beg_incl.match_len(input) else {
         return Ok(None);
     };
-    let end_chars = if end_incl.truthy() { end_incl } else { end_excl };
+    let end_chars = if end_incl.truthy() {
+        end_incl
+    } else {
+        end_excl
+    };
     let Some((begin, end)) = find(input, len, end_chars)? else {
         return Ok(None);
     };
@@ -400,7 +435,6 @@ fn fog<'a>(
 }
 
 /// `findObserveGroups` of two groups.
-
 fn fog2<'a>(
     input: &'a str,
     first: (Pat, Pat, Pat, Pat),
@@ -440,7 +474,13 @@ pub(crate) fn match_<'a>(m: &str, input: &'a str) -> Result<MatchResult<'a>, Err
         }
         "state of aggregation $" => {
             // ... or crystal system
-            let a = fog(input, S(""), Pat::R(re!(r"^\([a-z]{1,3}(?=[\),])")), S(")"), S(""))?;
+            let a = fog(
+                input,
+                S(""),
+                Pat::R(re!(r"^\([a-z]{1,3}(?=[\),])")),
+                S(")"),
+                S(""),
+            )?;
             if let Some((_, rest)) = &a
                 && re!(r"^($|[\s,;\)\]\}])").test(rest)
             {
@@ -659,11 +699,38 @@ fn concat_array(a: &mut Vec<Parsed>, b: Ret) {
     }
 }
 
+thread_local! {
+    /// How deep [`go`] has recursed, and how deep it may (not
+    /// mhchemParser's: see [`with_depth_bound`]).
+    static DEPTH: Cell<(usize, usize)> = const { Cell::new((0, usize::MAX)) };
+}
+
+/// Runs `f` with [`go`] recursing at most `max` deep: deeper, its parse is
+/// the error for a formula nested too deeply (as `\ce` in `\ce` nests the
+/// TeX it makes).
+pub(crate) fn with_depth_bound<R>(max: usize, f: impl FnOnce() -> R) -> R {
+    let saved = DEPTH.get();
+    DEPTH.set((0, max));
+    let r = f();
+    DEPTH.set(saved);
+    r
+}
+
 /// `go(input, stateMachine)`: parses `input` with the machine named
 /// `machine`. Grows the stack as it recurses (into `\ce{...}` in
 /// `\ce{...}`, ...).
 pub(crate) fn go(input: Option<&str>, machine: &'static str) -> Result<Vec<Parsed>, Error> {
-    crate::stack::grown(|| go_in(input, machine))
+    let (depth, max) = DEPTH.get();
+    if depth >= max {
+        return Err((
+            "MaxDepth",
+            format!("formula nested too deeply (more than {MAX_DEPTH} levels)"),
+        ));
+    }
+    DEPTH.set((depth + 1, max));
+    let parsed = crate::stack::grown(|| go_in(input, machine));
+    DEPTH.set((depth, max));
+    parsed
 }
 
 fn go_in(input: Option<&str>, state_machine: &'static str) -> Result<Vec<Parsed>, Error> {
@@ -672,15 +739,26 @@ fn go_in(input: Option<&str>, state_machine: &'static str) -> Result<Vec<Parsed>
     };
     let mut state: &'static str = "0";
     let mut buffer = Buffer::default();
-    let owned: String = input
-        .chars()
-        .map(|c| match c {
-            '\n' => " ".to_string(),
-            '\u{2212}' | '\u{2013}' | '\u{2014}' | '\u{2010}' => "-".to_string(),
-            '\u{2026}' => "...".to_string(),
-            c => c.to_string(),
-        })
-        .collect();
+    let special = |c: char| {
+        matches!(
+            c,
+            '\n' | '\u{2212}' | '\u{2013}' | '\u{2014}' | '\u{2010}' | '\u{2026}'
+        )
+    };
+    let owned: std::borrow::Cow<'_, str> = if input.contains(special) {
+        let mut s = String::with_capacity(input.len());
+        for c in input.chars() {
+            match c {
+                '\n' => s.push(' '),
+                '\u{2212}' | '\u{2013}' | '\u{2014}' | '\u{2010}' => s.push('-'),
+                '\u{2026}' => s.push_str("..."),
+                c => s.push(c),
+            }
+        }
+        s.into()
+    } else {
+        input.into()
+    };
     let mut input: &str = &owned;
     // Looks through the transitions, to execute a matching action.
     let mut last_input: Option<usize> = None;
@@ -841,7 +919,9 @@ fn action(act: &Act, buffer: &mut Buffer, m: &M) -> Result<Option<Ret>, Error> {
 
 /// `actions.bond`: `{ type_: 'bond', kind_: k || m }`.
 fn bond(m: &M, k: Opt) -> Ret {
-    let kind = opt_str(k).filter(|k| !k.is_empty()).map_or_else(|| m.s(), String::from);
+    let kind = opt_str(k)
+        .filter(|k| !k.is_empty())
+        .map_or_else(|| m.s(), String::from);
     Ret::One(Parsed::Bond(kind))
 }
 
@@ -867,9 +947,10 @@ fn machine_action(
                 Ret::None
             }
         }
-        ("pq", "state of aggregation") => {
-            Ret::One(Parsed::P1List("state of aggregation subscript", go(Some(&m.s()), "o")?))
-        }
+        ("pq", "state of aggregation") => Ret::One(Parsed::P1List(
+            "state of aggregation subscript",
+            go(Some(&m.s()), "o")?,
+        )),
         ("pq", "color-output") => Ret::One(Parsed::Color(
             m.at(0).unwrap_or("").into(),
             go(m.at(1), "pq")?,
@@ -1062,9 +1143,10 @@ fn ce_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
             buffer.parenthesis_level -= 1;
             Ret::None
         }
-        "state of aggregation" => {
-            Ret::One(Parsed::P1List("state of aggregation", go(Some(&m.s()), "o")?))
-        }
+        "state of aggregation" => Ret::One(Parsed::P1List(
+            "state of aggregation",
+            go(Some(&m.s()), "o")?,
+        )),
         "comma" => {
             let m = m.s();
             let a = m.trim_end_matches(is_js_space).to_string();
@@ -1095,7 +1177,11 @@ fn ce_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
                 "underset-output" => "underset",
                 _ => "underbrace",
             };
-            Ret::One(Parsed::P1P2List(type_, go(m.at(0), "ce")?, go(m.at(1), "ce")?))
+            Ret::One(Parsed::P1P2List(
+                type_,
+                go(m.at(0), "ce")?,
+                go(m.at(1), "ce")?,
+            ))
         }
         "color-output" => Ret::One(Parsed::Color(
             m.at(0).unwrap_or("").into(),
@@ -1162,7 +1248,10 @@ fn ce_output(buffer: &mut Buffer, entity_follows: Option<u8>) -> Result<Ret, Err
                 && entity_follows != Some(2)
             {
                 buffer.o = buffer.a.take();
-            } else if !t(&buffer.o) && !t(&buffer.q) && !t(&buffer.d) && (t(&buffer.b) || t(&buffer.p))
+            } else if !t(&buffer.o)
+                && !t(&buffer.q)
+                && !t(&buffer.d)
+                && (t(&buffer.b) || t(&buffer.p))
             {
                 buffer.o = buffer.a.take();
                 buffer.d = buffer.b.take();
@@ -1253,7 +1342,10 @@ fn pu_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
                 _ => {}
             }
             ret.extend(go(m.at(1), "pu-9,9")?);
-            ret.push(Parsed::Str(format!("^{{{}}}", m.at(2).unwrap_or("undefined"))));
+            ret.push(Parsed::Str(format!(
+                "^{{{}}}",
+                m.at(2).unwrap_or("undefined")
+            )));
             Ret::Many(ret)
         }
         "operator" => {

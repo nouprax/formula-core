@@ -97,7 +97,10 @@ fn transitions_are_mhchemparsers() {
             ours.insert((name.to_string(), state.to_string()), rows);
         }
     }
-    assert_eq!(ours.keys().collect::<Vec<_>>(), theirs.keys().collect::<Vec<_>>());
+    assert_eq!(
+        ours.keys().collect::<Vec<_>>(),
+        theirs.keys().collect::<Vec<_>>()
+    );
     for (key, rows) in &theirs {
         assert_eq!(&ours[key], rows, "transitions of {key:?}");
     }
@@ -142,7 +145,9 @@ fn check_cases(text: &str) -> (usize, Vec<String>) {
         };
         n += 1;
         if got != expected {
-            differ.push(format!("{type_} {input:?}\n  mhchemParser: {expected}\n  ours:         {got}"));
+            differ.push(format!(
+                "{type_} {input:?}\n  mhchemParser: {expected}\n  ours:         {got}"
+            ));
         }
     }
     (n, differ)
@@ -152,7 +157,12 @@ fn check_cases(text: &str) -> (usize, Vec<String>) {
 fn tex_is_mhchemparsers() {
     let (n, differ) = check_cases(&testdata("cases.tsv"));
     assert!(n > 2000, "{n} cases");
-    assert!(differ.is_empty(), "{} of {n} differ:\n{}", differ.len(), differ.join("\n"));
+    assert!(
+        differ.is_empty(),
+        "{} of {n} differ:\n{}",
+        differ.len(),
+        differ.join("\n")
+    );
     if let Ok(files) = std::env::var("FORMULA_CORE_MHCHEM_CASES") {
         for file in files.split(':').filter(|f| !f.is_empty()) {
             let text = std::fs::read_to_string(file).unwrap_or_else(|e| panic!("{file}: {e}"));

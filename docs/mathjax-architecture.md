@@ -92,6 +92,14 @@ These are changes of form, not of behavior.
   its math; here a run of text and math in one font is one `Node::Text`
   with the math among its parts, and a group that changes size or color
   is a row of its own.
+- **mhchemParser is translated too.** MathJax's mhchem package gives
+  `\ce` and `\pu` to mhchemParser 4.2.1 (a library of its own), which
+  writes them as TeX. Its patterns, state machines and actions are in
+  `mhchem/parser.rs`, `mhchem/machines.rs` and `mhchem/texify.rs`, under
+  its names and in its order; its regular expressions keep their
+  JavaScript sources, which `mhchem/regexp.rs` matches with JavaScript's
+  semantics (lookaheads, lazy quantifiers, a `{` that starts no
+  quantifier taken as itself).
 - **Errors are values.** `TexError` is a `Result` error. Its id and its
   message, with MathJax's `%1` arguments filled in, are MathJax's.
 
@@ -118,6 +126,7 @@ These are changes of form, not of behavior.
 | `ColumnParser.ts` | `column_parser.rs` |
 | `TexConstants.ts` | `tex_constants.rs` |
 | `<package>/*.ts` | `<package>/` (`configuration.rs`, `mappings.rs`, `methods.rs`, `items.rs`) |
+| mhchemParser's `mhchemParser.ts` (`mhchemparser` 4.2.1, which `mhchem/MhchemConfiguration.ts` uses) | `mhchem/parser.rs` (`_mhchemParser`: patterns, actions, `go`), `mhchem/machines.rs` (`stateMachines`), `mhchem/texify.rs` (`_mhchemTexify`, `toTex`), `mhchem/regexp.rs` (JavaScript's `RegExp`) |
 
 Not carried over, because they work on MathML or on a page rather than on
 a formula:
@@ -129,6 +138,7 @@ a formula:
 | `FindTeX.ts` | Finds math in an HTML page; formula-core is given formulas. |
 | `ParseOptions.nodeLists`, `addNode`, `getList` | Lists of MathML nodes for the filters above. |
 | `TexParser.updateResult` and the `data-latex` attributes | MathJax's source map, in attributes; spans take its place. |
+
 
 ## Departures from MathJax
 
@@ -207,6 +217,10 @@ the source that decides it.
 | `\begin{array}{c<{+1}}\verb\|&\|\end{array}` (an `&` in `\verb` text in a decorated cell) | The `&` ends the cell: `\verb\|+1&\|` | Verbatim text: `&` then `+1` | The TeXbook, chapter 7 and LaTeX's `\verb`: its text is read as other characters, so an `&` in it is no alignment tab. |
 | `\medspace`, `\Hat`, `\DOTSB`, `\hdotsfor`, `\intertext`, `\displaybreak`, `\raisetag` and amsmath's other commands MathJax lacks (with `ams`) | Error: "Undefined control sequence" | amsmath's (see [Features from amsmath](#features-from-amsmath)) | amsmath.dtx. |
 | `\dots\sum`, `\dots\int`, `\dots\implies` and `\dots` before the other commands amsmath marks with `\DOTSB` or `\DOTSI`, or a macro the user defines with a mark (with `ams`) | `\ldots` (an operator is not a binary operator or a relation) | `\dotsb`, `\dotsi` (`\dotso\,` for `\DOTSX`) | amsmath.dtx: `\mdots@@` looks for `\DOTSB`, `\DOTSI` and `\DOTSX` at the start of the next command's definition (`\gdef\sum{\DOTSB\sum@\slimits@}`). |
+| `\ce{A -> B}`, `\ce{A <=>> B}`, `\ce{A\bond{~-}B}` and mhchem's other arrows and bonds | Characters of MathJax's mhchem font (U+E408 to U+E42E, its Private Use Area): `\mhchemlongrightarrow`, `\tripledash`, `\mhchemBondTD`, ... | The same characters in the AST, drawn from the math font's arrows and harpoons (`⟶`, `⟵`, `⟷`, `⇌`, `⇆`, `→`, ...; `<=>>` and `<<=>` as `⇀` over `↽`, one half as long as the other) and from rules (`\tripledash` three dashes as wide as a `−`, the bonds `-` lines `.1em` and `.2em` from the axis, as mhchemParser's TeX for them places them) | formula-core sets math in a Unicode math font, which has no mhchem font; mhchemParser's TeX (`{\rlap{\lower.2em{-}}\rlap{\raise.2em{\tripledash}}-}` and so on) says where the lines go. |
+| `\ce{A ->[x][y] B}` (mhchem's extensible arrows, `\mhchemxrightarrow` and friends) | MathJax's `xArrow` spaces: each label padded by MathJax's `l` and `r` | amsmath's `\ext@arrow`, with MathJax's `l` and `r` as the spaces the labels are measured with, and the labels set as amsmath sets those of an arrow pointing the same way (`0359`, `3095`; `3399` both ways) | amsmath.dtx: `\ext@arrow`, as formula-core's other extensible arrows. |
+| `\ce` and `\pu` whose TeX is longer than `maxBuffer` and 256 times their argument (`\ce{^{\ce{^{\ce{...}}}}}`, whose superscripts mhchemParser writes twice, doubling the TeX at each level) | No bound | Error: "MathJax internal buffer size exceeded; is there a recursive macro call?" | A bound on the work a formula can make, as for macros; without nesting, mhchem's TeX is about 100 times its input at most (a `\pu` of fractions, each set four times in a `\mathchoice`). |
+| `\ce` nested in `\ce` (and mhchem's other recursion) as deep as the nesting bound | No bound | Error: "formula nested too deeply (more than 800 levels)": mhchemParser's recursion counts as the formula's nesting | The nesting bound above: what parses lays out in bounded stack and memory. |
 
 ## Not translated yet
 
@@ -214,15 +228,15 @@ MathJax's testsuite gives these errors only because the code is not
 there yet; they are to come in pull requests of their own.
 
 - The packages action, amscd, begingroup, bussproofs, cases, empheq,
-  html, mhchem, noerrors, setoptions, tagformat and texhtml: `\require`
-  and autoload give "Extension "%1" failed to load" (2 testsuite inputs:
-  amscd, html). The 419 testsuite inputs that configure them are not
-  checked yet.
+  html, noerrors, setoptions, tagformat and texhtml: `\require` and autoload
+  give "Extension "%1" failed to load" (2 testsuite inputs: amscd,
+  html). The 306 testsuite inputs that configure them are not checked
+  yet.
 
 ## Checking it
 
 `crates/formula-core/testdata/mathjax-suite/suite.tsv` holds the
-testsuite's inputs whose packages formula-core has (2530 of 2949), each
+testsuite's inputs whose packages formula-core has (2643 of 2949), each
 with MathJax 4.1.3's own result: `scripts/mathjax-suite/update.sh` runs
 the testsuite's tests in Node to record their inputs, then runs each
 input in MathJax with its packages and options (the tests check some
@@ -232,6 +246,18 @@ record and requires the records where formula-core differs to be exactly
 those of `differences.tsv` next to it (38): each is a departure above
 or a feature not translated yet. `tex::span_checks::testsuite_nodes_have_spans`
 checks every node's span on the same records.
+
+mhchem's translation of mhchemParser is checked against mhchemParser
+itself, run in Node (`scripts/mhchem`): `testdata/mhchem/tables.tsv` has
+its patterns' sources and its machines' transition tables as it builds
+them, which `tex::mhchem::tests` compares with the translation's, and
+`testdata/mhchem/cases.tsv` the TeX it writes for 3073 inputs (the
+examples of mhchem's manual, mhchemParser's own tests, the formulas of
+MathJax's mhchem testsuite, inputs at the edges, and random strings of
+mhchem's tokens), which the translation must write identically, errors
+included. `FORMULA_CORE_MHCHEM_CASES` names more such files to check
+(`node scripts/mhchem/cases.mjs ... 200000` writes 165 144 cases, all
+identical when this was written).
 
 ## Features from amsmath
 
