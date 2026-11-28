@@ -520,3 +520,31 @@ pub fn bmod(parser: &mut TexParser<'_>, _name: &str, _: &[Arg]) -> PResult {
     part(parser, "\\mkern5mu\\nonscript\\mskip-4mu")?;
     DONE
 }
+
+/// amsbsy's `\pmb{x}` in math: the argument set three times, at -.8mu, at
+/// -.4mu raised by .5mu, and where it is, as wide as it is and of its
+/// class (`\binrel@@`).
+pub fn pmb(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    use crate::ast::{LapSide, Length, LengthUnit};
+    let body = math_field(parser, name)?;
+    // `\binrel@`: a relation or binary operator stays one.
+    let class = match crate::tex::enclose_util::centered_class(&body) {
+        c @ (AtomClass::Rel | AtomClass::Bin) => c,
+        _ => AtomClass::Ord,
+    };
+    let mu = |m: f32| Length { em: m / 18.0, unit: LengthUnit::Math };
+    let lap = |body: &Node| Node::Lap { side: LapSide::Right, body: Box::new(body.clone()) };
+    let items = vec![
+        Node::Kern(mu(-0.8)),
+        lap(&body),
+        Node::Kern(mu(0.4)),
+        Node::Shift { dx: Length::default(), dy: mu(0.5), body: Box::new(lap(&body)) },
+        Node::Kern(mu(0.4)),
+        body,
+    ];
+    parser.push_node(match class {
+        AtomClass::Ord => Node::Row(items),
+        class => Node::Atom { class, body: Box::new(Node::Row(items)) },
+    })?;
+    DONE
+}

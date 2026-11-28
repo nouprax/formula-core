@@ -51,6 +51,8 @@ static AMSMATH_TABLE: crate::tex::token_map::MacroTable<crate::tex::token_map::M
         ],
     ),
     ("bmod", super::methods::bmod as _, &[]),
+    // amsbsy's `\pmb` (MathJax's is `\rlap{#1}\kern1px{#1}`).
+    ("pmb", super::methods::pmb as _, &[]),
     // amsopn.sty's: `\operator@font lim` (set as `\lim` is) with a line or
     // arrow under or over it, in a `\mathop` (MathJax's is `\mmlToken{mi}`).
     ("varliminf", crate::tex::base::methods::r#macro as _, &[Arg::Str(Cow::Borrowed("\\mathop{\\underline{\\lim}}"))]),
