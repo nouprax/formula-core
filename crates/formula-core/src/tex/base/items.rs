@@ -425,6 +425,48 @@ impl StackItem for BeginItem {
     }
 }
 
+/// `MstyleItem`: `indentalign`'s, a `begin` item whose contents, when its
+/// `\end` comes, are set with the alignments and shifts of their lines.
+pub struct MstyleItem {
+    base: BaseItem,
+    pub aligns: [ColumnAlign; 3],
+    pub shifts: [crate::ast::Length; 3],
+}
+
+impl Default for MstyleItem {
+    fn default() -> Self {
+        MstyleItem { base: BaseItem::default(), aligns: [ColumnAlign::Center; 3], shifts: Default::default() }
+    }
+}
+
+impl StackItem for MstyleItem {
+    stack_item_basics!("mstyle");
+
+    fn is_open(&self) -> bool {
+        true
+    }
+
+    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+        if item.is_kind("end") && item.get_name() == self.get_name() {
+            let body = Node::Row(self.base.take_nodes());
+            let node = Node::IndentAlign { body: Box::new(body), aligns: self.aligns, shifts: self.shifts };
+            return Ok(Check::replace(vec![Pushed::Node(node)]));
+        }
+        // `BeginItem.checkItem`.
+        if item.is_kind("end") {
+            return Err(TexError::new(
+                "EnvBadEnd",
+                "\\begin{%1} ended with \\end{%2}",
+                &[&self.get_name(), &item.get_name()],
+            ));
+        }
+        if item.is_kind("stop") {
+            return Err(TexError::new("EnvMissingEnd", "Missing \\end{%1}", &[&self.get_name()]));
+        }
+        base_check_item(self, item, options)
+    }
+}
+
 item!(
     /// `EndItem`: `\end{name}`.
     EndItem, "end"

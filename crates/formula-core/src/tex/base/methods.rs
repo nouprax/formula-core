@@ -1349,7 +1349,7 @@ pub fn par_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let c = parser.get_brackets_or(name, "c")?;
     let width = get_length(parser, name)?;
     let text = parser.get_arg(name)?;
-    let position = match split_align_array(&c)?.as_str() {
+    let position = match split_align_array(&c, 1)?.as_str() {
         "top" => crate::ast::Position::Top,
         "bottom" => crate::ast::Position::Bottom,
         _ => crate::ast::Position::Center,
@@ -1374,8 +1374,9 @@ pub fn par_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     DONE
 }
 
-/// `splitAlignArray(align, 1)`: one of `t`, `b`, `m`, `c`.
-pub fn split_align_array(align: &str) -> Result<String, TexError> {
+/// `splitAlignArray(align, n)`: at most `n` of `t`, `b`, `m`, `c` (spaces
+/// ignored), MathJax's names for them, space separated.
+pub fn split_align_array(align: &str, n: usize) -> Result<String, TexError> {
     let mut out = Vec::new();
     for c in align.chars().filter(|c| !c.is_whitespace()) {
         out.push(match c {
@@ -1386,10 +1387,10 @@ pub fn split_align_array(align: &str) -> Result<String, TexError> {
             _ => return Err(TexError::new("BadBreakAlign", "Invalid alignment character: %1", &[&c.to_string()])),
         });
     }
-    if out.len() > 1 {
+    if out.len() > n {
         return Err(TexError::new("TooManyAligns", "Too many alignment characters: %1", &[align]));
     }
-    Ok(out.first().copied().unwrap_or("").to_string())
+    Ok(out.join(" "))
 }
 
 /// `VBox`: `\vbox`, `\vtop`, `\vcenter`: a box of their content, as wide
@@ -1593,20 +1594,6 @@ pub fn handle_ref(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResu
     DONE
 }
 
-/// A method not yet translated.
-macro_rules! pending {
-    ($($name:ident),* $(,)?) => {
-        $(
-            #[doc = concat!("`", stringify!($name), "`: not yet translated.")]
-            pub fn $name(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
-                let _ = parser;
-                Err(TexError::new("NotYet", "%1 is not yet translated", &[name]))
-            }
-        )*
-    };
-}
-
-pending!(break_align);
 
 /// The attributes each MathML token element has defaults for (MathJax's
 /// `node.attributes.hasDefault`, read from MathJax), and those
@@ -1768,16 +1755,98 @@ pub fn mml_token(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     DONE
 }
 
-/// An environment method not yet translated.
-macro_rules! pending_env {
-    ($($name:ident),* $(,)?) => {
-        $(
-            #[doc = concat!("`", stringify!($name), "`: not yet translated.")]
-            pub fn $name(_parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, _: &[Arg]) -> PResult {
-                Err(TexError::new("NotYet", "%1 is not yet translated", &[&begin.get_name()]))
-            }
-        )*
+/// `BreakAlign`: `\breakAlign{type}{align}`, MathJax's vertical alignment
+/// of the cells, rows or alignment it breaks into lines. As in TeX, an
+/// alignment's cells are not broken into lines here, so it does nothing;
+/// its place and arguments are checked as MathJax checks them.
+pub fn break_align(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let cs = parser.current_cs.clone();
+    // An `ArrayItem`, an `EqnArrayItem` too (MathJax's `instanceof`).
+    let top = parser.stack.top(1).and_then(|t| {
+        let any = t.as_any();
+        any.downcast_ref::<crate::tex::base::items::ArrayItem>()
+            .or_else(|| any.downcast_ref::<crate::tex::base::items::EqnArrayItem>().map(|e| &e.0))
+    });
+    let Some(top) = top else {
+        return Err(TexError::new("BreakNotInArray", "%1 must be used in an alignment environment", &[&cs]));
     };
+    let first = top.base().first().is_some();
+    let (row, table) = (top.row.len(), top.table.cells.len());
+    let kind = parser.get_arg(name)?.trim().to_string();
+    match kind.as_str() {
+        "c" => {
+            if first {
+                return Err(TexError::new("BreakFirstInEntry", "%1 must be at the beginning of an alignment entry", &[&format!("{cs}{{c}}")]));
+            }
+            split_align_array(&parser.get_arg(name)?, 1).map(drop)
+        }
+        "r" => {
+            if row > 0 || first {
+                return Err(TexError::new("BreakFirstInRow", "%1 must be at the beginning of an alignment row", &[&format!("{cs}{{r}}")]));
+            }
+            split_align_array(&parser.get_arg(name)?, usize::MAX).map(drop)
+        }
+        "t" => {
+            if table > 0 || row > 0 || first {
+                return Err(TexError::new("BreakFirstInTable", "%1 must be at the beginning of an alignment", &[&format!("{cs}{{t}}")]));
+            }
+            split_align_array(&parser.get_arg(name)?, usize::MAX).map(drop)
+        }
+        _ => Err(TexError::new("BreakType", "First argument to %1 must be one of c, r, or t", &[&cs])),
+    }?;
+    DONE
 }
 
-pending_env!(indent_align);
+/// `IndentAlign`: `\begin{indentalign}[first][middle][last]{lcr}`, the
+/// alignments and shifts of the lines of its contents (split by `\\`), as
+/// MathJax's `mstyle` sets them: a missing middle shift is the first's,
+/// a missing first or last shift the middle's (MathML's defaults); one
+/// alignment is every line's, two the first's and the others', three
+/// each line's.
+pub fn indent_align(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, _: &[Arg]) -> PResult {
+    let name = format!("\\begin{{{}}}", begin.get_name());
+    let first = parser.get_brackets_or(&name, "")?.to_string();
+    let shift = parser.get_brackets_or(&name, "")?.to_string();
+    let last = parser.get_brackets_or(&name, "")?.to_string();
+    let dimen = |d: &str| -> Result<Option<crate::ast::Length>, TexError> {
+        if d.is_empty() {
+            return Ok(None);
+        }
+        unit_util::length(d)
+            .map(Some)
+            .ok_or_else(|| TexError::new("BracketMustBeDimension", "Bracket argument to %1 must be a dimension", &[&name]))
+    };
+    let (first, shift, last) = (dimen(&first)?, dimen(&shift)?, dimen(&last)?);
+    let lcr = parser.get_arg(&name)?.to_string();
+    let mut aligns = Vec::new();
+    for c in lcr.chars() {
+        aligns.push(match c {
+            'l' => ColumnAlign::Left,
+            'c' => ColumnAlign::Center,
+            'r' => ColumnAlign::Right,
+            _ => return Err(TexError::new("BadAlignment", "Alignment must be one to three copies of l, c, or r", &[])),
+        });
+    }
+    if aligns.len() > 3 {
+        return Err(TexError::new("BadAlignment", "Alignment must be one to three copies of l, c, or r", &[]));
+    }
+    if aligns.len() == 1 {
+        aligns.push(aligns[0]);
+    }
+    // MathJax's `indentalign` and friends: unset, the defaults (`auto`
+    // is the first's for the middle and last lines, centered).
+    let a0 = aligns.first().copied().unwrap_or(ColumnAlign::Center);
+    let a1 = aligns.get(1).copied().unwrap_or(a0);
+    let a2 = aligns.get(2).copied().unwrap_or(a1);
+    // MathML's defaults: `indentshiftfirst` and `indentshiftlast` are
+    // `indentshift`.
+    let s1 = shift.or(first).unwrap_or_default();
+    let s0 = first.unwrap_or(s1);
+    let s2 = last.unwrap_or(s1);
+    let mut item = crate::tex::base::items::MstyleItem::default();
+    (item.aligns, item.shifts) = ([a0, a1, a2], [s0, s1, s2]);
+    item.base_mut().set_property("name", begin.get_name());
+    parser.push(Box::new(item))?;
+    DONE
+}
+
