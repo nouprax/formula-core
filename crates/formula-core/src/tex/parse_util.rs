@@ -311,32 +311,33 @@ pub(crate) fn internal_math(
 /// font, sizes, accents) as parts of their own, set in place.
 pub(crate) fn as_text(node: Option<Node>, source: &str) -> Text {
     let mut parts = Vec::new();
-    let add = |node: Node, parts: &mut Vec<TextPiece>| match node {
+    let add = |mut node: Node, parts: &mut Vec<TextPiece>| match &mut node {
         Node::Text {
             text,
             variant: None,
             ..
-        } => parts.extend(text.parts),
-        other => parts.push(TextPiece::Math(other)),
+        } => parts.append(&mut text.parts),
+        _ => parts.push(TextPiece::Math(node)),
     };
-    match node {
-        Some(Node::Row(items, _)) => {
-            for item in items {
-                add(item, &mut parts);
+    if let Some(mut node) = node {
+        match &mut node {
+            Node::Row(items, _) => {
+                for item in std::mem::take(items) {
+                    add(item, &mut parts);
+                }
             }
+            Node::Text {
+                text,
+                variant: None,
+                ..
+            } => {
+                return Text {
+                    source: source.to_string(),
+                    parts: std::mem::take(&mut text.parts),
+                };
+            }
+            _ => add(node, &mut parts),
         }
-        Some(Node::Text {
-            text,
-            variant: None,
-            ..
-        }) => {
-            return Text {
-                source: source.to_string(),
-                parts: text.parts,
-            };
-        }
-        Some(other) => add(other, &mut parts),
-        None => {}
     }
     Text {
         source: source.to_string(),
