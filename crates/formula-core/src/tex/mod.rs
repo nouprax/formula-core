@@ -148,6 +148,41 @@ mod oracle {
         tex.compile(src, true)
     }
 
+    /// The MathJax testsuite's records in `SUITE` (a TSV file: packages,
+    /// display, TeX, `OK` or `ERR:message`, test name, `\\` and `\n`
+    /// escaped): those whose acceptance or error message differ.
+    #[test]
+    #[ignore]
+    fn suite() {
+        std::thread::Builder::new().stack_size(1 << 30).spawn(run_suite).unwrap().join().unwrap();
+    }
+
+    fn run_suite() {
+        let Ok(path) = std::env::var("SUITE") else { return };
+        let text = std::fs::read_to_string(path).unwrap();
+        let (mut same, mut differ) = (0, 0);
+        for line in text.lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            let packages = crate::options! { "packages" => OptValue::List(f[0].split(',').map(OptValue::from).collect()) };
+            let (src, expected) = (unescape(f[2]), unescape(f[3]));
+            let got = std::panic::catch_unwind(|| {
+                let tex = TeX::new(&packages).expect("packages load");
+                match tex.compile(&src, f[1] == "1") {
+                    Ok(_) => "OK".to_string(),
+                    Err(e) => format!("ERR:{}", e.message),
+                }
+            })
+            .unwrap_or_else(|_| "PANIC".to_string());
+            if got == expected {
+                same += 1;
+            } else {
+                differ += 1;
+                println!("SUITE\t{}\t{src:?}\t{expected}\t{got}", f[4]);
+            }
+        }
+        println!("suite same {same} differ {differ}");
+    }
+
     #[test]
     fn require_loads_a_package_for_the_formulas_after() {
         let packages = crate::options! { "packages" => OptValue::List(

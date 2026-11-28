@@ -285,7 +285,7 @@ pub(crate) fn notations(names: &str) -> Vec<Notation> {
 /// MathJax's `\bbox[options]{math}` of `body`, its options given at `at`.
 #[inline(never)]
 pub(crate) fn bbox(options: &str, at: usize, body: Node) -> Result<Node, TexError> {
-    let twice = |what: &str| TexError::new("BBox", &format!(r"{what} specified twice in \bbox"), &[]);
+    let twice = |what: &str| TexError::new("MultipleBBoxProperty", "%1 specified twice in %2", &[what, "\\bbox"]);
     let (mut padding, mut background, mut border) = (None, None, None);
     for part in options.split(',').map(str::trim) {
         if part.is_empty() {
@@ -293,7 +293,7 @@ pub(crate) fn bbox(options: &str, at: usize, body: Node) -> Result<Node, TexErro
         }
         if bbox_padding(part) {
             if padding.is_some() {
-                return Err(twice("padding"));
+                return Err(twice("Padding"));
             }
             padding = Some(Length {
                 em: dimen(part, at)?,
@@ -306,7 +306,7 @@ pub(crate) fn bbox(options: &str, at: usize, body: Node) -> Result<Node, TexErro
             })
         {
             if background.is_some() {
-                return Err(twice("background"));
+                return Err(twice("Background"));
             }
             background = Some(
                 crate::color::css(part)
@@ -316,7 +316,7 @@ pub(crate) fn bbox(options: &str, at: usize, body: Node) -> Result<Node, TexErro
             !k.is_empty() && k.chars().all(|c| c.is_ascii_alphabetic() || c == '-')
         }) {
             if border.is_some() {
-                return Err(twice("style"));
+                return Err(twice("Style"));
             }
             border = Some(css_border(part, at)?);
         } else {

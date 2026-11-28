@@ -288,13 +288,28 @@ pub fn under_over_bracket(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
 
 /// `NArrow`: `\nuparrow`, `\ndownarrow`: the arrow with a slash.
 pub fn n_arrow(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
-    let (arrow, dy) = if name == "\\nuparrow" { ("\\uparrow", ".06em") } else { ("\\downarrow", ".25em") };
-    expand(
-        parser,
-        &format!(
-            "\\mathrel{{\\centerOver{{{arrow}}}{{\\raise{dy}{{\\enclose{{updiagonalstrike}}[data-thickness=.05em,data-padding=0]{{\\Space{{.4em}}{{.2em}}{{0em}}}}}}}}}}"
-        ),
-    )
+    use crate::ast::{AtomClass, Enclose, LengthUnit, Notation};
+    // As MathJax builds it: the arrow, with a struck-out space centered on
+    // it, raised (without the centernot and enclose packages it uses).
+    let (arrow, dy) = if name == "\\nuparrow" { ('↑', 0.06) } else { ('↓', 0.25) };
+    let font = |em: f32| Length { em, unit: LengthUnit::Font };
+    let strike = Node::Enclose(Box::new(Enclose {
+        notations: vec![Notation::UpDiagonalStrike],
+        body: Node::Row(vec![Node::Rule { width: font(0.4), height: font(0.2), depth: font(0.0), raise: font(0.0), visible: false }]),
+        padding: Some(Length { em: 0.0, unit: LengthUnit::Math }),
+        thickness: Some(Length { em: 0.05, unit: LengthUnit::Math }),
+        arrowhead: [4.0, 2.0, 1.0],
+    }));
+    let over = Node::Row(vec![Node::Shift { dx: font(0.0), dy: font(dy), body: Box::new(Node::Row(vec![strike])) }]);
+    parser.push_node(Node::Atom {
+        class: AtomClass::Rel,
+        body: Box::new(Node::Row(vec![Node::CenterOver {
+            base: Box::new(Node::Row(vec![Node::Symbol { ch: arrow, class: AtomClass::Rel }])),
+            over: Box::new(over),
+            class: AtomClass::Rel,
+        }])),
+    })?;
+    DONE
 }
 
 /// `VDotsWithin`: `\vdotswithin{symbol}`: `\vdots` centered in a box as
@@ -1190,7 +1205,9 @@ fn mt_option_check(key: &str, value: &str) -> Result<(), String> {
     };
     let valid = match kind {
         MtValue::Dimen => value.trim().is_empty() || unit_util::length(value.trim()).is_some(),
-        MtValue::OneOf(letters) => value.trim().len() == 1 && letters.contains(value.trim()),
+        // Empty (`{}`) too, which MathJax's string option takes; it is
+        // the default then.
+        MtValue::OneOf(letters) => value.trim().is_empty() || (value.trim().len() == 1 && letters.contains(value.trim())),
         MtValue::Boolean => value == "true" || value == "false",
         MtValue::Text => true,
     };

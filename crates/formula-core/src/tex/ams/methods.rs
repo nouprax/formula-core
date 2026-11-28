@@ -185,7 +185,9 @@ pub fn xalign_at(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, args: &[
             pairs: Some(pairs),
         },
     };
-    let item = eqn_item(parser, begin, "flalign", numbered, true, layout)?;
+    let mut item = eqn_item(parser, begin, "flalign", numbered, true, layout)?;
+    // `FlalignItem`'s `xalignat`: its error for a cell too many.
+    item.0.base_mut().set_property("xalignat", name);
     Ok(ParseResult::Item(item))
 }
 

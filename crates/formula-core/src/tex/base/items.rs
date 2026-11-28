@@ -916,7 +916,11 @@ impl ArrayItem {
             _ => None,
         };
         if pairs.is_some_and(|p| n > 2 * p) {
-            // amsmath's error for `&`s beyond alignat's pairs.
+            // `FlalignItem.EndEntry`'s for xalignat and xxalignat; amsmath's
+            // for `&`s beyond alignat's pairs.
+            if let Some(name) = self.base.get_property("xalignat").and_then(Prop::as_str) {
+                return Err(TexError::new("XalignOverflow", "Extra %1 in row of %2", &["&", name]));
+            }
             return Err(TexError::new("ExtraAmp", "Extra & on this line", &[]));
         }
         if matches!(self.layout, Layout::Equations { array: EqnLayout::Multline, .. }) && n != 1 {

@@ -20,7 +20,12 @@ pub fn get_color(parser: &TexParser<'_>, model: &str, def: &str) -> Result<Color
     parser
         .configuration
         .package_data("color", Defined::new, |defined| crate::color::color(model, def, defined))
-        .map_err(|e| TexError::new("BadColor", &e, &[]))
+        // MathJax's messages start with a capital.
+        .map_err(|e| {
+            let mut chars = e.chars();
+            let message: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
+            TexError::new("BadColor", &message, &[])
+        })
 }
 
 /// `Color`: `\color[model]{spec}`, for the rest of the group.
