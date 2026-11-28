@@ -8,6 +8,10 @@ builds its own AST (`ast::Node`), with source spans for editors and
 language servers. Nothing of MathML is carried over: no `MmlNode`, no
 MathML serialization, no MathML filters.
 
+Features follow MathJax and amsmath: formula-core has MathJax's packages,
+and amsmath's commands and environments that MathJax lacks (see
+[Features from amsmath](#features-from-amsmath)). Nothing else is added.
+
 Behavior follows TeX and LaTeX's sources. Where MathJax departs from them,
 each case is decided on its own: either MathJax's choice is a reasonable
 adaptation and is kept, or TeX's behavior is followed. Every departure
@@ -111,6 +115,30 @@ the source that decides it.
 | The number of macro expansions | Counted per parser (`maxMacros` for each argument's parser) | Counted for the whole formula | A bound on the work a formula can make: per parser, nested arguments multiply it. |
 | `\hskip 1em plus 1fil minus 2pt` (glue with stretch and shrink) | Reads `1em`, and sets `plus 1fil minus 2pt` as letters | Reads the whole glue; outside an alignment it is its natural width | The TeXbook, chapter 12: `plus` and `minus` are part of the glue specification. |
 | `\mathrel=` and `\mathrel{=}` (a math field, one token or a group) | Parsed alike | The token itself, or an Ord atom of the group's list | The TeXbook, chapter 17: a math field is a symbol or a math list in braces, and a braced list is an Ord atom (`{=}` is not a relation). |
+
+## Features from amsmath
+
+amsmath's user commands that MathJax 4.1.3 does not have, found by
+comparing amsmath.dtx's definitions with MathJax's token maps. They go in a
+map of the `ams` package's own (`AMSmath-amsmath`), after MathJax's, each
+with amsmath's definition.
+
+| Command | amsmath's definition |
+| --- | --- |
+| `\medspace`, `\thickspace` | `\let\medspace\:`, `\let\thickspace\;` |
+| `\Hat`, `\Check`, `\Tilde`, `\Acute`, `\Grave`, `\Dot`, `\Ddot`, `\Breve`, `\Bar`, `\Vec` | `\def\Hat{\hat}` and so on |
+| `\DOTSB`, `\DOTSI`, `\DOTSX` | `\relax`: marks for `\dots`, which picks `\dotsb`, `\dotsi` or `\dotsx` from the one after it |
+| `\hdotsfor[spread]{n}` | Dots across `n` columns of a matrix |
+| `\intertext{text}` | A line of text between the rows of an alignment, which keeps its alignment |
+| `\displaybreak[n]`, `\allowdisplaybreaks[n]` | Page breaks in a display; a formula has no pages, so they take their arguments and do nothing |
+| `\raisetag{dimen}` | Moves the tag of the row up, where amsmath would have to place it on its own line |
+
+Not included: `\numberwithin` and the `subequations` environment, which
+number a document's equations rather than lay out a formula (a host can
+number formulas as it wishes); `\nobreakdash`, which is for text; and
+amsmath's internal lengths (`\minalignsep`, `\mintagsep`), which are
+used as amsmath uses them. Commands that are in neither MathJax nor
+amsmath, such as TeX's `\penalty`, are not in formula-core.
 
 ## Fixes to the parser this replaces
 
