@@ -188,6 +188,46 @@ the source that decides it.
 | `\Aboxed`, `\ArrowBetweenLines`, `\MTFlushSpaceAbove` after a style switch in the cell (`\scriptstyle\Aboxed`) | Error: `can only be used in aligment environments` (the style item is on the stack) | Allowed | In TeX a style switch is not a group: the command is still in the alignment's cell. |
 | `\ArrowBetweenLines` | The row keeps its number and the space around it | The row is not numbered (`\notag`) and `\lineskip` closer to the rows around | mathtools.dtx: `\ArrowBetweenLines` ends an empty row and takes back its `\baselineskip` and `\lineskip`, sets its row with `\notag` (outside `aligned`, `alignedat`, `gathered`), and ends it with `\noalign{\vskip-\lineskip}`. |
 | `\MTFlushSpaceAbove` (and `\shortvdotswithin`) | The row keeps its number; the space is set, replacing a `\\[dimen]` | The row is not numbered, and the space is taken off what is there | mathtools.dtx: `\MTFlushSpaceAbove` is `\notag` (outside the inner environments), `\\` and `\noalign{\vskip-...}`, skips added to the others; `\MTFlushSpaceBelow` is `\\` and `\noalign{\vskip-...}`. |
+| physics without ams (`packages: base, physics`): `\vb*{a}`, `\Re` | Its own nodes, needing no other package | physics.sty's definitions, which use `\operatorname` and `\boldsymbol`: loading physics loads `ams` and `boldsymbol` first (`Configuration::requires`) | physics.sty: `\RequirePackage{amsmath}` (which loads amsopn and amsbsy). |
+| `\quantity\bigg a`, `\qty\Bigg ab`, `\quantity\bigg\sin` (a size and no bracket) | Error: "Missing or unrecognized delimiter for \bigg" | `()`, unsized, then what follows | physics.sty's `\@quantity`: with no `g o d() d||` argument it gives `()`; the size only sets `\ltag` and `\rtag`. |
+| `\braket \frac{a}{c}|b` (no braces) | The braket item takes what follows up to the end | `\frac` is the argument (`\mathinner{\langle{\frac}\rangle}`): an error | braket.sty: `\braket#1` takes one token without braces. |
+| `\begin{alignat*}{2}&& a &= b &&\\...` (five cells in `alignat{2}`) | Accepted | Error: "Extra & on this line" | amsmath.dtx: `alignat{n}` has `2n` columns, and `\maxfields@` reports `\extra@` for more. |
+| `\begin{array}{cW{c}{1cm}c}a&b}&c...` (an unmatched `}` in a table with a `W` column) | Error: "MathJax internal buffer size exceeded; is there a recursive macro call?" | Error: "Extra close brace or missing open brace" | The `}` closes nothing: the error TeX and MathJax give for it elsewhere. |
+| `\newenvironment{error}{\begin{error}}{\end{error}}\begin{error}...` | Error: "MathJax maximum substitution count exceeded; is there a recursive macro call?" | Error: "formula nested too deeply (more than 800 levels)" | Each `\begin{error}` nests an environment: the nesting bound above is reached before the bound on substitutions. |
+| `\begin{align}a\label{A}\\ c\label{B}\end{align}` with `tags: none` | Error: "Multiple \label" | Accepted: each row has its label | amsmath.dtx: a `\label` per line of `align`; numbering (`tags`) does not change that. |
+| `\begin{align}a\label{A}\\ b\label{A}\end{align}` | Error: "Multiple \label" | Error: "Label 'A' multiply defined" | LaTeX's `\@newl@bel`: "Label `A' multiply defined". |
+
+## Not translated yet
+
+MathJax's testsuite gives these errors only because the code is not
+there yet; they are to come in pull requests of their own.
+
+- physics's derivatives, bra-ket and matrices (`\dv`, `\pdv`, `\dd`,
+  `\var`, `\fdv`, `\bra`, `\ket`, `\braket`, `\ketbra`, `\ev`, `\mel`,
+  `\op`, `\mqty`, `\smqty` and their long names): "%1 is not yet
+  translated" (314 testsuite inputs).
+- The packages action, amscd, bbm, bboldx, begingroup, bussproofs,
+  cases, dsfont, empheq, fontsizev3, html, mhchem, noerrors, setoptions,
+  tagformat, texhtml and units: `\require` and autoload give "Extension
+  "%1" failed to load" (3 testsuite inputs: amscd, bbm, html).
+
+## Testsuite records that do not apply
+
+- `\require{upgreek}` in "Require > Dependency error": the test makes the
+  loader fail to load a dependency ("Error in Dependency"). Packages are
+  built in here, so nothing can fail to load.
+
+## Checking it
+
+The testsuite's inputs are in a file of records (packages, display, TeX,
+`OK` or `ERR:message`, test name, options). The expected results are
+MathJax 4.1.3's own, run in Node on each record with its packages and
+options (the testsuite's tests check some errors as a rendered `merror`,
+not as a thrown error). `cargo test --lib tex::tests::suite -- --ignored`
+with `SUITE` naming the file lists the records formula-core differs on;
+each is a departure above, a feature not translated yet, or a record
+that does not apply. `tex::span_checks::suite_spans` checks every node's
+span on the same records.
 
 ## Features from amsmath
 

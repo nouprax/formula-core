@@ -45,6 +45,10 @@ pub(crate) struct Configuration {
     /// `parser`: the parser the package is for (`'tex'`, or textmacros's
     /// `'text'`).
     pub parser: &'static str,
+    /// The packages this one's definitions use, configured before it
+    /// wherever it is (not MathJax's: physics, which physics.sty's
+    /// `\RequirePackage{amsmath}` gives `\operatorname` and `\boldsymbol`).
+    pub requires: &'static [&'static str],
 }
 
 impl Configuration {
@@ -63,6 +67,7 @@ impl Configuration {
         config: None,
         priority: None,
         parser: "tex",
+        requires: &[],
     };
 
     /// `priority`: the package's, or the default.

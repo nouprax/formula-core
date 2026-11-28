@@ -92,8 +92,21 @@ impl TeX {
                 .collect(),
             _ => vec!["base".to_string()],
         };
+        // A package's `requires` before it (not MathJax's: see
+        // `Configuration::requires`).
+        let mut listed: Vec<String> = Vec::new();
+        for p in &packages {
+            if let Some(conf) = configuration::configuration_handler::get(p) {
+                for r in conf.requires {
+                    if !packages.iter().chain(&listed).any(|q| q == r) {
+                        listed.push(r.to_string());
+                    }
+                }
+            }
+            listed.push(p.clone());
+        }
         let packages: Vec<(&str, Option<i32>)> =
-            packages.iter().map(|p| (p.as_str(), None)).collect();
+            listed.iter().map(|p| (p.as_str(), None)).collect();
         let configuration = ParserConfiguration::new(&packages, &["tex"])?;
         let mut configuration = configuration;
         configuration.init();

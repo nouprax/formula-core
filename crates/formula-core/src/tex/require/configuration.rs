@@ -51,22 +51,69 @@ pub(crate) fn require_load(parser: &mut TexParser<'_>, name: &str) -> Result<(),
             &[name],
         ));
     }
+    register_extension(parser, name)
+}
+
+/// The `[tex]` dependencies of each package (MathJax's loader's
+/// `dependencies`, of `components/src/dependencies.js`; `input/tex-base`
+/// is always there).
+const DEPENDENCIES: &[(&str, &[&str])] = &[
+    ("ams", &["newcommand"]),
+    ("autoload", &["require"]),
+    ("bboldx", &["textmacros"]),
+    ("begingroup", &["newcommand"]),
+    ("cancel", &["enclose"]),
+    ("cases", &["empheq"]),
+    ("colortbl", &["color"]),
+    ("configmacros", &["newcommand"]),
+    ("empheq", &["ams"]),
+    ("extpfeil", &["newcommand", "ams"]),
+    ("mathtools", &["newcommand", "ams", "boldsymbol"]),
+    ("mhchem", &["ams"]),
+    ("textcomp", &["textmacros"]),
+];
+
+/// The packages `name` needs loaded first: its dependencies, and those its
+/// definitions use ([`Configuration::requires`]).
+pub(crate) fn dependencies(name: &str) -> Vec<&'static str> {
+    let mut deps: Vec<&'static str> = DEPENDENCIES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map_or(&[][..], |(_, d)| d)
+        .to_vec();
+    if let Some(conf) = crate::tex::configuration::configuration_handler::get(name) {
+        for r in conf.requires {
+            if !deps.contains(r) {
+                deps.push(r);
+            }
+        }
+    }
+    deps
+}
+
+/// `RegisterExtension`: loads `name`, its dependencies first
+/// (`RegisterDependencies`), if it is not loaded yet.
+fn register_extension(parser: &mut TexParser<'_>, name: &str) -> Result<(), TexError> {
     let required = parser
         .configuration
         .package_data("require", Required::default, |r| {
             r.0.iter().any(|p| p == name)
         });
-    if !required {
-        parser
-            .configuration
-            .package_data("require", Required::default, |r| r.0.push(name.to_string()));
-        let user = OptionList::new();
-        parser
-            .configuration
-            .add_package(name, &user)
-            .map_err(|e| TexError::new("RequireFail", &e, &[]))?;
+    if required {
+        return Ok(());
     }
-    Ok(())
+    parser
+        .configuration
+        .package_data("require", Required::default, |r| r.0.push(name.to_string()));
+    for dependency in dependencies(name) {
+        register_extension(parser, dependency)?;
+    }
+    // `ProcessExtension`.
+    let user = OptionList::new();
+    parser
+        .configuration
+        .add_package(name, &user)
+        .map_err(|e| TexError::new("RequireFail", &e, &[]))
 }
 
 /// `Require`: `\require{package}`.

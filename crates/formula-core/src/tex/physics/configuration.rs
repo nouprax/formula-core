@@ -47,5 +47,6 @@ pub(crate) static CONFIGURATION: Configuration = Configuration {
     ],
     options,
     maps,
+    requires: &["ams", "boldsymbol"],
     ..Configuration::EMPTY
 };
