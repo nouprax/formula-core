@@ -3862,3 +3862,27 @@ fn a_decorated_cell_may_end_in_a_comment() {
         .is_ok()
     );
 }
+
+#[test]
+fn a_decorated_cell_reads_control_words_and_verbatim_text_whole() {
+    // `\hlinefoo` is one control word, not `\hline` then `foo`; the `&` in
+    // `\verb|&|` is text, not the cell's end.
+    let font = bundled_font();
+    let verb = RenderOptions {
+        packages: vec!["verb".to_string()],
+        ..RenderOptions::default()
+    };
+    let render = |latex: &str, options: &RenderOptions| render_latex(latex, font, options).unwrap();
+    let plain = RenderOptions::default();
+    assert_eq!(
+        render(
+            r"\newcommand{\hlinefoo}{x}\begin{array}{c<{+1}}\hlinefoo\end{array}",
+            &plain
+        ),
+        render(r"\begin{array}{c}x+1\end{array}", &plain)
+    );
+    assert_eq!(
+        render(r"\begin{array}{c<{+1}}\verb|&|\end{array}", &verb),
+        render(r"\begin{array}{c}\verb|&|+1\end{array}", &verb)
+    );
+}

@@ -1826,6 +1826,21 @@ fn get_entry(
         {
             // `\cr`, not a longer control word (`\cramped`).
             (3, Some("\\cr"))
+        } else if let Some(verbatim) = rest
+            .strip_prefix("\\verb")
+            .filter(|r| !r.starts_with(|c: char| c.is_ascii_alphabetic()))
+        {
+            // `\verb` and its delimited text, which is not looked into.
+            let body = verbatim.strip_prefix('*').unwrap_or(verbatim);
+            let skip = rest.len() - body.len();
+            i += match body.chars().next() {
+                Some(d) => {
+                    let after = &body[d.len_utf8()..];
+                    skip + d.len_utf8() + after.find(d).map_or(after.len(), |k| k + d.len_utf8())
+                }
+                None => skip,
+            };
+            continue;
         } else if let Some(after) = rest.strip_prefix('\\') {
             let c = after.chars().next().map_or(0, char::len_utf8);
             i += 1 + c;
@@ -1921,11 +1936,19 @@ fn prefix_len(entry: &str) -> usize {
         let rest = &entry[i..];
         let t = rest.trim_start();
         let ws = rest.len() - t.len();
+        // Each a whole control word (not the start of `\hlinefoo`).
+        let word = |p: &str| {
+            t.strip_prefix(p)
+                .is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphabetic()))
+        };
         let n = ["\\hdashline", "\\hline", "\\hfilll", "\\hfill", "\\hfil"]
             .iter()
-            .find(|p| t.starts_with(*p))
+            .find(|p| word(p))
             .map(|p| p.len())
             .or_else(|| {
+                if !word("\\rowcolor") {
+                    return None;
+                }
                 let r = t.strip_prefix("\\rowcolor")?;
                 let r2 = r.trim_start();
                 let close = r2.strip_prefix('{')?.find('}')?;
