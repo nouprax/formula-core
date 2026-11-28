@@ -117,12 +117,12 @@ pub(crate) fn typed_char(c: char, env: &EnvList) -> Node {
 /// character, so `\hat{f}` and `{x}^2` behave like `\hat f` and `x^2`.
 /// Other single atoms stay grouped, which is how `{=}` acts as an Ord.
 pub(crate) fn ord_atom(mut items: Vec<Node>) -> Node {
-    if let [
-        Node::Symbol {
+    // (A character html's `\style` is on is that character.)
+    if let [node] = items.as_slice()
+        && let Node::Symbol {
             class: AtomClass::Ord,
             ..
-        },
-    ] = items.as_slice()
+        } = node.unstyled()
     {
         return items.remove(0);
     }

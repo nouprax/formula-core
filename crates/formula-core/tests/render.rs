@@ -4660,6 +4660,8 @@ fn style_keeps_an_operator_an_operator() {
         (r"\style{color:red}{f}^2_i", r"f^2_i"),
         (r"\style{color:red}{\hat{f}}_2", r"\hat{f}_2"),
         (r"\style{color:red}{\hat{f}}^2", r"\hat{f}^2"),
+        (r"\hat{\style{color:red}{f}}_2", r"\hat{f}_2"),
+        (r"\hat{\style{color:red}{f}}", r"\hat{f}"),
     ] {
         assert_eq!(glyphs(styled), glyphs(plain), "{styled}");
     }
@@ -4870,5 +4872,45 @@ fn bussproofs() {
     assert_eq!(
         render_latex(src, font, &Default::default()).unwrap().items,
         render(src).items
+    );
+}
+
+#[test]
+fn style_colors_its_node_inside_another_color() {
+    // `\style`'s color is on the node itself: inside `\textcolor` it is
+    // the node's, and what the node holds keeps its own colors.
+    let font = bundled_font();
+    let options = RenderOptions {
+        packages: vec!["html".into()],
+        ..Default::default()
+    };
+    let colors = |src: &str| -> Vec<(char, Option<String>)> {
+        render_latex(src, font, &options)
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some((g.codepoint, g.color.map(|c| format!("{c:?}")))),
+                _ => None,
+            })
+            .collect()
+    };
+    let red = colors(r"\style{color:red}{x}")[0].1.clone();
+    let blue = colors(r"\textcolor{blue}{x}")[0].1.clone();
+    for (c, color) in colors(r"\textcolor{blue}{\style{color:red}{x+y}}") {
+        assert_eq!(color, red, "{c}");
+    }
+    let inner = colors(r"\style{color:red}{x\textcolor{blue}{y}}");
+    assert_eq!(
+        (inner[0].1.clone(), inner[1].1.clone()),
+        (red.clone(), blue)
+    );
+    // In an accent: the character in its color, the accent in the text's.
+    let accented = colors(r"\hat{\style{color:red}{f}}_2");
+    assert!(
+        accented
+            .iter()
+            .all(|(c, color)| (*c == '𝑓') == (*color == red)),
+        "{accented:?}"
     );
 }

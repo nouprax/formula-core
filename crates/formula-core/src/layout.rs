@@ -821,7 +821,7 @@ impl<'a> Ctx<'a> {
         let Node::Styled { body, .. } = node else {
             unreachable!("a styled node")
         };
-        let b = self.node(body, style);
+        let b = self.node(body, styled_style(node, style));
         self.decorated(b, node, style)
     }
 
@@ -1194,7 +1194,7 @@ impl<'a> Ctx<'a> {
             Node::Symbol { ch, .. } => self.glyph(*ch, style),
             // The box of the node the style is on, decorated.
             Node::Styled { body, .. } => {
-                let b = self.script_base(body, style);
+                let b = self.script_base(body, styled_style(base, style));
                 self.decorated(b, base, style)
             }
             other => self.node(other, style),
@@ -1241,14 +1241,18 @@ impl<'a> Ctx<'a> {
             ..
         } = core
         {
-            // A styled one keeps its color; a border or background makes
-            // it a box, below.
-            if let (Node::Symbol { ch, .. }, Some(color)) = (body.as_ref(), style_color(base)) {
+            // A styled one keeps its colors (the character its own style's,
+            // else the accent's; the accent that of the style it is in); a
+            // border or background makes it a box, below.
+            if let (Node::Symbol { ch, .. }, Some(outer), Some(inner)) =
+                (body.unstyled(), style_color(base), style_color(body))
+            {
+                let colors = (inner.or(outer), outer);
                 return self.accented_char_scripts(
                     (*accent, *ch, *stretchy),
                     sup,
                     sub,
-                    color,
+                    colors,
                     style,
                 );
             }
@@ -1683,18 +1687,23 @@ impl<'a> Ctx<'a> {
     /// taller than AccentBaseHeight.
     fn accent(&self, accent: char, body: &Node, stretchy: bool, style: Ms) -> LBox {
         let s = self.scale(style);
-        let (base, base_attach) = match body {
-            Node::Symbol { ch, .. } => {
+        // A styled character (html's `\style` of color) is a character.
+        let character = match body.unstyled() {
+            Node::Symbol { ch, .. } if style_color(body).is_some() => Some(*ch),
+            _ => None,
+        };
+        let (base, base_attach) = match character {
+            Some(ch) => {
                 // TeX's clean_box keeps the character's italic correction in
                 // its width (rule 17); the attachment comes from the glyph.
                 let b = self.node(body, style.cramp());
                 let attach = self
-                    .metrics(*ch, style)
+                    .metrics(ch, style)
                     .map_or(b.width / 2.0, |m| m.accent_attachment() * s);
                 (b, attach)
             }
-            other => {
-                let b = self.node(other, style.cramp());
+            None => {
+                let b = self.node(body, style.cramp());
                 let attach = b.width / 2.0;
                 (b, attach)
             }
@@ -1772,7 +1781,7 @@ impl<'a> Ctx<'a> {
         (accent, ch, stretchy): (char, char, bool),
         sup: Option<&Node>,
         sub: Option<&Node>,
-        color: Option<Color>,
+        (color, accent_color): (Option<Color>, Option<Color>),
         style: Ms,
     ) -> LBox {
         let s = self.scale(style);
@@ -1787,7 +1796,7 @@ impl<'a> Ctx<'a> {
         let mut out = self.attach_scripts(glyph, true, false, sup, sub, style);
         let accent_from = out.items.len();
         self.put_accent(&mut out, accent, stretchy, width, ascent, attach, style);
-        if let Some(color) = color {
+        if let Some(color) = accent_color {
             out.items[accent_from..]
                 .iter_mut()
                 .for_each(|i| i.paint(color));
@@ -3938,6 +3947,20 @@ fn chosen(choices: &[Node; 4], style: Ms) -> &Node {
         Style::Script => 2,
         Style::ScriptScript => 3,
     }]
+}
+
+/// The style a [`Node::Styled`]'s body is laid out in: its color, which is
+/// the node's own (MathJax's `mathcolor` on it), over the one around it.
+fn styled_style(node: &Node, style: Ms) -> Ms {
+    match node {
+        Node::Styled {
+            color: Some(color), ..
+        } => Ms {
+            color: Some(*color),
+            ..style
+        },
+        _ => style,
+    }
 }
 
 /// The color html's `\style` puts on `node`: `Some(None)` for a node with
