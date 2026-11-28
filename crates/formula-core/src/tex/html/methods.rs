@@ -150,6 +150,7 @@ pub(crate) fn style(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResul
     }
     if let Some(color) = color {
         node = Node::Colored {
+            on_node: true,
             color,
             body: Box::new(node),
             span,

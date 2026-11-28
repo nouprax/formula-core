@@ -1127,6 +1127,11 @@ impl<'a> Ctx<'a> {
     /// Whether scripts on `base` are limits, above and below it.
     fn takes_limits(base: &Node, style: Ms) -> bool {
         match base {
+            Node::Colored {
+                body,
+                on_node: true,
+                ..
+            } => Self::takes_limits(body, style),
             // Labels on \overbrace / \underbrace go above / below.
             Node::Brace { limits, .. } => *limits,
             // As TeX's \displaylimits.
@@ -1144,6 +1149,20 @@ impl<'a> Ctx<'a> {
     fn script_base(&self, base: &Node, style: Ms) -> LBox {
         match base {
             Node::Symbol { ch, .. } => self.glyph(*ch, style),
+            // html's `\style` color, on the node itself: the node's box,
+            // in the color.
+            Node::Colored {
+                color,
+                body,
+                on_node: true,
+                ..
+            } => {
+                let inner = Ms {
+                    color: Some(*color),
+                    ..style
+                };
+                self.script_base(body, inner).painted(inner)
+            }
             other => self.node(other, style),
         }
     }
@@ -3866,6 +3885,12 @@ fn op_core(node: &Node) -> &Node {
             op: Operator::Body(body),
             ..
         } => inner(body).unwrap_or(node),
+        // html's `\style` color, on the node itself.
+        Node::Colored {
+            body,
+            on_node: true,
+            ..
+        } => op_core(body),
         _ => node,
     }
 }

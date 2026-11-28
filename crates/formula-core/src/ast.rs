@@ -807,10 +807,13 @@ pub enum Node {
     /// atom: like TeX's color specials, it takes no part in spacing.
     ColorSwitch(Option<Color>, Span),
     /// `\textcolor`: `body` in `color`, an Ord atom as LaTeX's
-    /// `{\color{..}..}` group is.
+    /// `{\color{..}..}` group is; or, `on_node`, html's `\style` color,
+    /// which MathJax puts on the node itself: the body in `color`, of its
+    /// own class, its scripts placed as on it.
     Colored {
         color: Color,
         body: Box<Node>,
+        on_node: bool,
         /// The source span the node comes from.
         span: Span,
     },
@@ -1226,7 +1229,8 @@ impl Node {
             | Node::Frame { .. }
             | Node::Cancel { .. }
             | Node::Rule { .. }
-            | Node::Colored { .. } => Some(AtomClass::Ord),
+            | Node::Colored { on_node: false, .. } => Some(AtomClass::Ord),
+            Node::Colored { body, .. } => body.class(),
             Node::Stack { class, .. }
             | Node::Atom { class, .. }
             | Node::CenterOver { class, .. } => Some(*class),

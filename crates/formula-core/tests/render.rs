@@ -4656,6 +4656,8 @@ fn style_keeps_an_operator_an_operator() {
             r"\style{color:red}{\underbrace{x+y}}_n",
             r"\underbrace{x+y}_n",
         ),
+        (r"\style{color:red}{f}_2", r"f_2"),
+        (r"\style{color:red}{f}^2_i", r"f^2_i"),
     ] {
         assert_eq!(glyphs(styled), glyphs(plain), "{styled}");
     }

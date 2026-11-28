@@ -73,6 +73,7 @@ pub(crate) fn text_color(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> P
         };
     }
     parser.push_node(Node::Colored {
+        on_node: false,
         color,
         body: Box::new(body?),
         span: Span::NONE,
