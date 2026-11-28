@@ -1802,10 +1802,10 @@ pub(crate) fn start_entry(
     // A cell that starts with `\hdotsfor` is amsmath's `\multispan`, which
     // leaves out the column's template: no `>{...}`, `<{...}` or paragraph.
     let rest = entry.trim_start();
-    if rest
+    let dots = rest
         .strip_prefix("\\hdotsfor")
-        .is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphabetic()))
-    {
+        .is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphabetic()));
+    if dots {
         start.clear();
         end.clear();
         ralign = None;
@@ -1820,7 +1820,8 @@ pub(crate) fn start_entry(
             || n > 0
             || (!term.is_empty() && !term.starts_with("\\end"))
             || state.rows == 0;
-        if cextra(n + 1) && !cextra(n) {
+        // (The material after an `\hdotsfor`'s columns is in its span.)
+        if cextra(n + 1) && !cextra(n) && !dots {
             end.push('&');
             state.at_end = true;
         }

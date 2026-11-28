@@ -4393,3 +4393,31 @@ fn intertext_leaves_the_rows_where_they_are() {
     assert_eq!(at(short, '𝑎'), at(long, '𝑎'));
     assert_eq!(at(short, '𝑐'), at(long, '𝑐'));
 }
+
+#[test]
+fn hdotsfor_counts_the_columns_of_the_preamble() {
+    // `@{...}` and `!{...}` material is part of the template of the column
+    // before it (array.sty): `\hdotsfor{n}` spans `n` of the preamble's
+    // columns and the material after each, which `\multispan` leaves out.
+    let font = bundled_font();
+    let glyphs = |src: &str| -> Vec<(char, f32)> {
+        render_latex(src, font, &RenderOptions::default())
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some((g.codepoint, g.x)),
+                _ => None,
+            })
+            .collect()
+    };
+    let x_of = |gs: &[(char, f32)], c: char| gs.iter().find(|g| g.0 == c).unwrap().1;
+    let gs = glyphs(r"\begin{array}{c@{+}cc}a&b&c\\\hdotsfor{2}&x\end{array}");
+    // x under c, the dots before it, and no `+` in the dots' row.
+    assert!((x_of(&gs, '𝑥') - x_of(&gs, '𝑐')).abs() < 0.2, "{gs:?}");
+    assert_eq!(gs.iter().filter(|g| g.0 == '+').count(), 1, "{gs:?}");
+    // At the end of a row, the material after the last column too.
+    let gs = glyphs(r"\begin{array}{cc!{+}}a&b\\x&\hdotsfor{1}\end{array}");
+    assert_eq!(gs.iter().filter(|g| g.0 == '+').count(), 1, "{gs:?}");
+    assert!(gs.iter().any(|g| g.0 == '.'), "{gs:?}");
+}

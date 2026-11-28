@@ -907,6 +907,24 @@ pub(crate) fn hdots_for(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PR
         .and_then(|t| crate::tex::base::items::as_array_mut(t.as_mut()))
     {
         Some(array) if array.base().size() == 0 && array.spanned.is_none() => {
+            // `n` of the preamble's columns: with the `@{...}` and `!{...}`
+            // material between and after them, a column of its own here
+            // but part of the template of the column before it in
+            // array.sty, which `\multispan` leaves out with it.
+            let columns = &array.entry.columns;
+            let extra = |j: usize| columns.cextra.get(j).copied().unwrap_or(false);
+            let start = array.entry.n;
+            let (mut j, mut counted) = (start, 0);
+            while counted < n {
+                if !extra(j) {
+                    counted += 1;
+                }
+                j += 1;
+            }
+            while j < columns.cextra.len() && extra(j) {
+                j += 1;
+            }
+            let n = j - start;
             if array.column_limit().is_some_and(|c| array.entry.n + n > c) {
                 return Err(TexError::new(
                     "ExtraAlignTab",
