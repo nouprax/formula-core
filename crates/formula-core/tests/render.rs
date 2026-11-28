@@ -4596,6 +4596,25 @@ fn begingroup_groups_definitions() {
 }
 
 #[test]
+fn begingroup_definitions_hold_for_references_in_the_group() {
+    // A reference's text is parsed with the definitions in force where the
+    // `\ref` is, a group's included (MathJax: `B` then `A`).
+    let options = RenderOptions {
+        style: Style::Display,
+        packages: vec!["begingroup".to_string()],
+        labels: [("e".to_string(), r"$\x$".to_string())].into(),
+        ..Default::default()
+    };
+    let list = render_latex(
+        r"\def\x{A}\begingroup\def\x{B}\ref{e}\endgroup\ref{e}",
+        bundled_font(),
+        &options,
+    )
+    .unwrap();
+    assert_eq!(glyph_text(&list), "𝐵𝐴");
+}
+
+#[test]
 fn subnumcases_take_one_number_in_a_document() {
     // A subnumcases block is one equation, its rows lettered: the next
     // equation of the document takes the next number.
