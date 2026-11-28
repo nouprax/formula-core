@@ -77,6 +77,12 @@ pub trait TokenMap: Any {
     fn parse(&self, parser: &mut TexParser<'_>, token: &str)
     -> Result<Option<ParseResult>, TexError>;
     fn as_any(&self) -> &dyn Any;
+    /// The map's own additions and removals (what definitions made), which
+    /// [`TokenMap::restore`] puts back: a group's definitions undone.
+    fn save(&self) -> Option<Box<dyn Any>> {
+        None
+    }
+    fn restore(&self, _saved: Box<dyn Any>) {}
 }
 
 /// `parseResult`: a method's result, `void` being `true`.
@@ -163,6 +169,18 @@ impl<K: Clone + 'static> ParseMap<K> {
     pub fn remove(&self, token: &str) {
         self.local.borrow_mut().insert(token.to_string(), None);
     }
+
+    /// [`TokenMap::save`].
+    pub fn save(&self) -> Option<Box<dyn Any>> {
+        Some(Box::new(self.local.borrow().clone()))
+    }
+
+    /// [`TokenMap::restore`].
+    pub fn restore(&self, saved: Box<dyn Any>) {
+        if let Ok(local) = saved.downcast::<HashMap<String, Option<K>>>() {
+            *self.local.borrow_mut() = *local;
+        }
+    }
 }
 
 /// The table of a [`CharacterMap`]: name, character (`None` for a name that
@@ -233,6 +251,12 @@ impl TokenMap for CharacterMap {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn save(&self) -> Option<Box<dyn Any>> {
+        self.map.save()
+    }
+    fn restore(&self, saved: Box<dyn Any>) {
+        self.map.restore(saved)
+    }
 }
 
 /// `DelimiterMap`: a character map of delimiters, whose tokens are parsed
@@ -258,6 +282,12 @@ impl TokenMap for DelimiterMap {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+    fn save(&self) -> Option<Box<dyn Any>> {
+        self.0.map.save()
+    }
+    fn restore(&self, saved: Box<dyn Any>) {
+        self.0.map.restore(saved)
     }
 }
 
@@ -299,6 +329,12 @@ impl TokenMap for MacroMap {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn save(&self) -> Option<Box<dyn Any>> {
+        self.map.save()
+    }
+    fn restore(&self, saved: Box<dyn Any>) {
+        self.map.restore(saved)
+    }
 }
 
 /// `CommandMap`: a macro map of control sequences. Its methods get the name
@@ -337,6 +373,12 @@ impl TokenMap for CommandMap {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+    fn save(&self) -> Option<Box<dyn Any>> {
+        self.0.map.save()
+    }
+    fn restore(&self, saved: Box<dyn Any>) {
+        self.0.map.restore(saved)
     }
 }
 
@@ -384,5 +426,11 @@ impl TokenMap for EnvironmentMap {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+    fn save(&self) -> Option<Box<dyn Any>> {
+        self.map.save()
+    }
+    fn restore(&self, saved: Box<dyn Any>) {
+        self.map.restore(saved)
     }
 }

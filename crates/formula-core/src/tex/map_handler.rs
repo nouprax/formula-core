@@ -170,6 +170,34 @@ impl SubHandlers {
     pub fn retrieve(&self, name: &str) -> Option<Rc<dyn TokenMap>> {
         self.map.values().find_map(|h| h.retrieve(name))
     }
+
+    /// The definitions the maps hold, which [`SavedDefinitions::restore`]
+    /// puts back (TeX's group around material set only to be measured).
+    pub fn save(&self) -> SavedDefinitions {
+        let mut saved = Vec::new();
+        for h in self.map.values() {
+            for m in h.configuration.iter() {
+                if saved.iter().any(|(s, _): &(Rc<dyn TokenMap>, _)| Rc::ptr_eq(s, m)) {
+                    continue;
+                }
+                if let Some(state) = m.save() {
+                    saved.push((Rc::clone(m), state));
+                }
+            }
+        }
+        SavedDefinitions(saved)
+    }
+}
+
+/// [`SubHandlers::save`]'s definitions.
+pub struct SavedDefinitions(Vec<(Rc<dyn TokenMap>, Box<dyn std::any::Any>)>);
+
+impl SavedDefinitions {
+    pub fn restore(self) {
+        for (map, state) in self.0 {
+            map.restore(state);
+        }
+    }
 }
 
 /// Parses with a handler kind a configuration may not have: as MathJax,

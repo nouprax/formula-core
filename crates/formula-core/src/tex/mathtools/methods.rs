@@ -661,30 +661,297 @@ pub fn prescript(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
 /// `MacroWithTemplate`: newcommand's.
 pub use crate::tex::newcommand::methods::macro_with_template;
 
-/// A method not yet translated.
-macro_rules! pending {
-    ($($name:ident),* $(,)?) => {
-        $(
-            #[doc = concat!("`", stringify!($name), "`: not yet translated.")]
-            pub fn $name(_parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
-                Err(TexError::new("NotYet", "%1 is not yet translated", &[name]))
-            }
-        )*
-    };
+/// `MathtoolsUtil.checkAlignment`: the equation array the command is in
+/// (its cell, not a group in one). As in TeX, a style switch before it in
+/// the cell (`\scriptstyle`) is not a group (MathJax's style item is in
+/// the way).
+fn check_alignment<'p>(parser: &'p mut TexParser<'_>, name: &str) -> Result<&'p mut crate::tex::base::items::ArrayItem, TexError> {
+    let error = || TexError::new("NotInAlignment", "%1 can only be used in aligment environments", &[name]);
+    let mut n = 1;
+    while parser.stack.top(n).is_some_and(|t| t.is_kind("style")) {
+        n += 1;
+    }
+    let top = parser.stack.top_mut(n).filter(|t| t.is_kind("eqnarray")).ok_or_else(error)?;
+    crate::tex::base::items::as_array_mut(top.as_mut()).ok_or_else(error)
 }
 
-pending!(aboxed, arrow_between_lines, flush_space_above, flush_space_below, make_aboxed_command, short_v_dots_within);
+/// The font size here: the size of the innermost item that sets one (an
+/// array's cells start with an environment of their own, without the size
+/// it is set at, as in MathJax).
+fn size(parser: &TexParser<'_>) -> f32 {
+    if let Some(size) = parser.stack.env_get("size") {
+        return size.as_num().unwrap_or(1.0) as f32;
+    }
+    let mut n = 1;
+    while let Some(item) = parser.stack.top(n) {
+        if let Some(size) = item.base().env.as_ref().and_then(|e| e.borrow().get("size").cloned()) {
+            return size.as_num().unwrap_or(1.0) as f32;
+        }
+        n += 1;
+    }
+    1.0
+}
 
-/// An environment method not yet translated.
-macro_rules! pending_env {
-    ($($name:ident),* $(,)?) => {
-        $(
-            #[doc = concat!("`", stringify!($name), "`: not yet translated.")]
-            pub fn $name(_parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, _: &[Arg]) -> PResult {
-                Err(TexError::new("NotYet", "%1 is not yet translated", &[&begin.get_name()]))
+/// mathtools' length option `key` in em of the size here (an absolute one
+/// is the same at any size), `default` if unset or not a length.
+fn font_relative_option(parser: &TexParser<'_>, key: &str, default: f32) -> f32 {
+    match length_option(parser, key) {
+        Some(l) if l.unit == crate::ast::LengthUnit::Absolute => l.em / size(parser),
+        Some(l) => l.em,
+        None => default,
+    }
+}
+
+/// Splits `arg` at its first two `&`s outside braces: what is before the
+/// first and between it and the second (`GetUpTo(name, '&')` twice).
+fn split_at_tabs(arg: &Source) -> (Source, Source) {
+    let text = arg.as_str();
+    let mut tabs = Vec::new();
+    let mut depth = 0usize;
+    let mut chars = text.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
             }
-        )*
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            '&' if depth == 0 => tabs.push(i),
+            _ => {}
+        }
+    }
+    match tabs[..] {
+        [] => (arg.clone(), Source::synthetic("", arg.origin(text.len()))),
+        [a] => (arg.slice(0..a), arg.slice_from(a + 1)),
+        [a, b, ..] => (arg.slice(0..a), arg.slice(a + 1..b)),
+    }
+}
+
+/// Appends `text` to `out` as tokens: a space between a control word
+/// ending `out` and a letter starting `text`, which would otherwise
+/// lengthen it.
+fn push_joined(out: &mut Source, text: &Source) {
+    let s = out.as_str();
+    let letters = s.len() - s.trim_end_matches(|c: char| c.is_ascii_alphabetic()).len();
+    let before = &s[..s.len() - letters];
+    let control_word = letters > 0 && (before.len() - before.trim_end_matches('\\').len()) % 2 == 1;
+    if control_word && text.as_str().starts_with(|c: char| c.is_ascii_alphabetic()) {
+        let at = out.origin(out.as_str().len());
+        out.push_str_at(" ", at);
+    }
+    out.push(text);
+}
+
+/// Appends `text`, produced at `at`, to `out` as tokens.
+fn push_str_joined(out: &mut Source, text: &str, at: u32) {
+    push_joined(out, &Source::synthetic(text, at));
+}
+
+/// `Aboxed`: `\Aboxed{left & right}`, and a command `\MakeAboxedCommand`
+/// made (`[box, star]`). As mathtools.sty's `\@Aboxed`: the boxed equation
+/// over both cells, `left` in the left one as wide as it is with the box's
+/// space before it, the rest in the right one, the box hanging back from
+/// the end of the right cell over both. `\Aboxed`'s space is `\fboxsep`
+/// and `\fboxrule` (3.4pt), a made command's half the width of an empty
+/// box, and its box `box{$\displaystyle left right$}`, or MathJax's
+/// `box{left{}right}` starred (a box of math). `left` is set twice,
+/// measured (its labels and tags counting) and in the box, and `right`
+/// once, in the box: its `\phantom` only lays it out, after `left`, as in
+/// the box. (MathJax sets `\rlap{\box{left{}right}}\kern.267em
+/// \phantom{left}&\phantom{{}right}\kern.267em`, the parts twice, after an
+/// empty cell if in a right one.)
+pub fn aboxed(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+    check_alignment(parser, name)?;
+    let made = arg_str(args, 0).map(|b| (format!("\\{b}"), args.get(1).is_some_and(Arg::truthy)));
+    let arg = parser.get_arg(name)?;
+    let (left, right) = split_at_tabs(&arg);
+    let at = parser.origin();
+    let mut tex = Source::synthetic("", at);
+    let space = match &made {
+        Some((boxer, _)) => format!("\\MTAboxedhalf{{{boxer}{{}}}}"),
+        None => "\\kern3.4pt".to_string(),
     };
+    push_str_joined(&mut tex, &space, at);
+    push_str_joined(&mut tex, "\\MTAboxedphantom*{", at);
+    tex.push(&left);
+    push_str_joined(&mut tex, "{}}&\\MTAboxedphantom[{", at);
+    tex.push(&left);
+    push_str_joined(&mut tex, "}]{{}", at);
+    tex.push(&right);
+    push_str_joined(&mut tex, "}", at);
+    push_str_joined(&mut tex, &space, at);
+    match &made {
+        None => {
+            push_str_joined(&mut tex, "\\mathllap{\\boxed{", at);
+            push_joined(&mut tex, &left);
+            push_joined(&mut tex, &right);
+            push_str_joined(&mut tex, "}}", at);
+        }
+        Some((boxer, math)) => {
+            push_str_joined(&mut tex, &format!("\\mathllap{{{boxer}{{"), at);
+            if *math {
+                push_joined(&mut tex, &left);
+                push_str_joined(&mut tex, "{}", at);
+                push_joined(&mut tex, &right);
+            } else {
+                push_str_joined(&mut tex, "$\\displaystyle ", at);
+                push_joined(&mut tex, &left);
+                push_joined(&mut tex, &right);
+                push_str_joined(&mut tex, "$", at);
+            }
+            push_str_joined(&mut tex, "}}", at);
+        }
+    }
+    push_joined(&mut tex, &parser.rest());
+    parser.splice(tex);
+    DONE
+}
+
+/// `\MTAboxedphantom*[before]{body}`: the `\phantom` of `body` in display
+/// style (as `\@Aboxed` measures `$\displaystyle#1{}$`), parsed after
+/// `before`, which is parsed with it but not kept; its labels and tags
+/// count only starred (as when TeX measures material in a box).
+pub fn aboxed_phantom(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let counts = parser.get_star();
+    let before = parser.get_brackets(name, false)?;
+    let body = parser.get_arg(name)?;
+    let at = parser.origin();
+    let mut tex = Source::synthetic("", at);
+    if let Some(before) = before {
+        // In braces, which keep a `]` in it from ending the argument.
+        let b = before.as_str();
+        let before = match (b.find('{'), b.rfind('}')) {
+            (Some(i), Some(j)) if b[..i].trim().is_empty() && b[j + 1..].trim().is_empty() && i < j => before.slice(i + 1..j),
+            _ => before,
+        };
+        tex.push(&before);
+        push_str_joined(&mut tex, "\\MTAboxedcut ", at);
+    }
+    tex.push(&body);
+    // Measured in a group: what it defines is undone after it.
+    let definitions = parser.configuration.handlers().save();
+    let saved = (!counts).then(|| parser.configuration.tags().state().clone());
+    let parsed = parser.sub_parse(tex);
+    if let Some(saved) = saved {
+        *parser.configuration.tags().state() = saved;
+    }
+    definitions.restore();
+    let mut items = vec![Node::StyleSwitch(Style::Display)];
+    items.extend(parsed?.map_or(Vec::new(), Mml::into_nodes));
+    parser.push_node(Node::Phantom { body: Box::new(Node::Row(items)), h: true, v: true })?;
+    DONE
+}
+
+/// `\MTAboxedcut`: drops what is parsed before it in its list (the part
+/// of `\MTAboxedphantom` parsed only for what it defines).
+pub fn aboxed_cut(parser: &mut TexParser<'_>, _: &str, _: &[Arg]) -> PResult {
+    if let Some(top) = parser.stack.top_mut(1) {
+        top.base_mut().take_nodes();
+    }
+    DONE
+}
+
+/// `\MTAboxedhalf{box}`: half the width of `box`, which is not shown
+/// (TeX's `\settowidth\@tempdimc{#2{}}` and `\kern0.5\@tempdimc`).
+pub fn aboxed_half(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let body = math_field(parser, name)?;
+    parser.push_node(Node::HalfPhantom(Box::new(body)))?;
+    DONE
+}
+
+/// `MakeAboxedCommand`: `\MakeAboxedCommand*\cs\box`, `\cs` as `\Aboxed`
+/// with `\box`.
+pub fn make_aboxed_command(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let star = parser.get_star();
+    let cs = crate::tex::newcommand::util::get_cs_name(parser, name)?;
+    let boxer = crate::tex::newcommand::util::get_cs_name(parser, &format!("{name}\\{cs}"))?;
+    if parser.contains(HandlerType::Macro, &cs) {
+        return Err(TexError::new("AlreadyDefined", "%1 is already defined", &[&format!("\\{cs}")]));
+    }
+    crate::tex::newcommand::util::add_macro(parser, &cs, aboxed, vec![boxer.into(), Arg::Bool(star)])?;
+    null(parser)
+}
+
+/// `ArrowBetweenLines`: `\ArrowBetweenLines*[symbol]` (`\Updownarrow`), on
+/// a row of its own: as mathtools.sty, the symbol and a `\quad` in the
+/// first column (after a `\quad` in the third, starred), the row not
+/// numbered and `\lineskip` closer to the rows around. (MathJax numbers
+/// the row and keeps the spaces.)
+pub fn arrow_between_lines(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let size = size(parser);
+    let top = check_alignment(parser, name)?;
+    if top.base().size() > 0 || !top.row.is_empty() {
+        return Err(TexError::new("BetweenLines", "%1 must be on a row by itself", &[name]));
+    }
+    let jot = top.jot.unwrap_or(crate::tex::arrays::JOT);
+    let lineskip = crate::ast::Interline::openup(jot).lineskip;
+    top.row_adjust = (-lineskip, -lineskip, size);
+    let star = parser.get_star();
+    let symbol = parser.get_brackets_or(name, "\\Updownarrow")?;
+    let at = parser.origin();
+    let mut tex = Source::synthetic("", at);
+    if star {
+        push_str_joined(&mut tex, "\\notag&&\\quad", at);
+        push_joined(&mut tex, &symbol);
+    } else {
+        push_joined(&mut tex, &symbol);
+        push_str_joined(&mut tex, "\\quad\\notag", at);
+    }
+    push_str_joined(&mut tex, "\\cr", at);
+    push_joined(&mut tex, &parser.rest());
+    parser.splice(tex);
+    DONE
+}
+
+/// `ShortVDotsWithin`: `\shortvdotswithin*{symbol}`: `\MTFlushSpaceAbove`,
+/// `&\vdotswithin{symbol}` (`\vdotswithin{symbol}&` starred), then
+/// `\MTFlushSpaceBelow`; outside an alignment, `\vdotswithin` alone.
+pub fn short_v_dots_within(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let in_table = parser.stack.top(1).and_then(|t| t.as_any().downcast_ref::<crate::tex::base::items::EqnArrayItem>()).is_some()
+        || parser.stack.top(1).and_then(|t| t.as_any().downcast_ref::<crate::tex::base::items::ArrayItem>()).is_some();
+    let star = parser.get_star();
+    let symbol = parser.get_arg(name)?;
+    let at = parser.origin();
+    let mut tex = Source::synthetic("", at);
+    if in_table {
+        push_str_joined(&mut tex, if star { "\\MTFlushSpaceAbove" } else { "\\MTFlushSpaceAbove&" }, at);
+    }
+    push_str_joined(&mut tex, "\\vdotswithin{", at);
+    tex.push(&symbol);
+    push_str_joined(&mut tex, "}", at);
+    if in_table {
+        push_str_joined(&mut tex, if star { "&\\MTFlushSpaceBelow" } else { "\\MTFlushSpaceBelow" }, at);
+    }
+    push_joined(&mut tex, &parser.rest());
+    parser.splice(tex);
+    DONE
+}
+
+/// `FlushSpaceAbove`: the space above the row less `shortvdotsadjustabove`
+/// (.2em), and, as mathtools.sty, the row not numbered.
+pub fn flush_space_above(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let adjust = font_relative_option(parser, "shortvdotsadjustabove", 0.2);
+    let size = size(parser);
+    let top = check_alignment(parser, name)?;
+    top.row_adjust.0 = -adjust;
+    top.row_adjust.2 = size;
+    parser.configuration.tags().notag();
+    DONE
+}
+
+/// `FlushSpaceBelow`: the end of the row, the space below it less
+/// `shortvdotsadjustbelow` (.2em).
+pub fn flush_space_below(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let adjust = font_relative_option(parser, "shortvdotsadjustbelow", 0.2);
+    let size = size(parser);
+    let top = check_alignment(parser, name)?;
+    top.row_adjust.1 = -adjust;
+    top.row_adjust.2 = size;
+    let at = parser.origin();
+    let mut tex = Source::synthetic("\\cr", at);
+    push_joined(&mut tex, &parser.rest());
+    parser.splice(tex);
+    DONE
 }
 
 /// mathtools' colon relations: the source of each, pieces of relations

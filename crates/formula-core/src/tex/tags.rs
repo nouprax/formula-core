@@ -159,7 +159,7 @@ pub fn en_tag(nodes: Vec<Node>, spec: TagSpec, form: crate::ast::TagForm) -> Nod
 }
 
 /// `AbstractTags`' state.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct AbstractTags {
     pub current: TagInfo,
     pub history: Vec<TagInfo>,

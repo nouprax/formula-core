@@ -40,14 +40,21 @@ fn options() -> OptionList {
 
 /// mathtools.sty's commands MathJax's mathtools lacks: `\vcentcolon`
 /// (MathJax has it as `\vcentercolon`), which mathtools documents and its
-/// colon relations are made of.
+/// colon relations are made of; and the internal commands `\Aboxed` is
+/// made of, as mathtools.sty's `\@Aboxed`.
 static MATHTOOLS_TEX: std::sync::LazyLock<std::collections::HashMap<&'static str, crate::tex::token::Macro>> =
     std::sync::LazyLock::new(|| {
-        crate::tex::token_map::macro_map(&[(
-            "vcentcolon",
-            super::methods::center_colon as _,
-            &[crate::tex::types::Arg::Bool(true), crate::tex::types::Arg::Bool(true)],
-        )])
+        crate::tex::token_map::macro_map(&[
+            (
+                "vcentcolon",
+                super::methods::center_colon as _,
+                &[crate::tex::types::Arg::Bool(true), crate::tex::types::Arg::Bool(true)],
+            ),
+            // `\Aboxed`'s measures of its parts.
+            ("MTAboxedphantom", super::methods::aboxed_phantom as _, &[]),
+            ("MTAboxedcut", super::methods::aboxed_cut as _, &[]),
+            ("MTAboxedhalf", super::methods::aboxed_half as _, &[]),
+        ])
     });
 
 fn maps(registry: &mut MapHandler) {

@@ -759,6 +759,14 @@ pub struct ArrayItem {
     /// tag form in effect as each row ended (mathtools').
     pub row_tags: Vec<crate::ast::TagSpec>,
     pub row_forms: Vec<crate::ast::TagForm>,
+    /// mathtools' space added above and below the row being set, in em of
+    /// the size third, as `\MTFlushSpaceAbove`, `\MTFlushSpaceBelow` and
+    /// `\ArrowBetweenLines` set it (negative): added to the gaps after the
+    /// row before it and after it when the row ends.
+    pub row_adjust: (f32, f32, f32),
+    /// The space taken off below the row just ended, and the size it is in,
+    /// which a `\\[dimen]` after it is added to.
+    below_adjust: (f32, f32),
 }
 
 impl ArrayItem {
@@ -854,6 +862,16 @@ impl ArrayItem {
         self.table.shoves.push(shove);
         self.table.extra_gaps.push(0.0);
         self.table.absolute_gaps.push(false);
+        // mathtools' space above and below the row: on the gaps after the
+        // row before it and after it (an absolute one does not follow the
+        // font size).
+        let (above, below, size) = std::mem::take(&mut self.row_adjust);
+        let row = self.table.cells.len() - 1;
+        if let Some(i) = row.checked_sub(1).filter(|_| above != 0.0) {
+            self.table.extra_gaps[i] += if self.table.absolute_gaps[i] { above * size } else { above };
+        }
+        self.table.extra_gaps[row] += below;
+        self.below_adjust = (below, size);
         if self.table.hlines.len() < self.table.cells.len() {
             self.table.hlines.resize(self.table.cells.len(), Vec::new());
         }
@@ -881,11 +899,13 @@ impl ArrayItem {
     /// `addRowSpacing`: the space after the row just ended, from
     /// `\\[dimen]`.
     pub fn add_row_spacing(&mut self, gap: crate::ast::Length) {
+        let absolute = gap.unit == crate::ast::LengthUnit::Absolute;
+        let (below, size) = self.below_adjust;
         if let Some(last) = self.table.extra_gaps.last_mut() {
-            *last = gap.em;
+            *last = gap.em + if absolute { below * size } else { below };
         }
         if let Some(last) = self.table.absolute_gaps.last_mut() {
-            *last = gap.unit == crate::ast::LengthUnit::Absolute;
+            *last = absolute;
         }
     }
 
