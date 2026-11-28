@@ -3815,3 +3815,17 @@ fn a_comment_in_a_decorated_cell_is_skipped() {
         render(r"\begin{array}{c}ab+1\end{array}")
     );
 }
+
+#[test]
+fn a_tag_ending_in_a_control_space_of_any_white_character() {
+    // `\` then U+2003 then a space: a control space, not a panic.
+    let font = bundled_font();
+    let options = RenderOptions {
+        style: Style::Display,
+        ..RenderOptions::default()
+    };
+    let r = std::panic::catch_unwind(|| {
+        render_latex("x\\tag{\\\u{2003} }", font, &options).map(|_| ())
+    });
+    assert!(r.is_ok());
+}
