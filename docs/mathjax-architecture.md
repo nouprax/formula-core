@@ -127,6 +127,7 @@ the source that decides it.
 | `\sqrt[\uproot{2}\leftroot{1}3]{x}` | Moves the degree by `n`/15 em | Moves it by `n` mu | amsmath.dtx: `\mskip\uproot@ mu`. |
 | `\begin{eqnarray} a & b & c & d \end{eqnarray}` | Adds columns | Error: "Extra alignment tab has been changed to \cr" | LaTeX's eqnarray has three columns (`\@eqnarray`'s template), and TeX's error for a fourth. |
 | `x + \eqalignno{a & b & (1) \cr}`, `\leqalignno` | Anywhere: a table whose rows with three cells are labeled | The whole formula, a display numbered by the third cells (as written, in math, in the margin); elsewhere "Erroneous nesting of equation structures" | The TeXbook, appendix B: `\eqalignno` is `\displ@y \tabskip\centering \halign to\displaywidth{...}`, an alignment of a display. |
+| `\begin{array}{>{\left(}c<{\right)}} \begin{matrix}a\\b\end{matrix} \end{array}` | Error: "Missing \left or extra \right" (the inner `\\` ends the outer cell when the column's `<{...}` is placed) | Accepted | array.sty: `>{...}` and `<{...}` are in the template of the outer alignment; an inner environment's `\\` is in its own. MathJax's cell scan skips inner `array`s only. |
 | `\eqalign`, `\eqalignno`, `\displaylines` with a cell too many | Adds columns | Error: "Extra alignment tab has been changed to \cr" | The TeXbook, appendix B: their templates have two, three and one columns (`\cases`' second column is text, whose `&` MathJax already rejects). |
 | A display environment followed by more (`\begin{align}...\end{align}\ref{A}`) | Accepted | Error: "a numbered environment must be the whole formula" | Not TeX's: the AST has no equations inside a formula yet. To be lifted. |
 | `\begin{array}{w{l}{2em}}` (array.sty's `w` and `W` columns) | Text in a box of the width | Math in a box of the width | array.sty: `w{align}{width}` is `\makebox[width][align]{$...$}`. |
@@ -186,6 +187,7 @@ differs from the new parser's, the new one is right, as follows.
 | `\sideset{}{'}\sum` | The prime lost | The prime after the sum | The TeXbook, appendix B: `'` is `^{\prime}`. |
 | `\text{\U{65}}`, `\mbox{a \(b\) c}` | `\U` and `\(...\)` kept as text | The character, and in-line math | MathJax's `internalMath`. |
 | `\TeX`, `\LaTeX` | Upright letters | MathJax's definitions: math letters, as LaTeX's `\TeX` gives in math | LaTeX's `\TeX` is `T\kern-.1667em\lower.5ex\hbox{E}\kern-.125emX`: in math its T and X are math letters. |
+| `x_\begin{matrix}a\end{matrix}`, `x^\pmod n` | Accepted, the expansion as the script | Error: "Missing open brace for subscript" (as MathJax) | The TeXbook, chapter 17: a script is a math field, a character or a group; what a macro expands to after `^` must start with one. |
 | `\rule{2cm}{1cm}`, `\hspace{3mm}` | `cm` and `mm` rounded (2.845em, .2845em) | 72.27pt to the inch over 2.54 (2.84528em) | The TeXbook, chapter 10. |
 | `\skew7\hat A`, `\Big{\{}`, `a\$b`, `A \` and a no-break space | Errors | Accepted | Macro arguments are single tokens or groups (`\skew#1#2#3`, amsmath's `\Big#1`); `\$` and a control space before any character are TeX's. |
 

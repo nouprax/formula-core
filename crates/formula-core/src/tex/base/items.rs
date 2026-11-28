@@ -1360,9 +1360,13 @@ fn get_entry(
         let (len, term): (usize, Option<&str>) = if rest.starts_with("\\\\") {
             (2, Some("\\\\"))
         } else if let Some(t) = ["\\begin", "\\end"].iter().find_map(|cmd| {
+            // Any environment, which has its own alignment as in TeX
+            // (MathJax's pattern has `array` only, so an inner `matrix`'s
+            // `\\` would end the cell).
             let r = rest.strip_prefix(cmd)?;
             let r2 = r.trim_start();
-            r2.starts_with("{array}").then(|| (rest.len() - r2.len() + 7, *cmd))
+            let close = r2.strip_prefix('{')?.find('}')?;
+            Some((rest.len() - r2.len() + close + 2, *cmd))
         }) {
             (t.0, Some(t.1))
         } else if rest.starts_with("\\cr") {
