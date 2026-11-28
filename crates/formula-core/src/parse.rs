@@ -30,6 +30,11 @@ const DEFAULT_PACKAGES: [&str; 19] = [
     "braket",
 ];
 
+/// The priority of the packages `RenderOptions::packages` adds: before
+/// the defaults' (textmacros has 1; MathJax takes 0 for none, as
+/// `priority || config.priority`).
+const ADDED_PRIORITY: f64 = -1.0;
+
 /// The TeX parser for `options`: the default packages, the packages
 /// `options.packages` adds, with `options.package_options`.
 pub(crate) fn tex_engine(options: &RenderOptions) -> Result<tex::TeX, Error> {
@@ -44,14 +49,22 @@ pub(crate) fn tex_engine(options: &RenderOptions) -> Result<tex::TeX, Error> {
         }
     }
     let mut user = OptionList::new();
+    // The added packages first in looking a command up (MathJax's
+    // `[name, priority]`, a priority before every default package's), so
+    // their commands replace those of the same name.
+    let entry = |p: &String| {
+        if DEFAULT_PACKAGES.contains(&p.as_str()) {
+            OptValue::from(p.as_str())
+        } else {
+            OptValue::List(vec![
+                OptValue::from(p.as_str()),
+                OptValue::Num(ADDED_PRIORITY),
+            ])
+        }
+    };
     user.insert(
         "packages".into(),
-        OptValue::List(
-            packages
-                .iter()
-                .map(|p| OptValue::from(p.as_str()))
-                .collect(),
-        ),
+        OptValue::List(packages.iter().map(entry).collect()),
     );
     for (package, values) in &options.package_options {
         if tex::configuration::configuration_handler::get(package).is_none() {

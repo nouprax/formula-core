@@ -3,10 +3,9 @@
 //!
 //! physics.sty defines its commands with xparse; each here reads its
 //! arguments by the same specification (`s` a star, `t\big` a size, `g` an
-//! optional group, `o` an optional `[...]`, `d()` an optional `(...)`) and
-//! puts what physics.sty expands it to in its place in the input, as TeX
-//! expands a macro. The commands of physics.sty's sections 2.5 to 2.7
-//! (derivatives, Dirac notation, matrices) are not translated yet.
+//! optional group, `o` an optional `[...]`, `d()` an optional `(...)`,
+//! `t\ket` a token) and puts what physics.sty expands it to in its place in
+//! the input, as TeX expands a macro.
 
 use crate::tex::parse_util::{self, Slots};
 use crate::tex::tex_error::TexError;
@@ -456,9 +455,9 @@ fn quick_quad_word(name: &str) -> Option<&'static str> {
     })
 }
 
-/// physics.sty's commands of its sections 2.1 to 2.4 (automatic bracing,
-/// vector notation, operators, quick quad text), by name: what each
-/// expands to in place.
+/// physics.sty's commands of its sections 2.1 to 2.7 (automatic bracing,
+/// vector notation, operators, quick quad text, derivatives, Dirac
+/// notation, matrices), by name: what each expands to in place.
 pub(crate) fn physics_tex(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let cs = &name[1..];
     let mut slots = Slots::default();
@@ -581,13 +580,581 @@ pub(crate) fn physics_tex(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
             let star = xp_star(parser);
             qq(star, quick_quad_word(cs).expect("a word"))
         }
+        "diffd" => if flag(parser, "italicdiff") {
+            "d"
+        } else {
+            r"\mathrm{d}"
+        }
+        .to_string(),
+        "differential" | "dd" => differential_source(parser, name, r"\diffd", &mut slots)?,
+        "variation" | "var" => differential_source(parser, name, r"\delta", &mut slots)?,
+        "derivative"
+        | "dv"
+        | "partialderivative"
+        | "pderivative"
+        | "pdv"
+        | "functionalderivative"
+        | "fderivative"
+        | "fdv" => derivative_source(parser, name, cs, &mut slots)?,
+        "bra" => bra_source(parser, name, &mut slots)?,
+        "ket" | "innerproduct" | "ip" | "braket" | "outerproduct" | "dyad" | "ketbra" | "op"
+        | "expectationvalue" | "expval" | "ev" | "matrixelement" | "matrixel" | "mel" => {
+            dirac_source(parser, name, cs, &mut slots)?
+        }
+        "matrixquantity" | "mqty" => {
+            format!(
+                "{{{}}}",
+                matrix_quantity_source(parser, name, false, &mut slots)?
+            )
+        }
+        "smallmatrixquantity" | "smqty" => matrix_quantity_source(parser, name, true, &mut slots)?,
+        "pmqty" | "Pmqty" | "bmqty" | "vmqty" | "spmqty" | "sPmqty" | "sbmqty" | "svmqty"
+        | "matrixdeterminant" | "mdet" | "smdet" => {
+            let body = slots.put(parser.get_arg(name)?);
+            match cs {
+                "pmqty" => format!(r"\begin{{pmatrix}}{body}\end{{pmatrix}}"),
+                "Pmqty" => {
+                    format!(r"\left\lgroup\begin{{matrix}}{body}\end{{matrix}}\right\rgroup")
+                }
+                "bmqty" => format!(r"\begin{{bmatrix}}{body}\end{{bmatrix}}"),
+                "vmqty" | "matrixdeterminant" | "mdet" => {
+                    format!(r"\begin{{vmatrix}}{body}\end{{vmatrix}}")
+                }
+                "spmqty" => format!(r"\pqty{{\begin{{smallmatrix}}{body}\end{{smallmatrix}}}}"),
+                "sPmqty" => format!(
+                    r"\left\lgroup\begin{{smallmatrix}}{body}\end{{smallmatrix}}\right\rgroup"
+                ),
+                "sbmqty" => format!(r"\bqty{{\begin{{smallmatrix}}{body}\end{{smallmatrix}}}}"),
+                _ => format!(r"\vqty{{\begin{{smallmatrix}}{body}\end{{smallmatrix}}}}"),
+            }
+        }
+        "identitymatrix" | "imat" => identity_matrix_source(parser, name)?,
+        "xmatrix" | "xmat" => x_matrix_source(parser, name, &mut slots)?,
+        "zeromatrix" | "zmat" => {
+            let rows = slots.put(parser.get_arg(name)?);
+            let cols = match xp_group(parser, name, &mut slots)? {
+                Some(c) => c,
+                None => rows.clone(),
+            };
+            format!(r"\xmatrix{{0}}{{{rows}}}{{{cols}}}")
+        }
+        "paulimatrix" | "pmat" => pauli_matrix_source(parser, name, &mut slots)?,
+        "diagonalmatrix" | "dmat" => diagonal_matrix_source(parser, name, false, &mut slots)?,
+        "antidiagonalmatrix" | "admat" => diagonal_matrix_source(parser, name, true, &mut slots)?,
         _ => return Err(TexError::new("NotYet", "%1 is not yet translated", &[name])),
     };
     expand(parser, &source, &slots)
 }
 
+/// xparse's `t\word`: whether the control word `\word` is next, going past
+/// it if it is.
+fn xp_token(parser: &mut TexParser<'_>, word: &str) -> bool {
+    let before = parser.i;
+    parser.get_next();
+    let rest = &parser.string()[parser.i..];
+    let found = rest
+        .strip_prefix('\\')
+        .and_then(|r| r.strip_prefix(word))
+        .is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphabetic()));
+    if found {
+        parser.i += 1 + word.len();
+    } else {
+        parser.i = before;
+    }
+    found
+}
+
+/// `^{n}` for an order given, else nothing.
+fn power(order: Option<String>) -> String {
+    order.map(|n| format!("^{{{n}}}")).unwrap_or_default()
+}
+
+/// physics.sty's `\differential` (`\dd`) and `\variation` (`\var`), `o g d()`:
+/// the symbol `sym` (`\diffd` or `\delta`), to the power given, then the
+/// argument in braces or in parentheses sized to it.
+fn differential_source(
+    parser: &mut TexParser<'_>,
+    name: &str,
+    sym: &str,
+    slots: &mut Slots,
+) -> Result<String, TexError> {
+    let pow = power(xp_brackets(parser, name, slots)?);
+    let group = xp_group(parser, name, slots)?;
+    let paren = xp_delimited(parser, '(', ')', slots)?;
+    Ok(match (group, paren) {
+        (None, None) => format!("{sym}{pow}"),
+        (None, Some(p)) => format!(r"\mathinner{{{sym}{pow}{}}}", argument(&p)),
+        (Some(g), p) => {
+            let after = p.map(|p| format!(" ({p})")).unwrap_or_default();
+            format!(r"\mathinner{{{sym}{pow}{g}}}{after}")
+        }
+    })
+}
+
+/// physics.sty's `\derivative` (`\dv`, `s o m g d()`), `\partialderivative`
+/// (`\pdv`, `s o m g g d()`) and `\functionalderivative` (`\fdv`, `s o m g
+/// d()`): a fraction (`\flatfrac` starred) of `\diffd`, `\partial` or
+/// `\variation`; with one argument, the operator, applied to what is in
+/// parentheses after it.
+fn derivative_source(
+    parser: &mut TexParser<'_>,
+    name: &str,
+    cs: &str,
+    slots: &mut Slots,
+) -> Result<String, TexError> {
+    let (d, partial) = match cs {
+        "derivative" | "dv" => (r"\diffd", false),
+        "partialderivative" | "pderivative" | "pdv" => (r"\partial", true),
+        _ => (r"\variation", false),
+    };
+    let frac = if xp_star(parser) {
+        r"\flatfrac"
+    } else {
+        r"\frac"
+    };
+    let pow = power(xp_brackets(parser, name, slots)?);
+    let first = slots.put(parser.get_arg(name)?);
+    let second = xp_group(parser, name, slots)?;
+    let third = if partial {
+        xp_group(parser, name, slots)?
+    } else {
+        None
+    };
+    let paren = xp_delimited(parser, '(', ')', slots)?;
+    Ok(match (second, third) {
+        // `\pdv{f}{x}{y}`: the second derivative by both.
+        (Some(x), Some(y)) => format!(r"{frac}{{\partial^2 {first}}}{{\partial {x} \partial {y}}}"),
+        (Some(x), None) => format!("{frac}{{{d}{pow} {first}}}{{{d} {x}{pow}}}"),
+        (None, _) => {
+            let op = format!("{frac}{{{d}{pow}}}{{{d} {first}{pow}}}");
+            match paren {
+                Some(p) => format!("{op} {}", argument(&p)),
+                None => op,
+            }
+        }
+    })
+}
+
+/// physics.sty's `\bra` (`s m t\ket s g`): a bra, or with `\ket` after it
+/// an inner product (`\braket`).
+fn bra_source(
+    parser: &mut TexParser<'_>,
+    name: &str,
+    slots: &mut Slots,
+) -> Result<String, TexError> {
+    let star = xp_star(parser);
+    let bra = slots.put(parser.get_arg(name)?);
+    let ket = xp_token(parser, "ket");
+    let ket_star = xp_star(parser);
+    let group = xp_group(parser, name, slots)?;
+    let star_text = if ket_star { "*" } else { "" };
+    Ok(if ket {
+        match (star, ket_star, group) {
+            (true, _, None) => format!(r"\braket*{{{bra}}}{{}} {star_text}"),
+            (true, _, Some(g)) | (false, true, Some(g)) => format!(r"\braket*{{{bra}}}{{{g}}}"),
+            (false, true, None) => format!(r"\braket{{{bra}}}{{}} *"),
+            (false, false, g) => format!(r"\braket{{{bra}}}{{{}}}", g.unwrap_or_default()),
+        }
+    } else {
+        let bra = if star {
+            format!(r"\vphantom{{{bra}}}\left\langle\smash{{{bra}}}\right\rvert")
+        } else {
+            format!(r"\left\langle{{{bra}}}\right\rvert")
+        };
+        format!("{bra}{star_text}{}", group.unwrap_or_default())
+    })
+}
+
+/// physics.sty's other Dirac notation: `\ket` (`s m`), `\innerproduct`
+/// (`\braket`, `\ip`: `s m g`), `\outerproduct` (`\dyad`, `\ketbra`, `\op`:
+/// `s m g`), `\expectationvalue` (`\expval`, `\ev`: `s s m g`) and
+/// `\matrixelement` (`\matrixel`, `\mel`: `s s m m m`). Starred, the
+/// delimiters are not sized by the contents (`\smash`ed, with a
+/// `\vphantom`).
+fn dirac_source(
+    parser: &mut TexParser<'_>,
+    name: &str,
+    cs: &str,
+    slots: &mut Slots,
+) -> Result<String, TexError> {
+    let star = xp_star(parser);
+    let smash = |a: &str| format!(r"\smash{{{a}}}");
+    let plain = |a: &str| format!("{{{a}}}");
+    Ok(match cs {
+        "ket" => {
+            let a = slots.put(parser.get_arg(name)?);
+            if star {
+                format!(r"\vphantom{{{a}}}\left\lvert{}\right\rangle", smash(&a))
+            } else {
+                format!(r"\left\lvert{}\right\rangle", plain(&a))
+            }
+        }
+        "innerproduct" | "ip" | "braket" | "outerproduct" | "dyad" | "ketbra" | "op" => {
+            let a = slots.put(parser.get_arg(name)?);
+            let b = xp_group(parser, name, slots)?;
+            let inner = matches!(cs, "innerproduct" | "ip" | "braket");
+            let (open, middle, close) = if inner {
+                (r"\langle", r"\middle\vert", r"\rangle")
+            } else {
+                (r"\lvert", r"\middle\rangle\!\middle\langle", r"\rvert")
+            };
+            let both = b.clone().unwrap_or_else(|| a.clone());
+            if star {
+                let phantom = match &b {
+                    Some(b) => format!("{a}{b}"),
+                    None => a.clone(),
+                };
+                format!(
+                    r"\vphantom{{{phantom}}}\left{open}{}{middle}{}\right{close}",
+                    smash(&a),
+                    smash(&both)
+                )
+            } else {
+                format!(
+                    r"\left{open}{}{middle}{}\right{close}",
+                    plain(&a),
+                    plain(&both)
+                )
+            }
+        }
+        "expectationvalue" | "expval" | "ev" => {
+            let double = xp_star(parser);
+            let op = slots.put(parser.get_arg(name)?);
+            match xp_group(parser, name, slots)? {
+                None if star => {
+                    format!(r"\vphantom{{{op}}}\left\langle{}\right\rangle", smash(&op))
+                }
+                None => format!(r"\left\langle{}\right\rangle", plain(&op)),
+                Some(s) if star && double => format!(
+                    r"\left\langle{}\middle\vert{}\middle\vert{}\right\rangle",
+                    plain(&s),
+                    plain(&op),
+                    plain(&s)
+                ),
+                Some(s) if star => format!(
+                    r"\vphantom{{{op}{s}}}\left\langle{}\middle\vert{}\middle\vert{}\right\rangle",
+                    smash(&s),
+                    smash(&op),
+                    smash(&s)
+                ),
+                Some(s) => format!(
+                    r"\vphantom{{{op}}}\left\langle{}\middle\vert{}\middle\vert{}\right\rangle",
+                    plain(&s),
+                    smash(&op),
+                    plain(&s)
+                ),
+            }
+        }
+        _ => {
+            let double = xp_star(parser);
+            let l = slots.put(parser.get_arg(name)?);
+            let op = slots.put(parser.get_arg(name)?);
+            let r = slots.put(parser.get_arg(name)?);
+            if star && double {
+                format!(
+                    r"\left\langle{}\middle\vert{}\middle\vert{}\right\rangle",
+                    plain(&l),
+                    plain(&op),
+                    plain(&r)
+                )
+            } else if star {
+                format!(
+                    r"\vphantom{{{l}{op}{r}}}\left\langle{}\middle\vert{}\middle\vert{}\right\rangle",
+                    smash(&l),
+                    smash(&op),
+                    smash(&r)
+                )
+            } else {
+                format!(
+                    r"\vphantom{{{op}}}\left\langle{}\middle\vert{}\middle\vert{}\right\rangle",
+                    plain(&l),
+                    smash(&op),
+                    plain(&r)
+                )
+            }
+        }
+    })
+}
+
+/// physics.sty's `\@matrixquantity` (`\mqty`) and `\smallmatrixquantity`
+/// (`\smqty`), `s g o d() d||`: a matrix of the first of `{...}`, `[...]`,
+/// `(...)` and `|...|` given, in the brackets those mean (`\mqty*(...)`: in
+/// `\lgroup` and `\rgroup`), the others after it as they are; `()` if none.
+fn matrix_quantity_source(
+    parser: &mut TexParser<'_>,
+    name: &str,
+    small: bool,
+    slots: &mut Slots,
+) -> Result<String, TexError> {
+    let star = xp_star(parser);
+    let group = xp_group(parser, name, slots)?;
+    let bracket = xp_brackets(parser, name, slots)?;
+    let paren = xp_delimited(parser, '(', ')', slots)?;
+    let bar = xp_delimited(parser, '|', '|', slots)?;
+    let s = if small { "s" } else { "" };
+    let env = if small { "smallmatrix" } else { "matrix" };
+    let mut out = String::new();
+    if let Some(g) = group {
+        out.push_str(&format!(r"\begin{{{env}}}{g}\end{{{env}}} "));
+        rest_args(&mut out, bracket, paren, bar);
+    } else if let Some(b) = bracket {
+        out.push_str(&format!(r"\{s}bmqty{{{b}}} "));
+        rest_args(&mut out, None, paren, bar);
+    } else if let Some(p) = paren {
+        let p_kind = if star { "Pmqty" } else { "pmqty" };
+        out.push_str(&format!(r"\{s}{p_kind}{{{p}}}"));
+        rest_args(&mut out, None, None, bar);
+    } else if let Some(v) = bar {
+        out.push_str(&format!(r"\{s}vmqty{{{v}}}"));
+    } else {
+        out.push_str("()");
+    }
+    Ok(format!(r"\mathord{{{out}}}"))
+}
+
+/// A matrix's size as MathJax reads it (`parseInt`): leading spaces and
+/// digits, else "Invalid number".
+fn matrix_size(text: &str, exact: bool) -> Result<i64, TexError> {
+    let invalid = || TexError::new("InvalidNumber", "Invalid number", &[]);
+    let t = if exact { text } else { text.trim_start() };
+    let (sign, digits) = match t.strip_prefix(['-', '+']) {
+        Some(d) => (if t.starts_with('-') { -1 } else { 1 }, d),
+        None => (1, t),
+    };
+    let n = digits.bytes().take_while(u8::is_ascii_digit).count();
+    if n == 0 || (exact && n != digits.len()) || (exact && sign == 1 && t.starts_with('+')) {
+        return Err(invalid());
+    }
+    let value: i64 = digits[..n.min(9)].parse().map_err(|_| invalid())?;
+    if exact && value.to_string() != digits {
+        return Err(invalid());
+    }
+    Ok(sign * value)
+}
+
+/// The error for an expansion longer than `maxBuffer`, before it is made.
+fn check_size(parser: &TexParser<'_>, len: usize) -> Result<(), TexError> {
+    let max = parser
+        .options()
+        .get("maxBuffer")
+        .and_then(|v| v.as_num())
+        .unwrap_or(5.0 * 1024.0) as usize;
+    if len > max {
+        return Err(TexError::new(
+            "MaxBufferSize",
+            "MathJax internal buffer size exceeded; is there a recursive macro call?",
+            &[],
+        ));
+    }
+    Ok(())
+}
+
+/// physics.sty's `\identitymatrix` (`\imat`, `m`): the cells of the `n` by
+/// `n` identity matrix (MathJax's checks of `n`).
+fn identity_matrix_source(parser: &mut TexParser<'_>, name: &str) -> Result<String, TexError> {
+    let n = matrix_size(&parser.get_arg(name)?, false)?;
+    if n <= 1 {
+        return Ok("1".to_string());
+    }
+    let n = n as usize;
+    check_size(parser, n.saturating_mul(n).saturating_mul(2))?;
+    Ok((0..n)
+        .map(|i| {
+            (0..n)
+                .map(|j| if i == j { "1" } else { "0" })
+                .collect::<Vec<_>>()
+                .join("&")
+        })
+        .collect::<Vec<_>>()
+        .join(r"\\"))
+}
+
+/// physics.sty's `\xmatrix` (`\xmat`, `s m m m`): the cells of a `rows` by
+/// `cols` matrix of the entry, starred with its indices as a subscript
+/// (only those of a dimension larger than one).
+fn x_matrix_source(
+    parser: &mut TexParser<'_>,
+    name: &str,
+    slots: &mut Slots,
+) -> Result<String, TexError> {
+    let star = xp_star(parser);
+    let entry = parser.get_arg(name)?;
+    let rows = matrix_size(&parser.get_arg(name)?, true)?.max(1) as usize;
+    let cols = matrix_size(&parser.get_arg(name)?, true)?.max(1) as usize;
+    check_size(
+        parser,
+        rows.saturating_mul(cols).saturating_mul(entry.len() + 8),
+    )?;
+    let entry = slots.put(entry);
+    let cell = |i: usize, j: usize| {
+        if !star {
+            return entry.clone();
+        }
+        let mut sub = String::new();
+        if rows > 1 {
+            sub.push_str(&i.to_string());
+        }
+        if cols > 1 {
+            sub.push_str(&j.to_string());
+        }
+        format!("{entry}_{{{sub}}}")
+    };
+    Ok((1..=rows)
+        .map(|i| (1..=cols).map(|j| cell(i, j)).collect::<Vec<_>>().join("&"))
+        .collect::<Vec<_>>()
+        .join(r"\\"))
+}
+
+/// physics.sty's `\paulimatrix` (`\pmat`, `m`): the cells of the Pauli
+/// matrix its first token names (`0` to `3`, `x`, `y`, `z`; `0` the
+/// identity), after the rest of the argument (`\let\argin=#1`).
+fn pauli_matrix_source(
+    parser: &mut TexParser<'_>,
+    name: &str,
+    slots: &mut Slots,
+) -> Result<String, TexError> {
+    let arg = parser.get_arg(name)?;
+    let first = match arg.strip_prefix('\\') {
+        Some(r) => {
+            let letters = r.bytes().take_while(u8::is_ascii_alphabetic).count();
+            1 + if letters > 0 {
+                letters
+            } else {
+                r.chars().next().map_or(0, char::len_utf8)
+            }
+        }
+        None => arg.chars().next().map_or(0, char::len_utf8),
+    };
+    let matrix = match &arg[..first] {
+        "0" => r"1&0\\0&1",
+        "1" | "x" => r"0&1\\1&0",
+        "2" | "y" => r"0&-i\\i&0",
+        "3" | "z" => r"1&0\\0&-1",
+        _ => "",
+    };
+    let rest = slots.put(arg.slice_from(first));
+    Ok(format!("{rest}{matrix}"))
+}
+
+/// physics.sty's `\diagonalmatrix` (`\dmat`) and `\antidiagonalmatrix`
+/// (`\admat`), `O{} >{\SplitList{,}}m`: the cells of a matrix with the
+/// comma-separated entries (each a `\mqty{...}`) on its diagonal or
+/// antidiagonal and the filler elsewhere; one entry is itself, and past
+/// eight the others follow the matrix in braces.
+fn diagonal_matrix_source(
+    parser: &mut TexParser<'_>,
+    name: &str,
+    anti: bool,
+    slots: &mut Slots,
+) -> Result<String, TexError> {
+    let filler = xp_brackets(parser, name, slots)?.unwrap_or_default();
+    let list = parser.get_arg(name)?;
+    // `\SplitList{,}`: the items at the top level, spaces trimmed.
+    let mut items = Vec::new();
+    let (mut depth, mut start) = (0usize, 0);
+    let mut chars = list.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                items.push(list.slice(start..i).trim_source());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    items.push(list.slice_from(start).trim_source());
+    let after: Vec<String> = items
+        .split_off(items.len().min(8))
+        .into_iter()
+        .map(|i| format!("{{{}}}", slots.put(i)))
+        .collect();
+    let items: Vec<String> = items.into_iter().map(|i| slots.put(i)).collect();
+    let n = items.len();
+    let matrix = if n == 1 {
+        items[0].clone()
+    } else {
+        (0..n)
+            .map(|i| {
+                (0..n)
+                    .map(|j| {
+                        let k = if anti { n - 1 - j } else { j };
+                        if i == k {
+                            format!(r"\mqty{{{}}}", items[i])
+                        } else {
+                            filler.clone()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("&")
+            })
+            .collect::<Vec<_>>()
+            .join(r"\\")
+    };
+    Ok(format!("{matrix}{}", after.concat()))
+}
+
 /// The commands [`physics_tex`] defines.
 const TEX_NAMES: &[&str] = &[
+    "diffd",
+    "differential",
+    "dd",
+    "variation",
+    "var",
+    "derivative",
+    "dv",
+    "partialderivative",
+    "pderivative",
+    "pdv",
+    "functionalderivative",
+    "fderivative",
+    "fdv",
+    "bra",
+    "ket",
+    "innerproduct",
+    "ip",
+    "braket",
+    "outerproduct",
+    "dyad",
+    "ketbra",
+    "op",
+    "expectationvalue",
+    "expval",
+    "ev",
+    "matrixelement",
+    "matrixel",
+    "mel",
+    "matrixquantity",
+    "mqty",
+    "pmqty",
+    "Pmqty",
+    "bmqty",
+    "vmqty",
+    "smallmatrixquantity",
+    "smqty",
+    "spmqty",
+    "sPmqty",
+    "sbmqty",
+    "svmqty",
+    "matrixdeterminant",
+    "mdet",
+    "smdet",
+    "identitymatrix",
+    "imat",
+    "xmatrix",
+    "xmat",
+    "zeromatrix",
+    "zmat",
+    "paulimatrix",
+    "pmat",
+    "diagonalmatrix",
+    "dmat",
+    "antidiagonalmatrix",
+    "admat",
     "quantity",
     "qty",
     "pqty",
@@ -752,19 +1319,7 @@ pub(crate) fn auto_close(_parser: &mut TexParser<'_>, _name: &str, _: &[Arg]) ->
     Ok(ParseResult::Done(false))
 }
 
-/// A method of physics.sty's sections 2.5 to 2.7 not yet translated.
-macro_rules! pending {
-    ($($name:ident),* $(,)?) => {
-        $(
-            #[doc = concat!("`", stringify!($name), "`: not yet translated.")]
-            pub(crate) fn $name(_parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
-                Err(TexError::new("NotYet", "%1 is not yet translated", &[name]))
-            }
-        )*
-    };
-}
-
-pending!(
+physics_sty!(
     bra,
     bra_ket,
     derivative,

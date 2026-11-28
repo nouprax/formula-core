@@ -420,6 +420,13 @@ impl Slots {
             let k = (c as u32).wrapping_sub(Self::FIRST) as usize;
             if let Some(arg) = self.0.get(k) {
                 out.push_str_at(&text[last..i], at);
+                // `\delta` then `x` is not `\deltax` (as `addArgs` keeps them
+                // apart).
+                if arg.starts_with(|c: char| c.is_ascii_alphabetic())
+                    && ends_with_control_word(&out)
+                {
+                    out.push_str_at(" ", at);
+                }
                 out.push(arg);
                 last = i + c.len_utf8();
             }

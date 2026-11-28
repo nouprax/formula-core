@@ -85,28 +85,40 @@ impl TeX {
     pub(crate) fn new(user: &OptionList) -> Result<Self, String> {
         let mut options = tex_options();
         let tags_options = tags::TagsFactory::options();
-        let packages: Vec<String> = match user.get("packages") {
+        // Each a name, or MathJax's `[name, priority]`.
+        let packages: Vec<(String, Option<i32>)> = match user.get("packages") {
             Some(OptValue::List(list)) => list
                 .iter()
-                .filter_map(|p| p.as_str().map(String::from))
+                .filter_map(|p| match p {
+                    OptValue::List(pair) => match &pair[..] {
+                        [name, priority] => Some((
+                            name.as_str()?.to_string(),
+                            priority.as_num().map(|n| n as i32),
+                        )),
+                        _ => None,
+                    },
+                    other => Some((other.as_str()?.to_string(), None)),
+                })
                 .collect(),
-            _ => vec!["base".to_string()],
+            _ => vec![("base".to_string(), None)],
         };
         // A package's `requires` before it (not MathJax's: see
         // `Configuration::requires`).
-        let mut listed: Vec<String> = Vec::new();
-        for p in &packages {
+        let mut listed: Vec<(String, Option<i32>)> = Vec::new();
+        for (p, priority) in &packages {
             if let Some(conf) = configuration::configuration_handler::get(p) {
                 for r in conf.requires {
-                    if !packages.iter().chain(&listed).any(|q| q == r) {
-                        listed.push(r.to_string());
+                    if !packages.iter().chain(&listed).any(|(q, _)| q == r) {
+                        listed.push((r.to_string(), None));
                     }
                 }
             }
-            listed.push(p.clone());
+            listed.push((p.clone(), *priority));
         }
-        let packages: Vec<(&str, Option<i32>)> =
-            listed.iter().map(|p| (p.as_str(), None)).collect();
+        let packages: Vec<(&str, Option<i32>)> = listed
+            .iter()
+            .map(|(p, priority)| (p.as_str(), *priority))
+            .collect();
         let configuration = ParserConfiguration::new(&packages, &["tex"])?;
         let mut configuration = configuration;
         configuration.init();
