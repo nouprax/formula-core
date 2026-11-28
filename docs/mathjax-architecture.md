@@ -109,6 +109,8 @@ the source that decides it.
 | Dimensions in `mu` (`\mkern3mu`, `\mskip`) | Converted to em when read, the same in every style | Kept in math units, smaller in script styles | The TeXbook, chapter 18: a `mu` is 1/18 of the quad of the current style's math font. |
 | `x'\rm^2` (a superscript after primes that something else ended) | Nests: `(x')^2` | Error: "Double exponent: use braces to clarify" | The TeXbook, appendix B: `'` is `^{\prime}`; once it is done, `^2` is a second superscript on the same atom. (`x'^2` is `x^{\prime 2}` in both.) |
 | The number of macro expansions | Counted per parser (`maxMacros` for each argument's parser) | Counted for the whole formula | A bound on the work a formula can make: per parser, nested arguments multiply it. |
+| `\hskip 1em plus 1fil minus 2pt` (glue with stretch and shrink) | Reads `1em`, and sets `plus 1fil minus 2pt` as letters | Reads the whole glue; outside an alignment it is its natural width | The TeXbook, chapter 12: `plus` and `minus` are part of the glue specification. |
+| `\mathrel=` and `\mathrel{=}` (a math field, one token or a group) | Parsed alike | The token itself, or an Ord atom of the group's list | The TeXbook, chapter 17: a math field is a symbol or a math list in braces, and a braced list is an Ord atom (`{=}` is not a relation). |
 
 ## Fixes to the parser this replaces
 
@@ -117,5 +119,6 @@ differs from the new parser's, the new one is right, as follows.
 
 | Input | Before | Now | Source |
 | --- | --- | --- | --- |
-| `x'^2`, `x''_1` | The prime is an atom of its own, and the script goes on it | `x^{\prime 2}`, `x^{\prime\prime}_1` | The TeXbook, appendix B (`\pr@m@s`): primes and a following superscript are one superscript. |
+| `x'`, `x'^2`, `x''_1` | The prime is an atom of its own (an apostrophe), and the script goes on it | `x^{\prime}`, `x^{\prime 2}`, `x^{\prime\prime}_1` | The TeXbook, appendix B (`\pr@m@s`): `'` is `^\bgroup\prime`, and primes and a following superscript are one superscript. |
+| `\skew7\hat A`, `\Big{\{}`, `a\$b`, `A \` and a no-break space | Errors | Accepted | Macro arguments are single tokens or groups (`\skew#1#2#3`, amsmath's `\Big#1`); `\$` and a control space before any character are TeX's. |
 

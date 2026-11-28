@@ -29,7 +29,9 @@ const fnPath = (owner) => {
   if (owner.startsWith('?')) return 'UNKNOWN_' + owner.slice(1);
   const m = owner.match(/^([^.#]*)[.#](?:[A-Za-z]+\.)?([A-Za-z0-9_]+)$/);
   if (!m) return 'UNKNOWN_' + owner;
-  const id = snake(m[2]);
+  // MathJax names two methods \`Rule\` and \`rule\`.
+  const renames = {'base/BaseMethods.Rule': 'rule_box'};
+  const id = renames[owner] ?? snake(m[2]);
   return modOf(m[1]) + '::' + (['break', 'macro', 'move', 'box', 'type', 'ref', 'self', 'use', 'mod', 'fn', 'let', 'loop', 'match', 'where', 'impl', 'in', 'as', 'struct', 'enum', 'trait', 'const', 'static', 'super', 'crate', 'mut', 'return', 'if', 'else', 'for', 'while', 'pub', 'true', 'false', 'dyn', 'async', 'await', 'yield', 'try', 'override', 'final', 'virtual', 'abstract', 'become', 'do', 'priv', 'typeof', 'unsized', 'gen'].includes(id) ? 'r#' + id : id);
 };
 const arg = (a) => a === null ? 'Arg::Null' : typeof a === 'boolean' ? `Arg::Bool(${a})`

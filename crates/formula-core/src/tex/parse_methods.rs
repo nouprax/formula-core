@@ -124,6 +124,17 @@ pub fn mathchar0mo(parser: &mut TexParser<'_>, mchar: &Token) -> PResult {
         return DONE;
     }
     let (ch, class, kind) = tex_symbol(mchar, AtomClass::Ord);
+    if class == AtomClass::Op {
+        // An operator that is not large (`\smallint`, MathJax's
+        // `largeop: false`): an Op atom, so it takes `\limits` (TeX's
+        // default is `\displaylimits`), but it keeps its size.
+        let (font, bold) = node_factory::font_of(&env(parser));
+        parser.push_node(Node::Operator {
+            op: Operator::Small(symbols::styled(ch, kind, font, bold)),
+            limits: crate::ast::Limits::Display,
+        })?;
+        return DONE;
+    }
     let node = node_factory::symbol(ch, class, kind, &env(parser));
     parser.push_node(node)?;
     DONE

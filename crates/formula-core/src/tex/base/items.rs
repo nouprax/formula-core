@@ -509,6 +509,140 @@ impl StackItem for FnItem {
     }
 }
 
+item!(
+    /// `PositionItem`: `\raise`, `\lower`, `\moveleft`, `\moveright`,
+    /// waiting for their box.
+    PositionItem, "position"
+);
+
+impl StackItem for PositionItem {
+    stack_item_basics!("position");
+
+    fn check_item(&mut self, item: &mut dyn StackItem, options: &ParseOptions) -> Result<Check, TexError> {
+        if item.is_close() {
+            return Err(TexError::new("MissingBoxFor", "Missing box for %1", &[&self.get_name()]));
+        }
+        if item.is_final() {
+            let length = |p: Option<Prop>| match p {
+                Some(Prop::Node(Node::Kern(l))) => l,
+                _ => crate::ast::Length::default(),
+            };
+            let dx = length(self.base.take_property("dx"));
+            let dy = length(self.base.take_property("dy"));
+            let body = item_node(item).unwrap_or(Node::Row(Vec::new()));
+            return Ok(Check::replace(vec![Pushed::Node(Node::Shift {
+                dx,
+                dy,
+                body: Box::new(body),
+            })]));
+        }
+        base_check_item(self, item, options)
+    }
+}
+
+item!(
+    /// `NonscriptItem`: `\nonscript`, on the space after it.
+    NonscriptItem, "nonscript"
+);
+
+impl StackItem for NonscriptItem {
+    stack_item_basics!("nonscript");
+
+    fn check_item(&mut self, _item: &mut dyn StackItem, _options: &ParseOptions) -> Result<Check, TexError> {
+        Ok(Check::replace(vec![Pushed::Node(Node::NonScript), Pushed::Item]))
+    }
+}
+
+item!(
+    /// `NotItem`: `\not`, on the symbol after it: a relation's negated form
+    /// (`\not=` is `≠`), or else TeX's zero-width slash over it.
+    NotItem, "not"
+);
+
+impl StackItem for NotItem {
+    stack_item_basics!("not");
+
+    fn check_item(&mut self, item: &mut dyn StackItem, _options: &ParseOptions) -> Result<Check, TexError> {
+        if item.is_kind("open") || item.is_kind("left") {
+            return Ok(Check::SUCCESS);
+        }
+        if item.is_kind("mml") && item.size() == 1 {
+            if let Some(Node::Symbol { ch, class }) = item.first().cloned()
+                && let Some(negated) = crate::symbols::negated(ch)
+            {
+                item.base_mut().set_first(Node::Symbol { ch: negated, class });
+                return Ok(Check::replace(vec![Pushed::Item]));
+            }
+            let next = item_node(item).unwrap_or(Node::Row(Vec::new()));
+            let class = next.class().unwrap_or(crate::ast::AtomClass::Rel);
+            return Ok(Check::replace(vec![Pushed::Node(Node::Atom {
+                class,
+                body: Box::new(Node::Row(vec![
+                    Node::Atom {
+                        class: crate::ast::AtomClass::Rel,
+                        body: Box::new(next),
+                    },
+                    Node::Symbol {
+                        ch: '\u{0338}',
+                        class: crate::ast::AtomClass::Rel,
+                    },
+                ])),
+            })]));
+        }
+        Ok(Check::replace(vec![
+            Pushed::Node(Node::Symbol {
+                ch: '\u{29F8}',
+                class: crate::ast::AtomClass::Rel,
+            }),
+            Pushed::Item,
+        ]))
+    }
+}
+
+item!(
+    /// `DotsItem`: `\dots`, centered before a binary operator or a
+    /// relation (amsmath), low otherwise.
+    DotsItem, "dots"
+);
+
+impl StackItem for DotsItem {
+    stack_item_basics!("dots");
+
+    fn check_item(&mut self, item: &mut dyn StackItem, _options: &ParseOptions) -> Result<Check, TexError> {
+        if item.is_kind("open") || item.is_kind("left") {
+            return Ok(Check::SUCCESS);
+        }
+        let mut dots = self.base.take_property("ldots");
+        if item.is_kind("mml")
+            && matches!(
+                item.first().and_then(Node::class),
+                Some(crate::ast::AtomClass::Bin | crate::ast::AtomClass::Rel)
+            )
+        {
+            dots = self.base.take_property("cdots");
+        }
+        let dots = match dots {
+            Some(Prop::Node(n)) => n,
+            _ => Node::Row(Vec::new()),
+        };
+        Ok(Check::replace(vec![Pushed::Node(dots), Pushed::Item]))
+    }
+}
+
+item!(
+    /// `BreakItem`: a line-break command: in TeX, a penalty in the list.
+    BreakItem, "break"
+);
+
+impl StackItem for BreakItem {
+    stack_item_basics!("break");
+
+    fn check_item(&mut self, _item: &mut dyn StackItem, _options: &ParseOptions) -> Result<Check, TexError> {
+        let penalty = self.base.get_property("linebreak").and_then(Prop::as_num).unwrap_or(0.0);
+        Ok(Check::replace(vec![Pushed::Node(Node::Penalty(penalty as i32)), Pushed::Item]))
+    }
+}
+
 /// The items of the base package (`BaseConfiguration`'s `items`).
 pub static KINDS: &[(&str, crate::tex::stack_item_factory::ItemConstructor)] = &[
         ("start", || Box::new(StartItem::default())),
@@ -528,4 +662,9 @@ pub static KINDS: &[(&str, crate::tex::stack_item_factory::ItemConstructor)] = &
         ("cell", || Box::new(CellItem::default())),
         ("mml", || Box::new(MmlItem::default())),
         ("fn", || Box::new(FnItem::default())),
+        ("position", || Box::new(PositionItem::default())),
+        ("nonscript", || Box::new(NonscriptItem::default())),
+        ("not", || Box::new(NotItem::default())),
+        ("dots", || Box::new(DotsItem::default())),
+        ("break", || Box::new(BreakItem::default())),
 ];

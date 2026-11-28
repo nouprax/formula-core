@@ -154,10 +154,21 @@ mod oracle {
             .unwrap();
     }
 
+    /// The display list of `ast`, displayed, with the default options.
+    fn laid_out(ast: &Node) -> Option<crate::display::DisplayList> {
+        let font = crate::bundled_font();
+        let options = crate::RenderOptions {
+            style: crate::Style::Display,
+            ..Default::default()
+        };
+        let tag_form = crate::parser::tag_form_in_effect(&crate::parser::Operators::default());
+        std::panic::catch_unwind(|| crate::equations::display(ast, font, &options, tag_form).0).ok()
+    }
+
     fn compare_inputs() {
         let Ok(path) = std::env::var("ORACLE_INPUTS") else { return };
         let text = std::fs::read_to_string(path).unwrap();
-        let (mut same, mut both_err, mut differ) = (0, 0, 0);
+        let (mut same, mut same_render, mut both_err, mut differ) = (0, 0, 0, 0);
         for line in text.lines() {
             let src = unescape(line);
             let new = std::panic::catch_unwind(|| new_parse(&src));
@@ -168,6 +179,7 @@ mod oracle {
             let old = crate::parser::parse(&src);
             match (old, new) {
                 (Ok(o), Ok(Ok(n))) if o == n => same += 1,
+                (Ok(o), Ok(Ok(n))) if laid_out(&o) == laid_out(&n) => same_render += 1,
                 (Err(_), Ok(Err(_))) => both_err += 1,
                 (o, n) => {
                     differ += 1;
@@ -181,6 +193,6 @@ mod oracle {
                 }
             }
         }
-        println!("same {same} both-err {both_err} differ {differ}");
+        println!("same {same} same-render {same_render} both-err {both_err} differ {differ}");
     }
 }
