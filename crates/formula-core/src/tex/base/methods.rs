@@ -1,6 +1,6 @@
 //! MathJax's `base/BaseMethods.ts`: the parse methods of the base package.
 
-use crate::ast::{AtomClass, Length, Limits, Node, Operator};
+use crate::ast::{AtomClass, ColumnAlign, Length, Limits, Node, Operator};
 use crate::symbols;
 use crate::tex::base::items::{SUB, SUP, script_of, style_switch};
 use crate::tex::node_factory::{self, Mml};
@@ -380,8 +380,27 @@ pub fn root(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
 fn parse_root(parser: &mut TexParser<'_>, n: Source) -> Result<Node, TexError> {
     let mut env = parser.stack.env().borrow().clone();
     env.insert("inRoot".into(), EnvProp::Bool(true));
-    let mml = TexParser::new(n, &env, parser.configuration)?.mml();
-    Ok(Node::Row(mml.map_or(Vec::new(), Mml::into_nodes)))
+    let inner = TexParser::new(n, &env, parser.configuration)?;
+    let global = |id: &str| {
+        inner
+            .stack
+            .global
+            .borrow()
+            .get(id)
+            .and_then(EnvProp::as_num_ref)
+            .unwrap_or(0.0) as f32
+    };
+    let (up, left) = (global("upRoot"), global("leftRoot"));
+    let degree = Node::Row(inner.mml().map_or(Vec::new(), Mml::into_nodes));
+    Ok(if up == 0.0 && left == 0.0 {
+        degree
+    } else {
+        Node::Shift {
+            dx: Length::math(-left / 18.0),
+            dy: Length::math(up / 18.0),
+            body: Box::new(degree),
+        }
+    })
 }
 
 /// `LeftRight`: `\left`, `\middle` and `\right`, by their names.
@@ -1029,6 +1048,304 @@ pub fn h_box(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     DONE
 }
 
+/// `UnderOver`: `\overline`, `\underline`, `\overbrace` and friends, by
+/// the character (in hexadecimal) MathJax puts over or under.
+pub fn under_over(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let body = Box::new(math_field(parser, name)?);
+    let over = name.starts_with("\\over");
+    let node = match &name[1..] {
+        "overline" => Node::Overline(body),
+        "underline" => Node::Underline(body),
+        cmd => {
+            // Braces and parens take limits; MathJax's arrows over the body
+            // are amsmath's accents.
+            let (ch, limits) = match cmd {
+                "overbrace" => ('⏞', true),
+                "underbrace" => ('⏟', true),
+                "overparen" => ('⏜', true),
+                "underparen" => ('⏝', true),
+                "underrightarrow" => ('→', false),
+                "underleftarrow" => ('←', false),
+                "underleftrightarrow" => ('↔', false),
+                _ => {
+                    let (accent, stretchy) = symbols::accent_command(cmd).unwrap_or(('\u{20D7}', true));
+                    parser.push_node(Node::Accent {
+                        accent,
+                        body,
+                        stretchy,
+                    })?;
+                    return DONE;
+                }
+            };
+            Node::Brace { body, over, ch, limits }
+        }
+    };
+    parser.push_node(node)?;
+    DONE
+}
+
+/// The class amsmath's `\overset` and friends give the result: their
+/// base's (`\binrel@`).
+fn stack_class(base: &Node) -> AtomClass {
+    match base {
+        Node::Row(items) if items.len() == 1 => items[0].class(),
+        other => other.class(),
+    }
+    .unwrap_or(AtomClass::Ord)
+}
+
+/// `Overset`: `\overset{top}{base}`.
+pub fn overset(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let top = math_field(parser, name)?;
+    let base = math_field(parser, name)?;
+    let class = stack_class(&base);
+    parser.push_node(Node::Stack {
+        base: Box::new(base),
+        over: Some(Box::new(top)),
+        under: None,
+        class,
+    })?;
+    DONE
+}
+
+/// `Underset`: `\underset{bottom}{base}`.
+pub fn underset(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let bot = math_field(parser, name)?;
+    let base = math_field(parser, name)?;
+    let class = stack_class(&base);
+    parser.push_node(Node::Stack {
+        base: Box::new(base),
+        over: None,
+        under: Some(Box::new(bot)),
+        class,
+    })?;
+    DONE
+}
+
+/// `Overunderset`: `\overunderset{top}{bottom}{base}`.
+pub fn overunderset(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let top = math_field(parser, name)?;
+    let bot = math_field(parser, name)?;
+    let base = math_field(parser, name)?;
+    let class = stack_class(&base);
+    parser.push_node(Node::Stack {
+        base: Box::new(base),
+        over: Some(Box::new(top)),
+        under: Some(Box::new(bot)),
+        class,
+    })?;
+    DONE
+}
+
+/// `BuildRel`: plain TeX's `\buildrel top \over base`.
+pub fn build_rel(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let top = Node::Row(parser.parse_up_to(name, "\\over")?.into_nodes());
+    let base = math_field(parser, name)?;
+    parser.push_node(Node::Stack {
+        base: Box::new(base),
+        over: Some(Box::new(top)),
+        under: None,
+        class: AtomClass::Rel,
+    })?;
+    DONE
+}
+
+/// Text as `internalMath` makes it, or nothing.
+fn internal_text(parser: &TexParser<'_>, text: &str) -> Result<Node, TexError> {
+    Ok(parse_util::internal_math(parser, text, None)?.unwrap_or(Node::Row(Vec::new())))
+}
+
+/// A box around text: `\fbox` and friends (LaTeX's `\fboxsep` 3pt and
+/// `\fboxrule` .4pt; none for `\makebox`).
+fn framed(body: Node, framed: bool, width: Option<Length>, align: ColumnAlign) -> Node {
+    let (padding, rule) = if framed { (0.3, 0.04) } else { (0.0, 0.0) };
+    Node::Frame {
+        body: Box::new(body),
+        padding: Length::absolute(padding),
+        rule: Length::absolute(rule),
+        width,
+        align,
+        background: None,
+        rule_color: None,
+        rule_style: crate::ast::LineStyle::Solid,
+    }
+}
+
+/// `[width][pos]` of `\framebox` and `\makebox`.
+fn box_options(parser: &mut TexParser<'_>, name: &str) -> Result<(Option<Length>, ColumnAlign), TexError> {
+    let width = parser.get_brackets(name, false)?;
+    let pos = parser.get_brackets(name, false)?;
+    let width = match width.filter(|w| !w.trim().is_empty()) {
+        Some(w) => Some(unit_util::length(&w).ok_or_else(|| {
+            TexError::new("MissingDimOrUnits", "Missing dimension or its units for %1", &[name])
+        })?),
+        None => None,
+    };
+    let align = match pos.as_deref().map(str::trim) {
+        Some("l") => ColumnAlign::Left,
+        Some("r") => ColumnAlign::Right,
+        _ => ColumnAlign::Center,
+    };
+    Ok((width, align))
+}
+
+/// `FBox`: `\fbox{text}`.
+pub fn f_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let text = parser.get_arg(name)?;
+    let body = internal_text(parser, &text)?;
+    parser.push_node(framed(body, true, None, ColumnAlign::Center))?;
+    DONE
+}
+
+/// `FrameBox`: `\framebox[width][pos]{text}`.
+pub fn frame_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let (width, align) = box_options(parser, name)?;
+    let text = parser.get_arg(name)?;
+    let body = internal_text(parser, &text)?;
+    parser.push_node(framed(body, true, width, align))?;
+    DONE
+}
+
+/// `MakeBox`: `\makebox[width][pos]{text}`.
+pub fn make_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let (width, align) = box_options(parser, name)?;
+    let text = parser.get_arg(name)?;
+    let body = internal_text(parser, &text)?;
+    parser.push_node(framed(body, false, width, align))?;
+    DONE
+}
+
+/// `ParBox`: `\parbox[pos]{width}{text}`, a paragraph `width` wide; `\\`
+/// breaks its lines.
+pub fn par_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let c = parser.get_brackets_or(name, "c")?;
+    let width = get_length(parser, name)?;
+    let text = parser.get_arg(name)?;
+    let position = match split_align_array(&c)?.as_str() {
+        "top" => crate::ast::Position::Top,
+        "bottom" => crate::ast::Position::Bottom,
+        _ => crate::ast::Position::Center,
+    };
+    let mut lines = Vec::new();
+    for line in crate::paragraph::forced_lines(&text) {
+        let text = match parse_util::internal_math(parser, line, None)? {
+            Some(Node::Text { text, .. }) => *text,
+            _ => crate::ast::Text {
+                source: line.to_string(),
+                parts: Vec::new(),
+            },
+        };
+        lines.push(text);
+    }
+    parser.push_node(Node::ParBox {
+        text: lines.into_boxed_slice(),
+        width,
+        position,
+        strut: (0.0, 0.0),
+    })?;
+    DONE
+}
+
+/// `splitAlignArray(align, 1)`: one of `t`, `b`, `m`, `c`.
+pub fn split_align_array(align: &str) -> Result<String, TexError> {
+    let mut out = Vec::new();
+    for c in align.chars().filter(|c| !c.is_whitespace()) {
+        out.push(match c {
+            't' => "top",
+            'b' => "bottom",
+            'm' => "middle",
+            'c' => "center",
+            _ => return Err(TexError::new("BadBreakAlign", "Invalid alignment character: %1", &[&c.to_string()])),
+        });
+    }
+    if out.len() > 1 {
+        return Err(TexError::new("TooManyAligns", "Too many alignment characters: %1", &[align]));
+    }
+    Ok(out.first().copied().unwrap_or("").to_string())
+}
+
+/// `VBox`: `\vbox`, `\vtop`, `\vcenter`: a box of their content, as wide
+/// as MathJax's `\hsize` if it is set (in it or around it).
+pub fn v_box(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+    let arg = parser.get_arg(name)?;
+    let env = parser.stack.env().borrow().clone();
+    let inner = TexParser::new(arg, &env, parser.configuration)?;
+    let width = inner.stack.env_get("hsize").and_then(|h| h.as_num()).map(|h| h as f32);
+    let nodes = inner.mml().map_or(Vec::new(), Mml::into_nodes);
+    let body = match nodes.len() {
+        1 => nodes.into_iter().next().expect("one node"),
+        _ => Node::Row(nodes),
+    };
+    let position = match arg_str(args, 0) {
+        Some("top") => crate::ast::Position::Top,
+        Some("center") => crate::ast::Position::Center,
+        _ => crate::ast::Position::Bottom,
+    };
+    parser.push_node(Node::VBox {
+        body: Box::new(body),
+        position,
+        width,
+    })?;
+    DONE
+}
+
+/// `Hsize`: MathJax's `\hsize=dimen`, the width of the `\vbox`es after it in
+/// the group. A relative unit is of the size in effect, as TeX turns a
+/// dimension into a length when it is set.
+pub fn hsize(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    if parser.get_next() == Some('=') {
+        parser.i += 1;
+    }
+    let length = get_length(parser, name)?;
+    let size = parser.stack.env_get("size").and_then(|s| s.as_num()).unwrap_or(1.0) as f32;
+    let em = if length.unit == crate::ast::LengthUnit::Absolute { length.em } else { length.em * size };
+    parser
+        .stack
+        .env()
+        .borrow_mut()
+        .insert("hsize".into(), EnvProp::Num(f64::from(em)));
+    let item = parser.item_factory_create("null");
+    parser.push(item)?;
+    DONE
+}
+
+/// `MoveRoot`: amsmath's `\uproot{n}` and `\leftroot{n}` in a root's
+/// degree: the degree moved by `n` mu (amsmath's `\mskip\uproot@ mu`;
+/// MathJax moves it `n`/15 em).
+pub fn move_root(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+    let id = arg_str(args, 0).unwrap_or("upRoot");
+    let cs = parser.current_cs.clone();
+    if !parser.stack.env_get("inRoot").is_some_and(|p| p.truthy()) {
+        return Err(TexError::new("MisplacedMoveRoot", "%1 can appear only within a root", &[&cs]));
+    }
+    if parser.stack.global.borrow().contains_key(id) {
+        return Err(TexError::new("MultipleMoveRoot", "Multiple use of %1", &[&cs]));
+    }
+    let n = parser.get_arg(name)?;
+    let digits: String = {
+        let s = n.as_str();
+        let start = s.find(|c: char| c.is_ascii_digit() || c == '-');
+        match start {
+            Some(i) => {
+                let t = &s[i..];
+                let neg = t.starts_with('-');
+                let d: String = t[usize::from(neg)..].chars().take_while(char::is_ascii_digit).collect();
+                if d.is_empty() { String::new() } else if neg { format!("-{d}") } else { d }
+            }
+            None => String::new(),
+        }
+    };
+    let Ok(n) = digits.parse::<i32>() else {
+        return Err(TexError::new("IntegerArg", "The argument to %1 must be an integer", &[&cs]));
+    };
+    parser
+        .stack
+        .global
+        .borrow_mut()
+        .insert(id.to_string(), EnvProp::Num(f64::from(n)));
+    DONE
+}
+
 /// A method not yet translated.
 macro_rules! pending {
     ($($name:ident),* $(,)?) => {
@@ -1043,11 +1360,11 @@ macro_rules! pending {
 }
 
 pending!(
-      break_align, build_rel,
-      f_box, frame_box, handle_label,
-    hsize,     make_box,
-    mml_token,  move_root,   overset, overunderset,
-    par_box,      under_over, underset, v_box, 
+      break_align,
+      handle_label,
+         
+    mml_token, 
+           
     handle_ref, handle_no_tag,
 );
 

@@ -49,7 +49,10 @@ impl<'a> TexParser<'a> {
             None => true,
         };
         configuration.push_parser();
-        let stack = Stack::new(configuration, Some(env.clone()), inner);
+        let stack = Stack::new(configuration, Some(env), inner);
+        // `ENV`: the start item's environment, which the stack has again
+        // at the end.
+        let start_env = Rc::clone(stack.env());
         let mut parser = TexParser {
             macro_count: 0,
             stack,
@@ -70,7 +73,7 @@ impl<'a> TexParser<'a> {
             e.locate(parser.string.origin(parser.string.len()));
             return Err(e);
         }
-        parser.stack.set_env(Rc::new(std::cell::RefCell::new(env)));
+        parser.stack.set_env(start_env);
         Ok(parser)
     }
 

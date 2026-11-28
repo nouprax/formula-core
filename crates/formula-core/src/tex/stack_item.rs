@@ -34,6 +34,18 @@ impl EnvProp {
         }
     }
 
+    pub fn as_num(&self) -> Option<f64> {
+        match self {
+            EnvProp::Num(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    /// [`EnvProp::as_num`], for `Option::and_then` on a reference.
+    pub fn as_num_ref(&self) -> Option<f64> {
+        self.as_num()
+    }
+
     /// JavaScript's truthiness.
     pub fn truthy(&self) -> bool {
         match self {

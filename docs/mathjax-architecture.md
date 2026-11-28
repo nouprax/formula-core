@@ -118,6 +118,7 @@ the source that decides it.
 | `\begin{array}{c|@{}c}` and other rules next to `@{}` or `!{}` | Adds `\hspace{.5em}` or `\hspace{.25em}` to the cells beside them, for the `\arraycolsep` MathML lacks | Adds nothing; the columns have `\arraycolsep` as LaTeX gives it | array.sty: `\arraycolsep` is on each side of a column, except beside `@{}` material, which a rule keeps it from. |
 | `\begin{array}{>{x}c}\end{array}` (an empty first row) | No rows | One row, `x` | LaTeX's array has at least one row, and its template is set in it. |
 | `\begin{array}[t]{c}`, and `[b]`, `[c]` | Accepted | Accepted (the parser this replaces rejected it) | LaTeX's array takes the position. |
+| `\sqrt[\uproot{2}\leftroot{1}3]{x}` | Moves the degree by `n`/15 em | Moves it by `n` mu | amsmath.dtx: `\mskip\uproot@ mu`. |
 
 ## Features from amsmath
 
