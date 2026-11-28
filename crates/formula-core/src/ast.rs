@@ -234,6 +234,11 @@ pub struct Array {
     pub row_aligns: Vec<Option<ColumnAlign>>,
     /// mathtools' multlined: the first column's least width.
     pub min_width: Option<Length>,
+    /// amsmath's `\intertext{text}`: the rows that are a line of text
+    /// between the alignment's rows, in increasing order. Such a row has
+    /// one cell, set at the alignment's left edge, which takes no part in
+    /// the columns' widths, so the rows around it keep their alignment.
+    pub intertexts: Vec<usize>,
 }
 
 /// The vertical position of a grid, as amsmath's `[t]`, `[c]` and `[b]`.
@@ -259,6 +264,10 @@ pub struct TagSpec {
     pub no_tag: bool,
     /// `\label{name}`.
     pub label: Option<String>,
+    /// amsmath's `\raisetag{dimen}`: how far the tag is moved up when it
+    /// is set on a line of its own (amsmath's `\raise@tag`, which has no
+    /// effect on a tag in its normal place).
+    pub raise: Option<Length>,
 }
 
 /// The amsmath display environments that can number their equations.
@@ -850,6 +859,20 @@ pub enum Node {
     /// whose lower limits share a baseline. Shared, so that its layout in
     /// a style is made once however often it is measured.
     AdjustLimits(Rc<AdjustedLimits>, Span),
+    /// amsmath's `\hdotsfor[spread]{columns}` (`\hdots@for`): dots across
+    /// `columns` columns of the array row it starts a cell of, the cell
+    /// spanning them (`\multicolumn{columns}c`); the columns after the
+    /// first are empty cells of the row. The dots are amsmath's
+    /// `\xleaders\hbox{$\mkern a.\mkern a$}\hfill` with `a` `spread`
+    /// times `\dotsspace@` (1.5mu), from `a` before the cell to `a` after
+    /// it, ahead of what follows them in the cell. Outside an array's cell
+    /// it is empty.
+    DotsFor {
+        columns: u32,
+        spread: f32,
+        /// The source span the node comes from.
+        span: Span,
+    },
     /// `\centernot` and MathJax's `\centerOver{base}{over}`: `over`
     /// centered on `base`, adding no width; an atom of class `class`.
     CenterOver {
@@ -916,7 +939,8 @@ impl Node {
             | Node::XMathStrut { span, .. }
             | Node::PreScripts(.., span)
             | Node::AdjustLimits(.., span)
-            | Node::CenterOver { span, .. } => *span,
+            | Node::CenterOver { span, .. }
+            | Node::DotsFor { span, .. } => *span,
         }
     }
 
@@ -974,7 +998,8 @@ impl Node {
             | Node::XMathStrut { span, .. }
             | Node::PreScripts(.., span)
             | Node::AdjustLimits(.., span)
-            | Node::CenterOver { span, .. } => span,
+            | Node::CenterOver { span, .. }
+            | Node::DotsFor { span, .. } => span,
         }
     }
 }
@@ -1162,6 +1187,7 @@ impl Node {
             | Node::ColorSwitch(_, _)
             | Node::NonScript { .. }
             | Node::Discretionary { .. }
+            | Node::DotsFor { .. }
             | Node::Penalty(_, _) => None,
             Node::VBox { .. } | Node::ParBox { .. } => Some(AtomClass::Ord),
             Node::IndentAlign { body, .. } => body.class(),
@@ -1240,6 +1266,7 @@ impl Node {
             | Node::SizedDelimiter { .. }
             | Node::ColorSwitch(..)
             | Node::Rule { .. }
+            | Node::DotsFor { .. }
             | Node::XMathStrut { .. } => {}
             Node::Row(nodes, _) | Node::Delimited { body: nodes, .. } => {
                 nodes.iter_mut().for_each(f)

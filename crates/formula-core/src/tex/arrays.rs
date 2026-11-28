@@ -31,6 +31,8 @@ pub(crate) struct Rows {
     pub shoves: Vec<Option<ColumnAlign>>,
     /// colortbl's color behind each cell.
     pub backgrounds: Vec<Vec<Option<Color>>>,
+    /// The rows that are amsmath's `\intertext` lines.
+    pub intertexts: Vec<usize>,
 }
 
 /// A grid of `rows` as a LaTeX array sets it: centered text-style cells
@@ -58,6 +60,7 @@ pub(crate) fn grid(rows: &mut Rows) -> Array {
         backgrounds: std::mem::take(&mut rows.backgrounds),
         row_aligns: Vec::new(),
         min_width: None,
+        intertexts: std::mem::take(&mut rows.intertexts),
     }
 }
 

@@ -2880,15 +2880,60 @@ impl<'a> Ctx<'a> {
     ) -> (Vec<Vec<LBox>>, Vec<f32>) {
         let columns = cells.iter().map(Vec::len).max().unwrap_or(0);
         let mut widths = vec![0.0f32; columns];
-        for row in &cells {
+        // `\intertext` lines and cells across columns (`\hdotsfor`) take
+        // no part in a column's width.
+        for (i, row) in cells.iter().enumerate() {
+            if array.intertexts.contains(&i) {
+                continue;
+            }
             for (j, cell) in row.iter().enumerate() {
-                widths[j] = widths[j].max(cell.width);
+                if cell_columns(array, i, j) == 1 {
+                    widths[j] = widths[j].max(cell.width);
+                }
             }
         }
         if let (Some(min), Some(first)) = (array.min_width, widths.first_mut()) {
             *first = first.max(self.length(min, cell_style));
         }
+        // A cell across columns wider than they are widens the last of
+        // them, as TeX widens it for a `\span`ned entry.
+        let s = self.scale(cell_style);
+        for (i, row) in cells.iter().enumerate() {
+            for (j, cell) in row.iter().enumerate() {
+                let n = cell_columns(array, i, j).min(columns - j);
+                if n > 1 {
+                    let have = spanned_width(array, &widths, j, n, s);
+                    if cell.width > have {
+                        widths[j + n - 1] += cell.width - have;
+                    }
+                }
+            }
+        }
         (cells, widths)
+    }
+
+    /// amsmath's `\hdotsfor` dots (`\hdots@for`) in a cell from `x` on,
+    /// `width` wide, `spread` times `\dotsspace@` (1.5mu) around each dot,
+    /// on the baseline `y`: `\mkern-a \xleaders\hbox{$\mkern a.\mkern a$}
+    /// \hfill \mkern-a` over it, `a` being that space.
+    fn dots_for(&self, out: &mut LBox, (x, width, y): (f32, f32, f32), spread: f32, style: Ms) {
+        let a = spread * 1.5 / 18.0 * self.scale(style);
+        let dot = self.symbol('.', style).painted(style);
+        // The leaders' box, and the length they fill.
+        let b = 2.0 * a + dot.width;
+        let fill = width + 2.0 * a;
+        // TeX's leaders draw nothing with a box of no width.
+        if b <= 1e-6 || fill < b {
+            return;
+        }
+        let k = (fill / b).floor().min(10_000.0);
+        // \xleaders: what is left over, equally before, between and after
+        // the boxes.
+        let g = (fill - k * b) / (k + 1.0);
+        for m in 0..k as usize {
+            let at = x - a + g * (m + 1) as f32 + m as f32 * b + a;
+            out.append_copy(&dot, at, y);
+        }
     }
 
     /// An array, and where its rows are.
@@ -2959,7 +3004,12 @@ impl<'a> Ctx<'a> {
         }
         x += array.edge_right.unwrap_or(array.edge) * s;
         rule_x.push(x);
-        let width = x + extra(vlines(columns));
+        // `\intertext` lines, at the left edge, may be wider than the rows.
+        let width = array
+            .intertexts
+            .iter()
+            .filter_map(|&i| cells.get(i)?.first())
+            .fold(x + extra(vlines(columns)), |w, c| w.max(c.width));
 
         // Struts, interline glue and `\\[<dimen>]` follow the font size; the
         // rules (\arrayrulewidth, \doublerulesep) do not, as in LaTeX.
@@ -3087,7 +3137,27 @@ impl<'a> Ctx<'a> {
             }
         }
         for (i, row) in cells.into_iter().enumerate() {
+            if array.intertexts.contains(&i) {
+                for cell in row {
+                    out.append(cell, 0.0, y(baselines[i]));
+                }
+                continue;
+            }
             for (j, cell) in row.into_iter().enumerate() {
+                let n = cell_columns(array, i, j).min(columns - j);
+                if n > 1 || dots_spread(array, i, j).is_some() {
+                    // `\multicolumn{n}c`, its dots filling all the room
+                    // what follows them leaves.
+                    let room = column_x[j + n - 1] + widths[j + n - 1] - column_x[j];
+                    let at = column_x[j] + (room - cell.width).max(0.0);
+                    if let Some(spread) = dots_spread(array, i, j) {
+                        let cell_style = style.with_level(array.style);
+                        let line = (column_x[j], at - column_x[j], y(baselines[i]));
+                        self.dots_for(&mut out, line, spread, cell_style);
+                    }
+                    out.append(cell, at, y(baselines[i]));
+                    continue;
+                }
                 let slack = widths[j] - cell.width;
                 let align = array
                     .row_aligns
@@ -3509,7 +3579,59 @@ fn layout_of<'a>(node: &Node) -> Layout<'a> {
             Node::SizedDelimiter { delim, height, .. } => {
                 c.sized_delimiter(*delim, *height, style)
             },
+            // Its array lays its dots out (`Ctx::dots_for`); its own box is
+            // empty, as its natural width is its leaders'.
+            Node::DotsFor { .. } => LBox::default(),
     })
+}
+
+/// The `\hdotsfor` that starts cell `j` of row `i` of `array`, if one does
+/// (amsmath's `\hdots@for`, the first thing in its cell): its columns and
+/// spread.
+fn dots_for_cell(array: &Array, i: usize, j: usize) -> Option<(u32, f32)> {
+    let cell = array.rows.get(i)?.get(j)?;
+    let items = match cell {
+        Node::Row(items, _) => items.as_slice(),
+        other => std::slice::from_ref(other),
+    };
+    // After the empty Ords alignments put first in a cell (`{}#`).
+    items.iter().find_map(|n| match n {
+        Node::DotsFor {
+            columns, spread, ..
+        } => Some((*columns, *spread)),
+        _ => None,
+    })
+}
+
+/// How many columns cell `j` of row `i` of `array` spans: one, or an
+/// `\hdotsfor`'s.
+fn cell_columns(array: &Array, i: usize, j: usize) -> usize {
+    dots_for_cell(array, i, j).map_or(1, |(n, _)| (n as usize).max(1))
+}
+
+/// The spread of the `\hdotsfor` dots that start cell `j` of row `i`.
+fn dots_spread(array: &Array, i: usize, j: usize) -> Option<f32> {
+    dots_for_cell(array, i, j).map(|(_, spread)| spread)
+}
+
+/// The width of `n` columns of `array` from column `j`, of `widths`, with
+/// the gaps and rules between them (cell styles scaled by `s`), as
+/// [`Ctx::array_rows_with`] places them.
+fn spanned_width(array: &Array, widths: &[f32], j: usize, n: usize, s: f32) -> f32 {
+    let gap = |k: usize| {
+        array
+            .column_gaps
+            .get(k)
+            .or(array.column_gaps.last())
+            .copied()
+            .unwrap_or(0.0)
+            * s
+    };
+    let rules = |k: usize| array.vlines.get(k).map_or(0, Vec::len).saturating_sub(1) as f32;
+    (j..j + n).map(|k| widths[k]).sum::<f32>()
+        + (j..j + n - 1)
+            .map(|k| gap(k) + rules(k + 1) * DOUBLE_RULE_SEP)
+            .sum::<f32>()
 }
 
 /// The label `b` of an extensible arrow, copied, at a scale of `scale`

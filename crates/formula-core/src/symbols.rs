@@ -73,8 +73,8 @@ pub(crate) fn space_command(name: &str) -> Option<Length> {
     let em = |n: f32| Some(Length::font(n));
     match name {
         "," | "thinspace" => mu(3.0),
-        ":" | ">" => mu(4.0),
-        ";" => mu(5.0),
+        ":" | ">" | "medspace" => mu(4.0),
+        ";" | "thickspace" => mu(5.0),
         "!" | "negthinspace" => mu(-3.0),
         "negmedspace" => mu(-4.0),
         "negthickspace" => mu(-5.0),

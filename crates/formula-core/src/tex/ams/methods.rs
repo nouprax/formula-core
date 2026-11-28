@@ -690,3 +690,284 @@ pub(crate) fn pmb(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult 
     })?;
     DONE
 }
+
+/// amsmath.dtx's `\let\DOTSB\relax`, `\let\DOTSI\relax` and
+/// `\let\DOTSX\relax`: marks that do nothing, for `\dots` to find at the
+/// start of the definition of the command after it (see [`dots`]).
+pub(crate) fn relax(_parser: &mut TexParser<'_>, _name: &str, _: &[Arg]) -> PResult {
+    DONE
+}
+
+/// The commands amsmath.dtx defines with `\DOTSB` or `\DOTSI` first
+/// (`\gdef\sum{\DOTSB\sum@\slimits@}`, `\renewcommand{\int}{\DOTSI\intop
+/// \ilimits@}`, ...), which formula-core defines otherwise: what `\dots`
+/// finds in them.
+const DOTS_MARKED: &[(&str, char)] = &[
+    ("coprod", 'B'),
+    ("bigvee", 'B'),
+    ("bigwedge", 'B'),
+    ("biguplus", 'B'),
+    ("bigcap", 'B'),
+    ("bigcup", 'B'),
+    ("prod", 'B'),
+    ("sum", 'B'),
+    ("bigotimes", 'B'),
+    ("bigoplus", 'B'),
+    ("bigodot", 'B'),
+    ("bigsqcup", 'B'),
+    ("implies", 'B'),
+    ("impliedby", 'B'),
+    ("And", 'B'),
+    ("longrightarrow", 'B'),
+    ("Longrightarrow", 'B'),
+    ("longleftarrow", 'B'),
+    ("Longleftarrow", 'B'),
+    ("longleftrightarrow", 'B'),
+    ("Longleftrightarrow", 'B'),
+    ("mapsto", 'B'),
+    ("longmapsto", 'B'),
+    ("hookrightarrow", 'B'),
+    ("hookleftarrow", 'B'),
+    ("iff", 'B'),
+    ("doteq", 'B'),
+    ("xrightarrow", 'B'),
+    ("xleftarrow", 'B'),
+    ("int", 'I'),
+    ("oint", 'I'),
+    ("iint", 'I'),
+    ("iiint", 'I'),
+    ("iiiint", 'I'),
+    ("idotsint", 'I'),
+];
+
+/// amsmath.dtx's `\DOTS@` test: the mark a definition starts with (`B`,
+/// `I` or `X` of `\DOTSB`, `\DOTSI`, `\DOTSX`), if any.
+fn dots_mark(definition: &str) -> Option<char> {
+    let rest = definition.trim_start().strip_prefix("\\DOTS")?;
+    let mut chars = rest.chars();
+    let mark = chars.next().filter(|c| matches!(c, 'B' | 'I' | 'X'))?;
+    (!chars.next().is_some_and(|c| c.is_ascii_alphabetic())).then_some(mark)
+}
+
+/// amsmath.dtx's `\mdots@@` lookahead for the marks: the mark of the
+/// command after `\dots`, a macro whose definition starts with one (one
+/// the user defines, with `\newcommand` or `\def`, or one of
+/// [`DOTS_MARKED`]).
+fn next_dots_mark(parser: &TexParser<'_>) -> Option<char> {
+    use crate::tex::token_map::Entry;
+    use crate::tex::types::HandlerType;
+    let rest = parser.string()[parser.i..].trim_start_matches(crate::tex::tex_parser::is_space);
+    let rest = rest.strip_prefix('\\')?;
+    let name = &rest[..rest.bytes().take_while(u8::is_ascii_alphabetic).count()];
+    if name.is_empty() {
+        return None;
+    }
+    let handlers = parser.configuration.handlers();
+    let map = handlers.get(HandlerType::Macro)?.applicable(name)?;
+    if map.name() == crate::tex::newcommand::util::NEW_COMMAND {
+        let Some(Entry::Macro(m)) = map.lookup(name) else {
+            return None;
+        };
+        return dots_mark(m.args.first()?.as_str()?);
+    }
+    DOTS_MARKED
+        .iter()
+        .find(|(cs, _)| *cs == name)
+        .map(|(_, mark)| *mark)
+}
+
+/// amsmath.dtx's `\dots` (`\mdots@@`) in math: before a command whose
+/// definition starts with `\DOTSB`, `\dotsb`; with `\DOTSI`, `\dotsi`;
+/// with `\DOTSX`, `\dotso` and the `\,` its `\extra@` adds. Otherwise
+/// MathJax's `\dots` (`Dots`), which looks at what follows as MathJax
+/// does.
+pub(crate) fn dots(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+    let text = match next_dots_mark(parser) {
+        Some('B') => "\\dotsb",
+        Some('I') => "\\dotsi",
+        Some('X') => "\\dotso\\,",
+        _ => return crate::tex::base::methods::dots(parser, name, args),
+    };
+    let at = parser.call_span();
+    let rest = parser.rest();
+    let text = crate::tex::source::Source::synthetic(text, at);
+    let spliced = crate::tex::parse_util::add_args(parser, &text, &rest)?;
+    parser.splice(spliced);
+    DONE
+}
+
+/// "Invalid number": a number amsmath's commands read that is not one.
+fn invalid_number() -> TexError {
+    TexError::new("InvalidNumber", "Invalid number", &[])
+}
+
+/// A TeX `<number>` given in an argument: optional signs and digits.
+fn tex_integer(text: &str) -> Result<i64, TexError> {
+    let t = text.trim_matches(crate::tex::tex_parser::is_space);
+    let digits = t.trim_start_matches(['+', '-']);
+    let negative = t[..t.len() - digits.len()].matches('-').count() % 2 == 1;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid_number());
+    }
+    // TeX's numbers are below 2^31.
+    let value: i64 = match digits.trim_start_matches('0') {
+        "" => 0,
+        d if d.len() > 10 => return Err(invalid_number()),
+        d => d.parse().map_err(|_| invalid_number())?,
+    };
+    if value > i64::from(i32::MAX) {
+        return Err(invalid_number());
+    }
+    Ok(if negative { -value } else { value })
+}
+
+/// A TeX `<factor>` given in an argument (`\mkern#1\dotsspace@`): optional
+/// signs and a decimal constant, with `.` or `,`.
+fn tex_factor(text: &str) -> Result<f32, TexError> {
+    let t = text.trim_matches(crate::tex::tex_parser::is_space);
+    let number = t.trim_start_matches(['+', '-']);
+    let negative = t[..t.len() - number.len()].matches('-').count() % 2 == 1;
+    let number = number.replace(',', ".");
+    let valid = !number.is_empty()
+        && number != "."
+        && number.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        && number.matches('.').count() <= 1;
+    let value: f32 = valid
+        .then(|| number.parse().ok())
+        .flatten()
+        .filter(|v: &f32| v.is_finite() && *v < 16384.0)
+        .ok_or_else(invalid_number)?;
+    Ok(if negative { -value } else { value })
+}
+
+/// amsmath.dtx's `\displaybreak[n]` (`\dspbrk@`) and
+/// `\allowdisplaybreaks[n]` (`\getdsp@pen`): page breaks in a display.
+/// A formula has no pages: the optional argument is read (a number, from
+/// 0 to 4 for `\allowdisplaybreaks`, whose `\ifcase` gives no penalty
+/// otherwise) and nothing is done, wherever they are.
+pub(crate) fn display_break(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    if let Some(n) = parser.get_brackets(name, false)? {
+        let n = tex_integer(&n)?;
+        if name == "\\allowdisplaybreaks" && !(0..=4).contains(&n) {
+            return Err(invalid_number());
+        }
+    }
+    DONE
+}
+
+/// amsmath.dtx's `\raisetag{dimen}`: the tag of the equation being set
+/// (its `\raise@tag`) moves up by the dimension where it is set on a line
+/// of its own; in its normal place it does not move.
+pub(crate) fn raise_tag(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let dimen = parser.get_arg(name)?;
+    let length = crate::tex::unit_util::length(&dimen).ok_or_else(|| {
+        TexError::new(
+            "MissingDimOrUnits",
+            "Missing dimension or its units for %1",
+            &[&parser.current_cs],
+        )
+    })?;
+    parser.configuration.tags().state().current.raise = Some(length);
+    DONE
+}
+
+/// amsmath.dtx's `\hdotsfor[spread]{n}` (`\hdots@for`, `\shdots@for`):
+/// `\multicolumn{n}c{...}` with dots across it, `spread` (1 by default)
+/// times `\dotsspace@` around each. As `\multicolumn`, it starts a cell of
+/// an array's row ("Misplaced" otherwise, TeX's `\omit` error), and the
+/// next `&` is after the `n` columns.
+pub(crate) fn hdots_for(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let spread = match parser.get_brackets(name, false)? {
+        Some(spread) => tex_factor(&spread)?,
+        None => 1.0,
+    };
+    let n = tex_integer(&parser.get_arg(name)?)?;
+    if n < 1 {
+        return Err(invalid_number());
+    }
+    // As many cells as `n - 1` `&`s make: bounded as their text would be.
+    let max = parser
+        .options()
+        .get("maxBuffer")
+        .and_then(|v| v.as_num())
+        .unwrap_or(5.0 * 1024.0);
+    if n as f64 > max {
+        return Err(TexError::new(
+            "MaxBufferSize",
+            "MathJax internal buffer size exceeded; is there a recursive macro call?",
+            &[],
+        ));
+    }
+    let n = n as usize;
+    let cs = parser.current_cs.clone();
+    let at = parser.call_span();
+    match parser
+        .stack
+        .top_mut(1)
+        .and_then(|t| crate::tex::base::items::as_array_mut(t.as_mut()))
+    {
+        Some(array) if array.base().size() == 0 && array.spanned.is_none() => {
+            if array.column_limit().is_some_and(|c| array.entry.n + n > c) {
+                return Err(TexError::new(
+                    "ExtraAlignTab",
+                    "Extra alignment tab has been changed to \\cr",
+                    &[],
+                ));
+            }
+            array.spanned = Some((n, at));
+        }
+        _ => return Err(TexError::new("Misplaced", "Misplaced %1", &[&cs])),
+    }
+    parser.push_node(Node::DotsFor {
+        columns: n as u32,
+        spread,
+        span: Span::NONE,
+    })?;
+    DONE
+}
+
+/// amsmath.dtx's `\intertext{text}` (`\intertext@`): a line of text
+/// between the rows of an `align` or `gather` environment (or a relative
+/// of theirs), which keep their alignment across it. If the row before it
+/// has not ended, `\\` ends it first (`\ifvmode\else\\\@empty\fi`).
+/// Elsewhere, amsmath's "Invalid use of \intertext".
+pub(crate) fn intertext(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let cs = parser.current_cs.clone();
+    let text = parser.get_arg(name)?;
+    let (allowed, empty) = match parser
+        .stack
+        .top_mut(1)
+        .and_then(|t| crate::tex::base::items::as_array_mut(t.as_mut()))
+    {
+        Some(array) => (array.takes_intertext(), array.row_is_empty()),
+        None => (false, false),
+    };
+    if !allowed {
+        return Err(TexError::new("InvalidUse", "Invalid use of %1", &[&cs]));
+    }
+    let at = parser.call_span();
+    if !empty {
+        let mut line = crate::tex::source::Source::synthetic("\\\\\\intertext{", at);
+        line.push(&text);
+        line.push_str_at("}", at);
+        let rest = parser.rest();
+        let spliced = crate::tex::parse_util::add_args(parser, &line, &rest)?;
+        parser.splice(spliced);
+        return DONE;
+    }
+    let mut node = crate::tex::parse_util::internal_math(parser, &text, None)?;
+    // The text has the call's span, as `\text`'s has.
+    if let Some(node) = node.as_mut().filter(|n| n.span().is_none()) {
+        *node.span_mut() = at;
+    }
+    let line = Node::Row(node.into_iter().collect(), at);
+    let options = parser.configuration;
+    if let Some(array) = parser
+        .stack
+        .top_mut(1)
+        .and_then(|t| crate::tex::base::items::as_array_mut(t.as_mut()))
+    {
+        array.intertext(line, options)?;
+    }
+    DONE
+}

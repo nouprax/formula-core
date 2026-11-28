@@ -31,6 +31,8 @@ pub(crate) struct TagInfo {
     pub no_tag: bool,
     /// `labelId`: `\label{...}`.
     pub label: String,
+    /// amsmath's `\raise@tag`, which `\raisetag{dimen}` sets.
+    pub raise: Option<crate::ast::Length>,
 }
 
 /// `Tags`.
@@ -101,6 +103,8 @@ pub(crate) trait Tags {
             tag: s.current.tag.take(),
             no_tag: std::mem::take(&mut s.current.no_tag),
             label: (!label.is_empty()).then_some(label),
+            // Emptied for each equation, as amsmath's `\raise@tag`.
+            raise: s.current.raise.take(),
         }
     }
 
@@ -118,10 +122,14 @@ pub(crate) trait Tags {
     fn finalize(&mut self, node: Mml, env: &Env, form: crate::ast::TagForm) -> Mml {
         let display = env.borrow().get("display").is_some_and(EnvProp::truthy);
         let s = self.state();
-        // A `\notag` too, which the layout's numbering (`tags: all`) heeds.
+        // A `\notag` too, which the layout's numbering (`tags: all`) heeds,
+        // and a `\raisetag`, for the number it gives.
         if !display
             || !s.current.env.is_empty()
-            || (s.current.tag.is_none() && s.current.label.is_empty() && !s.current.no_tag)
+            || (s.current.tag.is_none()
+                && s.current.label.is_empty()
+                && !s.current.no_tag
+                && s.current.raise.is_none())
         {
             return node;
         }
