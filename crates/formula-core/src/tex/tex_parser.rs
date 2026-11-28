@@ -19,8 +19,6 @@ use super::unit_util;
 
 /// `TexParser`.
 pub(crate) struct TexParser<'a> {
-    /// `macroCount`.
-    pub macro_count: usize,
     pub stack: Stack<'a>,
     /// `i`: where the parser is in `string`, in bytes.
     pub i: usize,
@@ -90,7 +88,6 @@ impl<'a> TexParser<'a> {
         // at the end.
         let start_env = Rc::clone(stack.env());
         let mut parser = TexParser {
-            macro_count: 0,
             stack,
             i: 0,
             current_cs: String::new(),

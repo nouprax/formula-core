@@ -53,13 +53,16 @@ fn ends_with_control_word(s: &str) -> bool {
 /// `checkMaxMacros(parser, isMacro)`: counts a substitution; an error past
 /// `maxMacros`.
 pub(crate) fn check_max_macros(parser: &mut TexParser<'_>, is_macro: bool) -> Result<(), TexError> {
-    parser.macro_count += 1;
+    // Counted for the whole formula, not per parser: an argument's parser
+    // would otherwise start again (see the departures).
+    let count = parser.configuration.macros.get() + 1;
+    parser.configuration.macros.set(count);
     let max = parser
         .options()
         .get("maxMacros")
         .and_then(|v| v.as_num())
         .unwrap_or(1000.0) as usize;
-    if parser.macro_count <= max {
+    if count <= max {
         return Ok(());
     }
     Err(if is_macro {

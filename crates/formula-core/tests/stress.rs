@@ -491,3 +491,32 @@ fn groups_nested_in_text_are_bounded() {
         Style::Display
     ));
 }
+
+#[test]
+fn macros_doubling_in_arguments_are_bounded() {
+    // Each macro is two of the next in a fraction's arguments, each parsed
+    // apart: 2^18 expansions from a few hundred bytes. The bound on macro
+    // expansions is the formula's, not each argument's: an error, at once.
+    let names: Vec<String> = (0..=18)
+        .map(|i| format!("m{}", char::from(b'a' + i)))
+        .collect();
+    let mut latex = String::new();
+    for pair in names.windows(2) {
+        latex.push_str(&format!(
+            r"\def\{}{{\frac{{\{}}}{{\{}}}}}",
+            pair[0], pair[1], pair[1]
+        ));
+    }
+    latex.push_str(&format!(r"\def\{}{{x}}\{}", names[18], names[0]));
+    let start = Instant::now();
+    assert!(!render_on_small_stack(
+        "doubling macros",
+        latex,
+        Style::Display
+    ));
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+}

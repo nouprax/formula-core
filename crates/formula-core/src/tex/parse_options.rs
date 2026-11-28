@@ -79,6 +79,9 @@ pub(crate) struct ParseOptions {
     /// The items on the stacks of the parsers running: how deep the
     /// formula nests so far (see [`MAX_DEPTH`]).
     pub levels: Cell<usize>,
+    /// The macros and environments expanded so far in the formula, by all
+    /// its parsers (MathJax's `macroCount`, which each parser keeps).
+    pub macros: Cell<usize>,
 }
 
 /// How deep a formula may nest, in items on the stacks of its parsers: an
@@ -108,6 +111,7 @@ impl ParseOptions {
             parsers: Cell::new(0),
             error: Cell::new(false),
             levels: Cell::new(0),
+            macros: Cell::new(0),
         }
     }
 
@@ -247,6 +251,7 @@ impl ParseOptions {
         self.parsers.set(0);
         self.error.set(false);
         self.levels.set(0);
+        self.macros.set(0);
         self.tags.borrow_mut().reset_tag();
         self.formula_data.borrow_mut().clear();
     }
