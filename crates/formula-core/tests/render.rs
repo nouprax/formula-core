@@ -4657,3 +4657,28 @@ fn empheq_sides_keep_clear_of_multline_rows() {
     assert!(first > left_side, "{first} {left_side}");
     assert!(last < right_side, "{last} {right_side}");
 }
+
+#[test]
+fn numcases_text_keeps_escaped_characters() {
+    // `\&` and `\}` in numcases' text column are characters, as in
+    // cases.sty (MathJax stops on the escaped character: an extra tab or
+    // an extra brace).
+    let options = RenderOptions {
+        style: Style::Display,
+        packages: vec!["cases".to_string()],
+        ..Default::default()
+    };
+    let glyphs = |src: &str| -> String {
+        render_latex(src, bundled_font(), &options)
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph(g) => Some(g.codepoint),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(glyphs(r"\begin{numcases}{f=} 1 & A \& B \end{numcases}").contains('&'));
+    assert!(glyphs(r"\begin{numcases}{f=} 1 & A \} B \end{numcases}").contains('}'));
+}

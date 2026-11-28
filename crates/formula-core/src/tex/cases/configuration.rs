@@ -198,8 +198,11 @@ pub(crate) fn entry(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PRe
                 ));
             }
             b'\\' if braces == 0 => {
-                // MathJax's `/^[a-z]+|./i` after the backslash; it then moves
-                // on by the name's length from the backslash.
+                // MathJax's `/^[a-z]+|./i` after the backslash. MathJax then
+                // moves on by the name's length from the backslash, onto the
+                // command's last character, so `\&` and `\}` are read again
+                // as a tab and a brace; here past the whole command, so they
+                // are characters, as in cases.sty.
                 let rest = &tex[i + 1..];
                 let letters = rest.bytes().take_while(u8::is_ascii_alphabetic).count();
                 let cs = if letters > 0 {
@@ -209,7 +212,7 @@ pub(crate) fn entry(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PRe
                 };
                 match cs {
                     None | Some("\\" | "cr" | "end" | "label") => break,
-                    Some(cs) => i += cs.len(),
+                    Some(cs) => i += 1 + cs.len(),
                 }
             }
             _ => i += 1,
