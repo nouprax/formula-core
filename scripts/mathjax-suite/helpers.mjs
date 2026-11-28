@@ -4,6 +4,7 @@ import {liteAdaptor} from '@mathjax/src/js/adaptors/liteAdaptor.js';
 import {STATE} from '@mathjax/src/js/core/MathItem.js';
 import {SerializedMmlVisitor} from '@mathjax/src/js/core/MmlTree/SerializedMmlVisitor.js';
 import {Package} from '@mathjax/src/js/components/package.js';
+import {SVG} from '@mathjax/src/js/output/svg.js';
 import '@mathjax/src/js/input/tex/action/ActionConfiguration.js';
 import '@mathjax/src/js/input/tex/ams/AmsConfiguration.js';
 import '@mathjax/src/js/input/tex/amscd/AmsCdConfiguration.js';
@@ -57,12 +58,14 @@ export const state = {file: '', test: '', records: []};
 let setup = null;
 const safe = (o) => JSON.parse(JSON.stringify(o, (k, v) =>
   typeof v === 'function' || v instanceof RegExp ? '__opaque__' : v) ?? 'null');
-export function setupTex(packages = ['base'], options = {}) {
+export function setupTex(packages = ['base'], options = {}, output = false) {
   const tex = new TeX(Object.assign({}, {packages}, {formatError(jax, err) { throw err; }}, options));
-  const html = new HTMLDocument('', adaptor, {InputJax: tex});
+  // An output jax, for the packages that measure what they make
+  // (bussproofs).
+  const html = new HTMLDocument('', adaptor, output ? {InputJax: tex, OutputJax: new SVG()} : {InputJax: tex});
   setup = {packages: safe(packages), options: safe(options), html};
 }
-export const setupTexWithOutput = setupTex;
+export const setupTexWithOutput = (packages, options) => setupTex(packages, options, true);
 export const setupTexRender = setupTex;
 export const setupTexTypeset = setupTex;
 export const setupTexPage = setupTex;

@@ -520,3 +520,130 @@ fn macros_doubling_in_arguments_are_bounded() {
         start.elapsed()
     );
 }
+
+#[test]
+fn mhchem_stays_bounded() {
+    // mhchemParser's machines recurse into `\ce` in `\ce`, and its TeX
+    // writes a nuclide's superscript twice: nested superscripts would
+    // double the TeX at each level. Deep, long and unbalanced inputs
+    // render or are an error, in time, on a small stack.
+    let ce = |body: String| format!(r"\require{{mhchem}}\ce{{{body}}}");
+    let pu = |body: String| format!(r"\require{{mhchem}}\pu{{{body}}}");
+    // Doubling: an error past maxBuffer (and 256 times the input), at once.
+    let doubling = ce(nested(r"^{\ce{", r"}}Y", 40));
+    let start = Instant::now();
+    assert!(!render_on_small_stack(
+        "doubling \\ce",
+        doubling,
+        Style::Display
+    ));
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(render_on_small_stack(
+        "a few doublings",
+        ce(nested(r"^{\ce{", r"}}Y", 4)),
+        Style::Display
+    ));
+    // Deep: \ce in \ce, parentheses, braces, to and past the parser's bound.
+    for n in [100, 700, 5000] {
+        for (open, close) in [(r"\ce{", "}"), ("(", ")"), ("{", "}"), ("_{", "}")] {
+            render_on_small_stack(
+                &format!("{n} {open}"),
+                ce(nested(open, close, n)),
+                Style::Display,
+            );
+        }
+    }
+    // Long: a reaction of hundreds of parts, a long number, and dollar
+    // signs whose groups never close (each scanned to the end).
+    assert!(render_on_small_stack(
+        "long reaction",
+        ce("2 H2O + CO2 <=>[cat.] H2CO3 -> ".repeat(300)),
+        Style::Display
+    ));
+    assert!(render_on_small_stack(
+        "long number",
+        pu(format!("{} kJ", "1".repeat(3000))),
+        Style::Display
+    ));
+    render_on_small_stack("open dollars", ce(r"$\{".repeat(3000)), Style::Display);
+}
+
+#[test]
+fn proof_trees_stay_bounded() {
+    // An inference nests its premises: a chain of them nests as deep as it
+    // is long, to the parser's bound and an error past it; a wide tree and
+    // material around it render, in time, on a small stack.
+    let tree =
+        |body: String| format!(r"\require{{bussproofs}}\begin{{prooftree}}{body}\end{{prooftree}}");
+    let chain = |n: usize| tree(format!(r"\AxiomC{{A}}{}", r"\UnaryInfC{B}".repeat(n)));
+    assert!(render_on_small_stack(
+        "700 inferences",
+        chain(700),
+        Style::Display
+    ));
+    assert!(!render_on_small_stack(
+        "5000 inferences",
+        chain(5000),
+        Style::Display
+    ));
+    // A binary tree of 2^12 axioms.
+    let mut body = String::from(r"\AxiomC{A}");
+    for _ in 0..12 {
+        body = format!(r"{body}{body}\BinaryInfC{{B}}");
+    }
+    assert!(render_on_small_stack(
+        "4096 axioms",
+        tree(body),
+        Style::Display
+    ));
+    // Axioms never inferred from, and groups that are not the proof's.
+    assert!(render_on_small_stack(
+        "5000 axioms",
+        tree(r"\AxiomC{A}".repeat(5000)),
+        Style::Display
+    ));
+    assert!(!render_on_small_stack(
+        "5000 groups in a tree",
+        tree(nested("{", "}", 5000)),
+        Style::Display
+    ));
+    assert!(render_on_small_stack(
+        "groups in a tree",
+        tree(format!(r"\AxiomC{{A}}{}", nested("{", "}", 300))),
+        Style::Display
+    ));
+    // A proof in an axiom, a conclusion or a label nests as deep as its
+    // own inferences under the enclosing ones: 40 wrappings of 400
+    // inferences (16000 deep) are past the bound, not a deeper AST.
+    let bare = |body: String| format!(r"\begin{{prooftree}}{body}\end{{prooftree}}");
+    for (name, wrap) in [
+        ("proofs in axioms", r"\AxiomC{$X$}"),
+        ("proofs in conclusions", r"\AxiomC{A}\UnaryInfC{$X$}"),
+        (
+            "proofs in labels",
+            r"\AxiomC{A}\LeftLabel{$X$}\UnaryInfC{B}",
+        ),
+    ] {
+        let mut inner = String::from("A");
+        for _ in 0..40 {
+            let body = format!(
+                "{}{}",
+                wrap.replace('X', &inner),
+                r"\UnaryInfC{B}".repeat(400)
+            );
+            inner = bare(body);
+        }
+        assert!(
+            !render_on_small_stack(
+                name,
+                format!(r"\require{{bussproofs}}{inner}"),
+                Style::Display
+            ),
+            "{name}"
+        );
+    }
+}

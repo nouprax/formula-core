@@ -1143,6 +1143,32 @@ base,braket	1	\\braket {\\braket{a|b}c}	OK	Braket.test.ts > Braket > Braket-Nest
 base,braket	1	\\braket	ERR:Missing argument for \\braket	Braket.test.ts > Braket > Braket-error	{}
 base,braket	1	\\braket{	ERR:Missing close brace	Braket.test.ts > Braket > Braket-braces	{}
 base,braket	1	\\braket}	ERR:Extra close brace or missing open brace	Braket.test.ts > Braket > Braket-braces	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\AxiomC{A}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegInf > Single Axiom	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\AxiomC{A}\\UnaryInfC{B}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegInf > Unary Inference	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\AxiomC{A}\\AxiomC{B}\\BinaryInfC{C}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegInf > Binary Inference	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\AxiomC{A}\\AxiomC{B}\\AxiomC{C}\\TrinaryInfC{D}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegInf > Trinary Inference	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\AxiomC{A}\\AxiomC{B}\\AxiomC{C}\\AxiomC{D}\\QuaternaryInfC{E}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegInf > Quaternary Inference	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\AxiomC{A}\\AxiomC{B}\\AxiomC{C}\\AxiomC{D}\\AxiomC{E}\\QuinaryInfC{F}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegInf > Quinary Inference	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\AxiomC{A}\\LeftLabel{L}\\UnaryInfC{B}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegInf > Label Left	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\AxiomC{A}\\RightLabel{R}\\UnaryInfC{B}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegInf > Label Right	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\AxiomC{A}\\LeftLabel{L}\\RightLabel{R}\\UnaryInfC{B}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegInf > Label Both	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\AXC{A}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegInf > Single Axiom Abbr	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\AXC{A}\\UIC{B}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegInf > Unary Inference Abbr	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\AXC{A}\\AXC{B}\\BIC{C}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegInf > Binary Inference Abbr	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\AXC{A}\\AXC{B}\\AXC{C}\\TIC{D}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegInf > Trinary Inference Abbr	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\AXC{A}\\LeftLabel{L}\\UIC{B}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegInf > Label Left Abbr	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\AXC{A}\\RightLabel{R}\\UIC{B}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegInf > Label Right Abbr	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\AXC{A}\\LeftLabel{L}\\RightLabel{R}\\UIC{B}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegInf > Label Both Abbr	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\AxiomC{D}\\AxiomC{A}\\AxiomC{B}\\AxiomC{R}\\BinaryInfC{$C \\rightarrow D \\rightarrow Q$}\\BinaryInfC{E}\\BinaryInfC{F}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegProofs > Simple Proof	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\AxiomC{D}\\AxiomC{A}\\AxiomC{B}\\AxiomC{R}$\\alpha$\\BinaryInfC{$C \\rightarrow D \\rightarrow Q$}\\BinaryInfC{E}\\BinaryInfC{F}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegProofs > Simple Proof Noise	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\AxiomC{D}\\AxiomC{A1}\\AxiomC{A2}\\TrinaryInfC{Q}\\AxiomC{A}\\AxiomC{B}\\AxiomC{R}\\BinaryInfC{$C \\rightarrow D \\rightarrow Q$}\\BinaryInfC{E}\\BinaryInfC{F}\\AxiomC{M}\\BinaryInfC{$N \\rightarrow R$}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegProofs > Simple Proof Large	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\AxiomC{D}\\AxiomC{A1}\\AxiomC{A2}\\TrinaryInfC{Q}\\RightLabel{AAAA}\\AxiomC{A}\\AxiomC{B}\\AxiomC{R}\\BinaryInfC{$C \\rightarrow D \\rightarrow Q$}\\RightLabel{BBB}\\BinaryInfC{E}\\RightLabel{CCCCC}\\BinaryInfC{F}\\RightLabel{QERE}\\AxiomC{M}\\BinaryInfC{$N \\rightarrow R$}\\RightLabel{Nowhere}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegProofs > Simple Proofs Right Labels	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\AxiomC{D}\\AxiomC{A1}\\AxiomC{A2}\\TrinaryInfC{Q}\\LeftLabel{AAAA}\\AxiomC{A}\\AxiomC{B}\\AxiomC{R}\\BinaryInfC{$C \\rightarrow D \\rightarrow Q$}\\LeftLabel{BBB}\\BinaryInfC{E}\\LeftLabel{CCCCC}\\BinaryInfC{F}\\LeftLabel{QERE}\\AxiomC{M}\\BinaryInfC{$N \\rightarrow R$}\\LeftLabel{Nowhere}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegProofs > Simple Proofs Left Labels	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\AxiomC{D}\\AxiomC{A1}\\AxiomC{A2}\\TrinaryInfC{Q}\\RightLabel{AAAA}\\AxiomC{A}\\AxiomC{B}\\AxiomC{R}\\BinaryInfC{$C \\rightarrow D \\rightarrow Q$}\\LeftLabel{BBB}\\BinaryInfC{E}\\LeftLabel{CCCCC}\\BinaryInfC{F}\\RightLabel{QERE}\\LeftLabel{DD}\\AxiomC{M}\\BinaryInfC{$N \\rightarrow R$}\\LeftLabel{Nowhere}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegProofs > Simple Proofs Mixed Labels	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\AxiomC{D}\\AxiomC{A1}\\AxiomC{A2}\\RightLabel{AAAA}\\TrinaryInfC{Q}\\RightLabel{Nowhere}\\AxiomC{A}\\AxiomC{B}\\AxiomC{R}\\BinaryInfC{$C \\rightarrow D \\rightarrow Q$}\\RightLabel{BBB}\\BinaryInfC{E}\\RightLabel{CCCCC}\\BinaryInfC{F}\\RightLabel{QERE}\\AxiomC{M}\\UnaryInfC{More and more}\\UnaryInfC{More and more}\\UnaryInfC{More and more}\\BinaryInfC{$N \\rightarrow R$}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegProofs > Proof Very Right Label	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\AXC{}\\RL{$Hyp^{1}$}\\UIC{$P$}\\AXC{$P\\rightarrow Q$}\\RL{$\\rightarrow_E$}\\solidLine\\BIC{$Q^2$}\\AXC{$Q\\rightarrow R$} \\RL{$\\rightarrow_E$} \\BIC{$R$} \\AXC{$Q$}\\RL{Rit$^2$} \\UIC{$Q$}\\RL{$\\wedge_I$}\\BIC{$Q\\wedge R$}\\RL{${\\rightarrow_I}^1$}\\UIC{$P\\rightarrow Q\\wedge R$}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegProofs > Proof Complex	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\alwaysRootAtTop\\AXC{}\\RL{$Hyp^{1}$}\\UIC{$P$}\\AXC{$P\\rightarrow Q$}\\RL{$\\rightarrow_E$}\\solidLine\\BIC{$Q^2$}\\alwaysRootAtBottom\\AXC{$Q\\rightarrow R$} \\RL{$\\rightarrow_E$} \\BIC{$R$} \\AXC{$Q$}\\RL{Rit$^2$} \\UIC{$Q$}\\RL{$\\wedge_I$}\\BIC{$Q\\wedge R$}\\RL{${\\rightarrow_I}^1$}\\UIC{$P\\rightarrow Q\\wedge R$}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegProofs > Proof Mixing Order	{}
+base,ams,bussproofs	1	\\begin{prooftree}\\LL{HHHHH}\\RL{11111111111111111}\\AxiomC{D}\\AxiomC{A1}\\AxiomC{A2}\\TrinaryInfC{Q}\\RightLabel{AAAA}\\AxiomC{A}\\AxiomC{B}\\AxiomC{R}\\LL{qqqq}\\BinaryInfC{$C \\rightarrow D \\rightarrow Q$}\\LeftLabel{BBBB}\\RightLabel{MMM}\\BinaryInfC{E}\\RightLabel{CCCCC}\\LL{WWW}\\BinaryInfC{F}\\RightLabel{QERE}\\AxiomC{M}\\LL{BBB}\\BinaryInfC{$N \\rightarrow R$}\\RightLabel{Nowhere}\\end{prooftree}	OK	Bussproofs.test.ts > BussproofsRegProofs > Extreme	{}
 base,cancel	1	\\cancel{x}	OK	Cancel.test.ts > Cancel > Cancel	{}
 base,cancel	1	\\bcancel{x}	OK	Cancel.test.ts > Cancel > BCancel	{}
 base,cancel	1	\\xcancel{x}	OK	Cancel.test.ts > Cancel > XCancel	{}
@@ -1477,6 +1503,119 @@ base,ams,mathtools	1	\\mathtoolsset{multlined-pos={}}\\begin{multlined} a \\end{
 base,ams,mathtools	1	\\mathtoolsset{legacycolonsymbols}\\coloneq\\Coloneq\\eqcolon\\Eqcolon	OK	Mathtools.test.ts > Mathtools options > mathtoolsset legacycolonsymbols	{}
 base,ams,mathtools	1	\\coloneq\\Coloneq\\eqcolon\\Eqcolon	OK	Mathtools.test.ts > Mathtools options > legacycolonsymbols option	{"mathtools": {"legacycolonsymbols": true}}
 base,ams,mathtools	1	\\mathtoolsset{legacycolonsymbols=false}\\coloneq\\Coloneq\\eqcolon\\Eqcolon	OK	Mathtools.test.ts > Mathtools options > legacycolonsymbols option	{"mathtools": {"legacycolonsymbols": true}}
+base,mhchem	1	\\ce{CO2 + C -> 2 CO}	OK	Mhchem.test.ts > Mhchem0 > Chem-1	{}
+base,mhchem	1	C_p[\\ce{H2O(l)}] = \\pu{75.3 J // mol K}	OK	Mhchem.test.ts > Mhchem0 > Chem-3	{}
+base,mhchem	1	\\ce{H2O}	OK	Mhchem.test.ts > Mhchem0 > Chem-4	{}
+base,mhchem	1	\\ce{Sb2O3}	OK	Mhchem.test.ts > Mhchem0 > Chem-5	{}
+base,mhchem	1	\\ce{H+}	OK	Mhchem.test.ts > Mhchem0 > Chem-6	{}
+base,mhchem	1	\\ce{CrO4^2-}	OK	Mhchem.test.ts > Mhchem0 > Chem-7	{}
+base,mhchem	1	\\ce{[AgCl2]-}	OK	Mhchem.test.ts > Mhchem0 > Chem-8	{}
+base,mhchem	1	\\ce{Y^99+}	OK	Mhchem.test.ts > Mhchem0 > Chem-9	{}
+base,mhchem	1	\\ce{Y^{99+}}	OK	Mhchem.test.ts > Mhchem1 > Chem-10	{}
+base,mhchem	1	\\ce{2 H2O}	OK	Mhchem.test.ts > Mhchem1 > Chem-11	{}
+base,mhchem	1	\\ce{2H2O}	OK	Mhchem.test.ts > Mhchem1 > Chem-12	{}
+base,mhchem	1	\\ce{0.5 H2O}	OK	Mhchem.test.ts > Mhchem1 > Chem-13	{}
+base,mhchem	1	\\ce{1/2 H2O}	OK	Mhchem.test.ts > Mhchem1 > Chem-14	{}
+base,mhchem	1	\\ce{(1/2) H2O}	OK	Mhchem.test.ts > Mhchem1 > Chem-15	{}
+base,mhchem	1	\\ce{$n$ H2O}	OK	Mhchem.test.ts > Mhchem1 > Chem-16	{}
+base,mhchem	1	\\ce{^{227}_{90}Th+}	OK	Mhchem.test.ts > Mhchem1 > Chem-17	{}
+base,mhchem	1	\\ce{^227_90Th+}	OK	Mhchem.test.ts > Mhchem1 > Chem-18	{}
+base,mhchem	1	\\ce{^{0}_{-1}n^{-}}	OK	Mhchem.test.ts > Mhchem1 > Chem-19	{}
+base,mhchem	1	\\ce{^0_-1n-}	OK	Mhchem.test.ts > Mhchem2 > Chem-20	{}
+base,mhchem	1	\\ce{H{}^3HO}	OK	Mhchem.test.ts > Mhchem2 > Chem-21	{}
+base,mhchem	1	\\ce{H^3HO}	OK	Mhchem.test.ts > Mhchem2 > Chem-22	{}
+base,mhchem	1	\\ce{A -> B}	OK	Mhchem.test.ts > Mhchem2 > Chem-23	{}
+base,mhchem	1	\\ce{A <- B}	OK	Mhchem.test.ts > Mhchem2 > Chem-24	{}
+base,mhchem	1	\\ce{A <-> B}	OK	Mhchem.test.ts > Mhchem2 > Chem-25	{}
+base,mhchem	1	\\ce{A <--> B}	OK	Mhchem.test.ts > Mhchem2 > Chem-26	{}
+base,mhchem	1	\\ce{A <=> B}	OK	Mhchem.test.ts > Mhchem2 > Chem-27	{}
+base,mhchem	1	\\ce{A <=>> B}	OK	Mhchem.test.ts > Mhchem2 > Chem-28	{}
+base,mhchem	1	\\ce{A <<=> B}	OK	Mhchem.test.ts > Mhchem2 > Chem-29	{}
+base,mhchem	1	\\ce{(NH4)2S}	OK	Mhchem.test.ts > Mhchem3 > Chem-33	{}
+base,mhchem	1	\\ce{[\\{(X2)3\\}2]^3+}	OK	Mhchem.test.ts > Mhchem3 > Chem-34	{}
+base,mhchem	1	\\ce{CH4 + 2 $\\left( \\ce{O2 + 79/21 N2} \\right)$}	OK	Mhchem.test.ts > Mhchem3 > Chem-35	{}
+base,mhchem	1	\\ce{H2(aq)}	OK	Mhchem.test.ts > Mhchem3 > Chem-36	{}
+base,mhchem	1	\\ce{CO3^2-_{(aq)}}	OK	Mhchem.test.ts > Mhchem3 > Chem-37	{}
+base,mhchem	1	\\ce{NaOH(aq,$\\infty$)}	OK	Mhchem.test.ts > Mhchem3 > Chem-38	{}
+base,mhchem	1	\\ce{ZnS($c$)}	OK	Mhchem.test.ts > Mhchem3 > Chem-39	{}
+base,mhchem	1	\\ce{ZnS(\\ca$c$)}	OK	Mhchem.test.ts > Mhchem4 > Chem-40	{}
+base,mhchem	1	\\ce{NO_x}	OK	Mhchem.test.ts > Mhchem4 > Chem-41	{}
+base,mhchem	1	\\ce{Fe^n+}	OK	Mhchem.test.ts > Mhchem4 > Chem-42	{}
+base,mhchem	1	\\ce{\\mu-Cl}	OK	Mhchem.test.ts > Mhchem4 > Chem-44	{}
+base,mhchem	1	\\ce{[Pt(\\eta^2-C2H4)Cl3]-}	OK	Mhchem.test.ts > Mhchem4 > Chem-45	{}
+base,mhchem	1	\\ce{\\beta +}	OK	Mhchem.test.ts > Mhchem4 > Chem-46	{}
+base,mhchem	1	\\ce{^40_18Ar + \\gamma{} + \\nu_e}	OK	Mhchem.test.ts > Mhchem4 > Chem-47	{}
+base,mhchem	1	\\ce{NaOH(aq,$\\infty$)}	OK	Mhchem.test.ts > Mhchem4 > Chem-48	{}
+base,mhchem	1	\\ce{Fe(CN)_{$\\frac{6}{2}$}}	OK	Mhchem.test.ts > Mhchem4 > Chem-49	{}
+base,mhchem	1	\\ce{X_{$i$}^{$x$}}	OK	Mhchem.test.ts > Mhchem5 > Chem-50	{}
+base,mhchem	1	\\ce{X_$i$^$x$}	OK	Mhchem.test.ts > Mhchem5 > Chem-51	{}
+base,mhchem	1	\\ce{$cis${-}[PtCl2(NH3)2]}	OK	Mhchem.test.ts > Mhchem5 > Chem-52	{}
+base,mhchem	1	\\ce{CuS($hP12$)}	OK	Mhchem.test.ts > Mhchem5 > Chem-53	{}
+base,mhchem	1	\\ce{{Gluconic Acid} + H2O2}	OK	Mhchem.test.ts > Mhchem5 > Chem-54	{}
+base,mhchem	1	\\ce{X_{{red}}}	OK	Mhchem.test.ts > Mhchem5 > Chem-55	{}
+base,mhchem	1	\\ce{{(+)}_589{-}[Co(en)3]Cl3}	OK	Mhchem.test.ts > Mhchem5 > Chem-56	{}
+base,mhchem	1	\\ce{C6H5-CHO}	OK	Mhchem.test.ts > Mhchem5 > Chem-57	{}
+base,mhchem	1	\\ce{A-B=C#D}	OK	Mhchem.test.ts > Mhchem5 > Chem-58	{}
+base,mhchem	1	\\ce{A\\bond{-}B\\bond{=}C\\bond{#}D}	OK	Mhchem.test.ts > Mhchem5 > Chem-59	{}
+base,mhchem	1	\\ce{A\\bond{1}B\\bond{2}C\\bond{3}D}	OK	Mhchem.test.ts > Mhchem6 > Chem-60	{}
+base,mhchem	1	\\ce{A\\bond{~}B\\bond{~-}C}	OK	Mhchem.test.ts > Mhchem6 > Chem-61	{}
+base,mhchem	1	\\ce{A\\bond{~--}B\\bond{~=}C\\bond{-~-}D}	OK	Mhchem.test.ts > Mhchem6 > Chem-62	{}
+base,mhchem	1	\\ce{A\\bond{...}B\\bond{....}C}	OK	Mhchem.test.ts > Mhchem6 > Chem-63	{}
+base,mhchem	1	\\ce{A\\bond{->}B\\bond{<-}C}	OK	Mhchem.test.ts > Mhchem6 > Chem-64	{}
+base,mhchem	1	\\ce{KCr(SO4)2*12H2O}	OK	Mhchem.test.ts > Mhchem6 > Chem-65	{}
+base,mhchem	1	\\ce{KCr(SO4)2.12H2O}	OK	Mhchem.test.ts > Mhchem6 > Chem-66	{}
+base,mhchem	1	\\ce{KCr(SO4)2 * 12 H2O}	OK	Mhchem.test.ts > Mhchem6 > Chem-67	{}
+base,mhchem	1	\\ce{Fe^{II}Fe^{III}2O4}	OK	Mhchem.test.ts > Mhchem6 > Chem-68	{}
+base,mhchem	1	\\ce{OCO^{.-}}	OK	Mhchem.test.ts > Mhchem6 > Chem-69	{}
+base,mhchem	1	\\ce{NO^{(2.)-}}	OK	Mhchem.test.ts > Mhchem7 > Chem-70	{}
+base,mhchem	1	\\ce{O''_{i,x}}	OK	Mhchem.test.ts > Mhchem7 > Chem-71	{}
+base,mhchem	1	\\ce{M^{..}_i}	OK	Mhchem.test.ts > Mhchem7 > Chem-72	{}
+base,mhchem	1	\\ce{$V$^{4'}_{Ti}}	OK	Mhchem.test.ts > Mhchem7 > Chem-73	{}
+base,mhchem	1	\\ce{V_{V,1}C_{C,0.8}$V$_{C,0.2}}	OK	Mhchem.test.ts > Mhchem7 > Chem-74	{}
+base,mhchem	1	\\ce{A + B}	OK	Mhchem.test.ts > Mhchem7 > Chem-75	{}
+base,mhchem	1	\\ce{A - B}	OK	Mhchem.test.ts > Mhchem7 > Chem-76	{}
+base,mhchem	1	\\ce{A = B}	OK	Mhchem.test.ts > Mhchem7 > Chem-77	{}
+base,mhchem	1	\\ce{A \\pm B}	OK	Mhchem.test.ts > Mhchem7 > Chem-78	{}
+base,mhchem	1	\\ce{SO4^2- + Ba^2+ -> BaSO4 v}	OK	Mhchem.test.ts > Mhchem7 > Chem-79	{}
+base,mhchem	1	\\ce{A v B (v) -> B ^ B (^)}	OK	Mhchem.test.ts > Mhchem8 > Chem-80	{}
+base,mhchem	1	\\ce{NO^*}	OK	Mhchem.test.ts > Mhchem8 > Chem-81	{}
+base,mhchem	1	\\ce{1s^2-N}	OK	Mhchem.test.ts > Mhchem8 > Chem-82	{}
+base,mhchem	1	\\ce{n-Pr}	OK	Mhchem.test.ts > Mhchem8 > Chem-83	{}
+base,mhchem	1	\\ce{iPr}	OK	Mhchem.test.ts > Mhchem8 > Chem-84	{}
+base,mhchem	1	\\ce{\\ca Fe}	OK	Mhchem.test.ts > Mhchem8 > Chem-85	{}
+base,mhchem	1	\\ce{A, B, C; F}	OK	Mhchem.test.ts > Mhchem8 > Chem-86	{}
+base,mhchem	1	\\ce{{and others}}	OK	Mhchem.test.ts > Mhchem8 > Chem-87	{}
+base,mhchem	1	\\ce{Zn^2+  <=>[+ 2OH-][+ 2H+]  $\\underset{\\text{amphoteres Hydroxid}}{\\ce{Zn(OH)2 v}}$  <=>[+ 2OH-][+ 2H+]  $\\underset{\\text{Hydroxozikat}}{\\ce{[Zn(OH)4]^2-}}$}	OK	Mhchem.test.ts > Mhchem8 > Chem-88	{}
+base,mhchem	1	\\ce{$K = \\frac{[\\ce{Hg^2+}][\\ce{Hg}]}{[\\ce{Hg2^2+}]}$}	OK	Mhchem.test.ts > Mhchem8 > Chem-89	{}
+base,mhchem	1	\\ce{$K = \\ce{\\frac{[Hg^2+][Hg]}{[Hg2^2+]}}$}	OK	Mhchem.test.ts > Mhchem9 > Chem-90	{}
+base,mhchem	1	\\pu{123 kJ}	OK	Mhchem.test.ts > Mhchem9 > Chem-92	{}
+base,mhchem	1	\\pu{123 mm2}	OK	Mhchem.test.ts > Mhchem9 > Chem-93	{}
+base,mhchem	1	\\pu{123 J s}	OK	Mhchem.test.ts > Mhchem9 > Chem-94	{}
+base,mhchem	1	\\pu{123 J*s}	OK	Mhchem.test.ts > Mhchem9 > Chem-95	{}
+base,mhchem	1	\\pu{123 kJ/mol}	OK	Mhchem.test.ts > Mhchem9 > Chem-96	{}
+base,mhchem	1	\\pu{123 kJ//mol}	OK	Mhchem.test.ts > Mhchem9 > Chem-97	{}
+base,mhchem	1	\\pu{123 kJ mol-1}	OK	Mhchem.test.ts > Mhchem9 > Chem-98	{}
+base,mhchem	1	\\pu{123 kJ*mol-1}	OK	Mhchem.test.ts > Mhchem9 > Chem-99	{}
+base,mhchem	1	\\pu{1.2e3 kJ}	OK	Mhchem.test.ts > Mhchem9 > Chem-100	{}
+base,mhchem	1	\\pu{1,2e3 kJ}	OK	Mhchem.test.ts > Mhchem9 > Chem-101	{}
+base,mhchem	1	\\pu{1.2E3 kJ}	OK	Mhchem.test.ts > Mhchem9 > Chem-102	{}
+base,mhchem	1	\\pu{1,2E3 kJ}	OK	Mhchem.test.ts > Mhchem9 > Chem-103	{}
+base,ams,mhchem	1	\\ce{Hg^2+ ->[I-] HgI2 ->[I-] [Hg^{II}I4]^2-}	OK	Mhchem.test.ts > Mhchem-Ams > Chem-2	{}
+base,ams,mhchem	1	\\ce{A ->[H2O] B}	OK	Mhchem.test.ts > Mhchem-Ams > Chem-30	{}
+base,ams,mhchem	1	\\ce{A ->[{text above}][{text below}] B}	OK	Mhchem.test.ts > Mhchem-Ams > Chem-31	{}
+base,ams,mhchem	1	\\ce{A ->[$x$][$x_i$] B}	OK	Mhchem.test.ts > Mhchem-Ams > Chem-32	{}
+base,ams,mhchem	1	\\ce{x Na(NH4)HPO4 ->[\\Delta] (NaPO3)_x + x NH3 ^ + x H2O}	OK	Mhchem.test.ts > Mhchem-Ams > Chem-43	{}
+base,ams,mhchem	1	\\ce{Hg^2+ ->[I-]  $\\underset{\\mathrm{red}}{\\ce{HgI2}}$  ->[I-]  $\\underset{\\mathrm{red}}{\\ce{[Hg^{II}I4]^2-}}$}	OK	Mhchem.test.ts > Mhchem-Ams > Chem-91	{}
+base,ams,mhchem	1	\\ce{A\\bond{x}B}	ERR:mhchem bug T. Please report.	Mhchem.test.ts > Mhchem-Ams > Mhchem Error	{}
+base,ams,mhchem	1	\\ce{A <-[text] B}	OK	Mhchem.test.ts > Mhchem-Ams > Mhchem stretchy <-	{}
+base,ams,mhchem	1	\\ce{A->[text]B}	OK	Mhchem.test.ts > Mhchem-Ams > Mhchem stretchy ->	{}
+base,ams,mhchem	1	\\ce{A<->[text]B}	OK	Mhchem.test.ts > Mhchem-Ams > Mhchem stretchy <->	{}
+base,ams,mhchem	1	\\ce{A<-->[text]B}	OK	Mhchem.test.ts > Mhchem-Ams > Mhchem stretchy <-->	{}
+base,ams,mhchem	1	\\ce{A <=>[text] B}	OK	Mhchem.test.ts > Mhchem-Ams > Mhchem stretchy <=>	{}
+base,ams,mhchem	1	\\ce{A <=>>[text] B}	OK	Mhchem.test.ts > Mhchem-Ams > Mhchem stretchy <=>>	{}
+base,ams,mhchem	1	\\ce{A <<=>[text] B}	OK	Mhchem.test.ts > Mhchem-Ams > Mhchem stretchy <<=>	{}
+base,ams,mhchem	1	\\ce{A\\leftrightarrow B}	OK	Mhchem.test.ts > Mhchem-Ams > Mhchem leftrightarrow	{}
+base,ams,mhchem	1	\\ce{A\\rightleftharpoons B}	OK	Mhchem.test.ts > Mhchem-Ams > Mhchem rightleftharpoons	{}
 base,newcommand	1	\\newcommand{\\sum}{2 + 3}\\sum	OK	Newcommand.test.ts > Newcommand > Newcommand Simple	{}
 base,newcommand	1	\\renewcommand{\\sum}[1]{2 #1 3}\\sum{*}	OK	Newcommand.test.ts > Newcommand > Newcommand Arg	{}
 base,newcommand	1	\\renewcommand{\\sum}[1][+]{2 #1 3}\\sum\\sum[*]	OK	Newcommand.test.ts > Newcommand > Newcommand Optional	{}

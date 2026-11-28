@@ -10,7 +10,9 @@ MathML serialization, no MathML filters.
 
 Features follow MathJax and amsmath: formula-core has MathJax's packages,
 and amsmath's commands and environments that MathJax lacks (see
-[Features from amsmath](#features-from-amsmath)). Nothing else is added.
+[Features from amsmath](#features-from-amsmath)), and bussproofs.sty's
+`\doubleLine` and `\dottedLine` with its bussproofs package (see the
+departures). Nothing else is added.
 
 Behavior follows TeX and LaTeX's sources. Where MathJax departs from them,
 each case is decided on its own: either MathJax's choice is a reasonable
@@ -92,6 +94,20 @@ These are changes of form, not of behavior.
   its math; here a run of text and math in one font is one `Node::Text`
   with the math among its parts, and a group that changes size or color
   is a row of its own.
+- **An item can keep what is pushed onto it.** bussproofs'
+  `ProofTreeItem` pushes every item that is not its own onto a stack of
+  its own (`innerStack`). `checkItem` cannot take the item it is given
+  here, so it answers `Check::KEEP`, and the stack hands the item to the
+  item's `keep`, which pushes it onto a `Stack` it keeps set aside
+  (`Stack::suspend`, `Stack::resume`).
+- **mhchemParser is translated too.** MathJax's mhchem package gives
+  `\ce` and `\pu` to mhchemParser 4.2.1 (a library of its own), which
+  writes them as TeX. Its patterns, state machines and actions are in
+  `mhchem/parser.rs`, `mhchem/machines.rs` and `mhchem/texify.rs`, under
+  its names and in its order; its regular expressions keep their
+  JavaScript sources, which `mhchem/regexp.rs` matches with JavaScript's
+  semantics (lookaheads, lazy quantifiers, a `{` that starts no
+  quantifier taken as itself).
 - **Errors are values.** `TexError` is a `Result` error. Its id and its
   message, with MathJax's `%1` arguments filled in, are MathJax's.
 
@@ -118,6 +134,7 @@ These are changes of form, not of behavior.
 | `ColumnParser.ts` | `column_parser.rs` |
 | `TexConstants.ts` | `tex_constants.rs` |
 | `<package>/*.ts` | `<package>/` (`configuration.rs`, `mappings.rs`, `methods.rs`, `items.rs`) |
+| mhchemParser's `mhchemParser.ts` (`mhchemparser` 4.2.1, which `mhchem/MhchemConfiguration.ts` uses) | `mhchem/parser.rs` (`_mhchemParser`: patterns, actions, `go`), `mhchem/machines.rs` (`stateMachines`), `mhchem/texify.rs` (`_mhchemTexify`, `toTex`), `mhchem/regexp.rs` (JavaScript's `RegExp`) |
 
 Not carried over, because they work on MathML or on a page rather than on
 a formula:
@@ -129,6 +146,7 @@ a formula:
 | `FindTeX.ts` | Finds math in an HTML page; formula-core is given formulas. |
 | `ParseOptions.nodeLists`, `addNode`, `getList` | Lists of MathML nodes for the filters above. |
 | `TexParser.updateResult` and the `data-latex` attributes | MathJax's source map, in attributes; spans take its place. |
+| bussproofs' `BussproofsUtil.ts` (`balanceRules`, `adjustSequents`, `makeBsprAttributes`, `saveDocument`, `clearDocument`) | MathJax sets proof trees as MathML tables and moves them into place once its output jax has measured them; here the AST has the trees (`Node::ProofTree`, `Node::Inference`, `Node::Sequent`), which `layout/bussproofs.rs` lays out as bussproofs.sty does. |
 
 ## Departures from MathJax
 
@@ -208,38 +226,57 @@ the source that decides it.
 | `\medspace`, `\Hat`, `\DOTSB`, `\hdotsfor`, `\intertext`, `\displaybreak`, `\raisetag` and amsmath's other commands MathJax lacks (with `ams`) | Error: "Undefined control sequence" | amsmath's (see [Features from amsmath](#features-from-amsmath)) | amsmath.dtx. |
 | `\dots\sum`, `\dots\int`, `\dots\implies` and `\dots` before the other commands amsmath marks with `\DOTSB` or `\DOTSI`, or a macro the user defines with a mark (with `ams`) | `\ldots` (an operator is not a binary operator or a relation) | `\dotsb`, `\dotsi` (`\dotso\,` for `\DOTSX`) | amsmath.dtx: `\mdots@@` looks for `\DOTSB`, `\DOTSI` and `\DOTSX` at the start of the next command's definition (`\gdef\sum{\DOTSB\sum@\slimits@}`). |
 | `\href{url}{math}`, `\class{name}{math}`, `\cssId{id}{math}`, `\data{key=value,...}{math}` (html) | The attribute (`href`, `class`, `id`, `data-key`) on the body's MathML node, for the page | The body, typeset; the attribute dropped (`\data`'s keys still checked: "Invalid HTML attribute: %1") | formula-core lays out a formula and makes no HTML or MathML. hyperref's `\href` typesets its text; the link is the PDF's. |
-| `\style{css}{math}` (html) | The CSS on the body's node, for the browser | `color` as `\textcolor` colors; `background` and `background-color` behind the body as `\bbox[color]` draws them; `border`, `border-width`, `border-style`, `border-color` as `\bbox`'s style draws them; CSS's color names and hex values only; every other declaration (and a value that cannot be read) dropped | formula-core has no CSS layout: what it draws of CSS is what `\bbox` draws. |
+| `\style{css}{math}` (html) | The CSS on the body's node, for the browser | The style on the node itself, as MathJax's is (`Node::Styled`): the node keeps its class, scripts and limits; `color` draws it in the color; `background` and `background-color` behind it as `\bbox[color]` draws them; `border`, `border-width`, `border-style`, `border-color` as `\bbox`'s style draws them; CSS's color names and hex values only; every other declaration (and a value that cannot be read) dropped | formula-core has no CSS layout: what it draws of CSS is what `\bbox` draws. |
 | `\style{color:red}{\style{color:blue}{x}}`, and `\style` on a body that is one `\style`d node | The two styles merged on one node, the outer's after the inner's (`red`) | The inner style inside the outer (`blue`) | CSS: an element's own style wins over the one it inherits. |
 | `x\class{c}{+y}`: a body of more than one atom in `\href`, `\class`, `\cssId`, `\data`, `\style`, and a state of `\toggle` or `\mathtip` | An `mrow`, spaced as its children would be outside it (`+` binary) | A row, an Ord atom (as `{+y}`) | The AST has no row that its neighbours space through; a braced list is an Ord atom (the TeXbook, chapter 17). A body of one atom keeps its class in both. |
 | `\toggle A B C \endtoggle` (action) | An `maction` whose state a click changes | The first state, which MathML shows of it before any click (`selection` is 1); the other states are parsed and dropped | formula-core lays out a static formula. |
 | `\mathtip{A}{B}`, `\texttip{A}{text}` (action) | An `maction` that shows `B` (or `\text{text}`) on hover | `A`; the tip is parsed and dropped | formula-core lays out a static formula. |
 | `allowTexHTML: true` (texhtml), and `<tex-html>...</tex-html>` with it (6 testsuite inputs) | The tag's HTML put in the formula as it is, for the browser to lay out | The option cannot be set: `Error::Options` (`RenderOptions::package_options`); with `false`, the only value, `<` is `<` and the tag the characters typed, as in MathJax | Laying out HTML needs an HTML layout engine, which a math core does not have, and the option puts unfiltered HTML in the output, which is why MathJax ships it off. |
+| `\ce{A -> B}`, `\ce{A <=>> B}`, `\ce{A\bond{~-}B}` and mhchem's other arrows and bonds | Characters of MathJax's mhchem font (U+E408 to U+E42E, its Private Use Area): `\mhchemlongrightarrow`, `\tripledash`, `\mhchemBondTD`, ... | The same characters in the AST, drawn from the math font's arrows and harpoons (`⟶`, `⟵`, `⟷`, `⇌`, `⇆`, `→`, ...; `<=>>` and `<<=>` as `⇀` over `↽`, one half as long as the other) and from rules (`\tripledash` three dashes as wide as a `−`, the bonds `-` lines `.1em` and `.2em` from the axis, as mhchemParser's TeX for them places them) | formula-core sets math in a Unicode math font, which has no mhchem font; mhchemParser's TeX (`{\rlap{\lower.2em{-}}\rlap{\raise.2em{\tripledash}}-}` and so on) says where the lines go. |
+| `\ce{A ->[x][y] B}` (mhchem's extensible arrows, `\mhchemxrightarrow` and friends) | MathJax's `xArrow` spaces: each label padded by MathJax's `l` and `r` | amsmath's `\ext@arrow`, with MathJax's `l` and `r` as the spaces the labels are measured with, and the labels set as amsmath sets those of an arrow pointing the same way (`0359`, `3095`; `3399` both ways) | amsmath.dtx: `\ext@arrow`, as formula-core's other extensible arrows. |
+| `\ce` and `\pu` whose TeX is longer than `maxBuffer` and 256 times their argument (`\ce{^{\ce{^{\ce{...}}}}}`, whose superscripts mhchemParser writes twice, doubling the TeX at each level) | No bound | Error: "MathJax internal buffer size exceeded; is there a recursive macro call?" | A bound on the work a formula can make, as for macros; without nesting, mhchem's TeX is about 100 times its input at most (a `\pu` of fractions, each set four times in a `\mathchoice`). |
+| `\ce` nested in `\ce` (and mhchem's other recursion) as deep as the nesting bound; a chain of inferences in a proof tree as long | No bound | Error: "formula nested too deeply (more than 800 levels)": mhchemParser's recursion and the depth of a proof's inferences count as the formula's nesting | The nesting bound above: what parses lays out in bounded stack and memory. |
+| bussproofs' proof trees (`prooftree`) | MathML tables: each formula padded by `.5ex`, the labels' `mpadded` beside the rule, `balanceRules` moving each conclusion over its line's middle once measured | bussproofs.sty's: each formula with `\ScoreOverhang` (4pt) on each side, the line from the first premise's conclusion to the last's (or the conclusion's, if wider), `\extraVskip` (2pt) above and below it, the conclusion centered under it (`\joinUnary`, `\joinBinary`), hypotheses `\defaultHypSeparation` (.2in) apart, labels `\labelSpacing` (3pt) from the line and centered on it, `\rootAtTop` trees upside down, and the tree lowered by half its height less 3pt (`\DisplayProof`) | bussproofs.sty 1.1. |
+| `\Axiom$\Gamma\fCenter\Delta$` and the `Inf` forms with `\fCenter` | A three-column table: the parts `.5ex` from the middle column (`\fCenter`, parsed apart), the centers of a chain of unary inferences' sequents aligned | bussproofs.sty's: `\hbox{$\mathord{\Gamma}\fCenter\mathord{\relax}$}` then `\hbox{$\Delta$}`, the formula's center where the first box ends, so every inference aligns it (a unary one with its premise's center, the others centered on their premises) | bussproofs.sty 1.1: `\Axiom`, `\buildConclusion`; its `\fCenter` is `\relax`, as MathJax's. |
+| `\doubleLine`, `\dottedLine`, `\alwaysDoubleLine`, `\alwaysDottedLine` (with bussproofs) | Error: "Undefined control sequence" | bussproofs.sty's: two lines `\raise2pt` apart; dots `\hbox to4pt{\hss.\hss}` (`\xleaders`). In the map `Bussproofs-bussproofs` of the package's own | bussproofs.sty 1.1 (`\buildDoubleScore`, `\dottedScoreFiller`). |
 
 ## Not translated yet
 
 MathJax's testsuite gives these errors only because the code is not
 there yet; they are to come in pull requests of their own.
 
-- The packages amscd, begingroup, bussproofs, cases, empheq,
-  mhchem, noerrors, setoptions and tagformat: `\require`
-  and autoload give "Extension "%1" failed to load" (1 testsuite input:
-  amscd). The 361 testsuite inputs that configure them are not
-  checked yet.
+- The packages amscd, begingroup, cases, empheq, noerrors, setoptions
+  and tagformat: `\require` and autoload give "Extension "%1" failed to
+  load" (1 testsuite input: amscd). The 222 testsuite inputs that
+  configure them are not checked yet.
 
 ## Checking it
 
 `crates/formula-core/testdata/mathjax-suite/suite.tsv` holds the
-testsuite's inputs whose packages formula-core has (2588 of 2949), each
+testsuite's inputs whose packages formula-core has (2727 of 2949), each
 with MathJax 4.1.3's own result: `scripts/mathjax-suite/update.sh` runs
 the testsuite's tests in Node to record their inputs, then runs each
 input in MathJax with its packages and options (the tests check some
-errors as a rendered `merror`, not as a thrown error). The test
+errors as a rendered `merror`, not as a thrown error; bussproofs, which
+measures its trees, with MathJax's SVG output jax). The test
 `tex::tests::mathjax_testsuite_differs_only_where_recorded` parses every
 record and requires the records where formula-core differs to be exactly
 those of `differences.tsv` next to it (42): each is a departure above
 or a feature not translated yet (`OPTIONS:` where formula-core refuses the
 record's options). `tex::span_checks::testsuite_nodes_have_spans`
 checks every node's span on the same records.
+
+mhchem's translation of mhchemParser is checked against mhchemParser
+itself, run in Node (`scripts/mhchem`): `testdata/mhchem/tables.tsv` has
+its patterns' sources and its machines' transition tables as it builds
+them, which `tex::mhchem::tests` compares with the translation's, and
+`testdata/mhchem/cases.tsv` the TeX it writes for 3073 inputs (the
+examples of mhchem's manual, mhchemParser's own tests, the formulas of
+MathJax's mhchem testsuite, inputs at the edges, and random strings of
+mhchem's tokens), which the translation must write identically, errors
+included. `FORMULA_CORE_MHCHEM_CASES` names more such files to check
+(`node scripts/mhchem/cases.mjs ... 200000` writes 165 144 cases, all
+identical when this was written).
 
 ## Features from amsmath
 

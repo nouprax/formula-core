@@ -185,12 +185,23 @@ Early. Working end to end:
 - MathJax's `html` package (which autoload loads when one of its commands
   is used), rendered without HTML: `\href`, `\class`, `\cssId` and
   `\data` typeset their body and drop the attribute; `\style` draws its
-  `color`, `background` and border (as `\textcolor` and `\bbox` do) and
-  drops the rest of the CSS. And `action`, also autoloaded, rendered
+  `color`, `background` and border on the node it styles (which keeps its
+  class, scripts and limits) and drops the rest of the CSS. And `action`, also autoloaded, rendered
   statically: `\toggle` shows its first state, `\mathtip` and `\texttip`
   their math without the tip. `texhtml` loads with `allowTexHTML` off,
   as MathJax ships it, and cannot be turned on: formula-core has no HTML
   layout.
+- mhchem (`\ce`, `\pu`), loaded on request or by autoload at its first
+  command: mhchemParser 4.2.1, the library MathJax's mhchem uses, translated
+  to Rust and checked against it (formulae, charges, isotopes, reaction
+  arrows with labels, bonds, states of aggregation, physical units),
+  with MathJax's mhchem arrows and bonds drawn from the math font's
+  arrows and from rules.
+- bussproofs' proof trees (`prooftree`, `\AxiomC`, `\UnaryInfC` ...
+  `\QuinaryInfC`, `\Axiom$...\fCenter...$` and the `Inf` forms,
+  `\LeftLabel`, `\RightLabel`, `\noLine`, `\dashedLine`, `\dottedLine`,
+  `\doubleLine` and their `\always` forms, `\rootAtTop`), laid out as
+  bussproofs.sty lays them out.
 - mathtools' commands, as mathtools.dtx defines them: its extensible
   arrows (`\xleftrightarrow`, `\xLeftarrow`, `\xhookrightarrow`, the
   harpoons and harpoon pairs, `\xlongrightarrow`, ...), `\mathllap`,
@@ -247,12 +258,9 @@ Early. Working end to end:
 
 Next steps, roughly in order:
 
-1. The rest of MathJax's extensions (`mathtools`, `physics`, `amscd`,
-   `textmacros`, `mhchem`, ...).
-2. Physics notation (`physics` macros, `siunitx` units).
-3. Chemistry: an mhchem (`\ce{...}`) parser. Biology needs are covered by
-   the math, chemistry and units support.
-4. Platform renderers and accessibility.
+1. The rest of MathJax's extensions (`amscd`, `cases`, `empheq`, ...).
+2. Physics notation (`siunitx` units).
+3. Platform renderers and accessibility.
 
 ## License
 

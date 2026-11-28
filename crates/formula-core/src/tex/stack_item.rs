@@ -156,10 +156,13 @@ pub(crate) enum Pushed {
 }
 
 /// `CheckType`: the items to push in place of the top one (`None`: keep
-/// it), and whether the item being pushed is to be pushed.
+/// it), and whether the item being pushed is to be pushed. `keep`: the top
+/// item takes the item being pushed ([`StackItem::keep`]), as bussproofs'
+/// `ProofTreeItem` pushes it onto a stack of its own.
 pub(crate) struct Check {
     pub top: Option<Vec<Pushed>>,
     pub success: bool,
+    pub keep: bool,
 }
 
 impl Check {
@@ -167,11 +170,19 @@ impl Check {
     pub(crate) const FAIL: Check = Check {
         top: None,
         success: false,
+        keep: false,
     };
     /// `BaseItem.success`.
     pub(crate) const SUCCESS: Check = Check {
         top: None,
         success: true,
+        keep: false,
+    };
+    /// `BaseItem.fail`, the item kept by the top one.
+    pub(crate) const KEEP: Check = Check {
+        top: None,
+        success: false,
+        keep: true,
     };
 
     /// `[[...pushed], true]`.
@@ -179,6 +190,7 @@ impl Check {
         Check {
             top: Some(pushed),
             success: true,
+            keep: false,
         }
     }
 }
@@ -320,6 +332,12 @@ pub(crate) trait StackItem: Any {
         item: &mut dyn StackItem,
         options: &ParseOptions,
     ) -> Result<Check, TexError>;
+
+    /// Takes `item`, which [`StackItem::check_item`] asked to keep
+    /// ([`Check::KEEP`]); MathJax's item keeps the item it is given.
+    fn keep(&mut self, _item: Box<dyn StackItem>, _options: &ParseOptions) -> Result<(), TexError> {
+        Ok(())
+    }
 
     /// `isKind`.
     fn is_kind(&self, kind: &str) -> bool {
