@@ -106,7 +106,7 @@ fn script(parser: &mut TexParser<'_>, position: &'static str) -> PResult {
         });
     }
     let base = match base {
-        scripts @ Node::Scripts { .. } => scripts,
+        scripts @ (Node::Scripts { .. } | Node::AdjustLimits(_)) => scripts,
         base => Node::Scripts {
             base: Box::new(base),
             sup: None,
@@ -285,6 +285,8 @@ fn operator_mut(node: &mut Node) -> Option<&mut Limits> {
     match node {
         Node::Operator { limits, .. } => Some(limits),
         Node::Scripts { base, .. } => operator_mut(base),
+        // After mathtools' `\adjustlimits`, its second operator's.
+        Node::AdjustLimits(a) => Some(&mut std::rc::Rc::make_mut(a).limits),
         _ => None,
     }
 }

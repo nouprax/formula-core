@@ -658,6 +658,31 @@ pub fn prescript(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     DONE
 }
 
+/// `\adjustlimits{op}_{limit}{op}_{limit}`: as mathtools.sty, the two
+/// operators' lower limits on one baseline, which the deeper operator
+/// decides at layout (`\adjustlimits` compares the operators' depths).
+/// (MathJax's is a template of `\vphantom`s that does not compare them.)
+pub fn adjust_limits(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let mismatch = || TexError::new("MismatchUseDef", "Use of %1 doesn't match its definition", &[name]);
+    let mut sub = |parser: &mut TexParser<'_>| -> Result<Node, TexError> {
+        if parser.get_next() != Some('_') {
+            return Err(mismatch());
+        }
+        parser.i += 1;
+        Ok(parser.parse_arg(name)?.into_node())
+    };
+    let op1 = parser.parse_arg(name)?.into_node();
+    let lim1 = sub(parser)?;
+    let op2 = parser.parse_arg(name)?.into_node();
+    let lim2 = sub(parser)?;
+    parser.push_node(Node::AdjustLimits(std::rc::Rc::new(crate::ast::AdjustedLimits {
+        parts: [op1, lim1, op2, lim2],
+        sup: None,
+        limits: Limits::Always,
+    })))?;
+    DONE
+}
+
 /// `MacroWithTemplate`: newcommand's.
 pub use crate::tex::newcommand::methods::macro_with_template;
 

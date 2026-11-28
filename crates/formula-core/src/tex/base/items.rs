@@ -253,10 +253,16 @@ impl StackItem for SubsupItem {
 }
 
 /// `NodeUtil.setChild(top, position, script)` on a [`Node::Scripts`].
+/// After mathtools' `\adjustlimits`, a superscript is its second
+/// operator's (whose subscript is set).
 pub fn set_script(top: &mut Node, position: &str, script: Node) {
-    if let Node::Scripts { sup, sub, .. } = top {
-        let slot = if position == SUB { sub } else { sup };
-        *slot = Some(Box::new(script));
+    match top {
+        Node::Scripts { sup, sub, .. } => {
+            let slot = if position == SUB { sub } else { sup };
+            *slot = Some(Box::new(script));
+        }
+        Node::AdjustLimits(a) if position == SUP => std::rc::Rc::make_mut(a).sup = Some(script),
+        _ => {}
     }
 }
 
@@ -267,6 +273,8 @@ pub fn script_of<'n>(node: &'n Node, position: &str) -> Option<&'n Node> {
             let slot = if position == SUB { sub } else { sup };
             slot.as_deref()
         }
+        Node::AdjustLimits(a) if position == SUB => Some(&a.parts[3]),
+        Node::AdjustLimits(a) => a.sup.as_ref(),
         _ => None,
     }
 }
