@@ -31,6 +31,47 @@ fn check(name: &str, latex: &str, style: Style) -> DisplayList {
     )
 }
 
+/// The packages these examples use beyond the default ones (all those this
+/// crate has but physics, which redefines base's commands), loaded by the
+/// host as MathJax's `packages` configuration loads them; a formula could
+/// load one itself with `\require{name}`.
+fn loaded() -> RenderOptions {
+    RenderOptions {
+        packages: [
+            "bbox",
+            "boldsymbol",
+            "braket",
+            "cancel",
+            "centernot",
+            "color",
+            "colortbl",
+            "enclose",
+            "extpfeil",
+            "gensymb",
+            "mathtools",
+            "upgreek",
+        ]
+        .map(String::from)
+        .to_vec(),
+        ..Default::default()
+    }
+}
+
+/// `check` with the packages of [`loaded`].
+fn check_loaded(name: &str, latex: &str, style: Style) -> DisplayList {
+    check_with(name, latex, &RenderOptions { style, ..loaded() })
+}
+
+/// `latex` parsed with the packages of [`loaded`], required first.
+fn parse_loaded(latex: &str) -> Result<formula_core::ast::Node, formula_core::Error> {
+    let required: String = loaded()
+        .packages
+        .iter()
+        .map(|p| format!(r"\require{{{p}}}"))
+        .collect();
+    formula_core::parser::parse(&format!("{required}{latex}"))
+}
+
 /// Like `check`, with all render options.
 fn check_with(name: &str, latex: &str, options: &RenderOptions) -> DisplayList {
     // 1. Pick a font. The bundled one is what every platform binding uses.
@@ -2380,7 +2421,7 @@ fn table_colors_and_bbox() {
     // colortbl, as MathJax has it: \rowcolor before \columncolor (in the
     // preamble or the top row), \cellcolor before both; each fills its cell
     // between the column boundaries and over the row, under the rules.
-    check(
+    check_loaded(
         "table_colors",
         r"\begin{array}{|>{\columncolor{lightgray}}c|c|p{4em}|} \hline
             \rowcolor{yellow} a & b & text \\ \hline
@@ -2390,14 +2431,14 @@ fn table_colors_and_bbox() {
         Style::Display,
     );
     // MathJax's \bbox: padding, background, CSS border.
-    check(
+    check_loaded(
         "bbox",
         r"\bbox[yellow,5pt,border: 2px dashed blue]{x+y} \quad \bbox[#f88]{\frac12}
         \quad \bbox[border:1px solid red]{a}",
         Style::Display,
     );
     let font = bundled_font();
-    let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
+    let at = |src: &str| render_latex(src, font, &loaded()).unwrap();
     let grey = Some(Color::rgb(211, 211, 211));
     // The background comes first and spans the cell with its colsep.
     let one = at(r"\begin{array}{c} \cellcolor{lightgray} x \end{array}");
@@ -2622,17 +2663,14 @@ fn the_deepest_formulas_that_parse_render() {
         let (mut ok, mut too_deep) = (1, 1000);
         while too_deep - ok > 1 {
             let n = (ok + too_deep) / 2;
-            match formula_core::parser::parse(&nested(open, close, n)) {
+            match parse_loaded(&nested(open, close, n)) {
                 Ok(_) => ok = n,
                 Err(_) => too_deep = n,
             }
         }
         assert!(ok > 100, "{open}: {ok}");
         let src = nested(open, close, ok);
-        assert!(
-            render_latex(&src, font, &RenderOptions::default()).is_ok(),
-            "{open}"
-        );
+        assert!(render_latex(&src, font, &loaded()).is_ok(), "{open}");
     }
 }
 
@@ -2656,7 +2694,7 @@ fn references_to_deeply_nested_text_render() {
 fn upgreek_gensymb_and_extpfeil() {
     // MathJax's upgreek and gensymb: upright symbols; extpfeil's arrows
     // with extpfeil.sty's spaces, and MathJax's \Newextarrow.
-    check(
+    check_loaded(
         "upgreek_gensymb_extpfeil",
         r"\upalpha\upbeta\upgamma \ne \alpha\beta\gamma,\ \Upgamma\Updelta\Upomega,\
         25\degree,\ 30\celsius,\ 5\ohm,\ 3\micro\mathrm{m},\ 4\perthousand \\
@@ -2666,7 +2704,7 @@ fn upgreek_gensymb_and_extpfeil() {
         Style::Display,
     );
     let font = bundled_font();
-    let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
+    let at = |src: &str| render_latex(src, font, &loaded()).unwrap();
     // Upright Greek is U+03B1, not the italic U+1D6FC.
     let alpha = at(r"\upalpha");
     assert!(matches!(&alpha.items[0], Item::Glyph(g) if g.codepoint == 'α'));
@@ -2681,7 +2719,7 @@ fn centernot_and_braket() {
     // centernot.sty's \centernot and MathJax's \centerOver; braket.sty's
     // \bra, \ket, \braket, \Bra, \Ket, \Braket, \set, \Set, and MathJax's
     // \ketbra and \Ketbra.
-    check(
+    check_loaded(
         "centernot_braket",
         r"a \centernot\implies b,\ a \centernot{\sim} b,\ x \centerOver{\in}{\times} y \\
         \bra{\phi}\ket{\psi},\ \braket{\phi|\psi},\ \Bra{\frac{a}{b}}\Ket{\frac{c}{d}},\
@@ -2690,7 +2728,7 @@ fn centernot_and_braket() {
         Style::Display,
     );
     let font = bundled_font();
-    let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
+    let at = |src: &str| render_latex(src, font, &loaded()).unwrap();
     // The slash adds no width; the result is a relation.
     assert_eq!(at(r"a\centernot{=}b").width, at(r"a=b").width);
     // \bra is an Inner atom, as \mathinner makes it.
@@ -2701,7 +2739,7 @@ fn centernot_and_braket() {
 fn mathtools_commands() {
     // mathtools' arrows, laps, \cramped, colons, brackets, \splitfrac,
     // \bigtimes and \nuparrow, as mathtools.dtx defines them.
-    check(
+    check_loaded(
         "mathtools_commands",
         r"A \xleftrightarrow{f} B \xLeftarrow[u]{o} C \xhookrightarrow{h} D
         \xrightleftharpoons[b]{a} E \xlongrightarrow{} F \xLongleftarrow{a} G \\
@@ -2714,7 +2752,7 @@ fn mathtools_commands() {
         Style::Display,
     );
     let font = bundled_font();
-    let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
+    let at = |src: &str| render_latex(src, font, &loaded()).unwrap();
     // A lap adds no width.
     assert_eq!(at(r"a\mathclap{xyz}b").width, at(r"a{}b").width);
     // \cramped raises a superscript less (TeX's sup3).
@@ -2764,7 +2802,7 @@ fn mathtools_commands() {
         render_latex(
             r"\Newextarrow{\foo}{40000,40000}{8594}\foo{x}",
             font,
-            &RenderOptions::default()
+            &loaded()
         )
         .is_ok()
     );
@@ -2773,7 +2811,7 @@ fn mathtools_commands() {
 #[test]
 fn mathtools_environments() {
     // mathtools' environments, as mathtools.dtx defines them.
-    check(
+    check_loaded(
         "mathtools_environments",
         r"\begin{pmatrix*}[r] -1 & 3 \\ 2 & -4 \end{pmatrix*}
         \begin{bsmallmatrix*}[l] 10 & 1 \\ 2 & 300 \end{bsmallmatrix*}
@@ -2790,7 +2828,7 @@ fn mathtools_environments() {
         Style::Display,
     );
     let font = bundled_font();
-    let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
+    let at = |src: &str| render_latex(src, font, &loaded()).unwrap();
     // multlined is as wide as its width option, or its widest line.
     let wide = at(r"\begin{multlined}[20em] a \\ b \end{multlined}");
     assert!((wide.width - 20.0).abs() < 1e-4, "{}", wide.width);
@@ -2802,7 +2840,7 @@ fn mathtools_environments() {
 fn mathtools_alignment_rows() {
     // mathtools' commands for the rows of alignments: \MoveEqLeft,
     // \Aboxed, \ArrowBetweenLines and \shortvdotswithin; and spreadlines.
-    check(
+    check_loaded(
         "mathtools_alignment_rows",
         r"\begin{aligned}
         \MoveEqLeft a + b + c + d \\
@@ -2830,7 +2868,7 @@ fn mathtools_alignment_rows() {
 fn mathtools_options_and_aboxed_commands() {
     // \mathtoolsset sets MathJax's mathtools options, which last beyond the
     // formula; \MakeAboxedCommand makes an \Aboxed with another box.
-    check(
+    check_loaded(
         "mathtools_options",
         r"\mathtoolsset{centercolon, use-unicode, prescript-sup-format=\mathbf}
         \MakeAboxedCommand\fboxed\fbox
@@ -2843,7 +2881,7 @@ fn mathtools_options_and_aboxed_commands() {
     let font = bundled_font();
     let display = RenderOptions {
         style: Style::Display,
-        ..Default::default()
+        ..loaded()
     };
     let render = |src: &str| render_latex(src, font, &display).unwrap();
     let error = |src: &str| match render_latex(src, font, &display) {
@@ -2956,11 +2994,11 @@ fn mathtools_options_and_aboxed_commands() {
             ("a:b", Style::Text),
         ],
         font,
-        &RenderOptions::default(),
+        &loaded(),
     );
     assert_eq!(
         document[1].as_ref().unwrap(),
-        &render_latex(r"a\vcentcolon b", font, &RenderOptions::default()).unwrap()
+        &render_latex(r"a\vcentcolon b", font, &loaded()).unwrap()
     );
     // A key MathJax does not have, or a value of the wrong kind, is an
     // error, as MathJax's keyvalOptions gives.
@@ -3032,6 +3070,96 @@ fn mathtools_options_and_aboxed_commands() {
         error(r"\MakeAboxedCommand\frac\fbox"),
         r"Command \frac already defined"
     );
+}
+
+#[test]
+fn packages_load_as_mathjax_loads_them() {
+    // MathJax 4 loads base, ams, newcommand, require and autoload by
+    // default; its other extensions are loaded by the host (`packages`), by
+    // the formula (`\require`), or, for those in its autoload list, when
+    // one of their commands is first used. Each case here is as MathJax
+    // 4.1.3 has it.
+    let font = bundled_font();
+    let display = RenderOptions {
+        style: Style::Display,
+        ..Default::default()
+    };
+    let error = |src: &str| match render_latex(src, font, &display) {
+        Err(formula_core::Error::Parse { message, .. }) => message,
+        other => panic!("{src}: {other:?}"),
+    };
+    let render = |src: &str| render_latex(src, font, &display).unwrap();
+    // Not loaded by default: mathtools, upgreek, gensymb, centernot,
+    // colortbl (and physics).
+    assert_eq!(error(r"\coloneqq"), r"unknown command '\coloneqq'");
+    assert_eq!(error(r"\upalpha"), r"unknown command '\upalpha'");
+    assert_eq!(error(r"\degree"), r"unknown command '\degree'");
+    assert_eq!(error(r"\centernot="), r"unknown command '\centernot'");
+    assert_eq!(
+        error(r"\begin{array}{c}\cellcolor{red}a\end{array}"),
+        r"unknown command '\cellcolor'"
+    );
+    assert_eq!(
+        error(r"\begin{multlined}a\\b\end{multlined}"),
+        "unknown environment 'multlined'"
+    );
+    assert_eq!(
+        error(r"\left\lparen a\right)"),
+        r"'\lparen' is not a delimiter"
+    );
+    // Loaded by the formula, or by the host.
+    let coloneqq = render(r"\require{mathtools}\coloneqq");
+    assert_eq!(
+        render_latex(
+            r"\coloneqq",
+            font,
+            &RenderOptions {
+                packages: vec!["mathtools".to_string()],
+                ..display.clone()
+            }
+        )
+        .unwrap(),
+        coloneqq
+    );
+    // colortbl loads color, which it depends on.
+    render(r"\require{colortbl}\begin{array}{c}\cellcolor{red}a\end{array}");
+    // Autoloaded: braket, cancel, color, enclose, extpfeil, bbox,
+    // boldsymbol.
+    for src in [
+        r"\bra{a}",
+        r"\cancel{a}",
+        r"\color{red}a",
+        r"\enclose{circle}{a}",
+        r"\xmapsto{a}",
+        r"\bbox[red]{a}",
+        r"\boldsymbol{a}",
+    ] {
+        render(src);
+    }
+    // A name two packages define is looked up in the order they were
+    // loaded: amsmath's \shoveleft takes no [dimen], and comes before a
+    // required mathtools; configured, mathtools's comes first.
+    let shove = r"\begin{multline}a\\\shoveleft[1em]{b}\\c\end{multline}";
+    let has_bracket = |list: &DisplayList| {
+        list.items
+            .iter()
+            .any(|i| matches!(i, Item::Glyph(g) if g.codepoint == '['))
+    };
+    assert!(has_bracket(&render(shove)));
+    assert!(has_bracket(&render(&format!(
+        r"\require{{mathtools}}{shove}"
+    ))));
+    assert!(!has_bracket(
+        &render_latex(
+            shove,
+            font,
+            &RenderOptions {
+                packages: vec!["mathtools".to_string()],
+                ..display.clone()
+            }
+        )
+        .unwrap()
+    ));
 }
 
 #[test]
@@ -3152,6 +3280,7 @@ fn physics_package() {
     // mathtools's are the values \mathtoolsset starts from, once per
     // document: a formula's \mathtoolsset lasts for the formulas after it.
     let centered = RenderOptions {
+        packages: vec!["mathtools".to_string()],
         package_options: [(
             "mathtools".to_string(),
             [("centercolon".to_string(), "true".to_string())].into(),
@@ -3161,7 +3290,7 @@ fn physics_package() {
     };
     assert_eq!(
         render("a:b", &centered),
-        render(r"a\vcentcolon b", &display)
+        render(r"a\vcentcolon b", &centered)
     );
     let document = render_document(
         &[
@@ -3203,7 +3332,7 @@ fn physics_package() {
 #[test]
 fn mathtools_delimiters_and_tags() {
     // \DeclarePairedDelimiter and its X form, \prescript, \adjustlimits.
-    check(
+    check_loaded(
         "mathtools_delimiters",
         r"\DeclarePairedDelimiter{\abs}{\lvert}{\rvert}
         \DeclarePairedDelimiterX{\Setof}[2]{\{}{\}}{#1 \,\delimsize\vert\, #2}
@@ -3215,7 +3344,7 @@ fn mathtools_delimiters_and_tags() {
         Style::Display,
     );
     let font = bundled_font();
-    let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
+    let at = |src: &str| render_latex(src, font, &loaded()).unwrap();
     // What follows \adjustlimits is its second operator's, as after
     // mathtools' \mathop{#4...}\limits_{#6}: a superscript goes above it
     // (adding no width beside it), \nolimits sets its limit beside it.
@@ -3231,14 +3360,7 @@ fn mathtools_delimiters_and_tags() {
         at(r"\adjustlimits\lim_{x}\sup_{yyyy}\nolimits").width
             > at(r"\adjustlimits\lim_{x}\sup_{yyyy}").width
     );
-    assert!(
-        render_latex(
-            r"\adjustlimits\lim_{x}\sup_{y}_{z}",
-            font,
-            &RenderOptions::default()
-        )
-        .is_err()
-    );
+    assert!(render_latex(r"\adjustlimits\lim_{x}\sup_{y}_{z}", font, &loaded()).is_err());
     // A tag form's text math has the document's definitions, as a tag's
     // text has.
     let tagged = render_document(
@@ -3252,7 +3374,7 @@ fn mathtools_delimiters_and_tags() {
         font,
         &RenderOptions {
             tags: TagMode::Ams,
-            ..Default::default()
+            ..loaded()
         },
     );
     let glyphs: String = tagged[1]
@@ -3269,7 +3391,7 @@ fn mathtools_delimiters_and_tags() {
     // Operators declared in the document, used in a form or a paired
     // delimiter, are known in text math, which declares those again.
     let text_glyphs = |src: &str| -> String {
-        render_latex(src, font, &RenderOptions::default())
+        render_latex(src, font, &loaded())
             .unwrap()
             .items
             .iter()
@@ -3300,7 +3422,7 @@ fn mathtools_delimiters_and_tags() {
             (r"\ref{pq}", Style::Text),
         ],
         font,
-        &RenderOptions::default(),
+        &loaded(),
     );
     let ref_glyphs: String = referred[1]
         .as_ref()
@@ -3326,7 +3448,7 @@ fn mathtools_delimiters_and_tags() {
         font,
         &RenderOptions {
             tags: TagMode::Ams,
-            ..Default::default()
+            ..loaded()
         },
     );
     let row_glyphs: String = rows[1]
@@ -3348,7 +3470,7 @@ fn mathtools_delimiters_and_tags() {
             Style::Display,
         )],
         font,
-        &RenderOptions::default(),
+        &loaded(),
     );
     let tag_ref_glyphs: String = tag_ref[0]
         .as_ref()
@@ -3366,7 +3488,7 @@ fn mathtools_delimiters_and_tags() {
         render_latex(
             r"\eqalignno{a&b&\text{$\DeclarePairedDelimiter{\pe}{(}{)}x$}\cr}",
             font,
-            &RenderOptions::default()
+            &loaded()
         )
         .is_ok()
     );
@@ -3377,10 +3499,7 @@ fn mathtools_delimiters_and_tags() {
     let segments = render_latex_segments(
         r"\DeclarePairedDelimiter{\pq}{(}{)}\ref{e}",
         font,
-        &RenderOptions {
-            labels,
-            ..Default::default()
-        },
+        &RenderOptions { labels, ..loaded() },
     )
     .unwrap();
     let segment_glyphs: String = segments
@@ -3401,7 +3520,7 @@ fn mathtools_delimiters_and_tags() {
             font,
             &RenderOptions {
                 style: Style::Display,
-                ..Default::default()
+                ..loaded()
             },
         )
         .unwrap()
@@ -3445,14 +3564,7 @@ fn mathtools_delimiters_and_tags() {
         tag_width(r"x\tag{$\vtop{\hsize=2em a+b}$}")
     );
     // Its math is checked where it is made.
-    assert!(
-        render_latex(
-            r"\newtagform{g}{$\undefined$}{]}",
-            font,
-            &RenderOptions::default()
-        )
-        .is_err()
-    );
+    assert!(render_latex(r"\newtagform{g}{$\undefined$}{]}", font, &loaded()).is_err());
     // \prescript's \vphantom is of its argument alone, not of scripts
     // attached to it after.
     let (scripted, expanded) = (
@@ -3496,7 +3608,7 @@ fn mathtools_delimiters_and_tags() {
         font,
         &RenderOptions {
             tags: TagMode::Ams,
-            ..Default::default()
+            ..loaded()
         },
     );
     let tag = |i: usize| results[i].as_ref().unwrap().tags[0].text.clone();
@@ -3521,7 +3633,7 @@ fn mathtools_delimiters_and_tags() {
         font,
         &RenderOptions {
             tags: TagMode::All,
-            ..Default::default()
+            ..loaded()
         },
     );
     assert_eq!(all[0].as_ref().unwrap().tags[0].text, "[1]");
@@ -3534,7 +3646,7 @@ fn mathtools_delimiters_and_tags() {
         font,
         &RenderOptions {
             tags: TagMode::Ams,
-            ..Default::default()
+            ..loaded()
         },
     );
     let plain = render_document(
@@ -3542,7 +3654,7 @@ fn mathtools_delimiters_and_tags() {
         font,
         &RenderOptions {
             tags: TagMode::Ams,
-            ..Default::default()
+            ..loaded()
         },
     );
     let glyph_of = |dl: &DisplayList, ch: char| {

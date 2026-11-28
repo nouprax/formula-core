@@ -10,21 +10,6 @@
 
 use super::{Command, Error, Node, Parser};
 
-/// How physics was loaded, which decides whose commands are used for the
-/// names other packages define too, as MathJax decides: by the order the
-/// packages were registered in, the first having its way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Load {
-    /// By the host's configuration (MathJax's `packages`): after base in
-    /// the list of packages, so before it, and its commands replace those
-    /// of the same name.
-    Configured,
-    /// By `\require{physics}`: after the packages loaded so far, whose
-    /// commands it does not replace; braket, which MathJax loads when one of
-    /// its commands is first used, keeps them only if it was loaded first.
-    Required { after_braket: bool },
-}
-
 /// physics's options, as MathJax's extension has them (physics.sty's
 /// package options `arrowdel` and `italicdiff`; `bolddel` and `uprightdiff`
 /// are its defaults).
@@ -55,29 +40,156 @@ impl Options {
     }
 }
 
+/// MathJax's physics commands this parser has: sections 2.1 to 2.4
+/// (automatic bracing, vectors, operators, quick quad text).
+pub(super) const MACROS: &[&str] = &[
+    "quantity",
+    "qty",
+    "pqty",
+    "bqty",
+    "vqty",
+    "Bqty",
+    "absolutevalue",
+    "abs",
+    "norm",
+    "evaluated",
+    "eval",
+    "order",
+    "commutator",
+    "comm",
+    "anticommutator",
+    "acomm",
+    "poissonbracket",
+    "pb",
+    "dotproduct",
+    "vdot",
+    "crossproduct",
+    "cross",
+    "cp",
+    "gradientnabla",
+    "divsymbol",
+    "divisionsymbol",
+    "real",
+    "imaginary",
+    "vnabla",
+    "vectorbold",
+    "vb",
+    "vectorarrow",
+    "va",
+    "vectorunit",
+    "vu",
+    "gradient",
+    "grad",
+    "divergence",
+    "div",
+    "curl",
+    "laplacian",
+    "sin",
+    "sinh",
+    "arcsin",
+    "asin",
+    "cos",
+    "cosh",
+    "arccos",
+    "acos",
+    "tan",
+    "tanh",
+    "arctan",
+    "atan",
+    "csc",
+    "csch",
+    "arccsc",
+    "acsc",
+    "sec",
+    "sech",
+    "arcsec",
+    "asec",
+    "cot",
+    "coth",
+    "arccot",
+    "acot",
+    "exp",
+    "log",
+    "ln",
+    "det",
+    "Pr",
+    "tr",
+    "trace",
+    "Tr",
+    "Trace",
+    "rank",
+    "erf",
+    "Residue",
+    "Res",
+    "principalvalue",
+    "pv",
+    "PV",
+    "Re",
+    "Im",
+    "sine",
+    "hypsine",
+    "arcsine",
+    "asine",
+    "cosine",
+    "hypcosine",
+    "arccosine",
+    "acosine",
+    "tangent",
+    "hyptangent",
+    "arctangent",
+    "atangent",
+    "cosecant",
+    "hypcosecant",
+    "arccosecant",
+    "acosecant",
+    "secant",
+    "hypsecant",
+    "arcsecant",
+    "asecant",
+    "cotangent",
+    "hypcotangent",
+    "arccotangent",
+    "acotangent",
+    "exponential",
+    "logarithm",
+    "naturallogarithm",
+    "determinant",
+    "Probability",
+    "qqtext",
+    "qq",
+    "qcomma",
+    "qc",
+    "qcc",
+    "qif",
+    "qthen",
+    "qelse",
+    "qotherwise",
+    "qunless",
+    "qgiven",
+    "qusing",
+    "qassume",
+    "qsince",
+    "qlet",
+    "qfor",
+    "qall",
+    "qeven",
+    "qodd",
+    "qinteger",
+    "qand",
+    "qor",
+    "qas",
+    "qin",
+];
+
 /// The commands of physics that base and ams define too: with physics
-/// required, theirs are used.
+/// required, theirs are looked up first.
 pub(super) const BASE_NAMES: [&str; 21] = [
     "sin", "sinh", "arcsin", "cos", "cosh", "arccos", "tan", "tanh", "arctan", "csc", "sec", "cot",
     "coth", "exp", "log", "ln", "det", "Pr", "Re", "Im", "div",
 ];
 
-/// The commands of physics that braket defines too.
-pub(super) const BRAKET_NAMES: [&str; 3] = ["bra", "ket", "braket"];
-
-/// Whether physics, loaded as `load`, has its way for `name`.
-pub(super) fn wins(name: &str, load: Load) -> bool {
-    match load {
-        Load::Configured => true,
-        Load::Required { after_braket } => {
-            !BASE_NAMES.contains(&name) && !(after_braket && BRAKET_NAMES.contains(&name))
-        }
-    }
-}
-
-/// physics's command `\name`, if it has one and it is used (loaded as
-/// `load`).
-pub(super) fn command(name: &str, load: Load) -> Option<Command> {
+/// physics's command `\name`, if it has one.
+pub(super) fn command(name: &str) -> Option<Command> {
     let command: Command = match name {
         // Section 2.1: automatic bracing.
         "quantity" | "qty" => |p, _, at| {
@@ -233,7 +345,7 @@ pub(super) fn command(name: &str, load: Load) -> Option<Command> {
         },
         _ => return None,
     };
-    wins(name, load).then_some(command)
+    Some(command)
 }
 
 /// The operators physics.sty gives automatic parentheses (`\trigbraces`),
@@ -651,151 +763,10 @@ impl Parser {
 mod tests {
     use super::*;
 
-    /// MathJax's physics commands of sections 2.1 to 2.4 (automatic
-    /// bracing, vectors, operators, quick quad text).
-    const MATHJAX_NAMES: &[&str] = &[
-        "quantity",
-        "qty",
-        "pqty",
-        "bqty",
-        "vqty",
-        "Bqty",
-        "absolutevalue",
-        "abs",
-        "norm",
-        "evaluated",
-        "eval",
-        "order",
-        "commutator",
-        "comm",
-        "anticommutator",
-        "acomm",
-        "poissonbracket",
-        "pb",
-        "dotproduct",
-        "vdot",
-        "crossproduct",
-        "cross",
-        "cp",
-        "gradientnabla",
-        "divsymbol",
-        "divisionsymbol",
-        "real",
-        "imaginary",
-        "vnabla",
-        "vectorbold",
-        "vb",
-        "vectorarrow",
-        "va",
-        "vectorunit",
-        "vu",
-        "gradient",
-        "grad",
-        "divergence",
-        "div",
-        "curl",
-        "laplacian",
-        "sin",
-        "sinh",
-        "arcsin",
-        "asin",
-        "cos",
-        "cosh",
-        "arccos",
-        "acos",
-        "tan",
-        "tanh",
-        "arctan",
-        "atan",
-        "csc",
-        "csch",
-        "arccsc",
-        "acsc",
-        "sec",
-        "sech",
-        "arcsec",
-        "asec",
-        "cot",
-        "coth",
-        "arccot",
-        "acot",
-        "exp",
-        "log",
-        "ln",
-        "det",
-        "Pr",
-        "tr",
-        "trace",
-        "Tr",
-        "Trace",
-        "rank",
-        "erf",
-        "Residue",
-        "Res",
-        "principalvalue",
-        "pv",
-        "PV",
-        "Re",
-        "Im",
-        "sine",
-        "hypsine",
-        "arcsine",
-        "asine",
-        "cosine",
-        "hypcosine",
-        "arccosine",
-        "acosine",
-        "tangent",
-        "hyptangent",
-        "arctangent",
-        "atangent",
-        "cosecant",
-        "hypcosecant",
-        "arccosecant",
-        "acosecant",
-        "secant",
-        "hypsecant",
-        "arcsecant",
-        "asecant",
-        "cotangent",
-        "hypcotangent",
-        "arccotangent",
-        "acotangent",
-        "exponential",
-        "logarithm",
-        "naturallogarithm",
-        "determinant",
-        "Probability",
-        "qqtext",
-        "qq",
-        "qcomma",
-        "qc",
-        "qcc",
-        "qif",
-        "qthen",
-        "qelse",
-        "qotherwise",
-        "qunless",
-        "qgiven",
-        "qusing",
-        "qassume",
-        "qsince",
-        "qlet",
-        "qfor",
-        "qall",
-        "qeven",
-        "qodd",
-        "qinteger",
-        "qand",
-        "qor",
-        "qas",
-        "qin",
-    ];
-
     #[test]
     fn has_mathjax_commands() {
-        for name in MATHJAX_NAMES {
-            assert!(command(name, Load::Configured).is_some(), "{name}");
+        for name in MACROS {
+            assert!(command(name).is_some(), "{name}");
         }
     }
 
@@ -803,12 +774,12 @@ mod tests {
     fn names_base_defines_too_are_listed() {
         // With physics required, base's commands are used for the names it
         // defines too: exactly those of BASE_NAMES (and braket's).
-        for name in MATHJAX_NAMES {
+        for name in MACROS {
             let known = match crate::parser::parse(&format!("\\{name}")) {
                 Err(Error::Parse { message, .. }) => !message.starts_with("unknown command"),
                 _ => true,
             };
-            let listed = BASE_NAMES.contains(name) || BRAKET_NAMES.contains(name);
+            let listed = BASE_NAMES.contains(name);
             assert_eq!(known, listed, "{name}");
         }
     }

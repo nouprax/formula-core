@@ -20,6 +20,39 @@ use formula_core::{RenderOptions, Style, bundled_font, render_document, render_l
 
 const STACK: usize = 2 << 20;
 
+/// The packages these cases use beyond the default ones: all those this
+/// crate has but physics, which redefines base's commands.
+const PACKAGES: [&str; 12] = [
+    "bbox",
+    "boldsymbol",
+    "braket",
+    "cancel",
+    "centernot",
+    "color",
+    "colortbl",
+    "enclose",
+    "extpfeil",
+    "gensymb",
+    "mathtools",
+    "upgreek",
+];
+
+/// Render options that load [`PACKAGES`], as the host loads them.
+fn loaded() -> RenderOptions {
+    RenderOptions {
+        packages: PACKAGES.map(String::from).to_vec(),
+        ..Default::default()
+    }
+}
+
+/// [`PACKAGES`] required by the formula itself.
+fn required() -> String {
+    PACKAGES
+        .iter()
+        .map(|p| format!(r"\require{{{p}}}"))
+        .collect()
+}
+
 /// The longest a case may take, a generous bound for a debug build on a
 /// slow machine: what fails it is work that grows faster than the input.
 const TIME: Duration = Duration::from_secs(10);
@@ -32,10 +65,7 @@ fn render_on_small_stack(name: &str, latex: String, style: Style) -> bool {
         .stack_size(STACK)
         .spawn(move || {
             let start = Instant::now();
-            let options = RenderOptions {
-                style,
-                ..Default::default()
-            };
+            let options = RenderOptions { style, ..loaded() };
             let rendered = render_latex(&latex, bundled_font(), &options).is_ok();
             (rendered, start.elapsed())
         })
@@ -97,7 +127,7 @@ fn deep_nesting_renders_or_is_an_error() {
         let (mut ok, mut too_deep) = (1, 1000);
         while too_deep - ok > 1 {
             let n = (ok + too_deep) / 2;
-            match formula_core::parser::parse(&prefixed(n)) {
+            match formula_core::parser::parse(&format!("{}{}", required(), prefixed(n))) {
                 Ok(_) => ok = n,
                 Err(_) => too_deep = n,
             }
@@ -219,7 +249,7 @@ fn deep_formulas_render_on_a_small_stack() {
             .spawn(move || {
                 let options = RenderOptions {
                     style: Style::Display,
-                    ..Default::default()
+                    ..loaded()
                 };
                 render_latex(&latex, bundled_font(), &options).map(|_| ())
             })
@@ -439,7 +469,7 @@ fn definitions_carry_across_a_long_document() {
         .spawn(move || {
             let start = Instant::now();
             let refs: Vec<(&str, Style)> = formulas.iter().map(|(l, s)| (l.as_str(), *s)).collect();
-            let results = render_document(&refs, bundled_font(), &RenderOptions::default());
+            let results = render_document(&refs, bundled_font(), &loaded());
             let rendered: Vec<bool> = results.iter().map(|r| r.is_ok()).collect();
             (rendered, start.elapsed())
         })

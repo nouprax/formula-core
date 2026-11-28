@@ -55,19 +55,15 @@ pub(crate) struct Definitions {
     /// `\MakeAboxedCommand`: each command's box command and whether it is
     /// one of math (MathJax's starred form).
     aboxed: BTreeMap<String, (String, bool)>,
-    /// How physics was loaded, if it was: which of its commands are used
-    /// for names others define too ([`physics::wins`]).
-    physics: Option<physics::Load>,
+    /// The packages loaded beyond the default ones, in the order MathJax
+    /// looks them up in.
+    packages: packages::Loaded,
     /// physics's options (MathJax's): `\vnabla` an arrow (`arrowdel`),
     /// and the differential `d` italic (`italicdiff`).
     physics_options: physics::Options,
     /// Whether the host's packages and options are loaded: once, before
     /// the first formula, as MathJax configures its input.
     host_loaded: bool,
-    /// Whether braket has been loaded: in MathJax, braket loads when one of
-    /// its commands is first used (autoload), and a package loaded after it
-    /// does not replace its commands.
-    braket_loaded: bool,
 }
 
 /// Loads the host's packages and their options for the formulas parsed
@@ -82,13 +78,7 @@ pub(crate) fn load_packages(
     if defs.host_loaded {
         return Ok(());
     }
-    for package in packages {
-        match package.as_str() {
-            "physics" => defs.physics = Some(physics::Load::Configured),
-            name if LOADED_PACKAGES.contains(&name) => {}
-            name => return Err(Error::Options(format!("unknown package '{name}'"))),
-        }
-    }
+    defs.packages.configure(packages)?;
     for (package, values) in options {
         for (key, value) in values {
             match package.as_str() {
@@ -100,7 +90,9 @@ pub(crate) fn load_packages(
                     mt_option_check(key, value).map_err(Error::Options)?;
                     defs.mathtools.insert(key.clone(), value.trim().to_string());
                 }
-                name if LOADED_PACKAGES.contains(&name) => {
+                name if packages::package(name).is_some()
+                    || packages::DEFAULT_PACKAGES.contains(&name) =>
+                {
                     return Err(Error::Options(format!("Invalid option: {key}")));
                 }
                 name => return Err(Error::Options(format!("unknown package '{name}'"))),
@@ -111,26 +103,31 @@ pub(crate) fn load_packages(
     Ok(())
 }
 
+/// [`Operators`] with every package loaded but physics, which redefines
+/// base's commands: for the tests of the packages' commands.
+#[cfg(test)]
+pub(crate) fn all_packages() -> Operators {
+    let operators = Operators::default();
+    let names: Vec<String> = packages::PACKAGES
+        .iter()
+        .map(|p| p.name.to_string())
+        .filter(|name| name != "physics")
+        .collect();
+    load_packages(&operators, &names, &BTreeMap::new()).expect("packages this parser has");
+    operators
+}
+
+/// [`parse`] with [`all_packages`].
+#[cfg(test)]
+pub(crate) fn parse_all(src: &str) -> Result<Node, Error> {
+    parse_with(src, &all_packages())
+}
+
 #[path = "physics.rs"]
 mod physics;
 
-/// MathJax's extensions this parser always has loaded, which `\require`
-/// loads again to no effect.
-const LOADED_PACKAGES: [&str; 13] = [
-    "ams",
-    "bbox",
-    "boldsymbol",
-    "braket",
-    "cancel",
-    "centernot",
-    "color",
-    "colortbl",
-    "enclose",
-    "extpfeil",
-    "gensymb",
-    "mathtools",
-    "upgreek",
-];
+#[path = "packages.rs"]
+mod packages;
 
 /// MathJax's extensions its `\require` does not load (its `allow` option).
 const NOT_REQUIRABLE: [&str; 6] = [
@@ -779,6 +776,16 @@ impl Parser {
         items: &mut Vec<Node>,
         at: usize,
     ) -> Result<RowStep, Error> {
+        // A command of a package not loaded is not defined (MathJax's
+        // packages, autoloaded if one of them is).
+        if let Some(name) = self.control_word_at() {
+            let name = name.to_string();
+            if !self.user_defined(&name)
+                && self.provider(packages::Kind::Macro, &name) == packages::Provider::Missing
+            {
+                return Err(unknown_command(&name, at));
+            }
+        }
         match self.peek() {
             // TeX's tie, `\penalty10000\ `: an interword space no line
             // breaks at (MathJax sets it as a space too).
@@ -834,8 +841,14 @@ impl Parser {
                     ColumnAlign::Right
                 });
                 // mathtools' \shoveleft[dimen]: the line that far
-                // from the margin.
-                let shift = match self.optional_arg()? {
+                // from the margin (amsmath's takes no `[dimen]`).
+                let mathtools = self.provider(packages::Kind::Macro, name)
+                    == packages::Provider::Package("mathtools");
+                let shift = match if mathtools {
+                    self.optional_arg()?
+                } else {
+                    None
+                } {
                     Some((d, at)) if !d.trim().is_empty() => Some(Node::Kern(Length {
                         em: dimen(&d, at)?,
                         unit: length_unit(&d),
@@ -1945,6 +1958,31 @@ impl Parser {
         self.parse_atom()
     }
 
+    /// Where `name` (of `kind`) is looked up, by the packages loaded and
+    /// in MathJax's order (autoloading the package that has it if need be).
+    fn provider(&self, kind: packages::Kind, name: &str) -> packages::Provider {
+        self.operators.borrow_mut().packages.provider(kind, name)
+    }
+
+    /// Whether the formula's own definitions define `\name`, which MathJax
+    /// looks up before any package.
+    fn user_defined(&self, name: &str) -> bool {
+        let defs = self.operators.borrow();
+        defs.paired.contains_key(name)
+            || defs.aboxed.contains_key(name)
+            || defs.operators.contains_key(name)
+            || defs.arrows.contains_key(name)
+    }
+
+    /// The name of the control word at the parser's position, if one.
+    fn control_word_at(&self) -> Option<&str> {
+        let rest = self.rest().strip_prefix('\\')?;
+        let len = rest
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(rest.len());
+        (len > 0).then(|| &rest[..len])
+    }
+
     /// MathJax's `\require{package}` after its name, at `at`: loads the
     /// package for the rest of the formula and the formulas after it, as
     /// MathJax loads it for the rest of the page.
@@ -1968,20 +2006,13 @@ impl Parser {
                 at,
             ));
         }
-        match package {
-            "physics" => {
-                // Registered after what is loaded so far, which keeps its
-                // commands (MathJax adds a required package's handlers
-                // after the others).
-                let mut defs = self.operators.borrow_mut();
-                if defs.physics.is_none() {
-                    defs.physics = Some(physics::Load::Required {
-                        after_braket: defs.braket_loaded,
-                    });
-                }
-            }
-            _ if LOADED_PACKAGES.contains(&package) => {}
-            _ => {
+        // Registered after what is loaded so far, with its dependencies
+        // first, as MathJax adds a required package's handlers after the
+        // others: it does not replace what they define.
+        match packages::package(package) {
+            Some(p) => self.operators.borrow_mut().packages.register(p),
+            None if packages::DEFAULT_PACKAGES.contains(&package) => {}
+            None => {
                 return Err(Error::parse(
                     format!(r#"Extension "{package}" is not available"#),
                     at,
@@ -2696,7 +2727,10 @@ impl Parser {
             None => Err(Error::parse("expected an argument", start)),
             Some(c @ ('}' | '^' | '_')) => Err(Error::parse(format!("unexpected '{c}'"), start)),
             // mathtools' `centercolon`: `:` is \vcentcolon.
-            Some(':') if self.mt_flag("centercolon") => {
+            Some(':')
+                if self.mt_flag("centercolon")
+                    && self.operators.borrow().packages.has("mathtools") =>
+            {
                 self.expand(r"\mathrel{\mathop\ordinarycolon}", start)
             }
             Some(c) => {
@@ -2871,12 +2905,17 @@ impl Parser {
                     })
                 };
             }
-            // A package's commands, after the formula's own definitions,
-            // which MathJax looks up first (its newcommand table), whether
-            // the package is configured or required.
-            if let Some(command) = defs.physics.and_then(|load| physics::command(name, load)) {
-                return command;
+        }
+        // Then the packages, in MathJax's order, after the formula's own
+        // definitions, which MathJax looks up first (its newcommand table).
+        match self.provider(packages::Kind::Macro, name) {
+            packages::Provider::Missing => {
+                return |_, name, start| Err(unknown_command(name, start));
             }
+            packages::Provider::Package("physics") => {
+                return physics::command(name).expect("a physics command");
+            }
+            _ => {}
         }
         match name {
             "vbox" | "vtop" | "vcenter" => |p, name, _| {
@@ -3081,9 +3120,6 @@ impl Parser {
             },
             "bra" | "ket" | "braket" | "set" | "Bra" | "Ket" | "Braket" | "Set" | "ketbra"
             | "Ketbra" => |p, name, _| {
-                // MathJax loads braket when one of its commands is first
-                // used.
-                p.operators.borrow_mut().braket_loaded = true;
                 let at = p.pos;
                 // The expansion is one atom: \mathinner, \left...\right
                 // or a group. It takes the place of the command, not a
@@ -3624,6 +3660,12 @@ impl Parser {
             None => Err(Error::parse("expected a delimiter", start)),
             Some('\\') => {
                 let name = self.command_name(start)?;
+                if self.provider(packages::Kind::Delimiter, &name) == packages::Provider::Missing {
+                    return Err(Error::parse(
+                        format!("'\\{name}' is not a delimiter"),
+                        start,
+                    ));
+                }
                 symbols::delimiter_command(&name)
                     .map(Some)
                     .ok_or_else(|| Error::parse(format!("'\\{name}' is not a delimiter"), start))
@@ -3703,6 +3745,13 @@ impl Parser {
     fn begin_environment(&mut self) -> Result<Box<Environment>, Error> {
         let name_at = self.pos;
         let name = self.parse_text_arg()?;
+        // One of a package not loaded is not defined.
+        if self.provider(packages::Kind::Environment, &name) == packages::Provider::Missing {
+            return Err(Error::parse(
+                format!("unknown environment '{name}'"),
+                name_at,
+            ));
+        }
         let base = name.strip_suffix('*').unwrap_or(&name);
         let starred = name.ends_with('*');
         // The display environments, and whether they number their equations.
@@ -6578,6 +6627,12 @@ const MAX_DEPTH: u32 = 800;
 /// come back to them, so a level stays within [`MAX_DEPTH`]'s budget.
 const ROW_COMMAND_LEVELS: u32 = 5;
 
+/// The error for a command not defined (or whose package is not loaded),
+/// at `at`.
+fn unknown_command(name: &str, at: usize) -> Error {
+    Error::parse(format!("unknown command '\\{name}'"), at)
+}
+
 /// The error for an atom nested deeper than [`MAX_DEPTH`], at `at`.
 #[inline(never)]
 fn too_deep(at: usize) -> Error {
@@ -7636,6 +7691,11 @@ fn big_delimiter(name: &str) -> Option<(f32, AtomClass)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The commands of every package but physics: [`parse_all`].
+    fn parse(src: &str) -> Result<Node, Error> {
+        parse_all(src)
+    }
     use crate::ast::AtomClass;
 
     fn sym(ch: char, class: AtomClass) -> Node {
@@ -8474,18 +8534,20 @@ mod tests {
 
     #[test]
     fn parses_references() {
+        // The definitions in effect: those of the packages loaded.
+        let loaded = DefinitionsAt(Rc::new(all_packages().borrow().clone()));
         assert_eq!(
             row(r"\ref{a}\eqref{b}"),
             [
                 Node::Ref {
                     label: "a".into(),
                     eq: None,
-                    definitions: Default::default(),
+                    definitions: loaded.clone(),
                 },
                 Node::Ref {
                     label: "b".into(),
                     eq: Some(Box::default()),
-                    definitions: Default::default(),
+                    definitions: loaded,
                 }
             ]
         );
@@ -9225,7 +9287,7 @@ mod tests {
             r"Third argument to \Newextarrow must be a unicode character number"
         );
         // Lasting beyond the formula, into text too.
-        let ops = Operators::default();
+        let ops = all_packages();
         parse_with(r"\Newextarrow{\xfoo}{1,2}{0x2192}", &ops).unwrap();
         assert!(parse_with(r"\xfoo{a} \text{and $\xfoo{b}$}", &ops).is_ok());
         assert!(parse(r"\xfoo{a}").is_err());
@@ -9739,7 +9801,7 @@ mod tests {
 
     #[test]
     fn reads_paired_delimiters() {
-        let defs = Operators::default();
+        let defs = all_packages();
         let p = |src: &str| {
             parse_with(src, &defs).map(|n| match n {
                 Node::Row(items) => items,
@@ -9939,7 +10001,7 @@ mod tests {
     fn reads_prescript_adjustlimits_and_tag_forms() {
         // A form with math, in effect: its math is set with the form in
         // effect too, which is not set again in it.
-        let defs = Operators::default();
+        let defs = all_packages();
         for src in [
             r"\newtagform{f}{$x$}{]}\usetagform{f}x",
             r"x\tag{1}",
@@ -9979,7 +10041,7 @@ mod tests {
         ));
         assert!(parse(r"\adjustlimits\lim^{n}\max_{p}").is_err());
         // Tag forms last beyond the formula; \usetagform{} goes back.
-        let defs = Operators::default();
+        let defs = all_packages();
         let form = |src: &str| match parse_with(src, &defs).unwrap() {
             Node::Equations(eq) => eq.tag_forms[0].clone(),
             other => panic!("{other:?}"),
@@ -10014,7 +10076,7 @@ mod tests {
         assert_eq!(err(r"\newtagform{}{(}{)}"), "Tag form name can't be empty");
         parse_with(r"\renewtagform{brackets}{<}{>}", &defs).unwrap();
         // Each row takes the form in effect as it ends.
-        let defs2 = Operators::default();
+        let defs2 = all_packages();
         parse_with(r"\newtagform{brackets}{[}{]}", &defs2).unwrap();
         let Node::Equations(eq) = parse_with(
             r"\begin{align}a&=b\\\usetagform{brackets}c&=d\end{align}",
