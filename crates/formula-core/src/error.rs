@@ -7,6 +7,9 @@ pub enum Error {
     /// [`crate::render_document`]: a `\label` already defined by an earlier
     /// formula (or in `RenderOptions::labels`).
     DuplicateLabel(String),
+    /// [`crate::RenderOptions`]: a package not known, or an option a
+    /// package does not have or a value it may not take.
+    Options(String),
 }
 
 impl Error {
@@ -25,6 +28,7 @@ impl fmt::Display for Error {
                 write!(f, "parse error at byte {offset}: {message}")
             }
             Error::DuplicateLabel(label) => write!(f, "label '{label}' multiply defined"),
+            Error::Options(message) => write!(f, "render options: {message}"),
         }
     }
 }

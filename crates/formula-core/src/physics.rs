@@ -25,6 +25,36 @@ pub(super) enum Load {
     Required { after_braket: bool },
 }
 
+/// physics's options, as MathJax's extension has them (physics.sty's
+/// package options `arrowdel` and `italicdiff`; `bolddel` and `uprightdiff`
+/// are its defaults).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Options {
+    /// `\vnabla` (in `\grad`, `\div`, `\curl`) is `\vec{\boldsymbol\nabla}`
+    /// rather than `\boldsymbol\nabla`.
+    pub(super) arrowdel: bool,
+    /// The differential `d` (`\dd`, `\dv`) is italic rather than upright.
+    pub(super) italicdiff: bool,
+}
+
+impl Options {
+    /// Sets option `key` to `value` (`true` or `false`): MathJax's error
+    /// for a key the extension does not have or a value of another kind.
+    pub(super) fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
+        let flag = match key {
+            "arrowdel" => &mut self.arrowdel,
+            "italicdiff" => &mut self.italicdiff,
+            _ => return Err(format!("Invalid option: {key}")),
+        };
+        *flag = match value {
+            "true" => true,
+            "false" => false,
+            _ => return Err(format!("Value for key '{key}' is not of the expected type")),
+        };
+        Ok(())
+    }
+}
+
 /// The commands of physics that base and ams define too: with physics
 /// required, theirs are used.
 pub(super) const BASE_NAMES: [&str; 21] = [
@@ -105,8 +135,15 @@ pub(super) fn command(name: &str, load: Load) -> Option<Command> {
             };
             p.physics_expand(at, &source)
         },
-        // physics.sty's default `bolddel`.
-        "vnabla" | "gradientnabla" => |p, _, at| p.physics_expand(at, r"\boldsymbol\nabla"),
+        // physics.sty's `bolddel`, or `arrowdel`.
+        "vnabla" | "gradientnabla" => |p, _, at| {
+            let source = if p.operators.borrow().physics_options.arrowdel {
+                r"\vec{\boldsymbol\nabla}"
+            } else {
+                r"\boldsymbol\nabla"
+            };
+            p.physics_expand(at, source)
+        },
         "dotproduct" | "vdot" => |p, _, at| p.physics_expand(at, r"\boldsymbol\cdot"),
         "crossproduct" | "cross" | "cp" => |p, _, at| p.physics_expand(at, r"\boldsymbol\times"),
         // The commands physics.sty renames (MathJax's `divsymbol` is

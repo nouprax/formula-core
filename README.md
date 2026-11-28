@@ -213,7 +213,9 @@ Early. Working end to end:
   tune its approximation of the centered colon, are accepted and change
   nothing: the colon here is mathtools' own, centered on the axis.
 - Packages loaded only when asked for, as MathJax 4 loads them: by the
-  host (`RenderOptions::packages`, MathJax's `packages`) or by the formula
+  host (`RenderOptions::packages`, MathJax's `packages`, with each
+  package's options in `RenderOptions::package_options`, as MathJax's
+  configuration block named after it) or by the formula
   with MathJax's `\require{package}`, which lasts for the formulas after
   it. Loaded by the host, a package's commands replace those of the same
   name; required, it comes after the packages loaded so far and keeps what

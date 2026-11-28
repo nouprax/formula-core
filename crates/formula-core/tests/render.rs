@@ -3041,7 +3041,7 @@ fn physics_package() {
     // MathJax's `packages`) or by the formula (`\require{physics}`).
     let physics = RenderOptions {
         style: Style::Display,
-        packages: formula_core::Packages { physics: true },
+        packages: vec!["physics".to_string()],
         ..Default::default()
     };
     check_with(
@@ -3134,6 +3134,67 @@ fn physics_package() {
     assert_eq!(
         error(r"\require{base}"),
         r#"Extension "base" is not allowed to be loaded"#
+    );
+    // Packages' options, as MathJax's configuration blocks: physics's
+    // `arrowdel` makes \vnabla an arrow.
+    let arrowdel = RenderOptions {
+        package_options: [(
+            "physics".to_string(),
+            [("arrowdel".to_string(), "true".to_string())].into(),
+        )]
+        .into(),
+        ..physics.clone()
+    };
+    assert_eq!(
+        render(r"\grad\phi", &arrowdel),
+        render(r"\vec{\boldsymbol\nabla}\phi", &display)
+    );
+    // mathtools's are the values \mathtoolsset starts from, once per
+    // document: a formula's \mathtoolsset lasts for the formulas after it.
+    let centered = RenderOptions {
+        package_options: [(
+            "mathtools".to_string(),
+            [("centercolon".to_string(), "true".to_string())].into(),
+        )]
+        .into(),
+        ..display.clone()
+    };
+    assert_eq!(
+        render("a:b", &centered),
+        render(r"a\vcentcolon b", &display)
+    );
+    let document = render_document(
+        &[
+            (r"\mathtoolsset{centercolon=false}", Style::Display),
+            ("a:b", Style::Display),
+        ],
+        font,
+        &centered,
+    );
+    assert_eq!(document[1].as_ref().unwrap(), &render("a:b", &display));
+    // A package not known, an option it does not have, or a value it may
+    // not take, is an error in the options.
+    let options_error = |options: &RenderOptions| match render_latex("x", font, options) {
+        Err(formula_core::Error::Options(message)) => message,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        options_error(&RenderOptions {
+            packages: vec!["nope".to_string()],
+            ..Default::default()
+        }),
+        "unknown package 'nope'"
+    );
+    assert_eq!(
+        options_error(&RenderOptions {
+            package_options: [(
+                "physics".to_string(),
+                [("arrowdel".to_string(), "yes".to_string())].into(),
+            )]
+            .into(),
+            ..Default::default()
+        }),
+        "Value for key 'arrowdel' is not of the expected type"
     );
     // A package always loaded here loads again to no effect.
     assert!(render_latex(r"\require{mathtools}\coloneqq", font, &display).is_ok());

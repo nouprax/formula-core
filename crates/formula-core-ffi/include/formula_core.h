@@ -62,12 +62,24 @@ typedef struct FcRenderOptions {
     uint32_t equation_counter;
     const FcLabel *labels;
     size_t label_count;
-    uint32_t packages; /* FC_PACKAGE_* flags, or 0 */
+    /* Names of packages to load beyond the default ones, as MathJax's
+     * `packages` ("physics"), or NULL. */
+    const char *const *packages;
+    size_t package_count;
+    /* Package options, or NULL. */
+    const struct FcPackageOption *package_options;
+    size_t package_option_count;
 } FcRenderOptions;
 
-/* FcRenderOptions.packages: physics (physics.sty), whose commands replace
- * those of the same name (\div, \Re, \sin, \bra, ...). */
-#define FC_PACKAGE_PHYSICS 1u
+/* An option of a package (MathJax's configuration block named after it):
+ * e.g. "physics", "arrowdel", "true". FC_STATUS_INVALID_ARGUMENT for a
+ * package not known, an option it does not have or a value it may not
+ * take. */
+typedef struct FcPackageOption {
+    const char *package;
+    const char *key;
+    const char *value;
+} FcPackageOption;
 
 /* An equation number or tag, already drawn by the items: (x, y) is the left
  * end of its baseline. Strings are owned by the display list; label is NULL

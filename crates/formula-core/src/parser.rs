@@ -58,18 +58,57 @@ pub(crate) struct Definitions {
     /// How physics was loaded, if it was: which of its commands are used
     /// for names others define too ([`physics::wins`]).
     physics: Option<physics::Load>,
+    /// physics's options (MathJax's): `\vnabla` an arrow (`arrowdel`),
+    /// and the differential `d` italic (`italicdiff`).
+    physics_options: physics::Options,
+    /// Whether the host's packages and options are loaded: once, before
+    /// the first formula, as MathJax configures its input.
+    host_loaded: bool,
     /// Whether braket has been loaded: in MathJax, braket loads when one of
     /// its commands is first used (autoload), and a package loaded after it
     /// does not replace its commands.
     braket_loaded: bool,
 }
 
-/// Loads `packages` for the formulas parsed with `operators` (the host's:
-/// those `\require` loaded stay loaded).
-pub(crate) fn load_packages(operators: &Operators, packages: crate::Packages) {
-    if packages.physics {
-        operators.borrow_mut().physics = Some(physics::Load::Configured);
+/// Loads the host's packages and their options for the formulas parsed
+/// with `operators`, once, before the first of them, as MathJax configures
+/// its input before it typesets: what the formulas set or load later stays.
+pub(crate) fn load_packages(
+    operators: &Operators,
+    packages: &[String],
+    options: &BTreeMap<String, BTreeMap<String, String>>,
+) -> Result<(), Error> {
+    let mut defs = operators.borrow_mut();
+    if defs.host_loaded {
+        return Ok(());
     }
+    for package in packages {
+        match package.as_str() {
+            "physics" => defs.physics = Some(physics::Load::Configured),
+            name if LOADED_PACKAGES.contains(&name) => {}
+            name => return Err(Error::Options(format!("unknown package '{name}'"))),
+        }
+    }
+    for (package, values) in options {
+        for (key, value) in values {
+            match package.as_str() {
+                "physics" => defs
+                    .physics_options
+                    .set(key, value)
+                    .map_err(Error::Options)?,
+                "mathtools" => {
+                    mt_option_check(key, value).map_err(Error::Options)?;
+                    defs.mathtools.insert(key.clone(), value.trim().to_string());
+                }
+                name if LOADED_PACKAGES.contains(&name) => {
+                    return Err(Error::Options(format!("Invalid option: {key}")));
+                }
+                name => return Err(Error::Options(format!("unknown package '{name}'"))),
+            }
+        }
+    }
+    defs.host_loaded = true;
+    Ok(())
 }
 
 #[path = "physics.rs"]
@@ -125,6 +164,25 @@ const MT_OPTIONS: [(&str, MtValue); 17] = [
     ("prescript-sup-format", MtValue::Text),
     ("prescript-arg-format", MtValue::Text),
 ];
+
+/// Whether `value` is one mathtools option `key` may have: MathJax's error
+/// if not, as its `keyvalOptions` gives.
+fn mt_option_check(key: &str, value: &str) -> Result<(), String> {
+    let Some(&(_, kind)) = MT_OPTIONS.iter().find(|(k, _)| *k == key) else {
+        return Err(format!("Invalid option: {key}"));
+    };
+    let valid = match kind {
+        MtValue::Dimen => value.trim().is_empty() || dimen(value, 0).is_ok(),
+        MtValue::OneOf(letters) => value.trim().len() == 1 && letters.contains(value.trim()),
+        MtValue::Boolean => value == "true" || value == "false",
+        MtValue::Text => true,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(format!("Value for key '{key}' is not of the expected type"))
+    }
+}
 
 /// What a mathtools option's value may be: a dimension (or nothing, for
 /// the default), one of some letters, `true` or `false`, or any text (a
@@ -1854,23 +1912,7 @@ impl Parser {
         let text = self.parse_raw_arg()?;
         let mut set = Vec::new();
         for (key, value) in keyval(&text) {
-            let Some(&(_, kind)) = MT_OPTIONS.iter().find(|(k, _)| *k == key) else {
-                return Err(Error::parse(format!("Invalid option: {key}"), at));
-            };
-            let valid = match kind {
-                MtValue::Dimen => value.trim().is_empty() || dimen(&value, at).is_ok(),
-                MtValue::OneOf(letters) => {
-                    value.trim().len() == 1 && letters.contains(value.trim())
-                }
-                MtValue::Boolean => value == "true" || value == "false",
-                MtValue::Text => true,
-            };
-            if !valid {
-                return Err(Error::parse(
-                    format!("Value for key '{key}' is not of the expected type"),
-                    at,
-                ));
-            }
+            mt_option_check(&key, &value).map_err(|e| Error::parse(e, at))?;
             set.push((key, value.trim().to_string()));
         }
         self.operators.borrow_mut().mathtools.extend(set);
