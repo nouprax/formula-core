@@ -1760,7 +1760,7 @@ pub(crate) fn start_entry(
         if ralign.is_some() {
             // colortbl's commands, which act on the cell from anywhere in
             // it (colortbl.dtx), done in math before the text.
-            let (commands, rest) = table_colors_in_text(&entry.trim_source());
+            let (commands, rest) = table_colors_in_text(&keep_comment_end(entry.trim_source()));
             let mut text = commands;
             text.push_str_at("\\text{", at);
             text.push(&rest);
@@ -1878,7 +1878,7 @@ fn get_entry(
             continue;
         }
         let term_text = s[i..i + len].to_string();
-        let entry = s.slice(parser.i..i).trim_source();
+        let entry = keep_comment_end(s.slice(parser.i..i).trim_source());
         let p = prefix_len(&entry);
         let prefix = entry.slice(0..p);
         let entry = entry.slice_from(p);
@@ -1887,6 +1887,31 @@ fn get_entry(
         return Some((prefix, entry, term_text, true));
     }
     None
+}
+
+/// `entry`, with the line break that ends a comment at its end put back
+/// (trimming took it): what is added after a cell must not be in it.
+fn keep_comment_end(mut entry: crate::tex::source::Source) -> crate::tex::source::Source {
+    let line = entry.rsplit('\n').next().unwrap_or("");
+    let mut chars = line.chars();
+    let mut comment = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '%' => {
+                comment = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    if comment {
+        let at = entry.byte_span(entry.len().saturating_sub(1));
+        entry.push_str_at("\n", at);
+    }
+    entry
 }
 
 /// `/^(?:\s*\\(?:h(?:dash)?line|hfil{1,3}|rowcolor\s*\{.*?\}))+/`.
