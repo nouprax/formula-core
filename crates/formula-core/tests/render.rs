@@ -4682,3 +4682,37 @@ fn numcases_text_keeps_escaped_characters() {
     assert!(glyphs(r"\begin{numcases}{f=} 1 & A \& B \end{numcases}").contains('&'));
     assert!(glyphs(r"\begin{numcases}{f=} 1 & A \} B \end{numcases}").contains('}'));
 }
+
+#[test]
+fn empheq_sides_shrink_with_a_scaled_multline() {
+    // Scaled to fit, an empheq multline's sides shrink with its lines:
+    // a brace beside them is as tall as the scaled lines, not as the
+    // lines were before.
+    let options = |packages: &[&str]| RenderOptions {
+        style: Style::Display,
+        max_width: Some(12.0),
+        overflow: Overflow::Scale,
+        packages: packages.iter().map(|p| p.to_string()).collect(),
+        ..Default::default()
+    };
+    let lines = r"a \\ b+b+b+b+b+b+b+b+b+b+b+b+b+b+b+b+b+b+b+b \\ c";
+    let plain = render_latex(
+        &format!(r"\begin{{multline*}} {lines} \end{{multline*}}"),
+        bundled_font(),
+        &options(&[]),
+    )
+    .unwrap();
+    let braced = render_latex(
+        &format!(r"\begin{{empheq}}[left=\empheqlbrace]{{multline*}} {lines} \end{{empheq}}"),
+        bundled_font(),
+        &options(&["empheq"]),
+    )
+    .unwrap();
+    let height = |dl: &DisplayList| dl.ascent + dl.descent;
+    assert!(
+        height(&braced) < height(&plain) * 1.2,
+        "{} {}",
+        height(&braced),
+        height(&plain)
+    );
+}

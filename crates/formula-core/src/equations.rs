@@ -701,8 +701,16 @@ impl Placement<'_> {
             };
             put(&mut out, line, x.max(0.0), row.baseline * k);
         }
+        // Scaled with the lines (their delimiters as tall as the scaled
+        // lines), next to them.
         if let Some((left, right, y)) = sides {
-            put(&mut out, left, lead - lw, y * k);
+            let (left, right) = if k < 1.0 {
+                (scale(left, k), scale(right, k))
+            } else {
+                (left, right)
+            };
+            let x = lead - left.width;
+            put(&mut out, left, x, y * k);
             put(&mut out, right, z - trail, y * k);
         }
         if let (Some(tag), Some(&row)) = (tag, rows.get(tagged)) {
