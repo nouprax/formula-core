@@ -44,7 +44,7 @@ fn value(parser: &mut TexParser<'_>, name: &str, slots: &mut Slots) -> Result<St
     })
 }
 
-/// `UnitsMethods.Unit`: `\units[value]{unit}`, units.sty's `\unit`: the
+/// `UnitsMethods.Unit`: `\units[value]{unit}`, and units.sty's `\unit`: the
 /// unit upright, after the value.
 pub(crate) fn unit(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let mut slots = Slots::default();
@@ -113,14 +113,24 @@ fn options() -> OptionList {
     }
 }
 
+/// `units-tex`: units.sty's name for MathJax's `\units`.
+static UNITS_TEX: std::sync::LazyLock<
+    std::collections::HashMap<&'static str, crate::tex::token::Macro>,
+> = std::sync::LazyLock::new(|| crate::tex::token_map::macro_map(&[("unit", unit as _, &[])]));
+
 fn maps(registry: &mut MapHandler) {
     mappings::register(registry);
+    registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new(
+        "units-tex",
+        Some(&*UNITS_TEX),
+    )));
 }
 
-/// `UnitsConfiguration`.
+/// `UnitsConfiguration`, with `units-tex`, units.sty's `\unit`, which
+/// MathJax names `\units`.
 pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "units",
-    handler: &[(HandlerType::Macro, &["units"])],
+    handler: &[(HandlerType::Macro, &["units", "units-tex"])],
     options,
     maps,
     ..Configuration::EMPTY
