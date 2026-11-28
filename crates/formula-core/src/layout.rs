@@ -15,6 +15,7 @@ use crate::shapes;
 use crate::variants::Variant;
 use std::rc::Rc;
 
+mod bussproofs;
 mod mhchem;
 
 /// Where something `slack` narrower than its space starts, aligned `align`.
@@ -3667,6 +3668,9 @@ fn layout_of<'a>(node: &Node) -> Layout<'a> {
             // Its array lays its dots out (`Ctx::dots_for`); its own box is
             // empty, as its natural width is its leaders'.
             Node::DotsFor { .. } => LBox::default(),
+            Node::ProofTree(proofs, _) => c.proof_tree(proofs, style),
+            Node::Inference(..) => c.proof_box(node, style),
+            Node::Sequent(parts, _) => c.sequent(parts, style),
     })
 }
 

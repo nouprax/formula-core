@@ -33,6 +33,7 @@ pub(crate) mod bboldx;
 pub(crate) mod bbox;
 pub(crate) mod boldsymbol;
 pub(crate) mod braket;
+pub(crate) mod bussproofs;
 pub(crate) mod cancel;
 pub(crate) mod centernot;
 pub(crate) mod color;
@@ -623,5 +624,37 @@ mod span_checks {
         };
         let mut node = parse_with(r"\ce{A <=> B}", &["mhchem"]);
         assert_eq!(spans(&mut node, &mhchem_char), [(0, 12)]);
+    }
+
+    /// A proof tree spans its environment; an inference its premises, its
+    /// labels and its call; an axiom and a label their calls; a sequent's
+    /// parts what they are typed as.
+    #[test]
+    fn bussproofs_nodes_have_spans() {
+        let src = r"\begin{prooftree}\AxiomC{A}\RightLabel{R}\UnaryInfC{B}\end{prooftree}";
+        let mut node = parse_with(src, &["bussproofs"]);
+        let tree = |n: &Node| matches!(n, Node::ProofTree(..));
+        assert_eq!(spans(&mut node, &tree), [(0, 69)]);
+        let inference = |n: &Node| matches!(n, Node::Inference(..));
+        assert_eq!(spans(&mut node, &inference), [(17, 54)]);
+        let text = |n: &Node| matches!(n, Node::Text { .. });
+        assert_eq!(spans(&mut node, &text), [(17, 27), (41, 54), (27, 41)]);
+        let src = r"\begin{prooftree}\Axiom$\Gamma\fCenter A$\UnaryInf$\fCenter B$\end{prooftree}";
+        let mut node = parse_with(src, &["bussproofs"]);
+        let sequent = |n: &Node| matches!(n, Node::Sequent(..));
+        assert_eq!(spans(&mut node, &sequent), [(24, 40), (51, 61)]);
+        let symbol = |n: &Node| matches!(n, Node::Symbol { .. });
+        assert_eq!(spans(&mut node, &symbol), [(24, 30), (39, 40), (60, 61)]);
+        // What is not the proof's goes before it.
+        let src = r"\begin{prooftree}\AxiomC{A}x\end{prooftree}";
+        let mut node = parse_with(src, &["bussproofs"]);
+        let Node::Row(items, span) = &mut node else {
+            panic!("{node:?}")
+        };
+        assert_eq!(*span, Span::new(0, 43));
+        assert!(
+            matches!(&items[..], [Node::Row(row, _)] if matches!(&row[..], [Node::Symbol { .. }, Node::ProofTree(..)])),
+            "{items:?}"
+        );
     }
 }

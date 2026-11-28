@@ -188,6 +188,11 @@ Early. Working end to end:
   arrows with labels, bonds, states of aggregation, physical units),
   with MathJax's mhchem arrows and bonds drawn from the math font's
   arrows and from rules.
+- bussproofs' proof trees (`prooftree`, `\AxiomC`, `\UnaryInfC` ...
+  `\QuinaryInfC`, `\Axiom$...\fCenter...$` and the `Inf` forms,
+  `\LeftLabel`, `\RightLabel`, `\noLine`, `\dashedLine`, `\dottedLine`,
+  `\doubleLine` and their `\always` forms, `\rootAtTop`), laid out as
+  bussproofs.sty lays them out.
 - mathtools' commands, as mathtools.dtx defines them: its extensible
   arrows (`\xleftrightarrow`, `\xLeftarrow`, `\xhookrightarrow`, the
   harpoons and harpoon pairs, `\xlongrightarrow`, ...), `\mathllap`,

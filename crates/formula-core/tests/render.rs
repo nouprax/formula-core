@@ -4515,3 +4515,122 @@ fn mhchem() {
     let err = render_latex(r"\ce{\bond{foo}}", font, &with).unwrap_err();
     assert!(err.to_string().contains("mhchem bug T"), "{err}");
 }
+
+#[test]
+fn bussproofs() {
+    // bussproofs' proof trees, as bussproofs.sty lays them out: each line
+    // spans its premises' conclusions with 4pt beyond them, the conclusion
+    // centered under it, the labels beside it, 3pt from it and centered on
+    // it.
+    let font = bundled_font();
+    let with = RenderOptions {
+        packages: vec!["bussproofs".to_string()],
+        ..Default::default()
+    };
+    check_with(
+        "proof_tree",
+        r"\begin{prooftree}\AXC{$P$}\AXC{$P\to Q$}\RL{$\to_E$}\BIC{$Q$}\AXC{$Q\to R$}\LL{$\ast$}\BIC{$R$}\RL{$\to_I$}\UIC{$P\to R$}\end{prooftree}",
+        &with,
+    );
+    check_with(
+        "proof_tree_lines",
+        r"\begin{prooftree}\AXC{A}\doubleLine\UIC{B}\dottedLine\UIC{C}\dashedLine\UIC{D}\noLine\UIC{E}\end{prooftree}\qquad\begin{prooftree}\rootAtTop\AXC{A}\AXC{B}\BIC{C}\UIC{D}\end{prooftree}\qquad\begin{prooftree}\Axiom$\Gamma\fCenter\vdash A$\UnaryInf$\Gamma, B\fCenter\vdash A\land B$\end{prooftree}",
+        &with,
+    );
+    let render = |src: &str| render_latex(src, font, &with).unwrap();
+    let glyph = |dl: &DisplayList, c: char| -> (f32, f32, f32) {
+        dl.items
+            .iter()
+            .find_map(|i| match i {
+                Item::Glyph(g) if g.codepoint == c => {
+                    Some((g.x, g.y, font.glyph(c).map_or(0.0, |m| m.advance) * g.scale))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no {c}"))
+    };
+    let rules = |dl: &DisplayList| -> Vec<(f32, f32, f32, f32)> {
+        dl.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Rule(r) => Some((r.x, r.y, r.width, r.height)),
+                _ => None,
+            })
+            .collect()
+    };
+    let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    let dl = render(
+        r"\begin{prooftree}\AxiomC{A}\AxiomC{B}\LeftLabel{L}\RightLabel{R}\BinaryInfC{C}\end{prooftree}",
+    );
+    let [(x, y, width, height)] = rules(&dl)[..] else {
+        panic!("{:?}", rules(&dl))
+    };
+    let (a, b, c) = (glyph(&dl, 'A'), glyph(&dl, 'B'), glyph(&dl, 'C'));
+    // The line: from 4pt before A to 4pt after B, 0.4pt thick; A and B
+    // \defaultHypSeparation (.2in) apart, beside their overhangs.
+    assert!(
+        close(x, a.0 - 0.4) && close(x + width, b.0 + b.2 + 0.4),
+        "{x} {width}"
+    );
+    assert!(close(b.0 - (a.0 + a.2), 0.8 + 1.4454) && close(height, 0.04));
+    // C centered under it, `\extraVskip` below.
+    assert!(close(c.0 + c.2 / 2.0, x + width / 2.0));
+    assert!(c.1 > y + height && a.1 < y);
+    // The labels beside the line, 3pt from it, centered on it.
+    let (l, r) = (glyph(&dl, 'L'), glyph(&dl, 'R'));
+    assert!(close(l.0 + l.2, x - 0.3) && close(r.0, x + width + 0.3));
+    let middle = |c: char, at: (f32, f32, f32)| {
+        let m = font.glyph(c).unwrap();
+        at.1 - (m.ascent - m.descent) / 2.0
+    };
+    assert!(close(middle('L', l), y + height / 2.0), "{l:?} {y}");
+    assert!(close(middle('R', r), y + height / 2.0));
+    // A unary inference: the conclusion centered under the premise; a
+    // sequent's centered at their \fCenter.
+    let dl = render(r"\begin{prooftree}\AxiomC{Wide}\UnaryInfC{B}\end{prooftree}");
+    let (w, b) = (glyph(&dl, 'W'), glyph(&dl, 'B'));
+    let e = glyph(&dl, 'e');
+    assert!(close(b.0 + b.2 / 2.0, (w.0 + e.0 + e.2) / 2.0));
+    let dl =
+        render(r"\begin{prooftree}\Axiom$A\fCenter BBB$\UnaryInf$AAA\fCenter B$\end{prooftree}");
+    let as_: Vec<(f32, f32)> = dl
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyph(g) if g.codepoint == '𝐴' => Some((g.x, g.y)),
+            _ => None,
+        })
+        .collect();
+    let top = as_.iter().map(|a| a.1).fold(f32::INFINITY, f32::min);
+    let premise = as_.iter().find(|a| a.1 == top).unwrap().0;
+    let last = as_
+        .iter()
+        .filter(|a| a.1 > top)
+        .map(|a| a.0)
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert_eq!(as_.len(), 4);
+    assert!(close(premise, last), "{as_:?}");
+    // Proof commands outside a tree, and a tree badly specified, are
+    // MathJax's errors.
+    let err = render_latex(r"\AxiomC{A}", font, &with).unwrap_err();
+    assert!(
+        err.to_string().contains("Proof commands only allowed"),
+        "{err}"
+    );
+    let err = render_latex(
+        r"\begin{prooftree}\AxiomC{A}\BinaryInfC{B}\end{prooftree}",
+        font,
+        &with,
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("Proof tree badly specified"),
+        "{err}"
+    );
+    // Autoloaded by `prooftree`.
+    let src = r"\begin{prooftree}\AxiomC{A}\UnaryInfC{B}\end{prooftree}";
+    assert_eq!(
+        render_latex(src, font, &Default::default()).unwrap().items,
+        render(src).items
+    );
+}

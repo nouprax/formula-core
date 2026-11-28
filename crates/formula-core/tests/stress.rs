@@ -571,3 +571,49 @@ fn mhchem_stays_bounded() {
     ));
     render_on_small_stack("open dollars", ce(r"$\{".repeat(3000)), Style::Display);
 }
+
+#[test]
+fn proof_trees_stay_bounded() {
+    // An inference nests its premises: a chain of them nests as deep as it
+    // is long, to the parser's bound and an error past it; a wide tree and
+    // material around it render, in time, on a small stack.
+    let tree =
+        |body: String| format!(r"\require{{bussproofs}}\begin{{prooftree}}{body}\end{{prooftree}}");
+    let chain = |n: usize| tree(format!(r"\AxiomC{{A}}{}", r"\UnaryInfC{B}".repeat(n)));
+    assert!(render_on_small_stack(
+        "700 inferences",
+        chain(700),
+        Style::Display
+    ));
+    assert!(!render_on_small_stack(
+        "5000 inferences",
+        chain(5000),
+        Style::Display
+    ));
+    // A binary tree of 2^12 axioms.
+    let mut body = String::from(r"\AxiomC{A}");
+    for _ in 0..12 {
+        body = format!(r"{body}{body}\BinaryInfC{{B}}");
+    }
+    assert!(render_on_small_stack(
+        "4096 axioms",
+        tree(body),
+        Style::Display
+    ));
+    // Axioms never inferred from, and groups that are not the proof's.
+    assert!(render_on_small_stack(
+        "5000 axioms",
+        tree(r"\AxiomC{A}".repeat(5000)),
+        Style::Display
+    ));
+    assert!(!render_on_small_stack(
+        "5000 groups in a tree",
+        tree(nested("{", "}", 5000)),
+        Style::Display
+    ));
+    assert!(render_on_small_stack(
+        "groups in a tree",
+        tree(format!(r"\AxiomC{{A}}{}", nested("{", "}", 300))),
+        Style::Display
+    ));
+}
