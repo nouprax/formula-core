@@ -4925,10 +4925,7 @@ fn style_colors_its_node_inside_another_color() {
         r"\not\style{color:red}{=}",
     ] {
         let colored = colors(src);
-        assert!(
-            colored.iter().any(|(_, c)| *c == red),
-            "{src}: {colored:?}"
-        );
+        assert!(colored.iter().any(|(_, c)| *c == red), "{src}: {colored:?}");
     }
     // In an accent: the character in its color, the accent in the text's.
     let accented = colors(r"\hat{\style{color:red}{f}}_2");
