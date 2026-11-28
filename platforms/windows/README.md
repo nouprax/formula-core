@@ -33,3 +33,10 @@ each number's position and label, and `fc_display_list_link` the `\ref` /
 `\eqref` areas to make clickable. For a whole document,
 `fc_render_document` numbers the formulas in order and resolves references,
 even to later equations.
+
+Errors: with `"noerrors"` in `FcRenderOptions.packages`,
+`fc_render_latex_recover` returns `FC_STATUS_RECOVERED` for a formula with
+an error, with a list that shows its source (red on yellow) in `*out` and
+the message in `fc_last_error_message`; in a document,
+`fc_document_status` is `FC_STATUS_RECOVERED` and the formula has both
+`fc_document_list` and `fc_document_error`.

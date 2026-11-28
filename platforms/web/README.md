@@ -16,6 +16,7 @@ Exports: `irVersion()`, `bundledFontData()`,
 `renderJson(latex, display, maxWidth?, overflow?, numbering?)`,
 `renderSegmentsJson(latex, numbering?)`,
 `renderDocumentJson(formulas, maxWidth?, overflow?, numbering?)`,
+`renderRecoverJson(latex, display, maxWidth?, overflow?, numbering?)`,
 `renderSvg(latex, display, fontSizePx, maxWidth?, overflow?, numbering?)`. The SVG already draws glyph outlines
 from the bundled font.
 
@@ -45,3 +46,16 @@ an `id` on each tag's position as the target. For a page,
 `renderDocumentJson('[{"latex": "...", "display": true}, ...]', maxWidth,
 overflow, numbering)` numbers all formulas in order and resolves
 references, even to later equations.
+
+Packages: `numbering` also takes `"packages": [...]` (MathJax's names) and
+each package's options in a block named after it, as MathJax's
+configuration has them: `{"packages": ["tagformat", "setoptions"],
+"tagformat": {"number": "A{n}", "tag": "[{tag}]"}, "setoptions":
+{"allowOptions": {"ams": false}}}` (tagformat's functions are templates;
+a nested object is read as dotted keys, `allowOptions.ams`).
+
+Errors: with `"packages": ["noerrors"]`, `renderRecoverJson` returns
+`{"list": {...}, "error": "message"}` for a formula with an error, the list
+showing its source (red on yellow), and `{"list": {...}, "error": null}`
+otherwise; `renderDocumentJson` gives such a formula both `list` and
+`error`.

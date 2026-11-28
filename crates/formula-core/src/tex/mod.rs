@@ -54,9 +54,12 @@ pub(crate) mod html;
 pub(crate) mod mathtools;
 pub(crate) mod mhchem;
 pub(crate) mod newcommand;
+pub(crate) mod noerrors;
 pub(crate) mod noundefined;
 pub(crate) mod physics;
 pub(crate) mod require;
+pub(crate) mod setoptions;
+pub(crate) mod tagformat;
 pub(crate) mod texhtml;
 pub(crate) mod textcomp;
 pub(crate) mod textmacros;
@@ -166,6 +169,16 @@ impl TeX {
 
     pub(crate) fn parse_options(&self) -> &ParseOptions {
         &self.parse_options
+    }
+
+    /// `formatError`: the node a formula `latex` with an error shows, if a
+    /// package gives one (noerrors' `error` creator, with the message's
+    /// first line). Without one, MathJax shows an `merror` of the message;
+    /// formula-core gives the error to the caller.
+    pub(crate) fn format_error(&self, message: &str, id: &str, latex: &str) -> Option<Node> {
+        let create = *self.parse_options.configuration().nodes.get("error")?;
+        let message = message.split('\n').next().unwrap_or("");
+        Some(create(message, id, latex))
     }
 
     /// `compile`: parses a formula, displayed or not.
@@ -667,6 +680,29 @@ mod span_checks {
         assert_eq!(spans(&mut node, &row), [(0, 54), (1, 24), (24, 40)]);
         let y = |n: &Node| matches!(n, Node::Symbol { ch: '𝑦', .. });
         assert_eq!(spans(&mut node, &y), [(49, 50)]);
+    }
+
+    /// noerrors' node for a formula with an error spans the formula, and
+    /// so does each node in it; without noerrors there is none.
+    #[test]
+    fn noerrors_node_spans_the_formula() {
+        let packages = |names: &[&str]| {
+            crate::options! { "packages" => OptValue::List(names.iter().map(|&n| OptValue::from(n)).collect()) }
+        };
+        let src = "x^\n\\frac{a}";
+        let tex = TeX::new(&packages(&["base", "noerrors"])).expect("packages load");
+        let error = tex.compile(src, true).expect_err("an error");
+        let mut node = tex
+            .format_error(&error.message, error.id, src)
+            .expect("noerrors' node");
+        let len = src.len() as u32;
+        check(&mut node, Span::new(0, len), len).unwrap();
+        let all = |_: &Node| true;
+        assert!(spans(&mut node, &all).iter().all(|&s| s == (0, len)));
+        let text = |n: &Node| matches!(n, Node::Text { text, .. } if text.source == "x^ \\frac{a}");
+        assert_eq!(spans(&mut node, &text).len(), 1);
+        let tex = TeX::new(&packages(&["base"])).expect("base loads");
+        assert!(tex.format_error("m", "id", src).is_none());
     }
 
     /// Parses `src` with `packages` (and base) and checks its spans.

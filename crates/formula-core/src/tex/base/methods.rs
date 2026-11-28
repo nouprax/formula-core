@@ -1881,13 +1881,16 @@ fn ref_context(parser: &TexParser<'_>) -> crate::ast::RefContext {
 /// `HandleRef`: `\ref{label}`, `\eqref{label}` (`eqref`): the label's
 /// tag, which the document's layout finds (MathJax looks it up as it
 /// parses, and parses again what referred to a label it did not have yet).
-/// `\eqref`'s tag is in the tag form in effect.
+/// `\eqref`'s tag is in `formatRef`'s form: tagformat's `ref` template if
+/// it has one, the tag form in effect otherwise.
 pub(crate) fn handle_ref(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let label = parser.get_arg(name)?.to_string();
     let eq = args.first().is_some_and(Arg::truthy).then(|| {
-        Box::new(crate::tex::mathtools::methods::current_tag_form(
-            parser.configuration,
-        ))
+        let options = parser.configuration;
+        Box::new(
+            crate::tex::tagformat::configuration::ref_form(options)
+                .unwrap_or_else(|| crate::tex::mathtools::methods::current_tag_form(options)),
+        )
     });
     parser.push_node(Node::Ref {
         label,

@@ -53,6 +53,11 @@ pub enum FcStatus {
     ParseError = 2,
     /// `fc_render_document`: a `\label` defined twice.
     DuplicateLabel = 3,
+    /// `fc_render_latex_recover`, `fc_render_document` with the `noerrors`
+    /// package: the formula has an error, and its list shows its source
+    /// (the error message is `fc_last_error_message`, or
+    /// `fc_document_error`).
+    Recovered = 4,
 }
 
 #[repr(C)]
@@ -409,6 +414,54 @@ pub unsafe extern "C" fn fc_render_latex(
         Ok(dl) => {
             *out = Box::into_raw(Box::new(FcDisplayList::new(dl)));
             FcStatus::Ok
+        }
+        Err(e) => {
+            set_error(e.to_string());
+            status(&e)
+        }
+    }
+}
+
+/// `fc_render_latex`, and with the `noerrors` package loaded
+/// (`options.packages`), a formula with an error is laid out as its source
+/// (red on yellow, as MathJax's noerrors shows it): the status is then
+/// `Recovered`, `*out` the list, and `fc_last_error_message` the error.
+///
+/// # Safety
+/// As for `fc_render_latex`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_render_latex_recover(
+    latex: *const c_char,
+    options: *const FcRenderOptions,
+    out: *mut *mut FcDisplayList,
+) -> FcStatus {
+    clear_error();
+    // SAFETY: caller contract.
+    let Some(out) = (unsafe { out.as_mut() }) else {
+        set_error("null argument".into());
+        return FcStatus::InvalidArgument;
+    };
+    *out = ptr::null_mut();
+    // SAFETY: caller contract.
+    let src = match unsafe { source(latex) } {
+        Ok(src) => src,
+        Err(status) => return status,
+    };
+    // SAFETY: caller contract.
+    let options = match unsafe { to_options(options) } {
+        Ok(options) => options,
+        Err(status) => return status,
+    };
+    match formula_core::render_latex_recover(src, formula_core::bundled_font(), &options) {
+        Ok(rendered) => {
+            *out = Box::into_raw(Box::new(FcDisplayList::new(rendered.list)));
+            match rendered.error {
+                Some(e) => {
+                    set_error(e.to_string());
+                    FcStatus::Recovered
+                }
+                None => FcStatus::Ok,
+            }
         }
         Err(e) => {
             set_error(e.to_string());
@@ -839,15 +892,25 @@ pub unsafe extern "C" fn fc_display_list_link(
     true
 }
 
-/// The formulas of a document, each laid out or failed.
+/// A formula of a document: its status, its list (if laid out, or
+/// recovered), and its error message (if failed, or recovered).
 #[derive(Debug)]
-pub struct FcDocument(Vec<Result<FcDisplayList, (FcStatus, CString)>>);
+struct FcFormula {
+    status: FcStatus,
+    list: Option<FcDisplayList>,
+    error: Option<CString>,
+}
+
+/// The formulas of a document, each laid out, recovered or failed.
+#[derive(Debug)]
+pub struct FcDocument(Vec<FcFormula>);
 
 /// Renders `count` formulas in order, as a document: numbers continue from
 /// one to the next and `\ref` sees every `\label`. `styles` gives each
 /// formula's style, or is NULL for `options.style` throughout. Release the
 /// result with `fc_document_free`; each formula's status is
-/// `fc_document_status`.
+/// `fc_document_status` (`Recovered`, with its list and its error, for a
+/// formula with an error the `noerrors` package shows the source of).
 ///
 /// # Safety
 /// `latex` must point to `count` valid NUL-terminated strings, `styles` be
@@ -900,13 +963,26 @@ pub unsafe extern "C" fn fc_render_document(
             Err(status) => return status,
         }
     }
-    let results = formula_core::render_document(&sources, formula_core::bundled_font(), &options)
-        .into_iter()
-        .map(|r| {
-            r.map(FcDisplayList::new)
-                .map_err(|e| (status(&e), c_string(&e.to_string())))
-        })
-        .collect();
+    let results =
+        formula_core::render_document_recover(&sources, formula_core::bundled_font(), &options)
+            .into_iter()
+            .map(|r| match r {
+                Ok(rendered) => FcFormula {
+                    status: if rendered.error.is_some() {
+                        FcStatus::Recovered
+                    } else {
+                        FcStatus::Ok
+                    },
+                    error: rendered.error.map(|e| c_string(&e.to_string())),
+                    list: Some(FcDisplayList::new(rendered.list)),
+                },
+                Err(e) => FcFormula {
+                    status: status(&e),
+                    list: None,
+                    error: Some(c_string(&e.to_string())),
+                },
+            })
+            .collect();
     *out = Box::into_raw(Box::new(FcDocument(results)));
     FcStatus::Ok
 }
@@ -919,7 +995,8 @@ pub unsafe extern "C" fn fc_document_count(doc: *const FcDocument) -> usize {
     unsafe { doc.as_ref() }.map_or(0, |d| d.0.len())
 }
 
-/// Formula `index`: OK, or why it failed (`fc_document_error`).
+/// Formula `index`: OK, `Recovered` (noerrors showed its source; the error
+/// is `fc_document_error`), or why it failed (`fc_document_error`).
 /// `InvalidArgument` if out of range.
 ///
 /// # Safety
@@ -928,8 +1005,7 @@ pub unsafe extern "C" fn fc_document_count(doc: *const FcDocument) -> usize {
 pub unsafe extern "C" fn fc_document_status(doc: *const FcDocument, index: usize) -> FcStatus {
     // SAFETY: caller contract.
     match unsafe { doc.as_ref() }.and_then(|d| d.0.get(index)) {
-        Some(Ok(_)) => FcStatus::Ok,
-        Some(Err((status, _))) => *status,
+        Some(formula) => formula.status,
         None => FcStatus::InvalidArgument,
     }
 }
@@ -945,23 +1021,29 @@ pub unsafe extern "C" fn fc_document_list(
     index: usize,
 ) -> *const FcDisplayList {
     // SAFETY: caller contract.
-    match unsafe { doc.as_ref() }.and_then(|d| d.0.get(index)) {
-        Some(Ok(list)) => list as *const FcDisplayList,
-        _ => ptr::null(),
+    match unsafe { doc.as_ref() }
+        .and_then(|d| d.0.get(index))
+        .and_then(|f| f.list.as_ref())
+    {
+        Some(list) => list as *const FcDisplayList,
+        None => ptr::null(),
     }
 }
 
 /// The error message of formula `index`, owned by `doc`, or NULL if it was
-/// laid out.
+/// laid out without one.
 ///
 /// # Safety
 /// `doc` must be a live document.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fc_document_error(doc: *const FcDocument, index: usize) -> *const c_char {
     // SAFETY: caller contract.
-    match unsafe { doc.as_ref() }.and_then(|d| d.0.get(index)) {
-        Some(Err((_, message))) => message.as_ptr(),
-        _ => ptr::null(),
+    match unsafe { doc.as_ref() }
+        .and_then(|d| d.0.get(index))
+        .and_then(|f| f.error.as_ref())
+    {
+        Some(message) => message.as_ptr(),
+        None => ptr::null(),
     }
 }
 
@@ -1186,6 +1268,64 @@ mod tests {
                 fc_render_latex(src.as_ptr(), &bad, &mut dl),
                 FcStatus::InvalidArgument
             );
+        }
+    }
+
+    #[test]
+    fn noerrors_recovers_formulas_with_errors() {
+        // SAFETY: every pointer passed is a C string literal, NULL, or a handle
+        // this test got from the API and releases exactly once.
+        unsafe {
+            let names = [c"noerrors".as_ptr()];
+            let options = FcRenderOptions {
+                packages: names.as_ptr(),
+                package_count: 1,
+                ..OPTIONS
+            };
+            let mut dl = ptr::null_mut();
+            let src = c"\\frac{a}";
+            // fc_render_latex still fails; fc_render_latex_recover shows the
+            // source and the error.
+            assert_eq!(
+                fc_render_latex(src.as_ptr(), &options, &mut dl),
+                FcStatus::ParseError
+            );
+            assert!(dl.is_null());
+            assert_eq!(
+                fc_render_latex_recover(src.as_ptr(), &options, &mut dl),
+                FcStatus::Recovered
+            );
+            assert!(!dl.is_null() && fc_display_list_item_count(dl) > 1);
+            let message = CStr::from_ptr(fc_last_error_message()).to_str().unwrap();
+            assert!(message.starts_with("parse error"), "{message}");
+            let mut color = std::mem::zeroed::<FcColor>();
+            assert!(fc_display_list_item_color(dl, 0, &mut color));
+            assert_eq!((color.r, color.g, color.b), (255, 255, 0));
+            fc_display_list_free(dl);
+            assert_eq!(
+                fc_render_latex_recover(c"x".as_ptr(), &options, &mut dl),
+                FcStatus::Ok
+            );
+            assert!(fc_last_error_message().is_null());
+            fc_display_list_free(dl);
+            assert_eq!(
+                fc_render_latex_recover(src.as_ptr(), &OPTIONS, &mut dl),
+                FcStatus::ParseError
+            );
+            assert!(dl.is_null());
+            // In a document: the list and the error.
+            let sources = [c"x".as_ptr(), src.as_ptr()];
+            let mut doc = ptr::null_mut();
+            assert_eq!(
+                fc_render_document(sources.as_ptr(), ptr::null(), 2, &options, &mut doc),
+                FcStatus::Ok
+            );
+            assert_eq!(fc_document_status(doc, 0), FcStatus::Ok);
+            assert_eq!(fc_document_status(doc, 1), FcStatus::Recovered);
+            assert!(!fc_document_list(doc, 1).is_null());
+            assert!(!fc_document_error(doc, 1).is_null());
+            assert!(fc_document_error(doc, 0).is_null());
+            fc_document_free(doc);
         }
     }
 

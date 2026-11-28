@@ -189,16 +189,28 @@ Early. Working end to end:
   environment, with `left` and `right` material beside `equation`,
   `align`, `gather`, `flalign`, `alignat` or `multline`, and its
   delimiters `\empheqlbrace`, `\empheql<delim>`, ... as tall as the
-  display); and `begingroup` (`\begingroup`, `\endgroup`, `\global`,
+  display); `begingroup` (`\begingroup`, `\endgroup`, `\global`,
   `\gdef`, `\begingroupReset` and `\begingroupSandbox`, the groups lasting
-  from formula to formula).
+  from formula to formula); `tagformat` (loaded by the
+  host: equation numbers, tags and `\eqref` from templates in its options,
+  `number = "A{n}"`, `tag = "[{tag}]"`, `ref = "**{tag}**"`); and
+  `setoptions` (`\setOptions[package]{key=value}` and
+  `\require[options]{package}`, lasting for the formulas after it, with
+  MathJax's policy, `allowPackageDefault`, `allowOptionsDefault` and
+  `allowOptions.<package>[.<option>]`, in its options; the jax's bounds
+  may not be raised, and an option the layout does not read is an error);
+  and `noerrors`, with which `render_latex_recover` (C:
+  `fc_render_latex_recover`, Swift/Kotlin: `renderLatexRecover`, WASM:
+  `renderRecoverJson`) and `render_document` show a formula with an error
+  as its source, red on yellow as MathJax shows it, and return the error
+  with it.
 - MathJax's `html` package (which autoload loads when one of its commands
   is used), rendered without HTML: `\href`, `\class`, `\cssId` and
   `\data` typeset their body and drop the attribute; `\style` draws its
   `color`, `background` and border on the node it styles (which keeps its
-  class, scripts and limits) and drops the rest of the CSS. And `action`, also autoloaded, rendered
-  statically: `\toggle` shows its first state, `\mathtip` and `\texttip`
-  their math without the tip. `texhtml` loads with `allowTexHTML` off,
+  class, scripts and limits) and drops the rest of the CSS. And
+  `action`, also autoloaded, rendered statically: `\toggle` shows its
+  first state, `\mathtip` and `\texttip` their math without the tip. `texhtml` loads with `allowTexHTML` off,
   as MathJax ships it, and cannot be turned on: formula-core has no HTML
   layout.
 - mhchem (`\ce`, `\pu`), loaded on request or by autoload at its first

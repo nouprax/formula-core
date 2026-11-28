@@ -7,7 +7,7 @@ use crate::equations::{self, TagMode, TagSide};
 use crate::error::Error;
 use crate::font::MathFont;
 use crate::linebreak::{self, Overflow, Segment};
-use crate::parse::{parse, tex_engine};
+use crate::parse::{parse, tex_engine, tex_error};
 use crate::{layout, tex};
 use std::collections::BTreeMap;
 
@@ -23,7 +23,8 @@ pub struct RenderOptions {
     pub overflow: Overflow,
     /// Which displays get automatic equation numbers.
     pub tags: TagMode,
-    /// Which margin equation numbers and tags go in.
+    /// Which margin equation numbers and tags go in (MathJax's `tagSide`,
+    /// which setoptions' `\setOptions{tagSide=left}` changes from there on).
     pub tag_side: TagSide,
     /// The number of equations before this formula, like LaTeX's equation
     /// counter: the first automatic number is one more.
@@ -40,9 +41,15 @@ pub struct RenderOptions {
     /// gives them in a block named after the package: physics's `arrowdel`
     /// and `italicdiff`, mathtools's (those `\mathtoolsset` sets), units's
     /// `loose` and `ugly`, bbm's `bold`, dsfont's `sans`, bboldx's `bfbb`
-    /// and `light`. They are the values a document starts with. texhtml's
-    /// `allowTexHTML` may only be `"false"`: formula-core has no HTML
-    /// layout, so `"true"` is an [`Error::Options`](crate::Error::Options).
+    /// and `light`, tagformat's templates (`number = "A{n}"`, `tag =
+    /// "[{tag}]"`, `ref = "**{tag}**"`; MathJax's functions), setoptions'
+    /// policy (`allowPackageDefault`, `allowOptionsDefault`, and
+    /// `allowOptions` with dotted keys: `allowOptions.ams = "false"`,
+    /// `allowOptions.units.loose = "true"`). They are the values a
+    /// document starts with (setoptions' `\setOptions` changes them for
+    /// the formulas after it).
+    /// texhtml's `allowTexHTML` may only be `"false"`: formula-core has no
+    /// HTML layout, so `"true"` is an [`Error::Options`](crate::Error::Options).
     pub package_options: BTreeMap<String, BTreeMap<String, String>>,
 }
 
@@ -55,22 +62,87 @@ pub fn render_latex(
     options: &RenderOptions,
 ) -> Result<DisplayList, Error> {
     let tex = tex_engine(options)?;
-    render(latex, font, options, &tex).map(|(list, _)| list)
+    let parsed = parse_formula(latex, options, &tex, false)?;
+    Ok(lay_out(&parsed, font, options).0)
 }
 
-/// A formula parsed: its AST, and the tag form in effect after it (which
-/// its equation numbers take).
+/// A formula laid out by [`render_latex_recover`] or
+/// [`render_document_recover`]: its display list, and the error it has, if
+/// MathJax's `noerrors` package (`RenderOptions::packages`) showed its
+/// source instead, red on a yellow background.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rendered {
+    pub list: DisplayList,
+    pub error: Option<Error>,
+}
+
+/// [`render_latex`], and with the `noerrors` package loaded, a formula
+/// with an error is shown as its source, as MathJax's noerrors shows it
+/// (its `merror` of an `mtext`, red on yellow), and the error is returned
+/// with it. Without noerrors, or for an error in `options`, the error
+/// alone.
+pub fn render_latex_recover(
+    latex: &str,
+    font: &dyn MathFont,
+    options: &RenderOptions,
+) -> Result<Rendered, Error> {
+    let tex = tex_engine(options)?;
+    let parsed = parse_formula(latex, options, &tex, true)?;
+    Ok(Rendered {
+        list: lay_out(&parsed, font, options).0,
+        error: parsed.error,
+    })
+}
+
+/// A formula parsed: its AST, and how its equations are tagged after it
+/// (the tag form in effect, which its equation numbers take, and
+/// tagformat's number template). For a formula with an error that
+/// noerrors shows, the node it shows, and the error.
 struct Parsed {
     ast: crate::ast::Node,
-    tag_form: crate::ast::TagForm,
+    tagging: equations::Tagging,
+    error: Option<Error>,
 }
 
 /// Parses `latex` as `options.style` says, with the TeX parser `tex`
-/// (whose definitions persist from formula to formula).
-fn parse_formula(latex: &str, options: &RenderOptions, tex: &tex::TeX) -> Result<Parsed, Error> {
-    let ast = parse(latex, options.style == Style::Display, tex)?;
-    let tag_form = tex::mathtools::methods::current_tag_form(tex.parse_options());
-    Ok(Parsed { ast, tag_form })
+/// (whose definitions persist from formula to formula). With `recover`, an
+/// error the TeX parser shows a node for (noerrors') is that node.
+fn parse_formula(
+    latex: &str,
+    options: &RenderOptions,
+    tex: &tex::TeX,
+    recover: bool,
+) -> Result<Parsed, Error> {
+    let (ast, error) = match tex.compile(latex, options.style == Style::Display) {
+        Ok(ast) => (ast, None),
+        Err(e) => match tex
+            .format_error(&e.message, e.id, latex)
+            .filter(|_| recover)
+        {
+            Some(node) => (node, Some(tex_error(e))),
+            None => return Err(tex_error(e)),
+        },
+    };
+    let parse_options = tex.parse_options();
+    let tagging = equations::Tagging {
+        form: tex::mathtools::methods::current_tag_form(parse_options),
+        number: tex::tagformat::configuration::number_format(parse_options),
+        // The jax's `tagSide`: the host's, unless `\setOptions` changed it.
+        side: match parse_options
+            .options()
+            .get("tagSide")
+            .and_then(tex::options::OptValue::as_str)
+        {
+            Some("left") => TagSide::Left,
+            Some("right") => TagSide::Right,
+            _ => options.tag_side,
+        },
+    };
+    Ok(Parsed {
+        ast,
+        tagging,
+        error,
+    })
 }
 
 /// Lays out a parsed formula, also returning the labels referred to but
@@ -81,10 +153,11 @@ fn lay_out(
     font: &dyn MathFont,
     options: &RenderOptions,
 ) -> (DisplayList, std::collections::BTreeSet<String>) {
-    if options.style == Style::Display {
-        return equations::display(&parsed.ast, font, options, parsed.tag_form.clone());
+    if options.style == Style::Display && parsed.error.is_none() {
+        return equations::display(&parsed.ast, font, options, &parsed.tagging);
     }
-    // In-line formulas have no equation numbers.
+    // In-line formulas have no equation numbers, nor has noerrors' node
+    // (MathJax's tags do not finish a formula that has an error).
     let ctx = layout::Ctx::with_labels(font, &options.labels);
     let (list, _) = linebreak::display_lines(
         &ctx,
@@ -96,17 +169,6 @@ fn lay_out(
     (list, ctx.take_missing())
 }
 
-/// [`render_latex`] with the TeX parser `tex`, also returning the labels
-/// referred to but not known.
-fn render(
-    latex: &str,
-    font: &dyn MathFont,
-    options: &RenderOptions,
-    tex: &tex::TeX,
-) -> Result<(DisplayList, std::collections::BTreeSet<String>), Error> {
-    Ok(lay_out(&parse_formula(latex, options, tex)?, font, options))
-}
-
 /// Renders the formulas of a document, each displayed or in-line, in order,
 /// as MathJax typesets a page (`options.style` is not used):
 /// automatic numbers continue from one formula to the next, starting after
@@ -115,12 +177,28 @@ fn render(
 /// second time, keeping their own numbers). A label defined twice is an
 /// error for the formula that defines it again. Operators defined with
 /// `\DeclareMathOperator` and column types defined with `\newcolumntype`
-/// can be used in the formulas after the definition.
+/// can be used in the formulas after the definition. With the `noerrors`
+/// package loaded, a formula with an error (a label defined twice too) is
+/// its source, shown as [`render_latex_recover`] shows it; use
+/// [`render_document_recover`] for its error.
 pub fn render_document(
     formulas: &[(&str, Style)],
     font: &dyn MathFont,
     options: &RenderOptions,
 ) -> Vec<Result<DisplayList, Error>> {
+    render_document_recover(formulas, font, options)
+        .into_iter()
+        .map(|r| r.map(|r| r.list))
+        .collect()
+}
+
+/// [`render_document`], each formula with the error noerrors shows its
+/// source for (see [`render_latex_recover`]).
+pub fn render_document_recover(
+    formulas: &[(&str, Style)],
+    font: &dyn MathFont,
+    options: &RenderOptions,
+) -> Vec<Result<Rendered, Error>> {
     let mut labels = options.labels.clone();
     let mut counter = options.equation_counter;
     let mut counters = Vec::with_capacity(formulas.len());
@@ -139,26 +217,44 @@ pub fn render_document(
             ..options.clone()
         };
         counters.push(counter);
-        let rendered = parse_formula(latex, &opts, &tex).map(|parsed| {
+        let rendered = parse_formula(latex, &opts, &tex, true).map(|parsed| {
             let (list, missing) = lay_out(&parsed, font, &opts);
+            let error = parsed.error.clone();
             forward.push((!missing.is_empty()).then_some(parsed));
-            list
+            Rendered { list, error }
         });
         if rendered.is_err() {
             forward.push(None);
         }
-        let result = rendered.and_then(|list| {
-            let defined = equations::defined_labels(&list);
+        let result = rendered.and_then(|rendered| {
+            let defined = equations::defined_labels(&rendered.list);
             if let Some(label) = defined.keys().find(|l| labels.contains_key(*l)) {
-                return Err(Error::DuplicateLabel(label.clone()));
+                // MathJax's `MultipleLabel` error, which noerrors shows.
+                let message = format!("Label '{label}' multiply defined");
+                let error = Error::DuplicateLabel(label.clone());
+                return match tex.format_error(&message, "MultipleLabel", latex) {
+                    Some(node) => {
+                        let parsed = Parsed {
+                            ast: node,
+                            tagging: equations::Tagging::default(),
+                            error: Some(error.clone()),
+                        };
+                        Ok(Rendered {
+                            list: lay_out(&parsed, font, &opts).0,
+                            error: Some(error),
+                        })
+                    }
+                    None => Err(error),
+                };
             }
             labels.extend(defined);
+            let list = &rendered.list;
             // The numbers the formula took (one for a block of subnumcases'
             // lettered rows, which share it).
             if let Some(last) = list.tags.iter().filter_map(|t| t.number).max() {
                 counter = counter.max(last);
             }
-            Ok(list)
+            Ok(rendered)
         });
         results.push(result);
     }
@@ -168,7 +264,7 @@ pub fn render_document(
         // Including references drawn nowhere (in a \phantom), which still
         // size the formula.
         let Some(parsed) = &forward[i] else { continue };
-        if results[i].is_err() {
+        if !matches!(results[i], Ok(Rendered { error: None, .. })) {
             continue;
         }
         let opts = RenderOptions {
@@ -177,7 +273,10 @@ pub fn render_document(
             labels: labels.clone(),
             ..options.clone()
         };
-        results[i] = Ok(lay_out(parsed, font, &opts).0);
+        results[i] = Ok(Rendered {
+            list: lay_out(parsed, font, &opts).0,
+            error: None,
+        });
     }
     results
 }

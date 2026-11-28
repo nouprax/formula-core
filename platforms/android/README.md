@@ -37,3 +37,8 @@ position and label; make each of its `links` (`\ref`, `\eqref`) a
 `ClickableSpan` over that area. For a whole document use `renderDocument`,
 which continues the numbering and resolves references, even to later
 equations.
+
+Errors: with `"noerrors"` in `RenderOptions.packages`, `renderLatexRecover`
+returns a `RecoveredFormula` whose `list` shows a formula with an error as
+its source (red on yellow) and whose `error` is the `MathException`; in a
+document such a formula is `DocumentFormula.Recovered`.

@@ -17,6 +17,10 @@ typedef enum FcStatus {
     FC_STATUS_INVALID_ARGUMENT = 1,
     FC_STATUS_PARSE_ERROR = 2,
     FC_STATUS_DUPLICATE_LABEL = 3, /* fc_render_document: a \label defined twice */
+    /* fc_render_latex_recover, fc_render_document with the noerrors package:
+     * the formula has an error, and its list shows its source (the message is
+     * fc_last_error_message, or fc_document_error) */
+    FC_STATUS_RECOVERED = 4,
 } FcStatus;
 
 typedef enum FcStyle {
@@ -185,6 +189,12 @@ const char *fc_last_error_message(void);
  * options may be NULL: in-line style, no width limit. */
 FcStatus fc_render_latex(const char *latex_utf8, const FcRenderOptions *options, FcDisplayList **out);
 
+/* fc_render_latex, and with the "noerrors" package in options->packages, a
+ * formula with an error is laid out as its source, red on yellow (MathJax's
+ * noerrors): FC_STATUS_RECOVERED, *out receives the list (release it with
+ * fc_display_list_free) and fc_last_error_message is the error. */
+FcStatus fc_render_latex_recover(const char *latex_utf8, const FcRenderOptions *options, FcDisplayList **out);
+
 /* Cuts an in-line formula where TeX allows a line break (after top-level
  * relations and binary operators), for the host's text engine to wrap.
  * Release with fc_segments_free. */
@@ -225,11 +235,12 @@ bool fc_display_list_link(const FcDisplayList *dl, size_t index, FcLink *out);
 FcStatus fc_render_document(const char *const *latex_utf8, const FcStyle *styles, size_t count,
                             const FcRenderOptions *options, FcDocument **out);
 size_t fc_document_count(const FcDocument *doc);
-/* FC_STATUS_OK, or why formula index failed. */
+/* FC_STATUS_OK, FC_STATUS_RECOVERED (noerrors showed the formula's source:
+ * it has a list and an error), or why formula index failed. */
 FcStatus fc_document_status(const FcDocument *doc, size_t index);
 /* Owned by doc: do not free. NULL if the formula failed. */
 const FcDisplayList *fc_document_list(const FcDocument *doc, size_t index);
-/* Owned by doc. NULL if the formula was laid out. */
+/* Owned by doc. NULL if the formula was laid out without an error. */
 const char *fc_document_error(const FcDocument *doc, size_t index);
 void fc_document_free(FcDocument *doc);
 
