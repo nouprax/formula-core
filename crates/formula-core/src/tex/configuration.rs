@@ -93,12 +93,19 @@ impl Configuration {
 pub(crate) mod configuration_handler {
     use super::Configuration;
 
-    /// `ConfigurationHandler.get`.
+    /// `ConfigurationHandler.get`. (In the tests, also the testsuite's own
+    /// `retry` package.)
     pub(crate) fn get(name: &str) -> Option<&'static Configuration> {
-        crate::tex::packages::ALL
+        let found = crate::tex::packages::ALL
             .iter()
             .copied()
-            .find(|c| c.name == name)
+            .find(|c| c.name == name);
+        #[cfg(test)]
+        let found = found.or_else(|| {
+            (name == crate::tex::retry::CONFIGURATION.name)
+                .then_some(&crate::tex::retry::CONFIGURATION)
+        });
+        found
     }
 }
 

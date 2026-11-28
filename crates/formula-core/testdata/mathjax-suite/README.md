@@ -25,8 +25,7 @@ Backslashes, line breaks and tabs in fields 3 to 5 are escaped (`\\`,
 `tex::tests::mathjax_testsuite_differs_only_where_recorded` fails when that
 list changes; `FORMULA_CORE_UPDATE_SUITE=1` writes it anew. Each record in
 it is a departure recorded in
-[`docs/mathjax-architecture.md`](../../../../docs/mathjax-architecture.md)
-or a feature not translated yet.
+[`docs/mathjax-architecture.md`](../../../../docs/mathjax-architecture.md).
 
 `scripts/mathjax-suite/update.sh` makes `suite.tsv` again (for another
 MathJax version, or once more packages are translated).
