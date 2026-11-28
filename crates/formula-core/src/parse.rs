@@ -113,10 +113,13 @@ pub(crate) fn tex_engine(options: &RenderOptions) -> Result<tex::TeX, Error> {
         }
         let mut block = OptionList::new();
         for (key, value) in values {
-            let value = match value.trim() {
-                "true" => OptValue::Bool(true),
-                "false" => OptValue::Bool(false),
-                v => OptValue::Str(v.to_string()),
+            // A boolean option's "true" and "false"; any other is a string
+            // ("true" is a template like another for tagformat, whose
+            // templates are kept as given, spaces and all).
+            let value = match (own.get(key), value.trim()) {
+                (Some(OptValue::Bool(_)), v) => OptValue::Bool(v == "true"),
+                _ if package == "tagformat" => OptValue::Str(value.clone()),
+                (_, v) => OptValue::Str(v.to_string()),
             };
             block.insert(key.clone(), value);
         }

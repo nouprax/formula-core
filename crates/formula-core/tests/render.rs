@@ -4843,3 +4843,26 @@ fn check_snapshot(name: &str, dl: &DisplayList) {
         assert!(expected == actual, "{name}: snapshot differs");
     }
 }
+
+#[test]
+fn tagformat_templates_are_kept_as_given() {
+    // A template is text: "true" is a number like any other, and spaces
+    // around a template are kept.
+    let font = bundled_font();
+    let with = |number: &str| RenderOptions {
+        style: Style::Display,
+        tags: TagMode::Ams,
+        packages: vec!["tagformat".into()],
+        package_options: package_options("tagformat", &[("number", number)]),
+        ..Default::default()
+    };
+    let tag = |number: &str| {
+        render_latex(r"\begin{equation}x\end{equation}", font, &with(number))
+            .unwrap()
+            .tags[0]
+            .clone()
+    };
+    assert_eq!(tag("true").text, "(true)");
+    assert_eq!(tag("false").reference, "false");
+    assert_eq!(tag(" {n} ").reference, " 1 ");
+}
