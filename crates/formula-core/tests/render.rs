@@ -4662,6 +4662,8 @@ fn style_keeps_an_operator_an_operator() {
         (r"\style{color:red}{\hat{f}}^2", r"\hat{f}^2"),
         (r"\hat{\style{color:red}{f}}_2", r"\hat{f}_2"),
         (r"\hat{\style{color:red}{f}}", r"\hat{f}"),
+        (r"\style{}{x^2}_i", r"x^2_i"),
+        (r"\style{color:red}{x_i}^2", r"x_i^2"),
     ] {
         assert_eq!(glyphs(styled), glyphs(plain), "{styled}");
     }
@@ -4913,4 +4915,21 @@ fn style_colors_its_node_inside_another_color() {
             .all(|(c, color)| (*c == '𝑓') == (*color == red)),
         "{accented:?}"
     );
+}
+
+#[test]
+fn style_keeps_its_nodes_scripts_one() {
+    // A script after a styled node with scripts goes in the same scripts,
+    // so a second one of a kind is TeX's error as without the style.
+    let options = RenderOptions {
+        packages: vec!["html".into()],
+        ..Default::default()
+    };
+    let err = |src: &str| {
+        render_latex(src, bundled_font(), &options)
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(err(r"\style{color:red}{x^2}^3").contains("Double exponent"));
+    assert!(err(r"\style{color:red}{x_2}_3").contains("Double subscripts"));
 }

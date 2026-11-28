@@ -115,8 +115,17 @@ fn script(parser: &mut TexParser<'_>, position: &'static str) -> PResult {
             )
         });
     }
+    // A node with scripts (under html's `\style` too, which is on it)
+    // takes another in the same scripts.
     let base = match base {
-        scripts @ (Node::Scripts { .. } | Node::AdjustLimits(_, _)) => scripts,
+        scripts
+            if matches!(
+                scripts.unstyled(),
+                Node::Scripts { .. } | Node::AdjustLimits(_, _)
+            ) =>
+        {
+            scripts
+        }
         base => Node::Scripts {
             base: Box::new(base),
             sup: None,

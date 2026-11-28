@@ -308,7 +308,8 @@ impl StackItem for SubsupItem {
 /// After mathtools' `\adjustlimits`, a superscript is its second
 /// operator's (whose subscript is set).
 pub(crate) fn set_script(top: &mut Node, position: &str, script: Node) {
-    match top {
+    // (Under html's `\style`, the scripts of the node it is on.)
+    match top.unstyled_mut() {
         Node::Scripts { sup, sub, .. } => {
             let slot = if position == SUB { sub } else { sup };
             *slot = Some(Box::new(script));
@@ -320,7 +321,7 @@ pub(crate) fn set_script(top: &mut Node, position: &str, script: Node) {
 
 /// The script of `position` of a [`Node::Scripts`] (`getChildAt`).
 pub(crate) fn script_of<'n>(node: &'n Node, position: &str) -> Option<&'n Node> {
-    match node {
+    match node.unstyled() {
         Node::Scripts { sup, sub, .. } => {
             let slot = if position == SUB { sub } else { sup };
             slot.as_deref()
