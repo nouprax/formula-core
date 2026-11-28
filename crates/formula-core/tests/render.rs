@@ -3640,3 +3640,23 @@ fn styled_text_in_a_paragraph_column_is_kept() {
     assert_eq!(styled.chars().count(), "Helloworld".len(), "{styled:?}");
     assert!(styled.starts_with("Hello"), "{styled:?}");
 }
+
+#[test]
+fn a_reference_uses_the_column_types_defined_where_it_is() {
+    // The tag's array is parsed with the column types of the `\ref`'s
+    // place, not with those defined after it.
+    let font = bundled_font();
+    let options = RenderOptions {
+        labels: [(
+            "a".to_string(),
+            r"$\begin{array}{C}a\\bbb\end{array}$".to_string(),
+        )]
+        .into(),
+        ..RenderOptions::default()
+    };
+    let render = |latex: &str| render_latex(latex, font, &options).unwrap();
+    assert_eq!(
+        render(r"\newcolumntype{C}{l}\ref{a}\newcolumntype{C}{r}"),
+        render(r"\newcolumntype{C}{l}\ref{a}")
+    );
+}

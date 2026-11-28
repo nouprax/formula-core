@@ -51,6 +51,8 @@ pub(crate) struct Snapshot {
     definitions: super::map_handler::SavedDefinitions,
     data: HashMap<String, PackageData>,
     options: OptionList,
+    /// The column types `\newcolumntype` defined.
+    columns: HashMap<char, super::column_parser::MacroColumn>,
 }
 
 pub(crate) struct ParseOptions {
@@ -329,6 +331,7 @@ impl ParseOptions {
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
             options: self.options().clone(),
+            columns: self.column_parser.defined.borrow().clone(),
         }
     }
 
@@ -341,5 +344,6 @@ impl ParseOptions {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         *self.options_mut() = snapshot.options.clone();
+        *self.column_parser.defined.borrow_mut() = snapshot.columns.clone();
     }
 }
