@@ -43,6 +43,13 @@ test("formulas sit on the text baseline with the core's metrics", async ({ page 
                 if (Math.abs(r.height - (f.ascent + f.descent) * size) > 0.02) {
                     problems.push(`${latex} #${i}: height ${r.height}`);
                 }
+                // On one line, the gap between boxes is the glue.
+                if (i > 0 && Math.abs(baseline(i) - baseline(i - 1)) < 0.5) {
+                    const gap = r.left - shown[i - 1].getBoundingClientRect().right;
+                    if (Math.abs(gap - segments[i - 1].glue * size) > 0.05) {
+                        problems.push(`${latex} #${i}: gap ${gap} for glue ${segments[i - 1].glue * size}`);
+                    }
+                }
                 // Boxes of one group (no break between them) share a baseline.
                 if (i > 0 && box.parentElement === shown[i - 1].parentElement) {
                     if (Math.abs(baseline(i) - baseline(i - 1)) > 0.5) problems.push(`${latex} #${i}: wrapped inside`);
@@ -58,26 +65,30 @@ test("formulas sit on the text baseline with the core's metrics", async ({ page 
 
 test("long formulas wrap, and a \\* shows its × only at a break", async ({ page }) => {
     await open(page);
-    const marks = await page.evaluate(() =>
-        Array.from(document.querySelectorAll<HTMLElement>("#document .fc-break")).map((m) => {
-            const next = m.closest(".fc-group")!.nextElementSibling!;
-            const broke = next.getBoundingClientRect().top > m.parentElement!.getBoundingClientRect().top + 1;
-            return { shown: getComputedStyle(m).display !== "none", broke };
-        })
-    );
-    expect(marks.length).toBe(5);
-    expect(marks.filter((m) => m.broke).length).toBeGreaterThan(0);
-    for (const m of marks) expect(m.shown).toBe(m.broke);
+    // Each mark: shown, and whether the line broke after its box, from the
+    // baselines of its box and of the next group's first box.
+    const marks = () =>
+        page.evaluate(() =>
+            Array.from(document.querySelectorAll<HTMLElement>("#document .fc-break")).map((m) => {
+                const baseline = (box: HTMLElement): number =>
+                    box.getBoundingClientRect().bottom +
+                    parseFloat(box.style.verticalAlign) * parseFloat(getComputedStyle(box).fontSize);
+                let next = m.closest(".fc-group")!.nextElementSibling;
+                while (next && !next.classList.contains("fc-group")) next = next.nextElementSibling;
+                const first = next!.querySelector<HTMLElement>(".fc-box")!;
+                const broke = baseline(first) > baseline(m.parentElement!) + 1;
+                return { shown: getComputedStyle(m).display !== "none", broke };
+            })
+        );
+    const wide = await marks();
+    expect(wide.length).toBe(6);
+    expect(wide.filter((m) => m.broke).length).toBeGreaterThan(0);
+    for (const m of wide) expect(m.shown).toBe(m.broke);
+    // The tall piece before a \* on one line: no ×.
+    expect(wide[5]).toEqual({ shown: false, broke: false });
     // Narrower, the breaks move and the × follow them.
     await page.setViewportSize({ width: 420, height: 900 });
-    await page.waitForFunction(() => {
-        const ms = Array.from(document.querySelectorAll<HTMLElement>("#document .fc-break"));
-        return ms.every((m) => {
-            const next = m.closest(".fc-group")!.nextElementSibling!;
-            const broke = next.getBoundingClientRect().top > m.parentElement!.getBoundingClientRect().top + 1;
-            return (getComputedStyle(m).display !== "none") === broke;
-        });
-    });
+    await expect.poll(async () => (await marks()).every((m) => m.shown === m.broke)).toBe(true);
 });
 
 test("numbers, references and errors", async ({ page }) => {

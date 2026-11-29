@@ -387,8 +387,10 @@ export class Renderer {
                 html += `</span><br>${open}`;
                 return;
             }
-            if (s.glue > 0) html += glue(s.glue);
-            if (s.penalty < 10000) html += `</span>${open}`;
+            // A break may come only between groups, where the glue is a
+            // space the browser drops at a line end, as TeX drops glue.
+            if (s.penalty < 10000) html += `</span>${glue(s.glue)}${open}`;
+            else if (s.glue > 0) html += glue(s.glue);
         });
         return `${html}</span></span>`;
     }
@@ -438,7 +440,20 @@ function outcome(o: { formula?: Laid; error?: string; free(): void }): Outcome {
     return out;
 }
 
-const glue = (width: number): string => `<span class="fc-glue" style="display:inline-block;width:${em(width)}"></span>`;
+/**
+ * A space `width` em wide: a real (collapsible) space, so the browser may
+ * break there and drops it at a line end. Its own font size is 0, so its
+ * width is the word spacing alone, which it inherits already computed in
+ * the text's em.
+ */
+const glue = (width: number): string =>
+    `<span class="fc-glue" style="word-spacing:${em(width)}"><span style="font-size:0"> </span></span>`;
+
+/** Where a box's baseline is on the page: its bottom less its descent. */
+function baseline(box: HTMLElement): number {
+    const descent = -parseFloat(box.style.verticalAlign) * parseFloat(getComputedStyle(box).fontSize);
+    return box.getBoundingClientRect().bottom - descent;
+}
 
 function element(doc: Document, html: string): HTMLElement {
     const t = doc.createElement("template");
@@ -455,12 +470,12 @@ function element(doc: Document, html: string): HTMLElement {
 export function reflow(root: ParentNode = document): void {
     for (const mark of Array.from(root.querySelectorAll<HTMLElement>(".fc-break"))) {
         const box = mark.parentElement;
-        const next = mark.closest(".fc-group")?.nextElementSibling;
-        if (!box || !next || !next.classList.contains("fc-group")) {
-            mark.style.display = "none";
-            continue;
-        }
-        const broke = next.getBoundingClientRect().top > box.getBoundingClientRect().top + 1;
+        let next = mark.closest(".fc-group")?.nextElementSibling;
+        while (next && !next.classList.contains("fc-group")) next = next.nextElementSibling;
+        const first = next?.querySelector<HTMLElement>(".fc-box");
+        // Compare baselines: a tall box's top is above a short one's on the
+        // same line.
+        const broke = !!box && !!first && baseline(first) > baseline(box) + 1;
         mark.style.display = broke ? "block" : "none";
     }
 }
