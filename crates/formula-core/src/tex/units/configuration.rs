@@ -1,7 +1,6 @@
 //! MathJax's `units/UnitsConfiguration.ts`.
 
 use crate::tex::options::{Def, Defaults};
-use std::sync::LazyLock;
 
 use crate::ast::{Node, Span};
 use crate::tex::configuration::Configuration;
@@ -116,14 +115,14 @@ const OPTIONS: Defaults = &[(
 )];
 
 /// `units-tex`: units.sty's name for MathJax's `\units`.
-static UNITS_TEX: LazyLock<crate::tex::token_map::Table<crate::tex::token::Macro>> =
-    LazyLock::new(|| crate::tex::token_map::macro_map(&[("unit", unit as _, &[])]));
+pub(crate) static UNITS_TEX: crate::tex::token_map::MacroTable<crate::tex::token_map::MacroMethod> =
+    &[("unit", unit as _, &[])];
 
 fn maps(registry: &mut MapHandler) {
     mappings::register(registry);
     registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new(
         "units-tex",
-        Some(&*UNITS_TEX),
+        Some(&UNITS_TEX),
     )));
 }
 

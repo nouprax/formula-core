@@ -21,6 +21,7 @@ pub(crate) mod tags;
 pub(crate) mod tex_error;
 pub(crate) mod tex_parser;
 pub(crate) mod token;
+pub(crate) mod token_index;
 pub(crate) mod token_map;
 pub(crate) mod types;
 pub(crate) mod unit_util;

@@ -38,13 +38,13 @@ fn verb(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     DONE
 }
 
-static VERB: std::sync::LazyLock<crate::tex::token_map::Table<crate::tex::token::Macro>> =
-    std::sync::LazyLock::new(|| crate::tex::token_map::macro_map(&[("verb", verb as _, &[])]));
+pub(crate) static VERB: crate::tex::token_map::MacroTable<crate::tex::token_map::MacroMethod> =
+    &[("verb", verb as _, &[])];
 
 fn maps(registry: &mut MapHandler) {
     registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new(
         "verb",
-        Some(&*VERB),
+        Some(&VERB),
     )));
 }
 

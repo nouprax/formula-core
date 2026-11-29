@@ -1,7 +1,6 @@
 //! MathJax's `mathtools/MathtoolsConfiguration.ts`.
 
 use crate::tex::options::{Def, Defaults, EXPANDABLE_EMPTY};
-use std::sync::LazyLock;
 
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
@@ -45,51 +44,50 @@ const OPTIONS: Defaults = &[(
 /// colon relations are made of; and the internal commands `\Aboxed` is
 /// made of, as mathtools.sty's `\@Aboxed`; and `\adjustlimits` as
 /// mathtools.sty defines it.
-static MATHTOOLS_TEX: LazyLock<crate::tex::token_map::Table<crate::tex::token::Macro>> =
-    LazyLock::new(|| {
-        crate::tex::token_map::macro_map(&[
-            (
-                "vcentcolon",
-                super::methods::center_colon as _,
-                &[
-                    crate::tex::types::Arg::Bool(true),
-                    crate::tex::types::Arg::Bool(true),
-                ],
-            ),
-            // `\Aboxed`'s measures of its parts.
-            ("MTAboxedphantom", super::methods::aboxed_phantom as _, &[]),
-            ("MTAboxedcut", super::methods::aboxed_cut as _, &[]),
-            ("MTAboxedhalf", super::methods::aboxed_half as _, &[]),
-            // As mathtools.sty (this map, listed last, is looked in before
-            // MathJax's, whose `\adjustlimits` is a template).
-            ("adjustlimits", super::methods::adjust_limits as _, &[]),
-            // mathtools.sty's `\bigtimes`: a `\times` of a size by style,
-            // centered on the axis (MathJax's is `\Large` in any style).
-            (
-                "bigtimes",
-                crate::tex::base::methods::r#macro as _,
-                &[crate::tex::types::Arg::Str(std::borrow::Cow::Borrowed(
-                    "\\mathop{\\mathchoice{{\\vcenter{\\huge\\textstyle\\mkern-2mu\\times\\mkern-2mu}}}{{\\vcenter{\\LARGE\\textstyle\\mkern-2mu\\times\\mkern-2mu}}}{{\\vcenter{\\textstyle\\mkern-2mu\\times\\mkern-2mu}}}{{\\vcenter{\\footnotesize\\textstyle\\mkern-2mu\\times\\mkern-2mu}}}}",
-                ))],
-            ),
-            // Its arrows as mathtools.sty spaces and sizes them.
-            ("xLeftarrow", super::methods::mt_arrow as _, &[]),
-            ("xRightarrow", super::methods::mt_arrow as _, &[]),
-            ("xLeftrightarrow", super::methods::mt_arrow as _, &[]),
-            ("xleftrightharpoons", super::methods::mt_arrow as _, &[]),
-            ("xrightleftharpoons", super::methods::mt_arrow as _, &[]),
-            ("xlongrightarrow", super::methods::mt_arrow as _, &[]),
-            ("xlongleftarrow", super::methods::mt_arrow as _, &[]),
-            ("xLongrightarrow", super::methods::mt_arrow as _, &[]),
-            ("xLongleftarrow", super::methods::mt_arrow as _, &[]),
-        ])
-    });
+pub(crate) static MATHTOOLS_TEX: crate::tex::token_map::MacroTable<
+    crate::tex::token_map::MacroMethod,
+> = &[
+    (
+        "vcentcolon",
+        super::methods::center_colon as _,
+        &[
+            crate::tex::types::Arg::Bool(true),
+            crate::tex::types::Arg::Bool(true),
+        ],
+    ),
+    // `\Aboxed`'s measures of its parts.
+    ("MTAboxedphantom", super::methods::aboxed_phantom as _, &[]),
+    ("MTAboxedcut", super::methods::aboxed_cut as _, &[]),
+    ("MTAboxedhalf", super::methods::aboxed_half as _, &[]),
+    // As mathtools.sty (this map, listed last, is looked in before
+    // MathJax's, whose `\adjustlimits` is a template).
+    ("adjustlimits", super::methods::adjust_limits as _, &[]),
+    // mathtools.sty's `\bigtimes`: a `\times` of a size by style,
+    // centered on the axis (MathJax's is `\Large` in any style).
+    (
+        "bigtimes",
+        crate::tex::base::methods::r#macro as _,
+        &[crate::tex::types::Arg::Str(std::borrow::Cow::Borrowed(
+            "\\mathop{\\mathchoice{{\\vcenter{\\huge\\textstyle\\mkern-2mu\\times\\mkern-2mu}}}{{\\vcenter{\\LARGE\\textstyle\\mkern-2mu\\times\\mkern-2mu}}}{{\\vcenter{\\textstyle\\mkern-2mu\\times\\mkern-2mu}}}{{\\vcenter{\\footnotesize\\textstyle\\mkern-2mu\\times\\mkern-2mu}}}}",
+        ))],
+    ),
+    // Its arrows as mathtools.sty spaces and sizes them.
+    ("xLeftarrow", super::methods::mt_arrow as _, &[]),
+    ("xRightarrow", super::methods::mt_arrow as _, &[]),
+    ("xLeftrightarrow", super::methods::mt_arrow as _, &[]),
+    ("xleftrightharpoons", super::methods::mt_arrow as _, &[]),
+    ("xrightleftharpoons", super::methods::mt_arrow as _, &[]),
+    ("xlongrightarrow", super::methods::mt_arrow as _, &[]),
+    ("xlongleftarrow", super::methods::mt_arrow as _, &[]),
+    ("xLongrightarrow", super::methods::mt_arrow as _, &[]),
+    ("xLongleftarrow", super::methods::mt_arrow as _, &[]),
+];
 
 fn maps(registry: &mut MapHandler) {
     mappings::register(registry);
     registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new(
         "mathtools-mathtools",
-        Some(&*MATHTOOLS_TEX),
+        Some(&MATHTOOLS_TEX),
     )));
 }
 

@@ -4,20 +4,23 @@
 //! MathJax builds each map from a table when its package's module is
 //! loaded, and some packages change maps later (newcommand adds to its own,
 //! autoload removes what it has loaded, configmacros and mathtools add).
-//! Here a map's table is built once into a shared, read-only [`Table`]
-//! (the `base`), and each configuration's copy of the map keeps its own
-//! additions and removals over it.
+//! Here a map's table is a constant, the program's own (the `base`), and
+//! each configuration's copy of the map keeps its own additions and
+//! removals over it. A token is found in the tables by the index made from
+//! them when the program is built ([`super::token_index`]), which hashes
+//! the token once for all of a handler's maps.
 
 use std::any::Any;
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
+use std::hash::Hasher;
 
 use super::stack_item::StackItem;
 use super::tex_error::TexError;
 use super::tex_parser::TexParser;
 use super::token::{Attributes, Macro, Token};
+use super::token_index::{self, Hits, TableRef};
 use super::types::{Arg, PResult, ParseResult};
 
 /// A `ParseMethod` given the token a regular-expression map matched, or
@@ -38,15 +41,11 @@ pub(crate) type EnvParser = fn(&mut TexParser<'_>, &str, EnvMethod, &[Arg]) -> P
 /// An environment map's entry.
 pub(crate) type EnvMacro = Macro<EnvMethod>;
 
-/// A map's shared table, from its tokens to their entries.
-///
-/// Its keys are the program's own, so it is hashed with [`TableHasher`]
-/// (a hash keyed at random, as `HashMap`'s is, guards a map that takes
-/// keys from its input; this one takes none), which is several times
-/// faster on names as short as a command's.
-pub(crate) type Table<K> = HashMap<&'static str, K, BuildHasherDefault<TableHasher>>;
-
-/// The hash of a [`Table`]: rustc's `FxHasher`, a word at a time.
+/// The hash of the tables' index and of the registry of maps, whose keys
+/// are the program's own: rustc's `FxHasher`, a word at a time (a hash
+/// keyed at random, as `HashMap`'s is, guards a map that takes keys from
+/// its input; these take none), several times faster on names as short as
+/// a command's.
 #[derive(Default, Clone, Copy)]
 pub(crate) struct TableHasher(u64);
 
@@ -122,6 +121,28 @@ pub(crate) trait TokenMap: Any {
         token: &str,
     ) -> Result<Option<ParseResult>, TexError>;
     fn as_any(&self) -> &dyn Any;
+    /// [`TokenMap::contains`], given the index's [`Hits`] for `token`.
+    fn contains_indexed(&self, token: &str, _hits: Hits) -> bool {
+        self.contains(token)
+    }
+    /// [`TokenMap::lookup`], given the index's [`Hits`] for `token`.
+    fn lookup_indexed(&self, token: &str, _hits: Hits) -> Option<Entry> {
+        self.lookup(token)
+    }
+    /// [`TokenMap::parse`], given the index's [`Hits`] for `token`.
+    fn parse_indexed(
+        &self,
+        parser: &mut TexParser<'_>,
+        token: &str,
+        _hits: Hits,
+    ) -> Result<Option<ParseResult>, TexError> {
+        self.parse(parser, token)
+    }
+    /// The map's constant table, as the index knows it.
+    #[cfg(test)]
+    fn table(&self) -> Option<TableRef> {
+        None
+    }
     /// The map's own additions and removals (what definitions made), which
     /// [`TokenMap::restore`] puts back: a group's definitions undone.
     fn save(&self) -> Option<Box<dyn Any>> {
@@ -186,36 +207,143 @@ impl TokenMap for RegExpMap {
     }
 }
 
-/// `AbstractParseMap`'s storage: a shared table and this map's own
-/// additions (`Some`) and removals (`None`).
-pub(crate) struct ParseMap<K: 'static> {
-    base: Option<&'static Table<K>>,
-    local: RefCell<HashMap<String, Option<K>>>,
+/// A table's entry: its token, and the entry a map has for it.
+pub(crate) trait TableEntry: Copy + 'static {
+    type Entry: Clone + 'static;
+    fn token(&self) -> &'static str;
+    fn entry(&self) -> Self::Entry;
+    /// The table, as the index knows it.
+    fn table(table: &'static &'static [Self]) -> TableRef;
 }
 
-impl<K: Clone + 'static> ParseMap<K> {
-    pub(crate) fn new(base: Option<&'static Table<K>>) -> Self {
+/// The table of a [`CharacterMap`]: name, character (`None` for a name that
+/// stands for nothing), attributes.
+pub(crate) type CharTable = &'static [CharEntry];
+/// A [`CharTable`]'s entry.
+pub(crate) type CharEntry = (&'static str, Option<&'static str>, Option<Attributes>);
+
+impl TableEntry for CharEntry {
+    type Entry = Token;
+    fn token(&self) -> &'static str {
+        self.0
+    }
+    fn entry(&self) -> Token {
+        Token::new(self.0, self.1.map(Cow::Borrowed), self.2)
+    }
+    fn table(table: &'static &'static [Self]) -> TableRef {
+        TableRef::Char(table)
+    }
+}
+
+/// The table of a [`MacroMap`] or [`EnvironmentMap`]: name, method,
+/// arguments.
+pub(crate) type MacroTable<F> = &'static [(&'static str, F, &'static [Arg])];
+
+impl TableEntry for (&'static str, MacroMethod, &'static [Arg]) {
+    type Entry = Macro;
+    fn token(&self) -> &'static str {
+        self.0
+    }
+    fn entry(&self) -> Macro {
+        Macro::new(self.0, self.1, self.2)
+    }
+    fn table(table: &'static &'static [Self]) -> TableRef {
+        TableRef::Macro(table)
+    }
+}
+
+impl TableEntry for (&'static str, EnvMethod, &'static [Arg]) {
+    type Entry = EnvMacro;
+    fn token(&self) -> &'static str {
+        self.0
+    }
+    fn entry(&self) -> EnvMacro {
+        Macro::new(self.0, self.1, self.2)
+    }
+    fn table(table: &'static &'static [Self]) -> TableRef {
+        TableRef::Env(table)
+    }
+}
+
+/// `AbstractParseMap`'s storage: a constant table and this map's own
+/// additions (`Some`) and removals (`None`).
+pub(crate) struct ParseMap<E: TableEntry> {
+    base: Option<&'static &'static [E]>,
+    /// The base's number in the index (`None`: a table the index does not
+    /// have, looked through instead), once found.
+    id: OnceCell<Option<u16>>,
+    local: RefCell<HashMap<String, Option<E::Entry>>>,
+}
+
+impl<E: TableEntry> ParseMap<E> {
+    pub(crate) fn new(base: Option<&'static &'static [E]>) -> Self {
         ParseMap {
             base,
+            id: OnceCell::new(),
             local: RefCell::new(HashMap::new()),
         }
     }
 
-    pub(crate) fn lookup(&self, token: &str) -> Option<K> {
-        if let Some(local) = self.local.borrow().get(token) {
-            return local.clone();
+    /// The map's own entry for `token`: `Some(None)` where it removed it.
+    fn local(&self, token: &str) -> Option<Option<E::Entry>> {
+        let local = self.local.borrow();
+        if local.is_empty() {
+            return None;
         }
-        self.base.and_then(|b| b.get(token)).cloned()
+        local.get(token).cloned()
+    }
+
+    /// Where the base has `token`, given the index's [`Hits`] for it.
+    fn position(&self, token: &str, hits: Hits) -> Option<usize> {
+        let base = self.base?;
+        let id = *self.id.get_or_init(|| token_index::id(E::table(base)));
+        match id {
+            Some(id) => hits
+                .iter()
+                .find(|(table, _)| *table == id)
+                .map(|&(_, at)| usize::from(at)),
+            // The last, as a table made from the entries would keep.
+            None => base.iter().rposition(|e| e.token() == token),
+        }
+    }
+
+    pub(crate) fn lookup(&self, token: &str) -> Option<E::Entry> {
+        self.lookup_indexed(token, token_index::hits(token))
+    }
+
+    /// [`ParseMap::lookup`], given the index's [`Hits`] for `token`.
+    pub(crate) fn lookup_indexed(&self, token: &str, hits: Hits) -> Option<E::Entry> {
+        if let Some(local) = self.local(token) {
+            return local;
+        }
+        let base = self.base?;
+        self.position(token, hits).map(|at| base[at].entry())
     }
 
     pub(crate) fn contains(&self, token: &str) -> bool {
-        if let Some(local) = self.local.borrow().get(token) {
-            return local.is_some();
-        }
-        self.base.is_some_and(|b| b.contains_key(token))
+        self.contains_indexed(token, token_index::hits(token))
     }
 
-    pub(crate) fn add(&self, token: impl Into<String>, object: K) {
+    /// [`ParseMap::contains`], given the index's [`Hits`] for `token`.
+    pub(crate) fn contains_indexed(&self, token: &str, hits: Hits) -> bool {
+        {
+            let local = self.local.borrow();
+            if !local.is_empty()
+                && let Some(local) = local.get(token)
+            {
+                return local.is_some();
+            }
+        }
+        self.position(token, hits).is_some()
+    }
+
+    /// The base, as the index knows it.
+    #[cfg(test)]
+    pub(crate) fn table(&self) -> Option<TableRef> {
+        self.base.map(E::table)
+    }
+
+    pub(crate) fn add(&self, token: impl Into<String>, object: E::Entry) {
         self.local.borrow_mut().insert(token.into(), Some(object));
     }
 
@@ -230,48 +358,24 @@ impl<K: Clone + 'static> ParseMap<K> {
 
     /// [`TokenMap::restore`].
     pub(crate) fn restore(&self, saved: &dyn Any) {
-        if let Some(local) = saved.downcast_ref::<HashMap<String, Option<K>>>() {
+        if let Some(local) = saved.downcast_ref::<HashMap<String, Option<E::Entry>>>() {
             *self.local.borrow_mut() = local.clone();
         }
     }
-}
-
-/// The table of a [`CharacterMap`]: name, character (`None` for a name that
-/// stands for nothing), attributes.
-pub(crate) type CharTable = &'static [(&'static str, Option<&'static str>, Option<Attributes>)];
-
-/// Builds a character table's shared map.
-pub(crate) fn char_map(table: CharTable) -> Table<Token> {
-    table
-        .iter()
-        .map(|&(name, char, attrs)| (name, Token::new(name, char.map(Cow::Borrowed), attrs)))
-        .collect()
-}
-
-/// The table of a [`MacroMap`] or [`EnvironmentMap`]: name, method,
-/// arguments.
-pub(crate) type MacroTable<F> = &'static [(&'static str, F, &'static [Arg])];
-
-/// Builds a macro table's shared map.
-pub(crate) fn macro_map<F: Copy>(table: MacroTable<F>) -> Table<Macro<F>> {
-    table
-        .iter()
-        .map(|&(name, func, args)| (name, Macro::new(name, func, args)))
-        .collect()
 }
 
 /// `CharacterMap`: tokens that stand for characters, parsed by one method.
 pub(crate) struct CharacterMap {
     name: Cow<'static, str>,
     parser: Option<CharMethod>,
-    pub map: ParseMap<Token>,
+    pub map: ParseMap<CharEntry>,
 }
 
 impl CharacterMap {
     pub(crate) fn new(
         name: impl Into<Cow<'static, str>>,
         parser: Option<CharMethod>,
-        base: Option<&'static Table<Token>>,
+        base: Option<&'static CharTable>,
     ) -> Self {
         CharacterMap {
             name: name.into(),
@@ -299,7 +403,16 @@ impl TokenMap for CharacterMap {
         parser: &mut TexParser<'_>,
         token: &str,
     ) -> Result<Option<ParseResult>, TexError> {
-        match (self.parser, self.map.lookup(token)) {
+        self.parse_indexed(parser, token, token_index::hits(token))
+    }
+
+    fn parse_indexed(
+        &self,
+        parser: &mut TexParser<'_>,
+        token: &str,
+        hits: Hits,
+    ) -> Result<Option<ParseResult>, TexError> {
+        match (self.parser, self.map.lookup_indexed(token, hits)) {
             (Some(method), Some(mapped)) => parse_result(method(parser, &mapped)),
             _ => Ok(None),
         }
@@ -307,6 +420,16 @@ impl TokenMap for CharacterMap {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+    fn contains_indexed(&self, token: &str, hits: Hits) -> bool {
+        self.map.contains_indexed(token, hits)
+    }
+    fn lookup_indexed(&self, token: &str, hits: Hits) -> Option<Entry> {
+        self.map.lookup_indexed(token, hits).map(Entry::Token)
+    }
+    #[cfg(test)]
+    fn table(&self) -> Option<TableRef> {
+        self.map.table()
     }
     fn save(&self) -> Option<Box<dyn Any>> {
         self.map.save()
@@ -344,6 +467,16 @@ impl TokenMap for DelimiterMap {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn contains_indexed(&self, token: &str, hits: Hits) -> bool {
+        self.0.map.contains_indexed(token, hits)
+    }
+    fn lookup_indexed(&self, token: &str, hits: Hits) -> Option<Entry> {
+        self.0.lookup_indexed(token, hits)
+    }
+    #[cfg(test)]
+    fn table(&self) -> Option<TableRef> {
+        self.0.map.table()
+    }
     fn save(&self) -> Option<Box<dyn Any>> {
         self.0.map.save()
     }
@@ -355,13 +488,13 @@ impl TokenMap for DelimiterMap {
 /// `MacroMap`: tokens each parsed by a method of their own, with arguments.
 pub(crate) struct MacroMap {
     name: Cow<'static, str>,
-    pub map: ParseMap<Macro>,
+    pub map: ParseMap<(&'static str, MacroMethod, &'static [Arg])>,
 }
 
 impl MacroMap {
     pub(crate) fn new(
         name: impl Into<Cow<'static, str>>,
-        base: Option<&'static Table<Macro>>,
+        base: Option<&'static MacroTable<MacroMethod>>,
     ) -> Self {
         MacroMap {
             name: name.into(),
@@ -388,7 +521,16 @@ impl TokenMap for MacroMap {
         parser: &mut TexParser<'_>,
         token: &str,
     ) -> Result<Option<ParseResult>, TexError> {
-        match self.map.lookup(token) {
+        self.parse_indexed(parser, token, token_index::hits(token))
+    }
+
+    fn parse_indexed(
+        &self,
+        parser: &mut TexParser<'_>,
+        token: &str,
+        hits: Hits,
+    ) -> Result<Option<ParseResult>, TexError> {
+        match self.map.lookup_indexed(token, hits) {
             Some(m) => parse_result((m.func)(parser, &m.token, &m.args)),
             None => Ok(None),
         }
@@ -396,6 +538,16 @@ impl TokenMap for MacroMap {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+    fn contains_indexed(&self, token: &str, hits: Hits) -> bool {
+        self.map.contains_indexed(token, hits)
+    }
+    fn lookup_indexed(&self, token: &str, hits: Hits) -> Option<Entry> {
+        self.map.lookup_indexed(token, hits).map(Entry::Macro)
+    }
+    #[cfg(test)]
+    fn table(&self) -> Option<TableRef> {
+        self.map.table()
     }
     fn save(&self) -> Option<Box<dyn Any>> {
         self.map.save()
@@ -412,7 +564,7 @@ pub(crate) struct CommandMap(pub MacroMap);
 impl CommandMap {
     pub(crate) fn new(
         name: impl Into<Cow<'static, str>>,
-        base: Option<&'static Table<Macro>>,
+        base: Option<&'static MacroTable<MacroMethod>>,
     ) -> Self {
         CommandMap(MacroMap::new(name, base))
     }
@@ -436,7 +588,16 @@ impl TokenMap for CommandMap {
         parser: &mut TexParser<'_>,
         token: &str,
     ) -> Result<Option<ParseResult>, TexError> {
-        let Some(m) = self.0.map.lookup(token) else {
+        self.parse_indexed(parser, token, token_index::hits(token))
+    }
+
+    fn parse_indexed(
+        &self,
+        parser: &mut TexParser<'_>,
+        token: &str,
+        hits: Hits,
+    ) -> Result<Option<ParseResult>, TexError> {
+        let Some(m) = self.0.map.lookup_indexed(token, hits) else {
             return Ok(None);
         };
         let cs = format!("\\{token}");
@@ -448,6 +609,16 @@ impl TokenMap for CommandMap {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+    fn contains_indexed(&self, token: &str, hits: Hits) -> bool {
+        self.0.map.contains_indexed(token, hits)
+    }
+    fn lookup_indexed(&self, token: &str, hits: Hits) -> Option<Entry> {
+        self.0.lookup_indexed(token, hits)
+    }
+    #[cfg(test)]
+    fn table(&self) -> Option<TableRef> {
+        self.0.map.table()
     }
     fn save(&self) -> Option<Box<dyn Any>> {
         self.0.map.save()
@@ -462,14 +633,14 @@ impl TokenMap for CommandMap {
 pub(crate) struct EnvironmentMap {
     name: Cow<'static, str>,
     parser: EnvParser,
-    pub map: ParseMap<EnvMacro>,
+    pub map: ParseMap<(&'static str, EnvMethod, &'static [Arg])>,
 }
 
 impl EnvironmentMap {
     pub(crate) fn new(
         name: impl Into<Cow<'static, str>>,
         parser: EnvParser,
-        base: Option<&'static Table<EnvMacro>>,
+        base: Option<&'static MacroTable<EnvMethod>>,
     ) -> Self {
         EnvironmentMap {
             name: name.into(),
@@ -497,7 +668,16 @@ impl TokenMap for EnvironmentMap {
         parser: &mut TexParser<'_>,
         token: &str,
     ) -> Result<Option<ParseResult>, TexError> {
-        match self.map.lookup(token) {
+        self.parse_indexed(parser, token, token_index::hits(token))
+    }
+
+    fn parse_indexed(
+        &self,
+        parser: &mut TexParser<'_>,
+        token: &str,
+        hits: Hits,
+    ) -> Result<Option<ParseResult>, TexError> {
+        match self.map.lookup_indexed(token, hits) {
             Some(m) => parse_result((self.parser)(parser, &m.token, m.func, &m.args)),
             None => Ok(None),
         }
@@ -505,6 +685,16 @@ impl TokenMap for EnvironmentMap {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+    fn contains_indexed(&self, token: &str, hits: Hits) -> bool {
+        self.map.contains_indexed(token, hits)
+    }
+    fn lookup_indexed(&self, token: &str, hits: Hits) -> Option<Entry> {
+        self.map.lookup_indexed(token, hits).map(Entry::Environment)
+    }
+    #[cfg(test)]
+    fn table(&self) -> Option<TableRef> {
+        self.map.table()
     }
     fn save(&self) -> Option<Box<dyn Any>> {
         self.map.save()

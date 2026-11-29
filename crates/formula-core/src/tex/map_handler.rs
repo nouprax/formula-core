@@ -10,6 +10,7 @@ use std::rc::Rc;
 use super::prioritized_list::PrioritizedList;
 use super::tex_error::TexError;
 use super::tex_parser::TexParser;
+use super::token_index::{self, Hits};
 use super::token_map::{Entry, StrMethod, TableHasher, TokenMap};
 use super::types::{HandlerType, PResult, ParseResult};
 
@@ -31,6 +32,12 @@ impl MapHandler {
 
     pub(crate) fn get_map(&self, name: &str) -> Option<Rc<dyn TokenMap>> {
         self.maps.get(name).cloned()
+    }
+
+    /// The maps registered.
+    #[cfg(test)]
+    pub(crate) fn maps(&self) -> impl Iterator<Item = &Rc<dyn TokenMap>> {
+        self.maps.values()
     }
 }
 
@@ -68,9 +75,10 @@ impl SubHandler {
     /// `parse`: the first map that parses the token; if none does (or one
     /// says to fall back), the first fallback.
     pub(crate) fn parse(&self, parser: &mut TexParser<'_>, token: &str) -> PResult {
+        let hits = token_index::hits(token);
         for i in 0..self.configuration.len() {
             let map = Rc::clone(self.configuration.get(i).expect("in range"));
-            match map.parse(parser, token)? {
+            match map.parse_indexed(parser, token, hits)? {
                 Some(ParseResult::Fallback) => break,
                 Some(result) if result.truthy() => return Ok(result),
                 _ => {}
@@ -84,22 +92,32 @@ impl SubHandler {
 
     /// `lookup`: the entry of the first map that has `token`.
     pub(crate) fn lookup(&self, token: &str) -> Option<Entry> {
-        self.applicable(token).and_then(|map| map.lookup(token))
+        let hits = token_index::hits(token);
+        self.applicable_indexed(token, hits)
+            .and_then(|map| map.lookup_indexed(token, hits))
     }
 
     /// `contains`: a map has `token`, and it does not stand for nothing.
     pub(crate) fn contains(&self, token: &str) -> bool {
-        match self.applicable(token) {
-            Some(map) => !matches!(map.lookup(token), Some(Entry::Token(t)) if t.char.is_none()),
+        let hits = token_index::hits(token);
+        match self.applicable_indexed(token, hits) {
+            Some(map) => {
+                !matches!(map.lookup_indexed(token, hits), Some(Entry::Token(t)) if t.char.is_none())
+            }
             None => false,
         }
     }
 
     /// `applicable`: the first map that has `token`.
     pub(crate) fn applicable(&self, token: &str) -> Option<Rc<dyn TokenMap>> {
+        self.applicable_indexed(token, token_index::hits(token))
+    }
+
+    /// [`SubHandler::applicable`], given the index's hits for `token`.
+    fn applicable_indexed(&self, token: &str, hits: Hits) -> Option<Rc<dyn TokenMap>> {
         self.configuration
             .iter()
-            .find(|m| m.contains(token))
+            .find(|m| m.contains_indexed(token, hits))
             .cloned()
     }
 

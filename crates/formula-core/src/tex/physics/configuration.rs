@@ -20,7 +20,7 @@ fn maps(registry: &mut MapHandler) {
     mappings::register(registry);
     registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new(
         "Physics-tex",
-        Some(&*super::methods::PHYSICS_TEX),
+        Some(&super::methods::PHYSICS_TEX),
     )));
 }
 

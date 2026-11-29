@@ -58,17 +58,17 @@ for (const [pkg, conf] of Object.entries(dump)) {
           registers.push(`r.register(Rc::new(RegExpMap::new(${rustStr(name)}, ${parser}, ${regexps[e.regexp] ?? 'UNKNOWN_REGEXP'})));`);
           break;
         case 'CharacterMap': case 'DelimiterMap': {
-          statics.push(`/// \`${name}\`.\npub static ${C}: LazyLock<Table<Token>> = LazyLock::new(|| {\n    char_map(&[\n${e.entries.map(([k, c, a]) => `        (${rustStr(k)}, ${c === null ? 'None' : 'Some(' + rustStr(c) + ')'}, ${attrs(a)}),`).join('\n')}\n    ])\n});`);
-          const map = `CharacterMap::new(${rustStr(name)}, ${parser ? 'Some(' + parser + ')' : 'None'}, Some(&*${C}))`;
+          statics.push(`/// \`${name}\`.\npub static ${C}: CharTable = &[\n${e.entries.map(([k, c, a]) => `    (${rustStr(k)}, ${c === null ? 'None' : 'Some(' + rustStr(c) + ')'}, ${attrs(a)}),`).join('\n')}\n];`);
+          const map = `CharacterMap::new(${rustStr(name)}, ${parser ? 'Some(' + parser + ')' : 'None'}, Some(&${C}))`;
           registers.push(`r.register(Rc::new(${e.type === 'DelimiterMap' ? `DelimiterMap(${map})` : map}));`);
           break;
         }
         case 'MacroMap': case 'CommandMap': case 'EnvironmentMap': {
-          const T = e.type === 'EnvironmentMap' ? 'EnvMacro' : 'Macro';
-          statics.push(`/// \`${name}\`.\npub static ${C}: LazyLock<Table<${T}>> = LazyLock::new(|| {\n    macro_map(&[\n${e.entries.map(([k, f, a]) => `        (${rustStr(k)}, ${fnPath(f)} as _, &[${(a || []).map(arg).join(', ')}]),`).join('\n')}\n    ])\n});`);
+          const T = e.type === 'EnvironmentMap' ? 'EnvMethod' : 'MacroMethod';
+          statics.push(`/// \`${name}\`.\npub static ${C}: MacroTable<${T}> = &[\n${e.entries.map(([k, f, a]) => `    (${rustStr(k)}, ${fnPath(f)} as _, &[${(a || []).map(arg).join(', ')}]),`).join('\n')}\n];`);
           registers.push(e.type === 'EnvironmentMap'
-            ? `r.register(Rc::new(EnvironmentMap::new(${rustStr(name)}, ${parser}, Some(&*${C}))));`
-            : `r.register(Rc::new(${e.type}::new(${rustStr(name)}, Some(&*${C}))));`);
+            ? `r.register(Rc::new(EnvironmentMap::new(${rustStr(name)}, ${parser}, Some(&${C}))));`
+            : `r.register(Rc::new(${e.type}::new(${rustStr(name)}, Some(&${C}))));`);
           break;
         }
       }
@@ -77,8 +77,8 @@ for (const [pkg, conf] of Object.entries(dump)) {
   if (pkg === 'base') {
     for (const extra of ['remap', 'not_remap']) {
       const C = constName(extra);
-      statics.push(`/// \`${extra}\`.\npub static ${C}: LazyLock<Table<Token>> = LazyLock::new(|| {\n    char_map(&[\n${dump['@' + extra].map(([k, c, a]) => `        (${rustStr(k)}, ${c === null ? 'None' : 'Some(' + rustStr(c) + ')'}, ${attrs(a)}),`).join('\n')}\n    ])\n});`);
-      registers.push(`r.register(Rc::new(CharacterMap::new(${rustStr(extra)}, None, Some(&*${C}))));`);
+      statics.push(`/// \`${extra}\`.\npub static ${C}: CharTable = &[\n${dump['@' + extra].map(([k, c, a]) => `    (${rustStr(k)}, ${c === null ? 'None' : 'Some(' + rustStr(c) + ')'}, ${attrs(a)}),`).join('\n')}\n];`);
+      registers.push(`r.register(Rc::new(CharacterMap::new(${rustStr(extra)}, None, Some(&${C}))));`);
     }
   }
   const dir = `${outDir}/${packageDir(pkg)}`;
@@ -91,7 +91,6 @@ for (const [pkg, conf] of Object.entries(dump)) {
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::LazyLock;
 
 use crate::tex::map_handler::MapHandler;
 use crate::tex::token::{Macro, Token};

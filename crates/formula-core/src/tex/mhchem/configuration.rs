@@ -81,8 +81,9 @@ pub(crate) fn replace(tex: &str) -> String {
             Replacement::With(with) => pattern.replace_all_with(&tex, with),
             Replacement::Arrow => pattern.replace_all(&tex, |m| {
                 let mharrow = format!("mhchem{}", m.get(1));
-                if mappings::MHCHEM_CHARS.contains_key(mharrow.as_str())
-                    || mappings::MHCHEM.contains_key(mharrow.as_str())
+                use crate::tex::token_index::{TableRef, has};
+                if has(TableRef::Char(&mappings::MHCHEM_CHARS), &mharrow)
+                    || has(TableRef::Macro(&mappings::MHCHEM), &mharrow)
                 {
                     format!("\\{mharrow}")
                 } else {
@@ -158,16 +159,15 @@ pub(crate) fn text_choice(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
     DONE
 }
 
-static MHCHEM_TEXT_CHOICE: LazyLock<crate::tex::token_map::Table<crate::tex::token::Macro>> =
-    LazyLock::new(|| {
-        crate::tex::token_map::macro_map(&[("mhchemtextchoice", text_choice as _, &[])])
-    });
+pub(crate) static MHCHEM_TEXT_CHOICE: crate::tex::token_map::MacroTable<
+    crate::tex::token_map::MacroMethod,
+> = &[("mhchemtextchoice", text_choice as _, &[])];
 
 fn maps(registry: &mut crate::tex::map_handler::MapHandler) {
     mappings::register(registry);
     registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new(
         "mhchem-text-choice",
-        Some(&*MHCHEM_TEXT_CHOICE),
+        Some(&MHCHEM_TEXT_CHOICE),
     )));
 }
 

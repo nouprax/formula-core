@@ -19,7 +19,6 @@
 //!   of, is an error: formula-core reads no option as one.
 
 use crate::tex::options::{Def, Defaults, EXPANDABLE};
-use std::sync::LazyLock;
 
 use std::borrow::Cow;
 use std::rc::Rc;
@@ -274,8 +273,9 @@ fn set_options(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     DONE
 }
 
-static SET_OPTIONS: LazyLock<crate::tex::token_map::Table<Macro>> =
-    LazyLock::new(|| crate::tex::token_map::macro_map(&[("setOptions", set_options as _, &[])]));
+pub(crate) static SET_OPTIONS: crate::tex::token_map::MacroTable<
+    crate::tex::token_map::MacroMethod,
+> = &[("setOptions", set_options as _, &[])];
 
 /// `setoptionsConfig`: the `setoptions` map, in front of the standard
 /// maps; and, if the `require` package's `\require` is there, `\Require`
@@ -283,7 +283,7 @@ static SET_OPTIONS: LazyLock<crate::tex::token_map::Table<Macro>> =
 /// sets its options (`\Require{#2}\setOptions[#2]{#1}`).
 fn setoptions_config(options: &ParseOptions) {
     let mut configuration = options.configuration_mut();
-    let map = CommandMap::new("setoptions", Some(&*SET_OPTIONS));
+    let map = CommandMap::new("setoptions", Some(&SET_OPTIONS));
     let require = configuration
         .handlers
         .get(HandlerType::Macro)

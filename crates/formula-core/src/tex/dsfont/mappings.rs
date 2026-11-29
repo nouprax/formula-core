@@ -6,7 +6,6 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::LazyLock;
 
 use crate::tex::map_handler::MapHandler;
 use crate::tex::token::{Macro, Token};
@@ -14,15 +13,13 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `dsfont`.
-pub(crate) static DSFONT: LazyLock<Table<Macro>> = LazyLock::new(|| {
-    macro_map(&[(
-        "mathds",
-        crate::tex::dsfont::configuration::choose_font as _,
-        &[],
-    )])
-});
+pub(crate) static DSFONT: MacroTable<MacroMethod> = &[(
+    "mathds",
+    crate::tex::dsfont::configuration::choose_font as _,
+    &[],
+)];
 
 /// Registers the package's maps.
 pub(crate) fn register(r: &mut MapHandler) {
-    r.register(Rc::new(CommandMap::new("dsfont", Some(&*DSFONT))));
+    r.register(Rc::new(CommandMap::new("dsfont", Some(&DSFONT))));
 }

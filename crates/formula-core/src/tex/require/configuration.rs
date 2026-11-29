@@ -2,7 +2,6 @@
 //! so loading one is configuring it (MathJax's loader fetches it first).
 
 use crate::tex::options::{Def, Defaults, EXPANDABLE};
-use std::sync::LazyLock;
 
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
@@ -139,13 +138,13 @@ fn require(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     DONE
 }
 
-static REQUIRE: LazyLock<crate::tex::token_map::Table<crate::tex::token::Macro>> =
-    LazyLock::new(|| crate::tex::token_map::macro_map(&[("require", require as _, &[])]));
+pub(crate) static REQUIRE: crate::tex::token_map::MacroTable<crate::tex::token_map::MacroMethod> =
+    &[("require", require as _, &[])];
 
 fn maps(registry: &mut MapHandler) {
     registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new(
         "require",
-        Some(&*REQUIRE),
+        Some(&REQUIRE),
     )));
 }
 
