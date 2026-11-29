@@ -4,174 +4,174 @@
 
 /// Each pattern's source and flags, and the pattern compiled.
 pub(super) const ALL: &[(&str, &str, RegExp)] = &[
-    ("^$", "", RegExp { at: r0::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^.", "", RegExp { at: r1::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^\\s", "", RegExp { at: r2::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^\\s(?=[A-Z\\\\$])", "", RegExp { at: r3::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^\\s$", "", RegExp { at: r4::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^[a-z]", "", RegExp { at: r5::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^x", "", RegExp { at: r6::at, groups: 0, anchored: true, global: false, required: &["x"], skip: None }),
-    ("^x$", "", RegExp { at: r7::at, groups: 0, anchored: true, global: false, required: &["x"], skip: None }),
-    ("^i$", "", RegExp { at: r8::at, groups: 0, anchored: true, global: false, required: &["i"], skip: None }),
-    ("^(?:[a-zA-Z\\u03B1-\\u03C9\\u0391-\\u03A9?@]|(?:\\\\(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|omicron|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Upsilon|Phi|Psi|Omega)(?:\\s+|\\{\\}|(?![a-zA-Z]))))+", "", RegExp { at: r9::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^\\\\(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|omicron|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Upsilon|Phi|Psi|Omega)(?:\\s+|\\{\\}|(?![a-zA-Z]))", "", RegExp { at: r10::at, groups: 0, anchored: true, global: false, required: &["\\"], skip: None }),
-    ("^(?:([a-z])(?:$|[^a-zA-Z]))$", "", RegExp { at: r11::at, groups: 1, anchored: true, global: false, required: &[], skip: None }),
-    ("^\\$(?:([a-z])(?:$|[^a-zA-Z]))\\$$", "", RegExp { at: r12::at, groups: 1, anchored: true, global: false, required: &["$", "$"], skip: None }),
-    ("^(?:\\$?[\\u03B1-\\u03C9]\\$?|\\$?\\\\(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|omicron|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega)\\s*\\$?)(?:\\s+|\\{\\}|(?![a-zA-Z]))$", "", RegExp { at: r13::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^[0-9]+", "", RegExp { at: r14::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^[+\\-]?(?:[0-9]+(?:[,.][0-9]+)?|[0-9]*(?:\\.[0-9]+))", "", RegExp { at: r15::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^[+\\-]?[0-9]+(?:[.,][0-9]+)?", "", RegExp { at: r16::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^(\\+\\-|\\+\\/\\-|\\+|\\-|\\\\pm\\s?)?([0-9]+(?:[,.][0-9]+)?|[0-9]*(?:\\.[0-9]+)?)\\^([+\\-]?[0-9]+|\\{[+\\-]?[0-9]+\\})", "", RegExp { at: r17::at, groups: 3, anchored: true, global: false, required: &["^"], skip: None }),
-    ("^_\\{(\\([a-z]{1,3}\\))\\}", "", RegExp { at: r18::at, groups: 1, anchored: true, global: false, required: &["_{", "}"], skip: None }),
-    ("^(?:\\\\\\{|\\[|\\()", "", RegExp { at: r19::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^(?:\\)|\\]|\\\\\\})", "", RegExp { at: r20::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^[,;]\\s*", "", RegExp { at: r21::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^[,;]", "", RegExp { at: r22::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^[.]", "", RegExp { at: r23::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^([.\\u22C5\\u00B7\\u2022]|[*])\\s*", "", RegExp { at: r24::at, groups: 1, anchored: true, global: false, required: &[], skip: None }),
-    ("^\\.\\.\\.(?=$|[^.])", "", RegExp { at: r25::at, groups: 0, anchored: true, global: false, required: &["..."], skip: None }),
-    ("^\\^([0-9]+|[^\\\\_])", "", RegExp { at: r26::at, groups: 1, anchored: true, global: false, required: &["^"], skip: None }),
-    ("^\\^(\\\\[a-zA-Z]+)\\s*", "", RegExp { at: r27::at, groups: 1, anchored: true, global: false, required: &["^"], skip: None }),
-    ("^\\^(-?\\d+)", "", RegExp { at: r28::at, groups: 1, anchored: true, global: false, required: &["^"], skip: None }),
-    ("^'", "", RegExp { at: r29::at, groups: 0, anchored: true, global: false, required: &["'"], skip: None }),
-    ("^_([+\\-]?[0-9]+|[^\\\\])", "", RegExp { at: r30::at, groups: 1, anchored: true, global: false, required: &["_"], skip: None }),
-    ("^_(\\\\[a-zA-Z]+)\\s*", "", RegExp { at: r31::at, groups: 1, anchored: true, global: false, required: &["_"], skip: None }),
-    ("^(?:\\^(?=_)|\\_(?=\\^)|[\\^_]$)", "", RegExp { at: r32::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^\\{\\}(?=\\^)", "", RegExp { at: r33::at, groups: 0, anchored: true, global: false, required: &["{}"], skip: None }),
-    ("^\\{\\}", "", RegExp { at: r34::at, groups: 0, anchored: true, global: false, required: &["{}"], skip: None }),
-    ("^[=<>]", "", RegExp { at: r35::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^[#\\u2261]", "", RegExp { at: r36::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^\\+", "", RegExp { at: r37::at, groups: 0, anchored: true, global: false, required: &["+"], skip: None }),
-    ("^-(?=[\\s_},;\\]/]|$|\\([a-z]+\\))", "", RegExp { at: r38::at, groups: 0, anchored: true, global: false, required: &["-"], skip: None }),
-    ("^-(?=[0-9])", "", RegExp { at: r39::at, groups: 0, anchored: true, global: false, required: &["-"], skip: None }),
-    ("^-(?=(?:[spd]|sp)(?:$|[\\s,;\\)\\]\\}]))", "", RegExp { at: r40::at, groups: 0, anchored: true, global: false, required: &["-"], skip: None }),
-    ("^-", "", RegExp { at: r41::at, groups: 0, anchored: true, global: false, required: &["-"], skip: None }),
-    ("^(?:\\\\pm|\\$\\\\pm\\$|\\+-|\\+\\/-)", "", RegExp { at: r42::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^(?:\\+|(?:[\\-=<>]|<<|>>|\\\\approx|\\$\\\\approx\\$)(?=\\s|$|-?[0-9]))", "", RegExp { at: r43::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^(?:v|\\(v\\)|\\^|\\(\\^\\))(?=$|[\\s,;\\)\\]\\}])", "", RegExp { at: r44::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^(?:<->|<-->|->|<-|<=>>|<<=>|<=>|[\\u2192\\u27F6\\u21CC])", "", RegExp { at: r45::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^[CMT](?=\\[)", "", RegExp { at: r46::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^(&|\\\\\\\\|\\\\hline)\\s*", "", RegExp { at: r47::at, groups: 1, anchored: true, global: false, required: &[], skip: None }),
-    ("^(?:\\\\[,\\ ;:])", "", RegExp { at: r48::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^\\\\ca(?:\\s+|(?![a-zA-Z]))", "", RegExp { at: r49::at, groups: 0, anchored: true, global: false, required: &["\\ca"], skip: None }),
-    ("^(?:\\\\[a-zA-Z]+\\s*|\\\\[_&{}%])", "", RegExp { at: r50::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^(?:[0-9]{1,2}[spdfgh]|[0-9]{0,2}sp)(?=$|[^a-zA-Z])", "", RegExp { at: r51::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^[\\/~|]", "", RegExp { at: r52::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^(?:[+-][IVX]+|(?:\\\\pm|\\$\\\\pm\\$|\\+-|\\+\\/-)\\s*0)$", "", RegExp { at: r53::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^(?:[+-]?[IVX]+|(?:\\\\pm|\\$\\\\pm\\$|\\+-|\\+\\/-)\\s*0)$", "", RegExp { at: r54::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^[+\\-]?(?:[0-9]+|\\$[a-z]\\$|[a-z])\\/[0-9]+(?:\\$[a-z]\\$|[a-z])?$", "", RegExp { at: r55::at, groups: 0, anchored: true, global: false, required: &["/"], skip: None }),
-    ("^(?:[A-Z][a-z]{0,2}|i)(?=,)", "", RegExp { at: r56::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^(?:pH|pOH|pC|pK|iPr|iBu)(?=$|[^a-zA-Z])", "", RegExp { at: r57::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^\\s*(\\/)\\s*", "", RegExp { at: r58::at, groups: 1, anchored: true, global: false, required: &[], skip: None }),
-    ("^\\s*(\\/\\/)\\s*", "", RegExp { at: r59::at, groups: 1, anchored: true, global: false, required: &[], skip: None }),
-    ("^\\s*[*.]\\s*", "", RegExp { at: r60::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^\\\\[a-zA-Z]+\\{", "", RegExp { at: r61::at, groups: 0, anchored: true, global: false, required: &["\\", "{"], skip: None }),
-    ("^(\\+\\-|\\+\\/\\-|\\+|\\-|\\\\pm\\s?)?([0-9]+(?:[,.][0-9]+)?|[0-9]*(?:\\.[0-9]+))?(\\((?:[0-9]+(?:[,.][0-9]+)?|[0-9]*(?:\\.[0-9]+))\\))?(?:(?:([eE])|\\s*(\\*|x|\\\\times|\\u00D7)\\s*10\\^)([+\\-]?[0-9]+|\\{[+\\-]?[0-9]+\\}))?", "", RegExp { at: r62::at, groups: 6, anchored: true, global: false, required: &[], skip: None }),
-    ("^\\([a-z]{1,3}(?=[\\),])", "", RegExp { at: r63::at, groups: 0, anchored: true, global: false, required: &["("], skip: None }),
-    ("^($|[\\s,;\\)\\]\\}])", "", RegExp { at: r64::at, groups: 1, anchored: true, global: false, required: &[], skip: None }),
-    ("^(?:\\((?:\\\\ca\\s?)?\\$[amothc]\\$\\))", "", RegExp { at: r65::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^(?=\\{)", "", RegExp { at: r66::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^(?:(?:(?:\\([+\\-]?[0-9]+\\/[0-9]+\\)|[+\\-]?(?:[0-9]+|\\$[a-z]\\$|[a-z])\\/[0-9]+|[+\\-]?[0-9]+[.,][0-9]+|[+\\-]?\\.[0-9]+|[+\\-]?[0-9]+)(?:[a-z](?=\\s*[A-Z]))?)|[+\\-]?[a-z](?=\\s*[A-Z])|\\+(?!\\s))", "", RegExp { at: r67::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^\\$(?:\\(?[+\\-]?(?:[0-9]*[a-z]?[+\\-])?[0-9]*[a-z](?:[+\\-][0-9]*[a-z]?)?\\)?|\\+|-)\\$$", "", RegExp { at: r68::at, groups: 0, anchored: true, global: false, required: &["$", "$"], skip: None }),
-    ("^\\([a-z]+\\)$", "", RegExp { at: r69::at, groups: 0, anchored: true, global: false, required: &["(", ")"], skip: None }),
-    ("^(?:[a-z]|(?:[0-9\\ \\+\\-\\,\\.\\(\\)]+[a-z])+[0-9\\ \\+\\-\\,\\.\\(\\)]*|(?:[a-z][0-9\\ \\+\\-\\,\\.\\(\\)]+)+[a-z]?)$", "", RegExp { at: r70::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^[+\\-]", "", RegExp { at: r71::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^([0-9]+|\\$[a-z]\\$|[a-z])\\/([0-9]+)(\\$[a-z]\\$|[a-z])?$", "", RegExp { at: r72::at, groups: 3, anchored: true, global: false, required: &["/"], skip: None }),
-    ("^[1-9][0-9]*$", "", RegExp { at: r73::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("[,.]", "", RegExp { at: r74::at, groups: 0, anchored: false, global: false, required: &[], skip: None }),
-    ("\\u00B0C|\\^oC|\\^{o}C", "g", RegExp { at: r75::at, groups: 0, anchored: false, global: true, required: &[], skip: None }),
-    ("\\u00B0F|\\^oF|\\^{o}F", "g", RegExp { at: r76::at, groups: 0, anchored: false, global: true, required: &[], skip: None }),
-    ("[\\^_]", "", RegExp { at: r77::at, groups: 0, anchored: false, global: false, required: &[], skip: None }),
-    ("^\\s+", "", RegExp { at: r78::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("([^\\\\\\s]|^)((?:\\\\\\\\)*(?:\\\\\\s)?)?\\s+$", "", RegExp { at: r79::at, groups: 2, anchored: false, global: false, required: &[], skip: None }),
-    (" +", "g", RegExp { at: r80::at, groups: 0, anchored: false, global: true, required: &[], skip: Some(r80::skip) }),
-    ("\\\\?[${}\\\\]|\\\\\\(|\\\\(?:eq)?ref\\s*\\{|\\\\U", "", RegExp { at: r81::at, groups: 0, anchored: false, global: false, required: &[], skip: None }),
-    ("^(eq)?ref\\s*\\{", "", RegExp { at: r82::at, groups: 1, anchored: true, global: false, required: &["ref", "{"], skip: None }),
-    ("[${}\\\\]", "", RegExp { at: r83::at, groups: 0, anchored: false, global: false, required: &[], skip: None }),
-    ("^\\s*(?:([0-9A-F])|\\{\\s*([0-9A-F]+)\\s*\\})", "", RegExp { at: r84::at, groups: 2, anchored: true, global: false, required: &[], skip: None }),
-    ("\\n+", "g", RegExp { at: r85::at, groups: 0, anchored: false, global: true, required: &[], skip: Some(r85::skip) }),
-    ("[1-9]", "", RegExp { at: r86::at, groups: 0, anchored: false, global: false, required: &[], skip: None }),
-    ("^[a-z]", "i", RegExp { at: r87::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("(^|[^\\\\])(\\\\\\\\)*\\\\[a-z]+$", "i", RegExp { at: r88::at, groups: 2, anchored: false, global: false, required: &[], skip: None }),
-    ("%(\\d+|\\{\\d+\\}|\\{[a-z]+:%\\d+(?:\\|(?:%\\{\\d+\\}|%.|[^}])*)+\\}|.)", "g", RegExp { at: r89::at, groups: 1, anchored: false, global: true, required: &["%"], skip: None }),
-    ("^\\{([a-z]+):%(\\d+)\\|(.*)\\}$", "", RegExp { at: r90::at, groups: 3, anchored: true, global: false, required: &["{", ":%", "|", "}"], skip: None }),
-    ("\\s", "", RegExp { at: r91::at, groups: 0, anchored: false, global: false, required: &[], skip: None }),
-    ("^(([a-z]+) ?|[\\uD800-\\uDBFF].|.)", "i", RegExp { at: r92::at, groups: 2, anchored: true, global: false, required: &[], skip: None }),
-    (",", "", RegExp { at: r93::at, groups: 0, anchored: false, global: false, required: &[","], skip: None }),
-    ("\\\\$", "", RegExp { at: r94::at, groups: 0, anchored: false, global: false, required: &["\\"], skip: None }),
-    (" $", "", RegExp { at: r95::at, groups: 0, anchored: false, global: false, required: &[" "], skip: None }),
-    ("[-*]", "i", RegExp { at: r96::at, groups: 0, anchored: false, global: false, required: &[], skip: None }),
-    ("[^0-9]", "", RegExp { at: r97::at, groups: 0, anchored: false, global: false, required: &[], skip: None }),
-    ("[><VA.|=]", "", RegExp { at: r98::at, groups: 0, anchored: false, global: false, required: &[], skip: None }),
-    ("^(?:[0-9]+(?:\\{,\\}[0-9]{3})*(?:\\.[0-9]*)?|\\.[0-9]+)", "", RegExp { at: r99::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("[0-9.,]", "", RegExp { at: r100::at, groups: 0, anchored: false, global: false, required: &[], skip: None }),
-    ("[a-zA-Z]", "", RegExp { at: r101::at, groups: 0, anchored: false, global: false, required: &[], skip: None }),
-    ("^\\\\", "", RegExp { at: r102::at, groups: 0, anchored: true, global: false, required: &["\\"], skip: None }),
-    ("\\s+", "g", RegExp { at: r103::at, groups: 0, anchored: false, global: true, required: &[], skip: Some(r103::skip) }),
-    ("\\d", "", RegExp { at: r104::at, groups: 0, anchored: false, global: false, required: &[], skip: None }),
-    ("&thinsp;", "", RegExp { at: r105::at, groups: 0, anchored: false, global: false, required: &["&thinsp;"], skip: None }),
-    ("withdelims$", "", RegExp { at: r106::at, groups: 0, anchored: false, global: false, required: &["withdelims"], skip: None }),
-    ("^\\\\above", "", RegExp { at: r107::at, groups: 0, anchored: true, global: false, required: &["\\above"], skip: None }),
-    ("^\\\\atop", "", RegExp { at: r108::at, groups: 0, anchored: true, global: false, required: &["\\atop"], skip: None }),
-    ("-?[0-9]+", "", RegExp { at: r109::at, groups: 0, anchored: false, global: false, required: &[], skip: None }),
-    ("^([a-z]+)\\s*=\\s*('[^'\\n]*'|\"[^\"\\n]*\"|[^ ,\\n]*)[\\s\\n]*,?[\\s\\n]*", "i", RegExp { at: r110::at, groups: 2, anchored: true, global: false, required: &[], skip: None }),
-    ("[\\s\\n=]", "", RegExp { at: r111::at, groups: 0, anchored: false, global: false, required: &[], skip: None }),
-    ("^(['\"])(.*)\\1$", "", RegExp { at: r112::at, groups: 2, anchored: true, global: false, required: &[], skip: None }),
-    ("^((\\\\cr)[^a-zA-Z]|\\\\\\\\)", "", RegExp { at: r113::at, groups: 2, anchored: true, global: false, required: &[], skip: None }),
-    ("^\\s*\\\\text[^a-zA-Z]", "", RegExp { at: r114::at, groups: 0, anchored: true, global: false, required: &["\\text"], skip: None }),
-    ("\\s+$", "", RegExp { at: r115::at, groups: 0, anchored: false, global: false, required: &[], skip: Some(r115::skip) }),
-    ("^\\d+$", "", RegExp { at: r116::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("\\\\", "", RegExp { at: r117::at, groups: 0, anchored: false, global: false, required: &["\\"], skip: None }),
-    ("^([lcr]{1,3})?$", "", RegExp { at: r118::at, groups: 1, anchored: true, global: false, required: &[], skip: None }),
-    ("^(\\.\\d+|\\d+(\\.\\d*)?)(pt|em|ex|mu|px|in|cm|mm)$", "", RegExp { at: r119::at, groups: 3, anchored: true, global: false, required: &[], skip: None }),
-    ("^([a-z0-9]+|#[0-9a-f]{6}|#[0-9a-f]{3})$", "i", RegExp { at: r120::at, groups: 1, anchored: true, global: false, required: &[], skip: None }),
-    ("^[-a-z]+:", "i", RegExp { at: r121::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^[a-z]+|.", "i", RegExp { at: r122::at, groups: 0, anchored: false, global: false, required: &[], skip: None }),
-    ("^\\s*", "", RegExp { at: r123::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    (";", "", RegExp { at: r124::at, groups: 0, anchored: false, global: false, required: &[";"], skip: None }),
-    ("\\s*,\\s*", "", RegExp { at: r125::at, groups: 0, anchored: false, global: false, required: &[","], skip: Some(r125::skip) }),
-    ("^(\\d+(\\.\\d*)?|\\.\\d+)$", "", RegExp { at: r126::at, groups: 2, anchored: true, global: false, required: &[], skip: None }),
-    ("^\\s*(\\d+(\\.\\d*)?|\\.\\d+)\\s*$", "", RegExp { at: r127::at, groups: 2, anchored: true, global: false, required: &[], skip: None }),
-    ("=", "", RegExp { at: r128::at, groups: 0, anchored: false, global: false, required: &["="], skip: None }),
-    ("\\*$", "", RegExp { at: r129::at, groups: 0, anchored: false, global: false, required: &["*"], skip: None }),
-    (",", "g", RegExp { at: r130::at, groups: 0, anchored: false, global: true, required: &[","], skip: None }),
-    ("^\\\\([a-z]+|.)$", "i", RegExp { at: r131::at, groups: 1, anchored: true, global: false, required: &[], skip: None }),
-    ("^(\\d+),(\\d+)$", "", RegExp { at: r132::at, groups: 2, anchored: true, global: false, required: &[","], skip: None }),
-    ("^(\\d+|0x[0-9A-F]+)$", "i", RegExp { at: r133::at, groups: 1, anchored: true, global: false, required: &[], skip: None }),
-    ("[\\u{FDD0}-\\u{FDEF}\\u{FFFE}\\u{FFFF}\\u{1FFFE}\\u{1FFFF}\\u{2FFFE}\\u{2FFFF}\\u{3FFFE}\\u{3FFFF}\\u{4FFFE}\\u{4FFFF}\\u{5FFFE}\\u{5FFFF}\\u{6FFFE}\\u{6FFFF}\\u{7FFFE}\\u{7FFFF}\\u{8FFFE}\\u{8FFFF}\\u{9FFFE}\\u{9FFFF}\\u{AFFFE}\\u{AFFFF}\\u{BFFFE}\\u{BFFFF}\\u{CFFFE}\\u{CFFFF}\\u{DFFFE}\\u{DFFFF}\\u{EFFFE}\\u{EFFFF}\\u{FFFFE}\\u{FFFFF}\\u{10FFFE}\\u{10FFFF}]", "u", RegExp { at: r134::at, groups: 0, anchored: false, global: false, required: &[], skip: None }),
-    ("[\\x00-\\x1f\\x7f-\\x9f \"'>/=]", "", RegExp { at: r135::at, groups: 0, anchored: false, global: false, required: &[], skip: None }),
-    ("^[ctb]$", "", RegExp { at: r136::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("\\\\delimsize", "g", RegExp { at: r137::at, groups: 0, anchored: false, global: true, required: &["\\delimsize"], skip: None }),
-    ("^[-+]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)$", "", RegExp { at: r138::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("\\\\underset{\\\\lower2mu{(.*?)}}{\\\\overset{(.*?)}{\\\\long(.*?)}}", "g", RegExp { at: r139::at, groups: 3, anchored: false, global: true, required: &["\\underset{\\lower2mu{", "}}{\\overset{", "}{\\long", "}}"], skip: None }),
-    ("\\\\overset{(.*?)}{\\\\long(.*?)}", "g", RegExp { at: r140::at, groups: 2, anchored: false, global: true, required: &["\\overset{", "}{\\long", "}"], skip: None }),
-    ("\\\\rlap\\{\\\\lower\\.1em\\{-\\}\\}\\\\raise\\.1em\\{\\\\tripledash\\}", "g", RegExp { at: r141::at, groups: 0, anchored: false, global: true, required: &["\\rlap{\\lower.1em{-}}\\raise.1em{\\tripledash}"], skip: None }),
-    ("\\\\rlap\\{\\\\lower\\.2em\\{-\\}\\}\\\\rlap\\{\\\\raise\\.2em\\{\\\\tripledash\\}\\}-", "g", RegExp { at: r142::at, groups: 0, anchored: false, global: true, required: &["\\rlap{\\lower.2em{-}}\\rlap{\\raise.2em{\\tripledash}}-"], skip: None }),
-    ("\\\\rlap\\{\\\\lower\\.2em\\{-\\}\\}\\\\rlap\\{\\\\raise.2em\\{-\\}\\}\\\\tripledash", "g", RegExp { at: r143::at, groups: 0, anchored: false, global: true, required: &["\\rlap{\\lower.2em{-}}\\rlap{\\raise", "2em{-}}\\tripledash"], skip: None }),
-    ("\\\\(x?(?:long)?(?:left|right|[Ll]eftright|[Rr]ightleft)(?:arrow|harpoons))", "g", RegExp { at: r144::at, groups: 1, anchored: false, global: true, required: &["\\"], skip: None }),
-    ("^(.|[a-z]+)$", "i", RegExp { at: r145::at, groups: 1, anchored: true, global: false, required: &[], skip: None }),
-    ("^[0-9]+$", "", RegExp { at: r146::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^[1-9]$", "", RegExp { at: r147::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^ +", "", RegExp { at: r148::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("[a-z]+|.", "i", RegExp { at: r149::at, groups: 0, anchored: false, global: false, required: &[], skip: None }),
-    ("\\\\[a-z]+$", "i", RegExp { at: r150::at, groups: 0, anchored: false, global: false, required: &[], skip: None }),
-    ("[a-z]", "i", RegExp { at: r151::at, groups: 0, anchored: false, global: false, required: &[], skip: None }),
-    ("\\n", "g", RegExp { at: r152::at, groups: 0, anchored: false, global: true, required: &["\n"], skip: None }),
-    ("[^_a-zA-Z0-9]", "", RegExp { at: r153::at, groups: 0, anchored: false, global: false, required: &[], skip: None }),
-    ("^\\/(.*)\\/([dgimsuvy]*)$", "", RegExp { at: r154::at, groups: 2, anchored: true, global: false, required: &["/", "/"], skip: None }),
-    (" ", "g", RegExp { at: r155::at, groups: 0, anchored: false, global: true, required: &[" "], skip: None }),
-    ("^(\\d+(\\.\\d*)?|\\.\\d+),(\\d+(\\.\\d*)?|\\.\\d+)$", "", RegExp { at: r156::at, groups: 4, anchored: true, global: false, required: &[","], skip: None }),
-    ("^0x", "", RegExp { at: r157::at, groups: 0, anchored: true, global: false, required: &["0x"], skip: None }),
-    ("^(x[0-9A-Fa-f]+|[0-9]+)$", "", RegExp { at: r158::at, groups: 1, anchored: true, global: false, required: &[], skip: None }),
-    ("^[0-9A-F]{1,6}$", "", RegExp { at: r159::at, groups: 0, anchored: true, global: false, required: &[], skip: None }),
-    ("^'([0-7]{1,7}) ?", "u", RegExp { at: r160::at, groups: 1, anchored: true, global: false, required: &["'"], skip: None }),
-    ("^\"([0-9A-F]{1,6}) ?", "", RegExp { at: r161::at, groups: 1, anchored: true, global: false, required: &["\""], skip: None }),
-    ("^`(?:(\\\\\\S)|(.))", "u", RegExp { at: r162::at, groups: 2, anchored: true, global: false, required: &["`"], skip: None }),
-    ("^([0-9]{1,7}) ?", "", RegExp { at: r163::at, groups: 1, anchored: true, global: false, required: &[], skip: None }),
-    ("^\\\\end\\s*\\{cases\\*\\}", "", RegExp { at: r164::at, groups: 0, anchored: true, global: false, required: &["\\end", "{cases*}"], skip: None }),
-    ("^\\\\end\\s*\\{dcases\\*\\}", "", RegExp { at: r165::at, groups: 0, anchored: true, global: false, required: &["\\end", "{dcases*}"], skip: None }),
-    ("^\\\\end\\s*\\{rcases\\*\\}", "", RegExp { at: r166::at, groups: 0, anchored: true, global: false, required: &["\\end", "{rcases*}"], skip: None }),
-    ("^\\\\end\\s*\\{drcases\\*\\}", "", RegExp { at: r167::at, groups: 0, anchored: true, global: false, required: &["\\end", "{drcases*}"], skip: None }),
+    ("^$", "", RegExp { at: r0::at, groups: 0, anchored: true, global: false, required: &[], search: r0::search }),
+    ("^.", "", RegExp { at: r1::at, groups: 0, anchored: true, global: false, required: &[], search: r1::search }),
+    ("^\\s", "", RegExp { at: r2::at, groups: 0, anchored: true, global: false, required: &[], search: r2::search }),
+    ("^\\s(?=[A-Z\\\\$])", "", RegExp { at: r3::at, groups: 0, anchored: true, global: false, required: &[], search: r3::search }),
+    ("^\\s$", "", RegExp { at: r4::at, groups: 0, anchored: true, global: false, required: &[], search: r4::search }),
+    ("^[a-z]", "", RegExp { at: r5::at, groups: 0, anchored: true, global: false, required: &[], search: r5::search }),
+    ("^x", "", RegExp { at: r6::at, groups: 0, anchored: true, global: false, required: &["x"], search: r6::search }),
+    ("^x$", "", RegExp { at: r7::at, groups: 0, anchored: true, global: false, required: &["x"], search: r7::search }),
+    ("^i$", "", RegExp { at: r8::at, groups: 0, anchored: true, global: false, required: &["i"], search: r8::search }),
+    ("^(?:[a-zA-Z\\u03B1-\\u03C9\\u0391-\\u03A9?@]|(?:\\\\(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|omicron|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Upsilon|Phi|Psi|Omega)(?:\\s+|\\{\\}|(?![a-zA-Z]))))+", "", RegExp { at: r9::at, groups: 0, anchored: true, global: false, required: &[], search: r9::search }),
+    ("^\\\\(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|omicron|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Upsilon|Phi|Psi|Omega)(?:\\s+|\\{\\}|(?![a-zA-Z]))", "", RegExp { at: r10::at, groups: 0, anchored: true, global: false, required: &["\\"], search: r10::search }),
+    ("^(?:([a-z])(?:$|[^a-zA-Z]))$", "", RegExp { at: r11::at, groups: 1, anchored: true, global: false, required: &[], search: r11::search }),
+    ("^\\$(?:([a-z])(?:$|[^a-zA-Z]))\\$$", "", RegExp { at: r12::at, groups: 1, anchored: true, global: false, required: &["$", "$"], search: r12::search }),
+    ("^(?:\\$?[\\u03B1-\\u03C9]\\$?|\\$?\\\\(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|omicron|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega)\\s*\\$?)(?:\\s+|\\{\\}|(?![a-zA-Z]))$", "", RegExp { at: r13::at, groups: 0, anchored: true, global: false, required: &[], search: r13::search }),
+    ("^[0-9]+", "", RegExp { at: r14::at, groups: 0, anchored: true, global: false, required: &[], search: r14::search }),
+    ("^[+\\-]?(?:[0-9]+(?:[,.][0-9]+)?|[0-9]*(?:\\.[0-9]+))", "", RegExp { at: r15::at, groups: 0, anchored: true, global: false, required: &[], search: r15::search }),
+    ("^[+\\-]?[0-9]+(?:[.,][0-9]+)?", "", RegExp { at: r16::at, groups: 0, anchored: true, global: false, required: &[], search: r16::search }),
+    ("^(\\+\\-|\\+\\/\\-|\\+|\\-|\\\\pm\\s?)?([0-9]+(?:[,.][0-9]+)?|[0-9]*(?:\\.[0-9]+)?)\\^([+\\-]?[0-9]+|\\{[+\\-]?[0-9]+\\})", "", RegExp { at: r17::at, groups: 3, anchored: true, global: false, required: &["^"], search: r17::search }),
+    ("^_\\{(\\([a-z]{1,3}\\))\\}", "", RegExp { at: r18::at, groups: 1, anchored: true, global: false, required: &["_{", "}"], search: r18::search }),
+    ("^(?:\\\\\\{|\\[|\\()", "", RegExp { at: r19::at, groups: 0, anchored: true, global: false, required: &[], search: r19::search }),
+    ("^(?:\\)|\\]|\\\\\\})", "", RegExp { at: r20::at, groups: 0, anchored: true, global: false, required: &[], search: r20::search }),
+    ("^[,;]\\s*", "", RegExp { at: r21::at, groups: 0, anchored: true, global: false, required: &[], search: r21::search }),
+    ("^[,;]", "", RegExp { at: r22::at, groups: 0, anchored: true, global: false, required: &[], search: r22::search }),
+    ("^[.]", "", RegExp { at: r23::at, groups: 0, anchored: true, global: false, required: &[], search: r23::search }),
+    ("^([.\\u22C5\\u00B7\\u2022]|[*])\\s*", "", RegExp { at: r24::at, groups: 1, anchored: true, global: false, required: &[], search: r24::search }),
+    ("^\\.\\.\\.(?=$|[^.])", "", RegExp { at: r25::at, groups: 0, anchored: true, global: false, required: &["..."], search: r25::search }),
+    ("^\\^([0-9]+|[^\\\\_])", "", RegExp { at: r26::at, groups: 1, anchored: true, global: false, required: &["^"], search: r26::search }),
+    ("^\\^(\\\\[a-zA-Z]+)\\s*", "", RegExp { at: r27::at, groups: 1, anchored: true, global: false, required: &["^"], search: r27::search }),
+    ("^\\^(-?\\d+)", "", RegExp { at: r28::at, groups: 1, anchored: true, global: false, required: &["^"], search: r28::search }),
+    ("^'", "", RegExp { at: r29::at, groups: 0, anchored: true, global: false, required: &["'"], search: r29::search }),
+    ("^_([+\\-]?[0-9]+|[^\\\\])", "", RegExp { at: r30::at, groups: 1, anchored: true, global: false, required: &["_"], search: r30::search }),
+    ("^_(\\\\[a-zA-Z]+)\\s*", "", RegExp { at: r31::at, groups: 1, anchored: true, global: false, required: &["_"], search: r31::search }),
+    ("^(?:\\^(?=_)|\\_(?=\\^)|[\\^_]$)", "", RegExp { at: r32::at, groups: 0, anchored: true, global: false, required: &[], search: r32::search }),
+    ("^\\{\\}(?=\\^)", "", RegExp { at: r33::at, groups: 0, anchored: true, global: false, required: &["{}"], search: r33::search }),
+    ("^\\{\\}", "", RegExp { at: r34::at, groups: 0, anchored: true, global: false, required: &["{}"], search: r34::search }),
+    ("^[=<>]", "", RegExp { at: r35::at, groups: 0, anchored: true, global: false, required: &[], search: r35::search }),
+    ("^[#\\u2261]", "", RegExp { at: r36::at, groups: 0, anchored: true, global: false, required: &[], search: r36::search }),
+    ("^\\+", "", RegExp { at: r37::at, groups: 0, anchored: true, global: false, required: &["+"], search: r37::search }),
+    ("^-(?=[\\s_},;\\]/]|$|\\([a-z]+\\))", "", RegExp { at: r38::at, groups: 0, anchored: true, global: false, required: &["-"], search: r38::search }),
+    ("^-(?=[0-9])", "", RegExp { at: r39::at, groups: 0, anchored: true, global: false, required: &["-"], search: r39::search }),
+    ("^-(?=(?:[spd]|sp)(?:$|[\\s,;\\)\\]\\}]))", "", RegExp { at: r40::at, groups: 0, anchored: true, global: false, required: &["-"], search: r40::search }),
+    ("^-", "", RegExp { at: r41::at, groups: 0, anchored: true, global: false, required: &["-"], search: r41::search }),
+    ("^(?:\\\\pm|\\$\\\\pm\\$|\\+-|\\+\\/-)", "", RegExp { at: r42::at, groups: 0, anchored: true, global: false, required: &[], search: r42::search }),
+    ("^(?:\\+|(?:[\\-=<>]|<<|>>|\\\\approx|\\$\\\\approx\\$)(?=\\s|$|-?[0-9]))", "", RegExp { at: r43::at, groups: 0, anchored: true, global: false, required: &[], search: r43::search }),
+    ("^(?:v|\\(v\\)|\\^|\\(\\^\\))(?=$|[\\s,;\\)\\]\\}])", "", RegExp { at: r44::at, groups: 0, anchored: true, global: false, required: &[], search: r44::search }),
+    ("^(?:<->|<-->|->|<-|<=>>|<<=>|<=>|[\\u2192\\u27F6\\u21CC])", "", RegExp { at: r45::at, groups: 0, anchored: true, global: false, required: &[], search: r45::search }),
+    ("^[CMT](?=\\[)", "", RegExp { at: r46::at, groups: 0, anchored: true, global: false, required: &[], search: r46::search }),
+    ("^(&|\\\\\\\\|\\\\hline)\\s*", "", RegExp { at: r47::at, groups: 1, anchored: true, global: false, required: &[], search: r47::search }),
+    ("^(?:\\\\[,\\ ;:])", "", RegExp { at: r48::at, groups: 0, anchored: true, global: false, required: &[], search: r48::search }),
+    ("^\\\\ca(?:\\s+|(?![a-zA-Z]))", "", RegExp { at: r49::at, groups: 0, anchored: true, global: false, required: &["\\ca"], search: r49::search }),
+    ("^(?:\\\\[a-zA-Z]+\\s*|\\\\[_&{}%])", "", RegExp { at: r50::at, groups: 0, anchored: true, global: false, required: &[], search: r50::search }),
+    ("^(?:[0-9]{1,2}[spdfgh]|[0-9]{0,2}sp)(?=$|[^a-zA-Z])", "", RegExp { at: r51::at, groups: 0, anchored: true, global: false, required: &[], search: r51::search }),
+    ("^[\\/~|]", "", RegExp { at: r52::at, groups: 0, anchored: true, global: false, required: &[], search: r52::search }),
+    ("^(?:[+-][IVX]+|(?:\\\\pm|\\$\\\\pm\\$|\\+-|\\+\\/-)\\s*0)$", "", RegExp { at: r53::at, groups: 0, anchored: true, global: false, required: &[], search: r53::search }),
+    ("^(?:[+-]?[IVX]+|(?:\\\\pm|\\$\\\\pm\\$|\\+-|\\+\\/-)\\s*0)$", "", RegExp { at: r54::at, groups: 0, anchored: true, global: false, required: &[], search: r54::search }),
+    ("^[+\\-]?(?:[0-9]+|\\$[a-z]\\$|[a-z])\\/[0-9]+(?:\\$[a-z]\\$|[a-z])?$", "", RegExp { at: r55::at, groups: 0, anchored: true, global: false, required: &["/"], search: r55::search }),
+    ("^(?:[A-Z][a-z]{0,2}|i)(?=,)", "", RegExp { at: r56::at, groups: 0, anchored: true, global: false, required: &[], search: r56::search }),
+    ("^(?:pH|pOH|pC|pK|iPr|iBu)(?=$|[^a-zA-Z])", "", RegExp { at: r57::at, groups: 0, anchored: true, global: false, required: &[], search: r57::search }),
+    ("^\\s*(\\/)\\s*", "", RegExp { at: r58::at, groups: 1, anchored: true, global: false, required: &[], search: r58::search }),
+    ("^\\s*(\\/\\/)\\s*", "", RegExp { at: r59::at, groups: 1, anchored: true, global: false, required: &[], search: r59::search }),
+    ("^\\s*[*.]\\s*", "", RegExp { at: r60::at, groups: 0, anchored: true, global: false, required: &[], search: r60::search }),
+    ("^\\\\[a-zA-Z]+\\{", "", RegExp { at: r61::at, groups: 0, anchored: true, global: false, required: &["\\", "{"], search: r61::search }),
+    ("^(\\+\\-|\\+\\/\\-|\\+|\\-|\\\\pm\\s?)?([0-9]+(?:[,.][0-9]+)?|[0-9]*(?:\\.[0-9]+))?(\\((?:[0-9]+(?:[,.][0-9]+)?|[0-9]*(?:\\.[0-9]+))\\))?(?:(?:([eE])|\\s*(\\*|x|\\\\times|\\u00D7)\\s*10\\^)([+\\-]?[0-9]+|\\{[+\\-]?[0-9]+\\}))?", "", RegExp { at: r62::at, groups: 6, anchored: true, global: false, required: &[], search: r62::search }),
+    ("^\\([a-z]{1,3}(?=[\\),])", "", RegExp { at: r63::at, groups: 0, anchored: true, global: false, required: &["("], search: r63::search }),
+    ("^($|[\\s,;\\)\\]\\}])", "", RegExp { at: r64::at, groups: 1, anchored: true, global: false, required: &[], search: r64::search }),
+    ("^(?:\\((?:\\\\ca\\s?)?\\$[amothc]\\$\\))", "", RegExp { at: r65::at, groups: 0, anchored: true, global: false, required: &[], search: r65::search }),
+    ("^(?=\\{)", "", RegExp { at: r66::at, groups: 0, anchored: true, global: false, required: &[], search: r66::search }),
+    ("^(?:(?:(?:\\([+\\-]?[0-9]+\\/[0-9]+\\)|[+\\-]?(?:[0-9]+|\\$[a-z]\\$|[a-z])\\/[0-9]+|[+\\-]?[0-9]+[.,][0-9]+|[+\\-]?\\.[0-9]+|[+\\-]?[0-9]+)(?:[a-z](?=\\s*[A-Z]))?)|[+\\-]?[a-z](?=\\s*[A-Z])|\\+(?!\\s))", "", RegExp { at: r67::at, groups: 0, anchored: true, global: false, required: &[], search: r67::search }),
+    ("^\\$(?:\\(?[+\\-]?(?:[0-9]*[a-z]?[+\\-])?[0-9]*[a-z](?:[+\\-][0-9]*[a-z]?)?\\)?|\\+|-)\\$$", "", RegExp { at: r68::at, groups: 0, anchored: true, global: false, required: &["$", "$"], search: r68::search }),
+    ("^\\([a-z]+\\)$", "", RegExp { at: r69::at, groups: 0, anchored: true, global: false, required: &["(", ")"], search: r69::search }),
+    ("^(?:[a-z]|(?:[0-9\\ \\+\\-\\,\\.\\(\\)]+[a-z])+[0-9\\ \\+\\-\\,\\.\\(\\)]*|(?:[a-z][0-9\\ \\+\\-\\,\\.\\(\\)]+)+[a-z]?)$", "", RegExp { at: r70::at, groups: 0, anchored: true, global: false, required: &[], search: r70::search }),
+    ("^[+\\-]", "", RegExp { at: r71::at, groups: 0, anchored: true, global: false, required: &[], search: r71::search }),
+    ("^([0-9]+|\\$[a-z]\\$|[a-z])\\/([0-9]+)(\\$[a-z]\\$|[a-z])?$", "", RegExp { at: r72::at, groups: 3, anchored: true, global: false, required: &["/"], search: r72::search }),
+    ("^[1-9][0-9]*$", "", RegExp { at: r73::at, groups: 0, anchored: true, global: false, required: &[], search: r73::search }),
+    ("[,.]", "", RegExp { at: r74::at, groups: 0, anchored: false, global: false, required: &[], search: r74::search }),
+    ("\\u00B0C|\\^oC|\\^{o}C", "g", RegExp { at: r75::at, groups: 0, anchored: false, global: true, required: &[], search: r75::search }),
+    ("\\u00B0F|\\^oF|\\^{o}F", "g", RegExp { at: r76::at, groups: 0, anchored: false, global: true, required: &[], search: r76::search }),
+    ("[\\^_]", "", RegExp { at: r77::at, groups: 0, anchored: false, global: false, required: &[], search: r77::search }),
+    ("^\\s+", "", RegExp { at: r78::at, groups: 0, anchored: true, global: false, required: &[], search: r78::search }),
+    ("([^\\\\\\s]|^)((?:\\\\\\\\)*(?:\\\\\\s)?)?\\s+$", "", RegExp { at: r79::at, groups: 2, anchored: false, global: false, required: &[], search: r79::search }),
+    (" +", "g", RegExp { at: r80::at, groups: 0, anchored: false, global: true, required: &[], search: r80::search }),
+    ("\\\\?[${}\\\\]|\\\\\\(|\\\\(?:eq)?ref\\s*\\{|\\\\U", "", RegExp { at: r81::at, groups: 0, anchored: false, global: false, required: &[], search: r81::search }),
+    ("^(eq)?ref\\s*\\{", "", RegExp { at: r82::at, groups: 1, anchored: true, global: false, required: &["ref", "{"], search: r82::search }),
+    ("[${}\\\\]", "", RegExp { at: r83::at, groups: 0, anchored: false, global: false, required: &[], search: r83::search }),
+    ("^\\s*(?:([0-9A-F])|\\{\\s*([0-9A-F]+)\\s*\\})", "", RegExp { at: r84::at, groups: 2, anchored: true, global: false, required: &[], search: r84::search }),
+    ("\\n+", "g", RegExp { at: r85::at, groups: 0, anchored: false, global: true, required: &[], search: r85::search }),
+    ("[1-9]", "", RegExp { at: r86::at, groups: 0, anchored: false, global: false, required: &[], search: r86::search }),
+    ("^[a-z]", "i", RegExp { at: r87::at, groups: 0, anchored: true, global: false, required: &[], search: r87::search }),
+    ("(^|[^\\\\])(\\\\\\\\)*\\\\[a-z]+$", "i", RegExp { at: r88::at, groups: 2, anchored: false, global: false, required: &[], search: r88::search }),
+    ("%(\\d+|\\{\\d+\\}|\\{[a-z]+:%\\d+(?:\\|(?:%\\{\\d+\\}|%.|[^}])*)+\\}|.)", "g", RegExp { at: r89::at, groups: 1, anchored: false, global: true, required: &["%"], search: r89::search }),
+    ("^\\{([a-z]+):%(\\d+)\\|(.*)\\}$", "", RegExp { at: r90::at, groups: 3, anchored: true, global: false, required: &["{", ":%", "|", "}"], search: r90::search }),
+    ("\\s", "", RegExp { at: r91::at, groups: 0, anchored: false, global: false, required: &[], search: r91::search }),
+    ("^(([a-z]+) ?|[\\uD800-\\uDBFF].|.)", "i", RegExp { at: r92::at, groups: 2, anchored: true, global: false, required: &[], search: r92::search }),
+    (",", "", RegExp { at: r93::at, groups: 0, anchored: false, global: false, required: &[","], search: r93::search }),
+    ("\\\\$", "", RegExp { at: r94::at, groups: 0, anchored: false, global: false, required: &["\\"], search: r94::search }),
+    (" $", "", RegExp { at: r95::at, groups: 0, anchored: false, global: false, required: &[" "], search: r95::search }),
+    ("[-*]", "i", RegExp { at: r96::at, groups: 0, anchored: false, global: false, required: &[], search: r96::search }),
+    ("[^0-9]", "", RegExp { at: r97::at, groups: 0, anchored: false, global: false, required: &[], search: r97::search }),
+    ("[><VA.|=]", "", RegExp { at: r98::at, groups: 0, anchored: false, global: false, required: &[], search: r98::search }),
+    ("^(?:[0-9]+(?:\\{,\\}[0-9]{3})*(?:\\.[0-9]*)?|\\.[0-9]+)", "", RegExp { at: r99::at, groups: 0, anchored: true, global: false, required: &[], search: r99::search }),
+    ("[0-9.,]", "", RegExp { at: r100::at, groups: 0, anchored: false, global: false, required: &[], search: r100::search }),
+    ("[a-zA-Z]", "", RegExp { at: r101::at, groups: 0, anchored: false, global: false, required: &[], search: r101::search }),
+    ("^\\\\", "", RegExp { at: r102::at, groups: 0, anchored: true, global: false, required: &["\\"], search: r102::search }),
+    ("\\s+", "g", RegExp { at: r103::at, groups: 0, anchored: false, global: true, required: &[], search: r103::search }),
+    ("\\d", "", RegExp { at: r104::at, groups: 0, anchored: false, global: false, required: &[], search: r104::search }),
+    ("&thinsp;", "", RegExp { at: r105::at, groups: 0, anchored: false, global: false, required: &["&thinsp;"], search: r105::search }),
+    ("withdelims$", "", RegExp { at: r106::at, groups: 0, anchored: false, global: false, required: &["withdelims"], search: r106::search }),
+    ("^\\\\above", "", RegExp { at: r107::at, groups: 0, anchored: true, global: false, required: &["\\above"], search: r107::search }),
+    ("^\\\\atop", "", RegExp { at: r108::at, groups: 0, anchored: true, global: false, required: &["\\atop"], search: r108::search }),
+    ("-?[0-9]+", "", RegExp { at: r109::at, groups: 0, anchored: false, global: false, required: &[], search: r109::search }),
+    ("^([a-z]+)\\s*=\\s*('[^'\\n]*'|\"[^\"\\n]*\"|[^ ,\\n]*)[\\s\\n]*,?[\\s\\n]*", "i", RegExp { at: r110::at, groups: 2, anchored: true, global: false, required: &[], search: r110::search }),
+    ("[\\s\\n=]", "", RegExp { at: r111::at, groups: 0, anchored: false, global: false, required: &[], search: r111::search }),
+    ("^(['\"])(.*)\\1$", "", RegExp { at: r112::at, groups: 2, anchored: true, global: false, required: &[], search: r112::search }),
+    ("^((\\\\cr)[^a-zA-Z]|\\\\\\\\)", "", RegExp { at: r113::at, groups: 2, anchored: true, global: false, required: &[], search: r113::search }),
+    ("^\\s*\\\\text[^a-zA-Z]", "", RegExp { at: r114::at, groups: 0, anchored: true, global: false, required: &["\\text"], search: r114::search }),
+    ("\\s+$", "", RegExp { at: r115::at, groups: 0, anchored: false, global: false, required: &[], search: r115::search }),
+    ("^\\d+$", "", RegExp { at: r116::at, groups: 0, anchored: true, global: false, required: &[], search: r116::search }),
+    ("\\\\", "", RegExp { at: r117::at, groups: 0, anchored: false, global: false, required: &["\\"], search: r117::search }),
+    ("^([lcr]{1,3})?$", "", RegExp { at: r118::at, groups: 1, anchored: true, global: false, required: &[], search: r118::search }),
+    ("^(\\.\\d+|\\d+(\\.\\d*)?)(pt|em|ex|mu|px|in|cm|mm)$", "", RegExp { at: r119::at, groups: 3, anchored: true, global: false, required: &[], search: r119::search }),
+    ("^([a-z0-9]+|#[0-9a-f]{6}|#[0-9a-f]{3})$", "i", RegExp { at: r120::at, groups: 1, anchored: true, global: false, required: &[], search: r120::search }),
+    ("^[-a-z]+:", "i", RegExp { at: r121::at, groups: 0, anchored: true, global: false, required: &[], search: r121::search }),
+    ("^[a-z]+|.", "i", RegExp { at: r122::at, groups: 0, anchored: false, global: false, required: &[], search: r122::search }),
+    ("^\\s*", "", RegExp { at: r123::at, groups: 0, anchored: true, global: false, required: &[], search: r123::search }),
+    (";", "", RegExp { at: r124::at, groups: 0, anchored: false, global: false, required: &[";"], search: r124::search }),
+    ("\\s*,\\s*", "", RegExp { at: r125::at, groups: 0, anchored: false, global: false, required: &[","], search: r125::search }),
+    ("^(\\d+(\\.\\d*)?|\\.\\d+)$", "", RegExp { at: r126::at, groups: 2, anchored: true, global: false, required: &[], search: r126::search }),
+    ("^\\s*(\\d+(\\.\\d*)?|\\.\\d+)\\s*$", "", RegExp { at: r127::at, groups: 2, anchored: true, global: false, required: &[], search: r127::search }),
+    ("=", "", RegExp { at: r128::at, groups: 0, anchored: false, global: false, required: &["="], search: r128::search }),
+    ("\\*$", "", RegExp { at: r129::at, groups: 0, anchored: false, global: false, required: &["*"], search: r129::search }),
+    (",", "g", RegExp { at: r130::at, groups: 0, anchored: false, global: true, required: &[","], search: r130::search }),
+    ("^\\\\([a-z]+|.)$", "i", RegExp { at: r131::at, groups: 1, anchored: true, global: false, required: &[], search: r131::search }),
+    ("^(\\d+),(\\d+)$", "", RegExp { at: r132::at, groups: 2, anchored: true, global: false, required: &[","], search: r132::search }),
+    ("^(\\d+|0x[0-9A-F]+)$", "i", RegExp { at: r133::at, groups: 1, anchored: true, global: false, required: &[], search: r133::search }),
+    ("[\\u{FDD0}-\\u{FDEF}\\u{FFFE}\\u{FFFF}\\u{1FFFE}\\u{1FFFF}\\u{2FFFE}\\u{2FFFF}\\u{3FFFE}\\u{3FFFF}\\u{4FFFE}\\u{4FFFF}\\u{5FFFE}\\u{5FFFF}\\u{6FFFE}\\u{6FFFF}\\u{7FFFE}\\u{7FFFF}\\u{8FFFE}\\u{8FFFF}\\u{9FFFE}\\u{9FFFF}\\u{AFFFE}\\u{AFFFF}\\u{BFFFE}\\u{BFFFF}\\u{CFFFE}\\u{CFFFF}\\u{DFFFE}\\u{DFFFF}\\u{EFFFE}\\u{EFFFF}\\u{FFFFE}\\u{FFFFF}\\u{10FFFE}\\u{10FFFF}]", "u", RegExp { at: r134::at, groups: 0, anchored: false, global: false, required: &[], search: r134::search }),
+    ("[\\x00-\\x1f\\x7f-\\x9f \"'>/=]", "", RegExp { at: r135::at, groups: 0, anchored: false, global: false, required: &[], search: r135::search }),
+    ("^[ctb]$", "", RegExp { at: r136::at, groups: 0, anchored: true, global: false, required: &[], search: r136::search }),
+    ("\\\\delimsize", "g", RegExp { at: r137::at, groups: 0, anchored: false, global: true, required: &["\\delimsize"], search: r137::search }),
+    ("^[-+]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)$", "", RegExp { at: r138::at, groups: 0, anchored: true, global: false, required: &[], search: r138::search }),
+    ("\\\\underset{\\\\lower2mu{(.*?)}}{\\\\overset{(.*?)}{\\\\long(.*?)}}", "g", RegExp { at: r139::at, groups: 3, anchored: false, global: true, required: &["\\underset{\\lower2mu{", "}}{\\overset{", "}{\\long", "}}"], search: r139::search }),
+    ("\\\\overset{(.*?)}{\\\\long(.*?)}", "g", RegExp { at: r140::at, groups: 2, anchored: false, global: true, required: &["\\overset{", "}{\\long", "}"], search: r140::search }),
+    ("\\\\rlap\\{\\\\lower\\.1em\\{-\\}\\}\\\\raise\\.1em\\{\\\\tripledash\\}", "g", RegExp { at: r141::at, groups: 0, anchored: false, global: true, required: &["\\rlap{\\lower.1em{-}}\\raise.1em{\\tripledash}"], search: r141::search }),
+    ("\\\\rlap\\{\\\\lower\\.2em\\{-\\}\\}\\\\rlap\\{\\\\raise\\.2em\\{\\\\tripledash\\}\\}-", "g", RegExp { at: r142::at, groups: 0, anchored: false, global: true, required: &["\\rlap{\\lower.2em{-}}\\rlap{\\raise.2em{\\tripledash}}-"], search: r142::search }),
+    ("\\\\rlap\\{\\\\lower\\.2em\\{-\\}\\}\\\\rlap\\{\\\\raise.2em\\{-\\}\\}\\\\tripledash", "g", RegExp { at: r143::at, groups: 0, anchored: false, global: true, required: &["\\rlap{\\lower.2em{-}}\\rlap{\\raise", "2em{-}}\\tripledash"], search: r143::search }),
+    ("\\\\(x?(?:long)?(?:left|right|[Ll]eftright|[Rr]ightleft)(?:arrow|harpoons))", "g", RegExp { at: r144::at, groups: 1, anchored: false, global: true, required: &["\\"], search: r144::search }),
+    ("^(.|[a-z]+)$", "i", RegExp { at: r145::at, groups: 1, anchored: true, global: false, required: &[], search: r145::search }),
+    ("^[0-9]+$", "", RegExp { at: r146::at, groups: 0, anchored: true, global: false, required: &[], search: r146::search }),
+    ("^[1-9]$", "", RegExp { at: r147::at, groups: 0, anchored: true, global: false, required: &[], search: r147::search }),
+    ("^ +", "", RegExp { at: r148::at, groups: 0, anchored: true, global: false, required: &[], search: r148::search }),
+    ("[a-z]+|.", "i", RegExp { at: r149::at, groups: 0, anchored: false, global: false, required: &[], search: r149::search }),
+    ("\\\\[a-z]+$", "i", RegExp { at: r150::at, groups: 0, anchored: false, global: false, required: &[], search: r150::search }),
+    ("[a-z]", "i", RegExp { at: r151::at, groups: 0, anchored: false, global: false, required: &[], search: r151::search }),
+    ("\\n", "g", RegExp { at: r152::at, groups: 0, anchored: false, global: true, required: &["\n"], search: r152::search }),
+    ("[^_a-zA-Z0-9]", "", RegExp { at: r153::at, groups: 0, anchored: false, global: false, required: &[], search: r153::search }),
+    ("^\\/(.*)\\/([dgimsuvy]*)$", "", RegExp { at: r154::at, groups: 2, anchored: true, global: false, required: &["/", "/"], search: r154::search }),
+    (" ", "g", RegExp { at: r155::at, groups: 0, anchored: false, global: true, required: &[" "], search: r155::search }),
+    ("^(\\d+(\\.\\d*)?|\\.\\d+),(\\d+(\\.\\d*)?|\\.\\d+)$", "", RegExp { at: r156::at, groups: 4, anchored: true, global: false, required: &[","], search: r156::search }),
+    ("^0x", "", RegExp { at: r157::at, groups: 0, anchored: true, global: false, required: &["0x"], search: r157::search }),
+    ("^(x[0-9A-Fa-f]+|[0-9]+)$", "", RegExp { at: r158::at, groups: 1, anchored: true, global: false, required: &[], search: r158::search }),
+    ("^[0-9A-F]{1,6}$", "", RegExp { at: r159::at, groups: 0, anchored: true, global: false, required: &[], search: r159::search }),
+    ("^'([0-7]{1,7}) ?", "u", RegExp { at: r160::at, groups: 1, anchored: true, global: false, required: &["'"], search: r160::search }),
+    ("^\"([0-9A-F]{1,6}) ?", "", RegExp { at: r161::at, groups: 1, anchored: true, global: false, required: &["\""], search: r161::search }),
+    ("^`(?:(\\\\\\S)|(.))", "u", RegExp { at: r162::at, groups: 2, anchored: true, global: false, required: &["`"], search: r162::search }),
+    ("^([0-9]{1,7}) ?", "", RegExp { at: r163::at, groups: 1, anchored: true, global: false, required: &[], search: r163::search }),
+    ("^\\\\end\\s*\\{cases\\*\\}", "", RegExp { at: r164::at, groups: 0, anchored: true, global: false, required: &["\\end", "{cases*}"], search: r164::search }),
+    ("^\\\\end\\s*\\{dcases\\*\\}", "", RegExp { at: r165::at, groups: 0, anchored: true, global: false, required: &["\\end", "{dcases*}"], search: r165::search }),
+    ("^\\\\end\\s*\\{rcases\\*\\}", "", RegExp { at: r166::at, groups: 0, anchored: true, global: false, required: &["\\end", "{rcases*}"], search: r166::search }),
+    ("^\\\\end\\s*\\{drcases\\*\\}", "", RegExp { at: r167::at, groups: 0, anchored: true, global: false, required: &["\\end", "{drcases*}"], search: r167::search }),
 ];
 
 // /^$/
@@ -198,6 +198,10 @@ mod r0 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
@@ -233,6 +237,10 @@ mod r1 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
@@ -271,6 +279,10 @@ mod r2 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
@@ -313,6 +325,10 @@ mod r3 {
 
     fn yes(_: &str, _: usize, _: &mut S) -> bool {
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f4(s: &str, i: usize, st: &mut S) -> bool {
@@ -370,6 +386,10 @@ mod r4 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f2(s, i, st)
     }
@@ -412,6 +432,10 @@ mod r5 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f1(s, i, st)
     }
@@ -450,6 +474,10 @@ mod r6 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f1(s, i, st)
     }
@@ -483,6 +511,10 @@ mod r7 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
@@ -522,6 +554,10 @@ mod r8 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
@@ -565,6 +601,10 @@ mod r9 {
 
     fn yes(_: &str, _: usize, _: &mut S) -> bool {
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f48(s: &str, i: usize, st: &mut S) -> bool {
@@ -842,6 +882,10 @@ mod r10 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f43(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f42(s, i, st)
     }
@@ -1073,6 +1117,10 @@ mod r11 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f8(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f7(s, i, st)
     }
@@ -1146,6 +1194,10 @@ mod r12 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f10(s: &str, i: usize, st: &mut S) -> bool {
@@ -1233,6 +1285,10 @@ mod r13 {
 
     fn yes(_: &str, _: usize, _: &mut S) -> bool {
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f40(s: &str, i: usize, st: &mut S) -> bool {
@@ -1557,6 +1613,10 @@ mod r14 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f1(s, i, st)
     }
@@ -1613,6 +1673,10 @@ mod r15 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f12(s: &str, i: usize, st: &mut S) -> bool {
@@ -1819,6 +1883,10 @@ mod r16 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f8(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f7(s, i, st)
     }
@@ -1962,6 +2030,10 @@ mod r17 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f35(s: &str, i: usize, st: &mut S) -> bool {
@@ -2410,6 +2482,10 @@ mod r18 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f8(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f7(s, i, st)
     }
@@ -2502,6 +2578,10 @@ mod r19 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f5(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f4(s, i, st)
     }
@@ -2549,6 +2629,10 @@ mod r20 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f5(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f4(s, i, st)
     }
@@ -2594,6 +2678,10 @@ mod r21 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
@@ -2658,6 +2746,10 @@ mod r22 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f1(s, i, st)
     }
@@ -2696,6 +2788,10 @@ mod r23 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f1(s, i, st)
     }
@@ -2732,6 +2828,10 @@ mod r24 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f6(s: &str, i: usize, st: &mut S) -> bool {
@@ -2825,6 +2925,10 @@ mod r25 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f5(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f4(s, i, st)
     }
@@ -2879,6 +2983,10 @@ mod r26 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f6(s: &str, i: usize, st: &mut S) -> bool {
@@ -2966,6 +3074,10 @@ mod r27 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f7(s: &str, i: usize, st: &mut S) -> bool {
@@ -3076,6 +3188,10 @@ mod r28 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f6(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f5(s, i, st)
     }
@@ -3180,6 +3296,10 @@ mod r29 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f1(s, i, st)
     }
@@ -3213,6 +3333,10 @@ mod r30 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f7(s: &str, i: usize, st: &mut S) -> bool {
@@ -3324,6 +3448,10 @@ mod r31 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f7(s: &str, i: usize, st: &mut S) -> bool {
@@ -3438,6 +3566,10 @@ mod r32 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f10(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f9(s, i, st)
     }
@@ -3524,6 +3656,10 @@ mod r33 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f4(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f3(s, i, st)
     }
@@ -3573,6 +3709,10 @@ mod r34 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f1(s, i, st)
     }
@@ -3606,6 +3746,10 @@ mod r35 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
@@ -3646,6 +3790,10 @@ mod r36 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f1(s, i, st)
     }
@@ -3682,6 +3830,10 @@ mod r37 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
@@ -3721,6 +3873,10 @@ mod r38 {
 
     fn yes(_: &str, _: usize, _: &mut S) -> bool {
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f8(s: &str, i: usize, st: &mut S) -> bool {
@@ -3818,6 +3974,10 @@ mod r39 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f4(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f3(s, i, st)
     }
@@ -3872,6 +4032,10 @@ mod r40 {
 
     fn yes(_: &str, _: usize, _: &mut S) -> bool {
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f9(s: &str, i: usize, st: &mut S) -> bool {
@@ -3949,6 +4113,10 @@ mod r41 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f1(s, i, st)
     }
@@ -3982,6 +4150,10 @@ mod r42 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f6(s: &str, i: usize, st: &mut S) -> bool {
@@ -4037,6 +4209,10 @@ mod r43 {
 
     fn yes(_: &str, _: usize, _: &mut S) -> bool {
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f14(s: &str, i: usize, st: &mut S) -> bool {
@@ -4161,6 +4337,10 @@ mod r44 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f9(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f8(s, i, st)
     }
@@ -4231,6 +4411,10 @@ mod r45 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f10(s: &str, i: usize, st: &mut S) -> bool {
@@ -4307,6 +4491,10 @@ mod r46 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f4(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f3(s, i, st)
     }
@@ -4357,6 +4545,10 @@ mod r47 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f7(s: &str, i: usize, st: &mut S) -> bool {
@@ -4444,6 +4636,10 @@ mod r48 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f2(s, i, st)
     }
@@ -4488,6 +4684,10 @@ mod r49 {
 
     fn yes(_: &str, _: usize, _: &mut S) -> bool {
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f6(s: &str, i: usize, st: &mut S) -> bool {
@@ -4571,6 +4771,10 @@ mod r50 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f7(s: &str, i: usize, st: &mut S) -> bool {
@@ -4676,6 +4880,10 @@ mod r51 {
 
     fn yes(_: &str, _: usize, _: &mut S) -> bool {
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f9(s: &str, i: usize, st: &mut S) -> bool {
@@ -4796,6 +5004,10 @@ mod r52 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f1(s, i, st)
     }
@@ -4832,6 +5044,10 @@ mod r53 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f12(s: &str, i: usize, st: &mut S) -> bool {
@@ -4953,6 +5169,10 @@ mod r54 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f12(s: &str, i: usize, st: &mut S) -> bool {
@@ -5091,6 +5311,10 @@ mod r55 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f19(s: &str, i: usize, st: &mut S) -> bool {
@@ -5295,6 +5519,10 @@ mod r56 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f7(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f6(s, i, st)
     }
@@ -5383,6 +5611,10 @@ mod r57 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f11(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f10(s, i, st)
     }
@@ -5461,6 +5693,10 @@ mod r58 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f6(s: &str, i: usize, st: &mut S) -> bool {
@@ -5564,6 +5800,10 @@ mod r59 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f6(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f5(s, i, st)
     }
@@ -5665,6 +5905,10 @@ mod r60 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f4(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f3(s, i, st)
     }
@@ -5751,6 +5995,10 @@ mod r61 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f4(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f3(s, i, st)
     }
@@ -5815,6 +6063,10 @@ mod r62 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f67(s: &str, i: usize, st: &mut S) -> bool {
@@ -6611,6 +6863,10 @@ mod r63 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f5(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f4(s, i, st)
     }
@@ -6690,6 +6946,10 @@ mod r64 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f5(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f4(s, i, st)
     }
@@ -6748,6 +7008,10 @@ mod r65 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f10(s: &str, i: usize, st: &mut S) -> bool {
@@ -6861,6 +7125,10 @@ mod r66 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f2(s, i, st)
     }
@@ -6908,6 +7176,10 @@ mod r67 {
 
     fn yes(_: &str, _: usize, _: &mut S) -> bool {
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f42(s: &str, i: usize, st: &mut S) -> bool {
@@ -7508,6 +7780,10 @@ mod r68 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f24(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f23(s, i, st)
     }
@@ -7834,6 +8110,10 @@ mod r69 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f5(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f4(s, i, st)
     }
@@ -7902,6 +8182,10 @@ mod r70 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f16(s: &str, i: usize, st: &mut S) -> bool {
@@ -8124,6 +8408,10 @@ mod r71 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f1(s, i, st)
     }
@@ -8160,6 +8448,10 @@ mod r72 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f22(s: &str, i: usize, st: &mut S) -> bool {
@@ -8382,6 +8674,10 @@ mod r73 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f4(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f3(s, i, st)
     }
@@ -8448,6 +8744,10 @@ mod r74 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_char(s, from, last, out, |c| matches!(c, ',' | '.'))
+    }
+
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         match s[i..].chars().next() {
             Some(c) if matches!(c, ',' | '.') => done(s, i + c.len_utf8(), st),
@@ -8480,6 +8780,10 @@ mod r75 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, next_char)
     }
 
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
@@ -8521,6 +8825,10 @@ mod r76 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, next_char)
+    }
+
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
         s[i..].starts_with("^{o}F") && done(s, i + 5, st)
     }
@@ -8560,6 +8868,10 @@ mod r77 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_char(s, from, last, out, |c| matches!(c, '^' | '_'))
+    }
+
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         match s[i..].chars().next() {
             Some(c) if matches!(c, '^' | '_') => done(s, i + c.len_utf8(), st),
@@ -8592,6 +8904,10 @@ mod r78 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
@@ -8650,6 +8966,10 @@ mod r79 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, next_char)
     }
 
     fn f20(s: &str, i: usize, st: &mut S) -> bool {
@@ -8859,8 +9179,8 @@ mod r80 {
         true
     }
 
-    pub(super) fn skip(c: char) -> bool {
-        c == ' '
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, |s, i| past_run(s, i, |c| c == ' '))
     }
 
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
@@ -8915,6 +9235,10 @@ mod r81 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, next_char)
     }
 
     fn f12(s: &str, i: usize, st: &mut S) -> bool {
@@ -9052,6 +9376,10 @@ mod r82 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f10(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f4(s, i, st)
     }
@@ -9166,6 +9494,10 @@ mod r83 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_char(s, from, last, out, |c| matches!(c, '$' | '{' | '}' | '\\'))
+    }
+
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         match s[i..].chars().next() {
             Some(c) if matches!(c, '$' | '{' | '}' | '\\') => done(s, i + c.len_utf8(), st),
@@ -9198,6 +9530,10 @@ mod r84 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f13(s: &str, i: usize, st: &mut S) -> bool {
@@ -9385,8 +9721,8 @@ mod r85 {
         true
     }
 
-    pub(super) fn skip(c: char) -> bool {
-        c == '\n'
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, |s, i| past_run(s, i, |c| c == '\n'))
     }
 
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
@@ -9443,6 +9779,10 @@ mod r86 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_char(s, from, last, out, |c| matches!(c, '1'..='9'))
+    }
+
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         match s[i..].chars().next() {
             Some(c) if matches!(c, '1'..='9') => done(s, i + c.len_utf8(), st),
@@ -9475,6 +9815,10 @@ mod r87 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
@@ -9513,6 +9857,10 @@ mod r88 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, next_char)
     }
 
     fn f14(s: &str, i: usize, st: &mut S) -> bool {
@@ -9668,6 +10016,10 @@ mod r89 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, next_char)
     }
 
     fn f27(s: &str, i: usize, st: &mut S) -> bool {
@@ -9973,6 +10325,10 @@ mod r90 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f15(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f14(s, i, st)
     }
@@ -10156,6 +10512,10 @@ mod r91 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_char(s, from, last, out, |c| is_js_space(c))
+    }
+
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         match s[i..].chars().next() {
             Some(c) if is_js_space(c) => done(s, i + c.len_utf8(), st),
@@ -10188,6 +10548,10 @@ mod r92 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f10(s: &str, i: usize, st: &mut S) -> bool {
@@ -10329,6 +10693,10 @@ mod r93 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_char(s, from, last, out, |c| c == ',')
+    }
+
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         s[i..].starts_with(",") && done(s, i + 1, st)
     }
@@ -10358,6 +10726,10 @@ mod r94 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, next_char)
     }
 
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
@@ -10395,6 +10767,10 @@ mod r95 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, next_char)
+    }
+
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
         s[i..].starts_with(" ") && f1(s, i + 1, st)
     }
@@ -10428,6 +10804,10 @@ mod r96 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_char(s, from, last, out, |c| matches!(c, '*' | '-'))
     }
 
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
@@ -10464,6 +10844,10 @@ mod r97 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_char(s, from, last, out, |c| !(matches!(c, '0'..='9')))
+    }
+
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         match s[i..].chars().next() {
             Some(c) if !(matches!(c, '0'..='9')) => done(s, i + c.len_utf8(), st),
@@ -10498,6 +10882,10 @@ mod r98 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_char(s, from, last, out, |c| matches!(c, '>' | '<' | 'V' | 'A' | '.' | '|' | '='))
+    }
+
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         match s[i..].chars().next() {
             Some(c) if matches!(c, '>' | '<' | 'V' | 'A' | '.' | '|' | '=') => done(s, i + c.len_utf8(), st),
@@ -10530,6 +10918,10 @@ mod r99 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f15(s: &str, i: usize, st: &mut S) -> bool {
@@ -10742,6 +11134,10 @@ mod r100 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_char(s, from, last, out, |c| matches!(c, '0'..='9' | '.' | ','))
+    }
+
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         match s[i..].chars().next() {
             Some(c) if matches!(c, '0'..='9' | '.' | ',') => done(s, i + c.len_utf8(), st),
@@ -10776,6 +11172,10 @@ mod r101 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_char(s, from, last, out, |c| matches!(c, 'a'..='z' | 'A'..='Z'))
+    }
+
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         match s[i..].chars().next() {
             Some(c) if matches!(c, 'a'..='z' | 'A'..='Z') => done(s, i + c.len_utf8(), st),
@@ -10808,6 +11208,10 @@ mod r102 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
@@ -10845,8 +11249,8 @@ mod r103 {
         true
     }
 
-    pub(super) fn skip(c: char) -> bool {
-        is_js_space(c)
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, |s, i| past_run(s, i, |c| is_js_space(c)))
     }
 
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
@@ -10903,6 +11307,10 @@ mod r104 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_char(s, from, last, out, |c| c.is_ascii_digit())
+    }
+
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         match s[i..].chars().next() {
             Some(c) if c.is_ascii_digit() => done(s, i + c.len_utf8(), st),
@@ -10937,6 +11345,10 @@ mod r105 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, next_char)
+    }
+
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         s[i..].starts_with("&thinsp;") && done(s, i + 8, st)
     }
@@ -10966,6 +11378,10 @@ mod r106 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, next_char)
     }
 
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
@@ -11003,6 +11419,10 @@ mod r107 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f1(s, i, st)
     }
@@ -11038,6 +11458,10 @@ mod r108 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f1(s, i, st)
     }
@@ -11071,6 +11495,10 @@ mod r109 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, next_char)
     }
 
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
@@ -11149,6 +11577,10 @@ mod r110 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f19(s: &str, i: usize, st: &mut S) -> bool {
@@ -11472,6 +11904,10 @@ mod r111 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_char(s, from, last, out, |c| (matches!(c, '\n' | '=') || is_js_space(c)))
+    }
+
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         match s[i..].chars().next() {
             Some(c) if (matches!(c, '\n' | '=') || is_js_space(c)) => done(s, i + c.len_utf8(), st),
@@ -11504,6 +11940,10 @@ mod r112 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f9(s: &str, i: usize, st: &mut S) -> bool {
@@ -11618,6 +12058,10 @@ mod r113 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f8(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f7(s, i, st)
     }
@@ -11700,6 +12144,10 @@ mod r114 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f4(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f3(s, i, st)
     }
@@ -11766,8 +12214,8 @@ mod r115 {
         true
     }
 
-    pub(super) fn skip(c: char) -> bool {
-        is_js_space(c)
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, |s, i| past_run(s, i, |c| is_js_space(c)))
     }
 
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
@@ -11826,6 +12274,10 @@ mod r116 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
@@ -11890,6 +12342,10 @@ mod r117 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_char(s, from, last, out, |c| c == '\\')
+    }
+
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         s[i..].starts_with("\\") && done(s, i + 1, st)
     }
@@ -11919,6 +12375,10 @@ mod r118 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f8(s: &str, i: usize, st: &mut S) -> bool {
@@ -12028,6 +12488,10 @@ mod r119 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f24(s: &str, i: usize, st: &mut S) -> bool {
@@ -12266,6 +12730,10 @@ mod r120 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f9(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f8(s, i, st)
     }
@@ -12414,6 +12882,10 @@ mod r121 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f2(s, i, st)
     }
@@ -12477,6 +12949,10 @@ mod r122 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, next_char)
     }
 
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
@@ -12544,6 +13020,10 @@ mod r123 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f1(s, i, st)
     }
@@ -12599,6 +13079,10 @@ mod r124 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_char(s, from, last, out, |c| c == ';')
+    }
+
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         s[i..].starts_with(";") && done(s, i + 1, st)
     }
@@ -12630,8 +13114,8 @@ mod r125 {
         true
     }
 
-    pub(super) fn skip(c: char) -> bool {
-        is_js_space(c)
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, |s, i| past_run(s, i, |c| is_js_space(c)))
     }
 
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
@@ -12711,6 +13195,10 @@ mod r126 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f14(s: &str, i: usize, st: &mut S) -> bool {
@@ -12897,6 +13385,10 @@ mod r127 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f16(s: &str, i: usize, st: &mut S) -> bool {
@@ -13133,6 +13625,10 @@ mod r128 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_char(s, from, last, out, |c| c == '=')
+    }
+
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         s[i..].starts_with("=") && done(s, i + 1, st)
     }
@@ -13162,6 +13658,10 @@ mod r129 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, next_char)
     }
 
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
@@ -13199,6 +13699,10 @@ mod r130 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_char(s, from, last, out, |c| c == ',')
+    }
+
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         s[i..].starts_with(",") && done(s, i + 1, st)
     }
@@ -13228,6 +13732,10 @@ mod r131 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f7(s: &str, i: usize, st: &mut S) -> bool {
@@ -13322,6 +13830,10 @@ mod r132 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f9(s: &str, i: usize, st: &mut S) -> bool {
@@ -13453,6 +13965,10 @@ mod r133 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f8(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f7(s, i, st)
     }
@@ -13574,6 +14090,10 @@ mod r134 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_char(s, from, last, out, |c| matches!(c, '\u{fdd0}'..='\u{fdef}' | '\u{fffe}' | '\u{ffff}' | '\u{1fffe}' | '\u{1ffff}' | '\u{2fffe}' | '\u{2ffff}' | '\u{3fffe}' | '\u{3ffff}' | '\u{4fffe}' | '\u{4ffff}' | '\u{5fffe}' | '\u{5ffff}' | '\u{6fffe}' | '\u{6ffff}' | '\u{7fffe}' | '\u{7ffff}' | '\u{8fffe}' | '\u{8ffff}' | '\u{9fffe}' | '\u{9ffff}' | '\u{afffe}' | '\u{affff}' | '\u{bfffe}' | '\u{bffff}' | '\u{cfffe}' | '\u{cffff}' | '\u{dfffe}' | '\u{dffff}' | '\u{efffe}' | '\u{effff}' | '\u{ffffe}' | '\u{fffff}' | '\u{10fffe}' | '\u{10ffff}'))
+    }
+
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         match s[i..].chars().next() {
             Some(c) if matches!(c, '\u{fdd0}'..='\u{fdef}' | '\u{fffe}' | '\u{ffff}' | '\u{1fffe}' | '\u{1ffff}' | '\u{2fffe}' | '\u{2ffff}' | '\u{3fffe}' | '\u{3ffff}' | '\u{4fffe}' | '\u{4ffff}' | '\u{5fffe}' | '\u{5ffff}' | '\u{6fffe}' | '\u{6ffff}' | '\u{7fffe}' | '\u{7ffff}' | '\u{8fffe}' | '\u{8ffff}' | '\u{9fffe}' | '\u{9ffff}' | '\u{afffe}' | '\u{affff}' | '\u{bfffe}' | '\u{bffff}' | '\u{cfffe}' | '\u{cffff}' | '\u{dfffe}' | '\u{dffff}' | '\u{efffe}' | '\u{effff}' | '\u{ffffe}' | '\u{fffff}' | '\u{10fffe}' | '\u{10ffff}') => done(s, i + c.len_utf8(), st),
@@ -13608,6 +14128,10 @@ mod r135 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_char(s, from, last, out, |c| matches!(c, '\0'..='\u{1f}' | '\u{7f}'..='\u{9f}' | ' ' | '"' | '\'' | '>' | '/' | '='))
+    }
+
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         match s[i..].chars().next() {
             Some(c) if matches!(c, '\0'..='\u{1f}' | '\u{7f}'..='\u{9f}' | ' ' | '"' | '\'' | '>' | '/' | '=') => done(s, i + c.len_utf8(), st),
@@ -13640,6 +14164,10 @@ mod r136 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
@@ -13684,6 +14212,10 @@ mod r137 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, next_char)
+    }
+
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         s[i..].starts_with("\\delimsize") && done(s, i + 10, st)
     }
@@ -13713,6 +14245,10 @@ mod r138 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f12(s: &str, i: usize, st: &mut S) -> bool {
@@ -13893,6 +14429,10 @@ mod r139 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, next_char)
+    }
+
     fn f13(s: &str, i: usize, st: &mut S) -> bool {
         s[i..].starts_with("\\underset{\\lower2mu{") && f12(s, i + 20, st)
     }
@@ -14035,6 +14575,10 @@ mod r140 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, next_char)
+    }
+
     fn f9(s: &str, i: usize, st: &mut S) -> bool {
         s[i..].starts_with("\\overset{") && f8(s, i + 9, st)
     }
@@ -14140,6 +14684,10 @@ mod r141 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, next_char)
+    }
+
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         s[i..].starts_with("\\rlap{\\lower.1em{-}}\\raise.1em{\\tripledash}") && done(s, i + 43, st)
     }
@@ -14171,6 +14719,10 @@ mod r142 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, next_char)
+    }
+
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         s[i..].starts_with("\\rlap{\\lower.2em{-}}\\rlap{\\raise.2em{\\tripledash}}-") && done(s, i + 51, st)
     }
@@ -14200,6 +14752,10 @@ mod r143 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, next_char)
     }
 
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
@@ -14242,6 +14798,10 @@ mod r144 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, next_char)
     }
 
     fn f18(s: &str, i: usize, st: &mut S) -> bool {
@@ -14396,6 +14956,10 @@ mod r145 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f6(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f5(s, i, st)
     }
@@ -14483,6 +15047,10 @@ mod r146 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f2(s, i, st)
     }
@@ -14545,6 +15113,10 @@ mod r147 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f2(s, i, st)
     }
@@ -14585,6 +15157,10 @@ mod r148 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
@@ -14643,6 +15219,10 @@ mod r149 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, next_char)
     }
 
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
@@ -14704,6 +15284,10 @@ mod r150 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, false, at, next_char)
     }
 
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
@@ -14771,6 +15355,10 @@ mod r151 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_char(s, from, last, out, |c| matches!(c, 'A'..='Z' | 'a'..='z'))
+    }
+
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         match s[i..].chars().next() {
             Some(c) if matches!(c, 'A'..='Z' | 'a'..='z') => done(s, i + c.len_utf8(), st),
@@ -14805,6 +15393,10 @@ mod r152 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_char(s, from, last, out, |c| c == '\n')
+    }
+
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         s[i..].starts_with("\n") && done(s, i + 1, st)
     }
@@ -14834,6 +15426,10 @@ mod r153 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_char(s, from, last, out, |c| !(matches!(c, '_' | 'a'..='z' | 'A'..='Z' | '0'..='9')))
     }
 
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
@@ -14868,6 +15464,10 @@ mod r154 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f10(s: &str, i: usize, st: &mut S) -> bool {
@@ -14997,6 +15597,10 @@ mod r155 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_char(s, from, last, out, |c| c == ' ')
+    }
+
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         s[i..].starts_with(" ") && done(s, i + 1, st)
     }
@@ -15026,6 +15630,10 @@ mod r156 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f27(s: &str, i: usize, st: &mut S) -> bool {
@@ -15369,6 +15977,10 @@ mod r157 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f1(s, i, st)
     }
@@ -15402,6 +16014,10 @@ mod r158 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f7(s: &str, i: usize, st: &mut S) -> bool {
@@ -15515,6 +16131,10 @@ mod r159 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f2(s, i, st)
     }
@@ -15575,6 +16195,10 @@ mod r160 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f6(s: &str, i: usize, st: &mut S) -> bool {
@@ -15681,6 +16305,10 @@ mod r161 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f6(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f5(s, i, st)
     }
@@ -15785,6 +16413,10 @@ mod r162 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f10(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f9(s, i, st)
     }
@@ -15876,6 +16508,10 @@ mod r163 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f5(s: &str, i: usize, st: &mut S) -> bool {
@@ -15978,6 +16614,10 @@ mod r164 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f4(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f3(s, i, st)
     }
@@ -16039,6 +16679,10 @@ mod r165 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f4(s: &str, i: usize, st: &mut S) -> bool {
@@ -16104,6 +16748,10 @@ mod r166 {
         true
     }
 
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
+    }
+
     fn f4(s: &str, i: usize, st: &mut S) -> bool {
         i == 0 && f3(s, i, st)
     }
@@ -16165,6 +16813,10 @@ mod r167 {
         st.caps[0] = Some((st.open[0], i));
         let _ = s;
         true
+    }
+
+    pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        search_with(s, from, last, out, true, at, next_char)
     }
 
     fn f4(s: &str, i: usize, st: &mut S) -> bool {

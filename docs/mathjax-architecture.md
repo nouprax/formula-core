@@ -113,7 +113,11 @@ These are changes of form, not of behavior.
   matches with JavaScript's semantics (lookaheads, lazy quantifiers,
   backreferences, `i` case folding, a `{` that starts no quantifier taken
   as itself), and the source is found when the program is compiled, so
-  nothing is compiled or looked up while it runs. A `new RegExp` is
+  nothing is compiled or looked up while it runs. Each pattern's search
+  is generated too: a pattern that is one character looks for it; one
+  that starts with a repetition of a character class (`\s+$`) goes past
+  a run of them after a failed try (a failed try at one means one at the
+  next), so its search stays linear. A `new RegExp` is
   compiled for each value the code gives it. `testdata/regexp/mathjax.tsv`
   lists every regular expression of MathJax's TeX input
   (`scripts/regexp/dump.mjs`), and a test checks that each is compiled or

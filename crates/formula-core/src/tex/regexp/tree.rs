@@ -4,7 +4,7 @@
 
 use std::fmt::Write;
 
-use super::{MAX_GROUPS, Search, Span, is_js_space, is_word};
+use super::{MAX_GROUPS, Search, Span, is_js_space, is_word, next_char, past_run, search_with};
 
 /// Whether a match can start with the character `c` (`None`: the end of
 /// the input), as far as the pattern's first node tells: `None` if it
@@ -649,12 +649,11 @@ impl Search for Tree {
         self.groups
     }
 
-    fn skip(&self, c: char) -> bool {
-        self.lead().and_then(|node| node.single(c)) == Some(true)
-    }
-
-    fn skips(&self) -> bool {
-        self.lead().is_some()
+    fn start_from(&self, input: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        let at = |s: &str, i: usize, out: &mut [Span]| Search::at(self, s, i, out);
+        search_with(input, from, last, out, self.anchored, at, |s, i| {
+            self.next(s, i)
+        })
     }
 
     fn global(&self) -> bool {
@@ -1093,14 +1092,29 @@ impl Tree {
         if g.yes {
             out.push_str("\nfn yes(_: &str, _: usize, _: &mut S) -> bool {\ntrue\n}\n");
         }
-        if let Some(node) = self.lead() {
-            let test = single(node).expect("one character");
-            write!(
-                out,
-                "\npub(super) fn skip(c: char) -> bool {{\n{test}\n}}\n"
-            )
-            .expect("a string");
-        }
+        let search = match (self.one_char(), self.lead()) {
+            (Some(node), _) => {
+                let test = single(node).expect("one character");
+                format!("search_char(s, from, last, out, |c| {test})")
+            }
+            (None, Some(node)) => {
+                let test = single(node).expect("one character");
+                format!(
+                    "search_with(s, from, last, out, false, at, |s, i| past_run(s, i, |c| {test}))"
+                )
+            }
+            (None, None) => format!(
+                "search_with(s, from, last, out, {}, at, next_char)",
+                self.anchored
+            ),
+        };
+        write!(
+            out,
+            "\npub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {{\n\
+             {search}\n\
+             }}\n"
+        )
+        .expect("a string");
         for f in g.fns.iter().rev() {
             write!(out, "\n{f}").expect("a string");
         }
@@ -1110,14 +1124,27 @@ impl Tree {
 
     /// The pattern's `RegExp`, its matcher the module `name`.
     pub(super) fn regexp_rust(&self, name: &str) -> String {
-        let skip = match self.lead() {
-            Some(_) => format!("Some({name}::skip)"),
-            None => "None".to_string(),
-        };
         format!(
-            "RegExp {{ at: {name}::at, groups: {}, anchored: {}, global: {}, required: &{:?}, skip: {skip} }}",
+            "RegExp {{ at: {name}::at, groups: {}, anchored: {}, global: {}, required: &{:?}, search: {name}::search }}",
             self.groups, self.anchored, self.global, self.required
         )
+    }
+
+    /// Where a search tries next after a failed try at `i`: past the run
+    /// [`Tree::lead`] starts a match with, if any.
+    pub(super) fn next(&self, input: &str, i: usize) -> Option<usize> {
+        match self.lead() {
+            Some(node) => past_run(input, i, |c| node.single(c) == Some(true)),
+            None => next_char(input, i),
+        }
+    }
+
+    /// The character the pattern is, when it is one (not anchored, and
+    /// without groups): its search is for the first character it is
+    /// ([`super::search_char`]).
+    fn one_char(&self) -> Option<&'static Node> {
+        let [[node]] = self.alt.0 else { return None };
+        (!self.anchored && self.groups == 0 && node.single(' ').is_some()).then_some(node)
     }
 
     /// The character a match may start with a run of, when a failed try

@@ -43,6 +43,16 @@ for line in TSV.read_text().splitlines():
     n = sum(1 for k in rows if k.split("#")[0] == site) + 1
     rows[f"{site}#{n}"] = (site, unescape(src), unescape(flags))
 
+
+def entry(*fields):
+    """A tuple of the list, laid out as rustfmt lays it out: on one line
+    if its fields fit in rustfmt's 60 columns for them, else one a line."""
+    one = ", ".join(fields)
+    if len(one) <= 60:
+        return f"    ({one}),"
+    return "    (\n" + "".join(f"        {f},\n" for f in fields) + "    ),"
+
+
 compiled, not_compiled = [], []
 for line in LIST.read_text().splitlines():
     if not line.strip() or line.startswith("//"):
@@ -52,10 +62,10 @@ for line in LIST.read_text().splitlines():
     key = site if "#" in site else site + "#1"
     s, src, flags = rows[key]
     if kind == "C":
-        compiled.append(f"    ({rust(s)}, {rust(src)}, {rust(flags)}),")
+        compiled.append(entry(rust(s), rust(src), rust(flags)))
     else:
         assert reason, line
-        not_compiled.append(f"    (\n        {rust(s)},\n        {rust(src)},\n        {rust(reason)},\n    ),")
+        not_compiled.append(entry(rust(s), rust(src), rust(reason)))
 
 text = SOURCES.read_text()
 text = re.sub(

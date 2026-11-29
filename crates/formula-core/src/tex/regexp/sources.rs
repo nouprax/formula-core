@@ -624,7 +624,10 @@ const MHCHEM: &[(&str, &str)] = &[
 mod data {
     // The helpers generated code may call.
     #[allow(unused_imports)]
-    use super::super::{RegExp, Span, St, is_dot, is_js_space, is_word};
+    use super::super::{
+        RegExp, Span, St, is_dot, is_js_space, is_word, next_char, past_run, search_char,
+        search_with,
+    };
 
     include!("data.rs");
 }
@@ -675,7 +678,7 @@ static MISSING: RegExp = RegExp {
     anchored: true,
     global: false,
     required: &[],
-    skip: None,
+    search: |_, _, _, _| None,
 };
 
 /// The pattern `source` (without flags), compiled: see [`compiled_with`].
@@ -833,31 +836,38 @@ mod tests {
         assert!(checked > 1_000_000, "{checked} matches");
     }
 
-    /// A compiled pattern, counting the tries of [`Search::at`].
-    struct Counted(&'static RegExp, std::cell::Cell<usize>);
+    /// A pattern (its tree, whose search the generated one is), counting
+    /// the tries of [`Search::at`].
+    struct Counted(Tree, std::cell::Cell<usize>);
 
     impl Search for Counted {
         fn groups(&self) -> usize {
-            self.0.groups
+            self.0.groups()
         }
         fn global(&self) -> bool {
-            self.0.global
+            self.0.global()
         }
         fn anchored(&self) -> bool {
-            self.0.anchored
+            self.0.anchored()
         }
         fn required(&self) -> &'static [&'static str] {
-            self.0.required
+            self.0.required()
         }
         fn at(&self, input: &str, i: usize, out: &mut [Span]) -> bool {
             self.1.set(self.1.get() + 1);
-            self.0.at(input, i, out)
+            Search::at(&self.0, input, i, out)
         }
-        fn skip(&self, c: char) -> bool {
-            Search::skip(self.0, c)
-        }
-        fn skips(&self) -> bool {
-            Search::skips(self.0)
+        fn start_from(
+            &self,
+            input: &str,
+            from: usize,
+            last: usize,
+            out: &mut [Span],
+        ) -> Option<usize> {
+            let at = |s: &str, i: usize, out: &mut [Span]| self.at(s, i, out);
+            super::super::search_with(input, from, last, out, self.anchored(), at, |s, i| {
+                self.0.next(s, i)
+            })
         }
     }
 
@@ -865,7 +875,7 @@ mod tests {
     fn a_search_tries_a_run_that_cannot_start_a_match_once() {
         // `\s+$` read from each of n spaces before an `x` reads to the
         // `x` each time: n tries would take time quadratic in n.
-        let re = Counted(compiled(r"\s+$"), std::cell::Cell::new(0));
+        let re = Counted(Tree::new(r"\s+$", ""), std::cell::Cell::new(0));
         let input = format!("a{}x{}", " ".repeat(10_000), " ".repeat(3));
         assert_eq!(
             Search::find(&re, &input).map(|s| s[0]),
@@ -873,7 +883,7 @@ mod tests {
         );
         // (A failed try at the run's last space is a failed try at `x`.)
         assert_eq!(re.1.get(), 3, "tries: a, the run, the last run");
-        let re = Counted(compiled(r"\s*,\s*"), std::cell::Cell::new(0));
+        let re = Counted(Tree::new(r"\s*,\s*", ""), std::cell::Cell::new(0));
         let input = format!("{}x,", " ".repeat(10_000));
         assert!(Search::test(&re, &input));
         assert_eq!(re.1.get(), 2, "tries: the run, the comma");

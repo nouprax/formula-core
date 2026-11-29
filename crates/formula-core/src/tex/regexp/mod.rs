@@ -52,9 +52,10 @@ pub(crate) struct RegExp {
     /// Text every match has, at or after its start: the runs of characters
     /// of a pattern of one alternative, outside its groups.
     pub(super) required: &'static [&'static str],
-    /// The characters a failed try at means a failed try after (see
-    /// `Tree::lead`): a search goes past a run of them at once.
-    pub(super) skip: Option<fn(char) -> bool>,
+    /// Where the first match from `from` to `last` starts, its spans then
+    /// in `out` (unless it is empty): the pattern's own search
+    /// ([`search_with`] with its `at`).
+    pub(super) search: fn(&str, usize, usize, &mut [Span]) -> Option<usize>,
 }
 
 /// A group's span, `None` where it took no part.
@@ -138,10 +139,9 @@ pub(super) trait Search {
     /// Whether the pattern matches `input` at `i`, the groups' spans then
     /// in `out` (unless it is empty).
     fn at(&self, input: &str, i: usize, out: &mut [Span]) -> bool;
-    /// Whether a failed try at `c` means a failed try after it.
-    fn skip(&self, c: char) -> bool;
-    /// Whether [`Search::skip`] holds for any character.
-    fn skips(&self) -> bool;
+    /// Where the first match starting from `from` to `last` starts, its
+    /// spans then in `out` (unless it is empty).
+    fn start_from(&self, input: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize>;
 
     /// The last position a match in `input` may start at, `None` if there
     /// is none: no later than the last of each text every match has. (A
@@ -163,57 +163,6 @@ pub(super) trait Search {
         let mut spans: Spans = [None; MAX_GROUPS];
         self.at(input, i, &mut spans[..=self.groups()])
             .then_some(spans)
-    }
-
-    /// Where the first match starting from `from` to `last` starts, its
-    /// spans then in `out` (unless it is empty).
-    fn start_from(&self, input: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
-        if self.anchored() {
-            return (from == 0 && self.at(input, 0, out)).then_some(0);
-        }
-        if self.skips() {
-            return self.start_skipping(input, from, last, out);
-        }
-        // A failed try leaves `out` as it was.
-        let bytes = input.as_bytes();
-        let mut i = from;
-        while i <= last {
-            if self.at(input, i, out) {
-                return Some(i);
-            }
-            // The next character's start (`i` is at one).
-            i += match *bytes.get(i)? {
-                b if b < 0x80 => 1,
-                b if b < 0xE0 => 2,
-                b if b < 0xF0 => 3,
-                _ => 4,
-            };
-        }
-        None
-    }
-
-    /// [`Search::start_from`] for a pattern a failed try of which at some
-    /// characters ([`Search::skip`]) means a failed try at the next: after
-    /// a failed try, it goes past the run of them there, and the character
-    /// that ends it. (Out of line, so that other searches stay small.)
-    #[inline(never)]
-    fn start_skipping(
-        &self,
-        input: &str,
-        from: usize,
-        last: usize,
-        out: &mut [Span],
-    ) -> Option<usize> {
-        let mut i = from;
-        while i <= last {
-            if self.at(input, i, out) {
-                return Some(i);
-            }
-            let rest = &input[i..];
-            let run = rest.find(|c| !self.skip(c)).unwrap_or(rest.len());
-            i += run + rest[run..].chars().next()?.len_utf8();
-        }
-        None
     }
 
     /// The spans of the first match starting from `from` to `last`.
@@ -385,6 +334,81 @@ pub(super) trait Search {
     }
 }
 
+/// Where the first match from `from` to `last` starts, its spans then in
+/// `out` (unless it is empty): the tries `at` each place from `from`, and
+/// after a failed one at `i`, at `next(input, i)` ([`next_char`], or
+/// [`past_run`] where the failed try means failed tries after it). Each
+/// pattern's search is this with its own `at` and `next` (generated
+/// code), so that they are called directly, and inlined.
+#[inline(always)]
+pub(super) fn search_with(
+    input: &str,
+    from: usize,
+    last: usize,
+    out: &mut [Span],
+    anchored: bool,
+    at: impl Fn(&str, usize, &mut [Span]) -> bool,
+    next: impl Fn(&str, usize) -> Option<usize>,
+) -> Option<usize> {
+    if anchored {
+        return (from == 0 && at(input, 0, out)).then_some(0);
+    }
+    // A failed try leaves `out` as it was.
+    let mut i = from;
+    while i <= last {
+        if at(input, i, out) {
+            return Some(i);
+        }
+        i = next(input, i)?;
+    }
+    None
+}
+
+/// [`search_with`] for a pattern that is one character, `test` (not
+/// anchored, and without groups): the first character from `from` to
+/// `last` it holds for.
+#[inline(always)]
+pub(super) fn search_char(
+    input: &str,
+    from: usize,
+    last: usize,
+    out: &mut [Span],
+    test: impl Fn(char) -> bool,
+) -> Option<usize> {
+    let (k, c) = input[from..].char_indices().find(|&(_, c)| test(c))?;
+    let i = from + k;
+    if i > last {
+        return None;
+    }
+    if let [span, ..] = out {
+        *span = Some((i, i + c.len_utf8()));
+    }
+    Some(i)
+}
+
+/// The start of the character after the one at `i`, `None` at the end.
+pub(super) fn next_char(input: &str, i: usize) -> Option<usize> {
+    Some(
+        i + match *input.as_bytes().get(i)? {
+            b if b < 0x80 => 1,
+            b if b < 0xE0 => 2,
+            b if b < 0xF0 => 3,
+            _ => 4,
+        },
+    )
+}
+
+/// The search's next try after a failed one at `i`, for a pattern a
+/// failed try of which at a character in `run` means a failed try at the
+/// next (`Tree::lead`): past the run of them at `i`, and the character
+/// that ends it.
+#[inline]
+pub(super) fn past_run(input: &str, i: usize, run: impl Fn(char) -> bool) -> Option<usize> {
+    let rest = &input[i..];
+    let end = i + rest.find(|c| !run(c)).unwrap_or(rest.len());
+    next_char(input, end)
+}
+
 impl Search for RegExp {
     fn groups(&self) -> usize {
         self.groups
@@ -406,12 +430,8 @@ impl Search for RegExp {
         (self.at)(input, i, out)
     }
 
-    fn skip(&self, c: char) -> bool {
-        self.skip.is_some_and(|skip| skip(c))
-    }
-
-    fn skips(&self) -> bool {
-        self.skip.is_some()
+    fn start_from(&self, input: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
+        (self.search)(input, from, last, out)
     }
 }
 
