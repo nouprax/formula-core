@@ -15,7 +15,9 @@ jobs:
     instructions:
         runs-on: ubuntu-latest
         env:
-            CARGO_TARGET_DIR: ${{ github.workspace }}/target
+            # The base builds in its own target directory: sharing one, cargo
+            # takes the base's benchmark binary (its files are newer) for the
+            # pull request's, and compares the base with itself.
             GUNGRAUN_HOME: ${{ github.workspace }}/target/gungraun
         steps:
             - uses: actions/checkout@v4
