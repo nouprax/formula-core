@@ -58,6 +58,30 @@ final class GeometryTests: XCTestCase {
         }
     }
 
+    // Where a line breaks at a \*, its × fits in the line.
+    func testDiscretionaryFits() throws {
+        let math = Renderer()
+        let latex = "(a + b)\\*(c + d)\\*(e + f)\\*(g + h)\\*(i + j)\\*(k + l)"
+        let pieces = try math.pieces(latex)
+        let text = NSMutableAttributedString(string: "A discretionary times shows at a break: ")
+        text.append(try math.inline(latex, font: face(size), color: .black))
+        var broke = 0
+        for width in stride(from: CGFloat(420), through: 120, by: -7) {
+            let boxes = Layout(text, width: width).boxes()
+            XCTAssertEqual(boxes.count, pieces.count)
+            for i in 0..<(boxes.count - 1) where boxes[i + 1].line != boxes[i].line {
+                guard let mark = pieces[i].discretionary else { continue }
+                broke += 1
+                XCTAssertLessThanOrEqual(boxes[i].frame.maxX + mark.width * size, width + 0.5, "× of piece \(i) at \(width)")
+            }
+            for i in 1..<boxes.count where boxes[i].line == boxes[i - 1].line {
+                let gap = boxes[i].frame.minX - boxes[i - 1].frame.maxX
+                XCTAssertEqual(gap, pieces[i - 1].glue * size, accuracy: 0.05, "gap after piece \(i - 1) at \(width)")
+            }
+        }
+        XCTAssertGreaterThan(broke, 0)
+    }
+
     // In right-to-left text a formula still reads left to right.
     func testRightToLeft() throws {
         let math = Renderer()

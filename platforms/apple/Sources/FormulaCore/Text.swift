@@ -87,9 +87,15 @@ extension Renderer {
             let last = i == pieces.count - 1
             let box = Box(p.formula, size: size, color: color, mark: p.discretionary, label: i == 0 ? p.formula.alt : nil)
             var a = attributes
+            // A `\*`'s `×` takes its width at the end of the piece, so that
+            // the line it ends at a break has room for it; on one line, the
+            // space after the piece gives that width back.
+            let mark = p.penalty < 10000 ? (p.discretionary?.width ?? 0) * size : 0
             if p.penalty >= 10000, !last, p.glue != 0 {
                 // No break here: the space is the attachment's own kern.
                 a[.kern] = p.glue * size
+            } else if mark != 0 {
+                a[.kern] = mark
             }
             out.append(box.string(a))
             if p.penalty <= -10000 {
@@ -99,7 +105,7 @@ extension Renderer {
                 // A breakable space, `glue` em wide: the kern makes up the
                 // difference to the text font's own space.
                 var s = attributes
-                s[.kern] = p.glue * size - space
+                s[.kern] = p.glue * size - space - mark
                 out.append(NSAttributedString(string: " ", attributes: s))
             } else {
                 out.append(NSAttributedString(string: joiner, attributes: attributes))
