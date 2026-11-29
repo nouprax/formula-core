@@ -1,0 +1,72 @@
+import CoreGraphics
+import FormulaCore
+import Host
+import XCTest
+
+#if canImport(UIKit)
+    import UIKit
+#elseif canImport(AppKit)
+    import AppKit
+#endif
+
+// Geometry, exact: every formula sits on its line's baseline, its box is
+// the core's metrics times the font size, and lines wrap only between
+// pieces.
+final class GeometryTests: XCTestCase {
+    let size: CGFloat = 18
+
+    func testBoxesSitOnTheBaseline() {
+        for width: CGFloat in [600, 430, 310] {
+            let text = render(markdown, style: Style(font: face(size), color: .black), width: width)
+            let boxes = Layout(text, width: width).boxes()
+            XCTAssertGreaterThan(boxes.count, 40, "at \(width)")
+            var wrapped = false
+            for (i, b) in boxes.enumerated() {
+                let f = b.formula
+                let what = "\(f.alt) at \(width)"
+                XCTAssertEqual(b.frame.width, f.width * size, accuracy: 0.01, what)
+                XCTAssertEqual(b.frame.height, (f.ascent + f.descent) * size, accuracy: 0.01, what)
+                XCTAssertEqual(b.frame.maxY - f.descent * size, b.baseline, accuracy: 0.5, what)
+                if i > 0, boxes[i - 1].formula.alt == f.alt, boxes[i - 1].line != b.line { wrapped = true }
+            }
+            if width < 400 { XCTAssertTrue(wrapped, "a long formula wraps at \(width)") }
+        }
+    }
+
+    // Pieces joined without a break (penalty 10000) stay on one line, and
+    // on one line the gap between pieces is their glue.
+    func testPiecesWrapOnlyAtBreaks() throws {
+        let math = Renderer()
+        let latex = "f(x) = a_0 + a_1 x + a_2 x^2 + a_3 x^3 + a_4 x^4 + a_5 x^5"
+        let pieces = try math.pieces(latex)
+        let text = NSMutableAttributedString(string: "Text before ")
+        text.append(try math.inline(latex, font: face(size), color: .black))
+        text.append(NSAttributedString(string: ", and text after."))
+        for width: CGFloat in [500, 300, 200, 120] {
+            let boxes = Layout(text, width: width).boxes()
+            XCTAssertEqual(boxes.count, pieces.count)
+            for i in 1..<boxes.count where boxes[i].line == boxes[i - 1].line {
+                let gap = boxes[i].frame.minX - boxes[i - 1].frame.maxX
+                XCTAssertEqual(gap, pieces[i - 1].glue * size, accuracy: 0.05, "gap after piece \(i - 1) at \(width)")
+            }
+            for i in 1..<boxes.count where pieces[i - 1].penalty >= 10000 {
+                XCTAssertEqual(boxes[i].line, boxes[i - 1].line, "piece \(i) wrapped at \(width)")
+            }
+        }
+    }
+
+    // A final \\ breaks the text after the formula.
+    func testFinalBreak() throws {
+        let math = Renderer()
+        let text = NSMutableAttributedString(string: "one ")
+        text.append(try math.inline("z = 3 \\\\", font: face(size), color: .black))
+        text.append(NSAttributedString(string: "two"))
+        let layout = Layout(text, width: 500)
+        var lines = 0
+        layout.manager.enumerateTextLayoutFragments(from: layout.manager.documentRange.location, options: [.ensuresLayout]) {
+            lines += $0.textLineFragments.count
+            return true
+        }
+        XCTAssertEqual(lines, 2)
+    }
+}

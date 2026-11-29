@@ -6,6 +6,7 @@
 #          ├─ bindings ┤
 #          ├─ web ─────┼─ CI passed
 #          └─ perf ────┤  (pull requests only)
+#   apple ─────────────┤  (macOS: builds its own libraries)
 #   fuzz ──────────────┘
 #
 # Branch protection needs only `CI passed`: it fails when any job above
@@ -48,6 +49,10 @@ jobs:
         needs: build
         uses: ./.github/workflows/web.yml
 
+    apple:
+        name: Apple
+        uses: ./.github/workflows/apple.yml
+
     fuzz:
         name: Fuzz
         uses: ./.github/workflows/fuzz.yml
@@ -61,7 +66,7 @@ jobs:
     passed:
         name: CI passed
         if: always()
-        needs: [lint, build, test, bindings, web, fuzz, perf]
+        needs: [lint, build, test, bindings, web, apple, fuzz, perf]
         runs-on: ubuntu-latest
         steps:
             - name: Fail if a job failed or was cancelled
