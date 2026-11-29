@@ -27,6 +27,9 @@ node "$here/run.mjs" "$work/MathJax-src/testsuite/tests/input/tex" "$work/record
 # 2. Those whose packages formula-core has (the packages it registers).
 packages=$(grep -ho 'name: "[a-z0-9]*",' "$root"/crates/formula-core/src/tex/*/configuration.rs \
     | sed 's/name: "\(.*\)",/\1/' | sort -u | paste -sd, -)
+# And the testsuite's own `retry` package (Begingroup.test.ts), which
+# formula-core's tests define as the testsuite does (see truth.mjs).
+packages="$packages,retry"
 python3 "$here/select.py" "$work/records.jsonl" "$packages" "$work/selected.tsv"
 
 # 3. MathJax's result for each.

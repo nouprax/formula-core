@@ -276,16 +276,10 @@ the source that decides it.
 | `\Axiom$\Gamma\fCenter\Delta$` and the `Inf` forms with `\fCenter` | A three-column table: the parts `.5ex` from the middle column (`\fCenter`, parsed apart), the centers of a chain of unary inferences' sequents aligned | bussproofs.sty's: `\hbox{$\mathord{\Gamma}\fCenter\mathord{\relax}$}` then `\hbox{$\Delta$}`, the formula's center where the first box ends, so every inference aligns it (a unary one with its premise's center, the others centered on their premises) | bussproofs.sty 1.1: `\Axiom`, `\buildConclusion`; its `\fCenter` is `\relax`, as MathJax's. |
 | `\doubleLine`, `\dottedLine`, `\alwaysDoubleLine`, `\alwaysDottedLine` (with bussproofs) | Error: "Undefined control sequence" | bussproofs.sty's: two lines `\raise2pt` apart; dots `\hbox to4pt{\hss.\hss}` (`\xleaders`). In the map `Bussproofs-bussproofs` of the package's own | bussproofs.sty 1.1 (`\buildDoubleScore`, `\dottedScoreFiller`). |
 
-## Not translated yet
-
-Every package of MathJax 4.1.3's TeX input is translated. The 35
-testsuite inputs that use the testsuite's own `retry` package (the
-begingroup tests, checked here in Node by hand) are not checked yet.
-
 ## Checking it
 
 `crates/formula-core/testdata/mathjax-suite/suite.tsv` holds the
-testsuite's inputs whose packages formula-core has (2875 of 2949), each
+testsuite's inputs whose packages formula-core has (2910 of 2949), each
 with MathJax 4.1.3's own result: `scripts/mathjax-suite/update.sh` runs
 the testsuite's tests in Node to record their inputs, then runs each
 input in MathJax with its packages and options (the tests check some
@@ -294,12 +288,19 @@ measures its trees, with MathJax's SVG output jax). Inputs whose
 options are functions are left out, except tagformat's: `select.py`
 writes each of its tests' functions by hand as the templates
 formula-core takes (`n => 'A' + n` is `number: "A{n}"`), and `truth.mjs`
-turns them back into functions for MathJax. The test
+turns them back into functions for MathJax. The begingroup tests' own
+`formatError`, which throws the error as the recording does anyway, is
+left out, and their `retry` package (`\retry` asks for a retry the first
+time, as `\require` would, and does nothing on the retry) is defined in
+`truth.mjs` as the tests define it, each input converted with
+`mathjax.handleRetriesFor`, and in formula-core's tests (`tex::retry`) as
+a `\retry` that does nothing, since formula-core never retries: those
+records check that formula-core gives what MathJax gives once it has
+retried. The test
 `tex::tests::mathjax_testsuite_differs_only_where_recorded` parses every
 record and requires the records where formula-core differs to be exactly
 those of `differences.tsv` next to it (47): each is a departure above
-or a feature not translated yet (`OPTIONS:` where formula-core refuses the
-record's options). `tex::span_checks::testsuite_nodes_have_spans`
+(`OPTIONS:` where formula-core refuses the record's options). `tex::span_checks::testsuite_nodes_have_spans`
 checks every node's span on the same records.
 
 mhchem's translation of mhchemParser is checked against mhchemParser

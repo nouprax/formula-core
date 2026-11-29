@@ -6,8 +6,7 @@
 //
 // As in run.mjs, every package MathJax has counts as loaded, so \require
 // and autoload work at once; an extension MathJax does not have fails to
-// load, as the testsuite expects. Where MathJax would still wait for its
-// loader, the record keeps the result the test recorded.
+// load, as the testsuite expects.
 import {mathjax} from '@mathjax/src/mjs/mathjax.js';
 import {TeX} from '@mathjax/src/mjs/input/tex.js';
 import {SVG} from '@mathjax/src/mjs/output/svg.js';
@@ -16,6 +15,8 @@ import {RegisterHTMLHandler} from '@mathjax/src/mjs/handlers/html.js';
 import {SerializedMmlVisitor} from '@mathjax/src/mjs/core/MmlTree/SerializedMmlVisitor.js';
 import {STATE} from '@mathjax/src/mjs/core/MathItem.js';
 import {Package} from '@mathjax/src/mjs/components/package.js';
+import {Configuration} from '@mathjax/src/mjs/input/tex/Configuration.js';
+import {CommandMap} from '@mathjax/src/mjs/input/tex/TokenMap.js';
 import fs from 'fs';
 import path from 'path';
 import {fileURLToPath} from 'url';
@@ -38,6 +39,20 @@ const known = new Set(
 for (const name of known) Package.packages.set(name, loaded);
 const get = Package.packages.get.bind(Package.packages);
 Package.packages.get = (name) => get(name) ?? (name.startsWith('[tex]/') ? failed : undefined);
+
+// The testsuite's own `retry` package (Begingroup.test.ts): `\retry`
+// asks for a retry, as `\require` would, the first time, and does nothing
+// on the retry. Every input is converted with `mathjax.handleRetriesFor`,
+// as those tests do: again after each retry, until it needs none.
+new CommandMap('retry', {
+  retry(parser) {
+    if (!parser.options.retry) {
+      parser.options.retry = true;
+      mathjax.retryAfter(Promise.resolve());
+    }
+  },
+});
+Configuration.create('retry', {handler: {macro: ['retry']}});
 
 RegisterHTMLHandler(liteAdaptor());
 const visitor = new SerializedMmlVisitor();
@@ -81,15 +96,14 @@ for (const line of lines) {
     const InputJax = new TeX({packages, ...options});
     // bussproofs measures its trees with the output jax.
     const doc = mathjax.document('', packages.includes('bussproofs') ? {InputJax, OutputJax: new SVG()} : {InputJax});
-    const mml = visitor.visitTree(doc.convert(unescape(f[2]), {display: f[1] === '1', end: STATE.CONVERT}));
+    const convert = () => doc.convert(unescape(f[2]), {display: f[1] === '1', end: STATE.CONVERT});
+    const mml = visitor.visitTree(await mathjax.handleRetriesFor(convert));
     const m = mml.match(/data-mjx-error="([^"]*)"/);
     result = m ? 'ERR:' + entities(m[1]) : 'OK';
   } catch (e) {
     result = 'ERR:' + (e.message ?? String(e));
   }
-  // An autoload that still waits for MathJax's loader (textmacros's, in
-  // text): the result the test itself got, with its own set-up.
-  if (!result.includes('MathJax retry')) f[3] = escape(result);
+  f[3] = escape(result);
   out.push(f.join('\t'));
 }
 fs.writeFileSync(output, out.join('\n') + '\n');

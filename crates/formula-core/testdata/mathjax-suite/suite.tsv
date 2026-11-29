@@ -1117,6 +1117,41 @@ base,bbox	1	\\bbox[yellow,green]{a}	ERR:Background specified twice in \\bbox	Bbo
 base,bbox	1	\\bbox[5px,6px]{a}	ERR:Padding specified twice in \\bbox	Bbox.test.ts > Bbox > Bbox-Padding-Error	{}
 base,bbox	1	\\bbox[border:2px solid red,border:2px solid green]{a}	ERR:Style specified twice in \\bbox	Bbox.test.ts > Bbox > Bbox-Frame-Error	{}
 base,bbox	1	\\bbox[22-11=color]{a}	ERR:"22-11=color" doesn't look like a color, a padding dimension, or a style	Bbox.test.ts > Bbox > Bbox-General-Error	{}
+base,begingroup,newcommand,retry	1	\\def\\x{A} \\x \\begingroup \\def\\x{B} \\x \\endgroup \\x	OK	Begingroup.test.ts > Begingroup > Begingroup Def Single	{}
+base,begingroup,newcommand,retry	1	\\def\\x{A} \\x \\begingroup \\def\\x{B} \\x \\begingroup \\def\\x{C} \\x \\endgroup \\x \\endgroup \\x	OK	Begingroup.test.ts > Begingroup > Begingroup Def Nested	{}
+base,begingroup,newcommand,retry	1	\\def\\x{A} \\x \\begingroup \\let\\x=B \\x \\endgroup \\x	OK	Begingroup.test.ts > Begingroup > Begingroup Let Single	{}
+base,begingroup,newcommand,retry	1	\\def\\x{A} \\x \\begingroup \\let\\x=B \\x \\begingroup \\let\\x=C \\x \\endgroup \\x \\endgroup \\x	OK	Begingroup.test.ts > Begingroup > Begingroup Let Nested	{}
+base,begingroup,newcommand,retry	1	\\newenvironment{test}{[}{]}\\begin{test}X\\end{test}\\begingroup\\newenvironment{test}{(}{)}\\begin{test}X\\end{test}\\endgroup\\begin{test}X\\end{test}	OK	Begingroup.test.ts > Begingroup > Begingroup Env Single	{}
+base,begingroup,newcommand,retry	1	\\let\\x=\\| \\left\\x A\\right\\x \\begingroup \\let\\x=| \\left\\x B \\right\\x \\endgroup \\left\\x C \\right\\x	OK	Begingroup.test.ts > Begingroup > Begingroup Delimiter Single	{}
+base,begingroup,newcommand,retry	1	\\let\\x=\\| \\left\\x A\\right\\x \\begingroup \\let\\x=| \\left\\x B \\right\\x \\begingroup \\let\\x=( \\left\\x C \\right\\x \\endgroup \\left\\x D \\right\\x \\endgroup \\left\\x E \\right\\x	OK	Begingroup.test.ts > Begingroup > Begingroup Delimiter Nested	{}
+base,begingroup,newcommand,retry	1	\\def\\x{A} \\x \\begingroup \\def\\x{B} \\x \\global\\def\\x{C} \\x \\endgroup \\x	OK	Begingroup.test.ts > Begingroup > Begingroup Global	{}
+base,begingroup,newcommand,retry	1	\\def\\x{A} \\x \\begingroup \\def\\x{B} \\x \\begingroup \\gdef\\x{C} \\x \\endgroup \\x \\endgroup \\x	OK	Begingroup.test.ts > Begingroup > Begingroup Global Nested	{}
+base,begingroup,newcommand,retry	1	\\def\\x{A} \\x \\begingroup \\let\\x=B \\x \\global\\let\\x=C \\x \\endgroup \\x	OK	Begingroup.test.ts > Begingroup > Begingroup Global Let	{}
+base,begingroup,newcommand,retry	1	\\def\\x{A} \\begingroup \\def\\x{B}	OK	Begingroup.test.ts > Begingroup > Begingroup Persists	{}
+base,begingroup,newcommand,retry	1	\\x \\endgroup \\x	ERR:Undefined control sequence \\x	Begingroup.test.ts > Begingroup > Begingroup Persists	{}
+base,begingroup,newcommand,retry	1	\\def\\x{A} \\begingroup \\def\\x{B} \\begingroupReset \\x	OK	Begingroup.test.ts > Begingroup > Begingroup Reset	{}
+base,begingroup,newcommand,retry	1	\\endgroup	ERR:Missing \\begingroup or extra \\endgroup	Begingroup.test.ts > Begingroup > Begingroup End without Begin	{}
+base,begingroup,newcommand,retry	1	\\begingroup \\endgroup \\endgroup	ERR:Missing \\begingroup or extra \\endgroup	Begingroup.test.ts > Begingroup > Begingroup End without Begin 2	{}
+base,begingroup,newcommand,retry	1	\\global\\sqrt{x}	ERR:Invalid use of \\global	Begingroup.test.ts > Begingroup > Begingroup global misplaced	{}
+base,begingroup,newcommand,retry	1	\\global x	ERR:Invalid use of \\global	Begingroup.test.ts > Begingroup > Begingroup global misplaced	{}
+base,begingroup,newcommand,retry	1	\\begingroup \\begingroupReset \\endgroup	ERR:Missing \\begingroup or extra \\endgroup	Begingroup.test.ts > Begingroup > Begingroup reset	{}
+base,begingroup,newcommand,retry	1	\\def\\x{A} \\begingroup \\def\\x{B} \\begingroupReset \\x	OK	Begingroup.test.ts > Begingroup > Begingroup reset 2	{}
+base,begingroup,newcommand,retry	1	\\def\\x{A} \\begingroup \\let\\x=\\undefined \\x \\endgroup	ERR:Undefined control sequence \\x	Begingroup.test.ts > Begingroup > Begingroup let undefined	{}
+base,begingroup,newcommand,retry	1	\\def\\x{A} \\begingroup \\let\\x=\\undefined \\endgroup \\x	OK	Begingroup.test.ts > Begingroup > Begingroup let undefined 2	{}
+base,begingroup,newcommand,retry	1	\\def\\x{A} \\x \\begingroup \\let\\x=\\| \\x \\begingroup \\gdef\\x{C} \\x \\endgroup \\x \\endgroup \\x	OK	Begingroup.test.ts > Begingroup > Begingroup global def undefines local delimiter	{}
+base,begingroup,newcommand,retry	1	\\let\\x=| \\x \\begingroup \\def\\x{A} \\x \\begingroup \\global\\let\\x=\\| \\x \\endgroup \\x \\endgroup \\x	OK	Begingroup.test.ts > Begingroup > Begingroup global let delimiter undefines local def	{}
+base,begingroup,newcommand,retry	1	\\def\\x{A} \\begingroupSandbox \\def\\x{B} \\begingroupReset \\x	OK	Begingroup.test.ts > Begingroup > Begingroup sandbox	{}
+base,begingroup,newcommand,retry	1	\\def\\x{A} \\begingroupSandbox \\def\\x{B} \\begingroupSandbox \\x	OK	Begingroup.test.ts > Begingroup > Begingroup double sandbox	{}
+base,begingroup,newcommand,retry	1	\\begingroupSandbox \\endgroup	ERR:Missing \\begingroup or extra \\endgroup	Begingroup.test.ts > Begingroup > Begingroup sandbox not ended	{}
+base,begingroup,newcommand,retry	1	\\let\\begingroupSandbox=\\undefined	ERR:The control sequence \\begingroupSandbox can't be redefined	Begingroup.test.ts > Begingroup > Begingroup sandbox redefine	{}
+base,begingroup,newcommand,retry	1	\\def\\begingroupSandbox{x}	ERR:The control sequence \\begingroupSandbox can't be redefined	Begingroup.test.ts > Begingroup > Begingroup sandbox redefine	{}
+base,begingroup,newcommand,retry	1	\\newcommand{\\begingroupSandbox}{x}	ERR:The control sequence \\begingroupSandbox can't be redefined	Begingroup.test.ts > Begingroup > Begingroup sandbox redefine	{}
+base,begingroup,newcommand,retry	1	\\sin \\begingroup\\def\\sin{SIN}\\retry\\endgroup	OK	Begingroup.test.ts > Begingroup > Begingroup with retry	{}
+base,begingroup,newcommand,retry	1	\\def\\x{A}\\begingroupSandbox	OK	Begingroup.test.ts > Begingroup > Begingroup sandbox with retry	{}
+base,begingroup,newcommand,retry	1	\\x \\begingroup\\def\\x{B}\\retry\\endgroup	ERR:Undefined control sequence \\x	Begingroup.test.ts > Begingroup > Begingroup sandbox with retry	{}
+base,begingroup,newcommand,retry	1	\\begingroup\\retry\\endgroup\\endgroup	ERR:Missing \\begingroup or extra \\endgroup	Begingroup.test.ts > Begingroup > Begingroup retry error	{}
+base,begingroup,newcommand,retry	1	\\begingroupSandbox	OK	Begingroup.test.ts > Begingroup > Begingroup sandbox retry error	{}
+base,begingroup,newcommand,retry	1	\\begingroup\\retry\\endgroup\\endgroup	ERR:Missing \\begingroup or extra \\endgroup	Begingroup.test.ts > Begingroup > Begingroup sandbox retry error	{}
 base,boldsymbol	1	\\boldsymbol{a}	OK	Boldsymbol.test.ts > Boldsymbol > Boldsymbol Single	{}
 base,boldsymbol	1	b\\boldsymbol{a}c	OK	Boldsymbol.test.ts > Boldsymbol > Boldsymbol Context	{}
 base,boldsymbol	1	\\boldsymbol{a+b}	OK	Boldsymbol.test.ts > Boldsymbol > Boldsymbol Operator	{}

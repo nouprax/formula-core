@@ -58,6 +58,8 @@ pub(crate) mod noerrors;
 pub(crate) mod noundefined;
 pub(crate) mod physics;
 pub(crate) mod require;
+#[cfg(test)]
+pub(crate) mod retry;
 pub(crate) mod setoptions;
 pub(crate) mod tagformat;
 pub(crate) mod texhtml;
@@ -390,7 +392,7 @@ mod tests {
     /// Where formula-core's result differs from MathJax's on the
     /// testsuite's records: exactly the records listed in
     /// `testdata/mathjax-suite/differences.tsv` (each a departure recorded in
-    /// `docs/mathjax-architecture.md`, or a feature not translated yet).
+    /// `docs/mathjax-architecture.md`).
     /// `FORMULA_CORE_UPDATE_SUITE=1` writes the list anew.
     #[test]
     fn mathjax_testsuite_differs_only_where_recorded() {

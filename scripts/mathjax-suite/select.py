@@ -32,12 +32,21 @@ TAGFORMAT = {
 }
 
 
+# Begingroup.test.ts gives the input jax `formatError: (jax, err) => {
+# throw err; }`, which is how the recording set-up (helpers.mjs) already
+# reports every test's errors and which only decides how an error is
+# reported, not which: the option is left out.
+THROWS_ERRORS = {"Begingroup.test.ts"}
+
+
 def templates(r):
     """The record's options, tagformat's functions as templates."""
     options = r.get("options") or {}
     if r["file"] == "TagFormat.test.ts" and "tagformat" in options:
         name = r["test"].removeprefix("Tagformat > ")
         options = {**options, "tagformat": TAGFORMAT[name]}
+    if r["file"] in THROWS_ERRORS:
+        options = {k: v for k, v in options.items() if k != "formatError"}
     return options
 
 
