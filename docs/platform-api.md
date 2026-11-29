@@ -188,10 +188,14 @@ let path: CGPath = formula.path(fontSize: 17)
 ```
 
 - Attachments are an `NSTextAttachment` subclass whose `bounds` is
-  `(inkLeft, -descent, inkRight - inkLeft, ascent + descent) × size` (y
-  up), so TextKit puts it on the baseline and reserves its height;
+  `(0, -descent, width, ascent + descent) × size` (y up): the layout
+  advance is the formula's `width`, never the ink width, so italic
+  overhang adds no space after it or between segments, and TextKit puts
+  it on the baseline and reserves its height. The ink overhang
+  (`inkLeft`, `inkRight - width`) is drawn outside those bounds, unclipped;
   drawing is vector (`draw(in:)` / an attachment view provider), not a
-  bitmap. Core Text hosts get a `CTRunDelegate` with the same metrics.
+  bitmap. Core Text hosts get a `CTRunDelegate` whose width is `width`
+  and whose ascent and descent are the formula's.
 - In-line math becomes one attachment per segment, joined by a space
   whose `.kern` makes it `glueAfter` em: TextKit keeps it within a line
   and drops it at a line end, as TeX discards glue.
