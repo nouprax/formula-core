@@ -94,12 +94,15 @@ extension Renderer {
             out.append(box.string(a))
             // A `\*`'s `×` takes its width at the end of the piece, as an
             // empty attachment, so that the line it ends at a break has room
-            // for it (TextKit drops a line's last kern); on one line, the
-            // space after the piece gives that width back.
+            // for it. The attachment's own kern gives the width back on one
+            // line; TextKit drops a line's last kern, so a break keeps it.
+            // (The space after it cannot: a glyph's advance stays >= 0.)
             let mark = p.penalty < 10000 ? (p.discretionary?.width ?? 0) * size : 0
             if mark != 0 {
+                var r = attributes
+                r[.kern] = -mark
                 out.append(NSAttributedString(string: joiner, attributes: attributes))
-                out.append(Room(width: mark).string(attributes))
+                out.append(Room(width: mark).string(r))
             }
             if p.penalty <= -10000 {
                 // U+2028 LINE SEPARATOR: a forced break within the paragraph.
@@ -108,7 +111,7 @@ extension Renderer {
                 // A breakable space, `glue` em wide: the kern makes up the
                 // difference to the text font's own space.
                 var s = attributes
-                s[.kern] = p.glue * size - space - mark
+                s[.kern] = p.glue * size - space
                 out.append(NSAttributedString(string: " ", attributes: s))
             } else {
                 out.append(NSAttributedString(string: joiner, attributes: attributes))
