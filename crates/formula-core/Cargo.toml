@@ -20,5 +20,14 @@ ttf-parser = { version = "0.25.1", default-features = false, features = ["std", 
 # every target, wasm32 included, through psm).
 stacker = "0.1.25"
 
+[dev-dependencies]
+# 0.18: 0.19 and later need a newer Rust than the workspace's rust-version.
+# The benchmarks need gungraun-runner of the same version, and Valgrind.
+gungraun = "=0.18.2"
+
+[[bench]]
+name = "render"
+harness = false
+
 [lints]
 workspace = true

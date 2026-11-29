@@ -4,10 +4,11 @@
 #   lint ──────────────┐
 #   build ─┬─ test ────┤
 #          └─ bindings ┼─ CI passed
-#   fuzz ──────────────┘
+#   fuzz ──────────────┤
+#   perf ──────────────┘  (pull requests only)
 #
 # Branch protection needs only `CI passed`: it fails when any job above
-# failed or was cancelled.
+# failed or was cancelled (a skipped one, as perf on a push, passes).
 name: CI
 
 on:
@@ -45,10 +46,15 @@ jobs:
         name: Fuzz
         uses: ./.github/workflows/fuzz.yml
 
+    perf:
+        name: Perf
+        if: github.event_name == 'pull_request'
+        uses: ./.github/workflows/perf.yml
+
     passed:
         name: CI passed
         if: always()
-        needs: [lint, build, test, bindings, fuzz]
+        needs: [lint, build, test, bindings, fuzz, perf]
         runs-on: ubuntu-latest
         steps:
             - name: Fail if a job failed or was cancelled
