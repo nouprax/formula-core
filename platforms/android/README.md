@@ -13,6 +13,13 @@ rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-and
 cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o android/src/main/jniLibs build -p formula-core-uniffi --release
 ```
 
+`MathRenderer(options)` holds the options; its `formula`,
+`formulaRecover`, `segments` and `document` return `Formula` objects
+whose `packed()` is the packed form of
+[docs/ir.md](../../docs/ir.md#packed-form) (glyph runs ready for
+`Canvas.drawGlyphs`) as one `ByteArray`, and `glyphOutlines()` the
+outlines for API levels before 31, with `metrics()` and `altText()`.
+
 Renderer plan:
 
 * Load the bundled font (`bundledFontData()`) with `Font.Builder` /

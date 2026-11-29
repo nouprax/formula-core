@@ -90,6 +90,66 @@ The WASM build returns the IR as JSON via `renderJson`:
 }
 ```
 
+## Packed form
+
+The same list in the shapes platforms draw with
+(`crates/formula-core/src/packed.rs`). It is derived from the items and
+adds nothing to them, so it is not a new IR.
+
+- **Glyph runs.** Consecutive glyphs with the same font, scale and color
+  form a run: an array of glyph ids and one of baseline origins (x, y
+  pairs), as `CTFontDrawGlyphs`, `DWRITE_GLYPH_RUN` and
+  `Canvas.drawGlyphs` take them. A rule or path between glyphs ends the
+  run, so painting order is kept: `ops` lists, in order, `0` (the next
+  run), `1` (the next rule) or `2` (the next path).
+- **Rules** are `x, y, width, height` quadruples; **paths** are verbs
+  (`0` move, `1` line, `2` quad, `3` cubic, `4` close, the values of the C
+  ABI's `FcPathVerb`) with their points in one coordinate array, and
+  per-path start offsets into both.
+- **Colors** are indices: `0` is the host's text color, `n` the n-th
+  entry of `palette`.
+- **Glyph outlines** (`GlyphOutlines`) are the outlines of the distinct
+  glyphs of a list, sorted by glyph id, as paths in em, y down, from the
+  glyph's baseline origin, for renderers that cannot draw a glyph by id
+  (the web, Android before API 31): scale one by its run's scale and
+  move it to each position.
+
+The bindings give the packed form without per-item calls:
+
+| Binding | Runs, rules, paths | Glyph outlines | Alt text |
+|---|---|---|---|
+| C | `fc_display_list_ops`, `fc_display_list_run` / `_rule` / `_fill` (pointers into the list) | `fc_glyph_outlines` | `fc_display_list_alt_text` |
+| Swift / Kotlin | `MathRenderer` → `Formula.packed()` | `Formula.glyphOutlines()` | `Formula.altText()` |
+| WASM | `Renderer` → `Formula.packed()` (`Uint8Array`) | `Formula.glyphOutlines()` | `Formula.altText` |
+
+`packed()` and `glyphOutlines()` are one little-endian buffer each, so a
+binding copies once:
+
+| Offset | Content |
+|---|---|
+| 0 | magic `u32`: `FCPL` (packed list) or `FCGO` (glyph outlines), as bytes |
+| 4 | `IR_VERSION` (`u32`) |
+| 8 | packed list only: `width`, `ascent`, `descent`, `ink_left`, `ink_right` (`f32`) |
+| then | arrays, each a `u32` count and its elements, zero-padded to a multiple of 4 bytes |
+
+The arrays of a packed list, in order: `ops` (`u8`), `palette` (`u32`,
+`0xRRGGBBAA`), `run_start` (`u32`, run i is glyphs `run_start[i]` to
+`run_start[i + 1]`), `run_font` (`u16`), `run_scale` (`f32`),
+`run_color` (`u32`), `glyph_ids` (`u16`), `codepoints` (`u32`),
+`glyph_positions` (`f32`, x, y per glyph), `rules` (`f32`, four per rule),
+`rule_color` (`u32`), `path_verb_start` (`u32`), `path_coord_start`
+(`u32`), `path_verbs` (`u8`), `path_coords` (`f32`), `path_color`
+(`u32`). Glyph outlines: `ids` (`u16`), then the four path arrays. Every
+array starts 4-byte aligned, so it can be viewed in place
+(`Float32Array`, `ByteBuffer.asFloatBuffer()`).
+
+`MathRenderer` / `Renderer` hold only the options they were made with;
+each call renders on its own (`formula`, `formulaRecover`, `segments`,
+`document`), as the functions above do. The alt text is the formula's
+source with white space collapsed (a segment carries the whole
+formula's); `bundled_font_metrics` gives the font's ascender, descender,
+line gap, x-height, cap height and axis height in em.
+
 ## Line breaking
 
 Line breaking follows The TeXbook; the feature set follows MathJax 4.

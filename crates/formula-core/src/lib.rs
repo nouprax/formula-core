@@ -25,6 +25,7 @@ pub mod font;
 pub mod layout;
 pub mod linebreak;
 pub mod opentype;
+pub mod packed;
 mod paragraph;
 mod parse;
 mod render;
@@ -53,7 +54,8 @@ pub use font::{
 pub use linebreak::{Overflow, Segment};
 #[cfg(feature = "bundled-font")]
 pub use opentype::{BUNDLED_FONT_DATA, bundled_font};
-pub use opentype::{FontError, OpenTypeMathFont};
+pub use opentype::{FontError, FontMetrics, OpenTypeMathFont};
+pub use packed::{GlyphOutlines, PackedList, Paths, alt_text};
 #[cfg(test)]
 pub(crate) use parse::parse_default as parse;
 pub use render::{

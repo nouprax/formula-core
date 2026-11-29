@@ -1,7 +1,7 @@
 //! How much work the public entry points do, counted in instructions by
 //! Callgrind (gungraun): common formulas, long ones (and how the count
-//! grows with the length), mhchem, a document, line breaking, segments
-//! and the debug SVG. An instruction count is the same from run to run,
+//! grows with the length), mhchem, a document, line breaking, segments,
+//! the debug SVG and the packed form bindings hand over. An instruction count is the same from run to run,
 //! unlike a time, so a small regression shows. CI counts them on a pull
 //! request and on its base and fails where one grew by more than 1%.
 //!
@@ -23,8 +23,9 @@
 
 use formula_core::svg::to_svg;
 use formula_core::{
-    BUNDLED_FONT_DATA, DisplayList, OpenTypeMathFont, Overflow, RenderOptions, Segment, Style,
-    bundled_font, render_document, render_latex, render_latex_segments,
+    BUNDLED_FONT_DATA, DisplayList, GlyphOutlines, OpenTypeMathFont, Overflow, PackedList,
+    RenderOptions, Segment, Style, bundled_font, render_document, render_latex,
+    render_latex_segments,
 };
 use gungraun::{library_benchmark, library_benchmark_group, main};
 use std::hint::black_box;
@@ -339,6 +340,27 @@ fn svg(list: DisplayList) -> String {
     black_box(to_svg(black_box(&list), &bundled_font(), 16.0))
 }
 
+// The packed form a binding hands over: the list as runs and arrays,
+// then as one buffer.
+#[library_benchmark]
+#[bench::sum(setup = svg_input)]
+fn packed(list: DisplayList) -> Vec<u8> {
+    black_box(PackedList::new(black_box(&list)).to_bytes())
+}
+
+fn outlines_input() -> PackedList {
+    let packed = PackedList::new(&svg_input());
+    GlyphOutlines::new(&packed, &bundled_font());
+    packed
+}
+
+// The outlines of a list's distinct glyphs, packed.
+#[library_benchmark]
+#[bench::sum(setup = outlines_input)]
+fn outlines(packed: PackedList) -> Vec<u8> {
+    black_box(GlyphOutlines::new(black_box(&packed), &bundled_font()).to_bytes())
+}
+
 library_benchmark_group!(
     name = benches,
     benchmarks = [
@@ -351,7 +373,9 @@ library_benchmark_group!(
         document,
         output,
         segments,
-        svg
+        svg,
+        packed,
+        outlines
     ]
 );
 

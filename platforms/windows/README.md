@@ -9,6 +9,11 @@ cargo build -p formula-core-ffi --release --target x86_64-pc-windows-msvc
 
 Usage is shown in `tests/c/smoke.c`.
 
+`fc_display_list_ops` and `fc_display_list_run` / `_rule` / `_fill`
+give the list as glyph runs (one `DWRITE_GLYPH_RUN` each), rules and
+fills in painting order, pointing into the list
+([docs/ir.md](../../docs/ir.md#packed-form)).
+
 Renderer plan:
 
 * Load the bundled font (`fc_bundled_font_data`) as an in-memory DirectWrite

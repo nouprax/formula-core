@@ -20,6 +20,13 @@ Exports: `irVersion()`, `bundledFontData()`,
 `renderSvg(latex, display, fontSizePx, maxWidth?, overflow?, numbering?)`. The SVG already draws glyph outlines
 from the bundled font.
 
+`new Renderer(numbering?, overflow?)` renders without JSON:
+`formula(latex, display, maxWidth?)`, `formulaRecover(...)`,
+`segments(latex)` and `document(latex[], display[], maxWidth?)` return
+`Formula` objects, whose `packed()` and `glyphOutlines()` are the packed
+form of [docs/ir.md](../../docs/ir.md#packed-form) as a `Uint8Array`,
+with `width`, `ascent`, `descent`, `inkLeft`, `inkRight` and `altText`.
+
 Renderer plan:
 
 * Short term: `renderSvg` (outline-based, independent of installed fonts).

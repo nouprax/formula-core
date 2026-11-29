@@ -9,7 +9,8 @@ use std::ffi::{CStr, CString, c_char};
 use std::ptr;
 
 use formula_core::{
-    DisplayList, Error, Item, Overflow, PathCmd, RenderOptions, Style, TagMode, TagSide,
+    DisplayList, Error, GlyphOutlines, Item, Overflow, PackedList, PathCmd, Paths, RenderOptions,
+    Style, TagMode, TagSide,
 };
 
 /// Opaque handle to a laid-out formula. Keeps C copies of the strings of
@@ -20,6 +21,11 @@ pub struct FcDisplayList {
     /// Per tag: text, reference, label.
     tags: Vec<(CString, CString, Option<CString>)>,
     links: Vec<CString>,
+    /// The list as runs and flat arrays, which the `fc_display_list_run`
+    /// family points into.
+    packed: PackedList,
+    /// The formula's alt text (the whole formula's, for a segment).
+    alt: CString,
 }
 
 /// A C copy of `s`; NUL bytes, which C strings cannot hold, are dropped.
@@ -28,7 +34,7 @@ fn c_string(s: &str) -> CString {
 }
 
 impl FcDisplayList {
-    fn new(list: DisplayList) -> Self {
+    fn new(list: DisplayList, latex: &str) -> Self {
         let tags = list
             .tags
             .iter()
@@ -41,7 +47,14 @@ impl FcDisplayList {
             })
             .collect();
         let links = list.links.iter().map(|l| c_string(&l.label)).collect();
-        FcDisplayList { list, tags, links }
+        let packed = PackedList::new(&list);
+        FcDisplayList {
+            list,
+            tags,
+            links,
+            packed,
+            alt: c_string(&formula_core::alt_text(latex)),
+        }
     }
 }
 
@@ -412,7 +425,7 @@ pub unsafe extern "C" fn fc_render_latex(
     };
     match formula_core::render_latex(src, &formula_core::bundled_font(), &options) {
         Ok(dl) => {
-            *out = Box::into_raw(Box::new(FcDisplayList::new(dl)));
+            *out = Box::into_raw(Box::new(FcDisplayList::new(dl, src)));
             FcStatus::Ok
         }
         Err(e) => {
@@ -454,7 +467,7 @@ pub unsafe extern "C" fn fc_render_latex_recover(
     };
     match formula_core::render_latex_recover(src, &formula_core::bundled_font(), &options) {
         Ok(rendered) => {
-            *out = Box::into_raw(Box::new(FcDisplayList::new(rendered.list)));
+            *out = Box::into_raw(Box::new(FcDisplayList::new(rendered.list, src)));
             match rendered.error {
                 Some(e) => {
                     set_error(e.to_string());
@@ -504,10 +517,10 @@ pub unsafe extern "C" fn fc_render_latex_segments(
                 .into_iter()
                 .map(|s| {
                     (
-                        FcDisplayList::new(s.list),
+                        FcDisplayList::new(s.list, src),
                         s.penalty,
                         s.glue_after,
-                        s.pre_break.map(FcDisplayList::new),
+                        s.pre_break.map(|p| FcDisplayList::new(p, src)),
                     )
                 })
                 .collect();
@@ -892,6 +905,348 @@ pub unsafe extern "C" fn fc_display_list_link(
     true
 }
 
+/// What `fc_display_list_ops` lists, in painting order.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FcOp {
+    /// The next glyph run (`fc_display_list_run`).
+    Run = 0,
+    /// The next rule (`fc_display_list_rule`).
+    Rule = 1,
+    /// The next filled path (`fc_display_list_fill`).
+    Fill = 2,
+}
+
+/// Consecutive glyphs of one font, scale and color: what one native
+/// glyph-run call draws (`CTFontDrawGlyphs`, `DWRITE_GLYPH_RUN`,
+/// `Canvas.drawGlyphs`). The arrays are owned by the display list:
+/// `glyph_ids[i]` is drawn at `(positions[2i], positions[2i + 1])`, its
+/// baseline origin, at `scale` times the font size. Without a color
+/// (`has_color` false) the glyphs take the host's text color.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FcGlyphRun {
+    pub font: u16,
+    pub scale: f32,
+    pub has_color: bool,
+    pub color: FcColor,
+    pub count: usize,
+    pub glyph_ids: *const u16,
+    pub positions: *const f32,
+    pub codepoints: *const u32,
+}
+
+/// A filled rectangle, `(x, y)` its top-left corner.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FcRule {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub has_color: bool,
+    pub color: FcColor,
+}
+
+/// A filled outline (nonzero winding): `verbs` are `FcPathVerb` values,
+/// each taking its points from `coords` in order (move and line one x, y
+/// pair, quad two, cubic three, close none). Owned by what it came from.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FcFill {
+    pub verb_count: usize,
+    pub verbs: *const u8,
+    pub coord_count: usize,
+    pub coords: *const f32,
+    pub has_color: bool,
+    pub color: FcColor,
+}
+
+fn fc_color(packed: &PackedList, index: u32) -> (bool, FcColor) {
+    match packed.color(index) {
+        Some(c) => (
+            true,
+            FcColor {
+                r: c.r,
+                g: c.g,
+                b: c.b,
+                a: c.a,
+            },
+        ),
+        None => (false, FcColor::default()),
+    }
+}
+
+fn fill(paths: &Paths, index: usize) -> Option<FcFill> {
+    if index >= paths.len() {
+        return None;
+    }
+    let verbs =
+        &paths.verbs[paths.verb_start[index] as usize..paths.verb_start[index + 1] as usize];
+    let coords =
+        &paths.coords[paths.coord_start[index] as usize..paths.coord_start[index + 1] as usize];
+    Some(FcFill {
+        verb_count: verbs.len(),
+        verbs: verbs.as_ptr(),
+        coord_count: coords.len(),
+        coords: coords.as_ptr(),
+        has_color: false,
+        color: FcColor::default(),
+    })
+}
+
+/// The kinds of what to paint (`FcOp` values), in order; `*count` gets
+/// their number. The k-th `FC_OP_RUN` is run k, and so on. Owned by the
+/// list.
+///
+/// # Safety
+/// `dl` must be a live display list and `count` a valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_display_list_ops(
+    dl: *const FcDisplayList,
+    count: *mut usize,
+) -> *const u8 {
+    // SAFETY: caller contract.
+    let (Some(dl), Some(count)) = (unsafe { dl.as_ref() }, unsafe { count.as_mut() }) else {
+        return ptr::null();
+    };
+    *count = dl.packed.ops.len();
+    dl.packed.ops.as_ptr()
+}
+
+/// # Safety
+/// `dl` must be a live display list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_display_list_run_count(dl: *const FcDisplayList) -> usize {
+    // SAFETY: caller contract.
+    unsafe { dl.as_ref() }.map_or(0, |d| d.packed.run_count())
+}
+
+/// Glyph run `index`; false if out of range.
+///
+/// # Safety
+/// `dl` must be a live display list and `out` a valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_display_list_run(
+    dl: *const FcDisplayList,
+    index: usize,
+    out: *mut FcGlyphRun,
+) -> bool {
+    // SAFETY: caller contract.
+    let (Some(dl), Some(out)) = (unsafe { dl.as_ref() }, unsafe { out.as_mut() }) else {
+        return false;
+    };
+    let p = &dl.packed;
+    if index >= p.run_count() {
+        return false;
+    }
+    let (start, end) = (p.run_start[index] as usize, p.run_start[index + 1] as usize);
+    let (has_color, color) = fc_color(p, p.run_color[index]);
+    *out = FcGlyphRun {
+        font: p.run_font[index],
+        scale: p.run_scale[index],
+        has_color,
+        color,
+        count: end - start,
+        glyph_ids: p.glyph_ids[start..end].as_ptr(),
+        positions: p.glyph_positions[2 * start..2 * end].as_ptr(),
+        codepoints: p.codepoints[start..end].as_ptr(),
+    };
+    true
+}
+
+/// # Safety
+/// `dl` must be a live display list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_display_list_rule_count(dl: *const FcDisplayList) -> usize {
+    // SAFETY: caller contract.
+    unsafe { dl.as_ref() }.map_or(0, |d| d.packed.rule_count())
+}
+
+/// Rule `index`; false if out of range.
+///
+/// # Safety
+/// `dl` must be a live display list and `out` a valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_display_list_rule(
+    dl: *const FcDisplayList,
+    index: usize,
+    out: *mut FcRule,
+) -> bool {
+    // SAFETY: caller contract.
+    let (Some(dl), Some(out)) = (unsafe { dl.as_ref() }, unsafe { out.as_mut() }) else {
+        return false;
+    };
+    let p = &dl.packed;
+    if index >= p.rule_count() {
+        return false;
+    }
+    let r = &p.rules[4 * index..4 * index + 4];
+    let (has_color, color) = fc_color(p, p.rule_color[index]);
+    *out = FcRule {
+        x: r[0],
+        y: r[1],
+        width: r[2],
+        height: r[3],
+        has_color,
+        color,
+    };
+    true
+}
+
+/// # Safety
+/// `dl` must be a live display list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_display_list_fill_count(dl: *const FcDisplayList) -> usize {
+    // SAFETY: caller contract.
+    unsafe { dl.as_ref() }.map_or(0, |d| d.packed.paths.len())
+}
+
+/// Filled path `index`; false if out of range.
+///
+/// # Safety
+/// `dl` must be a live display list and `out` a valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_display_list_fill(
+    dl: *const FcDisplayList,
+    index: usize,
+    out: *mut FcFill,
+) -> bool {
+    // SAFETY: caller contract.
+    let (Some(dl), Some(out)) = (unsafe { dl.as_ref() }, unsafe { out.as_mut() }) else {
+        return false;
+    };
+    let p = &dl.packed;
+    let Some(mut f) = fill(&p.paths, index) else {
+        return false;
+    };
+    (f.has_color, f.color) = fc_color(p, p.path_color[index]);
+    *out = f;
+    true
+}
+
+/// The formula's description for accessibility and copying (its source,
+/// white space collapsed). Owned by the list.
+///
+/// # Safety
+/// `dl` must be a live display list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_display_list_alt_text(dl: *const FcDisplayList) -> *const c_char {
+    // SAFETY: caller contract.
+    unsafe { dl.as_ref() }.map_or(ptr::null(), |d| d.alt.as_ptr())
+}
+
+/// The outlines of the distinct glyphs of a display list, sorted by glyph
+/// id, for renderers that cannot draw a glyph by id. Release with
+/// `fc_glyph_outlines_free`.
+#[derive(Debug)]
+pub struct FcGlyphOutlines(GlyphOutlines);
+
+/// The outlines of the glyphs of `dl`, or NULL for a NULL list.
+///
+/// # Safety
+/// `dl` must be NULL or a live display list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_glyph_outlines(dl: *const FcDisplayList) -> *mut FcGlyphOutlines {
+    // SAFETY: caller contract.
+    let Some(dl) = (unsafe { dl.as_ref() }) else {
+        return ptr::null_mut();
+    };
+    Box::into_raw(Box::new(FcGlyphOutlines(GlyphOutlines::new(
+        &dl.packed,
+        &formula_core::bundled_font(),
+    ))))
+}
+
+/// # Safety
+/// `outlines` must be a live result of `fc_glyph_outlines`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_glyph_outlines_count(outlines: *const FcGlyphOutlines) -> usize {
+    // SAFETY: caller contract.
+    unsafe { outlines.as_ref() }.map_or(0, |o| o.0.ids.len())
+}
+
+/// Outline `index`: its glyph id in `*glyph_id` and its path in `*out`, in
+/// em, y down, from the glyph's baseline origin (`has_color` false). False
+/// if out of range.
+///
+/// # Safety
+/// `outlines` must be live, `glyph_id` and `out` valid pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_glyph_outlines_get(
+    outlines: *const FcGlyphOutlines,
+    index: usize,
+    glyph_id: *mut u16,
+    out: *mut FcFill,
+) -> bool {
+    // SAFETY: caller contract.
+    let (Some(o), Some(glyph_id), Some(out)) = (
+        unsafe { outlines.as_ref() },
+        unsafe { glyph_id.as_mut() },
+        unsafe { out.as_mut() },
+    ) else {
+        return false;
+    };
+    let Some(f) = fill(&o.0.paths, index) else {
+        return false;
+    };
+    *glyph_id = o.0.ids[index];
+    *out = f;
+    true
+}
+
+/// The index of glyph `glyph_id`'s outline, or `SIZE_MAX` if the list has
+/// no such glyph.
+///
+/// # Safety
+/// `outlines` must be a live result of `fc_glyph_outlines`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_glyph_outlines_find(
+    outlines: *const FcGlyphOutlines,
+    glyph_id: u16,
+) -> usize {
+    // SAFETY: caller contract.
+    unsafe { outlines.as_ref() }
+        .and_then(|o| o.0.find(glyph_id))
+        .unwrap_or(usize::MAX)
+}
+
+/// # Safety
+/// `outlines` must be NULL or a result of `fc_glyph_outlines` not yet freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_glyph_outlines_free(outlines: *mut FcGlyphOutlines) {
+    if !outlines.is_null() {
+        // SAFETY: allocated by Box::into_raw in fc_glyph_outlines.
+        drop(unsafe { Box::from_raw(outlines) });
+    }
+}
+
+/// The bundled font's vertical metrics in em, positive distances from
+/// the baseline.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FcFontMetrics {
+    pub ascender: f32,
+    pub descender: f32,
+    pub line_gap: f32,
+    pub x_height: f32,
+    pub cap_height: f32,
+    pub axis_height: f32,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fc_bundled_font_metrics() -> FcFontMetrics {
+    let m = formula_core::bundled_font().font_metrics();
+    FcFontMetrics {
+        ascender: m.ascender,
+        descender: m.descender,
+        line_gap: m.line_gap,
+        x_height: m.x_height,
+        cap_height: m.cap_height,
+        axis_height: m.axis_height,
+    }
+}
+
 /// A formula of a document: its status, its list (if laid out, or
 /// recovered), and its error message (if failed, or recovered).
 #[derive(Debug)]
@@ -966,7 +1321,8 @@ pub unsafe extern "C" fn fc_render_document(
     let results =
         formula_core::render_document_recover(&sources, &formula_core::bundled_font(), &options)
             .into_iter()
-            .map(|r| match r {
+            .zip(&sources)
+            .map(|(r, &(latex, _))| match r {
                 Ok(rendered) => FcFormula {
                     status: if rendered.error.is_some() {
                         FcStatus::Recovered
@@ -974,7 +1330,7 @@ pub unsafe extern "C" fn fc_render_document(
                         FcStatus::Ok
                     },
                     error: rendered.error.map(|e| c_string(&e.to_string())),
-                    list: Some(FcDisplayList::new(rendered.list)),
+                    list: Some(FcDisplayList::new(rendered.list, latex)),
                 },
                 Err(e) => FcFormula {
                     status: status(&e),
@@ -1147,6 +1503,94 @@ mod tests {
             assert!(!fc_display_list_item_path_command(dl, 1, 5, &mut cmd));
             assert!(!fc_display_list_item_path_command(dl, 0, 0, &mut cmd));
             fc_display_list_free(dl);
+        }
+    }
+
+    #[test]
+    fn runs_rules_fills_and_outlines() {
+        // SAFETY: every pointer passed is a C string literal, NULL, a local,
+        // or a handle this test got from the API and releases exactly once.
+        unsafe {
+            let mut dl = ptr::null_mut();
+            let st = fc_render_latex(
+                c"\\frac{ab}{\\cancel{c}} \\color{red}{d}".as_ptr(),
+                ptr::null(),
+                &mut dl,
+            );
+            assert_eq!(st, FcStatus::Ok);
+            let mut n = 0;
+            let ops = std::slice::from_raw_parts(fc_display_list_ops(dl, &mut n), n);
+            let count = |k: FcOp| ops.iter().filter(|&&o| o == k as u8).count();
+            assert_eq!(count(FcOp::Run), fc_display_list_run_count(dl));
+            assert_eq!(count(FcOp::Rule), fc_display_list_rule_count(dl));
+            assert_eq!(count(FcOp::Fill), fc_display_list_fill_count(dl));
+            assert_eq!(fc_display_list_rule_count(dl), 1);
+            assert_eq!(fc_display_list_fill_count(dl), 1);
+            // The runs hold every glyph item, in order.
+            let mut glyphs = Vec::new();
+            for i in 0..fc_display_list_item_count(dl) {
+                let mut item = std::mem::zeroed::<FcItem>();
+                fc_display_list_item(dl, i, &mut item);
+                if item.kind == FcItemKind::Glyph {
+                    glyphs.push((item.glyph_id, item.x, item.y));
+                }
+            }
+            let mut from_runs = Vec::new();
+            let mut run = std::mem::zeroed::<FcGlyphRun>();
+            let mut last_color = None;
+            for r in 0..fc_display_list_run_count(dl) {
+                assert!(fc_display_list_run(dl, r, &mut run));
+                let ids = std::slice::from_raw_parts(run.glyph_ids, run.count);
+                let xy = std::slice::from_raw_parts(run.positions, 2 * run.count);
+                for (k, &id) in ids.iter().enumerate() {
+                    from_runs.push((id, xy[2 * k], xy[2 * k + 1]));
+                }
+                last_color = run.has_color.then_some(run.color);
+            }
+            assert!(!fc_display_list_run(
+                dl,
+                fc_display_list_run_count(dl),
+                &mut run
+            ));
+            assert_eq!(from_runs, glyphs);
+            assert_eq!(
+                last_color,
+                Some(FcColor {
+                    r: 255,
+                    g: 0,
+                    b: 0,
+                    a: 255
+                })
+            );
+            let mut rule = FcRule::default();
+            assert!(fc_display_list_rule(dl, 0, &mut rule));
+            assert!(rule.width > 0.0 && !rule.has_color);
+            let mut f = std::mem::zeroed::<FcFill>();
+            assert!(fc_display_list_fill(dl, 0, &mut f));
+            assert_eq!(f.verb_count, 5);
+            assert_eq!(*f.verbs, FcPathVerb::MoveTo as u8);
+            assert_eq!(f.coord_count, 8);
+            // Outlines: one per distinct glyph, found by id.
+            let o = fc_glyph_outlines(dl);
+            let distinct: std::collections::BTreeSet<u16> = glyphs.iter().map(|g| g.0).collect();
+            assert_eq!(fc_glyph_outlines_count(o), distinct.len());
+            for &id in &distinct {
+                let i = fc_glyph_outlines_find(o, id);
+                let mut got = 0;
+                assert!(fc_glyph_outlines_get(o, i, &mut got, &mut f));
+                assert_eq!(got, id);
+                assert!(f.verb_count > 0);
+            }
+            assert_eq!(fc_glyph_outlines_find(o, u16::MAX), usize::MAX);
+            fc_glyph_outlines_free(o);
+            let alt = CStr::from_ptr(fc_display_list_alt_text(dl));
+            assert_eq!(
+                alt.to_str().unwrap(),
+                "\\frac{ab}{\\cancel{c}} \\color{red}{d}"
+            );
+            fc_display_list_free(dl);
+            let m = fc_bundled_font_metrics();
+            assert!((m.axis_height - 0.25).abs() < 1e-6);
         }
     }
 

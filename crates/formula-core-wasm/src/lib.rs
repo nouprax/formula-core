@@ -276,8 +276,295 @@ pub fn render_svg(
     ))
 }
 
+/// A laid-out formula, held in WASM memory: the page reads its metrics
+/// and its packed form (`docs/ir.md`, "Packed form") as one `Uint8Array`
+/// instead of parsing JSON.
+#[wasm_bindgen]
+#[derive(Debug, Clone)]
+pub struct Formula(std::rc::Rc<FormulaData>);
+
+#[derive(Debug)]
+struct FormulaData {
+    list: formula_core::DisplayList,
+    packed: formula_core::PackedList,
+    alt: String,
+}
+
+impl Formula {
+    fn new(list: formula_core::DisplayList, latex: &str) -> Formula {
+        let packed = formula_core::PackedList::new(&list);
+        Formula(std::rc::Rc::new(FormulaData {
+            list,
+            packed,
+            alt: formula_core::alt_text(latex),
+        }))
+    }
+}
+
+#[wasm_bindgen]
+impl Formula {
+    /// The advance (em).
+    #[wasm_bindgen(getter)]
+    pub fn width(&self) -> f32 {
+        self.0.list.width
+    }
+    #[wasm_bindgen(getter)]
+    pub fn ascent(&self) -> f32 {
+        self.0.list.ascent
+    }
+    #[wasm_bindgen(getter)]
+    pub fn descent(&self) -> f32 {
+        self.0.list.descent
+    }
+    #[wasm_bindgen(getter, js_name = inkLeft)]
+    pub fn ink_left(&self) -> f32 {
+        self.0.list.ink_left
+    }
+    #[wasm_bindgen(getter, js_name = inkRight)]
+    pub fn ink_right(&self) -> f32 {
+        self.0.list.ink_right
+    }
+    /// The packed form: glyph runs, rules and paths as little-endian
+    /// arrays, each 4-byte aligned.
+    pub fn packed(&self) -> Vec<u8> {
+        self.0.packed.to_bytes()
+    }
+    /// The outlines of the formula's distinct glyphs, packed likewise (a
+    /// page cannot draw a glyph by id).
+    #[wasm_bindgen(js_name = glyphOutlines)]
+    pub fn glyph_outlines(&self) -> Vec<u8> {
+        formula_core::GlyphOutlines::new(&self.0.packed, &formula_core::bundled_font()).to_bytes()
+    }
+    /// Its description for accessibility and copying (the source, white
+    /// space collapsed; the whole formula's, for a segment).
+    #[wasm_bindgen(getter, js_name = altText)]
+    pub fn alt_text(&self) -> String {
+        self.0.alt.clone()
+    }
+    /// Equation numbers and tags as JSON, as in `renderJson`'s `tags`.
+    #[wasm_bindgen(js_name = tagsJson)]
+    pub fn tags_json(&self) -> Result<String, JsError> {
+        serde_json::to_string(&self.0.list.tags).map_err(js_error)
+    }
+    /// `\ref` / `\eqref` areas as JSON, as in `renderJson`'s `links`.
+    #[wasm_bindgen(js_name = linksJson)]
+    pub fn links_json(&self) -> Result<String, JsError> {
+        serde_json::to_string(&self.0.list.links).map_err(js_error)
+    }
+    /// An SVG string drawn from the bundled font's outlines.
+    #[wasm_bindgen(js_name = toSvg)]
+    pub fn to_svg(&self, font_size_px: f32) -> String {
+        formula_core::svg::to_svg(&self.0.list, &formula_core::bundled_font(), font_size_px)
+    }
+}
+
+/// A piece of an in-line formula: break the line after it at `penalty`
+/// (10000 never, -10000 always), with `glueAfter` em of space before the
+/// next piece, and `preBreak` drawn at the end of the line if it breaks
+/// here.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct Segment {
+    formula: Formula,
+    penalty: i32,
+    glue_after: f32,
+    pre_break: Option<Formula>,
+}
+
+#[wasm_bindgen]
+impl Segment {
+    #[wasm_bindgen(getter)]
+    pub fn formula(&self) -> Formula {
+        self.formula.clone()
+    }
+    #[wasm_bindgen(getter)]
+    pub fn penalty(&self) -> i32 {
+        self.penalty
+    }
+    #[wasm_bindgen(getter, js_name = glueAfter)]
+    pub fn glue_after(&self) -> f32 {
+        self.glue_after
+    }
+    #[wasm_bindgen(getter, js_name = preBreak)]
+    pub fn pre_break(&self) -> Option<Formula> {
+        self.pre_break.clone()
+    }
+}
+
+/// A formula of a document or of `formulaRecover`: its `formula` (absent
+/// if it failed) and its `error` (absent if it was laid out without one).
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct FormulaResult {
+    formula: Option<Formula>,
+    error: Option<String>,
+}
+
+#[wasm_bindgen]
+impl FormulaResult {
+    #[wasm_bindgen(getter)]
+    pub fn formula(&self) -> Option<Formula> {
+        self.formula.clone()
+    }
+    #[wasm_bindgen(getter)]
+    pub fn error(&self) -> Option<String> {
+        self.error.clone()
+    }
+}
+
+/// Renders formulas with one set of options, which the page creates and
+/// keeps; it holds nothing else, so calls do not depend on each other.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct Renderer {
+    options: formula_core::RenderOptions,
+}
+
+#[wasm_bindgen]
+impl Renderer {
+    /// `options` is the JSON of `numbering` (tags, labels, packages and
+    /// their options); `overflow` as `renderJson`'s.
+    #[wasm_bindgen(constructor)]
+    pub fn new(options: Option<String>, overflow: Option<String>) -> Result<Renderer, JsError> {
+        let mut o = self::options(false, None, overflow)?;
+        numbering(options, &mut o)?;
+        Ok(Renderer { options: o })
+    }
+
+    fn with(&self, display: bool, max_width: Option<f32>) -> formula_core::RenderOptions {
+        formula_core::RenderOptions {
+            style: if display {
+                formula_core::Style::Display
+            } else {
+                formula_core::Style::Text
+            },
+            max_width,
+            ..self.options.clone()
+        }
+    }
+
+    /// `maxWidth` (em) is the width a display may take.
+    pub fn formula(
+        &self,
+        latex: &str,
+        display: bool,
+        max_width: Option<f32>,
+    ) -> Result<Formula, JsError> {
+        let list = formula_core::render_latex(
+            latex,
+            &formula_core::bundled_font(),
+            &self.with(display, max_width),
+        )
+        .map_err(js_error)?;
+        Ok(Formula::new(list, latex))
+    }
+
+    /// `formula`, and with the `noerrors` package a formula with an error
+    /// is laid out as its source and returned with its error.
+    #[wasm_bindgen(js_name = formulaRecover)]
+    pub fn formula_recover(
+        &self,
+        latex: &str,
+        display: bool,
+        max_width: Option<f32>,
+    ) -> Result<FormulaResult, JsError> {
+        let rendered = formula_core::render_latex_recover(
+            latex,
+            &formula_core::bundled_font(),
+            &self.with(display, max_width),
+        )
+        .map_err(js_error)?;
+        Ok(FormulaResult {
+            formula: Some(Formula::new(rendered.list, latex)),
+            error: rendered.error.map(|e| e.to_string()),
+        })
+    }
+
+    /// An in-line formula cut where TeX allows a line break.
+    pub fn segments(&self, latex: &str) -> Result<Vec<Segment>, JsError> {
+        let segments = formula_core::render_latex_segments(
+            latex,
+            &formula_core::bundled_font(),
+            &self.with(false, None),
+        )
+        .map_err(js_error)?;
+        Ok(segments
+            .into_iter()
+            .map(|s| Segment {
+                formula: Formula::new(s.list, latex),
+                penalty: s.penalty,
+                glue_after: s.glue_after,
+                pre_break: s.pre_break.map(|p| Formula::new(p, latex)),
+            })
+            .collect())
+    }
+
+    /// A page's formulas in order (`latex` and `display`, as arrays of the
+    /// same length): numbers continue and `\ref` sees every `\label`.
+    pub fn document(
+        &self,
+        latex: Vec<String>,
+        display: Vec<u8>,
+        max_width: Option<f32>,
+    ) -> Result<Vec<FormulaResult>, JsError> {
+        if latex.len() != display.len() {
+            return Err(JsError::new("latex and display differ in length"));
+        }
+        let sources: Vec<(&str, formula_core::Style)> = latex
+            .iter()
+            .zip(&display)
+            .map(|(l, &d)| {
+                (
+                    l.as_str(),
+                    if d != 0 {
+                        formula_core::Style::Display
+                    } else {
+                        formula_core::Style::Text
+                    },
+                )
+            })
+            .collect();
+        Ok(formula_core::render_document_recover(
+            &sources,
+            &formula_core::bundled_font(),
+            &self.with(false, max_width),
+        )
+        .into_iter()
+        .zip(&sources)
+        .map(|(r, &(l, _))| match r {
+            Ok(rendered) => FormulaResult {
+                formula: Some(Formula::new(rendered.list, l)),
+                error: rendered.error.map(|e| e.to_string()),
+            },
+            Err(e) => FormulaResult {
+                formula: None,
+                error: Some(e.to_string()),
+            },
+        })
+        .collect())
+    }
+}
+
+/// The bundled font's vertical metrics in em, positive distances from the
+/// baseline, as JSON: `{"ascender", "descender", "lineGap", "xHeight",
+/// "capHeight", "axisHeight"}`.
+#[wasm_bindgen(js_name = bundledFontMetricsJson)]
+pub fn bundled_font_metrics_json() -> String {
+    let m = formula_core::bundled_font().font_metrics();
+    serde_json::json!({
+        "ascender": m.ascender,
+        "descender": m.descender,
+        "lineGap": m.line_gap,
+        "xHeight": m.x_height,
+        "capHeight": m.cap_height,
+        "axisHeight": m.axis_height,
+    })
+    .to_string()
+}
+
 #[cfg(test)]
 mod tests {
+    use super::{Renderer, bundled_font_metrics_json};
     use formula_core::{Color, Item, RenderOptions, bundled_font, render_latex};
 
     #[test]
@@ -315,6 +602,39 @@ mod tests {
         assert_eq!(block["allowOptions.units"], "true");
         assert_eq!(block["allowOptions.ams.multlineWidth"], "true");
         assert!(render_latex(r"\setOptions[units]{loose}", &bundled_font(), &options).is_ok());
+    }
+
+    #[test]
+    fn renderer_formulas_segments_and_documents() {
+        let r = Renderer::new(Some(r#"{"tags": "ams"}"#.into()), None).unwrap();
+        let f = r.formula(r"\frac{a}{b}", true, None).unwrap();
+        assert!(f.width() > 0.0);
+        assert_eq!(&f.packed()[..4], b"FCPL");
+        assert_eq!(&f.glyph_outlines()[..4], b"FCGO");
+        assert_eq!(f.alt_text(), r"\frac{a}{b}");
+        let segs = r.segments("a+b=c").unwrap();
+        assert_eq!(segs.len(), 3);
+        assert_eq!(segs[2].penalty(), 10000);
+        let doc = r
+            .document(
+                vec![
+                    r"\begin{equation}x\label{a}\end{equation}".into(),
+                    r"\eqref{a}".into(),
+                ],
+                vec![1, 0],
+                None,
+            )
+            .unwrap();
+        assert!(
+            doc[0]
+                .formula()
+                .unwrap()
+                .tags_json()
+                .unwrap()
+                .contains("(1)")
+        );
+        assert!(doc[1].error().is_none());
+        assert!(bundled_font_metrics_json().contains("axisHeight"));
     }
 
     #[test]
