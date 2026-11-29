@@ -246,6 +246,10 @@ impl Drop for Group {
 }
 
 /// The items and links of `parts`, each moved into place and colored.
+/// How many parts [`LBox::wrap`] moves one by one rather than grouping:
+/// few enough that moving them takes no longer than a group would.
+const MOVED_IN_PLACE: usize = 4;
+
 fn flatten(parts: Vec<Part>) -> (Vec<Item>, Vec<Link>) {
     let (mut items, mut links) = (Vec::new(), Vec::new());
     // Each group's parts (in reverse, to pop them in order) and where they
@@ -316,16 +320,46 @@ impl LBox {
 
     /// The box's parts as one, moved by `(dx, dy)` and given `color`.
     fn wrap(&mut self, dx: f32, dy: f32, color: Option<Color>) {
-        if self.parts.is_empty() {
+        // A few parts that each move in a step (a glyph, a rule, a link, a
+        // group of the box's own) are moved themselves: that takes no
+        // more than making a group would.
+        let in_place = self.parts.len() <= MOVED_IN_PLACE
+            && self.parts.iter_mut().all(|part| match part {
+                Part::Item(item) => matches!(item, Item::Glyph(_) | Item::Rule(_)),
+                Part::Link(_) => true,
+                Part::Group(group) => Rc::get_mut(group).is_some(),
+            });
+        if !in_place {
+            let parts = std::mem::take(&mut self.parts);
+            self.parts.push(Part::Group(Rc::new(Group {
+                dx,
+                dy,
+                color,
+                parts,
+            })));
             return;
         }
-        let parts = std::mem::take(&mut self.parts);
-        self.parts.push(Part::Group(Rc::new(Group {
-            dx,
-            dy,
-            color,
-            parts,
-        })));
+        for part in &mut self.parts {
+            match part {
+                Part::Item(item) => {
+                    item.translate(dx, dy);
+                    if let Some(color) = color {
+                        item.paint(color);
+                    }
+                }
+                Part::Link(link) => {
+                    link.x += dx;
+                    link.y += dy;
+                }
+                Part::Group(group) => {
+                    let group = Rc::get_mut(group).expect("the box's own");
+                    group.dx += dx;
+                    group.dy += dy;
+                    // Its own color was given first.
+                    group.color = group.color.or(color);
+                }
+            }
+        }
     }
 
     /// Takes in the ink of `other`, put at `(dx, dy)`.
