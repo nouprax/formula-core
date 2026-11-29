@@ -87,17 +87,20 @@ extension Renderer {
             let last = i == pieces.count - 1
             let box = Box(p.formula, size: size, color: color, mark: p.discretionary, label: i == 0 ? p.formula.alt : nil)
             var a = attributes
-            // A `\*`'s `×` takes its width at the end of the piece, so that
-            // the line it ends at a break has room for it; on one line, the
-            // space after the piece gives that width back.
-            let mark = p.penalty < 10000 ? (p.discretionary?.width ?? 0) * size : 0
             if p.penalty >= 10000, !last, p.glue != 0 {
                 // No break here: the space is the attachment's own kern.
                 a[.kern] = p.glue * size
-            } else if mark != 0 {
-                a[.kern] = mark
             }
             out.append(box.string(a))
+            // A `\*`'s `×` takes its width at the end of the piece, as an
+            // empty attachment, so that the line it ends at a break has room
+            // for it (TextKit drops a line's last kern); on one line, the
+            // space after the piece gives that width back.
+            let mark = p.penalty < 10000 ? (p.discretionary?.width ?? 0) * size : 0
+            if mark != 0 {
+                out.append(NSAttributedString(string: joiner, attributes: attributes))
+                out.append(Room(width: mark).string(attributes))
+            }
             if p.penalty <= -10000 {
                 // U+2028 LINE SEPARATOR: a forced break within the paragraph.
                 out.append(NSAttributedString(string: "\u{2028}", attributes: attributes))
@@ -241,6 +244,62 @@ final class Box: NSTextAttachment {
     #endif
 }
 
+/// Empty room as wide as a `\*`'s `×`, which the line keeps where it
+/// breaks after the piece.
+final class Room: NSTextAttachment {
+    init(width: CGFloat) {
+        super.init(data: nil, ofType: nil)
+        bounds = CGRect(x: 0, y: 0, width: width, height: 0)
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    func string(_ attributes: [NSAttributedString.Key: Any]) -> NSAttributedString {
+        let s = NSMutableAttributedString(attributedString: NSAttributedString(attachment: self))
+        s.addAttributes(attributes, range: NSRange(location: 0, length: s.length))
+        var callbacks = CTRunDelegateCallbacks(
+            version: kCTRunDelegateCurrentVersion,
+            dealloc: { Unmanaged<Room>.fromOpaque($0).release() },
+            getAscent: { _ in 0 },
+            getDescent: { _ in 0 },
+            getWidth: { Unmanaged<Room>.fromOpaque($0).takeUnretainedValue().bounds.width })
+        if let d = CTRunDelegateCreate(&callbacks, Unmanaged.passRetained(self).toOpaque()) {
+            s.addAttribute(NSAttributedString.Key(kCTRunDelegateAttributeName as String), value: d, range: NSRange(location: 0, length: s.length))
+        }
+        return s
+    }
+
+    override func attachmentBounds(
+        for attributes: [NSAttributedString.Key: Any], location: NSTextLocation, textContainer: NSTextContainer?,
+        proposedLineFragment: CGRect, position: CGPoint
+    ) -> CGRect {
+        bounds
+    }
+
+    override func attachmentBounds(
+        for textContainer: NSTextContainer?, proposedLineFragment lineFrag: CGRect, glyphPosition position: CGPoint,
+        characterIndex charIndex: Int
+    ) -> CGRect {
+        bounds
+    }
+
+    #if canImport(UIKit)
+        override func image(forBounds imageBounds: CGRect, textContainer: NSTextContainer?, characterIndex charIndex: Int)
+            -> UIImage?
+        {
+            UIImage()
+        }
+    #elseif canImport(AppKit)
+        override func image(forBounds imageBounds: CGRect, textContainer: NSTextContainer?, characterIndex charIndex: Int)
+            -> NSImage?
+        {
+            NSImage(size: .zero)
+        }
+    #endif
+}
+
 /// Makes the view that draws a `Box` in TextKit 2.
 final class Provider: NSTextAttachmentViewProvider {
     override func loadView() {
@@ -262,10 +321,14 @@ final class Provider: NSTextAttachmentViewProvider {
         guard let i = lines.firstIndex(where: { NSLocationInRange(offset, $0.characterRange) }), i < lines.count - 1
         else { return false }
         // Only what a line end drops or what draws nothing may follow it
-        // on its line: a space, U+2028, a joiner or the end of an isolate.
+        // on its line: a space, U+2028, a joiner, the end of an isolate, or
+        // the `×`'s room (an attachment right after a joiner).
         let end = lines[i].characterRange.upperBound
         guard end > offset else { return false }
-        for k in (offset + 1)..<max(offset + 1, end) where ![0x20, 0x2028, 0x2060, 0x2069].contains(text.character(at: k)) {
+        for k in (offset + 1)..<max(offset + 1, end) {
+            let c = text.character(at: k)
+            if [0x20, 0x2028, 0x2060, 0x2069].contains(c) { continue }
+            if c == 0xFFFC, k == offset + 2, text.character(at: offset + 1) == 0x2060 { continue }
             return false
         }
         return true
