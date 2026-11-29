@@ -1,10 +1,34 @@
 //! mhchemParser 4.2.1's state machines (`_mhchemParser.stateMachines`):
 //! each machine's transitions as mhchemParser writes them, in its order
 //! (for each pattern, for each state, the task), which
-//! `_mhchemCreateTransitions` ([`super::parser`]) builds into tables.
-//! Their actions are in [`super::parser`].
+//! `_mhchemCreateTransitions` ([`super::parser`]) builds into tables when
+//! the program is built: `machines_data.rs`, made by
+//! `FORMULA_CORE_UPDATE_MACHINES=1 cargo test -p formula-core machines` (a
+//! test checks it is current). Their actions are in [`super::parser`].
 
-use super::parser::{Act, Opt, Task, TransitionsRaw};
+use super::parser::{Act, Machine, Opt, Task, TransitionsRaw};
+
+#[allow(clippy::all)]
+mod data {
+    use super::super::parser::Machine;
+    use super::RAW;
+
+    include!("machines_data.rs");
+}
+
+/// The machine named `name`, built.
+pub(crate) fn machine(name: &str) -> Option<&'static Machine> {
+    data::MACHINES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, m)| m)
+}
+
+/// The machines, built, by name.
+#[cfg(test)]
+pub(crate) fn machines() -> &'static [(&'static str, Machine)] {
+    data::MACHINES
+}
 
 /// An action without an option (`'name'`).
 const fn a(type_: &'static str) -> Act {
@@ -601,3 +625,66 @@ static PU_NINE_NINE: TransitionsRaw = &[
     (".", &[("0", t!([a("output-0"), a("copy")], "o"))]),
     ("else", &[("*", t!([a("text=")]))]),
 ];
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write;
+
+    use super::RAW;
+    use crate::tex::mhchem::parser::create_transitions;
+
+    /// What `machines_data.rs` should hold.
+    fn generate() -> String {
+        let mut out = String::from(
+            "// mhchemParser's state machines, built (`machines.rs`), made by\n\
+             // `FORMULA_CORE_UPDATE_MACHINES=1 cargo test -p formula-core machines`;\n\
+             // do not edit.\n\n\
+             /// Each machine by name: for each state, its patterns and tasks.\n\
+             pub(super) static MACHINES: &[(&str, Machine)] = &[\n",
+        );
+        for (m, (name, raw)) in RAW.iter().enumerate() {
+            writeln!(
+                out,
+                "    (\n        {name:?},\n        Machine {{\n            transitions: &["
+            )
+            .expect("a string");
+            for (state, list) in create_transitions(raw) {
+                writeln!(
+                    out,
+                    "                (\n                    {state:?},\n                    &["
+                )
+                .expect("a string");
+                for (pattern, (i, j)) in list {
+                    writeln!(
+                        out,
+                        "                        ({pattern:?}, &RAW[{m}].1[{i}].1[{j}].1),"
+                    )
+                    .expect("a string");
+                }
+                out.push_str("                    ],\n                ),\n");
+            }
+            out.push_str("            ],\n        },\n    ),\n");
+        }
+        out.push_str("];\n");
+        out
+    }
+
+    #[test]
+    fn machines_are_current() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/tex/mhchem/machines_data.rs"
+        );
+        let generated = generate();
+        if std::env::var_os("FORMULA_CORE_UPDATE_MACHINES").is_some() {
+            std::fs::write(path, &generated).expect("machines_data.rs is written");
+            return;
+        }
+        let current = std::fs::read_to_string(path).expect("machines_data.rs is read");
+        assert!(
+            current == generated,
+            "machines_data.rs is not current: run \
+             FORMULA_CORE_UPDATE_MACHINES=1 cargo test -p formula-core machines"
+        );
+    }
+}

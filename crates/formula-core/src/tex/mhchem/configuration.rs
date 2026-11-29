@@ -1,7 +1,5 @@
 //! MathJax's `mhchem/MhchemConfiguration.ts`.
 
-use std::sync::LazyLock;
-
 use crate::ast::{AtomClass, Node, Span};
 use crate::tex::configuration::Configuration;
 use crate::tex::source::Source;
@@ -11,7 +9,8 @@ use crate::tex::token::Token;
 use crate::tex::types::{Arg, DONE, HandlerType, PResult};
 
 use super::regexp::RegExp;
-use super::{mappings, parser, texify};
+use super::regexps::compiled;
+use super::{mappings, texify};
 use crate::tex::parse_options::MAX_DEPTH;
 
 /// `MhchemUtils.relmo`: a character of MathJax's mhchem font (its
@@ -41,36 +40,32 @@ enum Replacement {
 
 /// `MhchemReplacements`: the patterns (MathJax's JavaScript sources, all
 /// global) whose matches in mhchemParser's TeX are replaced, in order.
-static REPLACEMENTS: LazyLock<Vec<(Replacement, RegExp)>> = LazyLock::new(|| {
-    vec![
-        (
-            Replacement::With("\\mhchemx$3[$1]{$2}"),
-            RegExp::new(r"\\underset{\\lower2mu{(.*?)}}{\\overset{(.*?)}{\\long(.*?)}}"),
-        ),
-        (
-            Replacement::With("\\mhchemx$2{$1}"),
-            RegExp::new(r"\\overset{(.*?)}{\\long(.*?)}"),
-        ),
-        (
-            Replacement::With("\\mhchemBondTD"),
-            RegExp::new(r"\\rlap\{\\lower\.1em\{-\}\}\\raise\.1em\{\\tripledash\}"),
-        ),
-        (
-            Replacement::With("\\mhchemBondTDD"),
-            RegExp::new(r"\\rlap\{\\lower\.2em\{-\}\}\\rlap\{\\raise\.2em\{\\tripledash\}\}-"),
-        ),
-        (
-            Replacement::With("\\mhchemBondDTD"),
-            RegExp::new(r"\\rlap\{\\lower\.2em\{-\}\}\\rlap\{\\raise.2em\{-\}\}\\tripledash"),
-        ),
-        (
-            Replacement::Arrow,
-            RegExp::new(
-                r"\\(x?(?:long)?(?:left|right|[Ll]eftright|[Rr]ightleft)(?:arrow|harpoons))",
-            ),
-        ),
-    ]
-});
+const REPLACEMENTS: &[(Replacement, &RegExp)] = &[
+    (
+        Replacement::With("\\mhchemx$3[$1]{$2}"),
+        compiled(r"\\underset{\\lower2mu{(.*?)}}{\\overset{(.*?)}{\\long(.*?)}}"),
+    ),
+    (
+        Replacement::With("\\mhchemx$2{$1}"),
+        compiled(r"\\overset{(.*?)}{\\long(.*?)}"),
+    ),
+    (
+        Replacement::With("\\mhchemBondTD"),
+        compiled(r"\\rlap\{\\lower\.1em\{-\}\}\\raise\.1em\{\\tripledash\}"),
+    ),
+    (
+        Replacement::With("\\mhchemBondTDD"),
+        compiled(r"\\rlap\{\\lower\.2em\{-\}\}\\rlap\{\\raise\.2em\{\\tripledash\}\}-"),
+    ),
+    (
+        Replacement::With("\\mhchemBondDTD"),
+        compiled(r"\\rlap\{\\lower\.2em\{-\}\}\\rlap\{\\raise.2em\{-\}\}\\tripledash"),
+    ),
+    (
+        Replacement::Arrow,
+        compiled(r"\\(x?(?:long)?(?:left|right|[Ll]eftright|[Rr]ightleft)(?:arrow|harpoons))"),
+    ),
+];
 
 /// `tex` with `MhchemReplacements` made: MathJax's mhchem arrows and
 /// bonds for the TeX that mhchemParser writes for them.
@@ -139,7 +134,7 @@ pub(crate) fn machine(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> P
     // mhchemParser's recursion nests as the formula does, within the
     // parser's bound.
     let depth = MAX_DEPTH.saturating_sub(parser.configuration.levels.get());
-    let tex = parser::with_depth_bound(depth, || texify::to_tex_compact(&arg, machine, limit))
+    let tex = texify::to_tex_compact(&arg, machine, limit, depth)
         .map_err(|(id, message)| TexError::new(id, &message, &[]))?;
     written(parser, tex.len());
     let tex = replace(&tex);

@@ -141,7 +141,7 @@ fn render(
 ) -> Result<formula_core::DisplayList, JsError> {
     let mut options = options(display, max_width, overflow)?;
     numbering(numbering_json, &mut options)?;
-    formula_core::render_latex(latex, formula_core::bundled_font(), &options).map_err(js_error)
+    formula_core::render_latex(latex, &formula_core::bundled_font(), &options).map_err(js_error)
 }
 
 #[wasm_bindgen(js_name = irVersion)]
@@ -187,7 +187,7 @@ pub fn render_recover_json(
     let mut options = options(display, max_width, overflow)?;
     self::numbering(numbering, &mut options)?;
     let rendered =
-        formula_core::render_latex_recover(latex, formula_core::bundled_font(), &options)
+        formula_core::render_latex_recover(latex, &formula_core::bundled_font(), &options)
             .map_err(js_error)?;
     serde_json::to_string(&recovered_json(rendered)).map_err(js_error)
 }
@@ -209,7 +209,7 @@ pub fn render_segments_json(latex: &str, numbering: Option<String>) -> Result<St
     let mut options = options(false, None, None)?;
     self::numbering(numbering, &mut options)?;
     let segments =
-        formula_core::render_latex_segments(latex, formula_core::bundled_font(), &options)
+        formula_core::render_latex_segments(latex, &formula_core::bundled_font(), &options)
             .map_err(js_error)?;
     serde_json::to_string(&segments).map_err(js_error)
 }
@@ -246,7 +246,7 @@ pub fn render_document_json(
     let mut options = options(false, max_width, overflow)?;
     self::numbering(numbering, &mut options)?;
     let results: Vec<Value> =
-        formula_core::render_document_recover(&sources, formula_core::bundled_font(), &options)
+        formula_core::render_document_recover(&sources, &formula_core::bundled_font(), &options)
             .into_iter()
             .map(|r| match r {
                 Ok(formula_core::Rendered { list, error: None }) => {
@@ -271,7 +271,7 @@ pub fn render_svg(
 ) -> Result<String, JsError> {
     Ok(formula_core::svg::to_svg(
         &render(latex, display, max_width, overflow, numbering)?,
-        formula_core::bundled_font(),
+        &formula_core::bundled_font(),
         font_size_px,
     ))
 }
@@ -314,14 +314,14 @@ mod tests {
         assert_eq!(block["allowPackageDefault"], "false");
         assert_eq!(block["allowOptions.units"], "true");
         assert_eq!(block["allowOptions.ams.multlineWidth"], "true");
-        assert!(render_latex(r"\setOptions[units]{loose}", bundled_font(), &options).is_ok());
+        assert!(render_latex(r"\setOptions[units]{loose}", &bundled_font(), &options).is_ok());
     }
 
     #[test]
     fn colors_in_json() {
         let dl = render_latex(
             r"a \color{red} b",
-            bundled_font(),
+            &bundled_font(),
             &RenderOptions::default(),
         )
         .unwrap();

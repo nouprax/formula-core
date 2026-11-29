@@ -12,16 +12,19 @@
 //! Positions are byte offsets, and `.` and classes match a character
 //! (JavaScript matches UTF-16 units, which differs only for characters
 //! outside the BMP).
+//!
+//! The patterns are compiled when the program is built: [`super::regexps`]
+//! holds them, made by the compiler here (in the tests).
 
 /// A compiled pattern.
 #[derive(Debug)]
 pub(crate) struct RegExp {
-    alt: Alt,
-    groups: usize,
-    anchored: bool,
+    pub(super) alt: Alt,
+    pub(super) groups: usize,
+    pub(super) anchored: bool,
     /// Text every match has, at or after its start: the runs of characters
     /// of a pattern of one alternative, outside its groups.
-    required: Vec<String>,
+    pub(super) required: &'static [&'static str],
 }
 
 /// Whether a match can start with the character `c` (`None`: the end of
@@ -33,10 +36,10 @@ fn can_start(seq: &[Node], c: Option<char>) -> Option<bool> {
         Node::Char(_) | Node::Any | Node::Class(_) => {
             Some(c.is_some_and(|c| first.single(c) == Some(true)))
         }
-        Node::Repeat { node, min, .. } if *min > 0 => can_start(std::slice::from_ref(node), c),
+        Node::Repeat { node, min, .. } if *min > 0 => can_start(std::slice::from_ref(*node), c),
         Node::Group(alt, _) => {
             let mut any = false;
-            for seq in &alt.0 {
+            for seq in alt.0 {
                 any |= can_start(seq, c)?;
             }
             Some(any)
@@ -47,10 +50,10 @@ fn can_start(seq: &[Node], c: Option<char>) -> Option<bool> {
 
 /// Alternatives, each a sequence.
 #[derive(Debug)]
-struct Alt(Vec<Vec<Node>>);
+pub(super) struct Alt(pub(super) &'static [&'static [Node]]);
 
 #[derive(Debug)]
-enum Node {
+pub(super) enum Node {
     Char(char),
     Any,
     Class(Class),
@@ -61,7 +64,7 @@ enum Node {
     /// A lookahead, negative or not.
     Look(Alt, bool),
     Repeat {
-        node: Box<Node>,
+        node: &'static Node,
         min: usize,
         max: usize,
         greedy: bool,
@@ -69,13 +72,13 @@ enum Node {
 }
 
 #[derive(Debug)]
-struct Class {
-    negated: bool,
-    items: Vec<ClassItem>,
+pub(super) struct Class {
+    pub(super) negated: bool,
+    pub(super) items: &'static [ClassItem],
 }
 
 #[derive(Debug)]
-enum ClassItem {
+pub(super) enum ClassItem {
     Range(char, char),
     Space,
     Digit,
@@ -120,13 +123,21 @@ impl Node {
     }
 }
 
-/// The parser of a pattern's source.
+/// The compiler of patterns (when the program is built: see
+/// [`super::regexps`]), whose trees it leaks.
+#[cfg(test)]
 struct Parser<'a> {
     src: &'a [char],
     i: usize,
     groups: usize,
 }
 
+#[cfg(test)]
+fn leak<T>(v: Vec<T>) -> &'static [T] {
+    Vec::leak(v)
+}
+
+#[cfg(test)]
 impl Parser<'_> {
     fn peek(&self) -> Option<char> {
         self.src.get(self.i).copied()
@@ -138,7 +149,7 @@ impl Parser<'_> {
             self.i += 1;
             alts.push(self.seq());
         }
-        Alt(alts)
+        Alt(leak(alts.into_iter().map(leak).collect()))
     }
 
     fn seq(&mut self) -> Vec<Node> {
@@ -196,7 +207,7 @@ impl Parser<'_> {
             true
         };
         Node::Repeat {
-            node: Box::new(atom),
+            node: Box::leak(Box::new(atom)),
             min,
             max,
             greedy,
@@ -235,7 +246,7 @@ impl Parser<'_> {
                 Ok(c) => Node::Char(c),
                 Err(item) => Node::Class(Class {
                     negated: false,
-                    items: vec![item],
+                    items: leak(vec![item]),
                 }),
             },
             '[' => self.class(),
@@ -305,7 +316,10 @@ impl Parser<'_> {
                 items.push(ClassItem::Range(first, first));
             }
         }
-        Node::Class(Class { negated, items })
+        Node::Class(Class {
+            negated,
+            items: leak(items),
+        })
     }
 }
 
@@ -327,7 +341,7 @@ impl Matcher<'_> {
     }
 
     fn alt(&self, alt: &Alt, i: usize, caps: &mut Captures, k: Cont<'_>) -> bool {
-        for seq in &alt.0 {
+        for seq in alt.0 {
             if self.seq(seq, i, caps, k) {
                 return true;
             }
@@ -481,7 +495,9 @@ impl Match {
 }
 
 impl RegExp {
-    /// Compiles `source` (a pattern known to be valid).
+    /// Compiles `source` (a pattern known to be valid), when the program is
+    /// built.
+    #[cfg(test)]
     pub(crate) fn new(source: &str) -> RegExp {
         let src: Vec<char> = source.chars().collect();
         let mut parser = Parser {
@@ -493,12 +509,14 @@ impl RegExp {
         assert_eq!(parser.i, src.len(), "a pattern parsed to its end: {source}");
         let anchored = alt.0.iter().all(|s| matches!(s.first(), Some(Node::Start)));
         let mut required = Vec::new();
-        if let [seq] = alt.0.as_slice() {
+        if let [seq] = alt.0 {
             let mut run = String::new();
             for node in seq.iter().chain([&Node::Start]) {
                 match node {
                     Node::Char(c) => run.push(*c),
-                    _ if !run.is_empty() => required.push(std::mem::take(&mut run)),
+                    _ if !run.is_empty() => {
+                        required.push(&*String::leak(std::mem::take(&mut run)));
+                    }
                     _ => {}
                 }
             }
@@ -507,8 +525,71 @@ impl RegExp {
             alt,
             groups: parser.groups,
             anchored,
-            required,
+            required: leak(required),
         }
+    }
+
+    /// The pattern as Rust, a constant (what [`super::regexps`] holds).
+    #[cfg(test)]
+    pub(super) fn to_rust(&self) -> String {
+        fn alt(a: &Alt) -> String {
+            let seqs: Vec<String> =
+                a.0.iter()
+                    .map(|s| format!("&[{}]", s.iter().map(node).collect::<Vec<_>>().join(", ")))
+                    .collect();
+            format!("Alt(&[{}])", seqs.join(", "))
+        }
+        fn bound(n: usize) -> String {
+            if n == usize::MAX {
+                "usize::MAX".into()
+            } else {
+                n.to_string()
+            }
+        }
+        fn node(n: &Node) -> String {
+            match n {
+                Node::Char(c) => format!("Char({c:?})"),
+                Node::Any => "Any".into(),
+                Node::Start => "Start".into(),
+                Node::End => "End".into(),
+                Node::Class(c) => {
+                    let items: Vec<String> = c
+                        .items
+                        .iter()
+                        .map(|i| match i {
+                            ClassItem::Range(a, b) => format!("Range({a:?}, {b:?})"),
+                            ClassItem::Space => "Space".into(),
+                            ClassItem::Digit => "Digit".into(),
+                        })
+                        .collect();
+                    format!(
+                        "Class(Class {{ negated: {}, items: &[{}] }})",
+                        c.negated,
+                        items.join(", ")
+                    )
+                }
+                Node::Group(a, index) => format!("Group({}, {index:?})", alt(a)),
+                Node::Look(a, negated) => format!("Look({}, {negated})", alt(a)),
+                Node::Repeat {
+                    node: inner,
+                    min,
+                    max,
+                    greedy,
+                } => format!(
+                    "Repeat {{ node: &{}, min: {}, max: {}, greedy: {greedy} }}",
+                    node(inner),
+                    bound(*min),
+                    bound(*max)
+                ),
+            }
+        }
+        format!(
+            "RegExp {{ alt: {}, groups: {}, anchored: {}, required: &{:?} }}",
+            alt(&self.alt),
+            self.groups,
+            self.anchored,
+            self.required
+        )
     }
 
     /// The last position a match in `input` may start at, `None` if there
@@ -518,7 +599,7 @@ impl RegExp {
     /// no `b` takes time quadratic in its length.)
     fn last_start(&self, input: &str) -> Option<usize> {
         self.required.iter().try_fold(input.len(), |last, text| {
-            Some(last.min(input.rfind(text.as_str())?))
+            Some(last.min(input.rfind(*text)?))
         })
     }
 

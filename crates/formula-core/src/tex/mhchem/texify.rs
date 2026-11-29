@@ -3,18 +3,23 @@
 
 use super::parser::{self, Error, Parsed};
 use super::regexp::RegExp;
-use std::sync::LazyLock;
 
-static SIGN: LazyLock<RegExp> = LazyLock::new(|| RegExp::new(r"^[+\-]"));
-static SCRIPT: LazyLock<RegExp> = LazyLock::new(|| RegExp::new(r"[\^_]"));
+const SIGN: &RegExp = super::regexps::compiled(r"^[+\-]");
+const SCRIPT: &RegExp = super::regexps::compiled(r"[\^_]");
 
 /// `mhchemParser.toTex(input, type)`: `input` in the `type` machine
 /// (`tex`, `ce` or `pu`), as TeX. The TeX may be at most `limit` long (not
 /// mhchemParser's: a part is written twice in places, so nested parts
-/// would otherwise make it exponentially long).
+/// would otherwise make it exponentially long); its parse nests at most
+/// `depth` deep (see [`parser::go`]).
 #[cfg(test)]
-pub(crate) fn to_tex(input: &str, type_: &'static str, limit: usize) -> Result<String, Error> {
-    let parsed = parser::go(Some(input), type_)?;
+pub(crate) fn to_tex(
+    input: &str,
+    type_: &'static str,
+    limit: usize,
+    depth: usize,
+) -> Result<String, Error> {
+    let parsed = parser::go(Some(input), type_, depth)?;
     Texify {
         limit,
         compact: false,
@@ -30,8 +35,9 @@ pub(crate) fn to_tex_compact(
     input: &str,
     type_: &'static str,
     limit: usize,
+    depth: usize,
 ) -> Result<String, Error> {
-    let parsed = parser::go(Some(input), type_)?;
+    let parsed = parser::go(Some(input), type_, depth)?;
     Texify {
         limit,
         compact: true,

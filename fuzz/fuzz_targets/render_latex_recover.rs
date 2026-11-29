@@ -14,7 +14,7 @@ fuzz_target!(|data: &[u8]| {
     if !options.packages.iter().any(|p| p == "noerrors") {
         options.packages.push("noerrors".into());
     }
-    if let Ok(rendered) = render_latex_recover(latex, bundled_font(), &options) {
+    if let Ok(rendered) = render_latex_recover(latex, &bundled_font(), &options) {
         check(&rendered.list);
     }
 });

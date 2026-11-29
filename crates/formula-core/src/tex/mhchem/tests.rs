@@ -69,8 +69,8 @@ fn transitions_are_mhchemparsers() {
             .push(rest[1..].join("\t"));
     }
     let mut ours: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
-    for (name, machine) in parser::MACHINES.iter() {
-        for (state, list) in &machine.transitions {
+    for (name, machine) in super::machines::machines() {
+        for (state, list) in machine.transitions {
             let rows = list
                 .iter()
                 .map(|(pattern, task)| {
@@ -139,7 +139,7 @@ fn check_cases(text: &str) -> (usize, Vec<String>) {
                 unescape(s)
             }
         });
-        let got = match texify::to_tex(&input, type_, usize::MAX) {
+        let got = match texify::to_tex(&input, type_, usize::MAX, usize::MAX) {
             Ok(tex) => tex,
             Err((id, _)) => format!("!{id}"),
         };
@@ -200,8 +200,8 @@ fn compact_tex_sets_as_mhchemparsers() {
         };
         let input = unescape(f[1]);
         let (Ok(full), Ok(compact)) = (
-            texify::to_tex(&input, type_, 1 << 20),
-            texify::to_tex_compact(&input, type_, 1 << 20),
+            texify::to_tex(&input, type_, 1 << 20, usize::MAX),
+            texify::to_tex_compact(&input, type_, 1 << 20, usize::MAX),
         ) else {
             continue;
         };
@@ -220,8 +220,8 @@ fn compact_tex_sets_as_mhchemparsers() {
             Style::Script,
             Style::ScriptScript,
         ] {
-            let a = render_latex(&full, bundled_font(), &options(style)).ok();
-            let b = render_latex(&compact, bundled_font(), &options(style)).ok();
+            let a = render_latex(&full, &bundled_font(), &options(style)).ok();
+            let b = render_latex(&compact, &bundled_font(), &options(style)).ok();
             if a != b {
                 differ.push(format!("{type_} {input:?} {style:?}"));
             }

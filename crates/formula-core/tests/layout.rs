@@ -171,7 +171,7 @@ fn compare(tex: &Layout, ours: &Layout) -> Option<String> {
 #[test]
 fn layout_matches_tex_except_where_recorded() {
     let tex = tex_layouts();
-    let font = bundled_font();
+    let font = &bundled_font();
     let mut found = String::new();
     for r in records("formulas.tsv") {
         let (id, style, formula) = (&r[0], &r[1], &r[2]);

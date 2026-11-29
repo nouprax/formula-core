@@ -32,7 +32,7 @@ fuzz_target!(|data: &[u8]| {
             )
         })
         .collect();
-    let results = render_document_recover(&formulas, bundled_font(), &options);
+    let results = render_document_recover(&formulas, &bundled_font(), &options);
     assert_eq!(results.len(), formulas.len());
     for rendered in results.iter().flatten() {
         check(&rendered.list);

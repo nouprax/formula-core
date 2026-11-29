@@ -10,10 +10,6 @@
 //! mhchemParser is Copyright (c) 2015-2023 Martin Hensel, under the Apache
 //! License 2.0.
 
-use std::cell::Cell;
-use std::collections::HashMap;
-use std::sync::LazyLock;
-
 use crate::tex::parse_options::MAX_DEPTH;
 
 use super::regexp::{RegExp, is_js_space};
@@ -130,13 +126,25 @@ pub(crate) struct Task {
 pub(crate) type TransitionsRaw = &'static [(&'static str, &'static [(&'static str, Task)])];
 
 /// A built machine (`Transitions`): for each state, its patterns and tasks
-/// in order.
+/// in order. The machines are built when the program is
+/// ([`super::machines::MACHINES`]).
 pub(crate) struct Machine {
-    pub transitions: HashMap<&'static str, Vec<(&'static str, &'static Task)>>,
+    pub transitions: &'static [(&'static str, &'static [(&'static str, &'static Task)])],
+}
+
+impl Machine {
+    /// The patterns and tasks of `state`.
+    fn state(&self, state: &str) -> Option<&'static [(&'static str, &'static Task)]> {
+        self.transitions
+            .iter()
+            .find(|(s, _)| *s == state)
+            .map(|&(_, t)| t)
+    }
 }
 
 /// Whether a JavaScript property name is an array index, which objects
 /// list first, in ascending order.
+#[cfg(test)]
 fn integer_key(key: &str) -> Option<u32> {
     if key == "0" || (!key.starts_with('0') && key.bytes().all(|b| b.is_ascii_digit())) {
         key.parse().ok()
@@ -145,70 +153,74 @@ fn integer_key(key: &str) -> Option<u32> {
     }
 }
 
-/// `o`'s entries in JavaScript's property order.
-fn js_order<T>(entries: &'static [(&'static str, T)]) -> Vec<&'static (&'static str, T)> {
+/// The places of `o`'s entries in JavaScript's property order.
+#[cfg(test)]
+fn js_order<T>(entries: &[(&'static str, T)]) -> Vec<usize> {
     let mut ints: Vec<_> = entries
         .iter()
-        .filter_map(|e| integer_key(e.0).map(|n| (n, e)))
+        .enumerate()
+        .filter_map(|(i, e)| integer_key(e.0).map(|n| (n, i)))
         .collect();
     ints.sort_by_key(|(n, _)| *n);
-    let mut out: Vec<_> = ints.into_iter().map(|(_, e)| e).collect();
-    out.extend(entries.iter().filter(|e| integer_key(e.0).is_none()));
+    let mut out: Vec<_> = ints.into_iter().map(|(_, i)| i).collect();
+    out.extend((0..entries.len()).filter(|&i| integer_key(entries[i].0).is_none()));
     out
 }
 
+/// A state and its transitions: each pattern with its task's place in
+/// the raw transitions (see [`create_transitions`]).
+#[cfg(test)]
+pub(crate) type StateTransitions = (&'static str, Vec<(&'static str, (usize, usize))>);
+
 /// `_mhchemCreateTransitions`: the transitions of each state, with `a|b`
-/// patterns and states expanded and `*` put into every state.
-fn create_transitions(o: TransitionsRaw) -> Machine {
-    let mut transitions: HashMap<&'static str, Vec<(&'static str, &'static Task)>> = HashMap::new();
-    // The states, in order of first mention.
-    let mut states: Vec<&'static str> = Vec::new();
-    for (_, by_state) in js_order(o) {
-        for (state, _) in js_order(by_state) {
-            for s in state.split('|') {
-                transitions.insert(s, Vec::new());
-                if !states.contains(&s) {
-                    states.push(s);
+/// patterns and states expanded and `*` put into every state, each task
+/// by its place in `o` (pattern, state). Made when the program is built.
+#[cfg(test)]
+pub(crate) fn create_transitions(o: TransitionsRaw) -> Vec<StateTransitions> {
+    let mut transitions: Vec<StateTransitions> = Vec::new();
+    for i in js_order(o) {
+        for j in js_order(o[i].1) {
+            for s in o[i].1[j].0.split('|') {
+                if !transitions.iter().any(|(t, _)| *t == s) {
+                    transitions.push((s, Vec::new()));
                 }
             }
         }
     }
-    for (pattern, by_state) in js_order(o) {
-        for (state, task) in js_order(by_state) {
-            for s in state.split('|') {
+    let states: Vec<&'static str> = transitions.iter().map(|(s, _)| *s).collect();
+    for i in js_order(o) {
+        let (pattern, by_state) = o[i];
+        for j in js_order(by_state) {
+            for s in by_state[j].0.split('|') {
                 for p in pattern.split('|') {
-                    if s == "*" {
-                        for t in &states {
-                            transitions.get_mut(t).expect("a state").push((p, task));
-                        }
-                    } else {
-                        transitions.get_mut(s).expect("a state").push((p, task));
+                    let targets: Vec<&str> = if s == "*" { states.clone() } else { vec![s] };
+                    for t in targets {
+                        let list = &mut transitions
+                            .iter_mut()
+                            .find(|(x, _)| *x == t)
+                            .expect("a state")
+                            .1;
+                        list.push((p, (i, j)));
                     }
                 }
             }
         }
     }
-    Machine { transitions }
+    transitions
 }
 
-/// The state machines (`stateMachines`), built.
-pub(crate) static MACHINES: LazyLock<HashMap<&'static str, Machine>> = LazyLock::new(|| {
-    super::machines::RAW
-        .iter()
-        .map(|(name, raw)| (*name, create_transitions(raw)))
-        .collect()
-});
-
-/// A compiled regular expression of mhchemParser's code.
+/// A regular expression of mhchemParser's code, compiled when the program
+/// is ([`super::regexps`]).
 macro_rules! re {
     ($src:expr) => {{
-        static RE: LazyLock<RegExp> = LazyLock::new(|| RegExp::new($src));
-        &*RE
+        const RE: &RegExp = super::regexps::compiled($src);
+        RE
     }};
 }
 
 /// `patterns.patterns`: those that are regular expressions, by name, with
 /// their JavaScript sources.
+#[cfg(test)]
 pub(crate) const REGEXP_PATTERNS: &[(&str, &str)] = &[
     ("empty", r"^$"),
     ("else", r"^."),
@@ -315,14 +327,6 @@ pub(crate) const REGEXP_PATTERNS: &[(&str, &str)] = &[
     ("//", r"^\s*(\/\/)\s*"),
     ("*", r"^\s*[*.]\s*"),
 ];
-
-/// The patterns of [`REGEXP_PATTERNS`], compiled.
-static REGEXPS: LazyLock<HashMap<&'static str, RegExp>> = LazyLock::new(|| {
-    REGEXP_PATTERNS
-        .iter()
-        .map(|(name, src)| (*name, RegExp::new(src)))
-        .collect()
-});
 
 /// An argument of `findObserveGroups`: a string (`""` for none) or a
 /// regular expression.
@@ -604,7 +608,7 @@ pub(crate) fn match_<'a>(m: &str, input: &'a str) -> Result<MatchResult<'a>, Err
             }
         }
         _ => {
-            let Some(pattern) = REGEXPS.get(m) else {
+            let Some(pattern) = super::regexps::pattern(m) else {
                 // Trying to use non-existing pattern
                 return Err(("MhchemBugP", format!("mhchem bug P. Please report. ({m})")));
             };
@@ -646,6 +650,8 @@ struct Buffer {
     sb: bool,
     begins_with_bond: bool,
     parenthesis_level: i32,
+    /// How much deeper [`go`] may recurse (not mhchemParser's).
+    depth: usize,
 }
 
 impl Buffer {
@@ -653,7 +659,10 @@ impl Buffer {
     /// (`parenthesisLevel` and `beginsWithBond`) if asked.
     fn clear(&mut self, keep: bool) {
         let (level, bond) = (self.parenthesis_level, self.begins_with_bond);
-        *self = Buffer::default();
+        *self = Buffer {
+            depth: self.depth,
+            ..Buffer::default()
+        };
         if keep {
             self.parenthesis_level = level;
             self.begins_with_bond = bond;
@@ -699,46 +708,38 @@ fn concat_array(a: &mut Vec<Parsed>, b: Ret) {
     }
 }
 
-thread_local! {
-    /// How deep [`go`] has recursed, and how deep it may (not
-    /// mhchemParser's: see [`with_depth_bound`]).
-    static DEPTH: Cell<(usize, usize)> = const { Cell::new((0, usize::MAX)) };
-}
-
-/// Runs `f` with [`go`] recursing at most `max` deep: deeper, its parse is
-/// the error for a formula nested too deeply (as `\ce` in `\ce` nests the
-/// TeX it makes).
-pub(crate) fn with_depth_bound<R>(max: usize, f: impl FnOnce() -> R) -> R {
-    let saved = DEPTH.get();
-    DEPTH.set((0, max));
-    let r = f();
-    DEPTH.set(saved);
-    r
-}
-
 /// `go(input, stateMachine)`: parses `input` with the machine named
-/// `machine`. Grows the stack as it recurses (into `\ce{...}` in
-/// `\ce{...}`, ...).
-pub(crate) fn go(input: Option<&str>, machine: &'static str) -> Result<Vec<Parsed>, Error> {
-    let (depth, max) = DEPTH.get();
-    if depth >= max {
+/// `machine`, recursing (into `\ce{...}` in `\ce{...}`, ...) at most
+/// `depth` deep (not mhchemParser's: deeper, its parse is the error for a
+/// formula nested too deeply, as `\ce` in `\ce` nests the TeX it makes).
+/// Grows the stack as it recurses.
+pub(crate) fn go(
+    input: Option<&str>,
+    machine: &'static str,
+    depth: usize,
+) -> Result<Vec<Parsed>, Error> {
+    let Some(depth) = depth.checked_sub(1) else {
         return Err((
             "MaxDepth",
             format!("formula nested too deeply (more than {MAX_DEPTH} levels)"),
         ));
-    }
-    DEPTH.set((depth + 1, max));
-    let parsed = crate::stack::grown(|| go_in(input, machine));
-    DEPTH.set((depth, max));
-    parsed
+    };
+    crate::stack::grown(|| go_in(input, machine, depth))
 }
 
-fn go_in(input: Option<&str>, state_machine: &'static str) -> Result<Vec<Parsed>, Error> {
+fn go_in(
+    input: Option<&str>,
+    state_machine: &'static str,
+    depth: usize,
+) -> Result<Vec<Parsed>, Error> {
     let Some(input) = input.filter(|s| !s.is_empty()) else {
         return Ok(Vec::new());
     };
     let mut state: &'static str = "0";
-    let mut buffer = Buffer::default();
+    let mut buffer = Buffer {
+        depth,
+        ..Buffer::default()
+    };
     let special = |c: char| {
         matches!(
             c,
@@ -764,7 +765,7 @@ fn go_in(input: Option<&str>, state_machine: &'static str) -> Result<Vec<Parsed>
     let mut last_input: Option<usize> = None;
     let mut watchdog = 10;
     let mut output: Vec<Parsed> = Vec::new();
-    let machine = MACHINES.get(state_machine).expect("a state machine");
+    let machine = super::machines::machine(state_machine).expect("a state machine");
     loop {
         if last_input != Some(input.len()) {
             watchdog = 10;
@@ -774,10 +775,9 @@ fn go_in(input: Option<&str>, state_machine: &'static str) -> Result<Vec<Parsed>
         }
         // Find actions in transition table
         let t = machine
-            .transitions
-            .get(state)
-            .or_else(|| machine.transitions.get("*"))
-            .map_or(&[][..], |t| t.as_slice());
+            .state(state)
+            .or_else(|| machine.state("*"))
+            .unwrap_or(&[]);
         for &(pattern, task) in t {
             let Some((m, remainder)) = match_(pattern, input)? else {
                 continue;
@@ -885,13 +885,13 @@ fn action(act: &Act, buffer: &mut Buffer, m: &M) -> Result<Option<Ret>, Error> {
         },
         "write" => Ret::One(Parsed::Str(opt_str(act.option).unwrap_or("").into())),
         "rm" => Ret::One(Parsed::P1("rm", ms())),
-        "text" => Ret::Many(go(Some(&ms()), "text")?),
-        "tex-math" => Ret::Many(go(Some(&ms()), "tex-math")?),
-        "tex-math tight" => Ret::Many(go(Some(&ms()), "tex-math tight")?),
+        "text" => Ret::Many(go(Some(&ms()), "text", buffer.depth)?),
+        "tex-math" => Ret::Many(go(Some(&ms()), "tex-math", buffer.depth)?),
+        "tex-math tight" => Ret::Many(go(Some(&ms()), "tex-math tight", buffer.depth)?),
         "bond" => bond(m, act.option),
         "color0-output" => Ret::One(Parsed::Color0(ms())),
-        "ce" => Ret::Many(go(Some(&ms()), "ce")?),
-        "pu" => Ret::Many(go(Some(&ms()), "pu")?),
+        "ce" => Ret::Many(go(Some(&ms()), "ce", buffer.depth)?),
+        "pu" => Ret::Many(go(Some(&ms()), "pu", buffer.depth)?),
         "1/2" => {
             let mut m = ms();
             let mut ret = Vec::new();
@@ -912,7 +912,7 @@ fn action(act: &Act, buffer: &mut Buffer, m: &M) -> Result<Option<Ret>, Error> {
             }
             Ret::Many(ret)
         }
-        "9,9" => Ret::Many(go(Some(&ms()), "9,9")?),
+        "9,9" => Ret::Many(go(Some(&ms()), "9,9", buffer.depth)?),
         _ => return Ok(None),
     }))
 }
@@ -949,15 +949,15 @@ fn machine_action(
         }
         ("pq", "state of aggregation") => Ret::One(Parsed::P1List(
             "state of aggregation subscript",
-            go(Some(&m.s()), "o")?,
+            go(Some(&m.s()), "o", buffer.depth)?,
         )),
         ("pq", "color-output") => Ret::One(Parsed::Color(
             m.at(0).unwrap_or("").into(),
-            go(m.at(1), "pq")?,
+            go(m.at(1), "pq", buffer.depth)?,
         )),
         ("bd", "color-output") => Ret::One(Parsed::Color(
             m.at(0).unwrap_or("").into(),
-            go(m.at(1), "bd")?,
+            go(m.at(1), "bd", buffer.depth)?,
         )),
         ("oxidation", "roman-numeral") => Ret::One(Parsed::P1(
             "roman numeral",
@@ -994,7 +994,7 @@ fn machine_action(
             if t(&buffer.rm) {
                 let rm = buffer.rm.clone().unwrap_or_default();
                 match match_("{(...)}", &rm)? {
-                    Some((inner, "")) => ret = Ret::Many(go(Some(&inner.s()), "pu")?),
+                    Some((inner, "")) => ret = Ret::Many(go(Some(&inner.s()), "pu", buffer.depth)?),
                     _ => ret = Ret::One(Parsed::P1("rm", rm)),
                 }
             }
@@ -1145,7 +1145,7 @@ fn ce_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
         }
         "state of aggregation" => Ret::One(Parsed::P1List(
             "state of aggregation",
-            go(Some(&m.s()), "o")?,
+            go(Some(&m.s()), "o", buffer.depth)?,
         )),
         "comma" => {
             let m = m.s();
@@ -1166,7 +1166,7 @@ fn ce_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
         )?,
         "oxidation-output" => {
             let mut ret = vec![Parsed::Str("{".into())];
-            ret.extend(go(Some(&m.s()), "oxidation")?);
+            ret.extend(go(Some(&m.s()), "oxidation", buffer.depth)?);
             ret.push(Parsed::Str("}".into()));
             Ret::Many(ret)
         }
@@ -1179,13 +1179,13 @@ fn ce_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
             };
             Ret::One(Parsed::P1P2List(
                 type_,
-                go(m.at(0), "ce")?,
-                go(m.at(1), "ce")?,
+                go(m.at(0), "ce", buffer.depth)?,
+                go(m.at(1), "ce", buffer.depth)?,
             ))
         }
         "color-output" => Ret::One(Parsed::Color(
             m.at(0).unwrap_or("").into(),
-            go(m.at(1), "ce")?,
+            go(m.at(1), "ce", buffer.depth)?,
         )),
         "r=" => {
             buffer.r = Some(m.s());
@@ -1270,12 +1270,12 @@ fn ce_output(buffer: &mut Buffer, entity_follows: Option<u8>) -> Result<Ret, Err
                 "bd"
             };
             v.push(Parsed::Chemfive(Box::new(Chemfive {
-                a: go(buffer.a.as_deref(), "a")?,
-                b: go(buffer.b.as_deref(), "bd")?,
-                p: go(buffer.p.as_deref(), "pq")?,
-                o: go(buffer.o.as_deref(), "o")?,
-                q: go(buffer.q.as_deref(), "pq")?,
-                d: go(buffer.d.as_deref(), d_machine)?,
+                a: go(buffer.a.as_deref(), "a", buffer.depth)?,
+                b: go(buffer.b.as_deref(), "bd", buffer.depth)?,
+                p: go(buffer.p.as_deref(), "pq", buffer.depth)?,
+                o: go(buffer.o.as_deref(), "o", buffer.depth)?,
+                q: go(buffer.q.as_deref(), "pq", buffer.depth)?,
+                d: go(buffer.d.as_deref(), d_machine, buffer.depth)?,
                 d_type: buffer.d_type,
             })));
         }
@@ -1283,9 +1283,9 @@ fn ce_output(buffer: &mut Buffer, entity_follows: Option<u8>) -> Result<Ret, Err
     } else {
         let part = |t: &Option<String>, s: &Option<String>| -> Result<Vec<Parsed>, Error> {
             match t.as_deref() {
-                Some("M") => go(s.as_deref(), "tex-math"),
+                Some("M") => go(s.as_deref(), "tex-math", buffer.depth),
                 Some("T") => Ok(vec![Parsed::P1("text", s.clone().unwrap_or_default())]),
-                _ => go(s.as_deref(), "ce"),
+                _ => go(s.as_deref(), "ce", buffer.depth),
             }
         };
         let rd = part(&buffer.rdt, &buffer.rd)?;
@@ -1309,11 +1309,11 @@ fn pu_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
             let some = |i: usize| m.at(i).filter(|s| !s.is_empty());
             if let Some(m1) = some(1) {
                 // 1.2
-                ret.extend(go(Some(m1), "pu-9,9")?);
+                ret.extend(go(Some(m1), "pu-9,9", buffer.depth)?);
                 if let Some(m2) = some(2) {
                     if re!(r"[,.]").test(m2) {
                         // 1.23456(0.01111)
-                        ret.extend(go(Some(m2), "pu-9,9")?);
+                        ret.extend(go(Some(m2), "pu-9,9", buffer.depth)?);
                     } else {
                         // 1.23456(1111) - without spacings
                         ret.push(Parsed::Str(m2.into()));
@@ -1341,7 +1341,7 @@ fn pu_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
                 Some(s) if !s.is_empty() => ret.push(Parsed::Str(s.into())),
                 _ => {}
             }
-            ret.extend(go(m.at(1), "pu-9,9")?);
+            ret.extend(go(m.at(1), "pu-9,9", buffer.depth)?);
             ret.push(Parsed::Str(format!(
                 "^{{{}}}",
                 m.at(2).unwrap_or("undefined")
@@ -1379,8 +1379,8 @@ fn pu_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
             if t(&buffer.q) {
                 // fraction
                 buffer.q = buffer.q.as_deref().map(degrees);
-                let d = go(buffer.d.as_deref(), "pu")?;
-                let q = go(buffer.q.as_deref(), "pu")?;
+                let d = go(buffer.d.as_deref(), "pu", buffer.depth)?;
+                let q = go(buffer.q.as_deref(), "pu", buffer.depth)?;
                 if buffer.o.as_deref() == Some("//") {
                     ret = Ret::One(Parsed::P1P2List("pu-frac", d, q));
                 } else {
@@ -1392,7 +1392,7 @@ fn pu_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
                 }
             } else {
                 // no fraction
-                ret = Ret::Many(go(buffer.d.as_deref(), "pu-2")?);
+                ret = Ret::Many(go(buffer.d.as_deref(), "pu-2", buffer.depth)?);
             }
             buffer.clear(false);
             ret
