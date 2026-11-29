@@ -160,6 +160,7 @@ pub fn layout(node: &Node, font: &dyn MathFont, style: Style) -> DisplayList {
 
 /// Turns a finished box into a draw list.
 pub(crate) fn finish(b: LBox) -> DisplayList {
+    let (items, links) = flatten(b.parts);
     DisplayList {
         version: IR_VERSION,
         width: b.width,
@@ -169,19 +170,123 @@ pub(crate) fn finish(b: LBox) -> DisplayList {
         descent: b.descent.max(b.ink_v.1),
         ink_left: b.ink.0.min(0.0),
         ink_right: b.ink.1.max(b.width),
-        items: b.items,
+        items,
         tags: Vec::new(),
-        links: b.links,
+        links,
     }
 }
 
 /// The glyph of a box that is one glyph at its left edge; it may sit off
 /// the baseline (an operator centered on the axis).
-fn single_glyph(b: &LBox) -> Option<&Glyph> {
-    match b.items.as_slice() {
-        [Item::Glyph(g)] if g.x == 0.0 => Some(g),
-        _ => None,
+fn single_glyph(b: &LBox) -> Option<Glyph> {
+    if b.drawn != 1 {
+        return None;
     }
+    let (mut parts, mut dx, mut dy, mut color) = (b.parts.as_slice(), 0.0, 0.0, None);
+    loop {
+        // A `\ref`'s area is not drawn.
+        let mut drawn = parts.iter().filter(|p| !matches!(p, Part::Link(_)));
+        let (Some(part), None) = (drawn.next(), drawn.next()) else {
+            return None;
+        };
+        match part {
+            Part::Item(Item::Glyph(g)) => {
+                let mut g = g.clone();
+                g.x += dx;
+                g.y += dy;
+                if g.color.is_none() {
+                    g.color = color;
+                }
+                return (g.x == 0.0).then_some(g);
+            }
+            Part::Group(group) => {
+                dx += group.dx;
+                dy += group.dy;
+                color = group.color.or(color);
+                parts = &group.parts;
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// What a box draws: an item, a `\ref`'s area, or a box put in it.
+#[derive(Debug, Clone)]
+enum Part {
+    Item(Item),
+    Link(Link),
+    Group(Rc<Group>),
+}
+
+/// A box put in another, moved by `(dx, dy)`, and what of it is drawn
+/// without a color of its own given `color`. A box is put in the next one
+/// out as a whole, so that each level of a formula does work for what it
+/// adds, not for everything in it; [`finish`] moves each item into place
+/// once (`Item::translate`, `Item::paint`).
+#[derive(Debug, Clone)]
+struct Group {
+    dx: f32,
+    dy: f32,
+    color: Option<Color>,
+    parts: Vec<Part>,
+}
+
+impl Drop for Group {
+    /// Without recursion, as deep as a formula nests.
+    fn drop(&mut self) {
+        let mut pending = std::mem::take(&mut self.parts);
+        while let Some(part) = pending.pop() {
+            if let Part::Group(group) = part
+                && let Ok(mut group) = Rc::try_unwrap(group)
+            {
+                pending.append(&mut group.parts);
+            }
+        }
+    }
+}
+
+/// The items and links of `parts`, each moved into place and colored.
+/// How many parts [`LBox::wrap`] moves one by one rather than grouping:
+/// few enough that moving them takes no longer than a group would.
+const MOVED_IN_PLACE: usize = 4;
+
+fn flatten(parts: Vec<Part>) -> (Vec<Item>, Vec<Link>) {
+    let (mut items, mut links) = (Vec::new(), Vec::new());
+    // Each group's parts (in reverse, to pop them in order) and where they
+    // go.
+    let mut pending: Vec<(Vec<Part>, f32, f32, Option<Color>)> = vec![(parts, 0.0, 0.0, None)];
+    pending[0].0.reverse();
+    while let Some((parts, dx, dy, color)) = pending.last_mut() {
+        let (dx, dy, color) = (*dx, *dy, *color);
+        let Some(part) = parts.pop() else {
+            pending.pop();
+            continue;
+        };
+        match part {
+            Part::Item(mut item) => {
+                item.translate(dx, dy);
+                if let Some(color) = color {
+                    item.paint(color);
+                }
+                items.push(item);
+            }
+            Part::Link(mut link) => {
+                link.x += dx;
+                link.y += dy;
+                links.push(link);
+            }
+            Part::Group(group) => {
+                let group = Rc::try_unwrap(group).unwrap_or_else(|shared| (*shared).clone());
+                let mut group = group;
+                let (gdx, gdy, gcolor) = (group.dx, group.dy, group.color);
+                let mut inner = std::mem::take(&mut group.parts);
+                inner.reverse();
+                // The innermost color wins, as it was given first.
+                pending.push((inner, dx + gdx, dy + gdy, gcolor.or(color)));
+            }
+        }
+    }
+    (items, links)
 }
 
 /// An intermediate box. Items are relative to the box's left baseline origin.
@@ -199,15 +304,67 @@ pub(crate) struct LBox {
     /// only differs from `(-ascent, descent)` where `\smash` or a phantom
     /// made the reported size differ from what is drawn.
     ink_v: (f32, f32),
-    items: Vec<Item>,
-    /// `\ref` areas, positioned like `items`.
-    links: Vec<Link>,
+    /// What is drawn (and `\ref` areas), relative to the origin.
+    parts: Vec<Part>,
+    /// How many items are drawn.
+    drawn: usize,
 }
 
 impl LBox {
-    /// [`LBox::append`] of a copy of `other`.
-    fn append_copy(&mut self, other: &LBox, dx: f32, dy: f32) {
-        if !other.items.is_empty() {
+    /// Draws `item` (in the box's coordinates); the box's size and ink
+    /// are the caller's.
+    fn push(&mut self, item: Item) {
+        self.parts.push(Part::Item(item));
+        self.drawn += 1;
+    }
+
+    /// The box's parts as one, moved by `(dx, dy)` and given `color`.
+    fn wrap(&mut self, dx: f32, dy: f32, color: Option<Color>) {
+        // A few parts that each move in a step (a glyph, a rule, a link, a
+        // group of the box's own) are moved themselves: that takes no
+        // more than making a group would.
+        let in_place = self.parts.len() <= MOVED_IN_PLACE
+            && self.parts.iter_mut().all(|part| match part {
+                Part::Item(item) => matches!(item, Item::Glyph(_) | Item::Rule(_)),
+                Part::Link(_) => true,
+                Part::Group(group) => Rc::get_mut(group).is_some(),
+            });
+        if !in_place {
+            let parts = std::mem::take(&mut self.parts);
+            self.parts.push(Part::Group(Rc::new(Group {
+                dx,
+                dy,
+                color,
+                parts,
+            })));
+            return;
+        }
+        for part in &mut self.parts {
+            match part {
+                Part::Item(item) => {
+                    item.translate(dx, dy);
+                    if let Some(color) = color {
+                        item.paint(color);
+                    }
+                }
+                Part::Link(link) => {
+                    link.x += dx;
+                    link.y += dy;
+                }
+                Part::Group(group) => {
+                    let group = Rc::get_mut(group).expect("the box's own");
+                    group.dx += dx;
+                    group.dy += dy;
+                    // Its own color was given first.
+                    group.color = group.color.or(color);
+                }
+            }
+        }
+    }
+
+    /// Takes in the ink of `other`, put at `(dx, dy)`.
+    fn add_ink(&mut self, other: &LBox, dx: f32, dy: f32) {
+        if other.drawn > 0 {
             self.ink_v = (
                 self.ink_v.0.min(other.ink_v.0 + dy),
                 self.ink_v.1.max(other.ink_v.1 + dy),
@@ -217,45 +374,26 @@ impl LBox {
             self.ink.0.min(other.ink.0 + dx),
             self.ink.1.max(other.ink.1 + dx),
         );
-        self.items.extend(other.items.iter().map(|item| {
-            let mut item = item.clone();
-            item.translate(dx, dy);
-            item
-        }));
-        self.links.extend(other.links.iter().map(|link| Link {
-            x: link.x + dx,
-            y: link.y + dy,
-            ..link.clone()
-        }));
+    }
+
+    /// [`LBox::append`] of a copy of `other`.
+    fn append_copy(&mut self, other: &LBox, dx: f32, dy: f32) {
+        self.append(other.clone(), dx, dy);
     }
 
     pub(crate) fn append(&mut self, mut other: LBox, dx: f32, dy: f32) {
-        if !other.items.is_empty() {
-            self.ink_v = (
-                self.ink_v.0.min(other.ink_v.0 + dy),
-                self.ink_v.1.max(other.ink_v.1 + dy),
-            );
+        self.add_ink(&other, dx, dy);
+        if other.parts.is_empty() {
+            return;
         }
-        self.ink = (
-            self.ink.0.min(other.ink.0 + dx),
-            self.ink.1.max(other.ink.1 + dx),
-        );
-        for item in &mut other.items {
-            item.translate(dx, dy);
-        }
-        self.items.append(&mut other.items);
-        for link in &mut other.links {
-            link.x += dx;
-            link.y += dy;
-        }
-        self.links.append(&mut other.links);
+        self.drawn += other.drawn;
+        other.wrap(dx, dy, None);
+        self.parts.append(&mut other.parts);
     }
 
     /// Gives everything drawn without a color of its own `color`.
     pub(crate) fn paint(&mut self, color: Color) {
-        for item in &mut self.items {
-            item.paint(color);
-        }
+        self.wrap(0.0, 0.0, Some(color));
     }
 
     /// [`LBox::paint`] with the color of `style`, if any.
@@ -264,6 +402,27 @@ impl LBox {
             self.paint(c);
         }
         self
+    }
+
+    /// The box's `\ref` area alone, `link` (those in it taken out: only
+    /// the outermost reference is a link).
+    fn only_link(&mut self, link: Link) {
+        let mut pending: Vec<&mut Vec<Part>> = vec![&mut self.parts];
+        while let Some(parts) = pending.pop() {
+            parts.retain(|p| !matches!(p, Part::Link(_)));
+            for part in parts.iter_mut() {
+                if let Part::Group(group) = part {
+                    pending.push(&mut Rc::make_mut(group).parts);
+                }
+            }
+        }
+        self.parts.push(Part::Link(link));
+    }
+
+    /// The items drawn, in place (for tests).
+    #[cfg(test)]
+    pub(crate) fn items(&self) -> Vec<Item> {
+        flatten(self.parts.clone()).0
     }
 
     /// Draws `commands` (in the box's coordinates) as a filled path.
@@ -276,22 +435,17 @@ impl LBox {
             return;
         };
         self.ink = (self.ink.0.min(l), self.ink.1.max(r));
-        self.ink_v = if self.items.is_empty() {
+        self.ink_v = if self.drawn == 0 {
             (t, b)
         } else {
             (self.ink_v.0.min(t), self.ink_v.1.max(b))
         };
-        self.items.push(Item::Path(path));
+        self.push(Item::Path(path));
     }
 
     /// Moves the box's content up by `r` (down if negative).
     fn raise(&mut self, r: f32) {
-        for item in &mut self.items {
-            item.translate(0.0, -r);
-        }
-        for link in &mut self.links {
-            link.y -= r;
-        }
+        self.wrap(0.0, -r, None);
         self.ascent += r;
         self.descent -= r;
         self.ink_v = (self.ink_v.0 - r, self.ink_v.1 - r);
@@ -511,8 +665,7 @@ impl<'a> Ctx<'a> {
         };
         self.in_reference.set(outer);
         // Only the outermost reference is a link.
-        b.links.clear();
-        b.links.push(Link {
+        b.only_link(Link {
             label: label.to_string(),
             defined: known.is_some(),
             x: 0.0,
@@ -930,7 +1083,7 @@ impl<'a> Ctx<'a> {
         if *visible && w > 0.0 && h + d > 0.0 {
             out.ink = (0.0, w);
             out.ink_v = (-h, d);
-            out.items.push(Item::Rule(Rule {
+            out.push(Item::Rule(Rule {
                 x: 0.0,
                 y: -h,
                 width: w,
@@ -978,14 +1131,13 @@ impl<'a> Ctx<'a> {
 
     fn glyph_box(&self, m: GlyphMetrics, ch: char, scale: f32) -> LBox {
         LBox {
-            links: Vec::new(),
             width: m.advance * scale,
             ascent: m.ascent * scale,
             descent: m.descent * scale,
             italic: m.italic_correction * scale,
             ink: (m.ink_left * scale, m.ink_right * scale),
             ink_v: (-m.ink_top * scale, -m.ink_bottom * scale),
-            items: vec![Item::Glyph(Glyph {
+            parts: vec![Part::Item(Item::Glyph(Glyph {
                 font: 0,
                 glyph_id: m.glyph_id,
                 codepoint: ch,
@@ -993,7 +1145,8 @@ impl<'a> Ctx<'a> {
                 y: 0.0,
                 scale,
                 color: None,
-            })],
+            }))],
+            drawn: 1,
         }
     }
 
@@ -1048,7 +1201,9 @@ impl<'a> Ctx<'a> {
             g.scale * self.font.math_kern(g.glyph_id, corner, (h + g.y) / g.scale)
         };
         at.iter()
-            .map(|&h| kern(b, corner, h) + s.map_or(0.0, |s| kern(s, opposite, h - shift)))
+            .map(|&h| {
+                kern(&b, corner, h) + s.as_ref().map_or(0.0, |s| kern(s, opposite, h - shift))
+            })
             .fold(f32::INFINITY, f32::min)
     }
 
@@ -1445,14 +1600,14 @@ impl<'a> Ctx<'a> {
             sub_x += self.script_kern(&base, b, Corner::BottomRight, at, -down);
         }
         let mut out = LBox {
-            links: Vec::new(),
             width: base.width,
             ascent: base.ascent,
             descent: base.descent,
             italic: 0.0,
             ink: (0.0, 0.0),
             ink_v: (0.0, 0.0),
-            items: Vec::new(),
+            parts: Vec::new(),
+            drawn: 0,
         };
         out.append(base, 0.0, 0.0);
         let mut right = x;
@@ -1599,21 +1754,21 @@ impl<'a> Ctx<'a> {
         }
 
         let mut out = LBox {
-            links: Vec::new(),
             width: inner + 2.0 * pad,
             ascent: num_shift + n.ascent,
             descent: den_shift + d.descent,
             italic: 0.0,
             ink: (pad, pad + inner),
             ink_v: (-rule_top, -rule_top + t),
-            items: vec![Item::Rule(Rule {
+            parts: vec![Part::Item(Item::Rule(Rule {
                 x: pad,
                 y: -rule_top,
                 width: inner,
                 height: t,
                 // The color after the numerator, past an `\over`.
                 color: style.color,
-            })],
+            }))],
+            drawn: 1,
         };
         let num_slack = inner - n.width;
         let nx = pad
@@ -1702,20 +1857,20 @@ impl<'a> Ctx<'a> {
         let surd_w = radical.width;
 
         let mut out = LBox {
-            links: Vec::new(),
             width: surd_w + inner.width,
             ascent: rule_top + c.radical_extra_ascender * s,
             descent: inner.descent.max(radical.descent - lift),
             italic: 0.0,
             ink: (surd_w, surd_w + inner.width),
             ink_v: (-rule_top, -rule_top + t),
-            items: vec![Item::Rule(Rule {
+            parts: vec![Part::Item(Item::Rule(Rule {
                 x: surd_w,
                 y: -rule_top,
                 width: inner.width,
                 height: t,
                 color: None,
-            })],
+            }))],
+            drawn: 1,
         };
         out.append(radical, 0.0, -lift);
         out.append(inner, surd_w, 0.0);
@@ -1876,12 +2031,17 @@ impl<'a> Ctx<'a> {
             .metrics(ch, style)
             .map_or(width / 2.0, |m| m.accent_attachment() * s);
         let mut out = self.attach_scripts(glyph, true, false, sup, sub, style);
-        let accent_from = out.items.len();
+        let accent_from = out.parts.len();
         self.put_accent(&mut out, accent, stretchy, width, ascent, attach, style);
         if let Some(color) = accent_color {
-            out.items[accent_from..]
-                .iter_mut()
-                .for_each(|i| i.paint(color));
+            // The accent's parts, colored as one.
+            let accent = out.parts.split_off(accent_from);
+            out.parts.push(Part::Group(Rc::new(Group {
+                dx: 0.0,
+                dy: 0.0,
+                color: Some(color),
+                parts: accent,
+            })));
         }
         out
     }
@@ -1894,20 +2054,20 @@ impl<'a> Ctx<'a> {
         let t = c.overbar_rule_thickness * s;
         let rule_top = inner.ascent + c.overbar_vertical_gap * s + t;
         let mut out = LBox {
-            links: Vec::new(),
             width: inner.width,
             ascent: rule_top + c.overbar_extra_ascender * s,
             descent: inner.descent,
             italic: 0.0,
             ink: (0.0, inner.width),
             ink_v: (-rule_top, -rule_top + t),
-            items: vec![Item::Rule(Rule {
+            parts: vec![Part::Item(Item::Rule(Rule {
                 x: 0.0,
                 y: -rule_top,
                 width: inner.width,
                 height: t,
                 color: None,
-            })],
+            }))],
+            drawn: 1,
         };
         out.append(inner, 0.0, 0.0);
         out
@@ -1921,20 +2081,20 @@ impl<'a> Ctx<'a> {
         let t = c.underbar_rule_thickness * s;
         let rule_top = inner.descent + c.underbar_vertical_gap * s;
         let mut out = LBox {
-            links: Vec::new(),
             width: inner.width,
             ascent: inner.ascent,
             descent: rule_top + t + c.underbar_extra_descender * s,
             italic: 0.0,
             ink: (0.0, inner.width),
             ink_v: (rule_top, rule_top + t),
-            items: vec![Item::Rule(Rule {
+            parts: vec![Part::Item(Item::Rule(Rule {
                 x: 0.0,
                 y: rule_top,
                 width: inner.width,
                 height: t,
                 color: None,
-            })],
+            }))],
+            drawn: 1,
         };
         out.append(inner, 0.0, 0.0);
         out
@@ -2163,7 +2323,7 @@ impl<'a> Ctx<'a> {
             // \colorbox: the color inside the rules, behind the body.
             out.ink = (0.0, total);
             out.ink_v = (-ascent, descent);
-            out.items.push(Item::Rule(Rule {
+            out.push(Item::Rule(Rule {
                 x: r,
                 y: -ascent + r,
                 width: total - 2.0 * r,
@@ -2189,7 +2349,7 @@ impl<'a> Ctx<'a> {
                     } else {
                         (x, from, r, len)
                     };
-                    out.items.push(Item::Rule(Rule {
+                    out.push(Item::Rule(Rule {
                         x: rx,
                         y: ry,
                         width: rw,
@@ -2252,7 +2412,7 @@ impl<'a> Ctx<'a> {
                 (0.0, end_y, t.min(w), end_h),
                 ((w - t).max(0.0), end_y, t.min(w), end_h),
             ] {
-                out.items.push(Item::Rule(Rule {
+                out.push(Item::Rule(Rule {
                     x,
                     y,
                     width,
@@ -2937,14 +3097,14 @@ impl<'a> Ctx<'a> {
             .max(sub.as_ref().map_or(0.0, |b| b.width));
         let (op_ascent, op_descent, italic) = (op.ascent, op.descent, op.italic);
         let mut out = LBox {
-            links: Vec::new(),
             width,
             ascent: op_ascent,
             descent: op_descent,
             italic: 0.0,
             ink: (0.0, 0.0),
             ink_v: (0.0, 0.0),
-            items: Vec::new(),
+            parts: Vec::new(),
+            drawn: 0,
         };
         let op_x = (width - op.width) / 2.0;
         out.append(op, op_x, 0.0);
@@ -3778,13 +3938,14 @@ fn rule(x: f32, y: f32, width: f32, height: f32) -> LBox {
     LBox {
         ink: (x, x + width),
         ink_v: (y, y + height),
-        items: vec![Item::Rule(Rule {
+        parts: vec![Part::Item(Item::Rule(Rule {
             x,
             y,
             width,
             height,
             color: None,
-        })],
+        }))],
+        drawn: 1,
         ..LBox::default()
     }
 }
@@ -4831,10 +4992,10 @@ mod tests {
         let font = AssemblyFont(StubFont::default());
         let ctx = Ctx::new(&font);
         let st = ctx.stretch_horizontal('x', 4.5, 1.0);
-        assert_eq!(st.b.items.len(), 5);
+        assert_eq!(st.b.items().len(), 5);
         assert!((st.b.width - 4.5).abs() < 1e-5);
         let xs: Vec<f32> =
-            st.b.items
+            st.b.items()
                 .iter()
                 .map(|i| match i {
                     Item::Glyph(g) => g.x,
@@ -4970,12 +5131,12 @@ mod tests {
         let ctx = Ctx::new(&font);
         // Two extenders reach at most 4 - 3 × 0.1 = 3.7 < 4.5; three reach 4.6.
         let b = ctx.stretch('(', 4.5, 1.0);
-        assert_eq!(b.items.len(), 5);
+        assert_eq!(b.items().len(), 5);
         // The overlap (5 - 4.5) / 4 = 0.125 lies within [0.1, 0.3], so the
         // height is exact.
         assert!((b.ascent + b.descent - 4.5).abs() < 1e-5);
         let ys: Vec<f32> = b
-            .items
+            .items()
             .iter()
             .map(|i| match i {
                 Item::Glyph(g) => g.y,

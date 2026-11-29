@@ -160,6 +160,35 @@ These are changes of form, not of behavior.
   holder. The parser's nesting bound (800 levels) still bounds the time
   and memory a formula takes; the drop no longer depends on it.
 
+## Work in step with the formula
+
+Parsing and layout take time and memory in step with the formula's
+length and with what it draws; `crates/formula-core/tests/complexity.rs`
+checks it by counting the bytes allocated at a size and four times it.
+Copying the rest of the input on each expansion is avoided by splicing in
+place (above). In layout, a box put in another is kept as a group with
+its offset and color (`Part::Group` in `layout.rs`), not copied item by
+item into each enclosing box, and `finish` moves and colors each item
+once; otherwise each level of nesting would move all the items inside it
+again.
+
+What still grows faster does so as in TeX:
+
+- **Nested arguments are read once per level.** `\frac{a}{\frac{a}{...}}`
+  reads each level's argument to its closing brace, and a parser of its
+  own parses it, as TeX reads a macro's arguments into token lists: the
+  work is the formula's length times its depth, which the parser's
+  nesting bound (800 levels) bounds.
+- **Some constructs draw more the deeper they nest.** A radical as tall
+  as what it holds, or a brace or extensible arrow as wide, is drawn with
+  as many repeated pieces as it needs (TeX's extensible characters), so
+  nesting them draws a number of items growing with the square of the
+  depth. The work per item drawn stays the same.
+- **Macros can expand to more than they are.** `\def\a{\b\b}\def\b{\c\c}`
+  doubles the text at each level, by design; MathJax's `maxMacros` (1000
+  substitutions) and `maxBuffer` (5 KiB of expansion) end it with an
+  error, as does `\ce`'s budget (256 times the formula's length).
+
 ## Mapping
 
 | MathJax (`ts/input/tex`) | Rust (`src/tex`) |
