@@ -216,8 +216,20 @@ pub(crate) fn get_parameter(
             parser.i += 1;
             has_braces = false;
             let rest = &parser.string()[parser.i..];
+            // `parser.i += match[0].length`: the match's length in UTF-16
+            // units, from here (a line terminator `.` passed over is one
+            // unit), to the end of the character it ends in.
             if let Some((a, b)) = re!("[a-z]+|.", "i").find(rest).and_then(|m| m[0]) {
-                parser.i += b - a;
+                let mut units = rest[a..b].encode_utf16().count();
+                let mut len = 0;
+                for c in rest.chars() {
+                    if units == 0 {
+                        break;
+                    }
+                    units = units.saturating_sub(c.len_utf16());
+                    len += c.len_utf8();
+                }
+                parser.i += len;
             }
             j = parser.i - i;
         } else {

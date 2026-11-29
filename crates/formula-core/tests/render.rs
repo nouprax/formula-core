@@ -5828,3 +5828,14 @@ fn style_keeps_a_one_character_operator() {
         at(r"\mathop{\sum}_i")
     );
 }
+
+/// A control symbol of a line terminator in a delimited argument: `\def`'s
+/// scan goes past it whole (MathJax's `.` does not match it, and moves on
+/// by the length of the match after it).
+#[test]
+fn delimited_arguments_go_past_line_terminators_whole() {
+    for sep in ['\u{2028}', '\u{2029}', '\n'] {
+        let latex = format!("\\def\\a#1z{{#1}}\\a\\{sep}z");
+        let _ = render_latex(&latex, &bundled_font(), &RenderOptions::default());
+    }
+}
