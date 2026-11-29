@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
-use crate::tex::options::{OptValue, OptionList, expandable};
+use crate::tex::options::{Key, OptValue, OptionList, expandable};
 use crate::tex::parse_options::ParseOptions;
 use crate::tex::source::Source;
 use crate::tex::tex_parser::TexParser;
@@ -20,11 +20,14 @@ const ENVIRONMENTS: &str = "autoload-environments";
 
 /// An `autoload` entry's macros and environments: `[macros]` or
 /// `[[macros], [environments]]`.
-fn split(def: &OptValue) -> (Vec<String>, Vec<String>) {
+fn split(def: &OptValue) -> (Vec<Key>, Vec<Key>) {
     let names = |v: &OptValue| match v {
         OptValue::List(l) => l
             .iter()
-            .filter_map(|n| n.as_str().map(String::from))
+            .filter_map(|n| match n {
+                OptValue::Str(s) => Some(s.clone()),
+                _ => None,
+            })
             .collect(),
         _ => Vec::new(),
     };
@@ -88,7 +91,7 @@ fn maps(registry: &mut MapHandler) {
 /// `configAutoload`: a command of each extension that nothing defines yet
 /// (and `\color`) loads it.
 fn config(options: &ParseOptions) {
-    let defs: Vec<(crate::tex::options::Key, OptValue)> = match options.options().get("autoload") {
+    let defs: Vec<(Key, OptValue)> = match options.options().get("autoload") {
         Some(OptValue::Map(m)) => m
             .iter()
             .filter(|(k, _)| *k != crate::tex::options::EXPANDABLE)
@@ -102,9 +105,9 @@ fn config(options: &ParseOptions) {
         for name in macros {
             let defined = handlers
                 .get(HandlerType::Macro)
-                .is_some_and(|h| h.lookup(&name).is_some());
+                .is_some_and(|h| h.applicable(&name).is_some());
             if !defined || name == "color" {
-                let args = vec![Arg::from(extension.to_string()), Arg::Bool(true)];
+                let args = vec![Arg::Str(extension.clone()), Arg::Bool(true)];
                 with_map(options, MACROS, |m| {
                     m.0.map
                         .add(name.clone(), Macro::new(name.clone(), autoload as _, args))
@@ -114,9 +117,9 @@ fn config(options: &ParseOptions) {
         for name in envs {
             let defined = handlers
                 .get(HandlerType::Environment)
-                .is_some_and(|h| h.lookup(&name).is_some());
+                .is_some_and(|h| h.applicable(&name).is_some());
             if !defined {
-                let args = vec![Arg::from(extension.to_string()), Arg::Bool(false)];
+                let args = vec![Arg::Str(extension.clone()), Arg::Bool(false)];
                 with_map(options, ENVIRONMENTS, |m| {
                     m.0.map
                         .add(name.clone(), Macro::new(name.clone(), autoload as _, args))

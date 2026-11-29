@@ -109,7 +109,8 @@ impl Entry {
 
 /// `TokenMap`.
 pub(crate) trait TokenMap: Any {
-    fn name(&self) -> &str;
+    /// The map's name, which the registry knows it by.
+    fn name(&self) -> &Cow<'static, str>;
     fn contains(&self, token: &str) -> bool;
     /// `lookup`: the map's entry for `token`.
     fn lookup(&self, token: &str) -> Option<Entry>;
@@ -157,7 +158,7 @@ impl RegExpMap {
 }
 
 impl TokenMap for RegExpMap {
-    fn name(&self) -> &str {
+    fn name(&self) -> &Cow<'static, str> {
         &self.name
     }
 
@@ -281,7 +282,7 @@ impl CharacterMap {
 }
 
 impl TokenMap for CharacterMap {
-    fn name(&self) -> &str {
+    fn name(&self) -> &Cow<'static, str> {
         &self.name
     }
 
@@ -320,7 +321,7 @@ impl TokenMap for CharacterMap {
 pub(crate) struct DelimiterMap(pub CharacterMap);
 
 impl TokenMap for DelimiterMap {
-    fn name(&self) -> &str {
+    fn name(&self) -> &Cow<'static, str> {
         self.0.name()
     }
 
@@ -370,7 +371,7 @@ impl MacroMap {
 }
 
 impl TokenMap for MacroMap {
-    fn name(&self) -> &str {
+    fn name(&self) -> &Cow<'static, str> {
         &self.name
     }
 
@@ -418,7 +419,7 @@ impl CommandMap {
 }
 
 impl TokenMap for CommandMap {
-    fn name(&self) -> &str {
+    fn name(&self) -> &Cow<'static, str> {
         self.0.name()
     }
 
@@ -479,7 +480,7 @@ impl EnvironmentMap {
 }
 
 impl TokenMap for EnvironmentMap {
-    fn name(&self) -> &str {
+    fn name(&self) -> &Cow<'static, str> {
         &self.name
     }
 

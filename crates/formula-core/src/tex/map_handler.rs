@@ -1,14 +1,16 @@
 //! MathJax's `MapHandler.ts`: the registry of token maps, and the handlers
 //! that look a token up in the maps of a kind.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::hash::BuildHasherDefault;
 use std::rc::Rc;
 
 use super::prioritized_list::PrioritizedList;
 use super::tex_error::TexError;
 use super::tex_parser::TexParser;
-use super::token_map::{Entry, StrMethod, TokenMap};
+use super::token_map::{Entry, StrMethod, TableHasher, TokenMap};
 use super::types::{HandlerType, PResult, ParseResult};
 
 /// `FallbackConfig`: a configuration's fallback methods, by kind.
@@ -16,15 +18,15 @@ pub(crate) type FallbackConfig = &'static [(HandlerType, StrMethod)];
 
 /// `MapHandler`: token maps by name. MathJax's is global; this one belongs
 /// to a parser configuration, and packages register their maps into it
-/// when they are configured.
+/// when they are configured. The maps' names are the program's own.
 #[derive(Default, Clone)]
 pub(crate) struct MapHandler {
-    maps: HashMap<String, Rc<dyn TokenMap>>,
+    maps: HashMap<Cow<'static, str>, Rc<dyn TokenMap>, BuildHasherDefault<TableHasher>>,
 }
 
 impl MapHandler {
     pub(crate) fn register(&mut self, map: Rc<dyn TokenMap>) {
-        self.maps.insert(map.name().to_string(), map);
+        self.maps.insert(map.name().clone(), map);
     }
 
     pub(crate) fn get_map(&self, name: &str) -> Option<Rc<dyn TokenMap>> {
