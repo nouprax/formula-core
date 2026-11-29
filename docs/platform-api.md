@@ -91,28 +91,38 @@ layout data plus our results. So:
 The host-facing call is the same on every platform, in its own types:
 
 ```
-MathRenderer(options)                                  // packages, tags…; created and kept by the host
-  inlineFragment(latex, style: HostTextStyle) -> Fragment      // NSAttributedString / Spanned / inline objects / Node
-  displayBlock(latex, style: HostTextStyle, width) -> Block    // a view / drawable / layout object / Node
-  formula(latex, display, style) -> MeasuredFormula            // metrics + draw, for self-laid-out hosts
-  document([(latex, display)], style) -> [Result]              // a page's formulas, numbered together
+Renderer(options)                                  // packages, tags…; created and kept by the host
+  inline(latex, font) -> Fragment                  // NSAttributedString / Spanned / inline objects / Node
+  display(latex, font, width) -> Block             // a view / drawable / layout object / Node
+  formula(latex, display) -> Formula               // metrics + draw, for self-laid-out hosts
+  document([(latex, display)], font) -> [Result]   // a page's formulas, numbered together
 
-HostTextStyle = font size, color (or "inherit from the text"), and the
-text font's ascent / descent where the platform needs them for alignment
-(Compose). As in TeX, math is set at the text's size: 1 em of the
-formula is 1 em of the surrounding text.
+font = the platform's own text font or style (UIFont, TextPaint,
+Compose's TextStyle, a DirectWrite size; the web inherits CSS): its
+size, its color (or "inherit from the text"), and its ascent / descent
+where the platform needs them for alignment (Compose). As in TeX, math is
+set at the text's size: 1 em of the formula is 1 em of the surrounding
+text.
 ```
 
-## What exists today
+Names: public functions, properties and parameters are single words where
+one says it (`outlines`, not `glyphOutlines`), and avoid the letters g, y
+and j where a plain word does (`pieces`, `start`, `end`), except for terms
+(`glue`, `penalty`, `display`) and abbreviations (`svg`, `json`). Languages
+that use snake_case (Rust, C, the C++ header) keep their snake_case names.
 
-The core (`crates/formula-core`) returns a `DisplayList`: positioned
+## What existed before this design
+
+As of the design (step 1 and the single-word renaming have since
+replaced the record and JSON forms below with `Renderer` and `Formula`),
+the core (`crates/formula-core`) returns a `DisplayList`: positioned
 glyph ids of the bundled New Computer Modern Math font, rules and filled
 paths, in em of the base font size, origin at the left end of the
 baseline, y down, with `width` (advance), `ascent`, `descent`,
-`ink_left`, `ink_right`, plus `tags` and `links`
-([ir.md](ir.md)). Entry points: `render_latex`, `render_latex_recover`,
-`render_latex_segments` (in-line math cut at TeX's break points, with
-`penalty`, `glue_after`, `pre_break`) and `render_document`.
+`ink_left`, `ink_right`, plus `tags` and `links` ([ir.md](ir.md)). Entry
+points: `render_latex`, `render_latex_recover`, `render_latex_segments`
+(in-line math cut at TeX's break points, with `penalty`, `glue_after`,
+`pre_break`) and `render_document`.
 
 Three binding crates mirror it:
 
@@ -207,15 +217,15 @@ One opaque handle replaces the record and JSON forms:
 
 ```
 Renderer(options)                       // packages, tags, overflow…; no hidden global state
-  .formula(latex, style) -> Formula     // throws MathError
-  .inline(latex) -> [Segment]           // Segment = Formula + penalty + glueAfter + preBreak
-  .document([(latex, style)]) -> [Result]
+  .formula(latex, mode) -> Formula      // throws MathError
+  .recover(latex, mode) -> Recovered    // with noerrors: the formula and its error
+  .pieces(latex) -> [Piece]             // Piece = Formula + penalty + glue + discretionary
+  .document([(latex, mode)]) -> [Outcome]
 
 Formula
-  width, ascent, descent, inkLeft, inkRight   // em
-  runs / rules / paths / tags / links          // packed arrays
-  outline(glyphId) -> path commands
-  source, altText
+  width, ascent, descent, start, end    // em; start and end bound the ink
+  packed / outlines                     // one buffer each: runs, rules, paths, tags; glyph outlines
+  alt, tags, links
 ```
 
 C keeps its current functions (no break for existing users) and adds
@@ -230,7 +240,7 @@ them in the READMEs.
 ### 3. Platform wrappers
 
 The wrappers own the platform font object (made from
-`bundledFontData()` by the `Renderer` the app creates and keeps, not a
+`font()` by the `Renderer` the app creates and keeps, not a
 library global), the paint loop, the inline integration and the segment
 handling. Lengths cross into the platform as `em × fontSize`.
 
@@ -256,21 +266,21 @@ Drawing by glyph id, per platform:
 ```swift
 import FormulaCore
 
-let math = MathRenderer()                       // holds the CTFont made from the bundled font
+let math = Renderer()                           // holds the CTFont made from the bundled font
 
-// A host (any Markdown renderer) building an NSAttributedString, at an in-line formula:
-let style = HostTextStyle(font: currentFont)            // color: taken from .foregroundColor where it is drawn
-output.append(try math.inlineFragment(node.latex, style: style))   // attachments + breakable spaces
+// A host (any Markdown renderer) building an NSAttributedString, at an in-line formula
+// (color: taken from .foregroundColor where it is drawn):
+output.append(try math.inline(node.latex, font: currentFont))   // attachments + breakable spaces
 // at a display formula: a block it lays out as a paragraph of its own
-let block = try math.displayBlock(node.latex, style: style, width: containerWidth)
-output.append(block.attributedString)                    // or block.view / block.draw(in:at:)
+let block = try math.display(node.latex, font: currentFont, width: containerWidth)
+output.append(block.string)                              // or block.view / block.draw(in:at:)
 
 // For a SwiftUI host building Text:
-let text: Text = try math.inlineText(node.latex, style: .body)     // Text(Image) pieces, concatenable
+let text: Text = try math.text(node.latex, style: .body)        // Text(Image) pieces, concatenable
 
 // SwiftUI
 Text("Euler: \(try math.inline("e^{i\\pi}+1=0"), font: .body)")   // Text interpolation
-Formula("\\int_0^1 x\\,dx", style: .display)                     // a View
+Formula("\\int_0^1 x\\,dx", mode: .display)                     // a View
 
 // Core Graphics
 formula.draw(in: ctx, at: baselineOrigin, fontSize: 17, color: .label)
@@ -282,12 +292,12 @@ let path: CGPath = formula.path(fontSize: 17)
   advance is the formula's `width`, never the ink width, so italic
   overhang adds no space after it or between segments, and TextKit puts
   it on the baseline and reserves its height. The ink overhang
-  (`inkLeft`, `inkRight - width`) is drawn outside those bounds, unclipped;
+  (`start`, `end - width`) is drawn outside those bounds, unclipped;
   drawing is vector (`draw(in:)` / an attachment view provider), not a
   bitmap. Core Text hosts get a `CTRunDelegate` whose width is `width`
   and whose ascent and descent are the formula's.
 - In-line math becomes one attachment per segment, joined by a space
-  whose `.kern` makes it `glueAfter` em: TextKit keeps it within a line
+  whose `.kern` makes it `glue` em: TextKit keeps it within a line
   and drops it at a line end, as TeX discards glue.
 - Color: items without a color take the attributed string's
   `.foregroundColor` (so dark mode and tint follow the text).
@@ -296,7 +306,7 @@ let path: CGPath = formula.path(fontSize: 17)
   The interpolation makes each segment an `Image(size:label:renderer:)`
   (iOS 16 / macOS 13) drawn with `GraphicsContext`, as a `Text` with
   `baselineOffset(-descent)`, joined by `Text(" ")` spaces with tracking
-  sized to `glueAfter`. The image's label is the alt text. Limits: the
+  sized to `glue`. The image's label is the alt text. Limits: the
   wrapper takes a text style or size (SwiftUI's `Font` does not expose its
   point size), resolves Dynamic Type through `UIFontMetrics`, and passes
   the foreground color in; a formula inside `Text` cannot be a link.
@@ -310,22 +320,21 @@ let path: CGPath = formula.path(fontSize: 17)
 #### Android (Kotlin library, AAR)
 
 ```kotlin
-val math = MathRenderer(context)                 // holds the Typeface / Font from the bundled font
+val math = Renderer(context)                     // holds the Typeface / Font from the bundled font
 
 // A host (any Markdown renderer) building a Spanned, at an in-line formula:
-builder.append(math.inlineFragment(node.latex, HostTextStyle(textPaint)))  // ReplacementSpans + breakable spaces
+builder.append(math.inline(node.latex, textPaint))     // ReplacementSpans + breakable spaces
 // at a display formula: a block it lays out as a paragraph of its own
-builder.append(math.displayBlock(node.latex, HostTextStyle(textPaint), widthPx).spanned)
+builder.append(math.display(node.latex, textPaint, widthPx).spanned)
 
 // A Compose host building an AnnotatedString:
-val piece = math.inlineContent(node.latex, style)   // appendInlineContent(piece.id) + piece.content in inlineContent
+val piece = math.content(node.latex, style)   // appendInlineContent(piece.id) + piece.content in inlineContent
 
 // Compose
-FormulaText("Euler: \\(e^{i\\pi}+1=0\\)", style = MaterialTheme.typography.bodyLarge)
-Formula("\\int_0^1 x\\,dx", style = MathStyle.Display)
+Formula("\\int_0^1 x\\,dx", mode = Mode.Display)
 
 // Canvas
-canvas.drawFormula(formula, x, baselineY, textSizePx, paint)
+canvas.draw(formula, x, baselineY, textSizePx, paint)
 ```
 
 - `FormulaSpan : ReplacementSpan`: `getSize` returns the advance and
@@ -335,10 +344,10 @@ canvas.drawFormula(formula, x, baselineY, textSizePx, paint)
 - Glyphs are drawn with `Canvas.drawGlyphs` on API 31+, and from the
   outlines as `Path`s below (built once per glyph id per formula).
 - In-line math: one span per segment, separated by a space with a
-  `ScaleXSpan` / letter spacing sized to `glueAfter`, so `StaticLayout`
+  `ScaleXSpan` / letter spacing sized to `glue`, so `StaticLayout`
   breaks there.
 - Compose's inline content (`InlineTextContent` + `Placeholder`) has no
-  "baseline at this offset" alignment. `FormulaText` uses
+  "baseline at this offset" alignment. `content` uses
   `PlaceholderVerticalAlign.TextCenter`, whose center is a known distance
   `c = (fontAscent + fontDescent) / 2` from the baseline, y down, with
   Android's signed font metrics (`ascent` negative, `descent` positive,
@@ -359,7 +368,7 @@ fc::Renderer math{dwriteFactory};                  // loads the bundled font as 
 
 // A host (any Markdown renderer) building an IDWriteTextLayout, at an in-line formula:
 // insert fragment.placeholder() (U+FFFC and spaces) into its text, then after creating the layout:
-auto fragment = math.inline_fragment(node.latex, fc::HostTextStyle{fontSizeDip});
+auto fragment = math.inline_fragment(node.latex, fontSizeDip);
 fragment.apply(layout.get(), textPosition);        // SetInlineObject per segment, spacing on the gaps
 
 // One formula as an inline object in your own layout.
@@ -383,19 +392,18 @@ formula.draw(d2dContext, baselineOrigin, fontSizeDip, brush);
 #### Web (npm package `formula-core`, TypeScript)
 
 ```ts
-import { init, inlineFragment, inlineFragmentHtml, displayBlock } from "formula-core";
+import { init, Renderer } from "formula-core";
 await init();                                     // loads the WASM module
+const math = new Renderer();
 
 // A host (any Markdown renderer) building DOM or HTML, at an in-line formula:
-node.replaceWith(inlineFragment(latex));          // DOM: <span class="fc-math"> pieces with inline SVG
-const html = inlineFragmentHtml(latex);           // string, for HTML-string renderers and SSR
-el.append(displayBlock(latex));                   // display math block
+node.replaceWith(math.inline(latex));             // DOM: <span class="fc-math"> pieces with inline SVG
+el.append(math.display(latex));                   // display math block
+// HTML strings, for HTML-string renderers and server-side rendering (Node, no DOM needed)
+const html = math.html(latex, { display: false });
 
-// <fc-math>e^{i\pi}+1=0</fc-math>, <fc-math display>…</fc-math>
 // Canvas2D
-drawFormula(ctx, formula, x, baselineY, fontSizePx);
-// Server-side rendering (Node): an HTML/SVG string, no DOM needed
-const html = renderToString("\\frac{a}{b}");
+math.formula(latex).draw(ctx, x, baselineY, fontSizePx);
 ```
 
 - Each formula is an `inline-block` sized in `em`
@@ -408,7 +416,7 @@ const html = renderToString("\\frac{a}{b}");
   glyph by id), shared per page through `<use>` of one hidden `<defs>`
   the page owns (not a library global).
 - In-line math: one box per segment with a break opportunity and a gap of
-  `glueAfter` em between them.
+  `glue` em between them.
 - Accessibility: `role="math"`, `aria-label` with the alt text; copy
   gives the LaTeX source.
 
@@ -417,7 +425,7 @@ const html = renderToString("\\frac{a}{b}");
 1. The wrapper reads the host text's size in points / pixels / DIPs
    (`UIFont.pointSize`, `Paint.textSize`, the text format's size, CSS
    `em`).
-2. `Renderer.inline(latex)` returns segments in em.
+2. `Renderer.pieces(latex)` returns the pieces (segments) in em.
 3. Each segment becomes one native inline object with metrics
    `advance = width × size`, `ascent × size` above and `descent × size`
    below the baseline, and its ink overhang reported where the API takes

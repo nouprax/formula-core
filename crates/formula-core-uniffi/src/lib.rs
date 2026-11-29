@@ -1,138 +1,26 @@
 //! UniFFI bindings: generates Swift and Kotlin APIs over `formula-core`.
 //!
-//! The exported types mirror `formula_core::display` one to one. Generate the
-//! bindings with `scripts/gen-bindings.sh`.
+//! A [`Renderer`] holds the options and lays out [`Formula`]s, which
+//! wrappers read through their metrics and their packed form (`docs/ir.md`,
+//! "Packed form"). Public names are single words where one says it, since
+//! UniFFI turns Rust's snake_case into the camelCase that Swift and Kotlin
+//! show. Generate the bindings with `scripts/gen-bindings.sh`.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 uniffi::setup_scaffolding!();
 
 #[derive(Debug, Clone, Copy, uniffi::Enum)]
-pub enum MathStyle {
+pub enum Mode {
     Text,
     Display,
 }
 
-#[derive(Debug, Clone, uniffi::Enum)]
-pub enum DisplayItem {
-    /// `(x, y)` is the baseline origin.
-    Glyph {
-        font: u16,
-        glyph_id: u16,
-        codepoint: u32,
-        x: f32,
-        y: f32,
-        scale: f32,
-        /// `None`: the host's text color.
-        color: Option<Color>,
-    },
-    /// `(x, y)` is the top-left corner.
-    Rule {
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-        /// `None`: the host's text color.
-        color: Option<Color>,
-    },
-    /// A filled outline (nonzero winding), in em.
-    Path {
-        commands: Vec<PathCommand>,
-        /// `None`: the host's text color.
-        color: Option<Color>,
-    },
-}
-
-/// One command of a path.
-#[derive(Debug, Clone, Copy, uniffi::Enum)]
-pub enum PathCommand {
-    MoveTo {
-        x: f32,
-        y: f32,
-    },
-    LineTo {
-        x: f32,
-        y: f32,
-    },
-    QuadTo {
-        x1: f32,
-        y1: f32,
-        x: f32,
-        y: f32,
-    },
-    CubicTo {
-        x1: f32,
-        y1: f32,
-        x2: f32,
-        y2: f32,
-        x: f32,
-        y: f32,
-    },
-    Close,
-}
-
-impl From<formula_core::PathCmd> for PathCommand {
-    fn from(c: formula_core::PathCmd) -> PathCommand {
-        use formula_core::PathCmd as C;
-        match c {
-            C::MoveTo(x, y) => PathCommand::MoveTo { x, y },
-            C::LineTo(x, y) => PathCommand::LineTo { x, y },
-            C::QuadTo(x1, y1, x, y) => PathCommand::QuadTo { x1, y1, x, y },
-            C::CubicTo(x1, y1, x2, y2, x, y) => PathCommand::CubicTo {
-                x1,
-                y1,
-                x2,
-                y2,
-                x,
-                y,
-            },
-            C::Close => PathCommand::Close,
-        }
-    }
-}
-
-/// An sRGB color with alpha (255 is opaque), from `\color` and friends.
-#[derive(Debug, Clone, Copy, uniffi::Record)]
-pub struct Color {
-    pub r: u8,
-    pub g: u8,
-    pub b: u8,
-    pub a: u8,
-}
-
-impl From<formula_core::Color> for Color {
-    fn from(c: formula_core::Color) -> Color {
-        Color {
-            r: c.r,
-            g: c.g,
-            b: c.b,
-            a: c.a,
-        }
-    }
-}
-
-/// Lengths in em; origin at the left end of the baseline; y grows downwards.
-/// `width` is the advance; the ink spans `[ink_left, ink_right]` horizontally
-/// (italic glyphs can overhang the advance), so size views from those.
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct DisplayList {
-    pub version: u32,
-    pub width: f32,
-    pub ascent: f32,
-    pub descent: f32,
-    pub ink_left: f32,
-    pub ink_right: f32,
-    pub items: Vec<DisplayItem>,
-    /// Equation numbers and tags; their glyphs are among `items`.
-    pub tags: Vec<EquationTag>,
-    /// `\ref` / `\eqref` areas, for the host to make clickable.
-    pub links: Vec<Link>,
-}
-
-/// An equation number or `\tag`, already drawn by the items; `(x, y)` is
+/// An equation number or `\tag`, already drawn by the formula; `(x, y)` is
 /// the left end of its baseline.
 #[derive(Debug, Clone, uniffi::Record)]
-pub struct EquationTag {
+pub struct Tag {
     /// As shown, e.g. `(3)`.
     pub text: String,
     /// The automatic number, or `None` for a `\tag`.
@@ -159,30 +47,58 @@ pub struct Link {
 
 #[derive(Debug, Clone, thiserror::Error, uniffi::Error)]
 pub enum MathError {
-    #[error("parse error at byte {offset}: {message}")]
-    Parse { message: String, offset: u64 },
-    /// `render_document`: a `\label` defined twice.
+    #[error("parse error at byte {offset}: {reason}")]
+    Parse { reason: String, offset: u64 },
+    /// [`Renderer::document`]: a `\label` defined twice.
     #[error("label '{label}' multiply defined")]
-    DuplicateLabel { label: String },
+    Duplicate { label: String },
     /// A package not known, or an option it does not have or a value it
     /// may not take.
-    #[error("render options: {message}")]
-    Options { message: String },
+    #[error("render options: {reason}")]
+    Options { reason: String },
 }
 
+/// The version of the display list and of its packed form.
 #[uniffi::export]
-pub fn ir_version() -> u32 {
+pub fn version() -> u32 {
     formula_core::IR_VERSION
 }
 
 /// The bundled math font (OpenType). Load it (CTFontManager / Typeface) to
-/// draw the glyph ids in a display list.
+/// draw the glyph ids of a formula's packed form.
 #[uniffi::export]
-pub fn bundled_font_data() -> Vec<u8> {
+pub fn font() -> Vec<u8> {
     formula_core::BUNDLED_FONT_DATA.to_vec()
 }
 
-/// What to do with a formula wider than `max_width` (MathJax 4's
+/// The bundled font's vertical metrics in em, positive distances from the
+/// baseline: `ex` is the x-height, `cap` the height of capitals and `axis`
+/// the math axis (where fraction bars sit).
+#[derive(Debug, Clone, Copy, uniffi::Record)]
+pub struct FontMetrics {
+    pub ascender: f32,
+    pub descender: f32,
+    pub gap: f32,
+    pub ex: f32,
+    pub cap: f32,
+    pub axis: f32,
+}
+
+/// The bundled font's [`FontMetrics`].
+#[uniffi::export]
+pub fn metrics() -> FontMetrics {
+    let m = formula_core::bundled_font().font_metrics();
+    FontMetrics {
+        ascender: m.ascender,
+        descender: m.descender,
+        gap: m.line_gap,
+        ex: m.x_height,
+        cap: m.cap_height,
+        axis: m.axis_height,
+    }
+}
+
+/// What to do with a formula wider than [`Options::width`] (MathJax 4's
 /// `displayOverflow`).
 #[derive(Debug, Clone, Copy, Default, uniffi::Enum)]
 pub enum Overflow {
@@ -197,7 +113,7 @@ pub enum Overflow {
 
 /// Which displays get automatic equation numbers (MathJax's `tags`).
 #[derive(Debug, Clone, Copy, Default, uniffi::Enum)]
-pub enum TagMode {
+pub enum Numbers {
     /// Only explicit `\tag`s.
     #[default]
     None,
@@ -207,29 +123,30 @@ pub enum TagMode {
     All,
 }
 
+/// The side equation numbers go on (MathJax's `tagSide`).
 #[derive(Debug, Clone, Copy, Default, uniffi::Enum)]
-pub enum TagSide {
+pub enum Side {
     #[default]
     Right,
     Left,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
-pub struct RenderOptions {
-    pub style: MathStyle,
+pub struct Options {
     /// Available width in em; `None` for unlimited (only forced breaks such
     /// as `\\` apply). Displays with equation numbers take the whole width.
     #[uniffi(default = None)]
-    pub max_width: Option<f32>,
+    pub width: Option<f32>,
     pub overflow: Overflow,
-    pub tags: TagMode,
-    pub tag_side: TagSide,
-    /// Equations before this formula: the first automatic number is one more.
+    pub tags: Numbers,
+    pub side: Side,
+    /// Equations before the first formula: its first automatic number is
+    /// one more.
     #[uniffi(default = 0)]
-    pub equation_counter: u32,
+    pub counter: u32,
     /// Labels defined elsewhere, and what `\ref` shows for them.
     #[uniffi(default)]
-    pub labels: std::collections::HashMap<String, String>,
+    pub labels: HashMap<String, String>,
     /// Packages to load beyond the default ones, by MathJax's names
     /// (`"physics"`), as MathJax's `packages`.
     #[uniffi(default)]
@@ -237,49 +154,35 @@ pub struct RenderOptions {
     /// Packages' options, by package and key (`physics` → `arrowdel` →
     /// `true`), as MathJax's configuration block named after the package.
     #[uniffi(default)]
-    pub package_options:
-        std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+    pub config: HashMap<String, HashMap<String, String>>,
 }
 
-/// A piece of an in-line formula, the penalty for breaking the line after it
-/// (TeX's scale: 10000 never, -10000 always), the space (em) before the
-/// next segment, to keep on the same line and drop at a break, and what to
-/// draw at the end of the line, on its baseline, if it breaks there (`\*`
-/// shows a `×`).
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct Segment {
-    pub list: DisplayList,
-    pub penalty: i32,
-    pub glue_after: f32,
-    pub pre_break: Option<DisplayList>,
-}
-
-fn style(style: MathStyle) -> formula_core::Style {
-    match style {
-        MathStyle::Text => formula_core::Style::Text,
-        MathStyle::Display => formula_core::Style::Display,
+fn mode(mode: Mode) -> formula_core::Style {
+    match mode {
+        Mode::Text => formula_core::Style::Text,
+        Mode::Display => formula_core::Style::Display,
     }
 }
 
-fn core_options(options: &RenderOptions) -> formula_core::RenderOptions {
+fn core_options(options: &Options) -> formula_core::RenderOptions {
     formula_core::RenderOptions {
-        style: style(options.style),
-        max_width: options.max_width,
+        style: formula_core::Style::Text,
+        max_width: options.width,
         overflow: match options.overflow {
             Overflow::Linebreak => formula_core::Overflow::Linebreak,
             Overflow::Scale => formula_core::Overflow::Scale,
             Overflow::Overflow => formula_core::Overflow::Overflow,
         },
         tags: match options.tags {
-            TagMode::None => formula_core::TagMode::None,
-            TagMode::Ams => formula_core::TagMode::Ams,
-            TagMode::All => formula_core::TagMode::All,
+            Numbers::None => formula_core::TagMode::None,
+            Numbers::Ams => formula_core::TagMode::Ams,
+            Numbers::All => formula_core::TagMode::All,
         },
-        tag_side: match options.tag_side {
-            TagSide::Right => formula_core::TagSide::Right,
-            TagSide::Left => formula_core::TagSide::Left,
+        tag_side: match options.side {
+            Side::Right => formula_core::TagSide::Right,
+            Side::Left => formula_core::TagSide::Left,
         },
-        equation_counter: options.equation_counter,
+        equation_counter: options.counter,
         labels: options
             .labels
             .iter()
@@ -287,7 +190,7 @@ fn core_options(options: &RenderOptions) -> formula_core::RenderOptions {
             .collect(),
         packages: options.packages.clone(),
         package_options: options
-            .package_options
+            .config
             .iter()
             .map(|(p, o)| {
                 (
@@ -302,181 +205,16 @@ fn core_options(options: &RenderOptions) -> formula_core::RenderOptions {
 fn error(e: formula_core::Error) -> MathError {
     match e {
         formula_core::Error::Parse { message, offset } => MathError::Parse {
-            message,
+            reason: message,
             offset: offset as u64,
         },
-        formula_core::Error::DuplicateLabel(label) => MathError::DuplicateLabel { label },
-        formula_core::Error::Options(message) => MathError::Options { message },
+        formula_core::Error::DuplicateLabel(label) => MathError::Duplicate { label },
+        formula_core::Error::Options(reason) => MathError::Options { reason },
     }
 }
 
-/// One formula of [`render_document`]: laid out, or why not.
-#[derive(Debug, Clone, uniffi::Enum)]
-pub enum DocumentFormula {
-    Rendered {
-        list: DisplayList,
-    },
-    /// With the `noerrors` package: the formula has an error, and `list`
-    /// shows its source, red on yellow.
-    Recovered {
-        list: DisplayList,
-        message: String,
-    },
-    Failed {
-        message: String,
-    },
-}
-
-/// A formula of [`render_latex_recover`]: its list, and its error if the
-/// `noerrors` package showed its source instead.
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct RecoveredFormula {
-    pub list: DisplayList,
-    pub error: Option<MathError>,
-}
-
-/// A formula of a document and its style.
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct DocumentInput {
-    pub latex: String,
-    pub style: MathStyle,
-}
-
-/// Renders formulas in order, as a document: automatic numbers continue from
-/// one to the next and `\ref` sees every `\label`, even a later one.
-/// `options.style` is not used.
-#[uniffi::export]
-pub fn render_document(
-    formulas: Vec<DocumentInput>,
-    options: RenderOptions,
-) -> Vec<DocumentFormula> {
-    let sources: Vec<(&str, formula_core::Style)> = formulas
-        .iter()
-        .map(|f| (f.latex.as_str(), style(f.style)))
-        .collect();
-    formula_core::render_document_recover(
-        &sources,
-        &formula_core::bundled_font(),
-        &core_options(&options),
-    )
-    .into_iter()
-    .map(|r| match r {
-        Ok(formula_core::Rendered { list, error: None }) => DocumentFormula::Rendered {
-            list: convert(list),
-        },
-        Ok(formula_core::Rendered {
-            list,
-            error: Some(e),
-        }) => DocumentFormula::Recovered {
-            list: convert(list),
-            message: e.to_string(),
-        },
-        Err(e) => DocumentFormula::Failed {
-            message: e.to_string(),
-        },
-    })
-    .collect()
-}
-
-/// [`render_latex`], and with the `noerrors` package loaded
-/// (`options.packages`), a formula with an error is laid out as its
-/// source, red on yellow (MathJax's noerrors), and returned with its
-/// error.
-#[uniffi::export]
-pub fn render_latex_recover(
-    latex: String,
-    options: RenderOptions,
-) -> Result<RecoveredFormula, MathError> {
-    let rendered = formula_core::render_latex_recover(
-        &latex,
-        &formula_core::bundled_font(),
-        &core_options(&options),
-    )
-    .map_err(error)?;
-    Ok(RecoveredFormula {
-        list: convert(rendered.list),
-        error: rendered.error.map(error),
-    })
-}
-
-/// Parses and lays out `latex`; wider than `options.max_width` it is broken
-/// into lines or scaled, per `options.overflow`.
-#[uniffi::export]
-pub fn render_latex(latex: String, options: RenderOptions) -> Result<DisplayList, MathError> {
-    formula_core::render_latex(
-        &latex,
-        &formula_core::bundled_font(),
-        &core_options(&options),
-    )
-    .map(convert)
-    .map_err(error)
-}
-
-/// Cuts an in-line formula where TeX allows a line break, for the host's
-/// text engine to wrap (e.g. one text attachment per segment).
-#[uniffi::export]
-pub fn render_latex_segments(
-    latex: String,
-    options: RenderOptions,
-) -> Result<Vec<Segment>, MathError> {
-    let segments = formula_core::render_latex_segments(
-        &latex,
-        &formula_core::bundled_font(),
-        &core_options(&options),
-    )
-    .map_err(error)?;
-    Ok(segments
-        .into_iter()
-        .map(|s| Segment {
-            list: convert(s.list),
-            penalty: s.penalty,
-            glue_after: s.glue_after,
-            pre_break: s.pre_break.map(convert),
-        })
-        .collect())
-}
-
-fn convert(dl: formula_core::DisplayList) -> DisplayList {
-    DisplayList {
-        version: dl.version,
-        width: dl.width,
-        ascent: dl.ascent,
-        descent: dl.descent,
-        ink_left: dl.ink_left,
-        ink_right: dl.ink_right,
-        items: dl
-            .items
-            .into_iter()
-            .map(|item| match item {
-                formula_core::Item::Glyph(g) => DisplayItem::Glyph {
-                    font: g.font,
-                    glyph_id: g.glyph_id,
-                    codepoint: g.codepoint.into(),
-                    x: g.x,
-                    y: g.y,
-                    scale: g.scale,
-                    color: g.color.map(Color::from),
-                },
-                formula_core::Item::Rule(r) => DisplayItem::Rule {
-                    x: r.x,
-                    y: r.y,
-                    width: r.width,
-                    height: r.height,
-                    color: r.color.map(Color::from),
-                },
-                formula_core::Item::Path(p) => DisplayItem::Path {
-                    commands: p.commands.into_iter().map(PathCommand::from).collect(),
-                    color: p.color.map(Color::from),
-                },
-            })
-            .collect(),
-        tags: dl.tags.into_iter().map(tag).collect(),
-        links: dl.links.into_iter().map(link).collect(),
-    }
-}
-
-fn tag(t: formula_core::Tag) -> EquationTag {
-    EquationTag {
+fn tag(t: formula_core::Tag) -> Tag {
+    Tag {
         text: t.text,
         number: t.number,
         reference: t.reference,
@@ -520,25 +258,27 @@ impl Formula {
 }
 
 /// Lengths in em; origin at the left end of the baseline; y grows downwards.
-/// `width` is the advance; the ink spans `[ink_left, ink_right]`.
+/// `width` is the advance; the ink spans `[start, end]` horizontally, from
+/// left to right (italic glyphs can overhang the advance), so size views
+/// from those.
 #[derive(Debug, Clone, Copy, uniffi::Record)]
-pub struct FormulaMetrics {
+pub struct Metrics {
     pub width: f32,
     pub ascent: f32,
     pub descent: f32,
-    pub ink_left: f32,
-    pub ink_right: f32,
+    pub start: f32,
+    pub end: f32,
 }
 
 #[uniffi::export]
 impl Formula {
-    pub fn metrics(&self) -> FormulaMetrics {
-        FormulaMetrics {
+    pub fn metrics(&self) -> Metrics {
+        Metrics {
             width: self.list.width,
             ascent: self.list.ascent,
             descent: self.list.descent,
-            ink_left: self.list.ink_left,
-            ink_right: self.list.ink_right,
+            start: self.list.ink_left,
+            end: self.list.ink_right,
         }
     }
 
@@ -550,18 +290,18 @@ impl Formula {
 
     /// The outlines of the formula's distinct glyphs, packed likewise, for
     /// renderers that cannot draw a glyph by id (Android before API 31).
-    pub fn glyph_outlines(&self) -> Vec<u8> {
+    pub fn outlines(&self) -> Vec<u8> {
         formula_core::GlyphOutlines::new(&self.packed, &formula_core::bundled_font()).to_bytes()
     }
 
     /// Its description for accessibility and copying (the source, white
-    /// space collapsed; the whole formula's, for a segment).
-    pub fn alt_text(&self) -> String {
+    /// space collapsed; the whole formula's, for a piece).
+    pub fn alt(&self) -> String {
         self.alt.clone()
     }
 
     /// Equation numbers and tags; their glyphs are drawn by the formula.
-    pub fn tags(&self) -> Vec<EquationTag> {
+    pub fn tags(&self) -> Vec<Tag> {
         self.list.tags.iter().cloned().map(tag).collect()
     }
 
@@ -569,142 +309,120 @@ impl Formula {
     pub fn links(&self) -> Vec<Link> {
         self.list.links.iter().cloned().map(link).collect()
     }
-
-    /// The display list itself, item by item.
-    pub fn display_list(&self) -> DisplayList {
-        convert(self.list.clone())
-    }
 }
 
-/// A piece of an in-line formula, as [`Segment`], held as [`Formula`]s.
+/// A piece of an in-line formula, the penalty for breaking the line after it
+/// (TeX's scale: 10000 never, -10000 always), the space (em) before the
+/// next piece, to keep on the same line and drop at a break, and what to
+/// draw at the end of the line, on its baseline, if it breaks there: the
+/// pre-break material of TeX's `\discretionary` (`\*` shows a `×`).
 #[derive(Debug, Clone, uniffi::Record)]
-pub struct FormulaSegment {
+pub struct Piece {
     pub formula: Arc<Formula>,
     pub penalty: i32,
-    pub glue_after: f32,
-    pub pre_break: Option<Arc<Formula>>,
+    pub glue: f32,
+    pub discretionary: Option<Arc<Formula>>,
 }
 
-/// A formula of [`MathRenderer::formula_recover`]: laid out, and its error
-/// if the `noerrors` package showed its source instead.
+/// A formula of [`Renderer::recover`]: laid out, and its error if the
+/// `noerrors` package showed its source instead.
 #[derive(Debug, Clone, uniffi::Record)]
-pub struct RecoveredFormulaHandle {
+pub struct Recovered {
     pub formula: Arc<Formula>,
     pub error: Option<MathError>,
 }
 
-/// One formula of [`MathRenderer::document`].
+/// A formula of a document and its mode.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct Source {
+    pub latex: String,
+    pub mode: Mode,
+}
+
+/// One formula of [`Renderer::document`]: laid out, or why not.
 #[derive(Debug, Clone, uniffi::Enum)]
-pub enum DocumentEntry {
+pub enum Outcome {
     Rendered {
         formula: Arc<Formula>,
     },
-    /// With `noerrors`: the formula has an error and shows its source.
+    /// With `noerrors`: the formula has an error and shows its source, red
+    /// on yellow.
     Recovered {
         formula: Arc<Formula>,
-        message: String,
+        error: String,
     },
     Failed {
-        message: String,
+        error: String,
     },
-}
-
-/// The bundled font's vertical metrics in em, positive distances from the
-/// baseline.
-#[derive(Debug, Clone, Copy, uniffi::Record)]
-pub struct FontMetrics {
-    pub ascender: f32,
-    pub descender: f32,
-    pub line_gap: f32,
-    pub x_height: f32,
-    pub cap_height: f32,
-    pub axis_height: f32,
-}
-
-#[uniffi::export]
-pub fn bundled_font_metrics() -> FontMetrics {
-    let m = formula_core::bundled_font().font_metrics();
-    FontMetrics {
-        ascender: m.ascender,
-        descender: m.descender,
-        line_gap: m.line_gap,
-        x_height: m.x_height,
-        cap_height: m.cap_height,
-        axis_height: m.axis_height,
-    }
 }
 
 /// Renders formulas with one set of options, which the host creates and
 /// keeps; it holds nothing else, so calls do not depend on each other.
 #[derive(Debug, uniffi::Object)]
-pub struct MathRenderer {
+pub struct Renderer {
     options: formula_core::RenderOptions,
 }
 
 #[uniffi::export]
-impl MathRenderer {
-    /// `options.style` is replaced by each call's style.
+impl Renderer {
     #[uniffi::constructor]
-    pub fn new(options: RenderOptions) -> Arc<MathRenderer> {
-        Arc::new(MathRenderer {
+    pub fn new(options: Options) -> Arc<Renderer> {
+        Arc::new(Renderer {
             options: core_options(&options),
         })
     }
 
-    pub fn formula(&self, latex: String, style: MathStyle) -> Result<Arc<Formula>, MathError> {
-        let list = formula_core::render_latex(
-            &latex,
-            &formula_core::bundled_font(),
-            &self.with_style(style),
-        )
-        .map_err(error)?;
+    /// Parses and lays out `latex`; wider than `options.width` it is
+    /// broken into lines or scaled, per `options.overflow`.
+    pub fn formula(&self, latex: String, mode: Mode) -> Result<Arc<Formula>, MathError> {
+        let list =
+            formula_core::render_latex(&latex, &formula_core::bundled_font(), &self.with(mode))
+                .map_err(error)?;
         Ok(Formula::new(list, &latex))
     }
 
-    /// [`MathRenderer::formula`], and with the `noerrors` package a
-    /// formula with an error is laid out as its source, with its error.
-    pub fn formula_recover(
-        &self,
-        latex: String,
-        style: MathStyle,
-    ) -> Result<RecoveredFormulaHandle, MathError> {
+    /// [`Renderer::formula`], and with the `noerrors` package loaded
+    /// (`options.packages`) a formula with an error is laid out as its
+    /// source, red on yellow (MathJax's noerrors), with its error.
+    pub fn recover(&self, latex: String, mode: Mode) -> Result<Recovered, MathError> {
         let rendered = formula_core::render_latex_recover(
             &latex,
             &formula_core::bundled_font(),
-            &self.with_style(style),
+            &self.with(mode),
         )
         .map_err(error)?;
-        Ok(RecoveredFormulaHandle {
+        Ok(Recovered {
             formula: Formula::new(rendered.list, &latex),
             error: rendered.error.map(error),
         })
     }
 
-    /// An in-line formula cut where TeX allows a line break.
-    pub fn segments(&self, latex: String) -> Result<Vec<FormulaSegment>, MathError> {
+    /// An in-line formula cut where TeX allows a line break, for the
+    /// host's text engine to wrap (one inline object per piece).
+    pub fn pieces(&self, latex: String) -> Result<Vec<Piece>, MathError> {
         let segments = formula_core::render_latex_segments(
             &latex,
             &formula_core::bundled_font(),
-            &self.with_style(MathStyle::Text),
+            &self.with(Mode::Text),
         )
         .map_err(error)?;
         Ok(segments
             .into_iter()
-            .map(|s| FormulaSegment {
+            .map(|s| Piece {
                 formula: Formula::new(s.list, &latex),
                 penalty: s.penalty,
-                glue_after: s.glue_after,
-                pre_break: s.pre_break.map(|p| Formula::new(p, &latex)),
+                glue: s.glue_after,
+                discretionary: s.pre_break.map(|p| Formula::new(p, &latex)),
             })
             .collect())
     }
 
-    /// A page's formulas in order: numbers continue and `\ref` sees every
-    /// `\label`, even a later one.
-    pub fn document(&self, formulas: Vec<DocumentInput>) -> Vec<DocumentEntry> {
+    /// A page's formulas in order: numbers continue from one to the next
+    /// and `\ref` sees every `\label`, even a later one.
+    pub fn document(&self, formulas: Vec<Source>) -> Vec<Outcome> {
         let sources: Vec<(&str, formula_core::Style)> = formulas
             .iter()
-            .map(|f| (f.latex.as_str(), style(f.style)))
+            .map(|f| (f.latex.as_str(), mode(f.mode)))
             .collect();
         formula_core::render_document_recover(
             &sources,
@@ -714,28 +432,28 @@ impl MathRenderer {
         .into_iter()
         .zip(&sources)
         .map(|(r, &(latex, _))| match r {
-            Ok(formula_core::Rendered { list, error: None }) => DocumentEntry::Rendered {
+            Ok(formula_core::Rendered { list, error: None }) => Outcome::Rendered {
                 formula: Formula::new(list, latex),
             },
             Ok(formula_core::Rendered {
                 list,
                 error: Some(e),
-            }) => DocumentEntry::Recovered {
+            }) => Outcome::Recovered {
                 formula: Formula::new(list, latex),
-                message: e.to_string(),
+                error: e.to_string(),
             },
-            Err(e) => DocumentEntry::Failed {
-                message: e.to_string(),
+            Err(e) => Outcome::Failed {
+                error: e.to_string(),
             },
         })
         .collect()
     }
 }
 
-impl MathRenderer {
-    fn with_style(&self, s: MathStyle) -> formula_core::RenderOptions {
+impl Renderer {
+    fn with(&self, m: Mode) -> formula_core::RenderOptions {
         formula_core::RenderOptions {
-            style: style(s),
+            style: mode(m),
             ..self.options.clone()
         }
     }
@@ -745,58 +463,59 @@ impl MathRenderer {
 mod tests {
     use super::*;
 
-    fn renderer() -> Arc<MathRenderer> {
-        MathRenderer::new(RenderOptions {
-            style: MathStyle::Text,
-            max_width: None,
+    fn renderer() -> Arc<Renderer> {
+        Renderer::new(Options {
+            width: None,
             overflow: Overflow::Linebreak,
-            tags: TagMode::Ams,
-            tag_side: TagSide::Right,
-            equation_counter: 0,
+            tags: Numbers::Ams,
+            side: Side::Right,
+            counter: 0,
             labels: Default::default(),
             packages: vec!["noerrors".into()],
-            package_options: Default::default(),
+            config: Default::default(),
         })
     }
 
     #[test]
     fn formulas_carry_metrics_packed_form_and_alt_text() {
         let f = renderer()
-            .formula(r"\frac{a}{b}".into(), MathStyle::Display)
+            .formula(r"\frac{a}{b}".into(), Mode::Display)
             .unwrap();
         let m = f.metrics();
         assert!(m.width > 0.0 && m.ascent > 0.0);
-        let bytes = f.packed();
-        assert_eq!(&bytes[..4], b"FCPL");
-        assert_eq!(&f.glyph_outlines()[..4], b"FCGO");
-        assert_eq!(f.alt_text(), r"\frac{a}{b}");
-        assert_eq!(f.display_list().items.len(), 3);
+        assert!(m.end > m.start);
+        assert_eq!(&f.packed()[..4], b"FCPL");
+        assert_eq!(&f.outlines()[..4], b"FCGO");
+        assert_eq!(f.alt(), r"\frac{a}{b}");
+        assert!(metrics().axis > 0.0);
+        assert!(!font().is_empty());
     }
 
     #[test]
-    fn segments_recovery_and_documents() {
+    fn pieces_recovery_and_documents() {
         let r = renderer();
-        let segs = r.segments("a+b=c".into()).unwrap();
+        let segs = r.pieces("a+b=c".into()).unwrap();
         assert_eq!(segs.len(), 3);
-        assert_eq!(segs[0].formula.alt_text(), "a+b=c");
-        let rec = r.formula_recover(r"\nope".into(), MathStyle::Text).unwrap();
+        assert_eq!(segs[0].formula.alt(), "a+b=c");
+        assert_eq!(segs[2].penalty, 10000);
+        let rec = r.recover(r"\nope".into(), Mode::Text).unwrap();
         assert!(rec.error.is_some());
         let doc = r.document(vec![
-            DocumentInput {
+            Source {
                 latex: r"\begin{equation}x\label{a}\end{equation}".into(),
-                style: MathStyle::Display,
+                mode: Mode::Display,
             },
-            DocumentInput {
+            Source {
                 latex: r"\eqref{a}".into(),
-                style: MathStyle::Text,
+                mode: Mode::Text,
             },
         ]);
         match &doc[0] {
-            DocumentEntry::Rendered { formula } => assert_eq!(formula.tags()[0].text, "(1)"),
+            Outcome::Rendered { formula } => assert_eq!(formula.tags()[0].text, "(1)"),
             other => panic!("{other:?}"),
         }
         match &doc[1] {
-            DocumentEntry::Rendered { formula } => assert!(formula.links()[0].defined),
+            Outcome::Rendered { formula } => assert!(formula.links()[0].defined),
             other => panic!("{other:?}"),
         }
     }
