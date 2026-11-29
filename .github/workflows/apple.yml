@@ -26,8 +26,7 @@ jobs:
               env:
                   TARGETS: aarch64-apple-darwin aarch64-apple-ios-sim
               run: platforms/apple/build.sh
-            - name: Test the package
-              working-directory: platforms/apple
+            - name: Test the package (Package.swift is at the root)
               run: swift test
             - name: Test the sample on macOS
               working-directory: samples/apple

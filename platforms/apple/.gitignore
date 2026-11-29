@@ -1,5 +1,3 @@
 /build/
-/.build/
-/.swiftpm/
 /FormulaCoreFFI.xcframework/
 /Sources/FormulaCoreBindings/*.swift

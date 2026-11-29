@@ -15,3 +15,6 @@ node_modules/
 /platforms/web/playwright-report
 /samples/apple/.build
 /samples/apple/.swiftpm
+/.build
+/.swiftpm
+/Package.resolved
