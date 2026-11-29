@@ -1,0 +1,64 @@
+# Builds once what the later stages use, and uploads it:
+#   nextest-archive  the workspace's test binaries (test.yml runs them)
+#   native-libs      the C ABI and UniFFI libraries, uniffi-bindgen (bindings.yml)
+#   wasm             formula-core-wasm, release
+name: Build
+
+on:
+    workflow_call:
+
+permissions:
+    contents: read
+
+env:
+    CARGO_TERM_COLOR: always
+
+jobs:
+    native:
+        name: native
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+              run: rustup toolchain install
+            - uses: Swatinem/rust-cache@v2
+            - uses: taiki-e/install-action@v2
+              with:
+                  tool: cargo-nextest
+            - name: Build the workspace
+              run: cargo build --workspace
+            - name: Build uniffi-bindgen
+              run: cargo build -p formula-core-uniffi --features cli --bin uniffi-bindgen
+            - name: Build and archive the tests
+              run: cargo nextest archive --workspace --archive-file nextest-archive.tar.zst
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: nextest-archive
+                  path: nextest-archive.tar.zst
+                  retention-days: 7
+                  if-no-files-found: error
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: native-libs
+                  path: |
+                      target/debug/libformula_core_ffi.so
+                      target/debug/libformula_core_uniffi.so
+                      target/debug/uniffi-bindgen
+                  retention-days: 7
+                  if-no-files-found: error
+
+    wasm:
+        name: wasm
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+              run: rustup toolchain install
+            - uses: Swatinem/rust-cache@v2
+            - run: cargo build -p formula-core-wasm --target wasm32-unknown-unknown --release
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: wasm
+                  path: target/wasm32-unknown-unknown/release/formula_core_wasm.wasm
+                  retention-days: 7
+                  if-no-files-found: error

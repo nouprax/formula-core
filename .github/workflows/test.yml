@@ -1,0 +1,39 @@
+# Runs the tests build.yml compiled (cargo-nextest's archive), and the
+# doctests, which an archive cannot hold.
+name: Test
+
+on:
+    workflow_call:
+
+permissions:
+    contents: read
+
+env:
+    CARGO_TERM_COLOR: always
+
+jobs:
+    unit:
+        name: tests
+        runs-on: ubuntu-latest
+        steps:
+            # The tests read their data (testdata/, snapshots) from the
+            # checkout, at the path build.yml compiled them at.
+            - uses: actions/checkout@v4
+            - uses: taiki-e/install-action@v2
+              with:
+                  tool: cargo-nextest
+            - uses: actions/download-artifact@v4
+              with:
+                  name: nextest-archive
+            - name: Run the tests
+              run: cargo-nextest nextest run --archive-file nextest-archive.tar.zst --workspace-remap . --no-fail-fast
+
+    doc:
+        name: doctests
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+              run: rustup toolchain install
+            - uses: Swatinem/rust-cache@v2
+            - run: cargo test --workspace --doc
