@@ -11,6 +11,7 @@ use super::map_handler::SubHandlers;
 use super::options::{OptionList, default_options, user_options};
 use super::stack_item_factory::{ItemConstructor, StackItemFactory};
 use super::tags::{Tags, TagsConstructor, TagsFactory};
+use super::token_map::version;
 
 /// `ParseOptions`.
 ///
@@ -62,6 +63,10 @@ pub(crate) struct Snapshot {
 pub(crate) struct ParseOptions {
     configuration: RefCell<ParserConfiguration>,
     options: RefCell<OptionList>,
+    /// The versions of `configuration` and `options` (see
+    /// [`super::token_map::version`]): new at each borrow to change them.
+    configuration_version: Cell<u64>,
+    options_version: Cell<u64>,
     item_factory: RefCell<StackItemFactory>,
     tags_factory: RefCell<TagsFactory>,
     tags: RefCell<Box<dyn Tags>>,
@@ -111,6 +116,8 @@ impl ParseOptions {
             tags_factory: RefCell::new(TagsFactory::new(&configuration.tags)),
             configuration: RefCell::new(configuration),
             options: RefCell::new(options),
+            configuration_version: Cell::new(version()),
+            options_version: Cell::new(version()),
             tags: RefCell::new(TagsFactory::none()),
             package_data: RefCell::new(HashMap::new()),
             formula_data: RefCell::new(HashMap::new()),
@@ -155,6 +162,7 @@ impl ParseOptions {
     }
 
     pub(crate) fn configuration_mut(&self) -> RefMut<'_, ParserConfiguration> {
+        self.configuration_version.set(version());
         self.configuration.borrow_mut()
     }
 
@@ -192,6 +200,7 @@ impl ParseOptions {
     }
 
     pub(crate) fn options_mut(&self) -> RefMut<'_, OptionList> {
+        self.options_version.set(version());
         self.options.borrow_mut()
     }
 
@@ -363,4 +372,83 @@ impl ParseOptions {
         *self.options_mut() = snapshot.options.clone();
         *self.column_parser.defined.borrow_mut() = snapshot.columns.clone();
     }
+
+    /// Everything a formula can change, as it is now: what
+    /// [`ParseOptions::reset`] puts back, so that the parse options can
+    /// parse formula after formula, each as new parse options would.
+    pub(crate) fn pristine(&self) -> Pristine {
+        let text_handlers = self.text_handlers();
+        Pristine {
+            configuration: (
+                self.configuration_version.get(),
+                self.configuration().clone(),
+            ),
+            options: (self.options_version.get(), self.options().clone()),
+            definitions: self.handlers().save(),
+            text_definitions: text_handlers.as_ref().map(|h| h.save()),
+            text_handlers,
+            data: self
+                .package_data
+                .borrow()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            columns: self.column_parser.defined.borrow().clone(),
+            item_factory: self.item_factory.borrow().clone(),
+            tags_factory: self.tags_factory.borrow().clone(),
+        }
+    }
+
+    /// Puts back what [`ParseOptions::pristine`] took (what did not change
+    /// is left as it is), and makes new tags.
+    pub(crate) fn reset(&self, pristine: &Pristine) -> Result<(), String> {
+        let (version, configuration) = &pristine.configuration;
+        if self.configuration_version.get() != *version {
+            // `\require` (and begingroup) change the configuration, and
+            // `\require` the factories.
+            *self.configuration.borrow_mut() = configuration.clone();
+            self.configuration_version.set(*version);
+            *self.item_factory.borrow_mut() = pristine.item_factory.clone();
+            *self.tags_factory.borrow_mut() = pristine.tags_factory.clone();
+        }
+        let (version, options) = &pristine.options;
+        if self.options_version.get() != *version {
+            *self.options.borrow_mut() = options.clone();
+            self.options_version.set(*version);
+        }
+        pristine.definitions.restore();
+        let same_text = match (&*self.text_handlers.borrow(), &pristine.text_handlers) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_text {
+            *self.text_handlers.borrow_mut() = pristine.text_handlers.clone();
+        }
+        if let Some(definitions) = &pristine.text_definitions {
+            definitions.restore();
+        }
+        *self.package_data.borrow_mut() = pristine
+            .data
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        *self.column_parser.defined.borrow_mut() = pristine.columns.clone();
+        self.set_tags()
+    }
+}
+
+/// [`ParseOptions::pristine`]'s.
+pub(crate) struct Pristine {
+    configuration: (u64, ParserConfiguration),
+    options: (u64, OptionList),
+    /// The definitions in the maps looked in (through the configuration's
+    /// handlers, or textmacros' for text).
+    definitions: super::map_handler::SavedDefinitions,
+    text_definitions: Option<super::map_handler::SavedDefinitions>,
+    text_handlers: Option<Rc<SubHandlers>>,
+    data: HashMap<String, PackageData>,
+    columns: HashMap<char, super::column_parser::MacroColumn>,
+    item_factory: StackItemFactory,
+    tags_factory: TagsFactory,
 }
