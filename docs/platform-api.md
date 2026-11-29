@@ -18,7 +18,7 @@ platform's graphics stack. Concretely:
 | iOS / macOS | `NSTextAttachment` (TextKit 1 and 2), `CTRunDelegate` (Core Text), `Text` interpolation (SwiftUI) | `FormulaView` (UIKit / AppKit), `Formula` (SwiftUI) | `CGContext`, `CGPath` |
 | Android | `ReplacementSpan` (`TextView`, `StaticLayout`), `InlineTextContent` (Compose) | `FormulaView`, `Formula` composable, `Drawable` | `android.graphics.Canvas`, `Path` |
 | Windows | `IDWriteInlineObject` (DirectWrite `IDWriteTextLayout`) | — (the host draws) | Direct2D, `ID2D1PathGeometry` |
-| Web | `inline-block` with inline SVG, DOM / HTML / hast fragments for Markdown plugins, a `<fc-math>` element | the same, display style | SVG DOM, Canvas2D `Path2D`, SVG string for SSR |
+| Web | `inline-block` with inline SVG, DOM / HTML fragments for the host's rich text, a `<fc-math>` element | the same, display style | SVG DOM, Canvas2D `Path2D`, SVG string for SSR |
 
 Constraints carried over from the project's rules: the IR stays version 1
 (everything below is a *view* of the same display list, not a new IR);
@@ -46,7 +46,10 @@ layout data plus our results. So:
   platform's own types, that the host inserts wherever it is building
   text: an attributed-string fragment (`NSAttributedString` with
   attachments), a `Spanned` fragment, DirectWrite inline objects, a DOM
-  node / HTML string / hast node. In-line math is a fragment of several
+  node / HTML string. These are the platform's standard text types only:
+  the API assumes nothing about the host's parser, its AST or its
+  extension points, so any Markdown (or other rich-text) renderer can use
+  it, and the wrappers depend on no such library. In-line math is a fragment of several
   pieces (the segments and the breakable spaces between them), so the
   host's line breaker wraps it with the text, and the host does not need
   to know about segments.
@@ -237,10 +240,10 @@ import FormulaCore
 
 let math = MathRenderer()                       // holds the CTFont made from the bundled font
 
-// A Markdown renderer building an NSAttributedString, at an in-line math node:
+// A host (any Markdown renderer) building an NSAttributedString, at an in-line formula:
 let style = HostTextStyle(font: currentFont)            // color: taken from .foregroundColor where it is drawn
 output.append(try math.inlineFragment(node.latex, style: style))   // attachments + breakable spaces
-// at a display math node: a block it lays out as a paragraph of its own
+// at a display formula: a block it lays out as a paragraph of its own
 let block = try math.displayBlock(node.latex, style: style, width: containerWidth)
 output.append(block.attributedString)                    // or block.view / block.draw(in:at:)
 
@@ -291,9 +294,9 @@ let path: CGPath = formula.path(fontSize: 17)
 ```kotlin
 val math = MathRenderer(context)                 // holds the Typeface / Font from the bundled font
 
-// A Markdown renderer (e.g. a Markwon plugin) building a Spanned, at an in-line math node:
+// A host (any Markdown renderer) building a Spanned, at an in-line formula:
 builder.append(math.inlineFragment(node.latex, HostTextStyle(textPaint)))  // ReplacementSpans + breakable spaces
-// at a display math node: a block it lays out as a paragraph of its own
+// at a display formula: a block it lays out as a paragraph of its own
 builder.append(math.displayBlock(node.latex, HostTextStyle(textPaint), widthPx).spanned)
 
 // A Compose host building an AnnotatedString:
@@ -336,7 +339,7 @@ canvas.drawFormula(formula, x, baselineY, textSizePx, paint)
 
 fc::Renderer math{dwriteFactory};                  // loads the bundled font as an in-memory collection
 
-// A Markdown renderer building an IDWriteTextLayout, at an in-line math node:
+// A host (any Markdown renderer) building an IDWriteTextLayout, at an in-line formula:
 // insert fragment.placeholder() (U+FFFC and spaces) into its text, then after creating the layout:
 auto fragment = math.inline_fragment(node.latex, fc::HostTextStyle{fontSizeDip});
 fragment.apply(layout.get(), textPosition);        // SetInlineObject per segment, spacing on the gaps
@@ -362,13 +365,12 @@ formula.draw(d2dContext, baselineOrigin, fontSizeDip, brush);
 #### Web (npm package `formula-core`, TypeScript)
 
 ```ts
-import { init, inlineFragment, inlineFragmentHtml, inlineFragmentHast, displayBlock } from "formula-core";
+import { init, inlineFragment, inlineFragmentHtml, displayBlock } from "formula-core";
 await init();                                     // loads the WASM module
 
-// A Markdown renderer's plugin (markdown-it, remark/rehype), at a math node:
+// A host (any Markdown renderer) building DOM or HTML, at an in-line formula:
 node.replaceWith(inlineFragment(latex));          // DOM: <span class="fc-math"> pieces with inline SVG
 const html = inlineFragmentHtml(latex);           // string, for HTML-string renderers and SSR
-const hast = inlineFragmentHast(latex);           // hast tree, for rehype
 el.append(displayBlock(latex));                   // display math block
 
 // <fc-math>e^{i\pi}+1=0</fc-math>, <fc-math display>…</fc-math>
@@ -411,7 +413,7 @@ const html = renderToString("\\frac{a}{b}");
 - Core views (runs, outlines, packed arrays) in `cargo test`, instruction counts for the packed form in the
   gungraun benchmarks.
 - Web: Playwright, here and in CI: render a Markdown document through
-  the markdown-it / rehype plugins, with in-line math inside emphasis,
+  a minimal test host in the repo (no third-party Markdown library), with in-line math inside emphasis,
   links and headings and display math between paragraphs, compare positions of formula boxes against the text
   baseline and screenshots against goldens.
 - Swift / Kotlin: build and unit-test the wrappers on GitHub's macOS
@@ -425,8 +427,7 @@ Each step is its own PR.
 
 1. Core views: runs, outlines, font metrics, alt text, packed form; C,
    UniFFI and WASM accessors for them.
-2. Web package with a markdown-it and a rehype plugin as the first
-   hosts (testable here end to end).
+2. Web package, with a minimal test host (testable here end to end).
 3. Swift package.
 4. Android library.
 5. Windows C++ header.
@@ -434,11 +435,6 @@ Each step is its own PR.
 
 ## Open questions
 
-0. **Which Markdown library is the host on each platform?** If it is a
-   specific library (your own, or e.g. swift-markdown / Down, Markwon,
-   markdown-it or remark), the fragment types above should be exactly
-   what its extension points take, and its test suite is the first
-   integration test.
 
 1. **How glyphs are drawn.** Proposed: native glyph runs from the bundled
    font where the platform can draw by glyph id (Apple, Windows, Android
