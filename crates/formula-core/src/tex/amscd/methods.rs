@@ -1,5 +1,6 @@
 //! MathJax's `amscd/AmsCdMethods.ts`, with amscd.sty's arrows.
 
+use crate::tex::regexp::re;
 use std::rc::Rc;
 
 use crate::ast::{AtomClass, LapSide, Length, Node, Position, Span, Style};
@@ -78,7 +79,7 @@ pub(crate) fn cd(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, _: &[Arg
 pub(crate) fn arrow(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let i = parser.i;
     let c = parser.get_next();
-    let Some(c) = c.filter(|c| "><VA.|=".contains(*c)) else {
+    let Some(c) = c.filter(|&c| re!("[><VA.|=]").test_char(c)) else {
         parser.i = i;
         return crate::tex::base::configuration::other(parser, name);
     };

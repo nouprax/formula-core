@@ -104,10 +104,21 @@ These are changes of form, not of behavior.
   `\ce` and `\pu` to mhchemParser 4.2.1 (a library of its own), which
   writes them as TeX. Its patterns, state machines and actions are in
   `mhchem/parser.rs`, `mhchem/machines.rs` and `mhchem/texify.rs`, under
-  its names and in its order; its regular expressions keep their
-  JavaScript sources, which `mhchem/regexp.rs` matches with JavaScript's
-  semantics (lookaheads, lazy quantifiers, a `{` that starts no
-  quantifier taken as itself).
+  its names and in its order, and its state machines are tables made
+  when the program is built (`mhchem/machines_data.rs`).
+- **Regular expressions are compiled when the program is built.** Each of
+  MathJax's (and mhchemParser's) regular expressions keeps its
+  JavaScript source and flags at the place that uses it (`re!(source,
+  flags)`); `regexp/data.rs` holds Rust code generated from each, which
+  matches with JavaScript's semantics (lookaheads, lazy quantifiers,
+  backreferences, `i` case folding, a `{` that starts no quantifier taken
+  as itself), and the source is found when the program is compiled, so
+  nothing is compiled or looked up while it runs. A `new RegExp` is
+  compiled for each value the code gives it. `testdata/regexp/mathjax.tsv`
+  lists every regular expression of MathJax's TeX input
+  (`scripts/regexp/dump.mjs`), and a test checks that each is compiled or
+  listed, with the reason, in `regexp/sources.rs` (most of those are for
+  MathML or the page; a few are departures below).
 - **Errors are values.** `TexError` is a `Result` error. Its id and its
   message, with MathJax's `%1` arguments filled in, are MathJax's.
   MathJax's `formatError` makes the node a formula with an error shows,
@@ -152,7 +163,8 @@ These are changes of form, not of behavior.
 | `ColumnParser.ts` | `column_parser.rs` |
 | `TexConstants.ts` | `tex_constants.rs` |
 | `<package>/*.ts` | `<package>/` (`configuration.rs`, `mappings.rs`, `methods.rs`, `items.rs`) |
-| mhchemParser's `mhchemParser.ts` (`mhchemparser` 4.2.1, which `mhchem/MhchemConfiguration.ts` uses) | `mhchem/parser.rs` (`_mhchemParser`: patterns, actions, `go`), `mhchem/machines.rs` (`stateMachines`), `mhchem/texify.rs` (`_mhchemTexify`, `toTex`), `mhchem/regexp.rs` (JavaScript's `RegExp`) |
+| mhchemParser's `mhchemParser.ts` (`mhchemparser` 4.2.1, which `mhchem/MhchemConfiguration.ts` uses) | `mhchem/parser.rs` (`_mhchemParser`: patterns, actions, `go`), `mhchem/machines.rs` (`stateMachines`), `mhchem/texify.rs` (`_mhchemTexify`, `toTex`) |
+| JavaScript's `RegExp` | `regexp/` (`mod.rs`: matching; `sources.rs`: the sources; `data.rs`: the generated code; `tree.rs`: the generator, and the tests' reference matcher) |
 
 Not carried over, because they work on MathML or on a page rather than on
 a formula:

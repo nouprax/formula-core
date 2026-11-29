@@ -4,6 +4,7 @@ use super::source::Source;
 use super::tex_error::TexError;
 use super::tex_parser::TexParser;
 use crate::ast::Span;
+use crate::tex::regexp::re;
 
 /// `addArgs(parser, s1, s2)`: `s1` then `s2`, with a space between a
 /// control word ending `s1` and a letter starting `s2`; an error past
@@ -14,7 +15,7 @@ pub(crate) fn add_args(
     s2: &Source,
 ) -> Result<Source, TexError> {
     let mut s1 = s1.clone();
-    if s2.starts_with(|c: char| c.is_ascii_alphabetic()) && ends_with_control_word(&s1) {
+    if re!("^[a-z]", "i").test(s2) && ends_with_control_word(&s1) {
         let at = s1.byte_span(s1.len().saturating_sub(1));
         s1.push_str_at(" ", at);
     }
@@ -36,18 +37,7 @@ pub(crate) fn add_args(
 /// `/(^|[^\\])(\\\\)*\\[a-z]+$/i`: `s` ends with a control word (letters
 /// after a backslash that is not itself escaped).
 fn ends_with_control_word(s: &str) -> bool {
-    let b = s.as_bytes();
-    let letters = b
-        .iter()
-        .rev()
-        .take_while(|c| c.is_ascii_alphabetic())
-        .count();
-    if letters == 0 || letters == b.len() {
-        return false;
-    }
-    let before = &b[..b.len() - letters];
-    let slashes = before.iter().rev().take_while(|&&c| c == b'\\').count();
-    slashes % 2 == 1
+    re!(r"(^|[^\\])(\\\\)*\\[a-z]+$", "i").test(s)
 }
 
 /// `checkMaxMacros(parser, isMacro)`: counts a substitution; an error past
@@ -107,7 +97,7 @@ pub(crate) fn substitute_args(
             match next {
                 Some((at2, '#')) => text.push(&piece(at2, 1)),
                 Some((_, d))
-                    if ('1'..='9').contains(&d) && (d as usize - '0' as usize) <= args.len() =>
+                    if re!("[1-9]").test_char(d) && (d as usize - '0' as usize) <= args.len() =>
                 {
                     newstring = add_args(
                         parser,
@@ -180,11 +170,11 @@ pub(crate) fn internal_math(
     let plain = |t: &[char]| {
         let mut out = String::new();
         let mut escaped = false;
-        for &c in t {
+        let t: String = t.iter().collect();
+        for c in re!(r"\n+", "g").replace(&t, " ").chars() {
             match c {
                 '{' | '}' if !escaped => {}
                 '~' if !escaped => out.push('\u{a0}'),
-                '\n' => out.push(' '),
                 c => out.push(c),
             }
             escaped = c == '\\' && !escaped;
@@ -205,7 +195,7 @@ pub(crate) fn internal_math(
     };
     let special = {
         let s: String = text.iter().collect();
-        s.contains(['$', '{', '}', '\\'])
+        re!(r"\\?[${}\\]|\\\(|\\(?:eq)?ref\s*\{|\\U").test(&s)
     };
     if special {
         while i < text.len() {
@@ -237,13 +227,8 @@ pub(crate) fn internal_math(
                 }
                 '\\' => {
                     let rest: String = text[i..].iter().collect();
-                    let reference = ["eqref", "ref"].iter().find_map(|r| {
-                        let after = rest.strip_prefix(r)?;
-                        let t = after.trim_start();
-                        t.starts_with('{').then(|| rest.len() - t.len() + 1)
-                    });
                     if matching.is_empty()
-                        && let Some(len) = reference
+                        && let Some(len) = re!(r"^(eq)?ref\s*\{").end(&rest)
                     {
                         if k + 1 < i {
                             parts.push(plain(&text[k..i - 1]));
@@ -265,7 +250,7 @@ pub(crate) fn internal_math(
                         parts.push(math(&text[k..i - 2])?);
                         matching = "";
                         k = i;
-                    } else if matches!(c, '$' | '{' | '}' | '\\') && matching.is_empty() {
+                    } else if re!(r"[${}\\]").test_char(c) && matching.is_empty() {
                         i -= 1;
                         text.remove(i - 1);
                     } else if c == 'U' {
@@ -347,38 +332,18 @@ pub(crate) fn as_text(node: Option<Node>, source: &str) -> Text {
 
 /// `text.replace(/ +/g, ' ')`.
 fn squeeze_spaces(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if !(c == ' ' && out.ends_with(' ')) {
-            out.push(c);
-        }
-    }
-    out
+    re!(" +", "g").replace(text, " ")
 }
 
 /// `\U`'s argument, `/^\s*(?:([0-9A-F])|\{\s*([0-9A-F]+)\s*\})/`: the
 /// character and the length of the argument.
 fn raw_unicode(rest: &str) -> Option<(char, usize)> {
-    let t = rest.trim_start();
-    let ws = rest.len() - t.len();
-    let hex = |s: &str| u32::from_str_radix(s, 16).ok().and_then(char::from_u32);
-    if let Some(inner) = t.strip_prefix('{') {
-        let close = inner.find('}')?;
-        let digits = inner[..close].trim();
-        if digits.is_empty()
-            || !digits
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
-        {
-            return None;
-        }
-        return Some((hex(digits)?, ws + close + 2));
-    }
-    let c = t
-        .chars()
-        .next()
-        .filter(|c| c.is_ascii_digit() || ('A'..='F').contains(c))?;
-    Some((hex(&c.to_string())?, ws + 1))
+    let m = re!(r"^\s*(?:([0-9A-F])|\{\s*([0-9A-F]+)\s*\})").exec(rest)?;
+    let digits = m.groups[1].as_deref().or(m.groups[2].as_deref())?;
+    let code = u32::from_str_radix(digits, 16)
+        .ok()
+        .and_then(char::from_u32)?;
+    Some((code, m.end))
 }
 
 #[cfg(test)]

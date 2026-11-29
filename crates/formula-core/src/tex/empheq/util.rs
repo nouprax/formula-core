@@ -7,6 +7,7 @@
 //! sets it beside its display box.
 
 use crate::ast::{Array, ColumnAlign, Equations, Node, Span, Style};
+use crate::tex::regexp::re;
 use crate::tex::source::Source;
 use crate::tex::tex_error::TexError;
 use crate::tex::tex_parser::TexParser;
@@ -182,5 +183,5 @@ const ALLOW_ENV: [&str; 6] = [
 
 /// `checkEnv(env)`.
 pub(crate) fn check_env(env: &str) -> bool {
-    ALLOW_ENV.contains(&env.strip_suffix('*').unwrap_or(env))
+    ALLOW_ENV.contains(&re!(r"\*$").replace(env, "").as_str())
 }

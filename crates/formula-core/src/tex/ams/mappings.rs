@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::tex::map_handler::MapHandler;
+use crate::tex::regexp::re;
 use crate::tex::token::{Macro, Token};
 use crate::tex::token_map::*;
 use crate::tex::types::Arg;
@@ -938,7 +939,7 @@ pub(crate) fn register(r: &mut MapHandler) {
     r.register(Rc::new(RegExpMap::new(
         "AMSmath-operatorLetter",
         crate::tex::ams::methods::operator_letter,
-        |t| t.contains(['-', '*']),
+        re!("[-*]", "i"),
     )));
     r.register(Rc::new(DelimiterMap(CharacterMap::new(
         "AMSsymbols-delimiter",

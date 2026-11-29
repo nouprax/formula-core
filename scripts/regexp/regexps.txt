@@ -1,0 +1,173 @@
+// Each regular expression of MathJax's TeX input (testdata/regexp/mathjax.tsv):
+// C compiled, N not (with why). `python3 scripts/regexp/list.py` writes them
+// into regexp::sources. `new RegExp` sites compiled are in sources' MADE.
+
+// The page and the MathML output, which formula-core does not have.
+N FilterUtil.ts:185 MathML attributes (keep-attrs): the AST has none
+N FindTeX.ts:139 finding TeX in a page: formula-core is given formulas
+N FindTeX.ts:164 finding TeX in a page: formula-core is given formulas
+N ParseOptions.ts:53 mathStyle's variants: letters are set as TeX sets them (node_factory::typed_char)
+N ParseOptions.ts:59 mathStyle's variants: letters are set as TeX sets them (node_factory::typed_char)
+N ParseOptions.ts:234 MathML node lists (in-lists): the AST has none
+N ParseUtil.ts:842 MathML node lists (in-lists): the AST has none
+N ParseUtil.ts:929 mathStyle's variants (isLatinOrGreekChar): letters are set as TeX sets them
+N ParseMethods.ts:90 TeX sets each digit and `{,}` as atoms of their own (see the departures), so the braces are kept
+N ParseUtil.ts:76 KeyValueTypes.number: no option of the ported packages takes it
+N ParseUtil.ts:81 KeyValueTypes.integer: no option of the ported packages takes it
+N ParseUtil.ts:133 removeBraces (readKeyval): the packages' key-value options are read by their own readers
+N ParseUtil.ts:134 removeBraces (readKeyval): the packages' key-value options are read by their own readers
+N ParseUtil.ts:605 internalText's no-break spaces at the ends, for MathML: the AST keeps the spaces
+N ParseUtil.ts:606 internalText's no-break spaces at the ends, for MathML: the AST keeps the spaces
+N Tags.ts:410 MathML ids (mjx-eqn:): formula-core makes none
+N Tags.ts:572 tags are numbered and set when a document is laid out (TagSpec), not parsed into MathML
+N TexParser.ts:634 data-latex attributes (trimTex): the AST keeps where each node was typed
+N TexParser.ts:793 data-latex attributes (composeBracedContent): the AST keeps where each node was typed
+N TexParser.ts:793#2 data-latex attributes (composeBracedContent): the AST keeps where each node was typed
+N UnitUtil.ts:27 dimenEnd: TeX's dimensions (signs, bp, dd, cc, sp) are read by unit_util::match_dimen (see the departures)
+N UnitUtil.ts:28 dimenRest: TeX's dimensions (signs, bp, dd, cc, sp) are read by unit_util::match_dimen (see the departures)
+N UnitUtil.ts:157 UnitUtil.em, MathML's em strings: lengths are AST lengths
+
+C ParseUtil.ts:433
+C ParseUtil.ts:451
+C ParseUtil.ts:503
+C ParseUtil.ts:540
+C ParseUtil.ts:547
+C ParseUtil.ts:604
+C ParseUtil.ts:735
+C ParseUtil.ts:766
+C ParseUtil.ts:766#2
+C TexError.ts:26
+C TexError.ts:71
+C TexParser.ts:292
+C TexParser.ts:311
+C UnitUtil.ts:130
+C UnitUtil.ts:171
+C UnitUtil.ts:171#2
+
+// ams
+N ams/AmsConfiguration.ts:62 multiLetterIdentifiers: TeX sets each letter, and \operatorname's name is an operator name
+C ams/AmsMappings.ts:42
+C ams/AmsMethods.ts:148
+C ams/AmsMethods.ts:242
+N ams/AmsMethods.ts:298 MathML columnalign: the AST's layout has the columns' alignment
+N ams/AmsMethods.ts:299 MathML columnalign: the AST's layout has the columns' alignment
+N ams/AmsMethods.ts:300 MathML columnalign: the AST's layout has the columns' alignment
+C amscd/AmsCdMethods.ts:69
+
+// base
+C base/BaseConfiguration.ts:225
+C base/BaseConfiguration.ts:226
+N base/BaseConfiguration.ts:227 multiLetterIdentifiers: TeX sets each letter of \mathrm and friends
+C base/BaseConfiguration.ts:228
+N base/BaseConfiguration.ts:233 the page's base URL: formula-core has no page
+N base/BaseItems.ts:1257 getEntry: TeX's cells, where any environment nests, comments and \verb are skipped and \cr is a whole control word (see the departures)
+N base/BaseItems.ts:1292 TeX's \hline, \hdashline, \hfil and \rowcolor, whole control words (see the departures)
+N base/BaseItems.ts:1395 MathML rowlines: the AST's arrays have their lines
+N base/BaseItems.ts:1408 MathML rowspacing: the AST's arrays have their row gaps
+N base/BaseItems.ts:1423 MathML rowspacing: the AST's arrays have their row gaps
+N base/BaseItems.ts:1471 MathML columnalign: the AST's arrays have their columns' alignment
+N base/BaseItems.ts:1529 MathML column attributes: the AST's arrays have their columns
+N base/BaseItems.ts:1544 MathML columnalign (indentshift): the AST's arrays have their columns' alignment
+N base/BaseMappings.ts:39 the letter map is base's config's, of initialLetter
+N base/BaseMappings.ts:44 the digit map is base's config's, of initialDigit
+C base/BaseMappings.ts:49
+C base/BaseMethods.ts:68
+C base/BaseMethods.ts:191
+C base/BaseMethods.ts:268
+C base/BaseMethods.ts:604
+C base/BaseMethods.ts:686
+C base/BaseMethods.ts:691
+C base/BaseMethods.ts:694
+C base/BaseMethods.ts:778
+N base/BaseMethods.ts:929 \mathop{\rm ...}: TeX parses the argument as math, \rm a font switch in it
+C base/BaseMethods.ts:1076
+C base/BaseMethods.ts:1092
+C base/BaseMethods.ts:1099
+C base/BaseMethods.ts:1114
+N base/BaseMethods.ts:1347 MathML mpadded attributes: the AST's rule has its raise as a length
+N base/BaseMethods.ts:1368 MathML em strings: \big's sizes are numbers (amsmath's)
+N base/BaseMethods.ts:1639#2 applied to the environments' names when the program is built (MADE)
+C base/BaseMethods.ts:1687
+C base/BaseMethods.ts:1708
+C base/BaseMethods.ts:1709
+N base/BaseMethods.ts:1815 MathML rowlines: the AST's arrays have their lines
+C base/BaseMethods.ts:1863
+C base/BaseMethods.ts:1889
+C base/BaseMethods.ts:2038
+N base/BaseMethods.ts:2127 MathML columnalign: the AST's layout has the columns' alignment
+N base/BaseMethods.ts:2131 MathML columnalign: the AST's layout has the columns' alignment
+N base/BaseMethods.ts:2132 MathML columnalign: the AST's layout has the columns' alignment
+N base/BaseMethods.ts:2133 MathML columnalign: the AST's layout has the columns' alignment
+
+// the other packages
+C bbox/BboxConfiguration.ts:42
+C bbox/BboxConfiguration.ts:47
+C bbox/BboxConfiguration.ts:70
+C bbox/BboxConfiguration.ts:82
+C cases/CasesConfiguration.ts:194
+C cases/CasesConfiguration.ts:217
+N color/ColorMethods.ts:40 the padding option's unit: \colorbox pads by \fboxsep, as LaTeX's color package (see the departures)
+C color/ColorUtil.ts:51
+C color/ColorUtil.ts:102
+C color/ColorUtil.ts:131
+C color/ColorUtil.ts:143
+C color/ColorUtil.ts:176
+C color/ColorUtil.ts:188
+C color/ColorUtil.ts:219
+C empheq/EmpheqConfiguration.ts:63
+N empheq/EmpheqUtil.ts:219 MathML columnalign: the AST's layout has the columns
+N empheq/EmpheqUtil.ts:226 MathML columnspacing: the AST's layout has the columns
+C empheq/EmpheqUtil.ts:268
+C enclose/EncloseConfiguration.ts:56
+C extpfeil/ExtpfeilConfiguration.ts:47
+C extpfeil/ExtpfeilConfiguration.ts:54
+C extpfeil/ExtpfeilConfiguration.ts:61
+C html/HtmlMethods.ts:35
+C html/HtmlMethods.ts:46
+C mathtools/MathtoolsMethods.ts:131
+C mathtools/MathtoolsMethods.ts:639
+N mathtools/MathtoolsMethods.ts:759 the colons' TeX is a table (mt_colon), not made by replacing
+N mathtools/MathtoolsMethods.ts:759#2 the colons' TeX is a table (mt_colon), not made by replacing
+N mathtools/MathtoolsUtil.ts:118 MathML rowspacing: the AST's arrays have their row gaps
+C mathtools/MathtoolsUtil.ts:133
+N mathtools/MathtoolsUtil.ts:136 the sign for a MathML string: the value is a number
+C mhchem/MhchemConfiguration.ts:66
+C mhchem/MhchemConfiguration.ts:68
+C mhchem/MhchemConfiguration.ts:71
+C mhchem/MhchemConfiguration.ts:75
+C mhchem/MhchemConfiguration.ts:79
+C mhchem/MhchemConfiguration.ts:88
+C newcommand/NewcommandUtil.ts:84
+C newcommand/NewcommandUtil.ts:109
+C newcommand/NewcommandUtil.ts:146
+C newcommand/NewcommandUtil.ts:170
+C newcommand/NewcommandUtil.ts:231
+C newcommand/NewcommandUtil.ts:264
+C newcommand/NewcommandUtil.ts:265
+C noerrors/NoErrorsConfiguration.ts:44
+N physics/PhysicsMethods.ts:53 physics.sty's xparse tests of \big and friends, token by token (see the departures)
+N require/RequireConfiguration.ts:210 the loader's path prefix: formula-core loads no files
+C require/RequireConfiguration.ts:231
+C setoptions/SetOptionsConfiguration.ts:137
+N setoptions/SetOptionsConfiguration.ts:138 options are not read as regular expressions (RegExpNotSupported, see the departures)
+N tagformat/TagFormatConfiguration.ts:130 MathML ids (mjx-eqn:): formula-core makes none
+N texhtml/TexHtmlConfiguration.ts:51 allowTexHTML is refused: formula-core lays out no HTML
+N texhtml/TexHtmlConfiguration.ts:118 allowTexHTML is refused: formula-core lays out no HTML
+C unicode/UnicodeConfiguration.ts:52
+C unicode/UnicodeConfiguration.ts:52#2
+N unicode/UnicodeConfiguration.ts:54 the height and depth (HDsplit) are set aside: the AST has no font families
+N unicode/UnicodeConfiguration.ts:54#2 the height and depth (HDsplit) are set aside: the AST has no font families
+C unicode/UnicodeConfiguration.ts:60
+C unicode/UnicodeConfiguration.ts:67
+C unicode/UnicodeConfiguration.ts:68
+C unicode/UnicodeConfiguration.ts:75
+N unicode/UnicodeConfiguration.ts:88 font families are set aside: the AST has none
+N unicode/UnicodeConfiguration.ts:90 font families are set aside: the AST has none
+N unicode/UnicodeConfiguration.ts:93 font families are set aside: the AST has none
+C unicode/UnicodeConfiguration.ts:113
+C unicode/UnicodeConfiguration.ts:139
+C unicode/UnicodeConfiguration.ts:144
+C unicode/UnicodeConfiguration.ts:151
+C unicode/UnicodeConfiguration.ts:170
+N unicode/UnicodeConfiguration.ts:185 \char's character is put back in the input and read as typed
+C verb/VerbConfiguration.ts:59

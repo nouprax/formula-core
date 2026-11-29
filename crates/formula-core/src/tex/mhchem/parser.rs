@@ -5,14 +5,14 @@
 //! The patterns, the machines' transition tables and their actions are
 //! mhchemParser's, in its order and under its names; the patterns that are
 //! regular expressions are its JavaScript sources, matched by
-//! [`super::regexp`].
+//! [`crate::tex::regexp`].
 //!
 //! mhchemParser is Copyright (c) 2015-2023 Martin Hensel, under the Apache
 //! License 2.0.
 
 use crate::tex::parse_options::MAX_DEPTH;
 
-use super::regexp::{RegExp, is_js_space};
+use crate::tex::regexp::{RegExp, is_js_space, re};
 
 /// An error mhchemParser throws: `[id, message]`.
 pub(crate) type Error = (&'static str, String);
@@ -221,15 +221,6 @@ pub(crate) fn create_transitions(o: TransitionsRaw) -> Vec<StateTransitions> {
         }
     }
     transitions
-}
-
-/// A regular expression of mhchemParser's code, compiled when the program
-/// is ([`super::regexps`]).
-macro_rules! re {
-    ($src:expr) => {{
-        const RE: &RegExp = crate::tex::mhchem::regexps::compiled($src);
-        RE
-    }};
 }
 
 /// The machine named `name`, found when the program is compiled.
@@ -555,15 +546,15 @@ const FN_PATTERNS: &[(&str, PatternFn)] = &[
 pub(crate) const fn pattern(name: &str) -> Pattern {
     let mut i = 0;
     while i < FN_PATTERNS.len() {
-        if super::regexps::same(FN_PATTERNS[i].0, name) {
+        if crate::tex::regexp::same(FN_PATTERNS[i].0, name) {
             return Pattern::Fn(FN_PATTERNS[i].1);
         }
         i += 1;
     }
     let mut i = 0;
     while i < REGEXP_PATTERNS.len() {
-        if super::regexps::same(REGEXP_PATTERNS[i].0, name) {
-            return Pattern::Re(super::regexps::compiled(REGEXP_PATTERNS[i].1));
+        if crate::tex::regexp::same(REGEXP_PATTERNS[i].0, name) {
+            return Pattern::Re(crate::tex::regexp::compiled(REGEXP_PATTERNS[i].1));
         }
         i += 1;
     }
@@ -1573,8 +1564,8 @@ fn pu_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
                 buffer.q = Some(q);
             }
             let degrees = |s: &str| {
-                let s = re!(r"\u00B0C|\^oC|\^{o}C").replace_all_with(s, "{}^{\\circ}C");
-                re!(r"\u00B0F|\^oF|\^{o}F").replace_all_with(&s, "{}^{\\circ}F")
+                let s = re!(r"\u00B0C|\^oC|\^{o}C", "g").replace(s, "{}^{\\circ}C");
+                re!(r"\u00B0F|\^oF|\^{o}F", "g").replace(&s, "{}^{\\circ}F")
             };
             if t(&buffer.d) {
                 buffer.d = buffer.d.as_deref().map(degrees);

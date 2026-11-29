@@ -2,10 +2,10 @@
 //! parts [`super::parser`] reads as TeX, and `mhchemParser.toTex`.
 
 use super::parser::{self, Error, Machine, Parsed};
-use super::regexp::RegExp;
+use crate::tex::regexp::RegExp;
 
-const SIGN: &RegExp = super::regexps::compiled(r"^[+\-]");
-const SCRIPT: &RegExp = super::regexps::compiled(r"[\^_]");
+const SIGN: &RegExp = crate::tex::regexp::compiled(r"^[+\-]");
+const SCRIPT: &RegExp = crate::tex::regexp::compiled(r"[\^_]");
 
 /// `mhchemParser.toTex(input, type)`: `input` in the `type` machine
 /// (`tex`, `ce` or `pu`), as TeX. The TeX may be at most `limit` long (not

@@ -22,7 +22,7 @@ mod data {
 pub(crate) const fn named(name: &str) -> &'static Machine {
     let mut i = 0;
     while i < data::MACHINES.len() {
-        if super::regexps::same(data::MACHINES[i].name, name) {
+        if crate::tex::regexp::same(data::MACHINES[i].name, name) {
             return &data::MACHINES[i];
         }
         i += 1;

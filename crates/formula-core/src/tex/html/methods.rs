@@ -8,24 +8,20 @@
 use crate::ast::Node;
 use crate::display::Color;
 use crate::tex::enclose_util::{self, keyval};
+use crate::tex::regexp::re;
 use crate::tex::tex_error::TexError;
 use crate::tex::tex_parser::TexParser;
 use crate::tex::types::{Arg, DONE, PResult};
 
-/// `nonCharacterRegexp`: Unicode's noncharacters.
-fn non_character(c: char) -> bool {
-    let n = c as u32;
-    (0xFDD0..=0xFDEF).contains(&n) || n & 0xFFFE == 0xFFFE
-}
-
 /// `isLegalAttributeName`: no control characters, spaces, quotes, `>`,
-/// `/`, `=` or noncharacters.
+/// `/`, `=` or noncharacters (`nonCharacterRegexp`).
 fn is_legal_attribute_name(name: &str) -> bool {
-    !name.chars().any(|c| {
-        matches!(c as u32, 0x00..=0x1F | 0x7F..=0x9F)
-            || matches!(c, ' ' | '"' | '\'' | '>' | '/' | '=')
-            || non_character(c)
-    })
+    !(re!(r#"[\x00-\x1f\x7f-\x9f "'>/=]"#).test(name)
+        || re!(
+            r"[\u{FDD0}-\u{FDEF}\u{FFFE}\u{FFFF}\u{1FFFE}\u{1FFFF}\u{2FFFE}\u{2FFFF}\u{3FFFE}\u{3FFFF}\u{4FFFE}\u{4FFFF}\u{5FFFE}\u{5FFFF}\u{6FFFE}\u{6FFFF}\u{7FFFE}\u{7FFFF}\u{8FFFE}\u{8FFFF}\u{9FFFE}\u{9FFFF}\u{AFFFE}\u{AFFFF}\u{BFFFE}\u{BFFFF}\u{CFFFE}\u{CFFFF}\u{DFFFE}\u{DFFFF}\u{EFFFE}\u{EFFFF}\u{FFFFE}\u{FFFFF}\u{10FFFE}\u{10FFFF}]",
+            "u"
+        )
+        .test(name))
 }
 
 /// `GetArgumentMML`: the argument's node, or an `mrow` of its nodes (a

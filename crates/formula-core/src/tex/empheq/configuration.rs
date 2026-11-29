@@ -4,6 +4,7 @@
 use crate::ast::{Node, Span};
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
+use crate::tex::regexp::re;
 use crate::tex::source::Source;
 use crate::tex::stack_item::{EnvProp, StackItem};
 use crate::tex::tex_error::TexError;
@@ -83,9 +84,9 @@ pub(crate) fn empheq(
     let cmd = format!("\\begin{{{name}}}");
     let opts = parser.get_brackets(&cmd, false)?;
     let arg = parser.get_arg(&cmd)?;
-    let mut parts = arg.as_str().split('=');
-    let env = parts.next().unwrap_or("").to_string();
-    let n = parts.next().map(String::from);
+    let parts = re!("=").split(arg.as_str());
+    let env = parts.first().copied().unwrap_or("").to_string();
+    let n = parts.get(1).map(|n| n.to_string());
     if !util::check_env(&env) {
         return Err(TexError::new(
             "EmpheqInvalidEnv",

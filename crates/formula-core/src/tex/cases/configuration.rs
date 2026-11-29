@@ -6,6 +6,7 @@ use crate::tex::base::items::{EqnLayout, Layout, begin_check_item};
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
 use crate::tex::parse_options::ParseOptions;
+use crate::tex::regexp::re;
 use crate::tex::source::Source;
 use crate::tex::stack_item::{BaseItem, Check, Prop, StackItem};
 use crate::tex::tags::{AbstractTags, Tags};
@@ -207,12 +208,7 @@ pub(crate) fn entry(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PRe
                 // characters, as in cases.sty; the commands that end the row
                 // do so only outside groups.
                 let rest = &tex[i + 1..];
-                let letters = rest.bytes().take_while(u8::is_ascii_alphabetic).count();
-                let cs = if letters > 0 {
-                    Some(&rest[..letters])
-                } else {
-                    rest.chars().next().map(|c| &rest[..c.len_utf8()])
-                };
+                let cs = re!("^[a-z]+|.", "i").end(rest).map(|n| &rest[..n]);
                 match cs {
                     None => break,
                     Some("\\" | "cr" | "end" | "label") if braces == 0 => break,
@@ -223,7 +219,8 @@ pub(crate) fn entry(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PRe
         }
     }
     let text = tex.slice(parser.i..i);
-    let start = text.len() - text.trim_start().len();
+    // `replace(/^\s*/, '')`, keeping origins.
+    let start = re!(r"^\s*").end(&text).unwrap_or(0);
     let text = text.slice_from(start);
     let node = crate::tex::parse_util::internal_math(parser, &text, None)?;
     // Read: the text is the call's (`&` and what follows it).

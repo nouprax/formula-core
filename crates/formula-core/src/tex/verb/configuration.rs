@@ -4,6 +4,7 @@ use crate::ast::Span;
 use crate::ast::{Node, Text};
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
+use crate::tex::regexp::re;
 use crate::tex::tex_error::TexError;
 use crate::tex::tex_parser::TexParser;
 use crate::tex::types::{Arg, DONE, HandlerType, PResult};
@@ -28,7 +29,7 @@ fn verb(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
             &[&cs],
         ));
     };
-    let text = s[start..start + len].replace(' ', "\u{a0}");
+    let text = re!(" ", "g").replace(&s[start..start + len], "\u{a0}");
     parser.i = start + len + c.len_utf8();
     parser.push_node(Node::Text {
         text: Box::new(Text::plain(&text)),

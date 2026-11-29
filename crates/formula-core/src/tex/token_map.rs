@@ -16,6 +16,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::hash::Hasher;
 
+use super::regexp::RegExp;
 use super::stack_item::StackItem;
 use super::tex_error::TexError;
 use super::tex_parser::TexParser;
@@ -161,14 +162,14 @@ fn parse_result(result: PResult) -> Result<Option<ParseResult>, TexError> {
 pub(crate) struct RegExpMap {
     name: Cow<'static, str>,
     parser: StrMethod,
-    pattern: fn(&str) -> bool,
+    pattern: &'static RegExp,
 }
 
 impl RegExpMap {
     pub(crate) fn new(
         name: impl Into<Cow<'static, str>>,
         parser: StrMethod,
-        pattern: fn(&str) -> bool,
+        pattern: &'static RegExp,
     ) -> Self {
         RegExpMap {
             name: name.into(),
@@ -184,7 +185,7 @@ impl TokenMap for RegExpMap {
     }
 
     fn contains(&self, token: &str) -> bool {
-        (self.pattern)(token)
+        self.pattern.test(token)
     }
 
     fn lookup(&self, token: &str) -> Option<Entry> {

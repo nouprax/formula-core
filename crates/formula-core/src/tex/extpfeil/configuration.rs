@@ -7,6 +7,7 @@ use crate::tex::base::methods::math_field;
 use crate::tex::configuration::Configuration;
 use crate::tex::enclose_util::EncloseOptions;
 use crate::tex::map_handler::MapHandler;
+use crate::tex::regexp::re;
 use crate::tex::stack_item::EnvProp;
 use crate::tex::tex_error::TexError;
 use crate::tex::tex_parser::TexParser;
@@ -20,39 +21,28 @@ pub(crate) fn new_ext_arrow(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -
     let cs = parser.get_arg(name)?.to_string();
     let space = parser.get_arg(name)?.to_string();
     let chr = parser.get_arg(name)?.to_string();
-    // `\` and a name: one character, or letters.
-    let named = cs.strip_prefix('\\').filter(|n| {
-        !n.is_empty() && (n.chars().count() == 1 || n.bytes().all(|b| b.is_ascii_alphabetic()))
-    });
-    if named.is_none() {
+    if !re!(r"^\\([a-z]+|.)$", "i").test(&cs) {
         return Err(TexError::new(
             "NewextarrowArg1",
             "First argument to %1 must be a control sequence name",
             &[name],
         ));
     }
-    let parts: Vec<&str> = space.split(',').collect();
-    let ok = parts.len() == 2
-        && parts
-            .iter()
-            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
-    if !ok {
+    let Some(space) = re!(r"^(\d+),(\d+)$").exec(&space) else {
         return Err(TexError::new(
             "NewextarrowArg2",
             "Second argument to %1 must be two integers separated by a comma",
             &[name],
         ));
-    }
-    let code = match chr.strip_prefix("0x").or_else(|| chr.strip_prefix("0X")) {
-        Some(hex) if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
-            u32::from_str_radix(hex, 16).ok()
-        }
-        Some(_) => None,
-        None => chr
-            .parse::<u32>()
-            .ok()
-            .filter(|_| !chr.is_empty() && chr.bytes().all(|b| b.is_ascii_digit())),
     };
+    // `parseInt(chr)`: hexadecimal after `0x`.
+    let code = re!("^(\\d+|0x[0-9A-F]+)$", "i")
+        .test(&chr)
+        .then(|| match chr.get(..2) {
+            Some("0x" | "0X") => u32::from_str_radix(&chr[2..], 16).ok(),
+            _ => chr.parse::<u32>().ok(),
+        })
+        .flatten();
     let Some(code) = code else {
         return Err(TexError::new(
             "NewextarrowArg3",
@@ -61,8 +51,8 @@ pub(crate) fn new_ext_arrow(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -
         ));
     };
     let (l, r): (f64, f64) = (
-        parts[0].trim().parse().unwrap_or(0.0),
-        parts[1].trim().parse().unwrap_or(0.0),
+        space.get(1).parse().unwrap_or(0.0),
+        space.get(2).parse().unwrap_or(0.0),
     );
     crate::tex::newcommand::util::add_macro(
         parser,

@@ -5,6 +5,7 @@
 
 use crate::ast::Span;
 use crate::ast::{AtomClass, ColumnAlign, Enclose, Length, LineStyle, Node, Notation};
+use crate::tex::regexp::{is_js_space, re};
 use crate::tex::unit_util::bounded;
 
 const THICKNESS: f32 = 0.067;
@@ -267,14 +268,14 @@ impl EncloseOptions {
     }
 }
 
-/// Whether `part` of `\bbox`'s options is its padding (MathJax's pattern).
 /// The notations of `\enclose` named in `names` (separated by spaces or
 /// commas), unknown ones dropped as MathJax drops them.
 #[inline(never)]
 pub(crate) fn notations(names: &str) -> Vec<Notation> {
     let mut notations: Vec<Notation> = Vec::new();
-    let names = names.split(|c: char| c == ',' || c.is_whitespace());
-    for name in names.filter(|n| !n.is_empty()) {
+    // `replace(/,/g, ' ')`, then the words of MathML's `notation`.
+    let names = re!(",", "g").replace(names, " ");
+    for name in names.split_whitespace() {
         if let Some(n) = Notation::from_name(name)
             && !notations.contains(&n)
         {
@@ -307,7 +308,8 @@ pub(crate) fn bbox(options: &str, at: usize, body: Node) -> Result<Node, TexErro
         )
     };
     let (mut padding, mut background, mut border) = (None, None, None);
-    for part in options.split(',').map(str::trim) {
+    for part in re!(",").split(options) {
+        let part = part.trim_matches(is_js_space);
         if part.is_empty() {
             continue;
         }
@@ -319,12 +321,7 @@ pub(crate) fn bbox(options: &str, at: usize, body: Node) -> Result<Node, TexErro
                 em: dimen(part, at)?,
                 unit: length_unit(part),
             });
-        } else if part
-            .strip_prefix('#')
-            .map_or(part.chars().all(|c| c.is_ascii_alphanumeric()), |hex| {
-                matches!(hex.len(), 3 | 6) && hex.chars().all(|c| c.is_ascii_hexdigit())
-            })
-        {
+        } else if re!("^([a-z0-9]+|#[0-9a-f]{6}|#[0-9a-f]{3})$", "i").test(part) {
             if background.is_some() {
                 return Err(twice("Background"));
             }
@@ -332,9 +329,7 @@ pub(crate) fn bbox(options: &str, at: usize, body: Node) -> Result<Node, TexErro
                 Some(crate::color::css(part).ok_or_else(|| {
                     TexError::new("BBox", &format!("undefined color '{part}'"), &[])
                 })?);
-        } else if part.split_once(':').is_some_and(|(k, _)| {
-            !k.is_empty() && k.chars().all(|c| c.is_ascii_alphabetic() || c == '-')
-        }) {
+        } else if re!("^[-a-z]+:", "i").test(part) {
             if border.is_some() {
                 return Err(twice("Style"));
             }
@@ -361,19 +356,9 @@ pub(crate) fn bbox(options: &str, at: usize, body: Node) -> Result<Node, TexErro
     })
 }
 
+/// `\bbox`'s padding, `/^(\.\d+|\d+(\.\d*)?)(pt|em|ex|mu|px|in|cm|mm)$/`.
 fn bbox_padding(part: &str) -> bool {
-    let unit_at = part
-        .find(|c: char| c.is_ascii_alphabetic())
-        .unwrap_or(part.len());
-    let (number, unit) = part.split_at(unit_at);
-    // `\.\d+` or `\d+(\.\d*)?`.
-    let all_digits = |t: &str| t.chars().all(|c| c.is_ascii_digit());
-    let digits = match number.split_once('.') {
-        Some(("", frac)) => !frac.is_empty() && all_digits(frac),
-        Some((int, frac)) => !int.is_empty() && all_digits(int) && all_digits(frac),
-        None => !number.is_empty() && all_digits(number),
-    };
-    digits && matches!(unit, "pt" | "em" | "ex" | "mu" | "px" | "in" | "cm" | "mm")
+    re!(r"^(\.\d+|\d+(\.\d*)?)(pt|em|ex|mu|px|in|cm|mm)$").test(part)
 }
 
 /// The border of a CSS style, as `\bbox` takes it.

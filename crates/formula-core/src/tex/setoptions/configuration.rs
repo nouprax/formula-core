@@ -19,6 +19,7 @@
 //!   of, is an error: formula-core reads no option as one.
 
 use crate::tex::options::{Def, Defaults, EXPANDABLE};
+use crate::tex::regexp::re;
 
 use std::borrow::Cow;
 use std::rc::Rc;
@@ -151,12 +152,7 @@ pub(crate) fn filter_value(
     let OptValue::Str(text) = &value else {
         return Ok(value);
     };
-    let regexp = text.len() >= 2
-        && text.starts_with('/')
-        && text
-            .rfind('/')
-            .is_some_and(|end| end > 0 && text[end + 1..].chars().all(|c| "dgimsuvy".contains(c)));
-    if regexp {
+    if re!(r"^\/(.*)\/([dgimsuvy]*)$").test(text) {
         return Err(TexError::new(
             "RegExpNotSupported",
             "Option \"%1\" can't be set to a regular expression",

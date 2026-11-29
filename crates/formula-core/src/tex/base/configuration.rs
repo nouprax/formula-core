@@ -9,6 +9,7 @@ use crate::tex::map_handler::MapHandler;
 use crate::tex::node_factory;
 use crate::tex::parse_methods;
 use crate::tex::parse_options::ParseOptions;
+use crate::tex::regexp::re;
 use crate::tex::tags::{NoTags, Tags};
 use crate::tex::tex_error::TexError;
 use crate::tex::tex_parser::TexParser;
@@ -85,12 +86,12 @@ fn config(options: &ParseOptions) {
     registry.register(Rc::new(RegExpMap::new(
         "digit",
         parse_methods::digit,
-        |t| t.starts_with(|c: char| c.is_ascii_digit() || c == '.' || c == ','),
+        re!("[0-9.,]"),
     )));
     registry.register(Rc::new(RegExpMap::new(
         "letter",
         parse_methods::variable,
-        |t| t.starts_with(|c: char| c.is_ascii_alphabetic()),
+        re!("[a-zA-Z]"),
     )));
     let registry = Rc::clone(&configuration.registry);
     let handlers = Rc::make_mut(&mut configuration.handlers);

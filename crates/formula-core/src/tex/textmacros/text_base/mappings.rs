@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::tex::map_handler::MapHandler;
+use crate::tex::regexp::re;
 use crate::tex::token::{Macro, Token};
 use crate::tex::token_map::*;
 use crate::tex::types::Arg;
@@ -457,7 +458,7 @@ pub(crate) fn register(r: &mut MapHandler) {
     r.register(Rc::new(RegExpMap::new(
         "command",
         crate::tex::parse_methods::control_sequence,
-        |t| t.starts_with('\\'),
+        re!(r"^\\"),
     )));
     r.register(Rc::new(MacroMap::new("text-special", Some(&TEXT_SPECIAL))));
     r.register(Rc::new(CommandMap::new("text-macros", Some(&TEXT_MACROS))));

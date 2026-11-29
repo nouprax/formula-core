@@ -4,7 +4,7 @@
 
 use std::fmt::Write;
 
-use super::regexp::{MAX_GROUPS, Search, Span, is_js_space};
+use super::{MAX_GROUPS, Search, Span, is_js_space, is_word};
 
 /// Whether a match can start with the character `c` (`None`: the end of
 /// the input), as far as the pattern's first node tells: `None` if it
@@ -42,6 +42,8 @@ enum Node {
     Group(Alt, Option<usize>),
     /// A lookahead, negative or not.
     Look(Alt, bool),
+    /// `\n`: what group `n` matched.
+    Backref(usize),
     Repeat {
         node: &'static Node,
         min: usize,
@@ -60,16 +62,30 @@ struct Class {
 enum ClassItem {
     Range(char, char),
     Space,
+    NotSpace,
     Digit,
+    NotDigit,
+    Word,
+    NotWord,
+}
+
+impl ClassItem {
+    fn matches(&self, c: char) -> bool {
+        match *self {
+            ClassItem::Range(a, b) => a <= c && c <= b,
+            ClassItem::Space => is_js_space(c),
+            ClassItem::NotSpace => !is_js_space(c),
+            ClassItem::Digit => c.is_ascii_digit(),
+            ClassItem::NotDigit => !c.is_ascii_digit(),
+            ClassItem::Word => is_word(c),
+            ClassItem::NotWord => !is_word(c),
+        }
+    }
 }
 
 impl Class {
     fn matches(&self, c: char) -> bool {
-        let found = self.items.iter().any(|item| match *item {
-            ClassItem::Range(a, b) => a <= c && c <= b,
-            ClassItem::Space => is_js_space(c),
-            ClassItem::Digit => c.is_ascii_digit(),
-        });
+        let found = self.items.iter().any(|item| item.matches(c));
         found != self.negated
     }
 }
@@ -93,6 +109,65 @@ struct Parser<'a> {
     src: &'a [char],
     i: usize,
     groups: usize,
+    /// The `i` flag.
+    ignore_case: bool,
+    /// The `u` flag.
+    unicode: bool,
+}
+
+/// A code point of the pattern as a character: `None` for a UTF-16
+/// surrogate, which no character is (the input's characters are whole:
+/// JavaScript's `[\uD800-\uDBFF].`, half of a character outside the BMP
+/// and then the other half, is the character `.` matches anyway).
+fn scalar(code: u32) -> Option<char> {
+    char::from_u32(code)
+}
+
+/// JavaScript's `Canonicalize` without the `u` flag: the character's
+/// upper case, if it is one character and not ASCII for a non-ASCII one.
+fn canonicalize(c: char) -> char {
+    let mut upper = c.to_uppercase();
+    match (upper.next(), upper.next()) {
+        (Some(u), None) if !(c as u32 >= 128 && (u as u32) < 128) => u,
+        _ => c,
+    }
+}
+
+/// The characters `items` match with the `i` flag: those whose
+/// canonical form is one of theirs, as ranges.
+fn case_folded(items: &[ClassItem]) -> Vec<ClassItem> {
+    use std::collections::BTreeSet;
+    let all = || (0..=0x10_FFFFu32).filter_map(char::from_u32);
+    let canons: BTreeSet<char> = all()
+        .filter(|&c| items.iter().any(|item| item.matches(c)))
+        .map(canonicalize)
+        .collect();
+    let mut out: Vec<ClassItem> = Vec::new();
+    for c in all().filter(|&c| canons.contains(&canonicalize(c))) {
+        match out.last_mut() {
+            Some(ClassItem::Range(_, b)) if (*b as u32) + 1 == c as u32 => *b = c,
+            _ => out.push(ClassItem::Range(c, c)),
+        }
+    }
+    out
+}
+
+/// Pushes the range from `a` to `b` of code points onto `items`, the
+/// surrogates left out.
+fn push_range(items: &mut Vec<ClassItem>, a: u32, b: u32) {
+    let (low, high) = (0xD800, 0xDFFF);
+    if a < low {
+        items.push(ClassItem::Range(
+            scalar(a).expect("a char"),
+            scalar(b.min(low - 1)).expect("a char"),
+        ));
+    }
+    if b > high {
+        items.push(ClassItem::Range(
+            scalar(a.max(high + 1)).expect("a char"),
+            scalar(b).expect("a char"),
+        ));
+    }
 }
 
 fn leak<T>(v: Vec<T>) -> &'static [T] {
@@ -175,24 +250,72 @@ impl Parser<'_> {
         }
     }
 
-    fn hex(&mut self, n: usize) -> char {
+    fn hex(&mut self, n: usize) -> u32 {
         let digits: String = self.src[self.i..self.i + n].iter().collect();
         self.i += n;
-        char::from_u32(u32::from_str_radix(&digits, 16).expect("hex digits")).expect("a char")
+        u32::from_str_radix(&digits, 16).expect("hex digits")
     }
 
-    /// The escape after a `\` (at `i`): a character, or a class.
-    fn escape(&mut self) -> Result<char, ClassItem> {
+    /// The escape after a `\` (at `i`): a code point, or a class.
+    fn escape(&mut self) -> Result<u32, ClassItem> {
         let c = self.peek().expect("an escape");
         self.i += 1;
-        match c {
-            's' => Err(ClassItem::Space),
-            'd' => Err(ClassItem::Digit),
-            'u' => Ok(self.hex(4)),
-            'n' => Ok('\n'),
-            't' => Ok('\t'),
-            'r' => Ok('\r'),
-            c => Ok(c),
+        Ok(match c {
+            's' => return Err(ClassItem::Space),
+            'S' => return Err(ClassItem::NotSpace),
+            'd' => return Err(ClassItem::Digit),
+            'D' => return Err(ClassItem::NotDigit),
+            'w' => return Err(ClassItem::Word),
+            'W' => return Err(ClassItem::NotWord),
+            'u' if self.unicode && self.peek() == Some('{') => {
+                let end = self.src[self.i..]
+                    .iter()
+                    .position(|&c| c == '}')
+                    .expect("a closed \\u{");
+                self.i += 1;
+                let code = self.hex(end - 1);
+                self.i += 1;
+                code
+            }
+            'u' => self.hex(4),
+            'x' => self.hex(2),
+            'n' => 0x0A,
+            't' => 0x09,
+            'r' => 0x0D,
+            'f' => 0x0C,
+            'v' => 0x0B,
+            '0' => 0,
+            c => c as u32,
+        })
+    }
+
+    /// `node` as the `i` flag makes it.
+    fn folded(&self, node: Node) -> Node {
+        if !self.ignore_case {
+            return node;
+        }
+        match node {
+            Node::Char(c) => Node::Class(Class {
+                negated: false,
+                items: leak(case_folded(&[ClassItem::Range(c, c)])),
+            }),
+            Node::Class(class) => {
+                assert!(
+                    class.items.iter().all(|i| matches!(
+                        i,
+                        ClassItem::Range(..)
+                            | ClassItem::Space
+                            | ClassItem::Digit
+                            | ClassItem::Word
+                    )),
+                    "a negated escape in a class with the i flag"
+                );
+                Node::Class(Class {
+                    negated: class.negated,
+                    items: leak(case_folded(class.items)),
+                })
+            }
+            node => node,
         }
     }
 
@@ -203,14 +326,29 @@ impl Parser<'_> {
             '^' => Node::Start,
             '$' => Node::End,
             '.' => Node::Any,
+            '\\' if self.peek().is_some_and(|c| c.is_ascii_digit() && c != '0') => {
+                let c = self.peek().expect("a digit");
+                self.i += 1;
+                assert!(!self.ignore_case, "a backreference with the i flag");
+                Node::Backref(c.to_digit(10).expect("a digit") as usize)
+            }
             '\\' => match self.escape() {
-                Ok(c) => Node::Char(c),
+                Ok(code) => match scalar(code) {
+                    Some(c) => self.folded(Node::Char(c)),
+                    None => Node::Class(Class {
+                        negated: false,
+                        items: &[],
+                    }),
+                },
                 Err(item) => Node::Class(Class {
                     negated: false,
                     items: leak(vec![item]),
                 }),
             },
-            '[' => self.class(),
+            '[' => {
+                let class = self.class();
+                self.folded(class)
+            }
             '(' => {
                 let (look, capture) = if self.peek() == Some('?') {
                     let kind = self.src[self.i + 1];
@@ -236,7 +374,7 @@ impl Parser<'_> {
                     None => Node::Group(alt, index),
                 }
             }
-            c => Node::Char(c),
+            c => self.folded(Node::Char(c)),
         }
     }
 
@@ -254,14 +392,14 @@ impl Parser<'_> {
             }
             let first = if c == '\\' {
                 match self.escape() {
-                    Ok(c) => c,
+                    Ok(code) => code,
                     Err(item) => {
                         items.push(item);
                         continue;
                     }
                 }
             } else {
-                c
+                c as u32
             };
             if self.peek() == Some('-') && self.src.get(self.i + 1).is_some_and(|&c| c != ']') {
                 self.i += 1;
@@ -270,11 +408,11 @@ impl Parser<'_> {
                 let last = if c == '\\' {
                     self.escape().expect("a character")
                 } else {
-                    c
+                    c as u32
                 };
-                items.push(ClassItem::Range(first, last));
+                push_range(&mut items, first, last);
             } else {
-                items.push(ClassItem::Range(first, first));
+                push_range(&mut items, first, first);
             }
         }
         Node::Class(Class {
@@ -336,6 +474,13 @@ impl Matcher<'_> {
                 caps[g] = before;
                 false
             }),
+            Node::Backref(n) => match caps.get(*n).copied().flatten() {
+                Some((a, b)) => {
+                    let text = &self.input[a..b];
+                    self.input[i..].starts_with(text) && self.seq(rest, i + text.len(), caps, k)
+                }
+                None => self.seq(rest, i, caps, k),
+            },
             Node::Look(alt, negated) => {
                 let mut inner = caps.clone();
                 let found = self.alt(alt, i, &mut inner, &mut |_, _| true);
@@ -445,6 +590,7 @@ pub(super) struct Tree {
     alt: Alt,
     groups: usize,
     anchored: bool,
+    global: bool,
     /// Text every match has, at or after its start: the runs of characters
     /// of a pattern of one alternative, outside its groups.
     pub(super) required: &'static [&'static str],
@@ -452,12 +598,18 @@ pub(super) struct Tree {
 
 impl Tree {
     /// The tree of `source` (a pattern known to be valid).
-    pub(super) fn new(source: &str) -> Tree {
+    pub(super) fn new(source: &str, flags: &str) -> Tree {
+        assert!(
+            flags.chars().all(|f| "giuy".contains(f)),
+            "unsupported flags {flags:?}"
+        );
         let src: Vec<char> = source.chars().collect();
         let mut parser = Parser {
             src: &src,
             i: 0,
             groups: 0,
+            ignore_case: flags.contains('i'),
+            unicode: flags.contains('u'),
         };
         let alt = parser.alt();
         assert_eq!(parser.i, src.len(), "a pattern parsed to its end: {source}");
@@ -479,14 +631,26 @@ impl Tree {
             alt,
             groups: parser.groups,
             anchored,
+            global: flags.contains('g'),
             required: leak(required),
         }
+    }
+}
+
+#[cfg(test)]
+impl Tree {
+    fn new_plain(source: &str) -> Tree {
+        Tree::new(source, "")
     }
 }
 
 impl Search for Tree {
     fn groups(&self) -> usize {
         self.groups
+    }
+
+    fn global(&self) -> bool {
+        self.global
     }
 
     fn anchored(&self) -> bool {
@@ -520,7 +684,9 @@ impl Search for Tree {
         });
         match end.filter(|_| found) {
             Some(caps) => {
-                out[..caps.len()].copy_from_slice(&caps);
+                if !out.is_empty() {
+                    out[..caps.len()].copy_from_slice(&caps);
+                }
                 true
             }
             None => false,
@@ -631,6 +797,11 @@ impl Gen {
                      found"
                 ))
             }
+            Node::Backref(n) => self.function(&format!(
+                "match st.caps[{n}] {{\n    Some((a, b)) => {{\n        let len = b - a;\n        \
+                 s[i..].starts_with(&s[a..b]) && {k}(s, i + len, st)\n    }}\n    \
+                 None => {k}(s, i, st),\n}}"
+            )),
             Node::Look(alt, negated) => {
                 self.yes = true;
                 let body = self.alt(alt, "yes");
@@ -782,13 +953,21 @@ fn single(node: &Node) -> Option<String> {
                     ClassItem::Range(a, b) if a == b => ranges.push(format!("{a:?}")),
                     ClassItem::Range(a, b) => ranges.push(format!("{a:?}..={b:?}")),
                     ClassItem::Space => tests.push("is_js_space(c)".to_string()),
+                    ClassItem::NotSpace => tests.push("!is_js_space(c)".to_string()),
                     ClassItem::Digit => tests.push("c.is_ascii_digit()".to_string()),
+                    ClassItem::NotDigit => tests.push("!c.is_ascii_digit()".to_string()),
+                    ClassItem::Word => tests.push("is_word(c)".to_string()),
+                    ClassItem::NotWord => tests.push("!is_word(c)".to_string()),
                 }
             }
             if !ranges.is_empty() {
                 tests.insert(0, format!("matches!(c, {})", ranges.join(" | ")));
             }
-            let test = tests.join(" || ");
+            let test = if tests.is_empty() {
+                "false".to_string()
+            } else {
+                tests.join(" || ")
+            };
             if class.negated {
                 format!("!({test})")
             } else if tests.len() > 1 {
@@ -875,7 +1054,9 @@ impl Tree {
              st.open[0] = i;\n\
              let st = &mut st;\n\
              if {body} {{\n\
+             if !out.is_empty() {{\n\
              out[..{groups}].copy_from_slice(&st.caps);\n\
+             }}\n\
              true\n\
              }} else {{\n\
              false\n\
@@ -901,8 +1082,8 @@ impl Tree {
     /// The pattern's `RegExp`, its matcher the module `name`.
     pub(super) fn regexp_rust(&self, name: &str) -> String {
         format!(
-            "RegExp {{ at: {name}::at, groups: {}, anchored: {}, required: &{:?} }}",
-            self.groups, self.anchored, self.required
+            "RegExp {{ at: {name}::at, groups: {}, anchored: {}, global: {}, required: &{:?} }}",
+            self.groups, self.anchored, self.global, self.required
         )
     }
 }
@@ -910,22 +1091,22 @@ impl Tree {
 #[cfg(test)]
 mod tests {
     use super::Tree;
-    use crate::tex::mhchem::regexp::Search;
+    use crate::tex::regexp::Search;
 
     fn m(re: &str, s: &str) -> Option<String> {
-        Tree::new(re).exec(s).map(|m| m.get(0).to_string())
+        Tree::new(re, "").exec(s).map(|m| m.get(0).to_string())
     }
 
     #[test]
     fn searches_only_where_a_match_can_start() {
         // Every match of `a(.*?)b` has a `b` at or after its start.
-        let re = Tree::new(r"\\a(.*?)b(.*?)c");
+        let re = Tree::new(r"\\a(.*?)b(.*?)c", "g");
         assert_eq!(re.required, ["\\a", "b", "c"]);
         assert_eq!(m(r"\\a(.*?)b(.*?)c", r"\a\a1b2c"), Some(r"\a\a1b2c".into()));
         assert_eq!(m(r"\\a(.*?)b(.*?)c", r"\a1b2\a"), None);
         assert_eq!(m(r"x(.*?)b", "x\nb xb"), Some("xb".into()));
         assert_eq!(
-            re.replace_all_with(&r"\a b c\a".repeat(3), "[$1|$2]"),
+            re.replace(&r"\a b c\a".repeat(3), "[$1|$2]"),
             r"[ | ][\a | ][\a | ]\a"
         );
         // Lazy repetitions take as few as will do.
@@ -951,13 +1132,13 @@ mod tests {
             m(r"^(?:left|[Ll]eftright)arrow", "leftrightarrow"),
             Some("leftrightarrow".into())
         );
-        let re = Tree::new(r"\\overset{(.*?)}{\\long(.*?)}");
+        let re = Tree::new(r"\\overset{(.*?)}{\\long(.*?)}", "g");
         assert_eq!(
-            re.replace_all_with(r"\overset{A}{\longrightarrow}x", "[$2:$1]"),
+            re.replace(r"\overset{A}{\longrightarrow}x", "[$2:$1]"),
             "[rightarrow:A]x"
         );
-        assert_eq!(Tree::new(r"\s*$").replace_all_with("a, ", ""), "a,");
-        let groups = Tree::new(r"^(a)?(b)").exec("b").unwrap();
+        assert_eq!(Tree::new(r"\s*$", "g").replace("a, ", ""), "a,");
+        let groups = Tree::new_plain(r"^(a)?(b)").exec("b").unwrap();
         assert_eq!(groups.groups[1], None);
     }
 }

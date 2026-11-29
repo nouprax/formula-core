@@ -9,10 +9,10 @@ use crate::tex::token::Token;
 use crate::tex::types::{Arg, DONE, HandlerType, PResult};
 
 use super::parser::Machine;
-use super::regexp::RegExp;
-use super::regexps::compiled;
 use super::{mappings, texify};
 use crate::tex::parse_options::MAX_DEPTH;
+use crate::tex::regexp::RegExp;
+use crate::tex::regexp::compiled_with;
 
 /// `MhchemUtils.relmo`: a character of MathJax's mhchem font (its
 /// arrows and bonds) as a relation. Layout draws these characters
@@ -44,27 +44,42 @@ enum Replacement {
 const REPLACEMENTS: &[(Replacement, &RegExp)] = &[
     (
         Replacement::With("\\mhchemx$3[$1]{$2}"),
-        compiled(r"\\underset{\\lower2mu{(.*?)}}{\\overset{(.*?)}{\\long(.*?)}}"),
+        compiled_with(
+            r"\\underset{\\lower2mu{(.*?)}}{\\overset{(.*?)}{\\long(.*?)}}",
+            "g",
+        ),
     ),
     (
         Replacement::With("\\mhchemx$2{$1}"),
-        compiled(r"\\overset{(.*?)}{\\long(.*?)}"),
+        compiled_with(r"\\overset{(.*?)}{\\long(.*?)}", "g"),
     ),
     (
         Replacement::With("\\mhchemBondTD"),
-        compiled(r"\\rlap\{\\lower\.1em\{-\}\}\\raise\.1em\{\\tripledash\}"),
+        compiled_with(
+            r"\\rlap\{\\lower\.1em\{-\}\}\\raise\.1em\{\\tripledash\}",
+            "g",
+        ),
     ),
     (
         Replacement::With("\\mhchemBondTDD"),
-        compiled(r"\\rlap\{\\lower\.2em\{-\}\}\\rlap\{\\raise\.2em\{\\tripledash\}\}-"),
+        compiled_with(
+            r"\\rlap\{\\lower\.2em\{-\}\}\\rlap\{\\raise\.2em\{\\tripledash\}\}-",
+            "g",
+        ),
     ),
     (
         Replacement::With("\\mhchemBondDTD"),
-        compiled(r"\\rlap\{\\lower\.2em\{-\}\}\\rlap\{\\raise.2em\{-\}\}\\tripledash"),
+        compiled_with(
+            r"\\rlap\{\\lower\.2em\{-\}\}\\rlap\{\\raise.2em\{-\}\}\\tripledash",
+            "g",
+        ),
     ),
     (
         Replacement::Arrow,
-        compiled(r"\\(x?(?:long)?(?:left|right|[Ll]eftright|[Rr]ightleft)(?:arrow|harpoons))"),
+        compiled_with(
+            r"\\(x?(?:long)?(?:left|right|[Ll]eftright|[Rr]ightleft)(?:arrow|harpoons))",
+            "g",
+        ),
     ),
 ];
 
@@ -74,8 +89,8 @@ pub(crate) fn replace(tex: &str) -> String {
     let mut tex = tex.to_string();
     for (replacement, pattern) in REPLACEMENTS.iter() {
         tex = match replacement {
-            Replacement::With(with) => pattern.replace_all_with(&tex, with),
-            Replacement::Arrow => pattern.replace_all(&tex, |m| {
+            Replacement::With(with) => pattern.replace(&tex, with),
+            Replacement::Arrow => pattern.replace_with(&tex, |m| {
                 let mharrow = format!("mhchem{}", m.get(1));
                 use crate::tex::token_index::{TableRef, has};
                 if has(TableRef::Char(&mappings::MHCHEM_CHARS), &mharrow)

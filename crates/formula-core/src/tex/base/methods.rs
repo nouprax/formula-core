@@ -7,6 +7,7 @@ use crate::tex::base::items::start_entry;
 use crate::tex::base::items::{SUB, SUP, script_of, style_switch};
 use crate::tex::node_factory::{self, Mml};
 use crate::tex::parse_util;
+use crate::tex::regexp::re;
 use crate::tex::source::Source;
 use crate::tex::stack_item::{EnvProp, StackItem};
 use crate::tex::tex_error::TexError;
@@ -81,7 +82,7 @@ pub(crate) fn subscript(parser: &mut TexParser<'_>, _c: &str, _: &[Arg]) -> PRes
 /// `Superscript` and `Subscript`: the base (the node before, or the base
 /// and primes of a `prime` item) waits in a `subsup` item for its script.
 fn script(parser: &mut TexParser<'_>, position: &'static str) -> PResult {
-    if parser.get_next().is_some_and(|c| c.is_ascii_digit()) {
+    if parser.get_next().is_some_and(|c| re!(r"\d").test_char(c)) {
         // Don't treat numbers as a unit: `x^12` is `x^1 2`.
         let at = parser.i + 1;
         let s = parser.string();
@@ -304,6 +305,7 @@ pub(crate) fn named_fn(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> 
 /// style.
 pub(crate) fn named_op(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let id = arg_str(args, 0).map_or_else(|| name[1..].to_string(), String::from);
+    let id = re!("&thinsp;").replace(&id, "\u{2006}");
     let (text, limits) = symbols::operator_name(&name[1..])
         .map_or((id, Limits::Display), |(t, l)| (t.to_string(), l));
     parser.push_node(Node::Operator {
@@ -358,17 +360,17 @@ pub(crate) fn over(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PRes
             .set_property("ldelim", open.clone().unwrap_or_default());
         item.base_mut()
             .set_property("rdelim", close.clone().unwrap_or_default());
-    } else if name.ends_with("withdelims") {
+    } else if re!("withdelims$").test(name) {
         let l = parser.get_delimiter(name, false)?;
         let r = parser.get_delimiter(name, false)?;
         item.base_mut().set_property("ldelim", l);
         item.base_mut().set_property("rdelim", r);
     }
-    if name.starts_with("\\above") {
+    if re!(r"^\\above").test(name) {
         let dimen = parser.get_dimen(name)?;
         let em = unit_util::dimen2em(&dimen) as f64;
         item.base_mut().set_property("thickness", em);
-    } else if name.starts_with("\\atop") || open.is_some() || close.is_some() {
+    } else if re!(r"^\\atop").test(name) || open.is_some() || close.is_some() {
         item.base_mut().set_property("thickness", 0.0);
     }
     parser.push(item)?;
@@ -900,7 +902,7 @@ pub(crate) fn math_choice(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
 /// `BeginEnd`: `\begin{name}` and `\end{name}`.
 pub(crate) fn begin_end(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let env = parser.get_arg(name)?.to_string();
-    if env.contains('\\') {
+    if re!(r"\\").test(&env) {
         return Err(TexError::new(
             "InvalidEnv",
             "Invalid environment name '%1'",
@@ -1050,7 +1052,15 @@ pub(crate) fn entry(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResul
     let (mut braces, mut close) = (0usize, None);
     let mut i = parser.i;
     let mut m = b.len();
-    let end = env.map(|e| format!("\\end{{{e}}}"));
+    // `new RegExp(`^\\end\s*\{${env}\}`)`, of each environment that has
+    // a `casesEnv`.
+    let end = env.map(|e| match e.as_str() {
+        "cases*" => re!(r"^\\end\s*\{cases\*\}"),
+        "dcases*" => re!(r"^\\end\s*\{dcases\*\}"),
+        "rcases*" => re!(r"^\\end\s*\{rcases\*\}"),
+        "drcases*" => re!(r"^\\end\s*\{drcases\*\}"),
+        _ => unreachable!("an environment with no casesEnv"),
+    });
     while i < m {
         match b[i] {
             b'{' => {
@@ -1077,10 +1087,7 @@ pub(crate) fn entry(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResul
             }
             b'\\' => {
                 let rest = &s[i..];
-                let cr = rest.starts_with("\\\\")
-                    || (rest.starts_with("\\cr")
-                        && !rest[3..].starts_with(|c: char| c.is_ascii_alphabetic()));
-                if cr || end.as_ref().is_some_and(|e| rest.starts_with(e.as_str())) {
+                if re!(r"^((\\cr)[^a-zA-Z]|\\\\)").test(rest) || end.is_some_and(|e| e.test(rest)) {
                     m = 0;
                 } else {
                     i += 2;
@@ -1091,10 +1098,8 @@ pub(crate) fn entry(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResul
     }
     let i = i.min(b.len());
     let text = s.slice(parser.i..i);
-    let trimmed = text.trim_end();
-    let in_text = text.trim_start().starts_with("\\text")
-        && !text.trim_start()[5..].starts_with(|c: char| c.is_ascii_alphabetic())
-        && close == Some(trimmed.len().saturating_sub(1));
+    let in_text = re!(r"^\s*\\text[^a-zA-Z]").test(&text)
+        && close.is_some_and(|c| c + 1 == re!(r"\s+$").replace(&text, "").len());
     if !in_text {
         let t = text.trim_spaces();
         if let Some(node) = parse_util::internal_math(parser, &t, None)? {
@@ -1194,13 +1199,11 @@ pub(crate) fn new_column_type(parser: &mut TexParser<'_>, name: &str, _: &[Arg])
             &[&c],
         ));
     };
-    let Ok(count) = n.parse::<usize>().map_err(|_| ()).and_then(|v| {
-        if n.bytes().all(|b| b.is_ascii_digit()) {
-            Ok(v)
-        } else {
-            Err(())
-        }
-    }) else {
+    let Some(count) = re!(r"^\d+$")
+        .test(&n)
+        .then(|| n.parse::<usize>().ok())
+        .flatten()
+    else {
         return Err(TexError::new(
             "PositiveIntegerArg",
             "Argument to %1 must be a positive integer",
@@ -1561,7 +1564,7 @@ pub(crate) fn par_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PRes
 /// ignored), MathJax's names for them, space separated.
 pub(crate) fn split_align_array(align: &str, n: usize) -> Result<String, TexError> {
     let mut out = Vec::new();
-    for c in align.chars().filter(|c| !c.is_whitespace()) {
+    for c in re!(r"\s+", "g").replace(align, "").chars() {
         out.push(match c {
             't' => "top",
             'b' => "bottom",
@@ -1665,28 +1668,11 @@ pub(crate) fn move_root(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) ->
         ));
     }
     let n = parser.get_arg(name)?;
-    let digits: String = {
-        let s = n.as_str();
-        let start = s.find(|c: char| c.is_ascii_digit() || c == '-');
-        match start {
-            Some(i) => {
-                let t = &s[i..];
-                let neg = t.starts_with('-');
-                let d: String = t[usize::from(neg)..]
-                    .chars()
-                    .take_while(char::is_ascii_digit)
-                    .collect();
-                if d.is_empty() {
-                    String::new()
-                } else if neg {
-                    format!("-{d}")
-                } else {
-                    d
-                }
-            }
-            None => String::new(),
-        }
-    };
+    // The integer in the argument (`/-?[0-9]+/`, MathJax's `parseInt`).
+    let digits = re!("-?[0-9]+")
+        .exec(&n)
+        .map(|m| m.get(0).to_string())
+        .unwrap_or_default();
     let Ok(n) = digits.parse::<i32>() else {
         return Err(TexError::new(
             "IntegerArg",
@@ -1979,42 +1965,22 @@ pub(crate) fn mml_token(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PR
             &[&kind],
         ));
     };
-    let mut attr = attr.trim_start();
+    let mut attr = re!(r"^\s+").replace(&attr, "");
     let mut values = Vec::new();
     while !attr.is_empty() {
-        let n = attr.bytes().take_while(u8::is_ascii_alphabetic).count();
-        let key = &attr[..n];
-        let after = attr[n..].trim_start();
-        let Some(after) = after.strip_prefix('=').filter(|_| n > 0) else {
-            let word = attr
-                .split(|c: char| c.is_whitespace() || c == '=')
-                .next()
-                .unwrap_or("");
+        let Some(m) = re!(
+            r#"^([a-z]+)\s*=\s*('[^'\n]*'|"[^"\n]*"|[^ ,\n]*)[\s\n]*,?[\s\n]*"#,
+            "i"
+        )
+        .exec(&attr) else {
             return Err(TexError::new(
                 "InvalidMathMLAttr",
                 "Invalid MathML attribute: %1",
-                &[word],
+                &[re!(r"[\s\n=]").split(&attr)[0]],
             ));
         };
-        let after = after.trim_start();
-        let (value, len) = match after.chars().next() {
-            Some(q @ ('\'' | '"')) => match after[1..].find([q, '\n']) {
-                Some(j) if after.as_bytes()[1 + j] == q as u8 => (&after[1..j + 1], j + 2),
-                _ => {
-                    return Err(TexError::new(
-                        "InvalidMathMLAttr",
-                        "Invalid MathML attribute: %1",
-                        &[key],
-                    ));
-                }
-            },
-            _ => {
-                let j = after.find([' ', ',', '\n']).unwrap_or(after.len());
-                (&after[..j], j)
-            }
-        };
-        let lower = key.to_ascii_lowercase();
-        let known = |list: &str| list.split(' ').any(|k| k == lower);
+        let key = m.get(1);
+        let known = |list: &str| list.split(' ').any(|k| k == key);
         if !known(own) && !known(MML_TOKEN_DEFAULTS) && !known(MML_TOKEN_ALLOW) {
             return Err(TexError::new(
                 "UnknownAttrForElement",
@@ -2022,11 +1988,11 @@ pub(crate) fn mml_token(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PR
                 &[key, &kind],
             ));
         }
+        let value = re!(r#"^(['"])(.*)\1$"#).replace(m.get(2), "$2");
         if !value.is_empty() {
-            values.push((lower, value.to_string()));
+            values.push((key.to_string(), value));
         }
-        let rest = after[len..].trim_start();
-        attr = rest.strip_prefix(',').unwrap_or(rest).trim_start();
+        attr = attr[m.end..].to_string();
     }
     let text = replace_unicode(&text);
     let get = |k: &str| {
@@ -2219,28 +2185,21 @@ pub(crate) fn indent_align(
     };
     let (first, shift, last) = (dimen(&first)?, dimen(&shift)?, dimen(&last)?);
     let lcr = parser.get_arg(&name)?.to_string();
-    let mut aligns = Vec::new();
-    for c in lcr.chars() {
-        aligns.push(match c {
-            'l' => ColumnAlign::Left,
-            'c' => ColumnAlign::Center,
-            'r' => ColumnAlign::Right,
-            _ => {
-                return Err(TexError::new(
-                    "BadAlignment",
-                    "Alignment must be one to three copies of l, c, or r",
-                    &[],
-                ));
-            }
-        });
-    }
-    if aligns.len() > 3 {
+    if !re!("^([lcr]{1,3})?$").test(&lcr) {
         return Err(TexError::new(
             "BadAlignment",
             "Alignment must be one to three copies of l, c, or r",
             &[],
         ));
     }
+    let mut aligns: Vec<ColumnAlign> = lcr
+        .chars()
+        .map(|c| match c {
+            'l' => ColumnAlign::Left,
+            'c' => ColumnAlign::Center,
+            _ => ColumnAlign::Right,
+        })
+        .collect();
     if aligns.len() == 1 {
         aligns.push(aligns[0]);
     }

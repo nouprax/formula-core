@@ -7,6 +7,7 @@
 //! units follows the style.
 
 use crate::ast::{Length, LengthUnit};
+use crate::tex::regexp::{is_js_space, re};
 
 /// `emPerInch`: an inch in em of a 10pt font, as TeX has it (72.27pt;
 /// MathJax's is 7.2 em, 72pt).
@@ -104,7 +105,7 @@ pub(crate) fn match_dimen(dim: &str, rest: bool) -> Option<(String, String, usiz
     let value = format!(
         "{}{}",
         if negative { "-" } else { "" },
-        dim[start..i].replacen(',', ".", 1)
+        re!(",").replace(&dim[start..i], ".")
     );
     spaces(&mut i);
     let unit = UNIT_CASES
@@ -136,8 +137,9 @@ pub(crate) fn dimen2em(dim: &str) -> f32 {
 /// `trimSpaces`: trims spaces, keeping one after a final backslash (a
 /// control space).
 pub(crate) fn trim_spaces(text: &str) -> String {
-    let mut t = text.trim().to_string();
-    if t.ends_with('\\') && text.ends_with(' ') {
+    // JavaScript's `trim`: white space and line terminators, as `\s`.
+    let mut t = text.trim_matches(is_js_space).to_string();
+    if re!(r"\\$").test(&t) && re!(" $").test(text) {
         t.push(' ');
     }
     t

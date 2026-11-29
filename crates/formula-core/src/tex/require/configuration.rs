@@ -2,6 +2,7 @@
 //! so loading one is configuring it (MathJax's loader fetches it first).
 
 use crate::tex::options::{Def, Defaults, EXPANDABLE};
+use crate::tex::regexp::re;
 
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
@@ -121,11 +122,7 @@ fn register_extension(parser: &mut TexParser<'_>, name: &str) -> Result<(), TexE
 /// `Require`: `\require{package}`.
 fn require(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let required = parser.get_arg(name)?.to_string();
-    if required.is_empty()
-        || !required
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
-    {
+    if re!("[^_a-zA-Z0-9]").test(&required) || required.is_empty() {
         return Err(TexError::new(
             "BadPackageName",
             "Argument for %1 is not a valid package name",

@@ -4,6 +4,7 @@
 use crate::ast::Span;
 use crate::ast::{AtomClass, Node, Operator};
 use crate::symbols::{self, Kind};
+use crate::tex::regexp::re;
 
 use super::node_factory;
 use super::tex_parser::TexParser;
@@ -56,23 +57,7 @@ pub(crate) fn digit(parser: &mut TexParser<'_>, _c: &str) -> PResult {
 /// `/^(?:[0-9]+(?:\{,\}[0-9]{3})*(?:\.[0-9]*)?|\.[0-9]+)/`: the length of
 /// the number at the start of `s`.
 pub(crate) fn number_pattern(s: &str) -> Option<usize> {
-    let b = s.as_bytes();
-    let digits = |from: usize| b[from..].iter().take_while(|c| c.is_ascii_digit()).count();
-    let n = digits(0);
-    if n > 0 {
-        let mut i = n;
-        while b[i..].starts_with(b"{,}") && digits(i + 3) >= 3 {
-            i += 6;
-        }
-        if b.get(i) == Some(&b'.') {
-            i += 1 + digits(i + 1);
-        }
-        return Some(i);
-    }
-    if b.first() == Some(&b'.') && digits(1) > 0 {
-        return Some(1 + digits(1));
-    }
-    None
+    re!(r"^(?:[0-9]+(?:\{,\}[0-9]{3})*(?:\.[0-9]*)?|\.[0-9]+)").end(s)
 }
 
 /// `controlSequence`: a control sequence, by its name.

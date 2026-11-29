@@ -1,93 +1,176 @@
-// mhchem's regular expressions, compiled (`regexps.rs`), made by
-// `FORMULA_CORE_UPDATE_REGEXPS=1 cargo test -p formula-core regexps`;
+// The regular expressions, compiled (`sources.rs`), made by
+// `FORMULA_CORE_UPDATE_REGEXPS=1 cargo test -p formula-core regexp::sources`;
 // do not edit.
 
-/// Each pattern's source, and the pattern compiled.
-pub(super) const ALL: &[(&str, RegExp)] = &[
-    ("^$", RegExp { at: r0::at, groups: 0, anchored: true, required: &[] }),
-    ("^.", RegExp { at: r1::at, groups: 0, anchored: true, required: &[] }),
-    ("^\\s", RegExp { at: r2::at, groups: 0, anchored: true, required: &[] }),
-    ("^\\s(?=[A-Z\\\\$])", RegExp { at: r3::at, groups: 0, anchored: true, required: &[] }),
-    ("^\\s$", RegExp { at: r4::at, groups: 0, anchored: true, required: &[] }),
-    ("^[a-z]", RegExp { at: r5::at, groups: 0, anchored: true, required: &[] }),
-    ("^x", RegExp { at: r6::at, groups: 0, anchored: true, required: &["x"] }),
-    ("^x$", RegExp { at: r7::at, groups: 0, anchored: true, required: &["x"] }),
-    ("^i$", RegExp { at: r8::at, groups: 0, anchored: true, required: &["i"] }),
-    ("^(?:[a-zA-Z\\u03B1-\\u03C9\\u0391-\\u03A9?@]|(?:\\\\(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|omicron|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Upsilon|Phi|Psi|Omega)(?:\\s+|\\{\\}|(?![a-zA-Z]))))+", RegExp { at: r9::at, groups: 0, anchored: true, required: &[] }),
-    ("^\\\\(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|omicron|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Upsilon|Phi|Psi|Omega)(?:\\s+|\\{\\}|(?![a-zA-Z]))", RegExp { at: r10::at, groups: 0, anchored: true, required: &["\\"] }),
-    ("^(?:([a-z])(?:$|[^a-zA-Z]))$", RegExp { at: r11::at, groups: 1, anchored: true, required: &[] }),
-    ("^\\$(?:([a-z])(?:$|[^a-zA-Z]))\\$$", RegExp { at: r12::at, groups: 1, anchored: true, required: &["$", "$"] }),
-    ("^(?:\\$?[\\u03B1-\\u03C9]\\$?|\\$?\\\\(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|omicron|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega)\\s*\\$?)(?:\\s+|\\{\\}|(?![a-zA-Z]))$", RegExp { at: r13::at, groups: 0, anchored: true, required: &[] }),
-    ("^[0-9]+", RegExp { at: r14::at, groups: 0, anchored: true, required: &[] }),
-    ("^[+\\-]?(?:[0-9]+(?:[,.][0-9]+)?|[0-9]*(?:\\.[0-9]+))", RegExp { at: r15::at, groups: 0, anchored: true, required: &[] }),
-    ("^[+\\-]?[0-9]+(?:[.,][0-9]+)?", RegExp { at: r16::at, groups: 0, anchored: true, required: &[] }),
-    ("^(\\+\\-|\\+\\/\\-|\\+|\\-|\\\\pm\\s?)?([0-9]+(?:[,.][0-9]+)?|[0-9]*(?:\\.[0-9]+)?)\\^([+\\-]?[0-9]+|\\{[+\\-]?[0-9]+\\})", RegExp { at: r17::at, groups: 3, anchored: true, required: &["^"] }),
-    ("^_\\{(\\([a-z]{1,3}\\))\\}", RegExp { at: r18::at, groups: 1, anchored: true, required: &["_{", "}"] }),
-    ("^(?:\\\\\\{|\\[|\\()", RegExp { at: r19::at, groups: 0, anchored: true, required: &[] }),
-    ("^(?:\\)|\\]|\\\\\\})", RegExp { at: r20::at, groups: 0, anchored: true, required: &[] }),
-    ("^[,;]\\s*", RegExp { at: r21::at, groups: 0, anchored: true, required: &[] }),
-    ("^[,;]", RegExp { at: r22::at, groups: 0, anchored: true, required: &[] }),
-    ("^[.]", RegExp { at: r23::at, groups: 0, anchored: true, required: &[] }),
-    ("^([.\\u22C5\\u00B7\\u2022]|[*])\\s*", RegExp { at: r24::at, groups: 1, anchored: true, required: &[] }),
-    ("^\\.\\.\\.(?=$|[^.])", RegExp { at: r25::at, groups: 0, anchored: true, required: &["..."] }),
-    ("^\\^([0-9]+|[^\\\\_])", RegExp { at: r26::at, groups: 1, anchored: true, required: &["^"] }),
-    ("^\\^(\\\\[a-zA-Z]+)\\s*", RegExp { at: r27::at, groups: 1, anchored: true, required: &["^"] }),
-    ("^\\^(-?\\d+)", RegExp { at: r28::at, groups: 1, anchored: true, required: &["^"] }),
-    ("^'", RegExp { at: r29::at, groups: 0, anchored: true, required: &["'"] }),
-    ("^_([+\\-]?[0-9]+|[^\\\\])", RegExp { at: r30::at, groups: 1, anchored: true, required: &["_"] }),
-    ("^_(\\\\[a-zA-Z]+)\\s*", RegExp { at: r31::at, groups: 1, anchored: true, required: &["_"] }),
-    ("^(?:\\^(?=_)|\\_(?=\\^)|[\\^_]$)", RegExp { at: r32::at, groups: 0, anchored: true, required: &[] }),
-    ("^\\{\\}(?=\\^)", RegExp { at: r33::at, groups: 0, anchored: true, required: &["{}"] }),
-    ("^\\{\\}", RegExp { at: r34::at, groups: 0, anchored: true, required: &["{}"] }),
-    ("^[=<>]", RegExp { at: r35::at, groups: 0, anchored: true, required: &[] }),
-    ("^[#\\u2261]", RegExp { at: r36::at, groups: 0, anchored: true, required: &[] }),
-    ("^\\+", RegExp { at: r37::at, groups: 0, anchored: true, required: &["+"] }),
-    ("^-(?=[\\s_},;\\]/]|$|\\([a-z]+\\))", RegExp { at: r38::at, groups: 0, anchored: true, required: &["-"] }),
-    ("^-(?=[0-9])", RegExp { at: r39::at, groups: 0, anchored: true, required: &["-"] }),
-    ("^-(?=(?:[spd]|sp)(?:$|[\\s,;\\)\\]\\}]))", RegExp { at: r40::at, groups: 0, anchored: true, required: &["-"] }),
-    ("^-", RegExp { at: r41::at, groups: 0, anchored: true, required: &["-"] }),
-    ("^(?:\\\\pm|\\$\\\\pm\\$|\\+-|\\+\\/-)", RegExp { at: r42::at, groups: 0, anchored: true, required: &[] }),
-    ("^(?:\\+|(?:[\\-=<>]|<<|>>|\\\\approx|\\$\\\\approx\\$)(?=\\s|$|-?[0-9]))", RegExp { at: r43::at, groups: 0, anchored: true, required: &[] }),
-    ("^(?:v|\\(v\\)|\\^|\\(\\^\\))(?=$|[\\s,;\\)\\]\\}])", RegExp { at: r44::at, groups: 0, anchored: true, required: &[] }),
-    ("^(?:<->|<-->|->|<-|<=>>|<<=>|<=>|[\\u2192\\u27F6\\u21CC])", RegExp { at: r45::at, groups: 0, anchored: true, required: &[] }),
-    ("^[CMT](?=\\[)", RegExp { at: r46::at, groups: 0, anchored: true, required: &[] }),
-    ("^(&|\\\\\\\\|\\\\hline)\\s*", RegExp { at: r47::at, groups: 1, anchored: true, required: &[] }),
-    ("^(?:\\\\[,\\ ;:])", RegExp { at: r48::at, groups: 0, anchored: true, required: &[] }),
-    ("^\\\\ca(?:\\s+|(?![a-zA-Z]))", RegExp { at: r49::at, groups: 0, anchored: true, required: &["\\ca"] }),
-    ("^(?:\\\\[a-zA-Z]+\\s*|\\\\[_&{}%])", RegExp { at: r50::at, groups: 0, anchored: true, required: &[] }),
-    ("^(?:[0-9]{1,2}[spdfgh]|[0-9]{0,2}sp)(?=$|[^a-zA-Z])", RegExp { at: r51::at, groups: 0, anchored: true, required: &[] }),
-    ("^[\\/~|]", RegExp { at: r52::at, groups: 0, anchored: true, required: &[] }),
-    ("^(?:[+-][IVX]+|(?:\\\\pm|\\$\\\\pm\\$|\\+-|\\+\\/-)\\s*0)$", RegExp { at: r53::at, groups: 0, anchored: true, required: &[] }),
-    ("^(?:[+-]?[IVX]+|(?:\\\\pm|\\$\\\\pm\\$|\\+-|\\+\\/-)\\s*0)$", RegExp { at: r54::at, groups: 0, anchored: true, required: &[] }),
-    ("^[+\\-]?(?:[0-9]+|\\$[a-z]\\$|[a-z])\\/[0-9]+(?:\\$[a-z]\\$|[a-z])?$", RegExp { at: r55::at, groups: 0, anchored: true, required: &["/"] }),
-    ("^(?:[A-Z][a-z]{0,2}|i)(?=,)", RegExp { at: r56::at, groups: 0, anchored: true, required: &[] }),
-    ("^(?:pH|pOH|pC|pK|iPr|iBu)(?=$|[^a-zA-Z])", RegExp { at: r57::at, groups: 0, anchored: true, required: &[] }),
-    ("^\\s*(\\/)\\s*", RegExp { at: r58::at, groups: 1, anchored: true, required: &[] }),
-    ("^\\s*(\\/\\/)\\s*", RegExp { at: r59::at, groups: 1, anchored: true, required: &[] }),
-    ("^\\s*[*.]\\s*", RegExp { at: r60::at, groups: 0, anchored: true, required: &[] }),
-    ("^\\\\[a-zA-Z]+\\{", RegExp { at: r61::at, groups: 0, anchored: true, required: &["\\", "{"] }),
-    ("^(\\+\\-|\\+\\/\\-|\\+|\\-|\\\\pm\\s?)?([0-9]+(?:[,.][0-9]+)?|[0-9]*(?:\\.[0-9]+))?(\\((?:[0-9]+(?:[,.][0-9]+)?|[0-9]*(?:\\.[0-9]+))\\))?(?:(?:([eE])|\\s*(\\*|x|\\\\times|\\u00D7)\\s*10\\^)([+\\-]?[0-9]+|\\{[+\\-]?[0-9]+\\}))?", RegExp { at: r62::at, groups: 6, anchored: true, required: &[] }),
-    ("^\\([a-z]{1,3}(?=[\\),])", RegExp { at: r63::at, groups: 0, anchored: true, required: &["("] }),
-    ("^($|[\\s,;\\)\\]\\}])", RegExp { at: r64::at, groups: 1, anchored: true, required: &[] }),
-    ("^(?:\\((?:\\\\ca\\s?)?\\$[amothc]\\$\\))", RegExp { at: r65::at, groups: 0, anchored: true, required: &[] }),
-    ("^(?=\\{)", RegExp { at: r66::at, groups: 0, anchored: true, required: &[] }),
-    ("^(?:(?:(?:\\([+\\-]?[0-9]+\\/[0-9]+\\)|[+\\-]?(?:[0-9]+|\\$[a-z]\\$|[a-z])\\/[0-9]+|[+\\-]?[0-9]+[.,][0-9]+|[+\\-]?\\.[0-9]+|[+\\-]?[0-9]+)(?:[a-z](?=\\s*[A-Z]))?)|[+\\-]?[a-z](?=\\s*[A-Z])|\\+(?!\\s))", RegExp { at: r67::at, groups: 0, anchored: true, required: &[] }),
-    ("^\\$(?:\\(?[+\\-]?(?:[0-9]*[a-z]?[+\\-])?[0-9]*[a-z](?:[+\\-][0-9]*[a-z]?)?\\)?|\\+|-)\\$$", RegExp { at: r68::at, groups: 0, anchored: true, required: &["$", "$"] }),
-    ("^\\([a-z]+\\)$", RegExp { at: r69::at, groups: 0, anchored: true, required: &["(", ")"] }),
-    ("^(?:[a-z]|(?:[0-9\\ \\+\\-\\,\\.\\(\\)]+[a-z])+[0-9\\ \\+\\-\\,\\.\\(\\)]*|(?:[a-z][0-9\\ \\+\\-\\,\\.\\(\\)]+)+[a-z]?)$", RegExp { at: r70::at, groups: 0, anchored: true, required: &[] }),
-    ("^[+\\-]", RegExp { at: r71::at, groups: 0, anchored: true, required: &[] }),
-    ("^([0-9]+|\\$[a-z]\\$|[a-z])\\/([0-9]+)(\\$[a-z]\\$|[a-z])?$", RegExp { at: r72::at, groups: 3, anchored: true, required: &["/"] }),
-    ("^[1-9][0-9]*$", RegExp { at: r73::at, groups: 0, anchored: true, required: &[] }),
-    ("[,.]", RegExp { at: r74::at, groups: 0, anchored: false, required: &[] }),
-    ("\\u00B0C|\\^oC|\\^{o}C", RegExp { at: r75::at, groups: 0, anchored: false, required: &[] }),
-    ("\\u00B0F|\\^oF|\\^{o}F", RegExp { at: r76::at, groups: 0, anchored: false, required: &[] }),
-    ("[\\^_]", RegExp { at: r77::at, groups: 0, anchored: false, required: &[] }),
-    ("\\\\underset{\\\\lower2mu{(.*?)}}{\\\\overset{(.*?)}{\\\\long(.*?)}}", RegExp { at: r78::at, groups: 3, anchored: false, required: &["\\underset{\\lower2mu{", "}}{\\overset{", "}{\\long", "}}"] }),
-    ("\\\\overset{(.*?)}{\\\\long(.*?)}", RegExp { at: r79::at, groups: 2, anchored: false, required: &["\\overset{", "}{\\long", "}"] }),
-    ("\\\\rlap\\{\\\\lower\\.1em\\{-\\}\\}\\\\raise\\.1em\\{\\\\tripledash\\}", RegExp { at: r80::at, groups: 0, anchored: false, required: &["\\rlap{\\lower.1em{-}}\\raise.1em{\\tripledash}"] }),
-    ("\\\\rlap\\{\\\\lower\\.2em\\{-\\}\\}\\\\rlap\\{\\\\raise\\.2em\\{\\\\tripledash\\}\\}-", RegExp { at: r81::at, groups: 0, anchored: false, required: &["\\rlap{\\lower.2em{-}}\\rlap{\\raise.2em{\\tripledash}}-"] }),
-    ("\\\\rlap\\{\\\\lower\\.2em\\{-\\}\\}\\\\rlap\\{\\\\raise.2em\\{-\\}\\}\\\\tripledash", RegExp { at: r82::at, groups: 0, anchored: false, required: &["\\rlap{\\lower.2em{-}}\\rlap{\\raise", "2em{-}}\\tripledash"] }),
-    ("\\\\(x?(?:long)?(?:left|right|[Ll]eftright|[Rr]ightleft)(?:arrow|harpoons))", RegExp { at: r83::at, groups: 1, anchored: false, required: &["\\"] }),
+/// Each pattern's source and flags, and the pattern compiled.
+pub(super) const ALL: &[(&str, &str, RegExp)] = &[
+    ("^$", "", RegExp { at: r0::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^.", "", RegExp { at: r1::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^\\s", "", RegExp { at: r2::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^\\s(?=[A-Z\\\\$])", "", RegExp { at: r3::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^\\s$", "", RegExp { at: r4::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^[a-z]", "", RegExp { at: r5::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^x", "", RegExp { at: r6::at, groups: 0, anchored: true, global: false, required: &["x"] }),
+    ("^x$", "", RegExp { at: r7::at, groups: 0, anchored: true, global: false, required: &["x"] }),
+    ("^i$", "", RegExp { at: r8::at, groups: 0, anchored: true, global: false, required: &["i"] }),
+    ("^(?:[a-zA-Z\\u03B1-\\u03C9\\u0391-\\u03A9?@]|(?:\\\\(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|omicron|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Upsilon|Phi|Psi|Omega)(?:\\s+|\\{\\}|(?![a-zA-Z]))))+", "", RegExp { at: r9::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^\\\\(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|omicron|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Upsilon|Phi|Psi|Omega)(?:\\s+|\\{\\}|(?![a-zA-Z]))", "", RegExp { at: r10::at, groups: 0, anchored: true, global: false, required: &["\\"] }),
+    ("^(?:([a-z])(?:$|[^a-zA-Z]))$", "", RegExp { at: r11::at, groups: 1, anchored: true, global: false, required: &[] }),
+    ("^\\$(?:([a-z])(?:$|[^a-zA-Z]))\\$$", "", RegExp { at: r12::at, groups: 1, anchored: true, global: false, required: &["$", "$"] }),
+    ("^(?:\\$?[\\u03B1-\\u03C9]\\$?|\\$?\\\\(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|omicron|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega)\\s*\\$?)(?:\\s+|\\{\\}|(?![a-zA-Z]))$", "", RegExp { at: r13::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^[0-9]+", "", RegExp { at: r14::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^[+\\-]?(?:[0-9]+(?:[,.][0-9]+)?|[0-9]*(?:\\.[0-9]+))", "", RegExp { at: r15::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^[+\\-]?[0-9]+(?:[.,][0-9]+)?", "", RegExp { at: r16::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^(\\+\\-|\\+\\/\\-|\\+|\\-|\\\\pm\\s?)?([0-9]+(?:[,.][0-9]+)?|[0-9]*(?:\\.[0-9]+)?)\\^([+\\-]?[0-9]+|\\{[+\\-]?[0-9]+\\})", "", RegExp { at: r17::at, groups: 3, anchored: true, global: false, required: &["^"] }),
+    ("^_\\{(\\([a-z]{1,3}\\))\\}", "", RegExp { at: r18::at, groups: 1, anchored: true, global: false, required: &["_{", "}"] }),
+    ("^(?:\\\\\\{|\\[|\\()", "", RegExp { at: r19::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^(?:\\)|\\]|\\\\\\})", "", RegExp { at: r20::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^[,;]\\s*", "", RegExp { at: r21::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^[,;]", "", RegExp { at: r22::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^[.]", "", RegExp { at: r23::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^([.\\u22C5\\u00B7\\u2022]|[*])\\s*", "", RegExp { at: r24::at, groups: 1, anchored: true, global: false, required: &[] }),
+    ("^\\.\\.\\.(?=$|[^.])", "", RegExp { at: r25::at, groups: 0, anchored: true, global: false, required: &["..."] }),
+    ("^\\^([0-9]+|[^\\\\_])", "", RegExp { at: r26::at, groups: 1, anchored: true, global: false, required: &["^"] }),
+    ("^\\^(\\\\[a-zA-Z]+)\\s*", "", RegExp { at: r27::at, groups: 1, anchored: true, global: false, required: &["^"] }),
+    ("^\\^(-?\\d+)", "", RegExp { at: r28::at, groups: 1, anchored: true, global: false, required: &["^"] }),
+    ("^'", "", RegExp { at: r29::at, groups: 0, anchored: true, global: false, required: &["'"] }),
+    ("^_([+\\-]?[0-9]+|[^\\\\])", "", RegExp { at: r30::at, groups: 1, anchored: true, global: false, required: &["_"] }),
+    ("^_(\\\\[a-zA-Z]+)\\s*", "", RegExp { at: r31::at, groups: 1, anchored: true, global: false, required: &["_"] }),
+    ("^(?:\\^(?=_)|\\_(?=\\^)|[\\^_]$)", "", RegExp { at: r32::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^\\{\\}(?=\\^)", "", RegExp { at: r33::at, groups: 0, anchored: true, global: false, required: &["{}"] }),
+    ("^\\{\\}", "", RegExp { at: r34::at, groups: 0, anchored: true, global: false, required: &["{}"] }),
+    ("^[=<>]", "", RegExp { at: r35::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^[#\\u2261]", "", RegExp { at: r36::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^\\+", "", RegExp { at: r37::at, groups: 0, anchored: true, global: false, required: &["+"] }),
+    ("^-(?=[\\s_},;\\]/]|$|\\([a-z]+\\))", "", RegExp { at: r38::at, groups: 0, anchored: true, global: false, required: &["-"] }),
+    ("^-(?=[0-9])", "", RegExp { at: r39::at, groups: 0, anchored: true, global: false, required: &["-"] }),
+    ("^-(?=(?:[spd]|sp)(?:$|[\\s,;\\)\\]\\}]))", "", RegExp { at: r40::at, groups: 0, anchored: true, global: false, required: &["-"] }),
+    ("^-", "", RegExp { at: r41::at, groups: 0, anchored: true, global: false, required: &["-"] }),
+    ("^(?:\\\\pm|\\$\\\\pm\\$|\\+-|\\+\\/-)", "", RegExp { at: r42::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^(?:\\+|(?:[\\-=<>]|<<|>>|\\\\approx|\\$\\\\approx\\$)(?=\\s|$|-?[0-9]))", "", RegExp { at: r43::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^(?:v|\\(v\\)|\\^|\\(\\^\\))(?=$|[\\s,;\\)\\]\\}])", "", RegExp { at: r44::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^(?:<->|<-->|->|<-|<=>>|<<=>|<=>|[\\u2192\\u27F6\\u21CC])", "", RegExp { at: r45::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^[CMT](?=\\[)", "", RegExp { at: r46::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^(&|\\\\\\\\|\\\\hline)\\s*", "", RegExp { at: r47::at, groups: 1, anchored: true, global: false, required: &[] }),
+    ("^(?:\\\\[,\\ ;:])", "", RegExp { at: r48::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^\\\\ca(?:\\s+|(?![a-zA-Z]))", "", RegExp { at: r49::at, groups: 0, anchored: true, global: false, required: &["\\ca"] }),
+    ("^(?:\\\\[a-zA-Z]+\\s*|\\\\[_&{}%])", "", RegExp { at: r50::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^(?:[0-9]{1,2}[spdfgh]|[0-9]{0,2}sp)(?=$|[^a-zA-Z])", "", RegExp { at: r51::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^[\\/~|]", "", RegExp { at: r52::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^(?:[+-][IVX]+|(?:\\\\pm|\\$\\\\pm\\$|\\+-|\\+\\/-)\\s*0)$", "", RegExp { at: r53::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^(?:[+-]?[IVX]+|(?:\\\\pm|\\$\\\\pm\\$|\\+-|\\+\\/-)\\s*0)$", "", RegExp { at: r54::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^[+\\-]?(?:[0-9]+|\\$[a-z]\\$|[a-z])\\/[0-9]+(?:\\$[a-z]\\$|[a-z])?$", "", RegExp { at: r55::at, groups: 0, anchored: true, global: false, required: &["/"] }),
+    ("^(?:[A-Z][a-z]{0,2}|i)(?=,)", "", RegExp { at: r56::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^(?:pH|pOH|pC|pK|iPr|iBu)(?=$|[^a-zA-Z])", "", RegExp { at: r57::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^\\s*(\\/)\\s*", "", RegExp { at: r58::at, groups: 1, anchored: true, global: false, required: &[] }),
+    ("^\\s*(\\/\\/)\\s*", "", RegExp { at: r59::at, groups: 1, anchored: true, global: false, required: &[] }),
+    ("^\\s*[*.]\\s*", "", RegExp { at: r60::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^\\\\[a-zA-Z]+\\{", "", RegExp { at: r61::at, groups: 0, anchored: true, global: false, required: &["\\", "{"] }),
+    ("^(\\+\\-|\\+\\/\\-|\\+|\\-|\\\\pm\\s?)?([0-9]+(?:[,.][0-9]+)?|[0-9]*(?:\\.[0-9]+))?(\\((?:[0-9]+(?:[,.][0-9]+)?|[0-9]*(?:\\.[0-9]+))\\))?(?:(?:([eE])|\\s*(\\*|x|\\\\times|\\u00D7)\\s*10\\^)([+\\-]?[0-9]+|\\{[+\\-]?[0-9]+\\}))?", "", RegExp { at: r62::at, groups: 6, anchored: true, global: false, required: &[] }),
+    ("^\\([a-z]{1,3}(?=[\\),])", "", RegExp { at: r63::at, groups: 0, anchored: true, global: false, required: &["("] }),
+    ("^($|[\\s,;\\)\\]\\}])", "", RegExp { at: r64::at, groups: 1, anchored: true, global: false, required: &[] }),
+    ("^(?:\\((?:\\\\ca\\s?)?\\$[amothc]\\$\\))", "", RegExp { at: r65::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^(?=\\{)", "", RegExp { at: r66::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^(?:(?:(?:\\([+\\-]?[0-9]+\\/[0-9]+\\)|[+\\-]?(?:[0-9]+|\\$[a-z]\\$|[a-z])\\/[0-9]+|[+\\-]?[0-9]+[.,][0-9]+|[+\\-]?\\.[0-9]+|[+\\-]?[0-9]+)(?:[a-z](?=\\s*[A-Z]))?)|[+\\-]?[a-z](?=\\s*[A-Z])|\\+(?!\\s))", "", RegExp { at: r67::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^\\$(?:\\(?[+\\-]?(?:[0-9]*[a-z]?[+\\-])?[0-9]*[a-z](?:[+\\-][0-9]*[a-z]?)?\\)?|\\+|-)\\$$", "", RegExp { at: r68::at, groups: 0, anchored: true, global: false, required: &["$", "$"] }),
+    ("^\\([a-z]+\\)$", "", RegExp { at: r69::at, groups: 0, anchored: true, global: false, required: &["(", ")"] }),
+    ("^(?:[a-z]|(?:[0-9\\ \\+\\-\\,\\.\\(\\)]+[a-z])+[0-9\\ \\+\\-\\,\\.\\(\\)]*|(?:[a-z][0-9\\ \\+\\-\\,\\.\\(\\)]+)+[a-z]?)$", "", RegExp { at: r70::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^[+\\-]", "", RegExp { at: r71::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^([0-9]+|\\$[a-z]\\$|[a-z])\\/([0-9]+)(\\$[a-z]\\$|[a-z])?$", "", RegExp { at: r72::at, groups: 3, anchored: true, global: false, required: &["/"] }),
+    ("^[1-9][0-9]*$", "", RegExp { at: r73::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("[,.]", "", RegExp { at: r74::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("\\u00B0C|\\^oC|\\^{o}C", "g", RegExp { at: r75::at, groups: 0, anchored: false, global: true, required: &[] }),
+    ("\\u00B0F|\\^oF|\\^{o}F", "g", RegExp { at: r76::at, groups: 0, anchored: false, global: true, required: &[] }),
+    ("[\\^_]", "", RegExp { at: r77::at, groups: 0, anchored: false, global: false, required: &[] }),
+    (" +", "g", RegExp { at: r78::at, groups: 0, anchored: false, global: true, required: &[] }),
+    ("\\\\?[${}\\\\]|\\\\\\(|\\\\(?:eq)?ref\\s*\\{|\\\\U", "", RegExp { at: r79::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("^(eq)?ref\\s*\\{", "", RegExp { at: r80::at, groups: 1, anchored: true, global: false, required: &["ref", "{"] }),
+    ("[${}\\\\]", "", RegExp { at: r81::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("^\\s*(?:([0-9A-F])|\\{\\s*([0-9A-F]+)\\s*\\})", "", RegExp { at: r82::at, groups: 2, anchored: true, global: false, required: &[] }),
+    ("\\n+", "g", RegExp { at: r83::at, groups: 0, anchored: false, global: true, required: &[] }),
+    ("[1-9]", "", RegExp { at: r84::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("^[a-z]", "i", RegExp { at: r85::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("(^|[^\\\\])(\\\\\\\\)*\\\\[a-z]+$", "i", RegExp { at: r86::at, groups: 2, anchored: false, global: false, required: &[] }),
+    ("%(\\d+|\\{\\d+\\}|\\{[a-z]+:%\\d+(?:\\|(?:%\\{\\d+\\}|%.|[^}])*)+\\}|.)", "g", RegExp { at: r87::at, groups: 1, anchored: false, global: true, required: &["%"] }),
+    ("^\\{([a-z]+):%(\\d+)\\|(.*)\\}$", "", RegExp { at: r88::at, groups: 3, anchored: true, global: false, required: &["{", ":%", "|", "}"] }),
+    ("\\s", "", RegExp { at: r89::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("^(([a-z]+) ?|[\\uD800-\\uDBFF].|.)", "i", RegExp { at: r90::at, groups: 2, anchored: true, global: false, required: &[] }),
+    (",", "", RegExp { at: r91::at, groups: 0, anchored: false, global: false, required: &[","] }),
+    ("\\\\$", "", RegExp { at: r92::at, groups: 0, anchored: false, global: false, required: &["\\"] }),
+    (" $", "", RegExp { at: r93::at, groups: 0, anchored: false, global: false, required: &[" "] }),
+    ("[-*]", "i", RegExp { at: r94::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("[^0-9]", "", RegExp { at: r95::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("[><VA.|=]", "", RegExp { at: r96::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("^(?:[0-9]+(?:\\{,\\}[0-9]{3})*(?:\\.[0-9]*)?|\\.[0-9]+)", "", RegExp { at: r97::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("[0-9.,]", "", RegExp { at: r98::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("[a-zA-Z]", "", RegExp { at: r99::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("^\\\\", "", RegExp { at: r100::at, groups: 0, anchored: true, global: false, required: &["\\"] }),
+    ("\\s+", "g", RegExp { at: r101::at, groups: 0, anchored: false, global: true, required: &[] }),
+    ("\\d", "", RegExp { at: r102::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("&thinsp;", "", RegExp { at: r103::at, groups: 0, anchored: false, global: false, required: &["&thinsp;"] }),
+    ("withdelims$", "", RegExp { at: r104::at, groups: 0, anchored: false, global: false, required: &["withdelims"] }),
+    ("^\\\\above", "", RegExp { at: r105::at, groups: 0, anchored: true, global: false, required: &["\\above"] }),
+    ("^\\\\atop", "", RegExp { at: r106::at, groups: 0, anchored: true, global: false, required: &["\\atop"] }),
+    ("-?[0-9]+", "", RegExp { at: r107::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("^\\s+", "", RegExp { at: r108::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^([a-z]+)\\s*=\\s*('[^'\\n]*'|\"[^\"\\n]*\"|[^ ,\\n]*)[\\s\\n]*,?[\\s\\n]*", "i", RegExp { at: r109::at, groups: 2, anchored: true, global: false, required: &[] }),
+    ("[\\s\\n=]", "", RegExp { at: r110::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("^(['\"])(.*)\\1$", "", RegExp { at: r111::at, groups: 2, anchored: true, global: false, required: &[] }),
+    ("^((\\\\cr)[^a-zA-Z]|\\\\\\\\)", "", RegExp { at: r112::at, groups: 2, anchored: true, global: false, required: &[] }),
+    ("^\\s*\\\\text[^a-zA-Z]", "", RegExp { at: r113::at, groups: 0, anchored: true, global: false, required: &["\\text"] }),
+    ("\\s+$", "", RegExp { at: r114::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("^\\d+$", "", RegExp { at: r115::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("\\\\", "", RegExp { at: r116::at, groups: 0, anchored: false, global: false, required: &["\\"] }),
+    ("^([lcr]{1,3})?$", "", RegExp { at: r117::at, groups: 1, anchored: true, global: false, required: &[] }),
+    ("^(\\.\\d+|\\d+(\\.\\d*)?)(pt|em|ex|mu|px|in|cm|mm)$", "", RegExp { at: r118::at, groups: 3, anchored: true, global: false, required: &[] }),
+    ("^([a-z0-9]+|#[0-9a-f]{6}|#[0-9a-f]{3})$", "i", RegExp { at: r119::at, groups: 1, anchored: true, global: false, required: &[] }),
+    ("^[-a-z]+:", "i", RegExp { at: r120::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^[a-z]+|.", "i", RegExp { at: r121::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("^\\s*", "", RegExp { at: r122::at, groups: 0, anchored: true, global: false, required: &[] }),
+    (";", "", RegExp { at: r123::at, groups: 0, anchored: false, global: false, required: &[";"] }),
+    ("\\s*,\\s*", "", RegExp { at: r124::at, groups: 0, anchored: false, global: false, required: &[","] }),
+    ("^(\\d+(\\.\\d*)?|\\.\\d+)$", "", RegExp { at: r125::at, groups: 2, anchored: true, global: false, required: &[] }),
+    ("^\\s*(\\d+(\\.\\d*)?|\\.\\d+)\\s*$", "", RegExp { at: r126::at, groups: 2, anchored: true, global: false, required: &[] }),
+    ("=", "", RegExp { at: r127::at, groups: 0, anchored: false, global: false, required: &["="] }),
+    ("\\*$", "", RegExp { at: r128::at, groups: 0, anchored: false, global: false, required: &["*"] }),
+    (",", "g", RegExp { at: r129::at, groups: 0, anchored: false, global: true, required: &[","] }),
+    ("^\\\\([a-z]+|.)$", "i", RegExp { at: r130::at, groups: 1, anchored: true, global: false, required: &[] }),
+    ("^(\\d+),(\\d+)$", "", RegExp { at: r131::at, groups: 2, anchored: true, global: false, required: &[","] }),
+    ("^(\\d+|0x[0-9A-F]+)$", "i", RegExp { at: r132::at, groups: 1, anchored: true, global: false, required: &[] }),
+    ("[\\u{FDD0}-\\u{FDEF}\\u{FFFE}\\u{FFFF}\\u{1FFFE}\\u{1FFFF}\\u{2FFFE}\\u{2FFFF}\\u{3FFFE}\\u{3FFFF}\\u{4FFFE}\\u{4FFFF}\\u{5FFFE}\\u{5FFFF}\\u{6FFFE}\\u{6FFFF}\\u{7FFFE}\\u{7FFFF}\\u{8FFFE}\\u{8FFFF}\\u{9FFFE}\\u{9FFFF}\\u{AFFFE}\\u{AFFFF}\\u{BFFFE}\\u{BFFFF}\\u{CFFFE}\\u{CFFFF}\\u{DFFFE}\\u{DFFFF}\\u{EFFFE}\\u{EFFFF}\\u{FFFFE}\\u{FFFFF}\\u{10FFFE}\\u{10FFFF}]", "u", RegExp { at: r133::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("[\\x00-\\x1f\\x7f-\\x9f \"'>/=]", "", RegExp { at: r134::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("^[ctb]$", "", RegExp { at: r135::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("\\\\delimsize", "g", RegExp { at: r136::at, groups: 0, anchored: false, global: true, required: &["\\delimsize"] }),
+    ("^[-+]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)$", "", RegExp { at: r137::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("\\\\underset{\\\\lower2mu{(.*?)}}{\\\\overset{(.*?)}{\\\\long(.*?)}}", "g", RegExp { at: r138::at, groups: 3, anchored: false, global: true, required: &["\\underset{\\lower2mu{", "}}{\\overset{", "}{\\long", "}}"] }),
+    ("\\\\overset{(.*?)}{\\\\long(.*?)}", "g", RegExp { at: r139::at, groups: 2, anchored: false, global: true, required: &["\\overset{", "}{\\long", "}"] }),
+    ("\\\\rlap\\{\\\\lower\\.1em\\{-\\}\\}\\\\raise\\.1em\\{\\\\tripledash\\}", "g", RegExp { at: r140::at, groups: 0, anchored: false, global: true, required: &["\\rlap{\\lower.1em{-}}\\raise.1em{\\tripledash}"] }),
+    ("\\\\rlap\\{\\\\lower\\.2em\\{-\\}\\}\\\\rlap\\{\\\\raise\\.2em\\{\\\\tripledash\\}\\}-", "g", RegExp { at: r141::at, groups: 0, anchored: false, global: true, required: &["\\rlap{\\lower.2em{-}}\\rlap{\\raise.2em{\\tripledash}}-"] }),
+    ("\\\\rlap\\{\\\\lower\\.2em\\{-\\}\\}\\\\rlap\\{\\\\raise.2em\\{-\\}\\}\\\\tripledash", "g", RegExp { at: r142::at, groups: 0, anchored: false, global: true, required: &["\\rlap{\\lower.2em{-}}\\rlap{\\raise", "2em{-}}\\tripledash"] }),
+    ("\\\\(x?(?:long)?(?:left|right|[Ll]eftright|[Rr]ightleft)(?:arrow|harpoons))", "g", RegExp { at: r143::at, groups: 1, anchored: false, global: true, required: &["\\"] }),
+    ("^(.|[a-z]+)$", "i", RegExp { at: r144::at, groups: 1, anchored: true, global: false, required: &[] }),
+    ("^[0-9]+$", "", RegExp { at: r145::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^[1-9]$", "", RegExp { at: r146::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^ +", "", RegExp { at: r147::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("[a-z]+|.", "i", RegExp { at: r148::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("\\\\[a-z]+$", "i", RegExp { at: r149::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("[a-z]", "i", RegExp { at: r150::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("\\n", "g", RegExp { at: r151::at, groups: 0, anchored: false, global: true, required: &["\n"] }),
+    ("[^_a-zA-Z0-9]", "", RegExp { at: r152::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("^\\/(.*)\\/([dgimsuvy]*)$", "", RegExp { at: r153::at, groups: 2, anchored: true, global: false, required: &["/", "/"] }),
+    (" ", "g", RegExp { at: r154::at, groups: 0, anchored: false, global: true, required: &[" "] }),
+    ("^(\\d+(\\.\\d*)?|\\.\\d+),(\\d+(\\.\\d*)?|\\.\\d+)$", "", RegExp { at: r155::at, groups: 4, anchored: true, global: false, required: &[","] }),
+    ("^0x", "", RegExp { at: r156::at, groups: 0, anchored: true, global: false, required: &["0x"] }),
+    ("^(x[0-9A-Fa-f]+|[0-9]+)$", "", RegExp { at: r157::at, groups: 1, anchored: true, global: false, required: &[] }),
+    ("^[0-9A-F]{1,6}$", "", RegExp { at: r158::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^'([0-7]{1,7}) ?", "u", RegExp { at: r159::at, groups: 1, anchored: true, global: false, required: &["'"] }),
+    ("^\"([0-9A-F]{1,6}) ?", "", RegExp { at: r160::at, groups: 1, anchored: true, global: false, required: &["\""] }),
+    ("^`(?:(\\\\\\S)|(.))", "u", RegExp { at: r161::at, groups: 2, anchored: true, global: false, required: &["`"] }),
+    ("^([0-9]{1,7}) ?", "", RegExp { at: r162::at, groups: 1, anchored: true, global: false, required: &[] }),
+    ("^\\\\end\\s*\\{cases\\*\\}", "", RegExp { at: r163::at, groups: 0, anchored: true, global: false, required: &["\\end", "{cases*}"] }),
+    ("^\\\\end\\s*\\{dcases\\*\\}", "", RegExp { at: r164::at, groups: 0, anchored: true, global: false, required: &["\\end", "{dcases*}"] }),
+    ("^\\\\end\\s*\\{rcases\\*\\}", "", RegExp { at: r165::at, groups: 0, anchored: true, global: false, required: &["\\end", "{rcases*}"] }),
+    ("^\\\\end\\s*\\{drcases\\*\\}", "", RegExp { at: r166::at, groups: 0, anchored: true, global: false, required: &["\\end", "{drcases*}"] }),
 ];
 
 // /^$/
@@ -101,7 +184,9 @@ mod r0 {
         st.open[0] = i;
         let st = &mut st;
         if f2(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -134,7 +219,9 @@ mod r1 {
         st.open[0] = i;
         let st = &mut st;
         if f2(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -170,7 +257,9 @@ mod r2 {
         st.open[0] = i;
         let st = &mut st;
         if f2(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -206,7 +295,9 @@ mod r3 {
         st.open[0] = i;
         let st = &mut st;
         if f4(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -263,7 +354,9 @@ mod r4 {
         st.open[0] = i;
         let st = &mut st;
         if f3(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -303,7 +396,9 @@ mod r5 {
         st.open[0] = i;
         let st = &mut st;
         if f2(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -339,7 +434,9 @@ mod r6 {
         st.open[0] = i;
         let st = &mut st;
         if f2(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -372,7 +469,9 @@ mod r7 {
         st.open[0] = i;
         let st = &mut st;
         if f3(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -409,7 +508,9 @@ mod r8 {
         st.open[0] = i;
         let st = &mut st;
         if f3(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -446,7 +547,9 @@ mod r9 {
         st.open[0] = i;
         let st = &mut st;
         if f48(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -719,7 +822,9 @@ mod r10 {
         st.open[0] = i;
         let st = &mut st;
         if f43(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -952,7 +1057,9 @@ mod r11 {
         st.open[0] = i;
         let st = &mut st;
         if f8(s, i, st) {
-            out[..2].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..2].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -1025,7 +1132,9 @@ mod r12 {
         st.open[0] = i;
         let st = &mut st;
         if f10(s, i, st) {
-            out[..2].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..2].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -1106,7 +1215,9 @@ mod r13 {
         st.open[0] = i;
         let st = &mut st;
         if f40(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -1430,7 +1541,9 @@ mod r14 {
         st.open[0] = i;
         let st = &mut st;
         if f2(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -1486,7 +1599,9 @@ mod r15 {
         st.open[0] = i;
         let st = &mut st;
         if f12(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -1688,7 +1803,9 @@ mod r16 {
         st.open[0] = i;
         let st = &mut st;
         if f8(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -1831,7 +1948,9 @@ mod r17 {
         st.open[0] = i;
         let st = &mut st;
         if f35(s, i, st) {
-            out[..4].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..4].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -2275,7 +2394,9 @@ mod r18 {
         st.open[0] = i;
         let st = &mut st;
         if f8(s, i, st) {
-            out[..2].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..2].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -2365,7 +2486,9 @@ mod r19 {
         st.open[0] = i;
         let st = &mut st;
         if f5(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -2410,7 +2533,9 @@ mod r20 {
         st.open[0] = i;
         let st = &mut st;
         if f5(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -2455,7 +2580,9 @@ mod r21 {
         st.open[0] = i;
         let st = &mut st;
         if f3(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -2515,7 +2642,9 @@ mod r22 {
         st.open[0] = i;
         let st = &mut st;
         if f2(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -2551,7 +2680,9 @@ mod r23 {
         st.open[0] = i;
         let st = &mut st;
         if f2(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -2587,7 +2718,9 @@ mod r24 {
         st.open[0] = i;
         let st = &mut st;
         if f6(s, i, st) {
-            out[..2].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..2].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -2672,7 +2805,9 @@ mod r25 {
         st.open[0] = i;
         let st = &mut st;
         if f5(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -2730,7 +2865,9 @@ mod r26 {
         st.open[0] = i;
         let st = &mut st;
         if f6(s, i, st) {
-            out[..2].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..2].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -2815,7 +2952,9 @@ mod r27 {
         st.open[0] = i;
         let st = &mut st;
         if f7(s, i, st) {
-            out[..2].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..2].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -2921,7 +3060,9 @@ mod r28 {
         st.open[0] = i;
         let st = &mut st;
         if f6(s, i, st) {
-            out[..2].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..2].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -3023,7 +3164,9 @@ mod r29 {
         st.open[0] = i;
         let st = &mut st;
         if f2(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -3056,7 +3199,9 @@ mod r30 {
         st.open[0] = i;
         let st = &mut st;
         if f7(s, i, st) {
-            out[..2].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..2].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -3165,7 +3310,9 @@ mod r31 {
         st.open[0] = i;
         let st = &mut st;
         if f7(s, i, st) {
-            out[..2].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..2].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -3271,7 +3418,9 @@ mod r32 {
         st.open[0] = i;
         let st = &mut st;
         if f10(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -3355,7 +3504,9 @@ mod r33 {
         st.open[0] = i;
         let st = &mut st;
         if f4(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -3406,7 +3557,9 @@ mod r34 {
         st.open[0] = i;
         let st = &mut st;
         if f2(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -3439,7 +3592,9 @@ mod r35 {
         st.open[0] = i;
         let st = &mut st;
         if f2(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -3475,7 +3630,9 @@ mod r36 {
         st.open[0] = i;
         let st = &mut st;
         if f2(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -3511,7 +3668,9 @@ mod r37 {
         st.open[0] = i;
         let st = &mut st;
         if f2(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -3544,7 +3703,9 @@ mod r38 {
         st.open[0] = i;
         let st = &mut st;
         if f8(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -3637,7 +3798,9 @@ mod r39 {
         st.open[0] = i;
         let st = &mut st;
         if f4(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -3691,7 +3854,9 @@ mod r40 {
         st.open[0] = i;
         let st = &mut st;
         if f9(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -3768,7 +3933,9 @@ mod r41 {
         st.open[0] = i;
         let st = &mut st;
         if f2(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -3801,7 +3968,9 @@ mod r42 {
         st.open[0] = i;
         let st = &mut st;
         if f6(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -3850,7 +4019,9 @@ mod r43 {
         st.open[0] = i;
         let st = &mut st;
         if f14(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -3970,7 +4141,9 @@ mod r44 {
         st.open[0] = i;
         let st = &mut st;
         if f9(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -4044,7 +4217,9 @@ mod r45 {
         st.open[0] = i;
         let st = &mut st;
         if f10(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -4112,7 +4287,9 @@ mod r46 {
         st.open[0] = i;
         let st = &mut st;
         if f4(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -4166,7 +4343,9 @@ mod r47 {
         st.open[0] = i;
         let st = &mut st;
         if f7(s, i, st) {
-            out[..2].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..2].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -4249,7 +4428,9 @@ mod r48 {
         st.open[0] = i;
         let st = &mut st;
         if f3(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -4289,7 +4470,9 @@ mod r49 {
         st.open[0] = i;
         let st = &mut st;
         if f6(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -4374,7 +4557,9 @@ mod r50 {
         st.open[0] = i;
         let st = &mut st;
         if f7(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -4473,7 +4658,9 @@ mod r51 {
         st.open[0] = i;
         let st = &mut st;
         if f9(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -4593,7 +4780,9 @@ mod r52 {
         st.open[0] = i;
         let st = &mut st;
         if f2(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -4629,7 +4818,9 @@ mod r53 {
         st.open[0] = i;
         let st = &mut st;
         if f12(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -4748,7 +4939,9 @@ mod r54 {
         st.open[0] = i;
         let st = &mut st;
         if f12(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -4884,7 +5077,9 @@ mod r55 {
         st.open[0] = i;
         let st = &mut st;
         if f19(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -5080,7 +5275,9 @@ mod r56 {
         st.open[0] = i;
         let st = &mut st;
         if f7(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -5166,7 +5363,9 @@ mod r57 {
         st.open[0] = i;
         let st = &mut st;
         if f11(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -5248,7 +5447,9 @@ mod r58 {
         st.open[0] = i;
         let st = &mut st;
         if f6(s, i, st) {
-            out[..2].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..2].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -5347,7 +5548,9 @@ mod r59 {
         st.open[0] = i;
         let st = &mut st;
         if f6(s, i, st) {
-            out[..2].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..2].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -5446,7 +5649,9 @@ mod r60 {
         st.open[0] = i;
         let st = &mut st;
         if f4(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -5530,7 +5735,9 @@ mod r61 {
         st.open[0] = i;
         let st = &mut st;
         if f4(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -5594,7 +5801,9 @@ mod r62 {
         st.open[0] = i;
         let st = &mut st;
         if f67(s, i, st) {
-            out[..7].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..7].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -6382,7 +6591,9 @@ mod r63 {
         st.open[0] = i;
         let st = &mut st;
         if f5(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -6463,7 +6674,9 @@ mod r64 {
         st.open[0] = i;
         let st = &mut st;
         if f5(s, i, st) {
-            out[..2].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..2].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -6521,7 +6734,9 @@ mod r65 {
         st.open[0] = i;
         let st = &mut st;
         if f10(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -6626,7 +6841,9 @@ mod r66 {
         st.open[0] = i;
         let st = &mut st;
         if f3(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -6673,7 +6890,9 @@ mod r67 {
         st.open[0] = i;
         let st = &mut st;
         if f42(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -7273,7 +7492,9 @@ mod r68 {
         st.open[0] = i;
         let st = &mut st;
         if f24(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -7597,7 +7818,9 @@ mod r69 {
         st.open[0] = i;
         let st = &mut st;
         if f5(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -7665,7 +7888,9 @@ mod r70 {
         st.open[0] = i;
         let st = &mut st;
         if f16(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -7883,7 +8108,9 @@ mod r71 {
         st.open[0] = i;
         let st = &mut st;
         if f2(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -7919,7 +8146,9 @@ mod r72 {
         st.open[0] = i;
         let st = &mut st;
         if f22(s, i, st) {
-            out[..4].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..4].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -8137,7 +8366,9 @@ mod r73 {
         st.open[0] = i;
         let st = &mut st;
         if f4(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -8201,7 +8432,9 @@ mod r74 {
         st.open[0] = i;
         let st = &mut st;
         if f1(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -8222,7 +8455,7 @@ mod r74 {
     }
 }
 
-// /\u00B0C|\^oC|\^{o}C/
+// /\u00B0C|\^oC|\^{o}C/g
 mod r75 {
     use super::*;
 
@@ -8233,7 +8466,9 @@ mod r75 {
         st.open[0] = i;
         let st = &mut st;
         if f1(s, i, st) || f2(s, i, st) || f3(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -8259,7 +8494,7 @@ mod r75 {
     }
 }
 
-// /\u00B0F|\^oF|\^{o}F/
+// /\u00B0F|\^oF|\^{o}F/g
 mod r76 {
     use super::*;
 
@@ -8270,7 +8505,9 @@ mod r76 {
         st.open[0] = i;
         let st = &mut st;
         if f1(s, i, st) || f2(s, i, st) || f3(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -8307,7 +8544,9 @@ mod r77 {
         st.open[0] = i;
         let st = &mut st;
         if f1(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -8328,8 +8567,5080 @@ mod r77 {
     }
 }
 
-// /\\underset{\\lower2mu{(.*?)}}{\\overset{(.*?)}{\\long(.*?)}}/
+// / +/g
 mod r78 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c == ' ' => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if done(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+}
+
+// /\\?[${}\\]|\\\(|\\(?:eq)?ref\s*\{|\\U/
+mod r79 {
+    use super::*;
+
+    type S = St<1, 1>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f2(s, i, st) || f3(s, i, st) || f11(s, i, st) || f12(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f12(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("\\U") && done(s, i + 2, st)
+    }
+
+    fn f11(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("\\") && f7(s, i + 1, st)
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = (st.count[0], st.start[0]);
+        st.count[0] = 0;
+        let found = f8(s, i, st);
+        (st.count[0], st.start[0]) = saved;
+        found
+    }
+
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        crate::stack::grown(|| st.count[0] < 1 && {
+            let saved = st.start[0];
+            st.start[0] = i;
+            let found = f10(s, i, st);
+            st.start[0] = saved;
+            found
+        } || f6(s, i, st))
+    }
+
+    fn f10(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("eq") && f9(s, i + 2, st)
+    }
+
+    fn f9(s: &str, i: usize, st: &mut S) -> bool {
+        if i == st.start[0] {
+            return false;
+        }
+        let count = st.count[0];
+        st.count[0] = count + 1;
+        let found = f8(s, i, st);
+        st.count[0] = count;
+        found
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("ref") && f5(s, i + 3, st)
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if is_js_space(c) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f4(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("{") && done(s, i + 1, st)
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("\\(") && done(s, i + 2, st)
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        while n < 1 {
+            match s[j..].chars().next() {
+                Some(c) if c == '\\' => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f1(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '$' | '{' | '}' | '\\') => done(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+}
+
+// /^(eq)?ref\s*\{/
+mod r80 {
+    use super::*;
+
+    type S = St<2, 1>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f10(s, i, st) {
+            if !out.is_empty() {
+                out[..2].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f10(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f4(s, i, st)
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = (st.count[0], st.start[0]);
+        st.count[0] = 0;
+        let found = f5(s, i, st);
+        (st.count[0], st.start[0]) = saved;
+        found
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        crate::stack::grown(|| st.count[0] < 1 && {
+            let saved = st.start[0];
+            st.start[0] = i;
+            let found = f9(s, i, st);
+            st.start[0] = saved;
+            found
+        } || f3(s, i, st))
+    }
+
+    fn f9(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f8(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("eq") && f7(s, i + 2, st)
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if f6(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        if i == st.start[0] {
+            return false;
+        }
+        let count = st.count[0];
+        st.count[0] = count + 1;
+        let found = f5(s, i, st);
+        st.count[0] = count;
+        found
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("ref") && f2(s, i + 3, st)
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if is_js_space(c) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f1(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("{") && done(s, i + 1, st)
+    }
+}
+
+// /[${}\\]/
+mod r81 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '$' | '{' | '}' | '\\') => done(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+}
+
+// /^\s*(?:([0-9A-F])|\{\s*([0-9A-F]+)\s*\})/
+mod r82 {
+    use super::*;
+
+    type S = St<3, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f13(s, i, st) {
+            if !out.is_empty() {
+                out[..3].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f13(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f12(s, i, st)
+    }
+
+    fn f12(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if is_js_space(c) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f11(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f11(s: &str, i: usize, st: &mut S) -> bool {
+        f3(s, i, st) || f10(s, i, st)
+    }
+
+    fn f10(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("{") && f9(s, i + 1, st)
+    }
+
+    fn f9(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if is_js_space(c) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f8(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[2];
+        st.open[2] = i;
+        let found = f7(s, i, st);
+        st.open[2] = saved;
+        found
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, '0'..='9' | 'A'..='F') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f6(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[2];
+        st.caps[2] = Some((st.open[2], i));
+        if f5(s, i, st) {
+            return true;
+        }
+        st.caps[2] = before;
+        false
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if is_js_space(c) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f4(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("}") && done(s, i + 1, st)
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f2(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '0'..='9' | 'A'..='F') => f1(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if done(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+}
+
+// /\n+/g
+mod r83 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c == '\n' => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if done(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+}
+
+// /[1-9]/
+mod r84 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '1'..='9') => done(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+}
+
+// /^[a-z]/i
+mod r85 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f2(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f1(s, i, st)
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, 'A'..='Z' | 'a'..='z') => done(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+}
+
+// /(^|[^\\])(\\\\)*\\[a-z]+$/i
+mod r86 {
+    use super::*;
+
+    type S = St<3, 1>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f14(s, i, st) {
+            if !out.is_empty() {
+                out[..3].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f14(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f12(s, i, st) || f13(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f13(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if !(matches!(c, '\\')) => f11(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f12(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f11(s, i, st)
+    }
+
+    fn f11(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if f4(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = (st.count[0], st.start[0]);
+        st.count[0] = 0;
+        let found = f5(s, i, st);
+        (st.count[0], st.start[0]) = saved;
+        found
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        crate::stack::grown(|| {
+            let saved = st.start[0];
+            st.start[0] = i;
+            let found = f10(s, i, st);
+            st.start[0] = saved;
+            found
+        } || f3(s, i, st))
+    }
+
+    fn f10(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[2];
+        st.open[2] = i;
+        let found = f9(s, i, st);
+        st.open[2] = saved;
+        found
+    }
+
+    fn f9(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '\\') => f8(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '\\') => f7(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[2];
+        st.caps[2] = Some((st.open[2], i));
+        if f6(s, i, st) {
+            return true;
+        }
+        st.caps[2] = before;
+        false
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        if i == st.start[0] {
+            return false;
+        }
+        let count = st.count[0];
+        st.count[0] = count + 1;
+        let found = f5(s, i, st);
+        st.count[0] = count;
+        found
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '\\') => f2(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, 'A'..='Z' | 'a'..='z') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f1(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// /%(\d+|\{\d+\}|\{[a-z]+:%\d+(?:\|(?:%\{\d+\}|%.|[^}])*)+\}|.)/g
+mod r87 {
+    use super::*;
+
+    type S = St<2, 2>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f27(s, i, st) {
+            if !out.is_empty() {
+                out[..2].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f27(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("%") && f26(s, i + 1, st)
+    }
+
+    fn f26(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f2(s, i, st) || f5(s, i, st) || f24(s, i, st) || f25(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f25(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if is_dot(c) => f1(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f24(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("{") && f23(s, i + 1, st)
+    }
+
+    fn f23(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, 'a'..='z') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f22(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f22(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with(":%") && f21(s, i + 2, st)
+    }
+
+    fn f21(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f7(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = (st.count[0], st.start[0]);
+        st.count[0] = 0;
+        let found = f8(s, i, st);
+        (st.count[0], st.start[0]) = saved;
+        found
+    }
+
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        crate::stack::grown(|| {
+            let saved = st.start[0];
+            st.start[0] = i;
+            let found = f20(s, i, st);
+            st.start[0] = saved;
+            found
+        } || (st.count[0] >= 1 && f6(s, i, st)))
+    }
+
+    fn f20(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("|") && f10(s, i + 1, st)
+    }
+
+    fn f10(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = (st.count[1], st.start[1]);
+        st.count[1] = 0;
+        let found = f11(s, i, st);
+        (st.count[1], st.start[1]) = saved;
+        found
+    }
+
+    fn f11(s: &str, i: usize, st: &mut S) -> bool {
+        crate::stack::grown(|| {
+            let saved = st.start[1];
+            st.start[1] = i;
+            let found = f19(s, i, st);
+            st.start[1] = saved;
+            found
+        } || f9(s, i, st))
+    }
+
+    fn f19(s: &str, i: usize, st: &mut S) -> bool {
+        f15(s, i, st) || f17(s, i, st) || f18(s, i, st)
+    }
+
+    fn f18(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if !(matches!(c, '}')) => f12(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f17(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("%") && f16(s, i + 1, st)
+    }
+
+    fn f16(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if is_dot(c) => f12(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f15(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("%{") && f14(s, i + 2, st)
+    }
+
+    fn f14(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f13(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f13(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("}") && f12(s, i + 1, st)
+    }
+
+    fn f12(s: &str, i: usize, st: &mut S) -> bool {
+        if i == st.start[1] {
+            return false;
+        }
+        let count = st.count[1];
+        st.count[1] = count + 1;
+        let found = f11(s, i, st);
+        st.count[1] = count;
+        found
+    }
+
+    fn f9(s: &str, i: usize, st: &mut S) -> bool {
+        if i == st.start[0] {
+            return false;
+        }
+        let count = st.count[0];
+        st.count[0] = count + 1;
+        let found = f8(s, i, st);
+        st.count[0] = count;
+        found
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("}") && f1(s, i + 1, st)
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("{") && f4(s, i + 1, st)
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f3(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("}") && f1(s, i + 1, st)
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f1(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if done(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+}
+
+// /^\{([a-z]+):%(\d+)\|(.*)\}$/
+mod r88 {
+    use super::*;
+
+    type S = St<4, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f15(s, i, st) {
+            if !out.is_empty() {
+                out[..4].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f15(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f14(s, i, st)
+    }
+
+    fn f14(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("{") && f13(s, i + 1, st)
+    }
+
+    fn f13(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f12(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f12(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, 'a'..='z') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f11(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f11(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if f10(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+
+    fn f10(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with(":%") && f9(s, i + 2, st)
+    }
+
+    fn f9(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[2];
+        st.open[2] = i;
+        let found = f8(s, i, st);
+        st.open[2] = saved;
+        found
+    }
+
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f7(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[2];
+        st.caps[2] = Some((st.open[2], i));
+        if f6(s, i, st) {
+            return true;
+        }
+        st.caps[2] = before;
+        false
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("|") && f5(s, i + 1, st)
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[3];
+        st.open[3] = i;
+        let found = f4(s, i, st);
+        st.open[3] = saved;
+        found
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if is_dot(c) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f3(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[3];
+        st.caps[3] = Some((st.open[3], i));
+        if f2(s, i, st) {
+            return true;
+        }
+        st.caps[3] = before;
+        false
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("}") && f1(s, i + 1, st)
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// /\s/
+mod r89 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if is_js_space(c) => done(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+}
+
+// /^(([a-z]+) ?|[\uD800-\uDBFF].|.)/i
+mod r90 {
+    use super::*;
+
+    type S = St<3, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f10(s, i, st) {
+            if !out.is_empty() {
+                out[..3].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f10(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f9(s, i, st)
+    }
+
+    fn f9(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f5(s, i, st) || f7(s, i, st) || f8(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if is_dot(c) => f1(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if false => f6(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if is_dot(c) => f1(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[2];
+        st.open[2] = i;
+        let found = f4(s, i, st);
+        st.open[2] = saved;
+        found
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, 'A'..='Z' | 'a'..='z') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f3(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[2];
+        st.caps[2] = Some((st.open[2], i));
+        if f2(s, i, st) {
+            return true;
+        }
+        st.caps[2] = before;
+        false
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        while n < 1 {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, ' ') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f1(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if done(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+}
+
+// /,/
+mod r91 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with(",") && done(s, i + 1, st)
+    }
+}
+
+// /\\$/
+mod r92 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f2(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("\\") && f1(s, i + 1, st)
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// / $/
+mod r93 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f2(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with(" ") && f1(s, i + 1, st)
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// /[-*]/i
+mod r94 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '*' | '-') => done(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+}
+
+// /[^0-9]/
+mod r95 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if !(matches!(c, '0'..='9')) => done(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+}
+
+// /[><VA.|=]/
+mod r96 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '>' | '<' | 'V' | 'A' | '.' | '|' | '=') => done(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+}
+
+// /^(?:[0-9]+(?:\{,\}[0-9]{3})*(?:\.[0-9]*)?|\.[0-9]+)/
+mod r97 {
+    use super::*;
+
+    type S = St<1, 2>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f15(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f15(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f14(s, i, st)
+    }
+
+    fn f14(s: &str, i: usize, st: &mut S) -> bool {
+        f11(s, i, st) || f13(s, i, st)
+    }
+
+    fn f13(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with(".") && f12(s, i + 1, st)
+    }
+
+    fn f12(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, '0'..='9') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if done(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f11(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, '0'..='9') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f6(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = (st.count[1], st.start[1]);
+        st.count[1] = 0;
+        let found = f7(s, i, st);
+        (st.count[1], st.start[1]) = saved;
+        found
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        crate::stack::grown(|| {
+            let saved = st.start[1];
+            st.start[1] = i;
+            let found = f10(s, i, st);
+            st.start[1] = saved;
+            found
+        } || f1(s, i, st))
+    }
+
+    fn f10(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("{,}") && f9(s, i + 3, st)
+    }
+
+    fn f9(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        while n < 3 {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, '0'..='9') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 3 {
+            return false;
+        }
+        loop {
+            if f8(s, j, st) {
+                return true;
+            }
+            if n == 3 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        if i == st.start[1] {
+            return false;
+        }
+        let count = st.count[1];
+        st.count[1] = count + 1;
+        let found = f7(s, i, st);
+        st.count[1] = count;
+        found
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = (st.count[0], st.start[0]);
+        st.count[0] = 0;
+        let found = f2(s, i, st);
+        (st.count[0], st.start[0]) = saved;
+        found
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        crate::stack::grown(|| st.count[0] < 1 && {
+            let saved = st.start[0];
+            st.start[0] = i;
+            let found = f5(s, i, st);
+            st.start[0] = saved;
+            found
+        } || done(s, i, st))
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with(".") && f4(s, i + 1, st)
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, '0'..='9') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f3(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        if i == st.start[0] {
+            return false;
+        }
+        let count = st.count[0];
+        st.count[0] = count + 1;
+        let found = f2(s, i, st);
+        st.count[0] = count;
+        found
+    }
+}
+
+// /[0-9.,]/
+mod r98 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '0'..='9' | '.' | ',') => done(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+}
+
+// /[a-zA-Z]/
+mod r99 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, 'a'..='z' | 'A'..='Z') => done(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+}
+
+// /^\\/
+mod r100 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f2(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f1(s, i, st)
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("\\") && done(s, i + 1, st)
+    }
+}
+
+// /\s+/g
+mod r101 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if is_js_space(c) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if done(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+}
+
+// /\d/
+mod r102 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if c.is_ascii_digit() => done(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+}
+
+// /&thinsp;/
+mod r103 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("&thinsp;") && done(s, i + 8, st)
+    }
+}
+
+// /withdelims$/
+mod r104 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f2(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("withdelims") && f1(s, i + 10, st)
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// /^\\above/
+mod r105 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f2(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f1(s, i, st)
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("\\above") && done(s, i + 6, st)
+    }
+}
+
+// /^\\atop/
+mod r106 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f2(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f1(s, i, st)
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("\\atop") && done(s, i + 5, st)
+    }
+}
+
+// /-?[0-9]+/
+mod r107 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f2(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        while n < 1 {
+            match s[j..].chars().next() {
+                Some(c) if c == '-' => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f1(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, '0'..='9') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if done(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+}
+
+// /^\s+/
+mod r108 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f2(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f1(s, i, st)
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if is_js_space(c) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if done(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+}
+
+// /^([a-z]+)\s*=\s*('[^'\n]*'|"[^"\n]*"|[^ ,\n]*)[\s\n]*,?[\s\n]*/i
+mod r109 {
+    use super::*;
+
+    type S = St<3, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f19(s, i, st) {
+            if !out.is_empty() {
+                out[..3].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f19(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f18(s, i, st)
+    }
+
+    fn f18(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f17(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f17(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, 'A'..='Z' | 'a'..='z') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f16(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f16(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if f15(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+
+    fn f15(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if is_js_space(c) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f14(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f14(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '=') => f13(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f13(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if is_js_space(c) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f12(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f12(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[2];
+        st.open[2] = i;
+        let found = f7(s, i, st) || f10(s, i, st) || f11(s, i, st);
+        st.open[2] = saved;
+        found
+    }
+
+    fn f11(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if !(matches!(c, '\n' | ' ' | ',')) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f4(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f10(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '"') => f9(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f9(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if !(matches!(c, '\n' | '"')) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f8(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '"') => f4(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '\'') => f6(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if !(matches!(c, '\n' | '\'')) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f5(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '\'') => f4(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[2];
+        st.caps[2] = Some((st.open[2], i));
+        if f3(s, i, st) {
+            return true;
+        }
+        st.caps[2] = before;
+        false
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, '\t'..='\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}'..='\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f2(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        while n < 1 {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, ',') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f1(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, '\t'..='\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}'..='\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if done(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+}
+
+// /[\s\n=]/
+mod r110 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if (matches!(c, '\n' | '=') || is_js_space(c)) => done(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+}
+
+// /^(['"])(.*)\1$/
+mod r111 {
+    use super::*;
+
+    type S = St<3, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f9(s, i, st) {
+            if !out.is_empty() {
+                out[..3].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f9(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f8(s, i, st)
+    }
+
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f7(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '\'' | '"') => f6(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if f5(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[2];
+        st.open[2] = i;
+        let found = f4(s, i, st);
+        st.open[2] = saved;
+        found
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if is_dot(c) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f3(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[2];
+        st.caps[2] = Some((st.open[2], i));
+        if f2(s, i, st) {
+            return true;
+        }
+        st.caps[2] = before;
+        false
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        match st.caps[1] {
+            Some((a, b)) => {
+                let len = b - a;
+                s[i..].starts_with(&s[a..b]) && f1(s, i + len, st)
+            }
+            None => f1(s, i, st),
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// /^((\\cr)[^a-zA-Z]|\\\\)/
+mod r112 {
+    use super::*;
+
+    type S = St<3, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f8(s, i, st) {
+            if !out.is_empty() {
+                out[..3].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f7(s, i, st)
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f5(s, i, st) || f6(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("\\\\") && f1(s, i + 2, st)
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[2];
+        st.open[2] = i;
+        let found = f4(s, i, st);
+        st.open[2] = saved;
+        found
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("\\cr") && f3(s, i + 3, st)
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[2];
+        st.caps[2] = Some((st.open[2], i));
+        if f2(s, i, st) {
+            return true;
+        }
+        st.caps[2] = before;
+        false
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if !(matches!(c, 'a'..='z' | 'A'..='Z')) => f1(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if done(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+}
+
+// /^\s*\\text[^a-zA-Z]/
+mod r113 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f4(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f3(s, i, st)
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if is_js_space(c) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f2(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("\\text") && f1(s, i + 5, st)
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if !(matches!(c, 'a'..='z' | 'A'..='Z')) => done(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+}
+
+// /\s+$/
+mod r114 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f2(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if is_js_space(c) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f1(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// /^\d+$/
+mod r115 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f3(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f2(s, i, st)
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f1(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// /\\/
+mod r116 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("\\") && done(s, i + 1, st)
+    }
+}
+
+// /^([lcr]{1,3})?$/
+mod r117 {
+    use super::*;
+
+    type S = St<2, 1>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f8(s, i, st) {
+            if !out.is_empty() {
+                out[..2].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f2(s, i, st)
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = (st.count[0], st.start[0]);
+        st.count[0] = 0;
+        let found = f3(s, i, st);
+        (st.count[0], st.start[0]) = saved;
+        found
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        crate::stack::grown(|| st.count[0] < 1 && {
+            let saved = st.start[0];
+            st.start[0] = i;
+            let found = f7(s, i, st);
+            st.start[0] = saved;
+            found
+        } || f1(s, i, st))
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f6(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        while n < 3 {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, 'l' | 'c' | 'r') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f5(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if f4(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        if i == st.start[0] {
+            return false;
+        }
+        let count = st.count[0];
+        st.count[0] = count + 1;
+        let found = f3(s, i, st);
+        st.count[0] = count;
+        found
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// /^(\.\d+|\d+(\.\d*)?)(pt|em|ex|mu|px|in|cm|mm)$/
+mod r118 {
+    use super::*;
+
+    type S = St<4, 1>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f24(s, i, st) {
+            if !out.is_empty() {
+                out[..4].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f24(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f23(s, i, st)
+    }
+
+    fn f23(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f14(s, i, st) || f22(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f22(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f15(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f15(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = (st.count[0], st.start[0]);
+        st.count[0] = 0;
+        let found = f16(s, i, st);
+        (st.count[0], st.start[0]) = saved;
+        found
+    }
+
+    fn f16(s: &str, i: usize, st: &mut S) -> bool {
+        crate::stack::grown(|| st.count[0] < 1 && {
+            let saved = st.start[0];
+            st.start[0] = i;
+            let found = f21(s, i, st);
+            st.start[0] = saved;
+            found
+        } || f12(s, i, st))
+    }
+
+    fn f21(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[2];
+        st.open[2] = i;
+        let found = f20(s, i, st);
+        st.open[2] = saved;
+        found
+    }
+
+    fn f20(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with(".") && f19(s, i + 1, st)
+    }
+
+    fn f19(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f18(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f18(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[2];
+        st.caps[2] = Some((st.open[2], i));
+        if f17(s, i, st) {
+            return true;
+        }
+        st.caps[2] = before;
+        false
+    }
+
+    fn f17(s: &str, i: usize, st: &mut S) -> bool {
+        if i == st.start[0] {
+            return false;
+        }
+        let count = st.count[0];
+        st.count[0] = count + 1;
+        let found = f16(s, i, st);
+        st.count[0] = count;
+        found
+    }
+
+    fn f14(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with(".") && f13(s, i + 1, st)
+    }
+
+    fn f13(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f12(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f12(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if f11(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+
+    fn f11(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[3];
+        st.open[3] = i;
+        let found = f3(s, i, st) || f4(s, i, st) || f5(s, i, st) || f6(s, i, st) || f7(s, i, st) || f8(s, i, st) || f9(s, i, st) || f10(s, i, st);
+        st.open[3] = saved;
+        found
+    }
+
+    fn f10(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("mm") && f2(s, i + 2, st)
+    }
+
+    fn f9(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("cm") && f2(s, i + 2, st)
+    }
+
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("in") && f2(s, i + 2, st)
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("px") && f2(s, i + 2, st)
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("mu") && f2(s, i + 2, st)
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("ex") && f2(s, i + 2, st)
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("em") && f2(s, i + 2, st)
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("pt") && f2(s, i + 2, st)
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[3];
+        st.caps[3] = Some((st.open[3], i));
+        if f1(s, i, st) {
+            return true;
+        }
+        st.caps[3] = before;
+        false
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// /^([a-z0-9]+|#[0-9a-f]{6}|#[0-9a-f]{3})$/i
+mod r119 {
+    use super::*;
+
+    type S = St<2, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f9(s, i, st) {
+            if !out.is_empty() {
+                out[..2].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f9(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f8(s, i, st)
+    }
+
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f3(s, i, st) || f5(s, i, st) || f7(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '#') => f6(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        while n < 3 {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, '0'..='9' | 'A'..='F' | 'a'..='f') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 3 {
+            return false;
+        }
+        loop {
+            if f2(s, j, st) {
+                return true;
+            }
+            if n == 3 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '#') => f4(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        while n < 6 {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, '0'..='9' | 'A'..='F' | 'a'..='f') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 6 {
+            return false;
+        }
+        loop {
+            if f2(s, j, st) {
+                return true;
+            }
+            if n == 6 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, '0'..='9' | 'A'..='Z' | 'a'..='z') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f2(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if f1(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// /^[-a-z]+:/i
+mod r120 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f3(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f2(s, i, st)
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, '-' | 'A'..='Z' | 'a'..='z') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f1(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, ':') => done(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+}
+
+// /^[a-z]+|./i
+mod r121 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f2(s, i, st) || f3(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if is_dot(c) => done(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f1(s, i, st)
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, 'A'..='Z' | 'a'..='z') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if done(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+}
+
+// /^\s*/
+mod r122 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f2(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f1(s, i, st)
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if is_js_space(c) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if done(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+}
+
+// /;/
+mod r123 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with(";") && done(s, i + 1, st)
+    }
+}
+
+// /\s*,\s*/
+mod r124 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f3(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if is_js_space(c) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f2(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with(",") && f1(s, i + 1, st)
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if is_js_space(c) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if done(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+}
+
+// /^(\d+(\.\d*)?|\.\d+)$/
+mod r125 {
+    use super::*;
+
+    type S = St<3, 1>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f14(s, i, st) {
+            if !out.is_empty() {
+                out[..3].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f14(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f13(s, i, st)
+    }
+
+    fn f13(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f10(s, i, st) || f12(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f12(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with(".") && f11(s, i + 1, st)
+    }
+
+    fn f11(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f2(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f10(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f3(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = (st.count[0], st.start[0]);
+        st.count[0] = 0;
+        let found = f4(s, i, st);
+        (st.count[0], st.start[0]) = saved;
+        found
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        crate::stack::grown(|| st.count[0] < 1 && {
+            let saved = st.start[0];
+            st.start[0] = i;
+            let found = f9(s, i, st);
+            st.start[0] = saved;
+            found
+        } || f2(s, i, st))
+    }
+
+    fn f9(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[2];
+        st.open[2] = i;
+        let found = f8(s, i, st);
+        st.open[2] = saved;
+        found
+    }
+
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with(".") && f7(s, i + 1, st)
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f6(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[2];
+        st.caps[2] = Some((st.open[2], i));
+        if f5(s, i, st) {
+            return true;
+        }
+        st.caps[2] = before;
+        false
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        if i == st.start[0] {
+            return false;
+        }
+        let count = st.count[0];
+        st.count[0] = count + 1;
+        let found = f4(s, i, st);
+        st.count[0] = count;
+        found
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if f1(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// /^\s*(\d+(\.\d*)?|\.\d+)\s*$/
+mod r126 {
+    use super::*;
+
+    type S = St<3, 1>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f16(s, i, st) {
+            if !out.is_empty() {
+                out[..3].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f16(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f15(s, i, st)
+    }
+
+    fn f15(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if is_js_space(c) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f14(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f14(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f11(s, i, st) || f13(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f13(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with(".") && f12(s, i + 1, st)
+    }
+
+    fn f12(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f3(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f11(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f4(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = (st.count[0], st.start[0]);
+        st.count[0] = 0;
+        let found = f5(s, i, st);
+        (st.count[0], st.start[0]) = saved;
+        found
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        crate::stack::grown(|| st.count[0] < 1 && {
+            let saved = st.start[0];
+            st.start[0] = i;
+            let found = f10(s, i, st);
+            st.start[0] = saved;
+            found
+        } || f3(s, i, st))
+    }
+
+    fn f10(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[2];
+        st.open[2] = i;
+        let found = f9(s, i, st);
+        st.open[2] = saved;
+        found
+    }
+
+    fn f9(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with(".") && f8(s, i + 1, st)
+    }
+
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f7(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[2];
+        st.caps[2] = Some((st.open[2], i));
+        if f6(s, i, st) {
+            return true;
+        }
+        st.caps[2] = before;
+        false
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        if i == st.start[0] {
+            return false;
+        }
+        let count = st.count[0];
+        st.count[0] = count + 1;
+        let found = f5(s, i, st);
+        st.count[0] = count;
+        found
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if f2(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if is_js_space(c) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f1(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// /=/
+mod r127 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("=") && done(s, i + 1, st)
+    }
+}
+
+// /\*$/
+mod r128 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f2(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("*") && f1(s, i + 1, st)
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// /,/g
+mod r129 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with(",") && done(s, i + 1, st)
+    }
+}
+
+// /^\\([a-z]+|.)$/i
+mod r130 {
+    use super::*;
+
+    type S = St<2, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f7(s, i, st) {
+            if !out.is_empty() {
+                out[..2].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f6(s, i, st)
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '\\') => f5(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f3(s, i, st) || f4(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if is_dot(c) => f2(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, 'A'..='Z' | 'a'..='z') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f2(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if f1(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// /^(\d+),(\d+)$/
+mod r131 {
+    use super::*;
+
+    type S = St<3, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f9(s, i, st) {
+            if !out.is_empty() {
+                out[..3].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f9(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f8(s, i, st)
+    }
+
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f7(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f6(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if f5(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with(",") && f4(s, i + 1, st)
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[2];
+        st.open[2] = i;
+        let found = f3(s, i, st);
+        st.open[2] = saved;
+        found
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f2(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[2];
+        st.caps[2] = Some((st.open[2], i));
+        if f1(s, i, st) {
+            return true;
+        }
+        st.caps[2] = before;
+        false
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// /^(\d+|0x[0-9A-F]+)$/i
+mod r132 {
+    use super::*;
+
+    type S = St<2, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f8(s, i, st) {
+            if !out.is_empty() {
+                out[..2].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f7(s, i, st)
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f3(s, i, st) || f6(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '0') => f5(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, 'X' | 'x') => f4(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, '0'..='9' | 'A'..='F' | 'a'..='f') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f2(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f2(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if f1(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// /[\u{FDD0}-\u{FDEF}\u{FFFE}\u{FFFF}\u{1FFFE}\u{1FFFF}\u{2FFFE}\u{2FFFF}\u{3FFFE}\u{3FFFF}\u{4FFFE}\u{4FFFF}\u{5FFFE}\u{5FFFF}\u{6FFFE}\u{6FFFF}\u{7FFFE}\u{7FFFF}\u{8FFFE}\u{8FFFF}\u{9FFFE}\u{9FFFF}\u{AFFFE}\u{AFFFF}\u{BFFFE}\u{BFFFF}\u{CFFFE}\u{CFFFF}\u{DFFFE}\u{DFFFF}\u{EFFFE}\u{EFFFF}\u{FFFFE}\u{FFFFF}\u{10FFFE}\u{10FFFF}]/u
+mod r133 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '\u{fdd0}'..='\u{fdef}' | '\u{fffe}' | '\u{ffff}' | '\u{1fffe}' | '\u{1ffff}' | '\u{2fffe}' | '\u{2ffff}' | '\u{3fffe}' | '\u{3ffff}' | '\u{4fffe}' | '\u{4ffff}' | '\u{5fffe}' | '\u{5ffff}' | '\u{6fffe}' | '\u{6ffff}' | '\u{7fffe}' | '\u{7ffff}' | '\u{8fffe}' | '\u{8ffff}' | '\u{9fffe}' | '\u{9ffff}' | '\u{afffe}' | '\u{affff}' | '\u{bfffe}' | '\u{bffff}' | '\u{cfffe}' | '\u{cffff}' | '\u{dfffe}' | '\u{dffff}' | '\u{efffe}' | '\u{effff}' | '\u{ffffe}' | '\u{fffff}' | '\u{10fffe}' | '\u{10ffff}') => done(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+}
+
+// /[\x00-\x1f\x7f-\x9f "'>/=]/
+mod r134 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '\0'..='\u{1f}' | '\u{7f}'..='\u{9f}' | ' ' | '"' | '\'' | '>' | '/' | '=') => done(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+}
+
+// /^[ctb]$/
+mod r135 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f3(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f2(s, i, st)
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, 'c' | 't' | 'b') => f1(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// /\\delimsize/g
+mod r136 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("\\delimsize") && done(s, i + 10, st)
+    }
+}
+
+// /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)$/
+mod r137 {
+    use super::*;
+
+    type S = St<1, 1>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f12(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f12(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f11(s, i, st)
+    }
+
+    fn f11(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        while n < 1 {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, '-' | '+') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f10(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f10(s: &str, i: usize, st: &mut S) -> bool {
+        f7(s, i, st) || f9(s, i, st)
+    }
+
+    fn f9(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with(".") && f8(s, i + 1, st)
+    }
+
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f1(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f2(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = (st.count[0], st.start[0]);
+        st.count[0] = 0;
+        let found = f3(s, i, st);
+        (st.count[0], st.start[0]) = saved;
+        found
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        crate::stack::grown(|| st.count[0] < 1 && {
+            let saved = st.start[0];
+            st.start[0] = i;
+            let found = f6(s, i, st);
+            st.start[0] = saved;
+            found
+        } || f1(s, i, st))
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with(".") && f5(s, i + 1, st)
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f4(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        if i == st.start[0] {
+            return false;
+        }
+        let count = st.count[0];
+        st.count[0] = count + 1;
+        let found = f3(s, i, st);
+        st.count[0] = count;
+        found
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// /\\underset{\\lower2mu{(.*?)}}{\\overset{(.*?)}{\\long(.*?)}}/g
+mod r138 {
     use super::*;
 
     type S = St<4, 0>;
@@ -8339,7 +13650,9 @@ mod r78 {
         st.open[0] = i;
         let st = &mut st;
         if f13(s, i, st) {
-            out[..4].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..4].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -8468,8 +13781,8 @@ mod r78 {
     }
 }
 
-// /\\overset{(.*?)}{\\long(.*?)}/
-mod r79 {
+// /\\overset{(.*?)}{\\long(.*?)}/g
+mod r139 {
     use super::*;
 
     type S = St<3, 0>;
@@ -8479,7 +13792,9 @@ mod r79 {
         st.open[0] = i;
         let st = &mut st;
         if f9(s, i, st) {
-            out[..3].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..3].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -8571,8 +13886,8 @@ mod r79 {
     }
 }
 
-// /\\rlap\{\\lower\.1em\{-\}\}\\raise\.1em\{\\tripledash\}/
-mod r80 {
+// /\\rlap\{\\lower\.1em\{-\}\}\\raise\.1em\{\\tripledash\}/g
+mod r140 {
     use super::*;
 
     type S = St<1, 0>;
@@ -8582,7 +13897,9 @@ mod r80 {
         st.open[0] = i;
         let st = &mut st;
         if f1(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -8600,8 +13917,8 @@ mod r80 {
     }
 }
 
-// /\\rlap\{\\lower\.2em\{-\}\}\\rlap\{\\raise\.2em\{\\tripledash\}\}-/
-mod r81 {
+// /\\rlap\{\\lower\.2em\{-\}\}\\rlap\{\\raise\.2em\{\\tripledash\}\}-/g
+mod r141 {
     use super::*;
 
     type S = St<1, 0>;
@@ -8611,7 +13928,9 @@ mod r81 {
         st.open[0] = i;
         let st = &mut st;
         if f1(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -8629,8 +13948,8 @@ mod r81 {
     }
 }
 
-// /\\rlap\{\\lower\.2em\{-\}\}\\rlap\{\\raise.2em\{-\}\}\\tripledash/
-mod r82 {
+// /\\rlap\{\\lower\.2em\{-\}\}\\rlap\{\\raise.2em\{-\}\}\\tripledash/g
+mod r142 {
     use super::*;
 
     type S = St<1, 0>;
@@ -8640,7 +13959,9 @@ mod r82 {
         st.open[0] = i;
         let st = &mut st;
         if f3(s, i, st) {
-            out[..1].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -8669,8 +13990,8 @@ mod r82 {
     }
 }
 
-// /\\(x?(?:long)?(?:left|right|[Ll]eftright|[Rr]ightleft)(?:arrow|harpoons))/
-mod r83 {
+// /\\(x?(?:long)?(?:left|right|[Ll]eftright|[Rr]ightleft)(?:arrow|harpoons))/g
+mod r143 {
     use super::*;
 
     type S = St<2, 1>;
@@ -8680,7 +14001,9 @@ mod r83 {
         st.open[0] = i;
         let st = &mut st;
         if f18(s, i, st) {
-            out[..2].copy_from_slice(&st.caps);
+            if !out.is_empty() {
+                out[..2].copy_from_slice(&st.caps);
+            }
             true
         } else {
             false
@@ -8816,5 +14139,1839 @@ mod r83 {
         }
         st.caps[1] = before;
         false
+    }
+}
+
+// /^(.|[a-z]+)$/i
+mod r144 {
+    use super::*;
+
+    type S = St<2, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f6(s, i, st) {
+            if !out.is_empty() {
+                out[..2].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f5(s, i, st)
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f3(s, i, st) || f4(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, 'A'..='Z' | 'a'..='z') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f2(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if is_dot(c) => f2(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if f1(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// /^[0-9]+$/
+mod r145 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f3(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f2(s, i, st)
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, '0'..='9') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f1(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// /^[1-9]$/
+mod r146 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f3(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f2(s, i, st)
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '1'..='9') => f1(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// /^ +/
+mod r147 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f2(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f1(s, i, st)
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c == ' ' => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if done(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+}
+
+// /[a-z]+|./i
+mod r148 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) || f2(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if is_dot(c) => done(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, 'A'..='Z' | 'a'..='z') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if done(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+}
+
+// /\\[a-z]+$/i
+mod r149 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f3(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '\\') => f2(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, 'A'..='Z' | 'a'..='z') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f1(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// /[a-z]/i
+mod r150 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, 'A'..='Z' | 'a'..='z') => done(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+}
+
+// /\n/g
+mod r151 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("\n") && done(s, i + 1, st)
+    }
+}
+
+// /[^_a-zA-Z0-9]/
+mod r152 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if !(matches!(c, '_' | 'a'..='z' | 'A'..='Z' | '0'..='9')) => done(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+}
+
+// /^\/(.*)\/([dgimsuvy]*)$/
+mod r153 {
+    use super::*;
+
+    type S = St<3, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f10(s, i, st) {
+            if !out.is_empty() {
+                out[..3].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f10(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f9(s, i, st)
+    }
+
+    fn f9(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("/") && f8(s, i + 1, st)
+    }
+
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f7(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if is_dot(c) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f6(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if f5(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("/") && f4(s, i + 1, st)
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[2];
+        st.open[2] = i;
+        let found = f3(s, i, st);
+        st.open[2] = saved;
+        found
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, 'd' | 'g' | 'i' | 'm' | 's' | 'u' | 'v' | 'y') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f2(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[2];
+        st.caps[2] = Some((st.open[2], i));
+        if f1(s, i, st) {
+            return true;
+        }
+        st.caps[2] = before;
+        false
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// / /g
+mod r154 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f1(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with(" ") && done(s, i + 1, st)
+    }
+}
+
+// /^(\d+(\.\d*)?|\.\d+),(\d+(\.\d*)?|\.\d+)$/
+mod r155 {
+    use super::*;
+
+    type S = St<5, 2>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f27(s, i, st) {
+            if !out.is_empty() {
+                out[..5].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f27(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f26(s, i, st)
+    }
+
+    fn f26(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f23(s, i, st) || f25(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f25(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with(".") && f24(s, i + 1, st)
+    }
+
+    fn f24(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f15(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f23(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f16(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f16(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = (st.count[1], st.start[1]);
+        st.count[1] = 0;
+        let found = f17(s, i, st);
+        (st.count[1], st.start[1]) = saved;
+        found
+    }
+
+    fn f17(s: &str, i: usize, st: &mut S) -> bool {
+        crate::stack::grown(|| st.count[1] < 1 && {
+            let saved = st.start[1];
+            st.start[1] = i;
+            let found = f22(s, i, st);
+            st.start[1] = saved;
+            found
+        } || f15(s, i, st))
+    }
+
+    fn f22(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[2];
+        st.open[2] = i;
+        let found = f21(s, i, st);
+        st.open[2] = saved;
+        found
+    }
+
+    fn f21(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with(".") && f20(s, i + 1, st)
+    }
+
+    fn f20(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f19(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f19(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[2];
+        st.caps[2] = Some((st.open[2], i));
+        if f18(s, i, st) {
+            return true;
+        }
+        st.caps[2] = before;
+        false
+    }
+
+    fn f18(s: &str, i: usize, st: &mut S) -> bool {
+        if i == st.start[1] {
+            return false;
+        }
+        let count = st.count[1];
+        st.count[1] = count + 1;
+        let found = f17(s, i, st);
+        st.count[1] = count;
+        found
+    }
+
+    fn f15(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if f14(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+
+    fn f14(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with(",") && f13(s, i + 1, st)
+    }
+
+    fn f13(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[3];
+        st.open[3] = i;
+        let found = f10(s, i, st) || f12(s, i, st);
+        st.open[3] = saved;
+        found
+    }
+
+    fn f12(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with(".") && f11(s, i + 1, st)
+    }
+
+    fn f11(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f2(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f10(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f3(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = (st.count[0], st.start[0]);
+        st.count[0] = 0;
+        let found = f4(s, i, st);
+        (st.count[0], st.start[0]) = saved;
+        found
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        crate::stack::grown(|| st.count[0] < 1 && {
+            let saved = st.start[0];
+            st.start[0] = i;
+            let found = f9(s, i, st);
+            st.start[0] = saved;
+            found
+        } || f2(s, i, st))
+    }
+
+    fn f9(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[4];
+        st.open[4] = i;
+        let found = f8(s, i, st);
+        st.open[4] = saved;
+        found
+    }
+
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with(".") && f7(s, i + 1, st)
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f6(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[4];
+        st.caps[4] = Some((st.open[4], i));
+        if f5(s, i, st) {
+            return true;
+        }
+        st.caps[4] = before;
+        false
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        if i == st.start[0] {
+            return false;
+        }
+        let count = st.count[0];
+        st.count[0] = count + 1;
+        let found = f4(s, i, st);
+        st.count[0] = count;
+        found
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[3];
+        st.caps[3] = Some((st.open[3], i));
+        if f1(s, i, st) {
+            return true;
+        }
+        st.caps[3] = before;
+        false
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// /^0x/
+mod r156 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f2(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f1(s, i, st)
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("0x") && done(s, i + 2, st)
+    }
+}
+
+// /^(x[0-9A-Fa-f]+|[0-9]+)$/
+mod r157 {
+    use super::*;
+
+    type S = St<2, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f7(s, i, st) {
+            if !out.is_empty() {
+                out[..2].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f6(s, i, st)
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f4(s, i, st) || f5(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, '0'..='9') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f2(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("x") && f3(s, i + 1, st)
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, '0'..='9' | 'A'..='F' | 'a'..='f') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f2(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if f1(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// /^[0-9A-F]{1,6}$/
+mod r158 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f3(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f2(s, i, st)
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        while n < 6 {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, '0'..='9' | 'A'..='F') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f1(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// /^'([0-7]{1,7}) ?/u
+mod r159 {
+    use super::*;
+
+    type S = St<2, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f6(s, i, st) {
+            if !out.is_empty() {
+                out[..2].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f5(s, i, st)
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("'") && f4(s, i + 1, st)
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f3(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        while n < 7 {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, '0'..='7') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f2(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if f1(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        while n < 1 {
+            match s[j..].chars().next() {
+                Some(c) if c == ' ' => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if done(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+}
+
+// /^"([0-9A-F]{1,6}) ?/
+mod r160 {
+    use super::*;
+
+    type S = St<2, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f6(s, i, st) {
+            if !out.is_empty() {
+                out[..2].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f5(s, i, st)
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("\"") && f4(s, i + 1, st)
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f3(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        while n < 6 {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, '0'..='9' | 'A'..='F') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f2(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if f1(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        while n < 1 {
+            match s[j..].chars().next() {
+                Some(c) if c == ' ' => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if done(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+}
+
+// /^`(?:(\\\S)|(.))/u
+mod r161 {
+    use super::*;
+
+    type S = St<3, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f10(s, i, st) {
+            if !out.is_empty() {
+                out[..3].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f10(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f9(s, i, st)
+    }
+
+    fn f9(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("`") && f8(s, i + 1, st)
+    }
+
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        f4(s, i, st) || f7(s, i, st)
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[2];
+        st.open[2] = i;
+        let found = f6(s, i, st);
+        st.open[2] = saved;
+        found
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if is_dot(c) => f5(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[2];
+        st.caps[2] = Some((st.open[2], i));
+        if done(s, i, st) {
+            return true;
+        }
+        st.caps[2] = before;
+        false
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f3(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("\\") && f2(s, i + 1, st)
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if !is_js_space(c) => f1(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if done(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+}
+
+// /^([0-9]{1,7}) ?/
+mod r162 {
+    use super::*;
+
+    type S = St<2, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f5(s, i, st) {
+            if !out.is_empty() {
+                out[..2].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f4(s, i, st)
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f3(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        while n < 7 {
+            match s[j..].chars().next() {
+                Some(c) if matches!(c, '0'..='9') => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f2(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if f1(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        while n < 1 {
+            match s[j..].chars().next() {
+                Some(c) if c == ' ' => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if done(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+}
+
+// /^\\end\s*\{cases\*\}/
+mod r163 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f4(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f3(s, i, st)
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("\\end") && f2(s, i + 4, st)
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if is_js_space(c) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f1(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("{cases*}") && done(s, i + 8, st)
+    }
+}
+
+// /^\\end\s*\{dcases\*\}/
+mod r164 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f4(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f3(s, i, st)
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("\\end") && f2(s, i + 4, st)
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if is_js_space(c) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f1(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("{dcases*}") && done(s, i + 9, st)
+    }
+}
+
+// /^\\end\s*\{rcases\*\}/
+mod r165 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f4(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f3(s, i, st)
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("\\end") && f2(s, i + 4, st)
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if is_js_space(c) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f1(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("{rcases*}") && done(s, i + 9, st)
+    }
+}
+
+// /^\\end\s*\{drcases\*\}/
+mod r166 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f4(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f3(s, i, st)
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("\\end") && f2(s, i + 4, st)
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if is_js_space(c) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        loop {
+            if f1(s, j, st) {
+                return true;
+            }
+            if n == 0 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("{drcases*}") && done(s, i + 10, st)
     }
 }

@@ -13,6 +13,7 @@ pub(crate) mod parse_methods;
 pub(crate) mod parse_options;
 pub(crate) mod parse_util;
 pub(crate) mod prioritized_list;
+pub(crate) mod regexp;
 pub(crate) mod source;
 pub(crate) mod stack;
 pub(crate) mod stack_item;

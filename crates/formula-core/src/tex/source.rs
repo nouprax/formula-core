@@ -9,6 +9,7 @@
 //! always a span of what was typed.
 
 use crate::ast::Span;
+use crate::tex::regexp::{RegExp, is_js_space};
 use std::ops::{Deref, Range};
 
 /// A string and, for each of its bytes, the span of the formula it comes
@@ -102,14 +103,15 @@ impl Source {
         }
     }
 
-    /// `replace(pattern, with)`: `with` made by the call at `at`.
-    pub(crate) fn replace_str(&self, pattern: &str, with: &str, at: Span) -> Source {
+    /// `replace(re, with)` (each match with the `g` flag), keeping
+    /// origins: `with` is made at `at`.
+    pub(crate) fn replace_re(&self, re: &RegExp, with: &str, at: Span) -> Source {
         let mut out = Source::default();
         let mut last = 0;
-        for (i, _) in self.text.match_indices(pattern) {
-            out.push(&self.slice(last..i));
+        for (start, end) in re.match_spans(&self.text) {
+            out.push(&self.slice(last..start));
             out.push_str_at(with, at);
-            last = i + pattern.len();
+            last = end;
         }
         out.push(&self.slice_from(last));
         out
@@ -118,8 +120,8 @@ impl Source {
     /// `trimSpaces` ([`trim_spaces`](super::unit_util::trim_spaces)),
     /// keeping origins: the result is a part of the string.
     pub(crate) fn trim_spaces(&self) -> Source {
-        let start = self.text.len() - self.text.trim_start().len();
-        let end = self.text.trim_end().len().max(start);
+        let start = self.text.len() - self.text.trim_start_matches(is_js_space).len();
+        let end = self.text.trim_end_matches(is_js_space).len().max(start);
         let mut out = self.slice(start..end);
         // A control space kept (`\` and the space trimmed): the space after
         // the `\` may have been another white character, so it is made.
@@ -131,8 +133,8 @@ impl Source {
 
     /// `trim()`, keeping origins.
     pub(crate) fn trim_source(&self) -> Source {
-        let start = self.text.len() - self.text.trim_start().len();
-        let end = self.text.trim_end().len().max(start);
+        let start = self.text.len() - self.text.trim_start_matches(is_js_space).len();
+        let end = self.text.trim_end_matches(is_js_space).len().max(start);
         self.slice(start..end)
     }
 }
