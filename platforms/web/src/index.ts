@@ -115,9 +115,9 @@ export class Formula {
     readonly width: number;
     readonly ascent: number;
     readonly descent: number;
-    /** What is drawn spans [left, right]; italic glyphs overhang the advance. */
-    readonly left: number;
-    readonly right: number;
+    /** What is drawn spans [start, end], left to right; italic glyphs overhang the advance. */
+    readonly start: number;
+    readonly end: number;
     /** A description for accessibility (its source, white space collapsed). */
     readonly alt: string;
     readonly list: PackedList;
@@ -132,8 +132,8 @@ export class Formula {
         this.width = this.list.width;
         this.ascent = this.list.ascent;
         this.descent = this.list.descent;
-        this.left = this.list.left;
-        this.right = this.list.right;
+        this.start = this.list.start;
+        this.end = this.list.end;
         this.alt = formula.alt;
         this.tags = JSON.parse(formula.tags()) as Tag[];
         this.links = JSON.parse(formula.links()) as Link[];
@@ -188,16 +188,16 @@ export class Formula {
 
     /**
      * An `<svg>` as wide as the ink and as tall as the formula, in em: place
-     * its left edge `left` em from the formula's origin and its top
+     * its left edge `start` em from the formula's origin and its top
      * `ascent` em above the baseline.
      */
     svg(): string {
-        const w = this.right - this.left;
+        const w = this.end - this.start;
         const h = this.ascent + this.descent;
         return (
             `<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false" ` +
-            `viewBox="${this.left} ${-this.ascent} ${w} ${h}" ` +
-            `style="position:absolute;left:${this.left}em;top:0;width:${w}em;height:${h}em;overflow:visible">` +
+            `viewBox="${this.start} ${-this.ascent} ${w} ${h}" ` +
+            `style="position:absolute;left:${this.start}em;top:0;width:${w}em;height:${h}em;overflow:visible">` +
             `${this.content()}</svg>`
         );
     }
@@ -235,7 +235,7 @@ export class Formula {
 }
 
 /** A piece of an in-line formula, as the core cuts it (docs/ir.md, "Line breaking"). */
-export interface Segment {
+export interface Piece {
     formula: Formula;
     /** 10000: never break after it; -10000: always. */
     penalty: number;
@@ -258,7 +258,7 @@ export interface Outcome {
 }
 
 /** Where `html`, `inline` and `display` put a formula, and how wide. */
-export interface Placement {
+export interface Place {
     /** A displayed formula (a block of its own) rather than an in-line one. */
     display?: boolean;
     /** The width (em) a display may take: the text's width over its font size. */
@@ -314,17 +314,17 @@ export class Renderer {
     }
 
     /** An in-line formula cut where TeX allows a line break. */
-    segments(latex: string): Segment[] {
-        return this.core.segments(latex).map((s) => {
+    pieces(latex: string): Piece[] {
+        return this.core.pieces(latex).map((s) => {
             const pre = s.discretionary;
-            const segment: Segment = {
+            const piece: Piece = {
                 formula: new Formula(s.formula),
                 penalty: s.penalty,
                 glue: s.glue,
                 discretionary: pre ? new Formula(pre) : undefined
             };
             s.free();
-            return segment;
+            return piece;
         });
     }
 
@@ -355,46 +355,59 @@ export class Renderer {
 
     /**
      * A formula as HTML, for hosts that build HTML strings (and for
-     * rendering on a server). In-line, one box per segment on the
+     * rendering on a server). In-line, one box per piece on the
      * baseline with breakable spaces between them; after it is in the
      * page, `reflow` shows a `\*`'s `×` where a line broke. Displayed, a
      * block `width` em wide, centered, or at the start of the line when
      * numbered (a numbered display is as wide as `width`).
      */
-    html(latex: string, placement: Placement = {}): string {
-        return placement.display ? this.block(latex, placement) : this.run(latex, placement.formula);
+    html(latex: string, place: Place = {}): string {
+        return place.display ? this.block(latex, place) : this.run(latex, place.formula);
     }
 
     /** An in-line formula as a DOM node (`html`'s). */
-    inline(latex: string, placement: Pick<Placement, "formula"> = {}, doc: Document = document): HTMLElement {
-        return element(doc, this.run(latex, placement.formula));
+    inline(latex: string, place: Pick<Place, "formula"> = {}, doc: Document = document): HTMLElement {
+        return element(doc, this.run(latex, place.formula));
     }
 
     /** A displayed formula as a DOM node (`html`'s). */
-    display(latex: string, placement: Omit<Placement, "display"> = {}, doc: Document = document): HTMLElement {
-        return element(doc, this.block(latex, placement));
+    display(latex: string, place: Omit<Place, "display"> = {}, doc: Document = document): HTMLElement {
+        return element(doc, this.block(latex, place));
     }
 
     private run(latex: string, formula?: Formula): string {
-        const segments: Segment[] = formula ? [{ formula, penalty: 10000, glue: 0 }] : this.segments(latex);
-        const alt = escape(segments[0]?.formula.alt ?? latex);
-        const open = `<span class="fc-group" style="white-space:nowrap">`;
+        const pieces: Piece[] = formula ? [{ formula, penalty: 10000, glue: 0 }] : this.pieces(latex);
+        const alt = escape(pieces[0]?.formula.alt ?? latex);
+        // Pieces with no break between them share a run, which never wraps.
+        const open = (back: number): string =>
+            `<span class="fc-run" style="white-space:nowrap${back ? `;margin-left:${em(-back)}` : ""}">`;
         // dir="ltr" isolates the formula: in right-to-left text its boxes,
         // which hold no letters, would otherwise run right to left.
-        let html = `<span class="fc-math" role="math" dir="ltr" aria-label="${alt}">${source(latex, false)}${open}`;
-        segments.forEach((s, i) => {
-            html += this.box(s.formula, s.discretionary);
-            // After the last group comes the text: a break that ends the
-            // formula (a final \\ or \allowbreak) stays, as in TeX.
-            const next = i === segments.length - 1 ? "" : open;
-            if (s.penalty <= -10000) {
-                html += `</span><br>${next}`;
-            } else if (s.penalty < 10000) {
-                // A break may come only between groups, where the glue is a
+        let html = `<span class="fc-math" role="math" dir="ltr" aria-label="${alt}">${source(latex, false)}${open(0)}`;
+        pieces.forEach((p, i) => {
+            html += this.box(p.formula);
+            // A discretionary's × ends the run, hidden until the line breaks
+            // there, so the line must have room for it to break there, as TeX
+            // counts the pre-break material. What follows the break takes
+            // its width back, unless it starts the next line (`reflow`).
+            const d = p.discretionary;
+            if (d) html += frame("fc-break", d, "visibility:hidden");
+            const back = d?.width ?? 0;
+            const last = i === pieces.length - 1;
+            if (p.penalty <= -10000) {
+                html += `</span><br>${last ? "" : open(0)}`;
+            } else if (p.penalty < 10000) {
+                // A break may come only between runs, where the glue is a
                 // space the browser drops at a line end, as TeX drops glue.
-                html += `</span>${glue(s.glue)}${next}`;
-            } else if (next) {
-                if (s.glue > 0) html += glue(s.glue);
+                // After the last run comes the text: a break that ends the
+                // formula (a final \allowbreak or \*) stays, as in TeX, and
+                // an empty box after it shows where the text goes on.
+                html += `</span>${glue(p.glue)}`;
+                if (!last) html += open(back);
+                else if (d)
+                    html += `<span class="fc-end" style="display:inline-block;margin-left:${em(-back)}"></span>`;
+            } else if (!last) {
+                if (p.glue > 0) html += glue(p.glue);
             } else {
                 html += "</span>";
             }
@@ -402,8 +415,8 @@ export class Renderer {
         return `${html}</span>`;
     }
 
-    private block(latex: string, placement: Omit<Placement, "display">): string {
-        const f = placement.formula ?? this.formula(latex, true, placement.width);
+    private block(latex: string, place: Omit<Place, "display">): string {
+        const f = place.formula ?? this.formula(latex, true, place.width);
         const align = f.tags.length > 0 ? "left" : "center";
         return (
             `<div class="fc-display" role="math" dir="ltr" aria-label="${escape(f.alt)}" ` +
@@ -411,12 +424,9 @@ export class Renderer {
         );
     }
 
-    /** A box as wide as the advance, from ascent above to descent below the baseline. */
-    private box(f: Formula, discretionary?: Formula): string {
-        let html =
-            `<span class="fc-box" aria-hidden="true" style="display:inline-block;position:relative;` +
-            `width:${em(f.width)};height:${em(f.ascent + f.descent)};vertical-align:${em(-f.descent)};` +
-            `text-indent:0;line-height:normal">${f.svg()}`;
+    /** A formula's box, with anchors for its numbers and links for its references. */
+    private box(f: Formula): string {
+        let html = "";
         for (const t of f.tags) {
             if (t.label) {
                 html +=
@@ -429,15 +439,20 @@ export class Renderer {
                 `<a class="fc-link" href="#${escape(this.prefix + l.label)}" style="position:absolute;` +
                 `left:${em(l.x)};top:${em(f.ascent + l.y)};width:${em(l.width)};height:${em(l.height)}"></a>`;
         }
-        if (discretionary) {
-            const d = discretionary;
-            html +=
-                `<span class="fc-break" style="display:none;position:absolute;left:${em(f.width)};` +
-                `top:${em(f.ascent - d.ascent)};width:${em(d.width)};` +
-                `height:${em(d.ascent + d.descent)}">${d.svg()}</span>`;
-        }
-        return `${html}</span>`;
+        return frame("fc-box", f, "", html);
     }
+}
+
+/**
+ * An inline-block as wide as a formula's advance, from its ascent above to
+ * its descent below the baseline, drawing it.
+ */
+function frame(name: string, f: Formula, style: string, extra = ""): string {
+    return (
+        `<span class="${name}" aria-hidden="true" style="display:inline-block;position:relative;` +
+        `width:${em(f.width)};height:${em(f.ascent + f.descent)};vertical-align:${em(-f.descent)};` +
+        `text-indent:0;line-height:normal;${style}">${f.svg()}${extra}</span>`
+    );
 }
 
 function outcome(o: { formula?: Laid; error?: string; free(): void }): Outcome {
@@ -456,9 +471,9 @@ function outcome(o: { formula?: Laid; error?: string; free(): void }): Outcome {
 const glue = (width: number): string =>
     `<span class="fc-glue" style="word-spacing:${em(width)}"><span style="font-size:0"> </span></span>`;
 
-/** Where a box's baseline is on the page: its bottom less its descent. */
+/** Where a box's baseline is on the page: its bottom less its descent (an empty box sits on it). */
 function baseline(box: HTMLElement): number {
-    const descent = -parseFloat(box.style.verticalAlign) * parseFloat(getComputedStyle(box).fontSize);
+    const descent = -(parseFloat(box.style.verticalAlign) || 0) * parseFloat(getComputedStyle(box).fontSize);
     return box.getBoundingClientRect().bottom - descent;
 }
 
@@ -470,20 +485,26 @@ function element(doc: Document, html: string): HTMLElement {
 
 /**
  * Shows the material of a `\*` (a `×`) at the end of each line that broke
- * after its segment, and hides it elsewhere. Call it after inserting
+ * after its piece, and hides it elsewhere. Call it after inserting
  * formulas and whenever the text is laid out again; `observe` does the
  * latter.
  */
 export function reflow(root: ParentNode = document): void {
+    // In order: each change moves only what comes after it.
     for (const mark of Array.from(root.querySelectorAll<HTMLElement>(".fc-break"))) {
-        const box = mark.parentElement;
-        let next = mark.closest(".fc-group")?.nextElementSibling;
-        while (next && !next.classList.contains("fc-group")) next = next.nextElementSibling;
-        const first = next?.querySelector<HTMLElement>(".fc-box");
+        const box = mark.previousElementSibling as HTMLElement | null;
+        // What comes after the break: the next run, or the empty box where
+        // the text after the formula goes on.
+        let after = mark.closest(".fc-run")?.nextElementSibling as HTMLElement | null | undefined;
+        while (after && !after.matches(".fc-run, .fc-end")) after = after.nextElementSibling as HTMLElement | null;
+        if (!box || !after) continue;
+        const first = after.matches(".fc-end") ? after : after.querySelector<HTMLElement>(".fc-box");
         // Compare baselines: a tall box's top is above a short one's on the
         // same line.
-        const broke = !!box && !!first && baseline(first) > baseline(box) + 1;
-        mark.style.display = broke ? "block" : "none";
+        const broke = !!first && baseline(first) > baseline(box) + 1;
+        mark.style.visibility = broke ? "visible" : "hidden";
+        // On the same line, what follows takes back the hidden ×'s width.
+        after.style.marginLeft = broke ? "0" : `-${mark.style.width}`;
     }
 }
 

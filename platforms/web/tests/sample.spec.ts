@@ -7,7 +7,7 @@ async function open(page: Page): Promise<void> {
 
 // Geometry, exact: every formula's baseline is its line's text baseline,
 // its boxes are the core's metrics times the font size, and lines wrap only
-// between segments.
+// between pieces.
 test("formulas sit on the text baseline with the core's metrics", async ({ page }) => {
     await open(page);
     const report = await page.evaluate(async () => {
@@ -25,19 +25,19 @@ test("formulas sit on the text baseline with the core's metrics", async ({ page 
             formula.before(probe);
             const text = probe.getBoundingClientRect().bottom;
             probe.remove();
-            const shown = Array.from(formula.querySelectorAll<HTMLElement>(":scope > .fc-group > .fc-box"));
-            let segments;
+            const shown = Array.from(formula.querySelectorAll<HTMLElement>(":scope > .fc-run > .fc-box"));
+            let pieces;
             try {
-                segments = math.segments(latex);
+                pieces = math.pieces(latex);
             } catch {
                 continue; // the error formula: one recovered box
             }
-            if (segments.length !== shown.length) problems.push(`${latex}: ${shown.length} boxes`);
+            if (pieces.length !== shown.length) problems.push(`${latex}: ${shown.length} boxes`);
             const baseline = (i: number): number =>
-                shown[i].getBoundingClientRect().bottom - segments[i].formula.descent * size;
+                shown[i].getBoundingClientRect().bottom - pieces[i].formula.descent * size;
             shown.forEach((box, i) => {
                 boxes++;
-                const f = segments[i].formula;
+                const f = pieces[i].formula;
                 const r = box.getBoundingClientRect();
                 if (Math.abs(r.width - f.width * size) > 0.02) problems.push(`${latex} #${i}: width ${r.width}`);
                 if (Math.abs(r.height - (f.ascent + f.descent) * size) > 0.02) {
@@ -46,11 +46,11 @@ test("formulas sit on the text baseline with the core's metrics", async ({ page 
                 // On one line, the gap between boxes is the glue.
                 if (i > 0 && Math.abs(baseline(i) - baseline(i - 1)) < 0.5) {
                     const gap = r.left - shown[i - 1].getBoundingClientRect().right;
-                    if (Math.abs(gap - segments[i - 1].glue * size) > 0.05) {
-                        problems.push(`${latex} #${i}: gap ${gap} for glue ${segments[i - 1].glue * size}`);
+                    if (Math.abs(gap - pieces[i - 1].glue * size) > 0.05) {
+                        problems.push(`${latex} #${i}: gap ${gap} for glue ${pieces[i - 1].glue * size}`);
                     }
                 }
-                // Boxes of one group (no break between them) share a baseline.
+                // Boxes of one run (no break between them) share a baseline.
                 if (i > 0 && box.parentElement === shown[i - 1].parentElement) {
                     if (Math.abs(baseline(i) - baseline(i - 1)) > 0.5) problems.push(`${latex} #${i}: wrapped inside`);
                 }
@@ -63,32 +63,39 @@ test("formulas sit on the text baseline with the core's metrics", async ({ page 
     expect(report.boxes).toBeGreaterThan(40);
 });
 
-test("long formulas wrap, and a \\* shows its × only at a break", async ({ page }) => {
+test("long formulas wrap, and a \\* shows its × only at a break, within the line", async ({ page }) => {
     await open(page);
-    // Each mark: shown, and whether the line broke after its box, from the
-    // baselines of its box and of the next group's first box.
+    // Each mark: shown, whether the line broke after its box (from the
+    // baselines of its box and of what follows the break), and whether it
+    // stays within its paragraph.
     const marks = () =>
         page.evaluate(() =>
             Array.from(document.querySelectorAll<HTMLElement>("#document .fc-break")).map((m) => {
-                const baseline = (box: HTMLElement): number =>
+                const baseline = (box: Element): number =>
                     box.getBoundingClientRect().bottom +
-                    parseFloat(box.style.verticalAlign) * parseFloat(getComputedStyle(box).fontSize);
-                let next = m.closest(".fc-group")!.nextElementSibling;
-                while (next && !next.classList.contains("fc-group")) next = next.nextElementSibling;
-                const first = next!.querySelector<HTMLElement>(".fc-box")!;
-                const broke = baseline(first) > baseline(m.parentElement!) + 1;
-                return { shown: getComputedStyle(m).display !== "none", broke };
+                    (parseFloat((box as HTMLElement).style.verticalAlign) || 0) *
+                        parseFloat(getComputedStyle(box).fontSize);
+                let next = m.closest(".fc-run")!.nextElementSibling;
+                while (next && !next.matches(".fc-run, .fc-end")) next = next.nextElementSibling;
+                const after = next!.matches(".fc-end") ? next! : next!.querySelector(".fc-box")!;
+                const broke = baseline(after) > baseline(m.previousElementSibling!) + 1;
+                const inside = m.getBoundingClientRect().right <= m.closest("p")!.getBoundingClientRect().right + 0.5;
+                return { shown: getComputedStyle(m).visibility === "visible", broke, inside };
             })
         );
+    const check = async (): Promise<boolean> =>
+        (await marks()).every((m) => m.shown === m.broke && (!m.shown || m.inside));
     const wide = await marks();
-    expect(wide.length).toBe(6);
+    expect(wide.length).toBe(7);
     expect(wide.filter((m) => m.broke).length).toBeGreaterThan(0);
-    for (const m of wide) expect(m.shown).toBe(m.broke);
-    // The tall piece before a \* on one line: no ×.
-    expect(wide[5]).toEqual({ shown: false, broke: false });
-    // Narrower, the breaks move and the × follow them.
-    await page.setViewportSize({ width: 420, height: 900 });
-    await expect.poll(async () => (await marks()).every((m) => m.shown === m.broke)).toBe(true);
+    expect(await check()).toBe(true);
+    // The tall piece before a \\* on one line: no ×.
+    expect(wide[5]).toMatchObject({ shown: false, broke: false });
+    // At every width, the × follow the breaks and stay within the text.
+    for (let width = 700; width >= 300; width -= 23) {
+        await page.setViewportSize({ width, height: 900 });
+        await expect.poll(check, { message: `at ${width}px` }).toBe(true);
+    }
 });
 
 test("right-to-left text keeps a formula left to right; a final \\\\ breaks the text after it", async ({ page }) => {
@@ -121,14 +128,18 @@ test("numbers, references and errors", async ({ page }) => {
     await expect(math).toHaveAttribute("aria-label", "e^{i\\pi} + 1 = 0");
 });
 
-// Pixels, with a tolerance for anti-aliasing. The right-to-left line is
-// masked: its Hebrew comes from whatever font the system has.
+// Pixels, with a tolerance for anti-aliasing: what formula-core draws, and
+// where the text put it. The text's own glyphs are hidden
+// (tests/screenshot.css): each machine's FreeType settings rasterize them a
+// little differently, while the formulas are paths. The right-to-left line
+// is masked: its Hebrew comes from whatever font the system has.
 for (const scheme of ["light", "dark"] as const) {
     test(`screenshot, ${scheme}`, async ({ page }) => {
         await page.emulateMedia({ colorScheme: scheme });
         await open(page);
         await expect(page).toHaveScreenshot(`document-${scheme}.png`, {
             fullPage: true,
+            stylePath: "tests/screenshot.css",
             mask: [page.locator("#document p[dir=auto]").last()]
         });
     });

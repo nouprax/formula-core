@@ -128,7 +128,7 @@ math.formula("\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}", true).draw(ctx, 16, 64, 32
 ## What you get from a formula
 
 `math.formula(latex, display, width)` returns a `Formula`: `width` (the
-advance), `ascent` and `descent` in em, the ink's `left` and `right` (italic
+advance), `ascent` and `descent` in em, the ink's `start` and `end` (italic
 letters can overhang the advance), `alt` (a description for accessibility),
 `tags` and `links`, `svg()`, `draw()`, and `list`, the packed display list
 itself ([docs/ir.md](../ir.md#packed-form)) for drawing it any other way.

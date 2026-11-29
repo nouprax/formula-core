@@ -33,9 +33,9 @@ export interface PackedList {
     width: number;
     ascent: number;
     descent: number;
-    /** The ink's horizontal extent. */
-    left: number;
-    right: number;
+    /** The ink's horizontal extent, from left to right. */
+    start: number;
+    end: number;
     /** Painting order: OP_RUN, OP_RULE or OP_PATH, each taking the next of its kind. */
     ops: Uint8Array;
     /** 0xRRGGBBAA. */
@@ -125,8 +125,8 @@ export function readPackedList(bytes: Uint8Array): PackedList {
         width: r.f32(),
         ascent: r.f32(),
         descent: r.f32(),
-        left: r.f32(),
-        right: r.f32(),
+        start: r.f32(),
+        end: r.f32(),
         ops: r.u8s(),
         palette: r.u32s(),
         runs: { start: r.u32s(), font: r.u16s(), scale: r.f32s(), color: r.u32s() },

@@ -384,7 +384,7 @@ formula.draw(d2dContext, baselineOrigin, fontSizeDip, brush);
   overhang; `GetBreakConditions` carries the segment penalties. Drawing
   uses `DrawGlyphRun` per run (the core's runs map 1:1 onto
   `DWRITE_GLYPH_RUN`) and `FillRectangle` / `FillGeometry`.
-- RAII handles (`fc::Formula`, `fc::Segments`) wrap the C ABI, so C
+- RAII handles (`fc::Formula`, `fc::Pieces`) wrap the C ABI, so C
   users and C++ users share one library.
 - Accessibility: the hosting control exposes the alt text through UI
   Automation (`Name`).

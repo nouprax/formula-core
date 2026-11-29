@@ -10,7 +10,7 @@ keeps its own spacing elsewhere in the paragraph.
 
 A long in-line formula wraps where TeX allows, after relations and binary
 operators: $f(x) = a_0 + a_1 x + a_2 x^2 + a_3 x^3 + a_4 x^4 + a_5 x^5 + a_6 x^6 + a_7 x^7 + a_8 x^8$,
-and a discretionary times shows at a break: $(a + b)\*(c + d)\*(e + f)\*(g + h)\*(i + j)\*(k + l)$, but not after a tall piece on the same line: $\displaystyle\frac{a}{b}\*c$.
+and a discretionary times shows at a break: $(a + b)\*(c + d)\*(e + f)\*(g + h)\*(i + j)\*(k + l)$, but not after a tall piece on the same line: $\displaystyle\frac{a}{b}\*c$, nor after $(m + n)\*$ at the end of a formula unless the line breaks there.
 
 Colors: $x + {\color{red} y} + {\color{blue} z}$, next to the inherited $w$.
 
