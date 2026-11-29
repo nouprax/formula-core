@@ -547,36 +547,48 @@ fn mhchem_stays_bounded() {
         ce(nested(r"^{\ce{", r"}}Y", 4)),
         Style::Display
     ));
-    // Nested \pu fractions (found by fuzzing): each inner \pu is written
-    // eight times (both fractions, each in a \mathchoice's four styles)
-    // and made into TeX again each time, so a bound for each \pu alone
-    // let 56 bytes take half a minute. The TeX of all of a formula's \pu's
-    // is bounded together: an error, at once; one level still renders.
+    // \pu's fractions (found by fuzzing): mhchemParser writes each four
+    // times, in a \mathchoice, with the fractions before it in its
+    // numerator, and an inner \pu in each copy, so twenty fractions, or a
+    // few nested \pu's, were exponentially long TeX (56 bytes took half a
+    // minute). Each is written once (\mhchemtextchoice): they render, in
+    // time, and hundreds are an error for nesting too deep.
     let fractions = |n| pu(nested("a//\\pu{", "}//b", n));
-    for n in [3, 5, 12] {
+    for (name, latex, renders) in [
+        ("3 nested \\pu fractions", fractions(3), true),
+        ("12 nested \\pu fractions", fractions(12), true),
+        (
+            "20 \\pu fractions",
+            pu(format!("{}b", "a//".repeat(20))),
+            true,
+        ),
+        (
+            "300 \\pu fractions",
+            pu(format!("{}b", "a//".repeat(300))),
+            false,
+        ),
+    ] {
         let start = Instant::now();
-        assert!(!render_on_small_stack(
-            &format!("{n} nested \\pu fractions"),
-            fractions(n),
-            Style::Display
-        ));
+        assert_eq!(
+            render_on_small_stack(name, latex, Style::Display),
+            renders,
+            "{name}"
+        );
         assert!(
             start.elapsed() < Duration::from_secs(2),
-            "{n}: {:?}",
+            "{name}: {:?}",
             start.elapsed()
         );
     }
-    assert!(render_on_small_stack(
-        "a \\pu in a \\pu's fraction",
-        fractions(1),
-        Style::Display
-    ));
-    // A \pu's fractions alone: each written four times with those before
-    // it, so twenty are 4^20 times as long (MathJax runs out of string).
+    // A \ce writes a superscript twice, so a \pu in it is made into TeX
+    // twice, and one nested in that four times: a bound for each call
+    // alone let them double. The TeX of all of a formula's \ce and \pu is
+    // bounded together: an error, at once; a few levels still render.
+    let alternating = |n| format!(r"\require{{mhchem}}{}", nested(r"\ce{^{\pu{", "}}Y}", n));
     let start = Instant::now();
     assert!(!render_on_small_stack(
-        "a \\pu of twenty fractions",
-        pu(format!("{}b", "a//".repeat(20))),
+        "\\pu in \\ce superscripts",
+        alternating(30),
         Style::Display
     ));
     assert!(
@@ -584,6 +596,11 @@ fn mhchem_stays_bounded() {
         "{:?}",
         start.elapsed()
     );
+    assert!(render_on_small_stack(
+        "a few \\pu in \\ce superscripts",
+        alternating(3),
+        Style::Display
+    ));
     // MathJax's replacements in mhchem's TeX (found by fuzzing):
     // `\overset{(.*?)}{\long(.*?)}` read to the end of the TeX from each
     // `\overset{`, so TeX with many and no `}{\long` took time quadratic

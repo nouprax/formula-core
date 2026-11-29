@@ -1053,7 +1053,10 @@ impl<'a> Ctx<'a> {
     /// keeping explicit penalties: the row, before it is joined into a line.
     pub(crate) fn elems(&self, nodes: &[Node], style: Ms) -> (Vec<Elem>, Ms) {
         let resolved;
-        let nodes = if nodes.iter().any(|n| matches!(n, Node::Choice(_, _))) {
+        let nodes = if nodes
+            .iter()
+            .any(|n| matches!(n, Node::Choice(_, _) | Node::TextChoice(_, _)))
+        {
             resolved = resolve_choices(nodes, style);
             &resolved[..]
         } else {
@@ -3844,6 +3847,15 @@ fn layout_of<'a>(node: &Node) -> Layout<'a> {
             } => c.brace(body, *over, *ch, *limits, style),
             Node::XArrow { .. } => c.xarrow_node(node, style),
             Node::Choice(choices, _) => c.node(chosen(choices, style), style),
+            // The display branch is `\textstyle X`: `X` in text style.
+            Node::TextChoice(body, _) => c.node(
+                body,
+                if style.level == Style::Display {
+                    style.with_level(Style::Text)
+                } else {
+                    style
+                }
+            ),
             Node::Shift { dx, dy, body, .. } => c.shift(*dx, *dy, body, style),
             Node::Lap { side, body, .. } => c.lap(*side, body, style),
             Node::Bracket {
@@ -4126,11 +4138,24 @@ fn resolve_choices(nodes: &[Node], style: Ms) -> Vec<Node> {
                     style.color = *color;
                     out.push(node.clone());
                 }
-                Node::Choice(choices, _) => {
+                Node::Choice(..) | Node::TextChoice(..) => {
                     // A size or color set in the branch ends with it, as a
                     // font or color change ends with its group.
                     let (size, color) = (style.size, style.color);
-                    match chosen(choices, *style) {
+                    let branch = match node {
+                        Node::Choice(choices, _) => chosen(choices, *style),
+                        Node::TextChoice(body, _) => {
+                            // `\textstyle X` in display style, `X` in the
+                            // others: the style switch stays, as in TeX.
+                            if style.level == Style::Display {
+                                let switch = Node::StyleSwitch(Style::Text, Span::NONE);
+                                walk(std::slice::from_ref(&switch), style, out);
+                            }
+                            body
+                        }
+                        _ => unreachable!(),
+                    };
+                    match branch {
                         Node::Row(items, _) => walk(items, style, out),
                         other => walk(std::slice::from_ref(other), style, out),
                     }

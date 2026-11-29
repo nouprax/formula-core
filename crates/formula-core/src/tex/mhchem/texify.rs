@@ -12,14 +12,38 @@ static SCRIPT: LazyLock<RegExp> = LazyLock::new(|| RegExp::new(r"[\^_]"));
 /// (`tex`, `ce` or `pu`), as TeX. The TeX may be at most `limit` long (not
 /// mhchemParser's: a part is written twice in places, so nested parts
 /// would otherwise make it exponentially long).
+#[cfg(test)]
 pub(crate) fn to_tex(input: &str, type_: &'static str, limit: usize) -> Result<String, Error> {
     let parsed = parser::go(Some(input), type_)?;
-    Texify { limit }.go(&parsed, type_ != "tex")
+    Texify {
+        limit,
+        compact: false,
+    }
+    .go(&parsed, type_ != "tex")
+}
+
+/// [`to_tex`], each fraction's `\mathchoice{\textstyle X}{X}{X}{X}` written
+/// `\mhchemtextchoice{X}`, which sets the same (not mhchemParser's: a
+/// `\pu`'s fractions nest, the ones before each in its numerator, so its
+/// TeX written four times is 4^n times as long for n fractions).
+pub(crate) fn to_tex_compact(
+    input: &str,
+    type_: &'static str,
+    limit: usize,
+) -> Result<String, Error> {
+    let parsed = parser::go(Some(input), type_)?;
+    Texify {
+        limit,
+        compact: true,
+    }
+    .go(&parsed, type_ != "tex")
 }
 
 /// The writer, with the bound on what it writes.
 struct Texify {
     limit: usize,
+    /// Fractions as `\mhchemtextchoice{X}` (see [`to_tex_compact`]).
+    compact: bool,
 }
 
 /// The error for TeX past the bound.
@@ -31,6 +55,16 @@ fn too_long() -> Error {
 }
 
 impl Texify {
+    /// `\mathchoice{\textstyle X}{X}{X}{X}`, as mhchemParser writes it, or
+    /// `\mhchemtextchoice{X}`.
+    fn text_choice(&self, x: &str) -> String {
+        if self.compact {
+            format!("\\mhchemtextchoice{{{x}}}")
+        } else {
+            format!("\\mathchoice{{\\textstyle{x}}}{{{x}}}{{{x}}}{{{x}}}")
+        }
+    }
+
     fn check(&self, s: &str) -> Result<(), Error> {
         if s.len() > self.limit {
             Err(too_long())
@@ -162,11 +196,11 @@ impl Texify {
             },
             Parsed::P1P2("frac", p1, p2) => {
                 let c = format!("\\frac{{{p1}}}{{{p2}}}");
-                format!("\\mathchoice{{\\textstyle{c}}}{{{c}}}{{{c}}}{{{c}}}")
+                self.text_choice(&c)
             }
             Parsed::P1P2List("pu-frac", p1, p2) => {
                 let d = format!("\\frac{{{}}}{{{}}}", self.inner(p1)?, self.inner(p2)?);
-                format!("\\mathchoice{{\\textstyle{d}}}{{{d}}}{{{d}}}{{{d}}}")
+                self.text_choice(&d)
             }
             Parsed::P1("tex-math", p1) => format!("{p1} "),
             Parsed::P1P2List(kind @ ("frac-ce" | "overset" | "underset"), p1, p2) => {

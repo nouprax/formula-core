@@ -176,3 +176,65 @@ fn tex_is_mhchemparsers() {
         }
     }
 }
+
+#[test]
+fn compact_tex_sets_as_mhchemparsers() {
+    // `\mhchemtextchoice{X}` (texify::to_tex_compact) for mhchemParser's
+    // `\mathchoice{\textstyle X}{X}{X}{X}`: the same display list, in each
+    // style, for every case (with MathJax's replacements made, as `\ce`
+    // and `\pu` make them).
+    use crate::{RenderOptions, Style, bundled_font, render_latex};
+    let options = |style| RenderOptions {
+        style,
+        packages: vec!["mhchem".into()],
+        ..RenderOptions::default()
+    };
+    let (mut n, mut choices) = (0, 0);
+    let mut differ = Vec::new();
+    for line in testdata("cases.tsv").lines().filter(|l| !l.is_empty()) {
+        let f: Vec<&str> = line.split('\t').collect();
+        let type_ = match f[0] {
+            "ce" => "ce",
+            "pu" => "pu",
+            _ => "tex",
+        };
+        let input = unescape(f[1]);
+        let (Ok(full), Ok(compact)) = (
+            texify::to_tex(&input, type_, 1 << 20),
+            texify::to_tex_compact(&input, type_, 1 << 20),
+        ) else {
+            continue;
+        };
+        n += 1;
+        if full == compact {
+            continue;
+        }
+        choices += 1;
+        let (full, compact) = (
+            super::configuration::replace(&full),
+            super::configuration::replace(&compact),
+        );
+        for style in [
+            Style::Display,
+            Style::Text,
+            Style::Script,
+            Style::ScriptScript,
+        ] {
+            let a = render_latex(&full, bundled_font(), &options(style)).ok();
+            let b = render_latex(&compact, bundled_font(), &options(style)).ok();
+            if a != b {
+                differ.push(format!("{type_} {input:?} {style:?}"));
+            }
+        }
+    }
+    assert!(
+        n > 2000 && choices > 50,
+        "{n} cases, {choices} with fractions"
+    );
+    assert!(
+        differ.is_empty(),
+        "{} differ:\n{}",
+        differ.len(),
+        differ[..differ.len().min(30)].join("\n")
+    );
+}
