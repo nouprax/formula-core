@@ -159,9 +159,7 @@ pub(crate) fn machine(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> P
     written(parser, tex.len());
     let tex = replace(&tex);
     let at = parser.call_span();
-    let mut string = Source::synthetic(&tex, at);
-    string.push(&parser.rest());
-    parser.splice(string);
+    parser.splice(Source::synthetic(&tex, at));
     DONE
 }
 

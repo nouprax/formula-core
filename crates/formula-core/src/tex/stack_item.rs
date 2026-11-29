@@ -205,11 +205,12 @@ pub(crate) struct BaseItem {
     /// when they are pushed.
     pub env: Option<Env>,
     pub global: Option<Env>,
-    /// `startI`, `stopI`: where the item's command starts and ends in
-    /// `start_str`, the string the parser was parsing.
+    /// `startI`, `stopI`: where the item's command starts and ends in the
+    /// string the parser was parsing. (Its `startStr`, that string, is not
+    /// kept: nothing reads it, and keeping it would copy the string again
+    /// after each expansion.)
     pub start_i: usize,
     pub stop_i: usize,
-    pub start_str: Option<Rc<str>>,
     /// The span of the call that pushed the item: a node it makes when it
     /// is closed spans from its call to the closing item's.
     pub span: Span,

@@ -165,6 +165,7 @@ pub(crate) fn display(
     node: &Node,
     font: &dyn MathFont,
     options: &RenderOptions,
+    labels: &BTreeMap<String, String>,
     tagging: &Tagging,
 ) -> (DisplayList, BTreeSet<String>) {
     // With `tags: all`, a plain display is numbered as an equation.
@@ -186,7 +187,7 @@ pub(crate) fn display(
             &all
         }
         other => {
-            let ctx = Ctx::with_labels(font, &options.labels);
+            let ctx = Ctx::with_labels(font, labels);
             let (list, _) = display_lines(
                 &ctx,
                 other,
@@ -201,13 +202,12 @@ pub(crate) fn display(
     let mut counter = options.equation_counter;
     let tags = assign(eq, options.tags, &mut counter, tagging.number.as_deref());
     // `\ref` sees the host's labels and this formula's own.
-    let mut labels = options.labels.clone();
-    for t in tags.iter().flatten() {
-        if let Some(label) = &t.label {
-            labels.insert(label.clone(), t.reference.clone());
-        }
-    }
-    let ctx = Ctx::with_labels(font, &labels);
+    let own: BTreeMap<String, String> = tags
+        .iter()
+        .flatten()
+        .filter_map(|t| Some((t.label.clone()?, t.reference.clone())))
+        .collect();
+    let ctx = Ctx::with_own_labels(font, labels, &own);
     let tag_lists: Vec<Option<(DisplayList, &Assigned)>> = tags
         .iter()
         .map(|t| {

@@ -176,7 +176,7 @@ pub(crate) fn entry(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PRe
     item.base_mut().set_property("isEntry", true);
     item.base_mut().set_property("name", name.to_string());
     parser.push(item)?;
-    let tex = parser.string().clone();
+    let tex = parser.string();
     let b = tex.as_bytes();
     let mut braces = 0usize;
     let mut i = parser.i;

@@ -63,7 +63,7 @@ pub fn render_latex(
 ) -> Result<DisplayList, Error> {
     let tex = tex_engine(options)?;
     let parsed = parse_formula(latex, options, &tex, false)?;
-    Ok(lay_out(&parsed, font, options).0)
+    Ok(lay_out(&parsed, font, options, &options.labels).0)
 }
 
 /// A formula laid out by [`render_latex_recover`] or
@@ -89,7 +89,7 @@ pub fn render_latex_recover(
     let tex = tex_engine(options)?;
     let parsed = parse_formula(latex, options, &tex, true)?;
     Ok(Rendered {
-        list: lay_out(&parsed, font, options).0,
+        list: lay_out(&parsed, font, options, &options.labels).0,
         error: parsed.error,
     })
 }
@@ -145,20 +145,22 @@ fn parse_formula(
     })
 }
 
-/// Lays out a parsed formula, also returning the labels referred to but
-/// not known. The labels are looked up here, so a formula can be laid out
-/// again once more of them are known.
+/// Lays out a parsed formula with the known `labels` (not
+/// `options.labels`), also returning the labels referred to but not known.
+/// The labels are looked up here, so a formula can be laid out again once
+/// more of them are known.
 fn lay_out(
     parsed: &Parsed,
     font: &dyn MathFont,
     options: &RenderOptions,
+    labels: &BTreeMap<String, String>,
 ) -> (DisplayList, std::collections::BTreeSet<String>) {
     if options.style == Style::Display && parsed.error.is_none() {
-        return equations::display(&parsed.ast, font, options, &parsed.tagging);
+        return equations::display(&parsed.ast, font, options, labels, &parsed.tagging);
     }
     // In-line formulas have no equation numbers, nor has noerrors' node
     // (MathJax's tags do not finish a formula that has an error).
-    let ctx = layout::Ctx::with_labels(font, &options.labels);
+    let ctx = layout::Ctx::with_labels(font, labels);
     let (list, _) = linebreak::display_lines(
         &ctx,
         &parsed.ast,
@@ -209,16 +211,22 @@ pub fn render_document_recover(
         Ok(tex) => tex,
         Err(e) => return formulas.iter().map(|_| Err(e.clone())).collect(),
     };
+    // The options each formula is laid out with, but the labels, which
+    // are looked up in `labels` (each formula given a copy of them would
+    // make a document's time grow with the square of its labels).
+    let base = RenderOptions {
+        labels: BTreeMap::new(),
+        ..options.clone()
+    };
     for &(latex, style) in formulas {
         let opts = RenderOptions {
             style,
             equation_counter: counter,
-            labels: labels.clone(),
-            ..options.clone()
+            ..base.clone()
         };
         counters.push(counter);
         let rendered = parse_formula(latex, &opts, &tex, true).map(|parsed| {
-            let (list, missing) = lay_out(&parsed, font, &opts);
+            let (list, missing) = lay_out(&parsed, font, &opts, &labels);
             let error = parsed.error.clone();
             forward.push((!missing.is_empty()).then_some(parsed));
             Rendered { list, error }
@@ -240,7 +248,7 @@ pub fn render_document_recover(
                             error: Some(error.clone()),
                         };
                         Ok(Rendered {
-                            list: lay_out(&parsed, font, &opts).0,
+                            list: lay_out(&parsed, font, &opts, &labels).0,
                             error: Some(error),
                         })
                     }
@@ -270,11 +278,10 @@ pub fn render_document_recover(
         let opts = RenderOptions {
             style,
             equation_counter: counters[i],
-            labels: labels.clone(),
-            ..options.clone()
+            ..base.clone()
         };
         results[i] = Ok(Rendered {
-            list: lay_out(parsed, font, &opts).0,
+            list: lay_out(parsed, font, &opts, &labels).0,
             error: None,
         });
     }

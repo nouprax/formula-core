@@ -24,9 +24,7 @@ fn flag(parser: &TexParser<'_>, key: &str) -> bool {
 /// Puts `text` in place of the command, as its expansion.
 fn expand(parser: &mut TexParser<'_>, text: &str, slots: &Slots) -> PResult {
     let at = parser.call_span();
-    let rest = parser.rest();
-    let spliced = parse_util::add_args(parser, &slots.fill(text, at), &rest)?;
-    parser.splice(spliced);
+    parser.splice_args(&slots.fill(text, at))?;
     parse_util::check_max_macros(parser, true)?;
     DONE
 }
@@ -101,7 +99,7 @@ fn xp_delimited(
         parser.i = before;
         return Ok(None);
     }
-    let s = parser.string().as_str().to_string();
+    let s = parser.string().as_str();
     let start = parser.i + open.len_utf8();
     let (mut groups, mut nested) = (0usize, 0usize);
     let mut chars = s[start..].char_indices();

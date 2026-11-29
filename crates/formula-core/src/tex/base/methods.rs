@@ -86,10 +86,8 @@ fn script(parser: &mut TexParser<'_>, position: &'static str) -> PResult {
         // Don't treat numbers as a unit: `x^12` is `x^1 2`.
         let at = parser.i + 1;
         let s = parser.string();
-        let mut spliced = s.slice(0..at);
-        spliced.push_str_at(" ", s.byte_span(at.min(s.len())));
-        spliced.push(&s.slice_from(at));
-        parser.set_string(spliced);
+        let space = Source::synthetic(" ", s.byte_span(at.min(s.len())));
+        parser.insert(at, &space);
     }
     let mut primes = None;
     let base = if parser.stack.top(1).is_some_and(|t| t.is_kind("prime")) {
@@ -559,9 +557,7 @@ pub(crate) fn r#macro(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> P
         }
         text = parse_util::substitute_args(parser, &values, &text)?;
     }
-    let rest = parser.rest();
-    let spliced = parse_util::add_args(parser, &text, &rest)?;
-    parser.splice(spliced);
+    parser.splice_args(&text)?;
     parse_util::check_max_macros(parser, true)?;
     DONE
 }
@@ -945,7 +941,7 @@ pub(crate) fn matrix(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PR
         let at = parser.call_span();
         let mut s = parser.string().slice(parser.i..parser.i + c.len_utf8());
         s.push_str_at("}", at);
-        s.push(&parser.string().slice_from(parser.i + c.len_utf8()));
+        parser.i += c.len_utf8();
         parser.splice(s);
     }
     let mut array = crate::tex::base::items::new_array(parser);
@@ -1047,7 +1043,7 @@ pub(crate) fn entry(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResul
         return DONE;
     }
     // The second column is text (unless it is all in a `\text{...}`).
-    let s = parser.string().clone();
+    let s = parser.string();
     let b = s.as_bytes();
     let (mut braces, mut close) = (0usize, None);
     let mut i = parser.i;

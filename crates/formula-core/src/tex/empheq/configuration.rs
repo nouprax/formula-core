@@ -114,9 +114,7 @@ pub(crate) fn empheq(
     if let Some(n) = n.filter(|n| !n.is_empty()) {
         text.push_str_at(&format!("{{{n}}}"), at);
     }
-    text.push(&parser.rest());
-    parser.set_string(text);
-    parser.i = 0;
+    parser.splice(text);
     parser.push(begin)?;
     DONE
 }

@@ -65,7 +65,7 @@ pub(crate) fn comment(parser: &mut TexParser<'_>, _c: &str, _: &[Arg]) -> PResul
 pub(crate) fn math(parser: &mut TexParser<'_>, open: &str, _: &[Arg]) -> PResult {
     parser.save_text();
     let open = if open == "$" { "$" } else { "\\(" };
-    let s = parser.string().clone();
+    let s = parser.string();
     let b = s.as_str();
     let start = parser.i;
     let mut braces = 0usize;
@@ -83,13 +83,15 @@ pub(crate) fn math(parser: &mut TexParser<'_>, open: &str, _: &[Arg]) -> PResult
                     None => 0,
                 };
                 if braces == 0 && open == "\\(" && rest.starts_with(')') {
-                    return math_found(parser, &s, open, start, j, j + 2);
+                    let math = s.slice(start..j);
+                    return math_found(parser, math, open, j + 2);
                 }
                 j += 1 + len;
                 continue;
             }
             '$' if braces == 0 && open == "$" => {
-                return math_found(parser, &s, open, start, j, j + 1);
+                let math = s.slice(start..j);
+                return math_found(parser, math, open, j + 1);
             }
             '{' => braces += 1,
             '}' => {
@@ -113,22 +115,18 @@ pub(crate) fn math(parser: &mut TexParser<'_>, open: &str, _: &[Arg]) -> PResult
     ))
 }
 
-/// The math of [`math`], `start..end` of `s`, which goes on at `next`.
-fn math_found(
-    parser: &mut TexParser<'_>,
-    s: &Source,
-    open: &str,
-    start: usize,
-    end: usize,
-    next: usize,
-) -> PResult {
+/// The math of [`math`], `math`, after which the text goes on at `next`.
+fn math_found(parser: &mut TexParser<'_>, math: Source, open: &str, next: usize) -> PResult {
     let env = parser.stack.env().borrow().clone();
-    let mml = TexParser::new(s.slice(start..end), &env, parser.configuration)?.mml();
+    let source = format!(
+        "{open}{}{}",
+        math.as_str(),
+        if open == "$" { "$" } else { "\\)" }
+    );
+    let mml = TexParser::new(math, &env, parser.configuration)?.mml();
     let node = crate::tex::node_factory::ord_atom(
         mml.map_or(Vec::new(), crate::tex::node_factory::Mml::into_nodes),
     );
-    let close = if open == "$" { "$" } else { "\\)" };
-    let source = format!("{open}{}{close}", &s.as_str()[start..end]);
     state(parser).pieces().push(Piece::Math { node, source });
     parser.i = next;
     DONE

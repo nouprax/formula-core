@@ -834,10 +834,8 @@ pub(crate) fn dots(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PRes
         _ => return crate::tex::base::methods::dots(parser, name, args),
     };
     let at = parser.call_span();
-    let rest = parser.rest();
     let text = crate::tex::source::Source::synthetic(text, at);
-    let spliced = crate::tex::parse_util::add_args(parser, &text, &rest)?;
-    parser.splice(spliced);
+    parser.splice_args(&text)?;
     DONE
 }
 
@@ -1028,9 +1026,7 @@ pub(crate) fn intertext(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PR
         let mut line = crate::tex::source::Source::synthetic("\\\\\\intertext{", at);
         line.push(&text);
         line.push_str_at("}", at);
-        let rest = parser.rest();
-        let spliced = crate::tex::parse_util::add_args(parser, &line, &rest)?;
-        parser.splice(spliced);
+        parser.splice_args(&line)?;
         return DONE;
     }
     let mut node = crate::tex::parse_util::internal_math(parser, &text, None)?;
