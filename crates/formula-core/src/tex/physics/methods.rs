@@ -1311,22 +1311,30 @@ const TEX_NAMES: &[&str] = &[
 
 /// `Physics-tex`: physics.sty's definitions of [`TEX_NAMES`] and of the
 /// operators of [`TRIG`].
-pub(crate) static PHYSICS_TEX: std::sync::LazyLock<
-    std::collections::HashMap<&'static str, crate::tex::token::Macro>,
-> = std::sync::LazyLock::new(|| {
-    let mut map = std::collections::HashMap::new();
-    for name in TEX_NAMES.iter().chain(TRIG.iter()) {
-        map.insert(
-            *name,
-            crate::tex::token::Macro::new(
-                *name,
-                physics_tex as crate::tex::token_map::MacroMethod,
-                &[],
-            ),
-        );
+pub(crate) static PHYSICS_TEX: crate::tex::token_map::MacroTable<
+    crate::tex::token_map::MacroMethod,
+> = &PHYSICS_TEX_ENTRIES;
+
+/// [`PHYSICS_TEX`]'s entries, [`TEX_NAMES`] then [`TRIG`].
+static PHYSICS_TEX_ENTRIES: [(&str, crate::tex::token_map::MacroMethod, &[Arg]);
+    TEX_NAMES.len() + TRIG.len()] = {
+    let mut out = [(
+        "",
+        physics_tex as crate::tex::token_map::MacroMethod,
+        &[] as &[Arg],
+    ); TEX_NAMES.len() + TRIG.len()];
+    let mut i = 0;
+    while i < TEX_NAMES.len() {
+        out[i].0 = TEX_NAMES[i];
+        i += 1;
     }
-    map
-});
+    let mut j = 0;
+    while j < TRIG.len() {
+        out[TEX_NAMES.len() + j].0 = TRIG[j];
+        j += 1;
+    }
+    out
+};
 
 /// MathJax's methods for the commands `Physics-tex` defines (it is looked
 /// in first): physics.sty's.

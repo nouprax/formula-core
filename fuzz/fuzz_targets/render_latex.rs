@@ -14,7 +14,7 @@ fuzz_target!(|data: &[u8]| {
     let Some((options, latex)) = decode(data) else {
         return;
     };
-    let font = bundled_font();
+    let font = &bundled_font();
     if let Ok(list) = render_latex(latex, font, &options) {
         check(&list);
         let recovered = render_latex_recover(latex, font, &options)

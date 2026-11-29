@@ -1,11 +1,13 @@
 //! MathJax's `autoload/AutoloadConfiguration.ts`. Every package is built
 //! in, so loading one is configuring it (MathJax's loader fetches it).
 
+use crate::tex::options::{Def, Defaults, EXPANDABLE};
+
 use std::rc::Rc;
 
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
-use crate::tex::options::{OptValue, OptionList, expandable};
+use crate::tex::options::{Key, OptValue};
 use crate::tex::parse_options::ParseOptions;
 use crate::tex::source::Source;
 use crate::tex::tex_parser::TexParser;
@@ -18,11 +20,14 @@ const ENVIRONMENTS: &str = "autoload-environments";
 
 /// An `autoload` entry's macros and environments: `[macros]` or
 /// `[[macros], [environments]]`.
-fn split(def: &OptValue) -> (Vec<String>, Vec<String>) {
+fn split(def: &OptValue) -> (Vec<Key>, Vec<Key>) {
     let names = |v: &OptValue| match v {
         OptValue::List(l) => l
             .iter()
-            .filter_map(|n| n.as_str().map(String::from))
+            .filter_map(|n| match n {
+                OptValue::Str(s) => Some(s.clone()),
+                _ => None,
+            })
             .collect(),
         _ => Vec::new(),
     };
@@ -53,7 +58,7 @@ fn autoload(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
             .options()
             .get("autoload")
             .and_then(OptValue::as_map)
-            .and_then(|a| a.get(&extension))
+            .and_then(|a| a.get(extension.as_str()))
             .cloned();
         if let Some(def) = def {
             let (macros, envs) = split(&def);
@@ -86,10 +91,10 @@ fn maps(registry: &mut MapHandler) {
 /// `configAutoload`: a command of each extension that nothing defines yet
 /// (and `\color`) loads it.
 fn config(options: &ParseOptions) {
-    let defs: Vec<(String, OptValue)> = match options.options().get("autoload") {
+    let defs: Vec<(Key, OptValue)> = match options.options().get("autoload") {
         Some(OptValue::Map(m)) => m
             .iter()
-            .filter(|(k, _)| *k != crate::tex::options::EXPANDABLE)
+            .filter(|(k, _)| *k != EXPANDABLE)
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
         _ => Vec::new(),
@@ -100,9 +105,9 @@ fn config(options: &ParseOptions) {
         for name in macros {
             let defined = handlers
                 .get(HandlerType::Macro)
-                .is_some_and(|h| h.lookup(&name).is_some());
+                .is_some_and(|h| h.applicable(&name).is_some());
             if !defined || name == "color" {
-                let args = vec![Arg::from(extension.clone()), Arg::Bool(true)];
+                let args = vec![Arg::Str(extension.clone()), Arg::Bool(true)];
                 with_map(options, MACROS, |m| {
                     m.0.map
                         .add(name.clone(), Macro::new(name.clone(), autoload as _, args))
@@ -112,9 +117,9 @@ fn config(options: &ParseOptions) {
         for name in envs {
             let defined = handlers
                 .get(HandlerType::Environment)
-                .is_some_and(|h| h.lookup(&name).is_some());
+                .is_some_and(|h| h.applicable(&name).is_some());
             if !defined {
-                let args = vec![Arg::from(extension.clone()), Arg::Bool(false)];
+                let args = vec![Arg::Str(extension.clone()), Arg::Bool(false)];
                 with_map(options, ENVIRONMENTS, |m| {
                     m.0.map
                         .add(name.clone(), Macro::new(name.clone(), autoload as _, args))
@@ -127,32 +132,103 @@ fn config(options: &ParseOptions) {
     }
 }
 
-fn options() -> OptionList {
-    let list = |names: &[&str]| OptValue::List(names.iter().map(|n| OptValue::from(*n)).collect());
-    let envs = |names: &[&str]| OptValue::List(vec![OptValue::List(Vec::new()), list(names)]);
-    let mut options = crate::options! {
-        "autoload" => expandable(crate::options! {
-            "action" => list(&["toggle", "mathtip", "texttip"]),
-            "amscd" => envs(&["CD"]),
-            "bbox" => list(&["bbox"]),
-            "boldsymbol" => list(&["boldsymbol"]),
-            "braket" => list(&["bra", "ket", "braket", "set", "Bra", "Ket", "Braket", "Set", "ketbra", "Ketbra"]),
-            "bussproofs" => envs(&["prooftree"]),
-            "cancel" => list(&["cancel", "bcancel", "xcancel", "cancelto"]),
-            "color" => list(&["color", "definecolor", "textcolor", "colorbox", "fcolorbox"]),
-            "enclose" => list(&["enclose"]),
-            "extpfeil" => list(&["xtwoheadrightarrow", "xtwoheadleftarrow", "xmapsto", "xlongequal", "xtofrom", "Newextarrow"]),
-            "html" => list(&["data", "href", "class", "style", "cssId"]),
-            "mhchem" => list(&["ce", "pu"]),
-            "newcommand" => list(&["newcommand", "renewcommand", "newenvironment", "renewenvironment", "def", "let"]),
-            "unicode" => list(&["unicode", "U", "char"]),
-            "verb" => list(&["verb"]),
-        }),
-    };
+const OPTIONS: Defaults = &[
+    (
+        "autoload",
+        Def::Map(&[
+            (EXPANDABLE, Def::Bool(true)),
+            (
+                "action",
+                Def::List(&[Def::Str("toggle"), Def::Str("mathtip"), Def::Str("texttip")]),
+            ),
+            (
+                "amscd",
+                Def::List(&[Def::List(&[]), Def::List(&[Def::Str("CD")])]),
+            ),
+            ("bbox", Def::List(&[Def::Str("bbox")])),
+            ("boldsymbol", Def::List(&[Def::Str("boldsymbol")])),
+            (
+                "braket",
+                Def::List(&[
+                    Def::Str("bra"),
+                    Def::Str("ket"),
+                    Def::Str("braket"),
+                    Def::Str("set"),
+                    Def::Str("Bra"),
+                    Def::Str("Ket"),
+                    Def::Str("Braket"),
+                    Def::Str("Set"),
+                    Def::Str("ketbra"),
+                    Def::Str("Ketbra"),
+                ]),
+            ),
+            (
+                "bussproofs",
+                Def::List(&[Def::List(&[]), Def::List(&[Def::Str("prooftree")])]),
+            ),
+            (
+                "cancel",
+                Def::List(&[
+                    Def::Str("cancel"),
+                    Def::Str("bcancel"),
+                    Def::Str("xcancel"),
+                    Def::Str("cancelto"),
+                ]),
+            ),
+            (
+                "color",
+                Def::List(&[
+                    Def::Str("color"),
+                    Def::Str("definecolor"),
+                    Def::Str("textcolor"),
+                    Def::Str("colorbox"),
+                    Def::Str("fcolorbox"),
+                ]),
+            ),
+            ("enclose", Def::List(&[Def::Str("enclose")])),
+            (
+                "extpfeil",
+                Def::List(&[
+                    Def::Str("xtwoheadrightarrow"),
+                    Def::Str("xtwoheadleftarrow"),
+                    Def::Str("xmapsto"),
+                    Def::Str("xlongequal"),
+                    Def::Str("xtofrom"),
+                    Def::Str("Newextarrow"),
+                ]),
+            ),
+            (
+                "html",
+                Def::List(&[
+                    Def::Str("data"),
+                    Def::Str("href"),
+                    Def::Str("class"),
+                    Def::Str("style"),
+                    Def::Str("cssId"),
+                ]),
+            ),
+            ("mhchem", Def::List(&[Def::Str("ce"), Def::Str("pu")])),
+            (
+                "newcommand",
+                Def::List(&[
+                    Def::Str("newcommand"),
+                    Def::Str("renewcommand"),
+                    Def::Str("newenvironment"),
+                    Def::Str("renewenvironment"),
+                    Def::Str("def"),
+                    Def::Str("let"),
+                ]),
+            ),
+            (
+                "unicode",
+                Def::List(&[Def::Str("unicode"), Def::Str("U"), Def::Str("char")]),
+            ),
+            ("verb", Def::List(&[Def::Str("verb")])),
+        ]),
+    ),
     // `initAutoload`: require's options, if require is not configured.
-    options.extend(crate::tex::require::configuration::options());
-    options
-}
+    crate::tex::require::configuration::OPTIONS[0],
+];
 
 /// `AutoloadConfiguration`.
 pub(crate) static CONFIGURATION: Configuration = Configuration {
@@ -161,7 +237,7 @@ pub(crate) static CONFIGURATION: Configuration = Configuration {
         (HandlerType::Macro, &[MACROS]),
         (HandlerType::Environment, &[ENVIRONMENTS]),
     ],
-    options,
+    options: OPTIONS,
     maps,
     config: Some((config, None)),
     priority: Some(10),

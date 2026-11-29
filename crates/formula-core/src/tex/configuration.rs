@@ -7,7 +7,7 @@ use std::rc::Rc;
 use crate::ast::Node;
 
 use super::map_handler::{FallbackConfig, MapHandler, SubHandlers};
-use super::options::{OptionList, default_options};
+use super::options::{Defaults, OptionList, insert_defaults};
 use super::parse_options::ParseOptions;
 use super::prioritized_list::{DEFAULT_PRIORITY, PrioritizedList};
 use super::stack_item_factory::ItemConstructor;
@@ -41,7 +41,8 @@ pub(crate) struct Configuration {
     pub tags: &'static [(&'static str, TagsConstructor)],
     /// `nodes`: node creators by kind (`error` only).
     pub nodes: &'static [(&'static str, ErrorNodeMethod)],
-    pub options: fn() -> OptionList,
+    /// `options`: the package's defaults.
+    pub options: Defaults,
     pub maps: fn(&mut MapHandler),
     pub preprocessors: &'static [(PreFilter, Option<i32>)],
     pub postprocessors: &'static [(PostFilter, Option<i32>)],
@@ -66,7 +67,7 @@ impl Configuration {
         items: &[],
         tags: &[],
         nodes: &[],
-        options: OptionList::new,
+        options: &[],
         maps: |_| {},
         preprocessors: &[],
         postprocessors: &[],
@@ -215,7 +216,7 @@ impl ParserConfiguration {
         self.items.extend(conf.items.iter().copied());
         self.tags.extend(conf.tags.iter().copied());
         self.nodes.extend(conf.nodes.iter().copied());
-        default_options(&mut self.options, &[&(conf.options)()]);
+        insert_defaults(&mut self.options, conf.options);
     }
 
     /// `addFilters`.

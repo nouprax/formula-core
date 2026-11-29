@@ -1,9 +1,11 @@
 //! MathJax's `noundefined/NoUndefinedConfiguration.ts`.
 
+use crate::tex::options::{Def, Defaults};
+
 use crate::ast::Span;
 use crate::ast::{Node, Text};
 use crate::tex::configuration::Configuration;
-use crate::tex::options::{OptValue, OptionList};
+use crate::tex::options::OptValue;
 use crate::tex::tex_parser::TexParser;
 use crate::tex::types::{DONE, HandlerType, PResult};
 
@@ -67,17 +69,20 @@ fn no_undefined(parser: &mut TexParser<'_>, name: &str) -> PResult {
     DONE
 }
 
-fn options() -> OptionList {
-    crate::options! {
-        "noundefined" => crate::options! { "color" => "red", "background" => "", "size" => "" },
-    }
-}
+const OPTIONS: Defaults = &[(
+    "noundefined",
+    Def::Map(&[
+        ("color", Def::Str("red")),
+        ("background", Def::Str("")),
+        ("size", Def::Str("")),
+    ]),
+)];
 
 /// `NoUndefinedConfiguration`.
 pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "noundefined",
     fallback: &[(HandlerType::Macro, no_undefined)],
-    options,
+    options: OPTIONS,
     priority: Some(3),
     ..Configuration::EMPTY
 };

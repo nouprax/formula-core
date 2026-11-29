@@ -7,107 +7,23 @@
 //! sets it beside its display box.
 
 use crate::ast::{Array, ColumnAlign, Equations, Node, Span, Style};
+use crate::tex::regexp::re;
 use crate::tex::source::Source;
 use crate::tex::tex_error::TexError;
 use crate::tex::tex_parser::TexParser;
 
 /// `splitOptions(text, allowed)`: `key=value` pairs (MathJax's
-/// `readKeyval`: separated by commas outside braces, trimmed, outer braces
-/// removed), the values with where they were typed; a key not in
-/// `allowed` is an error.
+/// `keyvalOptions`, `readKeyval`), the values with where they were typed;
+/// a key not in `allowed` is an error.
 pub(crate) fn split_options(
     text: &Source,
     allowed: &[&str],
 ) -> Result<Vec<(String, Source)>, TexError> {
-    let s = text.as_str();
-    let mut parts = Vec::new();
-    let (mut depth, mut from) = (0usize, 0);
-    let mut chars = s.char_indices();
-    while let Some((i, c)) = chars.next() {
-        match c {
-            '\\' => {
-                chars.next();
-            }
-            '{' => depth += 1,
-            '}' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                parts.push(text.slice(from..i));
-                from = i + 1;
-            }
-            _ => {}
-        }
+    let options = crate::tex::parse_util::read_keyval(text, false)?;
+    if let Some((key, _)) = options.iter().find(|(k, _)| !allowed.contains(&k.as_str())) {
+        return Err(TexError::new("InvalidOption", "Invalid option: %1", &[key]));
     }
-    parts.push(text.slice_from(from));
-    let mut out = Vec::new();
-    for part in parts {
-        let (key, value) = match top_level(&part, '=') {
-            Some(i) => (clean(&part.slice(0..i)), clean(&part.slice_from(i + 1))),
-            None => (clean(&part), Source::synthetic("true", part.byte_span(0))),
-        };
-        let key = key.to_string();
-        if key.is_empty() {
-            continue;
-        }
-        if !allowed.contains(&key.as_str()) {
-            return Err(TexError::new(
-                "InvalidOption",
-                "Invalid option: %1",
-                &[&key],
-            ));
-        }
-        out.push((key, value));
-    }
-    Ok(out)
-}
-
-/// Where `sep` first is in `text` outside braces.
-fn top_level(text: &str, sep: char) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut chars = text.char_indices();
-    while let Some((i, c)) = chars.next() {
-        match c {
-            '\\' => {
-                chars.next();
-            }
-            '{' => depth += 1,
-            '}' => depth = depth.saturating_sub(1),
-            c if c == sep && depth == 0 => return Some(i),
-            _ => {}
-        }
-    }
-    None
-}
-
-/// A key or value trimmed, its outer braces removed (as often as they
-/// are there).
-fn clean(text: &Source) -> Source {
-    let mut t = text.trim_source();
-    while t.starts_with('{') && braced(&t) {
-        t = t.slice(1..t.len() - 1).trim_source();
-    }
-    t
-}
-
-/// Whether `text`'s first brace closes at its end.
-fn braced(text: &str) -> bool {
-    let mut depth = 0;
-    let mut chars = text.char_indices();
-    while let Some((i, c)) = chars.next() {
-        match c {
-            '\\' => {
-                chars.next();
-            }
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return i + 1 == text.len();
-                }
-            }
-            _ => {}
-        }
-    }
-    false
+    Ok(options)
 }
 
 /// `cellBlock(tex, ...)`: the material `tex`, parsed where the display
@@ -182,5 +98,5 @@ const ALLOW_ENV: [&str; 6] = [
 
 /// `checkEnv(env)`.
 pub(crate) fn check_env(env: &str) -> bool {
-    ALLOW_ENV.contains(&env.strip_suffix('*').unwrap_or(env))
+    ALLOW_ENV.contains(&re!(r"\*$").replace(env, "").as_str())
 }

@@ -21,7 +21,7 @@ fuzz_target!(|data: &[u8]| {
         packages: vec!["mhchem".into()],
         ..RenderOptions::default()
     };
-    if let Ok(list) = render_latex(&format!("\\{command}{{{arg}}}"), bundled_font(), &options) {
+    if let Ok(list) = render_latex(&format!("\\{command}{{{arg}}}"), &bundled_font(), &options) {
         check(&list);
     }
 });

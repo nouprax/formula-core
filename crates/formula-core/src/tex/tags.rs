@@ -7,6 +7,8 @@
 //! wherever it is in a document. The tags here collect what `\tag`,
 //! `\notag` and `\label` say, environment by environment, as MathJax's do.
 
+use crate::tex::options::{Def, Defaults};
+
 use crate::ast::Span;
 use std::collections::HashMap;
 
@@ -197,16 +199,14 @@ impl TagsFactory {
     }
 
     /// `TagsFactory.OPTIONS`.
-    pub(crate) fn options() -> OptionList {
-        crate::options! {
-            "tags" => "none",
-            "tagSide" => "right",
-            "tagIndent" => "0.8em",
-            "useLabelIds" => true,
-            "ignoreDuplicateLabels" => false,
-            "tagAlign" => "baseline",
-        }
-    }
+    pub(crate) const OPTIONS: Defaults = &[
+        ("tags", Def::Str("none")),
+        ("tagSide", Def::Str("right")),
+        ("tagIndent", Def::Str("0.8em")),
+        ("useLabelIds", Def::Bool(true)),
+        ("ignoreDuplicateLabels", Def::Bool(false)),
+        ("tagAlign", Def::Str("baseline")),
+    ];
 
     /// Tags that do nothing.
     pub(crate) fn none() -> Box<dyn Tags> {

@@ -44,13 +44,10 @@ fn patterns_are_mhchemparsers() {
         if kind == "re" {
             regexps += 1;
             assert_eq!(ours.map(|p| p.1), Some(source), "pattern {name:?}");
+            assert!(!parser::is_fn_pattern(name), "pattern {name:?} is a regexp");
         } else {
             assert!(ours.is_none(), "pattern {name:?} is a function");
-            // A function: one `match_` knows.
-            assert!(
-                !matches!(parser::match_(name, ""), Err(("MhchemBugP", _))),
-                "pattern {name:?}"
-            );
+            assert!(parser::is_fn_pattern(name), "pattern {name:?}");
         }
     }
     assert_eq!(regexps, parser::REGEXP_PATTERNS.len());
@@ -69,11 +66,19 @@ fn transitions_are_mhchemparsers() {
             .push(rest[1..].join("\t"));
     }
     let mut ours: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
-    for (name, machine) in parser::MACHINES.iter() {
-        for (state, list) in &machine.transitions {
+    for machine in super::machines::machines() {
+        let name = machine.name;
+        for (n, state) in machine.state_names[..machine.own_states].iter().enumerate() {
+            let list = machine.states[n];
             let rows = list
                 .iter()
-                .map(|(pattern, task)| {
+                .map(|t| {
+                    let (pattern, task) = (t.name, t.task);
+                    assert_eq!(
+                        t.next.map(|n| machine.state_names[usize::from(n)]),
+                        task.next_state,
+                        "the next state of {name:?} {state:?} {pattern:?}"
+                    );
                     let actions: Vec<String> = task
                         .action
                         .iter()
@@ -139,7 +144,7 @@ fn check_cases(text: &str) -> (usize, Vec<String>) {
                 unescape(s)
             }
         });
-        let got = match texify::to_tex(&input, type_, usize::MAX) {
+        let got = match texify::to_tex(&input, type_, usize::MAX, usize::MAX) {
             Ok(tex) => tex,
             Err((id, _)) => format!("!{id}"),
         };
@@ -200,8 +205,8 @@ fn compact_tex_sets_as_mhchemparsers() {
         };
         let input = unescape(f[1]);
         let (Ok(full), Ok(compact)) = (
-            texify::to_tex(&input, type_, 1 << 20),
-            texify::to_tex_compact(&input, type_, 1 << 20),
+            texify::to_tex(&input, type_, 1 << 20, usize::MAX),
+            texify::to_tex_compact(&input, super::machines::named(type_), 1 << 20, usize::MAX),
         ) else {
             continue;
         };
@@ -220,8 +225,8 @@ fn compact_tex_sets_as_mhchemparsers() {
             Style::Script,
             Style::ScriptScript,
         ] {
-            let a = render_latex(&full, bundled_font(), &options(style)).ok();
-            let b = render_latex(&compact, bundled_font(), &options(style)).ok();
+            let a = render_latex(&full, &bundled_font(), &options(style)).ok();
+            let b = render_latex(&compact, &bundled_font(), &options(style)).ok();
             if a != b {
                 differ.push(format!("{type_} {input:?} {style:?}"));
             }

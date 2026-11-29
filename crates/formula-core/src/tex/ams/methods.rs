@@ -8,6 +8,7 @@ use crate::tex::base::items::{AmsArray, EqnArrayItem, EqnLayout, Layout};
 use crate::tex::base::methods::math_field;
 use crate::tex::base::methods::{check_eqn_env, set_array_align};
 use crate::tex::node_factory::Mml;
+use crate::tex::regexp::re;
 use crate::tex::stack_item::EnvProp;
 use crate::tex::stack_item::{StackItem, new_env};
 use crate::tex::tex_error::TexError;
@@ -110,7 +111,7 @@ pub(crate) fn ams_eqn_array(
 /// The number of column pairs of `alignat{n}` and friends.
 fn pair_count(parser: &mut TexParser<'_>, name: &str) -> Result<usize, TexError> {
     let n = parser.get_arg(&format!("\\begin{{{name}}}"))?;
-    if !n.bytes().all(|b| b.is_ascii_digit()) {
+    if re!("[^0-9]").test(&n) {
         return Err(TexError::new(
             "PositiveIntegerArg",
             "Argument to %1 must be a positive integer",

@@ -1,5 +1,6 @@
 //! MathJax's `newcommand/NewcommandUtil.ts`.
 
+use crate::tex::regexp::re;
 use crate::tex::tex_error::TexError;
 use crate::tex::tex_parser::TexParser;
 use crate::tex::token::Macro;
@@ -22,15 +23,7 @@ pub(crate) fn get_cs_name_argument(
     if let Some(rest) = cs.strip_prefix('\\') {
         cs = rest.to_string();
     }
-    let ok = {
-        let mut chars = cs.chars();
-        match (chars.next(), chars.next()) {
-            (Some(_), None) => true,
-            (Some(_), Some(_)) => cs.bytes().all(|b| b.is_ascii_alphabetic()),
-            _ => false,
-        }
-    };
-    if !ok {
+    if !re!("^(.|[a-z]+)$", "i").test(&cs) {
         return Err(TexError::new(
             "IllegalControlSequenceName",
             "Illegal control sequence name for %1",
@@ -105,7 +98,7 @@ pub(crate) fn get_arg_count(
     if n.is_empty() {
         return Ok(Some(n));
     }
-    if !n.bytes().all(|b| b.is_ascii_digit()) {
+    if !re!("^[0-9]+$").test(&n) {
         return Err(TexError::new(
             "IllegalParamNumber",
             "Illegal number of parameters specified in %1",
@@ -149,7 +142,7 @@ pub(crate) fn get_template(
                 }
                 parser.i += 1;
                 let d = parser.peek_char();
-                let Some(d) = d.filter(|d| ('1'..='9').contains(d)) else {
+                let Some(d) = d.filter(|&d| re!("^[1-9]$").test_char(d)) else {
                     return Err(TexError::new(
                         "CantUseHash2",
                         "Illegal use of # in template for %1",
@@ -173,7 +166,7 @@ pub(crate) fn get_template(
                     let before_empty = params[..n]
                         .iter()
                         .all(|p| p.as_deref().is_none_or(str::is_empty));
-                    if text.trim_start_matches(' ').is_empty() && before_empty {
+                    if re!("^ +").replace(&text, "").is_empty() && before_empty {
                         return Ok(Template::Count(n));
                     }
                 }
@@ -223,13 +216,21 @@ pub(crate) fn get_parameter(
             parser.i += 1;
             has_braces = false;
             let rest = &parser.string()[parser.i..];
-            let letters = rest.bytes().take_while(u8::is_ascii_alphabetic).count();
-            let len = if letters > 0 {
-                letters
-            } else {
-                rest.chars().next().map_or(0, char::len_utf8)
-            };
-            parser.i += len;
+            // `parser.i += match[0].length`: the match's length in UTF-16
+            // units, from here (a line terminator `.` passed over is one
+            // unit), to the end of the character it ends in.
+            if let Some((a, b)) = re!("[a-z]+|.", "i").find(rest).and_then(|m| m[0]) {
+                let mut units = rest[a..b].encode_utf16().count();
+                let mut len = 0;
+                for c in rest.chars() {
+                    if units == 0 {
+                        break;
+                    }
+                    units = units.saturating_sub(c.len_utf16());
+                    len += c.len_utf8();
+                }
+                parser.i += len;
+            }
             j = parser.i - i;
         } else {
             parser.i += c.len_utf8();
@@ -251,15 +252,12 @@ pub(crate) fn match_param(parser: &mut TexParser<'_>, param: &str) -> bool {
     if !s.starts_with(param) {
         return false;
     }
-    let ends_in_word = {
-        let letters = param
-            .bytes()
-            .rev()
-            .take_while(u8::is_ascii_alphabetic)
-            .count();
-        letters > 0 && param[..param.len() - letters].ends_with('\\')
-    };
-    if ends_in_word && s[param.len()..].starts_with(|c: char| c.is_ascii_alphabetic()) {
+    if re!(r"\\[a-z]+$", "i").test(param)
+        && s[param.len()..]
+            .chars()
+            .next()
+            .is_some_and(|c| re!("[a-z]", "i").test_char(c))
+    {
         return false;
     }
     parser.i += param.len();

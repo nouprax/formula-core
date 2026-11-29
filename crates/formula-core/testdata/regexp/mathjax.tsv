@@ -1,0 +1,162 @@
+FilterUtil.ts:185	literal	 	
+FindTeX.ts:139	new	parts.join('|'), 'g'	
+FindTeX.ts:164	new	(endp || quotePattern(end)) + '|\\\\\\\\(?:[a-zA-Z]|.)|[{}]', 'g'	
+ParseMethods.ts:90	literal	[{}]	g
+ParseOptions.ts:53	literal	^[\\u0391-\\u03A9\\u03F4]	
+ParseOptions.ts:59	literal	^[a-z]	
+ParseOptions.ts:234	literal	,	
+ParseUtil.ts:76	literal	^[-+]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:e[-+]?\\d+)?$	
+ParseUtil.ts:81	literal	^[-+]?\\d+$	
+ParseUtil.ts:133	literal	^\\s+	
+ParseUtil.ts:134	literal	([^\\\\\\s]|^)((?:\\\\\\\\)*(?:\\\\\\s)?)?\\s+$	
+ParseUtil.ts:433	literal	 +	g
+ParseUtil.ts:451	literal	\\\\?[${}\\\\]|\\\\\\(|\\\\(?:eq)?ref\\s*\\{|\\\\U	
+ParseUtil.ts:503	literal	^(eq)?ref\\s*\\{	
+ParseUtil.ts:540	literal	[${}\\\\]	
+ParseUtil.ts:547	literal	^\\s*(?:([0-9A-F])|\\{\\s*([0-9A-F]+)\\s*\\})	
+ParseUtil.ts:604	literal	\\n+	g
+ParseUtil.ts:605	literal	^ +	
+ParseUtil.ts:606	literal	 +$	
+ParseUtil.ts:735	literal	[1-9]	
+ParseUtil.ts:766	literal	^[a-z]	i
+ParseUtil.ts:766	literal	(^|[^\\\\])(\\\\\\\\)*\\\\[a-z]+$	i
+ParseUtil.ts:842	literal	,	
+ParseUtil.ts:929	literal	[a-zA-Z\\u0370-\\u03F0]	
+Tags.ts:410	literal	\\s	g
+Tags.ts:572	literal	^(\\(|\\[|\\{)(.*)(\\}|\\]|\\))$	
+TexError.ts:26	literal	%(\\d+|\\{\\d+\\}|\\{[a-z]+:%\\d+(?:\\|(?:%\\{\\d+\\}|%.|[^}])*)+\\}|.)	g
+TexError.ts:71	literal	^\\{([a-z]+):%(\\d+)\\|(.*)\\}$	
+TexParser.ts:292	literal	\\s	
+TexParser.ts:311	literal	^(([a-z]+) ?|[\\uD800-\\uDBFF].|.)	i
+TexParser.ts:634	literal	(?:^|[^\\\\])(?:\\\\\\\\)*\\\\\\s+$	
+TexParser.ts:793	literal	[a-zA-Z]$	
+TexParser.ts:793	literal	^[a-zA-Z]	
+UnitUtil.ts:27	literal	.	
+UnitUtil.ts:28	literal	.	
+UnitUtil.ts:130	literal	,	
+UnitUtil.ts:157	literal	\\.?0+$	
+UnitUtil.ts:171	literal	\\\\$	
+UnitUtil.ts:171	literal	 $	
+ams/AmsConfiguration.ts:62	literal	^[-*a-zA-Z0-9]+	
+ams/AmsMappings.ts:42	literal	[-*]	i
+ams/AmsMethods.ts:148	literal	[^0-9]	
+ams/AmsMethods.ts:242	literal	[^0-9]	
+ams/AmsMethods.ts:298	literal	r	g
+ams/AmsMethods.ts:299	literal	l	g
+ams/AmsMethods.ts:300	literal	c	g
+amscd/AmsCdMethods.ts:69	literal	[><VA.|=]	
+base/BaseConfiguration.ts:225	literal	^(?:[0-9]+(?:\\{,\\}[0-9]{3})*(?:\\.[0-9]*)?|\\.[0-9]+)	
+base/BaseConfiguration.ts:226	literal	[0-9.,]	
+base/BaseConfiguration.ts:227	literal	^[a-zA-Z]+	
+base/BaseConfiguration.ts:228	literal	[a-zA-Z]	
+base/BaseConfiguration.ts:233	literal	#.*$	
+base/BaseItems.ts:1257	literal	^([^]*?)([&{}]|\\\\\\\\|\\\\(?:begin|end)\\s*\\{array\\}|\\\\cr|\\\\)	
+base/BaseItems.ts:1292	literal	^(?:\\s*\\\\(?:h(?:dash)?line|hfil{1,3}|rowcolor\\s*\\{.*?\\}))+	
+base/BaseItems.ts:1395	literal	 	
+base/BaseItems.ts:1408	literal	 	
+base/BaseItems.ts:1423	literal	 	
+base/BaseItems.ts:1471	literal	 	
+base/BaseItems.ts:1529	literal	 	
+base/BaseItems.ts:1544	literal	 	
+base/BaseMappings.ts:39	literal	[a-z]	i
+base/BaseMappings.ts:44	literal	[0-9.,]	
+base/BaseMappings.ts:49	literal	^\\\\	
+base/BaseMethods.ts:68	literal	\\s+	g
+base/BaseMethods.ts:191	literal	\\d	
+base/BaseMethods.ts:268	literal	\\d	
+base/BaseMethods.ts:604	literal	&thinsp;	
+base/BaseMethods.ts:686	literal	withdelims$	
+base/BaseMethods.ts:691	literal	^\\\\above	
+base/BaseMethods.ts:694	literal	^\\\\atop	
+base/BaseMethods.ts:778	literal	-?[0-9]+	
+base/BaseMethods.ts:929	literal	^\\s*\\\\rm\\s+([a-zA-Z0-9 ]+)$	
+base/BaseMethods.ts:1076	literal	^\\s+	
+base/BaseMethods.ts:1092	literal	^([a-z]+)\\s*=\\s*('[^'\\n]*'|"[^"\\n]*"|[^ ,\\n]*)[\\s\\n]*,?[\\s\\n]*	i
+base/BaseMethods.ts:1099	literal	[\\s\\n=]	
+base/BaseMethods.ts:1114	literal	^(['"])(.*)\\1$	
+base/BaseMethods.ts:1347	literal	^-	
+base/BaseMethods.ts:1368	literal	(\\.\\d\\d\\d).+	
+base/BaseMethods.ts:1639	new	`^\\\\\\\\end\\\\s*\\\\{${env.replace(/\\*/, '\\\\*')}\\\\}`	
+base/BaseMethods.ts:1639	literal	\\*	
+base/BaseMethods.ts:1687	literal	^((\\\\cr)[^a-zA-Z]|\\\\\\\\)	
+base/BaseMethods.ts:1708	literal	^\\s*\\\\text[^a-zA-Z]	
+base/BaseMethods.ts:1709	literal	\\s+$	
+base/BaseMethods.ts:1815	literal	 	
+base/BaseMethods.ts:1863	literal	^\\d+$	
+base/BaseMethods.ts:1889	literal	\\\\	
+base/BaseMethods.ts:2038	literal	^([lcr]{1,3})?$	
+base/BaseMethods.ts:2127	literal	[^clr]	g
+base/BaseMethods.ts:2131	literal	l	g
+base/BaseMethods.ts:2132	literal	r	g
+base/BaseMethods.ts:2133	literal	c	g
+bbox/BboxConfiguration.ts:42	literal	,	
+bbox/BboxConfiguration.ts:47	literal	^(\\.\\d+|\\d+(\\.\\d*)?)(pt|em|ex|mu|px|in|cm|mm)$	
+bbox/BboxConfiguration.ts:70	literal	^([a-z0-9]+|#[0-9a-f]{6}|#[0-9a-f]{3})$	i
+bbox/BboxConfiguration.ts:82	literal	^[-a-z]+:	i
+cases/CasesConfiguration.ts:194	literal	^[a-z]+|.	i
+cases/CasesConfiguration.ts:217	literal	^\\s*	
+color/ColorMethods.ts:40	literal	^.*?([a-z]*)$	
+color/ColorUtil.ts:51	literal	;	
+color/ColorUtil.ts:102	literal	;	
+color/ColorUtil.ts:131	literal	\\s*,\\s*	
+color/ColorUtil.ts:143	literal	^(\\d+(\\.\\d*)?|\\.\\d+)$	
+color/ColorUtil.ts:176	literal	\\s*,\\s*	
+color/ColorUtil.ts:188	literal	^\\d+$	
+color/ColorUtil.ts:219	literal	^\\s*(\\d+(\\.\\d*)?|\\.\\d+)\\s*$	
+empheq/EmpheqConfiguration.ts:63	literal	=	
+empheq/EmpheqUtil.ts:219	literal	 	
+empheq/EmpheqUtil.ts:226	literal	 	
+empheq/EmpheqUtil.ts:268	literal	\\*$	
+enclose/EncloseConfiguration.ts:56	literal	,	g
+extpfeil/ExtpfeilConfiguration.ts:47	literal	^\\\\([a-z]+|.)$	i
+extpfeil/ExtpfeilConfiguration.ts:54	literal	^(\\d+),(\\d+)$	
+extpfeil/ExtpfeilConfiguration.ts:61	literal	^(\\d+|0x[0-9A-F]+)$	i
+html/HtmlMethods.ts:35	literal	[\\u{FDD0}-\\u{FDEF}\\u{FFFE}\\u{FFFF}\\u{1FFFE}\\u{1FFFF}\\u{2FFFE}\\u{2FFFF}\\u{3FFFE}\\u{3FFFF}\\u{4FFFE}\\u{4FFFF}\\u{5FFFE}\\u{5FFFF}\\u{6FFFE}\\u{6FFFF}\\u{7FFFE}\\u{7FFFF}\\u{8FFFE}\\u{8FFFF}\\u{9FFFE}\\u{9FFFF}\\u{AFFFE}\\u{AFFFF}\\u{BFFFE}\\u{BFFFF}\\u{CFFFE}\\u{CFFFF}\\u{DFFFE}\\u{DFFFF}\\u{EFFFE}\\u{EFFFF}\\u{FFFFE}\\u{FFFFF}\\u{10FFFE}\\u{10FFFF}]	u
+html/HtmlMethods.ts:46	literal	[\\x00-\\x1f\\x7f-\\x9f "'>/=]	
+mathtools/MathtoolsMethods.ts:131	literal	^[ctb]$	
+mathtools/MathtoolsMethods.ts:639	literal	\\\\delimsize	g
+mathtools/MathtoolsMethods.ts:759	literal	:	g
+mathtools/MathtoolsMethods.ts:759	literal	-	g
+mathtools/MathtoolsUtil.ts:118	literal	 	
+mathtools/MathtoolsUtil.ts:133	literal	^[-+]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)$	
+mathtools/MathtoolsUtil.ts:136	literal	^[-+]	
+mhchem/MhchemConfiguration.ts:66	literal	\\\\underset{\\\\lower2mu{(.*?)}}{\\\\overset{(.*?)}{\\\\long(.*?)}}	g
+mhchem/MhchemConfiguration.ts:68	literal	\\\\overset{(.*?)}{\\\\long(.*?)}	g
+mhchem/MhchemConfiguration.ts:71	literal	\\\\rlap\\{\\\\lower\\.1em\\{-\\}\\}\\\\raise\\.1em\\{\\\\tripledash\\}	g
+mhchem/MhchemConfiguration.ts:75	literal	\\\\rlap\\{\\\\lower\\.2em\\{-\\}\\}\\\\rlap\\{\\\\raise\\.2em\\{\\\\tripledash\\}\\}-	g
+mhchem/MhchemConfiguration.ts:79	literal	\\\\rlap\\{\\\\lower\\.2em\\{-\\}\\}\\\\rlap\\{\\\\raise.2em\\{-\\}\\}\\\\tripledash	g
+mhchem/MhchemConfiguration.ts:88	literal	\\\\(x?(?:long)?(?:left|right|[Ll]eftright|[Rr]ightleft)(?:arrow|harpoons))	g
+newcommand/NewcommandUtil.ts:84	literal	^(.|[a-z]+)$	i
+newcommand/NewcommandUtil.ts:109	literal	^[0-9]+$	
+newcommand/NewcommandUtil.ts:146	literal	^[1-9]$	
+newcommand/NewcommandUtil.ts:170	literal	^ +	
+newcommand/NewcommandUtil.ts:231	literal	[a-z]+|.	i
+newcommand/NewcommandUtil.ts:264	literal	\\\\[a-z]+$	i
+newcommand/NewcommandUtil.ts:265	literal	[a-z]	i
+noerrors/NoErrorsConfiguration.ts:44	literal	\\n	g
+physics/PhysicsMethods.ts:53	literal	^(b|B)i(g{1,2})$	
+require/RequireConfiguration.ts:210	literal	[^_a-zA-Z0-9]	
+require/RequireConfiguration.ts:231	literal	[^_a-zA-Z0-9]	
+setoptions/SetOptionsConfiguration.ts:137	literal	^\\/(.*)\\/([dgimsuvy]*)$	
+setoptions/SetOptionsConfiguration.ts:138	new	match[1], match[2]	
+tagformat/TagFormatConfiguration.ts:130	literal	\\s	g
+texhtml/TexHtmlConfiguration.ts:51	literal	^tex-html(?: n="(\\d+)")?>	
+texhtml/TexHtmlConfiguration.ts:118	literal	<\\/tex-html>	
+unicode/UnicodeConfiguration.ts:52	literal	 	g
+unicode/UnicodeConfiguration.ts:52	literal	^(\\d+(\\.\\d*)?|\\.\\d+),(\\d+(\\.\\d*)?|\\.\\d+)$	
+unicode/UnicodeConfiguration.ts:54	literal	 	g
+unicode/UnicodeConfiguration.ts:54	literal	,	
+unicode/UnicodeConfiguration.ts:60	literal	;	
+unicode/UnicodeConfiguration.ts:67	literal	^0x	
+unicode/UnicodeConfiguration.ts:68	literal	^(x[0-9A-Fa-f]+|[0-9]+)$	
+unicode/UnicodeConfiguration.ts:75	literal	^x	
+unicode/UnicodeConfiguration.ts:88	literal	'	g
+unicode/UnicodeConfiguration.ts:90	literal	bold	
+unicode/UnicodeConfiguration.ts:93	literal	italic|-mathit	
+unicode/UnicodeConfiguration.ts:113	literal	^[0-9A-F]{1,6}$	
+unicode/UnicodeConfiguration.ts:139	literal	^'([0-7]{1,7}) ?	u
+unicode/UnicodeConfiguration.ts:144	literal	^"([0-9A-F]{1,6}) ?	
+unicode/UnicodeConfiguration.ts:151	literal	^`(?:(\\\\\\S)|(.))	u
+unicode/UnicodeConfiguration.ts:170	literal	^([0-9]{1,7}) ?	
+unicode/UnicodeConfiguration.ts:185	literal	[A-Za-z]	
+verb/VerbConfiguration.ts:59	literal	 	g

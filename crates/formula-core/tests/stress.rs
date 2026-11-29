@@ -36,7 +36,7 @@ fn render_on_small_stack(name: &str, latex: String, style: Style) -> bool {
                 style,
                 ..Default::default()
             };
-            let rendered = render_latex(&latex, bundled_font(), &options).is_ok();
+            let rendered = render_latex(&latex, &bundled_font(), &options).is_ok();
             (rendered, start.elapsed())
         })
         .unwrap();
@@ -97,7 +97,7 @@ fn deep_nesting_renders_or_is_an_error() {
         let (mut ok, mut too_deep) = (1, 1000);
         while too_deep - ok > 1 {
             let n = (ok + too_deep) / 2;
-            match render_latex(&prefixed(n), bundled_font(), &RenderOptions::default()) {
+            match render_latex(&prefixed(n), &bundled_font(), &RenderOptions::default()) {
                 Ok(_) => ok = n,
                 Err(_) => too_deep = n,
             }
@@ -221,7 +221,7 @@ fn deep_formulas_render_on_a_small_stack() {
                     style: Style::Display,
                     ..Default::default()
                 };
-                render_latex(&latex, bundled_font(), &options).map(|_| ())
+                render_latex(&latex, &bundled_font(), &options).map(|_| ())
             })
             .unwrap();
         let result = thread.join().unwrap_or_else(|_| panic!("{name}: panicked"));
@@ -439,7 +439,7 @@ fn definitions_carry_across_a_long_document() {
         .spawn(move || {
             let start = Instant::now();
             let refs: Vec<(&str, Style)> = formulas.iter().map(|(l, s)| (l.as_str(), *s)).collect();
-            let results = render_document(&refs, bundled_font(), &RenderOptions::default());
+            let results = render_document(&refs, &bundled_font(), &RenderOptions::default());
             let rendered: Vec<bool> = results.iter().map(|r| r.is_ok()).collect();
             (rendered, start.elapsed())
         })
@@ -737,7 +737,7 @@ fn huge_dimensions_are_tex_s_largest() {
         format!(r"\begin{{array}}{{c}}x\\[{big}pt]y\end{{array}}"),
         format!(r"\genfrac{{(}}{{)}}{{{big}pt}}{{0}}{{x}}{{y}}"),
     ] {
-        let list = render_latex(&latex, bundled_font(), &RenderOptions::default())
+        let list = render_latex(&latex, &bundled_font(), &RenderOptions::default())
             .unwrap_or_else(|e| panic!("{latex}: {e}"));
         for (what, v) in [
             ("width", list.width),

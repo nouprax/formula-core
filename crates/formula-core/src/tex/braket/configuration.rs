@@ -127,27 +127,23 @@ pub(crate) fn braket(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResu
     DONE
 }
 
-static MACROS: std::sync::LazyLock<
-    std::collections::HashMap<&'static str, crate::tex::token::Macro>,
-> = std::sync::LazyLock::new(|| {
-    crate::tex::token_map::macro_map(&[
-        ("bra", braket as _, &[]),
-        ("ket", braket as _, &[]),
-        ("braket", braket as _, &[]),
-        ("set", braket as _, &[]),
-        ("Bra", braket as _, &[]),
-        ("Ket", braket as _, &[]),
-        ("Braket", braket as _, &[]),
-        ("Set", braket as _, &[]),
-        ("ketbra", braket as _, &[]),
-        ("Ketbra", braket as _, &[]),
-    ])
-});
+pub(crate) static MACROS: crate::tex::token_map::MacroTable<crate::tex::token_map::MacroMethod> = &[
+    ("bra", braket as _, &[]),
+    ("ket", braket as _, &[]),
+    ("braket", braket as _, &[]),
+    ("set", braket as _, &[]),
+    ("Bra", braket as _, &[]),
+    ("Ket", braket as _, &[]),
+    ("Braket", braket as _, &[]),
+    ("Set", braket as _, &[]),
+    ("ketbra", braket as _, &[]),
+    ("Ketbra", braket as _, &[]),
+];
 
 fn maps(registry: &mut MapHandler) {
     registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new(
         "Braket-macros",
-        Some(&*MACROS),
+        Some(&MACROS),
     )));
 }
 

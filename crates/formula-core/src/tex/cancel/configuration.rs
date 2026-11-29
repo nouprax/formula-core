@@ -28,7 +28,7 @@ fn strike(notation: &str) -> crate::ast::Strike {
 /// (`[attributes]{math}`, the attributes being `\enclose`'s).
 pub(crate) fn cancel(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let attr = parser.get_brackets_or(name, "")?;
-    let options = EncloseOptions::read(&attr);
+    let options = EncloseOptions::read(&attr)?;
     let body = math_field(parser, name)?;
     let node = Node::Cancel {
         strike: strike(args.first().and_then(Arg::as_str).unwrap_or("")),
@@ -44,7 +44,7 @@ pub(crate) fn cancel(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PR
 /// `CancelMethods.CancelTo`: `\cancelto[attributes]{value}{math}`.
 pub(crate) fn cancel_to(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let attr = parser.get_brackets_or(name, "")?;
-    let options = EncloseOptions::read(&attr);
+    let options = EncloseOptions::read(&attr)?;
     let to = math_field(parser, name)?;
     let body = math_field(parser, name)?;
     let node = Node::Cancel {

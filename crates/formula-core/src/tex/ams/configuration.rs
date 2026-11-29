@@ -1,8 +1,9 @@
 //! MathJax's `ams/AmsConfiguration.ts`.
 
+use crate::tex::options::{Def, Defaults};
+
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
-use crate::tex::options::{OptValue, OptionList};
 use crate::tex::tags::{NoTags, Tags};
 use crate::tex::types::HandlerType;
 
@@ -14,16 +15,17 @@ fn ams_tags() -> Box<dyn Tags> {
 }
 
 /// ams's options.
-fn options() -> OptionList {
-    crate::options! {
-        "multlineWidth" => "",
-        "ams" => crate::options! {
-            "operatornamePattern" => OptValue::Str("/^[-*a-zA-Z0-9]+/".into()),
-            "multlineWidth" => "100%",
-            "multlineIndent" => "1em",
-        },
-    }
-}
+const OPTIONS: Defaults = &[
+    ("multlineWidth", Def::Str("")),
+    (
+        "ams",
+        Def::Map(&[
+            ("operatornamePattern", Def::Str("/^[-*a-zA-Z0-9]+/")),
+            ("multlineWidth", Def::Str("100%")),
+            ("multlineIndent", Def::Str("1em")),
+        ]),
+    ),
+];
 
 use crate::tex::types::Arg;
 use std::borrow::Cow;
@@ -32,7 +34,9 @@ use std::borrow::Cow;
 /// `\mathchoice`, as MathJax has it), `\operator@font` as `\rm`; `\bmod`
 /// with its `\penalty900`; and amsmath's user commands MathJax lacks
 /// (`docs/mathjax-architecture.md`, "Features from amsmath").
-static AMSMATH_TABLE: crate::tex::token_map::MacroTable<crate::tex::token_map::MacroMethod> = &[
+pub(crate) static AMSMATH_TABLE: crate::tex::token_map::MacroTable<
+    crate::tex::token_map::MacroMethod,
+> = &[
     (
         "pod",
         crate::tex::base::methods::r#macro as _,
@@ -178,15 +182,14 @@ static AMSMATH_TABLE: crate::tex::token_map::MacroTable<crate::tex::token_map::M
 
 /// amsmath's definitions of commands MathJax defines otherwise: the map,
 /// listed last, is looked in first.
-static AMSMATH: std::sync::LazyLock<
-    std::collections::HashMap<&'static str, crate::tex::token::Macro>,
-> = std::sync::LazyLock::new(|| crate::tex::token_map::macro_map(AMSMATH_TABLE));
+pub(crate) static AMSMATH: crate::tex::token_map::MacroTable<crate::tex::token_map::MacroMethod> =
+    AMSMATH_TABLE;
 
 fn maps(registry: &mut MapHandler) {
     mappings::register(registry);
     registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new(
         "AMSmath-amsmath",
-        Some(&*AMSMATH),
+        Some(&AMSMATH),
     )));
 }
 
@@ -215,7 +218,7 @@ pub(crate) static AMS: Configuration = Configuration {
         (HandlerType::Environment, &["AMSmath-environment"]),
     ],
     tags: &[("ams", ams_tags)],
-    options,
+    options: OPTIONS,
     maps,
     config: Some((
         crate::tex::newcommand::configuration::newcommand_config,

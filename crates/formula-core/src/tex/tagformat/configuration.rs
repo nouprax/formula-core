@@ -13,9 +13,11 @@
 //! `id` and `url` only make MathML ids and links' URLs, which formula-core
 //! has no counterpart for: a host may not set them.
 
+use crate::tex::options::{Def, Defaults};
+
 use crate::ast::TagForm;
 use crate::tex::configuration::Configuration;
-use crate::tex::options::{OptValue, OptionList};
+use crate::tex::options::OptValue;
 use crate::tex::parse_options::ParseOptions;
 
 /// What [`tagformat_config`] read from the options: `None` where they are
@@ -34,19 +36,18 @@ pub(crate) struct TagFormat {
 const DATA: &str = "tagformat";
 
 /// `TagFormatConfiguration`'s `OPTIONS`, as templates: MathJax's defaults.
-fn options() -> OptionList {
-    crate::options! {
-        "tagformat" => crate::options! {
-            "number" => "{n}",
-            "tag" => "({tag})",
-            // Empty: the tag's form (MathJax's `''`).
-            "ref" => "",
-            // MathJax's `mjx-eqn:` ids and `#` URLs; not settable here.
-            "id" => "",
-            "url" => "",
-        },
-    }
-}
+const OPTIONS: Defaults = &[(
+    "tagformat",
+    Def::Map(&[
+        ("number", Def::Str("{n}")),
+        ("tag", Def::Str("({tag})")),
+        // Empty: the tag's form (MathJax's `''`).
+        ("ref", Def::Str("")),
+        // MathJax's `mjx-eqn:` ids and `#` URLs; not settable here.
+        ("id", Def::Str("")),
+        ("url", Def::Str("")),
+    ]),
+)];
 
 /// Checks a value a host gives for the `tagformat` option `key`
 /// (`RenderOptions::package_options`): `tag` and a non-empty `ref` must
@@ -145,7 +146,7 @@ pub(crate) fn format_number(template: Option<&str>, n: u32) -> String {
 /// mathtools' (MathJax's makes its `Tags` class from the one in effect).
 pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "tagformat",
-    options,
+    options: OPTIONS,
     config: Some((tagformat_config, Some(10))),
     ..Configuration::EMPTY
 };

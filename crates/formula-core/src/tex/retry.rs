@@ -8,8 +8,7 @@
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
 use crate::tex::tex_parser::TexParser;
-use crate::tex::token::Macro;
-use crate::tex::token_map::{CommandMap, macro_map};
+use crate::tex::token_map::CommandMap;
 use crate::tex::types::{Arg, DONE, HandlerType, PResult};
 
 /// `\retry`, on the retry: nothing.
@@ -17,11 +16,11 @@ fn retry(_: &mut TexParser<'_>, _: &str, _: &[Arg]) -> PResult {
     DONE
 }
 
-static RETRY: std::sync::LazyLock<std::collections::HashMap<&'static str, Macro>> =
-    std::sync::LazyLock::new(|| macro_map(&[("retry", retry as _, &[])]));
+pub(crate) static RETRY: crate::tex::token_map::MacroTable<crate::tex::token_map::MacroMethod> =
+    &[("retry", retry as _, &[])];
 
 fn maps(registry: &mut MapHandler) {
-    registry.register(std::rc::Rc::new(CommandMap::new("retry", Some(&*RETRY))));
+    registry.register(std::rc::Rc::new(CommandMap::new("retry", Some(&RETRY))));
 }
 
 /// `Configuration.create('retry', {handler: {macro: ['retry']}})`.

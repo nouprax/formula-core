@@ -34,7 +34,7 @@ fn check(name: &str, latex: &str, style: Style) -> DisplayList {
 /// Like `check`, with all render options.
 fn check_with(name: &str, latex: &str, options: &RenderOptions) -> DisplayList {
     // 1. Pick a font. The bundled one is what every platform binding uses.
-    let font = bundled_font();
+    let font = &bundled_font();
     // 2. Parse and lay out. The result is the platform-independent display list.
     let dl = render_latex(latex, font, options).expect("valid LaTeX");
     // 3. Render it. Platforms draw `dl.items` natively; tests use SVG.
@@ -322,7 +322,7 @@ fn accents() {
 #[test]
 fn braced_accent_uses_the_glyph_attachment() {
     // `\hat{f}` is `\hat f`: the accent leans with the italic f.
-    let render = |src| render_latex(src, bundled_font(), &RenderOptions::default()).unwrap();
+    let render = |src| render_latex(src, &bundled_font(), &RenderOptions::default()).unwrap();
     assert_eq!(render(r"\hat{f}"), render(r"\hat f"));
 }
 
@@ -355,7 +355,7 @@ fn accented_scripts() {
 fn wide_accents() {
     // Fixed-size wide accents take the widest variant that is not wider than
     // the base (TeX rule 12), so they never overhang it on the left.
-    let hat = render_latex(r"\widehat{xyz}", bundled_font(), &RenderOptions::default()).unwrap();
+    let hat = render_latex(r"\widehat{xyz}", &bundled_font(), &RenderOptions::default()).unwrap();
     assert!(hat.ink_left >= 0.0, "{}", hat.ink_left);
     check(
         "wide_accents",
@@ -530,7 +530,7 @@ fn inline_segments() {
     // (TeXbook chapter 14) for the host's text engine to wrap.
     let segments = render_latex_segments(
         r"a + b = c \left( d + e \right) \allowbreak f",
-        bundled_font(),
+        &bundled_font(),
         &RenderOptions::default(),
     )
     .unwrap();
@@ -543,7 +543,7 @@ fn modular_break_points() {
     // amsmath's \pmod, \pod and \mod start with \allowbreak, and \bmod
     // has \penalty900 after the operator: in-line break points.
     let penalties = |src: &str| -> Vec<i32> {
-        render_latex_segments(src, bundled_font(), &RenderOptions::default())
+        render_latex_segments(src, &bundled_font(), &RenderOptions::default())
             .unwrap()
             .iter()
             .map(|s| s.penalty)
@@ -558,7 +558,7 @@ fn modular_break_points() {
     let width = |src: &str, style: Style| {
         render_latex(
             src,
-            bundled_font(),
+            &bundled_font(),
             &RenderOptions {
                 style,
                 ..Default::default()
@@ -581,13 +581,13 @@ fn modular_break_points() {
 fn mathchoice_takes_part_in_spacing() {
     // TeX splices the chosen list into the surrounding one (tex.web §731),
     // so a relation in it gets relation spaces and a break point.
-    let render = |src: &str| render_latex(src, bundled_font(), &RenderOptions::default()).unwrap();
+    let render = |src: &str| render_latex(src, &bundled_font(), &RenderOptions::default()).unwrap();
     let choice = render(r"a\mathchoice{+}{=}{+}{+}b");
     let plain = render(r"a=b");
     assert!((choice.width - plain.width).abs() < 1e-4);
     let segments = render_latex_segments(
         r"a\mathchoice{+}{=}{+}{+}b",
-        bundled_font(),
+        &bundled_font(),
         &RenderOptions::default(),
     )
     .unwrap();
@@ -639,7 +639,7 @@ fn equation_numbers() {
             tags,
             ..numbered(16.0)
         };
-        let dl = render_latex(src, bundled_font(), &options).unwrap();
+        let dl = render_latex(src, &bundled_font(), &options).unwrap();
         assert!(dl.tags.is_empty(), "{src}");
     }
 }
@@ -711,7 +711,7 @@ fn tags_and_their_own_line() {
     // Nernst equation with a named tag. When it does not fit beside the
     // equation, TeX puts the tag on a line of its own, below at the right.
     let src = r"E = E^0 - \frac{RT}{zF} \ln Q \tag{Nernst}";
-    let beside = render_latex(src, bundled_font(), &numbered(20.0)).unwrap();
+    let beside = render_latex(src, &bundled_font(), &numbered(20.0)).unwrap();
     assert_eq!(tags(&beside)[0].3, 0.0);
     let dl = check_with(
         "tags_and_their_own_line",
@@ -725,7 +725,7 @@ fn tags_and_their_own_line() {
     assert_eq!(t[0].0, "(Nernst)");
     assert!(t[0].3 > 1.0, "below the equation: {t:?}");
     // \tag* shows the tag as it is.
-    let dl = render_latex(r"x \tag*{[A]}", bundled_font(), &numbered(8.0)).unwrap();
+    let dl = render_latex(r"x \tag*{[A]}", &bundled_font(), &numbered(8.0)).unwrap();
     assert_eq!(dl.tags[0].text, "[A]");
 }
 
@@ -735,11 +735,11 @@ fn tags_all_numbers_every_display() {
         tags: TagMode::All,
         ..numbered(10.0)
     };
-    let dl = render_latex(r"p^2 + 2pq + q^2 = 1", bundled_font(), &options).unwrap();
+    let dl = render_latex(r"p^2 + 2pq + q^2 = 1", &bundled_font(), &options).unwrap();
     assert_eq!(dl.tags[0].number, Some(1));
     // Except starred environments and \notag.
     for src in [r"\begin{gather*} x \end{gather*}", r"x \notag"] {
-        let dl = render_latex(src, bundled_font(), &options).unwrap();
+        let dl = render_latex(src, &bundled_font(), &options).unwrap();
         assert!(dl.tags.is_empty(), "{src}");
     }
     // In-line math never has numbers.
@@ -748,7 +748,7 @@ fn tags_all_numbers_every_display() {
         ..options
     };
     assert!(
-        render_latex(r"x \tag{1}", bundled_font(), &inline)
+        render_latex(r"x \tag{1}", &bundled_font(), &inline)
             .unwrap()
             .tags
             .is_empty()
@@ -772,7 +772,7 @@ fn references_across_a_document() {
         ),
         (r"\ref{lb}, \eqref{nowhere}", Style::Text),
     ];
-    let results = render_document(&formulas, bundled_font(), &numbered(20.0));
+    let results = render_document(&formulas, &bundled_font(), &numbered(20.0));
     let lists: Vec<DisplayList> = results.into_iter().map(Result::unwrap).collect();
     assert_eq!(lists[1].tags[0].text, "(1)");
     assert_eq!(lists[2].tags[0].text, "(2)");
@@ -803,7 +803,7 @@ fn references_across_a_document() {
             (r"x \tag{a} \label{s}", Style::Display),
             (r"y \tag{b} \label{s}", Style::Display),
         ],
-        bundled_font(),
+        &bundled_font(),
         &numbered(10.0),
     );
     assert!(twice[0].is_ok());
@@ -941,7 +941,7 @@ fn boxes_stacks_and_roots() {
 #[test]
 fn parse_error() {
     // Errors carry a byte offset into the source for highlighting.
-    let err = render_latex(r"\frac{a}", bundled_font(), &RenderOptions::default()).unwrap_err();
+    let err = render_latex(r"\frac{a}", &bundled_font(), &RenderOptions::default()).unwrap_err();
     assert_eq!(
         err,
         formula_core::Error::Parse {
@@ -960,7 +960,7 @@ fn self_referencing_tags_do_not_recurse() {
         r"x \tag{$\ref{a}$} \label{a}",
         r"x \tag{$\ref{a}\ref{a}$} \label{a}",
     ] {
-        let dl = render_latex(src, bundled_font(), &options).unwrap();
+        let dl = render_latex(src, &bundled_font(), &options).unwrap();
         assert_eq!(dl.tags.len(), 1);
     }
     let doc = render_document(
@@ -968,7 +968,7 @@ fn self_referencing_tags_do_not_recurse() {
             (r"x \tag{$\ref{b}$} \label{a}", Style::Display),
             (r"y \tag{$\ref{a}$} \label{b}", Style::Display),
         ],
-        bundled_font(),
+        &bundled_font(),
         &options,
     );
     assert!(doc.iter().all(Result::is_ok));
@@ -982,7 +982,7 @@ fn tags_wider_than_the_line_with_scaling() {
         overflow: Overflow::Scale,
         ..numbered(1.0)
     };
-    let dl = render_latex(r"x + y \tag{long}", bundled_font(), &options).unwrap();
+    let dl = render_latex(r"x + y \tag{long}", &bundled_font(), &options).unwrap();
     assert!(dl.items.iter().all(|i| match i {
         Item::Glyph(g) => g.scale > 0.0,
         Item::Rule(r) => r.width >= 0.0,
@@ -996,13 +996,13 @@ fn tall_tags_keep_their_rows_apart() {
     // Rows are spaced for their tags too, not only for their equations.
     let dl = render_latex(
         r"\begin{gather} x \tag{$\dfrac{A}{B}$} \\ y \tag{$\dfrac{A}{B}$} \end{gather}",
-        bundled_font(),
+        &bundled_font(),
         &numbered(20.0),
     )
     .unwrap();
     // The first tag's denominator B ends above the second tag's numerator A
     // (math italic, both on their baselines, A about 0.7 em tall).
-    let font = bundled_font();
+    let font = &bundled_font();
     let ys = |ch: char| -> Vec<f32> {
         dl.items
             .iter()
@@ -1031,7 +1031,7 @@ fn tags_without_a_width_follow_the_equation_after_a_quad() {
         max_width: None,
         ..numbered(1.0)
     };
-    let dl = render_latex(r"x \tag{1}", bundled_font(), &options).unwrap();
+    let dl = render_latex(r"x \tag{1}", &bundled_font(), &options).unwrap();
     let x = dl
         .items
         .iter()
@@ -1048,7 +1048,7 @@ fn tags_without_a_width_follow_the_equation_after_a_quad() {
         tag_side: TagSide::Left,
         ..options
     };
-    let dl = render_latex(r"x \tag{1}", bundled_font(), &left).unwrap();
+    let dl = render_latex(r"x \tag{1}", &bundled_font(), &left).unwrap();
     assert_eq!(dl.tags[0].x, 0.0);
 }
 
@@ -1060,7 +1060,7 @@ fn environments_scale_to_fit() {
             overflow: Overflow::Scale,
             ..numbered(width)
         };
-        render_latex(src, bundled_font(), &options).unwrap()
+        render_latex(src, &bundled_font(), &options).unwrap()
     };
     let dl = scaled(r"\begin{gather*} abcdefghij \end{gather*}", 3.0);
     assert!(dl.width <= 3.0 + 1e-4, "{}", dl.width);
@@ -1087,7 +1087,7 @@ fn notag_after_tag_removes_it_as_in_mathjax() {
     // MathJax's getTag gives no tag while noTag is set, and \tag clears it:
     // so the order decides, and a removed tag defines no label.
     let options = numbered(10.0);
-    let tags = |src: &str| render_latex(src, bundled_font(), &options).unwrap().tags;
+    let tags = |src: &str| render_latex(src, &bundled_font(), &options).unwrap().tags;
     assert!(tags(r"x \tag{A} \notag \label{a}").is_empty());
     assert_eq!(
         tags(r"x \notag \tag{A} \label{a}")[0].label.as_deref(),
@@ -1106,7 +1106,7 @@ fn multline_scales_into_very_narrow_lines() {
         };
         let dl = render_latex(
             r"\begin{multline*} abcdef \\ ghi \end{multline*}",
-            bundled_font(),
+            &bundled_font(),
             &options,
         )
         .unwrap();
@@ -1125,7 +1125,7 @@ fn labels_inside_aligned_name_the_equation() {
     // environment and apply to the enclosing equation; only \tag may not.
     let dl = render_latex(
         r"\begin{equation}\begin{aligned} x &= y \label{a} \notag \end{aligned}\end{equation}",
-        bundled_font(),
+        &bundled_font(),
         &numbered(10.0),
     )
     .unwrap();
@@ -1143,7 +1143,7 @@ fn forward_references_in_phantoms_are_resolved() {
             (r"\hphantom{\ref{a}}x", Style::Text),
             (r"y \tag{1} \label{a}", Style::Display),
         ],
-        bundled_font(),
+        &bundled_font(),
         &options,
     );
     let resolved = RenderOptions {
@@ -1151,7 +1151,7 @@ fn forward_references_in_phantoms_are_resolved() {
         labels: [("a".to_string(), "1".to_string())].into(),
         ..options
     };
-    let expected = render_latex(r"\hphantom{\ref{a}}x", bundled_font(), &resolved).unwrap();
+    let expected = render_latex(r"\hphantom{\ref{a}}x", &bundled_font(), &resolved).unwrap();
     assert_eq!(doc[0].as_ref().unwrap().width, expected.width);
 }
 
@@ -1165,7 +1165,7 @@ fn small_operators_keep_their_size_and_take_limits() {
         ..Default::default()
     };
     let glyph_id = |src: &str| {
-        let dl = render_latex(src, bundled_font(), &display).unwrap();
+        let dl = render_latex(src, &bundled_font(), &display).unwrap();
         dl.items
             .iter()
             .find_map(|i| match i {
@@ -1177,7 +1177,7 @@ fn small_operators_keep_their_size_and_take_limits() {
     let text_size = bundled_font().glyph('∫').unwrap().glyph_id;
     assert_eq!(glyph_id(r"\smallint"), text_size);
     assert_ne!(glyph_id(r"\int"), text_size);
-    let dl = render_latex(r"\smallint\limits_0^1 f", bundled_font(), &display).unwrap();
+    let dl = render_latex(r"\smallint\limits_0^1 f", &bundled_font(), &display).unwrap();
     assert!(
         dl.ascent > 0.8 && dl.descent > 0.3,
         "limits above and below"
@@ -1239,7 +1239,7 @@ fn alignment_environments() {
     // xalignat is align with a checked number of pairs.
     let xalignat = render_latex(
         &format!(r"\begin{{xalignat*}}{{2}}{body}\end{{xalignat*}}"),
-        bundled_font(),
+        &bundled_font(),
         &display,
     )
     .unwrap();
@@ -1263,7 +1263,7 @@ fn alignment_environments() {
     assert!(
         render_latex(
             r"\begin{alignat*}{1} a & b & c \end{alignat*}",
-            bundled_font(),
+            &bundled_font(),
             &display
         )
         .is_err()
@@ -1287,7 +1287,7 @@ fn eqnarray_and_xxalignat() {
     assert!(
         render_latex(
             r"\begin{xxalignat}{1} a & b \tag{1} \end{xxalignat}",
-            bundled_font(),
+            &bundled_font(),
             &numbered(24.0)
         )
         .is_err()
@@ -1319,7 +1319,7 @@ fn plain_tex_alignments() {
         Style::Display,
     );
     // \cr and \\ end rows alike in environments too.
-    let font = bundled_font();
+    let font = &bundled_font();
     let options = RenderOptions::default();
     assert_eq!(
         render_latex(r"\begin{matrix} a \cr b \end{matrix}", font, &options).unwrap(),
@@ -1346,7 +1346,7 @@ fn eqalignno_numbers() {
     let t = tags(&dl);
     assert_eq!(t.len(), 2);
     assert!((t[0].2 - 20.0).abs() < 1e-4);
-    let dl = render_latex(r"\leqalignno{x &= y & (1) \cr}", bundled_font(), &options).unwrap();
+    let dl = render_latex(r"\leqalignno{x &= y & (1) \cr}", &bundled_font(), &options).unwrap();
     assert!(dl.tags[0].x.abs() < 1e-4);
 }
 
@@ -1382,7 +1382,7 @@ fn array_rules() {
     assert!(
         render_latex(
             r"\begin{array}{c} a \hline \end{array}",
-            bundled_font(),
+            &bundled_font(),
             &RenderOptions::default()
         )
         .is_err()
@@ -1411,7 +1411,7 @@ fn array_preambles() {
         \end{array}\right)",
         Style::Display,
     );
-    let font = bundled_font();
+    let font = &bundled_font();
     let width = |src: &str| {
         render_latex(src, font, &RenderOptions::default())
             .unwrap()
@@ -1498,7 +1498,7 @@ fn split_and_positions() {
         &numbered(16.0),
     );
     // aligned[t] sits on its first row's baseline, [b] on its last.
-    let font = bundled_font();
+    let font = &bundled_font();
     let options = RenderOptions::default();
     let at = |src: &str| render_latex(src, font, &options).unwrap();
     let top = at(r"\begin{aligned}[t] a \\ b \end{aligned}");
@@ -1528,7 +1528,7 @@ fn multline_shoves() {
     assert!(
         render_latex(
             r"\begin{gather} \shoveleft{a} \end{gather}",
-            bundled_font(),
+            &bundled_font(),
             &numbered(16.0)
         )
         .is_err()
@@ -1536,7 +1536,7 @@ fn multline_shoves() {
     assert!(
         render_latex(
             r"\begin{multline} a \\ b \shoveleft{c} \end{multline}",
-            bundled_font(),
+            &bundled_font(),
             &numbered(16.0)
         )
         .is_err()
@@ -1545,7 +1545,7 @@ fn multline_shoves() {
 
 #[test]
 fn latex_math_environments() {
-    let font = bundled_font();
+    let font = &bundled_font();
     let display = RenderOptions {
         style: Style::Display,
         ..Default::default()
@@ -1594,7 +1594,7 @@ fn shoved_lines_fit_beside_tags() {
             r"\begin{{multline}} a \\ \{shove}{{{}}} \\ c \end{{multline}}",
             "b".repeat(30)
         );
-        let dl = render_latex(&src, bundled_font(), &options).unwrap();
+        let dl = render_latex(&src, &bundled_font(), &options).unwrap();
         assert!(
             dl.ink_right <= 12.0 + 1e-3 && dl.ink_left >= -1e-3,
             "{shove}: {} {}",
@@ -1645,7 +1645,7 @@ fn font_sizes() {
     for (s, w) in scales.iter().zip(want) {
         assert!((s - w).abs() < 1e-4, "{scales:?}");
     }
-    let font = bundled_font();
+    let font = &bundled_font();
     let options = RenderOptions::default();
     let at = |src: &str| render_latex(src, font, &options).unwrap();
     // A group ends it; scripts and grids inside are scaled too.
@@ -1661,7 +1661,7 @@ fn font_sizes() {
 
 #[test]
 fn boxes_and_moves() {
-    let font = bundled_font();
+    let font = &bundled_font();
     let options = RenderOptions::default();
     let at = |src: &str| render_latex(src, font, &options).unwrap();
     // \vbox and \vtop of one line are the line; \vcenter centers it on the
@@ -1703,7 +1703,7 @@ fn boxes_and_moves() {
 fn declared_operators() {
     // \DeclareMathOperator defines \operatorname{...}; the starred form
     // takes limits.
-    let font = bundled_font();
+    let font = &bundled_font();
     let display = RenderOptions {
         style: Style::Display,
         ..Default::default()
@@ -1745,7 +1745,7 @@ fn declared_operators() {
 fn discretionary_times() {
     // Plain TeX's \*: \discretionary{\thinspace×}{}{}. Unbroken it shows
     // nothing; a line broken there ends with a thin space and ×.
-    let font = bundled_font();
+    let font = &bundled_font();
     let options = RenderOptions::default();
     let at = |src: &str, options: &RenderOptions| render_latex(src, font, options).unwrap();
     assert_eq!(
@@ -1776,7 +1776,7 @@ fn boxes_with_hsize() {
     // MathJax's \hsize makes \vbox and friends that wide, the content
     // broken as a paragraph of in-line math: after relations and binary
     // operators, lines flush left, \normalbaselines apart.
-    let font = bundled_font();
+    let font = &bundled_font();
     let options = RenderOptions::default();
     let at = |src: &str| render_latex(src, font, &options).unwrap();
     let body = r"a + b + c + d + e + f = g + h + i + j + k + l";
@@ -1891,7 +1891,7 @@ fn indentalign() {
     let middle = (lo + hi + 0.5) / 2.0;
     assert!((middle - (z / 2.0 + 2.0)).abs() < 0.4, "{middle}");
     // Bad arguments are errors, as in MathJax.
-    let font = bundled_font();
+    let font = &bundled_font();
     assert!(
         render_latex(
             r"\begin{indentalign}[x]{l} a \end{indentalign}",
@@ -1912,7 +1912,7 @@ fn indentalign() {
 
 #[test]
 fn sizes_reach_styled_fractions_grids_and_text() {
-    let font = bundled_font();
+    let font = &bundled_font();
     let options = RenderOptions::default();
     let at = |src: &str| render_latex(src, font, &options).unwrap();
     // \dfrac and friends keep the size around them; the
@@ -2026,7 +2026,7 @@ fn parbox() {
     );
     assert!(dl.tags.is_empty());
     // The box is as wide as asked, at the size around it.
-    let font = bundled_font();
+    let font = &bundled_font();
     let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
     let text = "The quick brown fox jumps over the lazy dog, several times over.";
     let b = at(&format!(r"\parbox{{12em}}{{{text}}}"));
@@ -2184,7 +2184,7 @@ fn spaces_in_scripts() {
         r"x_{a\quad b} \ne x_{a\,b} \ne x_{a\mkern18mu b}",
         Style::Display,
     );
-    let font = bundled_font();
+    let font = &bundled_font();
     let width = |src: &str| {
         render_latex(src, font, &RenderOptions::default())
             .unwrap()
@@ -2266,7 +2266,7 @@ fn colors_and_color_boxes() {
         + \left( \color{Green} x \right)",
         Style::Display,
     );
-    let font = bundled_font();
+    let font = &bundled_font();
     let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
     let red = Some(Color::rgb(255, 0, 0));
     // Scoped to the group; the rest keeps the host's color.
@@ -2411,7 +2411,7 @@ fn table_colors_and_bbox() {
         \quad \bbox[border:1px solid red]{a}",
         Style::Display,
     );
-    let font = bundled_font();
+    let font = &bundled_font();
     let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
     let grey = Some(Color::rgb(211, 211, 211));
     // The background comes first and spans the cell with its colsep.
@@ -2489,7 +2489,7 @@ fn cancel() {
         + \cancel[mathcolor=red]{q}",
         Style::Display,
     );
-    let font = bundled_font();
+    let font = &bundled_font();
     let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
     // The width doesn't change.
     for src in [
@@ -2552,7 +2552,7 @@ fn enclose() {
         \enclose{circle}[mathcolor=red,mathbackground=#ffe,data-thickness=2pt]{z}",
         Style::Display,
     );
-    let font = bundled_font();
+    let font = &bundled_font();
     let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
     let a = at("a");
     // MathJax's defaults: 0.2em padding and 0.067em lines all round.
@@ -2591,7 +2591,7 @@ fn the_deepest_formulas_that_parse_render() {
     // Layout recurses once per level of nesting too, with small frames on
     // the way (see `Ctx::node`): a formula as deep as the parser takes
     // renders on the test thread's 2 MiB stack, in a debug build too.
-    let font = bundled_font();
+    let font = &bundled_font();
     let nested =
         |open: &str, close: &str, n: usize| format!("{}x{}", open.repeat(n), close.repeat(n));
     for (open, close) in [
@@ -2652,7 +2652,7 @@ fn references_to_deeply_nested_text_render() {
     // A reference's text, given in the options, was never parsed as a
     // formula: math nested in text in it is parsed as it is laid out, each
     // level deeper, and too deep it is set as text, not a stack overflow.
-    let font = bundled_font();
+    let font = &bundled_font();
     for (open, close) in [(r"\text{$", "$}"), (r"\parbox{1em}{$", "$}")] {
         let text = format!("${}x{}$", open.repeat(2000), close.repeat(2000));
         let options = RenderOptions {
@@ -2676,7 +2676,7 @@ fn upgreek_gensymb_and_extpfeil() {
         \Newextarrow{\xrightleftharpoons}{10,15}{0x21CC} \xrightleftharpoons{k} G",
         Style::Display,
     );
-    let font = bundled_font();
+    let font = &bundled_font();
     let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
     // Upright Greek is U+03B1, not the italic U+1D6FC.
     let alpha = at(r"\upalpha");
@@ -2700,7 +2700,7 @@ fn centernot_and_braket() {
         \set{x|x>0},\ \Set{x\in\mathbb{R}|\frac{x}{2}>0},\ \ketbra{a}{b},\ \Ketbra{\frac12}{b}",
         Style::Display,
     );
-    let font = bundled_font();
+    let font = &bundled_font();
     let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
     // The slash adds no width; the result is a relation.
     assert_eq!(at(r"a\centernot{=}b").width, at(r"a=b").width);
@@ -2724,7 +2724,7 @@ fn mathtools_commands() {
         a \nuparrow b \ndownarrow c \quad \left\lparen \xmathstrut{.5} x \right\rparen",
         Style::Display,
     );
-    let font = bundled_font();
+    let font = &bundled_font();
     let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
     // A lap adds no width.
     assert_eq!(at(r"a\mathclap{xyz}b").width, at(r"a{}b").width);
@@ -2800,7 +2800,7 @@ fn mathtools_environments() {
         \begin{aligned} a &= b \\ &\vdotswithin{=} \\ &= c \end{aligned}",
         Style::Display,
     );
-    let font = bundled_font();
+    let font = &bundled_font();
     let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
     // multlined is as wide as its width option, or its widest line.
     let wide = at(r"\begin{multlined}[20em] a \\ b \end{multlined}");
@@ -2851,7 +2851,7 @@ fn mathtools_options_and_aboxed_commands() {
         \end{aligned}",
         Style::Display,
     );
-    let font = bundled_font();
+    let font = &bundled_font();
     let display = RenderOptions {
         style: Style::Display,
         ..Default::default()
@@ -3061,7 +3061,7 @@ fn physics_package() {
         \qc \eval{x^2}_0^1 \qc \sin[2](\theta) \qc \order{h^3}",
         &physics,
     );
-    let font = bundled_font();
+    let font = &bundled_font();
     let display = RenderOptions {
         style: Style::Display,
         ..Default::default()
@@ -3222,7 +3222,7 @@ fn mathtools_delimiters_and_tags() {
         \sup_{x} \lim_{y \to 0} g(x, y)",
         Style::Display,
     );
-    let font = bundled_font();
+    let font = &bundled_font();
     let at = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
     // What follows \adjustlimits is its second operator's, as after
     // mathtools' \mathop{#4...}\limits_{#6}: a superscript goes above it
@@ -3568,7 +3568,7 @@ fn mathtools_delimiters_and_tags() {
 #[test]
 fn curly_apostrophes_are_primes() {
     // `’` (three bytes in UTF-8) is a prime as `'` is, alone or after one.
-    let font = bundled_font();
+    let font = &bundled_font();
     let render = |latex: &str| render_latex(latex, font, &RenderOptions::default()).unwrap();
     let primes = render("x''");
     for latex in ["x\u{2019}\u{2019}", "x'\u{2019}", "x\u{2019}'"] {
@@ -3580,7 +3580,7 @@ fn curly_apostrophes_are_primes() {
 fn a_column_type_can_be_redefined() {
     // `\newcolumntype` replaces a built-in type, as MathJax's handler does;
     // one defined by itself stops at the bound on substitutions.
-    let font = bundled_font();
+    let font = &bundled_font();
     let render = |latex: &str| render_latex(latex, font, &RenderOptions::default());
     assert_eq!(
         render(r"\newcolumntype{c}{r}\begin{array}{c}a\\bbb\end{array}").unwrap(),
@@ -3597,7 +3597,7 @@ fn a_column_type_can_be_redefined() {
 fn many_references_to_a_tag_with_math_all_show_the_math() {
     // Each reference's tag is parsed at layout, in a parser of its own that
     // leaves when it is done: the hundredth shows the math as the first.
-    let font = bundled_font();
+    let font = &bundled_font();
     let options = RenderOptions {
         labels: [("a".to_string(), "$x^2$".to_string())].into(),
         ..RenderOptions::default()
@@ -3620,7 +3620,7 @@ fn many_references_to_a_tag_with_math_all_show_the_math() {
 fn a_control_word_beginning_with_cr_does_not_end_a_cell() {
     // `\cramped` is one control word, not `\cr` and `amped`: the column's
     // `<{+1}` comes after the cell's content.
-    let font = bundled_font();
+    let font = &bundled_font();
     let render = |latex: &str| render_latex(latex, font, &RenderOptions::default()).unwrap();
     assert_eq!(
         render(r"\begin{array}{c<{+1}}\cramped{x}\end{array}"),
@@ -3631,7 +3631,7 @@ fn a_control_word_beginning_with_cr_does_not_end_a_cell() {
 #[test]
 fn styled_text_in_a_paragraph_column_is_kept() {
     // A `p` cell's text with a styled part is all there.
-    let font = bundled_font();
+    let font = &bundled_font();
     let glyphs = |latex: &str| -> String {
         render_latex(latex, font, &RenderOptions::default())
             .unwrap()
@@ -3652,7 +3652,7 @@ fn styled_text_in_a_paragraph_column_is_kept() {
 fn a_reference_uses_the_column_types_defined_where_it_is() {
     // The tag's array is parsed with the column types of the `\ref`'s
     // place, not with those defined after it.
-    let font = bundled_font();
+    let font = &bundled_font();
     let options = RenderOptions {
         labels: [(
             "a".to_string(),
@@ -3672,7 +3672,7 @@ fn a_reference_uses_the_column_types_defined_where_it_is() {
 fn newextarrow_checks_a_name_beginning_with_any_character() {
     // A first argument that is not `\` and a name is MathJax's error, a
     // character of several bytes too; `\é` (one character) is a name.
-    let font = bundled_font();
+    let font = &bundled_font();
     let render = |latex: &str| render_latex(latex, font, &RenderOptions::default());
     assert!(matches!(
         render(r"\Newextarrow{é}{5,5}{8594}"),
@@ -3686,7 +3686,7 @@ fn newextarrow_checks_a_name_beginning_with_any_character() {
 fn a_forward_reference_has_its_own_bound_on_expansions() {
     // A reference laid out again after the formula defining its label
     // parses the tag with a budget of its own, not what that formula left.
-    let font = bundled_font();
+    let font = &bundled_font();
     // 998 expansions and the tag's: that formula's budget all but used.
     let later = format!(
         r"\begin{{equation}}{}\tag{{$\a$}}\label{{t}}\end{{equation}}",
@@ -3713,7 +3713,7 @@ fn a_forward_reference_has_its_own_bound_on_expansions() {
 #[test]
 fn a_line_separator_after_a_backslash_is_a_control_symbol() {
     // `\` and U+2028 (which TeX reads as a space): an argument, not a panic.
-    let font = bundled_font();
+    let font = &bundled_font();
     for latex in ["\\frac\\\u{2028}x", "\\frac\\\u{2029}x", "\\sqrt\\\u{2028}"] {
         let r = std::panic::catch_unwind(|| {
             render_latex(latex, font, &RenderOptions::default()).map(|_| ())
@@ -3737,7 +3737,7 @@ fn physics_derivatives_dirac_notation_and_matrices() {
         \qc \mqty(\imat{2}) \qc \mqty[\xmat*{a}{2}{2}] \qc \mqty(\dmat[0]{a,b}) \qc \smqty|\pmat{y}|",
         &physics,
     );
-    let font = bundled_font();
+    let font = &bundled_font();
     let glyphs = |src: &str| -> String {
         render_latex(src, font, &physics)
             .unwrap()
@@ -3805,7 +3805,7 @@ fn physics_derivatives_dirac_notation_and_matrices() {
 fn a_column_type_defined_in_a_tag_stays_in_it() {
     // A tag is set in a group, as TeX sets it in a box: what it defines,
     // column types too, is its own.
-    let font = bundled_font();
+    let font = &bundled_font();
     let options = RenderOptions {
         style: Style::Display,
         ..RenderOptions::default()
@@ -3825,7 +3825,7 @@ fn a_column_type_defined_in_a_tag_stays_in_it() {
 fn a_comment_in_a_decorated_cell_is_skipped() {
     // An `&` in a comment does not end the cell: the column's `<{+1}` comes
     // after the whole cell.
-    let font = bundled_font();
+    let font = &bundled_font();
     let render = |latex: &str| render_latex(latex, font, &RenderOptions::default()).unwrap();
     assert_eq!(
         render("\\begin{array}{c<{+1}}a% &\nb\\end{array}"),
@@ -3836,7 +3836,7 @@ fn a_comment_in_a_decorated_cell_is_skipped() {
 #[test]
 fn a_tag_ending_in_a_control_space_of_any_white_character() {
     // `\` then U+2003 then a space: a control space, not a panic.
-    let font = bundled_font();
+    let font = &bundled_font();
     let options = RenderOptions {
         style: Style::Display,
         ..RenderOptions::default()
@@ -3850,7 +3850,7 @@ fn a_tag_ending_in_a_control_space_of_any_white_character() {
 #[test]
 fn a_decorated_cell_may_end_in_a_comment() {
     // The comment ends at its line break, before what the column adds.
-    let font = bundled_font();
+    let font = &bundled_font();
     let render = |latex: &str| render_latex(latex, font, &RenderOptions::default()).unwrap();
     assert_eq!(
         render("\\begin{array}{c<{+1}}a% comment\n\\end{array}"),
@@ -3874,7 +3874,7 @@ fn a_decorated_cell_may_end_in_a_comment() {
 fn a_decorated_cell_reads_control_words_and_verbatim_text_whole() {
     // `\hlinefoo` is one control word, not `\hline` then `foo`; the `&` in
     // `\verb|&|` is text, not the cell's end.
-    let font = bundled_font();
+    let font = &bundled_font();
     let verb = RenderOptions {
         packages: vec!["verb".to_string()],
         ..RenderOptions::default()
@@ -3897,7 +3897,7 @@ fn a_decorated_cell_reads_control_words_and_verbatim_text_whole() {
 #[test]
 fn amsmath_spaces_accents_dots_and_breaks() {
     // amsmath's commands MathJax lacks, as amsmath.dtx defines them.
-    let font = bundled_font();
+    let font = &bundled_font();
     let options = RenderOptions {
         style: Style::Display,
         ..RenderOptions::default()
@@ -3970,7 +3970,7 @@ fn hdotsfor_fills_columns_with_dots() {
         \end{pmatrix}",
         Style::Display,
     );
-    let font = bundled_font();
+    let font = &bundled_font();
     let dots = |dl: &DisplayList| -> Vec<f32> {
         dl.items
             .iter()
@@ -4102,7 +4102,7 @@ fn intertext_keeps_the_alignment() {
     // \belowdisplayskip and \abovedisplayskip around the text.
     assert!(t[1].3 - t[0].3 > 4.0, "{t:?}");
     // A row not ended before it is ended (`\\` is added).
-    let font = bundled_font();
+    let font = &bundled_font();
     let render = |latex: &str| render_latex(latex, font, &numbered(24.0)).unwrap();
     assert_eq!(
         render(r"\begin{align}a&=b\intertext{so}c&=d\end{align}"),
@@ -4131,7 +4131,7 @@ fn intertext_keeps_the_alignment() {
 #[test]
 fn raisetag_moves_a_tag_on_its_own_line() {
     // amsmath's `\raisetag`: only a tag shifted to a line of its own moves.
-    let font = bundled_font();
+    let font = &bundled_font();
     let narrow = RenderOptions {
         overflow: Overflow::Overflow,
         ..numbered(8.0)
@@ -4169,7 +4169,7 @@ fn hdotsfor_skips_the_column_template() {
     // \hdotsfor is \multispan: its cell is not wrapped in the column's
     // template, so a fixed-width, paragraph, `>{...}` or cramped column
     // still draws its dots.
-    let font = bundled_font();
+    let font = &bundled_font();
     let dots = |src: &str| -> usize {
         render_latex(src, font, &RenderOptions::default())
             .unwrap()
@@ -4209,7 +4209,7 @@ fn hdotsfor_leaves_out_the_rules_it_spans() {
     // `\multispan` leaves out the templates of the columns it spans, and
     // their rules with them: a rule between them, and the first column's
     // leading one, stop at the dots' row; a rule before the span stays.
-    let font = bundled_font();
+    let font = &bundled_font();
     let vertical = |src: &str| -> Vec<(f32, f32, f32)> {
         render_latex(src, font, &RenderOptions::default())
             .unwrap()
@@ -4256,7 +4256,7 @@ fn hdotsfor_leaves_out_the_rules_it_spans() {
 fn font_and_unit_packages() {
     // bbm, dsfont, bboldx, units and fontsizev3, loaded on request as
     // MathJax loads them.
-    let font = bundled_font();
+    let font = &bundled_font();
     let with = |packages: &[&str]| RenderOptions {
         packages: packages.iter().map(|p| p.to_string()).collect(),
         ..Default::default()
@@ -4382,7 +4382,7 @@ fn intertext_leaves_the_rows_where_they_are() {
     // The text of `\intertext` takes no part in where the rows go: a long
     // one neither moves `gather`'s centered rows nor shrinks them or puts
     // their tags on lines of their own.
-    let font = bundled_font();
+    let font = &bundled_font();
     let options = RenderOptions {
         style: Style::Display,
         max_width: Some(30.0),
@@ -4411,7 +4411,7 @@ fn hdotsfor_counts_the_columns_of_the_preamble() {
     // `@{...}` and `!{...}` material is part of the template of the column
     // before it (array.sty): `\hdotsfor{n}` spans `n` of the preamble's
     // columns and the material after each, which `\multispan` leaves out.
-    let font = bundled_font();
+    let font = &bundled_font();
     let glyphs = |src: &str| -> Vec<(char, f32)> {
         render_latex(src, font, &RenderOptions::default())
             .unwrap()
@@ -4438,7 +4438,7 @@ fn hdotsfor_counts_the_columns_of_the_preamble() {
 fn dots_looks_past_comments() {
     // TeX drops a comment when it reads the line, so `\dots`'s lookahead
     // sees the command after it.
-    let font = bundled_font();
+    let font = &bundled_font();
     let render = |src: &str| render_latex(src, font, &RenderOptions::default()).unwrap();
     assert_eq!(
         render("x\\dots% comment\n\\sum_i y"),
@@ -4481,7 +4481,7 @@ fn drawn(dl: &DisplayList) -> String {
 fn tagformat_formats_numbers_tags_and_references() {
     // MathJax's TagFormat tests, with their functions as templates:
     // `number: n => "A"+n`, `tag: t => "["+t+"]"`.
-    let font = bundled_font();
+    let font = &bundled_font();
     let options = RenderOptions {
         tags: TagMode::Ams,
         packages: vec!["tagformat".into()],
@@ -4570,7 +4570,7 @@ fn tagformat_formats_numbers_tags_and_references() {
 
 /// The message of the parse error `latex` gives.
 fn parse_error_of(latex: &str, options: &RenderOptions) -> String {
-    match render_latex(latex, bundled_font(), options) {
+    match render_latex(latex, &bundled_font(), options) {
         Err(formula_core::Error::Parse { message, .. }) => message,
         other => panic!("{latex}: {other:?}"),
     }
@@ -4578,7 +4578,7 @@ fn parse_error_of(latex: &str, options: &RenderOptions) -> String {
 
 #[test]
 fn setoptions_sets_options_from_the_formula() {
-    let font = bundled_font();
+    let font = &bundled_font();
     let options = RenderOptions {
         style: Style::Display,
         packages: vec!["setoptions".into(), "units".into()],
@@ -4752,7 +4752,7 @@ fn setoptions_sets_options_from_the_formula() {
 #[test]
 fn noerrors_shows_the_source_of_a_formula_with_an_error() {
     use formula_core::{Color, Error, Rendered, render_document_recover, render_latex_recover};
-    let font = bundled_font();
+    let font = &bundled_font();
     let options = RenderOptions {
         style: Style::Display,
         tags: TagMode::All,
@@ -4832,7 +4832,7 @@ fn noerrors_shows_the_source_of_a_formula_with_an_error() {
 
 /// Checks `dl`'s SVG against `tests/snapshots/<name>.svg`.
 fn check_snapshot(name: &str, dl: &DisplayList) {
-    let font = bundled_font();
+    let font = &bundled_font();
     let actual = svg::to_svg(dl, font, 48.0);
     let file: PathBuf = [
         env!("CARGO_MANIFEST_DIR"),
@@ -4855,7 +4855,7 @@ fn check_snapshot(name: &str, dl: &DisplayList) {
 fn tagformat_templates_are_kept_as_given() {
     // A template is text: "true" is a number like any other, and spaces
     // around a template are kept.
-    let font = bundled_font();
+    let font = &bundled_font();
     let with = |number: &str| RenderOptions {
         style: Style::Display,
         tags: TagMode::Ams,
@@ -4879,7 +4879,7 @@ fn mhchem() {
     // mhchem, loaded on request (or by autoload, at its first \ce or \pu):
     // \ce and \pu as mhchemParser writes them in TeX, MathJax's mhchem
     // arrows and bonds drawn from the font's arrows and rules.
-    let font = bundled_font();
+    let font = &bundled_font();
     let with = RenderOptions {
         packages: vec!["mhchem".to_string()],
         ..Default::default()
@@ -4953,7 +4953,7 @@ fn bussproofs() {
     // spans its premises' conclusions with 4pt beyond them, the conclusion
     // centered under it, the labels beside it, 3pt from it and centered on
     // it.
-    let font = bundled_font();
+    let font = &bundled_font();
     let with = RenderOptions {
         packages: vec!["bussproofs".to_string()],
         ..Default::default()
@@ -5100,7 +5100,7 @@ fn amscd_commutative_diagram() {
         .filter(|i| matches!(i, Item::Rule(r) if (r.width - 3.0).abs() < 1e-3))
         .count();
     assert_eq!(rules, 2);
-    let font = bundled_font();
+    let font = &bundled_font();
     let width = |src: &str| render_latex(src, font, &amscd).unwrap().width;
     // An arrow is at least \minCDarrowwidth long, and as long as its
     // labels need.
@@ -5137,7 +5137,7 @@ fn cases_numcases() {
     );
     let tags: Vec<_> = dl.tags.iter().map(|t| t.text.as_str()).collect();
     assert_eq!(tags, ["(1)", "(2)"]);
-    let font = bundled_font();
+    let font = &bundled_font();
     let sub = render_latex(
         r"\begin{subnumcases}{f(x)=} 1 & if $x > 0$ \\ 0 \tag{Z} & else \\ 2 & otherwise \end{subnumcases}",
         font,
@@ -5176,7 +5176,7 @@ fn empheq_material_beside_a_display() {
     let tags: Vec<_> = dl.tags.iter().map(|t| t.text.as_str()).collect();
     assert_eq!(tags, ["(1)", "(2)"]);
     // The braces are as tall as the display: taller than one alone.
-    let font = bundled_font();
+    let font = &bundled_font();
     let alone = render_latex(r"\empheqlbrace", font, &empheq).unwrap();
     assert!(dl.ascent + dl.descent > 2.0 * (alone.ascent + alone.descent));
     // Each environment empheq takes, with its sides.
@@ -5210,7 +5210,7 @@ fn begingroup_groups_definitions() {
         (r"\x\global\def\y{C}\endgroup\x\y", Style::Display),
         (r"\endgroup", Style::Display),
     ];
-    let results = render_document(&formulas, bundled_font(), &options);
+    let results = render_document(&formulas, &bundled_font(), &options);
     let text = |i: usize| glyph_text(results[i].as_ref().unwrap());
     assert_eq!(text(0), "𝐴𝐵");
     assert_eq!(text(1), "𝐵𝐴𝐶");
@@ -5229,7 +5229,7 @@ fn begingroup_definitions_hold_for_references_in_the_group() {
     };
     let list = render_latex(
         r"\def\x{A}\begingroup\def\x{B}\ref{e}\endgroup\ref{e}",
-        bundled_font(),
+        &bundled_font(),
         &options,
     )
     .unwrap();
@@ -5255,7 +5255,7 @@ fn subnumcases_take_one_number_in_a_document() {
         ),
         (r"\ref{y}", Style::Text),
     ];
-    let lists: Vec<DisplayList> = render_document(&formulas, bundled_font(), &options)
+    let lists: Vec<DisplayList> = render_document(&formulas, &bundled_font(), &options)
         .into_iter()
         .map(Result::unwrap)
         .collect();
@@ -5278,7 +5278,7 @@ fn empheq_sides_keep_clear_of_multline_rows() {
     };
     let dl = render_latex(
         r"\begin{empheq}[left=L\Rightarrow,right=\Leftarrow R]{multline*} a \\ b+b+b+b+b+b+b+b+b+b+b+b+b+b \\ c \end{empheq}",
-        bundled_font(),
+        &bundled_font(),
         &options,
     )
     .unwrap();
@@ -5314,7 +5314,7 @@ fn empheq_align_tags_clear_the_sides() {
     };
     let dl = render_latex(
         r"\begin{empheq}[right={\rule[-2em]{2em}{4em}}]{align}&\rule{8em}{1em}\notag\\&x\tag{A}\end{empheq}",
-        bundled_font(),
+        &bundled_font(),
         &options,
     )
     .unwrap();
@@ -5348,7 +5348,7 @@ fn empheq_align_tags_clear_the_sides() {
     // With room, the tag stays on its row, after the side.
     let dl = render_latex(
         r"\begin{empheq}[right={\rule[-2em]{2em}{4em}}]{align}&\rule{8em}{1em}\notag\\&x\tag{A}\end{empheq}",
-        bundled_font(),
+        &bundled_font(),
         &RenderOptions {
             max_width: Some(16.0),
             ..options.clone()
@@ -5391,7 +5391,7 @@ fn empheq_multline_sides_wider_than_the_width_are_scaled() {
     };
     let dl = render_latex(
         r"\begin{empheq}[left=LLLLLLLLLLLLLLLLLLLL]{multline*} a \\ b \end{empheq}",
-        bundled_font(),
+        &bundled_font(),
         &options,
     )
     .unwrap();
@@ -5428,7 +5428,7 @@ fn numcases_text_keeps_escaped_characters() {
         ..Default::default()
     };
     let glyphs = |src: &str| -> String {
-        render_latex(src, bundled_font(), &options)
+        render_latex(src, &bundled_font(), &options)
             .unwrap()
             .items
             .iter()
@@ -5463,13 +5463,13 @@ fn empheq_sides_shrink_with_a_scaled_multline() {
     let lines = r"a \\ b+b+b+b+b+b+b+b+b+b+b+b+b+b+b+b+b+b+b+b \\ c";
     let plain = render_latex(
         &format!(r"\begin{{multline*}} {lines} \end{{multline*}}"),
-        bundled_font(),
+        &bundled_font(),
         &options(&[]),
     )
     .unwrap();
     let braced = render_latex(
         &format!(r"\begin{{empheq}}[left=\empheqlbrace]{{multline*}} {lines} \end{{empheq}}"),
-        bundled_font(),
+        &bundled_font(),
         &options(&["empheq"]),
     )
     .unwrap();
@@ -5487,7 +5487,7 @@ fn html_package_typesets_the_body() {
     // MathJax's html package, which autoload loads: formula-core makes no
     // HTML, so \href, \class, \cssId and \data typeset their body and drop
     // the attribute; \style draws its colors and border.
-    let font = bundled_font();
+    let font = &bundled_font();
     let render = |src: &str| render_latex(src, font, &RenderOptions::default());
     let at = |src: &str| render(src).unwrap();
     for (with, without) in [
@@ -5540,7 +5540,7 @@ fn html_package_typesets_the_body() {
 fn action_package_shows_the_first_state() {
     // MathJax's action package, which autoload loads, rendered statically:
     // what MathML shows of an maction before anything is done with it.
-    let font = bundled_font();
+    let font = &bundled_font();
     let render = |src: &str| render_latex(src, font, &RenderOptions::default());
     let at = |src: &str| render(src).unwrap();
     for (with, without) in [
@@ -5575,7 +5575,7 @@ fn action_package_shows_the_first_state() {
 fn texhtml_keeps_allow_tex_html_off() {
     // texhtml loads, with allowTexHTML false as MathJax ships it: `<` is
     // `<`, and a <tex-html> tag is the characters typed.
-    let font = bundled_font();
+    let font = &bundled_font();
     let texhtml = RenderOptions {
         packages: vec!["texhtml".to_string()],
         ..Default::default()
@@ -5631,7 +5631,7 @@ fn style_keeps_an_operator_an_operator() {
     // `\style` puts its style on the node, as MathJax does: a styled
     // operator still takes limits in display style, and `\limits` and
     // `\nolimits`.
-    let font = bundled_font();
+    let font = &bundled_font();
     let display = RenderOptions {
         style: Style::Display,
         packages: vec!["html".to_string()],
@@ -5739,7 +5739,7 @@ fn style_keeps_an_operator_an_operator() {
 fn style_colors_its_node_inside_another_color() {
     // `\style`'s color is on the node itself: inside `\textcolor` it is
     // the node's, and what the node holds keeps its own colors.
-    let font = bundled_font();
+    let font = &bundled_font();
     let options = RenderOptions {
         packages: vec!["html".into()],
         ..Default::default()
@@ -5793,7 +5793,7 @@ fn style_keeps_its_nodes_scripts_one() {
         ..Default::default()
     };
     let err = |src: &str| {
-        render_latex(src, bundled_font(), &options)
+        render_latex(src, &bundled_font(), &options)
             .unwrap_err()
             .to_string()
     };
@@ -5805,7 +5805,7 @@ fn style_keeps_its_nodes_scripts_one() {
 fn style_keeps_a_one_character_operator() {
     // `\mathop` of one character is that character as a large operator,
     // on the axis: styled too.
-    let font = bundled_font();
+    let font = &bundled_font();
     let options = RenderOptions {
         style: Style::Display,
         packages: vec!["html".into()],
@@ -5827,4 +5827,15 @@ fn style_keeps_a_one_character_operator() {
         at(r"\mathop{\style{color:red}{\sum}}_i"),
         at(r"\mathop{\sum}_i")
     );
+}
+
+/// A control symbol of a line terminator in a delimited argument: `\def`'s
+/// scan goes past it whole (MathJax's `.` does not match it, and moves on
+/// by the length of the match after it).
+#[test]
+fn delimited_arguments_go_past_line_terminators_whole() {
+    for sep in ['\u{2028}', '\u{2029}', '\n'] {
+        let latex = format!("\\def\\a#1z{{#1}}\\a\\{sep}z");
+        let _ = render_latex(&latex, &bundled_font(), &RenderOptions::default());
+    }
 }

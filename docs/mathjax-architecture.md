@@ -104,10 +104,25 @@ These are changes of form, not of behavior.
   `\ce` and `\pu` to mhchemParser 4.2.1 (a library of its own), which
   writes them as TeX. Its patterns, state machines and actions are in
   `mhchem/parser.rs`, `mhchem/machines.rs` and `mhchem/texify.rs`, under
-  its names and in its order; its regular expressions keep their
-  JavaScript sources, which `mhchem/regexp.rs` matches with JavaScript's
-  semantics (lookaheads, lazy quantifiers, a `{` that starts no
-  quantifier taken as itself).
+  its names and in its order, and its state machines are tables made
+  when the program is built (`mhchem/machines_data.rs`).
+- **Regular expressions are compiled when the program is built.** Each of
+  MathJax's (and mhchemParser's) regular expressions keeps its
+  JavaScript source and flags at the place that uses it (`re!(source,
+  flags)`); `regexp/data.rs` holds Rust code generated from each, which
+  matches with JavaScript's semantics (lookaheads, lazy quantifiers,
+  backreferences, `i` case folding, a `{` that starts no quantifier taken
+  as itself), and the source is found when the program is compiled, so
+  nothing is compiled or looked up while it runs. Each pattern's search
+  is generated too: a pattern that is one character looks for it; one
+  that starts with a repetition of a character class (`\s+$`) goes past
+  a run of them after a failed try (a failed try at one means one at the
+  next), so its search stays linear. A `new RegExp` is
+  compiled for each value the code gives it. `testdata/regexp/mathjax.tsv`
+  lists every regular expression of MathJax's TeX input
+  (`scripts/regexp/dump.mjs`), and a test checks that each is compiled or
+  listed, with the reason, in `regexp/sources.rs` (most of those are for
+  MathML or the page; a few are departures below).
 - **Errors are values.** `TexError` is a `Result` error. Its id and its
   message, with MathJax's `%1` arguments filled in, are MathJax's.
   MathJax's `formatError` makes the node a formula with an error shows,
@@ -152,7 +167,8 @@ These are changes of form, not of behavior.
 | `ColumnParser.ts` | `column_parser.rs` |
 | `TexConstants.ts` | `tex_constants.rs` |
 | `<package>/*.ts` | `<package>/` (`configuration.rs`, `mappings.rs`, `methods.rs`, `items.rs`) |
-| mhchemParser's `mhchemParser.ts` (`mhchemparser` 4.2.1, which `mhchem/MhchemConfiguration.ts` uses) | `mhchem/parser.rs` (`_mhchemParser`: patterns, actions, `go`), `mhchem/machines.rs` (`stateMachines`), `mhchem/texify.rs` (`_mhchemTexify`, `toTex`), `mhchem/regexp.rs` (JavaScript's `RegExp`) |
+| mhchemParser's `mhchemParser.ts` (`mhchemparser` 4.2.1, which `mhchem/MhchemConfiguration.ts` uses) | `mhchem/parser.rs` (`_mhchemParser`: patterns, actions, `go`), `mhchem/machines.rs` (`stateMachines`), `mhchem/texify.rs` (`_mhchemTexify`, `toTex`) |
+| JavaScript's `RegExp` | `regexp/` (`mod.rs`: matching; `sources.rs`: the sources; `data.rs`: the generated code; `tree.rs`: the generator, and the tests' reference matcher) |
 
 Not carried over, because they work on MathML or on a page rather than on
 a formula:
@@ -446,6 +462,7 @@ one is right, as follows.
 | `\text{\U{65}}`, `\mbox{a \(b\) c}` | `\U` and `\(...\)` kept as text | The character, and in-line math | MathJax's `internalMath`. |
 | `\TeX`, `\LaTeX` | Upright letters | MathJax's definitions: math letters, as LaTeX's `\TeX` gives in math | LaTeX's `\TeX` is `T\kern-.1667em\lower.5ex\hbox{E}\kern-.125emX`: in math its T and X are math letters. |
 | `x_\begin{matrix}a\end{matrix}`, `x^\pmod n` | Accepted, the expansion as the script | Error: "Missing open brace for subscript" (as MathJax) | The TeXbook, chapter 17: a script is a math field, a character or a group; what a macro expands to after `^` must start with one. |
+| `\begin{empheq}[left={L}{R}]{align}`, a key's value of groups side by side | The value `L}{R`: the braces the value starts with are taken away though they close before its end (`readValue` lowers its count of them only at a character) | `{L}{R}`: only braces around the whole value are taken away | keyval.sty: `\KV@@sp@def` strips one pair of braces around the whole value. |
 | `\mathtoolsset{multlined-pos={}}` | Error: "Value for key 'multlined-pos' is not of the expected type" | The default position, as MathJax takes it | MathJax's `keyvalOptions`: the key's default is a string, which `{}` is. |
 | `\shoveleft[1em]{+ g}` in `multlined` | `+` a binary operator | `+` unary, the first atom of its line | mathtools.dtx: `\shoveleft[#1]#2` is `\hfilneg\kern#1 #2`; a kern is not an atom. |
 | `\begin{array}{{c{c}}c}` | Three columns | Error: "Illegal pream-token (c{c})" (as MathJax) | LaTeX's `\@mkpream`: a group is one preamble token. |

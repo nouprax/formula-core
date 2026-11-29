@@ -1,23 +1,26 @@
 //! MathJax's `physics/PhysicsConfiguration.ts`.
 
+use crate::tex::options::{Def, Defaults};
+
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
-use crate::tex::options::OptionList;
 use crate::tex::types::HandlerType;
 
 use super::mappings;
 
-fn options() -> OptionList {
-    crate::options! {
-        "physics" => crate::options! { "italicdiff" => false, "arrowdel" => false },
-    }
-}
+const OPTIONS: Defaults = &[(
+    "physics",
+    Def::Map(&[
+        ("italicdiff", Def::Bool(false)),
+        ("arrowdel", Def::Bool(false)),
+    ]),
+)];
 
 fn maps(registry: &mut MapHandler) {
     mappings::register(registry);
     registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new(
         "Physics-tex",
-        Some(&*super::methods::PHYSICS_TEX),
+        Some(&super::methods::PHYSICS_TEX),
     )));
 }
 
@@ -46,7 +49,7 @@ pub(crate) static CONFIGURATION: Configuration = Configuration {
         (HandlerType::Character, &["Physics-characters"]),
         (HandlerType::Environment, &["Physics-aux-envs"]),
     ],
-    options,
+    options: OPTIONS,
     maps,
     requires: &["ams", "boldsymbol"],
     ..Configuration::EMPTY

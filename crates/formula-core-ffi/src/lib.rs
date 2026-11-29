@@ -410,7 +410,7 @@ pub unsafe extern "C" fn fc_render_latex(
         Ok(options) => options,
         Err(status) => return status,
     };
-    match formula_core::render_latex(src, formula_core::bundled_font(), &options) {
+    match formula_core::render_latex(src, &formula_core::bundled_font(), &options) {
         Ok(dl) => {
             *out = Box::into_raw(Box::new(FcDisplayList::new(dl)));
             FcStatus::Ok
@@ -452,7 +452,7 @@ pub unsafe extern "C" fn fc_render_latex_recover(
         Ok(options) => options,
         Err(status) => return status,
     };
-    match formula_core::render_latex_recover(src, formula_core::bundled_font(), &options) {
+    match formula_core::render_latex_recover(src, &formula_core::bundled_font(), &options) {
         Ok(rendered) => {
             *out = Box::into_raw(Box::new(FcDisplayList::new(rendered.list)));
             match rendered.error {
@@ -498,7 +498,7 @@ pub unsafe extern "C" fn fc_render_latex_segments(
         Ok(options) => options,
         Err(status) => return status,
     };
-    match formula_core::render_latex_segments(src, formula_core::bundled_font(), &options) {
+    match formula_core::render_latex_segments(src, &formula_core::bundled_font(), &options) {
         Ok(segments) => {
             let segments = segments
                 .into_iter()
@@ -964,7 +964,7 @@ pub unsafe extern "C" fn fc_render_document(
         }
     }
     let results =
-        formula_core::render_document_recover(&sources, formula_core::bundled_font(), &options)
+        formula_core::render_document_recover(&sources, &formula_core::bundled_font(), &options)
             .into_iter()
             .map(|r| match r {
                 Ok(rendered) => FcFormula {

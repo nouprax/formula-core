@@ -4,6 +4,7 @@ use super::source::Source;
 use super::tex_error::TexError;
 use super::tex_parser::TexParser;
 use crate::ast::Span;
+use crate::tex::regexp::re;
 
 /// `addArgs(parser, s1, s2)`: `s1` then `s2`, with a space between a
 /// control word ending `s1` and a letter starting `s2`; an error past
@@ -14,7 +15,7 @@ pub(crate) fn add_args(
     s2: &Source,
 ) -> Result<Source, TexError> {
     let mut s1 = s1.clone();
-    if s2.starts_with(|c: char| c.is_ascii_alphabetic()) && ends_with_control_word(&s1) {
+    if re!("^[a-z]", "i").test(s2) && ends_with_control_word(&s1) {
         let at = s1.byte_span(s1.len().saturating_sub(1));
         s1.push_str_at(" ", at);
     }
@@ -36,18 +37,139 @@ pub(crate) fn add_args(
 /// `/(^|[^\\])(\\\\)*\\[a-z]+$/i`: `s` ends with a control word (letters
 /// after a backslash that is not itself escaped).
 fn ends_with_control_word(s: &str) -> bool {
-    let b = s.as_bytes();
-    let letters = b
-        .iter()
-        .rev()
-        .take_while(|c| c.is_ascii_alphabetic())
-        .count();
-    if letters == 0 || letters == b.len() {
-        return false;
+    re!(r"(^|[^\\])(\\\\)*\\[a-z]+$", "i").test(s)
+}
+
+/// `readKeyval(text, l3keys)`: the `key=value` pairs of `text`, separated
+/// by commas outside braces, each value with where it was typed. A key
+/// alone has the value `true`; a key given again keeps its place and takes
+/// the later value (MathJax's options are an object).
+pub(crate) fn read_keyval(text: &Source, l3keys: bool) -> Result<Vec<(String, Source)>, TexError> {
+    let mut options: Vec<(String, Source)> = Vec::new();
+    let mut set = |key: String, value: Source| match options.iter_mut().find(|(k, _)| *k == key) {
+        Some(slot) => slot.1 = value,
+        None => options.push((key, value)),
+    };
+    let mut rest = text.clone();
+    let mut drop_brace = true;
+    while !rest.is_empty() {
+        let (key, end, after) = read_value(&rest, &['=', ','], l3keys, drop_brace)?;
+        rest = after;
+        drop_brace = false;
+        if end == Some('=') {
+            let (value, _, after) = read_value(&rest, &[','], l3keys, false)?;
+            rest = after;
+            set(key.to_string(), value);
+        } else if !key.is_empty() {
+            let at = key.byte_span(0);
+            set(key.to_string(), Source::synthetic("true", at));
+        }
     }
-    let before = &b[..b.len() - letters];
-    let slashes = before.iter().rev().take_while(|&&c| c == b'\\').count();
-    slashes % 2 == 1
+    Ok(options)
+}
+
+/// `readValue(text, end, l3keys, dropBrace)`: the value up to one of `end`
+/// outside braces (or the end of `text`), its outer braces removed; the
+/// character that ended it; the rest of `text`.
+fn read_value(
+    text: &Source,
+    end: &[char],
+    l3keys: bool,
+    drop_brace: bool,
+) -> Result<(Source, Option<char>, Source), TexError> {
+    let mut braces = 0usize;
+    // The braces the value starts with that enclose all of it, and whether
+    // it is still in them. (MathJax lowers the count only at a character:
+    // its `{L}{R}` is `L}{R`. Here a group or control sequence outside
+    // them lowers it too, as keyval.sty takes only braces around the
+    // whole value away.)
+    let mut start = 0usize;
+    let mut count_braces = true;
+    let count = |start: usize| if l3keys { start.min(1) } else { start };
+    let mut chars = text.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            // A control sequence (in particular `\{` and `\}`).
+            '\\' => {
+                chars.next();
+                start = start.min(braces);
+                count_braces = false;
+            }
+            ' ' => {}
+            '{' => {
+                if count_braces {
+                    start += 1;
+                } else {
+                    start = start.min(braces);
+                }
+                braces += 1;
+            }
+            '}' => {
+                if braces == 0 {
+                    return Err(TexError::new(
+                        "ExtraCloseMissingOpen",
+                        "Extra close brace or missing open brace",
+                        &[],
+                    ));
+                }
+                braces -= 1;
+                count_braces = false;
+            }
+            c => {
+                if braces == 0 && end.contains(&c) {
+                    let value = remove_braces(&text.slice(0..i), count(start));
+                    return Ok((value, Some(c), text.slice_from(i + c.len_utf8())));
+                }
+                if start > braces {
+                    start = braces;
+                }
+                count_braces = false;
+            }
+        }
+    }
+    if braces > 0 {
+        return Err(TexError::new(
+            "ExtraOpenMissingClose",
+            "Extra open brace or missing close brace",
+            &[],
+        ));
+    }
+    Ok(if drop_brace && start > 0 {
+        (Source::default(), None, remove_braces(text, 1))
+    } else {
+        let empty = text.slice_from(text.len());
+        (remove_braces(text, count(start)), None, empty)
+    })
+}
+
+/// `removeBraces(text, count)`: `text` with `count` pairs of outer braces
+/// removed, or, for none, its spaces at the ends (but a control space).
+fn remove_braces(text: &Source, count: usize) -> Source {
+    if count == 0 {
+        let text = text.slice_from(re!(r"^\s+").end(text).unwrap_or(0));
+        // `.replace(/([^\\\s]|^)((?:\\\\)*(?:\\\s)?)?\s+$/, '$1$2')`.
+        let Some(m) = re!(r"([^\\\s]|^)((?:\\\\)*(?:\\\s)?)?\s+$").find(&text) else {
+            return text;
+        };
+        let (start, end) = m[0].expect("a match's span");
+        let kept = m[2].or(m[1]).map_or(start, |(_, e)| e);
+        let mut out = text.slice(0..kept);
+        out.push(&text.slice_from(end));
+        return out;
+    }
+    let mut text = text.clone();
+    for _ in 0..count {
+        // `trim().slice(1, -1)`.
+        let t = text.trim_source();
+        let first = t.chars().next().map_or(0, char::len_utf8);
+        let last = t.chars().next_back().map_or(0, char::len_utf8);
+        text = if t.len() >= first + last && first > 0 && t.chars().nth(1).is_some() {
+            t.slice(first..t.len() - last)
+        } else {
+            t.slice_from(t.len())
+        };
+    }
+    text
 }
 
 /// `checkMaxMacros(parser, isMacro)`: counts a substitution; an error past
@@ -107,7 +229,7 @@ pub(crate) fn substitute_args(
             match next {
                 Some((at2, '#')) => text.push(&piece(at2, 1)),
                 Some((_, d))
-                    if ('1'..='9').contains(&d) && (d as usize - '0' as usize) <= args.len() =>
+                    if re!("[1-9]").test_char(d) && (d as usize - '0' as usize) <= args.len() =>
                 {
                     newstring = add_args(
                         parser,
@@ -180,11 +302,11 @@ pub(crate) fn internal_math(
     let plain = |t: &[char]| {
         let mut out = String::new();
         let mut escaped = false;
-        for &c in t {
+        let t: String = t.iter().collect();
+        for c in re!(r"\n+", "g").replace(&t, " ").chars() {
             match c {
                 '{' | '}' if !escaped => {}
                 '~' if !escaped => out.push('\u{a0}'),
-                '\n' => out.push(' '),
                 c => out.push(c),
             }
             escaped = c == '\\' && !escaped;
@@ -205,7 +327,7 @@ pub(crate) fn internal_math(
     };
     let special = {
         let s: String = text.iter().collect();
-        s.contains(['$', '{', '}', '\\'])
+        re!(r"\\?[${}\\]|\\\(|\\(?:eq)?ref\s*\{|\\U").test(&s)
     };
     if special {
         while i < text.len() {
@@ -237,13 +359,8 @@ pub(crate) fn internal_math(
                 }
                 '\\' => {
                     let rest: String = text[i..].iter().collect();
-                    let reference = ["eqref", "ref"].iter().find_map(|r| {
-                        let after = rest.strip_prefix(r)?;
-                        let t = after.trim_start();
-                        t.starts_with('{').then(|| rest.len() - t.len() + 1)
-                    });
                     if matching.is_empty()
-                        && let Some(len) = reference
+                        && let Some(len) = re!(r"^(eq)?ref\s*\{").end(&rest)
                     {
                         if k + 1 < i {
                             parts.push(plain(&text[k..i - 1]));
@@ -265,7 +382,7 @@ pub(crate) fn internal_math(
                         parts.push(math(&text[k..i - 2])?);
                         matching = "";
                         k = i;
-                    } else if matches!(c, '$' | '{' | '}' | '\\') && matching.is_empty() {
+                    } else if re!(r"[${}\\]").test_char(c) && matching.is_empty() {
                         i -= 1;
                         text.remove(i - 1);
                     } else if c == 'U' {
@@ -347,43 +464,62 @@ pub(crate) fn as_text(node: Option<Node>, source: &str) -> Text {
 
 /// `text.replace(/ +/g, ' ')`.
 fn squeeze_spaces(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if !(c == ' ' && out.ends_with(' ')) {
-            out.push(c);
-        }
-    }
-    out
+    re!(" +", "g").replace(text, " ")
 }
 
 /// `\U`'s argument, `/^\s*(?:([0-9A-F])|\{\s*([0-9A-F]+)\s*\})/`: the
 /// character and the length of the argument.
 fn raw_unicode(rest: &str) -> Option<(char, usize)> {
-    let t = rest.trim_start();
-    let ws = rest.len() - t.len();
-    let hex = |s: &str| u32::from_str_radix(s, 16).ok().and_then(char::from_u32);
-    if let Some(inner) = t.strip_prefix('{') {
-        let close = inner.find('}')?;
-        let digits = inner[..close].trim();
-        if digits.is_empty()
-            || !digits
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
-        {
-            return None;
-        }
-        return Some((hex(digits)?, ws + close + 2));
-    }
-    let c = t
-        .chars()
-        .next()
-        .filter(|c| c.is_ascii_digit() || ('A'..='F').contains(c))?;
-    Some((hex(&c.to_string())?, ws + 1))
+    let m = re!(r"^\s*(?:([0-9A-F])|\{\s*([0-9A-F]+)\s*\})").exec(rest)?;
+    let digits = m.groups[1].as_deref().or(m.groups[2].as_deref())?;
+    let code = u32::from_str_radix(digits, 16)
+        .ok()
+        .and_then(char::from_u32)?;
+    Some((code, m.end))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `readKeyval` as MathJax 4.1.3's `ParseUtil.keyvalOptions` reads
+    /// these (run in Node).
+    #[test]
+    fn keyvals_are_read_as_mathjax_reads_them() {
+        let read = |t: &str| -> Result<Vec<(String, String)>, String> {
+            read_keyval(&Source::new(t), false)
+                .map(|o| o.into_iter().map(|(k, v)| (k, v.to_string())).collect())
+                .map_err(|e| e.id.to_string())
+        };
+        let ok = |pairs: &[(&str, &str)]| -> Result<Vec<(String, String)>, String> {
+            Ok(pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect())
+        };
+        assert_eq!(read("a=1,b=2"), ok(&[("a", "1"), ("b", "2")]));
+        assert_eq!(read(" a = {x} , b"), ok(&[("a", "x"), ("b", "true")]));
+        assert_eq!(read("{a=1,b=2}"), ok(&[("a", "1"), ("b", "2")]));
+        assert_eq!(read("a={{x}}"), ok(&[("a", "x")]));
+        assert_eq!(read("a= {x}y "), ok(&[("a", "{x}y")]));
+        assert_eq!(read("a=x\\ "), ok(&[("a", "x\\ ")]));
+        assert_eq!(read("a=x\\  "), ok(&[("a", "x\\ ")]));
+        assert_eq!(read("k={a,b},c=d"), ok(&[("k", "a,b"), ("c", "d")]));
+        assert_eq!(read("a=1,a=2,b"), ok(&[("a", "2"), ("b", "true")]));
+        assert_eq!(read("a={x"), Err("ExtraOpenMissingClose".into()));
+        assert_eq!(read("a=}"), Err("ExtraCloseMissingOpen".into()));
+        assert_eq!(read("=v"), ok(&[("", "v")]));
+        assert_eq!(read(",,a"), ok(&[("a", "true")]));
+        assert_eq!(read("a = { x } "), ok(&[("a", " x ")]));
+        assert_eq!(read("a={\\b}"), ok(&[("a", "\\b")]));
+        // Only braces around the whole value are taken away (keyval.sty;
+        // MathJax's are `L}{R`, see the departures).
+        assert_eq!(read("a={L}{R}"), ok(&[("a", "{L}{R}")]));
+        assert_eq!(read("a={{L}{R}}"), ok(&[("a", "{L}{R}")]));
+        assert_eq!(read("a= {L} {R} "), ok(&[("a", "{L} {R}")]));
+        assert_eq!(read("a={L}\\b{R}"), ok(&[("a", "{L}\\b{R}")]));
+        assert_eq!(read("{a}{b}"), ok(&[("{a}{b}", "true")]));
+    }
 
     #[test]
     fn control_words_are_found_at_the_end() {

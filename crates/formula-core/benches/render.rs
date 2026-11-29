@@ -51,7 +51,7 @@ fn mhchem() -> RenderOptions {
 
 /// The formula and its options, rendered once (see the module's docs).
 fn rendered(latex: String, options: RenderOptions) -> (String, RenderOptions) {
-    if let Err(e) = render_latex(&latex, bundled_font(), &options) {
+    if let Err(e) = render_latex(&latex, &bundled_font(), &options) {
         panic!("{latex} does not render: {e}");
     }
     (latex, options)
@@ -59,11 +59,11 @@ fn rendered(latex: String, options: RenderOptions) -> (String, RenderOptions) {
 
 fn render(input: (String, RenderOptions)) -> DisplayList {
     let (latex, options) = input;
-    black_box(render_latex(black_box(&latex), bundled_font(), &options).unwrap())
+    black_box(render_latex(black_box(&latex), &bundled_font(), &options).unwrap())
 }
 
-// What every formula pays: parsing the font (once per host) and setting
-// up the TeX parser and its packages (once per call, `empty`).
+// What every formula pays: parsing the font (`bundled_font`, once per
+// call) and setting up the TeX parser and its packages (`empty`).
 #[library_benchmark]
 fn font() -> OpenTypeMathFont<'static> {
     black_box(OpenTypeMathFont::from_bytes(black_box(BUNDLED_FONT_DATA)).unwrap())
@@ -275,7 +275,7 @@ fn document_input() -> Vec<(String, Style)> {
         Style::Display,
     ));
     let borrowed: Vec<(&str, Style)> = formulas.iter().map(|(l, s)| (l.as_str(), *s)).collect();
-    let results = render_document(&borrowed, bundled_font(), &RenderOptions::default());
+    let results = render_document(&borrowed, &bundled_font(), &RenderOptions::default());
     for (i, result) in results.iter().enumerate() {
         if let Err(e) = result {
             panic!("formula {i} of the document does not render: {e}");
@@ -290,7 +290,7 @@ fn document(formulas: Vec<(String, Style)>) -> usize {
     let borrowed: Vec<(&str, Style)> = formulas.iter().map(|(l, s)| (l.as_str(), *s)).collect();
     let results = render_document(
         black_box(&borrowed),
-        bundled_font(),
+        &bundled_font(),
         &RenderOptions::default(),
     );
     black_box(results.len())
@@ -317,26 +317,26 @@ fn output(input: (String, RenderOptions)) -> DisplayList {
 
 fn segments_input() -> String {
     let latex = sum(200);
-    render_latex_segments(&latex, bundled_font(), &text()).unwrap();
+    render_latex_segments(&latex, &bundled_font(), &text()).unwrap();
     latex
 }
 
 #[library_benchmark]
 #[bench::sum(setup = segments_input)]
 fn segments(latex: String) -> Vec<Segment> {
-    black_box(render_latex_segments(black_box(&latex), bundled_font(), &text()).unwrap())
+    black_box(render_latex_segments(black_box(&latex), &bundled_font(), &text()).unwrap())
 }
 
 fn svg_input() -> DisplayList {
-    let list = render_latex(&sum(200), bundled_font(), &text()).unwrap();
-    to_svg(&list, bundled_font(), 16.0);
+    let list = render_latex(&sum(200), &bundled_font(), &text()).unwrap();
+    to_svg(&list, &bundled_font(), 16.0);
     list
 }
 
 #[library_benchmark]
 #[bench::sum(setup = svg_input)]
 fn svg(list: DisplayList) -> String {
-    black_box(to_svg(black_box(&list), bundled_font(), 16.0))
+    black_box(to_svg(black_box(&list), &bundled_font(), 16.0))
 }
 
 library_benchmark_group!(

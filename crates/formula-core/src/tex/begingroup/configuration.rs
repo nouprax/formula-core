@@ -1,27 +1,29 @@
 //! MathJax's `begingroup/BegingroupConfiguration.ts`.
 
+use crate::tex::options::{Def, Defaults};
+
 use crate::ast::Node;
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
-use crate::tex::options::{OptValue, OptionList};
 use crate::tex::parse_options::{PackageData, ParseOptions};
 use crate::tex::types::HandlerType;
 
 use super::mappings;
 use super::stack::{BegingroupStack, with_stack};
 
-fn options() -> OptionList {
-    crate::options! {
-        "begingroup" => crate::options! {
-            "allowGlobal" => OptValue::List(
-                ["let", "def", "newcommand", "DeclareMathOperator", "Newextarrow"]
-                    .into_iter()
-                    .map(OptValue::from)
-                    .collect(),
-            ),
-        },
-    }
-}
+const OPTIONS: Defaults = &[(
+    "begingroup",
+    Def::Map(&[(
+        "allowGlobal",
+        Def::List(&[
+            Def::Str("let"),
+            Def::Str("def"),
+            Def::Str("newcommand"),
+            Def::Str("DeclareMathOperator"),
+            Def::Str("Newextarrow"),
+        ]),
+    )]),
+)];
 
 /// The `config` method: the stack of groups, in the package's data, over
 /// newcommand's maps (made first if newcommand has not made them).
@@ -54,7 +56,7 @@ fn maps(registry: &mut MapHandler) {
 pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "begingroup",
     handler: &[(HandlerType::Macro, &["begingroup"])],
-    options,
+    options: OPTIONS,
     maps,
     config: Some((config, None)),
     preprocessors: &[(remove, None)],

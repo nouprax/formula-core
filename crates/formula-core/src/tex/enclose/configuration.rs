@@ -20,7 +20,7 @@ pub(crate) fn enclose(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PRes
     let notation = parser.get_arg(name)?;
     let attr = parser.get_brackets_or(name, "")?;
     let body = math_field(parser, name)?;
-    let options = EncloseOptions::read(&attr);
+    let options = EncloseOptions::read(&attr)?;
     let node = options.enclose(crate::tex::enclose_util::notations(&notation), body);
     parser.push_node(node)?;
     DONE

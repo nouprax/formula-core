@@ -12,6 +12,8 @@
 //! postprocessors that hand the parser the document's DOM adaptor; they
 //! work on a page, not on a formula.
 
+use crate::tex::options::{Def, Defaults};
+
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
 use crate::tex::options::{OptValue, OptionList};
@@ -43,9 +45,7 @@ pub(crate) fn check_options(options: &OptionList) -> Result<(), String> {
     Ok(())
 }
 
-fn options() -> OptionList {
-    crate::options! { "allowTexHTML" => false }
-}
+const OPTIONS: Defaults = &[("allowTexHTML", Def::Bool(false))];
 
 fn maps(registry: &mut MapHandler) {
     mappings::register(registry);
@@ -55,7 +55,7 @@ fn maps(registry: &mut MapHandler) {
 pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "texhtml",
     handler: &[(HandlerType::Character, &["tex-html"])],
-    options,
+    options: OPTIONS,
     maps,
     ..Configuration::EMPTY
 };

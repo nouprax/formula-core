@@ -1,10 +1,12 @@
 //! MathJax's `units/UnitsConfiguration.ts`.
 
+use crate::tex::options::{Def, Defaults};
+
 use crate::ast::{Node, Span};
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
 use crate::tex::node_factory::{self, Mml};
-use crate::tex::options::{OptValue, OptionList};
+use crate::tex::options::OptValue;
 use crate::tex::parse_util::{self, Slots};
 use crate::tex::tex_error::TexError;
 use crate::tex::tex_parser::TexParser;
@@ -107,22 +109,20 @@ pub(crate) fn nice_frac(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PR
     DONE
 }
 
-fn options() -> OptionList {
-    crate::options! {
-        "units" => crate::options! { "loose" => false, "ugly" => false },
-    }
-}
+const OPTIONS: Defaults = &[(
+    "units",
+    Def::Map(&[("loose", Def::Bool(false)), ("ugly", Def::Bool(false))]),
+)];
 
 /// `units-tex`: units.sty's name for MathJax's `\units`.
-static UNITS_TEX: std::sync::LazyLock<
-    std::collections::HashMap<&'static str, crate::tex::token::Macro>,
-> = std::sync::LazyLock::new(|| crate::tex::token_map::macro_map(&[("unit", unit as _, &[])]));
+pub(crate) static UNITS_TEX: crate::tex::token_map::MacroTable<crate::tex::token_map::MacroMethod> =
+    &[("unit", unit as _, &[])];
 
 fn maps(registry: &mut MapHandler) {
     mappings::register(registry);
     registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new(
         "units-tex",
-        Some(&*UNITS_TEX),
+        Some(&UNITS_TEX),
     )));
 }
 
@@ -131,7 +131,7 @@ fn maps(registry: &mut MapHandler) {
 pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "units",
     handler: &[(HandlerType::Macro, &["units", "units-tex"])],
-    options,
+    options: OPTIONS,
     maps,
     ..Configuration::EMPTY
 };

@@ -1,8 +1,10 @@
 //! MathJax's `textmacros/TextMacrosConfiguration.ts`.
 
+use crate::tex::options::{Def, Defaults};
+
 use crate::tex::configuration::{Configuration, ParserConfiguration};
 use crate::tex::map_handler::MapHandler;
-use crate::tex::options::{OptValue, OptionList};
+use crate::tex::options::OptValue;
 use crate::tex::parse_options::ParseOptions;
 use crate::tex::types::HandlerType;
 
@@ -27,13 +29,10 @@ pub(crate) static TEXT_BASE: Configuration = Configuration {
     ..Configuration::EMPTY
 };
 
-fn options() -> OptionList {
-    crate::options! {
-        "textmacros" => crate::options! {
-            "packages" => OptValue::List(vec![OptValue::from("text-base")]),
-        },
-    }
-}
+const OPTIONS: Defaults = &[(
+    "textmacros",
+    Def::Map(&[("packages", Def::List(&[Def::Str("text-base")]))]),
+)];
 
 /// `config`: the text parser's configuration, of the packages the
 /// `textmacros.packages` option names (`text-base`), whose handlers the
@@ -49,9 +48,9 @@ pub(crate) fn add_text_package(options: &ParseOptions, name: &str) {
     {
         let mut all = options.options_mut();
         if let Some(OptValue::Map(t)) = all.get_mut("textmacros") {
-            if let Some(OptValue::List(list)) = t.get_mut("packages") {
+            if let Some(OptValue::List(list)) = std::sync::Arc::make_mut(t).get_mut("packages") {
                 if !list.iter().any(|p| p.as_str() == Some(name)) {
-                    list.push(OptValue::from(name));
+                    std::sync::Arc::make_mut(list).push(OptValue::from(name.to_string()));
                 }
             }
         }
@@ -88,7 +87,7 @@ fn build_text_handlers(options: &ParseOptions) {
 pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "textmacros",
     priority: Some(1),
-    options,
+    options: OPTIONS,
     config: Some((config, None)),
     ..Configuration::EMPTY
 };

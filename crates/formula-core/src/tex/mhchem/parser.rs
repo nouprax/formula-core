@@ -5,18 +5,14 @@
 //! The patterns, the machines' transition tables and their actions are
 //! mhchemParser's, in its order and under its names; the patterns that are
 //! regular expressions are its JavaScript sources, matched by
-//! [`super::regexp`].
+//! [`crate::tex::regexp`].
 //!
 //! mhchemParser is Copyright (c) 2015-2023 Martin Hensel, under the Apache
 //! License 2.0.
 
-use std::cell::Cell;
-use std::collections::HashMap;
-use std::sync::LazyLock;
-
 use crate::tex::parse_options::MAX_DEPTH;
 
-use super::regexp::{RegExp, is_js_space};
+use crate::tex::regexp::{RegExp, is_js_space, re};
 
 /// An error mhchemParser throws: `[id, message]`.
 pub(crate) type Error = (&'static str, String);
@@ -119,6 +115,8 @@ pub(crate) struct Act {
 #[derive(Debug)]
 pub(crate) struct Task {
     pub action: &'static [Act],
+    /// The next state's name (the built machine has its number).
+    #[cfg(test)]
     pub next_state: Option<&'static str>,
     pub revisit: bool,
     pub to_continue: bool,
@@ -129,14 +127,38 @@ pub(crate) struct Task {
 /// `*` for all) the task.
 pub(crate) type TransitionsRaw = &'static [(&'static str, &'static [(&'static str, Task)])];
 
-/// A built machine (`Transitions`): for each state, its patterns and tasks
-/// in order.
+/// A built machine (`Transitions`), made when the program is built
+/// ([`super::machines`]): each state's transitions, the states by number.
 pub(crate) struct Machine {
-    pub transitions: HashMap<&'static str, Vec<(&'static str, &'static Task)>>,
+    pub name: &'static str,
+    /// The number of the state `0`, where the machine starts.
+    pub start: u8,
+    /// The states' names, by number: first those with transitions of their
+    /// own (`_mhchemCreateTransitions`'s), then those only gone to.
+    #[cfg(test)]
+    pub state_names: &'static [&'static str],
+    /// How many states have transitions of their own.
+    #[cfg(test)]
+    pub own_states: usize,
+    /// Each state's transitions, in order: a state without its own has
+    /// those of `*` (`machine[state] || machine['*']`).
+    pub states: &'static [&'static [Transition]],
+}
+
+/// A transition: a pattern, and the task when it matches.
+pub(crate) struct Transition {
+    /// The pattern's name.
+    #[cfg(test)]
+    pub name: &'static str,
+    pub pattern: Pattern,
+    pub task: &'static Task,
+    /// The number of the task's next state.
+    pub next: Option<u8>,
 }
 
 /// Whether a JavaScript property name is an array index, which objects
 /// list first, in ascending order.
+#[cfg(test)]
 fn integer_key(key: &str) -> Option<u32> {
     if key == "0" || (!key.starts_with('0') && key.bytes().all(|b| b.is_ascii_digit())) {
         key.parse().ok()
@@ -145,65 +167,67 @@ fn integer_key(key: &str) -> Option<u32> {
     }
 }
 
-/// `o`'s entries in JavaScript's property order.
-fn js_order<T>(entries: &'static [(&'static str, T)]) -> Vec<&'static (&'static str, T)> {
+/// The places of `o`'s entries in JavaScript's property order.
+#[cfg(test)]
+fn js_order<T>(entries: &[(&'static str, T)]) -> Vec<usize> {
     let mut ints: Vec<_> = entries
         .iter()
-        .filter_map(|e| integer_key(e.0).map(|n| (n, e)))
+        .enumerate()
+        .filter_map(|(i, e)| integer_key(e.0).map(|n| (n, i)))
         .collect();
     ints.sort_by_key(|(n, _)| *n);
-    let mut out: Vec<_> = ints.into_iter().map(|(_, e)| e).collect();
-    out.extend(entries.iter().filter(|e| integer_key(e.0).is_none()));
+    let mut out: Vec<_> = ints.into_iter().map(|(_, i)| i).collect();
+    out.extend((0..entries.len()).filter(|&i| integer_key(entries[i].0).is_none()));
     out
 }
 
+/// A state and its transitions: each pattern with its task's place in
+/// the raw transitions (see [`create_transitions`]).
+#[cfg(test)]
+pub(crate) type StateTransitions = (&'static str, Vec<(&'static str, (usize, usize))>);
+
 /// `_mhchemCreateTransitions`: the transitions of each state, with `a|b`
-/// patterns and states expanded and `*` put into every state.
-fn create_transitions(o: TransitionsRaw) -> Machine {
-    let mut transitions: HashMap<&'static str, Vec<(&'static str, &'static Task)>> = HashMap::new();
-    // The states, in order of first mention.
-    let mut states: Vec<&'static str> = Vec::new();
-    for (_, by_state) in js_order(o) {
-        for (state, _) in js_order(by_state) {
-            for s in state.split('|') {
-                transitions.insert(s, Vec::new());
-                if !states.contains(&s) {
-                    states.push(s);
+/// patterns and states expanded and `*` put into every state, each task
+/// by its place in `o` (pattern, state). Made when the program is built.
+#[cfg(test)]
+pub(crate) fn create_transitions(o: TransitionsRaw) -> Vec<StateTransitions> {
+    let mut transitions: Vec<StateTransitions> = Vec::new();
+    for i in js_order(o) {
+        for j in js_order(o[i].1) {
+            for s in o[i].1[j].0.split('|') {
+                if !transitions.iter().any(|(t, _)| *t == s) {
+                    transitions.push((s, Vec::new()));
                 }
             }
         }
     }
-    for (pattern, by_state) in js_order(o) {
-        for (state, task) in js_order(by_state) {
-            for s in state.split('|') {
+    let states: Vec<&'static str> = transitions.iter().map(|(s, _)| *s).collect();
+    for i in js_order(o) {
+        let (pattern, by_state) = o[i];
+        for j in js_order(by_state) {
+            for s in by_state[j].0.split('|') {
                 for p in pattern.split('|') {
-                    if s == "*" {
-                        for t in &states {
-                            transitions.get_mut(t).expect("a state").push((p, task));
-                        }
-                    } else {
-                        transitions.get_mut(s).expect("a state").push((p, task));
+                    let targets: Vec<&str> = if s == "*" { states.clone() } else { vec![s] };
+                    for t in targets {
+                        let list = &mut transitions
+                            .iter_mut()
+                            .find(|(x, _)| *x == t)
+                            .expect("a state")
+                            .1;
+                        list.push((p, (i, j)));
                     }
                 }
             }
         }
     }
-    Machine { transitions }
+    transitions
 }
 
-/// The state machines (`stateMachines`), built.
-pub(crate) static MACHINES: LazyLock<HashMap<&'static str, Machine>> = LazyLock::new(|| {
-    super::machines::RAW
-        .iter()
-        .map(|(name, raw)| (*name, create_transitions(raw)))
-        .collect()
-});
-
-/// A compiled regular expression of mhchemParser's code.
-macro_rules! re {
-    ($src:expr) => {{
-        static RE: LazyLock<RegExp> = LazyLock::new(|| RegExp::new($src));
-        &*RE
+/// The machine named `name`, found when the program is compiled.
+macro_rules! machine {
+    ($name:expr) => {{
+        const M: &Machine = crate::tex::mhchem::machines::named($name);
+        M
     }};
 }
 
@@ -316,14 +340,6 @@ pub(crate) const REGEXP_PATTERNS: &[(&str, &str)] = &[
     ("*", r"^\s*[*.]\s*"),
 ];
 
-/// The patterns of [`REGEXP_PATTERNS`], compiled.
-static REGEXPS: LazyLock<HashMap<&'static str, RegExp>> = LazyLock::new(|| {
-    REGEXP_PATTERNS
-        .iter()
-        .map(|(name, src)| (*name, RegExp::new(src)))
-        .collect()
-});
-
 /// An argument of `findObserveGroups`: a string (`""` for none) or a
 /// regular expression.
 #[derive(Clone, Copy)]
@@ -346,7 +362,7 @@ impl Pat {
     fn match_len(self, input: &str) -> Option<usize> {
         match self {
             S(s) => input.starts_with(s).then_some(s.len()),
-            Pat::R(re) => re.exec(input).map(|m| m.end),
+            Pat::R(re) => re.end(input),
         }
     }
 }
@@ -456,171 +472,356 @@ fn after(input: &str, len: usize) -> &str {
     &input[len..]
 }
 
-/// `patterns.match_(m, input)`: whether the pattern named `m` matches at
-/// the start of `input`, and what.
-pub(crate) fn match_<'a>(m: &str, input: &'a str) -> Result<MatchResult<'a>, Error> {
-    match m {
-        "(-)(9.,9)(e)(99)" => {
-            let re = re!(
-                r"^(\+\-|\+\/\-|\+|\-|\\pm\s?)?([0-9]+(?:[,.][0-9]+)?|[0-9]*(?:\.[0-9]+))?(\((?:[0-9]+(?:[,.][0-9]+)?|[0-9]*(?:\.[0-9]+))\))?(?:(?:([eE])|\s*(\*|x|\\times|\u00D7)\s*10\^)([+\-]?[0-9]+|\{[+\-]?[0-9]+\}))?"
-            );
-            match re.exec(input) {
-                Some(found) if found.end > 0 => Ok(Some((
-                    M::A(found.groups[1..].to_vec()),
-                    after(input, found.end),
-                ))),
-                _ => Ok(None),
+/// A pattern's matcher: what it matches at the start of the input.
+pub(crate) type PatternFn = for<'a> fn(&'a str) -> Result<MatchResult<'a>, Error>;
+
+/// A pattern of `patterns.patterns`: a regular expression, or a function.
+#[derive(Clone, Copy)]
+pub(crate) enum Pattern {
+    Re(&'static RegExp),
+    Fn(PatternFn),
+}
+
+impl Pattern {
+    /// `patterns.match_(m, input)`: whether the pattern matches at the
+    /// start of `input`, and what.
+    pub(crate) fn matches(self, input: &str) -> Result<MatchResult<'_>, Error> {
+        match self {
+            Pattern::Fn(f) => f(input),
+            Pattern::Re(re) => {
+                let Some(found) = re.exec(input) else {
+                    return Ok(None);
+                };
+                let rest = after(input, found.end);
+                if found.groups.len() > 2 {
+                    Ok(Some((M::A(found.groups[1..].to_vec()), rest)))
+                } else {
+                    let m = match found.groups.get(1) {
+                        Some(Some(g)) if !g.is_empty() => g.clone(),
+                        _ => found.get(0).to_string(),
+                    };
+                    Ok(Some((M::S(m), rest)))
+                }
             }
         }
-        "state of aggregation $" => {
-            // ... or crystal system
-            let a = fog(
-                input,
-                S(""),
-                Pat::R(re!(r"^\([a-z]{1,3}(?=[\),])")),
-                S(")"),
-                S(""),
-            )?;
-            if let Some((_, rest)) = &a
-                && re!(r"^($|[\s,;\)\]\}])").test(rest)
-            {
-                return Ok(a);
-            }
-            if let Some(found) = re!(r"^(?:\((?:\\ca\s?)?\$[amothc]\$\))").exec(input) {
-                return Ok(Some((M::S(found.get(0).into()), after(input, found.end))));
-            }
-            Ok(None)
+    }
+}
+
+/// The patterns that are functions, by name.
+const FN_PATTERNS: &[(&str, PatternFn)] = &[
+    ("(-)(9.,9)(e)(99)", patterns::number_with_exponent),
+    ("state of aggregation $", patterns::state_of_aggregation),
+    ("^{(...)}", patterns::sup_braced),
+    ("^($...$)", patterns::sup_math),
+    ("^\\x{}{}", patterns::sup_command2),
+    ("^\\x{}", patterns::sup_command),
+    ("_{(...)}", patterns::sub_braced),
+    ("_($...$)", patterns::sub_math),
+    ("_\\x{}{}", patterns::sub_command2),
+    ("_\\x{}", patterns::sub_command),
+    ("{...}", patterns::braces),
+    ("{(...)}", patterns::braced),
+    ("$...$", patterns::math),
+    ("${(...)}$__$(...)$", patterns::math_group),
+    ("\\bond{(...)}", patterns::bond),
+    ("[(...)]", patterns::brackets),
+    ("\\x{}{}", patterns::command2),
+    ("\\x{}", patterns::command),
+    ("\\frac{(...)}", patterns::frac),
+    ("\\overset{(...)}", patterns::overset),
+    ("\\underset{(...)}", patterns::underset),
+    ("\\underbrace{(...)}", patterns::underbrace),
+    ("\\color{(...)}", patterns::color),
+    ("\\color{(...)}{(...)}", patterns::color2),
+    ("\\ce{(...)}", patterns::ce),
+    ("\\pu{(...)}", patterns::pu),
+    ("amount", patterns::amount),
+    ("amount2", patterns::amount),
+    ("formula$", patterns::formula),
+];
+
+/// The pattern named `name`. Used in a constant (as `pattern!` does), it
+/// is found when the program is compiled, and a name not in
+/// `patterns.patterns` is an error then.
+pub(crate) const fn pattern(name: &str) -> Pattern {
+    let mut i = 0;
+    while i < FN_PATTERNS.len() {
+        if crate::tex::regexp::same(FN_PATTERNS[i].0, name) {
+            return Pattern::Fn(FN_PATTERNS[i].1);
         }
-        "^{(...)}" => fog(input, S("^{"), S(""), S(""), S("}")),
-        "^($...$)" => fog(input, S("^"), S("$"), S("$"), S("")),
-        "^\\x{}{}" => fog2(
+        i += 1;
+    }
+    let mut i = 0;
+    while i < REGEXP_PATTERNS.len() {
+        if crate::tex::regexp::same(REGEXP_PATTERNS[i].0, name) {
+            return Pattern::Re(crate::tex::regexp::compiled(REGEXP_PATTERNS[i].1));
+        }
+        i += 1;
+    }
+    panic!("a pattern mhchemParser does not have")
+}
+
+/// Whether mhchemParser's pattern `name` is a function.
+#[cfg(test)]
+pub(crate) fn is_fn_pattern(name: &str) -> bool {
+    FN_PATTERNS.iter().any(|(n, _)| *n == name)
+}
+
+/// `patterns.match_(m, input)` of the pattern named `m`, found when the
+/// program is compiled.
+macro_rules! match_ {
+    ($name:expr, $input:expr) => {{
+        const P: Pattern = pattern($name);
+        P.matches($input)
+    }};
+}
+
+/// The patterns that are functions (`patterns.patterns`).
+mod patterns {
+    use super::*;
+
+    /// The pattern `(-)(9.,9)(e)(99)`.
+    pub(super) fn number_with_exponent(input: &str) -> Result<MatchResult<'_>, Error> {
+        let re = re!(
+            r"^(\+\-|\+\/\-|\+|\-|\\pm\s?)?([0-9]+(?:[,.][0-9]+)?|[0-9]*(?:\.[0-9]+))?(\((?:[0-9]+(?:[,.][0-9]+)?|[0-9]*(?:\.[0-9]+))\))?(?:(?:([eE])|\s*(\*|x|\\times|\u00D7)\s*10\^)([+\-]?[0-9]+|\{[+\-]?[0-9]+\}))?"
+        );
+        match re.exec(input) {
+            Some(found) if found.end > 0 => Ok(Some((
+                M::A(found.groups[1..].to_vec()),
+                after(input, found.end),
+            ))),
+            _ => Ok(None),
+        }
+    }
+
+    /// The pattern `state of aggregation $`.
+    pub(super) fn state_of_aggregation(input: &str) -> Result<MatchResult<'_>, Error> {
+        // ... or crystal system
+        let a = fog(
+            input,
+            S(""),
+            Pat::R(re!(r"^\([a-z]{1,3}(?=[\),])")),
+            S(")"),
+            S(""),
+        )?;
+        if let Some((_, rest)) = &a
+            && re!(r"^($|[\s,;\)\]\}])").test(rest)
+        {
+            return Ok(a);
+        }
+        if let Some(found) = re!(r"^(?:\((?:\\ca\s?)?\$[amothc]\$\))").exec(input) {
+            return Ok(Some((M::S(found.get(0).into()), after(input, found.end))));
+        }
+        Ok(None)
+    }
+
+    /// The pattern `^{(...)}`.
+    pub(super) fn sup_braced(input: &str) -> Result<MatchResult<'_>, Error> {
+        fog(input, S("^{"), S(""), S(""), S("}"))
+    }
+
+    /// The pattern `^($...$)`.
+    pub(super) fn sup_math(input: &str) -> Result<MatchResult<'_>, Error> {
+        fog(input, S("^"), S("$"), S("$"), S(""))
+    }
+
+    /// The pattern `^\x{}{}`.
+    pub(super) fn sup_command2(input: &str) -> Result<MatchResult<'_>, Error> {
+        fog2(
             input,
             (S("^"), cs_brace(), S("}"), S("")),
             (S(""), S("{"), S("}"), S("")),
             true,
-        ),
-        "^\\x{}" => fog(input, S("^"), cs_brace(), S("}"), S("")),
-        "_{(...)}" => fog(input, S("_{"), S(""), S(""), S("}")),
-        "_($...$)" => fog(input, S("_"), S("$"), S("$"), S("")),
-        "_\\x{}{}" => fog2(
+        )
+    }
+
+    /// The pattern `^\x{}`.
+    pub(super) fn sup_command(input: &str) -> Result<MatchResult<'_>, Error> {
+        fog(input, S("^"), cs_brace(), S("}"), S(""))
+    }
+
+    /// The pattern `_{(...)}`.
+    pub(super) fn sub_braced(input: &str) -> Result<MatchResult<'_>, Error> {
+        fog(input, S("_{"), S(""), S(""), S("}"))
+    }
+
+    /// The pattern `_($...$)`.
+    pub(super) fn sub_math(input: &str) -> Result<MatchResult<'_>, Error> {
+        fog(input, S("_"), S("$"), S("$"), S(""))
+    }
+
+    /// The pattern `_\x{}{}`.
+    pub(super) fn sub_command2(input: &str) -> Result<MatchResult<'_>, Error> {
+        fog2(
             input,
             (S("_"), cs_brace(), S("}"), S("")),
             (S(""), S("{"), S("}"), S("")),
             true,
-        ),
-        "_\\x{}" => fog(input, S("_"), cs_brace(), S("}"), S("")),
-        "{...}" => fog(input, S(""), S("{"), S("}"), S("")),
-        "{(...)}" => fog(input, S("{"), S(""), S(""), S("}")),
-        "$...$" => fog(input, S(""), S("$"), S("$"), S("")),
-        "${(...)}$__$(...)$" => match fog(input, S("${"), S(""), S(""), S("}$"))? {
+        )
+    }
+
+    /// The pattern `_\x{}`.
+    pub(super) fn sub_command(input: &str) -> Result<MatchResult<'_>, Error> {
+        fog(input, S("_"), cs_brace(), S("}"), S(""))
+    }
+
+    /// The pattern `{...}`.
+    pub(super) fn braces(input: &str) -> Result<MatchResult<'_>, Error> {
+        fog(input, S(""), S("{"), S("}"), S(""))
+    }
+
+    /// The pattern `{(...)}`.
+    pub(super) fn braced(input: &str) -> Result<MatchResult<'_>, Error> {
+        fog(input, S("{"), S(""), S(""), S("}"))
+    }
+
+    /// The pattern `$...$`.
+    pub(super) fn math(input: &str) -> Result<MatchResult<'_>, Error> {
+        fog(input, S(""), S("$"), S("$"), S(""))
+    }
+
+    /// The pattern `${(...)}$__$(...)$`.
+    pub(super) fn math_group(input: &str) -> Result<MatchResult<'_>, Error> {
+        match fog(input, S("${"), S(""), S(""), S("}$"))? {
             Some(found) => Ok(Some(found)),
             None => fog(input, S("$"), S(""), S(""), S("$")),
-        },
-        "\\bond{(...)}" => fog(input, S("\\bond{"), S(""), S(""), S("}")),
-        "[(...)]" => fog(input, S("["), S(""), S(""), S("]")),
-        "\\x{}{}" => fog2(
+        }
+    }
+
+    /// The pattern `\bond{(...)}`.
+    pub(super) fn bond(input: &str) -> Result<MatchResult<'_>, Error> {
+        fog(input, S("\\bond{"), S(""), S(""), S("}"))
+    }
+
+    /// The pattern `[(...)]`.
+    pub(super) fn brackets(input: &str) -> Result<MatchResult<'_>, Error> {
+        fog(input, S("["), S(""), S(""), S("]"))
+    }
+
+    /// The pattern `\x{}{}`.
+    pub(super) fn command2(input: &str) -> Result<MatchResult<'_>, Error> {
+        fog2(
             input,
             (S(""), cs_brace(), S("}"), S("")),
             (S(""), S("{"), S("}"), S("")),
             true,
-        ),
-        "\\x{}" => fog(input, S(""), cs_brace(), S("}"), S("")),
-        "\\frac{(...)}" => fog2(
+        )
+    }
+
+    /// The pattern `\x{}`.
+    pub(super) fn command(input: &str) -> Result<MatchResult<'_>, Error> {
+        fog(input, S(""), cs_brace(), S("}"), S(""))
+    }
+
+    /// The pattern `\frac{(...)}`.
+    pub(super) fn frac(input: &str) -> Result<MatchResult<'_>, Error> {
+        fog2(
             input,
             (S("\\frac{"), S(""), S(""), S("}")),
             (S("{"), S(""), S(""), S("}")),
             false,
-        ),
-        "\\overset{(...)}" => fog2(
+        )
+    }
+
+    /// The pattern `\overset{(...)}`.
+    pub(super) fn overset(input: &str) -> Result<MatchResult<'_>, Error> {
+        fog2(
             input,
             (S("\\overset{"), S(""), S(""), S("}")),
             (S("{"), S(""), S(""), S("}")),
             false,
-        ),
-        "\\underset{(...)}" => fog2(
+        )
+    }
+
+    /// The pattern `\underset{(...)}`.
+    pub(super) fn underset(input: &str) -> Result<MatchResult<'_>, Error> {
+        fog2(
             input,
             (S("\\underset{"), S(""), S(""), S("}")),
             (S("{"), S(""), S(""), S("}")),
             false,
-        ),
-        "\\underbrace{(...)}" => fog2(
+        )
+    }
+
+    /// The pattern `\underbrace{(...)}`.
+    pub(super) fn underbrace(input: &str) -> Result<MatchResult<'_>, Error> {
+        fog2(
             input,
             (S("\\underbrace{"), S(""), S(""), S("}_")),
             (S("{"), S(""), S(""), S("}")),
             false,
-        ),
-        "\\color{(...)}" => fog(input, S("\\color{"), S(""), S(""), S("}")),
-        "\\color{(...)}{(...)}" => {
-            let first = fog2(
-                input,
-                (S("\\color{"), S(""), S(""), S("}")),
-                (S("{"), S(""), S(""), S("}")),
-                false,
-            )?;
-            if first.is_some() {
-                return Ok(first);
-            }
-            fog2(
-                input,
-                (S("\\color"), S("\\"), S(""), Pat::R(re!(r"^(?=\{)"))),
-                (S("{"), S(""), S(""), S("}")),
-                false,
-            )
+        )
+    }
+
+    /// The pattern `\color{(...)}`.
+    pub(super) fn color(input: &str) -> Result<MatchResult<'_>, Error> {
+        fog(input, S("\\color{"), S(""), S(""), S("}"))
+    }
+
+    /// The pattern `\color{(...)}{(...)}`.
+    pub(super) fn color2(input: &str) -> Result<MatchResult<'_>, Error> {
+        let first = fog2(
+            input,
+            (S("\\color{"), S(""), S(""), S("}")),
+            (S("{"), S(""), S(""), S("}")),
+            false,
+        )?;
+        if first.is_some() {
+            return Ok(first);
         }
-        "\\ce{(...)}" => fog(input, S("\\ce{"), S(""), S(""), S("}")),
-        "\\pu{(...)}" => fog(input, S("\\pu{"), S(""), S(""), S("}")),
-        "amount" | "amount2" => {
-            // e.g. 2, 0.5, 1/2, -2, n/2, +;  $a$ could be added later in parsing
+        fog2(
+            input,
+            (S("\\color"), S("\\"), S(""), Pat::R(re!(r"^(?=\{)"))),
+            (S("{"), S(""), S(""), S("}")),
+            false,
+        )
+    }
+
+    /// The pattern `\ce{(...)}`.
+    pub(super) fn ce(input: &str) -> Result<MatchResult<'_>, Error> {
+        fog(input, S("\\ce{"), S(""), S(""), S("}"))
+    }
+
+    /// The pattern `\pu{(...)}`.
+    pub(super) fn pu(input: &str) -> Result<MatchResult<'_>, Error> {
+        fog(input, S("\\pu{"), S(""), S(""), S("}"))
+    }
+
+    /// The pattern `amount` and `amount2`.
+    pub(super) fn amount(input: &str) -> Result<MatchResult<'_>, Error> {
+        // e.g. 2, 0.5, 1/2, -2, n/2, +;  $a$ could be added later in parsing
+        let re = re!(
+            r"^(?:(?:(?:\([+\-]?[0-9]+\/[0-9]+\)|[+\-]?(?:[0-9]+|\$[a-z]\$|[a-z])\/[0-9]+|[+\-]?[0-9]+[.,][0-9]+|[+\-]?\.[0-9]+|[+\-]?[0-9]+)(?:[a-z](?=\s*[A-Z]))?)|[+\-]?[a-z](?=\s*[A-Z])|\+(?!\s))"
+        );
+        if let Some(found) = re.exec(input) {
+            return Ok(Some((M::S(found.get(0).into()), after(input, found.end))));
+        }
+        if let Some((a, _)) = fog(input, S(""), S("$"), S("$"), S(""))? {
+            // e.g. $2n-1$, $-$
+            let a = a.s();
             let re = re!(
-                r"^(?:(?:(?:\([+\-]?[0-9]+\/[0-9]+\)|[+\-]?(?:[0-9]+|\$[a-z]\$|[a-z])\/[0-9]+|[+\-]?[0-9]+[.,][0-9]+|[+\-]?\.[0-9]+|[+\-]?[0-9]+)(?:[a-z](?=\s*[A-Z]))?)|[+\-]?[a-z](?=\s*[A-Z])|\+(?!\s))"
+                r"^\$(?:\(?[+\-]?(?:[0-9]*[a-z]?[+\-])?[0-9]*[a-z](?:[+\-][0-9]*[a-z]?)?\)?|\+|-)\$$"
             );
-            if let Some(found) = re.exec(input) {
-                return Ok(Some((M::S(found.get(0).into()), after(input, found.end))));
-            }
-            if let Some((a, _)) = fog(input, S(""), S("$"), S("$"), S(""))? {
-                // e.g. $2n-1$, $-$
-                let a = a.s();
-                let re = re!(
-                    r"^\$(?:\(?[+\-]?(?:[0-9]*[a-z]?[+\-])?[0-9]*[a-z](?:[+\-][0-9]*[a-z]?)?\)?|\+|-)\$$"
-                );
-                if let Some(found) = re.exec(&a) {
-                    let len = found.get(0).len();
-                    return Ok(Some((M::S(found.get(0).into()), after(input, len))));
-                }
-            }
-            Ok(None)
-        }
-        "formula$" => {
-            if re!(r"^\([a-z]+\)$").test(input) {
-                // state of aggregation = no formula
-                return Ok(None);
-            }
-            let re = re!(
-                r"^(?:[a-z]|(?:[0-9\ \+\-\,\.\(\)]+[a-z])+[0-9\ \+\-\,\.\(\)]*|(?:[a-z][0-9\ \+\-\,\.\(\)]+)+[a-z]?)$"
-            );
-            match re.exec(input) {
-                Some(found) => Ok(Some((M::S(found.get(0).into()), after(input, found.end)))),
-                None => Ok(None),
+            if let Some(found) = re.exec(&a) {
+                let len = found.get(0).len();
+                return Ok(Some((M::S(found.get(0).into()), after(input, len))));
             }
         }
-        _ => {
-            let Some(pattern) = REGEXPS.get(m) else {
-                // Trying to use non-existing pattern
-                return Err(("MhchemBugP", format!("mhchem bug P. Please report. ({m})")));
-            };
-            let Some(found) = pattern.exec(input) else {
-                return Ok(None);
-            };
-            let rest = after(input, found.end);
-            if found.groups.len() > 2 {
-                Ok(Some((M::A(found.groups[1..].to_vec()), rest)))
-            } else {
-                let m = match found.groups.get(1) {
-                    Some(Some(g)) if !g.is_empty() => g.clone(),
-                    _ => found.get(0).to_string(),
-                };
-                Ok(Some((M::S(m), rest)))
-            }
+        Ok(None)
+    }
+
+    /// The pattern `formula$`.
+    pub(super) fn formula(input: &str) -> Result<MatchResult<'_>, Error> {
+        if re!(r"^\([a-z]+\)$").test(input) {
+            // state of aggregation = no formula
+            return Ok(None);
+        }
+        let re = re!(
+            r"^(?:[a-z]|(?:[0-9\ \+\-\,\.\(\)]+[a-z])+[0-9\ \+\-\,\.\(\)]*|(?:[a-z][0-9\ \+\-\,\.\(\)]+)+[a-z]?)$"
+        );
+        match re.exec(input) {
+            Some(found) => Ok(Some((M::S(found.get(0).into()), after(input, found.end)))),
+            None => Ok(None),
         }
     }
 }
@@ -646,6 +847,8 @@ struct Buffer {
     sb: bool,
     begins_with_bond: bool,
     parenthesis_level: i32,
+    /// How much deeper [`go`] may recurse (not mhchemParser's).
+    depth: usize,
 }
 
 impl Buffer {
@@ -653,7 +856,10 @@ impl Buffer {
     /// (`parenthesisLevel` and `beginsWithBond`) if asked.
     fn clear(&mut self, keep: bool) {
         let (level, bond) = (self.parenthesis_level, self.begins_with_bond);
-        *self = Buffer::default();
+        *self = Buffer {
+            depth: self.depth,
+            ..Buffer::default()
+        };
         if keep {
             self.parenthesis_level = level;
             self.begins_with_bond = bond;
@@ -699,46 +905,37 @@ fn concat_array(a: &mut Vec<Parsed>, b: Ret) {
     }
 }
 
-thread_local! {
-    /// How deep [`go`] has recursed, and how deep it may (not
-    /// mhchemParser's: see [`with_depth_bound`]).
-    static DEPTH: Cell<(usize, usize)> = const { Cell::new((0, usize::MAX)) };
-}
-
-/// Runs `f` with [`go`] recursing at most `max` deep: deeper, its parse is
-/// the error for a formula nested too deeply (as `\ce` in `\ce` nests the
-/// TeX it makes).
-pub(crate) fn with_depth_bound<R>(max: usize, f: impl FnOnce() -> R) -> R {
-    let saved = DEPTH.get();
-    DEPTH.set((0, max));
-    let r = f();
-    DEPTH.set(saved);
-    r
-}
-
-/// `go(input, stateMachine)`: parses `input` with the machine named
-/// `machine`. Grows the stack as it recurses (into `\ce{...}` in
-/// `\ce{...}`, ...).
-pub(crate) fn go(input: Option<&str>, machine: &'static str) -> Result<Vec<Parsed>, Error> {
-    let (depth, max) = DEPTH.get();
-    if depth >= max {
+/// `go(input, stateMachine)`: parses `input` with `machine`, recursing (into `\ce{...}` in `\ce{...}`, ...) at most
+/// `depth` deep (not mhchemParser's: deeper, its parse is the error for a
+/// formula nested too deeply, as `\ce` in `\ce` nests the TeX it makes).
+/// Grows the stack as it recurses.
+pub(crate) fn go(
+    input: Option<&str>,
+    machine: &'static Machine,
+    depth: usize,
+) -> Result<Vec<Parsed>, Error> {
+    let Some(depth) = depth.checked_sub(1) else {
         return Err((
             "MaxDepth",
             format!("formula nested too deeply (more than {MAX_DEPTH} levels)"),
         ));
-    }
-    DEPTH.set((depth + 1, max));
-    let parsed = crate::stack::grown(|| go_in(input, machine));
-    DEPTH.set((depth, max));
-    parsed
+    };
+    crate::stack::grown(|| go_in(input, machine, depth))
 }
 
-fn go_in(input: Option<&str>, state_machine: &'static str) -> Result<Vec<Parsed>, Error> {
+fn go_in(
+    input: Option<&str>,
+    machine: &'static Machine,
+    depth: usize,
+) -> Result<Vec<Parsed>, Error> {
     let Some(input) = input.filter(|s| !s.is_empty()) else {
         return Ok(Vec::new());
     };
-    let mut state: &'static str = "0";
-    let mut buffer = Buffer::default();
+    let mut state = machine.start;
+    let mut buffer = Buffer {
+        depth,
+        ..Buffer::default()
+    };
     let special = |c: char| {
         matches!(
             c,
@@ -764,7 +961,6 @@ fn go_in(input: Option<&str>, state_machine: &'static str) -> Result<Vec<Parsed>
     let mut last_input: Option<usize> = None;
     let mut watchdog = 10;
     let mut output: Vec<Parsed> = Vec::new();
-    let machine = MACHINES.get(state_machine).expect("a state machine");
     loop {
         if last_input != Some(input.len()) {
             watchdog = 10;
@@ -773,18 +969,14 @@ fn go_in(input: Option<&str>, state_machine: &'static str) -> Result<Vec<Parsed>
             watchdog -= 1;
         }
         // Find actions in transition table
-        let t = machine
-            .transitions
-            .get(state)
-            .or_else(|| machine.transitions.get("*"))
-            .map_or(&[][..], |t| t.as_slice());
-        for &(pattern, task) in t {
-            let Some((m, remainder)) = match_(pattern, input)? else {
+        for t in machine.states[usize::from(state)] {
+            let Some((m, remainder)) = t.pattern.matches(input)? else {
                 continue;
             };
+            let task = t.task;
             // Execute actions
             for act in task.action {
-                let o = match machine_action(state_machine, act, &mut buffer, &m)? {
+                let o = match machine_action(machine.name, act, &mut buffer, &m)? {
                     Some(o) => o,
                     None => match action(act, &mut buffer, &m)? {
                         Some(o) => o,
@@ -801,7 +993,7 @@ fn go_in(input: Option<&str>, state_machine: &'static str) -> Result<Vec<Parsed>
             }
             // Set next state, shorten input, continue with next character
             // (= apply only one transition per position).
-            state = task.next_state.unwrap_or(state);
+            state = t.next.unwrap_or(state);
             if input.is_empty() {
                 return Ok(output);
             }
@@ -885,13 +1077,13 @@ fn action(act: &Act, buffer: &mut Buffer, m: &M) -> Result<Option<Ret>, Error> {
         },
         "write" => Ret::One(Parsed::Str(opt_str(act.option).unwrap_or("").into())),
         "rm" => Ret::One(Parsed::P1("rm", ms())),
-        "text" => Ret::Many(go(Some(&ms()), "text")?),
-        "tex-math" => Ret::Many(go(Some(&ms()), "tex-math")?),
-        "tex-math tight" => Ret::Many(go(Some(&ms()), "tex-math tight")?),
+        "text" => Ret::Many(go(Some(&ms()), machine!("text"), buffer.depth)?),
+        "tex-math" => Ret::Many(go(Some(&ms()), machine!("tex-math"), buffer.depth)?),
+        "tex-math tight" => Ret::Many(go(Some(&ms()), machine!("tex-math tight"), buffer.depth)?),
         "bond" => bond(m, act.option),
         "color0-output" => Ret::One(Parsed::Color0(ms())),
-        "ce" => Ret::Many(go(Some(&ms()), "ce")?),
-        "pu" => Ret::Many(go(Some(&ms()), "pu")?),
+        "ce" => Ret::Many(go(Some(&ms()), machine!("ce"), buffer.depth)?),
+        "pu" => Ret::Many(go(Some(&ms()), machine!("pu"), buffer.depth)?),
         "1/2" => {
             let mut m = ms();
             let mut ret = Vec::new();
@@ -912,7 +1104,7 @@ fn action(act: &Act, buffer: &mut Buffer, m: &M) -> Result<Option<Ret>, Error> {
             }
             Ret::Many(ret)
         }
-        "9,9" => Ret::Many(go(Some(&ms()), "9,9")?),
+        "9,9" => Ret::Many(go(Some(&ms()), machine!("9,9"), buffer.depth)?),
         _ => return Ok(None),
     }))
 }
@@ -949,15 +1141,15 @@ fn machine_action(
         }
         ("pq", "state of aggregation") => Ret::One(Parsed::P1List(
             "state of aggregation subscript",
-            go(Some(&m.s()), "o")?,
+            go(Some(&m.s()), machine!("o"), buffer.depth)?,
         )),
         ("pq", "color-output") => Ret::One(Parsed::Color(
             m.at(0).unwrap_or("").into(),
-            go(m.at(1), "pq")?,
+            go(m.at(1), machine!("pq"), buffer.depth)?,
         )),
         ("bd", "color-output") => Ret::One(Parsed::Color(
             m.at(0).unwrap_or("").into(),
-            go(m.at(1), "bd")?,
+            go(m.at(1), machine!("bd"), buffer.depth)?,
         )),
         ("oxidation", "roman-numeral") => Ret::One(Parsed::P1(
             "roman numeral",
@@ -993,8 +1185,10 @@ fn machine_action(
             let mut ret = Ret::Many(Vec::new());
             if t(&buffer.rm) {
                 let rm = buffer.rm.clone().unwrap_or_default();
-                match match_("{(...)}", &rm)? {
-                    Some((inner, "")) => ret = Ret::Many(go(Some(&inner.s()), "pu")?),
+                match match_!("{(...)}", &rm)? {
+                    Some((inner, "")) => {
+                        ret = Ret::Many(go(Some(&inner.s()), machine!("pu"), buffer.depth)?)
+                    }
                     _ => ret = Ret::One(Parsed::P1("rm", rm)),
                 }
             }
@@ -1082,10 +1276,10 @@ fn ce_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
         "- after o/d" => {
             let is_after_d = option == Opt::Bool(true);
             let o = buffer.o.clone().unwrap_or_default();
-            let c1 = match_("orbital", &o)?;
-            let c2 = match_("one lowercase greek letter $", &o)?.is_some();
-            let c3 = match_("one lowercase latin letter $", &o)?.is_some();
-            let c4 = match_("$one lowercase latin letter$ $", &o)?.is_some();
+            let c1 = match_!("orbital", &o)?;
+            let c2 = match_!("one lowercase greek letter $", &o)?.is_some();
+            let c3 = match_!("one lowercase latin letter $", &o)?.is_some();
+            let c4 = match_!("$one lowercase latin letter$ $", &o)?.is_some();
             let hyphen_follows = m.s() == "-"
                 && (c1.as_ref().is_some_and(|(_, rest)| rest.is_empty()) || c2 || c3 || c4);
             if hyphen_follows
@@ -1104,7 +1298,7 @@ fn ce_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
                 concat_array(&mut ret, ce_output(buffer, None)?);
                 ret.push(Parsed::Type("hyphen"));
             } else {
-                let c1 = match_("digits", buffer.d.as_deref().unwrap_or(""))?;
+                let c1 = match_!("digits", buffer.d.as_deref().unwrap_or(""))?;
                 if is_after_d && c1.is_some_and(|(_, rest)| rest.is_empty()) {
                     append(&mut buffer.d, &m.s());
                     concat_array(&mut ret, ce_output(buffer, None)?);
@@ -1145,7 +1339,7 @@ fn ce_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
         }
         "state of aggregation" => Ret::One(Parsed::P1List(
             "state of aggregation",
-            go(Some(&m.s()), "o")?,
+            go(Some(&m.s()), machine!("o"), buffer.depth)?,
         )),
         "comma" => {
             let m = m.s();
@@ -1166,7 +1360,7 @@ fn ce_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
         )?,
         "oxidation-output" => {
             let mut ret = vec![Parsed::Str("{".into())];
-            ret.extend(go(Some(&m.s()), "oxidation")?);
+            ret.extend(go(Some(&m.s()), machine!("oxidation"), buffer.depth)?);
             ret.push(Parsed::Str("}".into()));
             Ret::Many(ret)
         }
@@ -1179,13 +1373,13 @@ fn ce_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
             };
             Ret::One(Parsed::P1P2List(
                 type_,
-                go(m.at(0), "ce")?,
-                go(m.at(1), "ce")?,
+                go(m.at(0), machine!("ce"), buffer.depth)?,
+                go(m.at(1), machine!("ce"), buffer.depth)?,
             ))
         }
         "color-output" => Ret::One(Parsed::Color(
             m.at(0).unwrap_or("").into(),
-            go(m.at(1), "ce")?,
+            go(m.at(1), machine!("ce"), buffer.depth)?,
         )),
         "r=" => {
             buffer.r = Some(m.s());
@@ -1258,24 +1452,24 @@ fn ce_output(buffer: &mut Buffer, entity_follows: Option<u8>) -> Result<Ret, Err
                 buffer.q = buffer.p.take();
             } else if t(&buffer.o)
                 && buffer.d_type == Some("kv")
-                && match_("d-oxidation$", buffer.d.as_deref().unwrap_or(""))?.is_some()
+                && match_!("d-oxidation$", buffer.d.as_deref().unwrap_or(""))?.is_some()
             {
                 buffer.d_type = Some("oxidation");
             } else if t(&buffer.o) && buffer.d_type == Some("kv") && !t(&buffer.q) {
                 buffer.d_type = None;
             }
             let d_machine = if buffer.d_type == Some("oxidation") {
-                "oxidation"
+                machine!("oxidation")
             } else {
-                "bd"
+                machine!("bd")
             };
             v.push(Parsed::Chemfive(Box::new(Chemfive {
-                a: go(buffer.a.as_deref(), "a")?,
-                b: go(buffer.b.as_deref(), "bd")?,
-                p: go(buffer.p.as_deref(), "pq")?,
-                o: go(buffer.o.as_deref(), "o")?,
-                q: go(buffer.q.as_deref(), "pq")?,
-                d: go(buffer.d.as_deref(), d_machine)?,
+                a: go(buffer.a.as_deref(), machine!("a"), buffer.depth)?,
+                b: go(buffer.b.as_deref(), machine!("bd"), buffer.depth)?,
+                p: go(buffer.p.as_deref(), machine!("pq"), buffer.depth)?,
+                o: go(buffer.o.as_deref(), machine!("o"), buffer.depth)?,
+                q: go(buffer.q.as_deref(), machine!("pq"), buffer.depth)?,
+                d: go(buffer.d.as_deref(), d_machine, buffer.depth)?,
                 d_type: buffer.d_type,
             })));
         }
@@ -1283,9 +1477,9 @@ fn ce_output(buffer: &mut Buffer, entity_follows: Option<u8>) -> Result<Ret, Err
     } else {
         let part = |t: &Option<String>, s: &Option<String>| -> Result<Vec<Parsed>, Error> {
             match t.as_deref() {
-                Some("M") => go(s.as_deref(), "tex-math"),
+                Some("M") => go(s.as_deref(), machine!("tex-math"), buffer.depth),
                 Some("T") => Ok(vec![Parsed::P1("text", s.clone().unwrap_or_default())]),
-                _ => go(s.as_deref(), "ce"),
+                _ => go(s.as_deref(), machine!("ce"), buffer.depth),
             }
         };
         let rd = part(&buffer.rdt, &buffer.rd)?;
@@ -1309,11 +1503,11 @@ fn pu_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
             let some = |i: usize| m.at(i).filter(|s| !s.is_empty());
             if let Some(m1) = some(1) {
                 // 1.2
-                ret.extend(go(Some(m1), "pu-9,9")?);
+                ret.extend(go(Some(m1), machine!("pu-9,9"), buffer.depth)?);
                 if let Some(m2) = some(2) {
                     if re!(r"[,.]").test(m2) {
                         // 1.23456(0.01111)
-                        ret.extend(go(Some(m2), "pu-9,9")?);
+                        ret.extend(go(Some(m2), machine!("pu-9,9"), buffer.depth)?);
                     } else {
                         // 1.23456(1111) - without spacings
                         ret.push(Parsed::Str(m2.into()));
@@ -1341,7 +1535,7 @@ fn pu_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
                 Some(s) if !s.is_empty() => ret.push(Parsed::Str(s.into())),
                 _ => {}
             }
-            ret.extend(go(m.at(1), "pu-9,9")?);
+            ret.extend(go(m.at(1), machine!("pu-9,9"), buffer.depth)?);
             ret.push(Parsed::Str(format!(
                 "^{{{}}}",
                 m.at(2).unwrap_or("undefined")
@@ -1358,7 +1552,7 @@ fn pu_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
         "output" => {
             let ret;
             let whole = |s: &Option<String>| -> Result<Option<String>, Error> {
-                Ok(match match_("{(...)}", s.as_deref().unwrap_or(""))? {
+                Ok(match match_!("{(...)}", s.as_deref().unwrap_or(""))? {
                     Some((inner, "")) => Some(inner.s()),
                     _ => None,
                 })
@@ -1370,8 +1564,8 @@ fn pu_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
                 buffer.q = Some(q);
             }
             let degrees = |s: &str| {
-                let s = re!(r"\u00B0C|\^oC|\^{o}C").replace_all_with(s, "{}^{\\circ}C");
-                re!(r"\u00B0F|\^oF|\^{o}F").replace_all_with(&s, "{}^{\\circ}F")
+                let s = re!(r"\u00B0C|\^oC|\^{o}C", "g").replace(s, "{}^{\\circ}C");
+                re!(r"\u00B0F|\^oF|\^{o}F", "g").replace(&s, "{}^{\\circ}F")
             };
             if t(&buffer.d) {
                 buffer.d = buffer.d.as_deref().map(degrees);
@@ -1379,8 +1573,8 @@ fn pu_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
             if t(&buffer.q) {
                 // fraction
                 buffer.q = buffer.q.as_deref().map(degrees);
-                let d = go(buffer.d.as_deref(), "pu")?;
-                let q = go(buffer.q.as_deref(), "pu")?;
+                let d = go(buffer.d.as_deref(), machine!("pu"), buffer.depth)?;
+                let q = go(buffer.q.as_deref(), machine!("pu"), buffer.depth)?;
                 if buffer.o.as_deref() == Some("//") {
                     ret = Ret::One(Parsed::P1P2List("pu-frac", d, q));
                 } else {
@@ -1392,7 +1586,7 @@ fn pu_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
                 }
             } else {
                 // no fraction
-                ret = Ret::Many(go(buffer.d.as_deref(), "pu-2")?);
+                ret = Ret::Many(go(buffer.d.as_deref(), machine!("pu-2"), buffer.depth)?);
             }
             buffer.clear(false);
             ret

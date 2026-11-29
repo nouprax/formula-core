@@ -354,7 +354,7 @@ pub fn render_document(
         .collect();
     formula_core::render_document_recover(
         &sources,
-        formula_core::bundled_font(),
+        &formula_core::bundled_font(),
         &core_options(&options),
     )
     .into_iter()
@@ -387,7 +387,7 @@ pub fn render_latex_recover(
 ) -> Result<RecoveredFormula, MathError> {
     let rendered = formula_core::render_latex_recover(
         &latex,
-        formula_core::bundled_font(),
+        &formula_core::bundled_font(),
         &core_options(&options),
     )
     .map_err(error)?;
@@ -403,7 +403,7 @@ pub fn render_latex_recover(
 pub fn render_latex(latex: String, options: RenderOptions) -> Result<DisplayList, MathError> {
     formula_core::render_latex(
         &latex,
-        formula_core::bundled_font(),
+        &formula_core::bundled_font(),
         &core_options(&options),
     )
     .map(convert)
@@ -419,7 +419,7 @@ pub fn render_latex_segments(
 ) -> Result<Vec<Segment>, MathError> {
     let segments = formula_core::render_latex_segments(
         &latex,
-        formula_core::bundled_font(),
+        &formula_core::bundled_font(),
         &core_options(&options),
     )
     .map_err(error)?;

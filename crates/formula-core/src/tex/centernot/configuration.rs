@@ -49,17 +49,15 @@ pub(crate) fn centernot(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PR
     DONE
 }
 
-static CENTERNOT_TEX: std::sync::LazyLock<
-    std::collections::HashMap<&'static str, crate::tex::token::Macro>,
-> = std::sync::LazyLock::new(|| {
-    crate::tex::token_map::macro_map(&[("centernot", centernot as _, &[])])
-});
+pub(crate) static CENTERNOT_TEX: crate::tex::token_map::MacroTable<
+    crate::tex::token_map::MacroMethod,
+> = &[("centernot", centernot as _, &[])];
 
 fn maps(registry: &mut MapHandler) {
     mappings::register(registry);
     registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new(
         "centernot-tex",
-        Some(&*CENTERNOT_TEX),
+        Some(&CENTERNOT_TEX),
     )));
 }
 

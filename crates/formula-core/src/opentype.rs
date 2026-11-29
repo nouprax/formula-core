@@ -16,13 +16,12 @@ use crate::font::{
 pub static BUNDLED_FONT_DATA: &[u8] =
     include_bytes!("../../../fonts/new-computer-modern-math/NewCMMath-Regular.otf");
 
-/// The bundled New Computer Modern Math font, parsed once on first use.
+/// The bundled New Computer Modern Math font, parsed (its table
+/// directory read, about 8,000 instructions) on each call: nothing is kept
+/// between calls.
 #[cfg(feature = "bundled-font")]
-pub fn bundled_font() -> &'static OpenTypeMathFont<'static> {
-    static FONT: std::sync::OnceLock<OpenTypeMathFont<'static>> = std::sync::OnceLock::new();
-    FONT.get_or_init(|| {
-        OpenTypeMathFont::from_bytes(BUNDLED_FONT_DATA).expect("bundled font is a valid math font")
-    })
+pub fn bundled_font() -> OpenTypeMathFont<'static> {
+    OpenTypeMathFont::from_bytes(BUNDLED_FONT_DATA).expect("bundled font is a valid math font")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -382,7 +381,8 @@ mod tests {
 
     #[test]
     fn reads_bundled_math_constants() {
-        let c = bundled_font().constants();
+        let font = bundled_font();
+        let c = font.constants();
         // New Computer Modern Math values (1000 units per em).
         assert_eq!(c.script_percent_scale_down, 0.70);
         assert_eq!(c.script_script_percent_scale_down, 0.50);
@@ -392,7 +392,7 @@ mod tests {
 
     #[test]
     fn maps_math_italic_letters_with_italic_correction() {
-        let f = bundled_font();
+        let f = &bundled_font();
         let x = f.glyph('\u{1D465}').expect("math italic x");
         assert!(x.advance > 0.4 && x.advance < 0.7);
         let upright = f.glyph('x').unwrap();
@@ -408,7 +408,7 @@ mod tests {
     fn script_styles_use_the_ssty_optical_sizes() {
         // The font's ssty alternates are the 7 pt and 5 pt designs (TeX's
         // cmmi7, cmmi5): wider, so they read well when scaled down.
-        let f = bundled_font();
+        let f = &bundled_font();
         let x = '\u{1D465}';
         let [text, script, scriptscript] = [0, 1, 2].map(|l| f.script_glyph(x, l).unwrap());
         assert_eq!(text, f.glyph(x).unwrap());
@@ -425,7 +425,7 @@ mod tests {
     fn reads_math_kerns() {
         // Italic F cuts in at its bottom right (-110 units at every height),
         // so a subscript tucks under it; it has no top-right kern.
-        let f = bundled_font();
+        let f = &bundled_font();
         let italic_f = f.glyph('\u{1D439}').unwrap().glyph_id;
         assert!((f.math_kern(italic_f, Corner::BottomRight, 0.0) + 0.11).abs() < 1e-6);
         assert!((f.math_kern(italic_f, Corner::BottomRight, 0.5) + 0.11).abs() < 1e-6);
@@ -467,7 +467,7 @@ mod tests {
 
     #[test]
     fn outlines_are_in_em_and_y_down() {
-        let f = bundled_font();
+        let f = &bundled_font();
         let one = f.glyph('1').unwrap();
         let path = f.glyph_outline(one.glyph_id).unwrap();
         let ys: Vec<f32> = path

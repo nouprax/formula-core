@@ -16,6 +16,7 @@ use super::tex_error::TexError;
 use super::token_map::Entry;
 use super::types::{HandlerType, PResult};
 use super::unit_util;
+use crate::tex::regexp::re;
 
 /// `TexParser`.
 pub(crate) struct TexParser<'a> {
@@ -42,7 +43,7 @@ pub(crate) struct TexParser<'a> {
 
 /// JavaScript's `\s`: Unicode's white space and the byte-order mark.
 pub(crate) fn is_space(c: char) -> bool {
-    c.is_whitespace() || c == '\u{FEFF}'
+    re!(r"\s").test_char(c)
 }
 
 impl<'a> TexParser<'a> {
@@ -391,26 +392,15 @@ impl<'a> TexParser<'a> {
     /// character. A line break (which `.` does not match) is a space.
     pub(crate) fn get_cs(&mut self) -> String {
         let rest = &self.string[self.i..];
-        let letters = rest.bytes().take_while(u8::is_ascii_alphabetic).count();
-        if letters > 0 {
-            let name = rest[..letters].to_string();
-            self.i += letters + usize::from(rest[letters..].starts_with(' '));
-            return name;
+        // `CS[2] || CS[1]`: the letters, or the one character.
+        if let Some(cs) = re!(r"^(([a-z]+) ?|[\uD800-\uDBFF].|.)", "i").find(rest)
+            && let (Some((_, end)), Some((a, b))) = (cs[0], cs[2].or(cs[1]))
+        {
+            self.i += end;
+            return rest[a..b].to_string();
         }
-        match rest.chars().next() {
-            Some(c) if !matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}') => {
-                self.i += c.len_utf8();
-                c.to_string()
-            }
-            Some(c) => {
-                self.i += c.len_utf8();
-                " ".to_string()
-            }
-            None => {
-                self.i += 1;
-                " ".to_string()
-            }
-        }
+        self.i += rest.chars().next().map_or(1, char::len_utf8);
+        " ".to_string()
     }
 
     /// `GetArgument(name, noneOK)`: the next argument, a group's contents

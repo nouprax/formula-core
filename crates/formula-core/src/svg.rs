@@ -161,7 +161,7 @@ mod tests {
     #[cfg(feature = "bundled-font")]
     #[test]
     fn draws_outlines_with_the_bundled_font() {
-        let font = crate::bundled_font();
+        let font = &crate::bundled_font();
         let dl = render_latex(r"x^2 + x", font, &RenderOptions::default()).unwrap();
         let svg = to_svg(&dl, font, 20.0);
         assert!(!svg.contains("<text"));
@@ -175,7 +175,7 @@ mod tests {
     fn viewport_includes_ink_beyond_the_advance() {
         use crate::{DisplayList, Glyph, IR_VERSION, Item, MathFont};
         // Italic V's ink (0.769 em) extends past its advance (0.583 em).
-        let font = crate::bundled_font();
+        let font = &crate::bundled_font();
         let v = font.glyph('\u{1D449}').unwrap();
         let dl = DisplayList {
             version: IR_VERSION,

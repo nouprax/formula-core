@@ -1,6 +1,9 @@
 //! MathJax's `require/RequireConfiguration.ts`. Every package is built in,
 //! so loading one is configuring it (MathJax's loader fetches it first).
 
+use crate::tex::options::{Def, Defaults, EXPANDABLE};
+use crate::tex::regexp::re;
+
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
 use crate::tex::options::{OptValue, OptionList};
@@ -32,7 +35,7 @@ pub(crate) fn require_load(parser: &mut TexParser<'_>, name: &str) -> Result<(),
             .and_then(|r| r.get("defaultAllow"))
             .is_none_or(OptValue::truthy);
         let allowed = allow
-            .and_then(|a| a.get(&extension).or_else(|| a.get(name)))
+            .and_then(|a| a.get(extension.as_str()).or_else(|| a.get(name)))
             .map_or(default, OptValue::truthy);
         (allowed, prefix)
     };
@@ -119,11 +122,7 @@ fn register_extension(parser: &mut TexParser<'_>, name: &str) -> Result<(), TexE
 /// `Require`: `\require{package}`.
 fn require(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let required = parser.get_arg(name)?.to_string();
-    if required.is_empty()
-        || !required
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
-    {
+    if re!("[^_a-zA-Z0-9]").test(&required) || required.is_empty() {
         return Err(TexError::new(
             "BadPackageName",
             "Argument for %1 is not a valid package name",
@@ -136,35 +135,35 @@ fn require(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     DONE
 }
 
-static REQUIRE: std::sync::LazyLock<
-    std::collections::HashMap<&'static str, crate::tex::token::Macro>,
-> = std::sync::LazyLock::new(|| {
-    crate::tex::token_map::macro_map(&[("require", require as _, &[])])
-});
+pub(crate) static REQUIRE: crate::tex::token_map::MacroTable<crate::tex::token_map::MacroMethod> =
+    &[("require", require as _, &[])];
 
 fn maps(registry: &mut MapHandler) {
     registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new(
         "require",
-        Some(&*REQUIRE),
+        Some(&REQUIRE),
     )));
 }
 
-pub(crate) fn options() -> OptionList {
-    crate::options! {
-        "require" => crate::options! {
-            "allow" => crate::tex::options::expandable(crate::options! {
-                "base" => false,
-                "autoload" => false,
-                "configmacros" => false,
-                "tagformat" => false,
-                "setoptions" => false,
-                "texhtml" => false,
-            }),
-            "defaultAllow" => true,
-            "prefix" => "tex",
-        },
-    }
-}
+pub(crate) const OPTIONS: Defaults = &[(
+    "require",
+    Def::Map(&[
+        (
+            "allow",
+            Def::Map(&[
+                (EXPANDABLE, Def::Bool(true)),
+                ("base", Def::Bool(false)),
+                ("autoload", Def::Bool(false)),
+                ("configmacros", Def::Bool(false)),
+                ("tagformat", Def::Bool(false)),
+                ("setoptions", Def::Bool(false)),
+                ("texhtml", Def::Bool(false)),
+            ]),
+        ),
+        ("defaultAllow", Def::Bool(true)),
+        ("prefix", Def::Str("tex")),
+    ]),
+)];
 
 /// `config`: the packages the configuration has are loaded already.
 pub(crate) fn config(options: &ParseOptions) {
@@ -187,7 +186,7 @@ pub(crate) fn config(options: &ParseOptions) {
 pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "require",
     handler: &[(HandlerType::Macro, &["require"])],
-    options,
+    options: OPTIONS,
     maps,
     config: Some((config, None)),
     ..Configuration::EMPTY

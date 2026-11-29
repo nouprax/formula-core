@@ -1,10 +1,12 @@
 //! MathJax's `configmacros/ConfigMacrosConfiguration.ts`.
 
+use crate::tex::options::{Def, Defaults, EXPANDABLE_EMPTY};
+
 use std::rc::Rc;
 
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
-use crate::tex::options::{OptValue, OptionList};
+use crate::tex::options::OptValue;
 use crate::tex::parse_options::ParseOptions;
 use crate::tex::token::Macro;
 use crate::tex::token_map::{CommandMap, EnvironmentMap, MacroMap, MacroMethod};
@@ -35,7 +37,7 @@ fn as_args(value: &OptValue) -> Vec<Arg> {
 
 fn to_arg(value: &OptValue) -> Arg {
     match value {
-        OptValue::Str(s) => Arg::Str(std::borrow::Cow::Owned(s.clone())),
+        OptValue::Str(s) => Arg::Str(s.clone()),
         OptValue::Num(n) => Arg::Num(*n),
         OptValue::Bool(b) => Arg::Bool(*b),
         _ => Arg::Null,
@@ -52,7 +54,7 @@ fn set_macros(options: &ParseOptions, name: &str, map: &str) {
         Some(OptValue::Map(m)) => m
             .iter()
             .filter(|(k, _)| *k != crate::tex::options::EXPANDABLE)
-            .map(|(k, v)| (k.clone(), v.clone()))
+            .map(|(k, v)| (k.to_string(), v.clone()))
             .collect(),
         _ => return,
     };
@@ -94,7 +96,7 @@ fn config(options: &ParseOptions) {
         Some(OptValue::Map(m)) => m
             .iter()
             .filter(|(k, _)| *k != crate::tex::options::EXPANDABLE)
-            .map(|(k, v)| (k.clone(), v.clone()))
+            .map(|(k, v)| (k.to_string(), v.clone()))
             .collect(),
         _ => return,
     };
@@ -110,13 +112,11 @@ fn config(options: &ParseOptions) {
     }
 }
 
-fn options() -> OptionList {
-    crate::options! {
-        "active" => crate::tex::options::expandable(OptionList::new()),
-        "macros" => crate::tex::options::expandable(OptionList::new()),
-        "environments" => crate::tex::options::expandable(OptionList::new()),
-    }
-}
+const OPTIONS: Defaults = &[
+    ("active", Def::Map(EXPANDABLE_EMPTY)),
+    ("macros", Def::Map(EXPANDABLE_EMPTY)),
+    ("environments", Def::Map(EXPANDABLE_EMPTY)),
+];
 
 /// `ConfigMacrosConfiguration`; its maps at priority 3, as its `init`
 /// appends them.
@@ -130,7 +130,7 @@ pub(crate) static CONFIGURATION: Configuration = Configuration {
     items: &[("beginEnv", || {
         Box::new(crate::tex::newcommand::items::BeginEnvItem::default())
     })],
-    options,
+    options: OPTIONS,
     maps,
     priority: Some(3),
     config: Some((config, None)),

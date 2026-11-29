@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use crate::tex::regexp::re;
+
 /// `TexError`: `id` names the error (`'MissingArgFor'`), `message` is the
 /// text with its `%1`, `%2` arguments filled in.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,50 +34,45 @@ impl fmt::Display for TexError {
 
 impl std::error::Error for TexError {}
 
-/// `TexError.processString`: replaces `%n` and `%{n}` by the n-th argument
-/// (nothing if there is none: `join` writes `undefined` as nothing)
-/// and `%c` by `c` for any other character. `%{name:%n|...}` (a plural
-/// form) is kept, with its `%`, as MathJax keeps it.
+/// `TexError.processString`: `%n` and `%{n}` replaced by the n-th
+/// argument (nothing if there is none: `join` writes `undefined` as
+/// nothing), `%c` by `c` for any other character. `%{name:%n|...}` (a
+/// plural form) is kept, with its `%`, as MathJax keeps it.
 fn process_string(message: &str, args: &[&str]) -> String {
-    let arg = |n: &str| -> String {
+    let arg = |n: &str| -> &str {
         n.parse::<usize>()
             .ok()
             .and_then(|n| n.checked_sub(1))
             .and_then(|n| args.get(n))
-            .map(|s| s.to_string())
+            .copied()
             .unwrap_or_default()
     };
+    let parts = re!(
+        r"%(\d+|\{\d+\}|\{[a-z]+:%\d+(?:\|(?:%\{\d+\}|%.|[^}])*)+\}|.)",
+        "g"
+    )
+    .split(message);
     let mut out = String::new();
-    let mut rest = message;
-    while let Some(at) = rest.find('%') {
-        out.push_str(&rest[..at]);
-        rest = &rest[at + 1..];
-        let Some(c) = rest.chars().next() else {
-            out.push('%');
-            break;
-        };
-        if c.is_ascii_digit() {
-            let n = rest.chars().take_while(char::is_ascii_digit).count();
-            out.push_str(&arg(&rest[..n]));
-            rest = &rest[n..];
-        } else if c == '{' {
-            let Some(close) = rest.find('}') else {
+    for (i, part) in parts.into_iter().enumerate() {
+        // The pattern's group: what follows each `%`, between the text.
+        if i % 2 == 0 {
+            out.push_str(part);
+        } else if part.starts_with(|c: char| c.is_ascii_digit()) {
+            out.push_str(arg(part));
+        } else if let Some(c) = part.strip_prefix('{') {
+            // JavaScript compares the strings: `c >= '0' && c <= '9'`.
+            if ("0"..="9").contains(&c) {
+                out.push_str(arg(&c[..c.len() - 1]));
+            } else if re!(r"^\{([a-z]+):%(\d+)\|(.*)\}$").test(part) {
                 out.push('%');
-                continue;
-            };
-            let inner = &rest[1..close];
-            if inner.chars().all(|c| c.is_ascii_digit()) && !inner.is_empty() {
-                out.push_str(&arg(inner));
-                rest = &rest[close + 1..];
+                out.push_str(part);
             } else {
-                out.push('%');
+                out.push_str(part);
             }
         } else {
-            rest = &rest[c.len_utf8()..];
-            out.push(c);
+            out.push_str(part);
         }
     }
-    out.push_str(rest);
     out
 }
 

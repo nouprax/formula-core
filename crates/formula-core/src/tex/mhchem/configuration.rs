@@ -1,7 +1,5 @@
 //! MathJax's `mhchem/MhchemConfiguration.ts`.
 
-use std::sync::LazyLock;
-
 use crate::ast::{AtomClass, Node, Span};
 use crate::tex::configuration::Configuration;
 use crate::tex::source::Source;
@@ -10,9 +8,11 @@ use crate::tex::tex_parser::TexParser;
 use crate::tex::token::Token;
 use crate::tex::types::{Arg, DONE, HandlerType, PResult};
 
-use super::regexp::RegExp;
-use super::{mappings, parser, texify};
+use super::parser::Machine;
+use super::{mappings, texify};
 use crate::tex::parse_options::MAX_DEPTH;
+use crate::tex::regexp::RegExp;
+use crate::tex::regexp::compiled_with;
 
 /// `MhchemUtils.relmo`: a character of MathJax's mhchem font (its
 /// arrows and bonds) as a relation. Layout draws these characters
@@ -41,36 +41,47 @@ enum Replacement {
 
 /// `MhchemReplacements`: the patterns (MathJax's JavaScript sources, all
 /// global) whose matches in mhchemParser's TeX are replaced, in order.
-static REPLACEMENTS: LazyLock<Vec<(Replacement, RegExp)>> = LazyLock::new(|| {
-    vec![
-        (
-            Replacement::With("\\mhchemx$3[$1]{$2}"),
-            RegExp::new(r"\\underset{\\lower2mu{(.*?)}}{\\overset{(.*?)}{\\long(.*?)}}"),
+const REPLACEMENTS: &[(Replacement, &RegExp)] = &[
+    (
+        Replacement::With("\\mhchemx$3[$1]{$2}"),
+        compiled_with(
+            r"\\underset{\\lower2mu{(.*?)}}{\\overset{(.*?)}{\\long(.*?)}}",
+            "g",
         ),
-        (
-            Replacement::With("\\mhchemx$2{$1}"),
-            RegExp::new(r"\\overset{(.*?)}{\\long(.*?)}"),
+    ),
+    (
+        Replacement::With("\\mhchemx$2{$1}"),
+        compiled_with(r"\\overset{(.*?)}{\\long(.*?)}", "g"),
+    ),
+    (
+        Replacement::With("\\mhchemBondTD"),
+        compiled_with(
+            r"\\rlap\{\\lower\.1em\{-\}\}\\raise\.1em\{\\tripledash\}",
+            "g",
         ),
-        (
-            Replacement::With("\\mhchemBondTD"),
-            RegExp::new(r"\\rlap\{\\lower\.1em\{-\}\}\\raise\.1em\{\\tripledash\}"),
+    ),
+    (
+        Replacement::With("\\mhchemBondTDD"),
+        compiled_with(
+            r"\\rlap\{\\lower\.2em\{-\}\}\\rlap\{\\raise\.2em\{\\tripledash\}\}-",
+            "g",
         ),
-        (
-            Replacement::With("\\mhchemBondTDD"),
-            RegExp::new(r"\\rlap\{\\lower\.2em\{-\}\}\\rlap\{\\raise\.2em\{\\tripledash\}\}-"),
+    ),
+    (
+        Replacement::With("\\mhchemBondDTD"),
+        compiled_with(
+            r"\\rlap\{\\lower\.2em\{-\}\}\\rlap\{\\raise.2em\{-\}\}\\tripledash",
+            "g",
         ),
-        (
-            Replacement::With("\\mhchemBondDTD"),
-            RegExp::new(r"\\rlap\{\\lower\.2em\{-\}\}\\rlap\{\\raise.2em\{-\}\}\\tripledash"),
+    ),
+    (
+        Replacement::Arrow,
+        compiled_with(
+            r"\\(x?(?:long)?(?:left|right|[Ll]eftright|[Rr]ightleft)(?:arrow|harpoons))",
+            "g",
         ),
-        (
-            Replacement::Arrow,
-            RegExp::new(
-                r"\\(x?(?:long)?(?:left|right|[Ll]eftright|[Rr]ightleft)(?:arrow|harpoons))",
-            ),
-        ),
-    ]
-});
+    ),
+];
 
 /// `tex` with `MhchemReplacements` made: MathJax's mhchem arrows and
 /// bonds for the TeX that mhchemParser writes for them.
@@ -78,11 +89,12 @@ pub(crate) fn replace(tex: &str) -> String {
     let mut tex = tex.to_string();
     for (replacement, pattern) in REPLACEMENTS.iter() {
         tex = match replacement {
-            Replacement::With(with) => pattern.replace_all_with(&tex, with),
-            Replacement::Arrow => pattern.replace_all(&tex, |m| {
+            Replacement::With(with) => pattern.replace(&tex, with),
+            Replacement::Arrow => pattern.replace_with(&tex, |m| {
                 let mharrow = format!("mhchem{}", m.get(1));
-                if mappings::MHCHEM_CHARS.contains_key(mharrow.as_str())
-                    || mappings::MHCHEM.contains_key(mharrow.as_str())
+                use crate::tex::token_index::{TableRef, has};
+                if has(TableRef::Char(&mappings::MHCHEM_CHARS), &mharrow)
+                    || has(TableRef::Macro(&mappings::MHCHEM), &mharrow)
                 {
                     format!("\\{mharrow}")
                 } else {
@@ -124,21 +136,25 @@ fn written(parser: &TexParser<'_>, more: usize) -> usize {
     )
 }
 
+/// The machines of `\ce` and `\pu`.
+const CE: &Machine = super::machines::named("ce");
+const PU: &Machine = super::machines::named("pu");
+
 /// `MhchemMethods.Machine`: `\ce{...}` and `\pu{...}`: the argument as
 /// mhchemParser writes it in TeX (`args[0]`, `ce` or `pu`, is its
 /// machine), with `MhchemReplacements` made, put in place of the command
 /// and parsed on. The TeX has the span of the call.
 pub(crate) fn machine(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let machine = match args.first().and_then(Arg::as_str) {
-        Some("pu") => "pu",
-        _ => "ce",
+        Some("pu") => PU,
+        _ => CE,
     };
     let arg = parser.get_arg(name)?;
     let limit = limit(parser);
     // mhchemParser's recursion nests as the formula does, within the
     // parser's bound.
     let depth = MAX_DEPTH.saturating_sub(parser.configuration.levels.get());
-    let tex = parser::with_depth_bound(depth, || texify::to_tex_compact(&arg, machine, limit))
+    let tex = texify::to_tex_compact(&arg, machine, limit, depth)
         .map_err(|(id, message)| TexError::new(id, &message, &[]))?;
     written(parser, tex.len());
     let tex = replace(&tex);
@@ -158,17 +174,15 @@ pub(crate) fn text_choice(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
     DONE
 }
 
-static MHCHEM_TEXT_CHOICE: LazyLock<
-    std::collections::HashMap<&'static str, crate::tex::token::Macro>,
-> = LazyLock::new(|| {
-    crate::tex::token_map::macro_map(&[("mhchemtextchoice", text_choice as _, &[])])
-});
+pub(crate) static MHCHEM_TEXT_CHOICE: crate::tex::token_map::MacroTable<
+    crate::tex::token_map::MacroMethod,
+> = &[("mhchemtextchoice", text_choice as _, &[])];
 
 fn maps(registry: &mut crate::tex::map_handler::MapHandler) {
     mappings::register(registry);
     registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new(
         "mhchem-text-choice",
-        Some(&*MHCHEM_TEXT_CHOICE),
+        Some(&MHCHEM_TEXT_CHOICE),
     )));
 }
 

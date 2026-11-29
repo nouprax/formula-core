@@ -1,20 +1,26 @@
 //! mhchemParser 4.2.1's `_mhchemTexify` (`mhchemParser.ts`): writes the
 //! parts [`super::parser`] reads as TeX, and `mhchemParser.toTex`.
 
-use super::parser::{self, Error, Parsed};
-use super::regexp::RegExp;
-use std::sync::LazyLock;
+use super::parser::{self, Error, Machine, Parsed};
+use crate::tex::regexp::RegExp;
 
-static SIGN: LazyLock<RegExp> = LazyLock::new(|| RegExp::new(r"^[+\-]"));
-static SCRIPT: LazyLock<RegExp> = LazyLock::new(|| RegExp::new(r"[\^_]"));
+const SIGN: &RegExp = crate::tex::regexp::compiled(r"^[+\-]");
+const SCRIPT: &RegExp = crate::tex::regexp::compiled(r"[\^_]");
 
 /// `mhchemParser.toTex(input, type)`: `input` in the `type` machine
 /// (`tex`, `ce` or `pu`), as TeX. The TeX may be at most `limit` long (not
 /// mhchemParser's: a part is written twice in places, so nested parts
-/// would otherwise make it exponentially long).
+/// would otherwise make it exponentially long); its parse nests at most
+/// `depth` deep (see [`parser::go`]).
 #[cfg(test)]
-pub(crate) fn to_tex(input: &str, type_: &'static str, limit: usize) -> Result<String, Error> {
-    let parsed = parser::go(Some(input), type_)?;
+pub(crate) fn to_tex(
+    input: &str,
+    type_: &'static str,
+    limit: usize,
+    depth: usize,
+) -> Result<String, Error> {
+    let machine = super::machines::named(type_);
+    let parsed = parser::go(Some(input), machine, depth)?;
     Texify {
         limit,
         compact: false,
@@ -28,15 +34,16 @@ pub(crate) fn to_tex(input: &str, type_: &'static str, limit: usize) -> Result<S
 /// TeX written four times is 4^n times as long for n fractions).
 pub(crate) fn to_tex_compact(
     input: &str,
-    type_: &'static str,
+    machine: &'static Machine,
     limit: usize,
+    depth: usize,
 ) -> Result<String, Error> {
-    let parsed = parser::go(Some(input), type_)?;
+    let parsed = parser::go(Some(input), machine, depth)?;
     Texify {
         limit,
         compact: true,
     }
-    .go(&parsed, type_ != "tex")
+    .go(&parsed, machine.name != "tex")
 }
 
 /// The writer, with the bound on what it writes.

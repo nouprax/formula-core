@@ -3,6 +3,7 @@
 use crate::ast::{ColumnAlign, Length, LineStyle, Node, Span, Text};
 use crate::display::Color;
 use crate::tex::configuration::Configuration;
+use crate::tex::regexp::re;
 
 /// The color of the source, MathJax's for `merror` (red).
 const TEXT: Color = Color::rgb(255, 0, 0);
@@ -18,7 +19,7 @@ const BACKGROUND: Color = Color::rgb(255, 255, 0);
 fn no_errors(_message: &str, _id: &str, expr: &str) -> Node {
     let span = Span::new(0, expr.len() as u32);
     let text = Node::Text {
-        text: Box::new(Text::plain(&expr.replace('\n', " "))),
+        text: Box::new(Text::plain(&re!(r"\n", "g").replace(expr, " "))),
         variant: None,
         span,
     };

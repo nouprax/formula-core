@@ -162,7 +162,7 @@ mod tests {
 
     #[test]
     fn every_command_parses_and_has_a_glyph() {
-        let font = crate::bundled_font();
+        let font = &crate::bundled_font();
         // The bundled font covers every symbol MathJax defines.
         let mut missing = Vec::new();
         for (name, ch, ..) in SYMBOLS {

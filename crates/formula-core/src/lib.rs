@@ -9,7 +9,7 @@
 //! DirectWrite, Canvas2D/WebGPU) only draw it; they never measure text.
 //!
 //! ```
-//! let font = formula_core::bundled_font();
+//! let font = &formula_core::bundled_font();
 //! let dl = formula_core::render_latex(r"\frac{a+b}{2}", font, &Default::default()).unwrap();
 //! assert!(dl.width > 0.0);
 //! ```

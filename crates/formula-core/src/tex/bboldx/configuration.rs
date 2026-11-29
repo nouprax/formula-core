@@ -1,18 +1,18 @@
 //! MathJax's `bboldx/BboldxConfiguration.ts`.
 
+use crate::tex::options::{Def, Defaults};
+
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
-use crate::tex::options::OptionList;
 use crate::tex::parse_options::ParseOptions;
 use crate::tex::types::HandlerType;
 
 use super::mappings;
 
-fn options() -> OptionList {
-    crate::options! {
-        "bboldx" => crate::options! { "bfbb" => false, "light" => false },
-    }
-}
+const OPTIONS: Defaults = &[(
+    "bboldx",
+    Def::Map(&[("bfbb", Def::Bool(false)), ("light", Def::Bool(false))]),
+)];
 
 fn maps(registry: &mut MapHandler) {
     mappings::register(registry);
@@ -58,7 +58,7 @@ pub(crate) static CONFIGURATION: Configuration = Configuration {
             "bboldx-delimiterBold",
         ],
     )],
-    options,
+    options: OPTIONS,
     maps,
     config: Some((config, None)),
     priority: Some(3),

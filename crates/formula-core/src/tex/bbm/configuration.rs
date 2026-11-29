@@ -1,8 +1,10 @@
 //! MathJax's `bbm/BbmConfiguration.ts`.
 
+use crate::tex::options::{Def, Defaults};
+
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
-use crate::tex::options::{OptValue, OptionList};
+use crate::tex::options::OptValue;
 use crate::tex::tex_parser::TexParser;
 use crate::tex::types::{Arg, DONE, HandlerType, PResult};
 
@@ -32,16 +34,12 @@ pub(crate) fn change_bold(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
     let is_bold = version.as_str() == "bold";
     let mut options = parser.configuration.options_mut();
     if let Some(OptValue::Map(bbm)) = options.get_mut("bbm") {
-        bbm.insert("bold".into(), OptValue::Bool(is_bold));
+        std::sync::Arc::make_mut(bbm).insert("bold".into(), OptValue::Bool(is_bold));
     }
     DONE
 }
 
-fn options() -> OptionList {
-    crate::options! {
-        "bbm" => crate::options! { "bold" => false },
-    }
-}
+const OPTIONS: Defaults = &[("bbm", Def::Map(&[("bold", Def::Bool(false))]))];
 
 fn maps(registry: &mut MapHandler) {
     mappings::register(registry);
@@ -51,7 +49,7 @@ fn maps(registry: &mut MapHandler) {
 pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "bbm",
     handler: &[(HandlerType::Macro, &["bbm"])],
-    options,
+    options: OPTIONS,
     maps,
     ..Configuration::EMPTY
 };

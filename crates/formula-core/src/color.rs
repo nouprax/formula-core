@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use crate::color_table::{CSS, DVIPS};
 use crate::display::Color;
+use crate::tex::regexp::{is_js_space, re};
 
 /// The color `spec` in `model` (empty or `named` for a name), with the
 /// colors defined so far.
@@ -39,7 +40,7 @@ fn named(name: &str, defined: &BTreeMap<String, Color>) -> Result<Color, String>
     if let Some(c) = lookup(DVIPS, name) {
         return Ok(c);
     }
-    if name.contains(';') {
+    if re!(";").test(name) {
         return Err("invalid color value".into());
     }
     if let Some(c) = lookup(CSS, &name.to_ascii_lowercase()) {
@@ -62,15 +63,10 @@ pub(crate) fn css(text: &str) -> Option<Color> {
 fn normalize(model: &str, spec: &str, defined: &BTreeMap<String, Color>) -> Result<Color, String> {
     // MathJax: Math.floor(n * 255) for the decimal models.
     let decimal = |part: &str| -> Result<u8, String> {
-        let part = part.trim();
-        let valid = !part.is_empty()
-            && part.chars().filter(|c| *c == '.').count() <= 1
-            && part.chars().all(|c| c.is_ascii_digit() || c == '.')
-            && part != ".";
-        if !valid {
-            return Err("invalid decimal number".into());
-        }
-        let n: f32 = part.parse().map_err(|_| "invalid decimal number")?;
+        let n: f32 = part
+            .trim_matches(is_js_space)
+            .parse()
+            .map_err(|_| "invalid decimal number")?;
         if !(0.0..=1.0).contains(&n) {
             return Err(format!(
                 "color values for the {model} model must be between 0 and 1"
@@ -80,7 +76,7 @@ fn normalize(model: &str, spec: &str, defined: &BTreeMap<String, Color>) -> Resu
     };
     match model {
         "rgb" | "RGB" => {
-            let parts: Vec<&str> = spec.trim().split(',').collect();
+            let parts = re!(r"\s*,\s*").split(spec.trim_matches(is_js_space));
             if parts.len() != 3 {
                 return Err(format!(
                     "color values for the {model} model require 3 numbers"
@@ -89,10 +85,12 @@ fn normalize(model: &str, spec: &str, defined: &BTreeMap<String, Color>) -> Resu
             let mut rgb = [0u8; 3];
             for (slot, part) in rgb.iter_mut().zip(parts) {
                 *slot = if model == "rgb" {
+                    if !re!(r"^(\d+(\.\d*)?|\.\d+)$").test(part) {
+                        return Err("invalid decimal number".into());
+                    }
                     decimal(part)?
                 } else {
-                    let part = part.trim();
-                    if part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()) {
+                    if !re!(r"^\d+$").test(part) {
                         return Err("invalid number".into());
                     }
                     match part.parse::<u32>() {
@@ -108,6 +106,9 @@ fn normalize(model: &str, spec: &str, defined: &BTreeMap<String, Color>) -> Resu
             Ok(Color::rgb(rgb[0], rgb[1], rgb[2]))
         }
         "gray" => {
+            if !re!(r"^\s*(\d+(\.\d*)?|\.\d+)\s*$").test(spec) {
+                return Err("invalid decimal number".into());
+            }
             let v = decimal(spec)?;
             Ok(Color::rgb(v, v, v))
         }

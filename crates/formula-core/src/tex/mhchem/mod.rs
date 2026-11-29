@@ -6,7 +6,6 @@ pub(crate) mod configuration;
 pub(crate) mod machines;
 pub(crate) mod mappings;
 pub(crate) mod parser;
-pub(crate) mod regexp;
 #[cfg(test)]
 mod tests;
 pub(crate) mod texify;

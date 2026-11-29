@@ -1,10 +1,12 @@
 //! MathJax's `dsfont/DsfontConfiguration.ts`.
 
+use crate::tex::options::{Def, Defaults};
+
 use std::borrow::Cow;
 
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
-use crate::tex::options::{OptValue, OptionList};
+use crate::tex::options::OptValue;
 use crate::tex::tex_parser::TexParser;
 use crate::tex::types::{Arg, HandlerType, PResult};
 
@@ -22,11 +24,7 @@ pub(crate) fn choose_font(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
     crate::tex::base::methods::math_font(parser, name, &[Arg::Str(Cow::Borrowed(font))])
 }
 
-fn options() -> OptionList {
-    crate::options! {
-        "dsfont" => crate::options! { "sans" => false },
-    }
-}
+const OPTIONS: Defaults = &[("dsfont", Def::Map(&[("sans", Def::Bool(false))]))];
 
 fn maps(registry: &mut MapHandler) {
     mappings::register(registry);
@@ -36,7 +34,7 @@ fn maps(registry: &mut MapHandler) {
 pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "dsfont",
     handler: &[(HandlerType::Macro, &["dsfont"])],
-    options,
+    options: OPTIONS,
     maps,
     ..Configuration::EMPTY
 };

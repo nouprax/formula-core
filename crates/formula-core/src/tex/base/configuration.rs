@@ -1,13 +1,15 @@
 //! MathJax's `base/BaseConfiguration.ts`.
 
+use crate::tex::options::{Def, Defaults};
+
 use std::rc::Rc;
 
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
 use crate::tex::node_factory;
-use crate::tex::options::OptionList;
 use crate::tex::parse_methods;
 use crate::tex::parse_options::ParseOptions;
+use crate::tex::regexp::re;
 use crate::tex::tags::{NoTags, Tags};
 use crate::tex::tex_error::TexError;
 use crate::tex::tex_parser::TexParser;
@@ -69,13 +71,11 @@ fn base_tags() -> Box<dyn Tags> {
 }
 
 /// base's options.
-fn options() -> OptionList {
-    crate::options! {
-        "maxMacros" => 1000.0,
-        "digits" => "",
-        "baseURL" => "",
-    }
-}
+const OPTIONS: Defaults = &[
+    ("maxMacros", Def::Num(1000.0)),
+    ("digits", Def::Str("")),
+    ("baseURL", Def::Str("")),
+];
 
 /// base's config method: makes the `letter` and `digit` maps (MathJax's
 /// from the `initialLetter` and `initialDigit` patterns) and adds them to
@@ -86,12 +86,12 @@ fn config(options: &ParseOptions) {
     registry.register(Rc::new(RegExpMap::new(
         "digit",
         parse_methods::digit,
-        |t| t.starts_with(|c: char| c.is_ascii_digit() || c == '.' || c == ','),
+        re!("[0-9.,]"),
     )));
     registry.register(Rc::new(RegExpMap::new(
         "letter",
         parse_methods::variable,
-        |t| t.starts_with(|c: char| c.is_ascii_alphabetic()),
+        re!("[a-zA-Z]"),
     )));
     let registry = Rc::clone(&configuration.registry);
     let handlers = Rc::make_mut(&mut configuration.handlers);
@@ -135,7 +135,7 @@ pub(crate) static BASE: Configuration = Configuration {
     ],
     items: items::KINDS,
     tags: &[("base", base_tags)],
-    options,
+    options: OPTIONS,
     maps,
     config: Some((config, None)),
     ..Configuration::EMPTY

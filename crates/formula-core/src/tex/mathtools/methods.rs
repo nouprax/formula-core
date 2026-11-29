@@ -6,6 +6,7 @@ use crate::tex::base::methods::math_field;
 use crate::tex::node_factory::Mml;
 use crate::tex::options::OptValue;
 use crate::tex::parse_util;
+use crate::tex::regexp::re;
 use crate::tex::source::Source;
 use crate::tex::stack_item::StackItem;
 use crate::tex::tex_error::TexError;
@@ -88,7 +89,7 @@ pub(crate) fn paired_delimiters(parser: &mut TexParser<'_>, name: &str, args: &[
     } else {
         size.clone().unwrap_or_default()
     };
-    let body = body.replace_str("\\delimsize", &delim, at);
+    let body = body.replace_re(re!(r"\\delimsize", "g"), &delim, at);
     let (before, after) = if star {
         (
             format!("\\mathopen{{}}\\mathclose{{\\left{open}"),
@@ -329,12 +330,8 @@ pub(crate) fn x_math_strut(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) ->
     let down = parser.get_brackets(name, false)?;
     let up = parser.get_arg(name)?;
     let number = |n: &str| -> Result<f32, TexError> {
-        let n = n.trim();
-        let digits = n.strip_prefix(['+', '-']).unwrap_or(n);
-        let valid = !digits.is_empty()
-            && digits != "."
-            && digits.chars().filter(|c| *c == '.').count() <= 1
-            && digits.chars().all(|c| c.is_ascii_digit() || c == '.');
+        let n = n.trim_matches(crate::tex::regexp::is_js_space);
+        let valid = re!(r"^[-+]?(?:\d+(?:\.\d*)?|\.\d+)$").test(n);
         // TeX's bound on a factor of a dimension ("Dimension too large",
         // the TeXbook, chapter 10), which TeX goes on with.
         valid
@@ -853,7 +850,7 @@ pub(crate) fn mt_multlined(
     // default position for a `[pos]` given, and drops the set width).
     if !parser.next_is_space() && parser.peek_char() == Some('[') {
         let arg = parser.get_brackets_or(&name, &pos)?.to_string();
-        if matches!(arg.as_str(), "c" | "t" | "b") {
+        if re!("^[ctb]$").test(&arg) {
             pos = arg;
             if !parser.next_is_space() && parser.peek_char() == Some('[') {
                 width = parser.get_brackets_or(&name, "")?.to_string();
@@ -942,7 +939,7 @@ pub(crate) fn set_options(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
     }
     let text = parser.get_arg(name)?.to_string();
     let mut set = Vec::new();
-    for (key, value) in crate::tex::enclose_util::keyval(&text) {
+    for (key, value) in crate::tex::enclose_util::keyval(&text)? {
         if matches!(
             key.as_str(),
             "pairedDelimiters" | "tagforms" | "allow-mathtoolsset"
@@ -958,15 +955,16 @@ pub(crate) fn set_options(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
         let value = match value.as_str() {
             "true" => OptValue::Bool(true),
             "false" => OptValue::Bool(false),
-            _ => OptValue::Str(value),
+            _ => OptValue::from(value),
         };
         set.push((key, value));
     }
     {
         let mut options = parser.configuration.options_mut();
         if let Some(OptValue::Map(mt)) = options.get_mut("mathtools") {
+            let mt = std::sync::Arc::make_mut(mt);
             for (key, value) in set {
-                mt.insert(key, value);
+                mt.insert(key.into(), value);
             }
         }
     }
