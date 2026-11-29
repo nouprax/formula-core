@@ -649,6 +649,14 @@ impl Search for Tree {
         self.groups
     }
 
+    fn skip(&self, c: char) -> bool {
+        self.lead().and_then(|node| node.single(c)) == Some(true)
+    }
+
+    fn skips(&self) -> bool {
+        self.lead().is_some()
+    }
+
     fn global(&self) -> bool {
         self.global
     }
@@ -941,6 +949,19 @@ fn without_literals(line: &str) -> String {
 }
 
 /// A Rust test of `c` for a node of one character.
+/// Whether `alt` has a backreference.
+fn has_backref(alt: &Alt) -> bool {
+    fn node(n: &Node) -> bool {
+        match n {
+            Node::Backref(_) => true,
+            Node::Group(alt, _) | Node::Look(alt, _) => has_backref(alt),
+            Node::Repeat { node: n, .. } => node(n),
+            _ => false,
+        }
+    }
+    alt.0.iter().any(|seq| seq.iter().any(node))
+}
+
 fn single(node: &Node) -> Option<String> {
     Some(match node {
         Node::Char(x) => format!("c == {x:?}"),
@@ -1072,6 +1093,14 @@ impl Tree {
         if g.yes {
             out.push_str("\nfn yes(_: &str, _: usize, _: &mut S) -> bool {\ntrue\n}\n");
         }
+        if let Some(node) = self.lead() {
+            let test = single(node).expect("one character");
+            write!(
+                out,
+                "\npub(super) fn skip(c: char) -> bool {{\n{test}\n}}\n"
+            )
+            .expect("a string");
+        }
         for f in g.fns.iter().rev() {
             write!(out, "\n{f}").expect("a string");
         }
@@ -1081,10 +1110,34 @@ impl Tree {
 
     /// The pattern's `RegExp`, its matcher the module `name`.
     pub(super) fn regexp_rust(&self, name: &str) -> String {
+        let skip = match self.lead() {
+            Some(_) => format!("Some({name}::skip)"),
+            None => "None".to_string(),
+        };
         format!(
-            "RegExp {{ at: {name}::at, groups: {}, anchored: {}, global: {}, required: &{:?} }}",
+            "RegExp {{ at: {name}::at, groups: {}, anchored: {}, global: {}, required: &{:?}, skip: {skip} }}",
             self.groups, self.anchored, self.global, self.required
         )
+    }
+
+    /// The character a match may start with a run of, when a failed try
+    /// at one of them means a failed try after it (so a search goes past
+    /// the run): the pattern is one alternative that starts with a
+    /// repetition of one character without bound, and has no
+    /// backreferences. (A match after the character, the repetition
+    /// taking `n` of the run, is a match at it, the repetition taking
+    /// `n + 1`: so `\s+$` searches a run of spaces once, not from each.)
+    fn lead(&self) -> Option<&'static Node> {
+        let [seq] = self.alt.0 else { return None };
+        let Some(Node::Repeat {
+            node,
+            max: usize::MAX,
+            ..
+        }) = seq.first()
+        else {
+            return None;
+        };
+        (node.single(' ').is_some() && !has_backref(&self.alt)).then_some(*node)
     }
 }
 

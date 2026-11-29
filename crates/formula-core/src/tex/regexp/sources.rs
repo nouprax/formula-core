@@ -18,20 +18,40 @@ use super::RegExp;
 #[cfg(test)]
 pub(crate) const MATHJAX: &[(&str, &str, &str)] = &[
     (r"ParseUtil.ts:133", r"^\s+", r""),
-    (r"ParseUtil.ts:134", r"([^\\\s]|^)((?:\\\\)*(?:\\\s)?)?\s+$", r""),
+    (
+        r"ParseUtil.ts:134",
+        r"([^\\\s]|^)((?:\\\\)*(?:\\\s)?)?\s+$",
+        r"",
+    ),
     (r"ParseUtil.ts:433", r" +", r"g"),
-    (r"ParseUtil.ts:451", r"\\?[${}\\]|\\\(|\\(?:eq)?ref\s*\{|\\U", r""),
+    (
+        r"ParseUtil.ts:451",
+        r"\\?[${}\\]|\\\(|\\(?:eq)?ref\s*\{|\\U",
+        r"",
+    ),
     (r"ParseUtil.ts:503", r"^(eq)?ref\s*\{", r""),
     (r"ParseUtil.ts:540", r"[${}\\]", r""),
-    (r"ParseUtil.ts:547", r"^\s*(?:([0-9A-F])|\{\s*([0-9A-F]+)\s*\})", r""),
+    (
+        r"ParseUtil.ts:547",
+        r"^\s*(?:([0-9A-F])|\{\s*([0-9A-F]+)\s*\})",
+        r"",
+    ),
     (r"ParseUtil.ts:604", r"\n+", r"g"),
     (r"ParseUtil.ts:735", r"[1-9]", r""),
     (r"ParseUtil.ts:766", r"^[a-z]", r"i"),
     (r"ParseUtil.ts:766", r"(^|[^\\])(\\\\)*\\[a-z]+$", r"i"),
-    (r"TexError.ts:26", r"%(\d+|\{\d+\}|\{[a-z]+:%\d+(?:\|(?:%\{\d+\}|%.|[^}])*)+\}|.)", r"g"),
+    (
+        r"TexError.ts:26",
+        r"%(\d+|\{\d+\}|\{[a-z]+:%\d+(?:\|(?:%\{\d+\}|%.|[^}])*)+\}|.)",
+        r"g",
+    ),
     (r"TexError.ts:71", r"^\{([a-z]+):%(\d+)\|(.*)\}$", r""),
     (r"TexParser.ts:292", r"\s", r""),
-    (r"TexParser.ts:311", r"^(([a-z]+) ?|[\uD800-\uDBFF].|.)", r"i"),
+    (
+        r"TexParser.ts:311",
+        r"^(([a-z]+) ?|[\uD800-\uDBFF].|.)",
+        r"i",
+    ),
     (r"UnitUtil.ts:130", r",", r""),
     (r"UnitUtil.ts:171", r"\\$", r""),
     (r"UnitUtil.ts:171", r" $", r""),
@@ -39,7 +59,11 @@ pub(crate) const MATHJAX: &[(&str, &str, &str)] = &[
     (r"ams/AmsMethods.ts:148", r"[^0-9]", r""),
     (r"ams/AmsMethods.ts:242", r"[^0-9]", r""),
     (r"amscd/AmsCdMethods.ts:69", r"[><VA.|=]", r""),
-    (r"base/BaseConfiguration.ts:225", r"^(?:[0-9]+(?:\{,\}[0-9]{3})*(?:\.[0-9]*)?|\.[0-9]+)", r""),
+    (
+        r"base/BaseConfiguration.ts:225",
+        r"^(?:[0-9]+(?:\{,\}[0-9]{3})*(?:\.[0-9]*)?|\.[0-9]+)",
+        r"",
+    ),
     (r"base/BaseConfiguration.ts:226", r"[0-9.,]", r""),
     (r"base/BaseConfiguration.ts:228", r"[a-zA-Z]", r""),
     (r"base/BaseMappings.ts:49", r"^\\", r""),
@@ -52,7 +76,11 @@ pub(crate) const MATHJAX: &[(&str, &str, &str)] = &[
     (r"base/BaseMethods.ts:694", r"^\\atop", r""),
     (r"base/BaseMethods.ts:778", r"-?[0-9]+", r""),
     (r"base/BaseMethods.ts:1076", r"^\s+", r""),
-    (r"base/BaseMethods.ts:1092", r#"^([a-z]+)\s*=\s*('[^'\n]*'|"[^"\n]*"|[^ ,\n]*)[\s\n]*,?[\s\n]*"#, r"i"),
+    (
+        r"base/BaseMethods.ts:1092",
+        r#"^([a-z]+)\s*=\s*('[^'\n]*'|"[^"\n]*"|[^ ,\n]*)[\s\n]*,?[\s\n]*"#,
+        r"i",
+    ),
     (r"base/BaseMethods.ts:1099", r"[\s\n=]", r""),
     (r"base/BaseMethods.ts:1114", r#"^(['"])(.*)\1$"#, r""),
     (r"base/BaseMethods.ts:1687", r"^((\\cr)[^a-zA-Z]|\\\\)", r""),
@@ -62,8 +90,16 @@ pub(crate) const MATHJAX: &[(&str, &str, &str)] = &[
     (r"base/BaseMethods.ts:1889", r"\\", r""),
     (r"base/BaseMethods.ts:2038", r"^([lcr]{1,3})?$", r""),
     (r"bbox/BboxConfiguration.ts:42", r",", r""),
-    (r"bbox/BboxConfiguration.ts:47", r"^(\.\d+|\d+(\.\d*)?)(pt|em|ex|mu|px|in|cm|mm)$", r""),
-    (r"bbox/BboxConfiguration.ts:70", r"^([a-z0-9]+|#[0-9a-f]{6}|#[0-9a-f]{3})$", r"i"),
+    (
+        r"bbox/BboxConfiguration.ts:47",
+        r"^(\.\d+|\d+(\.\d*)?)(pt|em|ex|mu|px|in|cm|mm)$",
+        r"",
+    ),
+    (
+        r"bbox/BboxConfiguration.ts:70",
+        r"^([a-z0-9]+|#[0-9a-f]{6}|#[0-9a-f]{3})$",
+        r"i",
+    ),
     (r"bbox/BboxConfiguration.ts:82", r"^[-a-z]+:", r"i"),
     (r"cases/CasesConfiguration.ts:194", r"^[a-z]+|.", r"i"),
     (r"cases/CasesConfiguration.ts:217", r"^\s*", r""),
@@ -73,24 +109,76 @@ pub(crate) const MATHJAX: &[(&str, &str, &str)] = &[
     (r"color/ColorUtil.ts:143", r"^(\d+(\.\d*)?|\.\d+)$", r""),
     (r"color/ColorUtil.ts:176", r"\s*,\s*", r""),
     (r"color/ColorUtil.ts:188", r"^\d+$", r""),
-    (r"color/ColorUtil.ts:219", r"^\s*(\d+(\.\d*)?|\.\d+)\s*$", r""),
+    (
+        r"color/ColorUtil.ts:219",
+        r"^\s*(\d+(\.\d*)?|\.\d+)\s*$",
+        r"",
+    ),
     (r"empheq/EmpheqConfiguration.ts:63", r"=", r""),
     (r"empheq/EmpheqUtil.ts:268", r"\*$", r""),
     (r"enclose/EncloseConfiguration.ts:56", r",", r"g"),
-    (r"extpfeil/ExtpfeilConfiguration.ts:47", r"^\\([a-z]+|.)$", r"i"),
-    (r"extpfeil/ExtpfeilConfiguration.ts:54", r"^(\d+),(\d+)$", r""),
-    (r"extpfeil/ExtpfeilConfiguration.ts:61", r"^(\d+|0x[0-9A-F]+)$", r"i"),
-    (r"html/HtmlMethods.ts:35", r"[\u{FDD0}-\u{FDEF}\u{FFFE}\u{FFFF}\u{1FFFE}\u{1FFFF}\u{2FFFE}\u{2FFFF}\u{3FFFE}\u{3FFFF}\u{4FFFE}\u{4FFFF}\u{5FFFE}\u{5FFFF}\u{6FFFE}\u{6FFFF}\u{7FFFE}\u{7FFFF}\u{8FFFE}\u{8FFFF}\u{9FFFE}\u{9FFFF}\u{AFFFE}\u{AFFFF}\u{BFFFE}\u{BFFFF}\u{CFFFE}\u{CFFFF}\u{DFFFE}\u{DFFFF}\u{EFFFE}\u{EFFFF}\u{FFFFE}\u{FFFFF}\u{10FFFE}\u{10FFFF}]", r"u"),
-    (r"html/HtmlMethods.ts:46", r#"[\x00-\x1f\x7f-\x9f "'>/=]"#, r""),
+    (
+        r"extpfeil/ExtpfeilConfiguration.ts:47",
+        r"^\\([a-z]+|.)$",
+        r"i",
+    ),
+    (
+        r"extpfeil/ExtpfeilConfiguration.ts:54",
+        r"^(\d+),(\d+)$",
+        r"",
+    ),
+    (
+        r"extpfeil/ExtpfeilConfiguration.ts:61",
+        r"^(\d+|0x[0-9A-F]+)$",
+        r"i",
+    ),
+    (
+        r"html/HtmlMethods.ts:35",
+        r"[\u{FDD0}-\u{FDEF}\u{FFFE}\u{FFFF}\u{1FFFE}\u{1FFFF}\u{2FFFE}\u{2FFFF}\u{3FFFE}\u{3FFFF}\u{4FFFE}\u{4FFFF}\u{5FFFE}\u{5FFFF}\u{6FFFE}\u{6FFFF}\u{7FFFE}\u{7FFFF}\u{8FFFE}\u{8FFFF}\u{9FFFE}\u{9FFFF}\u{AFFFE}\u{AFFFF}\u{BFFFE}\u{BFFFF}\u{CFFFE}\u{CFFFF}\u{DFFFE}\u{DFFFF}\u{EFFFE}\u{EFFFF}\u{FFFFE}\u{FFFFF}\u{10FFFE}\u{10FFFF}]",
+        r"u",
+    ),
+    (
+        r"html/HtmlMethods.ts:46",
+        r#"[\x00-\x1f\x7f-\x9f "'>/=]"#,
+        r"",
+    ),
     (r"mathtools/MathtoolsMethods.ts:131", r"^[ctb]$", r""),
     (r"mathtools/MathtoolsMethods.ts:639", r"\\delimsize", r"g"),
-    (r"mathtools/MathtoolsUtil.ts:133", r"^[-+]?(?:\d+(?:\.\d*)?|\.\d+)$", r""),
-    (r"mhchem/MhchemConfiguration.ts:66", r"\\underset{\\lower2mu{(.*?)}}{\\overset{(.*?)}{\\long(.*?)}}", r"g"),
-    (r"mhchem/MhchemConfiguration.ts:68", r"\\overset{(.*?)}{\\long(.*?)}", r"g"),
-    (r"mhchem/MhchemConfiguration.ts:71", r"\\rlap\{\\lower\.1em\{-\}\}\\raise\.1em\{\\tripledash\}", r"g"),
-    (r"mhchem/MhchemConfiguration.ts:75", r"\\rlap\{\\lower\.2em\{-\}\}\\rlap\{\\raise\.2em\{\\tripledash\}\}-", r"g"),
-    (r"mhchem/MhchemConfiguration.ts:79", r"\\rlap\{\\lower\.2em\{-\}\}\\rlap\{\\raise.2em\{-\}\}\\tripledash", r"g"),
-    (r"mhchem/MhchemConfiguration.ts:88", r"\\(x?(?:long)?(?:left|right|[Ll]eftright|[Rr]ightleft)(?:arrow|harpoons))", r"g"),
+    (
+        r"mathtools/MathtoolsUtil.ts:133",
+        r"^[-+]?(?:\d+(?:\.\d*)?|\.\d+)$",
+        r"",
+    ),
+    (
+        r"mhchem/MhchemConfiguration.ts:66",
+        r"\\underset{\\lower2mu{(.*?)}}{\\overset{(.*?)}{\\long(.*?)}}",
+        r"g",
+    ),
+    (
+        r"mhchem/MhchemConfiguration.ts:68",
+        r"\\overset{(.*?)}{\\long(.*?)}",
+        r"g",
+    ),
+    (
+        r"mhchem/MhchemConfiguration.ts:71",
+        r"\\rlap\{\\lower\.1em\{-\}\}\\raise\.1em\{\\tripledash\}",
+        r"g",
+    ),
+    (
+        r"mhchem/MhchemConfiguration.ts:75",
+        r"\\rlap\{\\lower\.2em\{-\}\}\\rlap\{\\raise\.2em\{\\tripledash\}\}-",
+        r"g",
+    ),
+    (
+        r"mhchem/MhchemConfiguration.ts:79",
+        r"\\rlap\{\\lower\.2em\{-\}\}\\rlap\{\\raise.2em\{-\}\}\\tripledash",
+        r"g",
+    ),
+    (
+        r"mhchem/MhchemConfiguration.ts:88",
+        r"\\(x?(?:long)?(?:left|right|[Ll]eftright|[Rr]ightleft)(?:arrow|harpoons))",
+        r"g",
+    ),
     (r"newcommand/NewcommandUtil.ts:84", r"^(.|[a-z]+)$", r"i"),
     (r"newcommand/NewcommandUtil.ts:109", r"^[0-9]+$", r""),
     (r"newcommand/NewcommandUtil.ts:146", r"^[1-9]$", r""),
@@ -99,19 +187,55 @@ pub(crate) const MATHJAX: &[(&str, &str, &str)] = &[
     (r"newcommand/NewcommandUtil.ts:264", r"\\[a-z]+$", r"i"),
     (r"newcommand/NewcommandUtil.ts:265", r"[a-z]", r"i"),
     (r"noerrors/NoErrorsConfiguration.ts:44", r"\n", r"g"),
-    (r"require/RequireConfiguration.ts:231", r"[^_a-zA-Z0-9]", r""),
-    (r"setoptions/SetOptionsConfiguration.ts:137", r"^\/(.*)\/([dgimsuvy]*)$", r""),
+    (
+        r"require/RequireConfiguration.ts:231",
+        r"[^_a-zA-Z0-9]",
+        r"",
+    ),
+    (
+        r"setoptions/SetOptionsConfiguration.ts:137",
+        r"^\/(.*)\/([dgimsuvy]*)$",
+        r"",
+    ),
     (r"unicode/UnicodeConfiguration.ts:52", r" ", r"g"),
-    (r"unicode/UnicodeConfiguration.ts:52", r"^(\d+(\.\d*)?|\.\d+),(\d+(\.\d*)?|\.\d+)$", r""),
+    (
+        r"unicode/UnicodeConfiguration.ts:52",
+        r"^(\d+(\.\d*)?|\.\d+),(\d+(\.\d*)?|\.\d+)$",
+        r"",
+    ),
     (r"unicode/UnicodeConfiguration.ts:60", r";", r""),
     (r"unicode/UnicodeConfiguration.ts:67", r"^0x", r""),
-    (r"unicode/UnicodeConfiguration.ts:68", r"^(x[0-9A-Fa-f]+|[0-9]+)$", r""),
+    (
+        r"unicode/UnicodeConfiguration.ts:68",
+        r"^(x[0-9A-Fa-f]+|[0-9]+)$",
+        r"",
+    ),
     (r"unicode/UnicodeConfiguration.ts:75", r"^x", r""),
-    (r"unicode/UnicodeConfiguration.ts:113", r"^[0-9A-F]{1,6}$", r""),
-    (r"unicode/UnicodeConfiguration.ts:139", r"^'([0-7]{1,7}) ?", r"u"),
-    (r"unicode/UnicodeConfiguration.ts:144", r#"^"([0-9A-F]{1,6}) ?"#, r""),
-    (r"unicode/UnicodeConfiguration.ts:151", r"^`(?:(\\\S)|(.))", r"u"),
-    (r"unicode/UnicodeConfiguration.ts:170", r"^([0-9]{1,7}) ?", r""),
+    (
+        r"unicode/UnicodeConfiguration.ts:113",
+        r"^[0-9A-F]{1,6}$",
+        r"",
+    ),
+    (
+        r"unicode/UnicodeConfiguration.ts:139",
+        r"^'([0-7]{1,7}) ?",
+        r"u",
+    ),
+    (
+        r"unicode/UnicodeConfiguration.ts:144",
+        r#"^"([0-9A-F]{1,6}) ?"#,
+        r"",
+    ),
+    (
+        r"unicode/UnicodeConfiguration.ts:151",
+        r"^`(?:(\\\S)|(.))",
+        r"u",
+    ),
+    (
+        r"unicode/UnicodeConfiguration.ts:170",
+        r"^([0-9]{1,7}) ?",
+        r"",
+    ),
     (r"verb/VerbConfiguration.ts:59", r" ", r"g"),
 ];
 
@@ -551,6 +675,7 @@ static MISSING: RegExp = RegExp {
     anchored: true,
     global: false,
     required: &[],
+    skip: None,
 };
 
 /// The pattern `source` (without flags), compiled: see [`compiled_with`].
@@ -679,6 +804,19 @@ mod tests {
             let (tree, compiled) = (Tree::new(src, flags), &data::ALL[n].2);
             assert_eq!((data::ALL[n].0, data::ALL[n].1), (src, flags));
             for input in inputs(src, &cases) {
+                // The search (which skips runs that cannot start a match)
+                // finds the first place a match starts, and its spans.
+                let first = input
+                    .char_indices()
+                    .map(|(i, _)| i)
+                    .chain([input.len()])
+                    .take(if compiled.anchored { 1 } else { usize::MAX })
+                    .find_map(|i| Search::spans_at(&tree, &input, i));
+                assert_eq!(
+                    Search::find(compiled, &input),
+                    first,
+                    "/{src}/ in {input:?}"
+                );
                 for (i, _) in input.char_indices().chain([(input.len(), ' ')]) {
                     let mut a = [None; 8];
                     let mut b = [None; 8];
@@ -693,6 +831,52 @@ mod tests {
             }
         }
         assert!(checked > 1_000_000, "{checked} matches");
+    }
+
+    /// A compiled pattern, counting the tries of [`Search::at`].
+    struct Counted(&'static RegExp, std::cell::Cell<usize>);
+
+    impl Search for Counted {
+        fn groups(&self) -> usize {
+            self.0.groups
+        }
+        fn global(&self) -> bool {
+            self.0.global
+        }
+        fn anchored(&self) -> bool {
+            self.0.anchored
+        }
+        fn required(&self) -> &'static [&'static str] {
+            self.0.required
+        }
+        fn at(&self, input: &str, i: usize, out: &mut [Span]) -> bool {
+            self.1.set(self.1.get() + 1);
+            self.0.at(input, i, out)
+        }
+        fn skip(&self, c: char) -> bool {
+            Search::skip(self.0, c)
+        }
+        fn skips(&self) -> bool {
+            Search::skips(self.0)
+        }
+    }
+
+    #[test]
+    fn a_search_tries_a_run_that_cannot_start_a_match_once() {
+        // `\s+$` read from each of n spaces before an `x` reads to the
+        // `x` each time: n tries would take time quadratic in n.
+        let re = Counted(compiled(r"\s+$"), std::cell::Cell::new(0));
+        let input = format!("a{}x{}", " ".repeat(10_000), " ".repeat(3));
+        assert_eq!(
+            Search::find(&re, &input).map(|s| s[0]),
+            Some(Some((10_002, 10_005)))
+        );
+        // (A failed try at the run's last space is a failed try at `x`.)
+        assert_eq!(re.1.get(), 3, "tries: a, the run, the last run");
+        let re = Counted(compiled(r"\s*,\s*"), std::cell::Cell::new(0));
+        let input = format!("{}x,", " ".repeat(10_000));
+        assert!(Search::test(&re, &input));
+        assert_eq!(re.1.get(), 2, "tries: the run, the comma");
     }
 
     /// `testdata/regexp/mathjax.tsv`'s `\\`, `\t` and `\n` unescaped.
