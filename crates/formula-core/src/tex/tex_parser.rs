@@ -718,7 +718,12 @@ impl<'a> TexParser<'a> {
     /// `i` unchanged, until `f` is done, then the text that was after `i`,
     /// from its start (`string = rest; i = 0`): `text` parsed on its own,
     /// where the parser is. What was after `i` is put aside, not copied.
-    pub(crate) fn parse_apart<T>(&mut self, text: Source, f: impl FnOnce(&mut Self) -> T) -> T {
+    /// After an error, the string is `text`'s, as it would be in MathJax.
+    pub(crate) fn parse_apart<T>(
+        &mut self,
+        text: Source,
+        f: impl FnOnce(&mut Self) -> Result<T, TexError>,
+    ) -> Result<T, TexError> {
         // The character before `i`, which [`TexParser::call_span`] reads.
         let at = self.at();
         let kept = self.string[..at]
@@ -729,11 +734,13 @@ impl<'a> TexParser<'a> {
         apart.push(&text);
         let (string, i) = (std::mem::replace(&mut self.string, apart), self.i);
         self.i = at - kept;
-        let result = f(self);
+        // An error is where the text has it: the string is left as it is,
+        // for the error to be located in it.
+        let result = f(self)?;
         self.string = string;
         self.i = i;
         self.splice(Source::default());
-        result
+        Ok(result)
     }
 
     /// Puts `text` in front of the text from `i` on, and parses on from

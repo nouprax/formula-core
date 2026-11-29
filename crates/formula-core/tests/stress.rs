@@ -761,3 +761,18 @@ fn an_expansion_at_the_end_of_a_cell_renders_or_is_an_error() {
     let latex = "\\begin{eqnarray}a&=&b\\\\\0\0\0\u{10}\0\0\\ce\\".to_string();
     render_on_small_stack("ce at the end of a cell", latex, Style::Display);
 }
+
+#[test]
+fn an_error_in_an_environments_end_code_is_where_the_environment_ends() {
+    // The end code is parsed apart from the rest of the formula; its error
+    // is at the `\end` that brought it in, as before it was parsed apart.
+    for rest in ["+y+z", ""] {
+        let latex = format!(r"\newenvironment{{foo}}{{}}{{\frac}}\begin{{foo}}x\end{{foo}}{rest}");
+        let err = render_latex(&latex, &bundled_font(), &RenderOptions::default()).unwrap_err();
+        let end = latex.len() - rest.len();
+        assert!(
+            matches!(err, formula_core::Error::Parse { offset, .. } if offset == end),
+            "{latex}: {err:?}"
+        );
+    }
+}
