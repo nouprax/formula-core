@@ -32,8 +32,12 @@ in. `FormulaCore` wraps that internal module:
   an `NSAttributedString` for TextKit:
   - One attachment per piece, whose bounds are the formula's box.
   - Pieces are joined by breakable spaces that the `.kern` attribute makes
-    `glue` em wide. Word joiners keep pieces together where TeX does not
+    `glue` em wide (TextKit ignores an attachment's own kern). No-break
+    spaces and word joiners keep pieces together where TeX does not
     break, and `\\` becomes U+2028.
+  - A `\*` becomes a soft hyphen: TextKit counts its hyphen only where
+    the line breaks there, as TeX does a discretionary. Its font is the
+    text's, stretched so the hyphen is as wide as the `×`, and clear.
   - TextKit 2 draws each attachment with a view, unclipped, and shows a
     `\*`'s `×` where the line breaks after it. TextKit 1 draws an image.
   - Core Text gets a run delegate and the `Formula` under `.formula`.

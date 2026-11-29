@@ -25,6 +25,8 @@ extension NSAttributedString.Key {
 
 /// U+2060 WORD JOINER: no line break on either side of it.
 private let joiner = "\u{2060}"
+/// U+00A0 NO-BREAK SPACE.
+private let nbsp = "\u{00A0}"
 /// U+2066 LEFT-TO-RIGHT ISOLATE and U+2069 POP DIRECTIONAL ISOLATE: a
 /// formula reads left to right, even in right-to-left text, and leaves the
 /// text around it as it is.
@@ -82,37 +84,32 @@ extension Renderer {
         let size = CTFontGetSize(font)
         let pieces = try formula.map { [Piece(formula: $0, penalty: 10000, glue: 0, discretionary: nil)] } ?? self.pieces(latex)
         let out = NSMutableAttributedString(string: joiner + isolate.0, attributes: attributes)
-        let space = advance(of: " ", in: font)
         for (i, p) in pieces.enumerated() {
             let last = i == pieces.count - 1
             let box = Box(p.formula, size: size, color: color, mark: p.discretionary, label: i == 0 ? p.formula.alt : nil)
-            var a = attributes
-            if p.penalty >= 10000, !last, p.glue != 0 {
-                // No break here: the space is the attachment's own kern.
-                a[.kern] = p.glue * size
-            }
-            out.append(box.string(a))
-            // A `\*`'s `×` takes its width at the end of the piece, as an
-            // empty attachment, so that the line it ends at a break has room
-            // for it. The attachment's own kern gives the width back on one
-            // line; TextKit drops a line's last kern, so a break keeps it.
-            // (The space after it cannot: a glyph's advance stays >= 0.)
+            out.append(box.string(attributes))
+            // Glue is the width of a character after the piece (TextKit
+            // ignores an attachment's kern), and an advance stays >= 0.
             let mark = p.penalty < 10000 ? (p.discretionary?.width ?? 0) * size : 0
-            if mark != 0 {
-                var r = attributes
-                r[.kern] = -mark
-                out.append(NSAttributedString(string: joiner, attributes: attributes))
-                out.append(Room(width: mark).string(r))
-            }
             if p.penalty <= -10000 {
                 // U+2028 LINE SEPARATOR: a forced break within the paragraph.
                 out.append(NSAttributedString(string: "\u{2028}", attributes: attributes))
+            } else if mark != 0 {
+                // A `\*`: a soft hyphen, whose hyphen TextKit counts only
+                // where the line breaks at it, as TeX does a discretionary.
+                // Its font is the text's stretched so the hyphen is as wide
+                // as the `×`, and it is clear: the box draws the `×`.
+                if p.glue != 0 { out.append(glue(p.glue * size, nbsp, font, attributes)) }
+                var h = attributes
+                h[.font] = stretched(font, to: mark)
+                h[.foregroundColor] = NativeColor.clear
+                out.append(NSAttributedString(string: "\u{00AD}", attributes: h))
             } else if p.penalty < 10000 {
-                // A breakable space, `glue` em wide: the kern makes up the
-                // difference to the text font's own space.
-                var s = attributes
-                s[.kern] = p.glue * size - space
-                out.append(NSAttributedString(string: " ", attributes: s))
+                // A breakable space, `glue` em wide, which a line end drops.
+                out.append(glue(p.glue * size, " ", font, attributes))
+            } else if !last, p.glue != 0 {
+                // No break here: U+00A0 NO-BREAK SPACE.
+                out.append(glue(p.glue * size, nbsp, font, attributes))
             } else {
                 out.append(NSAttributedString(string: joiner, attributes: attributes))
             }
@@ -136,6 +133,25 @@ extension Renderer {
         let out = NSMutableAttributedString(attributedString: Box(f, size: size, color: color, mark: nil, label: f.alt).string(a))
         out.append(NSAttributedString(string: "\n", attributes: a))
         return out
+    }
+
+    /// `text` (a space) `width` points wide: its kern makes up the
+    /// difference to the font's own.
+    private func glue(
+        _ width: CGFloat, _ text: String, _ font: CTFont, _ attributes: [NSAttributedString.Key: Any]
+    ) -> NSAttributedString {
+        var a = attributes
+        a[.kern] = width - advance(of: text, in: font)
+        return NSAttributedString(string: text, attributes: a)
+    }
+
+    /// `font` stretched across so that its hyphen is at least `width`
+    /// points wide (whichever hyphen TextKit shows at a soft hyphen).
+    private func stretched(_ font: CTFont, to width: CGFloat) -> NativeFont {
+        let hyphen = ["-", "\u{2010}"].map { advance(of: $0, in: font) }.filter { $0 > 0 }.min() ?? 0
+        guard hyphen > 0 else { return font as NativeFont }
+        var matrix = CGAffineTransform(scaleX: width / hyphen, y: 1)
+        return CTFontCreateCopyWithAttributes(font, 0, &matrix, nil) as NativeFont
     }
 
     private func advance(of text: String, in font: CTFont) -> CGFloat {
@@ -247,62 +263,6 @@ final class Box: NSTextAttachment {
     #endif
 }
 
-/// Empty room as wide as a `\*`'s `×`, which the line keeps where it
-/// breaks after the piece.
-final class Room: NSTextAttachment {
-    init(width: CGFloat) {
-        super.init(data: nil, ofType: nil)
-        bounds = CGRect(x: 0, y: 0, width: width, height: 0)
-    }
-
-    required init?(coder: NSCoder) {
-        nil
-    }
-
-    func string(_ attributes: [NSAttributedString.Key: Any]) -> NSAttributedString {
-        let s = NSMutableAttributedString(attributedString: NSAttributedString(attachment: self))
-        s.addAttributes(attributes, range: NSRange(location: 0, length: s.length))
-        var callbacks = CTRunDelegateCallbacks(
-            version: kCTRunDelegateCurrentVersion,
-            dealloc: { Unmanaged<Room>.fromOpaque($0).release() },
-            getAscent: { _ in 0 },
-            getDescent: { _ in 0 },
-            getWidth: { Unmanaged<Room>.fromOpaque($0).takeUnretainedValue().bounds.width })
-        if let d = CTRunDelegateCreate(&callbacks, Unmanaged.passRetained(self).toOpaque()) {
-            s.addAttribute(NSAttributedString.Key(kCTRunDelegateAttributeName as String), value: d, range: NSRange(location: 0, length: s.length))
-        }
-        return s
-    }
-
-    override func attachmentBounds(
-        for attributes: [NSAttributedString.Key: Any], location: NSTextLocation, textContainer: NSTextContainer?,
-        proposedLineFragment: CGRect, position: CGPoint
-    ) -> CGRect {
-        bounds
-    }
-
-    override func attachmentBounds(
-        for textContainer: NSTextContainer?, proposedLineFragment lineFrag: CGRect, glyphPosition position: CGPoint,
-        characterIndex charIndex: Int
-    ) -> CGRect {
-        bounds
-    }
-
-    #if canImport(UIKit)
-        override func image(forBounds imageBounds: CGRect, textContainer: NSTextContainer?, characterIndex charIndex: Int)
-            -> UIImage?
-        {
-            UIImage()
-        }
-    #elseif canImport(AppKit)
-        override func image(forBounds imageBounds: CGRect, textContainer: NSTextContainer?, characterIndex charIndex: Int)
-            -> NSImage?
-        {
-            NSImage(size: .zero)
-        }
-    #endif
-}
-
 /// Makes the view that draws a `Box` in TextKit 2.
 final class Provider: NSTextAttachmentViewProvider {
     override func loadView() {
@@ -325,13 +285,12 @@ final class Provider: NSTextAttachmentViewProvider {
         else { return false }
         // Only what a line end drops or what draws nothing may follow it
         // on its line: a space, U+2028, a joiner, the end of an isolate, or
-        // the `×`'s room (an attachment right after a joiner).
+        // a soft hyphen (and the glue before it).
         let end = lines[i].characterRange.upperBound
         guard end > offset else { return false }
         for k in (offset + 1)..<max(offset + 1, end) {
             let c = text.character(at: k)
-            if [0x20, 0x2028, 0x2060, 0x2069].contains(c) { continue }
-            if c == 0xFFFC, k == offset + 2, text.character(at: offset + 1) == 0x2060 { continue }
+            if [0x20, 0xA0, 0xAD, 0x2028, 0x2060, 0x2069].contains(c) { continue }
             return false
         }
         return true

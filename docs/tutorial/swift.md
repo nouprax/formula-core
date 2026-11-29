@@ -64,7 +64,9 @@ take `color`, which defaults to the label color and follows dark mode.
 
 A `\*` (a discretionary times) shows `×` only where the line breaks after
 it. The attachment's view checks its line in TextKit 2's layout and draws
-the `×` after the piece when the line ends there.
+the `×` after the piece when the line ends there. The piece is followed by
+a soft hyphen, stretched as wide as the `×` and clear, so that TextKit
+leaves room for the `×` where it breaks the line there, and only there.
 
 ## Displays, numbers and references
 
