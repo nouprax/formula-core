@@ -1,0 +1,358 @@
+# Platform API design (proposal)
+
+Status: **proposal, for review**. Nothing here is implemented yet; the
+open questions at the end need an answer before the larger pieces are
+built.
+
+## Goal
+
+A consumer on each platform should render a formula with a few lines of
+the platform's own idioms, and mix formulas with text through the
+platform's **native text engine**: the formula sits on the text baseline,
+reserves its ascent and descent in the line, follows the text's size and
+color, wraps between break points like words, and is drawn by the
+platform's graphics stack. Concretely:
+
+| Platform | Inline in text | Standalone | Drawing |
+|---|---|---|---|
+| iOS / macOS | `NSTextAttachment` (TextKit 1 and 2), `CTRunDelegate` (Core Text), `Text` interpolation (SwiftUI) | `FormulaView` (UIKit / AppKit), `Formula` (SwiftUI) | `CGContext`, `CGPath` |
+| Android | `ReplacementSpan` (`TextView`, `StaticLayout`), `InlineTextContent` (Compose) | `FormulaView`, `Formula` composable, `Drawable` | `android.graphics.Canvas`, `Path` |
+| Windows | `IDWriteInlineObject` (DirectWrite `IDWriteTextLayout`) | — (the host draws) | Direct2D, `ID2D1PathGeometry` |
+| Web | `inline-block` with inline SVG, a `<fc-math>` element, `typeset(root)` over `\(…\)` | the same, display style | SVG DOM, Canvas2D `Path2D`, SVG string for SSR |
+
+Constraints carried over from the project's rules: the IR stays version 1
+(everything below is a *view* of the same display list, not a new IR);
+no process-level resident state in the library (no global caches; data
+that can be computed at build time is); new dependencies only at build
+time; performance is measured by instruction count.
+
+## What exists today
+
+The core (`crates/formula-core`) returns a `DisplayList`: positioned
+glyph ids of the bundled New Computer Modern Math font, rules and filled
+paths, in em of the base font size, origin at the left end of the
+baseline, y down, with `width` (advance), `ascent`, `descent`,
+`ink_left`, `ink_right`, plus `tags` and `links`
+([ir.md](ir.md)). Entry points: `render_latex`, `render_latex_recover`,
+`render_latex_segments` (in-line math cut at TeX's break points, with
+`penalty`, `glue_after`, `pre_break`) and `render_document`.
+
+Three binding crates mirror it:
+
+| Crate | Consumers | Shape |
+|---|---|---|
+| `formula-core-ffi` | Windows, any C/C++ host | Opaque `FcDisplayList`; one call per item (`fc_display_list_item`, `…_item_color`, `…_item_path_command`), per tag and per link. |
+| `formula-core-uniffi` | Swift, Kotlin | `DisplayList` as a UniFFI record: the whole list, items as an enum, copied into the foreign language. |
+| `formula-core-wasm` | Web | JSON strings (`renderJson`, `renderSegmentsJson`, `renderDocumentJson`, `renderRecoverJson`) and `renderSvg`. |
+
+CI (`bindings.yml`) compiles and runs the C smoke test and generates the
+Swift and Kotlin sources; nothing compiles or runs them. `platforms/*`
+hold READMEs with a "renderer plan" each, but no renderer code.
+
+## Gaps
+
+1. **No renderer on any platform.** Every consumer has to write the paint
+   loop, the font loading, the inline integration and the y-flip
+   themselves, and get the ink-versus-advance subtleties right. This is
+   the main gap.
+2. **No glyph outlines outside Rust.** The core reads them
+   (`MathFont::glyph_outline`) but only `renderSvg` uses them. The web
+   cannot draw a glyph by id at all (neither Canvas2D nor CSS can), and
+   Android's `Canvas.drawGlyphs` needs API 31; both need outlines.
+3. **Chatty or copying transport.** C needs one call per item and per
+   path command. UniFFI copies each item as an enum value (through JNA on
+   Android, one allocation per item and per path command). WASM builds a
+   JSON string that JavaScript parses again. None hands the platform what
+   it draws with: runs of glyphs of the same font, size and color.
+4. **No text-with-math input.** Mixing text and math means splitting a
+   string like `Euler: \(e^{i\pi}+1=0\)` first. MathJax does it in
+   `FindTeX` (`inlineMath`, `displayMath`, `processEscapes`,
+   `processEnvironments`, `processRefs`); we have no translation of it,
+   so each platform would invent its own.
+5. **No host-font matching.** The display list is in em of "the base font
+   size"; nothing says how that relates to the surrounding text. MathJax's
+   CHTML output scales math so its x-height matches the surrounding
+   font's (`matchFontHeight: true`); its SVG output and TeX do not (math
+   at the text's size). We expose neither the font's x-height nor an
+   option.
+6. **No accessibility text.** Nothing gives VoiceOver, TalkBack, UI
+   Automation or ARIA a label, nor copy-and-paste text.
+7. **Segments are awkward to use.** Each platform README explains how to
+   place segments, glue and `pre_break` by hand; that logic belongs in the
+   wrappers, once.
+8. **Packaging.** No Swift package, AAR, npm package or C++ header; the
+   READMEs say "not yet automated".
+
+## Design
+
+Three layers. Only the first is Rust; the third is written in each
+platform's language and contains all platform-specific code.
+
+```
+formula-core            DisplayList (IR v1)  +  views: runs, outlines, metrics, a11y, FindTeX
+   │
+bindings (thin)         C ABI / UniFFI / wasm-bindgen: an opaque Formula handle with packed arrays
+   │
+platform wrappers       Swift (FormulaCore), Kotlin (formula-core-android), C++ (formula_core.hpp + DirectWrite), TS (npm)
+```
+
+### 1. Core additions (Rust, platform-independent)
+
+All of these are derived from the display list; none changes IR v1.
+
+- **Glyph runs.** `DisplayList::runs()` groups consecutive glyphs of the
+  same font, scale and color into runs: one glyph-id array and one
+  position array each. This is exactly what `CTFontDrawGlyphs`,
+  `DWRITE_GLYPH_RUN`, `Canvas.drawGlyphs` and an SVG `<use>` loop take.
+  Rules and paths stay items between runs, so painting order is kept.
+- **Outlines.** `glyph_outlines(ids)` returns the outline of each
+  distinct glyph id once (the dedup `svg.rs` already does), in em, y
+  down. Platforms that draw paths build one native path per id and reuse
+  it within the formula.
+- **Packed form.** A `PackedFormula` built once from a display list:
+  flat `f32`/`u16`/`u32` arrays (run headers, glyph ids, positions,
+  rules, path verbs and coordinates, colors, tags, links) plus the
+  metrics. Every binding exposes these arrays without per-item calls; in
+  WASM they are typed-array views of linear memory.
+- **Font metrics for matching.** `x_height`, `axis_height` and the
+  font's ascender and descender in em (from the font's `OS/2` and `MATH`
+  tables), so a wrapper can relate the formula to the host font (see
+  question 2).
+- **Accessibility and copy text.** `Formula::source()` (the LaTeX) and
+  `Formula::alt_text()` (for now the source, normalized; a speech form
+  needs MathJax's semantic enrichment and is out of scope here).
+- **FindTeX.** A translation of MathJax 4.1.3's `FindTeX` (its options
+  and defaults, `\(…\)`, `$$…$$`, `\[…\]`, escapes, environments,
+  `\ref`/`\eqref` outside math), checked against MathJax in Node like
+  the rest. `find_math(text, options) -> Vec<Chunk>`, a chunk being text
+  or math (`latex`, `display`, byte range). The wrappers' "text with
+  math" helpers all use it, so every platform splits text the same way.
+
+### 2. Bindings (thin, the same shape everywhere)
+
+One opaque handle replaces the record and JSON forms:
+
+```
+Renderer(options)                       // packages, tags, overflow…; no hidden global state
+  .formula(latex, style) -> Formula     // throws MathError
+  .inline(latex) -> [Segment]           // Segment = Formula + penalty + glueAfter + preBreak
+  .document([(latex, style)]) -> [Result]
+  .findMath(text) -> [Chunk]
+
+Formula
+  width, ascent, descent, inkLeft, inkRight   // em
+  runs / rules / paths / tags / links          // packed arrays
+  outline(glyphId) -> path commands
+  source, altText
+```
+
+C keeps its current functions (no break for existing users) and adds
+array accessors (`fc_formula_runs`, `fc_formula_glyph_ids`,
+`fc_formula_positions`, …) that return pointers into the handle. UniFFI
+turns `Formula` into an `Object` with methods returning `Vec<f32>` /
+`Vec<u16>` (one copy per array, not per item). WASM exports a
+`Formula` class whose getters are `Float32Array` / `Uint16Array` views.
+The existing JSON and record functions stay until the wrappers replace
+them in the READMEs.
+
+### 3. Platform wrappers
+
+The wrappers own the platform font object (made from
+`bundledFontData()` by the `Renderer` the app creates and keeps, not a
+library global), the paint loop, the inline integration and the segment
+handling. Lengths cross into the platform as `em × fontSize`.
+
+#### iOS / macOS (Swift package `FormulaCore`)
+
+```swift
+import FormulaCore
+
+let math = MathRenderer()                       // holds the CTFont made from the bundled font
+
+// TextKit (UILabel, UITextView, NSTextView): text with math, split by FindTeX.
+label.attributedText = try math.attributedString(
+    "Euler: \\(e^{i\\pi} + 1 = 0\\), for all \\(x \\in \\mathbb{R}\\).",
+    font: .preferredFont(forTextStyle: .body))
+
+// One formula as an attachment in your own attributed string.
+let s = NSMutableAttributedString(string: "Area ")
+s.append(try math.attachment("\\pi r^2", font: label.font))
+
+// SwiftUI
+Text("Euler: \(try math.inline("e^{i\\pi}+1=0"), font: .body)")   // Text interpolation
+Formula("\\int_0^1 x\\,dx", style: .display)                     // a View
+
+// Core Graphics
+formula.draw(in: ctx, at: baselineOrigin, fontSize: 17, color: .label)
+let path: CGPath = formula.path(fontSize: 17)
+```
+
+- Attachments are an `NSTextAttachment` subclass whose `bounds` is
+  `(inkLeft, -descent, inkRight - inkLeft, ascent + descent) × size` (y
+  up), so TextKit puts it on the baseline and reserves its height;
+  drawing is vector (`draw(in:)` / an attachment view provider), not a
+  bitmap. Core Text hosts get a `CTRunDelegate` with the same metrics.
+- In-line math becomes one attachment per segment, joined by a space
+  whose `.kern` makes it `glueAfter` em: TextKit keeps it within a line
+  and drops it at a line end, as TeX discards glue.
+- Color: items without a color take the attributed string's
+  `.foregroundColor` (so dark mode and tint follow the text).
+- Accessibility: each attachment's `accessibilityLabel` is the alt text.
+- SwiftUI's `Text` interpolation uses `Image(size:renderer:)` with a
+  `baselineOffset` of `-descent`, so the image is vector and sits on the
+  baseline.
+
+#### Android (Kotlin library, AAR)
+
+```kotlin
+val math = MathRenderer(context)                 // holds the Typeface / Font from the bundled font
+
+// TextView: text with math, split by FindTeX; spans sized from the TextView's paint.
+textView.text = math.spanned("Euler: \\(e^{i\\pi}+1=0\\)", textView.paint)
+
+// One formula as a span in your own text.
+val sb = SpannableStringBuilder("Area ")
+sb.append("￼", math.span("\\pi r^2"), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+
+// Compose
+FormulaText("Euler: \\(e^{i\\pi}+1=0\\)", style = MaterialTheme.typography.bodyLarge)
+Formula("\\int_0^1 x\\,dx", style = MathStyle.Display)
+
+// Canvas
+canvas.drawFormula(formula, x, baselineY, textSizePx, paint)
+```
+
+- `FormulaSpan : ReplacementSpan`: `getSize` returns the advance and
+  writes `-ascent`/`descent` into the `FontMetricsInt` (so the line
+  grows for tall formulas); `draw` paints at the given baseline `y` with
+  the span's `paint.color` for uncolored items.
+- Glyphs are drawn with `Canvas.drawGlyphs` on API 31+, and from the
+  outlines as `Path`s below (built once per glyph id per formula).
+- In-line math: one span per segment, separated by a space with a
+  `ScaleXSpan` / letter spacing sized to `glueAfter`, so `StaticLayout`
+  breaks there.
+- Compose's inline content (`InlineTextContent` + `Placeholder`) cannot
+  align a placeholder to an arbitrary baseline offset; `FormulaText`
+  therefore lays text out itself with `TextMeasurer` and draws the
+  formulas on top, rather than using placeholders. (A `Placeholder`
+  version is possible but puts formulas on the line's bottom or center.)
+- Accessibility: `contentDescription` / an `AccessibilitySpan`-like
+  `TtsSpan` with the alt text.
+
+#### Windows (C++ header over the C ABI, DirectWrite / Direct2D)
+
+```cpp
+#include <formula_core.hpp>
+
+fc::Renderer math{dwriteFactory};                  // loads the bundled font as an in-memory collection
+
+// DirectWrite text with math: U+FFFC placeholders plus inline objects.
+auto layout = math.text_layout(L"Euler: \\(e^{i\\pi}+1=0\\)", textFormat, maxWidthDip);
+layout->Draw(nullptr, renderer, x, y);             // your IDWriteTextRenderer forwards DrawInlineObject
+
+// One formula as an inline object in your own layout.
+winrt::com_ptr<IDWriteInlineObject> obj = math.inline_object(math.formula(L"\\pi r^2"), fontSizeDip);
+layout->SetInlineObject(obj.get(), {position, 1});
+
+// Direct2D
+formula.draw(d2dContext, baselineOrigin, fontSizeDip, brush);
+```
+
+- `IDWriteInlineObject::GetMetrics` reports `width`, `height = ascent +
+  descent` and `baseline = ascent`; `GetOverhangMetrics` reports the ink
+  overhang; `GetBreakConditions` carries the segment penalties. Drawing
+  uses `DrawGlyphRun` per run (the core's runs map 1:1 onto
+  `DWRITE_GLYPH_RUN`) and `FillRectangle` / `FillGeometry`.
+- RAII handles (`fc::Formula`, `fc::Segments`) wrap the C ABI, so C
+  users and C++ users share one library.
+- Accessibility: the hosting control exposes the alt text through UI
+  Automation (`Name`).
+
+#### Web (npm package `formula-core`, TypeScript)
+
+```ts
+import { init, render, typeset } from "formula-core";
+await init();                                     // loads the WASM module
+
+el.append(render("\\frac{a}{b}"));                // <span class="fc-math"> with inline SVG
+typeset(document.body);                           // MathJax-style: replaces \(…\) and \[…\] in text nodes
+
+// <fc-math>e^{i\pi}+1=0</fc-math>, <fc-math display>…</fc-math>
+// Canvas2D
+drawFormula(ctx, formula, x, baselineY, fontSizePx);
+// Server-side rendering (Node): an HTML/SVG string, no DOM needed
+const html = renderToString("\\frac{a}{b}");
+```
+
+- Each formula is an `inline-block` sized in `em`
+  (`width: <advance>em; height: <ascent+descent>em; vertical-align:
+  -<descent>em`), so it follows the surrounding `font-size` and sits on
+  the baseline with no measuring in JavaScript; the SVG inside overflows
+  the box by the ink overhang instead of being clipped, and uses
+  `fill="currentColor"` for uncolored items.
+- Glyphs are SVG `<path>`s from the outlines (the browser cannot draw a
+  glyph by id), shared per page through `<use>` of one hidden `<defs>`
+  the page owns (not a library global).
+- In-line math: one box per segment with a break opportunity and a gap of
+  `glueAfter` em between them.
+- Accessibility: `role="math"`, `aria-label` with the alt text; copy
+  gives the LaTeX source.
+
+### Data flow of an inline formula (all platforms)
+
+1. The wrapper reads the host text's size in points / pixels / DIPs
+   (`UIFont.pointSize`, `Paint.textSize`, the text format's size, CSS
+   `em`).
+2. `Renderer.inline(latex)` returns segments in em.
+3. Each segment becomes one native inline object with metrics
+   `advance = width × size`, `ascent × size` above and `descent × size`
+   below the baseline, and its ink overhang reported where the API takes
+   it.
+4. The text engine lines it up and wraps; the object draws its runs,
+   rules and paths at the baseline origin it is given, in the text's
+   color unless an item has its own.
+
+## Testing
+
+- Core views (runs, outlines, packed arrays, FindTeX against MathJax in
+  Node) in `cargo test`, instruction counts for the packed form in the
+  gungraun benchmarks.
+- Web: Playwright, here and in CI: render a paragraph with inline and
+  display math, compare positions of formula boxes against the text
+  baseline and screenshots against goldens.
+- Swift / Kotlin: build and unit-test the wrappers on GitHub's macOS
+  runner and an Android emulator job (metrics and span sizes, snapshot
+  images). Windows: a C++ test of the inline object's metrics on a
+  Windows runner.
+
+## Order of work
+
+Each step is its own PR.
+
+1. Core views: runs, outlines, font metrics, alt text, packed form; C,
+   UniFFI and WASM accessors for them.
+2. FindTeX translation.
+3. Web package (testable here end to end).
+4. Swift package.
+5. Android library.
+6. Windows C++ header.
+
+## Open questions
+
+1. **How glyphs are drawn.** Proposed: native glyph runs from the bundled
+   font where the platform can draw by glyph id (Apple, Windows, Android
+   31+), outlines elsewhere (web, older Android). The alternative is
+   outlines everywhere: one code path and no font registration, but
+   glyphs then bypass the platform's text rasterizer (its gamma,
+   smoothing and subpixel positioning), so formulas look slightly
+   different from the text next to them, and more data crosses the
+   boundary.
+2. **Size relative to the surrounding text.** TeX and MathJax's SVG
+   output set math at the text's size (1 em = the text's em). MathJax's
+   CHTML output scales it so the x-heights match (`matchFontHeight`,
+   default on there). Proposed: TeX's rule by default, with an option to
+   match the x-height.
+3. **Which platforms and languages, in which order.** Proposed above:
+   web, Swift, Kotlin, Windows C++. Open: whether Windows also needs a
+   C# / WinUI wrapper, and whether to publish the packages (SwiftPM,
+   Maven, npm, NuGet) now or keep them in the repo for now.
