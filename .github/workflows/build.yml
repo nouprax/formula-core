@@ -1,0 +1,113 @@
+# Builds once what the later stages use, and uploads it:
+#   nextest-archive  the workspace's test binaries (test.yml runs them)
+#   native-libs      the C ABI and UniFFI libraries, uniffi-bindgen (bindings.yml)
+#   wasm             formula-core-wasm, release
+#   bench-head, bench-base (pull requests only)
+#                    the instruction-count benchmarks of the pull request and
+#                    of its base, and gungraun-runner (perf.yml runs them)
+name: Build
+
+on:
+    workflow_call:
+
+permissions:
+    contents: read
+
+env:
+    CARGO_TERM_COLOR: always
+
+jobs:
+    native:
+        name: native
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+              run: rustup toolchain install
+            - uses: Swatinem/rust-cache@v2
+            - uses: taiki-e/install-action@v2
+              with:
+                  tool: cargo-nextest
+            - name: Build the workspace
+              run: cargo build --workspace
+            - name: Build uniffi-bindgen
+              run: cargo build -p formula-core-uniffi --features cli --bin uniffi-bindgen
+            - name: Build and archive the tests
+              run: cargo nextest archive --workspace --archive-file nextest-archive.tar.zst
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: nextest-archive
+                  path: nextest-archive.tar.zst
+                  retention-days: 7
+                  if-no-files-found: error
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: native-libs
+                  path: |
+                      target/debug/libformula_core_ffi.so
+                      target/debug/libformula_core_uniffi.so
+                      target/debug/uniffi-bindgen
+                  retention-days: 7
+                  if-no-files-found: error
+
+    wasm:
+        name: wasm
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+              run: rustup toolchain install
+            - uses: Swatinem/rust-cache@v2
+            - run: cargo build -p formula-core-wasm --target wasm32-unknown-unknown --release
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: wasm
+                  path: target/wasm32-unknown-unknown/release/formula_core_wasm.wasm
+                  retention-days: 7
+                  if-no-files-found: error
+
+    bench:
+        name: bench (${{ matrix.side }})
+        if: github.event_name == 'pull_request'
+        runs-on: ubuntu-latest
+        strategy:
+            matrix:
+                side: [head, base]
+        steps:
+            # Both sides at the same path, so that their benchmarks (which
+            # record where they were built) write to the same baseline.
+            - uses: actions/checkout@v4
+              with:
+                  ref: ${{ matrix.side == 'base' && github.event.pull_request.base.sha || '' }}
+            - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+              run: rustup toolchain install
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  key: bench-${{ matrix.side }}
+            - name: Build the benchmarks
+              run: |
+                  mkdir -p out
+                  if ! grep -q gungraun crates/formula-core/Cargo.toml; then
+                      echo "The ${{ matrix.side }} has no instruction counts."
+                      exit 0
+                  fi
+                  cargo bench -p formula-core --bench render --no-run --message-format=json |
+                      python3 -c 'import json, shutil, sys
+                  for line in sys.stdin:
+                      m = json.loads(line)
+                      if m.get("reason") == "compiler-artifact" and m["target"]["kind"] == ["bench"] and m["executable"]:
+                          shutil.copy(m["executable"], "out/render")'
+                  test -x out/render
+            - name: Install gungraun-runner (the version of gungraun in Cargo.lock)
+              if: matrix.side == 'head'
+              run: |
+                  version=$(cargo metadata --format-version 1 --locked |
+                      python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "gungraun"))')
+                  cargo install gungraun-runner --version "$version" --locked --root runner
+                  cp runner/bin/gungraun-runner out/
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: bench-${{ matrix.side }}
+                  path: out
+                  retention-days: 7
+                  if-no-files-found: ignore

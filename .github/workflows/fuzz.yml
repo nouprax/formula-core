@@ -1,0 +1,35 @@
+# Fuzzes each cargo-fuzz target (fuzz/) for a minute. Its own build: the
+# targets need nightly and the sanitizer instrumentation.
+name: Fuzz
+
+on:
+    workflow_call:
+
+permissions:
+    contents: read
+
+env:
+    CARGO_TERM_COLOR: always
+
+jobs:
+    fuzz:
+        name: fuzz
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - name: Install nightly Rust and cargo-fuzz
+              run: |
+                  rustup toolchain install nightly --profile minimal
+                  cargo +nightly install cargo-fuzz --locked
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: fuzz
+            - name: Seed the corpus
+              run: python3 scripts/fuzz/corpus.py
+            - name: Fuzz each target for a minute
+              working-directory: fuzz
+              run: |
+                  for target in render_latex render_latex_recover render_document mhchem; do
+                      cargo +nightly fuzz run -O "$target" -- -dict=tex.dict \
+                          -max_total_time=60 -timeout=20 -rss_limit_mb=3072 -max_len=2048
+                  done
