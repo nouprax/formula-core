@@ -34,6 +34,10 @@ jobs:
             - name: Test the sample on the iOS simulator
               working-directory: samples/apple
               run: |
-                  xcodebuild test -scheme Sample-Package -destination 'platform=iOS Simulator,name=iPhone 16' \
+                  # SwiftPM names the scheme that holds the tests "<package>-Package"
+                  # only when the package has more than one product.
+                  scheme=$(xcodebuild -list -json | python3 -c 'import json,sys; s=json.load(sys.stdin)["workspace"]["schemes"]; print(next((x for x in s if x.endswith("-Package")), s[0]))')
+                  echo "scheme: $scheme"
+                  xcodebuild test -scheme "$scheme" -destination 'platform=iOS Simulator,name=iPhone 16' \
                       -skipPackagePluginValidation | tail -200
               shell: bash -o pipefail {0}
