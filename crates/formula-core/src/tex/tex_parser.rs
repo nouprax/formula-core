@@ -357,8 +357,9 @@ impl<'a> TexParser<'a> {
     }
 
     /// The character at `i`, if there is one.
+    #[inline]
     pub(crate) fn peek_char(&self) -> Option<char> {
-        self.string.get(self.i..)?.chars().next()
+        self.string.char_at(self.i)
     }
 
     /// `nextIsSpace`.

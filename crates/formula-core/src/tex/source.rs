@@ -55,8 +55,16 @@ impl Source {
         }
     }
 
+    #[inline]
     fn text(&self) -> &str {
         &self.buf[self.start..]
+    }
+
+    /// The character at byte `i`, if `i` is at one: reading a character
+    /// takes one check, not one for the string and one for `i`.
+    #[inline]
+    pub(crate) fn char_at(&self, i: usize) -> Option<char> {
+        self.buf.get(self.start + i..)?.chars().next()
     }
 
     fn origins(&self) -> &[Span] {
