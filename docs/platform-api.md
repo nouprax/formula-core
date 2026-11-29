@@ -18,13 +18,68 @@ platform's graphics stack. Concretely:
 | iOS / macOS | `NSTextAttachment` (TextKit 1 and 2), `CTRunDelegate` (Core Text), `Text` interpolation (SwiftUI) | `FormulaView` (UIKit / AppKit), `Formula` (SwiftUI) | `CGContext`, `CGPath` |
 | Android | `ReplacementSpan` (`TextView`, `StaticLayout`), `InlineTextContent` (Compose) | `FormulaView`, `Formula` composable, `Drawable` | `android.graphics.Canvas`, `Path` |
 | Windows | `IDWriteInlineObject` (DirectWrite `IDWriteTextLayout`) | — (the host draws) | Direct2D, `ID2D1PathGeometry` |
-| Web | `inline-block` with inline SVG, a `<fc-math>` element, `typeset(root)` over `\(…\)` | the same, display style | SVG DOM, Canvas2D `Path2D`, SVG string for SSR |
+| Web | `inline-block` with inline SVG, DOM / HTML / hast fragments for Markdown plugins, a `<fc-math>` element | the same, display style | SVG DOM, Canvas2D `Path2D`, SVG string for SSR |
 
 Constraints carried over from the project's rules: the IR stays version 1
 (everything below is a *view* of the same display list, not a new IR);
 no process-level resident state in the library (no global caches; data
 that can be computed at build time is); new dependencies only at build
 time; performance is measured by instruction count.
+
+## Main consumer: a Markdown renderer
+
+The main consumer is not an app calling us directly but **another
+library that renders Markdown**. It parses the input, finds the math
+(`$…$`, `$$…$$`, ```` ```math ````, whatever its syntax is), hands each
+formula to formula-core, and builds the platform's rich text from its own
+layout data plus our results. So:
+
+- **The unit is one formula**, given by the host: its LaTeX, display or
+  in-line, and the host's style *at that point* (font size, color, the
+  text font's metrics, the available width for a display). A formula in
+  a heading is bigger; one inside a link or emphasis takes that color.
+  Nothing is global to a page.
+- **Finding math is the host's job.** Delimiters are the Markdown
+  dialect's, not MathJax's. A FindTeX translation stays possible as an
+  optional helper for plain text, but is not on the main path.
+- **The result is a building block for the host's rich text**, in the
+  platform's own types, that the host inserts wherever it is building
+  text: an attributed-string fragment (`NSAttributedString` with
+  attachments), a `Spanned` fragment, DirectWrite inline objects, a DOM
+  node / HTML string / hast node. In-line math is a fragment of several
+  pieces (the segments and the breakable spaces between them), so the
+  host's line breaker wraps it with the text, and the host does not need
+  to know about segments.
+- **A level below that, a measured formula**: metrics plus
+  `draw(context, origin, size, color)`, for hosts that lay out text
+  themselves (a custom Core Text or Compose layout, a canvas renderer).
+- **Display math is a block the host places**: it gives the width
+  (`max_width`) and gets a block with a height, a baseline and, for
+  numbered equations, the full width. Numbering and `\ref` across the
+  page need every formula in order, so the host can render all of a
+  document's formulas in one `document(...)` call (still per formula
+  results, in order) before building its text.
+- **Errors come back as data**: the host chooses to show the noerrors
+  rendering (source red on yellow) or fall back to its own code span.
+- **Pure and repeatable**: the same input gives the same result on any
+  thread, with no state kept between calls (the project's rule). A host
+  that re-renders on every edit may cache results by input itself.
+- **Copy and accessibility travel with the block**: each piece carries
+  the LaTeX source (so copying the rendered text gives `$…$` back where
+  the platform allows) and an accessibility label.
+
+The host-facing call is the same on every platform, in its own types:
+
+```
+MathRenderer(options)                                  // packages, tags…; created and kept by the host
+  inlineFragment(latex, style: HostTextStyle) -> Fragment      // NSAttributedString / Spanned / inline objects / Node
+  displayBlock(latex, style: HostTextStyle, width) -> Block    // a view / drawable / layout object / Node
+  formula(latex, display, style) -> MeasuredFormula            // metrics + draw, for self-laid-out hosts
+  document([(latex, display)], style) -> [Result]              // a page's formulas, numbered together
+
+HostTextStyle = font size, color (or "inherit from the text"), the text
+font's x-height / ascent / descent (for alignment and question 2)
+```
 
 ## What exists today
 
@@ -64,11 +119,11 @@ hold READMEs with a "renderer plan" each, but no renderer code.
    Android, one allocation per item and per path command). WASM builds a
    JSON string that JavaScript parses again. None hands the platform what
    it draws with: runs of glyphs of the same font, size and color.
-4. **No text-with-math input.** Mixing text and math means splitting a
-   string like `Euler: \(e^{i\pi}+1=0\)` first. MathJax does it in
-   `FindTeX` (`inlineMath`, `displayMath`, `processEscapes`,
-   `processEnvironments`, `processRefs`); we have no translation of it,
-   so each platform would invent its own.
+4. **No building blocks for a host's rich text.** A Markdown renderer
+   needs, per formula, something it can put into the text it is
+   building (an attachment, a span, an inline object, a node), styled by
+   the text around it; today it gets a display list and has to write
+   that itself.
 5. **No host-font matching.** The display list is in em of "the base font
    size"; nothing says how that relates to the surrounding text. MathJax's
    CHTML output scales math so its x-height matches the surrounding
@@ -89,7 +144,7 @@ Three layers. Only the first is Rust; the third is written in each
 platform's language and contains all platform-specific code.
 
 ```
-formula-core            DisplayList (IR v1)  +  views: runs, outlines, metrics, a11y, FindTeX
+formula-core            DisplayList (IR v1)  +  views: runs, outlines, metrics, a11y
    │
 bindings (thin)         C ABI / UniFFI / wasm-bindgen: an opaque Formula handle with packed arrays
    │
@@ -121,12 +176,9 @@ All of these are derived from the display list; none changes IR v1.
 - **Accessibility and copy text.** `Formula::source()` (the LaTeX) and
   `Formula::alt_text()` (for now the source, normalized; a speech form
   needs MathJax's semantic enrichment and is out of scope here).
-- **FindTeX.** A translation of MathJax 4.1.3's `FindTeX` (its options
-  and defaults, `\(…\)`, `$$…$$`, `\[…\]`, escapes, environments,
-  `\ref`/`\eqref` outside math), checked against MathJax in Node like
-  the rest. `find_math(text, options) -> Vec<Chunk>`, a chunk being text
-  or math (`latex`, `display`, byte range). The wrappers' "text with
-  math" helpers all use it, so every platform splits text the same way.
+- **FindTeX (optional, later).** A translation of MathJax 4.1.3's
+  `FindTeX`, for apps with plain text rather than Markdown. Not on the
+  main path: a Markdown host finds math with its own syntax.
 
 ### 2. Bindings (thin, the same shape everywhere)
 
@@ -137,7 +189,6 @@ Renderer(options)                       // packages, tags, overflow…; no hidde
   .formula(latex, style) -> Formula     // throws MathError
   .inline(latex) -> [Segment]           // Segment = Formula + penalty + glueAfter + preBreak
   .document([(latex, style)]) -> [Result]
-  .findMath(text) -> [Chunk]
 
 Formula
   width, ascent, descent, inkLeft, inkRight   // em
@@ -186,14 +237,15 @@ import FormulaCore
 
 let math = MathRenderer()                       // holds the CTFont made from the bundled font
 
-// TextKit (UILabel, UITextView, NSTextView): text with math, split by FindTeX.
-label.attributedText = try math.attributedString(
-    "Euler: \\(e^{i\\pi} + 1 = 0\\), for all \\(x \\in \\mathbb{R}\\).",
-    font: .preferredFont(forTextStyle: .body))
+// A Markdown renderer building an NSAttributedString, at an in-line math node:
+let style = HostTextStyle(font: currentFont)            // color: taken from .foregroundColor where it is drawn
+output.append(try math.inlineFragment(node.latex, style: style))   // attachments + breakable spaces
+// at a display math node: a block it lays out as a paragraph of its own
+let block = try math.displayBlock(node.latex, style: style, width: containerWidth)
+output.append(block.attributedString)                    // or block.view / block.draw(in:at:)
 
-// One formula as an attachment in your own attributed string.
-let s = NSMutableAttributedString(string: "Area ")
-s.append(try math.attachment("\\pi r^2", font: label.font))
+// For a SwiftUI host building Text:
+let text: Text = try math.inlineText(node.latex, style: .body)     // Text(Image) pieces, concatenable
 
 // SwiftUI
 Text("Euler: \(try math.inline("e^{i\\pi}+1=0"), font: .body)")   // Text interpolation
@@ -239,12 +291,13 @@ let path: CGPath = formula.path(fontSize: 17)
 ```kotlin
 val math = MathRenderer(context)                 // holds the Typeface / Font from the bundled font
 
-// TextView: text with math, split by FindTeX; spans sized from the TextView's paint.
-textView.text = math.spanned("Euler: \\(e^{i\\pi}+1=0\\)", textView.paint)
+// A Markdown renderer (e.g. a Markwon plugin) building a Spanned, at an in-line math node:
+builder.append(math.inlineFragment(node.latex, HostTextStyle(textPaint)))  // ReplacementSpans + breakable spaces
+// at a display math node: a block it lays out as a paragraph of its own
+builder.append(math.displayBlock(node.latex, HostTextStyle(textPaint), widthPx).spanned)
 
-// One formula as a span in your own text.
-val sb = SpannableStringBuilder("Area ")
-sb.append("￼", math.span("\\pi r^2"), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+// A Compose host building an AnnotatedString:
+val piece = math.inlineContent(node.latex, style)   // appendInlineContent(piece.id) + piece.content in inlineContent
 
 // Compose
 FormulaText("Euler: \\(e^{i\\pi}+1=0\\)", style = MaterialTheme.typography.bodyLarge)
@@ -283,9 +336,10 @@ canvas.drawFormula(formula, x, baselineY, textSizePx, paint)
 
 fc::Renderer math{dwriteFactory};                  // loads the bundled font as an in-memory collection
 
-// DirectWrite text with math: U+FFFC placeholders plus inline objects.
-auto layout = math.text_layout(L"Euler: \\(e^{i\\pi}+1=0\\)", textFormat, maxWidthDip);
-layout->Draw(nullptr, renderer, x, y);             // your IDWriteTextRenderer forwards DrawInlineObject
+// A Markdown renderer building an IDWriteTextLayout, at an in-line math node:
+// insert fragment.placeholder() (U+FFFC and spaces) into its text, then after creating the layout:
+auto fragment = math.inline_fragment(node.latex, fc::HostTextStyle{fontSizeDip});
+fragment.apply(layout.get(), textPosition);        // SetInlineObject per segment, spacing on the gaps
 
 // One formula as an inline object in your own layout.
 winrt::com_ptr<IDWriteInlineObject> obj = math.inline_object(math.formula(L"\\pi r^2"), fontSizeDip);
@@ -308,11 +362,14 @@ formula.draw(d2dContext, baselineOrigin, fontSizeDip, brush);
 #### Web (npm package `formula-core`, TypeScript)
 
 ```ts
-import { init, render, typeset } from "formula-core";
+import { init, inlineFragment, inlineFragmentHtml, inlineFragmentHast, displayBlock } from "formula-core";
 await init();                                     // loads the WASM module
 
-el.append(render("\\frac{a}{b}"));                // <span class="fc-math"> with inline SVG
-typeset(document.body);                           // MathJax-style: replaces \(…\) and \[…\] in text nodes
+// A Markdown renderer's plugin (markdown-it, remark/rehype), at a math node:
+node.replaceWith(inlineFragment(latex));          // DOM: <span class="fc-math"> pieces with inline SVG
+const html = inlineFragmentHtml(latex);           // string, for HTML-string renderers and SSR
+const hast = inlineFragmentHast(latex);           // hast tree, for rehype
+el.append(displayBlock(latex));                   // display math block
 
 // <fc-math>e^{i\pi}+1=0</fc-math>, <fc-math display>…</fc-math>
 // Canvas2D
@@ -351,11 +408,11 @@ const html = renderToString("\\frac{a}{b}");
 
 ## Testing
 
-- Core views (runs, outlines, packed arrays, FindTeX against MathJax in
-  Node) in `cargo test`, instruction counts for the packed form in the
+- Core views (runs, outlines, packed arrays) in `cargo test`, instruction counts for the packed form in the
   gungraun benchmarks.
-- Web: Playwright, here and in CI: render a paragraph with inline and
-  display math, compare positions of formula boxes against the text
+- Web: Playwright, here and in CI: render a Markdown document through
+  the markdown-it / rehype plugins, with in-line math inside emphasis,
+  links and headings and display math between paragraphs, compare positions of formula boxes against the text
   baseline and screenshots against goldens.
 - Swift / Kotlin: build and unit-test the wrappers on GitHub's macOS
   runner and an Android emulator job (metrics and span sizes, snapshot
@@ -368,13 +425,20 @@ Each step is its own PR.
 
 1. Core views: runs, outlines, font metrics, alt text, packed form; C,
    UniFFI and WASM accessors for them.
-2. FindTeX translation.
-3. Web package (testable here end to end).
-4. Swift package.
-5. Android library.
-6. Windows C++ header.
+2. Web package with a markdown-it and a rehype plugin as the first
+   hosts (testable here end to end).
+3. Swift package.
+4. Android library.
+5. Windows C++ header.
+6. Later, optional: FindTeX for plain-text hosts.
 
 ## Open questions
+
+0. **Which Markdown library is the host on each platform?** If it is a
+   specific library (your own, or e.g. swift-markdown / Down, Markwon,
+   markdown-it or remark), the fragment types above should be exactly
+   what its extension points take, and its test suite is the first
+   integration test.
 
 1. **How glyphs are drawn.** Proposed: native glyph runs from the bundled
    font where the platform can draw by glyph id (Apple, Windows, Android
