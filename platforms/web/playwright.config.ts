@@ -1,4 +1,5 @@
 import { defineConfig } from "@playwright/test";
+import { fileURLToPath } from "node:url";
 
 // The sample page (samples/web) is the integration test: build first
 // (./build.sh), then `npx playwright test`. Goldens are refreshed with
@@ -12,6 +13,10 @@ export default defineConfig({
         viewport: { width: 760, height: 900 },
         deviceScaleFactor: 1,
         browserName: "chromium",
+        // Text rasterized the same on every Linux machine (tests/fonts.conf).
+        launchOptions: {
+            env: { ...process.env, FONTCONFIG_FILE: fileURLToPath(new URL("tests/fonts.conf", import.meta.url)) }
+        },
         trace: "off"
     },
     expect: { toHaveScreenshot: { maxDiffPixelRatio: 0.002, threshold: 0.2 } },
