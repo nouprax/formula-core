@@ -379,27 +379,34 @@ export class Renderer {
         const segments: Segment[] = formula ? [{ formula, penalty: 10000, glue: 0 }] : this.segments(latex);
         const alt = escape(segments[0]?.formula.alt ?? latex);
         const open = `<span class="fc-group" style="white-space:nowrap">`;
-        let html = `<span class="fc-math" role="math" aria-label="${alt}">${source(latex, false)}${open}`;
+        // dir="ltr" isolates the formula: in right-to-left text its boxes,
+        // which hold no letters, would otherwise run right to left.
+        let html = `<span class="fc-math" role="math" dir="ltr" aria-label="${alt}">${source(latex, false)}${open}`;
         segments.forEach((s, i) => {
             html += this.box(s.formula, s.discretionary);
-            if (i === segments.length - 1) return;
+            // After the last group comes the text: a break that ends the
+            // formula (a final \\ or \allowbreak) stays, as in TeX.
+            const next = i === segments.length - 1 ? "" : open;
             if (s.penalty <= -10000) {
-                html += `</span><br>${open}`;
-                return;
+                html += `</span><br>${next}`;
+            } else if (s.penalty < 10000) {
+                // A break may come only between groups, where the glue is a
+                // space the browser drops at a line end, as TeX drops glue.
+                html += `</span>${glue(s.glue)}${next}`;
+            } else if (next) {
+                if (s.glue > 0) html += glue(s.glue);
+            } else {
+                html += "</span>";
             }
-            // A break may come only between groups, where the glue is a
-            // space the browser drops at a line end, as TeX drops glue.
-            if (s.penalty < 10000) html += `</span>${glue(s.glue)}${open}`;
-            else if (s.glue > 0) html += glue(s.glue);
         });
-        return `${html}</span></span>`;
+        return `${html}</span>`;
     }
 
     private block(latex: string, placement: Omit<Placement, "display">): string {
         const f = placement.formula ?? this.formula(latex, true, placement.width);
         const align = f.tags.length > 0 ? "left" : "center";
         return (
-            `<div class="fc-display" role="math" aria-label="${escape(f.alt)}" ` +
+            `<div class="fc-display" role="math" dir="ltr" aria-label="${escape(f.alt)}" ` +
             `style="text-align:${align};margin:0.5em 0">${source(latex, true)}${this.box(f)}</div>`
         );
     }

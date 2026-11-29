@@ -70,12 +70,16 @@ pub enum Overflow {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Segment {
     pub list: DisplayList,
-    /// The penalty for breaking the line after this segment: 10000 (never)
-    /// for the last one, -10000 (always) for a forced break.
+    /// The penalty for breaking the line after this segment, -10000
+    /// (always) for a forced break. The last one's is 10000 (never) unless
+    /// the formula ends with an explicit break (`\\`, `\allowbreak`, `\*`),
+    /// which stays for the text after it, as TeX keeps a penalty that ends a
+    /// math list.
     pub penalty: i32,
     /// The space (em) between this segment and the next: keep it when the
     /// next segment follows on the same line, drop it when the line breaks
-    /// here, as TeX discards glue at a break. 0 for the last segment.
+    /// here, as TeX discards glue at a break. For the last segment, the
+    /// space after an explicit break that ends the formula, else 0.
     pub glue_after: f32,
     /// What to draw at the end of the line if it breaks after this segment,
     /// on the same baseline (`\*` shows a `×`); nothing if it does not.
@@ -122,8 +126,11 @@ pub fn segments(node: &Node, font: &dyn MathFont, style: Style) -> Vec<Segment> 
     segments_with(&Ctx::new(font), node, style)
 }
 
+/// The text goes on after an in-line formula, so a penalty that ends it (a
+/// final `\\`) stays on the last segment, as TeX keeps a penalty that ends
+/// a math list.
 pub(crate) fn segments_with(ctx: &Ctx, node: &Node, style: Style) -> Vec<Segment> {
-    segment_boxes(ctx, top_level(node), Ms::new(style))
+    segment_boxes_with(ctx, top_level(node), Ms::new(style), true)
         .0
         .into_iter()
         .map(|s| Segment {
@@ -1217,6 +1224,23 @@ mod tests {
     }
 
     #[test]
+    fn a_break_that_ends_an_inline_formula_stays() {
+        // TeX keeps a penalty that ends a math list, so the text after the
+        // formula starts a new line after a final \\.
+        let ends = |src: &str| {
+            let s = segs(src);
+            let last = s.last().unwrap();
+            (s.len(), last.penalty, last.pre_break.is_some())
+        };
+        assert_eq!(ends(r"a\\"), (1, -10000, false));
+        assert_eq!(ends(r"a+b\\"), (2, -10000, false));
+        assert_eq!(ends(r"a\*"), (1, 50, true));
+        // Nothing explicit at the end: no break, no space.
+        assert_eq!(ends(r"a+"), (1, NO_BREAK, false));
+        assert_eq!(segs(r"a\quad")[0].glue_after, 0.0);
+    }
+
+    #[test]
     fn trailing_spaces_make_no_line() {
         // Spaces alone after the last break would make an empty line; like
         // TeX, which removes a paragraph's final glue, they make none.
@@ -1230,8 +1254,10 @@ mod tests {
             (height(r"\vtop{\hsize=1em a\allowbreak\quad\allowbreak b}") - 2.0 * plain).abs() < 1.0
         );
         let s = segs(r"a\allowbreak\quad");
+        // One segment: the text goes on after the formula, so the break
+        // and the space before it stay on it.
         assert_eq!(s.len(), 1);
-        assert_eq!(s[0].penalty, NO_BREAK);
+        assert_eq!((s[0].penalty, s[0].glue_after), (0, 1.0));
         let dl = display(r"a + b\allowbreak\quad", Some(1.0), Overflow::Linebreak);
         assert!(lines(&dl).iter().all(|l| !l.is_empty()));
     }

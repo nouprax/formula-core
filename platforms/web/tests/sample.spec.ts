@@ -91,6 +91,24 @@ test("long formulas wrap, and a \\* shows its × only at a break", async ({ page
     await expect.poll(async () => (await marks()).every((m) => m.shown === m.broke)).toBe(true);
 });
 
+test("right-to-left text keeps a formula left to right; a final \\\\ breaks the text after it", async ({ page }) => {
+    await open(page);
+    const result = await page.evaluate(() => {
+        const rtl = Array.from(document.querySelectorAll<HTMLElement>("#document p[dir=auto]")).at(-1)!;
+        const xs = Array.from(rtl.querySelectorAll(".fc-box")).map((b) => b.getBoundingClientRect().left);
+        const math = Array.from(document.querySelectorAll<HTMLElement>("#document .fc-math")).find(
+            (m) => m.querySelector(".fc-source")!.textContent === "$z = 3 \\\\$"
+        )!;
+        const range = document.createRange();
+        range.selectNodeContents(math.nextSibling!);
+        const box = math.querySelector(".fc-box")!.getBoundingClientRect();
+        return { xs, after: range.getClientRects()[0].top, bottom: box.bottom };
+    });
+    expect(result.xs.length).toBe(3);
+    expect(result.xs).toEqual([...result.xs].sort((a, b) => a - b));
+    expect(result.after).toBeGreaterThan(result.bottom);
+});
+
 test("numbers, references and errors", async ({ page }) => {
     await open(page);
     const links = page.locator("#document a.fc-link");

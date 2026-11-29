@@ -265,7 +265,8 @@ const FcDisplayList *fc_segments_list(const FcSegments *segments, size_t index);
 /* Penalty for breaking after segment index: 10000 never, -10000 always. */
 int32_t fc_segments_penalty(const FcSegments *segments, size_t index);
 /* Space (em) between segment index and the next: keep it on the same line,
- * drop it when the line breaks there. 0 for the last segment. */
+ * drop it when the line breaks there. For the last segment, the space after
+ * an explicit break that ends the formula, else 0. */
 float fc_segments_glue_after(const FcSegments *segments, size_t index);
 /* What to draw at the end of the line, on its baseline, if it breaks after
  * segment index (`\*` shows a times sign). Owned by segments: do not free.

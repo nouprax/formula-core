@@ -30,6 +30,7 @@ $$
 \end{align}
 $$
 
-A forced break: $x = 1 \\ y = 2$, and a formula with an error: $\frac{a}$.
+A forced break: $x = 1 \\ y = 2$; one that ends a formula, $z = 3 \\$
+so this text starts a line; and a formula with an error: $\frac{a}$.
 
-בעברית: הנוסחה $x^2$ באמצע טקסט מימין לשמאל.
+בעברית: הנוסחה $a + b = c$ באמצע טקסט מימין לשמאל.
