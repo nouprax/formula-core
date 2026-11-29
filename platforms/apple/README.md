@@ -1,55 +1,40 @@
 # iOS / macOS
 
-Bindings: UniFFI-generated Swift (`scripts/gen-bindings.sh`).
+The Swift package `FormulaCore` (iOS 16, macOS 14). Its `Package.swift` is
+at the repository root, so the repository can be a package dependency.
+Tutorial: [docs/tutorial/swift.md](../../docs/tutorial/swift.md).
 
-Build (on macOS; not yet automated):
+Build, on macOS:
 
-```bash
-rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin x86_64-apple-darwin
+```sh
+platforms/apple/build.sh   # TARGETS="aarch64-apple-darwin aarch64-apple-ios-sim" for fewer
+swift test                 # the package; samples/apple has the sample and its tests
 ```
 
-```bash
-for t in aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin; do cargo build -p formula-core-uniffi --release --target $t; done
-```
+`build.sh` builds the Rust library (`formula-core-uniffi`) for each Apple
+target and packages the static libraries with the UniFFI header as
+`FormulaCoreFFI.xcframework`. It also generates the UniFFI Swift into
+`Sources/FormulaCoreBindings`. Both are build outputs and are not checked
+in. `FormulaCore` wraps that internal module:
 
-Package the static libraries plus `bindings/swift/*FFI.h` and the modulemap as
-an XCFramework with `xcodebuild -create-xcframework`, then ship it with the
-generated Swift file in a Swift package.
+- `Renderer(Options(...))` holds the options and the math font, made from
+  the bundled bytes with `CTFontManagerCreateFontDescriptorFromData` and not
+  registered. Its methods are `formula`, `recover`, `pieces`, `document`,
+  `extend` and `Renderer.labels`, as in the web package.
+- A `Formula` has these properties:
+  - `width`, `ascent` and `descent`, in em;
+  - the ink's `start` and `end`;
+  - `alt`, `tags` and `links`.
 
-`Renderer(options:)` holds the options; its `formula(latex:mode:)`,
-`recover(latex:mode:)`, `pieces(latex:)` and `document(formulas:)` return
-`Formula` objects whose `packed()` is the packed form of
-[docs/ir.md](../../docs/ir.md#packed-form) (glyph runs ready for
-`CTFontDrawGlyphs`) as one `Data`, with `metrics()` (`width`, `ascent`,
-`descent`, and the ink's `start` and `end`) and `alt()`.
-
-Renderer plan:
-
-* Load the bundled math font (`font()`) with
-  `CTFontManagerCreateFontDescriptorFromData`; `metrics()` gives its
-  vertical metrics.
-* Draw glyph runs with `CTFontDrawGlyphs`; draw rules with `CGContext.fill`.
-  Flip `y` if drawing in a bottom-up CoreGraphics context.
-* Inline in text with an `NSTextAttachment` whose bounds use `ascent`/`descent`;
-  SwiftUI via `Canvas`.
-
-Line breaking: pass `Options(width:overflow:...)` with the view width in em
-for displayed formulas. For in-line formulas use `pieces(latex:)` and add
-one `NSTextAttachment` per piece, so TextKit can wrap between them.
-Separate them with a space sized to `glue` em (e.g. with the `.kern`
-attribute): TextKit keeps it within a line and drops it at a line end. A
-piece's `discretionary` (from `\*`), if any, is drawn at the end of the
-line when the line breaks after it.
-
-Equation numbers: set `tags` (and `side`, `counter`, `labels`) in
-`Options`. A numbered display is as wide as `width`: draw it at the start of
-the line instead of centering it. Its `tags()` give each number's position
-and label; make each of its `links()` (`\ref`, `\eqref`) a link over that
-area (e.g. an `.link` attribute or a SwiftUI `Link`). For a whole document
-use `document(formulas:)`, which continues the numbering and resolves
-references, even to later equations.
-
-Errors: with `"noerrors"` in `Options.packages`, `recover(latex:mode:)`
-returns a `Recovered` whose `formula` shows a formula with an error as its
-source (red on yellow) and whose `error` is the `MathError`; in a document
-such a formula is `Outcome.recovered(formula:error:)`.
+  It draws with `draw(in:at:size:color:)` (`CTFontDrawGlyphs`, y down) or
+  gives its outline with `path(size:)`.
+- `inline(latex, font:color:)` and `display(latex, font:width:color:)` give
+  an `NSAttributedString` for TextKit:
+  - One attachment per piece, whose bounds are the formula's box.
+  - Pieces are joined by breakable spaces that the `.kern` attribute makes
+    `glue` em wide. Word joiners keep pieces together where TeX does not
+    break, and `\\` becomes U+2028.
+  - TextKit 2 draws each attachment with a view, unclipped, and shows a
+    `\*`'s `×` where the line breaks after it. TextKit 1 draws an image.
+  - Core Text gets a run delegate and the `Formula` under `.formula`.
+- `text(latex, size:)` gives SwiftUI `Text`.

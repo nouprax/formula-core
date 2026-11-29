@@ -445,7 +445,7 @@ the code the tutorial shows.
 | Sample | What it shows | How it is tested in CI |
 |---|---|---|
 | `samples/web` | A page rendered by a tiny Markdown-like host, DOM and HTML-string paths, `<fc-math>`, Canvas2D | Playwright on Linux (here too) |
-| `samples/apple` | One SwiftUI app (iOS and macOS): `Text` interpolation, a `UITextView`/`NSTextView` with TextKit 2, a Core Text view, Core Graphics drawing | `xcodebuild test` on the macOS runner (iOS simulator and macOS) |
+| `samples/apple` | A host over the package (iOS and macOS) and a macOS SwiftUI app: an `NSTextView` with TextKit 2, SwiftUI `Text`, Core Graphics drawing | `swift test` on the macOS runner (geometry, screenshots) and `xcodebuild test` on the iOS simulator (geometry) |
 | `samples/android` | One app: a `TextView` with spans, Compose `Text` with inline content, `Canvas` drawing; API 31+ and a pre-31 device for the outline path | JVM screenshot tests (Robolectric native graphics) and an emulator job for API 26 and 34 |
 | `samples/windows` | A Win32 C++ app: an `IDWriteTextLayout` with inline objects, Direct2D drawing | A test binary on the Windows runner that renders off-screen through WIC |
 
