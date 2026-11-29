@@ -3,9 +3,9 @@
 #
 #   lint ──────────────┐
 #   build ─┬─ test ────┤
-#          └─ bindings ┼─ CI passed
-#   fuzz ──────────────┤
-#   perf ──────────────┘  (pull requests only)
+#          ├─ bindings ┼─ CI passed
+#          └─ perf ────┤  (pull requests only)
+#   fuzz ──────────────┘
 #
 # Branch protection needs only `CI passed`: it fails when any job above
 # failed or was cancelled (a skipped one, as perf on a push, passes).
@@ -49,6 +49,7 @@ jobs:
     perf:
         name: Perf
         if: github.event_name == 'pull_request'
+        needs: build
         uses: ./.github/workflows/perf.yml
 
     passed:
