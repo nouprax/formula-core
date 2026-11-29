@@ -43,6 +43,20 @@ impl fmt::Display for FontError {
 
 impl std::error::Error for FontError {}
 
+/// A font's vertical metrics in em, all positive distances from the
+/// baseline (`descender` below it): `hhea` ascender, descender and line
+/// gap, `OS/2` x-height and cap height (0 if the font has none), and the
+/// `MATH` axis height.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FontMetrics {
+    pub ascender: f32,
+    pub descender: f32,
+    pub line_gap: f32,
+    pub x_height: f32,
+    pub cap_height: f32,
+    pub axis_height: f32,
+}
+
 pub struct OpenTypeMathFont<'a> {
     face: Face<'a>,
     /// 1 / unitsPerEm: converts font units to em.
@@ -130,6 +144,20 @@ impl<'a> OpenTypeMathFont<'a> {
             scale,
             constants,
         })
+    }
+
+    /// The font's vertical metrics in em, for renderers that place it next
+    /// to the host's text font.
+    pub fn font_metrics(&self) -> FontMetrics {
+        let s = self.scale;
+        FontMetrics {
+            ascender: f32::from(self.face.ascender()) * s,
+            descender: -f32::from(self.face.descender()) * s,
+            line_gap: f32::from(self.face.line_gap()) * s,
+            x_height: self.face.x_height().map_or(0.0, |v| f32::from(v) * s),
+            cap_height: self.face.capital_height().map_or(0.0, |v| f32::from(v) * s),
+            axis_height: self.constants.axis_height,
+        }
     }
 
     fn metrics(&self, gid: GlyphId) -> GlyphMetrics {
@@ -489,6 +517,15 @@ mod tests {
         let v = bundled_font().glyph('\u{1D449}').unwrap();
         assert!((v.advance - 0.583).abs() < 1e-3);
         assert!((v.ink_right - 0.769).abs() < 1e-3);
+    }
+
+    #[test]
+    fn font_metrics_are_in_em() {
+        let m = bundled_font().font_metrics();
+        // New Computer Modern Math: 1000 units per em.
+        assert!((m.axis_height - 0.25).abs() < 1e-6);
+        assert!(m.ascender > 0.5 && m.descender > 0.1, "{m:?}");
+        assert!(m.x_height > 0.4 && m.x_height < 0.5, "{m:?}");
     }
 
     #[test]

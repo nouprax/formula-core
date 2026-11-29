@@ -16,6 +16,12 @@ Package the static libraries plus `bindings/swift/*FFI.h` and the modulemap as
 an XCFramework with `xcodebuild -create-xcframework`, then ship it with the
 generated Swift file in a Swift package.
 
+`MathRenderer(options:)` holds the options; its `formula(latex:style:)`,
+`formulaRecover`, `segments` and `document` return `Formula` objects
+whose `packed()` is the packed form of
+[docs/ir.md](../../docs/ir.md#packed-form) (glyph runs ready for
+`CTFontDrawGlyphs`) as one `Data`, with `metrics()` and `altText()`.
+
 Renderer plan:
 
 * Load the bundled math font (`bundledFontData()`) with

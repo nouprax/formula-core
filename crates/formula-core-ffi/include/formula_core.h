@@ -112,6 +112,8 @@ typedef struct FcLink {
 
 typedef struct FcDocument FcDocument;
 
+typedef struct FcGlyphOutlines FcGlyphOutlines;
+
 typedef struct FcSegments FcSegments;
 
 typedef enum FcItemKind {
@@ -176,7 +178,65 @@ typedef struct FcColor {
     uint8_t a;
 } FcColor;
 
+/* What fc_display_list_ops lists, in painting order: the k-th FC_OP_RUN is
+ * run k, and so on. */
+typedef enum FcOp {
+    FC_OP_RUN = 0,  /* fc_display_list_run */
+    FC_OP_RULE = 1, /* fc_display_list_rule */
+    FC_OP_FILL = 2, /* fc_display_list_fill */
+} FcOp;
+
+/* Consecutive glyphs of one font, scale and color: what one native glyph-run
+ * call draws (DWRITE_GLYPH_RUN, CTFontDrawGlyphs). glyph_ids[i] is drawn at
+ * (positions[2i], positions[2i + 1]), its baseline origin, at scale times the
+ * font size. Without a color (has_color false), the host's text color. The
+ * arrays are owned by the display list. */
+typedef struct FcGlyphRun {
+    uint16_t font;
+    float scale;
+    bool has_color;
+    FcColor color;
+    size_t count;
+    const uint16_t *glyph_ids;
+    const float *positions;
+    const uint32_t *codepoints;
+} FcGlyphRun;
+
+/* A filled rectangle, (x, y) its top-left corner. */
+typedef struct FcRule {
+    float x;
+    float y;
+    float width;
+    float height;
+    bool has_color;
+    FcColor color;
+} FcRule;
+
+/* A filled outline (nonzero winding): verbs are FcPathVerb values, each taking
+ * its points from coords in order (move and line one x, y pair, quad two,
+ * cubic three, close none). Owned by what it came from. */
+typedef struct FcFill {
+    size_t verb_count;
+    const uint8_t *verbs;
+    size_t coord_count;
+    const float *coords;
+    bool has_color;
+    FcColor color;
+} FcFill;
+
+/* The bundled font's vertical metrics in em, positive distances from the
+ * baseline. */
+typedef struct FcFontMetrics {
+    float ascender;
+    float descender;
+    float line_gap;
+    float x_height;
+    float cap_height;
+    float axis_height;
+} FcFontMetrics;
+
 uint32_t fc_ir_version(void);
+FcFontMetrics fc_bundled_font_metrics(void);
 
 /* The bundled math font (OpenType). Load it to draw the glyph ids of a display
  * list. Static data: do not free. */
@@ -227,6 +287,30 @@ size_t fc_display_list_tag_count(const FcDisplayList *dl);
 bool fc_display_list_tag(const FcDisplayList *dl, size_t index, FcTag *out);
 size_t fc_display_list_link_count(const FcDisplayList *dl);
 bool fc_display_list_link(const FcDisplayList *dl, size_t index, FcLink *out);
+
+/* The list as glyph runs, rules and fills, in painting order: the kinds
+ * (FcOp values, *count of them, owned by the list), then each by index. The
+ * per-item accessors above give the same list item by item. */
+const uint8_t *fc_display_list_ops(const FcDisplayList *dl, size_t *count);
+size_t fc_display_list_run_count(const FcDisplayList *dl);
+bool fc_display_list_run(const FcDisplayList *dl, size_t index, FcGlyphRun *out);
+size_t fc_display_list_rule_count(const FcDisplayList *dl);
+bool fc_display_list_rule(const FcDisplayList *dl, size_t index, FcRule *out);
+size_t fc_display_list_fill_count(const FcDisplayList *dl);
+bool fc_display_list_fill(const FcDisplayList *dl, size_t index, FcFill *out);
+/* The formula's description for accessibility and copying (its source, white
+ * space collapsed; the whole formula's for a segment). Owned by the list. */
+const char *fc_display_list_alt_text(const FcDisplayList *dl);
+
+/* The outlines of the distinct glyphs of dl, sorted by glyph id, for
+ * renderers that cannot draw a glyph by id: in em, y down, from the glyph's
+ * baseline origin. Release with fc_glyph_outlines_free. */
+FcGlyphOutlines *fc_glyph_outlines(const FcDisplayList *dl);
+size_t fc_glyph_outlines_count(const FcGlyphOutlines *outlines);
+bool fc_glyph_outlines_get(const FcGlyphOutlines *outlines, size_t index, uint16_t *glyph_id, FcFill *out);
+/* The index of glyph_id's outline, or SIZE_MAX. */
+size_t fc_glyph_outlines_find(const FcGlyphOutlines *outlines, uint16_t glyph_id);
+void fc_glyph_outlines_free(FcGlyphOutlines *outlines);
 
 /* Renders formulas in order, as a document: automatic numbers continue from
  * one to the next and \ref sees every \label, even a later one. styles gives

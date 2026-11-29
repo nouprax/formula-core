@@ -64,6 +64,38 @@ int main(void) {
     printf("colors: item 1 is #%02x%02x%02x\n", c.r, c.g, c.b);
     fc_display_list_free(dl);
 
+    /* Glyph runs, rules and fills in painting order, and glyph outlines. */
+    if (fc_render_latex("\\frac{ab}{\\cancel{c}}", NULL, &dl) != FC_STATUS_OK) {
+        return 1;
+    }
+    size_t op_count = 0;
+    const uint8_t *ops = fc_display_list_ops(dl, &op_count);
+    size_t run = 0, rule = 0, fill = 0;
+    for (size_t i = 0; i < op_count; i++) {
+        if (ops[i] == FC_OP_RUN) {
+            FcGlyphRun r;
+            if (!fc_display_list_run(dl, run++, &r) || r.count == 0) {
+                return 1;
+            }
+        } else if (ops[i] == FC_OP_RULE) {
+            FcRule r;
+            if (!fc_display_list_rule(dl, rule++, &r)) {
+                return 1;
+            }
+        } else {
+            FcFill f;
+            if (!fc_display_list_fill(dl, fill++, &f) || f.verbs[0] != FC_PATH_MOVE_TO) {
+                return 1;
+            }
+        }
+    }
+    FcGlyphOutlines *outlines = fc_glyph_outlines(dl);
+    printf("ops: %zu runs, %zu rules, %zu fills; %zu outlines; alt text: %s\n", run, rule, fill,
+           fc_glyph_outlines_count(outlines), fc_display_list_alt_text(dl));
+    fc_glyph_outlines_free(outlines);
+    fc_display_list_free(dl);
+    printf("font axis height: %.3f em\n", fc_bundled_font_metrics().axis_height);
+
     size_t font_len = 0;
     const uint8_t *font = fc_bundled_font_data(&font_len);
     printf("bundled font: %zu bytes, tag %.4s\n", font_len, (const char *)font);
