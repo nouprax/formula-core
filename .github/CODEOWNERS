@@ -1,0 +1,4 @@
+# Every change needs approval from a member of the nouprax/maintainers team.
+# The "main protection" ruleset requires code owner review, so only members
+# of this team (all nouprax org members) can satisfy the approval rule.
+* @nouprax/maintainers
