@@ -88,6 +88,16 @@ static AMSMATH_TABLE: crate::tex::token_map::MacroTable<crate::tex::token_map::M
         crate::tex::base::methods::r#macro as _,
         &[Arg::Str(Cow::Borrowed("\\mathop{\\underleftarrow{\\lim}}"))],
     ),
+    // amsmath.dtx's `\colon`: `\nobreak\mskip2mu\mathpunct{}\nonscript
+    // \mkern-\thinmuskip{:}\mskip6muplus1mu\relax` (MathJax's is a
+    // punctuation `:`), the glue at its natural size.
+    (
+        "colon",
+        crate::tex::base::methods::r#macro as _,
+        &[Arg::Str(Cow::Borrowed(
+            "\\nobreak\\mskip2mu\\mathpunct{}\\nonscript\\mkern-3mu{:}\\mskip6mu",
+        ))],
+    ),
     // amsmath.dtx's `\let\medspace\:` and `\let\thickspace\;`.
     (
         "medspace",

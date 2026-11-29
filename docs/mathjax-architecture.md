@@ -219,6 +219,8 @@ the source that decides it.
 | `\bra`, `\ket`, `\braket`, `\set`, `\Bra`, `\Ket`, `\Braket`, `\Set` | MathJax's own stack item and definitions (`\bra` is `{\langle {#1} \vert}`) | braket.sty's macros (`\bra` is `\mathinner{\langle#1|}`; `\Braket`'s bars are `\middle|` spaced by `\,`) | braket.sty. `\ketbra` and `\Ketbra`, which braket.sty lacks, are MathJax's. |
 | `\DeclarePairedDelimiter`'s commands | Unstarred: `open body close`; starred: `\mathopen{\left open body \right close}\mathclose{}` | mathtools.sty's: `\mathopen{open}body\mathclose{close}`; starred `\mathopen{}\mathclose\bgroup\left open body\right close\egroup` | mathtools.dtx (`\MT_delim_default_inner_wrappers`, `\MT_delim_star_wrapper`). |
 | `\vcentcolon` | Not defined (MathJax has `\vcentercolon`) | Defined, as `\vcentercolon` | mathtools.dtx: `\def\vcentcolon{\mathrel{\mathop\ordinarycolon}}`, which its colon relations use. |
+| `f\colon A\to B` | A `mo` `:` of class punct: no space before it, a thin space after | amsmath's: `\mskip2mu`, an empty `\mathpunct` whose thin space `\nonscript\mkern-\thinmuskip` takes back, an Ord `:`, `\mskip6mu` | amsmath.dtx: `\renewcommand{\colon}{\nobreak\mskip2mu\mathpunct{}\nonscript\mkern-\thinmuskip{:}\mskip6mu plus1mu\relax}`. |
+| `\big(` ... `\Bigg(` | A stretchy `mo` with `minsize` n×1.2/0.85 em (n = 1, 1.5, 2, 2.5), the same in every style | amsmath's `\bBigg@`: `\left` of a `\vcenter` n×`\big@size` tall (`\big@size` 1.2 times the height and depth of `(`), so the delimiter's size is TeX's for that height (90.1%, or 5pt short), and the box at least that tall about the axis; in a script the same height (`\big@size` is a dimension) | amsmath.dtx: `\def\bBigg@#1#2{{\hbox{$\left#2\vcenter to#1\big@size{}\right.\n@space$}}}`; the TeXbook, appendix G, rule 19 and `\delimiterfactor`/`\delimitershortfall`. |
 | `multlined`'s gap with no `multlined-gap` set | 1em | `\multlinegap`, 10pt | mathtools.dtx and amsmath.dtx: `\multlinegap` is 10pt. |
 | `\pmod{n}`, `\mod{n}`, `\pod{n}`, `\bmod` (with `ams`) | `\pod` without `\allowbreak`; `mod` an `mi` (`\mmlToken{mi}{mod}`); `\bmod` an `mo` with spaces | amsmath's: `\allowbreak` before `\pod`, `\pmod`, `\mod`; `\operator@font mod`; `\bmod` with `\nonscript\mskip-\medmuskip\mkern5mu` around it and `\penalty900` after it | amsmath.dtx. Its `\if@display` (18mu in a display) is a `\mathchoice`, as MathJax has it. |
 | `\pmb{x}` (with `ams`) | `\rlap{#1}\kern1px{#1}` | amsbsy's: three copies, at -.8mu, at -.4mu raised .5mu, and in place; as wide as the argument, a relation or binary operator if it is one | amsbsy.dtx: `\pmb@` (`\binrel@@`). |
@@ -336,6 +338,53 @@ cases, and writes the dictionary of the testsuite's control sequences
 to 2 KB. Each problem found is a test in `tests/stress.rs`: `\pu`'s
 fractions, nested `\ce` and `\pu`, and the bound on dimensions (see the
 departures), and mhchem's replacements in long TeX.
+
+## Checking the layout
+
+`tests/layout.rs` compares the layout itself with TeX's.
+`testdata/layout/formulas.tsv` lists 185 formulas (atoms, spacing,
+scripts, fractions, roots, large operators, delimiters, accents, over-
+and underset, arrays, and real formulas), each in display or text style.
+`scripts/layout/tex.py` sets each as `\hbox{$...$}` with XeLaTeX
+(unicode-math, amsmath, mathtools, xcolor) in the very font file
+formula-core bundles, reads TeX's `\showbox` back from the log, and
+writes `tex.tsv`: the box's width, height and depth, and every glyph (its
+id, size and baseline origin, with its advance and bounds from fontTools)
+and rule, in em. XeTeX is the reference because its math is tex.web's
+with the OpenType MATH constants in place of the fonts' parameters, the
+rules formula-core follows; LuaTeX's OpenType math is its own (no italic
+correction at the end of a formula, no limit kerns). The text font is
+Latin Modern Roman (one file, so that scripts do not switch to its 7pt
+and 5pt designs), whose glyphs are compared by character.
+
+The test lays each formula out and pairs its glyphs with TeX's, nearest
+first, among those of the same glyph and size, and its rules (those with
+ink) with TeX's. A formula matches if the box, every glyph and every rule
+are within 0.002 em of TeX's (TeX computes in 2^-16 pt, the display list
+in `f32`, and the two round the font's units differently) and neither has
+an item the other lacks. The formulas that do not match must be exactly
+those of `testdata/layout/differences.tsv` (29), with how far off they
+are, rounded to 0.001 em, and why; after a layout change,
+`FORMULA_CORE_UPDATE_LAYOUT=1` rewrites it, keeping the reasons
+(`FORMULA_CORE_LAYOUT_SHOW=id,...` prints both layouts). The reasons:
+
+| Reason | Why formula-core's layout differs from XeTeX's |
+| --- | --- |
+| `operator-font` | unicode-math sets operator names letter by letter in the math font, each with its italic correction; formula-core sets the name as one word, as LaTeX's `\operator@font` does. |
+| `bold-font` | unicode-math has no bold math font (`\boldsymbol` falls back to the regular one); formula-core uses the bold letters. |
+| `xetex-gap-font` | XeTeX's `make_fraction` and `make_radical` take the gap's constants from `cur_f`, the font of the last character fetched, so a fraction whose parts end in a script gets the script's gaps; formula-core uses the fraction's own style's. |
+| `rule-gap` | `\above`'s gaps: XeTeX's OpenType fraction gaps; formula-core's 3θ and θ (the TeXbook, rule 15d). |
+| `fraction-delimiters` | `\choose`'s delimiters: XeTeX's `delim1` from the OpenType font; formula-core's cmsy's 2.39. |
+| `assembly` | A delimiter or arrow built from parts: XeTeX overlaps the parts by its own rule. |
+| `brace` | `\overbrace` and `\underbrace`: unicode-math's OpenType wide accent; formula-core's amsmath one. |
+| `xarrow` | `\xrightarrow` and `\xleftarrow`: amsmath's arrow is a `−` and a `→`; formula-core's one stretched arrow. |
+| `rules` | Array rules and `\boxed`'s frame: the same ink, cut into other rules. |
+| `rlap` | LaTeX's `\rlap` takes text; MathJax's (and formula-core's) math. |
+| `bigcirc` | unicode-math's `\bigcirc` is U+25CB; formula-core's TeX's large circle, U+25EF. |
+| `sideset` | amsmath's `\sideset` puts an empty Ord box before its `\mathop`, with the spacing of an Ord; formula-core does not yet. |
+| `smallmatrix` | formula-core's columns are MathJax's, 0.333em of the script size apart; amsmath's `\thickspace` puts TeX's 0.083 em farther apart. |
+| `substack` | Not yet known: TeX's lines are 0.588 em apart, formula-core's 0.7 (subarray's `\baselineskip` is fontdimen 10 + 12 of the script font). |
+| `open` | Not yet known: 0.012 em in the width of `\oint_\gamma`'s script. |
 
 ## Features from amsmath
 

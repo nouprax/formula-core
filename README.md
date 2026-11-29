@@ -69,6 +69,21 @@ A failing input is saved under `fuzz/artifacts/<target>/`; each one fixed
 becomes a test, with the other bounds on what a formula may take, in
 [`crates/formula-core/tests/stress.rs`](crates/formula-core/tests/stress.rs).
 
+### Checking the layout against TeX
+
+[`crates/formula-core/tests/layout.rs`](crates/formula-core/tests/layout.rs)
+compares the layout of the formulas in `testdata/layout/formulas.tsv` with
+XeTeX's, in the same font file, and requires the formulas that differ to
+be those listed, with why, in `testdata/layout/differences.tsv`. After
+adding formulas, rerun XeTeX (it needs xelatex with unicode-math and lm,
+and Python's fontTools); after a layout change, regenerate the list and
+review it:
+
+```bash
+python3 scripts/layout/tex.py
+FORMULA_CORE_UPDATE_LAYOUT=1 cargo test -p formula-core --test layout
+```
+
 ## Status
 
 Early. Working end to end:

@@ -31,8 +31,15 @@ fn align_in(align: ColumnAlign, slack: f32) -> f32 {
 /// which mathtools spaces its brackets by.
 const CMSY_XHEIGHT: f32 = 0.430_555;
 
-/// 1pt in em (of a 10pt font, as TeX's are designed).
+/// 1pt in em (of a 10pt font, as TeX's are designed). TeX's dimensions
+/// (`\nulldelimiterspace`, `\delimitershortfall`, `\scriptspace`) are
+/// lengths of their own: unlike the fonts' parameters, they do not change
+/// with the style.
 const PT: f32 = 0.1;
+
+/// TeX's `\nulldelimiterspace` (1.2pt in plain TeX and LaTeX): the width
+/// of a null delimiter, and of the space on each side of a fraction.
+const NULL_DELIMITER_SPACE: f32 = 1.2 * PT;
 
 /// TeX's `\ifcase` on `\@tempcnta` computed by integer division: the case
 /// for `ratio`, the last (`\else`) from 4 on.
@@ -920,8 +927,22 @@ impl<'a> Ctx<'a> {
     }
 
     /// `\big` and friends: `delim` `height` em tall.
+    /// amsmath's `\big` and friends (`\bBigg@`): `\left` of a `\vcenter to
+    /// n\big@size`, where `\big@size` is 1.2 times the height and depth of
+    /// `(` (`\Mathstrutbox@`) at the formula's size, whatever the style;
+    /// `height` is n × 1.2. As for any `\left`, the delimiter may fall
+    /// short of that by `\delimiterfactor` (901) and `\delimitershortfall`
+    /// (5pt).
     fn sized_delimiter(&self, delim: Option<char>, height: f32, style: Ms) -> LBox {
-        self.delimiter(delim, height * self.scale(style), style)
+        let paren = self.font.glyph('(').map_or(1.0, |m| m.ascent + m.descent);
+        let h = height * paren * style.size;
+        let target = (h * 0.901).max(h - 5.0 * PT);
+        let mut b = self.delimiter(delim, target, style);
+        // The box holds the \vcenter too, centered on the axis.
+        let axis = self.c.axis_height * self.scale(style);
+        b.ascent = b.ascent.max(axis + h / 2.0);
+        b.descent = b.descent.max(h / 2.0 - axis);
+        b
     }
 
     fn glyph_scaled(&self, ch: char, scale: f32) -> LBox {
@@ -976,10 +997,12 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// Cut-in kern (em) for a script at `corner` of `base`, both single
-    /// glyphs or not kerned (OpenType `MathKernInfo`, as XeTeX applies it).
-    /// The script's own opposite corner counts too. Each is measured at two
-    /// heights, `at` in the base's coordinates (y up); the smaller sum wins.
+    /// Cut-in kern (em) for a script at `corner` of `base`, a single glyph
+    /// or not kerned (OpenType `MathKernInfo`, as XeTeX applies it). The
+    /// script's own opposite corner counts too when the script is a single
+    /// glyph (XeTeX's `script_g`, 0 for a script that is not a character).
+    /// Each is measured at two heights, `at` in the base's coordinates (y
+    /// up); the smaller sum wins.
     fn script_kern(
         &self,
         base: &LBox,
@@ -994,17 +1017,17 @@ impl<'a> Ctx<'a> {
             Corner::TopLeft => Corner::BottomRight,
             Corner::BottomLeft => Corner::TopRight,
         };
-        // Kerns apply only between two glyphs, as in XeTeX.
-        let (Some(b), Some(s)) = (single_glyph(base), single_glyph(script)) else {
+        let Some(b) = single_glyph(base) else {
             return 0.0;
         };
+        let s = single_glyph(script);
         // `h` is up from the box's baseline; the glyph's baseline is `g.y`
         // below it, and its kern heights are in its own unscaled em.
         let kern = |g: &Glyph, corner: Corner, h: f32| {
             g.scale * self.font.math_kern(g.glyph_id, corner, (h + g.y) / g.scale)
         };
         at.iter()
-            .map(|&h| kern(b, corner, h) + kern(s, opposite, h - shift))
+            .map(|&h| kern(b, corner, h) + s.map_or(0.0, |s| kern(s, opposite, h - shift)))
             .fold(f32::INFINITY, f32::min)
     }
 
@@ -1337,12 +1360,15 @@ impl<'a> Ctx<'a> {
     ) -> LBox {
         let c = self.c;
         let s = self.scale(style);
+        // Rule 18a: the drops are the script size's (tex.web §756:
+        // `sup_drop(t)`, `sub_drop(t)`, `t` the scripts' size).
+        let t = self.scale(style.sup());
         let (min_up, min_down) = if char_base {
             (0.0, 0.0)
         } else {
             (
-                base.ascent - c.superscript_baseline_drop_max * s,
-                base.descent + c.subscript_baseline_drop_min * s,
+                base.ascent - c.superscript_baseline_drop_max * t,
+                base.descent + c.subscript_baseline_drop_min * t,
             )
         };
 
@@ -1419,7 +1445,9 @@ impl<'a> Ctx<'a> {
             right = right.max(sub_x + b.width);
             out.append(b, sub_x, down);
         }
-        out.width = right + c.space_after_script * s;
+        // TeX's \scriptspace, a dimension that does not change with the
+        // style (OpenType's SpaceAfterScript gives its value).
+        out.width = right + c.space_after_script;
         out
     }
 
@@ -1465,7 +1493,7 @@ impl<'a> Ctx<'a> {
         let c = self.c;
         let s = self.scale(style);
         let display = style.is_display();
-        let pad = if pad { 0.12 * s } else { 0.0 };
+        let pad = if pad { NULL_DELIMITER_SPACE } else { 0.0 };
         let inner = n.width.max(d.width);
 
         if thickness == Some(0.0) {
@@ -1674,14 +1702,14 @@ impl<'a> Ctx<'a> {
         let Some(degree) = degree else {
             return out;
         };
-        // Rule 11 with an index: the degree is in scriptscript style, its
-        // bottom raised by a percentage of the radical's height, kerned
-        // before and (negatively) after.
+        // The degree, in scriptscript style, kerned before and (negatively)
+        // after, as plain TeX's `\root` sets it (`\r@@t`, which unicode-math
+        // gives OpenType's constants): its baseline raised by a percentage
+        // (plain TeX's .6) of the radical's height less its depth.
         let deg = self.node(degree, style.with_level(Style::ScriptScript));
         let before = c.radical_kern_before_degree * s;
         let after = c.radical_kern_after_degree * s;
-        let raise = c.radical_degree_bottom_raise * (out.ascent + out.descent);
-        let up = raise - out.descent + deg.descent;
+        let up = c.radical_degree_bottom_raise * (out.ascent - out.descent);
         let radical_x = (before + deg.width + after).max(0.0);
         let mut root = LBox {
             width: radical_x + out.width,
@@ -1717,7 +1745,7 @@ impl<'a> Ctx<'a> {
             }
             None => {
                 let b = self.node(body, style.cramp());
-                let attach = b.width / 2.0;
+                let attach = self.accent_attachment(body, style).unwrap_or(b.width / 2.0);
                 (b, attach)
             }
         };
@@ -1740,6 +1768,26 @@ impl<'a> Ctx<'a> {
             style,
         );
         out
+    }
+
+    /// Where an accent goes on an accented character (`\hat{\hat a}`): at
+    /// the character's own attachment point, as XeTeX takes it through any
+    /// number of accents (`compute_ot_math_accent_pos`, which looks at the
+    /// first atom of a group).
+    fn accent_attachment(&self, body: &Node, style: Ms) -> Option<f32> {
+        let first = match body.unstyled() {
+            Node::Row(nodes, _) => nodes.first()?,
+            _ => body,
+        };
+        let Node::Accent { body: inner, .. } = first.unstyled() else {
+            return None;
+        };
+        match inner.unstyled() {
+            Node::Symbol { ch, .. } if style_color(inner).is_some() => self
+                .metrics(*ch, style)
+                .map(|m| m.accent_attachment() * self.scale(style)),
+            _ => self.accent_attachment(inner, style),
+        }
     }
 
     /// Puts `accent` into `out` over a base `base_width` wide and
@@ -2885,8 +2933,9 @@ impl<'a> Ctx<'a> {
             let rise =
                 (c.upper_limit_gap_min * s + b.descent).max(c.upper_limit_baseline_rise_min * s);
             let baseline = op_ascent + rise;
-            // Plus TeX's \bigopspacing5 of clear space above the limit.
-            out.ascent = out.ascent.max(baseline + b.ascent + BIG_OP_SPACING5 * s);
+            // Plus TeX's \bigopspacing5 of clear space above the limit
+            // (rule 13a), which XeTeX takes from StackGapMin.
+            out.ascent = out.ascent.max(baseline + b.ascent + c.stack_gap_min * s);
             let x = (width - b.width) / 2.0 + italic / 2.0;
             out.append(b, x, -baseline);
         }
@@ -2894,7 +2943,7 @@ impl<'a> Ctx<'a> {
             let drop =
                 (c.lower_limit_gap_min * s + b.ascent).max(c.lower_limit_baseline_drop_min * s);
             let baseline = op_descent + drop;
-            out.descent = out.descent.max(baseline + b.descent + BIG_OP_SPACING5 * s);
+            out.descent = out.descent.max(baseline + b.descent + c.stack_gap_min * s);
             let x = (width - b.width) / 2.0 - italic / 2.0;
             out.append(b, x, baseline);
         }
@@ -2940,7 +2989,7 @@ impl<'a> Ctx<'a> {
         let axis = self.c.axis_height * s;
         let delta = (ascent - axis).max(descent + axis);
         // \delimiterfactor = 901, \delimitershortfall = 5pt (0.5 em).
-        let target = (2.0 * delta * 0.901).max(2.0 * delta - 0.5 * s);
+        let target = (2.0 * delta * 0.901).max(2.0 * delta - 5.0 * PT);
 
         let mut pieces = vec![self.delimiter(open, target, style)];
         let mut segments = segments.into_iter();
@@ -3199,7 +3248,7 @@ impl<'a> Ctx<'a> {
             // \right.\n@space$\hss}, h at least 1.5em: TeX's
             // \delimiterfactor 901 and \delimitershortfall 5pt.
             let total = (h + d).max(1.5 * style.size);
-            let target = (total * 0.901).max(total - 0.5 * s);
+            let target = (total * 0.901).max(total - 5.0 * PT);
             let brace = self.delimiter(delim, target, style);
             let inner = brace.width + 3.0 / 18.0 * s;
             let width = style.size;
@@ -3216,7 +3265,7 @@ impl<'a> Ctx<'a> {
         // \kern-\nulldelimiterspace, with \delimiterfactor 950 and
         // \delimitershortfall 1pt (mirrored for a right one).
         let delta = (h - axis).max(d + axis);
-        let target = (2.0 * delta * 0.95).max(2.0 * delta - 0.1 * s);
+        let target = (2.0 * delta * 0.95).max(2.0 * delta - PT);
         let b = self.delimiter(delim, target, style);
         let thin = 3.0 / 18.0 * s;
         let mut out = LBox {
@@ -3516,7 +3565,7 @@ impl<'a> Ctx<'a> {
         let s = self.scale(style);
         match delim {
             None => LBox {
-                width: 0.12 * s,
+                width: NULL_DELIMITER_SPACE,
                 ..LBox::default()
             },
             Some(ch) => {
@@ -3751,10 +3800,6 @@ fn dashes(
     }
     draw(out, start + len - DASH / 2.0, DASH / 2.0);
 }
-
-/// TeX's `\bigopspacing5` (ξ13 of cmex10): clear space above an upper and
-/// below a lower limit. OpenType MATH has no equivalent constant.
-const BIG_OP_SPACING5: f32 = 0.1;
 
 /// The layout of a node: given the context, the node and the style.
 type Layout<'a> = fn(&Ctx<'a>, &Node, Ms) -> LBox;
@@ -4448,10 +4493,15 @@ mod tests {
 
     #[test]
     fn big_delimiters_have_fixed_sizes() {
-        for (cmd, height) in [("big", 1.2), ("Big", 1.8), ("bigg", 2.4), ("Bigg", 3.0)] {
-            let dl = lay(&format!(r"\{cmd}("), Style::Text);
-            // StubFont parentheses are 1.0 tall, so the scale is the height.
-            assert!((glyphs(&dl)[0].scale - height).abs() < 1e-5, "{cmd}");
+        // amsmath's: n × 1.2 times a parenthesis's height and depth (1.0 in
+        // StubFont, which scales its glyphs to the size asked for), less
+        // \delimiterfactor's 901, in any style.
+        for (cmd, n) in [("big", 1.0), ("Big", 1.5), ("bigg", 2.0), ("Bigg", 2.5)] {
+            for style in [Style::Display, Style::Text, Style::Script] {
+                let dl = lay(&format!(r"\{cmd}("), style);
+                let height = n * 1.2 * 0.901;
+                assert!((glyphs(&dl)[0].scale - height).abs() < 1e-5, "{cmd}");
+            }
         }
     }
 
@@ -4607,8 +4657,10 @@ mod tests {
     fn limits_get_big_op_spacing_outside() {
         let dl = lay(r"\sum^{n}", Style::Display);
         let n = find(&dl, '\u{1D45B}')[0];
-        // StubFont 'n' rises 0.45 at scale 1.
-        assert!((dl.ascent - (-n.y + 0.45 * 0.7 + 0.1)).abs() < 1e-5);
+        // StubFont 'n' rises 0.45 at scale 1; \bigopspacing5 is XeTeX's
+        // StackGapMin.
+        let gap = MathConstants::default().stack_gap_min;
+        assert!((dl.ascent - (-n.y + 0.45 * 0.7 + gap)).abs() < 1e-5);
     }
 
     #[test]
@@ -4862,8 +4914,8 @@ mod tests {
         // overlaps it.
         assert!((three.x - c.radical_kern_before_degree).abs() < 1e-5);
         assert_eq!(find(&dl, '√')[0].x, 0.0);
-        let raise = c.radical_degree_bottom_raise * (plain.ascent + plain.descent);
-        assert!((three.y + (raise - plain.descent)).abs() < 1e-5);
+        let raise = c.radical_degree_bottom_raise * (plain.ascent - plain.descent);
+        assert!((three.y + raise).abs() < 1e-5);
     }
 
     #[test]
@@ -4993,13 +5045,15 @@ mod tests {
         // Other bases and scripts on boxes are not kerned.
         assert_eq!(x_of("W^1", &font), x_of("W^1", &StubFont::default()));
         assert_eq!(x_of("{VV}_1", &font), x_of("{VV}_1", &StubFont::default()));
-        // Both must be single glyphs: a box base does not take the script's
-        // own kern, and a box script does not take the base's.
+        // A box base takes no kern; a box script takes the base's (XeTeX's
+        // `script_g` is 0), not one of its own: the superscript's bottom is
+        // below 0.5, so the base's kern there (-0.1) wins.
         assert_eq!(x_of("{VV}^2", &font), x_of("{VV}^2", &StubFont::default()));
-        assert_eq!(
-            x_of(r"V^{\frac12}", &font),
-            x_of(r"V^{\frac12}", &StubFont::default())
-        );
+        let plain = x_of(r"V^{\frac12}", &StubFont::default());
+        let kerned = x_of(r"V^{\frac12}", &font);
+        for (k, p) in kerned.iter().zip(&plain).skip(1) {
+            assert!((k - p + 0.1).abs() < 1e-5, "{kerned:?}");
+        }
     }
 
     #[test]

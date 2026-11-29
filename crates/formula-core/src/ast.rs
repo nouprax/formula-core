@@ -1371,7 +1371,6 @@ impl Node {
             Node::Stack { class, .. }
             | Node::Atom { class, .. }
             | Node::CenterOver { class, .. } => Some(*class),
-            Node::GenFrac(_, _) => Some(AtomClass::Inner),
             // MathJax's menclose takes its body's class: that of a single
             // atom in its braces (MathJax reads them as the argument's
             // delimiters, not as a group), else Ord.
@@ -1388,7 +1387,12 @@ impl Node {
             | Node::Accent { .. }
             | Node::Overline(_, _)
             | Node::Underline(_, _) => Some(AtomClass::Ord),
-            Node::Frac { .. } | Node::Delimited { .. } => Some(AtomClass::Inner),
+            // A fraction noad is an Inner atom (tex.web §761), but LaTeX's
+            // and amsmath's fractions (`\frac`, `\binom`, `\genfrac`) are
+            // in braces, and `\over` and its kin take the whole group they
+            // are in: a fraction next to other atoms is always an Ord one.
+            Node::Frac { .. } | Node::GenFrac(_, _) => Some(AtomClass::Ord),
+            Node::Delimited { .. } => Some(AtomClass::Inner),
             // In TeX a braced group is an Ord atom, and so is a radical.
             Node::Row(_, _) | Node::Sqrt(_, _) | Node::Array(_, _) => Some(AtomClass::Ord),
             Node::Text { .. } | Node::Ref { .. } | Node::Equations(_, _) => Some(AtomClass::Ord),

@@ -33,7 +33,7 @@ pub(crate) fn classify_char(c: char) -> (char, AtomClass, Kind) {
         'a'..='z' | 'A'..='Z' => (c, Ord, Kind::Letter),
         '0'..='9' => (c, Ord, Kind::Digit),
         '\u{0391}'..='\u{03A9}' => (c, Ord, Kind::Variable),
-        '\u{03B1}'..='\u{03C9}' | 'ϵ' | 'ϑ' | 'ϕ' | 'ϱ' | 'ϖ' | 'ϰ' => {
+        '\u{03B1}'..='\u{03C9}' | 'ϵ' | 'ϑ' | 'ϕ' | 'ϱ' | 'ϖ' | 'ϰ' | '∂' => {
             (c, Ord, Kind::GreekLower)
         }
         _ => (c, Ord, Kind::Fixed),
@@ -48,11 +48,8 @@ pub(crate) fn styled(c: char, kind: Kind, font: Option<Variant>, bold: bool) -> 
     let v = match kind {
         // A math alphabet leaves fixed-family symbols alone, but
         // \boldsymbol makes bold those Unicode has bold forms of: ∇
-        // (upright, as TeX's) and ∂ (italic, as TeX's).
-        Kind::Fixed if bold => {
-            let v = if c == '\u{2202}' { BoldItalic } else { Bold };
-            return crate::variants::styled(c, v);
-        }
+        // (upright, as TeX's). ∂ is an italic letter, as TeX's (cmmi's).
+        Kind::Fixed if bold => return crate::variants::styled(c, Bold),
         Kind::Fixed => return c,
         Kind::Letter => font.unwrap_or(Italic),
         Kind::Digit | Kind::Variable => font.unwrap_or(Normal),

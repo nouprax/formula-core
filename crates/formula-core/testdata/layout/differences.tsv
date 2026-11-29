@@ -1,0 +1,35 @@
+# Written by FORMULA_CORE_UPDATE_LAYOUT=1 cargo test -p formula-core --test layout:
+# the formulas whose layout differs from TeX's (tex.tsv) by more than the
+# tolerance. id; ours minus TeX's for the width, height and depth; the
+# farthest a glyph and a rule are from TeX's; the glyphs and the rules only
+# TeX's layout / only ours has (in em); and why, by hand (the reasons are
+# in docs/mathjax-architecture.md, "Checking the layout").
+atoms-boldsymbol	0.121	0.01	-0.003	0	0	1/1	0/0	bold-font
+space-mathop	-0.007	0	0	0.007	0	0/0	0/0	operator-font
+space-log	-0.046	0	0	0.046	0	0/0	0/0	operator-font
+space-lim	-0.013	0	0	0.013	0	0/0	0/0	operator-font
+space-lim-display	0	0	0	0.006	0	0/0	0/0	operator-font
+space-max	-0.035	0	0	0.035	0	0/0	0/0	operator-font
+script-sideset	-0.167	0	0	0.167	0	0/0	0/0	sideset
+frac-nested	0	0	0.036	0.036	0.036	0/0	0/0	xetex-gap-font
+frac-choose	0.426	0.327	0.249	0.213	0	2/2	0/0	fraction-delimiters
+frac-above	0	0.284	0.458	0.458	0	0/0	0/0	rule-gap
+sqrt-big	0	0.018	-0.018	0.036	0.036	0/0	0/0	xetex-gap-font
+op-substack	0	0	0.204	0.137	0	0/0	0/0	substack
+op-limsup	-0.02	0	0	0.02	0	0/0	0/0	operator-font
+delim-tall	0	0	0	0.036	0.036	0/0	0/0	xetex-gap-font
+delim-very-tall	0	0	0	0.021	0	0/0	0/0	assembly
+delim-arrow	0	0	0	0.021	0	0/0	0/0	assembly
+accent-overbrace	0.131	0.133	0	0.133	0	1/1	0/0	brace
+accent-underbrace	0.131	0	0.147	0.147	0	1/1	0/0	brace
+accent-overleftrightarrow	0	0	0	0.004	0	0/0	0/0	assembly
+over-underset	-0.035	0	0	0.019	0	0/0	0/0	operator-font
+over-xrightarrow	0	0	0	0	0	2/1	0/0	xarrow
+over-xleftarrow	0	0	0	0	0	2/1	0/0	xarrow
+matrix-smallmatrix	-0.083	0	0	0.083	0	0/0	0/0	smallmatrix
+matrix-array-rules	0	0	0	0	1.32	0/0	3/0	rules
+misc-rlap	0	0	0	0	0	1/1	0/0	rlap
+misc-boxed	0	0	0	0	0.04	0/0	0/0	rules
+misc-big-ops	0.217	0.007	0.109	0.217	0	1/1	0/0	bigcirc
+real-cauchy	0.012	0	0	0.012	0.012	0/0	0/0	open
+real-limit	-0.007	0	0	0.007	0.007	0/0	0/0	operator-font
