@@ -29,7 +29,13 @@
         }
 
         private func image(_ f: Formula, size: CGFloat, glue: CGFloat, label: String?) -> Text {
-            let box = CGSize(width: (f.width + glue) * size, height: (f.ascent + f.descent) * size)
+            // The image takes in the ink that overhangs the advance (an
+            // italic letter's), and a negative kern takes it back, so the
+            // piece still advances by its width and glue. (Ink before the
+            // origin, rare, is cut off.)
+            let advance = f.width + glue
+            let over = max(0, f.end - advance)
+            let box = CGSize(width: (advance + over) * size, height: (f.ascent + f.descent) * size)
             let image = Image(size: box, label: label.map { Text(verbatim: $0) }) { ctx in
                 ctx.translateBy(x: 0, y: f.ascent * size)
                 f.paint(size) { path, color in
@@ -38,7 +44,7 @@
                     ctx.fill(Path(path), with: shading)
                 }
             }
-            return Text(image).baselineOffset(-f.descent * size)
+            return Text(image).baselineOffset(-f.descent * size).kerning(-over * size)
         }
     }
 #endif

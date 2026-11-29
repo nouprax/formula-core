@@ -56,14 +56,14 @@
             let update = ProcessInfo.processInfo.environment["FORMULA_CORE_UPDATE_SNAPSHOTS"] != nil
             guard !update, let data = try? Data(contentsOf: url), let golden = NSBitmapImageRep(data: data) else {
                 try png.write(to: url)
-                print("golden \(name) begin\n\(png.base64EncodedString())\ngolden \(name) end")
+                dump(png, name)
                 if !update { XCTFail("\(name): no golden; wrote it (and printed it above)") }
                 return
             }
             XCTAssertEqual(golden.pixelsWide, rep.pixelsWide, name)
             XCTAssertEqual(golden.pixelsHigh, rep.pixelsHigh, name)
             guard golden.pixelsWide == rep.pixelsWide, golden.pixelsHigh == rep.pixelsHigh else {
-                print("golden \(name) actual begin\n\(png.base64EncodedString())\ngolden \(name) actual end")
+                dump(png, "actual-\(name)")
                 return
             }
             var different = 0
@@ -79,9 +79,25 @@
             }
             let ratio = Double(different) / Double(rep.pixelsWide * rep.pixelsHigh)
             if ratio > 0.002 {
-                print("golden \(name) actual begin\n\(png.base64EncodedString())\ngolden \(name) actual end")
+                dump(png, "actual-\(name)")
             }
             XCTAssertLessThanOrEqual(ratio, 0.002, "\(name): \(different) pixels differ")
+        }
+
+        /// Prints a PNG to the log as base64 in numbered lines, written to
+        /// stderr one line at a time, so that a run's output can be turned
+        /// back into the file even where other output interleaves.
+        private func dump(_ png: Data, _ name: String) {
+            let text = png.base64EncodedString()
+            var i = 0
+            var start = text.startIndex
+            while start < text.endIndex {
+                let end = text.index(start, offsetBy: 1000, limitedBy: text.endIndex) ?? text.endIndex
+                FileHandle.standardError.write(Data("png \(name) \(i) \(text[start..<end])\n".utf8))
+                start = end
+                i += 1
+            }
+            FileHandle.standardError.write(Data("png \(name) done \(i)\n".utf8))
         }
     }
 #endif
