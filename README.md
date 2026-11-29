@@ -53,6 +53,22 @@ FORMULA_CORE_UPDATE_SNAPSHOTS=1 cargo test -p formula-core --test render
 scripts/gen-bindings.sh
 ```
 
+### Fuzzing
+
+The fuzz targets (`fuzz/`: `render_latex`, `render_latex_recover`,
+`render_document`, `mhchem`) need nightly Rust and `cargo install
+cargo-fuzz`. Seed them with MathJax's testsuite and mhchem's cases, then
+run one:
+
+```bash
+python3 scripts/fuzz/corpus.py
+cd fuzz && cargo +nightly fuzz run -O render_latex -- -dict=tex.dict -max_len=2048 -timeout=20 -rss_limit_mb=3072
+```
+
+A failing input is saved under `fuzz/artifacts/<target>/`; each one fixed
+becomes a test, with the other bounds on what a formula may take, in
+[`crates/formula-core/tests/stress.rs`](crates/formula-core/tests/stress.rs).
+
 ## Status
 
 Early. Working end to end:

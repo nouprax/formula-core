@@ -88,6 +88,9 @@ pub(crate) struct ParseOptions {
     /// The macros and environments expanded so far in the formula, by all
     /// its parsers (MathJax's `macroCount`, which each parser keeps).
     pub macros: Cell<usize>,
+    /// The length of the formula being parsed, in bytes: what bounds the
+    /// TeX mhchem writes for it (`mhchem::configuration::limit`).
+    pub length: Cell<usize>,
 }
 
 /// How deep a formula may nest, in items on the stacks of its parsers: an
@@ -118,6 +121,7 @@ impl ParseOptions {
             error: Cell::new(false),
             levels: Cell::new(0),
             macros: Cell::new(0),
+            length: Cell::new(0),
         }
     }
 

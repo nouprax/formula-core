@@ -758,6 +758,10 @@ pub enum Node {
     /// `\mathchoice`: one of four bodies by style (display, text, script,
     /// scriptscript).
     Choice(Box<[Node; 4]>, Span),
+    /// `\mathchoice{\textstyle X}{X}{X}{X}` with `X` once: mhchem's
+    /// fractions (`\mhchemtextchoice`; mhchemParser writes `X` four times,
+    /// and a `\pu`'s fractions nest, so its TeX is exponentially long).
+    TextChoice(Box<Node>, Span),
     /// `\raise`, `\lower`, `\uproot`, `\leftroot`: `body` moved right by `dx`
     /// and up by `dy` (em), its box moving with it.
     Shift {
@@ -1026,6 +1030,7 @@ impl Node {
             | Node::Atom { span, .. }
             | Node::XArrow { span, .. }
             | Node::Choice(.., span)
+            | Node::TextChoice(.., span)
             | Node::Shift { span, .. }
             | Node::Lap { span, .. }
             | Node::Cramped { span, .. }
@@ -1091,6 +1096,7 @@ impl Node {
             | Node::Atom { span, .. }
             | Node::XArrow { span, .. }
             | Node::Choice(.., span)
+            | Node::TextChoice(.., span)
             | Node::Shift { span, .. }
             | Node::Lap { span, .. }
             | Node::Cramped { span, .. }
@@ -1347,7 +1353,7 @@ impl Node {
                 AtomClass::Ord
             }),
             Node::XArrow { .. } => Some(AtomClass::Rel),
-            Node::Choice(_, _) => None,
+            Node::Choice(_, _) | Node::TextChoice(_, _) => None,
             Node::Shift { .. }
             | Node::Lap { .. }
             | Node::Cramped { .. }
@@ -1509,6 +1515,7 @@ impl Node {
                 }
             }
             Node::Choice(nodes, _) => nodes.iter_mut().for_each(f),
+            Node::TextChoice(node, _) => f(node),
             Node::NiceFrac { num, den, .. } => {
                 f(num);
                 f(den);
@@ -1739,6 +1746,7 @@ mod tests {
         drops_on_small_stack("choice", |n| {
             Node::Choice(Box::new([leaf(), leaf(), n, leaf()]), Span::NONE)
         });
+        drops_on_small_stack("text choice", |n| Node::TextChoice(Box::new(n), Span::NONE));
     }
 
     #[test]

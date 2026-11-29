@@ -547,6 +547,75 @@ fn mhchem_stays_bounded() {
         ce(nested(r"^{\ce{", r"}}Y", 4)),
         Style::Display
     ));
+    // \pu's fractions (found by fuzzing): mhchemParser writes each four
+    // times, in a \mathchoice, with the fractions before it in its
+    // numerator, and an inner \pu in each copy, so twenty fractions, or a
+    // few nested \pu's, were exponentially long TeX (56 bytes took half a
+    // minute). Each is written once (\mhchemtextchoice): they render, in
+    // time, and hundreds are an error for nesting too deep.
+    let fractions = |n| pu(nested("a//\\pu{", "}//b", n));
+    for (name, latex, renders) in [
+        ("3 nested \\pu fractions", fractions(3), true),
+        ("12 nested \\pu fractions", fractions(12), true),
+        (
+            "20 \\pu fractions",
+            pu(format!("{}b", "a//".repeat(20))),
+            true,
+        ),
+        (
+            "300 \\pu fractions",
+            pu(format!("{}b", "a//".repeat(300))),
+            false,
+        ),
+    ] {
+        let start = Instant::now();
+        assert_eq!(
+            render_on_small_stack(name, latex, Style::Display),
+            renders,
+            "{name}"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{name}: {:?}",
+            start.elapsed()
+        );
+    }
+    // A \ce writes a superscript twice, so a \pu in it is made into TeX
+    // twice, and one nested in that four times: a bound for each call
+    // alone let them double. The TeX of all of a formula's \ce and \pu is
+    // bounded together: an error, at once; a few levels still render.
+    let alternating = |n| format!(r"\require{{mhchem}}{}", nested(r"\ce{^{\pu{", "}}Y}", n));
+    let start = Instant::now();
+    assert!(!render_on_small_stack(
+        "\\pu in \\ce superscripts",
+        alternating(30),
+        Style::Display
+    ));
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(render_on_small_stack(
+        "a few \\pu in \\ce superscripts",
+        alternating(3),
+        Style::Display
+    ));
+    // MathJax's replacements in mhchem's TeX (found by fuzzing):
+    // `\overset{(.*?)}{\long(.*?)}` read to the end of the TeX from each
+    // `\overset{`, so TeX with many and no `}{\long` took time quadratic
+    // in its length (4 s for 68 KB).
+    let start = Instant::now();
+    assert!(render_on_small_stack(
+        "many \\overset in \\ce",
+        ce(r"\overset{a}{b} + ".repeat(2000)),
+        Style::Display
+    ));
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
     // Deep: \ce in \ce, parentheses, braces, to and past the parser's bound.
     for n in [100, 700, 5000] {
         for (open, close) in [(r"\ce{", "}"), ("(", ")"), ("{", "}"), ("_{", "}")] {
@@ -645,5 +714,42 @@ fn proof_trees_stay_bounded() {
             ),
             "{name}"
         );
+    }
+}
+
+#[test]
+fn huge_dimensions_are_tex_s_largest() {
+    // A dimension of a hundred digits (found by fuzzing) was infinite in
+    // the display list. TeX takes none past \maxdimen (16383.99999pt,
+    // "Dimension too large") and goes on with it; so does formula-core.
+    let big = "9".repeat(100);
+    let max_dimen = 1638.4;
+    for latex in [
+        format!(r"\Rule{{2cm}}{{{big}cm}}{{1cm}}"),
+        format!(r"\rule{{{big}pt}}{{{big}in}}"),
+        format!(r"x\kern{big}em y\kern-{big}mu z"),
+        format!(r"\hspace{{{big}cm}}\mspace{{{big}mu}}x"),
+        format!(r"\raise{big}pt\hbox{{x}}\lower{big}pt\hbox{{y}}"),
+        format!(r"\xmathstrut[{big}]{{{big}}}x"),
+        format!(r"\bbox[{big}pt]{{x}}"),
+        format!(r"\enclose{{box}}[data-padding={big}em,data-thickness={big}]{{x}}"),
+        format!(r"\cancelto{{{big}}}{{x}}"),
+        format!(r"\begin{{array}}{{c}}x\\[{big}pt]y\end{{array}}"),
+        format!(r"\genfrac{{(}}{{)}}{{{big}pt}}{{0}}{{x}}{{y}}"),
+    ] {
+        let list = render_latex(&latex, bundled_font(), &RenderOptions::default())
+            .unwrap_or_else(|e| panic!("{latex}: {e}"));
+        for (what, v) in [
+            ("width", list.width),
+            ("ascent", list.ascent),
+            ("descent", list.descent),
+            ("ink_left", list.ink_left),
+            ("ink_right", list.ink_right),
+        ] {
+            assert!(
+                v.is_finite() && v.abs() < 20.0 * max_dimen,
+                "{latex}: {what} {v}"
+            );
+        }
     }
 }

@@ -1,0 +1,48 @@
+[package]
+name = "formula-core-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+formula-core = { path = "../crates/formula-core" }
+
+# Not a member of the main workspace: cargo-fuzz builds it with nightly
+# and sanitizer flags of its own.
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "render_latex"
+path = "fuzz_targets/render_latex.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "render_latex_recover"
+path = "fuzz_targets/render_latex_recover.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "render_document"
+path = "fuzz_targets/render_document.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mhchem"
+path = "fuzz_targets/mhchem.rs"
+test = false
+doc = false
+bench = false

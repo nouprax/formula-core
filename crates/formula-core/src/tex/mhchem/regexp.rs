@@ -19,6 +19,9 @@ pub(crate) struct RegExp {
     alt: Alt,
     groups: usize,
     anchored: bool,
+    /// Text every match has, at or after its start: the runs of characters
+    /// of a pattern of one alternative, outside its groups.
+    required: Vec<String>,
 }
 
 /// Whether a match can start with the character `c` (`None`: the end of
@@ -375,8 +378,31 @@ impl Matcher<'_> {
                 max,
                 greedy,
             } => {
+                if node.single('\0').is_some() && !*greedy {
+                    // Characters, as few as will do: one more at a time,
+                    // as far as the rest needs (not to the end of the
+                    // run first, which made `(.*?)` in `(.*?)` quadratic).
+                    let mut j = i;
+                    let mut count = 0;
+                    loop {
+                        if count >= *min && self.seq(rest, j, caps, k) {
+                            return true;
+                        }
+                        if count == *max {
+                            return false;
+                        }
+                        match self.char_at(j) {
+                            Some(c) if node.single(c) == Some(true) => {
+                                j += c.len_utf8();
+                                count += 1;
+                            }
+                            _ => return false,
+                        }
+                    }
+                }
                 if node.single('\0').is_some() {
-                    // Characters: where each count of them ends.
+                    // Characters, as many as will do: where each count of
+                    // them ends, the most first.
                     let mut ends = vec![i];
                     let mut j = i;
                     while ends.len() <= *max {
@@ -392,12 +418,9 @@ impl Matcher<'_> {
                     if n < *min {
                         return false;
                     }
-                    let mut counts: Box<dyn Iterator<Item = usize>> = if *greedy {
-                        Box::new((*min..=n).rev())
-                    } else {
-                        Box::new(*min..=n)
-                    };
-                    return counts.any(|count| self.seq(rest, ends[count], caps, k));
+                    return (*min..=n)
+                        .rev()
+                        .any(|count| self.seq(rest, ends[count], caps, k));
                 }
                 self.repeat(node, (*min, *max, *greedy), 0, i, caps, &mut |j, caps| {
                     self.seq(rest, j, caps, &mut *k)
@@ -469,11 +492,34 @@ impl RegExp {
         let alt = parser.alt();
         assert_eq!(parser.i, src.len(), "a pattern parsed to its end: {source}");
         let anchored = alt.0.iter().all(|s| matches!(s.first(), Some(Node::Start)));
+        let mut required = Vec::new();
+        if let [seq] = alt.0.as_slice() {
+            let mut run = String::new();
+            for node in seq.iter().chain([&Node::Start]) {
+                match node {
+                    Node::Char(c) => run.push(*c),
+                    _ if !run.is_empty() => required.push(std::mem::take(&mut run)),
+                    _ => {}
+                }
+            }
+        }
         RegExp {
             alt,
             groups: parser.groups,
             anchored,
+            required,
         }
+    }
+
+    /// The last position a match in `input` may start at, `None` if there
+    /// is none: no later than the last of each text every match has. (A
+    /// search tries each start, and a pattern like `a(.*?)b` reads to the
+    /// end of the line from each `a`: without the bound, a long input with
+    /// no `b` takes time quadratic in its length.)
+    fn last_start(&self, input: &str) -> Option<usize> {
+        self.required.iter().try_fold(input.len(), |last, text| {
+            Some(last.min(input.rfind(text.as_str())?))
+        })
     }
 
     /// The match starting at `i`, if any.
@@ -511,10 +557,14 @@ impl RegExp {
 
     /// `input.match(re)` (without `g`): the first match.
     pub(crate) fn exec(&self, input: &str) -> Option<Match> {
-        self.exec_from(input, 0)
+        if self.anchored {
+            return self.match_at(input, 0);
+        }
+        self.exec_from(input, 0, self.last_start(input)?)
     }
 
-    fn exec_from(&self, input: &str, from: usize) -> Option<Match> {
+    /// The first match starting from `from` to `last`.
+    fn exec_from(&self, input: &str, from: usize, last: usize) -> Option<Match> {
         if self.anchored {
             return if from == 0 {
                 self.match_at(input, 0)
@@ -523,13 +573,14 @@ impl RegExp {
             };
         }
         let mut i = from;
-        loop {
+        while i <= last {
             if let Some(m) = self.match_at(input, i) {
                 return Some(m);
             }
             let c = input[i..].chars().next()?;
             i += c.len_utf8();
         }
+        None
     }
 
     /// `re.test(input)`.
@@ -543,8 +594,9 @@ impl RegExp {
         let mut out = String::new();
         let mut last = 0;
         let mut from = 0;
+        let last_start = self.last_start(input);
         while from <= input.len() {
-            let Some(m) = self.exec_from(input, from) else {
+            let Some(m) = last_start.and_then(|l| self.exec_from(input, from, l)) else {
                 break;
             };
             out.push_str(&input[last..m.start]);
@@ -590,6 +642,24 @@ mod tests {
 
     fn m(re: &str, s: &str) -> Option<String> {
         RegExp::new(re).exec(s).map(|m| m.get(0).to_string())
+    }
+
+    #[test]
+    fn searches_only_where_a_match_can_start() {
+        // Every match of `a(.*?)b` has a `b` at or after its start.
+        let re = RegExp::new(r"\\a(.*?)b(.*?)c");
+        assert_eq!(re.required, ["\\a", "b", "c"]);
+        assert_eq!(m(r"\\a(.*?)b(.*?)c", r"\a\a1b2c"), Some(r"\a\a1b2c".into()));
+        assert_eq!(m(r"\\a(.*?)b(.*?)c", r"\a1b2\a"), None);
+        assert_eq!(m(r"x(.*?)b", "x\nb xb"), Some("xb".into()));
+        assert_eq!(
+            re.replace_all_with(&r"\a b c\a".repeat(3), "[$1|$2]"),
+            r"[ | ][\a | ][\a | ]\a"
+        );
+        // Lazy repetitions take as few as will do.
+        assert_eq!(m(r"a(.*?)b", "a1b2b"), Some("a1b".into()));
+        assert_eq!(m(r"a(.{2,}?)b", "abbbb"), Some("abbb".into()));
+        assert_eq!(m(r"a(.{0,1}?)c", "abbc"), None);
     }
 
     #[test]

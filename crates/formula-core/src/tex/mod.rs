@@ -186,6 +186,7 @@ impl TeX {
     /// `compile`: parses a formula, displayed or not.
     pub(crate) fn compile(&self, latex: &str, display: bool) -> Result<Node, TexError> {
         self.parse_options.clear();
+        self.parse_options.length.set(latex.len());
         // `preFilters` (begingroup's), on the formula's text.
         let pre: Vec<_> = self
             .parse_options

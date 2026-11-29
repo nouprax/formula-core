@@ -94,15 +94,34 @@ pub(crate) fn replace(tex: &str) -> String {
     tex
 }
 
-/// The longest TeX a `\ce` or `\pu` of `len` bytes may make: `maxBuffer`,
-/// or 256 times its length if more (not MathJax's: see `texify::to_tex`).
-fn limit(parser: &TexParser<'_>, len: usize) -> usize {
+/// The most TeX a `\ce` or `\pu` may make: what is left of the TeX the
+/// formula's `\ce`s and `\pu`s may make all together, `maxBuffer` or 256
+/// times the formula's length if more (not MathJax's: see `texify::to_tex`
+/// and the departures). A bound for each call alone does not do: a `\ce`
+/// writes a superscript twice, so in `\ce{^{\pu{\ce{^{\pu{...}}}}}}` each
+/// `\pu` is made into TeX twice as often as the one around it, a call at a
+/// time.
+fn limit(parser: &TexParser<'_>) -> usize {
     let max = parser
         .options()
         .get("maxBuffer")
         .and_then(|v| v.as_num())
         .unwrap_or(5.0 * 1024.0) as usize;
-    max.max(len.saturating_mul(256))
+    let total = max.max(parser.configuration.length.get().saturating_mul(256));
+    total.saturating_sub(written(parser, 0))
+}
+
+/// The TeX the formula's `\ce`s and `\pu`s have made so far, `more` added
+/// to it.
+fn written(parser: &TexParser<'_>, more: usize) -> usize {
+    parser.configuration.formula_data(
+        "mhchem",
+        || 0usize,
+        |written| {
+            *written = written.saturating_add(more);
+            *written
+        },
+    )
 }
 
 /// `MhchemMethods.Machine`: `\ce{...}` and `\pu{...}`: the argument as
@@ -115,12 +134,13 @@ pub(crate) fn machine(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> P
         _ => "ce",
     };
     let arg = parser.get_arg(name)?;
-    let limit = limit(parser, arg.len());
+    let limit = limit(parser);
     // mhchemParser's recursion nests as the formula does, within the
     // parser's bound.
     let depth = MAX_DEPTH.saturating_sub(parser.configuration.levels.get());
-    let tex = parser::with_depth_bound(depth, || texify::to_tex(&arg, machine, limit))
+    let tex = parser::with_depth_bound(depth, || texify::to_tex_compact(&arg, machine, limit))
         .map_err(|(id, message)| TexError::new(id, &message, &[]))?;
+    written(parser, tex.len());
     let tex = replace(&tex);
     let at = parser.call_span();
     let mut string = Source::synthetic(&tex, at);
@@ -129,10 +149,36 @@ pub(crate) fn machine(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> P
     DONE
 }
 
+/// `\mhchemtextchoice{X}`: `\mathchoice{\textstyle X}{X}{X}{X}` with `X`
+/// read and parsed once, which the TeX of mhchem's fractions uses
+/// (`texify::to_tex_compact`; not MathJax's).
+pub(crate) fn text_choice(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let body = crate::tex::base::methods::math_field(parser, name)?;
+    parser.push_node(Node::TextChoice(Box::new(body), Span::NONE))?;
+    DONE
+}
+
+static MHCHEM_TEXT_CHOICE: LazyLock<
+    std::collections::HashMap<&'static str, crate::tex::token::Macro>,
+> = LazyLock::new(|| {
+    crate::tex::token_map::macro_map(&[("mhchemtextchoice", text_choice as _, &[])])
+});
+
+fn maps(registry: &mut crate::tex::map_handler::MapHandler) {
+    mappings::register(registry);
+    registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new(
+        "mhchem-text-choice",
+        Some(&*MHCHEM_TEXT_CHOICE),
+    )));
+}
+
 /// `MhchemConfiguration`.
 pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "mhchem",
-    handler: &[(HandlerType::Macro, &["mhchem", "mhchem-chars"])],
-    maps: mappings::register,
+    handler: &[(
+        HandlerType::Macro,
+        &["mhchem", "mhchem-chars", "mhchem-text-choice"],
+    )],
+    maps,
     ..Configuration::EMPTY
 };

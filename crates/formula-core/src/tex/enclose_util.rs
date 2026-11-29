@@ -5,6 +5,7 @@
 
 use crate::ast::Span;
 use crate::ast::{AtomClass, ColumnAlign, Enclose, Length, LineStyle, Node, Notation};
+use crate::tex::unit_util::bounded;
 
 const THICKNESS: f32 = 0.067;
 /// MathJax's menclose defaults, in em: the padding and the lines'
@@ -148,10 +149,10 @@ fn mathml_length(text: &str, size: f32) -> Option<Length> {
         return None;
     }
     Some(match unit {
-        Some("%") => Length::math(m / 100.0 * size),
+        Some("%") => Length::math(bounded(m / 100.0 * size)),
         Some(u @ ("em" | "ex" | "mu")) => Length::math(dimen(&format!("{m}{u}"), 0).ok()?),
         Some(u) => Length::absolute(dimen(&format!("{m}{u}"), 0).ok()?),
-        None => Length::math(m * size),
+        None => Length::math(bounded(m * size)),
     })
 }
 

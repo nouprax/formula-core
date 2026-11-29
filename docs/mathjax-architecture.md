@@ -198,6 +198,7 @@ the source that decides it.
 | `x'\rm^2` (a superscript after primes that something else ended) | Nests: `(x')^2` | Error: "Double exponent: use braces to clarify" | The TeXbook, appendix B: `'` is `^{\prime}`; once it is done, `^2` is a second superscript on the same atom. (`x'^2` is `x^{\prime 2}` in both.) |
 | A formula nested hundreds of levels deep | No bound (the browser's stack decides) | Error: "formula nested too deeply (more than 800 levels)", counting the items on every parser's stack and 2 more for each math parser but the formula's own (so about 800 groups or `\left`, 266 fractions, radicals or accents, 133 `\boxed`) | A bound so that every formula that parses also lays out in bounded stack and memory (TeX's own limits, such as `grouping levels=255`, bound it too). |
 | The number of macro expansions | Counted per parser (`maxMacros` for each argument's parser) | Counted for the whole formula | A bound on the work a formula can make: per parser, nested arguments multiply it. |
+| Dimensions past TeX's largest, `\maxdimen` (16383.99999pt): `\rule{1cm}{99999cm}`, `\kern`, `\Rule`, `\bbox`'s padding, `\enclose`'s lengths, `\xmathstrut`'s factors (below 16384) | As written, however large | `\maxdimen` (a factor 16383.99999), the value TeX goes on with after its error "Dimension too large" | The TeXbook, chapter 10: TeX takes no dimension of 2^30 sp or more. |
 | `\hskip 1em plus 1fil minus 2pt` (glue with stretch and shrink) | Reads `1em`, and sets `plus 1fil minus 2pt` as letters | Reads the whole glue; outside an alignment it is its natural width | The TeXbook, chapter 12: `plus` and `minus` are part of the glue specification. |
 | `\mathrel=` and `\mathrel{=}` (a math field, one token or a group) | Parsed alike | The token itself, or an Ord atom of the group's list | The TeXbook, chapter 17: a math field is a symbol or a math list in braces, and a braced list is an Ord atom (`{=}` is not a relation). |
 | `\begin{array}{c|@{}c}` and other rules next to `@{}` or `!{}` | Adds `\hspace{.5em}` or `\hspace{.25em}` to the cells beside them, for the `\arraycolsep` MathML lacks | Adds nothing; the columns have `\arraycolsep` as LaTeX gives it | array.sty: `\arraycolsep` is on each side of a column, except beside `@{}` material, which a rule keeps it from. |
@@ -270,7 +271,8 @@ the source that decides it.
 | `\intertext` in `empheq` | Error: "Undefined control sequence \intertext" (MathJax has no `\intertext`) | Error: "You cannot use \intertext inside the \`empheq' environment, as \`empheq' creates an unbreakable box" | empheq.dtx's `\EQ_intertext:`. |
 | `\ce{A -> B}`, `\ce{A <=>> B}`, `\ce{A\bond{~-}B}` and mhchem's other arrows and bonds | Characters of MathJax's mhchem font (U+E408 to U+E42E, its Private Use Area): `\mhchemlongrightarrow`, `\tripledash`, `\mhchemBondTD`, ... | The same characters in the AST, drawn from the math font's arrows and harpoons (`⟶`, `⟵`, `⟷`, `⇌`, `⇆`, `→`, ...; `<=>>` and `<<=>` as `⇀` over `↽`, one half as long as the other) and from rules (`\tripledash` three dashes as wide as a `−`, the bonds `-` lines `.1em` and `.2em` from the axis, as mhchemParser's TeX for them places them) | formula-core sets math in a Unicode math font, which has no mhchem font; mhchemParser's TeX (`{\rlap{\lower.2em{-}}\rlap{\raise.2em{\tripledash}}-}` and so on) says where the lines go. |
 | `\ce{A ->[x][y] B}` (mhchem's extensible arrows, `\mhchemxrightarrow` and friends) | MathJax's `xArrow` spaces: each label padded by MathJax's `l` and `r` | amsmath's `\ext@arrow`, with MathJax's `l` and `r` as the spaces the labels are measured with, and the labels set as amsmath sets those of an arrow pointing the same way (`0359`, `3095`; `3399` both ways) | amsmath.dtx: `\ext@arrow`, as formula-core's other extensible arrows. |
-| `\ce` and `\pu` whose TeX is longer than `maxBuffer` and 256 times their argument (`\ce{^{\ce{^{\ce{...}}}}}`, whose superscripts mhchemParser writes twice, doubling the TeX at each level) | No bound | Error: "MathJax internal buffer size exceeded; is there a recursive macro call?" | A bound on the work a formula can make, as for macros; without nesting, mhchem's TeX is about 100 times its input at most (a `\pu` of fractions, each set four times in a `\mathchoice`). |
+| A `\pu`'s fractions (`\pu{J//mol K}`, and mhchem's other fractions) | mhchemParser writes each as `\mathchoice{\textstyle X}{X}{X}{X}`, `X` four times, with the fractions before it in its numerator and any `\pu` in it made into TeX again in each copy: n fractions are 4^n times as long (`\pu{a//a//a//a//a//b}`, 16 bytes, is 46 KB of TeX; ten fractions 47 MB; twenty, longer than JavaScript's longest string; four nested `\pu`s, 45 bytes, take 4.7 s in Node) | Each written once, `\mhchemtextchoice{X}` (a command of formula-core's, which sets as that `\mathchoice` does: `\textstyle X` in display style, its style switch lasting after it as TeX's does, and `X` in the others), so the TeX grows with the input linearly | The same layout, checked on every case of `testdata/mhchem/cases.tsv` in the four styles (`compact_tex_sets_as_mhchemparsers`); only the TeX's length changes. |
+| `\ce` and `\pu` whose TeX, all of a formula's together, is longer than `maxBuffer` and 256 times the formula (`\ce{^{\pu{\ce{^{\pu{...}}Y}}Y}`, whose superscripts mhchemParser writes twice, so each `\pu` is made into TeX twice as often as the one around it) | No bound | Error: "MathJax internal buffer size exceeded; is there a recursive macro call?" | A bound on the work a formula can make, as for macros, and for the whole formula, as `maxMacros` is: a bound for each `\ce` alone lets nested ones multiply it. |
 | `\ce` nested in `\ce` (and mhchem's other recursion) as deep as the nesting bound; a chain of inferences in a proof tree as long | No bound | Error: "formula nested too deeply (more than 800 levels)": mhchemParser's recursion and the depth of a proof's inferences count as the formula's nesting | The nesting bound above: what parses lays out in bounded stack and memory. |
 | bussproofs' proof trees (`prooftree`) | MathML tables: each formula padded by `.5ex`, the labels' `mpadded` beside the rule, `balanceRules` moving each conclusion over its line's middle once measured | bussproofs.sty's: each formula with `\ScoreOverhang` (4pt) on each side, the line from the first premise's conclusion to the last's (or the conclusion's, if wider), `\extraVskip` (2pt) above and below it, the conclusion centered under it (`\joinUnary`, `\joinBinary`), hypotheses `\defaultHypSeparation` (.2in) apart, labels `\labelSpacing` (3pt) from the line and centered on it, `\rootAtTop` trees upside down, and the tree lowered by half its height less 3pt (`\DisplayProof`) | bussproofs.sty 1.1. |
 | `\Axiom$\Gamma\fCenter\Delta$` and the `Inf` forms with `\fCenter` | A three-column table: the parts `.5ex` from the middle column (`\fCenter`, parsed apart), the centers of a chain of unary inferences' sequents aligned | bussproofs.sty's: `\hbox{$\mathord{\Gamma}\fCenter\mathord{\relax}$}` then `\hbox{$\Delta$}`, the formula's center where the first box ends, so every inference aligns it (a unary one with its premise's center, the others centered on their premises) | bussproofs.sty 1.1: `\Axiom`, `\buildConclusion`; its `\fCenter` is `\relax`, as MathJax's. |
@@ -314,6 +316,26 @@ mhchem's tokens), which the translation must write identically, errors
 included. `FORMULA_CORE_MHCHEM_CASES` names more such files to check
 (`node scripts/mhchem/cases.mjs ... 200000` writes 165 144 cases, all
 identical when this was written).
+
+The public entry points are fuzzed with cargo-fuzz (`fuzz/`, built
+apart from the workspace with nightly Rust): `render_latex` and
+`render_latex_recover` (with noerrors, so that formulas with errors are
+laid out too) on any formula, with render options and added packages
+chosen by the input's first bytes; `render_document_recover` on formulas
+that share a document's definitions, labels and options; and mhchem's
+`\ce` and `\pu` on any argument. A target fails on a panic, a stack
+overflow, a formula taking more than 20 seconds or 3 GB, or a display
+list breaking the IR's promises (a number that is not finite, an ink box
+that does not hold the advance); `render_latex` also requires
+`render_latex_recover` to give the same display list wherever
+`render_latex` succeeds, and makes the formula's segments and SVG.
+`scripts/fuzz/corpus.py` seeds the targets with the testsuite's records
+(for `render_document`, also each test's records in order) and mhchem's
+cases, and writes the dictionary of the testsuite's control sequences
+(`fuzz/tex.dict`). CI fuzzes each target for a minute, on inputs of up
+to 2 KB. Each problem found is a test in `tests/stress.rs`: `\pu`'s
+fractions, nested `\ce` and `\pu`, and the bound on dimensions (see the
+departures), and mhchem's replacements in long TeX.
 
 ## Features from amsmath
 
