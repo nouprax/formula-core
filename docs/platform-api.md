@@ -298,11 +298,13 @@ let path: CGPath = formula.path(fontSize: 17)
   and whose ascent and descent are the formula's.
 - In-line math becomes one attachment per segment, joined by a space
   whose `.kern` makes it `glue` em: TextKit keeps it within a line
-  and drops it at a line end, as TeX discards glue. A `\*` is a soft
-  hyphen whose font is stretched so its hyphen is as wide as the `×`:
-  TextKit counts the hyphen only where the line breaks there, as TeX
-  does a discretionary's pre-break material, and the attachment draws
-  the `×`.
+  and drops it at a line end, as TeX discards glue. Where a `\*`'s `×`
+  would not fit after its piece, the attachment's bounds (which TextKit
+  asks for at each place it tries in a line) take the `×`'s width too,
+  so the line breaks before the piece: a line that breaks after it has
+  room for the `×`, as TeX counts a discretionary's pre-break material.
+  (TextKit ignores an attachment's kern and keeps each advance >= 0, so
+  room that only a break keeps cannot be made with kerns.)
 - Color: items without a color take the attributed string's
   `.foregroundColor` (so dark mode and tint follow the text).
 - Accessibility: each attachment's `accessibilityLabel` is the alt text.

@@ -88,22 +88,11 @@ extension Renderer {
             let last = i == pieces.count - 1
             let box = Box(p.formula, size: size, color: color, mark: p.discretionary, label: i == 0 ? p.formula.alt : nil)
             out.append(box.string(attributes))
-            // Glue is the width of a character after the piece (TextKit
-            // ignores an attachment's kern), and an advance stays >= 0.
-            let mark = p.penalty < 10000 ? (p.discretionary?.width ?? 0) * size : 0
+            // Glue is the width of a character after the piece: TextKit
+            // ignores an attachment's kern.
             if p.penalty <= -10000 {
                 // U+2028 LINE SEPARATOR: a forced break within the paragraph.
                 out.append(NSAttributedString(string: "\u{2028}", attributes: attributes))
-            } else if mark != 0 {
-                // A `\*`: a soft hyphen, whose hyphen TextKit counts only
-                // where the line breaks at it, as TeX does a discretionary.
-                // Its font is the text's stretched so the hyphen is as wide
-                // as the `×`, and it is clear: the box draws the `×`.
-                if p.glue != 0 { out.append(glue(p.glue * size, nbsp, font, attributes)) }
-                var h = attributes
-                h[.font] = stretched(font, to: mark)
-                h[.foregroundColor] = NativeColor.clear
-                out.append(NSAttributedString(string: "\u{00AD}", attributes: h))
             } else if p.penalty < 10000 {
                 // A breakable space, `glue` em wide, which a line end drops.
                 out.append(glue(p.glue * size, " ", font, attributes))
@@ -143,15 +132,6 @@ extension Renderer {
         var a = attributes
         a[.kern] = width - advance(of: text, in: font)
         return NSAttributedString(string: text, attributes: a)
-    }
-
-    /// `font` stretched across so that its hyphen is at least `width`
-    /// points wide (whichever hyphen TextKit shows at a soft hyphen).
-    private func stretched(_ font: CTFont, to width: CGFloat) -> NativeFont {
-        let hyphen = ["-", "\u{2010}"].map { advance(of: $0, in: font) }.filter { $0 > 0 }.min() ?? 0
-        guard hyphen > 0 else { return font as NativeFont }
-        var matrix = CGAffineTransform(scaleX: width / hyphen, y: 1)
-        return CTFontCreateCopyWithAttributes(font, 0, &matrix, nil) as NativeFont
     }
 
     private func advance(of text: String, in font: CTFont) -> CGFloat {
@@ -218,7 +198,7 @@ final class Box: NSTextAttachment {
         for attributes: [NSAttributedString.Key: Any], location: NSTextLocation, textContainer: NSTextContainer?,
         proposedLineFragment: CGRect, position: CGPoint
     ) -> CGRect {
-        bounds
+        fit(position.x, proposedLineFragment.width - 2 * (textContainer?.lineFragmentPadding ?? 0))
     }
 
     // TextKit 1.
@@ -226,7 +206,23 @@ final class Box: NSTextAttachment {
         for textContainer: NSTextContainer?, proposedLineFragment lineFrag: CGRect, glyphPosition position: CGPoint,
         characterIndex charIndex: Int
     ) -> CGRect {
-        bounds
+        fit(position.x, lineFrag.width - 2 * (textContainer?.lineFragmentPadding ?? 0))
+    }
+
+    /// The bounds at `x` in a line `width` wide. TextKit asks for them at
+    /// each place it tries in a line and breaks before what does not fit.
+    /// A piece after which a `\*` may break, and whose `×` would not fit
+    /// after it here, takes the `×`'s width too: the line then breaks
+    /// before it, unless it starts the line, and a line that breaks after
+    /// it has room for the `×`, as TeX counts a discretionary's pre-break
+    /// material.
+    private func fit(_ x: CGFloat, _ width: CGFloat) -> CGRect {
+        guard let m = mark, x > 0 else { return bounds }
+        let room = m.width * size
+        guard x + bounds.width <= width, x + bounds.width + room > width else { return bounds }
+        var b = bounds
+        b.size.width += room
+        return b
     }
 
     override func viewProvider(
@@ -241,12 +237,12 @@ final class Box: NSTextAttachment {
 
     #if canImport(UIKit)
         // TextKit 1 and text without views: an image of the box (ink
-        // beyond it is cut off).
+        // beyond it, and a `\*`'s `×`, are cut off).
         override func image(forBounds imageBounds: CGRect, textContainer: NSTextContainer?, characterIndex charIndex: Int)
             -> UIImage?
         {
             let fill = color.resolvedColor(with: .current).cgColor
-            return UIGraphicsImageRenderer(size: bounds.size).image { c in
+            return UIGraphicsImageRenderer(size: imageBounds.size).image { c in
                 formula.draw(in: c.cgContext, at: CGPoint(x: 0, y: formula.ascent * size), size: size, color: fill)
             }
         }
@@ -254,7 +250,7 @@ final class Box: NSTextAttachment {
         override func image(forBounds imageBounds: CGRect, textContainer: NSTextContainer?, characterIndex charIndex: Int)
             -> NSImage?
         {
-            NSImage(size: bounds.size, flipped: true) { [self] _ in
+            NSImage(size: imageBounds.size, flipped: true) { [self] _ in
                 guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
                 formula.draw(in: ctx, at: CGPoint(x: 0, y: formula.ascent * size), size: size, color: color.cgColor)
                 return true
@@ -285,12 +281,12 @@ final class Provider: NSTextAttachmentViewProvider {
         else { return false }
         // Only what a line end drops or what draws nothing may follow it
         // on its line: a space, U+2028, a joiner, the end of an isolate, or
-        // a soft hyphen (and the glue before it).
+        // a no-break space.
         let end = lines[i].characterRange.upperBound
         guard end > offset else { return false }
         for k in (offset + 1)..<max(offset + 1, end) {
             let c = text.character(at: k)
-            if [0x20, 0xA0, 0xAD, 0x2028, 0x2060, 0x2069].contains(c) { continue }
+            if [0x20, 0xA0, 0x2028, 0x2060, 0x2069].contains(c) { continue }
             return false
         }
         return true

@@ -35,10 +35,12 @@ in. `FormulaCore` wraps that internal module:
     `glue` em wide (TextKit ignores an attachment's own kern). No-break
     spaces and word joiners keep pieces together where TeX does not
     break, and `\\` becomes U+2028.
-  - A `\*` becomes a soft hyphen: TextKit counts its hyphen only where
-    the line breaks there, as TeX does a discretionary. Its font is the
-    text's, stretched so the hyphen is as wide as the `×`, and clear.
+  - Where a `\*`'s `×` would not fit after its piece, the piece's bounds
+    take the `×`'s width too (TextKit asks for them at each place it tries
+    in a line), so the line breaks before it: a line that breaks after it
+    has room for the `×`, as TeX counts a discretionary's pre-break material.
   - TextKit 2 draws each attachment with a view, unclipped, and shows a
-    `\*`'s `×` where the line breaks after it. TextKit 1 draws an image.
+    `\*`'s `×` where the line breaks after it. TextKit 1 draws an image,
+    without the `×`.
   - Core Text gets a run delegate and the `Formula` under `.formula`.
 - `text(latex, size:)` gives SwiftUI `Text`.
