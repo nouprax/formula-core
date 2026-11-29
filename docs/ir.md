@@ -205,13 +205,16 @@ allows a break:
 - unless the next item is another relation or an explicit penalty.
 
 Each segment is its own display list. All segments share the formula's
-baseline. A segment carries the penalty for breaking after it (10000 never,
-for the last segment; -10000 always), `glue_after` (Swift, Kotlin and
-WASM: `glue`), the space in em between it and the next segment (0 for the
-last), and `pre_break` (`discretionary`: TeX's pre-break material), a
+baseline. A segment carries the penalty for breaking after it (10000 never;
+-10000 always), `glue_after` (Swift, Kotlin and WASM: `glue`), the space in
+em between it and the next segment, and `pre_break` (`discretionary`: TeX's pre-break material), a
 display list to draw at the end of the line, on the same baseline, if the
 line breaks after this segment (the `×` of `\*`; usually none). The space
-at a break is not part of either display list.
+at a break is not part of either display list. The last segment's penalty
+and space are what comes between the formula and the text after it: 10000
+and 0, unless the formula ends with an explicit break (`a\\`,
+`a\allowbreak\quad`, `a\*`), which stays, as TeX keeps a penalty that ends
+a math list.
 
 Place the segments as consecutive inline objects, aligned on their
 baselines, with a breakable space of `glue_after` em between each and the

@@ -573,7 +573,8 @@ pub unsafe extern "C" fn fc_segments_penalty(segments: *const FcSegments, index:
 
 /// The space (em) between segment `index` and the next: keep it when the
 /// next segment follows on the same line, drop it at a line break there.
-/// 0 for the last segment or if out of range.
+/// For the last segment, the space after an explicit break that ends the
+/// formula, else 0; 0 if out of range.
 ///
 /// # Safety
 /// `segments` must be a live segment list.

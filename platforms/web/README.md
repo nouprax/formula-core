@@ -4,13 +4,20 @@ Bindings: `crates/formula-core-wasm` via `wasm-bindgen`. Layout runs in WASM; th
 JavaScript side is only a thin paint loop, because WASM cannot reach the DOM
 or Canvas directly.
 
-```bash
-cargo install wasm-pack
-```
+The package here (`formula-core`, TypeScript, not published yet) wraps the
+WASM module for pages: `Renderer.inline` / `display` (DOM) and `html`
+(strings, also on a server) put formulas into a host's own text as
+`inline-block`s in em, on the baseline and in `currentColor`; `Formula`
+draws as SVG or on a canvas; `define` registers `<fc-math>`. The
+[tutorial](../../docs/tutorial/web.md) walks through it, quoting the sample
+page [`samples/web`](../../samples/web), which is also its test:
 
 ```bash
-wasm-pack build crates/formula-core-wasm --target web --release
+platforms/web/build.sh                      # needs wasm-bindgen-cli 0.2.130
+cd platforms/web && npx playwright test     # geometry and screenshots
 ```
+
+The WASM module underneath:
 
 Exports: `version()`, `font()` (the bundled font's bytes), `metrics()`
 (its vertical metrics as JSON: `ascender`, `descender`, `gap`, `ex`,

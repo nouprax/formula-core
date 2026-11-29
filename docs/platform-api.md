@@ -384,7 +384,7 @@ formula.draw(d2dContext, baselineOrigin, fontSizeDip, brush);
   overhang; `GetBreakConditions` carries the segment penalties. Drawing
   uses `DrawGlyphRun` per run (the core's runs map 1:1 onto
   `DWRITE_GLYPH_RUN`) and `FillRectangle` / `FillGeometry`.
-- RAII handles (`fc::Formula`, `fc::Segments`) wrap the C ABI, so C
+- RAII handles (`fc::Formula`, `fc::Pieces`) wrap the C ABI, so C
   users and C++ users share one library.
 - Accessibility: the hosting control exposes the alt text through UI
   Automation (`Name`).
@@ -415,10 +415,12 @@ math.formula(latex).draw(ctx, x, baselineY, fontSizePx);
 - Glyphs are SVG `<path>`s from the outlines (the browser cannot draw a
   glyph by id), shared per page through `<use>` of one hidden `<defs>`
   the page owns (not a library global).
-- In-line math: one box per segment with a break opportunity and a gap of
+- In-line math: one box per piece with a break opportunity and a gap of
   `glue` em between them.
-- Accessibility: `role="math"`, `aria-label` with the alt text; copy
-  gives the LaTeX source.
+- Accessibility: `role="math"`, `aria-label` with the alt text; the
+  drawing is hidden from assistive technology, but `\ref`/`\eqref` links
+  are not, and each is named by the number it shows. Copying gives the
+  LaTeX source.
 
 ### Data flow of an inline formula (all platforms)
 

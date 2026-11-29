@@ -1,0 +1,27 @@
+{
+    "name": "formula-core",
+    "version": "0.0.0",
+    "private": true,
+    "description": "TeX math for the web: formulas as inline boxes in a host's own rich text",
+    "license": "MIT",
+    "type": "module",
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "files": [
+        "dist",
+        "pkg"
+    ],
+    "scripts": {
+        "build": "./build.sh",
+        "check": "tsc --noEmit -p .",
+        "test": "playwright test"
+    },
+    "devDependencies": {
+        "@playwright/test": "1.63.0",
+        "typescript": "5.9.3"
+    }
+}

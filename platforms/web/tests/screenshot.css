@@ -1,0 +1,6 @@
+/* For the screenshots: hide the text's glyphs, which each machine's
+   FreeType settings rasterize a little differently, and keep everything
+   formula-core draws (paths in currentColor), links' underlines and rules. */
+main {
+    -webkit-text-fill-color: transparent;
+}

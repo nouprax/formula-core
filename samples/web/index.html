@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>formula-core on the web</title>
+        <script type="importmap">
+            { "imports": { "formula-core": "/platforms/web/dist/index.js" } }
+        </script>
+        <style>
+            :root {
+                color-scheme: light dark;
+                --text: #1b1b1f;
+                --page: #ffffff;
+                --rule: #d8d8de;
+            }
+            @media (prefers-color-scheme: dark) {
+                :root {
+                    --text: #e6e6ea;
+                    --page: #16161a;
+                    --rule: #3a3a42;
+                }
+            }
+            body {
+                margin: 0;
+                background: var(--page);
+                color: var(--text);
+                font:
+                    18px/1.5 "Computer Modern",
+                    serif;
+            }
+            main {
+                max-width: 36em;
+                margin: 0 auto;
+                padding: 16px;
+            }
+            section + section {
+                border-top: 1px solid var(--rule);
+                margin-top: 2em;
+            }
+            h1 {
+                font-size: 1.6em;
+                line-height: 1.25;
+            }
+            h2 {
+                font-size: 1em;
+                text-transform: uppercase;
+                letter-spacing: 0.08em;
+            }
+            a {
+                color: #2f6fd0;
+            }
+            canvas {
+                display: block;
+                width: 100%;
+            }
+            .math-error {
+                color: #b00020;
+            }
+        </style>
+    </head>
+    <body>
+        <main>
+            <section id="document" data-source="../document.md"></section>
+            <section>
+                <h2>DOM</h2>
+                <p id="dom">The area of a circle is</p>
+            </section>
+            <section>
+                <h2>Custom element</h2>
+                <p id="element">
+                    Euler: <fc-math>e^{i\pi} + 1 = 0</fc-math>, and displayed:
+                    <fc-math display>\sum_{n=1}^\infty \frac{1}{n^2} = \frac{\pi^2}{6}</fc-math>
+                </p>
+            </section>
+            <section>
+                <h2>Canvas</h2>
+                <canvas id="canvas" width="640" height="120"></canvas>
+            </section>
+        </main>
+        <script type="module" src="./main.js"></script>
+    </body>
+</html>

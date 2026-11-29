@@ -9,3 +9,7 @@
 /fuzz/target
 __pycache__/
 node_modules/
+/platforms/web/pkg
+/platforms/web/dist
+/platforms/web/test-results
+/platforms/web/playwright-report
