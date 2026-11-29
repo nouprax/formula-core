@@ -240,9 +240,8 @@ fn set_options(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let text = parser.get_arg(name)?.to_string();
     // `ParseUtil.keyvalOptions`: a key alone is `true`, and `true` and
     // `false` are booleans.
-    let options: Vec<(String, OptValue)> = crate::tex::enclose_util::keyval(&text)
+    let options: Vec<(String, OptValue)> = crate::tex::enclose_util::keyval(&text)?
         .into_iter()
-        .filter(|(key, _)| !key.is_empty())
         .map(|(key, value)| {
             let value = match value.as_str() {
                 "true" => OptValue::Bool(true),

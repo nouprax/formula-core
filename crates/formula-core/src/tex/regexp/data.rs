@@ -82,95 +82,96 @@ pub(super) const ALL: &[(&str, &str, RegExp)] = &[
     ("\\u00B0C|\\^oC|\\^{o}C", "g", RegExp { at: r75::at, groups: 0, anchored: false, global: true, required: &[] }),
     ("\\u00B0F|\\^oF|\\^{o}F", "g", RegExp { at: r76::at, groups: 0, anchored: false, global: true, required: &[] }),
     ("[\\^_]", "", RegExp { at: r77::at, groups: 0, anchored: false, global: false, required: &[] }),
-    (" +", "g", RegExp { at: r78::at, groups: 0, anchored: false, global: true, required: &[] }),
-    ("\\\\?[${}\\\\]|\\\\\\(|\\\\(?:eq)?ref\\s*\\{|\\\\U", "", RegExp { at: r79::at, groups: 0, anchored: false, global: false, required: &[] }),
-    ("^(eq)?ref\\s*\\{", "", RegExp { at: r80::at, groups: 1, anchored: true, global: false, required: &["ref", "{"] }),
-    ("[${}\\\\]", "", RegExp { at: r81::at, groups: 0, anchored: false, global: false, required: &[] }),
-    ("^\\s*(?:([0-9A-F])|\\{\\s*([0-9A-F]+)\\s*\\})", "", RegExp { at: r82::at, groups: 2, anchored: true, global: false, required: &[] }),
-    ("\\n+", "g", RegExp { at: r83::at, groups: 0, anchored: false, global: true, required: &[] }),
-    ("[1-9]", "", RegExp { at: r84::at, groups: 0, anchored: false, global: false, required: &[] }),
-    ("^[a-z]", "i", RegExp { at: r85::at, groups: 0, anchored: true, global: false, required: &[] }),
-    ("(^|[^\\\\])(\\\\\\\\)*\\\\[a-z]+$", "i", RegExp { at: r86::at, groups: 2, anchored: false, global: false, required: &[] }),
-    ("%(\\d+|\\{\\d+\\}|\\{[a-z]+:%\\d+(?:\\|(?:%\\{\\d+\\}|%.|[^}])*)+\\}|.)", "g", RegExp { at: r87::at, groups: 1, anchored: false, global: true, required: &["%"] }),
-    ("^\\{([a-z]+):%(\\d+)\\|(.*)\\}$", "", RegExp { at: r88::at, groups: 3, anchored: true, global: false, required: &["{", ":%", "|", "}"] }),
-    ("\\s", "", RegExp { at: r89::at, groups: 0, anchored: false, global: false, required: &[] }),
-    ("^(([a-z]+) ?|[\\uD800-\\uDBFF].|.)", "i", RegExp { at: r90::at, groups: 2, anchored: true, global: false, required: &[] }),
-    (",", "", RegExp { at: r91::at, groups: 0, anchored: false, global: false, required: &[","] }),
-    ("\\\\$", "", RegExp { at: r92::at, groups: 0, anchored: false, global: false, required: &["\\"] }),
-    (" $", "", RegExp { at: r93::at, groups: 0, anchored: false, global: false, required: &[" "] }),
-    ("[-*]", "i", RegExp { at: r94::at, groups: 0, anchored: false, global: false, required: &[] }),
-    ("[^0-9]", "", RegExp { at: r95::at, groups: 0, anchored: false, global: false, required: &[] }),
-    ("[><VA.|=]", "", RegExp { at: r96::at, groups: 0, anchored: false, global: false, required: &[] }),
-    ("^(?:[0-9]+(?:\\{,\\}[0-9]{3})*(?:\\.[0-9]*)?|\\.[0-9]+)", "", RegExp { at: r97::at, groups: 0, anchored: true, global: false, required: &[] }),
-    ("[0-9.,]", "", RegExp { at: r98::at, groups: 0, anchored: false, global: false, required: &[] }),
-    ("[a-zA-Z]", "", RegExp { at: r99::at, groups: 0, anchored: false, global: false, required: &[] }),
-    ("^\\\\", "", RegExp { at: r100::at, groups: 0, anchored: true, global: false, required: &["\\"] }),
-    ("\\s+", "g", RegExp { at: r101::at, groups: 0, anchored: false, global: true, required: &[] }),
-    ("\\d", "", RegExp { at: r102::at, groups: 0, anchored: false, global: false, required: &[] }),
-    ("&thinsp;", "", RegExp { at: r103::at, groups: 0, anchored: false, global: false, required: &["&thinsp;"] }),
-    ("withdelims$", "", RegExp { at: r104::at, groups: 0, anchored: false, global: false, required: &["withdelims"] }),
-    ("^\\\\above", "", RegExp { at: r105::at, groups: 0, anchored: true, global: false, required: &["\\above"] }),
-    ("^\\\\atop", "", RegExp { at: r106::at, groups: 0, anchored: true, global: false, required: &["\\atop"] }),
-    ("-?[0-9]+", "", RegExp { at: r107::at, groups: 0, anchored: false, global: false, required: &[] }),
-    ("^\\s+", "", RegExp { at: r108::at, groups: 0, anchored: true, global: false, required: &[] }),
-    ("^([a-z]+)\\s*=\\s*('[^'\\n]*'|\"[^\"\\n]*\"|[^ ,\\n]*)[\\s\\n]*,?[\\s\\n]*", "i", RegExp { at: r109::at, groups: 2, anchored: true, global: false, required: &[] }),
-    ("[\\s\\n=]", "", RegExp { at: r110::at, groups: 0, anchored: false, global: false, required: &[] }),
-    ("^(['\"])(.*)\\1$", "", RegExp { at: r111::at, groups: 2, anchored: true, global: false, required: &[] }),
-    ("^((\\\\cr)[^a-zA-Z]|\\\\\\\\)", "", RegExp { at: r112::at, groups: 2, anchored: true, global: false, required: &[] }),
-    ("^\\s*\\\\text[^a-zA-Z]", "", RegExp { at: r113::at, groups: 0, anchored: true, global: false, required: &["\\text"] }),
-    ("\\s+$", "", RegExp { at: r114::at, groups: 0, anchored: false, global: false, required: &[] }),
-    ("^\\d+$", "", RegExp { at: r115::at, groups: 0, anchored: true, global: false, required: &[] }),
-    ("\\\\", "", RegExp { at: r116::at, groups: 0, anchored: false, global: false, required: &["\\"] }),
-    ("^([lcr]{1,3})?$", "", RegExp { at: r117::at, groups: 1, anchored: true, global: false, required: &[] }),
-    ("^(\\.\\d+|\\d+(\\.\\d*)?)(pt|em|ex|mu|px|in|cm|mm)$", "", RegExp { at: r118::at, groups: 3, anchored: true, global: false, required: &[] }),
-    ("^([a-z0-9]+|#[0-9a-f]{6}|#[0-9a-f]{3})$", "i", RegExp { at: r119::at, groups: 1, anchored: true, global: false, required: &[] }),
-    ("^[-a-z]+:", "i", RegExp { at: r120::at, groups: 0, anchored: true, global: false, required: &[] }),
-    ("^[a-z]+|.", "i", RegExp { at: r121::at, groups: 0, anchored: false, global: false, required: &[] }),
-    ("^\\s*", "", RegExp { at: r122::at, groups: 0, anchored: true, global: false, required: &[] }),
-    (";", "", RegExp { at: r123::at, groups: 0, anchored: false, global: false, required: &[";"] }),
-    ("\\s*,\\s*", "", RegExp { at: r124::at, groups: 0, anchored: false, global: false, required: &[","] }),
-    ("^(\\d+(\\.\\d*)?|\\.\\d+)$", "", RegExp { at: r125::at, groups: 2, anchored: true, global: false, required: &[] }),
-    ("^\\s*(\\d+(\\.\\d*)?|\\.\\d+)\\s*$", "", RegExp { at: r126::at, groups: 2, anchored: true, global: false, required: &[] }),
-    ("=", "", RegExp { at: r127::at, groups: 0, anchored: false, global: false, required: &["="] }),
-    ("\\*$", "", RegExp { at: r128::at, groups: 0, anchored: false, global: false, required: &["*"] }),
-    (",", "g", RegExp { at: r129::at, groups: 0, anchored: false, global: true, required: &[","] }),
-    ("^\\\\([a-z]+|.)$", "i", RegExp { at: r130::at, groups: 1, anchored: true, global: false, required: &[] }),
-    ("^(\\d+),(\\d+)$", "", RegExp { at: r131::at, groups: 2, anchored: true, global: false, required: &[","] }),
-    ("^(\\d+|0x[0-9A-F]+)$", "i", RegExp { at: r132::at, groups: 1, anchored: true, global: false, required: &[] }),
-    ("[\\u{FDD0}-\\u{FDEF}\\u{FFFE}\\u{FFFF}\\u{1FFFE}\\u{1FFFF}\\u{2FFFE}\\u{2FFFF}\\u{3FFFE}\\u{3FFFF}\\u{4FFFE}\\u{4FFFF}\\u{5FFFE}\\u{5FFFF}\\u{6FFFE}\\u{6FFFF}\\u{7FFFE}\\u{7FFFF}\\u{8FFFE}\\u{8FFFF}\\u{9FFFE}\\u{9FFFF}\\u{AFFFE}\\u{AFFFF}\\u{BFFFE}\\u{BFFFF}\\u{CFFFE}\\u{CFFFF}\\u{DFFFE}\\u{DFFFF}\\u{EFFFE}\\u{EFFFF}\\u{FFFFE}\\u{FFFFF}\\u{10FFFE}\\u{10FFFF}]", "u", RegExp { at: r133::at, groups: 0, anchored: false, global: false, required: &[] }),
-    ("[\\x00-\\x1f\\x7f-\\x9f \"'>/=]", "", RegExp { at: r134::at, groups: 0, anchored: false, global: false, required: &[] }),
-    ("^[ctb]$", "", RegExp { at: r135::at, groups: 0, anchored: true, global: false, required: &[] }),
-    ("\\\\delimsize", "g", RegExp { at: r136::at, groups: 0, anchored: false, global: true, required: &["\\delimsize"] }),
-    ("^[-+]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)$", "", RegExp { at: r137::at, groups: 0, anchored: true, global: false, required: &[] }),
-    ("\\\\underset{\\\\lower2mu{(.*?)}}{\\\\overset{(.*?)}{\\\\long(.*?)}}", "g", RegExp { at: r138::at, groups: 3, anchored: false, global: true, required: &["\\underset{\\lower2mu{", "}}{\\overset{", "}{\\long", "}}"] }),
-    ("\\\\overset{(.*?)}{\\\\long(.*?)}", "g", RegExp { at: r139::at, groups: 2, anchored: false, global: true, required: &["\\overset{", "}{\\long", "}"] }),
-    ("\\\\rlap\\{\\\\lower\\.1em\\{-\\}\\}\\\\raise\\.1em\\{\\\\tripledash\\}", "g", RegExp { at: r140::at, groups: 0, anchored: false, global: true, required: &["\\rlap{\\lower.1em{-}}\\raise.1em{\\tripledash}"] }),
-    ("\\\\rlap\\{\\\\lower\\.2em\\{-\\}\\}\\\\rlap\\{\\\\raise\\.2em\\{\\\\tripledash\\}\\}-", "g", RegExp { at: r141::at, groups: 0, anchored: false, global: true, required: &["\\rlap{\\lower.2em{-}}\\rlap{\\raise.2em{\\tripledash}}-"] }),
-    ("\\\\rlap\\{\\\\lower\\.2em\\{-\\}\\}\\\\rlap\\{\\\\raise.2em\\{-\\}\\}\\\\tripledash", "g", RegExp { at: r142::at, groups: 0, anchored: false, global: true, required: &["\\rlap{\\lower.2em{-}}\\rlap{\\raise", "2em{-}}\\tripledash"] }),
-    ("\\\\(x?(?:long)?(?:left|right|[Ll]eftright|[Rr]ightleft)(?:arrow|harpoons))", "g", RegExp { at: r143::at, groups: 1, anchored: false, global: true, required: &["\\"] }),
-    ("^(.|[a-z]+)$", "i", RegExp { at: r144::at, groups: 1, anchored: true, global: false, required: &[] }),
-    ("^[0-9]+$", "", RegExp { at: r145::at, groups: 0, anchored: true, global: false, required: &[] }),
-    ("^[1-9]$", "", RegExp { at: r146::at, groups: 0, anchored: true, global: false, required: &[] }),
-    ("^ +", "", RegExp { at: r147::at, groups: 0, anchored: true, global: false, required: &[] }),
-    ("[a-z]+|.", "i", RegExp { at: r148::at, groups: 0, anchored: false, global: false, required: &[] }),
-    ("\\\\[a-z]+$", "i", RegExp { at: r149::at, groups: 0, anchored: false, global: false, required: &[] }),
-    ("[a-z]", "i", RegExp { at: r150::at, groups: 0, anchored: false, global: false, required: &[] }),
-    ("\\n", "g", RegExp { at: r151::at, groups: 0, anchored: false, global: true, required: &["\n"] }),
-    ("[^_a-zA-Z0-9]", "", RegExp { at: r152::at, groups: 0, anchored: false, global: false, required: &[] }),
-    ("^\\/(.*)\\/([dgimsuvy]*)$", "", RegExp { at: r153::at, groups: 2, anchored: true, global: false, required: &["/", "/"] }),
-    (" ", "g", RegExp { at: r154::at, groups: 0, anchored: false, global: true, required: &[" "] }),
-    ("^(\\d+(\\.\\d*)?|\\.\\d+),(\\d+(\\.\\d*)?|\\.\\d+)$", "", RegExp { at: r155::at, groups: 4, anchored: true, global: false, required: &[","] }),
-    ("^0x", "", RegExp { at: r156::at, groups: 0, anchored: true, global: false, required: &["0x"] }),
-    ("^(x[0-9A-Fa-f]+|[0-9]+)$", "", RegExp { at: r157::at, groups: 1, anchored: true, global: false, required: &[] }),
-    ("^[0-9A-F]{1,6}$", "", RegExp { at: r158::at, groups: 0, anchored: true, global: false, required: &[] }),
-    ("^'([0-7]{1,7}) ?", "u", RegExp { at: r159::at, groups: 1, anchored: true, global: false, required: &["'"] }),
-    ("^\"([0-9A-F]{1,6}) ?", "", RegExp { at: r160::at, groups: 1, anchored: true, global: false, required: &["\""] }),
-    ("^`(?:(\\\\\\S)|(.))", "u", RegExp { at: r161::at, groups: 2, anchored: true, global: false, required: &["`"] }),
-    ("^([0-9]{1,7}) ?", "", RegExp { at: r162::at, groups: 1, anchored: true, global: false, required: &[] }),
-    ("^\\\\end\\s*\\{cases\\*\\}", "", RegExp { at: r163::at, groups: 0, anchored: true, global: false, required: &["\\end", "{cases*}"] }),
-    ("^\\\\end\\s*\\{dcases\\*\\}", "", RegExp { at: r164::at, groups: 0, anchored: true, global: false, required: &["\\end", "{dcases*}"] }),
-    ("^\\\\end\\s*\\{rcases\\*\\}", "", RegExp { at: r165::at, groups: 0, anchored: true, global: false, required: &["\\end", "{rcases*}"] }),
-    ("^\\\\end\\s*\\{drcases\\*\\}", "", RegExp { at: r166::at, groups: 0, anchored: true, global: false, required: &["\\end", "{drcases*}"] }),
+    ("^\\s+", "", RegExp { at: r78::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("([^\\\\\\s]|^)((?:\\\\\\\\)*(?:\\\\\\s)?)?\\s+$", "", RegExp { at: r79::at, groups: 2, anchored: false, global: false, required: &[] }),
+    (" +", "g", RegExp { at: r80::at, groups: 0, anchored: false, global: true, required: &[] }),
+    ("\\\\?[${}\\\\]|\\\\\\(|\\\\(?:eq)?ref\\s*\\{|\\\\U", "", RegExp { at: r81::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("^(eq)?ref\\s*\\{", "", RegExp { at: r82::at, groups: 1, anchored: true, global: false, required: &["ref", "{"] }),
+    ("[${}\\\\]", "", RegExp { at: r83::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("^\\s*(?:([0-9A-F])|\\{\\s*([0-9A-F]+)\\s*\\})", "", RegExp { at: r84::at, groups: 2, anchored: true, global: false, required: &[] }),
+    ("\\n+", "g", RegExp { at: r85::at, groups: 0, anchored: false, global: true, required: &[] }),
+    ("[1-9]", "", RegExp { at: r86::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("^[a-z]", "i", RegExp { at: r87::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("(^|[^\\\\])(\\\\\\\\)*\\\\[a-z]+$", "i", RegExp { at: r88::at, groups: 2, anchored: false, global: false, required: &[] }),
+    ("%(\\d+|\\{\\d+\\}|\\{[a-z]+:%\\d+(?:\\|(?:%\\{\\d+\\}|%.|[^}])*)+\\}|.)", "g", RegExp { at: r89::at, groups: 1, anchored: false, global: true, required: &["%"] }),
+    ("^\\{([a-z]+):%(\\d+)\\|(.*)\\}$", "", RegExp { at: r90::at, groups: 3, anchored: true, global: false, required: &["{", ":%", "|", "}"] }),
+    ("\\s", "", RegExp { at: r91::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("^(([a-z]+) ?|[\\uD800-\\uDBFF].|.)", "i", RegExp { at: r92::at, groups: 2, anchored: true, global: false, required: &[] }),
+    (",", "", RegExp { at: r93::at, groups: 0, anchored: false, global: false, required: &[","] }),
+    ("\\\\$", "", RegExp { at: r94::at, groups: 0, anchored: false, global: false, required: &["\\"] }),
+    (" $", "", RegExp { at: r95::at, groups: 0, anchored: false, global: false, required: &[" "] }),
+    ("[-*]", "i", RegExp { at: r96::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("[^0-9]", "", RegExp { at: r97::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("[><VA.|=]", "", RegExp { at: r98::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("^(?:[0-9]+(?:\\{,\\}[0-9]{3})*(?:\\.[0-9]*)?|\\.[0-9]+)", "", RegExp { at: r99::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("[0-9.,]", "", RegExp { at: r100::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("[a-zA-Z]", "", RegExp { at: r101::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("^\\\\", "", RegExp { at: r102::at, groups: 0, anchored: true, global: false, required: &["\\"] }),
+    ("\\s+", "g", RegExp { at: r103::at, groups: 0, anchored: false, global: true, required: &[] }),
+    ("\\d", "", RegExp { at: r104::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("&thinsp;", "", RegExp { at: r105::at, groups: 0, anchored: false, global: false, required: &["&thinsp;"] }),
+    ("withdelims$", "", RegExp { at: r106::at, groups: 0, anchored: false, global: false, required: &["withdelims"] }),
+    ("^\\\\above", "", RegExp { at: r107::at, groups: 0, anchored: true, global: false, required: &["\\above"] }),
+    ("^\\\\atop", "", RegExp { at: r108::at, groups: 0, anchored: true, global: false, required: &["\\atop"] }),
+    ("-?[0-9]+", "", RegExp { at: r109::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("^([a-z]+)\\s*=\\s*('[^'\\n]*'|\"[^\"\\n]*\"|[^ ,\\n]*)[\\s\\n]*,?[\\s\\n]*", "i", RegExp { at: r110::at, groups: 2, anchored: true, global: false, required: &[] }),
+    ("[\\s\\n=]", "", RegExp { at: r111::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("^(['\"])(.*)\\1$", "", RegExp { at: r112::at, groups: 2, anchored: true, global: false, required: &[] }),
+    ("^((\\\\cr)[^a-zA-Z]|\\\\\\\\)", "", RegExp { at: r113::at, groups: 2, anchored: true, global: false, required: &[] }),
+    ("^\\s*\\\\text[^a-zA-Z]", "", RegExp { at: r114::at, groups: 0, anchored: true, global: false, required: &["\\text"] }),
+    ("\\s+$", "", RegExp { at: r115::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("^\\d+$", "", RegExp { at: r116::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("\\\\", "", RegExp { at: r117::at, groups: 0, anchored: false, global: false, required: &["\\"] }),
+    ("^([lcr]{1,3})?$", "", RegExp { at: r118::at, groups: 1, anchored: true, global: false, required: &[] }),
+    ("^(\\.\\d+|\\d+(\\.\\d*)?)(pt|em|ex|mu|px|in|cm|mm)$", "", RegExp { at: r119::at, groups: 3, anchored: true, global: false, required: &[] }),
+    ("^([a-z0-9]+|#[0-9a-f]{6}|#[0-9a-f]{3})$", "i", RegExp { at: r120::at, groups: 1, anchored: true, global: false, required: &[] }),
+    ("^[-a-z]+:", "i", RegExp { at: r121::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^[a-z]+|.", "i", RegExp { at: r122::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("^\\s*", "", RegExp { at: r123::at, groups: 0, anchored: true, global: false, required: &[] }),
+    (";", "", RegExp { at: r124::at, groups: 0, anchored: false, global: false, required: &[";"] }),
+    ("\\s*,\\s*", "", RegExp { at: r125::at, groups: 0, anchored: false, global: false, required: &[","] }),
+    ("^(\\d+(\\.\\d*)?|\\.\\d+)$", "", RegExp { at: r126::at, groups: 2, anchored: true, global: false, required: &[] }),
+    ("^\\s*(\\d+(\\.\\d*)?|\\.\\d+)\\s*$", "", RegExp { at: r127::at, groups: 2, anchored: true, global: false, required: &[] }),
+    ("=", "", RegExp { at: r128::at, groups: 0, anchored: false, global: false, required: &["="] }),
+    ("\\*$", "", RegExp { at: r129::at, groups: 0, anchored: false, global: false, required: &["*"] }),
+    (",", "g", RegExp { at: r130::at, groups: 0, anchored: false, global: true, required: &[","] }),
+    ("^\\\\([a-z]+|.)$", "i", RegExp { at: r131::at, groups: 1, anchored: true, global: false, required: &[] }),
+    ("^(\\d+),(\\d+)$", "", RegExp { at: r132::at, groups: 2, anchored: true, global: false, required: &[","] }),
+    ("^(\\d+|0x[0-9A-F]+)$", "i", RegExp { at: r133::at, groups: 1, anchored: true, global: false, required: &[] }),
+    ("[\\u{FDD0}-\\u{FDEF}\\u{FFFE}\\u{FFFF}\\u{1FFFE}\\u{1FFFF}\\u{2FFFE}\\u{2FFFF}\\u{3FFFE}\\u{3FFFF}\\u{4FFFE}\\u{4FFFF}\\u{5FFFE}\\u{5FFFF}\\u{6FFFE}\\u{6FFFF}\\u{7FFFE}\\u{7FFFF}\\u{8FFFE}\\u{8FFFF}\\u{9FFFE}\\u{9FFFF}\\u{AFFFE}\\u{AFFFF}\\u{BFFFE}\\u{BFFFF}\\u{CFFFE}\\u{CFFFF}\\u{DFFFE}\\u{DFFFF}\\u{EFFFE}\\u{EFFFF}\\u{FFFFE}\\u{FFFFF}\\u{10FFFE}\\u{10FFFF}]", "u", RegExp { at: r134::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("[\\x00-\\x1f\\x7f-\\x9f \"'>/=]", "", RegExp { at: r135::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("^[ctb]$", "", RegExp { at: r136::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("\\\\delimsize", "g", RegExp { at: r137::at, groups: 0, anchored: false, global: true, required: &["\\delimsize"] }),
+    ("^[-+]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)$", "", RegExp { at: r138::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("\\\\underset{\\\\lower2mu{(.*?)}}{\\\\overset{(.*?)}{\\\\long(.*?)}}", "g", RegExp { at: r139::at, groups: 3, anchored: false, global: true, required: &["\\underset{\\lower2mu{", "}}{\\overset{", "}{\\long", "}}"] }),
+    ("\\\\overset{(.*?)}{\\\\long(.*?)}", "g", RegExp { at: r140::at, groups: 2, anchored: false, global: true, required: &["\\overset{", "}{\\long", "}"] }),
+    ("\\\\rlap\\{\\\\lower\\.1em\\{-\\}\\}\\\\raise\\.1em\\{\\\\tripledash\\}", "g", RegExp { at: r141::at, groups: 0, anchored: false, global: true, required: &["\\rlap{\\lower.1em{-}}\\raise.1em{\\tripledash}"] }),
+    ("\\\\rlap\\{\\\\lower\\.2em\\{-\\}\\}\\\\rlap\\{\\\\raise\\.2em\\{\\\\tripledash\\}\\}-", "g", RegExp { at: r142::at, groups: 0, anchored: false, global: true, required: &["\\rlap{\\lower.2em{-}}\\rlap{\\raise.2em{\\tripledash}}-"] }),
+    ("\\\\rlap\\{\\\\lower\\.2em\\{-\\}\\}\\\\rlap\\{\\\\raise.2em\\{-\\}\\}\\\\tripledash", "g", RegExp { at: r143::at, groups: 0, anchored: false, global: true, required: &["\\rlap{\\lower.2em{-}}\\rlap{\\raise", "2em{-}}\\tripledash"] }),
+    ("\\\\(x?(?:long)?(?:left|right|[Ll]eftright|[Rr]ightleft)(?:arrow|harpoons))", "g", RegExp { at: r144::at, groups: 1, anchored: false, global: true, required: &["\\"] }),
+    ("^(.|[a-z]+)$", "i", RegExp { at: r145::at, groups: 1, anchored: true, global: false, required: &[] }),
+    ("^[0-9]+$", "", RegExp { at: r146::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^[1-9]$", "", RegExp { at: r147::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^ +", "", RegExp { at: r148::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("[a-z]+|.", "i", RegExp { at: r149::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("\\\\[a-z]+$", "i", RegExp { at: r150::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("[a-z]", "i", RegExp { at: r151::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("\\n", "g", RegExp { at: r152::at, groups: 0, anchored: false, global: true, required: &["\n"] }),
+    ("[^_a-zA-Z0-9]", "", RegExp { at: r153::at, groups: 0, anchored: false, global: false, required: &[] }),
+    ("^\\/(.*)\\/([dgimsuvy]*)$", "", RegExp { at: r154::at, groups: 2, anchored: true, global: false, required: &["/", "/"] }),
+    (" ", "g", RegExp { at: r155::at, groups: 0, anchored: false, global: true, required: &[" "] }),
+    ("^(\\d+(\\.\\d*)?|\\.\\d+),(\\d+(\\.\\d*)?|\\.\\d+)$", "", RegExp { at: r156::at, groups: 4, anchored: true, global: false, required: &[","] }),
+    ("^0x", "", RegExp { at: r157::at, groups: 0, anchored: true, global: false, required: &["0x"] }),
+    ("^(x[0-9A-Fa-f]+|[0-9]+)$", "", RegExp { at: r158::at, groups: 1, anchored: true, global: false, required: &[] }),
+    ("^[0-9A-F]{1,6}$", "", RegExp { at: r159::at, groups: 0, anchored: true, global: false, required: &[] }),
+    ("^'([0-7]{1,7}) ?", "u", RegExp { at: r160::at, groups: 1, anchored: true, global: false, required: &["'"] }),
+    ("^\"([0-9A-F]{1,6}) ?", "", RegExp { at: r161::at, groups: 1, anchored: true, global: false, required: &["\""] }),
+    ("^`(?:(\\\\\\S)|(.))", "u", RegExp { at: r162::at, groups: 2, anchored: true, global: false, required: &["`"] }),
+    ("^([0-9]{1,7}) ?", "", RegExp { at: r163::at, groups: 1, anchored: true, global: false, required: &[] }),
+    ("^\\\\end\\s*\\{cases\\*\\}", "", RegExp { at: r164::at, groups: 0, anchored: true, global: false, required: &["\\end", "{cases*}"] }),
+    ("^\\\\end\\s*\\{dcases\\*\\}", "", RegExp { at: r165::at, groups: 0, anchored: true, global: false, required: &["\\end", "{dcases*}"] }),
+    ("^\\\\end\\s*\\{rcases\\*\\}", "", RegExp { at: r166::at, groups: 0, anchored: true, global: false, required: &["\\end", "{rcases*}"] }),
+    ("^\\\\end\\s*\\{drcases\\*\\}", "", RegExp { at: r167::at, groups: 0, anchored: true, global: false, required: &["\\end", "{drcases*}"] }),
 ];
 
 // /^$/
@@ -8567,8 +8568,273 @@ mod r77 {
     }
 }
 
-// / +/g
+// /^\s+/
 mod r78 {
+    use super::*;
+
+    type S = St<1, 0>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f2(s, i, st) {
+            if !out.is_empty() {
+                out[..1].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f1(s, i, st)
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if is_js_space(c) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if done(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+}
+
+// /([^\\\s]|^)((?:\\\\)*(?:\\\s)?)?\s+$/
+mod r79 {
+    use super::*;
+
+    type S = St<3, 3>;
+
+    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
+        let mut st = S::new();
+        st.open[0] = i;
+        let st = &mut st;
+        if f20(s, i, st) {
+            if !out.is_empty() {
+                out[..3].copy_from_slice(&st.caps);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn done(s: &str, i: usize, st: &mut S) -> bool {
+        st.caps[0] = Some((st.open[0], i));
+        let _ = s;
+        true
+    }
+
+    fn f20(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[1];
+        st.open[1] = i;
+        let found = f18(s, i, st) || f19(s, i, st);
+        st.open[1] = saved;
+        found
+    }
+
+    fn f19(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f17(s, i, st)
+    }
+
+    fn f18(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if !(matches!(c, '\\') || is_js_space(c)) => f17(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f17(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[1];
+        st.caps[1] = Some((st.open[1], i));
+        if f3(s, i, st) {
+            return true;
+        }
+        st.caps[1] = before;
+        false
+    }
+
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = (st.count[0], st.start[0]);
+        st.count[0] = 0;
+        let found = f4(s, i, st);
+        (st.count[0], st.start[0]) = saved;
+        found
+    }
+
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        crate::stack::grown(|| st.count[0] < 1 && {
+            let saved = st.start[0];
+            st.start[0] = i;
+            let found = f16(s, i, st);
+            st.start[0] = saved;
+            found
+        } || f2(s, i, st))
+    }
+
+    fn f16(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = st.open[2];
+        st.open[2] = i;
+        let found = f12(s, i, st);
+        st.open[2] = saved;
+        found
+    }
+
+    fn f12(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = (st.count[2], st.start[2]);
+        st.count[2] = 0;
+        let found = f13(s, i, st);
+        (st.count[2], st.start[2]) = saved;
+        found
+    }
+
+    fn f13(s: &str, i: usize, st: &mut S) -> bool {
+        crate::stack::grown(|| {
+            let saved = st.start[2];
+            st.start[2] = i;
+            let found = f15(s, i, st);
+            st.start[2] = saved;
+            found
+        } || f7(s, i, st))
+    }
+
+    fn f15(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("\\\\") && f14(s, i + 2, st)
+    }
+
+    fn f14(s: &str, i: usize, st: &mut S) -> bool {
+        if i == st.start[2] {
+            return false;
+        }
+        let count = st.count[2];
+        st.count[2] = count + 1;
+        let found = f13(s, i, st);
+        st.count[2] = count;
+        found
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        let saved = (st.count[1], st.start[1]);
+        st.count[1] = 0;
+        let found = f8(s, i, st);
+        (st.count[1], st.start[1]) = saved;
+        found
+    }
+
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        crate::stack::grown(|| st.count[1] < 1 && {
+            let saved = st.start[1];
+            st.start[1] = i;
+            let found = f11(s, i, st);
+            st.start[1] = saved;
+            found
+        } || f6(s, i, st))
+    }
+
+    fn f11(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("\\") && f10(s, i + 1, st)
+    }
+
+    fn f10(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if is_js_space(c) => f9(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f9(s: &str, i: usize, st: &mut S) -> bool {
+        if i == st.start[1] {
+            return false;
+        }
+        let count = st.count[1];
+        st.count[1] = count + 1;
+        let found = f8(s, i, st);
+        st.count[1] = count;
+        found
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        let before = st.caps[2];
+        st.caps[2] = Some((st.open[2], i));
+        if f5(s, i, st) {
+            return true;
+        }
+        st.caps[2] = before;
+        false
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+        if i == st.start[0] {
+            return false;
+        }
+        let count = st.count[0];
+        st.count[0] = count + 1;
+        let found = f4(s, i, st);
+        st.count[0] = count;
+        found
+    }
+
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if is_js_space(c) => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
+            return false;
+        }
+        loop {
+            if f1(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
+    }
+
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        i == s.len() && done(s, i, st)
+    }
+}
+
+// / +/g
+mod r80 {
     use super::*;
 
     type S = St<1, 0>;
@@ -8622,7 +8888,7 @@ mod r78 {
 }
 
 // /\\?[${}\\]|\\\(|\\(?:eq)?ref\s*\{|\\U/
-mod r79 {
+mod r81 {
     use super::*;
 
     type S = St<1, 1>;
@@ -8757,7 +9023,7 @@ mod r79 {
 }
 
 // /^(eq)?ref\s*\{/
-mod r80 {
+mod r82 {
     use super::*;
 
     type S = St<2, 1>;
@@ -8871,7 +9137,7 @@ mod r80 {
 }
 
 // /[${}\\]/
-mod r81 {
+mod r83 {
     use super::*;
 
     type S = St<1, 0>;
@@ -8905,7 +9171,7 @@ mod r81 {
 }
 
 // /^\s*(?:([0-9A-F])|\{\s*([0-9A-F]+)\s*\})/
-mod r82 {
+mod r84 {
     use super::*;
 
     type S = St<3, 0>;
@@ -9090,7 +9356,7 @@ mod r82 {
 }
 
 // /\n+/g
-mod r83 {
+mod r85 {
     use super::*;
 
     type S = St<1, 0>;
@@ -9144,7 +9410,7 @@ mod r83 {
 }
 
 // /[1-9]/
-mod r84 {
+mod r86 {
     use super::*;
 
     type S = St<1, 0>;
@@ -9178,7 +9444,7 @@ mod r84 {
 }
 
 // /^[a-z]/i
-mod r85 {
+mod r87 {
     use super::*;
 
     type S = St<1, 0>;
@@ -9216,7 +9482,7 @@ mod r85 {
 }
 
 // /(^|[^\\])(\\\\)*\\[a-z]+$/i
-mod r86 {
+mod r88 {
     use super::*;
 
     type S = St<3, 1>;
@@ -9371,7 +9637,7 @@ mod r86 {
 }
 
 // /%(\d+|\{\d+\}|\{[a-z]+:%\d+(?:\|(?:%\{\d+\}|%.|[^}])*)+\}|.)/g
-mod r87 {
+mod r89 {
     use super::*;
 
     type S = St<2, 2>;
@@ -9674,7 +9940,7 @@ mod r87 {
 }
 
 // /^\{([a-z]+):%(\d+)\|(.*)\}$/
-mod r88 {
+mod r90 {
     use super::*;
 
     type S = St<4, 0>;
@@ -9857,7 +10123,7 @@ mod r88 {
 }
 
 // /\s/
-mod r89 {
+mod r91 {
     use super::*;
 
     type S = St<1, 0>;
@@ -9891,7 +10157,7 @@ mod r89 {
 }
 
 // /^(([a-z]+) ?|[\uD800-\uDBFF].|.)/i
-mod r90 {
+mod r92 {
     use super::*;
 
     type S = St<3, 0>;
@@ -10030,7 +10296,7 @@ mod r90 {
 }
 
 // /,/
-mod r91 {
+mod r93 {
     use super::*;
 
     type S = St<1, 0>;
@@ -10061,7 +10327,7 @@ mod r91 {
 }
 
 // /\\$/
-mod r92 {
+mod r94 {
     use super::*;
 
     type S = St<1, 0>;
@@ -10096,7 +10362,7 @@ mod r92 {
 }
 
 // / $/
-mod r93 {
+mod r95 {
     use super::*;
 
     type S = St<1, 0>;
@@ -10131,7 +10397,7 @@ mod r93 {
 }
 
 // /[-*]/i
-mod r94 {
+mod r96 {
     use super::*;
 
     type S = St<1, 0>;
@@ -10165,7 +10431,7 @@ mod r94 {
 }
 
 // /[^0-9]/
-mod r95 {
+mod r97 {
     use super::*;
 
     type S = St<1, 0>;
@@ -10199,7 +10465,7 @@ mod r95 {
 }
 
 // /[><VA.|=]/
-mod r96 {
+mod r98 {
     use super::*;
 
     type S = St<1, 0>;
@@ -10233,7 +10499,7 @@ mod r96 {
 }
 
 // /^(?:[0-9]+(?:\{,\}[0-9]{3})*(?:\.[0-9]*)?|\.[0-9]+)/
-mod r97 {
+mod r99 {
     use super::*;
 
     type S = St<1, 2>;
@@ -10443,7 +10709,7 @@ mod r97 {
 }
 
 // /[0-9.,]/
-mod r98 {
+mod r100 {
     use super::*;
 
     type S = St<1, 0>;
@@ -10477,7 +10743,7 @@ mod r98 {
 }
 
 // /[a-zA-Z]/
-mod r99 {
+mod r101 {
     use super::*;
 
     type S = St<1, 0>;
@@ -10511,7 +10777,7 @@ mod r99 {
 }
 
 // /^\\/
-mod r100 {
+mod r102 {
     use super::*;
 
     type S = St<1, 0>;
@@ -10546,7 +10812,7 @@ mod r100 {
 }
 
 // /\s+/g
-mod r101 {
+mod r103 {
     use super::*;
 
     type S = St<1, 0>;
@@ -10600,7 +10866,7 @@ mod r101 {
 }
 
 // /\d/
-mod r102 {
+mod r104 {
     use super::*;
 
     type S = St<1, 0>;
@@ -10634,7 +10900,7 @@ mod r102 {
 }
 
 // /&thinsp;/
-mod r103 {
+mod r105 {
     use super::*;
 
     type S = St<1, 0>;
@@ -10665,7 +10931,7 @@ mod r103 {
 }
 
 // /withdelims$/
-mod r104 {
+mod r106 {
     use super::*;
 
     type S = St<1, 0>;
@@ -10700,7 +10966,7 @@ mod r104 {
 }
 
 // /^\\above/
-mod r105 {
+mod r107 {
     use super::*;
 
     type S = St<1, 0>;
@@ -10735,7 +11001,7 @@ mod r105 {
 }
 
 // /^\\atop/
-mod r106 {
+mod r108 {
     use super::*;
 
     type S = St<1, 0>;
@@ -10770,7 +11036,7 @@ mod r106 {
 }
 
 // /-?[0-9]+/
-mod r107 {
+mod r109 {
     use super::*;
 
     type S = St<1, 0>;
@@ -10847,66 +11113,8 @@ mod r107 {
     }
 }
 
-// /^\s+/
-mod r108 {
-    use super::*;
-
-    type S = St<1, 0>;
-
-    pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {
-        let mut st = S::new();
-        st.open[0] = i;
-        let st = &mut st;
-        if f2(s, i, st) {
-            if !out.is_empty() {
-                out[..1].copy_from_slice(&st.caps);
-            }
-            true
-        } else {
-            false
-        }
-    }
-
-    fn done(s: &str, i: usize, st: &mut S) -> bool {
-        st.caps[0] = Some((st.open[0], i));
-        let _ = s;
-        true
-    }
-
-    fn f2(s: &str, i: usize, st: &mut S) -> bool {
-        i == 0 && f1(s, i, st)
-    }
-
-    fn f1(s: &str, i: usize, st: &mut S) -> bool {
-        let mut j = i;
-        let mut n = 0usize;
-        loop {
-            match s[j..].chars().next() {
-                Some(c) if is_js_space(c) => {
-                    j += c.len_utf8();
-                    n += 1;
-                }
-                _ => break,
-            }
-        }
-        if n < 1 {
-            return false;
-        }
-        loop {
-            if done(s, j, st) {
-                return true;
-            }
-            if n == 1 {
-                return false;
-            }
-            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
-            n -= 1;
-        }
-    }
-}
-
 // /^([a-z]+)\s*=\s*('[^'\n]*'|"[^"\n]*"|[^ ,\n]*)[\s\n]*,?[\s\n]*/i
-mod r109 {
+mod r110 {
     use super::*;
 
     type S = St<3, 0>;
@@ -11227,7 +11435,7 @@ mod r109 {
 }
 
 // /[\s\n=]/
-mod r110 {
+mod r111 {
     use super::*;
 
     type S = St<1, 0>;
@@ -11261,7 +11469,7 @@ mod r110 {
 }
 
 // /^(['"])(.*)\1$/
-mod r111 {
+mod r112 {
     use super::*;
 
     type S = St<3, 0>;
@@ -11373,7 +11581,7 @@ mod r111 {
 }
 
 // /^((\\cr)[^a-zA-Z]|\\\\)/
-mod r112 {
+mod r113 {
     use super::*;
 
     type S = St<3, 0>;
@@ -11455,7 +11663,7 @@ mod r112 {
 }
 
 // /^\s*\\text[^a-zA-Z]/
-mod r113 {
+mod r114 {
     use super::*;
 
     type S = St<1, 0>;
@@ -11521,7 +11729,7 @@ mod r113 {
 }
 
 // /\s+$/
-mod r114 {
+mod r115 {
     use super::*;
 
     type S = St<1, 0>;
@@ -11579,7 +11787,7 @@ mod r114 {
 }
 
 // /^\d+$/
-mod r115 {
+mod r116 {
     use super::*;
 
     type S = St<1, 0>;
@@ -11641,7 +11849,7 @@ mod r115 {
 }
 
 // /\\/
-mod r116 {
+mod r117 {
     use super::*;
 
     type S = St<1, 0>;
@@ -11672,7 +11880,7 @@ mod r116 {
 }
 
 // /^([lcr]{1,3})?$/
-mod r117 {
+mod r118 {
     use super::*;
 
     type S = St<2, 1>;
@@ -11781,7 +11989,7 @@ mod r117 {
 }
 
 // /^(\.\d+|\d+(\.\d*)?)(pt|em|ex|mu|px|in|cm|mm)$/
-mod r118 {
+mod r119 {
     use super::*;
 
     type S = St<4, 1>;
@@ -12017,7 +12225,7 @@ mod r118 {
 }
 
 // /^([a-z0-9]+|#[0-9a-f]{6}|#[0-9a-f]{3})$/i
-mod r119 {
+mod r120 {
     use super::*;
 
     type S = St<2, 0>;
@@ -12165,7 +12373,7 @@ mod r119 {
 }
 
 // /^[-a-z]+:/i
-mod r120 {
+mod r121 {
     use super::*;
 
     type S = St<1, 0>;
@@ -12230,7 +12438,7 @@ mod r120 {
 }
 
 // /^[a-z]+|./i
-mod r121 {
+mod r122 {
     use super::*;
 
     type S = St<1, 0>;
@@ -12295,7 +12503,7 @@ mod r121 {
 }
 
 // /^\s*/
-mod r122 {
+mod r123 {
     use super::*;
 
     type S = St<1, 0>;
@@ -12350,7 +12558,7 @@ mod r122 {
 }
 
 // /;/
-mod r123 {
+mod r124 {
     use super::*;
 
     type S = St<1, 0>;
@@ -12381,7 +12589,7 @@ mod r123 {
 }
 
 // /\s*,\s*/
-mod r124 {
+mod r125 {
     use super::*;
 
     type S = St<1, 0>;
@@ -12460,7 +12668,7 @@ mod r124 {
 }
 
 // /^(\d+(\.\d*)?|\.\d+)$/
-mod r125 {
+mod r126 {
     use super::*;
 
     type S = St<3, 1>;
@@ -12646,7 +12854,7 @@ mod r125 {
 }
 
 // /^\s*(\d+(\.\d*)?|\.\d+)\s*$/
-mod r126 {
+mod r127 {
     use super::*;
 
     type S = St<3, 1>;
@@ -12880,7 +13088,7 @@ mod r126 {
 }
 
 // /=/
-mod r127 {
+mod r128 {
     use super::*;
 
     type S = St<1, 0>;
@@ -12911,7 +13119,7 @@ mod r127 {
 }
 
 // /\*$/
-mod r128 {
+mod r129 {
     use super::*;
 
     type S = St<1, 0>;
@@ -12946,7 +13154,7 @@ mod r128 {
 }
 
 // /,/g
-mod r129 {
+mod r130 {
     use super::*;
 
     type S = St<1, 0>;
@@ -12977,7 +13185,7 @@ mod r129 {
 }
 
 // /^\\([a-z]+|.)$/i
-mod r130 {
+mod r131 {
     use super::*;
 
     type S = St<2, 0>;
@@ -13071,7 +13279,7 @@ mod r130 {
 }
 
 // /^(\d+),(\d+)$/
-mod r131 {
+mod r132 {
     use super::*;
 
     type S = St<3, 0>;
@@ -13200,7 +13408,7 @@ mod r131 {
 }
 
 // /^(\d+|0x[0-9A-F]+)$/i
-mod r132 {
+mod r133 {
     use super::*;
 
     type S = St<2, 0>;
@@ -13321,7 +13529,7 @@ mod r132 {
 }
 
 // /[\u{FDD0}-\u{FDEF}\u{FFFE}\u{FFFF}\u{1FFFE}\u{1FFFF}\u{2FFFE}\u{2FFFF}\u{3FFFE}\u{3FFFF}\u{4FFFE}\u{4FFFF}\u{5FFFE}\u{5FFFF}\u{6FFFE}\u{6FFFF}\u{7FFFE}\u{7FFFF}\u{8FFFE}\u{8FFFF}\u{9FFFE}\u{9FFFF}\u{AFFFE}\u{AFFFF}\u{BFFFE}\u{BFFFF}\u{CFFFE}\u{CFFFF}\u{DFFFE}\u{DFFFF}\u{EFFFE}\u{EFFFF}\u{FFFFE}\u{FFFFF}\u{10FFFE}\u{10FFFF}]/u
-mod r133 {
+mod r134 {
     use super::*;
 
     type S = St<1, 0>;
@@ -13355,7 +13563,7 @@ mod r133 {
 }
 
 // /[\x00-\x1f\x7f-\x9f "'>/=]/
-mod r134 {
+mod r135 {
     use super::*;
 
     type S = St<1, 0>;
@@ -13389,7 +13597,7 @@ mod r134 {
 }
 
 // /^[ctb]$/
-mod r135 {
+mod r136 {
     use super::*;
 
     type S = St<1, 0>;
@@ -13431,7 +13639,7 @@ mod r135 {
 }
 
 // /\\delimsize/g
-mod r136 {
+mod r137 {
     use super::*;
 
     type S = St<1, 0>;
@@ -13462,7 +13670,7 @@ mod r136 {
 }
 
 // /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)$/
-mod r137 {
+mod r138 {
     use super::*;
 
     type S = St<1, 1>;
@@ -13640,7 +13848,7 @@ mod r137 {
 }
 
 // /\\underset{\\lower2mu{(.*?)}}{\\overset{(.*?)}{\\long(.*?)}}/g
-mod r138 {
+mod r139 {
     use super::*;
 
     type S = St<4, 0>;
@@ -13782,7 +13990,7 @@ mod r138 {
 }
 
 // /\\overset{(.*?)}{\\long(.*?)}/g
-mod r139 {
+mod r140 {
     use super::*;
 
     type S = St<3, 0>;
@@ -13887,7 +14095,7 @@ mod r139 {
 }
 
 // /\\rlap\{\\lower\.1em\{-\}\}\\raise\.1em\{\\tripledash\}/g
-mod r140 {
+mod r141 {
     use super::*;
 
     type S = St<1, 0>;
@@ -13918,7 +14126,7 @@ mod r140 {
 }
 
 // /\\rlap\{\\lower\.2em\{-\}\}\\rlap\{\\raise\.2em\{\\tripledash\}\}-/g
-mod r141 {
+mod r142 {
     use super::*;
 
     type S = St<1, 0>;
@@ -13949,7 +14157,7 @@ mod r141 {
 }
 
 // /\\rlap\{\\lower\.2em\{-\}\}\\rlap\{\\raise.2em\{-\}\}\\tripledash/g
-mod r142 {
+mod r143 {
     use super::*;
 
     type S = St<1, 0>;
@@ -13991,7 +14199,7 @@ mod r142 {
 }
 
 // /\\(x?(?:long)?(?:left|right|[Ll]eftright|[Rr]ightleft)(?:arrow|harpoons))/g
-mod r143 {
+mod r144 {
     use super::*;
 
     type S = St<2, 1>;
@@ -14143,7 +14351,7 @@ mod r143 {
 }
 
 // /^(.|[a-z]+)$/i
-mod r144 {
+mod r145 {
     use super::*;
 
     type S = St<2, 0>;
@@ -14230,7 +14438,7 @@ mod r144 {
 }
 
 // /^[0-9]+$/
-mod r145 {
+mod r146 {
     use super::*;
 
     type S = St<1, 0>;
@@ -14292,7 +14500,7 @@ mod r145 {
 }
 
 // /^[1-9]$/
-mod r146 {
+mod r147 {
     use super::*;
 
     type S = St<1, 0>;
@@ -14334,7 +14542,7 @@ mod r146 {
 }
 
 // /^ +/
-mod r147 {
+mod r148 {
     use super::*;
 
     type S = St<1, 0>;
@@ -14392,7 +14600,7 @@ mod r147 {
 }
 
 // /[a-z]+|./i
-mod r148 {
+mod r149 {
     use super::*;
 
     type S = St<1, 0>;
@@ -14453,7 +14661,7 @@ mod r148 {
 }
 
 // /\\[a-z]+$/i
-mod r149 {
+mod r150 {
     use super::*;
 
     type S = St<1, 0>;
@@ -14518,7 +14726,7 @@ mod r149 {
 }
 
 // /[a-z]/i
-mod r150 {
+mod r151 {
     use super::*;
 
     type S = St<1, 0>;
@@ -14552,7 +14760,7 @@ mod r150 {
 }
 
 // /\n/g
-mod r151 {
+mod r152 {
     use super::*;
 
     type S = St<1, 0>;
@@ -14583,7 +14791,7 @@ mod r151 {
 }
 
 // /[^_a-zA-Z0-9]/
-mod r152 {
+mod r153 {
     use super::*;
 
     type S = St<1, 0>;
@@ -14617,7 +14825,7 @@ mod r152 {
 }
 
 // /^\/(.*)\/([dgimsuvy]*)$/
-mod r153 {
+mod r154 {
     use super::*;
 
     type S = St<3, 0>;
@@ -14744,7 +14952,7 @@ mod r153 {
 }
 
 // / /g
-mod r154 {
+mod r155 {
     use super::*;
 
     type S = St<1, 0>;
@@ -14775,7 +14983,7 @@ mod r154 {
 }
 
 // /^(\d+(\.\d*)?|\.\d+),(\d+(\.\d*)?|\.\d+)$/
-mod r155 {
+mod r156 {
     use super::*;
 
     type S = St<5, 2>;
@@ -15116,7 +15324,7 @@ mod r155 {
 }
 
 // /^0x/
-mod r156 {
+mod r157 {
     use super::*;
 
     type S = St<1, 0>;
@@ -15151,7 +15359,7 @@ mod r156 {
 }
 
 // /^(x[0-9A-Fa-f]+|[0-9]+)$/
-mod r157 {
+mod r158 {
     use super::*;
 
     type S = St<2, 0>;
@@ -15262,7 +15470,7 @@ mod r157 {
 }
 
 // /^[0-9A-F]{1,6}$/
-mod r158 {
+mod r159 {
     use super::*;
 
     type S = St<1, 0>;
@@ -15324,7 +15532,7 @@ mod r158 {
 }
 
 // /^'([0-7]{1,7}) ?/u
-mod r159 {
+mod r160 {
     use super::*;
 
     type S = St<2, 0>;
@@ -15428,7 +15636,7 @@ mod r159 {
 }
 
 // /^"([0-9A-F]{1,6}) ?/
-mod r160 {
+mod r161 {
     use super::*;
 
     type S = St<2, 0>;
@@ -15532,7 +15740,7 @@ mod r160 {
 }
 
 // /^`(?:(\\\S)|(.))/u
-mod r161 {
+mod r162 {
     use super::*;
 
     type S = St<3, 0>;
@@ -15625,7 +15833,7 @@ mod r161 {
 }
 
 // /^([0-9]{1,7}) ?/
-mod r162 {
+mod r163 {
     use super::*;
 
     type S = St<2, 0>;
@@ -15725,7 +15933,7 @@ mod r162 {
 }
 
 // /^\\end\s*\{cases\*\}/
-mod r163 {
+mod r164 {
     use super::*;
 
     type S = St<1, 0>;
@@ -15788,7 +15996,7 @@ mod r163 {
 }
 
 // /^\\end\s*\{dcases\*\}/
-mod r164 {
+mod r165 {
     use super::*;
 
     type S = St<1, 0>;
@@ -15851,7 +16059,7 @@ mod r164 {
 }
 
 // /^\\end\s*\{rcases\*\}/
-mod r165 {
+mod r166 {
     use super::*;
 
     type S = St<1, 0>;
@@ -15914,7 +16122,7 @@ mod r165 {
 }
 
 // /^\\end\s*\{drcases\*\}/
-mod r166 {
+mod r167 {
     use super::*;
 
     type S = St<1, 0>;

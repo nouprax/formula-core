@@ -36,7 +36,7 @@ fn get_argument_mml(parser: &mut TexParser<'_>, name: &str) -> Result<Node, TexE
 pub(crate) fn data(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let dataset = parser.get_arg(name)?.to_string();
     let arg = get_argument_mml(parser, name)?;
-    for (key, _) in keyval(&dataset) {
+    for (key, _) in keyval(&dataset)? {
         if !is_legal_attribute_name(&key) {
             return Err(TexError::new(
                 "InvalidHTMLAttr",

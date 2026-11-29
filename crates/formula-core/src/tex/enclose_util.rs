@@ -45,86 +45,15 @@ pub(crate) fn centered_class(base: &Node) -> AtomClass {
     .unwrap_or(AtomClass::Ord)
 }
 
-/// MathJax's `readKeyval`: `key=value` pairs separated by commas outside
-/// braces, each trimmed and its outer braces removed; a key alone is
-/// `true`.
-pub(crate) fn keyval(text: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut parts = Vec::new();
-    let (mut depth, mut from) = (0usize, 0);
-    let mut chars = text.char_indices();
-    while let Some((i, c)) = chars.next() {
-        match c {
-            '\\' => {
-                chars.next();
-            }
-            '{' => depth += 1,
-            '}' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                parts.push(&text[from..i]);
-                from = i + 1;
-            }
-            _ => {}
-        }
-    }
-    parts.push(&text[from..]);
-    let clean = |t: &str| {
-        let mut t = t.trim();
-        while t.starts_with('{') && braced(t) {
-            t = &t[1..t.len() - 1];
-        }
-        t.to_string()
-    };
-    for part in parts {
-        let (key, value) = match split_top_level(part, '=') {
-            Some((k, v)) => (clean(k), clean(v)),
-            None => (clean(part), "true".to_string()),
-        };
-        if !key.is_empty() {
-            out.push((key, value));
-        }
-    }
-    out
-}
-
-/// Whether `text`'s first brace closes at its end.
-fn braced(text: &str) -> bool {
-    let mut depth = 0;
-    let mut chars = text.char_indices();
-    while let Some((i, c)) = chars.next() {
-        match c {
-            '\\' => {
-                chars.next();
-            }
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return i + 1 == text.len();
-                }
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-/// `text` split at its first `sep` outside braces.
-fn split_top_level(text: &str, sep: char) -> Option<(&str, &str)> {
-    let mut depth = 0usize;
-    let mut chars = text.char_indices();
-    while let Some((i, c)) = chars.next() {
-        match c {
-            '\\' => {
-                chars.next();
-            }
-            '{' => depth += 1,
-            '}' => depth = depth.saturating_sub(1),
-            c if c == sep && depth == 0 => return Some((&text[..i], &text[i + 1..])),
-            _ => {}
-        }
-    }
-    None
+/// `ParseUtil.keyvalOptions(text)`'s pairs (`readKeyval`), as text: a key
+/// alone is `true`.
+pub(crate) fn keyval(text: &str) -> Result<Vec<(String, String)>, TexError> {
+    Ok(
+        super::parse_util::read_keyval(&super::source::Source::new(text), false)?
+            .into_iter()
+            .map(|(key, value)| (key, value.to_string()))
+            .collect(),
+    )
 }
 
 /// A MathML length as MathJax reads one (`length2em`): a number with a
@@ -193,11 +122,11 @@ impl EncloseOptions {
         out
     }
 
-    pub(crate) fn read(text: &str) -> EncloseOptions {
+    pub(crate) fn read(text: &str) -> Result<EncloseOptions, TexError> {
         let mut out = EncloseOptions::default();
         let (mut color, mut mathcolor, mut background, mut mathbackground) =
             (None, None, None, None);
-        for (key, value) in keyval(text) {
+        for (key, value) in keyval(text)? {
             // MathML hands colors to CSS, which ignores what it can't read.
             match key.as_str() {
                 "color" => color = Some(crate::color::css(&value)),
@@ -213,7 +142,7 @@ impl EncloseOptions {
         // MathJax: mathcolor || color, mathbackground || background.
         out.color = mathcolor.or(color).flatten();
         out.background = mathbackground.or(background).flatten();
-        out
+        Ok(out)
     }
 
     /// `node` in the options' colors, keeping its class: MathJax colors

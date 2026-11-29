@@ -14,8 +14,6 @@ N ParseUtil.ts:929 mathStyle's variants (isLatinOrGreekChar): letters are set as
 N ParseMethods.ts:90 TeX sets each digit and `{,}` as atoms of their own (see the departures), so the braces are kept
 N ParseUtil.ts:76 KeyValueTypes.number: no option of the ported packages takes it
 N ParseUtil.ts:81 KeyValueTypes.integer: no option of the ported packages takes it
-N ParseUtil.ts:133 removeBraces (readKeyval): the packages' key-value options are read by their own readers
-N ParseUtil.ts:134 removeBraces (readKeyval): the packages' key-value options are read by their own readers
 N ParseUtil.ts:605 internalText's no-break spaces at the ends, for MathML: the AST keeps the spaces
 N ParseUtil.ts:606 internalText's no-break spaces at the ends, for MathML: the AST keeps the spaces
 N Tags.ts:410 MathML ids (mjx-eqn:): formula-core makes none
@@ -27,6 +25,8 @@ N UnitUtil.ts:27 dimenEnd: TeX's dimensions (signs, bp, dd, cc, sp) are read by 
 N UnitUtil.ts:28 dimenRest: TeX's dimensions (signs, bp, dd, cc, sp) are read by unit_util::match_dimen (see the departures)
 N UnitUtil.ts:157 UnitUtil.em, MathML's em strings: lengths are AST lengths
 
+C ParseUtil.ts:133
+C ParseUtil.ts:134
 C ParseUtil.ts:433
 C ParseUtil.ts:451
 C ParseUtil.ts:503

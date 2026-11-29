@@ -939,7 +939,7 @@ pub(crate) fn set_options(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
     }
     let text = parser.get_arg(name)?.to_string();
     let mut set = Vec::new();
-    for (key, value) in crate::tex::enclose_util::keyval(&text) {
+    for (key, value) in crate::tex::enclose_util::keyval(&text)? {
         if matches!(
             key.as_str(),
             "pairedDelimiters" | "tagforms" | "allow-mathtoolsset"
