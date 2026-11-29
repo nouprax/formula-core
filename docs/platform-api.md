@@ -266,8 +266,9 @@ canvas.drawFormula(formula, x, baselineY, textSizePx, paint)
 - Compose's inline content (`InlineTextContent` + `Placeholder`) has no
   "baseline at this offset" alignment. `FormulaText` uses
   `PlaceholderVerticalAlign.TextCenter`, whose center is a known distance
-  `c = (fontDescent - fontAscent) / 2` from the baseline (from the text
-  style's font metrics), and makes the placeholder tall enough,
+  `c = (fontAscent + fontDescent) / 2` from the baseline, y down, with
+  Android's signed font metrics (`ascent` negative, `descent` positive,
+  as Compose's own placement computes it), and makes the placeholder tall enough,
   `2 × max(ascent + c, descent - c)`, to hold the formula with its
   baseline on the text's; the formula is drawn offset by that much. The
   cost is unused room on one side of tall or deep formulas. This needs a
