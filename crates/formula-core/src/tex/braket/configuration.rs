@@ -120,9 +120,7 @@ fn braket_source(parser: &mut TexParser<'_>, name: &str) -> Result<Source, TexEr
 /// braket.sty expansion in their place.
 pub(crate) fn braket(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let source = braket_source(parser, name)?;
-    let rest = parser.rest();
-    let spliced = parse_util::add_args(parser, &source, &rest)?;
-    parser.splice(spliced);
+    parser.splice_args(&source)?;
     parse_util::check_max_macros(parser, true)?;
     DONE
 }

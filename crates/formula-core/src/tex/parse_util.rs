@@ -14,29 +14,42 @@ pub(crate) fn add_args(
     s1: &Source,
     s2: &Source,
 ) -> Result<Source, TexError> {
+    Ok(joined(parser, s1, s2)?.concat(s2))
+}
+
+/// `s1` as [`add_args`] puts it before `s2`: with a space after a
+/// control word that `s2`'s letter would continue, and an error if the two
+/// are longer than `maxBuffer`.
+pub(crate) fn joined(parser: &TexParser<'_>, s1: &Source, s2: &str) -> Result<Source, TexError> {
     let mut s1 = s1.clone();
     if re!("^[a-z]", "i").test(s2) && ends_with_control_word(&s1) {
         let at = s1.byte_span(s1.len().saturating_sub(1));
         s1.push_str_at(" ", at);
     }
+    check_buffer(parser, s1.len() + s2.len())?;
+    Ok(s1)
+}
+
+/// An error if a string of `len` bytes is longer than `maxBuffer`.
+pub(crate) fn check_buffer(parser: &TexParser<'_>, len: usize) -> Result<(), TexError> {
     let max = parser
         .options()
         .get("maxBuffer")
         .and_then(|v| v.as_num())
         .unwrap_or(5.0 * 1024.0) as usize;
-    if s1.len() + s2.len() > max {
+    if len > max {
         return Err(TexError::new(
             "MaxBufferSize",
             "MathJax internal buffer size exceeded; is there a recursive macro call?",
             &[],
         ));
     }
-    Ok(s1.concat(s2))
+    Ok(())
 }
 
 /// `/(^|[^\\])(\\\\)*\\[a-z]+$/i`: `s` ends with a control word (letters
 /// after a backslash that is not itself escaped).
-fn ends_with_control_word(s: &str) -> bool {
+pub(crate) fn ends_with_control_word(s: &str) -> bool {
     re!(r"(^|[^\\])(\\\\)*\\[a-z]+$", "i").test(s)
 }
 

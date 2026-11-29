@@ -1,6 +1,7 @@
 //! MathJax's `newcommand/NewcommandMethods.ts`.
 
 use crate::tex::parse_util;
+use crate::tex::regexp::re;
 use crate::tex::source::Source;
 use crate::tex::stack_item::{EnvProp, StackItem};
 use crate::tex::tex_error::TexError;
@@ -192,9 +193,7 @@ pub(crate) fn macro_with_template(parser: &mut TexParser<'_>, name: &str, args: 
             text = parse_util::substitute_args(parser, &values, &text)?;
         }
     }
-    let rest = parser.rest();
-    let spliced = parse_util::add_args(parser, &text, &rest)?;
-    parser.splice(spliced);
+    parser.splice_args(&text)?;
     parse_util::check_max_macros(parser, true)?;
     DONE
 }
@@ -233,12 +232,17 @@ pub(crate) fn begin_env(
                 .borrow_mut()
                 .insert("beginEnv".into(), EnvProp::Num(open - 1.0));
             if !edef.is_empty() {
-                let rest = parser.rest();
-                let before = parser.string().slice(0..parser.i);
-                let s = parse_util::add_args(parser, &before, &edef)?;
-                parser.set_string(s);
-                parser.parse_all()?;
-                parser.splice(rest);
+                // `addArgs(parser, string.slice(0, i), edef)`: its space
+                // goes after what is before `i`, its length counts all.
+                let before = &parser.string()[..parser.i];
+                let mut text = Source::default();
+                if re!("^[a-z]", "i").test(&edef) && parse_util::ends_with_control_word(before) {
+                    let at = parser.string().byte_span(parser.i.saturating_sub(1));
+                    text.push_str_at(" ", at);
+                }
+                text.push(&edef);
+                parse_util::check_buffer(parser, parser.i + text.len())?;
+                parser.parse_apart(text, |parser| parser.parse_all())?;
             }
         }
         let mut end = parser.item_factory_create("end");
@@ -258,9 +262,7 @@ pub(crate) fn begin_env(
         edef = parse_util::substitute_args(parser, &[], &edef)?;
     }
     let _ = edef;
-    let rest = parser.rest();
-    let spliced = parse_util::add_args(parser, &bdef, &rest)?;
-    parser.splice(spliced);
+    parser.splice_args(&bdef)?;
     let count = parser
         .stack
         .global

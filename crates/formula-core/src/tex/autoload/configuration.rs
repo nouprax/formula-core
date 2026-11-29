@@ -75,8 +75,7 @@ fn autoload(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
         } else {
             format!("\\begin{{{}}}", &name[1..])
         };
-        let mut text = Source::synthetic(&again, at);
-        text.push(&parser.rest());
+        let text = Source::synthetic(&again, at);
         parser.splice(text);
     }
     crate::tex::require::configuration::require_load(parser, &extension)?;

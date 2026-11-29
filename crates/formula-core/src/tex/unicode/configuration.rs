@@ -80,8 +80,7 @@ fn raw_unicode(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
         .ok()
         .and_then(char::from_u32)
         .unwrap_or('\u{fffd}');
-    let mut text = Source::synthetic(&c.to_string(), parser.call_span());
-    text.push(&parser.rest());
+    let text = Source::synthetic(&c.to_string(), parser.call_span());
     parser.splice(text);
     DONE
 }
@@ -91,7 +90,7 @@ fn raw_unicode(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
 fn char_command(parser: &mut TexParser<'_>, _name: &str, _: &[Arg]) -> PResult {
     let cs = parser.current_cs.clone();
     let next = parser.get_next();
-    let s = parser.string().as_str()[parser.i..].to_string();
+    let s = &parser.string().as_str()[parser.i..];
     let number = |m: Option<crate::tex::regexp::Match>, radix: u32| match m {
         Some(m) => (
             u32::from_str_radix(m.get(1), radix)
@@ -102,9 +101,9 @@ fn char_command(parser: &mut TexParser<'_>, _name: &str, _: &[Arg]) -> PResult {
         None => (None, 0),
     };
     let (c, len) = match next {
-        Some('\'') => number(re!("^'([0-7]{1,7}) ?", "u").exec(&s), 8),
-        Some('"') => number(re!("^\"([0-9A-F]{1,6}) ?").exec(&s), 16),
-        Some('`') => match re!(r"^`(?:(\\\S)|(.))", "u").exec(&s) {
+        Some('\'') => number(re!("^'([0-7]{1,7}) ?", "u").exec(s), 8),
+        Some('"') => number(re!("^\"([0-9A-F]{1,6}) ?").exec(s), 16),
+        Some('`') => match re!(r"^`(?:(\\\S)|(.))", "u").exec(s) {
             Some(m) if m.groups[2].is_some() => (m.get(2).chars().next(), m.end),
             Some(_) => {
                 // `\cs`: its name, one character.
@@ -123,7 +122,7 @@ fn char_command(parser: &mut TexParser<'_>, _name: &str, _: &[Arg]) -> PResult {
             }
             None => (None, 0),
         },
-        _ => number(re!("^([0-9]{1,7}) ?").exec(&s), 10),
+        _ => number(re!("^([0-9]{1,7}) ?").exec(s), 10),
     };
     let Some(c) = c else {
         return Err(TexError::new(
@@ -133,8 +132,7 @@ fn char_command(parser: &mut TexParser<'_>, _name: &str, _: &[Arg]) -> PResult {
         ));
     };
     parser.i += len;
-    let mut text = Source::synthetic(&c.to_string(), parser.call_span());
-    text.push(&parser.rest());
+    let text = Source::synthetic(&c.to_string(), parser.call_span());
     parser.splice(text);
     DONE
 }

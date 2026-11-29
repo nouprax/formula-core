@@ -1927,9 +1927,7 @@ pub(crate) fn start_entry(
     if !prefix.is_empty() {
         entry = add_args(parser, &prefix, &entry)?;
     }
-    let rest = parser.rest();
-    let spliced = add_args(parser, &entry, &rest)?;
-    parser.splice(spliced);
+    parser.splice_args(&entry)?;
     Ok(())
 }
 
@@ -1944,7 +1942,7 @@ fn get_entry(
     String,
     bool,
 )> {
-    let s = parser.string().clone();
+    let s = parser.string();
     let b = s.as_bytes();
     let (mut braces, mut envs) = (0usize, 0usize);
     let mut i = parser.i;
@@ -2038,8 +2036,8 @@ fn get_entry(
         let p = prefix_len(&entry);
         let prefix = entry.slice(0..p);
         let entry = entry.slice_from(p);
-        let rest = s.slice_from(i);
-        parser.splice(rest);
+        parser.i = i;
+        parser.splice(crate::tex::source::Source::default());
         return Some((prefix, entry, term_text, true));
     }
     None

@@ -30,8 +30,6 @@ pub(crate) struct TexParser<'a> {
     /// call that the nodes it makes come from starts.
     token_span: Span,
     string: Source,
-    /// `startStr` of the items pushed: the string as it was then.
-    snapshot: Option<Rc<str>>,
     pub configuration: &'a ParseOptions,
     /// textmacros' `TextParser`: the parser parses text, with textmacros'
     /// handlers, and keeps what it makes here (its subclass's fields).
@@ -95,7 +93,6 @@ impl<'a> TexParser<'a> {
             save_i: 0,
             token_span: Span::NONE,
             string,
-            snapshot: None,
             configuration,
             text,
             released: false,
@@ -127,12 +124,6 @@ impl<'a> TexParser<'a> {
     /// `string`.
     pub(crate) fn string(&self) -> &Source {
         &self.string
-    }
-
-    /// `string = ...`.
-    pub(crate) fn set_string(&mut self, string: Source) {
-        self.string = string;
-        self.snapshot = None;
     }
 
     /// `parse(kind, input)`: has the handlers of `kind` parse `token`.
@@ -222,15 +213,11 @@ impl<'a> TexParser<'a> {
         if self.text.is_some() {
             self.save_text();
         }
-        let snapshot = Rc::clone(
-            self.snapshot
-                .get_or_insert_with(|| Rc::from(self.string.as_str())),
-        );
+        let span = self.call_span();
         let base = item.base_mut();
         base.start_i = self.save_i;
         base.stop_i = self.i;
-        base.span = self.call_span();
-        base.start_str = Some(snapshot);
+        base.span = span;
         self.stack.push(item)?;
         self.start_pending_entry()
     }
@@ -370,8 +357,9 @@ impl<'a> TexParser<'a> {
     }
 
     /// The character at `i`, if there is one.
+    #[inline]
     pub(crate) fn peek_char(&self) -> Option<char> {
-        self.string.get(self.i..)?.chars().next()
+        self.string.char_at(self.i)
     }
 
     /// `nextIsSpace`.
@@ -703,20 +691,78 @@ impl<'a> TexParser<'a> {
         self.token_span.union(read)
     }
 
-    /// The text from `i` on (`string.slice(i)`).
-    pub(crate) fn rest(&self) -> Source {
-        self.string.slice_from(self.i.min(self.string.len()))
+    /// `i`, or the end of the string if it is past it (a command at the
+    /// end can read past it, as MathJax's does).
+    fn at(&self) -> usize {
+        self.i.min(self.string.len())
     }
 
-    /// Replaces the text from `i` on with `text`, and parses on from its
-    /// start (`string = addArgs(parser, text, string.slice(i)); i = 0` is
-    /// written `splice`).
+    /// `string = string.slice(0, at) + text + string.slice(at)`, for `at`
+    /// at or just after `i`, in time in step with `text` and `at - i`.
+    /// What is before `i` but the character just before it, which
+    /// [`TexParser::call_span`] reads, is no longer kept (it is not read
+    /// again).
+    pub(crate) fn insert(&mut self, at: usize, text: &Source) {
+        let i = self.at();
+        let kept = self.string[..i]
+            .char_indices()
+            .next_back()
+            .map_or(i, |(j, _)| j);
+        let mut front = self.string.slice(kept..at);
+        front.push(text);
+        let i = i - kept;
+        self.string.replace_front(at, &front);
+        self.i = i;
+    }
+
+    /// `string = before + text` with `before = string.slice(0, i)` and
+    /// `i` unchanged, until `f` is done, then the text that was after `i`,
+    /// from its start (`string = rest; i = 0`): `text` parsed on its own,
+    /// where the parser is. What was after `i` is put aside, not copied.
+    /// After an error, the string is `text`'s, as it would be in MathJax.
+    pub(crate) fn parse_apart<T>(
+        &mut self,
+        text: Source,
+        f: impl FnOnce(&mut Self) -> Result<T, TexError>,
+    ) -> Result<T, TexError> {
+        // The character before `i`, which [`TexParser::call_span`] reads.
+        let at = self.at();
+        let kept = self.string[..at]
+            .char_indices()
+            .next_back()
+            .map_or(at, |(j, _)| j);
+        let mut apart = self.string.slice(kept..at);
+        apart.push(&text);
+        let (string, i) = (std::mem::replace(&mut self.string, apart), self.i);
+        self.i = at - kept;
+        // An error is where the text has it: the string is left as it is,
+        // for the error to be located in it.
+        let result = f(self)?;
+        self.string = string;
+        self.i = i;
+        self.splice(Source::default());
+        Ok(result)
+    }
+
+    /// Puts `text` in front of the text from `i` on, and parses on from
+    /// its start (`string = text + string.slice(i); i = 0`, written
+    /// `splice`), in time in step with `text`, not with the rest.
     pub(crate) fn splice(&mut self, mut text: Source) {
         // The text the call made (its bytes start where the call does; its
         // arguments' come after) has the whole call's span, arguments read.
         text.widen_from(self.call_span());
-        self.set_string(text);
+        self.string.replace_front(self.at(), &text);
         self.i = 0;
+    }
+
+    /// [`TexParser::splice`] as `addArgs` joins `text` to the rest
+    /// (`string = addArgs(parser, text, string.slice(i)); i = 0`): a space
+    /// between a control word and a letter, and an error past
+    /// `maxBuffer`.
+    pub(crate) fn splice_args(&mut self, text: &Source) -> Result<(), TexError> {
+        let text = super::parse_util::joined(self, text, &self.string[self.at()..])?;
+        self.splice(text);
+        Ok(())
     }
 }
 

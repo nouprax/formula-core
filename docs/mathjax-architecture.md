@@ -75,6 +75,22 @@ These are changes of form, not of behavior.
     span of the node it is in.
   The formula's own node spans the whole input. A `\ref`'s text, parsed
   at layout, has no span.
+- **Splicing takes time in step with what is spliced.** MathJax puts a
+  macro's expansion in front of the rest of its string
+  (`parser.string = text + parser.string.slice(parser.i)`), which copies
+  the rest each time: a formula of many `\ce`s, macros or `x_1`s would
+  take time growing with the square of its length. Here the parser's
+  string keeps room in front of itself (`Source::replace_front`), so
+  `TexParser::splice` writes only the expansion (`splice_args` is
+  `addArgs` with the rest: its space and its `maxBuffer` check, from the
+  rest's length and first letter, without copying it). Inserting at the
+  parser's position (a script's first digit split from the rest,
+  `TexParser::insert`) and parsing a text on its own where the parser is
+  (an environment's end code, `TexParser::parse_apart`) keep only the
+  character before the position, the one a call's span reads; what is
+  further back is not read again. Items do not keep the string they were
+  pushed in (`startStr`, which nothing reads), and no method copies the
+  whole string to scan it.
 - **Equation numbers are given at layout.** MathJax's tags number
   equations as they are parsed. Here the AST says which rows are
   numbered and what `\tag` and `\label` give them, and numbers are

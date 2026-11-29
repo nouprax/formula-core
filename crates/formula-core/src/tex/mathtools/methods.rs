@@ -39,9 +39,7 @@ fn expand(parser: &mut TexParser<'_>, text: &str) -> PResult {
 /// [`expand`] of text that keeps where its parts come from (a macro's
 /// arguments in it).
 fn expand_source(parser: &mut TexParser<'_>, text: &Source) -> PResult {
-    let rest = parser.rest();
-    let spliced = parse_util::add_args(parser, text, &rest)?;
-    parser.splice(spliced);
+    parser.splice_args(text)?;
     parse_util::check_max_macros(parser, true)?;
     DONE
 }
@@ -1206,15 +1204,30 @@ fn split_at_tabs(arg: &Source) -> (Source, Source) {
 /// ending `out` and a letter starting `text`, which would otherwise
 /// lengthen it.
 fn push_joined(out: &mut Source, text: &Source) {
-    let s = out.as_str();
-    let letters = s.len() - s.trim_end_matches(|c: char| c.is_ascii_alphabetic()).len();
-    let before = &s[..s.len() - letters];
-    let control_word = letters > 0 && (before.len() - before.trim_end_matches('\\').len()) % 2 == 1;
-    if control_word && text.as_str().starts_with(|c: char| c.is_ascii_alphabetic()) {
+    if ends_with_control_word(out) && text.as_str().starts_with(|c: char| c.is_ascii_alphabetic()) {
         let at = out.byte_span(out.as_str().len().saturating_sub(1));
         out.push_str_at(" ", at);
     }
     out.push(text);
+}
+
+/// Whether `s` ends with a control word (letters after an odd number of
+/// backslashes).
+fn ends_with_control_word(s: &str) -> bool {
+    let letters = s.len() - s.trim_end_matches(|c: char| c.is_ascii_alphabetic()).len();
+    let before = &s[..s.len() - letters];
+    letters > 0 && (before.len() - before.trim_end_matches('\\').len()) % 2 == 1
+}
+
+/// Puts `tex` in front of the rest of the parser's string as
+/// [`push_joined`] would join them.
+fn splice_joined(parser: &mut TexParser<'_>, mut tex: Source) {
+    let rest = &parser.string()[parser.i.min(parser.string().len())..];
+    if ends_with_control_word(&tex) && rest.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        let at = tex.byte_span(tex.len().saturating_sub(1));
+        tex.push_str_at(" ", at);
+    }
+    parser.splice(tex);
 }
 
 /// Appends `text`, produced at `at`, to `out` as tokens.
@@ -1277,8 +1290,7 @@ pub(crate) fn aboxed(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PR
             push_str_joined(&mut tex, "}}", at);
         }
     }
-    push_joined(&mut tex, &parser.rest());
-    parser.splice(tex);
+    splice_joined(parser, tex);
     DONE
 }
 
@@ -1395,8 +1407,7 @@ pub(crate) fn arrow_between_lines(parser: &mut TexParser<'_>, name: &str, _: &[A
         push_str_joined(&mut tex, "\\quad\\notag", at);
     }
     push_str_joined(&mut tex, "\\cr", at);
-    push_joined(&mut tex, &parser.rest());
-    parser.splice(tex);
+    splice_joined(parser, tex);
     DONE
 }
 
@@ -1449,8 +1460,7 @@ pub(crate) fn short_v_dots_within(parser: &mut TexParser<'_>, name: &str, _: &[A
             at,
         );
     }
-    push_joined(&mut tex, &parser.rest());
-    parser.splice(tex);
+    splice_joined(parser, tex);
     DONE
 }
 
@@ -1475,9 +1485,8 @@ pub(crate) fn flush_space_below(parser: &mut TexParser<'_>, name: &str, _: &[Arg
     top.row_adjust.1 = -adjust;
     top.row_adjust.2 = size;
     let at = parser.call_span();
-    let mut tex = Source::synthetic("\\cr", at);
-    push_joined(&mut tex, &parser.rest());
-    parser.splice(tex);
+    let tex = Source::synthetic("\\cr", at);
+    splice_joined(parser, tex);
     DONE
 }
 

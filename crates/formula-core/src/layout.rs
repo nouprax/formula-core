@@ -317,6 +317,13 @@ pub(crate) enum Elem {
     Discretionary(LBox),
 }
 
+/// The labels `\ref` looks up: a formula's own, if any, which win, and
+/// the others.
+type Labels<'a> = (
+    Option<&'a BTreeMap<String, String>>,
+    &'a BTreeMap<String, String>,
+);
+
 /// An `\adjustlimits`, a style, whether in a reference's tag, and its
 /// layout there.
 type Adjusted = (Rc<AdjustedLimits>, Ms, bool, LBox);
@@ -324,8 +331,9 @@ type Adjusted = (Rc<AdjustedLimits>, Ms, bool, LBox);
 pub(crate) struct Ctx<'a> {
     font: &'a dyn MathFont,
     c: &'a MathConstants,
-    /// Known equation labels and their tags, for `\ref` and `\eqref`.
-    labels: Option<&'a BTreeMap<String, String>>,
+    /// Known equation labels and their tags, for `\ref` and `\eqref`:
+    /// the formula's own (which win), then the others.
+    labels: Option<Labels<'a>>,
     /// Whether a reference's tag is being laid out: a tag can contain
     /// `$\ref{...}$`, even of itself, so references inside it are not
     /// expanded again.
@@ -380,7 +388,20 @@ impl<'a> Ctx<'a> {
         labels: &'a BTreeMap<String, String>,
     ) -> Self {
         Ctx {
-            labels: Some(labels),
+            labels: Some((None, labels)),
+            ..Ctx::new(font)
+        }
+    }
+
+    /// [`Ctx::with_labels`] of `labels` and a formula's `own`, which win
+    /// (looked up in both, so that neither is copied into the other).
+    pub(crate) fn with_own_labels(
+        font: &'a dyn MathFont,
+        labels: &'a BTreeMap<String, String>,
+        own: &'a BTreeMap<String, String>,
+    ) -> Self {
+        Ctx {
+            labels: Some((Some(own), labels)),
             ..Ctx::new(font)
         }
     }
@@ -475,7 +496,7 @@ impl<'a> Ctx<'a> {
         let known = self
             .labels
             .filter(|_| !self.in_reference.get())
-            .and_then(|l| l.get(label));
+            .and_then(|(own, labels)| own.and_then(|o| o.get(label)).or_else(|| labels.get(label)));
         if known.is_none() && !self.in_reference.get() {
             self.missing.borrow_mut().insert(label.to_string());
         }
