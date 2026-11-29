@@ -69,6 +69,22 @@ A failing input is saved under `fuzz/artifacts/<target>/`; each one fixed
 becomes a test, with the other bounds on what a formula may take, in
 [`crates/formula-core/tests/stress.rs`](crates/formula-core/tests/stress.rs).
 
+### Benchmarks
+
+[`crates/formula-core/benches/render.rs`](crates/formula-core/benches/render.rs)
+times the public entry points with criterion: setup, common formulas,
+long ones at growing lengths, mhchem, a document, line breaking and
+SVG. To compare a change with `main`:
+
+```bash
+git switch main && cargo bench -p formula-core --bench render -- --save-baseline base
+git switch -  && cargo bench -p formula-core --bench render -- --baseline-lenient base
+python3 scripts/bench/compare.py
+```
+
+CI does the same on each pull request and fails where a benchmark got
+more than 15% slower (`--threshold`).
+
 ### Checking the layout against TeX
 
 [`crates/formula-core/tests/layout.rs`](crates/formula-core/tests/layout.rs)

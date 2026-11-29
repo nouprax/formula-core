@@ -339,6 +339,23 @@ to 2 KB. Each problem found is a test in `tests/stress.rs`: `\pu`'s
 fractions, nested `\ce` and `\pu`, and the bound on dimensions (see the
 departures), and mhchem's replacements in long TeX.
 
+How long the public entry points take is measured with criterion
+(`benches/render.rs`): what every formula pays (parsing the font, and
+`render_latex` of an empty formula, which sets up the TeX parser and
+its packages), common formulas in display and text style, long ones at
+three lengths each (a sum, a matrix, an `align`, a continued fraction
+nested to 200, so that a time growing faster than the length shows),
+mhchem's `\ce` and `\pu` and a reaction of up to 100 steps, a document
+of 102 formulas with labels and references, and line breaking,
+scaling, segments and the debug SVG. Every formula is checked to render
+before it is timed. On a pull request CI runs the benchmarks on the
+base and then on the pull request, on the same machine, and
+`scripts/bench/compare.py` fails the job where a benchmark's median got
+slower by more than 15% at the lower bound of its 95% confidence
+interval (the noise between two runs of the same code on one machine
+is up to about 12%); the job's summary has the table of every
+benchmark.
+
 ## Checking the layout
 
 `tests/layout.rs` compares the layout itself with TeX's.

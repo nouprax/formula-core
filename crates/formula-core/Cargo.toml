@@ -20,5 +20,13 @@ ttf-parser = { version = "0.25.1", default-features = false, features = ["std", 
 # every target, wasm32 included, through psm).
 stacker = "0.1.25"
 
+[dev-dependencies]
+# Without plotters and rayon: CI compares the numbers, not the charts.
+criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "render"
+harness = false
+
 [lints]
 workspace = true
