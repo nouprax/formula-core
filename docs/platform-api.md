@@ -58,6 +58,18 @@ layout data plus our results. So:
   DirectWrite text, `\n` in a `Spanned`, `<br>` in the DOM); 10000 is a
   space the line may not break at (U+00A0 sized to `glue_after`, or a
   word joiner when there is no space).
+  A segment with a `pre_break` (the `×` of `\*`, penalty 50) is drawn
+  with it only when the line actually breaks after that segment. No
+  native text engine shows text conditionally at a break, so the
+  wrapper finds out after layout: it asks where the engine put the
+  segment and the next one (TextKit's line fragments, `Layout.getLineForOffset`,
+  `IDWriteTextLayout::HitTestTextPosition`, `getClientRects()` in the
+  DOM); if they are on different lines, the segment draws its
+  `pre_break` after its own advance, on its baseline. The `pre_break`
+  is not reserved in the line, so it may reach into the margin by its
+  width (a thin space and `×`, about 0.95 em); reserving it would need
+  the engine to lay the paragraph out again with a wider segment, which
+  the wrapper does only when the host asks for exact margins.
 - **A level below that, a measured formula**: metrics plus
   `draw(context, origin, size, color)`, for hosts that lay out text
   themselves (a custom Core Text or Compose layout, a canvas renderer).
