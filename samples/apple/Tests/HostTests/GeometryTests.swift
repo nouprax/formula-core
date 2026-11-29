@@ -58,6 +58,20 @@ final class GeometryTests: XCTestCase {
         }
     }
 
+    // In right-to-left text a formula still reads left to right.
+    func testRightToLeft() throws {
+        let math = Renderer()
+        let style = NSMutableParagraphStyle()
+        style.baseWritingDirection = .rightToLeft
+        let text = NSMutableAttributedString(string: "הנוסחה ", attributes: [.paragraphStyle: style])
+        text.append(try math.inline("a + b = c", font: face(size), color: .black))
+        text.append(NSAttributedString(string: " באמצע", attributes: [.paragraphStyle: style]))
+        text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
+        let xs = Layout(text, width: 500).boxes().map(\.frame.minX)
+        XCTAssertEqual(xs.count, 3)
+        XCTAssertEqual(xs, xs.sorted())
+    }
+
     // A final \\ breaks the text after the formula.
     func testFinalBreak() throws {
         let math = Renderer()

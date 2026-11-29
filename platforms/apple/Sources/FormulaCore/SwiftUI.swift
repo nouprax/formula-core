@@ -10,7 +10,7 @@
         /// glyphs are drawn as their outlines; and it cannot draw a `\*`'s
         /// `×` only where the line breaks, so it does not break there.
         public func text(_ latex: String, size: CGFloat) throws -> Text {
-            var out = Text(verbatim: "\u{2060}")
+            var out = Text(verbatim: "\u{2060}" + isolate.0)
             let pieces = try self.pieces(latex)
             for (i, p) in pieces.enumerated() {
                 // `Text` cannot size a space: the glue is part of the
@@ -25,7 +25,7 @@
                     out = out + Text(verbatim: "\u{2060}")
                 }
             }
-            return out
+            return out + Text(verbatim: isolate.1)
         }
 
         private func image(_ f: Formula, size: CGFloat, glue: CGFloat, label: String?) -> Text {

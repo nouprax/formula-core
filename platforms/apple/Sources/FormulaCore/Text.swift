@@ -25,6 +25,10 @@ extension NSAttributedString.Key {
 
 /// U+2060 WORD JOINER: no line break on either side of it.
 private let joiner = "\u{2060}"
+/// U+2066 LEFT-TO-RIGHT ISOLATE and U+2069 POP DIRECTIONAL ISOLATE: a
+/// formula reads left to right, even in right-to-left text, and leaves the
+/// text around it as it is.
+let isolate = ("\u{2066}", "\u{2069}")
 
 extension Renderer {
     #if canImport(UIKit)
@@ -77,7 +81,7 @@ extension Renderer {
     ) throws -> NSAttributedString {
         let size = CTFontGetSize(font)
         let pieces = try formula.map { [Piece(formula: $0, penalty: 10000, glue: 0, discretionary: nil)] } ?? self.pieces(latex)
-        let out = NSMutableAttributedString(string: joiner, attributes: attributes)
+        let out = NSMutableAttributedString(string: joiner + isolate.0, attributes: attributes)
         let space = advance(of: " ", in: font)
         for (i, p) in pieces.enumerated() {
             let last = i == pieces.count - 1
@@ -101,6 +105,7 @@ extension Renderer {
                 out.append(NSAttributedString(string: joiner, attributes: attributes))
             }
         }
+        out.append(NSAttributedString(string: isolate.1, attributes: attributes))
         return out
     }
 
@@ -250,13 +255,14 @@ final class Provider: NSTextAttachmentViewProvider {
         let lines = fragment.textLineFragments
         guard let i = lines.firstIndex(where: { NSLocationInRange(offset, $0.characterRange) }), i < lines.count - 1
         else { return false }
+        // Only what a line end drops or what draws nothing may follow it
+        // on its line: a space, U+2028, a joiner or the end of an isolate.
         let end = lines[i].characterRange.upperBound
-        if end == offset + 1 { return true }
-        if end == offset + 2 {
-            let next = text.character(at: offset + 1)
-            return next == 0x20 || next == 0x2028
+        guard end > offset else { return false }
+        for k in (offset + 1)..<max(offset + 1, end) where ![0x20, 0x2028, 0x2060, 0x2069].contains(text.character(at: k)) {
+            return false
         }
-        return false
+        return true
     }
 }
 

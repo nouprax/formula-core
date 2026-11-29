@@ -27,6 +27,8 @@
             view.textContainerInset = NSSize(width: 16, height: 16)
             view.textContainer?.lineFragmentPadding = 0
             view.isEditable = false
+            // Links' text is hidden too (their formulas are not).
+            view.linkTextAttributes = [.foregroundColor: NSColor.clear, .underlineStyle: 0]
             view.appearance = appearance
             let window = NSWindow(
                 contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
