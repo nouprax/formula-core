@@ -91,11 +91,48 @@ test("long formulas wrap, and a \\* shows its × only at a break, within the lin
     expect(await check()).toBe(true);
     // The tall piece before a \\* on one line: no ×.
     expect(wide[5]).toMatchObject({ shown: false, broke: false });
-    // At every width, the × follow the breaks and stay within the text.
+    // At every width, narrowing, the × follow the breaks and stay within the text.
     for (let width = 700; width >= 300; width -= 23) {
         await page.setViewportSize({ width, height: 900 });
         await expect.poll(check, { message: `at ${width}px` }).toBe(true);
     }
+    // Widening again joins lines that a narrower column broke.
+    for (let width = 311; width <= 760; width += 29) {
+        await page.setViewportSize({ width, height: 900 });
+        await expect.poll(check, { message: `widened to ${width}px` }).toBe(true);
+    }
+    expect(await marks()).toEqual(wide);
+});
+
+test("widening joins a line that a \\* broke", async ({ page }) => {
+    await open(page);
+    const result = await page.evaluate(async () => {
+        const { Renderer, reflow } = await import("formula-core");
+        const math = new Renderer();
+        const [a, b] = math.pieces("a\\*{bcdef}");
+        const div = document.createElement("div");
+        div.style.cssText = "font-size:20px;width:1px";
+        div.append(math.inline("a\\*{bcdef}"));
+        document.body.append(div);
+        const mark = div.querySelector<HTMLElement>(".fc-break")!;
+        reflow(div);
+        const narrow = getComputedStyle(mark).visibility;
+        // Room for both pieces on one line, but not for the hidden × too.
+        div.style.width = `${(a.formula.width + a.glue + b.formula.width) * 20 + 1}px`;
+        reflow(div);
+        const shown = div.querySelectorAll(".fc-box");
+        const wide = getComputedStyle(mark).visibility;
+        const lines = Array.from(shown).map((x) =>
+            Math.round(
+                x.getBoundingClientRect().bottom + parseFloat((x as HTMLElement).style.verticalAlign || "0") * 20
+            )
+        );
+        div.remove();
+        return { narrow, wide, lines };
+    });
+    expect(result.narrow).toBe("visible");
+    expect(result.wide).toBe("hidden");
+    expect(new Set(result.lines).size).toBe(1);
 });
 
 test("right-to-left text keeps a formula left to right; a final \\\\ breaks the text after it", async ({ page }) => {

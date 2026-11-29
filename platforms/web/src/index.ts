@@ -490,7 +490,7 @@ function element(doc: Document, html: string): HTMLElement {
  * latter.
  */
 export function reflow(root: ParentNode = document): void {
-    // In order: each change moves only what comes after it.
+    const breaks: { mark: HTMLElement; box: HTMLElement; after: HTMLElement }[] = [];
     for (const mark of Array.from(root.querySelectorAll<HTMLElement>(".fc-break"))) {
         const box = mark.previousElementSibling as HTMLElement | null;
         // What comes after the break: the next run, or the empty box where
@@ -498,13 +498,20 @@ export function reflow(root: ParentNode = document): void {
         let after = mark.closest(".fc-run")?.nextElementSibling as HTMLElement | null | undefined;
         while (after && !after.matches(".fc-run, .fc-end")) after = after.nextElementSibling as HTMLElement | null;
         if (!box || !after) continue;
+        // Start from no breaks: what follows each hidden × takes back its
+        // width, so a wider column can join lines that a narrower one broke.
+        mark.style.visibility = "hidden";
+        after.style.marginLeft = `-${mark.style.width}`;
+        breaks.push({ mark, box, after });
+    }
+    // In order: each change moves only what comes after it.
+    for (const { mark, box, after } of breaks) {
         const first = after.matches(".fc-end") ? after : after.querySelector<HTMLElement>(".fc-box");
         // Compare baselines: a tall box's top is above a short one's on the
         // same line.
-        const broke = !!first && baseline(first) > baseline(box) + 1;
-        mark.style.visibility = broke ? "visible" : "hidden";
-        // On the same line, what follows takes back the hidden ×'s width.
-        after.style.marginLeft = broke ? "0" : `-${mark.style.width}`;
+        if (!first || baseline(first) <= baseline(box) + 1) continue;
+        mark.style.visibility = "visible";
+        after.style.marginLeft = "0";
     }
 }
 
