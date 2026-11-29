@@ -26,7 +26,7 @@ LaTeX ──► parser ──► AST ──► layout ──► DisplayList (IR)
 The default font is **New Computer Modern Math** (the Computer Modern look of
 LaTeX, extended to all of MathJax's symbols), bundled in
 [`fonts/new-computer-modern-math`](fonts/new-computer-modern-math). Each
-binding exposes its bytes (`bundled_font_data`) so renderers draw from the
+binding exposes its bytes (C: `fc_bundled_font_data`, others: `font()`) so renderers draw from the
 same font the layout used.
 
 Platform integration notes live in [`platforms/`](platforms); the IR contract is
@@ -248,8 +248,8 @@ Early. Working end to end:
   `allowOptions.<package>[.<option>]`, in its options; the jax's bounds
   may not be raised, and an option the layout does not read is an error);
   and `noerrors`, with which `render_latex_recover` (C:
-  `fc_render_latex_recover`, Swift/Kotlin: `renderLatexRecover`, WASM:
-  `renderRecoverJson`) and `render_document` show a formula with an error
+  `fc_render_latex_recover`; Swift, Kotlin and WASM: `Renderer.recover`)
+  and `render_document` show a formula with an error
   as its source, red on yellow as MathJax shows it, and return the error
   with it.
 - MathJax's `html` package (which autoload loads when one of its commands

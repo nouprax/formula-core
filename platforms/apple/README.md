@@ -16,39 +16,40 @@ Package the static libraries plus `bindings/swift/*FFI.h` and the modulemap as
 an XCFramework with `xcodebuild -create-xcframework`, then ship it with the
 generated Swift file in a Swift package.
 
-`MathRenderer(options:)` holds the options; its `formula(latex:style:)`,
-`formulaRecover`, `segments` and `document` return `Formula` objects
-whose `packed()` is the packed form of
+`Renderer(options:)` holds the options; its `formula(latex:style:)`,
+`recover(latex:style:)`, `segments(latex:)` and `document(formulas:)` return
+`Formula` objects whose `packed()` is the packed form of
 [docs/ir.md](../../docs/ir.md#packed-form) (glyph runs ready for
-`CTFontDrawGlyphs`) as one `Data`, with `metrics()` and `altText()`.
+`CTFontDrawGlyphs`) as one `Data`, with `metrics()` (`width`, `ascent`,
+`descent`, and the ink's `left` and `right`) and `alt()`.
 
 Renderer plan:
 
-* Load the bundled math font (`bundledFontData()`) with
-  `CTFontManagerCreateFontDescriptorFromData`.
-* Draw `Glyph` items with `CTFontDrawGlyphs` (batch consecutive glyphs of the
-  same scale); draw `Rule` items with `CGContext.fill`. Flip `y` if drawing in
-  a bottom-up CoreGraphics context.
+* Load the bundled math font (`font()`) with
+  `CTFontManagerCreateFontDescriptorFromData`; `metrics()` gives its
+  vertical metrics.
+* Draw glyph runs with `CTFontDrawGlyphs`; draw rules with `CGContext.fill`.
+  Flip `y` if drawing in a bottom-up CoreGraphics context.
 * Inline in text with an `NSTextAttachment` whose bounds use `ascent`/`descent`;
   SwiftUI via `Canvas`.
 
-Line breaking: pass `RenderOptions(style:maxWidth:overflow:)` with the view
-width in em for displayed formulas. For in-line formulas use
-`renderLatexSegments` and add one `NSTextAttachment` per segment, so
-TextKit can wrap between them. Separate them with a space sized to
-`glueAfter` em (e.g. with the `.kern` attribute): TextKit keeps it within a
-line and drops it at a line end. A segment's `preBreak` (from `\*`), if any,
-is drawn at the end of the line when the line breaks after it.
+Line breaking: pass `Options(width:overflow:...)` with the view width in em
+for displayed formulas. For in-line formulas use `segments(latex:)` and add
+one `NSTextAttachment` per segment, so TextKit can wrap between them.
+Separate them with a space sized to `glue` em (e.g. with the `.kern`
+attribute): TextKit keeps it within a line and drops it at a line end. A
+segment's `discretionary` (from `\*`), if any, is drawn at the end of the
+line when the line breaks after it.
 
-Equation numbers: set `tags` (and `tagSide`, `equationCounter`, `labels`) in
-`RenderOptions`. A numbered display is as wide as `maxWidth`: draw it at the
-start of the line instead of centering it. Its `tags` give each number's
-position and label; make each of its `links` (`\ref`, `\eqref`) a link over
-that area (e.g. an `.link` attribute or a SwiftUI `Link`). For a whole
-document use `renderDocument`, which continues the numbering and resolves
+Equation numbers: set `tags` (and `side`, `counter`, `labels`) in
+`Options`. A numbered display is as wide as `width`: draw it at the start of
+the line instead of centering it. Its `tags()` give each number's position
+and label; make each of its `links()` (`\ref`, `\eqref`) a link over that
+area (e.g. an `.link` attribute or a SwiftUI `Link`). For a whole document
+use `document(formulas:)`, which continues the numbering and resolves
 references, even to later equations.
 
-Errors: with `"noerrors"` in `RenderOptions.packages`, `renderLatexRecover`
-returns a `RecoveredFormula` whose `list` shows a formula with an error as
-its source (red on yellow) and whose `error` is the `MathError`; in a
-document such a formula is `DocumentFormula.recovered(list:message:)`.
+Errors: with `"noerrors"` in `Options.packages`, `recover(latex:style:)`
+returns a `Recovered` whose `formula` shows a formula with an error as its
+source (red on yellow) and whose `error` is the `MathError`; in a document
+such a formula is `Entry.recovered(formula:message:)`.

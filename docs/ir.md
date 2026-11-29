@@ -54,7 +54,8 @@ accessibility, copy and paste) and must not be re-shaped. Consecutive glyphs
 with the same font and scale can be batched into one native glyph-run call.
 
 Font `0` is the bundled math font (New Computer Modern Math), whose bytes every
-binding exposes as `bundled_font_data`. Glyph ids are real ids in that font,
+binding exposes (C: `fc_bundled_font_data`; Swift, Kotlin and WASM:
+`font()`). Glyph ids are real ids in that font,
 including size variants (e.g. taller radicals) that have no codepoint of
 their own; for those, `codepoint` is the base character.
 
@@ -74,7 +75,7 @@ them.
 
 ## JSON form
 
-The WASM build returns the IR as JSON via `renderJson`:
+The WASM build gives the IR as JSON (`Formula.json()`):
 
 ```json
 {
@@ -119,10 +120,10 @@ The bindings give the packed form without per-item calls:
 | Binding | Runs, rules, paths | Glyph outlines | Alt text |
 |---|---|---|---|
 | C | `fc_display_list_ops`, `fc_display_list_run` / `_rule` / `_fill` (pointers into the list) | `fc_glyph_outlines` | `fc_display_list_alt_text` |
-| Swift / Kotlin | `MathRenderer` → `Formula.packed()` | `Formula.glyphOutlines()` | `Formula.altText()` |
-| WASM | `Renderer` → `Formula.packed()` (`Uint8Array`) | `Formula.glyphOutlines()` | `Formula.altText` |
+| Swift / Kotlin | `Renderer` → `Formula.packed()` | `Formula.outlines()` | `Formula.alt()` |
+| WASM | `Renderer` → `Formula.packed()` (`Uint8Array`) | `Formula.outlines()` | `Formula.alt` |
 
-`packed()` and `glyphOutlines()` are one little-endian buffer each, so a
+`packed()` and `outlines()` are one little-endian buffer each, so a
 binding copies once:
 
 | Offset | Content |
@@ -143,12 +144,18 @@ The arrays of a packed list, in order: `ops` (`u8`), `palette` (`u32`,
 array starts 4-byte aligned, so it can be viewed in place
 (`Float32Array`, `ByteBuffer.asFloatBuffer()`).
 
-`MathRenderer` / `Renderer` hold only the options they were made with;
-each call renders on its own (`formula`, `formulaRecover`, `segments`,
-`document`), as the functions above do. The alt text is the formula's
-source with white space collapsed (a segment carries the whole
-formula's); `bundled_font_metrics` gives the font's ascender, descender,
-line gap, x-height, cap height and axis height in em.
+`Renderer` holds only the options it was made with; each call renders on
+its own (`formula`, `recover`, `segments`, `document`), as the functions
+above do. A formula's metrics are `width`, `ascent`, `descent` and the
+ink's `left` and `right` (`ink_left`, `ink_right` above). The alt text is
+the formula's source with white space collapsed (a segment carries the
+whole formula's); `metrics()` (C: `fc_bundled_font_metrics`) gives the
+font's `ascender`, `descender`, line `gap`, x-height (`ex`), `cap` height
+and `axis` height in em.
+
+Public names in Swift, Kotlin and JavaScript are single words where one
+says it (`outlines`, not `glyphOutlines`); Rust and C keep their
+snake_case names.
 
 ## Line breaking
 
@@ -188,16 +195,18 @@ in-line break points below, lines flush left and ragged right,
 (`\vtop`), its last's (`\vbox`), or is centered on the math axis.
 
 **In-line formulas** are wrapped by the host's text engine together with
-the surrounding text. `render_latex_segments` (C: `fc_render_latex_segments`,
-WASM: `renderSegmentsJson`) cuts a formula where TeX allows a break:
+the surrounding text. `render_latex_segments` (C: `fc_render_latex_segments`;
+Swift, Kotlin and WASM: `Renderer.segments`) cuts a formula where TeX
+allows a break:
 
 - after a top-level relation (penalty 500) or binary operator (700),
 - unless the next item is another relation or an explicit penalty.
 
 Each segment is its own display list. All segments share the formula's
 baseline. A segment carries the penalty for breaking after it (10000 never,
-for the last segment; -10000 always), `glue_after`, the space in em
-between it and the next segment (0 for the last), and `pre_break`, a
+for the last segment; -10000 always), `glue_after` (Swift, Kotlin and
+WASM: `glue`), the space in em between it and the next segment (0 for the
+last), and `pre_break` (`discretionary`: TeX's pre-break material), a
 display list to draw at the end of the line, on the same baseline, if the
 line breaks after this segment (the `×` of `\*`; usually none). The space
 at a break is not part of either display list.
@@ -272,16 +281,16 @@ twice is an error for the formula that repeats it.
 ## Formulas with errors
 
 With MathJax's `noerrors` package loaded (`packages: ["noerrors"]`),
-`render_latex_recover` (C: `fc_render_latex_recover`, Swift/Kotlin:
-`renderLatexRecover`, WASM: `renderRecoverJson`) lays a formula with an
+`render_latex_recover` (C: `fc_render_latex_recover`; Swift, Kotlin and
+WASM: `Renderer.recover`) lays a formula with an
 error out as its source, as MathJax's noerrors shows it: the source as
 text (line breaks as spaces), its glyphs colored red (`#ff0000`), on a
 yellow (`#ffff00`) `Rule` as wide and tall as the text, drawn first. It is
 not numbered. The error comes with the list (C: status
-`FC_STATUS_RECOVERED` and `fc_last_error_message`; WASM: `{"list": ...,
-"error": "message"}`). `render_document` does the same for each formula
+`FC_STATUS_RECOVERED` and `fc_last_error_message`; Swift, Kotlin and WASM:
+a formula and its error). `render_document` does the same for each formula
 (a label defined twice too), and `render_document_recover` (C:
 `fc_document_status` is `FC_STATUS_RECOVERED`, with both
 `fc_document_list` and `fc_document_error`; Swift/Kotlin:
-`DocumentFormula.recovered`; WASM: an entry with both `list` and `error`)
+`Entry.recovered`; WASM: an `Outcome` with both `formula` and `error`)
 gives each one's error. `render_latex` still returns the error alone.

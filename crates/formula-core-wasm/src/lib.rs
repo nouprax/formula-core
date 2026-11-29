@@ -1,4 +1,8 @@
 //! WebAssembly entry points. Layout runs in WASM; the JS side only paints.
+//!
+//! A [`Renderer`] holds the options and lays out [`Formula`]s, which the
+//! page reads through their metrics and their packed form (`docs/ir.md`,
+//! "Packed form"). Public names are single words where one says it.
 
 use wasm_bindgen::prelude::*;
 
@@ -8,21 +12,30 @@ fn js_error(e: impl std::fmt::Display) -> JsError {
     JsError::new(&e.to_string())
 }
 
-/// Equation numbering and packages from JSON, every field optional:
-/// `{"tags": "none" | "ams" | "all", "tagSide": "right" | "left",
-/// "equationCounter": 0, "labels": {"name": "reference", ...},
-/// "packages": ["physics"], "physics": {"arrowdel": true}, ...}`, as
-/// MathJax 4's `tags`, `tagSide` and `packages` (those to load beyond the
-/// default ones), and a package's options in a block named after it (an
+/// Render options from JSON, every field optional: `{"overflow":
+/// "linebreak" | "scale" | "overflow", "tags": "none" | "ams" | "all",
+/// "side": "right" | "left", "counter": 0, "labels": {"name": "reference",
+/// ...}, "packages": ["physics"], "physics": {"arrowdel": true}, ...}`, as
+/// MathJax 4's `displayOverflow`, `tags`, `tagSide` and `packages` (those
+/// to load beyond the default ones), `counter` the equations before the
+/// first formula, and a package's options in a block named after it (an
 /// object in it, as setoptions' `"allowOptions": {"ams": {"multlineWidth":
 /// true}}`, is given as dotted keys, `allowOptions.ams.multlineWidth`).
-fn numbering(
-    json: Option<String>,
-    options: &mut formula_core::RenderOptions,
-) -> Result<(), JsError> {
-    let Some(json) = json else { return Ok(()) };
+fn parse_options(json: Option<String>) -> Result<formula_core::RenderOptions, JsError> {
+    let mut options = formula_core::RenderOptions::default();
+    let Some(json) = json else {
+        return Ok(options);
+    };
     let value: Value = serde_json::from_str(&json).map_err(js_error)?;
     let field = |name: &str| value.get(name).filter(|v| !v.is_null());
+    if let Some(overflow) = field("overflow") {
+        options.overflow = match overflow.as_str() {
+            Some("linebreak") => formula_core::Overflow::Linebreak,
+            Some("scale") => formula_core::Overflow::Scale,
+            Some("overflow") => formula_core::Overflow::Overflow,
+            _ => return Err(JsError::new(&format!("unknown overflow {overflow}"))),
+        };
+    }
     if let Some(tags) = field("tags") {
         options.tags = match tags.as_str() {
             Some("none") => formula_core::TagMode::None,
@@ -31,18 +44,18 @@ fn numbering(
             _ => return Err(JsError::new(&format!("unknown tags {tags}"))),
         };
     }
-    if let Some(side) = field("tagSide") {
+    if let Some(side) = field("side") {
         options.tag_side = match side.as_str() {
             Some("right") => formula_core::TagSide::Right,
             Some("left") => formula_core::TagSide::Left,
-            _ => return Err(JsError::new(&format!("unknown tagSide {side}"))),
+            _ => return Err(JsError::new(&format!("unknown side {side}"))),
         };
     }
-    if let Some(counter) = field("equationCounter") {
+    if let Some(counter) = field("counter") {
         options.equation_counter = counter
             .as_u64()
             .and_then(|n| u32::try_from(n).ok())
-            .ok_or_else(|| JsError::new("equationCounter must be a whole number"))?;
+            .ok_or_else(|| JsError::new("counter must be a whole number"))?;
     }
     // MathJax's `packages`: those to load beyond the ones always loaded.
     if let Some(packages) = field("packages") {
@@ -58,7 +71,7 @@ fn numbering(
     }
     // A package's options: a block named after it, as in MathJax's
     // configuration (the core checks the package and its keys).
-    const KNOWN: [&str; 5] = ["tags", "tagSide", "equationCounter", "labels", "packages"];
+    const KNOWN: [&str; 6] = ["overflow", "tags", "side", "counter", "labels", "packages"];
     if let Some(object) = value.as_object() {
         for (name, block) in object {
             let Some(block) = block
@@ -104,176 +117,37 @@ fn numbering(
             options.labels.insert(name.clone(), reference.to_string());
         }
     }
-    Ok(())
+    Ok(options)
 }
 
-/// Render options from JS arguments. `overflow` is `"linebreak"` (default),
-/// `"scale"` or `"overflow"`, as in MathJax 4's `displayOverflow`.
-fn options(
-    display: bool,
-    max_width: Option<f32>,
-    overflow: Option<String>,
-) -> Result<formula_core::RenderOptions, JsError> {
-    let overflow = match overflow.as_deref() {
-        None | Some("linebreak") => formula_core::Overflow::Linebreak,
-        Some("scale") => formula_core::Overflow::Scale,
-        Some("overflow") => formula_core::Overflow::Overflow,
-        Some(other) => return Err(JsError::new(&format!("unknown overflow '{other}'"))),
-    };
-    Ok(formula_core::RenderOptions {
-        style: if display {
-            formula_core::Style::Display
-        } else {
-            formula_core::Style::Text
-        },
-        max_width,
-        overflow,
-        ..Default::default()
-    })
-}
-
-fn render(
-    latex: &str,
-    display: bool,
-    max_width: Option<f32>,
-    overflow: Option<String>,
-    numbering_json: Option<String>,
-) -> Result<formula_core::DisplayList, JsError> {
-    let mut options = options(display, max_width, overflow)?;
-    numbering(numbering_json, &mut options)?;
-    formula_core::render_latex(latex, &formula_core::bundled_font(), &options).map_err(js_error)
-}
-
-#[wasm_bindgen(js_name = irVersion)]
-pub fn ir_version() -> u32 {
+/// The version of the display list and of its packed form.
+#[wasm_bindgen]
+pub fn version() -> u32 {
     formula_core::IR_VERSION
 }
 
-/// The bundled math font (OpenType), e.g. for `new FontFace(...)` or for
-/// extracting outlines on the JS side.
-#[wasm_bindgen(js_name = bundledFontData)]
-pub fn bundled_font_data() -> Vec<u8> {
+/// The bundled math font (OpenType), e.g. for `new FontFace(...)`.
+#[wasm_bindgen]
+pub fn font() -> Vec<u8> {
     formula_core::BUNDLED_FONT_DATA.to_vec()
 }
 
-/// Returns the display list as JSON (see docs/ir.md). `maxWidth` (em) and
-/// `overflow` control line breaking; `numbering` is a JSON object of
-/// equation numbering options (see `numbering`).
-#[wasm_bindgen(js_name = renderJson)]
-pub fn render_json(
-    latex: &str,
-    display: bool,
-    max_width: Option<f32>,
-    overflow: Option<String>,
-    numbering: Option<String>,
-) -> Result<String, JsError> {
-    let dl = render(latex, display, max_width, overflow, numbering)?;
-    serde_json::to_string(&dl).map_err(js_error)
-}
-
-/// `renderJson`, and with the `noerrors` package loaded (`numbering`'s
-/// `packages`), a formula with an error is laid out as its source, red on
-/// yellow (MathJax's noerrors). Returns JSON `{"list": {...}, "error":
-/// null}`, or `{"list": {...}, "error": "message"}` for a formula noerrors
-/// shows; throws for an error it does not show.
-#[wasm_bindgen(js_name = renderRecoverJson)]
-pub fn render_recover_json(
-    latex: &str,
-    display: bool,
-    max_width: Option<f32>,
-    overflow: Option<String>,
-    numbering: Option<String>,
-) -> Result<String, JsError> {
-    let mut options = options(display, max_width, overflow)?;
-    self::numbering(numbering, &mut options)?;
-    let rendered =
-        formula_core::render_latex_recover(latex, &formula_core::bundled_font(), &options)
-            .map_err(js_error)?;
-    serde_json::to_string(&recovered_json(rendered)).map_err(js_error)
-}
-
-/// A recovered formula as JSON: `{"list": ..., "error": null | "message"}`.
-fn recovered_json(rendered: formula_core::Rendered) -> Value {
+/// The bundled font's vertical metrics in em, positive distances from the
+/// baseline, as JSON: `{"ascender", "descender", "gap", "ex", "cap",
+/// "axis"}` (`ex` the x-height, `cap` the height of capitals, `axis` the
+/// math axis).
+#[wasm_bindgen]
+pub fn metrics() -> String {
+    let m = formula_core::bundled_font().font_metrics();
     serde_json::json!({
-        "list": rendered.list,
-        "error": rendered.error.map(|e| e.to_string()),
+        "ascender": m.ascender,
+        "descender": m.descender,
+        "gap": m.line_gap,
+        "ex": m.x_height,
+        "cap": m.cap_height,
+        "axis": m.axis_height,
     })
-}
-
-/// Cuts an in-line formula where TeX allows a line break; returns JSON
-/// `[{list, penalty, glue_after, pre_break}, ...]` for the page to place as
-/// separate inline boxes; `pre_break` (or null) goes at the end of the line
-/// if it breaks after that segment. `numbering` supplies the labels `\ref` can show.
-#[wasm_bindgen(js_name = renderSegmentsJson)]
-pub fn render_segments_json(latex: &str, numbering: Option<String>) -> Result<String, JsError> {
-    let mut options = options(false, None, None)?;
-    self::numbering(numbering, &mut options)?;
-    let segments =
-        formula_core::render_latex_segments(latex, &formula_core::bundled_font(), &options)
-            .map_err(js_error)?;
-    serde_json::to_string(&segments).map_err(js_error)
-}
-
-/// Renders the formulas of a page in order, as MathJax does: numbers
-/// continue from one to the next and `\ref` sees every `\label`.
-/// `formulas` is JSON `[{"latex": "...", "display": true}, ...]`; returns
-/// JSON `[{"list": {...}} or {"error": "..."}, ...]`, both `list` and
-/// `error` for a formula whose source the `noerrors` package shows.
-#[wasm_bindgen(js_name = renderDocumentJson)]
-pub fn render_document_json(
-    formulas: &str,
-    max_width: Option<f32>,
-    overflow: Option<String>,
-    numbering: Option<String>,
-) -> Result<String, JsError> {
-    let formulas: Value = serde_json::from_str(formulas).map_err(js_error)?;
-    let formulas = formulas
-        .as_array()
-        .ok_or_else(|| JsError::new("formulas must be an array"))?;
-    let mut sources = Vec::with_capacity(formulas.len());
-    for f in formulas {
-        let latex = f
-            .get("latex")
-            .and_then(Value::as_str)
-            .ok_or_else(|| JsError::new("each formula needs a latex string"))?;
-        let style = if f.get("display").and_then(Value::as_bool).unwrap_or(false) {
-            formula_core::Style::Display
-        } else {
-            formula_core::Style::Text
-        };
-        sources.push((latex, style));
-    }
-    let mut options = options(false, max_width, overflow)?;
-    self::numbering(numbering, &mut options)?;
-    let results: Vec<Value> =
-        formula_core::render_document_recover(&sources, &formula_core::bundled_font(), &options)
-            .into_iter()
-            .map(|r| match r {
-                Ok(formula_core::Rendered { list, error: None }) => {
-                    serde_json::json!({ "list": list })
-                }
-                Ok(recovered) => recovered_json(recovered),
-                Err(e) => serde_json::json!({ "error": e.to_string() }),
-            })
-            .collect();
-    serde_json::to_string(&results).map_err(js_error)
-}
-
-/// Returns an SVG string drawn from the bundled font's outlines.
-#[wasm_bindgen(js_name = renderSvg)]
-pub fn render_svg(
-    latex: &str,
-    display: bool,
-    font_size_px: f32,
-    max_width: Option<f32>,
-    overflow: Option<String>,
-    numbering: Option<String>,
-) -> Result<String, JsError> {
-    Ok(formula_core::svg::to_svg(
-        &render(latex, display, max_width, overflow, numbering)?,
-        &formula_core::bundled_font(),
-        font_size_px,
-    ))
+    .to_string()
 }
 
 /// A laid-out formula, held in WASM memory: the page reads its metrics
@@ -316,12 +190,14 @@ impl Formula {
     pub fn descent(&self) -> f32 {
         self.0.list.descent
     }
-    #[wasm_bindgen(getter, js_name = inkLeft)]
-    pub fn ink_left(&self) -> f32 {
+    /// Where the ink starts (em; italic glyphs can overhang the advance).
+    #[wasm_bindgen(getter)]
+    pub fn left(&self) -> f32 {
         self.0.list.ink_left
     }
-    #[wasm_bindgen(getter, js_name = inkRight)]
-    pub fn ink_right(&self) -> f32 {
+    /// Where the ink ends (em).
+    #[wasm_bindgen(getter)]
+    pub fn right(&self) -> f32 {
         self.0.list.ink_right
     }
     /// The packed form: glyph runs, rules and paths as little-endian
@@ -331,44 +207,47 @@ impl Formula {
     }
     /// The outlines of the formula's distinct glyphs, packed likewise (a
     /// page cannot draw a glyph by id).
-    #[wasm_bindgen(js_name = glyphOutlines)]
-    pub fn glyph_outlines(&self) -> Vec<u8> {
+    pub fn outlines(&self) -> Vec<u8> {
         formula_core::GlyphOutlines::new(&self.0.packed, &formula_core::bundled_font()).to_bytes()
     }
     /// Its description for accessibility and copying (the source, white
     /// space collapsed; the whole formula's, for a segment).
-    #[wasm_bindgen(getter, js_name = altText)]
-    pub fn alt_text(&self) -> String {
+    #[wasm_bindgen(getter)]
+    pub fn alt(&self) -> String {
         self.0.alt.clone()
     }
-    /// Equation numbers and tags as JSON, as in `renderJson`'s `tags`.
-    #[wasm_bindgen(js_name = tagsJson)]
-    pub fn tags_json(&self) -> Result<String, JsError> {
+    /// Equation numbers and tags as JSON, as in the display list's `tags`
+    /// (`docs/ir.md`).
+    pub fn tags(&self) -> Result<String, JsError> {
         serde_json::to_string(&self.0.list.tags).map_err(js_error)
     }
-    /// `\ref` / `\eqref` areas as JSON, as in `renderJson`'s `links`.
-    #[wasm_bindgen(js_name = linksJson)]
-    pub fn links_json(&self) -> Result<String, JsError> {
+    /// `\ref` / `\eqref` areas as JSON, as in the display list's `links`.
+    pub fn links(&self) -> Result<String, JsError> {
         serde_json::to_string(&self.0.list.links).map_err(js_error)
     }
-    /// An SVG string drawn from the bundled font's outlines.
-    #[wasm_bindgen(js_name = toSvg)]
-    pub fn to_svg(&self, font_size_px: f32) -> String {
-        formula_core::svg::to_svg(&self.0.list, &formula_core::bundled_font(), font_size_px)
+    /// An SVG string drawn from the bundled font's outlines, `size` px to
+    /// the em.
+    pub fn svg(&self, size: f32) -> String {
+        formula_core::svg::to_svg(&self.0.list, &formula_core::bundled_font(), size)
+    }
+    /// The display list itself as JSON (`docs/ir.md`).
+    pub fn json(&self) -> Result<String, JsError> {
+        serde_json::to_string(&self.0.list).map_err(js_error)
     }
 }
 
 /// A piece of an in-line formula: break the line after it at `penalty`
-/// (10000 never, -10000 always), with `glueAfter` em of space before the
-/// next piece, and `preBreak` drawn at the end of the line if it breaks
-/// here.
+/// (10000 never, -10000 always), with `glue` em of space before the next
+/// piece, and `discretionary` (the pre-break material of TeX's
+/// `\discretionary`, as the `×` of `\*`) drawn at the end of the line if it
+/// breaks here.
 #[wasm_bindgen]
 #[derive(Debug)]
 pub struct Segment {
     formula: Formula,
     penalty: i32,
-    glue_after: f32,
-    pre_break: Option<Formula>,
+    glue: f32,
+    discretionary: Option<Formula>,
 }
 
 #[wasm_bindgen]
@@ -381,27 +260,27 @@ impl Segment {
     pub fn penalty(&self) -> i32 {
         self.penalty
     }
-    #[wasm_bindgen(getter, js_name = glueAfter)]
-    pub fn glue_after(&self) -> f32 {
-        self.glue_after
+    #[wasm_bindgen(getter)]
+    pub fn glue(&self) -> f32 {
+        self.glue
     }
-    #[wasm_bindgen(getter, js_name = preBreak)]
-    pub fn pre_break(&self) -> Option<Formula> {
-        self.pre_break.clone()
+    #[wasm_bindgen(getter)]
+    pub fn discretionary(&self) -> Option<Formula> {
+        self.discretionary.clone()
     }
 }
 
-/// A formula of a document or of `formulaRecover`: its `formula` (absent
+/// A formula of a document or of `recover`: its `formula` (absent
 /// if it failed) and its `error` (absent if it was laid out without one).
 #[wasm_bindgen]
 #[derive(Debug)]
-pub struct FormulaResult {
+pub struct Outcome {
     formula: Option<Formula>,
     error: Option<String>,
 }
 
 #[wasm_bindgen]
-impl FormulaResult {
+impl Outcome {
     #[wasm_bindgen(getter)]
     pub fn formula(&self) -> Option<Formula> {
         self.formula.clone()
@@ -422,38 +301,45 @@ pub struct Renderer {
 
 #[wasm_bindgen]
 impl Renderer {
-    /// `options` is the JSON of `numbering` (tags, labels, packages and
-    /// their options); `overflow` as `renderJson`'s.
+    /// `options` is JSON: overflow, equation numbering, labels, packages
+    /// and their options (see `parse_options`).
     #[wasm_bindgen(constructor)]
-    pub fn new(options: Option<String>, overflow: Option<String>) -> Result<Renderer, JsError> {
-        let mut o = self::options(false, None, overflow)?;
-        numbering(options, &mut o)?;
-        Ok(Renderer { options: o })
+    pub fn new(options: Option<String>) -> Result<Renderer, JsError> {
+        Ok(Renderer {
+            options: parse_options(options)?,
+        })
     }
+}
 
-    fn with(&self, display: bool, max_width: Option<f32>) -> formula_core::RenderOptions {
+impl Renderer {
+    fn with(&self, display: bool, width: Option<f32>) -> formula_core::RenderOptions {
         formula_core::RenderOptions {
             style: if display {
                 formula_core::Style::Display
             } else {
                 formula_core::Style::Text
             },
-            max_width,
+            max_width: width,
             ..self.options.clone()
         }
     }
+}
 
-    /// `maxWidth` (em) is the width a display may take.
+#[wasm_bindgen]
+impl Renderer {
+    /// Parses and lays out `latex`; `width` (em) is the width it may take,
+    /// beyond which it is broken into lines or scaled, per the overflow
+    /// option.
     pub fn formula(
         &self,
         latex: &str,
         display: bool,
-        max_width: Option<f32>,
+        width: Option<f32>,
     ) -> Result<Formula, JsError> {
         let list = formula_core::render_latex(
             latex,
             &formula_core::bundled_font(),
-            &self.with(display, max_width),
+            &self.with(display, width),
         )
         .map_err(js_error)?;
         Ok(Formula::new(list, latex))
@@ -461,20 +347,19 @@ impl Renderer {
 
     /// `formula`, and with the `noerrors` package a formula with an error
     /// is laid out as its source and returned with its error.
-    #[wasm_bindgen(js_name = formulaRecover)]
-    pub fn formula_recover(
+    pub fn recover(
         &self,
         latex: &str,
         display: bool,
-        max_width: Option<f32>,
-    ) -> Result<FormulaResult, JsError> {
+        width: Option<f32>,
+    ) -> Result<Outcome, JsError> {
         let rendered = formula_core::render_latex_recover(
             latex,
             &formula_core::bundled_font(),
-            &self.with(display, max_width),
+            &self.with(display, width),
         )
         .map_err(js_error)?;
-        Ok(FormulaResult {
+        Ok(Outcome {
             formula: Some(Formula::new(rendered.list, latex)),
             error: rendered.error.map(|e| e.to_string()),
         })
@@ -493,8 +378,8 @@ impl Renderer {
             .map(|s| Segment {
                 formula: Formula::new(s.list, latex),
                 penalty: s.penalty,
-                glue_after: s.glue_after,
-                pre_break: s.pre_break.map(|p| Formula::new(p, latex)),
+                glue: s.glue_after,
+                discretionary: s.pre_break.map(|p| Formula::new(p, latex)),
             })
             .collect())
     }
@@ -505,8 +390,8 @@ impl Renderer {
         &self,
         latex: Vec<String>,
         display: Vec<u8>,
-        max_width: Option<f32>,
-    ) -> Result<Vec<FormulaResult>, JsError> {
+        width: Option<f32>,
+    ) -> Result<Vec<Outcome>, JsError> {
         if latex.len() != display.len() {
             return Err(JsError::new("latex and display differ in length"));
         }
@@ -527,16 +412,16 @@ impl Renderer {
         Ok(formula_core::render_document_recover(
             &sources,
             &formula_core::bundled_font(),
-            &self.with(false, max_width),
+            &self.with(false, width),
         )
         .into_iter()
         .zip(&sources)
         .map(|(r, &(l, _))| match r {
-            Ok(rendered) => FormulaResult {
+            Ok(rendered) => Outcome {
                 formula: Some(Formula::new(rendered.list, l)),
                 error: rendered.error.map(|e| e.to_string()),
             },
-            Err(e) => FormulaResult {
+            Err(e) => Outcome {
                 formula: None,
                 error: Some(e.to_string()),
             },
@@ -545,58 +430,32 @@ impl Renderer {
     }
 }
 
-/// The bundled font's vertical metrics in em, positive distances from the
-/// baseline, as JSON: `{"ascender", "descender", "lineGap", "xHeight",
-/// "capHeight", "axisHeight"}`.
-#[wasm_bindgen(js_name = bundledFontMetricsJson)]
-pub fn bundled_font_metrics_json() -> String {
-    let m = formula_core::bundled_font().font_metrics();
-    serde_json::json!({
-        "ascender": m.ascender,
-        "descender": m.descender,
-        "lineGap": m.line_gap,
-        "xHeight": m.x_height,
-        "capHeight": m.cap_height,
-        "axisHeight": m.axis_height,
-    })
-    .to_string()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Renderer, bundled_font_metrics_json};
+    use super::{Renderer, metrics, parse_options};
     use formula_core::{Color, Item, RenderOptions, bundled_font, render_latex};
 
     #[test]
     fn recovered_formulas_have_a_list_and_an_error() {
-        let numbering = r#"{"packages": ["noerrors"]}"#;
-        let json =
-            super::render_recover_json(r"\frac{a}", false, None, None, Some(numbering.into()))
-                .ok()
-                .unwrap();
-        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert!(value["error"].as_str().unwrap().contains("parse error"));
-        assert!(!value["list"]["items"].as_array().unwrap().is_empty());
-        let json = super::render_recover_json("x", false, None, None, Some(numbering.into()))
+        let r = Renderer::new(Some(r#"{"packages": ["noerrors"]}"#.into())).unwrap();
+        let rec = r.recover(r"\frac{a}", false, None).ok().unwrap();
+        assert!(rec.error().unwrap().contains("parse error"));
+        assert!(rec.formula().unwrap().width() > 0.0);
+        let rec = r.recover("x", false, None).ok().unwrap();
+        assert!(rec.error().is_none() && rec.formula().is_some());
+        let doc = r
+            .document(vec!["x".into(), r"\frac{a}".into()], vec![0, 0], None)
             .ok()
             .unwrap();
-        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert!(value["error"].is_null() && value["list"].is_object());
-        let formulas = r#"[{"latex": "x"}, {"latex": "\\frac{a}"}]"#;
-        let json = super::render_document_json(formulas, None, None, Some(numbering.into()))
-            .ok()
-            .unwrap();
-        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert!(value[0]["list"].is_object() && value[0].get("error").is_none());
-        assert!(value[1]["list"].is_object() && value[1]["error"].is_string());
+        assert!(doc[0].formula().is_some() && doc[0].error().is_none());
+        assert!(doc[1].formula().is_some() && doc[1].error().is_some());
     }
 
     #[test]
     fn nested_package_options_are_dotted_keys() {
-        let mut options = RenderOptions::default();
         let json = r#"{"packages": ["setoptions", "units"], "setoptions": {"allowPackageDefault": false,
             "allowOptions": {"units": true, "ams": {"multlineWidth": true}}}}"#;
-        assert!(super::numbering(Some(json.into()), &mut options).is_ok());
+        let options = parse_options(Some(json.into())).ok().unwrap();
         let block = &options.package_options["setoptions"];
         assert_eq!(block["allowPackageDefault"], "false");
         assert_eq!(block["allowOptions.units"], "true");
@@ -605,13 +464,25 @@ mod tests {
     }
 
     #[test]
+    fn options_by_their_names() {
+        let json = r#"{"overflow": "scale", "tags": "all", "side": "left", "counter": 4}"#;
+        let options = parse_options(Some(json.into())).ok().unwrap();
+        assert_eq!(options.overflow, formula_core::Overflow::Scale);
+        assert_eq!(options.tags, formula_core::TagMode::All);
+        assert_eq!(options.tag_side, formula_core::TagSide::Left);
+        assert_eq!(options.equation_counter, 4);
+    }
+
+    #[test]
     fn renderer_formulas_segments_and_documents() {
-        let r = Renderer::new(Some(r#"{"tags": "ams"}"#.into()), None).unwrap();
+        let r = Renderer::new(Some(r#"{"tags": "ams"}"#.into())).unwrap();
         let f = r.formula(r"\frac{a}{b}", true, None).unwrap();
-        assert!(f.width() > 0.0);
+        assert!(f.width() > 0.0 && f.right() > f.left());
         assert_eq!(&f.packed()[..4], b"FCPL");
-        assert_eq!(&f.glyph_outlines()[..4], b"FCGO");
-        assert_eq!(f.alt_text(), r"\frac{a}{b}");
+        assert_eq!(&f.outlines()[..4], b"FCGO");
+        assert_eq!(f.alt(), r"\frac{a}{b}");
+        assert!(f.svg(16.0).starts_with("<svg"));
+        assert!(f.json().unwrap().contains("\"items\""));
         let segs = r.segments("a+b=c").unwrap();
         assert_eq!(segs.len(), 3);
         assert_eq!(segs[2].penalty(), 10000);
@@ -625,16 +496,9 @@ mod tests {
                 None,
             )
             .unwrap();
-        assert!(
-            doc[0]
-                .formula()
-                .unwrap()
-                .tags_json()
-                .unwrap()
-                .contains("(1)")
-        );
+        assert!(doc[0].formula().unwrap().tags().unwrap().contains("(1)"));
         assert!(doc[1].error().is_none());
-        assert!(bundled_font_metrics_json().contains("axisHeight"));
+        assert!(metrics().contains("\"axis\""));
     }
 
     #[test]
