@@ -54,7 +54,7 @@ layout data plus our results. So:
   host's line breaker wraps it with the text, and the host does not need
   to know about segments. The fragment carries each segment's penalty
   in the platform's own terms: an ordinary penalty is a breakable space
-  of `glue_after` em; -10000 (`\\`, `\break`, `\newline`) is a forced
+  of `glue_after` em; -10000 (`\\`) is a forced
   line break (U+2028 LINE SEPARATOR in an attributed string or
   DirectWrite text, `\n` in a `Spanned`, `<br>` in the DOM); 10000 is a
   space the line may not break at (U+00A0 sized to `glue_after`, or a
