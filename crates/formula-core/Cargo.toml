@@ -21,8 +21,9 @@ ttf-parser = { version = "0.25.1", default-features = false, features = ["std", 
 stacker = "0.1.25"
 
 [dev-dependencies]
-# Without plotters and rayon: CI compares the numbers, not the charts.
-criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }
+# 0.18: 0.19 and later need a newer Rust than the workspace's rust-version.
+# The benchmarks need gungraun-runner of the same version, and Valgrind.
+gungraun = "=0.18.2"
 
 [[bench]]
 name = "render"

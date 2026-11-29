@@ -1,102 +1,149 @@
-//! How long the public entry points take, with criterion: common formulas,
-//! long ones (and how the time grows with the length), mhchem, documents,
-//! line breaking, segments and the debug SVG. CI runs these on a pull
-//! request and on its base, on the same machine, and fails where a
-//! benchmark got slower beyond the threshold (`scripts/bench/compare.py`).
+//! How much work the public entry points do, counted in instructions by
+//! Callgrind (gungraun): common formulas, long ones (and how the count
+//! grows with the length), mhchem, a document, line breaking, segments
+//! and the debug SVG. An instruction count is the same from run to run,
+//! unlike a time, so a small regression shows. CI counts them on a pull
+//! request and on its base and fails where one grew by more than 1%.
+//!
+//! It needs Valgrind and gungraun-runner of the gungraun version in
+//! Cargo.toml:
 //!
 //! ```bash
+//! cargo install gungraun-runner --version 0.18.2 --locked
 //! cargo bench -p formula-core --bench render
-//! cargo bench -p formula-core --bench render -- mhchem   # one group
 //! ```
 //!
-//! Every formula is checked to render before it is timed, so that a
-//! benchmark never times an error.
+//! Each benchmark renders its formula once in its setup, which is not
+//! counted: that checks it renders (an error panics) and warms what a
+//! host's later formulas find warm (the bundled font). The count is then
+//! of the second rendering.
 
-use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
+// gungraun's macros write paths that the workspace's lints call needless.
+#![allow(unused_qualifications)]
+
 use formula_core::svg::to_svg;
 use formula_core::{
-    BUNDLED_FONT_DATA, OpenTypeMathFont, Overflow, RenderOptions, Style, bundled_font,
-    render_document, render_latex, render_latex_segments,
+    BUNDLED_FONT_DATA, DisplayList, OpenTypeMathFont, Overflow, RenderOptions, Segment, Style,
+    bundled_font, render_document, render_latex, render_latex_segments,
 };
+use gungraun::{library_benchmark, library_benchmark_group, main};
 use std::hint::black_box;
-use std::time::Duration;
 
-/// Formulas as people write them, from `testdata/layout/formulas.tsv` and
-/// beyond: an id, the style, and the formula.
-const COMMON: &[(&str, Style, &str)] = &[
-    ("atom", Style::Text, "x"),
-    ("inline-sum", Style::Text, r"a+b=c"),
-    (
-        "quadratic",
-        Style::Display,
-        r"x=\frac{-b\pm\sqrt{b^2-4ac}}{2a}",
-    ),
-    (
-        "gauss",
-        Style::Display,
-        r"\int_{-\infty}^{\infty}e^{-x^2}\,dx=\sqrt{\pi}",
-    ),
-    (
-        "binomial",
-        Style::Display,
-        r"(x+y)^n=\sum_{k=0}^n\binom{n}{k}x^ky^{n-k}",
-    ),
-    (
-        "stirling",
-        Style::Display,
-        r"n!\sim\sqrt{2\pi n}\left(\frac{n}{e}\right)^n",
-    ),
-    (
-        "inline-cauchy-schwarz",
-        Style::Text,
-        r"\sum_{i=1}^n x_i^2\le\left(\sum_{i=1}^n|x_i|\right)^2",
-    ),
-    (
-        "matrix",
-        Style::Display,
-        r"\det\begin{pmatrix}a&b\\c&d\end{pmatrix}=ad-bc",
-    ),
-    (
-        "cases",
-        Style::Display,
-        r"|x|=\begin{cases}x&\text{if }x\ge0,\\-x&\text{otherwise.}\end{cases}",
-    ),
-    (
-        "align",
-        Style::Display,
-        r"\begin{align}\nabla\cdot\mathbf{E}&=\frac{\rho}{\varepsilon_0}\label{gauss}\\\nabla\times\mathbf{B}-\frac{1}{c^2}\frac{\partial\mathbf{E}}{\partial t}&=\mu_0\mathbf{J}\end{align}",
-    ),
-    (
-        "newcommand",
-        Style::Display,
-        r"\newcommand{\norm}[1]{\left\lVert#1\right\rVert}\norm{x+y}\le\norm{x}+\norm{y}",
-    ),
-    (
-        "accents-fonts",
-        Style::Text,
-        r"\hat{\mathbf{v}}\cdot\vec{w}+\overline{z}\,\mathcal{F}\{\tilde f\}(\xi)\in\mathbb{C}",
-    ),
-];
+/// `options` with `style`.
+fn style(style: Style, options: RenderOptions) -> RenderOptions {
+    RenderOptions { style, ..options }
+}
 
-/// mhchem's `\ce` and `\pu`, from the manual's examples: an id and the
-/// formula.
-const MHCHEM: &[(&str, &str)] = &[
-    ("water", r"\ce{H2O}"),
-    ("reaction", r"\ce{CO2 + C -> 2 CO}"),
-    (
-        "arrows-charges",
-        r"\ce{Hg^2+ ->[I-] HgI2 ->[I-] [Hg^{II}I4]^2-}",
-    ),
-    ("equilibrium", r"\ce{CH3COOH + H2O <=>> CH3COO- + H3O+}"),
-    ("states", r"\ce{Zn^2+ + 2OH- -> Zn(OH)2 v}"),
-    ("isotope", r"\ce{^{227}_{90}Th+}"),
-    ("units", r"\pu{75.3 J // mol K}"),
-    ("mixed", r"C_p[\ce{H2O(l)}] = \pu{75.3 J // mol K}"),
-];
+fn display() -> RenderOptions {
+    style(Style::Display, RenderOptions::default())
+}
 
-/// The lengths at which a long formula is timed: the time should grow in
-/// proportion to them.
-const LENGTHS: [usize; 3] = [10, 100, 1000];
+fn text() -> RenderOptions {
+    style(Style::Text, RenderOptions::default())
+}
+
+fn mhchem() -> RenderOptions {
+    RenderOptions {
+        packages: vec!["mhchem".into()],
+        ..display()
+    }
+}
+
+/// The formula and its options, rendered once (see the module's docs).
+fn rendered(latex: String, options: RenderOptions) -> (String, RenderOptions) {
+    if let Err(e) = render_latex(&latex, bundled_font(), &options) {
+        panic!("{latex} does not render: {e}");
+    }
+    (latex, options)
+}
+
+fn render(input: (String, RenderOptions)) -> DisplayList {
+    let (latex, options) = input;
+    black_box(render_latex(black_box(&latex), bundled_font(), &options).unwrap())
+}
+
+// What every formula pays: parsing the font (once per host) and setting
+// up the TeX parser and its packages (once per call, `empty`).
+#[library_benchmark]
+fn font() -> OpenTypeMathFont<'static> {
+    black_box(OpenTypeMathFont::from_bytes(black_box(BUNDLED_FONT_DATA)).unwrap())
+}
+
+#[library_benchmark]
+#[bench::empty(args = ("".into(), text()), setup = rendered)]
+#[bench::empty_with_packages(
+    args = (
+        "".into(),
+        RenderOptions {
+            packages: ["mhchem", "physics", "bussproofs", "cases", "empheq"]
+                .map(String::from)
+                .to_vec(),
+            ..text()
+        },
+    ),
+    setup = rendered
+)]
+fn setup(input: (String, RenderOptions)) -> DisplayList {
+    render(input)
+}
+
+// Formulas as people write them, from `testdata/layout/formulas.tsv` and
+// beyond.
+#[library_benchmark]
+#[bench::atom(args = ("x".into(), text()), setup = rendered)]
+#[bench::inline_sum(args = ("a+b=c".into(), text()), setup = rendered)]
+#[bench::quadratic(args = (r"x=\frac{-b\pm\sqrt{b^2-4ac}}{2a}".into(), display()), setup = rendered)]
+#[bench::gauss(
+    args = (r"\int_{-\infty}^{\infty}e^{-x^2}\,dx=\sqrt{\pi}".into(), display()),
+    setup = rendered
+)]
+#[bench::binomial(
+    args = (r"(x+y)^n=\sum_{k=0}^n\binom{n}{k}x^ky^{n-k}".into(), display()),
+    setup = rendered
+)]
+#[bench::stirling(
+    args = (r"n!\sim\sqrt{2\pi n}\left(\frac{n}{e}\right)^n".into(), display()),
+    setup = rendered
+)]
+#[bench::inline_cauchy_schwarz(
+    args = (r"\sum_{i=1}^n x_i^2\le\left(\sum_{i=1}^n|x_i|\right)^2".into(), text()),
+    setup = rendered
+)]
+#[bench::matrix(
+    args = (r"\det\begin{pmatrix}a&b\\c&d\end{pmatrix}=ad-bc".into(), display()),
+    setup = rendered
+)]
+#[bench::cases(
+    args = (
+        r"|x|=\begin{cases}x&\text{if }x\ge0,\\-x&\text{otherwise.}\end{cases}".into(),
+        display(),
+    ),
+    setup = rendered
+)]
+#[bench::align(
+    args = (
+        r"\begin{align}\nabla\cdot\mathbf{E}&=\frac{\rho}{\varepsilon_0}\label{gauss}\\\nabla\times\mathbf{B}-\frac{1}{c^2}\frac{\partial\mathbf{E}}{\partial t}&=\mu_0\mathbf{J}\end{align}".into(),
+        display(),
+    ),
+    setup = rendered
+)]
+#[bench::newcommand(
+    args = (
+        r"\newcommand{\norm}[1]{\left\lVert#1\right\rVert}\norm{x+y}\le\norm{x}+\norm{y}".into(),
+        display(),
+    ),
+    setup = rendered
+)]
+#[bench::accents_fonts(
+    args = (
+        r"\hat{\mathbf{v}}\cdot\vec{w}+\overline{z}\,\mathcal{F}\{\tilde f\}(\xi)\in\mathbb{C}".into(),
+        text(),
+    ),
+    setup = rendered
+)]
+fn common(input: (String, RenderOptions)) -> DisplayList {
+    render(input)
+}
 
 /// A sum of `n` subscripted terms.
 fn sum(n: usize) -> String {
@@ -140,120 +187,72 @@ fn reaction(n: usize) -> String {
     )
 }
 
-fn options(style: Style) -> RenderOptions {
-    RenderOptions {
-        style,
-        ..RenderOptions::default()
-    }
+fn sum_input(n: usize) -> (String, RenderOptions) {
+    rendered(sum(n), display())
 }
 
-fn mhchem_options() -> RenderOptions {
-    RenderOptions {
-        style: Style::Display,
-        packages: vec!["mhchem".into()],
-        ..RenderOptions::default()
-    }
+fn matrix_input(n: usize) -> (String, RenderOptions) {
+    rendered(matrix(n), display())
 }
 
-/// `latex` rendered once, to fail before timing an error.
-fn check(name: &str, latex: &str, options: &RenderOptions) {
-    if let Err(e) = render_latex(latex, bundled_font(), options) {
-        panic!("benchmark {name} does not render: {e}");
-    }
+fn align_input(n: usize) -> (String, RenderOptions) {
+    rendered(align(n), display())
 }
 
-/// What every formula pays: parsing the font (once per host) and setting
-/// up the TeX parser and its packages (once per call).
-fn setup(c: &mut Criterion) {
-    let mut group = c.benchmark_group("setup");
-    group.bench_function("font", |b| {
-        b.iter(|| OpenTypeMathFont::from_bytes(black_box(BUNDLED_FONT_DATA)).unwrap())
-    });
-    let font = bundled_font();
-    let text = options(Style::Text);
-    group.bench_function("empty", |b| {
-        b.iter(|| render_latex(black_box(""), font, &text).unwrap())
-    });
-    let all = RenderOptions {
-        packages: ["mhchem", "physics", "bussproofs", "cases", "empheq"]
-            .map(String::from)
-            .to_vec(),
-        ..options(Style::Text)
-    };
-    group.bench_function("empty-with-packages", |b| {
-        b.iter(|| render_latex(black_box(""), font, &all).unwrap())
-    });
-    group.finish();
+fn continued_fraction_input(n: usize) -> (String, RenderOptions) {
+    rendered(continued_fraction(n), display())
 }
 
-fn common(c: &mut Criterion) {
-    let mut group = c.benchmark_group("common");
-    let font = bundled_font();
-    for &(id, style, latex) in COMMON {
-        let options = options(style);
-        check(id, latex, &options);
-        group.bench_function(id, |b| {
-            b.iter(|| render_latex(black_box(latex), font, &options).unwrap())
-        });
-    }
-    group.finish();
+// Long formulas at three lengths each: the count should grow in
+// proportion to the length.
+#[library_benchmark]
+#[benches::sum(args = [10, 100, 1000], setup = sum_input)]
+// n² cells.
+#[benches::matrix(args = [3, 10, 30], setup = matrix_input)]
+#[benches::align(args = [10, 100, 300], setup = align_input)]
+// Bounded by the nesting limit.
+#[benches::continued_fraction(args = [10, 50, 200], setup = continued_fraction_input)]
+fn long(input: (String, RenderOptions)) -> DisplayList {
+    render(input)
 }
 
-/// A long formula: its name, what writes it at a length, and the lengths.
-type Shape = (&'static str, fn(usize) -> String, &'static [usize]);
-
-fn long(c: &mut Criterion) {
-    let font = bundled_font();
-    let shapes: [Shape; 4] = [
-        ("sum", sum, &LENGTHS),
-        // n² cells.
-        ("matrix", matrix, &[3, 10, 30]),
-        ("align", align, &[10, 100, 300]),
-        // Bounded by the nesting limit.
-        ("continued-fraction", continued_fraction, &[10, 50, 200]),
-    ];
-    for (name, make, lengths) in shapes {
-        let mut group = c.benchmark_group(format!("long/{name}"));
-        let options = options(Style::Display);
-        for &n in lengths {
-            let latex = make(n);
-            check(&format!("long/{name}/{n}"), &latex, &options);
-            group.throughput(Throughput::Bytes(latex.len() as u64));
-            group.bench_with_input(BenchmarkId::from_parameter(n), &latex, |b, latex| {
-                b.iter(|| render_latex(black_box(latex), font, &options).unwrap())
-            });
-        }
-        group.finish();
-    }
+// mhchem's `\ce` and `\pu`, from the manual's examples.
+#[library_benchmark]
+#[bench::water(args = (r"\ce{H2O}".into(), mhchem()), setup = rendered)]
+#[bench::reaction(args = (r"\ce{CO2 + C -> 2 CO}".into(), mhchem()), setup = rendered)]
+#[bench::arrows_charges(
+    args = (r"\ce{Hg^2+ ->[I-] HgI2 ->[I-] [Hg^{II}I4]^2-}".into(), mhchem()),
+    setup = rendered
+)]
+#[bench::equilibrium(
+    args = (r"\ce{CH3COOH + H2O <=>> CH3COO- + H3O+}".into(), mhchem()),
+    setup = rendered
+)]
+#[bench::states(args = (r"\ce{Zn^2+ + 2OH- -> Zn(OH)2 v}".into(), mhchem()), setup = rendered)]
+#[bench::isotope(args = (r"\ce{^{227}_{90}Th+}".into(), mhchem()), setup = rendered)]
+#[bench::units(args = (r"\pu{75.3 J // mol K}".into(), mhchem()), setup = rendered)]
+#[bench::mixed(
+    args = (r"C_p[\ce{H2O(l)}] = \pu{75.3 J // mol K}".into(), mhchem()),
+    setup = rendered
+)]
+fn chemistry(input: (String, RenderOptions)) -> DisplayList {
+    render(input)
 }
 
-fn mhchem(c: &mut Criterion) {
-    let font = bundled_font();
-    let options = mhchem_options();
-    let mut group = c.benchmark_group("mhchem");
-    for &(id, latex) in MHCHEM {
-        check(id, latex, &options);
-        group.bench_function(id, |b| {
-            b.iter(|| render_latex(black_box(latex), font, &options).unwrap())
-        });
-    }
-    group.finish();
-    let mut group = c.benchmark_group("mhchem/reaction-steps");
-    for n in [10, 30, 100] {
-        let latex = reaction(n);
-        check(&format!("mhchem/reaction-steps/{n}"), &latex, &options);
-        group.throughput(Throughput::Bytes(latex.len() as u64));
-        group.bench_with_input(BenchmarkId::from_parameter(n), &latex, |b, latex| {
-            b.iter(|| render_latex(black_box(latex), font, &options).unwrap())
-        });
-    }
-    group.finish();
+fn reaction_input(n: usize) -> (String, RenderOptions) {
+    rendered(reaction(n), mhchem())
 }
 
-/// A document's formulas, sharing definitions, labels and the equation
-/// counter, with references back and forward.
-fn document(c: &mut Criterion) {
-    let font = bundled_font();
+// A reaction of 10, 30 and 100 steps.
+#[library_benchmark]
+#[benches::steps(args = [10, 30, 100], setup = reaction_input)]
+fn reaction_steps(input: (String, RenderOptions)) -> DisplayList {
+    render(input)
+}
+
+/// A document's 102 formulas, sharing definitions, labels and the
+/// equation counter, with references back and forward, rendered once.
+fn document_input() -> Vec<(String, Style)> {
     let mut formulas: Vec<(String, Style)> = vec![(
         r"\newcommand{\R}{\mathbb{R}}\def\abs#1{\left|#1\right|}".into(),
         Style::Text,
@@ -261,7 +260,9 @@ fn document(c: &mut Criterion) {
     for i in 0..50 {
         let next = i + 1;
         formulas.push((
-            format!(r"\begin{{equation}}\abs{{x_{{{i}}}}}\le\sum_{{k\in\R}}\frac{{1}}{{k^{{{i}}}}}\label{{e{i}}}\end{{equation}}"),
+            format!(
+                r"\begin{{equation}}\abs{{x_{{{i}}}}}\le\sum_{{k\in\R}}\frac{{1}}{{k^{{{i}}}}}\label{{e{i}}}\end{{equation}}"
+            ),
             Style::Display,
         ));
         formulas.push((
@@ -273,68 +274,85 @@ fn document(c: &mut Criterion) {
         r"\begin{equation}0\label{e50}\end{equation}".into(),
         Style::Display,
     ));
-    let formulas: Vec<(&str, Style)> = formulas.iter().map(|(l, s)| (l.as_str(), *s)).collect();
-    let options = RenderOptions::default();
-    for (i, result) in render_document(&formulas, font, &options)
-        .iter()
-        .enumerate()
-    {
+    let borrowed: Vec<(&str, Style)> = formulas.iter().map(|(l, s)| (l.as_str(), *s)).collect();
+    let results = render_document(&borrowed, bundled_font(), &RenderOptions::default());
+    for (i, result) in results.iter().enumerate() {
         if let Err(e) = result {
             panic!("formula {i} of the document does not render: {e}");
         }
     }
-    let mut group = c.benchmark_group("document");
-    group.throughput(Throughput::Elements(formulas.len() as u64));
-    group.bench_function("references", |b| {
-        b.iter(|| render_document(black_box(&formulas), font, &options))
-    });
-    group.finish();
+    formulas
 }
 
-/// What a host does with a formula besides rendering it: breaking it into
-/// lines, cutting it into segments, and the debug SVG.
-fn output(c: &mut Criterion) {
-    let font = bundled_font();
-    let latex = sum(200);
-    let mut group = c.benchmark_group("output");
-    let broken = RenderOptions {
-        style: Style::Display,
+#[library_benchmark]
+#[bench::references(setup = document_input)]
+fn document(formulas: Vec<(String, Style)>) -> usize {
+    let borrowed: Vec<(&str, Style)> = formulas.iter().map(|(l, s)| (l.as_str(), *s)).collect();
+    let results = render_document(
+        black_box(&borrowed),
+        bundled_font(),
+        &RenderOptions::default(),
+    );
+    black_box(results.len())
+}
+
+/// A sum of 200 terms, broken at 30 em or scaled to it.
+fn output_input(overflow: Overflow) -> (String, RenderOptions) {
+    let options = RenderOptions {
         max_width: Some(30.0),
-        overflow: Overflow::Linebreak,
-        ..RenderOptions::default()
+        overflow,
+        ..display()
     };
-    check("output/linebreak", &latex, &broken);
-    group.bench_function("linebreak", |b| {
-        b.iter(|| render_latex(black_box(&latex), font, &broken).unwrap())
-    });
-    let scaled = RenderOptions {
-        overflow: Overflow::Scale,
-        ..broken.clone()
-    };
-    group.bench_function("scale", |b| {
-        b.iter(|| render_latex(black_box(&latex), font, &scaled).unwrap())
-    });
-    let text = options(Style::Text);
-    group.bench_function("segments", |b| {
-        b.iter(|| render_latex_segments(black_box(&latex), font, &text).unwrap())
-    });
-    let list = render_latex(&latex, font, &text).unwrap();
-    group.bench_function("svg", |b| b.iter(|| to_svg(black_box(&list), font, 16.0)));
-    group.finish();
+    rendered(sum(200), options)
 }
 
-/// Short enough to run in CI twice (the pull request and its base) in a
-/// few minutes; the command line's `--warm-up-time` and
-/// `--measurement-time` override them.
-fn config() -> Criterion {
-    Criterion::default()
-        .warm_up_time(Duration::from_secs(1))
-        .measurement_time(Duration::from_secs(3))
+// What a host does with a formula besides rendering it: breaking it into
+// lines or scaling it, cutting it into segments, and the debug SVG.
+#[library_benchmark]
+#[bench::linebreak(args = (Overflow::Linebreak), setup = output_input)]
+#[bench::scale(args = (Overflow::Scale), setup = output_input)]
+fn output(input: (String, RenderOptions)) -> DisplayList {
+    render(input)
 }
 
-criterion_group! {
-    name = benches;
-    config = config();
-    targets = setup, common, long, mhchem, document, output
+fn segments_input() -> String {
+    let latex = sum(200);
+    render_latex_segments(&latex, bundled_font(), &text()).unwrap();
+    latex
 }
-criterion_main!(benches);
+
+#[library_benchmark]
+#[bench::sum(setup = segments_input)]
+fn segments(latex: String) -> Vec<Segment> {
+    black_box(render_latex_segments(black_box(&latex), bundled_font(), &text()).unwrap())
+}
+
+fn svg_input() -> DisplayList {
+    let list = render_latex(&sum(200), bundled_font(), &text()).unwrap();
+    to_svg(&list, bundled_font(), 16.0);
+    list
+}
+
+#[library_benchmark]
+#[bench::sum(setup = svg_input)]
+fn svg(list: DisplayList) -> String {
+    black_box(to_svg(black_box(&list), bundled_font(), 16.0))
+}
+
+library_benchmark_group!(
+    name = benches,
+    benchmarks = [
+        font,
+        setup,
+        common,
+        long,
+        chemistry,
+        reaction_steps,
+        document,
+        output,
+        segments,
+        svg
+    ]
+);
+
+main!(library_benchmark_groups = benches);

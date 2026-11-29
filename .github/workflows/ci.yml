@@ -73,33 +73,7 @@ jobs:
                           -max_total_time=60 -timeout=20 -rss_limit_mb=3072 -max_len=2048
                   done
 
-    bench:
-        # The pull request's benchmarks against its base's, run one after
-        # the other on the same machine (scripts/bench/compare.py).
+    perf:
+        name: Perf
         if: github.event_name == 'pull_request'
-        runs-on: ubuntu-latest
-        env:
-            CRITERION_HOME: ${{ github.workspace }}/target/criterion
-            CARGO_TARGET_DIR: ${{ github.workspace }}/target
-        steps:
-            - uses: actions/checkout@v4
-              with:
-                  fetch-depth: 0
-            - name: Install the pinned Rust toolchain (rust-toolchain.toml)
-              run: rustup toolchain install
-            - uses: Swatinem/rust-cache@v2
-              with:
-                  key: bench
-            - name: Run the base's benchmarks
-              run: |
-                  rm -rf "$CRITERION_HOME"
-                  git worktree add ../base "${{ github.event.pull_request.base.sha }}"
-                  if [ -f ../base/crates/formula-core/benches/render.rs ]; then
-                      (cd ../base && cargo bench -p formula-core --bench render -- --save-baseline base)
-                  else
-                      echo "The base has no benchmarks: every benchmark is new."
-                  fi
-            - name: Run the pull request's benchmarks against them
-              run: cargo bench -p formula-core --bench render -- --baseline-lenient base
-            - name: Fail on a regression
-              run: python3 scripts/bench/compare.py --criterion "$CRITERION_HOME" --summary "$GITHUB_STEP_SUMMARY"
+        uses: ./.github/workflows/perf.yml

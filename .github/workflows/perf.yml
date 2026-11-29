@@ -1,0 +1,46 @@
+name: Perf
+
+# The pull request's instruction counts against its base's
+# (crates/formula-core/benches/render.rs): Callgrind counts each
+# benchmark's instructions, the same from run to run, and the job fails
+# where one grew by more than 1%.
+
+on:
+    workflow_call:
+
+env:
+    CARGO_TERM_COLOR: always
+
+jobs:
+    instructions:
+        runs-on: ubuntu-latest
+        env:
+            CARGO_TARGET_DIR: ${{ github.workspace }}/target
+            GUNGRAUN_HOME: ${{ github.workspace }}/target/gungraun
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  fetch-depth: 0
+            - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+              run: rustup toolchain install
+            - name: Install Valgrind
+              run: sudo apt-get update && sudo apt-get install -y valgrind
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  key: perf
+            - name: Install gungraun-runner (the version of gungraun in Cargo.lock)
+              run: |
+                  version=$(cargo metadata --format-version 1 --locked |
+                      python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "gungraun"))')
+                  cargo install gungraun-runner --version "$version" --locked
+            - name: Count the base's instructions
+              run: |
+                  rm -rf "$GUNGRAUN_HOME"
+                  git worktree add ../base "${{ github.event.pull_request.base.sha }}"
+                  if grep -q gungraun ../base/crates/formula-core/Cargo.toml; then
+                      (cd ../base && cargo bench -p formula-core --bench render -- --save-baseline=base)
+                  else
+                      echo "The base has no instruction counts: every benchmark is new."
+                  fi
+            - name: Count the pull request's, and fail where one grew by more than 1%
+              run: cargo bench -p formula-core --bench render -- --baseline=base --callgrind-limits='ir=1%'

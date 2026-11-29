@@ -72,18 +72,19 @@ becomes a test, with the other bounds on what a formula may take, in
 ### Benchmarks
 
 [`crates/formula-core/benches/render.rs`](crates/formula-core/benches/render.rs)
-times the public entry points with criterion: setup, common formulas,
-long ones at growing lengths, mhchem, a document, line breaking and
-SVG. To compare a change with `main`:
+counts the instructions the public entry points execute, in Callgrind
+(with gungraun): setup, common formulas, long ones at growing lengths,
+mhchem, a document, line breaking and SVG. It needs Valgrind and
+gungraun's runner. To compare a change with `main`:
 
 ```bash
-git switch main && cargo bench -p formula-core --bench render -- --save-baseline base
-git switch -  && cargo bench -p formula-core --bench render -- --baseline-lenient base
-python3 scripts/bench/compare.py
+cargo install gungraun-runner --version 0.18.2 --locked
+git switch main && cargo bench -p formula-core --bench render -- --save-baseline=base
+git switch -  && cargo bench -p formula-core --bench render -- --baseline=base --callgrind-limits='ir=1%'
 ```
 
-CI does the same on each pull request and fails where a benchmark got
-more than 15% slower (`--threshold`).
+CI does the same on each pull request and fails where a benchmark's
+count grew by more than 1%.
 
 ### Checking the layout against TeX
 
