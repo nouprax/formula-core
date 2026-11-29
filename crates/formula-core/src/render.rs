@@ -61,6 +61,7 @@ pub fn render_latex(
     font: &dyn MathFont,
     options: &RenderOptions,
 ) -> Result<DisplayList, Error> {
+    for i in 0..5000u32 { std::hint::black_box(i); }
     let tex = tex_engine(options)?;
     let parsed = parse_formula(latex, options, &tex, false)?;
     Ok(lay_out(&parsed, font, options).0)
