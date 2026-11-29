@@ -547,6 +547,58 @@ fn mhchem_stays_bounded() {
         ce(nested(r"^{\ce{", r"}}Y", 4)),
         Style::Display
     ));
+    // Nested \pu fractions (found by fuzzing): each inner \pu is written
+    // eight times (both fractions, each in a \mathchoice's four styles)
+    // and made into TeX again each time, so a bound for each \pu alone
+    // let 56 bytes take half a minute. The TeX of all of a formula's \pu's
+    // is bounded together: an error, at once; one level still renders.
+    let fractions = |n| pu(nested("a//\\pu{", "}//b", n));
+    for n in [3, 5, 12] {
+        let start = Instant::now();
+        assert!(!render_on_small_stack(
+            &format!("{n} nested \\pu fractions"),
+            fractions(n),
+            Style::Display
+        ));
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{n}: {:?}",
+            start.elapsed()
+        );
+    }
+    assert!(render_on_small_stack(
+        "a \\pu in a \\pu's fraction",
+        fractions(1),
+        Style::Display
+    ));
+    // A \pu's fractions alone: each written four times with those before
+    // it, so twenty are 4^20 times as long (MathJax runs out of string).
+    let start = Instant::now();
+    assert!(!render_on_small_stack(
+        "a \\pu of twenty fractions",
+        pu(format!("{}b", "a//".repeat(20))),
+        Style::Display
+    ));
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+    // MathJax's replacements in mhchem's TeX (found by fuzzing):
+    // `\overset{(.*?)}{\long(.*?)}` read to the end of the TeX from each
+    // `\overset{`, so TeX with many and no `}{\long` took time quadratic
+    // in its length (4 s for 68 KB).
+    let start = Instant::now();
+    assert!(render_on_small_stack(
+        "many \\overset in \\ce",
+        ce(r"\overset{a}{b} + ".repeat(2000)),
+        Style::Display
+    ));
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
     // Deep: \ce in \ce, parentheses, braces, to and past the parser's bound.
     for n in [100, 700, 5000] {
         for (open, close) in [(r"\ce{", "}"), ("(", ")"), ("{", "}"), ("_{", "}")] {
@@ -645,5 +697,42 @@ fn proof_trees_stay_bounded() {
             ),
             "{name}"
         );
+    }
+}
+
+#[test]
+fn huge_dimensions_are_tex_s_largest() {
+    // A dimension of a hundred digits (found by fuzzing) was infinite in
+    // the display list. TeX takes none past \maxdimen (16383.99999pt,
+    // "Dimension too large") and goes on with it; so does formula-core.
+    let big = "9".repeat(100);
+    let max_dimen = 1638.4;
+    for latex in [
+        format!(r"\Rule{{2cm}}{{{big}cm}}{{1cm}}"),
+        format!(r"\rule{{{big}pt}}{{{big}in}}"),
+        format!(r"x\kern{big}em y\kern-{big}mu z"),
+        format!(r"\hspace{{{big}cm}}\mspace{{{big}mu}}x"),
+        format!(r"\raise{big}pt\hbox{{x}}\lower{big}pt\hbox{{y}}"),
+        format!(r"\xmathstrut[{big}]{{{big}}}x"),
+        format!(r"\bbox[{big}pt]{{x}}"),
+        format!(r"\enclose{{box}}[data-padding={big}em,data-thickness={big}]{{x}}"),
+        format!(r"\cancelto{{{big}}}{{x}}"),
+        format!(r"\begin{{array}}{{c}}x\\[{big}pt]y\end{{array}}"),
+        format!(r"\genfrac{{(}}{{)}}{{{big}pt}}{{0}}{{x}}{{y}}"),
+    ] {
+        let list = render_latex(&latex, bundled_font(), &RenderOptions::default())
+            .unwrap_or_else(|e| panic!("{latex}: {e}"));
+        for (what, v) in [
+            ("width", list.width),
+            ("ascent", list.ascent),
+            ("descent", list.descent),
+            ("ink_left", list.ink_left),
+            ("ink_right", list.ink_right),
+        ] {
+            assert!(
+                v.is_finite() && v.abs() < 20.0 * max_dimen,
+                "{latex}: {what} {v}"
+            );
+        }
     }
 }

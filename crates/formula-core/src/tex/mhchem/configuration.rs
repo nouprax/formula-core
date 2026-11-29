@@ -94,15 +94,38 @@ pub(crate) fn replace(tex: &str) -> String {
     tex
 }
 
-/// The longest TeX a `\ce` or `\pu` of `len` bytes may make: `maxBuffer`,
-/// or 256 times its length if more (not MathJax's: see `texify::to_tex`).
-fn limit(parser: &TexParser<'_>, len: usize) -> usize {
+/// The most TeX a `\ce` or `\pu` may make: what is left of the TeX the
+/// formula's `\ce`s and `\pu`s may make all together, `maxBuffer` or 1024
+/// times the formula's length if more (not MathJax's: see `texify::to_tex`
+/// and the departures). mhchemParser writes each fraction of a `\pu` four
+/// times, in the styles of a `\mathchoice`, the fractions before it in its
+/// numerator: `\pu{a//a//a//a//a//b}` (16 bytes) is 46 KB of TeX. A bound
+/// for each call alone does not do: a `\pu` in a `\pu`'s fraction is
+/// written in each copy and made into TeX again for each, so nested
+/// `\pu`s take time exponential in their depth, a call at a time. The
+/// bound for the formula keeps the time linear in its length, and lets a
+/// `\pu` of two fractions in one of two through (300 times its length).
+fn limit(parser: &TexParser<'_>) -> usize {
     let max = parser
         .options()
         .get("maxBuffer")
         .and_then(|v| v.as_num())
         .unwrap_or(5.0 * 1024.0) as usize;
-    max.max(len.saturating_mul(256))
+    let total = max.max(parser.configuration.length.get().saturating_mul(1024));
+    total.saturating_sub(written(parser, 0))
+}
+
+/// The TeX the formula's `\ce`s and `\pu`s have made so far, `more` added
+/// to it.
+fn written(parser: &TexParser<'_>, more: usize) -> usize {
+    parser.configuration.formula_data(
+        "mhchem",
+        || 0usize,
+        |written| {
+            *written = written.saturating_add(more);
+            *written
+        },
+    )
 }
 
 /// `MhchemMethods.Machine`: `\ce{...}` and `\pu{...}`: the argument as
@@ -115,12 +138,13 @@ pub(crate) fn machine(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> P
         _ => "ce",
     };
     let arg = parser.get_arg(name)?;
-    let limit = limit(parser, arg.len());
+    let limit = limit(parser);
     // mhchemParser's recursion nests as the formula does, within the
     // parser's bound.
     let depth = MAX_DEPTH.saturating_sub(parser.configuration.levels.get());
     let tex = parser::with_depth_bound(depth, || texify::to_tex(&arg, machine, limit))
         .map_err(|(id, message)| TexError::new(id, &message, &[]))?;
+    written(parser, tex.len());
     let tex = replace(&tex);
     let at = parser.call_span();
     let mut string = Source::synthetic(&tex, at);

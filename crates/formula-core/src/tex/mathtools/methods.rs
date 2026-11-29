@@ -335,9 +335,15 @@ pub(crate) fn x_math_strut(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) ->
             && digits != "."
             && digits.chars().filter(|c| *c == '.').count() <= 1
             && digits.chars().all(|c| c.is_ascii_digit() || c == '.');
+        // TeX's bound on a factor of a dimension ("Dimension too large",
+        // the TeXbook, chapter 10), which TeX goes on with.
         valid
-            .then(|| n.parse().ok())
+            .then(|| n.parse::<f32>().ok())
             .flatten()
+            .map(|v| {
+                use crate::tex::unit_util::MAX_FACTOR;
+                v.clamp(-MAX_FACTOR, MAX_FACTOR)
+            })
             .ok_or_else(|| TexError::new("NotANumber", "Argument to %1 is not a number", &[name]))
     };
     let up = number(&up)?;

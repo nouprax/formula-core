@@ -3,3 +3,7 @@
 *.swp
 .DS_Store
 .tools/
+/fuzz/corpus
+/fuzz/artifacts
+/fuzz/coverage
+/fuzz/target

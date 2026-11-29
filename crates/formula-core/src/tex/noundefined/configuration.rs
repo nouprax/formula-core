@@ -49,10 +49,13 @@ fn no_undefined(parser: &mut TexParser<'_>, name: &str) -> PResult {
     }
     if let Some(size) = size.as_deref().and_then(|s| {
         crate::tex::unit_util::length(s).or_else(|| {
-            s.parse().ok().map(|f| crate::ast::Length {
-                em: f,
-                unit: crate::ast::LengthUnit::Font,
-            })
+            s.parse()
+                .ok()
+                .filter(|f: &f32| f.is_finite())
+                .map(|f| crate::ast::Length {
+                    em: crate::tex::unit_util::bounded(f),
+                    unit: crate::ast::LengthUnit::Font,
+                })
         })
     }) {
         node = Node::Row(

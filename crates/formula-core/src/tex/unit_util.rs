@@ -33,6 +33,21 @@ pub(crate) const UNIT_CASES: [(&str, f32); 13] = [
     ("mu", 1.0 / 18.0),
 ];
 
+/// TeX's largest dimension, `\maxdimen` (16383.99999pt, 2^30 - 1 sp), in
+/// em: TeX takes no larger one ("Dimension too large", the TeXbook,
+/// chapter 10), and goes on with this (MathJax has no bound).
+pub(crate) const MAX_DIMEN_EM: f32 = 1_638.4;
+
+/// The largest factor TeX takes for a dimension, below 16384 (so that the
+/// product of one point is a dimension).
+pub(crate) const MAX_FACTOR: f32 = 16_383.999_99;
+
+/// `em` within TeX's bound on dimensions: at most [`MAX_DIMEN_EM`] either
+/// way.
+pub(crate) fn bounded(em: f32) -> f32 {
+    em.clamp(-MAX_DIMEN_EM, MAX_DIMEN_EM)
+}
+
 /// A unit's size in em (`UNIT_CASES.get`: `pt`'s for a unit not known).
 pub(crate) fn unit_em(unit: &str) -> f32 {
     UNIT_CASES
@@ -113,7 +128,7 @@ pub(crate) fn match_dimen(dim: &str, rest: bool) -> Option<(String, String, usiz
 /// `dimen2em`: a dimension in em (1 of the unit if there is no number).
 pub(crate) fn dimen2em(dim: &str) -> f32 {
     match match_dimen(dim, false) {
-        Some((value, unit, _)) => value.parse::<f32>().unwrap_or(1.0) * unit_em(&unit),
+        Some((value, unit, _)) => bounded(value.parse::<f32>().unwrap_or(1.0) * unit_em(&unit)),
         None => unit_em(""),
     }
 }
@@ -132,7 +147,7 @@ pub(crate) fn trim_spaces(text: &str) -> String {
 /// follow the font size, `mu` the math style, the others neither.
 pub(crate) fn length(dim: &str) -> Option<Length> {
     let (value, unit, _) = match_dimen(dim, false)?;
-    let em = value.parse::<f32>().ok()? * unit_em(&unit);
+    let em = bounded(value.parse::<f32>().ok()? * unit_em(&unit));
     Some(Length {
         em,
         unit: match unit.as_str() {
