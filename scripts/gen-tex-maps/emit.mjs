@@ -58,14 +58,14 @@ for (const [pkg, conf] of Object.entries(dump)) {
           registers.push(`r.register(Rc::new(RegExpMap::new(${rustStr(name)}, ${parser}, ${regexps[e.regexp] ?? 'UNKNOWN_REGEXP'})));`);
           break;
         case 'CharacterMap': case 'DelimiterMap': {
-          statics.push(`/// \`${name}\`.\npub static ${C}: LazyLock<HashMap<&'static str, Token>> = LazyLock::new(|| {\n    char_map(&[\n${e.entries.map(([k, c, a]) => `        (${rustStr(k)}, ${c === null ? 'None' : 'Some(' + rustStr(c) + ')'}, ${attrs(a)}),`).join('\n')}\n    ])\n});`);
+          statics.push(`/// \`${name}\`.\npub static ${C}: LazyLock<Table<Token>> = LazyLock::new(|| {\n    char_map(&[\n${e.entries.map(([k, c, a]) => `        (${rustStr(k)}, ${c === null ? 'None' : 'Some(' + rustStr(c) + ')'}, ${attrs(a)}),`).join('\n')}\n    ])\n});`);
           const map = `CharacterMap::new(${rustStr(name)}, ${parser ? 'Some(' + parser + ')' : 'None'}, Some(&*${C}))`;
           registers.push(`r.register(Rc::new(${e.type === 'DelimiterMap' ? `DelimiterMap(${map})` : map}));`);
           break;
         }
         case 'MacroMap': case 'CommandMap': case 'EnvironmentMap': {
           const T = e.type === 'EnvironmentMap' ? 'EnvMacro' : 'Macro';
-          statics.push(`/// \`${name}\`.\npub static ${C}: LazyLock<HashMap<&'static str, ${T}>> = LazyLock::new(|| {\n    macro_map(&[\n${e.entries.map(([k, f, a]) => `        (${rustStr(k)}, ${fnPath(f)} as _, &[${(a || []).map(arg).join(', ')}]),`).join('\n')}\n    ])\n});`);
+          statics.push(`/// \`${name}\`.\npub static ${C}: LazyLock<Table<${T}>> = LazyLock::new(|| {\n    macro_map(&[\n${e.entries.map(([k, f, a]) => `        (${rustStr(k)}, ${fnPath(f)} as _, &[${(a || []).map(arg).join(', ')}]),`).join('\n')}\n    ])\n});`);
           registers.push(e.type === 'EnvironmentMap'
             ? `r.register(Rc::new(EnvironmentMap::new(${rustStr(name)}, ${parser}, Some(&*${C}))));`
             : `r.register(Rc::new(${e.type}::new(${rustStr(name)}, Some(&*${C}))));`);
@@ -77,7 +77,7 @@ for (const [pkg, conf] of Object.entries(dump)) {
   if (pkg === 'base') {
     for (const extra of ['remap', 'not_remap']) {
       const C = constName(extra);
-      statics.push(`/// \`${extra}\`.\npub static ${C}: LazyLock<HashMap<&'static str, Token>> = LazyLock::new(|| {\n    char_map(&[\n${dump['@' + extra].map(([k, c, a]) => `        (${rustStr(k)}, ${c === null ? 'None' : 'Some(' + rustStr(c) + ')'}, ${attrs(a)}),`).join('\n')}\n    ])\n});`);
+      statics.push(`/// \`${extra}\`.\npub static ${C}: LazyLock<Table<Token>> = LazyLock::new(|| {\n    char_map(&[\n${dump['@' + extra].map(([k, c, a]) => `        (${rustStr(k)}, ${c === null ? 'None' : 'Some(' + rustStr(c) + ')'}, ${attrs(a)}),`).join('\n')}\n    ])\n});`);
       registers.push(`r.register(Rc::new(CharacterMap::new(${rustStr(extra)}, None, Some(&*${C}))));`);
     }
   }

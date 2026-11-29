@@ -14,21 +14,20 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `mathtools-characters`.
-pub(crate) static MATHTOOLS_CHARACTERS: LazyLock<HashMap<&'static str, Macro>> =
-    LazyLock::new(|| {
-        macro_map(&[(
-            ":",
-            crate::tex::mathtools::methods::center_colon as _,
-            &[Arg::Bool(true)],
-        )])
-    });
+pub(crate) static MATHTOOLS_CHARACTERS: LazyLock<Table<Macro>> = LazyLock::new(|| {
+    macro_map(&[(
+        ":",
+        crate::tex::mathtools::methods::center_colon as _,
+        &[Arg::Bool(true)],
+    )])
+});
 
 /// `mathtools-delimiters`.
-pub(crate) static MATHTOOLS_DELIMITERS: LazyLock<HashMap<&'static str, Token>> =
+pub(crate) static MATHTOOLS_DELIMITERS: LazyLock<Table<Token>> =
     LazyLock::new(|| char_map(&[("\\lparen", Some("("), None), ("\\rparen", Some(")"), None)]));
 
 /// `mathtools-macros`.
-pub(crate) static MATHTOOLS_MACROS: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
+pub(crate) static MATHTOOLS_MACROS: LazyLock<Table<Macro>> = LazyLock::new(|| {
     macro_map(&[
         (
             "shoveleft",
@@ -498,289 +497,288 @@ pub(crate) static MATHTOOLS_MACROS: LazyLock<HashMap<&'static str, Macro>> = Laz
 });
 
 /// `mathtools-environments`.
-pub(crate) static MATHTOOLS_ENVIRONMENTS: LazyLock<HashMap<&'static str, EnvMacro>> =
-    LazyLock::new(|| {
-        macro_map(&[
-            (
-                "dcases",
-                crate::tex::base::methods::array as _,
-                &[
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed("\\{")),
-                    Arg::Str(Cow::Borrowed("")),
-                    Arg::Str(Cow::Borrowed("ll")),
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed(".2em")),
-                    Arg::Str(Cow::Borrowed("D")),
-                ],
-            ),
-            (
-                "rcases",
-                crate::tex::base::methods::array as _,
-                &[
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed("")),
-                    Arg::Str(Cow::Borrowed("\\}")),
-                    Arg::Str(Cow::Borrowed("ll")),
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed(".2em")),
-                ],
-            ),
-            (
-                "drcases",
-                crate::tex::base::methods::array as _,
-                &[
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed("")),
-                    Arg::Str(Cow::Borrowed("\\}")),
-                    Arg::Str(Cow::Borrowed("ll")),
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed(".2em")),
-                    Arg::Str(Cow::Borrowed("D")),
-                ],
-            ),
-            (
-                "dcases*",
-                crate::tex::mathtools::methods::cases as _,
-                &[
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed("{")),
-                    Arg::Str(Cow::Borrowed("")),
-                    Arg::Str(Cow::Borrowed("D")),
-                ],
-            ),
-            (
-                "rcases*",
-                crate::tex::mathtools::methods::cases as _,
-                &[
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed("")),
-                    Arg::Str(Cow::Borrowed("}")),
-                ],
-            ),
-            (
-                "drcases*",
-                crate::tex::mathtools::methods::cases as _,
-                &[
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed("")),
-                    Arg::Str(Cow::Borrowed("}")),
-                    Arg::Str(Cow::Borrowed("D")),
-                ],
-            ),
-            (
-                "cases*",
-                crate::tex::mathtools::methods::cases as _,
-                &[
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed("{")),
-                    Arg::Str(Cow::Borrowed("")),
-                ],
-            ),
-            (
-                "matrix*",
-                crate::tex::mathtools::methods::mt_matrix as _,
-                &[Arg::Null, Arg::Null, Arg::Null],
-            ),
-            (
-                "pmatrix*",
-                crate::tex::mathtools::methods::mt_matrix as _,
-                &[
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed("(")),
-                    Arg::Str(Cow::Borrowed(")")),
-                ],
-            ),
-            (
-                "bmatrix*",
-                crate::tex::mathtools::methods::mt_matrix as _,
-                &[
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed("[")),
-                    Arg::Str(Cow::Borrowed("]")),
-                ],
-            ),
-            (
-                "Bmatrix*",
-                crate::tex::mathtools::methods::mt_matrix as _,
-                &[
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed("\\{")),
-                    Arg::Str(Cow::Borrowed("\\}")),
-                ],
-            ),
-            (
-                "vmatrix*",
-                crate::tex::mathtools::methods::mt_matrix as _,
-                &[
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed("\\vert")),
-                    Arg::Str(Cow::Borrowed("\\vert")),
-                ],
-            ),
-            (
-                "Vmatrix*",
-                crate::tex::mathtools::methods::mt_matrix as _,
-                &[
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed("\\Vert")),
-                    Arg::Str(Cow::Borrowed("\\Vert")),
-                ],
-            ),
-            (
-                "smallmatrix*",
-                crate::tex::mathtools::methods::mt_small_matrix as _,
-                &[Arg::Null, Arg::Null, Arg::Null],
-            ),
-            (
-                "psmallmatrix",
-                crate::tex::mathtools::methods::mt_small_matrix as _,
-                &[
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed("(")),
-                    Arg::Str(Cow::Borrowed(")")),
-                    Arg::Str(Cow::Borrowed("c")),
-                ],
-            ),
-            (
-                "psmallmatrix*",
-                crate::tex::mathtools::methods::mt_small_matrix as _,
-                &[
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed("(")),
-                    Arg::Str(Cow::Borrowed(")")),
-                ],
-            ),
-            (
-                "bsmallmatrix",
-                crate::tex::mathtools::methods::mt_small_matrix as _,
-                &[
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed("[")),
-                    Arg::Str(Cow::Borrowed("]")),
-                    Arg::Str(Cow::Borrowed("c")),
-                ],
-            ),
-            (
-                "bsmallmatrix*",
-                crate::tex::mathtools::methods::mt_small_matrix as _,
-                &[
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed("[")),
-                    Arg::Str(Cow::Borrowed("]")),
-                ],
-            ),
-            (
-                "Bsmallmatrix",
-                crate::tex::mathtools::methods::mt_small_matrix as _,
-                &[
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed("\\{")),
-                    Arg::Str(Cow::Borrowed("\\}")),
-                    Arg::Str(Cow::Borrowed("c")),
-                ],
-            ),
-            (
-                "Bsmallmatrix*",
-                crate::tex::mathtools::methods::mt_small_matrix as _,
-                &[
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed("\\{")),
-                    Arg::Str(Cow::Borrowed("\\}")),
-                ],
-            ),
-            (
-                "vsmallmatrix",
-                crate::tex::mathtools::methods::mt_small_matrix as _,
-                &[
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed("\\vert")),
-                    Arg::Str(Cow::Borrowed("\\vert")),
-                    Arg::Str(Cow::Borrowed("c")),
-                ],
-            ),
-            (
-                "vsmallmatrix*",
-                crate::tex::mathtools::methods::mt_small_matrix as _,
-                &[
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed("\\vert")),
-                    Arg::Str(Cow::Borrowed("\\vert")),
-                ],
-            ),
-            (
-                "Vsmallmatrix",
-                crate::tex::mathtools::methods::mt_small_matrix as _,
-                &[
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed("\\Vert")),
-                    Arg::Str(Cow::Borrowed("\\Vert")),
-                    Arg::Str(Cow::Borrowed("c")),
-                ],
-            ),
-            (
-                "Vsmallmatrix*",
-                crate::tex::mathtools::methods::mt_small_matrix as _,
-                &[
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed("\\Vert")),
-                    Arg::Str(Cow::Borrowed("\\Vert")),
-                ],
-            ),
-            (
-                "crampedsubarray",
-                crate::tex::base::methods::array as _,
-                &[
-                    Arg::Null,
-                    Arg::Null,
-                    Arg::Null,
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed("0em")),
-                    Arg::Str(Cow::Borrowed("0.1em")),
-                    Arg::Str(Cow::Borrowed("S'")),
-                    Arg::Num(1.0),
-                ],
-            ),
-            (
-                "multlined",
-                crate::tex::mathtools::methods::mt_multlined as _,
-                &[],
-            ),
-            (
-                "spreadlines",
-                crate::tex::mathtools::methods::spread_lines as _,
-                &[Arg::Bool(true)],
-            ),
-            (
-                "lgathered",
-                crate::tex::ams::methods::ams_eqn_array as _,
-                &[
-                    Arg::Null,
-                    Arg::Null,
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed("l")),
-                    Arg::Str(Cow::Borrowed("t")),
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed(".5em")),
-                    Arg::Str(Cow::Borrowed("D")),
-                ],
-            ),
-            (
-                "rgathered",
-                crate::tex::ams::methods::ams_eqn_array as _,
-                &[
-                    Arg::Null,
-                    Arg::Null,
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed("r")),
-                    Arg::Str(Cow::Borrowed("t")),
-                    Arg::Null,
-                    Arg::Str(Cow::Borrowed(".5em")),
-                    Arg::Str(Cow::Borrowed("D")),
-                ],
-            ),
-        ])
-    });
+pub(crate) static MATHTOOLS_ENVIRONMENTS: LazyLock<Table<EnvMacro>> = LazyLock::new(|| {
+    macro_map(&[
+        (
+            "dcases",
+            crate::tex::base::methods::array as _,
+            &[
+                Arg::Null,
+                Arg::Str(Cow::Borrowed("\\{")),
+                Arg::Str(Cow::Borrowed("")),
+                Arg::Str(Cow::Borrowed("ll")),
+                Arg::Null,
+                Arg::Str(Cow::Borrowed(".2em")),
+                Arg::Str(Cow::Borrowed("D")),
+            ],
+        ),
+        (
+            "rcases",
+            crate::tex::base::methods::array as _,
+            &[
+                Arg::Null,
+                Arg::Str(Cow::Borrowed("")),
+                Arg::Str(Cow::Borrowed("\\}")),
+                Arg::Str(Cow::Borrowed("ll")),
+                Arg::Null,
+                Arg::Str(Cow::Borrowed(".2em")),
+            ],
+        ),
+        (
+            "drcases",
+            crate::tex::base::methods::array as _,
+            &[
+                Arg::Null,
+                Arg::Str(Cow::Borrowed("")),
+                Arg::Str(Cow::Borrowed("\\}")),
+                Arg::Str(Cow::Borrowed("ll")),
+                Arg::Null,
+                Arg::Str(Cow::Borrowed(".2em")),
+                Arg::Str(Cow::Borrowed("D")),
+            ],
+        ),
+        (
+            "dcases*",
+            crate::tex::mathtools::methods::cases as _,
+            &[
+                Arg::Null,
+                Arg::Str(Cow::Borrowed("{")),
+                Arg::Str(Cow::Borrowed("")),
+                Arg::Str(Cow::Borrowed("D")),
+            ],
+        ),
+        (
+            "rcases*",
+            crate::tex::mathtools::methods::cases as _,
+            &[
+                Arg::Null,
+                Arg::Str(Cow::Borrowed("")),
+                Arg::Str(Cow::Borrowed("}")),
+            ],
+        ),
+        (
+            "drcases*",
+            crate::tex::mathtools::methods::cases as _,
+            &[
+                Arg::Null,
+                Arg::Str(Cow::Borrowed("")),
+                Arg::Str(Cow::Borrowed("}")),
+                Arg::Str(Cow::Borrowed("D")),
+            ],
+        ),
+        (
+            "cases*",
+            crate::tex::mathtools::methods::cases as _,
+            &[
+                Arg::Null,
+                Arg::Str(Cow::Borrowed("{")),
+                Arg::Str(Cow::Borrowed("")),
+            ],
+        ),
+        (
+            "matrix*",
+            crate::tex::mathtools::methods::mt_matrix as _,
+            &[Arg::Null, Arg::Null, Arg::Null],
+        ),
+        (
+            "pmatrix*",
+            crate::tex::mathtools::methods::mt_matrix as _,
+            &[
+                Arg::Null,
+                Arg::Str(Cow::Borrowed("(")),
+                Arg::Str(Cow::Borrowed(")")),
+            ],
+        ),
+        (
+            "bmatrix*",
+            crate::tex::mathtools::methods::mt_matrix as _,
+            &[
+                Arg::Null,
+                Arg::Str(Cow::Borrowed("[")),
+                Arg::Str(Cow::Borrowed("]")),
+            ],
+        ),
+        (
+            "Bmatrix*",
+            crate::tex::mathtools::methods::mt_matrix as _,
+            &[
+                Arg::Null,
+                Arg::Str(Cow::Borrowed("\\{")),
+                Arg::Str(Cow::Borrowed("\\}")),
+            ],
+        ),
+        (
+            "vmatrix*",
+            crate::tex::mathtools::methods::mt_matrix as _,
+            &[
+                Arg::Null,
+                Arg::Str(Cow::Borrowed("\\vert")),
+                Arg::Str(Cow::Borrowed("\\vert")),
+            ],
+        ),
+        (
+            "Vmatrix*",
+            crate::tex::mathtools::methods::mt_matrix as _,
+            &[
+                Arg::Null,
+                Arg::Str(Cow::Borrowed("\\Vert")),
+                Arg::Str(Cow::Borrowed("\\Vert")),
+            ],
+        ),
+        (
+            "smallmatrix*",
+            crate::tex::mathtools::methods::mt_small_matrix as _,
+            &[Arg::Null, Arg::Null, Arg::Null],
+        ),
+        (
+            "psmallmatrix",
+            crate::tex::mathtools::methods::mt_small_matrix as _,
+            &[
+                Arg::Null,
+                Arg::Str(Cow::Borrowed("(")),
+                Arg::Str(Cow::Borrowed(")")),
+                Arg::Str(Cow::Borrowed("c")),
+            ],
+        ),
+        (
+            "psmallmatrix*",
+            crate::tex::mathtools::methods::mt_small_matrix as _,
+            &[
+                Arg::Null,
+                Arg::Str(Cow::Borrowed("(")),
+                Arg::Str(Cow::Borrowed(")")),
+            ],
+        ),
+        (
+            "bsmallmatrix",
+            crate::tex::mathtools::methods::mt_small_matrix as _,
+            &[
+                Arg::Null,
+                Arg::Str(Cow::Borrowed("[")),
+                Arg::Str(Cow::Borrowed("]")),
+                Arg::Str(Cow::Borrowed("c")),
+            ],
+        ),
+        (
+            "bsmallmatrix*",
+            crate::tex::mathtools::methods::mt_small_matrix as _,
+            &[
+                Arg::Null,
+                Arg::Str(Cow::Borrowed("[")),
+                Arg::Str(Cow::Borrowed("]")),
+            ],
+        ),
+        (
+            "Bsmallmatrix",
+            crate::tex::mathtools::methods::mt_small_matrix as _,
+            &[
+                Arg::Null,
+                Arg::Str(Cow::Borrowed("\\{")),
+                Arg::Str(Cow::Borrowed("\\}")),
+                Arg::Str(Cow::Borrowed("c")),
+            ],
+        ),
+        (
+            "Bsmallmatrix*",
+            crate::tex::mathtools::methods::mt_small_matrix as _,
+            &[
+                Arg::Null,
+                Arg::Str(Cow::Borrowed("\\{")),
+                Arg::Str(Cow::Borrowed("\\}")),
+            ],
+        ),
+        (
+            "vsmallmatrix",
+            crate::tex::mathtools::methods::mt_small_matrix as _,
+            &[
+                Arg::Null,
+                Arg::Str(Cow::Borrowed("\\vert")),
+                Arg::Str(Cow::Borrowed("\\vert")),
+                Arg::Str(Cow::Borrowed("c")),
+            ],
+        ),
+        (
+            "vsmallmatrix*",
+            crate::tex::mathtools::methods::mt_small_matrix as _,
+            &[
+                Arg::Null,
+                Arg::Str(Cow::Borrowed("\\vert")),
+                Arg::Str(Cow::Borrowed("\\vert")),
+            ],
+        ),
+        (
+            "Vsmallmatrix",
+            crate::tex::mathtools::methods::mt_small_matrix as _,
+            &[
+                Arg::Null,
+                Arg::Str(Cow::Borrowed("\\Vert")),
+                Arg::Str(Cow::Borrowed("\\Vert")),
+                Arg::Str(Cow::Borrowed("c")),
+            ],
+        ),
+        (
+            "Vsmallmatrix*",
+            crate::tex::mathtools::methods::mt_small_matrix as _,
+            &[
+                Arg::Null,
+                Arg::Str(Cow::Borrowed("\\Vert")),
+                Arg::Str(Cow::Borrowed("\\Vert")),
+            ],
+        ),
+        (
+            "crampedsubarray",
+            crate::tex::base::methods::array as _,
+            &[
+                Arg::Null,
+                Arg::Null,
+                Arg::Null,
+                Arg::Null,
+                Arg::Str(Cow::Borrowed("0em")),
+                Arg::Str(Cow::Borrowed("0.1em")),
+                Arg::Str(Cow::Borrowed("S'")),
+                Arg::Num(1.0),
+            ],
+        ),
+        (
+            "multlined",
+            crate::tex::mathtools::methods::mt_multlined as _,
+            &[],
+        ),
+        (
+            "spreadlines",
+            crate::tex::mathtools::methods::spread_lines as _,
+            &[Arg::Bool(true)],
+        ),
+        (
+            "lgathered",
+            crate::tex::ams::methods::ams_eqn_array as _,
+            &[
+                Arg::Null,
+                Arg::Null,
+                Arg::Null,
+                Arg::Str(Cow::Borrowed("l")),
+                Arg::Str(Cow::Borrowed("t")),
+                Arg::Null,
+                Arg::Str(Cow::Borrowed(".5em")),
+                Arg::Str(Cow::Borrowed("D")),
+            ],
+        ),
+        (
+            "rgathered",
+            crate::tex::ams::methods::ams_eqn_array as _,
+            &[
+                Arg::Null,
+                Arg::Null,
+                Arg::Null,
+                Arg::Str(Cow::Borrowed("r")),
+                Arg::Str(Cow::Borrowed("t")),
+                Arg::Null,
+                Arg::Str(Cow::Borrowed(".5em")),
+                Arg::Str(Cow::Borrowed("D")),
+            ],
+        ),
+    ])
+});
 
 /// Registers the package's maps.
 pub(crate) fn register(r: &mut MapHandler) {

@@ -17,7 +17,7 @@ fn retry(_: &mut TexParser<'_>, _: &str, _: &[Arg]) -> PResult {
     DONE
 }
 
-static RETRY: std::sync::LazyLock<std::collections::HashMap<&'static str, Macro>> =
+static RETRY: std::sync::LazyLock<crate::tex::token_map::Table<Macro>> =
     std::sync::LazyLock::new(|| macro_map(&[("retry", retry as _, &[])]));
 
 fn maps(registry: &mut MapHandler) {

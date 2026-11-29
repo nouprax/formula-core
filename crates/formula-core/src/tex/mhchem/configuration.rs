@@ -158,11 +158,10 @@ pub(crate) fn text_choice(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
     DONE
 }
 
-static MHCHEM_TEXT_CHOICE: LazyLock<
-    std::collections::HashMap<&'static str, crate::tex::token::Macro>,
-> = LazyLock::new(|| {
-    crate::tex::token_map::macro_map(&[("mhchemtextchoice", text_choice as _, &[])])
-});
+static MHCHEM_TEXT_CHOICE: LazyLock<crate::tex::token_map::Table<crate::tex::token::Macro>> =
+    LazyLock::new(|| {
+        crate::tex::token_map::macro_map(&[("mhchemtextchoice", text_choice as _, &[])])
+    });
 
 fn maps(registry: &mut crate::tex::map_handler::MapHandler) {
     mappings::register(registry);

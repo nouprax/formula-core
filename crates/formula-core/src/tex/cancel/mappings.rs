@@ -14,7 +14,7 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `cancel`.
-pub(crate) static CANCEL: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
+pub(crate) static CANCEL: LazyLock<Table<Macro>> = LazyLock::new(|| {
     macro_map(&[
         (
             "cancel",

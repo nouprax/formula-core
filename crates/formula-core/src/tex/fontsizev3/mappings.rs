@@ -14,7 +14,7 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `fontsizev3-macros`.
-pub(crate) static FONTSIZEV3_MACROS: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
+pub(crate) static FONTSIZEV3_MACROS: LazyLock<Table<Macro>> = LazyLock::new(|| {
     macro_map(&[
         (
             "tiny",

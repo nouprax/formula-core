@@ -14,11 +14,11 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `cases-macros`.
-pub(crate) static CASES_MACROS: LazyLock<HashMap<&'static str, Macro>> =
+pub(crate) static CASES_MACROS: LazyLock<Table<Macro>> =
     LazyLock::new(|| macro_map(&[("&", crate::tex::cases::configuration::entry as _, &[])]));
 
 /// `cases-env`.
-pub(crate) static CASES_ENV: LazyLock<HashMap<&'static str, EnvMacro>> = LazyLock::new(|| {
+pub(crate) static CASES_ENV: LazyLock<Table<EnvMacro>> = LazyLock::new(|| {
     macro_map(&[
         (
             "numcases",

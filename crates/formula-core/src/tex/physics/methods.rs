@@ -1312,9 +1312,9 @@ const TEX_NAMES: &[&str] = &[
 /// `Physics-tex`: physics.sty's definitions of [`TEX_NAMES`] and of the
 /// operators of [`TRIG`].
 pub(crate) static PHYSICS_TEX: std::sync::LazyLock<
-    std::collections::HashMap<&'static str, crate::tex::token::Macro>,
+    crate::tex::token_map::Table<crate::tex::token::Macro>,
 > = std::sync::LazyLock::new(|| {
-    let mut map = std::collections::HashMap::new();
+    let mut map = crate::tex::token_map::Table::default();
     for name in TEX_NAMES.iter().chain(TRIG.iter()) {
         map.insert(
             *name,

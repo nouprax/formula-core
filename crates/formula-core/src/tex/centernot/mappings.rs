@@ -14,7 +14,7 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `centernot`.
-pub(crate) static CENTERNOT: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
+pub(crate) static CENTERNOT: LazyLock<Table<Macro>> = LazyLock::new(|| {
     macro_map(&[
         (
             "centerOver",

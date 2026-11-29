@@ -14,7 +14,7 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `upgreek`.
-pub(crate) static UPGREEK: LazyLock<HashMap<&'static str, Token>> = LazyLock::new(|| {
+pub(crate) static UPGREEK: LazyLock<Table<Token>> = LazyLock::new(|| {
     char_map(&[
         ("upalpha", Some("α"), None),
         ("upbeta", Some("β"), None),

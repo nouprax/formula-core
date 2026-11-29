@@ -14,7 +14,7 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `Newcommand-macros`.
-pub(crate) static NEWCOMMAND_MACROS: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
+pub(crate) static NEWCOMMAND_MACROS: LazyLock<Table<Macro>> = LazyLock::new(|| {
     macro_map(&[
         (
             "newcommand",

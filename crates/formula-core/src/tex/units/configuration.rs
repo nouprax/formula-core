@@ -119,7 +119,7 @@ fn options() -> &'static OptionList {
 }
 
 /// `units-tex`: units.sty's name for MathJax's `\units`.
-static UNITS_TEX: LazyLock<std::collections::HashMap<&'static str, crate::tex::token::Macro>> =
+static UNITS_TEX: LazyLock<crate::tex::token_map::Table<crate::tex::token::Macro>> =
     LazyLock::new(|| crate::tex::token_map::macro_map(&[("unit", unit as _, &[])]));
 
 fn maps(registry: &mut MapHandler) {

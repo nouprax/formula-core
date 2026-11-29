@@ -14,7 +14,7 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `color`.
-pub(crate) static COLOR: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
+pub(crate) static COLOR: LazyLock<Table<Macro>> = LazyLock::new(|| {
     macro_map(&[
         ("color", crate::tex::color::methods::color as _, &[]),
         (

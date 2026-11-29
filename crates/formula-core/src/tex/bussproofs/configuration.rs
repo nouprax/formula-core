@@ -6,7 +6,6 @@
 //! the trees as bussproofs.sty does (`layout::bussproofs`).
 
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -20,7 +19,7 @@ use super::{items, mappings, methods};
 
 /// `Bussproofs-bussproofs`: bussproofs.sty's line styles MathJax lacks,
 /// `\doubleLine` and `\dottedLine` and their `\always` forms.
-static BUSSPROOFS_STY: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
+static BUSSPROOFS_STY: LazyLock<crate::tex::token_map::Table<Macro>> = LazyLock::new(|| {
     macro_map(&[
         (
             "doubleLine",

@@ -14,7 +14,7 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `gensymb-symbols`.
-pub(crate) static GENSYMB_SYMBOLS: LazyLock<HashMap<&'static str, Token>> = LazyLock::new(|| {
+pub(crate) static GENSYMB_SYMBOLS: LazyLock<Table<Token>> = LazyLock::new(|| {
     char_map(&[
         ("ohm", Some("Ω"), None),
         ("degree", Some("°"), None),

@@ -14,7 +14,7 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `Bussproofs-macros`.
-pub(crate) static BUSSPROOFS_MACROS: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
+pub(crate) static BUSSPROOFS_MACROS: LazyLock<Table<Macro>> = LazyLock::new(|| {
     macro_map(&[
         ("AxiomC", crate::tex::bussproofs::methods::axiom as _, &[]),
         (
@@ -173,14 +173,13 @@ pub(crate) static BUSSPROOFS_MACROS: LazyLock<HashMap<&'static str, Macro>> = La
 });
 
 /// `Bussproofs-environments`.
-pub(crate) static BUSSPROOFS_ENVIRONMENTS: LazyLock<HashMap<&'static str, EnvMacro>> =
-    LazyLock::new(|| {
-        macro_map(&[(
-            "prooftree",
-            crate::tex::bussproofs::methods::prooftree as _,
-            &[Arg::Null, Arg::Bool(false)],
-        )])
-    });
+pub(crate) static BUSSPROOFS_ENVIRONMENTS: LazyLock<Table<EnvMacro>> = LazyLock::new(|| {
+    macro_map(&[(
+        "prooftree",
+        crate::tex::bussproofs::methods::prooftree as _,
+        &[Arg::Null, Arg::Bool(false)],
+    )])
+});
 
 /// Registers the package's maps.
 pub(crate) fn register(r: &mut MapHandler) {

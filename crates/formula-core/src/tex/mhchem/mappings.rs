@@ -14,7 +14,7 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `mhchem`.
-pub(crate) static MHCHEM: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
+pub(crate) static MHCHEM: LazyLock<Table<Macro>> = LazyLock::new(|| {
     macro_map(&[
         (
             "ce",
@@ -65,7 +65,7 @@ pub(crate) static MHCHEM: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new
 });
 
 /// `mhchem-chars`.
-pub(crate) static MHCHEM_CHARS: LazyLock<HashMap<&'static str, Token>> = LazyLock::new(|| {
+pub(crate) static MHCHEM_CHARS: LazyLock<Table<Token>> = LazyLock::new(|| {
     char_map(&[
         (
             "tripledash",

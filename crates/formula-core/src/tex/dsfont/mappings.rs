@@ -14,7 +14,7 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `dsfont`.
-pub(crate) static DSFONT: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
+pub(crate) static DSFONT: LazyLock<Table<Macro>> = LazyLock::new(|| {
     macro_map(&[(
         "mathds",
         crate::tex::dsfont::configuration::choose_font as _,

@@ -34,9 +34,8 @@ fn color(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     DONE
 }
 
-static COLORV2: std::sync::LazyLock<
-    std::collections::HashMap<&'static str, crate::tex::token::Macro>,
-> = std::sync::LazyLock::new(|| crate::tex::token_map::macro_map(&[("color", color as _, &[])]));
+static COLORV2: std::sync::LazyLock<crate::tex::token_map::Table<crate::tex::token::Macro>> =
+    std::sync::LazyLock::new(|| crate::tex::token_map::macro_map(&[("color", color as _, &[])]));
 
 fn maps(registry: &mut MapHandler) {
     registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new(

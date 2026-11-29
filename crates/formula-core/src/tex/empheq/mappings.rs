@@ -14,7 +14,7 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `empheq-macros`.
-pub(crate) static EMPHEQ_MACROS: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
+pub(crate) static EMPHEQ_MACROS: LazyLock<Table<Macro>> = LazyLock::new(|| {
     macro_map(&[
         (
             "empheqlbrace",
@@ -200,7 +200,7 @@ pub(crate) static EMPHEQ_MACROS: LazyLock<HashMap<&'static str, Macro>> = LazyLo
 });
 
 /// `empheq-env`.
-pub(crate) static EMPHEQ_ENV: LazyLock<HashMap<&'static str, EnvMacro>> = LazyLock::new(|| {
+pub(crate) static EMPHEQ_ENV: LazyLock<Table<EnvMacro>> = LazyLock::new(|| {
     macro_map(&[(
         "empheq",
         crate::tex::empheq::configuration::empheq as _,

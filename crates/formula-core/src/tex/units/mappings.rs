@@ -14,7 +14,7 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `units`.
-pub(crate) static UNITS: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
+pub(crate) static UNITS: LazyLock<Table<Macro>> = LazyLock::new(|| {
     macro_map(&[
         ("units", crate::tex::units::configuration::unit as _, &[]),
         (

@@ -4,14 +4,15 @@
 //! MathJax builds each map from a table when its package's module is
 //! loaded, and some packages change maps later (newcommand adds to its own,
 //! autoload removes what it has loaded, configmacros and mathtools add).
-//! Here a map's table is built once into a shared, read-only
-//! [`HashMap`] (the `base`), and each configuration's copy of the map keeps
-//! its own additions and removals over it.
+//! Here a map's table is built once into a shared, read-only [`Table`]
+//! (the `base`), and each configuration's copy of the map keeps its own
+//! additions and removals over it.
 
 use std::any::Any;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 use super::stack_item::StackItem;
 use super::tex_error::TexError;
@@ -36,6 +37,46 @@ pub(crate) type EnvParser = fn(&mut TexParser<'_>, &str, EnvMethod, &[Arg]) -> P
 
 /// An environment map's entry.
 pub(crate) type EnvMacro = Macro<EnvMethod>;
+
+/// A map's shared table, from its tokens to their entries.
+///
+/// Its keys are the program's own, so it is hashed with [`TableHasher`]
+/// (a hash keyed at random, as `HashMap`'s is, guards a map that takes
+/// keys from its input; this one takes none), which is several times
+/// faster on names as short as a command's.
+pub(crate) type Table<K> = HashMap<&'static str, K, BuildHasherDefault<TableHasher>>;
+
+/// The hash of a [`Table`]: rustc's `FxHasher`, a word at a time.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct TableHasher(u64);
+
+impl TableHasher {
+    fn add(&mut self, word: u64) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(K);
+    }
+}
+
+impl Hasher for TableHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        let mut words = bytes.chunks_exact(8);
+        for word in &mut words {
+            self.add(u64::from_le_bytes(word.try_into().expect("8 bytes")));
+        }
+        let rest = words.remainder();
+        let mut last = [0u8; 8];
+        last[..rest.len()].copy_from_slice(rest);
+        self.add(u64::from_le_bytes(last) ^ ((rest.len() as u64) << 56));
+    }
+
+    fn write_u8(&mut self, byte: u8) {
+        self.add(u64::from(byte));
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
 
 /// What a map has for a token: `lookup`'s result.
 #[derive(Debug, Clone)]
@@ -147,12 +188,12 @@ impl TokenMap for RegExpMap {
 /// `AbstractParseMap`'s storage: a shared table and this map's own
 /// additions (`Some`) and removals (`None`).
 pub(crate) struct ParseMap<K: 'static> {
-    base: Option<&'static HashMap<&'static str, K>>,
+    base: Option<&'static Table<K>>,
     local: RefCell<HashMap<String, Option<K>>>,
 }
 
 impl<K: Clone + 'static> ParseMap<K> {
-    pub(crate) fn new(base: Option<&'static HashMap<&'static str, K>>) -> Self {
+    pub(crate) fn new(base: Option<&'static Table<K>>) -> Self {
         ParseMap {
             base,
             local: RefCell::new(HashMap::new()),
@@ -199,7 +240,7 @@ impl<K: Clone + 'static> ParseMap<K> {
 pub(crate) type CharTable = &'static [(&'static str, Option<&'static str>, Option<Attributes>)];
 
 /// Builds a character table's shared map.
-pub(crate) fn char_map(table: CharTable) -> HashMap<&'static str, Token> {
+pub(crate) fn char_map(table: CharTable) -> Table<Token> {
     table
         .iter()
         .map(|&(name, char, attrs)| (name, Token::new(name, char.map(Cow::Borrowed), attrs)))
@@ -211,7 +252,7 @@ pub(crate) fn char_map(table: CharTable) -> HashMap<&'static str, Token> {
 pub(crate) type MacroTable<F> = &'static [(&'static str, F, &'static [Arg])];
 
 /// Builds a macro table's shared map.
-pub(crate) fn macro_map<F: Copy>(table: MacroTable<F>) -> HashMap<&'static str, Macro<F>> {
+pub(crate) fn macro_map<F: Copy>(table: MacroTable<F>) -> Table<Macro<F>> {
     table
         .iter()
         .map(|&(name, func, args)| (name, Macro::new(name, func, args)))
@@ -229,7 +270,7 @@ impl CharacterMap {
     pub(crate) fn new(
         name: impl Into<Cow<'static, str>>,
         parser: Option<CharMethod>,
-        base: Option<&'static HashMap<&'static str, Token>>,
+        base: Option<&'static Table<Token>>,
     ) -> Self {
         CharacterMap {
             name: name.into(),
@@ -319,7 +360,7 @@ pub(crate) struct MacroMap {
 impl MacroMap {
     pub(crate) fn new(
         name: impl Into<Cow<'static, str>>,
-        base: Option<&'static HashMap<&'static str, Macro>>,
+        base: Option<&'static Table<Macro>>,
     ) -> Self {
         MacroMap {
             name: name.into(),
@@ -370,7 +411,7 @@ pub(crate) struct CommandMap(pub MacroMap);
 impl CommandMap {
     pub(crate) fn new(
         name: impl Into<Cow<'static, str>>,
-        base: Option<&'static HashMap<&'static str, Macro>>,
+        base: Option<&'static Table<Macro>>,
     ) -> Self {
         CommandMap(MacroMap::new(name, base))
     }
@@ -427,7 +468,7 @@ impl EnvironmentMap {
     pub(crate) fn new(
         name: impl Into<Cow<'static, str>>,
         parser: EnvParser,
-        base: Option<&'static HashMap<&'static str, EnvMacro>>,
+        base: Option<&'static Table<EnvMacro>>,
     ) -> Self {
         EnvironmentMap {
             name: name.into(),

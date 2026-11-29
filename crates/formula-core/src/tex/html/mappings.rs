@@ -14,7 +14,7 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `html_macros`.
-pub(crate) static HTML_MACROS: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
+pub(crate) static HTML_MACROS: LazyLock<Table<Macro>> = LazyLock::new(|| {
     macro_map(&[
         ("data", crate::tex::html::methods::data as _, &[]),
         ("href", crate::tex::html::methods::href as _, &[]),

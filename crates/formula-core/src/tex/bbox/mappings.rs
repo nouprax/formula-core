@@ -14,7 +14,7 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `bbox`.
-pub(crate) static BBOX: LazyLock<HashMap<&'static str, Macro>> =
+pub(crate) static BBOX: LazyLock<Table<Macro>> =
     LazyLock::new(|| macro_map(&[("bbox", crate::tex::bbox::configuration::b_box as _, &[])]));
 
 /// Registers the package's maps.

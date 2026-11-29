@@ -14,7 +14,7 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `boldsymbol`.
-pub(crate) static BOLDSYMBOL: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
+pub(crate) static BOLDSYMBOL: LazyLock<Table<Macro>> = LazyLock::new(|| {
     macro_map(&[(
         "boldsymbol",
         crate::tex::boldsymbol::configuration::boldsymbol as _,

@@ -101,28 +101,27 @@ fn table_color(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult 
     DONE
 }
 
-static COLORTBL: std::sync::LazyLock<
-    std::collections::HashMap<&'static str, crate::tex::token::Macro>,
-> = std::sync::LazyLock::new(|| {
-    use std::borrow::Cow;
-    crate::tex::token_map::macro_map(&[
-        (
-            "cellcolor",
-            table_color as _,
-            &[Arg::Str(Cow::Borrowed("cell"))],
-        ),
-        (
-            "rowcolor",
-            table_color as _,
-            &[Arg::Str(Cow::Borrowed("row"))],
-        ),
-        (
-            "columncolor",
-            table_color as _,
-            &[Arg::Str(Cow::Borrowed("col"))],
-        ),
-    ])
-});
+static COLORTBL: std::sync::LazyLock<crate::tex::token_map::Table<crate::tex::token::Macro>> =
+    std::sync::LazyLock::new(|| {
+        use std::borrow::Cow;
+        crate::tex::token_map::macro_map(&[
+            (
+                "cellcolor",
+                table_color as _,
+                &[Arg::Str(Cow::Borrowed("cell"))],
+            ),
+            (
+                "rowcolor",
+                table_color as _,
+                &[Arg::Str(Cow::Borrowed("row"))],
+            ),
+            (
+                "columncolor",
+                table_color as _,
+                &[Arg::Str(Cow::Borrowed("col"))],
+            ),
+        ])
+    });
 
 fn maps(registry: &mut MapHandler) {
     registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new(

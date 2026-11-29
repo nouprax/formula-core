@@ -14,7 +14,7 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `begingroup`.
-pub(crate) static BEGINGROUP: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
+pub(crate) static BEGINGROUP: LazyLock<Table<Macro>> = LazyLock::new(|| {
     macro_map(&[
         (
             "begingroup",

@@ -14,11 +14,11 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `amscd_special`.
-pub(crate) static AMSCD_SPECIAL: LazyLock<HashMap<&'static str, Macro>> =
+pub(crate) static AMSCD_SPECIAL: LazyLock<Table<Macro>> =
     LazyLock::new(|| macro_map(&[("@", crate::tex::amscd::methods::arrow as _, &[])]));
 
 /// `amscd_macros`.
-pub(crate) static AMSCD_MACROS: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
+pub(crate) static AMSCD_MACROS: LazyLock<Table<Macro>> = LazyLock::new(|| {
     macro_map(&[
         (
             "minCDarrowwidth",
@@ -34,7 +34,7 @@ pub(crate) static AMSCD_MACROS: LazyLock<HashMap<&'static str, Macro>> = LazyLoc
 });
 
 /// `amscd_environment`.
-pub(crate) static AMSCD_ENVIRONMENT: LazyLock<HashMap<&'static str, EnvMacro>> =
+pub(crate) static AMSCD_ENVIRONMENT: LazyLock<Table<EnvMacro>> =
     LazyLock::new(|| macro_map(&[("CD", crate::tex::amscd::methods::cd as _, &[])]));
 
 /// Registers the package's maps.

@@ -14,7 +14,7 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `special`.
-pub(crate) static SPECIAL: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
+pub(crate) static SPECIAL: LazyLock<Table<Macro>> = LazyLock::new(|| {
     macro_map(&[
         ("{", crate::tex::base::methods::open as _, &[]),
         ("}", crate::tex::base::methods::close as _, &[]),
@@ -36,7 +36,7 @@ pub(crate) static SPECIAL: LazyLock<HashMap<&'static str, Macro>> = LazyLock::ne
 });
 
 /// `delimiter`.
-pub(crate) static DELIMITER: LazyLock<HashMap<&'static str, Token>> = LazyLock::new(|| {
+pub(crate) static DELIMITER: LazyLock<Table<Token>> = LazyLock::new(|| {
     char_map(&[
         ("(", Some("("), None),
         (")", Some(")"), None),
@@ -82,7 +82,7 @@ pub(crate) static DELIMITER: LazyLock<HashMap<&'static str, Token>> = LazyLock::
 });
 
 /// `macros`.
-pub(crate) static MACROS: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
+pub(crate) static MACROS: LazyLock<Table<Macro>> = LazyLock::new(|| {
     macro_map(&[
         (
             "displaystyle",
@@ -1205,7 +1205,7 @@ pub(crate) static MACROS: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new
 });
 
 /// `lcGreek`.
-pub(crate) static LC_GREEK: LazyLock<HashMap<&'static str, Token>> = LazyLock::new(|| {
+pub(crate) static LC_GREEK: LazyLock<Table<Token>> = LazyLock::new(|| {
     char_map(&[
         ("alpha", Some("α"), None),
         ("beta", Some("β"), None),
@@ -1241,7 +1241,7 @@ pub(crate) static LC_GREEK: LazyLock<HashMap<&'static str, Token>> = LazyLock::n
 });
 
 /// `ucGreek`.
-pub(crate) static UC_GREEK: LazyLock<HashMap<&'static str, Token>> = LazyLock::new(|| {
+pub(crate) static UC_GREEK: LazyLock<Table<Token>> = LazyLock::new(|| {
     char_map(&[
         ("Gamma", Some("Γ"), None),
         ("Delta", Some("Δ"), None),
@@ -1258,7 +1258,7 @@ pub(crate) static UC_GREEK: LazyLock<HashMap<&'static str, Token>> = LazyLock::n
 });
 
 /// `mathchar0mi`.
-pub(crate) static MATHCHAR0MI: LazyLock<HashMap<&'static str, Token>> = LazyLock::new(|| {
+pub(crate) static MATHCHAR0MI: LazyLock<Table<Token>> = LazyLock::new(|| {
     char_map(&[
         ("AA", Some("Å"), None),
         (
@@ -1399,7 +1399,7 @@ pub(crate) static MATHCHAR0MI: LazyLock<HashMap<&'static str, Token>> = LazyLock
 });
 
 /// `mathchar0mo`.
-pub(crate) static MATHCHAR0MO: LazyLock<HashMap<&'static str, Token>> = LazyLock::new(|| {
+pub(crate) static MATHCHAR0MO: LazyLock<Table<Token>> = LazyLock::new(|| {
     char_map(&[
         ("surd", Some("√"), Some(&[("symmetric", Arg::Bool(true))])),
         (
@@ -1601,7 +1601,7 @@ pub(crate) static MATHCHAR0MO: LazyLock<HashMap<&'static str, Token>> = LazyLock
 });
 
 /// `mathchar7`.
-pub(crate) static MATHCHAR7: LazyLock<HashMap<&'static str, Token>> = LazyLock::new(|| {
+pub(crate) static MATHCHAR7: LazyLock<Table<Token>> = LazyLock::new(|| {
     char_map(&[
         ("_", Some("_"), None),
         ("#", Some("#"), None),
@@ -1613,7 +1613,7 @@ pub(crate) static MATHCHAR7: LazyLock<HashMap<&'static str, Token>> = LazyLock::
 });
 
 /// `environment`.
-pub(crate) static ENVIRONMENT: LazyLock<HashMap<&'static str, EnvMacro>> = LazyLock::new(|| {
+pub(crate) static ENVIRONMENT: LazyLock<Table<EnvMacro>> = LazyLock::new(|| {
     macro_map(&[
         (
             "displaymath",
@@ -1658,7 +1658,7 @@ pub(crate) static ENVIRONMENT: LazyLock<HashMap<&'static str, EnvMacro>> = LazyL
 });
 
 /// `remap`.
-pub(crate) static REMAP: LazyLock<HashMap<&'static str, Token>> = LazyLock::new(|| {
+pub(crate) static REMAP: LazyLock<Table<Token>> = LazyLock::new(|| {
     char_map(&[
         ("-", Some("−"), None),
         ("*", Some("∗"), None),
@@ -1667,7 +1667,7 @@ pub(crate) static REMAP: LazyLock<HashMap<&'static str, Token>> = LazyLock::new(
 });
 
 /// `not_remap`.
-pub(crate) static NOT_REMAP: LazyLock<HashMap<&'static str, Token>> = LazyLock::new(|| {
+pub(crate) static NOT_REMAP: LazyLock<Table<Token>> = LazyLock::new(|| {
     char_map(&[
         ("←", Some("↚"), None),
         ("→", Some("↛"), None),

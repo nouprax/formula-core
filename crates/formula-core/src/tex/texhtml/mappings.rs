@@ -14,7 +14,7 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `tex-html`.
-pub(crate) static TEX_HTML: LazyLock<HashMap<&'static str, Macro>> =
+pub(crate) static TEX_HTML: LazyLock<Table<Macro>> =
     LazyLock::new(|| macro_map(&[("<", crate::tex::texhtml::configuration::tex_html as _, &[])]));
 
 /// Registers the package's maps.

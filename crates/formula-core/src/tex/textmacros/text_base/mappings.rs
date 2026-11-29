@@ -14,7 +14,7 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `text-special`.
-pub(crate) static TEXT_SPECIAL: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
+pub(crate) static TEXT_SPECIAL: LazyLock<Table<Macro>> = LazyLock::new(|| {
     macro_map(&[
         ("$", crate::tex::textmacros::methods::math as _, &[]),
         ("%", crate::tex::textmacros::methods::comment as _, &[]),
@@ -44,7 +44,7 @@ pub(crate) static TEXT_SPECIAL: LazyLock<HashMap<&'static str, Macro>> = LazyLoc
 });
 
 /// `text-macros`.
-pub(crate) static TEXT_MACROS: LazyLock<HashMap<&'static str, Macro>> = LazyLock::new(|| {
+pub(crate) static TEXT_MACROS: LazyLock<Table<Macro>> = LazyLock::new(|| {
     macro_map(&[
         ("(", crate::tex::textmacros::methods::math as _, &[]),
         ("$", crate::tex::textmacros::methods::self_quote as _, &[]),

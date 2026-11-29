@@ -183,7 +183,7 @@ static AMSMATH_TABLE: crate::tex::token_map::MacroTable<crate::tex::token_map::M
 
 /// amsmath's definitions of commands MathJax defines otherwise: the map,
 /// listed last, is looked in first.
-static AMSMATH: LazyLock<std::collections::HashMap<&'static str, crate::tex::token::Macro>> =
+static AMSMATH: LazyLock<crate::tex::token_map::Table<crate::tex::token::Macro>> =
     LazyLock::new(|| crate::tex::token_map::macro_map(AMSMATH_TABLE));
 
 fn maps(registry: &mut MapHandler) {

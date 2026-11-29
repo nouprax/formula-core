@@ -273,7 +273,7 @@ fn set_options(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     DONE
 }
 
-static SET_OPTIONS: LazyLock<std::collections::HashMap<&'static str, Macro>> =
+static SET_OPTIONS: LazyLock<crate::tex::token_map::Table<Macro>> =
     LazyLock::new(|| crate::tex::token_map::macro_map(&[("setOptions", set_options as _, &[])]));
 
 /// `setoptionsConfig`: the `setoptions` map, in front of the standard

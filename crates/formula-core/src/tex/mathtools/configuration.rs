@@ -48,7 +48,7 @@ fn options() -> &'static OptionList {
 /// colon relations are made of; and the internal commands `\Aboxed` is
 /// made of, as mathtools.sty's `\@Aboxed`; and `\adjustlimits` as
 /// mathtools.sty defines it.
-static MATHTOOLS_TEX: LazyLock<std::collections::HashMap<&'static str, crate::tex::token::Macro>> =
+static MATHTOOLS_TEX: LazyLock<crate::tex::token_map::Table<crate::tex::token::Macro>> =
     LazyLock::new(|| {
         crate::tex::token_map::macro_map(&[
             (

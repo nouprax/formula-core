@@ -138,7 +138,7 @@ fn require(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     DONE
 }
 
-static REQUIRE: LazyLock<std::collections::HashMap<&'static str, crate::tex::token::Macro>> =
+static REQUIRE: LazyLock<crate::tex::token_map::Table<crate::tex::token::Macro>> =
     LazyLock::new(|| crate::tex::token_map::macro_map(&[("require", require as _, &[])]));
 
 fn maps(registry: &mut MapHandler) {

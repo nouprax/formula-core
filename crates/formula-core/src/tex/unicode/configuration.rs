@@ -174,15 +174,14 @@ fn char_command(parser: &mut TexParser<'_>, _name: &str, _: &[Arg]) -> PResult {
     DONE
 }
 
-static UNICODE: std::sync::LazyLock<
-    std::collections::HashMap<&'static str, crate::tex::token::Macro>,
-> = std::sync::LazyLock::new(|| {
-    crate::tex::token_map::macro_map(&[
-        ("unicode", unicode as _, &[]),
-        ("U", raw_unicode as _, &[]),
-        ("char", char_command as _, &[]),
-    ])
-});
+static UNICODE: std::sync::LazyLock<crate::tex::token_map::Table<crate::tex::token::Macro>> =
+    std::sync::LazyLock::new(|| {
+        crate::tex::token_map::macro_map(&[
+            ("unicode", unicode as _, &[]),
+            ("U", raw_unicode as _, &[]),
+            ("char", char_command as _, &[]),
+        ])
+    });
 
 fn maps(registry: &mut MapHandler) {
     registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new(
