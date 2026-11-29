@@ -78,7 +78,11 @@ fn read_value(
     drop_brace: bool,
 ) -> Result<(Source, Option<char>, Source), TexError> {
     let mut braces = 0usize;
-    // The braces the value starts with, and whether it is still in them.
+    // The braces the value starts with that enclose all of it, and whether
+    // it is still in them. (MathJax lowers the count only at a character:
+    // its `{L}{R}` is `L}{R`. Here a group or control sequence outside
+    // them lowers it too, as keyval.sty takes only braces around the
+    // whole value away.)
     let mut start = 0usize;
     let mut count_braces = true;
     let count = |start: usize| if l3keys { start.min(1) } else { start };
@@ -88,12 +92,15 @@ fn read_value(
             // A control sequence (in particular `\{` and `\}`).
             '\\' => {
                 chars.next();
+                start = start.min(braces);
                 count_braces = false;
             }
             ' ' => {}
             '{' => {
                 if count_braces {
                     start += 1;
+                } else {
+                    start = start.min(braces);
                 }
                 braces += 1;
             }
@@ -504,6 +511,14 @@ mod tests {
         assert_eq!(read("=v"), ok(&[("", "v")]));
         assert_eq!(read(",,a"), ok(&[("a", "true")]));
         assert_eq!(read("a = { x } "), ok(&[("a", " x ")]));
+        assert_eq!(read("a={\\b}"), ok(&[("a", "\\b")]));
+        // Only braces around the whole value are taken away (keyval.sty;
+        // MathJax's are `L}{R`, see the departures).
+        assert_eq!(read("a={L}{R}"), ok(&[("a", "{L}{R}")]));
+        assert_eq!(read("a={{L}{R}}"), ok(&[("a", "{L}{R}")]));
+        assert_eq!(read("a= {L} {R} "), ok(&[("a", "{L} {R}")]));
+        assert_eq!(read("a={L}\\b{R}"), ok(&[("a", "{L}\\b{R}")]));
+        assert_eq!(read("{a}{b}"), ok(&[("{a}{b}", "true")]));
     }
 
     #[test]

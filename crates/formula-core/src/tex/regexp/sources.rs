@@ -887,6 +887,11 @@ mod tests {
         let input = format!("{}x,", " ".repeat(10_000));
         assert!(Search::test(&re, &input));
         assert_eq!(re.1.get(), 2, "tries: the run, the comma");
+        // `split` searches as the other methods do.
+        let re = Counted(Tree::new(r"\s*,\s*", ""), std::cell::Cell::new(0));
+        let input = format!("0{}x,0", " ".repeat(10_000));
+        assert_eq!(Search::split(&re, &input), [&input[..10_002], "0"]);
+        assert_eq!(re.1.get(), 3, "tries: 0, the run, the comma (the last `,`)");
     }
 
     /// `testdata/regexp/mathjax.tsv`'s `\\`, `\t` and `\n` unescaped.

@@ -309,17 +309,22 @@ pub(super) trait Search {
             }
             return out;
         }
+        // The last place a match may start: before the end.
+        let Some(last) = self.last_start(input).map(|l| l.min(input.len() - 1)) else {
+            return vec![input];
+        };
         let (mut p, mut q) = (0, 0);
         while q < input.len() {
             spans = [None; MAX_GROUPS];
-            let next = q + input[q..].chars().next().map_or(1, char::len_utf8);
-            if !self.at(input, q, &mut spans[..=self.groups()]) {
-                q = next;
-                continue;
-            }
+            let Some(at) = self.start_from(input, q, last, &mut spans[..=self.groups()]) else {
+                break;
+            };
+            q = at;
             let e = spans[0].map_or(q, |(_, e)| e);
-            if e == p || e > input.len() {
-                q = next;
+            if e == p {
+                // An empty match where the last ended: the search goes on
+                // after the next character.
+                q += input[q..].chars().next().map_or(1, char::len_utf8);
                 continue;
             }
             out.push(&input[p..q]);
