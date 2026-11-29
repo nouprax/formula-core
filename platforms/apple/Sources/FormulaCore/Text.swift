@@ -278,9 +278,17 @@ private func extent(_ box: Box, mark: Bool) -> CGRect {
     let f = box.formula
     let s = box.size
     var right = max(f.width, f.end)
-    if mark, let m = box.mark { right = max(right, f.width + m.end) }
+    var top = f.ascent
+    var bottom = f.descent
+    if mark, let m = box.mark {
+        right = max(right, f.width + m.end)
+        top = max(top, m.ascent)
+        bottom = max(bottom, m.descent)
+    }
     let left = min(0, f.start)
-    return CGRect(x: left * s - 1, y: -1, width: (right - left) * s + 2, height: (f.ascent + f.descent) * s + 2)
+    // The box's baseline is f.ascent below its top.
+    return CGRect(
+        x: left * s - 1, y: (f.ascent - top) * s - 1, width: (right - left) * s + 2, height: (top + bottom) * s + 2)
 }
 
 /// Draws a box's formula, and its mark if shown, in a y-down context whose
