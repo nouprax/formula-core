@@ -145,6 +145,60 @@ fn long_text_allocates_in_step_with_its_length() {
 }
 
 #[test]
+fn deep_formulas_allocate_in_step_with_their_depth() {
+    // Within the parser's nesting limit: each level's items are not moved
+    // again into every level around it. (Nested arguments, `\frac{a}{\frac
+    // ...}`, are read once per level, as TeX reads a macro's arguments:
+    // see "Work in step with the formula" in docs/mathjax-architecture.md.)
+    for (open, close) in [
+        ("{a+", "}"),
+        ("x^{", "}"),
+        ("a_{b}^{", "}"),
+        (r"\left(", r"\right)"),
+        (r"\color{red}{a+", "}"),
+        (r"\begin{matrix}a\\", r"\end{matrix}"),
+    ] {
+        grows_linearly(open, 50, &display(), |n| {
+            format!("{}x{}", open.repeat(n), close.repeat(n))
+        });
+    }
+}
+
+#[test]
+fn deep_formulas_allocate_in_step_with_what_they_draw() {
+    // Some constructs draw more per level the deeper they nest: a radical
+    // or brace as tall or wide as what it holds is drawn with as many
+    // repeated pieces (as TeX's extensible characters are). The bytes
+    // allocated per item drawn stay the same.
+    let font = bundled_font();
+    let options = display();
+    for (open, close) in [
+        (r"\sqrt{", "}"),
+        (r"\overbrace{a+", "}"),
+        (r"\xrightarrow{", "}"),
+    ] {
+        let make = |n: usize| format!("{}x{}", open.repeat(n), close.repeat(n));
+        let base = allocated(|| {
+            let _ = std::hint::black_box(render_latex("", &font, &options));
+        });
+        let per_item = |n: usize| {
+            let latex = make(n);
+            let mut items = 0;
+            let bytes = allocated(|| {
+                items = render_latex(&latex, &font, &options).map_or(0, |d| d.items.len());
+            });
+            assert!(items > 0, "{open}: does not render");
+            bytes.saturating_sub(base) as f64 / items as f64
+        };
+        let (small, large) = (per_item(25), per_item(100));
+        assert!(
+            large <= SLACK * small,
+            "{open}: {small:.0} bytes per item at 25, {large:.0} at 100"
+        );
+    }
+}
+
+#[test]
 fn long_documents_allocate_in_step_with_their_length() {
     // Each formula is laid out with the labels known, not a copy of them.
     let font = bundled_font();
