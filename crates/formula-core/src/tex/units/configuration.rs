@@ -1,12 +1,13 @@
 //! MathJax's `units/UnitsConfiguration.ts`.
 
+use crate::tex::options::{Def, Defaults};
 use std::sync::LazyLock;
 
 use crate::ast::{Node, Span};
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
 use crate::tex::node_factory::{self, Mml};
-use crate::tex::options::{OptValue, OptionList};
+use crate::tex::options::OptValue;
 use crate::tex::parse_util::{self, Slots};
 use crate::tex::tex_error::TexError;
 use crate::tex::tex_parser::TexParser;
@@ -109,14 +110,10 @@ pub(crate) fn nice_frac(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PR
     DONE
 }
 
-fn options() -> &'static OptionList {
-    static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
-        crate::options! {
-            "units" => crate::options! { "loose" => false, "ugly" => false },
-        }
-    });
-    &OPTIONS
-}
+const OPTIONS: Defaults = &[(
+    "units",
+    Def::Map(&[("loose", Def::Bool(false)), ("ugly", Def::Bool(false))]),
+)];
 
 /// `units-tex`: units.sty's name for MathJax's `\units`.
 static UNITS_TEX: LazyLock<crate::tex::token_map::Table<crate::tex::token::Macro>> =
@@ -135,7 +132,7 @@ fn maps(registry: &mut MapHandler) {
 pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "units",
     handler: &[(HandlerType::Macro, &["units", "units-tex"])],
-    options,
+    options: OPTIONS,
     maps,
     ..Configuration::EMPTY
 };

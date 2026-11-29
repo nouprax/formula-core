@@ -1,13 +1,13 @@
 //! MathJax's `autoload/AutoloadConfiguration.ts`. Every package is built
 //! in, so loading one is configuring it (MathJax's loader fetches it).
 
-use std::sync::LazyLock;
+use crate::tex::options::{Def, Defaults, EXPANDABLE};
 
 use std::rc::Rc;
 
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
-use crate::tex::options::{Key, OptValue, OptionList, expandable};
+use crate::tex::options::{Key, OptValue};
 use crate::tex::parse_options::ParseOptions;
 use crate::tex::source::Source;
 use crate::tex::tex_parser::TexParser;
@@ -94,7 +94,7 @@ fn config(options: &ParseOptions) {
     let defs: Vec<(Key, OptValue)> = match options.options().get("autoload") {
         Some(OptValue::Map(m)) => m
             .iter()
-            .filter(|(k, _)| *k != crate::tex::options::EXPANDABLE)
+            .filter(|(k, _)| *k != EXPANDABLE)
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
         _ => Vec::new(),
@@ -132,38 +132,103 @@ fn config(options: &ParseOptions) {
     }
 }
 
-fn options() -> &'static OptionList {
-    static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
-        let list = |names: &[&'static str]| {
-            OptValue::from(names.iter().map(|n| OptValue::from(*n)).collect::<Vec<_>>())
-        };
-        let envs =
-            |names: &[&'static str]| OptValue::from(vec![OptValue::from(Vec::new()), list(names)]);
-        let mut options = crate::options! {
-            "autoload" => expandable(crate::options! {
-                "action" => list(&["toggle", "mathtip", "texttip"]),
-                "amscd" => envs(&["CD"]),
-                "bbox" => list(&["bbox"]),
-                "boldsymbol" => list(&["boldsymbol"]),
-                "braket" => list(&["bra", "ket", "braket", "set", "Bra", "Ket", "Braket", "Set", "ketbra", "Ketbra"]),
-                "bussproofs" => envs(&["prooftree"]),
-                "cancel" => list(&["cancel", "bcancel", "xcancel", "cancelto"]),
-                "color" => list(&["color", "definecolor", "textcolor", "colorbox", "fcolorbox"]),
-                "enclose" => list(&["enclose"]),
-                "extpfeil" => list(&["xtwoheadrightarrow", "xtwoheadleftarrow", "xmapsto", "xlongequal", "xtofrom", "Newextarrow"]),
-                "html" => list(&["data", "href", "class", "style", "cssId"]),
-                "mhchem" => list(&["ce", "pu"]),
-                "newcommand" => list(&["newcommand", "renewcommand", "newenvironment", "renewenvironment", "def", "let"]),
-                "unicode" => list(&["unicode", "U", "char"]),
-                "verb" => list(&["verb"]),
-            }),
-        };
-        // `initAutoload`: require's options, if require is not configured.
-        options.extend(crate::tex::require::configuration::options().clone());
-        options
-    });
-    &OPTIONS
-}
+const OPTIONS: Defaults = &[
+    (
+        "autoload",
+        Def::Map(&[
+            (EXPANDABLE, Def::Bool(true)),
+            (
+                "action",
+                Def::List(&[Def::Str("toggle"), Def::Str("mathtip"), Def::Str("texttip")]),
+            ),
+            (
+                "amscd",
+                Def::List(&[Def::List(&[]), Def::List(&[Def::Str("CD")])]),
+            ),
+            ("bbox", Def::List(&[Def::Str("bbox")])),
+            ("boldsymbol", Def::List(&[Def::Str("boldsymbol")])),
+            (
+                "braket",
+                Def::List(&[
+                    Def::Str("bra"),
+                    Def::Str("ket"),
+                    Def::Str("braket"),
+                    Def::Str("set"),
+                    Def::Str("Bra"),
+                    Def::Str("Ket"),
+                    Def::Str("Braket"),
+                    Def::Str("Set"),
+                    Def::Str("ketbra"),
+                    Def::Str("Ketbra"),
+                ]),
+            ),
+            (
+                "bussproofs",
+                Def::List(&[Def::List(&[]), Def::List(&[Def::Str("prooftree")])]),
+            ),
+            (
+                "cancel",
+                Def::List(&[
+                    Def::Str("cancel"),
+                    Def::Str("bcancel"),
+                    Def::Str("xcancel"),
+                    Def::Str("cancelto"),
+                ]),
+            ),
+            (
+                "color",
+                Def::List(&[
+                    Def::Str("color"),
+                    Def::Str("definecolor"),
+                    Def::Str("textcolor"),
+                    Def::Str("colorbox"),
+                    Def::Str("fcolorbox"),
+                ]),
+            ),
+            ("enclose", Def::List(&[Def::Str("enclose")])),
+            (
+                "extpfeil",
+                Def::List(&[
+                    Def::Str("xtwoheadrightarrow"),
+                    Def::Str("xtwoheadleftarrow"),
+                    Def::Str("xmapsto"),
+                    Def::Str("xlongequal"),
+                    Def::Str("xtofrom"),
+                    Def::Str("Newextarrow"),
+                ]),
+            ),
+            (
+                "html",
+                Def::List(&[
+                    Def::Str("data"),
+                    Def::Str("href"),
+                    Def::Str("class"),
+                    Def::Str("style"),
+                    Def::Str("cssId"),
+                ]),
+            ),
+            ("mhchem", Def::List(&[Def::Str("ce"), Def::Str("pu")])),
+            (
+                "newcommand",
+                Def::List(&[
+                    Def::Str("newcommand"),
+                    Def::Str("renewcommand"),
+                    Def::Str("newenvironment"),
+                    Def::Str("renewenvironment"),
+                    Def::Str("def"),
+                    Def::Str("let"),
+                ]),
+            ),
+            (
+                "unicode",
+                Def::List(&[Def::Str("unicode"), Def::Str("U"), Def::Str("char")]),
+            ),
+            ("verb", Def::List(&[Def::Str("verb")])),
+        ]),
+    ),
+    // `initAutoload`: require's options, if require is not configured.
+    crate::tex::require::configuration::OPTIONS[0],
+];
 
 /// `AutoloadConfiguration`.
 pub(crate) static CONFIGURATION: Configuration = Configuration {
@@ -172,7 +237,7 @@ pub(crate) static CONFIGURATION: Configuration = Configuration {
         (HandlerType::Macro, &[MACROS]),
         (HandlerType::Environment, &[ENVIRONMENTS]),
     ],
-    options,
+    options: OPTIONS,
     maps,
     config: Some((config, None)),
     priority: Some(10),

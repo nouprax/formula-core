@@ -1,6 +1,7 @@
 //! MathJax's `require/RequireConfiguration.ts`. Every package is built in,
 //! so loading one is configuring it (MathJax's loader fetches it first).
 
+use crate::tex::options::{Def, Defaults, EXPANDABLE};
 use std::sync::LazyLock;
 
 use crate::tex::configuration::Configuration;
@@ -148,25 +149,25 @@ fn maps(registry: &mut MapHandler) {
     )));
 }
 
-pub(crate) fn options() -> &'static OptionList {
-    static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
-        crate::options! {
-            "require" => crate::options! {
-                "allow" => crate::tex::options::expandable(crate::options! {
-                    "base" => false,
-                    "autoload" => false,
-                    "configmacros" => false,
-                    "tagformat" => false,
-                    "setoptions" => false,
-                    "texhtml" => false,
-                }),
-                "defaultAllow" => true,
-                "prefix" => "tex",
-            },
-        }
-    });
-    &OPTIONS
-}
+pub(crate) const OPTIONS: Defaults = &[(
+    "require",
+    Def::Map(&[
+        (
+            "allow",
+            Def::Map(&[
+                (EXPANDABLE, Def::Bool(true)),
+                ("base", Def::Bool(false)),
+                ("autoload", Def::Bool(false)),
+                ("configmacros", Def::Bool(false)),
+                ("tagformat", Def::Bool(false)),
+                ("setoptions", Def::Bool(false)),
+                ("texhtml", Def::Bool(false)),
+            ]),
+        ),
+        ("defaultAllow", Def::Bool(true)),
+        ("prefix", Def::Str("tex")),
+    ]),
+)];
 
 /// `config`: the packages the configuration has are loaded already.
 pub(crate) fn config(options: &ParseOptions) {
@@ -189,7 +190,7 @@ pub(crate) fn config(options: &ParseOptions) {
 pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "require",
     handler: &[(HandlerType::Macro, &["require"])],
-    options,
+    options: OPTIONS,
     maps,
     config: Some((config, None)),
     ..Configuration::EMPTY

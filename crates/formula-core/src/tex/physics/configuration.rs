@@ -1,22 +1,20 @@
 //! MathJax's `physics/PhysicsConfiguration.ts`.
 
-use std::sync::LazyLock;
+use crate::tex::options::{Def, Defaults};
 
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
-use crate::tex::options::OptionList;
 use crate::tex::types::HandlerType;
 
 use super::mappings;
 
-fn options() -> &'static OptionList {
-    static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
-        crate::options! {
-            "physics" => crate::options! { "italicdiff" => false, "arrowdel" => false },
-        }
-    });
-    &OPTIONS
-}
+const OPTIONS: Defaults = &[(
+    "physics",
+    Def::Map(&[
+        ("italicdiff", Def::Bool(false)),
+        ("arrowdel", Def::Bool(false)),
+    ]),
+)];
 
 fn maps(registry: &mut MapHandler) {
     mappings::register(registry);
@@ -51,7 +49,7 @@ pub(crate) static CONFIGURATION: Configuration = Configuration {
         (HandlerType::Character, &["Physics-characters"]),
         (HandlerType::Environment, &["Physics-aux-envs"]),
     ],
-    options,
+    options: OPTIONS,
     maps,
     requires: &["ams", "boldsymbol"],
     ..Configuration::EMPTY

@@ -1,12 +1,12 @@
 //! MathJax's `configmacros/ConfigMacrosConfiguration.ts`.
 
-use std::sync::LazyLock;
+use crate::tex::options::{Def, Defaults, EXPANDABLE_EMPTY};
 
 use std::rc::Rc;
 
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
-use crate::tex::options::{OptValue, OptionList};
+use crate::tex::options::OptValue;
 use crate::tex::parse_options::ParseOptions;
 use crate::tex::token::Macro;
 use crate::tex::token_map::{CommandMap, EnvironmentMap, MacroMap, MacroMethod};
@@ -112,16 +112,11 @@ fn config(options: &ParseOptions) {
     }
 }
 
-fn options() -> &'static OptionList {
-    static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
-        crate::options! {
-            "active" => crate::tex::options::expandable(OptionList::new()),
-            "macros" => crate::tex::options::expandable(OptionList::new()),
-            "environments" => crate::tex::options::expandable(OptionList::new()),
-        }
-    });
-    &OPTIONS
-}
+const OPTIONS: Defaults = &[
+    ("active", Def::Map(EXPANDABLE_EMPTY)),
+    ("macros", Def::Map(EXPANDABLE_EMPTY)),
+    ("environments", Def::Map(EXPANDABLE_EMPTY)),
+];
 
 /// `ConfigMacrosConfiguration`; its maps at priority 3, as its `init`
 /// appends them.
@@ -135,7 +130,7 @@ pub(crate) static CONFIGURATION: Configuration = Configuration {
     items: &[("beginEnv", || {
         Box::new(crate::tex::newcommand::items::BeginEnvItem::default())
     })],
-    options,
+    options: OPTIONS,
     maps,
     priority: Some(3),
     config: Some((config, None)),

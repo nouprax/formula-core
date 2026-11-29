@@ -1,12 +1,11 @@
 //! MathJax's `newcommand/NewcommandConfiguration.ts`.
 
-use std::sync::LazyLock;
+use crate::tex::options::{Def, Defaults};
 
 use std::rc::Rc;
 
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
-use crate::tex::options::{OptValue, OptionList};
 use crate::tex::parse_methods;
 use crate::tex::parse_options::ParseOptions;
 use crate::tex::token_map::{CharacterMap, CommandMap, DelimiterMap, EnvironmentMap};
@@ -57,15 +56,13 @@ pub(crate) fn newcommand_config(options: &ParseOptions) {
     );
 }
 
-fn options() -> &'static OptionList {
-    static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
-        crate::options! {
-            "maxMacros" => 1000.0,
-            "protectedMacros" => OptValue::from(vec!["begingroupSandbox".into()]),
-        }
-    });
-    &OPTIONS
-}
+const OPTIONS: Defaults = &[
+    ("maxMacros", Def::Num(1000.0)),
+    (
+        "protectedMacros",
+        Def::List(&[Def::Str("begingroupSandbox")]),
+    ),
+];
 
 fn maps(registry: &mut MapHandler) {
     mappings::register(registry);
@@ -78,7 +75,7 @@ pub(crate) static NEWCOMMAND: Configuration = Configuration {
     items: &[("beginEnv", || {
         Box::new(super::items::BeginEnvItem::default())
     })],
-    options,
+    options: OPTIONS,
     maps,
     config: Some((newcommand_config, None)),
     ..Configuration::EMPTY

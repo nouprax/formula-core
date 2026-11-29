@@ -12,7 +12,7 @@
 //! postprocessors that hand the parser the document's DOM adaptor; they
 //! work on a page, not on a formula.
 
-use std::sync::LazyLock;
+use crate::tex::options::{Def, Defaults};
 
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
@@ -45,12 +45,7 @@ pub(crate) fn check_options(options: &OptionList) -> Result<(), String> {
     Ok(())
 }
 
-fn options() -> &'static OptionList {
-    static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
-        crate::options! { "allowTexHTML" => false }
-    });
-    &OPTIONS
-}
+const OPTIONS: Defaults = &[("allowTexHTML", Def::Bool(false))];
 
 fn maps(registry: &mut MapHandler) {
     mappings::register(registry);
@@ -60,7 +55,7 @@ fn maps(registry: &mut MapHandler) {
 pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "texhtml",
     handler: &[(HandlerType::Character, &["tex-html"])],
-    options,
+    options: OPTIONS,
     maps,
     ..Configuration::EMPTY
 };

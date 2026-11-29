@@ -1,10 +1,10 @@
 //! MathJax's `ams/AmsConfiguration.ts`.
 
+use crate::tex::options::{Def, Defaults};
 use std::sync::LazyLock;
 
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
-use crate::tex::options::{OptValue, OptionList};
 use crate::tex::tags::{NoTags, Tags};
 use crate::tex::types::HandlerType;
 
@@ -16,19 +16,17 @@ fn ams_tags() -> Box<dyn Tags> {
 }
 
 /// ams's options.
-fn options() -> &'static OptionList {
-    static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
-        crate::options! {
-            "multlineWidth" => "",
-            "ams" => crate::options! {
-                "operatornamePattern" => OptValue::Str("/^[-*a-zA-Z0-9]+/".into()),
-                "multlineWidth" => "100%",
-                "multlineIndent" => "1em",
-            },
-        }
-    });
-    &OPTIONS
-}
+const OPTIONS: Defaults = &[
+    ("multlineWidth", Def::Str("")),
+    (
+        "ams",
+        Def::Map(&[
+            ("operatornamePattern", Def::Str("/^[-*a-zA-Z0-9]+/")),
+            ("multlineWidth", Def::Str("100%")),
+            ("multlineIndent", Def::Str("1em")),
+        ]),
+    ),
+];
 
 use crate::tex::types::Arg;
 use std::borrow::Cow;
@@ -219,7 +217,7 @@ pub(crate) static AMS: Configuration = Configuration {
         (HandlerType::Environment, &["AMSmath-environment"]),
     ],
     tags: &[("ams", ams_tags)],
-    options,
+    options: OPTIONS,
     maps,
     config: Some((
         crate::tex::newcommand::configuration::newcommand_config,

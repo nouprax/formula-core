@@ -1,10 +1,10 @@
 //! MathJax's `textmacros/TextMacrosConfiguration.ts`.
 
-use std::sync::LazyLock;
+use crate::tex::options::{Def, Defaults};
 
 use crate::tex::configuration::{Configuration, ParserConfiguration};
 use crate::tex::map_handler::MapHandler;
-use crate::tex::options::{OptValue, OptionList};
+use crate::tex::options::OptValue;
 use crate::tex::parse_options::ParseOptions;
 use crate::tex::types::HandlerType;
 
@@ -29,16 +29,10 @@ pub(crate) static TEXT_BASE: Configuration = Configuration {
     ..Configuration::EMPTY
 };
 
-fn options() -> &'static OptionList {
-    static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
-        crate::options! {
-            "textmacros" => crate::options! {
-                "packages" => OptValue::from(vec![OptValue::from("text-base")]),
-            },
-        }
-    });
-    &OPTIONS
-}
+const OPTIONS: Defaults = &[(
+    "textmacros",
+    Def::Map(&[("packages", Def::List(&[Def::Str("text-base")]))]),
+)];
 
 /// `config`: the text parser's configuration, of the packages the
 /// `textmacros.packages` option names (`text-base`), whose handlers the
@@ -93,7 +87,7 @@ fn build_text_handlers(options: &ParseOptions) {
 pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "textmacros",
     priority: Some(1),
-    options,
+    options: OPTIONS,
     config: Some((config, None)),
     ..Configuration::EMPTY
 };

@@ -18,13 +18,14 @@
 //! - a regular expression (`/re/flags`), which MathJax makes a `RegExp`
 //!   of, is an error: formula-core reads no option as one.
 
+use crate::tex::options::{Def, Defaults, EXPANDABLE};
 use std::sync::LazyLock;
 
 use std::borrow::Cow;
 use std::rc::Rc;
 
 use crate::tex::configuration::{Configuration, configuration_handler};
-use crate::tex::options::{OptValue, OptionList, expandable};
+use crate::tex::options::{OptValue, OptionList};
 use crate::tex::parse_options::ParseOptions;
 use crate::tex::prioritized_list::DEFAULT_PRIORITY;
 use crate::tex::tex_error::TexError;
@@ -319,39 +320,42 @@ fn setoptions_config(options: &ParseOptions) {
 /// which are this module's). The jax's options a formula may not set are
 /// MathJax's and `maxMacros`, `maxTemplateSubtitutions` and `packages`
 /// (see the module's documentation).
-fn options() -> &'static OptionList {
-    static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
-        crate::options! {
-            "setoptions" => crate::options! {
-                "allowPackageDefault" => true,
-                "allowOptionsDefault" => true,
-                "allowOptions" => expandable(crate::options! {
-                    "tex" => crate::options! {
-                        "FindTeX" => false,
-                        "formatError" => false,
-                        "package" => false,
-                        "baseURL" => false,
-                        "tags" => false,
-                        "maxBuffer" => false,
-                        "maxMaxros" => false,
-                        "macros" => false,
-                        "environments" => false,
+const OPTIONS: Defaults = &[(
+    "setoptions",
+    Def::Map(&[
+        ("allowPackageDefault", Def::Bool(true)),
+        ("allowOptionsDefault", Def::Bool(true)),
+        (
+            "allowOptions",
+            Def::Map(&[
+                (EXPANDABLE, Def::Bool(true)),
+                (
+                    "tex",
+                    Def::Map(&[
+                        ("FindTeX", Def::Bool(false)),
+                        ("formatError", Def::Bool(false)),
+                        ("package", Def::Bool(false)),
+                        ("baseURL", Def::Bool(false)),
+                        ("tags", Def::Bool(false)),
+                        ("maxBuffer", Def::Bool(false)),
+                        ("maxMaxros", Def::Bool(false)),
+                        ("macros", Def::Bool(false)),
+                        ("environments", Def::Bool(false)),
                         // Not MathJax's (its list misspells them).
-                        "maxMacros" => false,
-                        "maxTemplateSubtitutions" => false,
-                        "packages" => false,
-                    },
-                    "setoptions" => false,
-                    "autoload" => false,
-                    "require" => false,
-                    "configmacros" => false,
-                    "tagformat" => false,
-                }),
-            },
-        }
-    });
-    &OPTIONS
-}
+                        ("maxMacros", Def::Bool(false)),
+                        ("maxTemplateSubtitutions", Def::Bool(false)),
+                        ("packages", Def::Bool(false)),
+                    ]),
+                ),
+                ("setoptions", Def::Bool(false)),
+                ("autoload", Def::Bool(false)),
+                ("require", Def::Bool(false)),
+                ("configmacros", Def::Bool(false)),
+                ("tagformat", Def::Bool(false)),
+            ]),
+        ),
+    ]),
+)];
 
 /// The `setoptions` block a host gives (`RenderOptions::package_options`):
 /// `allowPackageDefault` and `allowOptionsDefault`, and `allowOptions`
@@ -411,7 +415,7 @@ pub(crate) fn host_options(
 /// (5), whose `\require` its config method redefines.
 pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "setoptions",
-    options,
+    options: OPTIONS,
     config: Some((setoptions_config, None)),
     priority: Some(3),
     ..Configuration::EMPTY

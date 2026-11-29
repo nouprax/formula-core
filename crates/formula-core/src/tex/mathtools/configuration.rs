@@ -1,47 +1,44 @@
 //! MathJax's `mathtools/MathtoolsConfiguration.ts`.
 
+use crate::tex::options::{Def, Defaults, EXPANDABLE_EMPTY};
 use std::sync::LazyLock;
 
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
-use crate::tex::options::{OptValue, OptionList};
+use crate::tex::options::OptValue;
 use crate::tex::types::HandlerType;
 
 use super::mappings;
 
 /// mathtools' options (`\mathtoolsset` and the configuration's
 /// `mathtools` block).
-fn options() -> &'static OptionList {
-    static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
-        crate::options! {
-            "mathtools" => crate::options! {
-                // Unset: `\\multlinegap`, 10pt, as mathtools.sty has it
-                // (MathJax's default is 1em).
-                "multlined-gap" => "",
-                "multlined-pos" => "c",
-                "multlined-width" => "",
-                "firstline-afterskip" => "",
-                "lastline-preskip" => "",
-                "smallmatrix-align" => "c",
-                "shortvdotsadjustabove" => ".2em",
-                "shortvdotsadjustbelow" => ".2em",
-                "centercolon" => false,
-                "centercolon-offset" => ".04em",
-                "thincolon-dx" => "-.04em",
-                "thincolon-dw" => "-.08em",
-                "use-unicode" => false,
-                "legacycolonsymbols" => false,
-                "prescript-sub-format" => "",
-                "prescript-sup-format" => "",
-                "prescript-arg-format" => "",
-                "allow-mathtoolsset" => true,
-                "pairedDelimiters" => crate::tex::options::expandable(OptionList::new()),
-                "tagforms" => crate::tex::options::expandable(OptionList::new()),
-            },
-        }
-    });
-    &OPTIONS
-}
+const OPTIONS: Defaults = &[(
+    "mathtools",
+    Def::Map(&[
+        // Unset: `\\multlinegap`, 10pt, as mathtools.sty has it
+        // (MathJax's default is 1em).
+        ("multlined-gap", Def::Str("")),
+        ("multlined-pos", Def::Str("c")),
+        ("multlined-width", Def::Str("")),
+        ("firstline-afterskip", Def::Str("")),
+        ("lastline-preskip", Def::Str("")),
+        ("smallmatrix-align", Def::Str("c")),
+        ("shortvdotsadjustabove", Def::Str(".2em")),
+        ("shortvdotsadjustbelow", Def::Str(".2em")),
+        ("centercolon", Def::Bool(false)),
+        ("centercolon-offset", Def::Str(".04em")),
+        ("thincolon-dx", Def::Str("-.04em")),
+        ("thincolon-dw", Def::Str("-.08em")),
+        ("use-unicode", Def::Bool(false)),
+        ("legacycolonsymbols", Def::Bool(false)),
+        ("prescript-sub-format", Def::Str("")),
+        ("prescript-sup-format", Def::Str("")),
+        ("prescript-arg-format", Def::Str("")),
+        ("allow-mathtoolsset", Def::Bool(true)),
+        ("pairedDelimiters", Def::Map(EXPANDABLE_EMPTY)),
+        ("tagforms", Def::Map(EXPANDABLE_EMPTY)),
+    ]),
+)];
 
 /// mathtools.sty's commands MathJax's mathtools lacks: `\vcentcolon`
 /// (MathJax has it as `\vcentercolon`), which mathtools documents and its
@@ -185,7 +182,7 @@ pub(crate) static CONFIGURATION: Configuration = Configuration {
     items: &[("multlined", || {
         Box::new(crate::tex::base::items::EqnArrayItem::default())
     })],
-    options,
+    options: OPTIONS,
     maps,
     config: Some((config, None)),
     ..Configuration::EMPTY

@@ -87,7 +87,7 @@ pub(crate) fn tex_engine(options: &RenderOptions) -> Result<tex::TeX, Error> {
         // Checked against the package's own options (loaded or not: a
         // formula may load it with `\require`).
         let defaults = tex::configuration::configuration_handler::get(package)
-            .map(|c| (c.options)().clone())
+            .map(|c| tex::options::option_list(c.options))
             .unwrap_or_default();
         // A block named after the package; texhtml's `allowTexHTML` is
         // one of the jax's own options, as MathJax has it.

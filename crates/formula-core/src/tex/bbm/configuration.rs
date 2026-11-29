@@ -1,10 +1,10 @@
 //! MathJax's `bbm/BbmConfiguration.ts`.
 
-use std::sync::LazyLock;
+use crate::tex::options::{Def, Defaults};
 
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
-use crate::tex::options::{OptValue, OptionList};
+use crate::tex::options::OptValue;
 use crate::tex::tex_parser::TexParser;
 use crate::tex::types::{Arg, DONE, HandlerType, PResult};
 
@@ -39,14 +39,7 @@ pub(crate) fn change_bold(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
     DONE
 }
 
-fn options() -> &'static OptionList {
-    static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
-        crate::options! {
-            "bbm" => crate::options! { "bold" => false },
-        }
-    });
-    &OPTIONS
-}
+const OPTIONS: Defaults = &[("bbm", Def::Map(&[("bold", Def::Bool(false))]))];
 
 fn maps(registry: &mut MapHandler) {
     mappings::register(registry);
@@ -56,7 +49,7 @@ fn maps(registry: &mut MapHandler) {
 pub(crate) static CONFIGURATION: Configuration = Configuration {
     name: "bbm",
     handler: &[(HandlerType::Macro, &["bbm"])],
-    options,
+    options: OPTIONS,
     maps,
     ..Configuration::EMPTY
 };

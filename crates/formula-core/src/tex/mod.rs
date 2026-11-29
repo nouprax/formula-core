@@ -72,6 +72,7 @@ pub(crate) mod verb;
 
 use crate::ast::Node;
 use crate::ast::Span;
+use crate::tex::options::{Def, Defaults};
 
 use configuration::ParserConfiguration;
 use node_factory::Mml;
@@ -83,14 +84,12 @@ use tex_error::TexError;
 use tex_parser::TexParser;
 
 /// `TeX.OPTIONS`: the jax's own options.
-pub(crate) fn tex_options() -> OptionList {
-    crate::options! {
-        "packages" => OptValue::from(vec!["base".into()]),
-        "maxBuffer" => 5.0 * 1024.0,
-        "maxTemplateSubtitutions" => 10000.0,
-        "mathStyle" => "TeX",
-    }
-}
+pub(crate) const TEX_OPTIONS: Defaults = &[
+    ("packages", Def::List(&[Def::Str("base")])),
+    ("maxBuffer", Def::Num(5.0 * 1024.0)),
+    ("maxTemplateSubtitutions", Def::Num(10000.0)),
+    ("mathStyle", Def::Str("TeX")),
+];
 
 /// `TeX`: the input jax.
 pub(crate) struct TeX {
@@ -102,8 +101,8 @@ impl TeX {
     /// which are the jax's, the packages' (each in a block named after the
     /// package), and the tags'.
     pub(crate) fn new(user: &OptionList) -> Result<Self, String> {
-        let mut options = tex_options();
-        let tags_options = tags::TagsFactory::options();
+        let mut options = options::option_list(TEX_OPTIONS);
+        let tags_options = options::option_list(tags::TagsFactory::OPTIONS);
         // Each a name, or MathJax's `[name, priority]`.
         let packages: Vec<(String, Option<i32>)> = match user.get("packages") {
             Some(OptValue::List(list)) => list
@@ -153,11 +152,15 @@ impl TeX {
         user_options(&mut options, &[&own])?;
         // Options for a package not loaded (yet: `\require` may load it):
         // its defaults, so that they are kept.
-        let extra = rest
+        let extra: Vec<OptionList> = rest
             .keys()
-            .filter_map(|k| configuration::configuration_handler::get(k).map(|c| (c.options)()));
-        let mut defaults: Vec<&OptionList> = vec![&options, tags_options];
-        defaults.extend(extra);
+            .filter_map(|k| {
+                configuration::configuration_handler::get(k)
+                    .map(|c| options::option_list(c.options))
+            })
+            .collect();
+        let mut defaults: Vec<&OptionList> = vec![&options, &tags_options];
+        defaults.extend(extra.iter());
         let parse_options = ParseOptions::new(configuration, &defaults);
         user_options(&mut parse_options.options_mut(), &[&rest])?;
         texhtml::configuration::check_options(&parse_options.options())?;

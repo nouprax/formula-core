@@ -114,11 +114,58 @@ pub(crate) const APPEND: &str = "[+]";
 /// has no defaults for); readers of the map's entries skip it.
 pub(crate) const EXPANDABLE: &str = "[expandable]";
 
-/// `expandable(map)`.
-pub(crate) fn expandable(mut map: OptionList) -> OptValue {
-    map.insert(Cow::Borrowed(EXPANDABLE), OptValue::Bool(true));
-    OptValue::from(map)
+/// A default: an option's value as the program gives it, a constant (the
+/// defaults are data in the program, not built while it runs; a parser's
+/// options are made from them when it is).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Def {
+    Bool(bool),
+    Num(f64),
+    Str(&'static str),
+    List(&'static [Def]),
+    Map(Defaults),
 }
+
+/// A list of defaults, as an [`OptionList`] has them.
+pub(crate) type Defaults = &'static [(&'static str, Def)];
+
+impl Def {
+    /// The option's value.
+    pub(crate) fn value(self) -> OptValue {
+        match self {
+            Def::Bool(b) => OptValue::Bool(b),
+            Def::Num(n) => OptValue::Num(n),
+            Def::Str(s) => OptValue::Str(Cow::Borrowed(s)),
+            Def::List(l) => OptValue::from(l.iter().map(|d| d.value()).collect::<Vec<_>>()),
+            Def::Map(m) => OptValue::from(option_list(m)),
+        }
+    }
+}
+
+/// The option list `defaults` stand for.
+pub(crate) fn option_list(defaults: Defaults) -> OptionList {
+    defaults
+        .iter()
+        .map(|&(k, d)| (Cow::Borrowed(k), d.value()))
+        .collect()
+}
+
+/// `defaultOptions(options, defaults)`: [`insert`] without warnings, from
+/// constants (which have no list edits).
+pub(crate) fn insert_defaults(dst: &mut OptionList, defaults: Defaults) {
+    for &(key, def) in defaults {
+        match (def, dst.get_mut(key)) {
+            (Def::Map(s), Some(OptValue::Map(d))) => insert_defaults(Arc::make_mut(d), s),
+            _ => {
+                dst.insert(Cow::Borrowed(key), def.value());
+            }
+        }
+    }
+}
+
+/// An empty map that takes keys it has no defaults for.
+pub(crate) const EXPANDABLE_EMPTY: Defaults = &[(EXPANDABLE, Def::Bool(true))];
+
 /// The key that removes from a list (`[-]`).
 pub(crate) const REMOVE: &str = "[-]";
 
