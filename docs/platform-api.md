@@ -414,18 +414,56 @@ const html = renderToString("\\frac{a}{b}");
    rules and paths at the baseline origin it is given, in the text's
    color unless an item has its own.
 
-## Testing
+## Sample apps, tests and tutorials
 
-- Core views (runs, outlines, packed arrays) in `cargo test`, instruction counts for the packed form in the
-  gungraun benchmarks.
-- Web: Playwright, here and in CI: render a Markdown document through
-  a minimal test host in the repo (no third-party Markdown library), with in-line math inside emphasis,
-  links and headings and display math between paragraphs, compare positions of formula boxes against the text
-  baseline and screenshots against goldens.
-- Swift / Kotlin: build and unit-test the wrappers on GitHub's macOS
-  runner and an Android emulator job (metrics and span sizes, snapshot
-  images). Windows: a C++ test of the inline object's metrics on a
-  Windows runner.
+Each platform gets a sample app in `samples/<platform>/`. It is three
+things at once: the wrapper's integration test, its snapshot test, and
+the code the tutorial shows.
+
+| Sample | What it shows | How it is tested in CI |
+|---|---|---|
+| `samples/web` | A page rendered by a tiny Markdown-like host, DOM and HTML-string paths, `<fc-math>`, Canvas2D | Playwright on Linux (here too) |
+| `samples/apple` | One SwiftUI app (iOS and macOS): `Text` interpolation, a `UITextView`/`NSTextView` with TextKit 2, a Core Text view, Core Graphics drawing | `xcodebuild test` on the macOS runner (iOS simulator and macOS) |
+| `samples/android` | One app: a `TextView` with spans, Compose `Text` with inline content, `Canvas` drawing; API 31+ and a pre-31 device for the outline path | JVM screenshot tests (Robolectric native graphics) and an emulator job for API 26 and 34 |
+| `samples/windows` | A Win32 C++ app: an `IDWriteTextLayout` with inline objects, Direct2D drawing | A test binary on the Windows runner that renders off-screen through WIC |
+
+The host in every sample is the same small, repo-internal stand-in for
+"a Markdown renderer": it splits paragraphs, `*emphasis*`, `[links](…)`,
+`# headings`, `$…$` and `$$…$$` and builds the platform's rich text with
+the wrapper's fragments, as a real host would. It depends on no
+third-party Markdown library, and the API does not depend on it. Every
+sample renders the same document, `samples/document.md`: in-line math in
+running text, inside emphasis, a link and a heading; tall and deep
+formulas that change line heights; forced breaks (`\\`) and long in-line
+formulas that wrap; colors (`\color`) next to inherited text color, in
+light and dark mode; display math with numbers and `\eqref`; a formula
+with an error (noerrors and the host's own fallback); right-to-left text
+around a formula.
+
+Snapshot tests come in two layers:
+
+1. **Geometry, exact.** Each sample exports, per formula, the rectangle
+   and baseline the platform's text engine gave it, next to the text
+   baseline of its line. The test asserts the formula's baseline equals
+   the text's (to a device pixel), that its advance and height are the
+   core's metrics times the font size, and that wrapping only happens at
+   segment boundaries. These do not depend on anti-aliasing, so they are
+   strict and the same on every platform.
+2. **Pixels, with a tolerance.** A screenshot of the document is
+   compared with a golden PNG per platform (and per OS version the
+   runner pins), allowing a small per-pixel difference for
+   anti-aliasing. Goldens are regenerated like the core's SVG snapshots,
+   with `FORMULA_CORE_UPDATE_SNAPSHOTS=1`, and reviewed in the PR diff.
+
+Tutorials (`docs/tutorial/<platform>.md`) quote the sample code instead
+of copying it: each snippet comes from a marked region in the sample
+(`// tutorial:inline-fragment` … `// end`), and a CI step checks that
+every quoted region still exists and matches, so the tutorial can never
+show code that no longer compiles.
+
+The core's own checks stay as they are: views (runs, outlines, packed
+arrays) in `cargo test`, instruction counts for the packed form in the
+gungraun benchmarks.
 
 ## Order of work
 
@@ -433,10 +471,12 @@ Each step is its own PR.
 
 1. Core views: runs, outlines, font metrics, alt text, packed form; C,
    UniFFI and WASM accessors for them.
-2. Web package, with a minimal test host (testable here end to end).
-3. Swift package.
-4. Android library.
-5. Windows C++ header.
+2. Web package, with `samples/web`, its tests and tutorial (testable
+   here end to end). This PR also adds `samples/document.md`, the shared
+   host and the tutorial-snippet check.
+3. Swift package, with `samples/apple`.
+4. Android library, with `samples/android`.
+5. Windows C++ header, with `samples/windows`.
 6. Later, optional: FindTeX for plain-text hosts.
 
 ## Open questions
