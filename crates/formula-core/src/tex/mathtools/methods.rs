@@ -958,15 +958,16 @@ pub(crate) fn set_options(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
         let value = match value.as_str() {
             "true" => OptValue::Bool(true),
             "false" => OptValue::Bool(false),
-            _ => OptValue::Str(value),
+            _ => OptValue::from(value),
         };
         set.push((key, value));
     }
     {
         let mut options = parser.configuration.options_mut();
         if let Some(OptValue::Map(mt)) = options.get_mut("mathtools") {
+            let mt = std::sync::Arc::make_mut(mt);
             for (key, value) in set {
-                mt.insert(key, value);
+                mt.insert(key.into(), value);
             }
         }
     }

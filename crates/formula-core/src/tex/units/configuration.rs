@@ -1,5 +1,7 @@
 //! MathJax's `units/UnitsConfiguration.ts`.
 
+use std::sync::LazyLock;
+
 use crate::ast::{Node, Span};
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
@@ -107,16 +109,18 @@ pub(crate) fn nice_frac(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PR
     DONE
 }
 
-fn options() -> OptionList {
-    crate::options! {
-        "units" => crate::options! { "loose" => false, "ugly" => false },
-    }
+fn options() -> &'static OptionList {
+    static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
+        crate::options! {
+            "units" => crate::options! { "loose" => false, "ugly" => false },
+        }
+    });
+    &OPTIONS
 }
 
 /// `units-tex`: units.sty's name for MathJax's `\units`.
-static UNITS_TEX: std::sync::LazyLock<
-    std::collections::HashMap<&'static str, crate::tex::token::Macro>,
-> = std::sync::LazyLock::new(|| crate::tex::token_map::macro_map(&[("unit", unit as _, &[])]));
+static UNITS_TEX: LazyLock<std::collections::HashMap<&'static str, crate::tex::token::Macro>> =
+    LazyLock::new(|| crate::tex::token_map::macro_map(&[("unit", unit as _, &[])]));
 
 fn maps(registry: &mut MapHandler) {
     mappings::register(registry);

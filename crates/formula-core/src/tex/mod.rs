@@ -85,7 +85,7 @@ use tex_parser::TexParser;
 /// `TeX.OPTIONS`: the jax's own options.
 pub(crate) fn tex_options() -> OptionList {
     crate::options! {
-        "packages" => OptValue::List(vec!["base".into()]),
+        "packages" => OptValue::from(vec!["base".into()]),
         "maxBuffer" => 5.0 * 1024.0,
         "maxTemplateSubtitutions" => 10000.0,
         "mathStyle" => "TeX",
@@ -153,12 +153,11 @@ impl TeX {
         user_options(&mut options, &[&own])?;
         // Options for a package not loaded (yet: `\require` may load it):
         // its defaults, so that they are kept.
-        let extra: Vec<OptionList> = rest
+        let extra = rest
             .keys()
-            .filter_map(|k| configuration::configuration_handler::get(k).map(|c| (c.options)()))
-            .collect();
-        let mut defaults: Vec<&OptionList> = vec![&options, &tags_options];
-        defaults.extend(extra.iter());
+            .filter_map(|k| configuration::configuration_handler::get(k).map(|c| (c.options)()));
+        let mut defaults: Vec<&OptionList> = vec![&options, tags_options];
+        defaults.extend(extra);
         let parse_options = ParseOptions::new(configuration, &defaults);
         user_options(&mut parse_options.options_mut(), &[&rest])?;
         texhtml::configuration::check_options(&parse_options.options())?;
@@ -287,7 +286,7 @@ mod tests {
                             *i += 1;
                         }
                     }
-                    OptValue::Map(map)
+                    OptValue::from(map)
                 }
                 Some('[') => {
                     *i += 1;
@@ -304,7 +303,7 @@ mod tests {
                             *i += 1;
                         }
                     }
-                    OptValue::List(list)
+                    OptValue::from(list)
                 }
                 Some('"') => {
                     *i += 1;
@@ -331,7 +330,7 @@ mod tests {
                         *i += 1;
                     }
                     *i += 1;
-                    OptValue::Str(out)
+                    OptValue::from(out)
                 }
                 _ => {
                     let start = *i;
@@ -374,9 +373,9 @@ mod tests {
             .lines()
             .map(|line| {
                 let f: Vec<&str> = line.split('\t').collect();
-                let mut options = crate::options! { "packages" => OptValue::List(f[0].split(',').map(OptValue::from).collect()) };
+                let mut options = crate::options! { "packages" => OptValue::from(f[0].split(',').map(|p| OptValue::from(p.to_string())).collect::<Vec<_>>()) };
                 if let OptValue::Map(more) = json(f[5]) {
-                    options.extend(more);
+                    options.extend(std::sync::Arc::unwrap_or_clone(more));
                 }
                 Record {
                     options,
@@ -459,8 +458,8 @@ mod tests {
     fn a_reference_kept_in_a_tag_form_does_not_keep_the_parser_alive() {
         // `\newtagform` keeps its text, a `\ref` in it with the context it
         // is parsed in: the context must not own the parse options.
-        let packages = crate::options! { "packages" => OptValue::List(
-            ["base", "ams", "mathtools"].into_iter().map(OptValue::from).collect(),
+        let packages = crate::options! { "packages" => OptValue::from(
+            ["base", "ams", "mathtools"].into_iter().map(OptValue::from).collect::<Vec<_>>(),
         ) };
         let tex = TeX::new(&packages).expect("packages load");
         let ast = tex.compile(r"\newtagform{r}{$\ref{a}$}{}\usetagform{r}x", true);
@@ -472,8 +471,8 @@ mod tests {
 
     #[test]
     fn autoload_loads_a_package_when_its_command_is_used() {
-        let packages = crate::options! { "packages" => OptValue::List(
-            ["base", "autoload", "require"].into_iter().map(OptValue::from).collect(),
+        let packages = crate::options! { "packages" => OptValue::from(
+            ["base", "autoload", "require"].into_iter().map(OptValue::from).collect::<Vec<_>>(),
         ) };
         let tex = TeX::new(&packages).expect("base loads");
         let first = tex.compile(r"\cancel{x}", true).map_err(|e| e.message);
@@ -492,8 +491,8 @@ mod tests {
 
     #[test]
     fn require_loads_a_package_for_the_formulas_after() {
-        let packages = crate::options! { "packages" => OptValue::List(
-            ["base", "require"].into_iter().map(OptValue::from).collect(),
+        let packages = crate::options! { "packages" => OptValue::from(
+            ["base", "require"].into_iter().map(OptValue::from).collect::<Vec<_>>(),
         ) };
         let tex = TeX::new(&packages).expect("base loads");
         assert!(tex.compile(r"\cancel{x}", true).is_err());
@@ -690,7 +689,7 @@ mod span_checks {
     #[test]
     fn noerrors_node_spans_the_formula() {
         let packages = |names: &[&str]| {
-            crate::options! { "packages" => OptValue::List(names.iter().map(|&n| OptValue::from(n)).collect()) }
+            crate::options! { "packages" => OptValue::from(names.iter().map(|&n| OptValue::from(n.to_string())).collect::<Vec<_>>()) }
         };
         let src = "x^\n\\frac{a}";
         let tex = TeX::new(&packages(&["base", "noerrors"])).expect("packages load");
@@ -711,8 +710,8 @@ mod span_checks {
     /// Parses `src` with `packages` (and base) and checks its spans.
     fn parse_with(src: &str, packages: &[&str]) -> Node {
         let mut list = vec![OptValue::from("base")];
-        list.extend(packages.iter().map(|p| OptValue::from(*p)));
-        let options = crate::options! { "packages" => OptValue::List(list) };
+        list.extend(packages.iter().map(|p| OptValue::from(p.to_string())));
+        let options = crate::options! { "packages" => OptValue::from(list) };
         let tex = TeX::new(&options).expect("packages load");
         let mut node = tex
             .compile(src, true)

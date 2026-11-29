@@ -41,7 +41,8 @@ pub(crate) struct Configuration {
     pub tags: &'static [(&'static str, TagsConstructor)],
     /// `nodes`: node creators by kind (`error` only).
     pub nodes: &'static [(&'static str, ErrorNodeMethod)],
-    pub options: fn() -> OptionList,
+    /// `options`: the package's defaults, built once.
+    pub options: fn() -> &'static OptionList,
     pub maps: fn(&mut MapHandler),
     pub preprocessors: &'static [(PreFilter, Option<i32>)],
     pub postprocessors: &'static [(PostFilter, Option<i32>)],
@@ -66,7 +67,10 @@ impl Configuration {
         items: &[],
         tags: &[],
         nodes: &[],
-        options: OptionList::new,
+        options: || {
+            static NONE: OptionList = OptionList::new();
+            &NONE
+        },
         maps: |_| {},
         preprocessors: &[],
         postprocessors: &[],
@@ -215,7 +219,7 @@ impl ParserConfiguration {
         self.items.extend(conf.items.iter().copied());
         self.tags.extend(conf.tags.iter().copied());
         self.nodes.extend(conf.nodes.iter().copied());
-        default_options(&mut self.options, &[&(conf.options)()]);
+        default_options(&mut self.options, &[(conf.options)()]);
     }
 
     /// `addFilters`.

@@ -1,5 +1,7 @@
 //! MathJax's `configmacros/ConfigMacrosConfiguration.ts`.
 
+use std::sync::LazyLock;
+
 use std::rc::Rc;
 
 use crate::tex::configuration::Configuration;
@@ -35,7 +37,7 @@ fn as_args(value: &OptValue) -> Vec<Arg> {
 
 fn to_arg(value: &OptValue) -> Arg {
     match value {
-        OptValue::Str(s) => Arg::Str(std::borrow::Cow::Owned(s.clone())),
+        OptValue::Str(s) => Arg::Str(s.clone()),
         OptValue::Num(n) => Arg::Num(*n),
         OptValue::Bool(b) => Arg::Bool(*b),
         _ => Arg::Null,
@@ -52,7 +54,7 @@ fn set_macros(options: &ParseOptions, name: &str, map: &str) {
         Some(OptValue::Map(m)) => m
             .iter()
             .filter(|(k, _)| *k != crate::tex::options::EXPANDABLE)
-            .map(|(k, v)| (k.clone(), v.clone()))
+            .map(|(k, v)| (k.to_string(), v.clone()))
             .collect(),
         _ => return,
     };
@@ -94,7 +96,7 @@ fn config(options: &ParseOptions) {
         Some(OptValue::Map(m)) => m
             .iter()
             .filter(|(k, _)| *k != crate::tex::options::EXPANDABLE)
-            .map(|(k, v)| (k.clone(), v.clone()))
+            .map(|(k, v)| (k.to_string(), v.clone()))
             .collect(),
         _ => return,
     };
@@ -110,12 +112,15 @@ fn config(options: &ParseOptions) {
     }
 }
 
-fn options() -> OptionList {
-    crate::options! {
-        "active" => crate::tex::options::expandable(OptionList::new()),
-        "macros" => crate::tex::options::expandable(OptionList::new()),
-        "environments" => crate::tex::options::expandable(OptionList::new()),
-    }
+fn options() -> &'static OptionList {
+    static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
+        crate::options! {
+            "active" => crate::tex::options::expandable(OptionList::new()),
+            "macros" => crate::tex::options::expandable(OptionList::new()),
+            "environments" => crate::tex::options::expandable(OptionList::new()),
+        }
+    });
+    &OPTIONS
 }
 
 /// `ConfigMacrosConfiguration`; its maps at priority 3, as its `init`

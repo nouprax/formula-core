@@ -13,6 +13,8 @@
 //! `id` and `url` only make MathML ids and links' URLs, which formula-core
 //! has no counterpart for: a host may not set them.
 
+use std::sync::LazyLock;
+
 use crate::ast::TagForm;
 use crate::tex::configuration::Configuration;
 use crate::tex::options::{OptValue, OptionList};
@@ -34,18 +36,21 @@ pub(crate) struct TagFormat {
 const DATA: &str = "tagformat";
 
 /// `TagFormatConfiguration`'s `OPTIONS`, as templates: MathJax's defaults.
-fn options() -> OptionList {
-    crate::options! {
-        "tagformat" => crate::options! {
-            "number" => "{n}",
-            "tag" => "({tag})",
-            // Empty: the tag's form (MathJax's `''`).
-            "ref" => "",
-            // MathJax's `mjx-eqn:` ids and `#` URLs; not settable here.
-            "id" => "",
-            "url" => "",
-        },
-    }
+fn options() -> &'static OptionList {
+    static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
+        crate::options! {
+            "tagformat" => crate::options! {
+                "number" => "{n}",
+                "tag" => "({tag})",
+                // Empty: the tag's form (MathJax's `''`).
+                "ref" => "",
+                // MathJax's `mjx-eqn:` ids and `#` URLs; not settable here.
+                "id" => "",
+                "url" => "",
+            },
+        }
+    });
+    &OPTIONS
 }
 
 /// Checks a value a host gives for the `tagformat` option `key`

@@ -1,5 +1,7 @@
 //! MathJax's `dsfont/DsfontConfiguration.ts`.
 
+use std::sync::LazyLock;
+
 use std::borrow::Cow;
 
 use crate::tex::configuration::Configuration;
@@ -22,10 +24,13 @@ pub(crate) fn choose_font(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
     crate::tex::base::methods::math_font(parser, name, &[Arg::Str(Cow::Borrowed(font))])
 }
 
-fn options() -> OptionList {
-    crate::options! {
-        "dsfont" => crate::options! { "sans" => false },
-    }
+fn options() -> &'static OptionList {
+    static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
+        crate::options! {
+            "dsfont" => crate::options! { "sans" => false },
+        }
+    });
+    &OPTIONS
 }
 
 fn maps(registry: &mut MapHandler) {

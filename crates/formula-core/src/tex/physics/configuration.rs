@@ -1,5 +1,7 @@
 //! MathJax's `physics/PhysicsConfiguration.ts`.
 
+use std::sync::LazyLock;
+
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
 use crate::tex::options::OptionList;
@@ -7,10 +9,13 @@ use crate::tex::types::HandlerType;
 
 use super::mappings;
 
-fn options() -> OptionList {
-    crate::options! {
-        "physics" => crate::options! { "italicdiff" => false, "arrowdel" => false },
-    }
+fn options() -> &'static OptionList {
+    static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
+        crate::options! {
+            "physics" => crate::options! { "italicdiff" => false, "arrowdel" => false },
+        }
+    });
+    &OPTIONS
 }
 
 fn maps(registry: &mut MapHandler) {

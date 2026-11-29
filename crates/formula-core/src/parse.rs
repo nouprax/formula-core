@@ -55,17 +55,17 @@ pub(crate) fn tex_engine(options: &RenderOptions) -> Result<tex::TeX, Error> {
     // their commands replace those of the same name.
     let entry = |p: &String| {
         if DEFAULT_PACKAGES.contains(&p.as_str()) {
-            OptValue::from(p.as_str())
+            OptValue::from(p.clone())
         } else {
-            OptValue::List(vec![
-                OptValue::from(p.as_str()),
+            OptValue::from(vec![
+                OptValue::from(p.clone()),
                 OptValue::Num(ADDED_PRIORITY),
             ])
         }
     };
     user.insert(
         "packages".into(),
-        OptValue::List(packages.iter().map(entry).collect()),
+        OptValue::from(packages.iter().map(entry).collect::<Vec<_>>()),
     );
     // The jax's `tagSide`, which setoptions' `\setOptions` may change.
     let side = match options.tag_side {
@@ -81,13 +81,13 @@ pub(crate) fn tex_engine(options: &RenderOptions) -> Result<tex::TeX, Error> {
         if package == "setoptions" {
             let block =
                 tex::setoptions::configuration::host_options(values).map_err(Error::Options)?;
-            user.insert(package.clone(), OptValue::Map(block));
+            user.insert(package.clone().into(), OptValue::from(block));
             continue;
         }
         // Checked against the package's own options (loaded or not: a
         // formula may load it with `\require`).
         let defaults = tex::configuration::configuration_handler::get(package)
-            .map(|c| (c.options)())
+            .map(|c| (c.options)().clone())
             .unwrap_or_default();
         // A block named after the package; texhtml's `allowTexHTML` is
         // one of the jax's own options, as MathJax has it.
@@ -96,13 +96,13 @@ pub(crate) fn tex_engine(options: &RenderOptions) -> Result<tex::TeX, Error> {
             defaults
         } else {
             defaults
-                .get(package)
+                .get(package.as_str())
                 .and_then(OptValue::as_map)
                 .cloned()
                 .unwrap_or_default()
         };
         for (key, value) in values {
-            match own.get(key) {
+            match own.get(key.as_str()) {
                 None => return Err(Error::Options(format!("Invalid option: {key}"))),
                 Some(OptValue::Bool(_)) if !matches!(value.trim(), "true" | "false") => {
                     return Err(Error::Options(format!(
@@ -123,19 +123,19 @@ pub(crate) fn tex_engine(options: &RenderOptions) -> Result<tex::TeX, Error> {
             // A boolean option's "true" and "false"; any other is a string
             // ("true" is a template like another for tagformat, whose
             // templates are kept as given, spaces and all).
-            let value = match (own.get(key), value.trim()) {
+            let value = match (own.get(key.as_str()), value.trim()) {
                 (Some(OptValue::Bool(_)), v) => OptValue::Bool(v == "true"),
-                _ if package == "tagformat" => OptValue::Str(value.clone()),
-                (_, v) => OptValue::Str(v.to_string()),
+                _ if package == "tagformat" => OptValue::from(value.clone()),
+                (_, v) => OptValue::from(v.to_string()),
             };
-            block.insert(key.clone(), value);
+            block.insert(key.clone().into(), value);
         }
         if top_level {
             // `allowTexHTML` can only be false, texhtml's default (loaded
             // or not, so it need not be among the jax's options).
             tex::texhtml::configuration::check_options(&block).map_err(Error::Options)?;
         } else {
-            user.insert(package.clone(), OptValue::Map(block));
+            user.insert(package.clone().into(), OptValue::from(block));
         }
     }
     tex::TeX::new(&user).map_err(Error::Options)

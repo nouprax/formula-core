@@ -1,5 +1,7 @@
 //! MathJax's `newcommand/NewcommandConfiguration.ts`.
 
+use std::sync::LazyLock;
+
 use std::rc::Rc;
 
 use crate::tex::configuration::Configuration;
@@ -55,11 +57,14 @@ pub(crate) fn newcommand_config(options: &ParseOptions) {
     );
 }
 
-fn options() -> OptionList {
-    crate::options! {
-        "maxMacros" => 1000.0,
-        "protectedMacros" => OptValue::List(vec!["begingroupSandbox".into()]),
-    }
+fn options() -> &'static OptionList {
+    static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
+        crate::options! {
+            "maxMacros" => 1000.0,
+            "protectedMacros" => OptValue::from(vec!["begingroupSandbox".into()]),
+        }
+    });
+    &OPTIONS
 }
 
 fn maps(registry: &mut MapHandler) {

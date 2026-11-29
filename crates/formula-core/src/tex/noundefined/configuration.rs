@@ -1,5 +1,7 @@
 //! MathJax's `noundefined/NoUndefinedConfiguration.ts`.
 
+use std::sync::LazyLock;
+
 use crate::ast::Span;
 use crate::ast::{Node, Text};
 use crate::tex::configuration::Configuration;
@@ -67,10 +69,13 @@ fn no_undefined(parser: &mut TexParser<'_>, name: &str) -> PResult {
     DONE
 }
 
-fn options() -> OptionList {
-    crate::options! {
-        "noundefined" => crate::options! { "color" => "red", "background" => "", "size" => "" },
-    }
+fn options() -> &'static OptionList {
+    static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
+        crate::options! {
+            "noundefined" => crate::options! { "color" => "red", "background" => "", "size" => "" },
+        }
+    });
+    &OPTIONS
 }
 
 /// `NoUndefinedConfiguration`.

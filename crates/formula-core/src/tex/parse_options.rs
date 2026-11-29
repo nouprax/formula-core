@@ -283,7 +283,7 @@ impl ParseOptions {
         self.add_tags(conf.tags);
         {
             let mut options = self.options_mut();
-            default_options(&mut options, &[&(conf.options)()]);
+            default_options(&mut options, &[(conf.options)()]);
             user_options(&mut options, &[user])?;
         }
         self.configuration_mut().add_filters(conf);

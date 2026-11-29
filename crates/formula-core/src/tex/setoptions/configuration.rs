@@ -18,6 +18,8 @@
 //! - a regular expression (`/re/flags`), which MathJax makes a `RegExp`
 //!   of, is an error: formula-core reads no option as one.
 
+use std::sync::LazyLock;
+
 use std::borrow::Cow;
 use std::rc::Rc;
 
@@ -187,7 +189,7 @@ pub(crate) fn filter_effect(
     value: &OptValue,
 ) -> Result<(), TexError> {
     let text = match value {
-        OptValue::Str(s) => s.clone(),
+        OptValue::Str(s) => s.to_string(),
         OptValue::Bool(b) => b.to_string(),
         _ => String::new(),
     };
@@ -249,7 +251,7 @@ fn set_options(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
             let value = match value.as_str() {
                 "true" => OptValue::Bool(true),
                 "false" => OptValue::Bool(false),
-                _ => OptValue::Str(value),
+                _ => OptValue::from(value),
             };
             (key, value)
         })
@@ -261,9 +263,9 @@ fn set_options(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
         filter_effect(&extension, &key, &value)?;
         let mut all = parser.configuration.options_mut();
         if extension == "tex" {
-            all.insert(key, value);
-        } else if let Some(OptValue::Map(block)) = all.get_mut(&extension) {
-            block.insert(key, value);
+            all.insert(key.into(), value);
+        } else if let Some(OptValue::Map(block)) = all.get_mut(extension.as_str()) {
+            std::sync::Arc::make_mut(block).insert(key.into(), value);
         }
     }
     let item = parser.item_factory_create("null");
@@ -271,10 +273,8 @@ fn set_options(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     DONE
 }
 
-static SET_OPTIONS: std::sync::LazyLock<std::collections::HashMap<&'static str, Macro>> =
-    std::sync::LazyLock::new(|| {
-        crate::tex::token_map::macro_map(&[("setOptions", set_options as _, &[])])
-    });
+static SET_OPTIONS: LazyLock<std::collections::HashMap<&'static str, Macro>> =
+    LazyLock::new(|| crate::tex::token_map::macro_map(&[("setOptions", set_options as _, &[])]));
 
 /// `setoptionsConfig`: the `setoptions` map, in front of the standard
 /// maps; and, if the `require` package's `\require` is there, `\Require`
@@ -319,35 +319,38 @@ fn setoptions_config(options: &ParseOptions) {
 /// which are this module's). The jax's options a formula may not set are
 /// MathJax's and `maxMacros`, `maxTemplateSubtitutions` and `packages`
 /// (see the module's documentation).
-fn options() -> OptionList {
-    crate::options! {
-        "setoptions" => crate::options! {
-            "allowPackageDefault" => true,
-            "allowOptionsDefault" => true,
-            "allowOptions" => expandable(crate::options! {
-                "tex" => crate::options! {
-                    "FindTeX" => false,
-                    "formatError" => false,
-                    "package" => false,
-                    "baseURL" => false,
-                    "tags" => false,
-                    "maxBuffer" => false,
-                    "maxMaxros" => false,
-                    "macros" => false,
-                    "environments" => false,
-                    // Not MathJax's (its list misspells them).
-                    "maxMacros" => false,
-                    "maxTemplateSubtitutions" => false,
-                    "packages" => false,
-                },
-                "setoptions" => false,
-                "autoload" => false,
-                "require" => false,
-                "configmacros" => false,
-                "tagformat" => false,
-            }),
-        },
-    }
+fn options() -> &'static OptionList {
+    static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
+        crate::options! {
+            "setoptions" => crate::options! {
+                "allowPackageDefault" => true,
+                "allowOptionsDefault" => true,
+                "allowOptions" => expandable(crate::options! {
+                    "tex" => crate::options! {
+                        "FindTeX" => false,
+                        "formatError" => false,
+                        "package" => false,
+                        "baseURL" => false,
+                        "tags" => false,
+                        "maxBuffer" => false,
+                        "maxMaxros" => false,
+                        "macros" => false,
+                        "environments" => false,
+                        // Not MathJax's (its list misspells them).
+                        "maxMacros" => false,
+                        "maxTemplateSubtitutions" => false,
+                        "packages" => false,
+                    },
+                    "setoptions" => false,
+                    "autoload" => false,
+                    "require" => false,
+                    "configmacros" => false,
+                    "tagformat" => false,
+                }),
+            },
+        }
+    });
+    &OPTIONS
 }
 
 /// The `setoptions` block a host gives (`RenderOptions::package_options`):
@@ -368,7 +371,7 @@ pub(crate) fn host_options(
         let path: Vec<&str> = key.split('.').collect();
         match path[..] {
             ["allowPackageDefault" | "allowOptionsDefault"] => {
-                block.insert(key.clone(), flag(key, value)?);
+                block.insert(key.clone().into(), flag(key, value)?);
             }
             ["allowOptions", package] | ["allowOptions", package, _] => {
                 if package != "tex" && configuration_handler::get(package).is_none() {
@@ -377,16 +380,16 @@ pub(crate) fn host_options(
                 let value = flag(key, value)?;
                 match (path.get(2), allow.get_mut(package)) {
                     (None, None) => {
-                        allow.insert(package.to_string(), value);
+                        allow.insert(package.to_string().into(), value);
                     }
                     (Some(option), None) => {
                         allow.insert(
-                            package.to_string(),
-                            OptValue::Map(crate::options! { *option => value }),
+                            package.to_string().into(),
+                            OptValue::from(crate::options! { option.to_string() => value }),
                         );
                     }
                     (Some(option), Some(OptValue::Map(options))) => {
-                        options.insert(option.to_string(), value);
+                        std::sync::Arc::make_mut(options).insert(option.to_string().into(), value);
                     }
                     _ => {
                         return Err(format!(
@@ -399,7 +402,7 @@ pub(crate) fn host_options(
         }
     }
     if !allow.is_empty() {
-        block.insert("allowOptions".into(), OptValue::Map(allow));
+        block.insert("allowOptions".into(), OptValue::from(allow));
     }
     Ok(block)
 }

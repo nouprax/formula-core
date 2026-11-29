@@ -1,5 +1,7 @@
 //! MathJax's `bboldx/BboldxConfiguration.ts`.
 
+use std::sync::LazyLock;
+
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
 use crate::tex::options::OptionList;
@@ -8,10 +10,13 @@ use crate::tex::types::HandlerType;
 
 use super::mappings;
 
-fn options() -> OptionList {
-    crate::options! {
-        "bboldx" => crate::options! { "bfbb" => false, "light" => false },
-    }
+fn options() -> &'static OptionList {
+    static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
+        crate::options! {
+            "bboldx" => crate::options! { "bfbb" => false, "light" => false },
+        }
+    });
+    &OPTIONS
 }
 
 fn maps(registry: &mut MapHandler) {

@@ -1,6 +1,8 @@
 //! MathJax's `autoload/AutoloadConfiguration.ts`. Every package is built
 //! in, so loading one is configuring it (MathJax's loader fetches it).
 
+use std::sync::LazyLock;
+
 use std::rc::Rc;
 
 use crate::tex::configuration::Configuration;
@@ -53,7 +55,7 @@ fn autoload(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
             .options()
             .get("autoload")
             .and_then(OptValue::as_map)
-            .and_then(|a| a.get(&extension))
+            .and_then(|a| a.get(extension.as_str()))
             .cloned();
         if let Some(def) = def {
             let (macros, envs) = split(&def);
@@ -86,7 +88,7 @@ fn maps(registry: &mut MapHandler) {
 /// `configAutoload`: a command of each extension that nothing defines yet
 /// (and `\color`) loads it.
 fn config(options: &ParseOptions) {
-    let defs: Vec<(String, OptValue)> = match options.options().get("autoload") {
+    let defs: Vec<(crate::tex::options::Key, OptValue)> = match options.options().get("autoload") {
         Some(OptValue::Map(m)) => m
             .iter()
             .filter(|(k, _)| *k != crate::tex::options::EXPANDABLE)
@@ -102,7 +104,7 @@ fn config(options: &ParseOptions) {
                 .get(HandlerType::Macro)
                 .is_some_and(|h| h.lookup(&name).is_some());
             if !defined || name == "color" {
-                let args = vec![Arg::from(extension.clone()), Arg::Bool(true)];
+                let args = vec![Arg::from(extension.to_string()), Arg::Bool(true)];
                 with_map(options, MACROS, |m| {
                     m.0.map
                         .add(name.clone(), Macro::new(name.clone(), autoload as _, args))
@@ -114,7 +116,7 @@ fn config(options: &ParseOptions) {
                 .get(HandlerType::Environment)
                 .is_some_and(|h| h.lookup(&name).is_some());
             if !defined {
-                let args = vec![Arg::from(extension.clone()), Arg::Bool(false)];
+                let args = vec![Arg::from(extension.to_string()), Arg::Bool(false)];
                 with_map(options, ENVIRONMENTS, |m| {
                     m.0.map
                         .add(name.clone(), Macro::new(name.clone(), autoload as _, args))
@@ -127,31 +129,37 @@ fn config(options: &ParseOptions) {
     }
 }
 
-fn options() -> OptionList {
-    let list = |names: &[&str]| OptValue::List(names.iter().map(|n| OptValue::from(*n)).collect());
-    let envs = |names: &[&str]| OptValue::List(vec![OptValue::List(Vec::new()), list(names)]);
-    let mut options = crate::options! {
-        "autoload" => expandable(crate::options! {
-            "action" => list(&["toggle", "mathtip", "texttip"]),
-            "amscd" => envs(&["CD"]),
-            "bbox" => list(&["bbox"]),
-            "boldsymbol" => list(&["boldsymbol"]),
-            "braket" => list(&["bra", "ket", "braket", "set", "Bra", "Ket", "Braket", "Set", "ketbra", "Ketbra"]),
-            "bussproofs" => envs(&["prooftree"]),
-            "cancel" => list(&["cancel", "bcancel", "xcancel", "cancelto"]),
-            "color" => list(&["color", "definecolor", "textcolor", "colorbox", "fcolorbox"]),
-            "enclose" => list(&["enclose"]),
-            "extpfeil" => list(&["xtwoheadrightarrow", "xtwoheadleftarrow", "xmapsto", "xlongequal", "xtofrom", "Newextarrow"]),
-            "html" => list(&["data", "href", "class", "style", "cssId"]),
-            "mhchem" => list(&["ce", "pu"]),
-            "newcommand" => list(&["newcommand", "renewcommand", "newenvironment", "renewenvironment", "def", "let"]),
-            "unicode" => list(&["unicode", "U", "char"]),
-            "verb" => list(&["verb"]),
-        }),
-    };
-    // `initAutoload`: require's options, if require is not configured.
-    options.extend(crate::tex::require::configuration::options());
-    options
+fn options() -> &'static OptionList {
+    static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
+        let list = |names: &[&'static str]| {
+            OptValue::from(names.iter().map(|n| OptValue::from(*n)).collect::<Vec<_>>())
+        };
+        let envs =
+            |names: &[&'static str]| OptValue::from(vec![OptValue::from(Vec::new()), list(names)]);
+        let mut options = crate::options! {
+            "autoload" => expandable(crate::options! {
+                "action" => list(&["toggle", "mathtip", "texttip"]),
+                "amscd" => envs(&["CD"]),
+                "bbox" => list(&["bbox"]),
+                "boldsymbol" => list(&["boldsymbol"]),
+                "braket" => list(&["bra", "ket", "braket", "set", "Bra", "Ket", "Braket", "Set", "ketbra", "Ketbra"]),
+                "bussproofs" => envs(&["prooftree"]),
+                "cancel" => list(&["cancel", "bcancel", "xcancel", "cancelto"]),
+                "color" => list(&["color", "definecolor", "textcolor", "colorbox", "fcolorbox"]),
+                "enclose" => list(&["enclose"]),
+                "extpfeil" => list(&["xtwoheadrightarrow", "xtwoheadleftarrow", "xmapsto", "xlongequal", "xtofrom", "Newextarrow"]),
+                "html" => list(&["data", "href", "class", "style", "cssId"]),
+                "mhchem" => list(&["ce", "pu"]),
+                "newcommand" => list(&["newcommand", "renewcommand", "newenvironment", "renewenvironment", "def", "let"]),
+                "unicode" => list(&["unicode", "U", "char"]),
+                "verb" => list(&["verb"]),
+            }),
+        };
+        // `initAutoload`: require's options, if require is not configured.
+        options.extend(crate::tex::require::configuration::options().clone());
+        options
+    });
+    &OPTIONS
 }
 
 /// `AutoloadConfiguration`.

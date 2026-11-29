@@ -1,5 +1,7 @@
 //! MathJax's `base/BaseConfiguration.ts`.
 
+use std::sync::LazyLock;
+
 use std::rc::Rc;
 
 use crate::tex::configuration::Configuration;
@@ -69,12 +71,15 @@ fn base_tags() -> Box<dyn Tags> {
 }
 
 /// base's options.
-fn options() -> OptionList {
-    crate::options! {
-        "maxMacros" => 1000.0,
-        "digits" => "",
-        "baseURL" => "",
-    }
+fn options() -> &'static OptionList {
+    static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
+        crate::options! {
+            "maxMacros" => 1000.0,
+            "digits" => "",
+            "baseURL" => "",
+        }
+    });
+    &OPTIONS
 }
 
 /// base's config method: makes the `letter` and `digit` maps (MathJax's

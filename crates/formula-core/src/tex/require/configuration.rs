@@ -1,6 +1,8 @@
 //! MathJax's `require/RequireConfiguration.ts`. Every package is built in,
 //! so loading one is configuring it (MathJax's loader fetches it first).
 
+use std::sync::LazyLock;
+
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
 use crate::tex::options::{OptValue, OptionList};
@@ -32,7 +34,7 @@ pub(crate) fn require_load(parser: &mut TexParser<'_>, name: &str) -> Result<(),
             .and_then(|r| r.get("defaultAllow"))
             .is_none_or(OptValue::truthy);
         let allowed = allow
-            .and_then(|a| a.get(&extension).or_else(|| a.get(name)))
+            .and_then(|a| a.get(extension.as_str()).or_else(|| a.get(name)))
             .map_or(default, OptValue::truthy);
         (allowed, prefix)
     };
@@ -136,11 +138,8 @@ fn require(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     DONE
 }
 
-static REQUIRE: std::sync::LazyLock<
-    std::collections::HashMap<&'static str, crate::tex::token::Macro>,
-> = std::sync::LazyLock::new(|| {
-    crate::tex::token_map::macro_map(&[("require", require as _, &[])])
-});
+static REQUIRE: LazyLock<std::collections::HashMap<&'static str, crate::tex::token::Macro>> =
+    LazyLock::new(|| crate::tex::token_map::macro_map(&[("require", require as _, &[])]));
 
 fn maps(registry: &mut MapHandler) {
     registry.register(std::rc::Rc::new(crate::tex::token_map::CommandMap::new(
@@ -149,21 +148,24 @@ fn maps(registry: &mut MapHandler) {
     )));
 }
 
-pub(crate) fn options() -> OptionList {
-    crate::options! {
-        "require" => crate::options! {
-            "allow" => crate::tex::options::expandable(crate::options! {
-                "base" => false,
-                "autoload" => false,
-                "configmacros" => false,
-                "tagformat" => false,
-                "setoptions" => false,
-                "texhtml" => false,
-            }),
-            "defaultAllow" => true,
-            "prefix" => "tex",
-        },
-    }
+pub(crate) fn options() -> &'static OptionList {
+    static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
+        crate::options! {
+            "require" => crate::options! {
+                "allow" => crate::tex::options::expandable(crate::options! {
+                    "base" => false,
+                    "autoload" => false,
+                    "configmacros" => false,
+                    "tagformat" => false,
+                    "setoptions" => false,
+                    "texhtml" => false,
+                }),
+                "defaultAllow" => true,
+                "prefix" => "tex",
+            },
+        }
+    });
+    &OPTIONS
 }
 
 /// `config`: the packages the configuration has are loaded already.

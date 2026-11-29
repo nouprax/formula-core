@@ -1,5 +1,7 @@
 //! MathJax's `begingroup/BegingroupConfiguration.ts`.
 
+use std::sync::LazyLock;
+
 use crate::ast::Node;
 use crate::tex::configuration::Configuration;
 use crate::tex::map_handler::MapHandler;
@@ -10,17 +12,20 @@ use crate::tex::types::HandlerType;
 use super::mappings;
 use super::stack::{BegingroupStack, with_stack};
 
-fn options() -> OptionList {
-    crate::options! {
-        "begingroup" => crate::options! {
-            "allowGlobal" => OptValue::List(
-                ["let", "def", "newcommand", "DeclareMathOperator", "Newextarrow"]
-                    .into_iter()
-                    .map(OptValue::from)
-                    .collect(),
-            ),
-        },
-    }
+fn options() -> &'static OptionList {
+    static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
+        crate::options! {
+            "begingroup" => crate::options! {
+                "allowGlobal" => OptValue::from(
+                    ["let", "def", "newcommand", "DeclareMathOperator", "Newextarrow"]
+                        .into_iter()
+                        .map(OptValue::from)
+                        .collect::<Vec<_>>(),
+                ),
+            },
+        }
+    });
+    &OPTIONS
 }
 
 /// The `config` method: the stack of groups, in the package's data, over

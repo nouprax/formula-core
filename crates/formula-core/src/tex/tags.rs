@@ -7,6 +7,8 @@
 //! wherever it is in a document. The tags here collect what `\tag`,
 //! `\notag` and `\label` say, environment by environment, as MathJax's do.
 
+use std::sync::LazyLock;
+
 use crate::ast::Span;
 use std::collections::HashMap;
 
@@ -197,15 +199,18 @@ impl TagsFactory {
     }
 
     /// `TagsFactory.OPTIONS`.
-    pub(crate) fn options() -> OptionList {
-        crate::options! {
-            "tags" => "none",
-            "tagSide" => "right",
-            "tagIndent" => "0.8em",
-            "useLabelIds" => true,
-            "ignoreDuplicateLabels" => false,
-            "tagAlign" => "baseline",
-        }
+    pub(crate) fn options() -> &'static OptionList {
+        static OPTIONS: LazyLock<OptionList> = LazyLock::new(|| {
+            crate::options! {
+                "tags" => "none",
+                "tagSide" => "right",
+                "tagIndent" => "0.8em",
+                "useLabelIds" => true,
+                "ignoreDuplicateLabels" => false,
+                "tagAlign" => "baseline",
+            }
+        });
+        &OPTIONS
     }
 
     /// Tags that do nothing.
