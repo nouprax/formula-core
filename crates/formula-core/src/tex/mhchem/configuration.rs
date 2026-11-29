@@ -8,6 +8,7 @@ use crate::tex::tex_parser::TexParser;
 use crate::tex::token::Token;
 use crate::tex::types::{Arg, DONE, HandlerType, PResult};
 
+use super::parser::Machine;
 use super::regexp::RegExp;
 use super::regexps::compiled;
 use super::{mappings, texify};
@@ -120,14 +121,18 @@ fn written(parser: &TexParser<'_>, more: usize) -> usize {
     )
 }
 
+/// The machines of `\ce` and `\pu`.
+const CE: &Machine = super::machines::named("ce");
+const PU: &Machine = super::machines::named("pu");
+
 /// `MhchemMethods.Machine`: `\ce{...}` and `\pu{...}`: the argument as
 /// mhchemParser writes it in TeX (`args[0]`, `ce` or `pu`, is its
 /// machine), with `MhchemReplacements` made, put in place of the command
 /// and parsed on. The TeX has the span of the call.
 pub(crate) fn machine(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let machine = match args.first().and_then(Arg::as_str) {
-        Some("pu") => "pu",
-        _ => "ce",
+        Some("pu") => PU,
+        _ => CE,
     };
     let arg = parser.get_arg(name)?;
     let limit = limit(parser);

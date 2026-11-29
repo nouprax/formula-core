@@ -1,7 +1,7 @@
 //! mhchemParser 4.2.1's `_mhchemTexify` (`mhchemParser.ts`): writes the
 //! parts [`super::parser`] reads as TeX, and `mhchemParser.toTex`.
 
-use super::parser::{self, Error, Parsed};
+use super::parser::{self, Error, Machine, Parsed};
 use super::regexp::RegExp;
 
 const SIGN: &RegExp = super::regexps::compiled(r"^[+\-]");
@@ -19,7 +19,8 @@ pub(crate) fn to_tex(
     limit: usize,
     depth: usize,
 ) -> Result<String, Error> {
-    let parsed = parser::go(Some(input), type_, depth)?;
+    let machine = super::machines::named(type_);
+    let parsed = parser::go(Some(input), machine, depth)?;
     Texify {
         limit,
         compact: false,
@@ -33,16 +34,16 @@ pub(crate) fn to_tex(
 /// TeX written four times is 4^n times as long for n fractions).
 pub(crate) fn to_tex_compact(
     input: &str,
-    type_: &'static str,
+    machine: &'static Machine,
     limit: usize,
     depth: usize,
 ) -> Result<String, Error> {
-    let parsed = parser::go(Some(input), type_, depth)?;
+    let parsed = parser::go(Some(input), machine, depth)?;
     Texify {
         limit,
         compact: true,
     }
-    .go(&parsed, type_ != "tex")
+    .go(&parsed, machine.name != "tex")
 }
 
 /// The writer, with the bound on what it writes.

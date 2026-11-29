@@ -10,23 +10,29 @@ use super::parser::{Act, Machine, Opt, Task, TransitionsRaw};
 
 #[allow(clippy::all)]
 mod data {
-    use super::super::parser::Machine;
+    use super::super::parser::{Machine, Transition, pattern};
+    #[allow(unused)]
     use super::RAW;
 
     include!("machines_data.rs");
 }
 
-/// The machine named `name`, built.
-pub(crate) fn machine(name: &str) -> Option<&'static Machine> {
-    data::MACHINES
-        .iter()
-        .find(|(n, _)| *n == name)
-        .map(|(_, m)| m)
+/// The machine named `name`, built. Used in a constant, it is found when
+/// the program is compiled, and a name not in [`RAW`] is an error then.
+pub(crate) const fn named(name: &str) -> &'static Machine {
+    let mut i = 0;
+    while i < data::MACHINES.len() {
+        if super::regexps::same(data::MACHINES[i].name, name) {
+            return &data::MACHINES[i];
+        }
+        i += 1;
+    }
+    panic!("a state machine mhchemParser does not have")
 }
 
-/// The machines, built, by name.
+/// The machines, built.
 #[cfg(test)]
-pub(crate) fn machines() -> &'static [(&'static str, Machine)] {
+pub(crate) fn machines() -> &'static [Machine] {
     data::MACHINES
 }
 
@@ -65,16 +71,16 @@ const fn b(type_: &'static str, option: bool) -> Act {
 /// A task: `{ action_, nextState, revisit, toContinue }`.
 macro_rules! t {
     ([$($act:expr),* $(,)?]) => {
-        Task { action: &[$($act),*], next_state: None, revisit: false, to_continue: false }
+        Task { action: &[$($act),*], #[cfg(test)] next_state: None, revisit: false, to_continue: false }
     };
     ([$($act:expr),* $(,)?], $next:literal) => {
-        Task { action: &[$($act),*], next_state: Some($next), revisit: false, to_continue: false }
+        Task { action: &[$($act),*], #[cfg(test)] next_state: Some($next), revisit: false, to_continue: false }
     };
     ([$($act:expr),* $(,)?], $next:literal, revisit) => {
-        Task { action: &[$($act),*], next_state: Some($next), revisit: true, to_continue: false }
+        Task { action: &[$($act),*], #[cfg(test)] next_state: Some($next), revisit: true, to_continue: false }
     };
     ([$($act:expr),* $(,)?], revisit, continue) => {
-        Task { action: &[$($act),*], next_state: None, revisit: true, to_continue: true }
+        Task { action: &[$($act),*], #[cfg(test)] next_state: None, revisit: true, to_continue: true }
     };
 }
 
@@ -630,6 +636,7 @@ static PU_NINE_NINE: TransitionsRaw = &[
 mod tests {
     use std::fmt::Write;
 
+    #[allow(unused)]
     use super::RAW;
     use crate::tex::mhchem::parser::create_transitions;
 
@@ -639,31 +646,59 @@ mod tests {
             "// mhchemParser's state machines, built (`machines.rs`), made by\n\
              // `FORMULA_CORE_UPDATE_MACHINES=1 cargo test -p formula-core machines`;\n\
              // do not edit.\n\n\
-             /// Each machine by name: for each state, its patterns and tasks.\n\
-             pub(super) static MACHINES: &[(&str, Machine)] = &[\n",
+             /// The machines: for each state (by number), its transitions, each\n\
+             /// pattern found by name when the program is compiled.\n\
+             pub(super) static MACHINES: &[Machine] = &[\n",
         );
         for (m, (name, raw)) in RAW.iter().enumerate() {
+            let built = create_transitions(raw);
+            let mut states: Vec<&str> = built.iter().map(|(s, _)| *s).collect();
+            let own_states = states.len();
+            // The machine starts at `0`, which may have no transitions of
+            // its own.
+            if !states.contains(&"0") {
+                states.push("0");
+            }
+            for (_, by_state) in raw.iter() {
+                for (_, task) in by_state.iter() {
+                    if let Some(next) = task.next_state {
+                        if !states.contains(&next) {
+                            states.push(next);
+                        }
+                    }
+                }
+            }
+            let number = |s: &str| states.iter().position(|x| *x == s).expect("a state");
+            let start = number("0");
             writeln!(
                 out,
-                "    (\n        {name:?},\n        Machine {{\n            transitions: &["
+                "    Machine {{\n        name: {name:?},\n        start: {start},\n        \
+                 #[cfg(test)]\n        state_names: &{states:?},\n        \
+                 #[cfg(test)]\n        own_states: {own_states},\n        states: &["
             )
             .expect("a string");
-            for (state, list) in create_transitions(raw) {
-                writeln!(
-                    out,
-                    "                (\n                    {state:?},\n                    &["
-                )
-                .expect("a string");
-                for (pattern, (i, j)) in list {
+            let star = built.iter().find(|(s, _)| *s == "*").map(|(_, l)| l);
+            for state in &states {
+                let list = built
+                    .iter()
+                    .find(|(s, _)| s == state)
+                    .map(|(_, l)| l)
+                    .or(star);
+                writeln!(out, "            // {state}").expect("a string");
+                out.push_str("            &[\n");
+                for (pattern, (i, j)) in list.into_iter().flatten() {
+                    let next = raw[*i].1[*j].1.next_state.map(number);
                     writeln!(
                         out,
-                        "                        ({pattern:?}, &RAW[{m}].1[{i}].1[{j}].1),"
+                        "                Transition {{\n                    #[cfg(test)]\n                    name: {pattern:?},\n                    \
+                         pattern: pattern({pattern:?}),\n                    \
+                         task: &RAW[{m}].1[{i}].1[{j}].1,\n                    next: {next:?},\n                }},"
                     )
                     .expect("a string");
                 }
-                out.push_str("                    ],\n                ),\n");
+                out.push_str("            ],\n");
             }
-            out.push_str("            ],\n        },\n    ),\n");
+            out.push_str("        ],\n    },\n");
         }
         out.push_str("];\n");
         out

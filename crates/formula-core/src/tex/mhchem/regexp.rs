@@ -38,6 +38,9 @@ pub(crate) type Span = Option<(usize, usize)>;
 /// More groups than any pattern has.
 pub(super) const MAX_GROUPS: usize = 8;
 
+/// The spans of a match's groups (group 0 the match's).
+pub(super) type Spans = [Span; MAX_GROUPS];
+
 /// The state of a match in generated code: the spans of the `G - 1`
 /// groups (and the match's), where each open group starts, and each of
 /// the `R` repetitions' count of iterations and the start of its last.
@@ -84,7 +87,6 @@ pub(super) fn is_dot(c: char) -> bool {
 #[derive(Debug, Clone)]
 pub(crate) struct Match {
     pub groups: Vec<Option<String>>,
-    pub start: usize,
     pub end: usize,
 }
 
@@ -116,44 +118,26 @@ pub(super) trait Search {
         })
     }
 
-    /// The match starting at `i`, if any.
-    fn match_at(&self, input: &str, i: usize) -> Option<Match> {
-        let mut caps: [Span; MAX_GROUPS] = [None; MAX_GROUPS];
-        let caps = &mut caps[..=self.groups()];
-        if !self.at(input, i, caps) {
-            return None;
-        }
-        Some(Match {
-            groups: caps
-                .iter()
-                .map(|g| g.map(|(a, b)| input[a..b].to_string()))
-                .collect(),
-            start: i,
-            end: caps[0].map_or(i, |g| g.1),
-        })
+    /// The spans of the match starting at `i`, if any.
+    fn spans_at(&self, input: &str, i: usize) -> Option<Spans> {
+        let mut spans: Spans = [None; MAX_GROUPS];
+        self.at(input, i, &mut spans[..=self.groups()])
+            .then_some(spans)
     }
 
-    /// `input.match(re)` (without `g`): the first match.
-    fn exec(&self, input: &str) -> Option<Match> {
-        if self.anchored() {
-            return self.match_at(input, 0);
-        }
-        self.exec_from(input, 0, self.last_start(input)?)
-    }
-
-    /// The first match starting from `from` to `last`.
-    fn exec_from(&self, input: &str, from: usize, last: usize) -> Option<Match> {
+    /// The spans of the first match starting from `from` to `last`.
+    fn find_from(&self, input: &str, from: usize, last: usize) -> Option<Spans> {
         if self.anchored() {
             return if from == 0 {
-                self.match_at(input, 0)
+                self.spans_at(input, 0)
             } else {
                 None
             };
         }
         let mut i = from;
         while i <= last {
-            if let Some(m) = self.match_at(input, i) {
-                return Some(m);
+            if let Some(spans) = self.spans_at(input, i) {
+                return Some(spans);
             }
             let c = input[i..].chars().next()?;
             i += c.len_utf8();
@@ -161,42 +145,80 @@ pub(super) trait Search {
         None
     }
 
-    /// `re.test(input)`.
-    fn test(&self, input: &str) -> bool {
-        self.exec(input).is_some()
+    /// The spans of the first match.
+    fn find(&self, input: &str) -> Option<Spans> {
+        if self.anchored() {
+            return self.spans_at(input, 0);
+        }
+        self.find_from(input, 0, self.last_start(input)?)
     }
 
-    /// `input.replace(re, f)` with the `g` flag: each match replaced by
-    /// what `f` makes of it.
-    fn replace_all(&self, input: &str, mut f: impl FnMut(&Match) -> String) -> String {
+    /// The match of `spans`, its groups' text.
+    fn to_match(&self, input: &str, spans: &Spans) -> Match {
+        Match {
+            groups: spans[..=self.groups()]
+                .iter()
+                .map(|g| g.map(|(a, b)| input[a..b].to_string()))
+                .collect(),
+            end: spans[0].map_or(0, |(_, end)| end),
+        }
+    }
+
+    /// `input.match(re)` (without `g`): the first match.
+    fn exec(&self, input: &str) -> Option<Match> {
+        self.find(input).map(|spans| self.to_match(input, &spans))
+    }
+
+    /// `re.test(input)`.
+    fn test(&self, input: &str) -> bool {
+        self.find(input).is_some()
+    }
+
+    /// Where the first match ends.
+    fn end(&self, input: &str) -> Option<usize> {
+        self.find(input)
+            .and_then(|spans| spans[0])
+            .map(|(_, end)| end)
+    }
+
+    /// `input.replace(re, f)` with the `g` flag: each match (its spans)
+    /// replaced by what `f` makes of it.
+    fn replace_spans(&self, input: &str, mut f: impl FnMut(&Spans) -> String) -> String {
         let mut out = String::new();
         let mut last = 0;
         let mut from = 0;
         let last_start = self.last_start(input);
         while from <= input.len() {
-            let Some(m) = last_start.and_then(|l| self.exec_from(input, from, l)) else {
+            let Some(spans) = last_start.and_then(|l| self.find_from(input, from, l)) else {
                 break;
             };
-            out.push_str(&input[last..m.start]);
-            out.push_str(&f(&m));
-            last = m.end;
-            from = if m.end == m.start {
-                match input[m.end..].chars().next() {
-                    Some(c) => m.end + c.len_utf8(),
+            let (start, end) = spans[0].expect("a match's span");
+            out.push_str(&input[last..start]);
+            out.push_str(&f(&spans));
+            last = end;
+            from = if end == start {
+                match input[end..].chars().next() {
+                    Some(c) => end + c.len_utf8(),
                     None => break,
                 }
             } else {
-                m.end
+                end
             };
         }
         out.push_str(&input[last..]);
         out
     }
 
+    /// `input.replace(re, f)` with the `g` flag: each match replaced by
+    /// what `f` makes of it.
+    fn replace_all(&self, input: &str, mut f: impl FnMut(&Match) -> String) -> String {
+        self.replace_spans(input, |spans| f(&self.to_match(input, spans)))
+    }
+
     /// `input.replace(re, replacement)` with the `g` flag, `$n` in
     /// `replacement` standing for group `n`.
     fn replace_all_with(&self, input: &str, replacement: &str) -> String {
-        self.replace_all(input, |m| {
+        self.replace_spans(input, |spans| {
             let mut out = String::new();
             let mut chars = replacement.chars().peekable();
             while let Some(c) = chars.next() {
@@ -204,7 +226,9 @@ pub(super) trait Search {
                     ('$', Some(d)) if d.is_ascii_digit() => {
                         let n = d.to_digit(10).expect("a digit") as usize;
                         chars.next();
-                        out.push_str(m.get(n));
+                        if let Some(Some((a, b))) = spans[..=self.groups()].get(n) {
+                            out.push_str(&input[*a..*b]);
+                        }
                     }
                     _ => out.push(c),
                 }
@@ -241,6 +265,11 @@ impl RegExp {
     /// `re.test(input)`.
     pub(crate) fn test(&self, input: &str) -> bool {
         Search::test(self, input)
+    }
+
+    /// Where the first match ends (`input.match(re)[0]`'s end).
+    pub(crate) fn end(&self, input: &str) -> Option<usize> {
+        Search::end(self, input)
     }
 
     /// `input.replace(re, f)` with the `g` flag.

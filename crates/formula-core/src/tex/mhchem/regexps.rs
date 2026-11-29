@@ -45,7 +45,7 @@ mod data {
 }
 
 /// Whether `a` and `b` are the same text (`==`, in a constant).
-const fn same(a: &str, b: &str) -> bool {
+pub(crate) const fn same(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     if a.len() != b.len() {
         return false;
@@ -72,11 +72,6 @@ pub(crate) const fn compiled(source: &str) -> &'static RegExp {
         i += 1;
     }
     panic!("a pattern not in regexps::SOURCES (add it, and regenerate regexps_data.rs)")
-}
-
-/// The pattern of [`super::parser::REGEXP_PATTERNS`] named `name`.
-pub(crate) fn pattern(name: &str) -> Option<&'static RegExp> {
-    data::pattern(name)
 }
 
 #[cfg(test)]
@@ -127,15 +122,6 @@ mod tests {
             writeln!(out, "\n// /{src}/").expect("a string");
             out.push_str(&Tree::new(src).to_rust(&format!("r{n}")));
         }
-        out.push_str(
-            "\n\n/// `REGEXP_PATTERNS`'s pattern named `name`.\n\
-             pub(super) fn pattern(name: &str) -> Option<&'static RegExp> {\n    match name {\n",
-        );
-        for (name, src) in REGEXP_PATTERNS {
-            let at = all.iter().position(|s| s == src).expect("listed");
-            writeln!(out, "        {name:?} => Some(&ALL[{at}].1),").expect("a string");
-        }
-        out.push_str("        _ => None,\n    }\n}\n");
         out
     }
 
