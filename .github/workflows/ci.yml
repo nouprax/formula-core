@@ -72,3 +72,8 @@ jobs:
                       cargo +nightly fuzz run -O "$target" -- -dict=tex.dict \
                           -max_total_time=60 -timeout=20 -rss_limit_mb=3072 -max_len=2048
                   done
+
+    perf:
+        name: Perf
+        if: github.event_name == 'pull_request'
+        uses: ./.github/workflows/perf.yml

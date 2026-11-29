@@ -69,6 +69,23 @@ A failing input is saved under `fuzz/artifacts/<target>/`; each one fixed
 becomes a test, with the other bounds on what a formula may take, in
 [`crates/formula-core/tests/stress.rs`](crates/formula-core/tests/stress.rs).
 
+### Benchmarks
+
+[`crates/formula-core/benches/render.rs`](crates/formula-core/benches/render.rs)
+counts the instructions the public entry points execute, in Callgrind
+(with gungraun): setup, common formulas, long ones at growing lengths,
+mhchem, a document, line breaking and SVG. It needs Valgrind and
+gungraun's runner. To compare a change with `main`:
+
+```bash
+cargo install gungraun-runner --version 0.18.2 --locked
+git switch main && cargo bench -p formula-core --bench render -- --save-baseline=base
+git switch -  && cargo bench -p formula-core --bench render -- --baseline=base --callgrind-limits='ir=1%'
+```
+
+CI does the same on each pull request and fails where a benchmark's
+count grew by more than 1%.
+
 ### Checking the layout against TeX
 
 [`crates/formula-core/tests/layout.rs`](crates/formula-core/tests/layout.rs)

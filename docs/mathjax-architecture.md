@@ -339,6 +339,25 @@ to 2 KB. Each problem found is a test in `tests/stress.rs`: `\pu`'s
 fractions, nested `\ce` and `\pu`, and the bound on dimensions (see the
 departures), and mhchem's replacements in long TeX.
 
+How much work the public entry points do is counted in instructions
+(`benches/render.rs`, with gungraun, which runs each benchmark once in
+Callgrind): what every formula pays (parsing the font, and
+`render_latex` of an empty formula, which sets up the TeX parser and
+its packages), common formulas in display and text style, long ones at
+three lengths each (a sum, a matrix, an `align`, a continued fraction
+nested to 200, so that a count growing faster than the length shows),
+mhchem's `\ce` and `\pu` and a reaction of up to 100 steps, a document
+of 102 formulas with labels and references, and line breaking,
+scaling, segments and the debug SVG. Each benchmark renders its formula
+once uncounted first, which checks that it renders and warms the font;
+the count is of the second rendering. An instruction count, unlike a
+time, is the same from run to run (two runs of the same code differ by
+at most 0.13%, from the hash maps' random seeds), so on a pull request
+CI (`perf.yml`) counts the base's, then the pull request's, and fails
+where a benchmark's grew by more than 1%. A count is not a time (cache
+misses and branch mispredictions are not in it); Callgrind's estimated
+cycles, also printed, are a rough guide to those.
+
 ## Checking the layout
 
 `tests/layout.rs` compares the layout itself with TeX's.
