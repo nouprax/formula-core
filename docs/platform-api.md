@@ -162,6 +162,23 @@ The wrappers own the platform font object (made from
 library global), the paint loop, the inline integration and the segment
 handling. Lengths cross into the platform as `em × fontSize`.
 
+The wrappers do not lay text out themselves. The platform's text engine
+lays out the paragraph (line breaking, bidi, selection, Dynamic Type,
+font fallback for the text); each formula, or each segment of one, is an
+inline object in it that reports its advance, ascent and descent and
+draws itself where the engine puts it. Only the inside of that object is
+drawn by formula-core's paint loop, with the platform's graphics API.
+
+Drawing by glyph id, per platform:
+
+| Platform | By glyph id | Font from memory | Outlines (fallback) |
+|---|---|---|---|
+| iOS / macOS | `CTFontDrawGlyphs` (all supported versions) | `CTFontManagerCreateFontDescriptorFromData`, no registration | `CTFontCreatePathForGlyph` |
+| Android 12+ (API 31) | `Canvas.drawGlyphs(…, Font, Paint)` | `Font.Builder(ByteBuffer)` (API 29) | — |
+| Android < 12 | none public (`Canvas.drawText` shapes characters; size variants have no character) | — | `android.graphics.Path` from the core's outlines |
+| Windows | `ID2D1RenderTarget::DrawGlyphRun` with `DWRITE_GLYPH_RUN` | `IDWriteInMemoryFontFileLoader` (Windows 10 1703), or a custom loader | `IDWriteFontFace::GetGlyphRunOutline` |
+| Web | none (Canvas2D `fillText` and CSS shape text) | — | SVG `<path>` / `Path2D` from the core's outlines |
+
 #### iOS / macOS (Swift package `FormulaCore`)
 
 ```swift
@@ -202,9 +219,20 @@ let path: CGPath = formula.path(fontSize: 17)
 - Color: items without a color take the attributed string's
   `.foregroundColor` (so dark mode and tint follow the text).
 - Accessibility: each attachment's `accessibilityLabel` is the alt text.
-- SwiftUI's `Text` interpolation uses `Image(size:renderer:)` with a
-  `baselineOffset` of `-descent`, so the image is vector and sits on the
-  baseline.
+- SwiftUI's `Text` can only concatenate `Text`, including `Text(Image)`.
+  The interpolation makes each segment an `Image(size:label:renderer:)`
+  (iOS 16 / macOS 13) drawn with `GraphicsContext`, as a `Text` with
+  `baselineOffset(-descent)`, joined by `Text(" ")` spaces with tracking
+  sized to `glueAfter`. The image's label is the alt text. Limits: the
+  wrapper takes a text style or size (SwiftUI's `Font` does not expose its
+  point size), resolves Dynamic Type through `UIFontMetrics`, and passes
+  the foreground color in; a formula inside `Text` cannot be a link.
+- TextKit 2 (`UITextView` / `NSTextView` on iOS 16 / macOS 13 by
+  default): the same attachment, sized by
+  `attachmentBounds(for:location:textContainer:proposedLineFragment:position:)`
+  and drawn by an `NSTextAttachmentViewProvider` (iOS 15 / macOS 12) whose
+  view does not clip, so the ink overhang shows. TextKit 1 uses the
+  `glyphPosition:characterIndex:` variant of the same method.
 
 #### Android (Kotlin library, AAR)
 
@@ -235,11 +263,15 @@ canvas.drawFormula(formula, x, baselineY, textSizePx, paint)
 - In-line math: one span per segment, separated by a space with a
   `ScaleXSpan` / letter spacing sized to `glueAfter`, so `StaticLayout`
   breaks there.
-- Compose's inline content (`InlineTextContent` + `Placeholder`) cannot
-  align a placeholder to an arbitrary baseline offset; `FormulaText`
-  therefore lays text out itself with `TextMeasurer` and draws the
-  formulas on top, rather than using placeholders. (A `Placeholder`
-  version is possible but puts formulas on the line's bottom or center.)
+- Compose's inline content (`InlineTextContent` + `Placeholder`) has no
+  "baseline at this offset" alignment. `FormulaText` uses
+  `PlaceholderVerticalAlign.TextCenter`, whose center is a known distance
+  `c = (fontDescent - fontAscent) / 2` from the baseline (from the text
+  style's font metrics), and makes the placeholder tall enough,
+  `2 × max(ascent + c, descent - c)`, to hold the formula with its
+  baseline on the text's; the formula is drawn offset by that much. The
+  cost is unused room on one side of tall or deep formulas. This needs a
+  check on a device before it is relied on.
 - Accessibility: `contentDescription` / an `AccessibilitySpan`-like
   `TtsSpan` with the alt text.
 
