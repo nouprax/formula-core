@@ -1,0 +1,48 @@
+# Checks the foreign-language bindings against the libraries build.yml
+# built: the C ABI (tests/c/smoke.c) and the generated Swift/Kotlin.
+name: Bindings
+
+on:
+    workflow_call:
+
+permissions:
+    contents: read
+
+jobs:
+    c-abi:
+        name: C ABI smoke test
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - uses: actions/download-artifact@v4
+              with:
+                  name: native-libs
+                  path: target/debug
+            - name: Compile and run tests/c/smoke.c
+              run: |
+                  cc -Wall -Wextra -Werror -o target/smoke tests/c/smoke.c \
+                      -Icrates/formula-core-ffi/include -Ltarget/debug -lformula_core_ffi -lm -lpthread -ldl
+                  LD_LIBRARY_PATH=target/debug ./target/smoke
+
+    uniffi:
+        name: Swift/Kotlin
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - uses: actions/download-artifact@v4
+              with:
+                  name: native-libs
+                  path: target/debug
+            - name: Generate Swift/Kotlin bindings
+              env:
+                  UNIFFI_LIB: target/debug/libformula_core_uniffi.so
+                  UNIFFI_BINDGEN: target/debug/uniffi-bindgen
+              run: |
+                  chmod +x "$UNIFFI_BINDGEN"
+                  scripts/gen-bindings.sh
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: bindings
+                  path: bindings
+                  retention-days: 7
+                  if-no-files-found: error

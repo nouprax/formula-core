@@ -3,46 +3,45 @@ name: Perf
 # The pull request's instruction counts against its base's
 # (crates/formula-core/benches/render.rs): Callgrind counts each
 # benchmark's instructions, the same from run to run, and the job fails
-# where one grew by more than 1%.
+# where one grew by more than 1%. build.yml builds both sides' benchmarks
+# and gungraun-runner; this only runs them, one after the other.
 
 on:
     workflow_call:
 
-env:
-    CARGO_TERM_COLOR: always
+permissions:
+    contents: read
 
 jobs:
     instructions:
+        name: instructions
         runs-on: ubuntu-latest
         env:
-            # The base builds in its own target directory: sharing one, cargo
-            # takes the base's benchmark binary (its files are newer) for the
-            # pull request's, and compares the base with itself.
             GUNGRAUN_HOME: ${{ github.workspace }}/target/gungraun
         steps:
+            # The benchmarks run from the checkout they were built in.
             - uses: actions/checkout@v4
-              with:
-                  fetch-depth: 0
-            - name: Install the pinned Rust toolchain (rust-toolchain.toml)
-              run: rustup toolchain install
             - name: Install Valgrind
               run: sudo apt-get update && sudo apt-get install -y valgrind
-            - uses: Swatinem/rust-cache@v2
+            - uses: actions/download-artifact@v4
               with:
-                  key: perf
-            - name: Install gungraun-runner (the version of gungraun in Cargo.lock)
+                  name: bench-head
+                  path: bench/head
+            - uses: actions/download-artifact@v4
+              continue-on-error: true
+              with:
+                  name: bench-base
+                  path: bench/base
+            - name: Put gungraun-runner on the PATH
               run: |
-                  version=$(cargo metadata --format-version 1 --locked |
-                      python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "gungraun"))')
-                  cargo install gungraun-runner --version "$version" --locked
+                  chmod +x bench/*/*
+                  echo "$PWD/bench/head" >> "$GITHUB_PATH"
             - name: Count the base's instructions
               run: |
-                  rm -rf "$GUNGRAUN_HOME"
-                  git worktree add ../base "${{ github.event.pull_request.base.sha }}"
-                  if grep -q gungraun ../base/crates/formula-core/Cargo.toml; then
-                      (cd ../base && cargo bench -p formula-core --bench render -- --save-baseline=base)
+                  if [ -x bench/base/render ]; then
+                      bench/base/render --bench --save-baseline=base
                   else
                       echo "The base has no instruction counts: every benchmark is new."
                   fi
             - name: Count the pull request's, and fail where one grew by more than 1%
-              run: cargo bench -p formula-core --bench render -- --baseline=base --callgrind-limits='ir=1%'
+              run: bench/head/render --bench --baseline=base --callgrind-limits='ir=1%'
