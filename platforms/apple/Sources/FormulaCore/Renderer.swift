@@ -135,7 +135,7 @@ public final class Renderer {
     let face: Face
     private let core: FormulaCoreBindings.Renderer
 
-    public init(_ options: Options = Options()) {
+    public convenience init(_ options: Options = Options()) {
         self.init(options, face: Face())
     }
 

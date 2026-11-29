@@ -7,7 +7,8 @@
         /// image per piece, on the text's baseline, joined by breakable
         /// spaces. Parts without a color of their own take the text's
         /// foreground style. SwiftUI's `Text` takes no glyph ids, so the
-        /// glyphs are drawn as their outlines.
+        /// glyphs are drawn as their outlines; and it cannot draw a `\*`'s
+        /// `×` only where the line breaks, so it does not break there.
         public func text(_ latex: String, size: CGFloat) throws -> Text {
             var out = Text(verbatim: "\u{2060}")
             let pieces = try self.pieces(latex)
@@ -18,7 +19,7 @@
                 out = out + image(p.formula, size: size, glue: glue, label: i == 0 ? p.formula.alt : nil)
                 if p.penalty <= -10000 {
                     out = out + Text(verbatim: "\u{2028}")
-                } else if p.penalty < 10000 {
+                } else if p.penalty < 10000, p.discretionary == nil {
                     out = out + Text(verbatim: "\u{200B}")
                 } else {
                     out = out + Text(verbatim: "\u{2060}")

@@ -38,10 +38,10 @@ final class Layout {
         manager.ensureLayout(for: manager.documentRange)
     }
 
-    /// Each formula attachment: its formula, its frame and the baseline of
+    /// Each formula attachment: its formula, its font size (em), its frame and the baseline of
     /// its line, in the text container (y down), and its line's index.
-    func boxes() -> [(formula: Formula, frame: CGRect, baseline: CGFloat, line: Int)] {
-        var out: [(Formula, CGRect, CGFloat, Int)] = []
+    func boxes() -> [(formula: Formula, size: CGFloat, frame: CGRect, baseline: CGFloat, line: Int)] {
+        var out: [(Formula, CGFloat, CGRect, CGFloat, Int)] = []
         var lines = 0
         manager.enumerateTextLayoutFragments(from: manager.documentRange.location, options: [.ensuresLayout]) { fragment in
             let origin = fragment.layoutFragmentFrame.origin
@@ -56,7 +56,8 @@ final class Layout {
                 else { return }
                 let line = fragment.textLineFragments[i]
                 let baseline = origin.y + line.typographicBounds.minY + line.glyphOrigin.y
-                out.append((f, frame, baseline, lines + i))
+                let font = paragraph.attribute(.font, at: range.location, effectiveRange: nil) as? HostFont
+                out.append((f, font?.pointSize ?? 0, frame, baseline, lines + i))
             }
             lines += fragment.textLineFragments.count
             return true

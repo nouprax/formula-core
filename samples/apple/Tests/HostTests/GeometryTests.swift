@@ -24,9 +24,12 @@ final class GeometryTests: XCTestCase {
             for (i, b) in boxes.enumerated() {
                 let f = b.formula
                 let what = "\(f.alt) at \(width)"
-                XCTAssertEqual(b.frame.width, f.width * size, accuracy: 0.01, what)
-                XCTAssertEqual(b.frame.height, (f.ascent + f.descent) * size, accuracy: 0.01, what)
-                XCTAssertEqual(b.frame.maxY - f.descent * size, b.baseline, accuracy: 0.5, what)
+                // The em of the text around it: a heading's is larger.
+                let em = b.size
+                XCTAssertGreaterThan(em, 0, what)
+                XCTAssertEqual(b.frame.width, f.width * em, accuracy: 0.01, what)
+                XCTAssertEqual(b.frame.height, (f.ascent + f.descent) * em, accuracy: 0.01, what)
+                XCTAssertEqual(b.frame.maxY - f.descent * em, b.baseline, accuracy: 0.5, what)
                 if i > 0, boxes[i - 1].formula.alt == f.alt, boxes[i - 1].line != b.line { wrapped = true }
             }
             if width < 400 { XCTAssertTrue(wrapped, "a long formula wraps at \(width)") }
