@@ -482,14 +482,10 @@ Each step is its own PR.
 ## Open questions
 
 
-1. **How glyphs are drawn.** Proposed: native glyph runs from the bundled
-   font where the platform can draw by glyph id (Apple, Windows, Android
-   31+), outlines elsewhere (web, older Android). The alternative is
-   outlines everywhere: one code path and no font registration, but
-   glyphs then bypass the platform's text rasterizer (its gamma,
-   smoothing and subpixel positioning), so formulas look slightly
-   different from the text next to them, and more data crosses the
-   boundary.
+1. ~~How glyphs are drawn.~~ **Decided:** native glyph runs from the
+   bundled font wherever the platform can draw by glyph id (Apple,
+   Windows, Android 31+); the core's outlines only where it cannot (web,
+   Android below 31).
 2. **Size relative to the surrounding text.** TeX and MathJax's SVG
    output set math at the text's size (1 em = the text's em). MathJax's
    CHTML output scales it so the x-heights match (`matchFontHeight`,
