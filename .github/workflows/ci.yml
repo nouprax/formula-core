@@ -3,7 +3,8 @@
 #
 #   lint ──────────────┐
 #   build ─┬─ test ────┤
-#          ├─ bindings ┼─ CI passed
+#          ├─ bindings ┤
+#          ├─ web ─────┼─ CI passed
 #          └─ perf ────┤  (pull requests only)
 #   fuzz ──────────────┘
 #
@@ -42,6 +43,11 @@ jobs:
         needs: build
         uses: ./.github/workflows/bindings.yml
 
+    web:
+        name: Web
+        needs: build
+        uses: ./.github/workflows/web.yml
+
     fuzz:
         name: Fuzz
         uses: ./.github/workflows/fuzz.yml
@@ -55,7 +61,7 @@ jobs:
     passed:
         name: CI passed
         if: always()
-        needs: [lint, build, test, bindings, fuzz, perf]
+        needs: [lint, build, test, bindings, web, fuzz, perf]
         runs-on: ubuntu-latest
         steps:
             - name: Fail if a job failed or was cancelled

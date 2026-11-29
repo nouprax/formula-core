@@ -1,0 +1,47 @@
+# The web package and its sample: wasm-bindgen over the build stage's WASM,
+# the TypeScript wrapper, and Playwright on samples/web (geometry and
+# screenshots).
+name: Web
+
+on:
+    workflow_call:
+
+permissions:
+    contents: read
+
+jobs:
+    sample:
+        name: samples/web
+        runs-on: ubuntu-latest
+        defaults:
+            run:
+                working-directory: platforms/web
+        steps:
+            - uses: actions/checkout@v4
+            - uses: actions/download-artifact@v4
+              with:
+                  name: wasm
+                  path: target/wasm32-unknown-unknown/release
+            - uses: taiki-e/install-action@v2
+              with:
+                  tool: wasm-bindgen@0.2.130
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 22
+                  cache: npm
+                  cache-dependency-path: platforms/web/package-lock.json
+            - run: npm ci
+            - name: Build the package
+              env:
+                  WASM: ../../target/wasm32-unknown-unknown/release/formula_core_wasm.wasm
+              run: ./build.sh
+            - name: Install Chromium
+              run: npx playwright install --with-deps chromium
+            - name: Test the sample
+              run: npx playwright test --trace off
+            - uses: actions/upload-artifact@v4
+              if: failure()
+              with:
+                  name: web-test-results
+                  path: platforms/web/test-results
+                  retention-days: 7

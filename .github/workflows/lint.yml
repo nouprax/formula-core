@@ -28,8 +28,8 @@ jobs:
                   scripts/tooling/format-c.sh --check
             - name: Check Python formatting
               run: pipx run ruff==0.8.4 format --check scripts
-            - name: Check YAML and JSON formatting
-              run: npx --yes prettier@3.9.10 --check "**/*.{yml,yaml,json}"
+            - name: Check YAML, JSON and web sources formatting
+              run: npx --yes prettier@3.9.10 --check "**/*.{yml,yaml,json}" "platforms/web/**/*.ts" "samples/**/*.{js,mjs,html}"
 
     clippy:
         name: clippy
@@ -55,4 +55,6 @@ jobs:
             - name: Lint Python
               run: pipx run ruff==0.8.4 check scripts
             - name: Lint shell
-              run: shellcheck scripts/*.sh scripts/tooling/*.sh
+              run: shellcheck scripts/*.sh scripts/tooling/*.sh platforms/web/build.sh
+            - name: Check that tutorials quote the samples as they are
+              run: python3 scripts/check_tutorials.py
