@@ -13,12 +13,12 @@ rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-and
 cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o android/src/main/jniLibs build -p formula-core-uniffi --release
 ```
 
-`Renderer(options)` holds the options; its `formula`, `recover`, `segments`
+`Renderer(options)` holds the options; its `formula`, `recover`, `pieces`
 and `document` return `Formula` objects whose `packed()` is the packed form
 of [docs/ir.md](../../docs/ir.md#packed-form) (glyph runs ready for
 `Canvas.drawGlyphs`) as one `ByteArray`, and `outlines()` the outlines for
 API levels before 31, with `metrics()` (`width`, `ascent`, `descent`, and
-the ink's `left` and `right`) and `alt()`.
+the ink's `start` and `end`) and `alt()`.
 
 Renderer plan:
 
@@ -30,11 +30,11 @@ Renderer plan:
 * Inline in text with a `ReplacementSpan`; Compose via `Canvas`.
 
 Line breaking: pass `Options(width, overflow, ...)` with the view width in em
-for displayed formulas. For in-line formulas use `segments` and add one
-`ReplacementSpan` per segment, so `StaticLayout` can wrap between them.
+for displayed formulas. For in-line formulas use `pieces` and add one
+`ReplacementSpan` per piece, so `StaticLayout` can wrap between them.
 Separate them with a space sized to `glue` em (e.g. with `ScaleXSpan` or
 letter spacing): the layout keeps it within a line and drops it at a line
-end. A segment's `discretionary` (from `\*`), if any, is drawn at the end of
+end. A piece's `discretionary` (from `\*`), if any, is drawn at the end of
 the line when the line breaks after it.
 
 Equation numbers: set `tags` (and `side`, `counter`, `labels`) in
@@ -47,4 +47,4 @@ numbering and resolves references, even to later equations.
 Errors: with `"noerrors"` in `Options.packages`, `recover` returns a
 `Recovered` whose `formula` shows a formula with an error as its source (red
 on yellow) and whose `error` is the `MathException`; in a document such a
-formula is `Entry.Recovered`.
+formula is `Outcome.Recovered`.

@@ -147,15 +147,17 @@ array starts 4-byte aligned, so it can be viewed in place
 `Renderer` holds only the options it was made with; each call renders on
 its own (`formula`, `recover`, `segments`, `document`), as the functions
 above do. A formula's metrics are `width`, `ascent`, `descent` and the
-ink's `left` and `right` (`ink_left`, `ink_right` above). The alt text is
+ink's `start` and `end` (`ink_left`, `ink_right` above). The alt text is
 the formula's source with white space collapsed (a segment carries the
 whole formula's); `metrics()` (C: `fc_bundled_font_metrics`) gives the
 font's `ascender`, `descender`, line `gap`, x-height (`ex`), `cap` height
 and `axis` height in em.
 
 Public names in Swift, Kotlin and JavaScript are single words where one
-says it (`outlines`, not `glyphOutlines`); Rust and C keep their
-snake_case names.
+says it (`outlines`, not `glyphOutlines`), and avoid the letters g, y and
+j where a plain word does (`pieces`, not `segments`; `start` and `end`, not
+`left` and `right`), except for terms (`glue`, `penalty`, `tags`) and
+abbreviations (`svg`, `json`); Rust and C keep their snake_case names.
 
 ## Line breaking
 
@@ -196,7 +198,7 @@ in-line break points below, lines flush left and ragged right,
 
 **In-line formulas** are wrapped by the host's text engine together with
 the surrounding text. `render_latex_segments` (C: `fc_render_latex_segments`;
-Swift, Kotlin and WASM: `Renderer.segments`) cuts a formula where TeX
+Swift, Kotlin and WASM: `Renderer.pieces`) cuts a formula where TeX
 allows a break:
 
 - after a top-level relation (penalty 500) or binary operator (700),
@@ -292,5 +294,5 @@ a formula and its error). `render_document` does the same for each formula
 (a label defined twice too), and `render_document_recover` (C:
 `fc_document_status` is `FC_STATUS_RECOVERED`, with both
 `fc_document_list` and `fc_document_error`; Swift/Kotlin:
-`Entry.recovered`; WASM: an `Outcome` with both `formula` and `error`)
+`Outcome.recovered`; WASM: an `Outcome` with both `formula` and `error`)
 gives each one's error. `render_latex` still returns the error alone.

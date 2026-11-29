@@ -190,14 +190,15 @@ impl Formula {
     pub fn descent(&self) -> f32 {
         self.0.list.descent
     }
-    /// Where the ink starts (em; italic glyphs can overhang the advance).
+    /// Where the ink starts, from the left (em; italic glyphs can overhang
+    /// the advance).
     #[wasm_bindgen(getter)]
-    pub fn left(&self) -> f32 {
+    pub fn start(&self) -> f32 {
         self.0.list.ink_left
     }
-    /// Where the ink ends (em).
+    /// Where the ink ends, on the right (em).
     #[wasm_bindgen(getter)]
-    pub fn right(&self) -> f32 {
+    pub fn end(&self) -> f32 {
         self.0.list.ink_right
     }
     /// The packed form: glyph runs, rules and paths as little-endian
@@ -211,7 +212,7 @@ impl Formula {
         formula_core::GlyphOutlines::new(&self.0.packed, &formula_core::bundled_font()).to_bytes()
     }
     /// Its description for accessibility and copying (the source, white
-    /// space collapsed; the whole formula's, for a segment).
+    /// space collapsed; the whole formula's, for a piece).
     #[wasm_bindgen(getter)]
     pub fn alt(&self) -> String {
         self.0.alt.clone()
@@ -243,7 +244,7 @@ impl Formula {
 /// breaks here.
 #[wasm_bindgen]
 #[derive(Debug)]
-pub struct Segment {
+pub struct Piece {
     formula: Formula,
     penalty: i32,
     glue: f32,
@@ -251,7 +252,7 @@ pub struct Segment {
 }
 
 #[wasm_bindgen]
-impl Segment {
+impl Piece {
     #[wasm_bindgen(getter)]
     pub fn formula(&self) -> Formula {
         self.formula.clone()
@@ -366,7 +367,7 @@ impl Renderer {
     }
 
     /// An in-line formula cut where TeX allows a line break.
-    pub fn segments(&self, latex: &str) -> Result<Vec<Segment>, JsError> {
+    pub fn pieces(&self, latex: &str) -> Result<Vec<Piece>, JsError> {
         let segments = formula_core::render_latex_segments(
             latex,
             &formula_core::bundled_font(),
@@ -375,7 +376,7 @@ impl Renderer {
         .map_err(js_error)?;
         Ok(segments
             .into_iter()
-            .map(|s| Segment {
+            .map(|s| Piece {
                 formula: Formula::new(s.list, latex),
                 penalty: s.penalty,
                 glue: s.glue_after,
@@ -474,16 +475,16 @@ mod tests {
     }
 
     #[test]
-    fn renderer_formulas_segments_and_documents() {
+    fn renderer_formulas_pieces_and_documents() {
         let r = Renderer::new(Some(r#"{"tags": "ams"}"#.into())).unwrap();
         let f = r.formula(r"\frac{a}{b}", true, None).unwrap();
-        assert!(f.width() > 0.0 && f.right() > f.left());
+        assert!(f.width() > 0.0 && f.end() > f.start());
         assert_eq!(&f.packed()[..4], b"FCPL");
         assert_eq!(&f.outlines()[..4], b"FCGO");
         assert_eq!(f.alt(), r"\frac{a}{b}");
         assert!(f.svg(16.0).starts_with("<svg"));
         assert!(f.json().unwrap().contains("\"items\""));
-        let segs = r.segments("a+b=c").unwrap();
+        let segs = r.pieces("a+b=c").unwrap();
         assert_eq!(segs.len(), 3);
         assert_eq!(segs[2].penalty(), 10000);
         let doc = r

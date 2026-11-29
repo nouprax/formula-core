@@ -103,11 +103,13 @@ size, its color (or "inherit from the text"), and its ascent / descent
 where the platform needs them for alignment (Compose). As in TeX, math is
 set at the text's size: 1 em of the formula is 1 em of the surrounding
 text.
+```
 
 Names: public functions, properties and parameters are single words where
-one says it (`outlines`, not `glyphOutlines`); languages that use
-snake_case (Rust, C, the C++ header) keep their snake_case names.
-```
+one says it (`outlines`, not `glyphOutlines`), and avoid the letters g, y
+and j where a plain word does (`pieces`, `start`, `end`), except for terms
+(`glue`, `penalty`, `display`) and abbreviations (`svg`, `json`). Languages
+that use snake_case (Rust, C, the C++ header) keep their snake_case names.
 
 ## What existed before this design
 
@@ -215,13 +217,13 @@ One opaque handle replaces the record and JSON forms:
 
 ```
 Renderer(options)                       // packages, tags, overflow…; no hidden global state
-  .formula(latex, style) -> Formula     // throws MathError
-  .recover(latex, style) -> Recovered   // with noerrors: the formula and its error
-  .segments(latex) -> [Segment]         // Segment = Formula + penalty + glue + discretionary
-  .document([(latex, style)]) -> [Entry]
+  .formula(latex, mode) -> Formula      // throws MathError
+  .recover(latex, mode) -> Recovered    // with noerrors: the formula and its error
+  .pieces(latex) -> [Piece]             // Piece = Formula + penalty + glue + discretionary
+  .document([(latex, mode)]) -> [Outcome]
 
 Formula
-  width, ascent, descent, left, right   // em; left and right bound the ink
+  width, ascent, descent, start, end    // em; start and end bound the ink
   packed / outlines                     // one buffer each: runs, rules, paths, tags; glyph outlines
   alt, tags, links
 ```
@@ -278,7 +280,7 @@ let text: Text = try math.text(node.latex, style: .body)        // Text(Image) p
 
 // SwiftUI
 Text("Euler: \(try math.inline("e^{i\\pi}+1=0"), font: .body)")   // Text interpolation
-Formula("\\int_0^1 x\\,dx", style: .display)                     // a View
+Formula("\\int_0^1 x\\,dx", mode: .display)                     // a View
 
 // Core Graphics
 formula.draw(in: ctx, at: baselineOrigin, fontSize: 17, color: .label)
@@ -290,7 +292,7 @@ let path: CGPath = formula.path(fontSize: 17)
   advance is the formula's `width`, never the ink width, so italic
   overhang adds no space after it or between segments, and TextKit puts
   it on the baseline and reserves its height. The ink overhang
-  (`left`, `right - width`) is drawn outside those bounds, unclipped;
+  (`start`, `end - width`) is drawn outside those bounds, unclipped;
   drawing is vector (`draw(in:)` / an attachment view provider), not a
   bitmap. Core Text hosts get a `CTRunDelegate` whose width is `width`
   and whose ascent and descent are the formula's.
@@ -329,7 +331,7 @@ builder.append(math.display(node.latex, textPaint, widthPx).spanned)
 val piece = math.content(node.latex, style)   // appendInlineContent(piece.id) + piece.content in inlineContent
 
 // Compose
-Formula("\\int_0^1 x\\,dx", style = Style.Display)
+Formula("\\int_0^1 x\\,dx", mode = Mode.Display)
 
 // Canvas
 canvas.draw(formula, x, baselineY, textSizePx, paint)
@@ -423,7 +425,7 @@ math.formula(latex).draw(ctx, x, baselineY, fontSizePx);
 1. The wrapper reads the host text's size in points / pixels / DIPs
    (`UIFont.pointSize`, `Paint.textSize`, the text format's size, CSS
    `em`).
-2. `Renderer.segments(latex)` returns segments in em.
+2. `Renderer.pieces(latex)` returns the pieces (segments) in em.
 3. Each segment becomes one native inline object with metrics
    `advance = width × size`, `ascent × size` above and `descent × size`
    below the baseline, and its ink overhang reported where the API takes

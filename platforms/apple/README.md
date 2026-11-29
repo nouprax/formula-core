@@ -16,12 +16,12 @@ Package the static libraries plus `bindings/swift/*FFI.h` and the modulemap as
 an XCFramework with `xcodebuild -create-xcframework`, then ship it with the
 generated Swift file in a Swift package.
 
-`Renderer(options:)` holds the options; its `formula(latex:style:)`,
-`recover(latex:style:)`, `segments(latex:)` and `document(formulas:)` return
+`Renderer(options:)` holds the options; its `formula(latex:mode:)`,
+`recover(latex:mode:)`, `pieces(latex:)` and `document(formulas:)` return
 `Formula` objects whose `packed()` is the packed form of
 [docs/ir.md](../../docs/ir.md#packed-form) (glyph runs ready for
 `CTFontDrawGlyphs`) as one `Data`, with `metrics()` (`width`, `ascent`,
-`descent`, and the ink's `left` and `right`) and `alt()`.
+`descent`, and the ink's `start` and `end`) and `alt()`.
 
 Renderer plan:
 
@@ -34,11 +34,11 @@ Renderer plan:
   SwiftUI via `Canvas`.
 
 Line breaking: pass `Options(width:overflow:...)` with the view width in em
-for displayed formulas. For in-line formulas use `segments(latex:)` and add
-one `NSTextAttachment` per segment, so TextKit can wrap between them.
+for displayed formulas. For in-line formulas use `pieces(latex:)` and add
+one `NSTextAttachment` per piece, so TextKit can wrap between them.
 Separate them with a space sized to `glue` em (e.g. with the `.kern`
 attribute): TextKit keeps it within a line and drops it at a line end. A
-segment's `discretionary` (from `\*`), if any, is drawn at the end of the
+piece's `discretionary` (from `\*`), if any, is drawn at the end of the
 line when the line breaks after it.
 
 Equation numbers: set `tags` (and `side`, `counter`, `labels`) in
@@ -49,7 +49,7 @@ area (e.g. an `.link` attribute or a SwiftUI `Link`). For a whole document
 use `document(formulas:)`, which continues the numbering and resolves
 references, even to later equations.
 
-Errors: with `"noerrors"` in `Options.packages`, `recover(latex:style:)`
+Errors: with `"noerrors"` in `Options.packages`, `recover(latex:mode:)`
 returns a `Recovered` whose `formula` shows a formula with an error as its
 source (red on yellow) and whose `error` is the `MathError`; in a document
-such a formula is `Entry.recovered(formula:message:)`.
+such a formula is `Outcome.recovered(formula:error:)`.

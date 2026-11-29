@@ -12,7 +12,7 @@ use std::sync::Arc;
 uniffi::setup_scaffolding!();
 
 #[derive(Debug, Clone, Copy, uniffi::Enum)]
-pub enum Style {
+pub enum Mode {
     Text,
     Display,
 }
@@ -47,15 +47,15 @@ pub struct Link {
 
 #[derive(Debug, Clone, thiserror::Error, uniffi::Error)]
 pub enum MathError {
-    #[error("parse error at byte {offset}: {message}")]
-    Parse { message: String, offset: u64 },
+    #[error("parse error at byte {offset}: {reason}")]
+    Parse { reason: String, offset: u64 },
     /// [`Renderer::document`]: a `\label` defined twice.
     #[error("label '{label}' multiply defined")]
     Duplicate { label: String },
     /// A package not known, or an option it does not have or a value it
     /// may not take.
-    #[error("render options: {message}")]
-    Options { message: String },
+    #[error("render options: {reason}")]
+    Options { reason: String },
 }
 
 /// The version of the display list and of its packed form.
@@ -113,7 +113,7 @@ pub enum Overflow {
 
 /// Which displays get automatic equation numbers (MathJax's `tags`).
 #[derive(Debug, Clone, Copy, Default, uniffi::Enum)]
-pub enum Numbering {
+pub enum Numbers {
     /// Only explicit `\tag`s.
     #[default]
     None,
@@ -138,7 +138,7 @@ pub struct Options {
     #[uniffi(default = None)]
     pub width: Option<f32>,
     pub overflow: Overflow,
-    pub tags: Numbering,
+    pub tags: Numbers,
     pub side: Side,
     /// Equations before the first formula: its first automatic number is
     /// one more.
@@ -157,10 +157,10 @@ pub struct Options {
     pub config: HashMap<String, HashMap<String, String>>,
 }
 
-fn style(style: Style) -> formula_core::Style {
-    match style {
-        Style::Text => formula_core::Style::Text,
-        Style::Display => formula_core::Style::Display,
+fn mode(mode: Mode) -> formula_core::Style {
+    match mode {
+        Mode::Text => formula_core::Style::Text,
+        Mode::Display => formula_core::Style::Display,
     }
 }
 
@@ -174,9 +174,9 @@ fn core_options(options: &Options) -> formula_core::RenderOptions {
             Overflow::Overflow => formula_core::Overflow::Overflow,
         },
         tags: match options.tags {
-            Numbering::None => formula_core::TagMode::None,
-            Numbering::Ams => formula_core::TagMode::Ams,
-            Numbering::All => formula_core::TagMode::All,
+            Numbers::None => formula_core::TagMode::None,
+            Numbers::Ams => formula_core::TagMode::Ams,
+            Numbers::All => formula_core::TagMode::All,
         },
         tag_side: match options.side {
             Side::Right => formula_core::TagSide::Right,
@@ -205,11 +205,11 @@ fn core_options(options: &Options) -> formula_core::RenderOptions {
 fn error(e: formula_core::Error) -> MathError {
     match e {
         formula_core::Error::Parse { message, offset } => MathError::Parse {
-            message,
+            reason: message,
             offset: offset as u64,
         },
         formula_core::Error::DuplicateLabel(label) => MathError::Duplicate { label },
-        formula_core::Error::Options(message) => MathError::Options { message },
+        formula_core::Error::Options(reason) => MathError::Options { reason },
     }
 }
 
@@ -258,15 +258,16 @@ impl Formula {
 }
 
 /// Lengths in em; origin at the left end of the baseline; y grows downwards.
-/// `width` is the advance; the ink spans `[left, right]` horizontally
-/// (italic glyphs can overhang the advance), so size views from those.
+/// `width` is the advance; the ink spans `[start, end]` horizontally, from
+/// left to right (italic glyphs can overhang the advance), so size views
+/// from those.
 #[derive(Debug, Clone, Copy, uniffi::Record)]
 pub struct Metrics {
     pub width: f32,
     pub ascent: f32,
     pub descent: f32,
-    pub left: f32,
-    pub right: f32,
+    pub start: f32,
+    pub end: f32,
 }
 
 #[uniffi::export]
@@ -276,8 +277,8 @@ impl Formula {
             width: self.list.width,
             ascent: self.list.ascent,
             descent: self.list.descent,
-            left: self.list.ink_left,
-            right: self.list.ink_right,
+            start: self.list.ink_left,
+            end: self.list.ink_right,
         }
     }
 
@@ -294,7 +295,7 @@ impl Formula {
     }
 
     /// Its description for accessibility and copying (the source, white
-    /// space collapsed; the whole formula's, for a segment).
+    /// space collapsed; the whole formula's, for a piece).
     pub fn alt(&self) -> String {
         self.alt.clone()
     }
@@ -312,11 +313,11 @@ impl Formula {
 
 /// A piece of an in-line formula, the penalty for breaking the line after it
 /// (TeX's scale: 10000 never, -10000 always), the space (em) before the
-/// next segment, to keep on the same line and drop at a break, and what to
+/// next piece, to keep on the same line and drop at a break, and what to
 /// draw at the end of the line, on its baseline, if it breaks there: the
 /// pre-break material of TeX's `\discretionary` (`\*` shows a `×`).
 #[derive(Debug, Clone, uniffi::Record)]
-pub struct Segment {
+pub struct Piece {
     pub formula: Arc<Formula>,
     pub penalty: i32,
     pub glue: f32,
@@ -331,16 +332,16 @@ pub struct Recovered {
     pub error: Option<MathError>,
 }
 
-/// A formula of a document and its style.
+/// A formula of a document and its mode.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct Source {
     pub latex: String,
-    pub style: Style,
+    pub mode: Mode,
 }
 
 /// One formula of [`Renderer::document`]: laid out, or why not.
 #[derive(Debug, Clone, uniffi::Enum)]
-pub enum Entry {
+pub enum Outcome {
     Rendered {
         formula: Arc<Formula>,
     },
@@ -348,10 +349,10 @@ pub enum Entry {
     /// on yellow.
     Recovered {
         formula: Arc<Formula>,
-        message: String,
+        error: String,
     },
     Failed {
-        message: String,
+        error: String,
     },
 }
 
@@ -373,9 +374,9 @@ impl Renderer {
 
     /// Parses and lays out `latex`; wider than `options.width` it is
     /// broken into lines or scaled, per `options.overflow`.
-    pub fn formula(&self, latex: String, style: Style) -> Result<Arc<Formula>, MathError> {
+    pub fn formula(&self, latex: String, mode: Mode) -> Result<Arc<Formula>, MathError> {
         let list =
-            formula_core::render_latex(&latex, &formula_core::bundled_font(), &self.with(style))
+            formula_core::render_latex(&latex, &formula_core::bundled_font(), &self.with(mode))
                 .map_err(error)?;
         Ok(Formula::new(list, &latex))
     }
@@ -383,11 +384,11 @@ impl Renderer {
     /// [`Renderer::formula`], and with the `noerrors` package loaded
     /// (`options.packages`) a formula with an error is laid out as its
     /// source, red on yellow (MathJax's noerrors), with its error.
-    pub fn recover(&self, latex: String, style: Style) -> Result<Recovered, MathError> {
+    pub fn recover(&self, latex: String, mode: Mode) -> Result<Recovered, MathError> {
         let rendered = formula_core::render_latex_recover(
             &latex,
             &formula_core::bundled_font(),
-            &self.with(style),
+            &self.with(mode),
         )
         .map_err(error)?;
         Ok(Recovered {
@@ -397,17 +398,17 @@ impl Renderer {
     }
 
     /// An in-line formula cut where TeX allows a line break, for the
-    /// host's text engine to wrap (one inline object per segment).
-    pub fn segments(&self, latex: String) -> Result<Vec<Segment>, MathError> {
+    /// host's text engine to wrap (one inline object per piece).
+    pub fn pieces(&self, latex: String) -> Result<Vec<Piece>, MathError> {
         let segments = formula_core::render_latex_segments(
             &latex,
             &formula_core::bundled_font(),
-            &self.with(Style::Text),
+            &self.with(Mode::Text),
         )
         .map_err(error)?;
         Ok(segments
             .into_iter()
-            .map(|s| Segment {
+            .map(|s| Piece {
                 formula: Formula::new(s.list, &latex),
                 penalty: s.penalty,
                 glue: s.glue_after,
@@ -418,10 +419,10 @@ impl Renderer {
 
     /// A page's formulas in order: numbers continue from one to the next
     /// and `\ref` sees every `\label`, even a later one.
-    pub fn document(&self, formulas: Vec<Source>) -> Vec<Entry> {
+    pub fn document(&self, formulas: Vec<Source>) -> Vec<Outcome> {
         let sources: Vec<(&str, formula_core::Style)> = formulas
             .iter()
-            .map(|f| (f.latex.as_str(), style(f.style)))
+            .map(|f| (f.latex.as_str(), mode(f.mode)))
             .collect();
         formula_core::render_document_recover(
             &sources,
@@ -431,18 +432,18 @@ impl Renderer {
         .into_iter()
         .zip(&sources)
         .map(|(r, &(latex, _))| match r {
-            Ok(formula_core::Rendered { list, error: None }) => Entry::Rendered {
+            Ok(formula_core::Rendered { list, error: None }) => Outcome::Rendered {
                 formula: Formula::new(list, latex),
             },
             Ok(formula_core::Rendered {
                 list,
                 error: Some(e),
-            }) => Entry::Recovered {
+            }) => Outcome::Recovered {
                 formula: Formula::new(list, latex),
-                message: e.to_string(),
+                error: e.to_string(),
             },
-            Err(e) => Entry::Failed {
-                message: e.to_string(),
+            Err(e) => Outcome::Failed {
+                error: e.to_string(),
             },
         })
         .collect()
@@ -450,9 +451,9 @@ impl Renderer {
 }
 
 impl Renderer {
-    fn with(&self, s: Style) -> formula_core::RenderOptions {
+    fn with(&self, m: Mode) -> formula_core::RenderOptions {
         formula_core::RenderOptions {
-            style: style(s),
+            style: mode(m),
             ..self.options.clone()
         }
     }
@@ -466,7 +467,7 @@ mod tests {
         Renderer::new(Options {
             width: None,
             overflow: Overflow::Linebreak,
-            tags: Numbering::Ams,
+            tags: Numbers::Ams,
             side: Side::Right,
             counter: 0,
             labels: Default::default(),
@@ -478,11 +479,11 @@ mod tests {
     #[test]
     fn formulas_carry_metrics_packed_form_and_alt_text() {
         let f = renderer()
-            .formula(r"\frac{a}{b}".into(), Style::Display)
+            .formula(r"\frac{a}{b}".into(), Mode::Display)
             .unwrap();
         let m = f.metrics();
         assert!(m.width > 0.0 && m.ascent > 0.0);
-        assert!(m.right > m.left);
+        assert!(m.end > m.start);
         assert_eq!(&f.packed()[..4], b"FCPL");
         assert_eq!(&f.outlines()[..4], b"FCGO");
         assert_eq!(f.alt(), r"\frac{a}{b}");
@@ -491,30 +492,30 @@ mod tests {
     }
 
     #[test]
-    fn segments_recovery_and_documents() {
+    fn pieces_recovery_and_documents() {
         let r = renderer();
-        let segs = r.segments("a+b=c".into()).unwrap();
+        let segs = r.pieces("a+b=c".into()).unwrap();
         assert_eq!(segs.len(), 3);
         assert_eq!(segs[0].formula.alt(), "a+b=c");
         assert_eq!(segs[2].penalty, 10000);
-        let rec = r.recover(r"\nope".into(), Style::Text).unwrap();
+        let rec = r.recover(r"\nope".into(), Mode::Text).unwrap();
         assert!(rec.error.is_some());
         let doc = r.document(vec![
             Source {
                 latex: r"\begin{equation}x\label{a}\end{equation}".into(),
-                style: Style::Display,
+                mode: Mode::Display,
             },
             Source {
                 latex: r"\eqref{a}".into(),
-                style: Style::Text,
+                mode: Mode::Text,
             },
         ]);
         match &doc[0] {
-            Entry::Rendered { formula } => assert_eq!(formula.tags()[0].text, "(1)"),
+            Outcome::Rendered { formula } => assert_eq!(formula.tags()[0].text, "(1)"),
             other => panic!("{other:?}"),
         }
         match &doc[1] {
-            Entry::Rendered { formula } => assert!(formula.links()[0].defined),
+            Outcome::Rendered { formula } => assert!(formula.links()[0].defined),
             other => panic!("{other:?}"),
         }
     }
