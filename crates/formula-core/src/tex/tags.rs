@@ -183,7 +183,6 @@ impl Tags for NoTags {
 }
 
 /// `TagsFactory`: the kinds of tags, by name.
-#[derive(Clone)]
 pub(crate) struct TagsFactory {
     tags: HashMap<&'static str, TagsConstructor>,
 }

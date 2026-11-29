@@ -128,28 +128,6 @@ These are changes of form, not of behavior.
   stack. A node shared through an `Rc` is emptied only by its last
   holder. The parser's nesting bound (800 levels) still bounds the time
   and memory a formula takes; the drop no longer depends on it.
-- **A parser is made once per set of options and reset per formula.**
-  MathJax makes its TeX input jax once and parses formula after formula
-  with it; its token maps are module-level, made once. formula-core's
-  entry points take a formula's options each time, and making a parser
-  for them (each package's maps, autoload's commands, the options) took
-  most of a short formula's time. So each thread keeps the parsers of the
-  last 8 sets of options (`parse::cached`), and each formula resets the
-  one it takes (`TeX::reset`): what the parser was made with, taken when
-  it was made (`ParseOptions::pristine`), is put back: the configuration
-  (`\require`'s packages, begingroup's groups) and the item and tag
-  factories, the options (`\setOptions`, `\mathtoolsset`), the maps'
-  definitions (`\newcommand`, `\def`, `\let`, autoload's replacements)
-  and textmacros' text handlers and their definitions, the packages'
-  data, `\newcolumntype`'s columns, and the tags. The maps, the options
-  and the configuration carry a version, new at each change, so what no
-  formula changed is not copied back. A parser in use, or held by a
-  `\ref` laid out later, is not reset: a new one is made. A document
-  (`render_document`) is one formula after another on one parser, not
-  reset between them, as before. `tex::tests::a_reset_parser_parses_as_a_new_one`
-  parses every testsuite record with a parser that has parsed every
-  record before it (in order and backwards) and reset, and requires the
-  same node or error, tags and options as a new parser's.
 
 ## Mapping
 

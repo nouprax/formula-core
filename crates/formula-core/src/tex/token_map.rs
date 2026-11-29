@@ -10,7 +10,7 @@
 
 use std::any::Any;
 use std::borrow::Cow;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use super::stack_item::StackItem;
@@ -149,24 +149,6 @@ impl TokenMap for RegExpMap {
 pub(crate) struct ParseMap<K: 'static> {
     base: Option<&'static HashMap<&'static str, K>>,
     local: RefCell<HashMap<String, Option<K>>>,
-    /// Which additions and removals `local` holds: a number no other has
-    /// had, given at each change, and the saved one's on a restore (see
-    /// [`version`]), so that restoring what was not changed is skipped.
-    version: Cell<u64>,
-}
-
-/// A number not given before (on this thread): what a [`ParseMap`]'s
-/// contents, or the parse options' options or configuration, become at a
-/// change.
-pub(crate) fn version() -> u64 {
-    thread_local! {
-        static NEXT: Cell<u64> = const { Cell::new(1) };
-    }
-    NEXT.with(|next| {
-        let v = next.get();
-        next.set(v + 1);
-        v
-    })
 }
 
 impl<K: Clone + 'static> ParseMap<K> {
@@ -174,7 +156,6 @@ impl<K: Clone + 'static> ParseMap<K> {
         ParseMap {
             base,
             local: RefCell::new(HashMap::new()),
-            version: Cell::new(version()),
         }
     }
 
@@ -194,26 +175,21 @@ impl<K: Clone + 'static> ParseMap<K> {
 
     pub(crate) fn add(&self, token: impl Into<String>, object: K) {
         self.local.borrow_mut().insert(token.into(), Some(object));
-        self.version.set(version());
     }
 
     pub(crate) fn remove(&self, token: &str) {
         self.local.borrow_mut().insert(token.to_string(), None);
-        self.version.set(version());
     }
 
     /// [`TokenMap::save`].
     pub(crate) fn save(&self) -> Option<Box<dyn Any>> {
-        Some(Box::new((self.version.get(), self.local.borrow().clone())))
+        Some(Box::new(self.local.borrow().clone()))
     }
 
-    /// [`TokenMap::restore`]: nothing to do if nothing changed since.
+    /// [`TokenMap::restore`].
     pub(crate) fn restore(&self, saved: &dyn Any) {
-        if let Some((version, local)) = saved.downcast_ref::<(u64, HashMap<String, Option<K>>)>()
-            && self.version.get() != *version
-        {
+        if let Some(local) = saved.downcast_ref::<HashMap<String, Option<K>>>() {
             *self.local.borrow_mut() = local.clone();
-            self.version.set(*version);
         }
     }
 }

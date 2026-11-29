@@ -95,8 +95,6 @@ pub(crate) fn tex_options() -> OptionList {
 /// `TeX`: the input jax.
 pub(crate) struct TeX {
     parse_options: std::rc::Rc<ParseOptions>,
-    /// The parse options as made, which [`TeX::reset`] puts back.
-    pristine: parse_options::Pristine,
 }
 
 impl TeX {
@@ -167,22 +165,8 @@ impl TeX {
         parse_options.config();
         parse_options.set_tags()?;
         Ok(TeX {
-            pristine: parse_options.pristine(),
             parse_options: parse_options.share(),
         })
-    }
-
-    /// Undoes what the formulas parsed so far changed (definitions,
-    /// packages `\require` loaded, options), so that the parser parses the
-    /// next formula as a new one made with the same options would.
-    pub(crate) fn reset(&self) -> Result<(), String> {
-        self.parse_options.reset(&self.pristine)
-    }
-
-    /// Whether anything but this parser holds its parse options (a `\ref`
-    /// laid out later keeps them).
-    pub(crate) fn is_shared(&self) -> bool {
-        std::rc::Rc::strong_count(&self.parse_options) > 1
     }
 
     pub(crate) fn parse_options(&self) -> &ParseOptions {
@@ -469,134 +453,6 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n"),
         );
-    }
-
-    /// What parsing a formula gives: its node or error, and the state it
-    /// leaves (the tags, the options).
-    fn outcome(tex: &TeX, latex: &str, display: bool) -> String {
-        let result = match tex.compile(latex, display) {
-            Ok(node) => format!("{node:?}"),
-            Err(e) => format!("ERR:{}", e.message),
-        };
-        // The labels sorted (a hash map's order is its own).
-        let tags = {
-            let mut tags = tex.parse_options.tags();
-            let state = tags.state();
-            let mut labels: Vec<_> = state.labels.keys().collect();
-            labels.sort();
-            format!("{:?} {:?} {labels:?}", state.current, state.history)
-        };
-        let options = format!("{:?}", tex.parse_options.options());
-        format!("{result}\n{tags}\n{options}")
-    }
-
-    #[test]
-    fn a_reset_parser_parses_as_a_new_one() {
-        // Each record by a new parser, and by one parser per set of options
-        // that has parsed every record before it (their definitions,
-        // `\require`s, `\setOptions`, groups and errors) and is reset: the
-        // same, in the testsuite's order and backwards.
-        let records = records();
-        let fresh: Vec<Option<String>> = records
-            .iter()
-            .map(|r| {
-                std::panic::catch_unwind(|| {
-                    TeX::new(&r.options)
-                        .ok()
-                        .map(|tex| outcome(&tex, &r.tex, r.display))
-                })
-                .unwrap_or(None)
-            })
-            .collect();
-        let mut wrong = Vec::new();
-        for backwards in [false, true] {
-            let mut parsers: Vec<(String, TeX)> = Vec::new();
-            let mut order: Vec<usize> = (0..records.len()).collect();
-            if backwards {
-                order.reverse();
-            }
-            for i in order {
-                let (r, Some(expected)) = (&records[i], &fresh[i]) else {
-                    continue;
-                };
-                let key = format!("{:?}", r.options);
-                let at = match parsers.iter().position(|(k, _)| *k == key) {
-                    Some(at) => at,
-                    None => {
-                        parsers.push((key, TeX::new(&r.options).unwrap()));
-                        parsers.len() - 1
-                    }
-                };
-                let tex = &parsers[at].1;
-                let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    tex.reset().unwrap();
-                    outcome(tex, &r.tex, r.display)
-                }));
-                match got {
-                    Ok(got) if got == *expected => {}
-                    // A panic leaves the parser as it was: a new one.
-                    Err(_) => {
-                        wrong.push(format!("{}: panics", r.name));
-                        parsers.remove(at);
-                    }
-                    Ok(_) => wrong.push(format!(
-                        "{} ({}): {}",
-                        r.name,
-                        if backwards { "backwards" } else { "in order" },
-                        r.escaped
-                    )),
-                }
-            }
-        }
-        assert!(
-            wrong.is_empty(),
-            "{} records parse otherwise:\n{}",
-            wrong.len(),
-            wrong[..wrong.len().min(30)].join("\n")
-        );
-    }
-
-    #[test]
-    fn a_reset_parser_forgets_what_a_formula_changed() {
-        // A formula that changes the parser, and one that sees the change
-        // unless the parser is reset; with the default packages (which
-        // have `\require`, autoload, textmacros and newcommand).
-        let pairs = [
-            // textcomp's text commands, in textmacros' text parser.
-            (
-                r"\require{textcomp}\text{\textdegree}",
-                r"\text{\textdegree}",
-            ),
-            (r"\require{physics}", r"\abs{x}\dv{f}{x}"),
-            (r"\newcommand{\x}{y}", r"\x"),
-            (r"\def\x{y}", r"\x"),
-            (r"\let\frac\sqrt", r"\frac{a}{b}"),
-            (r"\newenvironment{e}{(}{)}", r"\begin{e}x\end{e}"),
-            (r"\require{begingroup}\begingroup\gdef\x{y}", r"\x"),
-            (
-                r"\require{mathtools}\newcolumntype{Y}{c}",
-                r"\begin{array}{Y}x\end{array}",
-            ),
-            (r"\require{mathtools}\mathtoolsset{centercolon}", r"a:=b"),
-        ];
-        let options = crate::parse::engine_options(&crate::RenderOptions::default()).unwrap();
-        for (change, see) in pairs {
-            let fresh = TeX::new(&options).unwrap();
-            let expected = outcome(&fresh, see, true);
-            let tex = TeX::new(&options).unwrap();
-            let _ = tex.compile(change, true);
-            let changed = outcome(&tex, see, true);
-            assert!(
-                changed != expected,
-                "{change} does not change how {see} parses"
-            );
-            let _ = tex.compile(change, true);
-            tex.reset().unwrap();
-            assert!(
-                outcome(&tex, see, true) == expected,
-                "after {change}, {see} parses otherwise"
-            );
-        }
     }
 
     #[test]
