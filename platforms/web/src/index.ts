@@ -435,11 +435,16 @@ export class Renderer {
             }
         }
         for (const l of f.links) {
+            // The link's name is what the reference shows, where the labels
+            // are known, else the label itself.
+            const name = this.options.labels?.[l.label] ?? l.label;
             html +=
-                `<a class="fc-link" href="#${escape(this.prefix + l.label)}" style="position:absolute;` +
+                `<a class="fc-link" href="#${escape(this.prefix + l.label)}" aria-label="${escape(name)}" style="position:absolute;` +
                 `left:${em(l.x)};top:${em(f.ascent + l.y)};width:${em(l.width)};height:${em(l.height)}"></a>`;
         }
-        return frame("fc-box", f, "", html);
+        // Not hidden from assistive technology, so that its links are not:
+        // the drawing itself (the svg) is.
+        return frame("fc-box", f, "", html, false);
     }
 }
 
@@ -447,9 +452,9 @@ export class Renderer {
  * An inline-block as wide as a formula's advance, from its ascent above to
  * its descent below the baseline, drawing it.
  */
-function frame(name: string, f: Formula, style: string, extra = ""): string {
+function frame(name: string, f: Formula, style: string, extra = "", hidden = true): string {
     return (
-        `<span class="${name}" aria-hidden="true" style="display:inline-block;position:relative;` +
+        `<span class="${name}"${hidden ? ' aria-hidden="true"' : ""} style="display:inline-block;position:relative;` +
         `width:${em(f.width)};height:${em(f.ascent + f.descent)};vertical-align:${em(-f.descent)};` +
         `text-indent:0;line-height:normal;${style}">${f.svg()}${extra}</span>`
     );

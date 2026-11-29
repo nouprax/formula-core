@@ -158,6 +158,9 @@ test("numbers, references and errors", async ({ page }) => {
     const links = page.locator("#document a.fc-link");
     await expect(links).toHaveCount(2);
     await expect(links.first()).toHaveAttribute("href", "#eq-gauss");
+    // The links are in the accessibility tree, named by what they show.
+    await expect(page.getByRole("link", { name: "1", exact: true })).toHaveCount(1);
+    await expect(links.first()).toHaveAccessibleName("1");
     await expect(page.locator("#eq-gauss")).toHaveCount(1);
     await expect(page.locator("#eq-square")).toHaveCount(1);
     const math = page.locator("#document .fc-math").first();

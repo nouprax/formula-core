@@ -415,10 +415,12 @@ math.formula(latex).draw(ctx, x, baselineY, fontSizePx);
 - Glyphs are SVG `<path>`s from the outlines (the browser cannot draw a
   glyph by id), shared per page through `<use>` of one hidden `<defs>`
   the page owns (not a library global).
-- In-line math: one box per segment with a break opportunity and a gap of
+- In-line math: one box per piece with a break opportunity and a gap of
   `glue` em between them.
-- Accessibility: `role="math"`, `aria-label` with the alt text; copy
-  gives the LaTeX source.
+- Accessibility: `role="math"`, `aria-label` with the alt text; the
+  drawing is hidden from assistive technology, but `\ref`/`\eqref` links
+  are not, and each is named by the number it shows. Copying gives the
+  LaTeX source.
 
 ### Data flow of an inline formula (all platforms)
 
