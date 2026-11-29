@@ -753,3 +753,11 @@ fn huge_dimensions_are_tex_s_largest() {
         }
     }
 }
+
+#[test]
+fn an_expansion_at_the_end_of_a_cell_renders_or_is_an_error() {
+    // Found by fuzzing: `\ce` read its argument past the end of the
+    // cell's text, and its TeX went in front of a position past the end.
+    let latex = "\\begin{eqnarray}a&=&b\\\\\0\0\0\u{10}\0\0\\ce\\".to_string();
+    render_on_small_stack("ce at the end of a cell", latex, Style::Display);
+}

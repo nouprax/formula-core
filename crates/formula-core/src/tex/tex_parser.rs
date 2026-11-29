@@ -690,19 +690,26 @@ impl<'a> TexParser<'a> {
         self.token_span.union(read)
     }
 
+    /// `i`, or the end of the string if it is past it (a command at the
+    /// end can read past it, as MathJax's does).
+    fn at(&self) -> usize {
+        self.i.min(self.string.len())
+    }
+
     /// `string = string.slice(0, at) + text + string.slice(at)`, for `at`
     /// at or just after `i`, in time in step with `text` and `at - i`.
     /// What is before `i` but the character just before it, which
     /// [`TexParser::call_span`] reads, is no longer kept (it is not read
     /// again).
     pub(crate) fn insert(&mut self, at: usize, text: &Source) {
-        let kept = self.string[..self.i]
+        let i = self.at();
+        let kept = self.string[..i]
             .char_indices()
             .next_back()
-            .map_or(self.i, |(j, _)| j);
+            .map_or(i, |(j, _)| j);
         let mut front = self.string.slice(kept..at);
         front.push(text);
-        let i = self.i - kept;
+        let i = i - kept;
         self.string.replace_front(at, &front);
         self.i = i;
     }
@@ -713,14 +720,15 @@ impl<'a> TexParser<'a> {
     /// where the parser is. What was after `i` is put aside, not copied.
     pub(crate) fn parse_apart<T>(&mut self, text: Source, f: impl FnOnce(&mut Self) -> T) -> T {
         // The character before `i`, which [`TexParser::call_span`] reads.
-        let kept = self.string[..self.i]
+        let at = self.at();
+        let kept = self.string[..at]
             .char_indices()
             .next_back()
-            .map_or(self.i, |(j, _)| j);
-        let mut apart = self.string.slice(kept..self.i);
+            .map_or(at, |(j, _)| j);
+        let mut apart = self.string.slice(kept..at);
         apart.push(&text);
         let (string, i) = (std::mem::replace(&mut self.string, apart), self.i);
-        self.i -= kept;
+        self.i = at - kept;
         let result = f(self);
         self.string = string;
         self.i = i;
@@ -735,7 +743,7 @@ impl<'a> TexParser<'a> {
         // The text the call made (its bytes start where the call does; its
         // arguments' come after) has the whole call's span, arguments read.
         text.widen_from(self.call_span());
-        self.string.replace_front(self.i, &text);
+        self.string.replace_front(self.at(), &text);
         self.i = 0;
     }
 
@@ -744,7 +752,7 @@ impl<'a> TexParser<'a> {
     /// between a control word and a letter, and an error past
     /// `maxBuffer`.
     pub(crate) fn splice_args(&mut self, text: &Source) -> Result<(), TexError> {
-        let text = super::parse_util::joined(self, text, &self.string[self.i..])?;
+        let text = super::parse_util::joined(self, text, &self.string[self.at()..])?;
         self.splice(text);
         Ok(())
     }

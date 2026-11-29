@@ -1222,7 +1222,7 @@ fn ends_with_control_word(s: &str) -> bool {
 /// Puts `tex` in front of the rest of the parser's string as
 /// [`push_joined`] would join them.
 fn splice_joined(parser: &mut TexParser<'_>, mut tex: Source) {
-    let rest = &parser.string()[parser.i..];
+    let rest = &parser.string()[parser.i.min(parser.string().len())..];
     if ends_with_control_word(&tex) && rest.starts_with(|c: char| c.is_ascii_alphabetic()) {
         let at = tex.byte_span(tex.len().saturating_sub(1));
         tex.push_str_at(" ", at);
