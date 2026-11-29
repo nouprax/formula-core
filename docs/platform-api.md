@@ -1,8 +1,7 @@
 # Platform API design (proposal)
 
-Status: **proposal, for review**. Nothing here is implemented yet; the
-open questions at the end need an answer before the larger pieces are
-built.
+Status: **agreed design** (the questions at the end are decided);
+implementation follows the order of work below, one PR per step.
 
 ## Goal
 
@@ -86,8 +85,10 @@ MathRenderer(options)                                  // packages, tags…; cre
   formula(latex, display, style) -> MeasuredFormula            // metrics + draw, for self-laid-out hosts
   document([(latex, display)], style) -> [Result]              // a page's formulas, numbered together
 
-HostTextStyle = font size, color (or "inherit from the text"), the text
-font's x-height / ascent / descent (for alignment and question 2)
+HostTextStyle = font size, color (or "inherit from the text"), and the
+text font's ascent / descent where the platform needs them for alignment
+(Compose). As in TeX, math is set at the text's size: 1 em of the
+formula is 1 em of the surrounding text.
 ```
 
 ## What exists today
@@ -137,8 +138,8 @@ hold READMEs with a "renderer plan" each, but no renderer code.
    size"; nothing says how that relates to the surrounding text. MathJax's
    CHTML output scales math so its x-height matches the surrounding
    font's (`matchFontHeight: true`); its SVG output and TeX do not (math
-   at the text's size). We expose neither the font's x-height nor an
-   option.
+   at the text's size). The wrappers follow TeX (decided below), but
+   no binding says so yet.
 6. **No accessibility text.** Nothing gives VoiceOver, TalkBack, UI
    Automation or ARIA a label, nor copy-and-paste text.
 7. **Segments are awkward to use.** Each platform README explains how to
@@ -178,10 +179,9 @@ All of these are derived from the display list; none changes IR v1.
   rules, path verbs and coordinates, colors, tags, links) plus the
   metrics. Every binding exposes these arrays without per-item calls; in
   WASM they are typed-array views of linear memory.
-- **Font metrics for matching.** `x_height`, `axis_height` and the
-  font's ascender and descender in em (from the font's `OS/2` and `MATH`
-  tables), so a wrapper can relate the formula to the host font (see
-  question 2).
+- **Font metrics.** The math font's `axis_height` and its ascender and
+  descender in em (from its `OS/2` and `MATH` tables), for wrappers that
+  need them next to the host font's (Compose's placeholder alignment).
 - **Accessibility and copy text.** `Formula::source()` (the LaTeX) and
   `Formula::alt_text()` (for now the source, normalized; a speech form
   needs MathJax's semantic enrichment and is out of scope here).
@@ -476,8 +476,9 @@ Each step is its own PR.
    host and the tutorial-snippet check.
 3. Swift package, with `samples/apple`.
 4. Android library, with `samples/android`.
-5. Windows C++ header, with `samples/windows`.
-6. Later, optional: FindTeX for plain-text hosts.
+5. Windows C++ header, with `samples/windows` (Win32).
+6. Windows C# / WinUI wrapper over the C ABI, with a WinUI sample.
+7. Later, optional: FindTeX for plain-text hosts.
 
 ## Open questions
 
@@ -486,12 +487,13 @@ Each step is its own PR.
    bundled font wherever the platform can draw by glyph id (Apple,
    Windows, Android 31+); the core's outlines only where it cannot (web,
    Android below 31).
-2. **Size relative to the surrounding text.** TeX and MathJax's SVG
-   output set math at the text's size (1 em = the text's em). MathJax's
-   CHTML output scales it so the x-heights match (`matchFontHeight`,
-   default on there). Proposed: TeX's rule by default, with an option to
-   match the x-height.
-3. **Which platforms and languages, in which order.** Proposed above:
-   web, Swift, Kotlin, Windows C++. Open: whether Windows also needs a
-   C# / WinUI wrapper, and whether to publish the packages (SwiftPM,
-   Maven, npm, NuGet) now or keep them in the repo for now.
+2. ~~Size relative to the surrounding text.~~ **Decided:** as The
+   TeXbook does: math is set at the text's size (`\textfont` at the
+   current size; 1 em of the formula is the text's em), with no scaling
+   to match x-heights. MathJax's SVG output does the same; its CHTML
+   output's `matchFontHeight` is an HTML-output option formula-core does
+   not have, so this is not a departure.
+3. ~~Platforms and order.~~ **Decided:** web, Swift, Kotlin, Windows
+   C++, then a C# / WinUI wrapper. Packages are not published for now
+   (SwiftPM, Maven, npm, NuGet later); they are built and tested in the
+   repo.
