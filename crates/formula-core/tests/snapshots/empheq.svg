@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1449.60" height="218.62" viewBox="0 0 1449.60 218.62">
+<svg xmlns="http://www.w3.org/2000/svg" width="1449.60" height="220.54" viewBox="0 0 1449.60 220.54">
 <defs>
 <path id="g9" d="M0.3320 0.2380C0.3320 0.2350 0.3300 0.2320 0.3280 0.2300C0.2240 0.1520 0.1550 -0.0480 0.1550 -0.2080L0.1550 -0.2920C0.1550 -0.4520 0.2240 -0.6520 0.3280 -0.7300C0.3300 -0.7320 0.3320 -0.7350 0.3320 -0.7380C0.3320 -0.7430 0.3270 -0.7480 0.3220 -0.7480C0.3200 -0.7480 0.3180 -0.7470 0.3160 -0.7460C0.2060 -0.6630 0.1010 -0.4630 0.1010 -0.2920L0.1010 -0.2080C0.1010 -0.0370 0.2060 0.1630 0.3160 0.2460C0.3180 0.2470 0.3200 0.2480 0.3220 0.2480C0.3270 0.2480 0.3320 0.2430 0.3320 0.2380Z"/>
 <path id="g10" d="M0.2880 -0.2080L0.2880 -0.2920C0.2880 -0.4630 0.1830 -0.6630 0.0730 -0.7460C0.0710 -0.7470 0.0690 -0.7480 0.0670 -0.7480C0.0620 -0.7480 0.0570 -0.7430 0.0570 -0.7380C0.0570 -0.7350 0.0590 -0.7320 0.0610 -0.7300C0.1650 -0.6520 0.2340 -0.4520 0.2340 -0.2920L0.2340 -0.2080C0.2340 -0.0480 0.1650 0.1520 0.0610 0.2300C0.0590 0.2320 0.0570 0.2350 0.0570 0.2380C0.0570 0.2430 0.0620 0.2480 0.0670 0.2480C0.0690 0.2480 0.0710 0.2470 0.0730 0.2460C0.1830 0.1630 0.2880 -0.0370 0.2880 -0.2080Z"/>
@@ -26,19 +26,19 @@
 <path id="g6691" d="M0.5020 -0.0000L0.5020 -0.7480L0.4000 -0.7480L0.4000 -0.0000Z"/>
 <path id="g6872" d="M1.3870 0.1300L1.3620 0.1300C1.3230 0.2340 1.2170 0.3020 1.1020 0.3320C1.0810 0.3370 0.9830 0.3630 0.7910 0.3630L0.1880 0.3630L0.6970 -0.2340C0.7040 -0.2420 0.7060 -0.2450 0.7060 -0.2500C0.7060 -0.2500 0.7060 -0.2550 0.6990 -0.2650L0.2330 -0.9020L0.7810 -0.9020C0.9150 -0.9020 1.0060 -0.8880 1.0150 -0.8860C1.0690 -0.8780 1.1560 -0.8610 1.2350 -0.8110C1.2600 -0.7950 1.3280 -0.7500 1.3620 -0.6690L1.3870 -0.6690L1.2660 -0.9500L0.0840 -0.9500C0.0610 -0.9500 0.0600 -0.9490 0.0570 -0.9430C0.0560 -0.9400 0.0560 -0.9210 0.0560 -0.9100L0.5850 -0.1860L0.0670 0.4210C0.0570 0.4330 0.0570 0.4390 0.0570 0.4390C0.0570 0.4500 0.0660 0.4500 0.0840 0.4500L1.2660 0.4500Z"/>
 </defs>
-<g transform="translate(4.80 121.31)">
+<g transform="translate(4.80 122.27)">
 <use href="#g3535" transform="translate(502.29 0.00) scale(48.000)"/>
 <use href="#g929" transform="translate(548.32 0.00) scale(48.000)"/>
-<use href="#g1400" transform="translate(609.65 90.11) scale(48.000)"/>
-<use href="#g6690" transform="translate(609.65 57.01) scale(48.000)"/>
+<use href="#g1400" transform="translate(609.65 91.07) scale(48.000)"/>
+<use href="#g6690" transform="translate(609.65 57.49) scale(48.000)"/>
 <use href="#g1399" transform="translate(609.65 24.00) scale(48.000)"/>
-<use href="#g6690" transform="translate(609.65 -45.10) scale(48.000)"/>
-<use href="#g1398" transform="translate(609.65 -78.11) scale(48.000)"/>
-<use href="#g3528" transform="translate(652.94 -76.19) scale(48.000)"/>
-<use href="#g30" transform="translate(704.29 -76.19) scale(48.000)"/>
-<use href="#g3561" transform="translate(754.97 -76.19) scale(48.000)"/>
-<use href="#g3552" transform="translate(797.12 -76.19) scale(48.000)"/>
-<use href="#g5533" transform="translate(819.10 -93.61) scale(33.600)"/>
+<use href="#g6690" transform="translate(609.65 -45.58) scale(48.000)"/>
+<use href="#g1398" transform="translate(609.65 -79.07) scale(48.000)"/>
+<use href="#g3528" transform="translate(652.94 -77.15) scale(48.000)"/>
+<use href="#g30" transform="translate(704.29 -77.15) scale(48.000)"/>
+<use href="#g3561" transform="translate(754.97 -77.15) scale(48.000)"/>
+<use href="#g3552" transform="translate(797.12 -77.15) scale(48.000)"/>
+<use href="#g5533" transform="translate(819.10 -94.57) scale(33.600)"/>
 <use href="#g3548" transform="translate(653.04 35.45) scale(48.000)"/>
 <use href="#g30" transform="translate(704.29 35.45) scale(48.000)"/>
 <use href="#g6872" transform="translate(754.97 35.45) scale(48.000)"/>
@@ -50,14 +50,14 @@
 <use href="#g18" transform="translate(851.35 2.95) scale(48.000)"/>
 <use href="#g3562" transform="translate(838.04 68.37) scale(48.000)"/>
 <use href="#g5533" transform="translate(866.84 54.50) scale(33.600)"/>
-<use href="#g1404" transform="translate(894.41 90.11) scale(48.000)"/>
-<use href="#g6691" transform="translate(894.41 57.01) scale(48.000)"/>
+<use href="#g1404" transform="translate(894.41 91.07) scale(48.000)"/>
+<use href="#g6691" transform="translate(894.41 57.49) scale(48.000)"/>
 <use href="#g1403" transform="translate(894.41 24.00) scale(48.000)"/>
-<use href="#g6691" transform="translate(894.41 -45.10) scale(48.000)"/>
-<use href="#g1402" transform="translate(894.41 -78.11) scale(48.000)"/>
-<use href="#g9" transform="translate(1378.66 -76.19) scale(48.000)"/>
-<use href="#g18" transform="translate(1397.33 -76.19) scale(48.000)"/>
-<use href="#g10" transform="translate(1421.33 -76.19) scale(48.000)"/>
+<use href="#g6691" transform="translate(894.41 -45.58) scale(48.000)"/>
+<use href="#g1402" transform="translate(894.41 -79.07) scale(48.000)"/>
+<use href="#g9" transform="translate(1378.66 -77.15) scale(48.000)"/>
+<use href="#g18" transform="translate(1397.33 -77.15) scale(48.000)"/>
+<use href="#g10" transform="translate(1421.33 -77.15) scale(48.000)"/>
 <use href="#g9" transform="translate(1378.66 35.45) scale(48.000)"/>
 <use href="#g19" transform="translate(1397.33 35.45) scale(48.000)"/>
 <use href="#g10" transform="translate(1421.33 35.45) scale(48.000)"/>

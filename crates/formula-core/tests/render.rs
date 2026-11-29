@@ -1915,12 +1915,19 @@ fn sizes_reach_styled_fractions_grids_and_text() {
     let font = bundled_font();
     let options = RenderOptions::default();
     let at = |src: &str| render_latex(src, font, &options).unwrap();
-    // \dfrac and friends keep the size around them.
-    for frac in [r"\dfrac", r"\tfrac", r"\dbinom", r"\cfrac"] {
+    // \dfrac and friends keep the size around them; the
+    // \nulldelimiterspace on either side of a fraction without delimiters
+    // is TeX's 1.2pt at any size.
+    for (frac, pad) in [
+        (r"\dfrac", 0.24),
+        (r"\tfrac", 0.24),
+        (r"\dbinom", 0.0),
+        (r"\cfrac", 0.24),
+    ] {
         let plain = at(&format!(r"{frac}{{a}}{{b}}"));
         let large = at(&format!(r"\large{frac}{{a}}{{b}}"));
         assert!(
-            (large.width / plain.width - 1.2).abs() < 0.01,
+            ((large.width - pad) / (plain.width - pad) - 1.2).abs() < 0.01,
             "{frac}: {} {}",
             plain.width,
             large.width
@@ -3749,7 +3756,7 @@ fn physics_derivatives_dirac_notation_and_matrices() {
         (r"\dv{x}", "—dd𝑥"),
         (r"\dv[2]{f}{x}", "—d2𝑓d𝑥2"),
         (r"\dv*{f}{x}", "d𝑓/d𝑥"),
-        (r"\pdv{f}{x}{y}", "—∂2𝑓∂𝑥∂𝑦"),
+        (r"\pdv{f}{x}{y}", "—𝜕2𝑓𝜕𝑥𝜕𝑦"),
         (r"\fdv{F}{g}", "—𝛿𝐹𝛿𝑔"),
         (r"\var{F}", "𝛿𝐹"),
         // A bra before a ket is their inner product, physics's \braket

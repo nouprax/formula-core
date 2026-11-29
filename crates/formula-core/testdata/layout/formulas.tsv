@@ -1,0 +1,189 @@
+# Formulas whose layout is compared with LuaTeX's (and MathJax's SVG
+# output): an id, the style (display or text), and the formula. See
+# docs/mathjax-architecture.md, "Checking the layout".
+atoms	text	x
+atoms-sum	text	a+b=c
+atoms-ord	text	2xy
+atoms-rel-chain	text	a<b\le c\ne d
+atoms-punct	text	f(x,y)
+atoms-unary	text	-x+(-y)
+atoms-greek	text	\alpha\beta\Gamma\Delta\omega
+atoms-digits	text	3.14159
+atoms-bin-rel	text	a\times b\cdot c\to d
+atoms-colon	text	f\colon A\to B
+atoms-dots	text	1,2,\dots,n
+atoms-cdots	text	a+\cdots+b
+atoms-prime	text	f'(x)+g''
+atoms-mathbf	text	\mathbf{v}\cdot\mathbf{w}
+atoms-mathrm	text	\mathrm{d}x
+atoms-mathcal	text	\mathcal{F}\mathbb{R}\mathfrak{g}
+atoms-mathsf	text	\mathsf{A}\mathtt{B}\mathit{C}
+atoms-boldsymbol	text	\boldsymbol{\alpha}
+atoms-infty	text	\infty\partial\nabla\hbar
+space-thin	text	a\,b\:c\;d\!e
+space-quad	text	a\quad b\qquad c
+space-kern	text	a\kern1em b\mkern18mu c
+space-hspace	text	a\hspace{1cm}b
+space-mathop	text	\sin x\cos y
+space-log	text	\log\exp\ln x
+space-lim	text	\lim_{n\to\infty}a_n
+space-lim-display	display	\lim_{n\to\infty}a_n
+space-max	display	\max_{i}x_i
+space-operatorname	text	\operatorname{tr}A
+space-mod	text	a\bmod b
+space-pmod	text	a\equiv b\pmod{n}
+script-sup	text	x^2
+script-sub	text	x_i
+script-subsup	text	x_i^2
+script-display	display	x_i^2
+script-nested	text	x^{y^{z}}
+script-nested-sub	text	x_{i_{j}}
+script-italic	text	V^2_1
+script-f	text	f^2
+script-prime-sup	text	f'^2
+script-big	text	x^{\frac{1}{2}}
+script-long	text	e^{-x^2/2}
+script-paren	text	(a+b)^2
+script-greek	text	\Gamma_{\mu\nu}^{\lambda}
+script-tall-sub	text	x_{\frac{a}{b}}
+script-empty-base	text	{}^{14}C
+script-group	text	{x}^2
+script-sideset	display	\sideset{_a^b}{_c^d}\sum
+script-prescript	text	{}_{a}^{b}X
+script-sum-text	text	\sum_{i=1}^n i
+script-int-text	text	\int_0^1 f
+frac	display	\frac{a}{b}
+frac-text	text	\frac{a}{b}
+frac-tall	display	\frac{a+b}{c+d}
+frac-nested	display	\frac{1}{1+\frac{1}{x}}
+frac-dfrac	text	\dfrac{1}{2}
+frac-tfrac	display	\tfrac{1}{2}
+frac-binom	display	\binom{n}{k}
+frac-binom-text	text	\binom{n}{k}
+frac-atop	display	{a\atop b}
+frac-over	display	{a\over b}
+frac-choose	display	{n\choose k}
+frac-above	display	{a\above 2pt b}
+frac-genfrac	display	\genfrac{[}{]}{0pt}{}{a}{b}
+frac-cfrac	display	\cfrac{1}{1+\cfrac{1}{2}}
+frac-wide-num	display	\frac{x+y+z}{2}
+frac-descender	display	\frac{y}{g}
+frac-script	text	\frac{x^2}{y_1}
+sqrt	text	\sqrt{x}
+sqrt-display	display	\sqrt{x}
+sqrt-tall	display	\sqrt{\frac{a}{b}}
+sqrt-index	display	\sqrt[3]{x}
+sqrt-index-text	text	\sqrt[n]{a+b}
+sqrt-nested	display	\sqrt{1+\sqrt{1+x}}
+sqrt-small	text	\sqrt{2}
+sqrt-y	text	\sqrt{y}
+sqrt-big	display	\sqrt{\frac{\frac{a}{b}}{\frac{c}{d}}}
+op-sum	display	\sum_{i=1}^n i^2
+op-prod	display	\prod_{k=1}^{\infty}a_k
+op-int	display	\int_0^1 x\,dx
+op-int-limits	display	\int\limits_0^1 x
+op-iint	display	\iint_D f
+op-oint	display	\oint_C F
+op-bigcup	display	\bigcup_{i\in I}A_i
+op-nolimits	display	\sum\nolimits_{i}a_i
+op-text-limits	text	\sum\limits_{i=1}^n
+op-substack	display	\sum_{\substack{0<i<m\\0<j<n}}P(i,j)
+op-limsup	display	\limsup_{n\to\infty}x_n
+op-big-frac	display	\sum_{n=1}^\infty\frac{1}{n^2}
+delim-paren	text	(x)
+delim-left-right	display	\left(\frac{a}{b}\right)
+delim-left-right-text	text	\left(x\right)
+delim-brackets	display	\left[\frac{1}{2}\right]
+delim-braces	display	\left\{\frac{a}{b}\right\}
+delim-angle	display	\left\langle\frac{a}{b}\right\rangle
+delim-bars	display	\left|\frac{a}{b}\right|
+delim-norm	display	\left\|\frac{a}{b}\right\|
+delim-middle	display	\left(a\middle|\frac{b}{c}\right)
+delim-dot	display	\left.\frac{a}{b}\right|
+delim-big	text	\big(\Big(\bigg(\Bigg(
+delim-bigl	text	\bigl(x\bigr)
+delim-tall	display	\left(\frac{\frac{a}{b}}{\frac{c}{d}}\right)
+delim-very-tall	display	\left(\begin{matrix}a\\b\\c\\d\\e\end{matrix}\right)
+delim-floor	display	\left\lfloor\frac{n}{2}\right\rfloor
+delim-ceil	text	\lceil x\rceil
+delim-slash	display	\left/\frac{a}{b}\right\backslash
+delim-arrow	display	\left\uparrow\frac{a}{b}\right\Downarrow
+accent-hat	text	\hat{a}
+accent-widehat	text	\widehat{abc}
+accent-tilde	text	\tilde{x}
+accent-widetilde	text	\widetilde{xyz}
+accent-bar	text	\bar{x}
+accent-vec	text	\vec{v}
+accent-dot	text	\dot{x}\ddot{y}
+accent-check	text	\check{a}\breve{b}\acute{c}\grave{d}
+accent-capital	text	\hat{A}
+accent-italic	text	\hat{f}
+accent-nested	text	\hat{\hat{a}}
+accent-overline	text	\overline{a+b}
+accent-underline	text	\underline{a+b}
+accent-overbrace	display	\overbrace{a+b+c}^{n}
+accent-underbrace	display	\underbrace{a+b+c}_{n}
+accent-overrightarrow	text	\overrightarrow{AB}
+accent-overleftrightarrow	text	\overleftrightarrow{AB}
+accent-sub	text	\hat{a}_1
+accent-mathring	text	\mathring{A}
+over-stackrel	text	\stackrel{\text{def}}{=}
+over-overset	text	\overset{*}{X}
+over-underset	text	\underset{n}{\max}
+over-xrightarrow	text	\xrightarrow{f}
+over-xleftarrow	text	\xleftarrow[g]{f}
+over-buildrel	text	\buildrel a\over\to
+matrix	display	\begin{matrix}a&b\\c&d\end{matrix}
+matrix-pmatrix	display	\begin{pmatrix}1&0\\0&1\end{pmatrix}
+matrix-bmatrix	display	\begin{bmatrix}a&b\\c&d\end{bmatrix}
+matrix-vmatrix	display	\begin{vmatrix}a&b\\c&d\end{vmatrix}
+matrix-uneven	display	\begin{pmatrix}a+b&c\\d&e^2\end{pmatrix}
+matrix-smallmatrix	text	\left(\begin{smallmatrix}a&b\\c&d\end{smallmatrix}\right)
+matrix-cases	display	f(x)=\begin{cases}1&x>0\\0&x\le0\end{cases}
+matrix-array	display	\begin{array}{lcr}a&b&c\\dd&ee&ff\end{array}
+matrix-array-rules	display	\begin{array}{|c|c|}\hline a&b\\\hline c&d\\\hline\end{array}
+matrix-aligned	display	\begin{aligned}a&=b+c\\d&=e\end{aligned}
+matrix-gathered	display	\begin{gathered}a=b\\c+d=e\end{gathered}
+matrix-alignedat	display	\begin{alignedat}{2}a&=b&c&=d\\e&=f&g&=h\end{alignedat}
+matrix-dots	display	\begin{pmatrix}a_{11}&\cdots&a_{1n}\\\vdots&\ddots&\vdots\\a_{m1}&\cdots&a_{mn}\end{pmatrix}
+misc-phantom	text	a\phantom{b}c
+misc-hphantom	text	a\hphantom{bb}c
+misc-vphantom	text	\sqrt{\vphantom{b}a}
+misc-smash	text	\sqrt{\smash{y}}
+misc-mathclap	text	\sum_{\mathclap{i}}
+misc-rlap	text	\rlap{x}y
+misc-not	text	a\not= b
+misc-neq	text	a\neq b
+misc-rule	text	a\rule{1em}{0.5em}b
+misc-raise	text	a\raise.5em\hbox{b}c
+misc-mathchoice	display	\mathchoice{a}{b}{c}{d}
+misc-displaystyle	text	\displaystyle\sum_i x
+misc-scriptstyle	text	a{\scriptstyle b}{\scriptscriptstyle c}
+misc-boxed	text	\boxed{x}
+misc-color	text	{\color{red}x}+y
+misc-mathop	text	\mathop{x}\nolimits_a
+misc-mathbin	text	a\mathbin{x}b
+misc-mathrel	text	a\mathrel{x}b
+misc-mathinner	text	a\mathinner{x}b
+misc-big-ops	text	a\bigcirc b\bigstar c
+misc-arrows	text	A\Longrightarrow B\leftrightarrow C
+misc-mapsto	text	x\mapsto y\longmapsto z
+misc-sets	text	A\cup B\cap C\subseteq D
+misc-quantifiers	text	\forall x\exists y
+misc-text	text	a\text{ if }b
+misc-mbox	text	\mbox{a}x
+real-quadratic	display	x=\frac{-b\pm\sqrt{b^2-4ac}}{2a}
+real-euler	display	e^{i\pi}+1=0
+real-gauss	display	\int_{-\infty}^{\infty}e^{-x^2}\,dx=\sqrt{\pi}
+real-basel	display	\sum_{n=1}^{\infty}\frac{1}{n^2}=\frac{\pi^2}{6}
+real-cauchy	display	f(a)=\frac{1}{2\pi i}\oint_\gamma\frac{f(z)}{z-a}\,dz
+real-maxwell	display	\nabla\times\mathbf{E}=-\frac{\partial\mathbf{B}}{\partial t}
+real-binomial	display	(x+y)^n=\sum_{k=0}^n\binom{n}{k}x^ky^{n-k}
+real-taylor	display	f(x)=\sum_{n=0}^\infty\frac{f^{(n)}(a)}{n!}(x-a)^n
+real-schrodinger	display	i\hbar\frac{\partial}{\partial t}\Psi=\hat H\Psi
+real-limit	display	\lim_{x\to0}\frac{\sin x}{x}=1
+real-det	display	\det\begin{pmatrix}a&b\\c&d\end{pmatrix}=ad-bc
+real-stirling	display	n!\sim\sqrt{2\pi n}\left(\frac{n}{e}\right)^n
+real-inline	text	\sum_{i=1}^n x_i^2\le\left(\sum_{i=1}^n|x_i|\right)^2
+real-zeta	display	\zeta(s)=\prod_{p}\frac{1}{1-p^{-s}}
+real-fourier	display	\hat f(\xi)=\int_{-\infty}^\infty f(x)e^{-2\pi ix\xi}\,dx

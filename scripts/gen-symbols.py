@@ -194,8 +194,10 @@ for path in [BASE, AMS]:
                     ch = ITALIC_GREEK_UPPER.get(ch, ITALIC_OTHER.get(ch, ch))
                 elif variant == "DOUBLESTRUCK":
                     ch = DOUBLE_STRUCK.get(ch, ch)
-                # Lowercase Greek variants (varkappa, digamma) are italic letters.
-                kind = "GreekLower" if "\u03b1" <= ch <= "\u03ff" else "Fixed"
+                # Lowercase Greek variants (varkappa, digamma) are italic
+                # letters, and so is \partial (cmmi's, U+1D715 in Unicode's
+                # math italic, as MathJax's italic mi draws it).
+                kind = "GreekLower" if "\u03b1" <= ch <= "\u03ff" or ch == "\u2202" else "Fixed"
                 add(key, ch, "Ord", kind, "mathchar0mi")
             elif map_name.endswith("mathchar0mo"):
                 cls = TEX_CLASS.get(key) or explicit_class(attrs) or mathjax_class(ch)
@@ -278,7 +280,8 @@ print("    /// A digit: upright, or in the math font.")
 print("    Digit,")
 print("    /// Upright, changed by the math font (TeX's class 7: uppercase Greek).")
 print("    Variable,")
-print("    /// Italic lowercase Greek: only `\\boldsymbol` and italic `\\sym...` change it.")
+print("    /// Italic lowercase Greek (and `\\partial`): only `\\boldsymbol` and italic")
+print("    /// `\\sym...` change it.")
 print("    GreekLower,")
 print("}")
 print()

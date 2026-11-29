@@ -19,7 +19,8 @@ pub(crate) enum Kind {
     Digit,
     /// Upright, changed by the math font (TeX's class 7: uppercase Greek).
     Variable,
-    /// Italic lowercase Greek: only `\boldsymbol` and italic `\sym...` change it.
+    /// Italic lowercase Greek (and `\partial`): only `\boldsymbol` and italic
+    /// `\sym...` change it.
     GreekLower,
 }
 
@@ -356,7 +357,7 @@ pub(crate) static SYMBOLS: &[(&str, char, AtomClass, Kind)] = &[
     ("otimes", '\u{2297}', Bin, Kind::Fixed),
     ("owns", '\u{220B}', Rel, Kind::Fixed),
     ("parallel", '\u{2225}', Rel, Kind::Fixed),
-    ("partial", '\u{2202}', Ord, Kind::Fixed),
+    ("partial", '\u{2202}', Ord, Kind::GreekLower),
     ("perp", '\u{27C2}', Rel, Kind::Fixed),
     ("perthousand", '\u{2030}', Ord, Kind::Fixed),
     ("phi", '\u{03D5}', Ord, Kind::GreekLower),
