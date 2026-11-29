@@ -1,4 +1,4 @@
-# Platform API design (proposal)
+# Platform API design
 
 Status: **agreed design** (the questions at the end are decided);
 implementation follows the order of work below, one PR per step.
