@@ -131,24 +131,25 @@ pub(crate) struct Deep {
     pub(crate) push: bool,
 }
 
+/// A macro's method as `deep!` makes it: its frame, given the macro's
+/// name and arguments.
+pub(crate) type MacroFrame =
+    for<'p, 'a> fn(&'p mut TexParser<'a>, &'p str, &'p [Arg], Out<PResult>) -> Frame<'p>;
+
+/// A method of a token as `deep!` makes it: its frame, given the token.
+pub(crate) type StrFrame =
+    for<'p, 'a> fn(&'p mut TexParser<'a>, &'p str, Out<PResult>) -> Frame<'p>;
+
+/// An environment's method as `deep!` makes it: its frame, given its
+/// `\begin` item and arguments.
+pub(crate) type EnvFrame =
+    for<'p, 'a> fn(&'p mut TexParser<'a>, Box<dyn StackItem>, &'p [Arg], Out<PResult>) -> Frame<'p>;
+
 /// A [`Deep`] call: the method, as `deep!` makes it, and what it is given.
 pub(crate) enum Call {
-    Macro(
-        for<'p, 'a> fn(&'p mut TexParser<'a>, &'p str, &'p [Arg], Out<PResult>) -> Frame<'p>,
-        String,
-        Vec<Arg>,
-    ),
-    Str(for<'p, 'a> fn(&'p mut TexParser<'a>, &'p str, Out<PResult>) -> Frame<'p>, String),
-    Env(
-        for<'p, 'a> fn(
-            &'p mut TexParser<'a>,
-            Box<dyn StackItem>,
-            &'p [Arg],
-            Out<PResult>,
-        ) -> Frame<'p>,
-        Box<dyn StackItem>,
-        Vec<Arg>,
-    ),
+    Macro(MacroFrame, String, Vec<Arg>),
+    Str(StrFrame, String),
+    Env(EnvFrame, Box<dyn StackItem>, Vec<Arg>),
     /// `controlSequence`: the macro `name`, parsed with the macro handlers.
     Command(String),
 }
@@ -169,11 +170,15 @@ impl Deep {
         let calls = parser.calls.clone();
         let result = match call {
             Call::Macro(method, name, args) => {
-                calls.call_with(|out| method(parser, &name, &args, out)).await
+                calls
+                    .call_with(|out| method(parser, &name, &args, out))
+                    .await
             }
             Call::Str(method, token) => calls.call_with(|out| method(parser, &token, out)).await,
             Call::Env(method, begin, args) => {
-                calls.call_with(|out| method(parser, begin, &args, out)).await
+                calls
+                    .call_with(|out| method(parser, begin, &args, out))
+                    .await
             }
             // Boxed, as the macro's parse may run a call in turn; on the
             // stack of the caller, as a macro's method that goes deeper
@@ -216,9 +221,12 @@ macro_rules! deep {
             ) -> $crate::tex::types::Frame<'p> {
                 Box::pin(async move { out.set($method(parser, token).await) })
             }
-            Ok($crate::tex::types::ParseResult::Deep($crate::tex::types::Deep::new(
-                $crate::tex::types::Call::Str(frame, token.to_owned()),
-            )))
+            Ok($crate::tex::types::ParseResult::Deep(
+                $crate::tex::types::Deep::new($crate::tex::types::Call::Str(
+                    frame,
+                    token.to_owned(),
+                )),
+            ))
         }
     };
     (env $method:path) => {
@@ -233,9 +241,13 @@ macro_rules! deep {
             ) -> $crate::tex::types::Frame<'p> {
                 Box::pin(async move { out.set($method(parser, begin, args).await) })
             }
-            Ok($crate::tex::types::ParseResult::Deep($crate::tex::types::Deep::new(
-                $crate::tex::types::Call::Env(frame, begin, args.to_vec()),
-            )))
+            Ok($crate::tex::types::ParseResult::Deep(
+                $crate::tex::types::Deep::new($crate::tex::types::Call::Env(
+                    frame,
+                    begin,
+                    args.to_vec(),
+                )),
+            ))
         }
     };
     ($method:path) => {
@@ -250,9 +262,13 @@ macro_rules! deep {
             ) -> $crate::tex::types::Frame<'p> {
                 Box::pin(async move { out.set($method(parser, name, args).await) })
             }
-            Ok($crate::tex::types::ParseResult::Deep($crate::tex::types::Deep::new(
-                $crate::tex::types::Call::Macro(frame, name.to_owned(), args.to_vec()),
-            )))
+            Ok($crate::tex::types::ParseResult::Deep(
+                $crate::tex::types::Deep::new($crate::tex::types::Call::Macro(
+                    frame,
+                    name.to_owned(),
+                    args.to_vec(),
+                )),
+            ))
         }
     };
 }
