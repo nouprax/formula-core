@@ -2412,9 +2412,8 @@ impl Node {
     }
 }
 
-/// The compiler's drop recurses once per level of nesting, which no
-/// [`crate::stack::grown`] can wrap: a formula nested deep enough would
-/// overflow the stack when it is dropped. Instead the nodes in a node are
+/// The compiler's drop recurses once per level of nesting: a formula
+/// nested deep enough would overflow the stack when it is dropped. Instead the nodes in a node are
 /// moved to a list of their own and dropped one by one, each emptied of
 /// its nodes first, so that the drop of each recurses at most one level.
 impl Drop for Node {

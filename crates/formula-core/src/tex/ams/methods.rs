@@ -599,36 +599,53 @@ fn sideset(pre: Node, post: Node, base: Node) -> Node {
 /// `\sideset`'s scripts: `{_a^b}` parses to scripts on an empty base.
 /// Under html's `\style`, the scripts of the node it is on, each in the
 /// style.
-fn side_scripts(mut arg: Node) -> (Option<Node>, Option<Node>) {
-    let mut scripts = match arg {
-        Node::Row(ref mut items, _) if items.len() == 1 => items.remove(0),
-        other => other,
-    };
-    match &mut scripts {
-        Node::Scripts { sup, sub, .. } => (sub.take().map(|b| *b), sup.take().map(|b| *b)),
-        Node::Styled {
-            body,
-            color,
-            background,
-            rule,
-            rule_color,
-            rule_style,
-            span,
-        } => {
-            let body = std::mem::replace(body.as_mut(), Node::Row(Vec::new(), Span::NONE));
-            let styled = |n: Node| Node::Styled {
-                body: Box::new(n),
-                color: *color,
-                background: *background,
-                rule: *rule,
-                rule_color: *rule_color,
-                rule_style: *rule_style,
-                span: *span,
-            };
-            let (sub, sup) = side_scripts(body);
-            (sub.map(styled), sup.map(styled))
+fn side_scripts(arg: Node) -> (Option<Node>, Option<Node>) {
+    // The styles the scripts are under, outermost first (a loop: they may
+    // nest as deep as the formula).
+    let mut styles = Vec::new();
+    let mut node = arg;
+    loop {
+        let mut scripts = match node {
+            Node::Row(ref mut items, _) if items.len() == 1 => items.remove(0),
+            other => other,
+        };
+        match &mut scripts {
+            Node::Scripts { sup, sub, .. } => {
+                let styled = |mut n: Node| {
+                    for &(color, background, rule, rule_color, rule_style, span) in
+                        styles.iter().rev()
+                    {
+                        n = Node::Styled {
+                            body: Box::new(n),
+                            color,
+                            background,
+                            rule,
+                            rule_color,
+                            rule_style,
+                            span,
+                        };
+                    }
+                    n
+                };
+                return (
+                    sub.take().map(|b| styled(*b)),
+                    sup.take().map(|b| styled(*b)),
+                );
+            }
+            Node::Styled {
+                body,
+                color,
+                background,
+                rule,
+                rule_color,
+                rule_style,
+                span,
+            } => {
+                styles.push((*color, *background, *rule, *rule_color, *rule_style, *span));
+                node = std::mem::replace(body.as_mut(), Node::Row(Vec::new(), Span::NONE));
+            }
+            _ => return (None, None),
         }
-        _ => (None, None),
     }
 }
 

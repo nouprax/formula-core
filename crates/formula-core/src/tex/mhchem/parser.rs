@@ -10,7 +10,10 @@
 //! mhchemParser is Copyright (c) 2015-2023 Martin Hensel, under the Apache
 //! License 2.0.
 
+use crate::stack::Calls;
 use crate::tex::parse_options::MAX_DEPTH;
+use std::future::Future;
+use std::pin::Pin;
 
 use crate::tex::regexp::{RegExp, is_js_space, re};
 
@@ -909,10 +912,11 @@ fn concat_array(a: &mut Vec<Parsed>, b: Ret) {
 /// `depth` deep (not mhchemParser's: deeper, its parse is the error for a
 /// formula nested too deeply, as `\ce` in `\ce` nests the TeX it makes).
 /// Grows the stack as it recurses.
-pub(crate) fn go(
+pub(crate) async fn go(
     input: Option<&str>,
     machine: &'static Machine,
     depth: usize,
+    calls: &Calls,
 ) -> Result<Vec<Parsed>, Error> {
     let Some(depth) = depth.checked_sub(1) else {
         return Err((
@@ -920,13 +924,17 @@ pub(crate) fn go(
             format!("formula nested too deeply (more than {MAX_DEPTH} levels)"),
         ));
     };
-    crate::stack::grown(|| go_in(input, machine, depth))
+    // Boxed, as it calls itself.
+    let parse: Pin<Box<dyn Future<Output = Result<Vec<Parsed>, Error>> + '_>> =
+        Box::pin(go_in(input, machine, depth, calls));
+    calls.call(parse).await
 }
 
-fn go_in(
+async fn go_in(
     input: Option<&str>,
     machine: &'static Machine,
     depth: usize,
+    calls: &Calls,
 ) -> Result<Vec<Parsed>, Error> {
     let Some(input) = input.filter(|s| !s.is_empty()) else {
         return Ok(Vec::new());
@@ -976,9 +984,9 @@ fn go_in(
             let task = t.task;
             // Execute actions
             for act in task.action {
-                let o = match machine_action(machine.name, act, &mut buffer, &m)? {
+                let o = match machine_action(machine.name, act, &mut buffer, &m, calls).await? {
                     Some(o) => o,
-                    None => match action(act, &mut buffer, &m)? {
+                    None => match action(act, &mut buffer, &m, calls).await? {
                         Some(o) => o,
                         // Trying to use non-existing action
                         None => {
@@ -1021,7 +1029,12 @@ fn opt_str(o: Opt) -> Option<&'static str> {
 }
 
 /// The generic actions (`actions`); `None` for one there is not.
-fn action(act: &Act, buffer: &mut Buffer, m: &M) -> Result<Option<Ret>, Error> {
+async fn action(
+    act: &Act,
+    buffer: &mut Buffer,
+    m: &M,
+    calls: &Calls,
+) -> Result<Option<Ret>, Error> {
     let ms = || m.s();
     Ok(Some(match act.type_ {
         "a=" => {
@@ -1077,13 +1090,15 @@ fn action(act: &Act, buffer: &mut Buffer, m: &M) -> Result<Option<Ret>, Error> {
         },
         "write" => Ret::One(Parsed::Str(opt_str(act.option).unwrap_or("").into())),
         "rm" => Ret::One(Parsed::P1("rm", ms())),
-        "text" => Ret::Many(go(Some(&ms()), machine!("text"), buffer.depth)?),
-        "tex-math" => Ret::Many(go(Some(&ms()), machine!("tex-math"), buffer.depth)?),
-        "tex-math tight" => Ret::Many(go(Some(&ms()), machine!("tex-math tight"), buffer.depth)?),
+        "text" => Ret::Many(go(Some(&ms()), machine!("text"), buffer.depth, calls).await?),
+        "tex-math" => Ret::Many(go(Some(&ms()), machine!("tex-math"), buffer.depth, calls).await?),
+        "tex-math tight" => {
+            Ret::Many(go(Some(&ms()), machine!("tex-math tight"), buffer.depth, calls).await?)
+        }
         "bond" => bond(m, act.option),
         "color0-output" => Ret::One(Parsed::Color0(ms())),
-        "ce" => Ret::Many(go(Some(&ms()), machine!("ce"), buffer.depth)?),
-        "pu" => Ret::Many(go(Some(&ms()), machine!("pu"), buffer.depth)?),
+        "ce" => Ret::Many(go(Some(&ms()), machine!("ce"), buffer.depth, calls).await?),
+        "pu" => Ret::Many(go(Some(&ms()), machine!("pu"), buffer.depth, calls).await?),
         "1/2" => {
             let mut m = ms();
             let mut ret = Vec::new();
@@ -1104,7 +1119,7 @@ fn action(act: &Act, buffer: &mut Buffer, m: &M) -> Result<Option<Ret>, Error> {
             }
             Ret::Many(ret)
         }
-        "9,9" => Ret::Many(go(Some(&ms()), machine!("9,9"), buffer.depth)?),
+        "9,9" => Ret::Many(go(Some(&ms()), machine!("9,9"), buffer.depth, calls).await?),
         _ => return Ok(None),
     }))
 }
@@ -1119,14 +1134,15 @@ fn bond(m: &M, k: Opt) -> Ret {
 
 /// The actions of the machine named `machine` (its `actions`), looked in
 /// before the generic ones; `None` for one it does not have.
-fn machine_action(
+async fn machine_action(
     machine: &str,
     act: &Act,
     buffer: &mut Buffer,
     m: &M,
+    calls: &Calls,
 ) -> Result<Option<Ret>, Error> {
     Ok(Some(match (machine, act.type_) {
-        ("ce", name) => match ce_action(name, act.option, buffer, m)? {
+        ("ce", name) => match ce_action(name, act.option, buffer, m, calls).await? {
             Some(r) => r,
             None => return Ok(None),
         },
@@ -1141,15 +1157,15 @@ fn machine_action(
         }
         ("pq", "state of aggregation") => Ret::One(Parsed::P1List(
             "state of aggregation subscript",
-            go(Some(&m.s()), machine!("o"), buffer.depth)?,
+            go(Some(&m.s()), machine!("o"), buffer.depth, calls).await?,
         )),
         ("pq", "color-output") => Ret::One(Parsed::Color(
             m.at(0).unwrap_or("").into(),
-            go(m.at(1), machine!("pq"), buffer.depth)?,
+            go(m.at(1), machine!("pq"), buffer.depth, calls).await?,
         )),
         ("bd", "color-output") => Ret::One(Parsed::Color(
             m.at(0).unwrap_or("").into(),
-            go(m.at(1), machine!("bd"), buffer.depth)?,
+            go(m.at(1), machine!("bd"), buffer.depth, calls).await?,
         )),
         ("oxidation", "roman-numeral") => Ret::One(Parsed::P1(
             "roman numeral",
@@ -1170,7 +1186,7 @@ fn machine_action(
             Ret::None
         }
         ("9,9", "comma") => Ret::One(Parsed::Type("commaDecimal")),
-        ("pu", name) => match pu_action(name, act.option, buffer, m)? {
+        ("pu", name) => match pu_action(name, act.option, buffer, m, calls).await? {
             Some(r) => r,
             None => return Ok(None),
         },
@@ -1187,7 +1203,9 @@ fn machine_action(
                 let rm = buffer.rm.clone().unwrap_or_default();
                 match match_!("{(...)}", &rm)? {
                     Some((inner, "")) => {
-                        ret = Ret::Many(go(Some(&inner.s()), machine!("pu"), buffer.depth)?)
+                        ret = Ret::Many(
+                            go(Some(&inner.s()), machine!("pu"), buffer.depth, calls).await?,
+                        )
                     }
                     _ => ret = Ret::One(Parsed::P1("rm", rm)),
                 }
@@ -1242,17 +1260,23 @@ fn machine_action(
 }
 
 /// The `ce` machine's actions.
-fn ce_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Option<Ret>, Error> {
+async fn ce_action(
+    name: &str,
+    option: Opt,
+    buffer: &mut Buffer,
+    m: &M,
+    calls: &Calls,
+) -> Result<Option<Ret>, Error> {
     Ok(Some(match name {
         "o after d" => {
             let mut ret;
             if re!(r"^[1-9][0-9]*$").test(buffer.d.as_deref().unwrap_or("")) {
                 let tmp = buffer.d.take();
-                ret = ce_output(buffer, None)?.into_vec();
+                ret = ce_output(buffer, None, calls).await?.into_vec();
                 ret.push(Parsed::Type("tinySkip"));
                 buffer.b = tmp;
             } else {
-                ret = ce_output(buffer, None)?.into_vec();
+                ret = ce_output(buffer, None, calls).await?.into_vec();
             }
             append(&mut buffer.o, &m.s());
             Ret::Many(ret)
@@ -1265,7 +1289,7 @@ fn ce_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
         "charge or bond" => {
             if buffer.begins_with_bond {
                 let mut ret = Vec::new();
-                concat_array(&mut ret, ce_output(buffer, None)?);
+                concat_array(&mut ret, ce_output(buffer, None, calls).await?);
                 concat_array(&mut ret, bond(m, Opt::Str("-")));
                 Ret::Many(ret)
             } else {
@@ -1295,15 +1319,15 @@ fn ce_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
             }
             let mut ret = Vec::new();
             if hyphen_follows {
-                concat_array(&mut ret, ce_output(buffer, None)?);
+                concat_array(&mut ret, ce_output(buffer, None, calls).await?);
                 ret.push(Parsed::Type("hyphen"));
             } else {
                 let c1 = match_!("digits", buffer.d.as_deref().unwrap_or(""))?;
                 if is_after_d && c1.is_some_and(|(_, rest)| rest.is_empty()) {
                     append(&mut buffer.d, &m.s());
-                    concat_array(&mut ret, ce_output(buffer, None)?);
+                    concat_array(&mut ret, ce_output(buffer, None, calls).await?);
                 } else {
-                    concat_array(&mut ret, ce_output(buffer, None)?);
+                    concat_array(&mut ret, ce_output(buffer, None, calls).await?);
                     concat_array(&mut ret, bond(m, Opt::Str("-")));
                 }
             }
@@ -1339,7 +1363,7 @@ fn ce_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
         }
         "state of aggregation" => Ret::One(Parsed::P1List(
             "state of aggregation",
-            go(Some(&m.s()), machine!("o"), buffer.depth)?,
+            go(Some(&m.s()), machine!("o"), buffer.depth, calls).await?,
         )),
         "comma" => {
             let m = m.s();
@@ -1351,16 +1375,20 @@ fn ce_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
                 Ret::One(Parsed::P1("comma enumeration M", a))
             }
         }
-        "output" => ce_output(
-            buffer,
-            match option {
-                Opt::Num(n) => Some(n),
-                _ => None,
-            },
-        )?,
+        "output" => {
+            ce_output(
+                buffer,
+                match option {
+                    Opt::Num(n) => Some(n),
+                    _ => None,
+                },
+                calls,
+            )
+            .await?
+        }
         "oxidation-output" => {
             let mut ret = vec![Parsed::Str("{".into())];
-            ret.extend(go(Some(&m.s()), machine!("oxidation"), buffer.depth)?);
+            ret.extend(go(Some(&m.s()), machine!("oxidation"), buffer.depth, calls).await?);
             ret.push(Parsed::Str("}".into()));
             Ret::Many(ret)
         }
@@ -1373,13 +1401,13 @@ fn ce_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
             };
             Ret::One(Parsed::P1P2List(
                 type_,
-                go(m.at(0), machine!("ce"), buffer.depth)?,
-                go(m.at(1), machine!("ce"), buffer.depth)?,
+                go(m.at(0), machine!("ce"), buffer.depth, calls).await?,
+                go(m.at(1), machine!("ce"), buffer.depth, calls).await?,
             ))
         }
         "color-output" => Ret::One(Parsed::Color(
             m.at(0).unwrap_or("").into(),
-            go(m.at(1), machine!("ce"), buffer.depth)?,
+            go(m.at(1), machine!("ce"), buffer.depth, calls).await?,
         )),
         "r=" => {
             buffer.r = Some(m.s());
@@ -1418,7 +1446,11 @@ fn ce_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
 /// space just read (only in state 1); 2, as 1, and the entity can have an
 /// amount, so output `a\,` instead of making it `o` (only in states `a`
 /// and `as`).
-fn ce_output(buffer: &mut Buffer, entity_follows: Option<u8>) -> Result<Ret, Error> {
+async fn ce_output(
+    buffer: &mut Buffer,
+    entity_follows: Option<u8>,
+    calls: &Calls,
+) -> Result<Ret, Error> {
     let ret;
     if !t(&buffer.r) {
         let mut v = Vec::new();
@@ -1464,26 +1496,26 @@ fn ce_output(buffer: &mut Buffer, entity_follows: Option<u8>) -> Result<Ret, Err
                 machine!("bd")
             };
             v.push(Parsed::Chemfive(Box::new(Chemfive {
-                a: go(buffer.a.as_deref(), machine!("a"), buffer.depth)?,
-                b: go(buffer.b.as_deref(), machine!("bd"), buffer.depth)?,
-                p: go(buffer.p.as_deref(), machine!("pq"), buffer.depth)?,
-                o: go(buffer.o.as_deref(), machine!("o"), buffer.depth)?,
-                q: go(buffer.q.as_deref(), machine!("pq"), buffer.depth)?,
-                d: go(buffer.d.as_deref(), d_machine, buffer.depth)?,
+                a: go(buffer.a.as_deref(), machine!("a"), buffer.depth, calls).await?,
+                b: go(buffer.b.as_deref(), machine!("bd"), buffer.depth, calls).await?,
+                p: go(buffer.p.as_deref(), machine!("pq"), buffer.depth, calls).await?,
+                o: go(buffer.o.as_deref(), machine!("o"), buffer.depth, calls).await?,
+                q: go(buffer.q.as_deref(), machine!("pq"), buffer.depth, calls).await?,
+                d: go(buffer.d.as_deref(), d_machine, buffer.depth, calls).await?,
                 d_type: buffer.d_type,
             })));
         }
         ret = Ret::Many(v);
     } else {
-        let part = |t: &Option<String>, s: &Option<String>| -> Result<Vec<Parsed>, Error> {
+        let part = async |t: &Option<String>, s: &Option<String>| -> Result<Vec<Parsed>, Error> {
             match t.as_deref() {
-                Some("M") => go(s.as_deref(), machine!("tex-math"), buffer.depth),
+                Some("M") => go(s.as_deref(), machine!("tex-math"), buffer.depth, calls).await,
                 Some("T") => Ok(vec![Parsed::P1("text", s.clone().unwrap_or_default())]),
-                _ => go(s.as_deref(), machine!("ce"), buffer.depth),
+                _ => go(s.as_deref(), machine!("ce"), buffer.depth, calls).await,
             }
         };
-        let rd = part(&buffer.rdt, &buffer.rd)?;
-        let rq = part(&buffer.rqt, &buffer.rq)?;
+        let rd = part(&buffer.rdt, &buffer.rd).await?;
+        let rq = part(&buffer.rqt, &buffer.rq).await?;
         ret = Ret::One(Parsed::Arrow(buffer.r.clone().unwrap_or_default(), rd, rq));
     }
     buffer.clear(true);
@@ -1491,7 +1523,13 @@ fn ce_output(buffer: &mut Buffer, entity_follows: Option<u8>) -> Result<Ret, Err
 }
 
 /// The `pu` machine's actions.
-fn pu_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Option<Ret>, Error> {
+async fn pu_action(
+    name: &str,
+    option: Opt,
+    buffer: &mut Buffer,
+    m: &M,
+    calls: &Calls,
+) -> Result<Option<Ret>, Error> {
     Ok(Some(match name {
         "enumber" => {
             let mut ret = Vec::new();
@@ -1503,11 +1541,11 @@ fn pu_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
             let some = |i: usize| m.at(i).filter(|s| !s.is_empty());
             if let Some(m1) = some(1) {
                 // 1.2
-                ret.extend(go(Some(m1), machine!("pu-9,9"), buffer.depth)?);
+                ret.extend(go(Some(m1), machine!("pu-9,9"), buffer.depth, calls).await?);
                 if let Some(m2) = some(2) {
                     if re!(r"[,.]").test(m2) {
                         // 1.23456(0.01111)
-                        ret.extend(go(Some(m2), machine!("pu-9,9"), buffer.depth)?);
+                        ret.extend(go(Some(m2), machine!("pu-9,9"), buffer.depth, calls).await?);
                     } else {
                         // 1.23456(1111) - without spacings
                         ret.push(Parsed::Str(m2.into()));
@@ -1535,7 +1573,7 @@ fn pu_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
                 Some(s) if !s.is_empty() => ret.push(Parsed::Str(s.into())),
                 _ => {}
             }
-            ret.extend(go(m.at(1), machine!("pu-9,9"), buffer.depth)?);
+            ret.extend(go(m.at(1), machine!("pu-9,9"), buffer.depth, calls).await?);
             ret.push(Parsed::Str(format!(
                 "^{{{}}}",
                 m.at(2).unwrap_or("undefined")
@@ -1573,8 +1611,8 @@ fn pu_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
             if t(&buffer.q) {
                 // fraction
                 buffer.q = buffer.q.as_deref().map(degrees);
-                let d = go(buffer.d.as_deref(), machine!("pu"), buffer.depth)?;
-                let q = go(buffer.q.as_deref(), machine!("pu"), buffer.depth)?;
+                let d = go(buffer.d.as_deref(), machine!("pu"), buffer.depth, calls).await?;
+                let q = go(buffer.q.as_deref(), machine!("pu"), buffer.depth, calls).await?;
                 if buffer.o.as_deref() == Some("//") {
                     ret = Ret::One(Parsed::P1P2List("pu-frac", d, q));
                 } else {
@@ -1586,7 +1624,9 @@ fn pu_action(name: &str, option: Opt, buffer: &mut Buffer, m: &M) -> Result<Opti
                 }
             } else {
                 // no fraction
-                ret = Ret::Many(go(buffer.d.as_deref(), machine!("pu-2"), buffer.depth)?);
+                ret = Ret::Many(
+                    go(buffer.d.as_deref(), machine!("pu-2"), buffer.depth, calls).await?,
+                );
             }
             buffer.clear(false);
             ret

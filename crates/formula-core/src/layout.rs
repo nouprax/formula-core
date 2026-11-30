@@ -1986,18 +1986,23 @@ impl<'a> Ctx<'a> {
     /// number of accents (`compute_ot_math_accent_pos`, which looks at the
     /// first atom of a group).
     fn accent_attachment(&self, body: &Node, style: Ms) -> Option<f32> {
-        let first = match body.unstyled() {
-            Node::Row(nodes, _) => nodes.first()?,
-            _ => body,
-        };
-        let Node::Accent { body: inner, .. } = first.unstyled() else {
-            return None;
-        };
-        match inner.unstyled() {
-            Node::Symbol { ch, .. } if style_color(inner).is_some() => self
-                .metrics(*ch, style)
-                .map(|m| m.accent_attachment() * self.scale(style)),
-            _ => self.accent_attachment(inner, style),
+        let mut body = body;
+        loop {
+            let first = match body.unstyled() {
+                Node::Row(nodes, _) => nodes.first()?,
+                _ => body,
+            };
+            let Node::Accent { body: inner, .. } = first.unstyled() else {
+                return None;
+            };
+            if let Node::Symbol { ch, .. } = inner.unstyled()
+                && style_color(inner).is_some()
+            {
+                return self
+                    .metrics(*ch, style)
+                    .map(|m| m.accent_attachment() * self.scale(style));
+            }
+            body = inner;
         }
     }
 
@@ -4414,17 +4419,24 @@ fn styled_style(node: &Node, style: Ms) -> Ms {
 /// color, painted first), `None` for one with a border or background,
 /// which makes the node a box.
 fn style_color(node: &Node) -> Option<Option<Color>> {
-    match node {
-        Node::Styled {
-            body,
-            color,
-            background: None,
-            rule,
-            ..
-        } if rule.em == 0.0 => style_color(body).map(|inner| inner.or(*color)),
-        Node::Styled { .. } => None,
-        _ => Some(None),
+    let mut out = None;
+    let mut node = node;
+    while let Node::Styled {
+        body,
+        color,
+        background,
+        rule,
+        ..
+    } = node
+    {
+        if background.is_some() || rule.em != 0.0 {
+            return None;
+        }
+        // The innermost color.
+        out = (*color).or(out);
+        node = body;
     }
+    Some(out)
 }
 
 /// Replaces each `\mathchoice` in a list by the items of the branch for the
@@ -4432,58 +4444,65 @@ fn style_color(node: &Node) -> Option<Option<Color>> {
 /// surrounding one (tex.web §731), so its atoms take part in the spacing
 /// and line breaking of the list.
 fn resolve_choices(nodes: &[Node], style: Ms) -> Vec<Node> {
-    fn walk(nodes: &[Node], style: &mut Ms, out: &mut Vec<Node>) {
-        for node in nodes {
-            match node {
-                Node::StyleSwitch(level, _) => {
-                    *style = style.with_level(*level);
-                    out.push(node.clone());
-                }
-                Node::SizeSwitch(size, _) => {
-                    style.size = *size;
-                    out.push(node.clone());
-                }
-                Node::ColorSwitch(color, _) => {
-                    style.color = *color;
-                    out.push(node.clone());
-                }
-                Node::Choice(..) | Node::TextChoice(..) => {
-                    // A size or color set in the branch ends with it, as a
-                    // font or color change ends with its group.
-                    let (size, color) = (style.size, style.color);
-                    let branch = match node {
-                        Node::Choice(choices, _) => chosen(choices, *style),
-                        Node::TextChoice(body, _) => {
-                            // `\textstyle X` in display style, `X` in the
-                            // others: the style switch stays, as in TeX.
-                            if style.level == Style::Display {
-                                let switch = Node::StyleSwitch(Style::Text, Span::NONE);
-                                walk(std::slice::from_ref(&switch), style, out);
-                            }
-                            body
-                        }
-                        _ => unreachable!(),
-                    };
-                    match branch {
-                        Node::Row(items, _) => walk(items, style, out),
-                        other => walk(std::slice::from_ref(other), style, out),
-                    }
-                    if style.size != size {
-                        style.size = size;
-                        out.push(Node::SizeSwitch(size, Span::NONE));
-                    }
-                    if style.color != color {
-                        style.color = color;
-                        out.push(Node::ColorSwitch(color, Span::NONE));
-                    }
-                }
-                other => out.push(other.clone()),
-            }
-        }
-    }
     let mut style = style;
     let mut out = Vec::with_capacity(nodes.len());
-    walk(nodes, &mut style, &mut out);
+    // The lists being walked, the innermost last, each with the size and
+    // color to set again after it (a branch's): a loop, as choices nest as
+    // deep as the formula.
+    let mut lists = vec![(nodes.iter(), None)];
+    while let Some((list, _)) = lists.last_mut() {
+        let Some(node) = list.next() else {
+            // A size or color set in a branch ends with it, as a font or
+            // color change ends with its group.
+            if let Some((_, Some((size, color)))) = lists.pop() {
+                if style.size != size {
+                    style.size = size;
+                    out.push(Node::SizeSwitch(size, Span::NONE));
+                }
+                if style.color != color {
+                    style.color = color;
+                    out.push(Node::ColorSwitch(color, Span::NONE));
+                }
+            }
+            continue;
+        };
+        match node {
+            Node::StyleSwitch(level, _) => {
+                style = style.with_level(*level);
+                out.push(node.clone());
+            }
+            Node::SizeSwitch(size, _) => {
+                style.size = *size;
+                out.push(node.clone());
+            }
+            Node::ColorSwitch(color, _) => {
+                style.color = *color;
+                out.push(node.clone());
+            }
+            Node::Choice(..) | Node::TextChoice(..) => {
+                let restore = Some((style.size, style.color));
+                let branch = match node {
+                    Node::Choice(choices, _) => chosen(choices, style),
+                    Node::TextChoice(body, _) => {
+                        // `\textstyle X` in display style, `X` in the
+                        // others: the style switch stays, as in TeX.
+                        if style.level == Style::Display {
+                            style = style.with_level(Style::Text);
+                            out.push(Node::StyleSwitch(Style::Text, Span::NONE));
+                        }
+                        body
+                    }
+                    _ => unreachable!(),
+                };
+                let items = match branch {
+                    Node::Row(items, _) => items.as_slice(),
+                    other => std::slice::from_ref(other),
+                };
+                lists.push((items.iter(), restore));
+            }
+            other => out.push(other.clone()),
+        }
+    }
     out
 }
 
