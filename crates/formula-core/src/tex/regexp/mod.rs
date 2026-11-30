@@ -75,13 +75,13 @@ pub(super) struct St<const G: usize, const R: usize> {
     pub(super) open: [usize; G],
     pub(super) start: [usize; R],
     pub(super) count: [usize; R],
-    /// Where `rec` records the ends an iteration of the innermost
-    /// unbounded repetition whose body is being matched can have, and the
-    /// spans there ([`repeat`]).
-    pub(super) ends: Vec<(usize, [Span; G])>,
-    /// The vectors of ends of the repetitions that are done, to use again.
-    pub(super) spare: Vec<Vec<(usize, [Span; G])>>,
-    /// The iterations of the unbounded repetitions being matched.
+    /// Where `rec` records, for each unbounded repetition, the ends its
+    /// iteration being looked for can have, and the spans there
+    /// ([`repeat`]): apart from each other, as what follows a repetition
+    /// in the body of another records the other's.
+    pub(super) ends: [Vec<(usize, [Span; G])>; R],
+    /// The iterations of the unbounded repetitions being matched but the
+    /// last of each.
     pub(super) path: Vec<Iteration>,
 }
 
@@ -92,8 +92,7 @@ impl<const G: usize, const R: usize> St<G, R> {
             open: [0; G],
             start: [0; R],
             count: [0; R],
-            ends: Vec::new(),
-            spare: Vec::new(),
+            ends: [const { Vec::new() }; R],
             path: Vec::new(),
         }
     }
@@ -102,8 +101,7 @@ impl<const G: usize, const R: usize> St<G, R> {
 /// An iteration of a [`repeat`], on its path: where it starts, which of
 /// the ends of the one before it that is (`None` for the first), and
 /// which of the ends it can have (`[lo..hi]` of the repetition's ends,
-/// once looked for)
-/// is to be tried next.
+/// once looked for) is to be tried next.
 #[derive(Clone, Copy)]
 pub(super) struct Iteration {
     at: usize,
@@ -133,70 +131,58 @@ pub(super) fn repeat<const G: usize, const R: usize>(
 ) -> bool {
     let saved = st.start[r];
     let caps = st.caps;
-    let path = st.path.len();
-    // The ends of this repetition's iterations, apart from those of the
-    // repetitions around it: what follows it (`k`) records theirs in
-    // `st.ends`, and the body this repetition's, in these.
-    let mut ends = st.spare.pop().unwrap_or_default();
-    st.path.push(Iteration {
+    let (path, ends) = (st.path.len(), st.ends[r].len());
+    // The iteration being matched; those before it are on `st.path`.
+    let mut it = Iteration {
         at: i,
         from: None,
         lo: 0,
         hi: None,
         next: 0,
-    });
+    };
     let found = loop {
-        let top = st.path.len() - 1;
-        let it = st.path[top];
         // The iterations before this one.
-        let n = top - path;
-        let here = |st: &mut St<G, R>, ends: &[(usize, [Span; G])]| {
-            st.caps = it.from.map_or(caps, |e| ends[e].1);
-        };
+        let n = st.path.len() - path;
+        let here = it.from.map_or(caps, |e| st.ends[r][e].1);
         let Some(hi) = it.hi else {
-            here(st, &ends);
+            st.caps = here;
             if !greedy && n >= min && k(s, it.at, st) {
                 break true;
             }
-            here(st, &ends);
-            let lo = ends.len();
+            st.caps = here;
+            let lo = st.ends[r].len();
             st.start[r] = it.at;
-            std::mem::swap(&mut st.ends, &mut ends);
             body(s, it.at, st);
-            std::mem::swap(&mut st.ends, &mut ends);
-            let hi = ends.len();
-            st.path[top] = Iteration {
-                lo,
-                hi: Some(hi),
-                next: lo,
-                ..it
-            };
+            it.lo = lo;
+            it.hi = Some(st.ends[r].len());
+            it.next = lo;
             continue;
         };
         if it.next < hi {
-            st.path[top].next += 1;
-            st.path.push(Iteration {
-                at: ends[it.next].0,
-                from: Some(it.next),
+            let end = it.next;
+            it.next += 1;
+            st.path.push(it);
+            it = Iteration {
+                at: st.ends[r][end].0,
+                from: Some(end),
                 lo: 0,
                 hi: None,
                 next: 0,
-            });
+            };
             continue;
         }
-        here(st, &ends);
+        st.caps = here;
         if greedy && n >= min && k(s, it.at, st) {
             break true;
         }
-        st.path.pop();
-        ends.truncate(it.lo);
-        if top == path {
+        st.ends[r].truncate(it.lo);
+        if n == 0 {
             break false;
         }
+        it = st.path.pop().expect("an iteration before");
     };
     st.path.truncate(path);
-    ends.clear();
-    st.spare.push(ends);
+    st.ends[r].truncate(ends);
     st.start[r] = saved;
     if !found {
         st.caps = caps;

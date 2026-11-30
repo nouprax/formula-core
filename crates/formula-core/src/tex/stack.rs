@@ -104,20 +104,22 @@ impl<'a> Stack<'a> {
     /// call of its own, from a list of its own.
     pub(crate) fn push(&mut self, item: Box<dyn StackItem>) -> Result<(), TexError> {
         let mut pending = std::mem::take(&mut self.pending);
-        pending.push(Next::Item(item));
-        let mut result = Ok(());
-        while let Some(next) = pending.pop() {
-            let item = match next {
-                Next::Item(item) => item,
-                Next::Node(node) => self.create_mml(node),
-            };
-            let at = pending.len();
-            result = self.push_one(item, &mut pending);
-            if result.is_err() {
-                break;
-            }
+        let mut result = self.push_one(item, &mut pending);
+        if result.is_ok() {
             // In order: the first is pushed first.
-            pending[at..].reverse();
+            pending.reverse();
+            while let Some(next) = pending.pop() {
+                let item = match next {
+                    Next::Item(item) => item,
+                    Next::Node(node) => self.create_mml(node),
+                };
+                let at = pending.len();
+                result = self.push_one(item, &mut pending);
+                if result.is_err() {
+                    break;
+                }
+                pending[at..].reverse();
+            }
         }
         pending.clear();
         self.pending = pending;

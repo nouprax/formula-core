@@ -45,10 +45,15 @@ pub(crate) struct Frame<'f> {
 }
 
 impl Frame<'_> {
-    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
-        // SAFETY: the future is in the arena, where it stays until the
-        // frame is dropped: it is pinned there.
-        unsafe { Pin::new_unchecked(self.future.as_mut()) }.poll(cx)
+    /// Polls the future of the frame at `future`, which stays where it is,
+    /// in the arena, until its frame is dropped: it is pinned there.
+    ///
+    /// # Safety
+    ///
+    /// Its frame is not dropped, nor is it polled elsewhere, meanwhile.
+    unsafe fn poll(future: NonNull<dyn Future<Output = ()>>, cx: &mut Context<'_>) -> Poll<()> {
+        // SAFETY: as the caller says.
+        unsafe { Pin::new_unchecked(&mut *future.as_ptr()) }.poll(cx)
     }
 }
 
@@ -292,20 +297,25 @@ impl Calls {
                 "a call waits only on its callee"
             );
             loop {
-                let top = {
-                    let mut frames = self.0.frames.borrow_mut();
-                    if frames.len() <= base {
-                        break;
+                let (top, len) = {
+                    let frames = self.0.frames.borrow();
+                    match frames.last() {
+                        Some(top) if frames.len() > base => (top.future, frames.len()),
+                        _ => break,
                     }
-                    frames.pop()
                 };
-                let Some(mut top) = top else { break };
-                let under = self.0.frames.borrow().len();
-                if top.poll(&mut cx).is_pending() {
+                // Polled where it is, on top of the stack: its callees go
+                // above it.
+                // SAFETY: the frame stays on the stack until it is done.
+                if unsafe { Frame::poll(top, &mut cx) }.is_ready() {
+                    let done = self.0.frames.borrow_mut().pop();
+                    drop(done);
+                } else {
                     // It called: the callee is on top, and it waits under it.
-                    let mut frames = self.0.frames.borrow_mut();
-                    assert!(frames.len() > under, "a call waits only on its callee");
-                    frames.insert(under, top);
+                    assert!(
+                        self.0.frames.borrow().len() > len,
+                        "a call waits only on its callee"
+                    );
                 }
             }
         }

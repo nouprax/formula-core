@@ -828,7 +828,7 @@ mod r9 {
 
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
         if i != st.start[0] {
-            st.ends.push((i, st.caps));
+            st.ends[0].push((i, st.caps));
         }
         let _ = s;
         false
@@ -8219,7 +8219,7 @@ mod r70 {
 
     fn f9(s: &str, i: usize, st: &mut S) -> bool {
         if i != st.start[1] {
-            st.ends.push((i, st.caps));
+            st.ends[1].push((i, st.caps));
         }
         let _ = s;
         false
@@ -8289,7 +8289,7 @@ mod r70 {
 
     fn f4(s: &str, i: usize, st: &mut S) -> bool {
         if i != st.start[0] {
-            st.ends.push((i, st.caps));
+            st.ends[0].push((i, st.caps));
         }
         let _ = s;
         false
@@ -8986,7 +8986,7 @@ mod r79 {
 
     fn f12(s: &str, i: usize, st: &mut S) -> bool {
         if i != st.start[2] {
-            st.ends.push((i, st.caps));
+            st.ends[2].push((i, st.caps));
         }
         let _ = s;
         false
@@ -9862,7 +9862,7 @@ mod r88 {
 
     fn f4(s: &str, i: usize, st: &mut S) -> bool {
         if i != st.start[0] {
-            st.ends.push((i, st.caps));
+            st.ends[0].push((i, st.caps));
         }
         let _ = s;
         false
@@ -10089,7 +10089,7 @@ mod r89 {
 
     fn f8(s: &str, i: usize, st: &mut S) -> bool {
         if i != st.start[1] {
-            st.ends.push((i, st.caps));
+            st.ends[1].push((i, st.caps));
         }
         let _ = s;
         false
@@ -10097,7 +10097,7 @@ mod r89 {
 
     fn f7(s: &str, i: usize, st: &mut S) -> bool {
         if i != st.start[0] {
-            st.ends.push((i, st.caps));
+            st.ends[0].push((i, st.caps));
         }
         let _ = s;
         false
@@ -10908,7 +10908,7 @@ mod r99 {
 
     fn f6(s: &str, i: usize, st: &mut S) -> bool {
         if i != st.start[1] {
-            st.ends.push((i, st.caps));
+            st.ends[1].push((i, st.caps));
         }
         let _ = s;
         false

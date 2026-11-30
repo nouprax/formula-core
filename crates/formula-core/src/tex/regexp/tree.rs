@@ -844,7 +844,7 @@ impl Gen {
             // without a call per iteration (`super::repeat`). An empty
             // iteration ends the repetition (as JavaScript's does).
             let rec = self.function(&format!(
-                "if i != st.start[{r}] {{\n    st.ends.push((i, st.caps));\n}}\n\
+                "if i != st.start[{r}] {{\n    st.ends[{r}].push((i, st.caps));\n}}\n\
                  let _ = s;\n\
                  false"
             ));
