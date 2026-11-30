@@ -38,7 +38,7 @@ namespace ux = winrt::Microsoft::UI::Xaml;
 namespace docs = winrt::Microsoft::UI::Xaml::Documents;
 using Microsoft::WRL::ComPtr;
 
-constexpr float size = 18;            // the text's size, DIPs
+constexpr float points = 18; // the text's size, DIPs
 constexpr const wchar_t *family = L"Segoe UI";
 
 /// Direct2D on WIC bitmaps, and the advance of a space in the text's font.
@@ -143,8 +143,8 @@ struct Page {
     /// An in-line formula: one image per piece, joined by spaces the
     /// RichTextBlock may break at (U+0020) or not (U+00A0, U+2060), and a
     /// LineBreak at `\\`; inside a left-to-right embedding.
-    void formula(winrt::Windows::Foundation::Collections::IVector<docs::Inline> out, const std::vector<fc::Piece> &pieces,
-                 float em) {
+    void formula(winrt::Windows::Foundation::Collections::IVector<docs::Inline> out,
+                 const std::vector<fc::Piece> &pieces, float em) {
         out.Append(run({wchar_t(0x202A), wchar_t(0x2060)})); // LEFT-TO-RIGHT EMBEDDING, WORD JOINER
         for (const fc::Piece &p : pieces) {
             docs::InlineUIContainer box;
@@ -170,13 +170,13 @@ struct Page {
         options.packages = {"noerrors"};
         fc::Renderer math(g.write.Get(), options);
         std::vector<host::Block> blocks = host::parse(markdown);
-        std::vector<fc::Outcome> outcomes = math.document(host::formulas(blocks), width / size);
+        std::vector<fc::Outcome> outcomes = math.document(host::formulas(blocks), width / points);
         fc::Renderer running = math.extend(fc::Renderer::labels(outcomes));
         size_t next = 0;
 
         ux::Controls::RichTextBlock text;
         text.FontFamily(ux::Media::FontFamily(family));
-        text.FontSize(size);
+        text.FontSize(points);
         text.Width(width);
         text.TextWrapping(ux::TextWrapping::Wrap);
 
@@ -212,20 +212,20 @@ struct Page {
 
         for (const host::Block &b : blocks) {
             docs::Paragraph paragraph;
-            paragraph.Margin({0, 0, 0, size * 0.75});
+            paragraph.Margin({0, 0, 0, points * 0.75});
             if (b.kind == host::Block::display) {
                 const fc::Outcome &o = outcomes[next++];
                 if (o.formula) {
                     paragraph.TextAlignment(o.formula->tags().empty() ? ux::TextAlignment::Center
                                                                       : ux::TextAlignment::Left);
                     docs::InlineUIContainer box;
-                    box.Child(picture(g, *o.formula, size, scale, ink));
+                    box.Child(picture(g, *o.formula, points, scale, ink));
                     paragraph.Inlines().Append(box);
                 } else {
                     paragraph.Inlines().Append(run(fc::widen(b.text)));
                 }
             } else {
-                float em = b.kind == host::Block::heading ? size * 1.6f : size;
+                float em = b.kind == host::Block::heading ? points * 1.6f : points;
                 paragraph.FontSize(em);
                 walk(host::inlines(b.text), paragraph.Inlines(), em, walk);
             }
@@ -239,8 +239,8 @@ struct Page {
 std::string document() {
     wchar_t path[MAX_PATH];
     GetModuleFileNameW(nullptr, path, MAX_PATH);
-    for (std::filesystem::path p = std::filesystem::path(path).parent_path(); p.has_parent_path() && p != p.parent_path();
-         p = p.parent_path()) {
+    for (std::filesystem::path p = std::filesystem::path(path).parent_path();
+         p.has_parent_path() && p != p.parent_path(); p = p.parent_path()) {
         std::filesystem::path file = p / "samples" / "document.md";
         if (std::filesystem::exists(file)) {
             std::ifstream in(file, std::ios::binary);
