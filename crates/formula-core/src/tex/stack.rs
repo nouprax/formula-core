@@ -16,13 +16,6 @@ pub(crate) struct Suspended {
     stack: Vec<Box<dyn StackItem>>,
 }
 
-/// An item for [`Stack::push`] to push, or a node to push as an `mml`
-/// item.
-enum Next {
-    Item(Box<dyn StackItem>),
-    Node(Node),
-}
-
 /// `Stack`.
 pub(crate) struct Stack<'a> {
     options: &'a ParseOptions,
@@ -30,9 +23,9 @@ pub(crate) struct Stack<'a> {
     pub global: Env,
     stack: Vec<Box<dyn StackItem>>,
     env: Env,
-    /// What [`Stack::push`] has yet to push, kept for the next push (its
-    /// room allocated once per stack, not once per push).
-    pending: Vec<Next>,
+    /// What [`Stack::push`] has yet to push, the next last, kept for the
+    /// next push (its room allocated once per stack, not once per push).
+    pending: Vec<Box<dyn StackItem>>,
 }
 
 impl<'a> Stack<'a> {
@@ -103,37 +96,24 @@ impl<'a> Stack<'a> {
     /// push in its place is pushed in turn, as MathJax's `Push` does in a
     /// call of its own, from a list of its own.
     pub(crate) fn push(&mut self, item: Box<dyn StackItem>) -> Result<(), TexError> {
-        let mut pending = std::mem::take(&mut self.pending);
-        let mut result = self.push_one(item, &mut pending);
-        if !pending.is_empty() {
-            // In order: the first is pushed first.
-            pending.reverse();
-            while result.is_ok()
-                && let Some(next) = pending.pop()
-            {
-                let item = match next {
-                    Next::Item(item) => item,
-                    Next::Node(node) => self.create_mml(node),
-                };
-                let at = pending.len();
-                result = self.push_one(item, &mut pending);
-                pending[at..].reverse();
+        let base = self.pending.len();
+        let mut item = item;
+        loop {
+            if let Err(error) = self.push_one(item) {
+                self.pending.truncate(base);
+                return Err(error);
             }
-            // What is left after an error.
-            pending.clear();
+            if self.pending.len() == base {
+                return Ok(());
+            }
+            item = self.pending.pop().expect("an item to push");
         }
-        self.pending = pending;
-        result
     }
 
     /// [`Stack::push`] of one item, adding to `pending` what is to be
-    /// pushed in its place.
+    /// pushed in its place (the first last, to be pushed first).
     #[inline]
-    fn push_one(
-        &mut self,
-        mut item: Box<dyn StackItem>,
-        pending: &mut Vec<Next>,
-    ) -> Result<(), TexError> {
+    fn push_one(&mut self, mut item: Box<dyn StackItem>) -> Result<(), TexError> {
         item.base_mut().global = Some(Rc::clone(&self.global));
         let check = match self.stack.last_mut() {
             Some(top) => top.check_item(item.as_mut(), self.options)?,
@@ -158,18 +138,19 @@ impl<'a> Stack<'a> {
                 span = span.union(item.base().span);
             }
             let mut item = Some(item);
-            for p in pushed {
-                pending.push(match p {
-                    Pushed::New(new) => Next::Item(new),
+            for p in pushed.into_iter().rev() {
+                let next = match p {
+                    Pushed::New(new) => new,
                     Pushed::Node(mut node) => {
                         if node.span().is_none() {
                             *node.span_mut() = span;
                         }
-                        Next::Node(node)
+                        self.create_mml(node)
                     }
-                    Pushed::This => Next::Item(this.take().expect("this is pushed once")),
-                    Pushed::Item => Next::Item(item.take().expect("item is pushed once")),
-                });
+                    Pushed::This => this.take().expect("this is pushed once"),
+                    Pushed::Item => item.take().expect("item is pushed once"),
+                };
+                self.pending.push(next);
             }
             return Ok(());
         }
