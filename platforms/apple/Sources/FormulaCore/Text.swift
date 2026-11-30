@@ -86,19 +86,24 @@ extension Renderer {
         let out = NSMutableAttributedString(string: joiner + isolate.0, attributes: attributes)
         for (i, p) in pieces.enumerated() {
             let last = i == pieces.count - 1
-            let box = Box(p.formula, size: size, color: color, mark: p.discretionary, label: i == 0 ? p.formula.alt : nil)
-            out.append(box.string(attributes))
             // Glue is the width of a character after the piece: TextKit
-            // ignores an attachment's kern.
+            // ignores an attachment's kern. A character's advance stays
+            // >= 0, so negative glue (`\kern-0.2em`) narrows the piece's
+            // box instead; its ink, drawn unclipped, keeps its width.
+            let space = p.penalty > -10000 && !last ? p.glue * size : 0
+            let box = Box(
+                p.formula, size: size, color: color, mark: p.discretionary, label: i == 0 ? p.formula.alt : nil,
+                trim: min(space, 0))
+            out.append(box.string(attributes))
             if p.penalty <= -10000 {
                 // U+2028 LINE SEPARATOR: a forced break within the paragraph.
                 out.append(NSAttributedString(string: "\u{2028}", attributes: attributes))
             } else if p.penalty < 10000 {
                 // A breakable space, `glue` em wide, which a line end drops.
-                out.append(glue(p.glue * size, " ", font, attributes))
-            } else if !last, p.glue != 0 {
+                out.append(glue(max(space, 0), " ", font, attributes))
+            } else if space != 0 {
                 // No break here: U+00A0 NO-BREAK SPACE.
-                out.append(glue(p.glue * size, nbsp, font, attributes))
+                out.append(glue(max(space, 0), nbsp, font, attributes))
             } else {
                 out.append(NSAttributedString(string: joiner, attributes: attributes))
             }
@@ -155,7 +160,8 @@ final class Box: NSTextAttachment {
     /// The alt text, on the formula's first piece only.
     let label: String?
 
-    init(_ formula: Formula, size: CGFloat, color: NativeColor, mark: Formula?, label: String?) {
+    /// `trim` (<= 0 points) narrows the box: negative glue after it.
+    init(_ formula: Formula, size: CGFloat, color: NativeColor, mark: Formula?, label: String?, trim: CGFloat = 0) {
         self.formula = formula
         self.size = size
         self.color = color
@@ -163,7 +169,7 @@ final class Box: NSTextAttachment {
         self.label = label
         super.init(data: nil, ofType: nil)
         bounds = CGRect(
-            x: 0, y: -formula.descent * size, width: formula.width * size,
+            x: 0, y: -formula.descent * size, width: max(formula.width * size + trim, 0),
             height: (formula.ascent + formula.descent) * size)
         allowsTextAttachmentView = true
     }

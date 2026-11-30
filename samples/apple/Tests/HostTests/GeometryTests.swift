@@ -88,6 +88,22 @@ final class GeometryTests: XCTestCase {
         }
     }
 
+    // Negative glue between pieces (an explicit kern at a break) still
+    // pulls the next piece back on one line.
+    func testNegativeGlue() throws {
+        let math = Renderer()
+        let latex = "a\\allowbreak\\kern-0.2em b"
+        let pieces = try math.pieces(latex)
+        let i = try XCTUnwrap(pieces.firstIndex { $0.glue < 0 })
+        let text = try math.inline(latex, font: face(size), color: .black)
+        for engine in engines {
+            let boxes = engine.init(text, width: 500).boxes()
+            XCTAssertEqual(boxes.count, pieces.count, "\(engine)")
+            let advance = boxes[i + 1].frame.minX - boxes[i].frame.minX
+            XCTAssertEqual(advance, (pieces[i].formula.width + pieces[i].glue) * size, accuracy: 0.05, "\(engine)")
+        }
+    }
+
     // In right-to-left text a formula still reads left to right.
     func testRightToLeft() throws {
         let math = Renderer()

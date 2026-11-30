@@ -305,6 +305,9 @@ let path: CGPath = formula.path(fontSize: 17)
   room for the `×`, as TeX counts a discretionary's pre-break material.
   (TextKit ignores an attachment's kern and keeps each advance >= 0, so
   room that only a break keeps cannot be made with kerns.)
+  Negative glue (an explicit `\kern` at a break) narrows the piece's
+  attachment instead, since a space cannot have a negative advance; the
+  ink keeps its width.
 - Color: items without a color take the attributed string's
   `.foregroundColor` (so dark mode and tint follow the text).
 - Accessibility: each attachment's `accessibilityLabel` is the alt text.
