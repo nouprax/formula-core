@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.os.Build
 import android.text.TextPaint
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -20,8 +21,8 @@ import kotlin.math.max
 // Pixels, with a tolerance for anti-aliasing: what formula-core draws, and
 // where StaticLayout put it, on Robolectric's native graphics (the same
 // Skia and text layout as a device). The text itself is drawn clear. API
-// 30 draws glyphs from their outlines and API 35 by id, against the same
-// goldens. FORMULA_CORE_UPDATE_SNAPSHOTS=1 rewrites them, and a missing
+// 30 draws glyphs from their outlines and API 35 by id, and their Skia
+// versions rasterize differently, so each API level has its own goldens. FORMULA_CORE_UPDATE_SNAPSHOTS=1 rewrites them, and a missing
 // one is written and printed (base64) to the log, and fails.
 @RunWith(RobolectricTestRunner::class)
 class SnapshotTest {
@@ -41,7 +42,7 @@ class SnapshotTest {
         canvas.drawColor(background)
         canvas.translate(16f, 16f)
         layout.draw(canvas)
-        compare(bitmap, "document-android-$scheme.png")
+        compare(bitmap, "document-android-$scheme-${Build.VERSION.SDK_INT}.png")
     }
 
     private fun compare(bitmap: Bitmap, name: String) {

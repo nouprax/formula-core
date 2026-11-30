@@ -338,7 +338,7 @@ builder.append(math.inline(node.latex))                // FormulaSpans + breakab
 builder.append(math.display(node.latex, textSizePx, widthPx))
 
 // A Compose host building an AnnotatedString:
-val formula = math.content(node.latex, color, face)   // append(formula.text); inlineContent = formula.inline
+val formula = math.content(node.latex, fontSize, color, face)   // append(formula.text); inlineContent = formula.inline
 
 // Compose
 Formula("\\int_0^1 x\\,dx", math, display = true)

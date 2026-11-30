@@ -120,12 +120,13 @@ if (f != null) {
 
 ## Jetpack Compose
 
-`math.content(latex, color)` gives the pieces of `Text` inline content:
+`math.content(latex, size, color)` gives the pieces of `Text` inline content,
+for text `size` to the em (its `fontSize` there, in sp):
 append its `text` to your `AnnotatedString` and pass its `inline` as the
 `Text`'s `inlineContent`:
 
 ```kotlin samples/android/app/src/main/kotlin/formula/sample/MainActivity.kt#compose
-val formula = math.content("\\pi r^2", Color.Black, face = math.face)
+val formula = math.content("\\pi r^2", 18.sp, Color.Black, face = math.face)
 BasicText(
     buildAnnotatedString {
         append("Compose: the area is ")

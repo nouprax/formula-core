@@ -36,8 +36,9 @@ import kotlin.math.max
 class Content(val text: AnnotatedString, val inline: Map<String, InlineTextContent>)
 
 /**
- * An in-line formula as Compose inline content, at the text's size where
- * it is placed: one placeholder per piece, joined where the line may break.
+ * An in-line formula as Compose inline content for text [size] to the em
+ * (the `fontSize` of the text where it is placed, in sp): one placeholder
+ * per piece, joined where the line may break.
  * [face] is the text's typeface there, which places the formula's
  * baseline on the text's; parts without a color of their own take
  * [color]. Placeholders are named [key] and the piece's index: use one key
@@ -47,6 +48,7 @@ class Content(val text: AnnotatedString, val inline: Map<String, InlineTextConte
  */
 fun Renderer.content(
     latex: String,
+    size: TextUnit,
     color: Color,
     face: Typeface = Typeface.DEFAULT,
     formula: formula.core.Formula? = null,
@@ -63,7 +65,7 @@ fun Renderer.content(
             val id = "$key#$i"
             // The alternate text is what accessibility reads and what copying gives.
             appendInlineContent(id, if (i == 0) p.formula.alt else "\uFFFC")
-            inline[id] = piece(p.formula, glue, center, face, color)
+            inline[id] = piece(p.formula, glue, center, size, face, color)
             when {
                 // A new paragraph ends the isolate: close it and open it again.
                 p.penalty <= -10000 -> append(if (last) "\u2069\n" else "\u2069\n\u2066")
@@ -95,7 +97,9 @@ private fun center(face: Typeface): Float {
  * formula with its baseline on the text's: Compose has no "baseline at
  * this offset" alignment. Its width takes the glue after it.
  */
-private fun piece(f: formula.core.Formula, glue: Float, center: Float, face: Typeface, color: Color): InlineTextContent {
+private fun piece(
+    f: formula.core.Formula, glue: Float, center: Float, text: TextUnit, face: Typeface, color: Color,
+): InlineTextContent {
     val half = max(f.ascent + center, f.descent - center)
     val height = 2 * half
     val width = max(0f, f.width + glue)
@@ -105,7 +109,7 @@ private fun piece(f: formula.core.Formula, glue: Float, center: Float, face: Typ
             // Compose makes the placeholder ceil(height × text size) pixels
             // tall and puts its top at (ascent + descent - height) / 2 from
             // the baseline, in the text's whole-pixel metrics.
-            val size = this.size.height / height
+            val size = text.toPx()
             paint.typeface = face
             paint.textSize = size
             val m = paint.fontMetricsInt

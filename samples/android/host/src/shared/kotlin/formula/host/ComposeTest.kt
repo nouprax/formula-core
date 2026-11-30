@@ -31,7 +31,7 @@ class ComposeTest {
         val math = Renderer()
         val latex = "\\left(\\frac{a}{b}\\right)^{\\frac{p}{q}} + x_1 + \\sum_{k=1}^{n} k"
         val pieces = math.pieces(latex)
-        val formula = math.content(latex, Color.Black, face = math.face)
+        val formula = math.content(latex, 18.sp, Color.Black, face = math.face)
         var result: TextLayoutResult? = null
         rule.setContent {
             BasicText(

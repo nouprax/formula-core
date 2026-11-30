@@ -48,7 +48,7 @@ with cargo-ndk, and the host's build of it for the JVM tests.
 - `display(latex, size, width)` is a `Spanned` paragraph: centered, or
   numbered, as wide as `width` from the start of the line.
 
-`formula.compose` adds `content(latex, color)`, an in-line formula as
+`formula.compose` adds `content(latex, size, color)`, an in-line formula as
 `InlineTextContent` placeholders for a Compose `Text`, and the composable
 `Formula(latex, renderer)`.
 

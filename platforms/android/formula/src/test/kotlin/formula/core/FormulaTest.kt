@@ -13,8 +13,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 
 // The library on its own, on Robolectric's native graphics at the SDKs of
 // robolectric.properties (API 30 draws outlines, 35 glyphs by id).
@@ -89,15 +89,23 @@ class FormulaTest {
         var drawn = 0
         for (y in 0 until glyphs.height) for (x in 0 until glyphs.width) if (glyphs.getPixel(x, y) != Color.WHITE) drawn++
         assertTrue("glyphs draw: $drawn of $ink", drawn > ink / 2)
+        // The font rasterizer and the path filler anti-alias edges
+        // differently: a pixel differs when it is dark in one picture and
+        // the other has no ink within a pixel of it.
+        fun dark(b: Bitmap, x: Int, y: Int) = (b.getPixel(x, y) and 0xFF) < 128
+        fun near(b: Bitmap, x: Int, y: Int): Boolean {
+            for (v in max(0, y - 1)..min(b.height - 1, y + 1)) {
+                for (u in max(0, x - 1)..min(b.width - 1, x + 1)) if ((b.getPixel(u, v) and 0xFF) < 224) return true
+            }
+            return false
+        }
         var different = 0
         for (y in 0 until glyphs.height) {
             for (x in 0 until glyphs.width) {
-                val a = glyphs.getPixel(x, y) and 0xFF
-                val b = outlines.getPixel(x, y) and 0xFF
-                if (abs(a - b) > 96) different++
+                if (dark(glyphs, x, y) && !near(outlines, x, y) || dark(outlines, x, y) && !near(glyphs, x, y)) different++
             }
         }
-        assertTrue("$different of $ink pixels differ", different <= max(10, ink / 50))
+        assertTrue("$different of $ink pixels differ", different <= 10)
     }
 
     // path() is the outline of everything draw() fills.

@@ -59,7 +59,7 @@ class MainActivity : ComponentActivity() {
             ComposeView(this).apply {
                 setContent {
                     // tutorial:compose
-                    val formula = math.content("\\pi r^2", Color.Black, face = math.face)
+                    val formula = math.content("\\pi r^2", 18.sp, Color.Black, face = math.face)
                     BasicText(
                         buildAnnotatedString {
                             append("Compose: the area is ")
