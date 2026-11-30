@@ -30,6 +30,9 @@ pub(crate) struct Stack<'a> {
     pub global: Env,
     stack: Vec<Box<dyn StackItem>>,
     env: Env,
+    /// What [`Stack::push`] has yet to push, kept for the next push (its
+    /// room allocated once per stack, not once per push).
+    pending: Vec<Next>,
 }
 
 impl<'a> Stack<'a> {
@@ -52,6 +55,7 @@ impl<'a> Stack<'a> {
             global,
             stack: vec![start],
             env,
+            pending: Vec::new(),
         }
     }
 
@@ -65,6 +69,7 @@ impl<'a> Stack<'a> {
             global: saved.global,
             stack: saved.stack,
             env: saved.env,
+            pending: Vec::new(),
         }
     }
 
@@ -98,18 +103,25 @@ impl<'a> Stack<'a> {
     /// push in its place is pushed in turn, as MathJax's `Push` does in a
     /// call of its own, from a list of its own.
     pub(crate) fn push(&mut self, item: Box<dyn StackItem>) -> Result<(), TexError> {
-        let mut pending = vec![Next::Item(item)];
+        let mut pending = std::mem::take(&mut self.pending);
+        pending.push(Next::Item(item));
+        let mut result = Ok(());
         while let Some(next) = pending.pop() {
             let item = match next {
                 Next::Item(item) => item,
                 Next::Node(node) => self.create_mml(node),
             };
             let at = pending.len();
-            self.push_one(item, &mut pending)?;
+            result = self.push_one(item, &mut pending);
+            if result.is_err() {
+                break;
+            }
             // In order: the first is pushed first.
             pending[at..].reverse();
         }
-        Ok(())
+        pending.clear();
+        self.pending = pending;
+        result
     }
 
     /// [`Stack::push`] of one item, adding to `pending` what is to be

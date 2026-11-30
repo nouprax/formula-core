@@ -14,7 +14,7 @@ use super::stack::Stack;
 use super::stack_item::{EnvList, EnvProp, StackItem};
 use super::tex_error::TexError;
 use super::token_map::Entry;
-use super::types::{HandlerType, PResult};
+use super::types::{HandlerType, PResult, ParseResult};
 use super::unit_util;
 use crate::stack::Calls;
 use crate::tex::regexp::re;
@@ -26,7 +26,7 @@ pub(crate) struct TexParser<'a> {
     pub i: usize,
     /// `currentCS`: the control sequence being parsed, for error messages.
     pub current_cs: String,
-    save_i: usize,
+    pub(crate) save_i: usize,
     /// The span of the token being parsed (its first byte's), where the
     /// call that the nodes it makes come from starts.
     token_span: Span,
@@ -139,8 +139,11 @@ impl<'a> TexParser<'a> {
         &self.string[self.at()..]
     }
 
-    /// `parse(kind, input)`: has the handlers of `kind` parse `token`.
-    pub(crate) async fn parse(&mut self, kind: HandlerType, token: &str) -> PResult {
+    /// `parse(kind, input)`: has the handlers of `kind` parse `token`. A
+    /// method that parses further is not run here but given back, a
+    /// [`ParseResult::Deep`], for the caller to run
+    /// ([`TexParser::parse_deep`] does both).
+    pub(crate) fn parse(&mut self, kind: HandlerType, token: &str) -> PResult {
         let i = self.save_i;
         self.save_i = self.i
             - if kind == HandlerType::Character && token != "&" {
@@ -149,9 +152,18 @@ impl<'a> TexParser<'a> {
                 0
             };
         let handlers = self.handlers();
-        let result = handler(&handlers, kind)?.parse(self, token).await;
+        let result = handler(&handlers, kind)
+            .and_then(|h| h.parse_from(self, &handlers, kind, token, Some(0)));
         self.save_i = i;
         result
+    }
+
+    /// [`TexParser::parse`], and the call it gives run: the token's result.
+    pub(crate) async fn parse_deep(&mut self, kind: HandlerType, token: &str) -> PResult {
+        match self.parse(kind, token)? {
+            ParseResult::Deep(call) => call.run(self, token).await,
+            result => Ok(result),
+        }
     }
 
     /// The handlers the parser parses with: textmacros' for text.
@@ -169,7 +181,10 @@ impl<'a> TexParser<'a> {
     /// handlers, with this parser).
     pub(crate) async fn parse_math(&mut self, kind: HandlerType, token: &str) -> PResult {
         let handlers = self.configuration.handlers();
-        handler(&handlers, kind)?.parse(self, token).await
+        match handler(&handlers, kind)?.parse_from(self, &handlers, kind, token, Some(0))? {
+            ParseResult::Deep(call) => call.run(self, token).await,
+            result => Ok(result),
+        }
     }
 
     /// `lookup(kind, token)`.
@@ -194,8 +209,10 @@ impl<'a> TexParser<'a> {
             let c = self.get_code_point();
             self.i += c.len_utf8();
             let mut buf = [0; 4];
-            self.parse(HandlerType::Character, c.encode_utf8(&mut buf))
-                .await?;
+            let token = c.encode_utf8(&mut buf);
+            if let ParseResult::Deep(call) = self.parse(HandlerType::Character, token)? {
+                call.run(self, token).await?;
+            }
         }
         Ok(())
     }

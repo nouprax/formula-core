@@ -10,7 +10,7 @@ use super::node_factory;
 use super::tex_parser::TexParser;
 use super::token::Token;
 use super::token_map::EnvMethod;
-use super::types::{Arg, Call, DONE, Deep, PResult, ParseResult};
+use super::types::{Arg, DONE, HandlerType, PResult, ParseResult};
 
 /// The environment in effect, copied.
 fn env(parser: &TexParser<'_>) -> super::stack_item::EnvList {
@@ -63,9 +63,16 @@ pub(crate) fn number_pattern(s: &str) -> Option<usize> {
 /// `controlSequence`: a control sequence, by its name.
 pub(crate) fn control_sequence(parser: &mut TexParser<'_>, _c: &str) -> PResult {
     let name = parser.get_cs();
-    // The macro's method may parse arguments in parsers of their own
-    // ([`ParseResult::Deep`]).
-    Ok(ParseResult::Deep(Deep::new(Call::Command(name))))
+    match parser.parse(HandlerType::Macro, &name)? {
+        // The macro's method parses arguments in parsers of their own,
+        // which the parse runs.
+        ParseResult::Deep(mut call) => {
+            call.from_command(name);
+            Ok(ParseResult::Deep(call))
+        }
+        // Handled, by a map or the fallback (MathJax's returns nothing).
+        _ => DONE,
+    }
 }
 
 /// A map's character as a `char`.

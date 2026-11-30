@@ -110,8 +110,9 @@ pub(crate) enum ParseResult {
     Item(Box<dyn StackItem>),
     /// A method that parses arguments in parsers of their own (an `async
     /// fn`, see [`crate::stack`]), given what it was given, for the
-    /// parser to run (`deep!`): its result is the token's.
-    Deep(Deep),
+    /// parser to run (`deep!`): its result is the token's. (Boxed: a
+    /// result is passed back through every handler, and most are small.)
+    Deep(Box<Deep>),
 }
 
 /// A frame of a method's call, on the parser's stack of calls
@@ -123,12 +124,46 @@ pub(crate) type Frame<'p> = Pin<Box<dyn Future<Output = ()> + 'p>>;
 /// parsed the token, on the parser's stack of calls (so that what it
 /// parses, nested as deep as it may be, goes no deeper on the machine's
 /// stack), and gives the token's result ([`Deep::run`]).
+///
+/// Parsing a token is not an `async fn`: the handlers look the token up
+/// and call its method there and then, and only a method that parses
+/// further gives a `Deep`, which goes back to where the token was read
+/// (`TexParser::parse_all`, or an `async` method parsing a token itself),
+/// which runs it. It holds what the handlers it went back through had
+/// still to do once the method has returned: where they were in the
+/// parse (`saveI`, `currentCS`), and what they do with its result.
 pub(crate) struct Deep {
     call: Call,
     /// `currentCS` while it runs: a command's (`CommandMap`).
     pub(crate) cs: Option<String>,
     /// Whether the stack item it gives is pushed (an environment's).
     pub(crate) push: bool,
+    /// `saveI` while it runs: as the parse that called it set it.
+    save_i: usize,
+    /// What the handler whose map gave it does with its result.
+    then: Then,
+    /// The token that handler parses, if not the one where the call goes
+    /// back to (a command's name, `controlSequence`'s).
+    token: Option<String>,
+    /// Whether a command's parse gave it (`controlSequence`): the command
+    /// is then handled, whatever the result.
+    command: bool,
+}
+
+/// What a handler does with the result of a [`Deep`] call one of its maps
+/// gave (`SubHandler.parse`).
+pub(crate) enum Then {
+    /// Nothing yet: no handler has had it.
+    Open,
+    /// A map's: a result that is not one goes on to the next map (a
+    /// `FALLBACK` to the fallback), with the handlers of `kind`.
+    Maps {
+        handlers: std::rc::Rc<super::map_handler::SubHandlers>,
+        kind: HandlerType,
+        next: usize,
+    },
+    /// The fallback's: the token is handled by nothing (`false`).
+    Fallback,
 }
 
 /// A macro's method as `deep!` makes it: its frame, given the macro's
@@ -150,57 +185,157 @@ pub(crate) enum Call {
     Macro(MacroFrame, String, Vec<Arg>),
     Str(StrFrame, String),
     Env(EnvFrame, Box<dyn StackItem>, Vec<Arg>),
-    /// `controlSequence`: the macro `name`, parsed with the macro handlers.
-    Command(String),
 }
 
 impl Deep {
-    pub(crate) fn new(call: Call) -> Self {
+    /// The call, made while `parser` parses its token.
+    pub(crate) fn new(parser: &TexParser<'_>, call: Call) -> Self {
         Deep {
             call,
             cs: None,
             push: false,
+            save_i: parser.save_i,
+            then: Then::Open,
+            token: None,
+            command: false,
         }
     }
 
-    /// Runs the call with `parser`.
-    pub(crate) async fn run(self, parser: &mut TexParser<'_>) -> PResult {
-        let Deep { call, cs, push } = self;
-        let save = cs.map(|cs| std::mem::replace(&mut parser.current_cs, cs));
-        let calls = parser.calls.clone();
-        let result = match call {
-            Call::Macro(method, name, args) => {
-                calls
-                    .call_with(|out| method(parser, &name, &args, out))
-                    .await
-            }
-            Call::Str(method, token) => calls.call_with(|out| method(parser, &token, out)).await,
-            Call::Env(method, begin, args) => {
-                calls
-                    .call_with(|out| method(parser, begin, &args, out))
-                    .await
-            }
-            // Boxed, as the macro's parse may run a call in turn; on the
-            // stack of the caller, as a macro's method that goes deeper
-            // has a frame of its own.
-            Call::Command(name) => {
-                let parse: Pin<Box<dyn Future<Output = PResult> + '_>> =
-                    Box::pin(parser.parse(HandlerType::Macro, &name));
-                // Handled, by a map or the fallback (MathJax's returns
-                // nothing).
-                parse.await.map(|_| ParseResult::Done(true))
-            }
-        };
-        if let Some(save) = save {
-            parser.current_cs = save;
+    /// Where a handler's map `index` gave it: unless a handler under it
+    /// had it first, what this one does with its result.
+    pub(crate) fn from_map(
+        &mut self,
+        handlers: &std::rc::Rc<super::map_handler::SubHandlers>,
+        kind: HandlerType,
+        index: usize,
+    ) {
+        if matches!(self.then, Then::Open) {
+            self.then = Then::Maps {
+                handlers: std::rc::Rc::clone(handlers),
+                kind,
+                next: index + 1,
+            };
         }
-        match result? {
-            ParseResult::Item(item) if push => {
-                parser.push(item)?;
-                Ok(ParseResult::Done(true))
-            }
-            result => Ok(result),
+    }
+
+    /// Where a handler's fallback gave it.
+    pub(crate) fn from_fallback(&mut self) {
+        if matches!(self.then, Then::Open) {
+            self.then = Then::Fallback;
         }
+    }
+
+    /// `controlSequence`'s: the parse of the command `name` gave it.
+    pub(crate) fn from_command(&mut self, name: String) {
+        if self.token.is_none() {
+            self.token = Some(name);
+        }
+        self.command = true;
+    }
+
+    /// Runs the call with `parser`, then what the handlers it went back
+    /// through had left to do, for the token `token` (where it went back
+    /// to): the token's result.
+    pub(crate) async fn run(self: Box<Self>, parser: &mut TexParser<'_>, token: &str) -> PResult {
+        let mut deep = self;
+        loop {
+            let Deep {
+                call,
+                cs,
+                push,
+                save_i,
+                then,
+                token: own,
+                command,
+            } = *deep;
+            let outer = std::mem::replace(&mut parser.save_i, save_i);
+            let result = deep_result(
+                parser,
+                call,
+                cs,
+                push,
+                then,
+                own.as_deref().unwrap_or(token),
+            )
+            .await;
+            parser.save_i = outer;
+            let result = match result? {
+                // A map after it, or the fallback, gave a call in turn,
+                // for the same token.
+                ParseResult::Deep(mut next) => {
+                    if next.token.is_none() {
+                        next.token = own;
+                    }
+                    next.command |= command;
+                    deep = next;
+                    continue;
+                }
+                result => result,
+            };
+            return Ok(if command {
+                ParseResult::Done(true)
+            } else {
+                result
+            });
+        }
+    }
+}
+
+/// The result of `call`, and what its handler does with it then (`then`,
+/// for `token`).
+async fn deep_result(
+    parser: &mut TexParser<'_>,
+    call: Call,
+    cs: Option<String>,
+    push: bool,
+    then: Then,
+    token: &str,
+) -> PResult {
+    let save = cs.map(|cs| std::mem::replace(&mut parser.current_cs, cs));
+    let calls = parser.calls.clone();
+    let result = match call {
+        Call::Macro(method, name, args) => {
+            calls
+                .call_with(|out| method(parser, &name, &args, out))
+                .await
+        }
+        Call::Str(method, token) => calls.call_with(|out| method(parser, &token, out)).await,
+        Call::Env(method, begin, args) => {
+            calls
+                .call_with(|out| method(parser, begin, &args, out))
+                .await
+        }
+    };
+    if let Some(save) = save {
+        parser.current_cs = save;
+    }
+    let result = match result? {
+        ParseResult::Item(item) if push => {
+            parser.push(item)?;
+            ParseResult::Done(true)
+        }
+        result => result,
+    };
+    match then {
+        Then::Maps {
+            handlers,
+            kind,
+            next,
+        } if !result.truthy() || matches!(result, ParseResult::Fallback) => {
+            super::map_handler::handler(&handlers, kind)?.parse_from(
+                parser,
+                &handlers,
+                kind,
+                token,
+                if matches!(result, ParseResult::Fallback) {
+                    None
+                } else {
+                    Some(next)
+                },
+            )
+        }
+        Then::Fallback => Ok(ParseResult::Done(false)),
+        _ => Ok(result),
     }
 }
 
@@ -213,7 +348,7 @@ impl Deep {
 /// holds its future, boxed once.
 macro_rules! deep {
     (str $method:path) => {
-        |_: &mut $crate::tex::tex_parser::TexParser<'_>, token: &str| {
+        |parser: &mut $crate::tex::tex_parser::TexParser<'_>, token: &str| {
             fn frame<'p>(
                 parser: &'p mut $crate::tex::tex_parser::TexParser<'_>,
                 token: &'p str,
@@ -221,16 +356,16 @@ macro_rules! deep {
             ) -> $crate::tex::types::Frame<'p> {
                 Box::pin(async move { out.set($method(parser, token).await) })
             }
-            Ok($crate::tex::types::ParseResult::Deep(
-                $crate::tex::types::Deep::new($crate::tex::types::Call::Str(
-                    frame,
-                    token.to_owned(),
-                )),
-            ))
+            Ok($crate::tex::types::ParseResult::Deep(Box::new(
+                $crate::tex::types::Deep::new(
+                    parser,
+                    $crate::tex::types::Call::Str(frame, token.to_owned()),
+                ),
+            )))
         }
     };
     (env $method:path) => {
-        |_: &mut $crate::tex::tex_parser::TexParser<'_>,
+        |parser: &mut $crate::tex::tex_parser::TexParser<'_>,
          begin: Box<dyn $crate::tex::stack_item::StackItem>,
          args: &[$crate::tex::types::Arg]| {
             fn frame<'p>(
@@ -241,17 +376,16 @@ macro_rules! deep {
             ) -> $crate::tex::types::Frame<'p> {
                 Box::pin(async move { out.set($method(parser, begin, args).await) })
             }
-            Ok($crate::tex::types::ParseResult::Deep(
-                $crate::tex::types::Deep::new($crate::tex::types::Call::Env(
-                    frame,
-                    begin,
-                    args.to_vec(),
-                )),
-            ))
+            Ok($crate::tex::types::ParseResult::Deep(Box::new(
+                $crate::tex::types::Deep::new(
+                    parser,
+                    $crate::tex::types::Call::Env(frame, begin, args.to_vec()),
+                ),
+            )))
         }
     };
     ($method:path) => {
-        |_: &mut $crate::tex::tex_parser::TexParser<'_>,
+        |parser: &mut $crate::tex::tex_parser::TexParser<'_>,
          name: &str,
          args: &[$crate::tex::types::Arg]| {
             fn frame<'p>(
@@ -262,13 +396,12 @@ macro_rules! deep {
             ) -> $crate::tex::types::Frame<'p> {
                 Box::pin(async move { out.set($method(parser, name, args).await) })
             }
-            Ok($crate::tex::types::ParseResult::Deep(
-                $crate::tex::types::Deep::new($crate::tex::types::Call::Macro(
-                    frame,
-                    name.to_owned(),
-                    args.to_vec(),
-                )),
-            ))
+            Ok($crate::tex::types::ParseResult::Deep(Box::new(
+                $crate::tex::types::Deep::new(
+                    parser,
+                    $crate::tex::types::Call::Macro(frame, name.to_owned(), args.to_vec()),
+                ),
+            )))
         }
     };
 }

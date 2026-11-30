@@ -927,7 +927,7 @@ pub(crate) async fn begin_end(parser: &mut TexParser<'_>, name: &str, _: &[Arg])
     }
     parse_util::check_max_macros(parser, false)?;
     parser
-        .parse(crate::tex::types::HandlerType::Environment, &env)
+        .parse_deep(crate::tex::types::HandlerType::Environment, &env)
         .await
 }
 
