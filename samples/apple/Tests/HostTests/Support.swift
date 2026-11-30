@@ -21,14 +21,30 @@ func face(_ size: CGFloat) -> HostFont {
     Renderer().font(size: size) as HostFont
 }
 
-/// TextKit 2 without views: the document laid out `width` points wide.
-final class Layout {
+/// A laid-out box: its formula, its font size (em), its frame and the
+/// baseline of its line in the text container (y down), and its line's index.
+typealias Placed = (formula: Formula, size: CGFloat, frame: CGRect, baseline: CGFloat, line: Int)
+
+/// A text engine without views, laying text out `width` points wide.
+protocol Engine {
+    init(_ text: NSAttributedString, width: CGFloat)
+    /// Each formula attachment, in text order.
+    func boxes() -> [Placed]
+    /// How many lines.
+    func lines() -> Int
+}
+
+/// Both engines, for every geometry test.
+let engines: [Engine.Type] = [Layout.self, Legacy.self]
+
+/// TextKit 2 without views.
+final class Layout: Engine {
     let storage = NSTextContentStorage()
     let manager = NSTextLayoutManager()
     let container: NSTextContainer
     let text: NSAttributedString
 
-    init(_ text: NSAttributedString, width: CGFloat) {
+    required init(_ text: NSAttributedString, width: CGFloat) {
         self.text = text
         container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
@@ -38,10 +54,8 @@ final class Layout {
         manager.ensureLayout(for: manager.documentRange)
     }
 
-    /// Each formula attachment: its formula, its font size (em), its frame and the baseline of
-    /// its line, in the text container (y down), and its line's index.
-    func boxes() -> [(formula: Formula, size: CGFloat, frame: CGRect, baseline: CGFloat, line: Int)] {
-        var out: [(Formula, CGFloat, CGRect, CGFloat, Int)] = []
+    func boxes() -> [Placed] {
+        var out: [Placed] = []
         var lines = 0
         manager.enumerateTextLayoutFragments(from: manager.documentRange.location, options: [.ensuresLayout]) { fragment in
             let origin = fragment.layoutFragmentFrame.origin
@@ -63,5 +77,59 @@ final class Layout {
             return true
         }
         return out
+    }
+
+    func lines() -> Int {
+        var n = 0
+        manager.enumerateTextLayoutFragments(from: manager.documentRange.location, options: [.ensuresLayout]) {
+            n += $0.textLineFragments.count
+            return true
+        }
+        return n
+    }
+}
+
+/// TextKit 1 without views: NSLayoutManager, where attachments draw as
+/// images.
+final class Legacy: Engine {
+    let storage: NSTextStorage
+    let manager = NSLayoutManager()
+    let container: NSTextContainer
+
+    required init(_ text: NSAttributedString, width: CGFloat) {
+        storage = NSTextStorage(attributedString: text)
+        container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: container)
+    }
+
+    /// The line fragments' rects, top to bottom.
+    private func rects() -> [CGRect] {
+        var out: [CGRect] = []
+        manager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: manager.numberOfGlyphs)) { rect, _, _, _, _ in
+            out.append(rect)
+        }
+        return out
+    }
+
+    func boxes() -> [Placed] {
+        let lines = rects()
+        var out: [Placed] = []
+        storage.enumerateAttribute(.formula, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            guard let f = value as? Formula else { return }
+            let glyph = manager.glyphIndexForCharacter(at: range.location)
+            let line = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let frame = manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+            let baseline = line.minY + manager.location(forGlyphAt: glyph).y
+            let font = storage.attribute(.font, at: range.location, effectiveRange: nil) as? HostFont
+            out.append((f, font?.pointSize ?? 0, frame, baseline, lines.firstIndex(of: line) ?? -1))
+        }
+        return out
+    }
+
+    func lines() -> Int {
+        rects().count
     }
 }

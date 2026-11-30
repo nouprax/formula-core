@@ -11,28 +11,30 @@ import XCTest
 
 // Geometry, exact: every formula sits on its line's baseline, its box is
 // the core's metrics times the font size, and lines wrap only between
-// pieces.
+// pieces. Each test runs in TextKit 2 and in TextKit 1.
 final class GeometryTests: XCTestCase {
     let size: CGFloat = 18
 
     func testBoxesSitOnTheBaseline() {
-        for width: CGFloat in [600, 430, 310] {
-            let text = render(markdown, style: Style(font: face(size), color: .black), width: width)
-            let boxes = Layout(text, width: width).boxes()
-            XCTAssertGreaterThan(boxes.count, 40, "at \(width)")
-            var wrapped = false
-            for (i, b) in boxes.enumerated() {
-                let f = b.formula
-                let what = "\(f.alt) at \(width)"
-                // The em of the text around it: a heading's is larger.
-                let em = b.size
-                XCTAssertGreaterThan(em, 0, what)
-                XCTAssertEqual(b.frame.width, f.width * em, accuracy: 0.01, what)
-                XCTAssertEqual(b.frame.height, (f.ascent + f.descent) * em, accuracy: 0.01, what)
-                XCTAssertEqual(b.frame.maxY - f.descent * em, b.baseline, accuracy: 0.5, what)
-                if i > 0, boxes[i - 1].formula.alt == f.alt, boxes[i - 1].line != b.line { wrapped = true }
+        for engine in engines {
+            for width: CGFloat in [600, 430, 310] {
+                let text = render(markdown, style: Style(font: face(size), color: .black), width: width)
+                let boxes = engine.init(text, width: width).boxes()
+                XCTAssertGreaterThan(boxes.count, 40, "at \(width) in \(engine)")
+                var wrapped = false
+                for (i, b) in boxes.enumerated() {
+                    let f = b.formula
+                    let what = "\(f.alt) at \(width) in \(engine)"
+                    // The em of the text around it: a heading's is larger.
+                    let em = b.size
+                    XCTAssertGreaterThan(em, 0, what)
+                    XCTAssertEqual(b.frame.width, f.width * em, accuracy: 0.01, what)
+                    XCTAssertEqual(b.frame.height, (f.ascent + f.descent) * em, accuracy: 0.01, what)
+                    XCTAssertEqual(b.frame.maxY - f.descent * em, b.baseline, accuracy: 0.5, what)
+                    if i > 0, boxes[i - 1].formula.alt == f.alt, boxes[i - 1].line != b.line { wrapped = true }
+                }
+                if width < 400 { XCTAssertTrue(wrapped, "a long formula wraps at \(width) in \(engine)") }
             }
-            if width < 400 { XCTAssertTrue(wrapped, "a long formula wraps at \(width)") }
         }
     }
 
@@ -45,15 +47,17 @@ final class GeometryTests: XCTestCase {
         let text = NSMutableAttributedString(string: "Text before ")
         text.append(try math.inline(latex, font: face(size), color: .black))
         text.append(NSAttributedString(string: ", and text after."))
-        for width: CGFloat in [500, 300, 200, 120] {
-            let boxes = Layout(text, width: width).boxes()
-            XCTAssertEqual(boxes.count, pieces.count)
-            for i in 1..<boxes.count where boxes[i].line == boxes[i - 1].line {
-                let gap = boxes[i].frame.minX - boxes[i - 1].frame.maxX
-                XCTAssertEqual(gap, pieces[i - 1].glue * size, accuracy: 0.05, "gap after piece \(i - 1) at \(width)")
-            }
-            for i in 1..<boxes.count where pieces[i - 1].penalty >= 10000 {
-                XCTAssertEqual(boxes[i].line, boxes[i - 1].line, "piece \(i) wrapped at \(width)")
+        for engine in engines {
+            for width: CGFloat in [500, 300, 200, 120] {
+                let boxes = engine.init(text, width: width).boxes()
+                XCTAssertEqual(boxes.count, pieces.count)
+                for i in 1..<boxes.count where boxes[i].line == boxes[i - 1].line {
+                    let gap = boxes[i].frame.minX - boxes[i - 1].frame.maxX
+                    XCTAssertEqual(gap, pieces[i - 1].glue * size, accuracy: 0.05, "gap after piece \(i - 1) at \(width) in \(engine)")
+                }
+                for i in 1..<boxes.count where pieces[i - 1].penalty >= 10000 {
+                    XCTAssertEqual(boxes[i].line, boxes[i - 1].line, "piece \(i) wrapped at \(width) in \(engine)")
+                }
             }
         }
     }
@@ -65,21 +69,23 @@ final class GeometryTests: XCTestCase {
         let pieces = try math.pieces(latex)
         let text = NSMutableAttributedString(string: "A discretionary times shows at a break: ")
         text.append(try math.inline(latex, font: face(size), color: .black))
-        var broke = 0
-        for width in stride(from: CGFloat(420), through: 120, by: -7) {
-            let boxes = Layout(text, width: width).boxes()
-            XCTAssertEqual(boxes.count, pieces.count)
-            for i in 0..<(boxes.count - 1) where boxes[i + 1].line != boxes[i].line {
-                guard let mark = pieces[i].discretionary else { continue }
-                broke += 1
-                XCTAssertLessThanOrEqual(boxes[i].frame.maxX + mark.width * size, width + 0.5, "× of piece \(i) at \(width)")
+        for engine in engines {
+            var broke = 0
+            for width in stride(from: CGFloat(420), through: 120, by: -7) {
+                let boxes = engine.init(text, width: width).boxes()
+                XCTAssertEqual(boxes.count, pieces.count)
+                for i in 0..<(boxes.count - 1) where boxes[i + 1].line != boxes[i].line {
+                    guard let mark = pieces[i].discretionary else { continue }
+                    broke += 1
+                    XCTAssertLessThanOrEqual(boxes[i].frame.maxX + mark.width * size, width + 0.5, "× of piece \(i) at \(width) in \(engine)")
+                }
+                for i in 1..<boxes.count where boxes[i].line == boxes[i - 1].line {
+                    let gap = boxes[i].frame.minX - boxes[i - 1].frame.maxX
+                    XCTAssertEqual(gap, pieces[i - 1].glue * size, accuracy: 0.05, "gap after piece \(i - 1) at \(width) in \(engine)")
+                }
             }
-            for i in 1..<boxes.count where boxes[i].line == boxes[i - 1].line {
-                let gap = boxes[i].frame.minX - boxes[i - 1].frame.maxX
-                XCTAssertEqual(gap, pieces[i - 1].glue * size, accuracy: 0.05, "gap after piece \(i - 1) at \(width)")
-            }
+            XCTAssertGreaterThan(broke, 0, "\(engine)")
         }
-        XCTAssertGreaterThan(broke, 0)
     }
 
     // In right-to-left text a formula still reads left to right.
@@ -91,9 +97,11 @@ final class GeometryTests: XCTestCase {
         text.append(try math.inline("a + b = c", font: face(size), color: .black))
         text.append(NSAttributedString(string: " באמצע", attributes: [.paragraphStyle: style]))
         text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
-        let xs = Layout(text, width: 500).boxes().map(\.frame.minX)
-        XCTAssertEqual(xs.count, 3)
-        XCTAssertEqual(xs, xs.sorted())
+        for engine in engines {
+            let xs = engine.init(text, width: 500).boxes().map(\.frame.minX)
+            XCTAssertEqual(xs.count, 3, "\(engine)")
+            XCTAssertEqual(xs, xs.sorted(), "\(engine)")
+        }
     }
 
     // A final \\ breaks the text after the formula.
@@ -102,12 +110,8 @@ final class GeometryTests: XCTestCase {
         let text = NSMutableAttributedString(string: "one ")
         text.append(try math.inline("z = 3 \\\\", font: face(size), color: .black))
         text.append(NSAttributedString(string: "two"))
-        let layout = Layout(text, width: 500)
-        var lines = 0
-        layout.manager.enumerateTextLayoutFragments(from: layout.manager.documentRange.location, options: [.ensuresLayout]) {
-            lines += $0.textLineFragments.count
-            return true
+        for engine in engines {
+            XCTAssertEqual(engine.init(text, width: 500).lines(), 2, "\(engine)")
         }
-        XCTAssertEqual(lines, 2)
     }
 }
