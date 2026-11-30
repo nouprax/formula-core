@@ -34,6 +34,9 @@ public sealed class Box : Canvas
         Width = Math.Max(advance, 0);
         Height = (formula.Ascent + formula.Descent) * size;
         Margin = new Thickness(0, 0, 0, -formula.Descent * size);
+        // The box is the formula's metrics as they are, not rounded to
+        // pixels: the text around it is not rounded either.
+        UseLayoutRounding = false;
         AutomationProperties.SetName(this, formula.Alt);
         Draw(Children, formula, size, ink, formula.Ascent * size);
     }

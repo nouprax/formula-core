@@ -96,7 +96,7 @@ jobs:
                   $failed = 0
                   foreach ($name in 'xaml', 'reactor') {
                       $exe = Get-ChildItem -Recurse -Filter "$name.exe" "samples/windows/dotnet/$name/bin" | Select-Object -First 1
-                      Write-Host "== $name: $($exe.FullName)"
+                      Write-Host "== ${name}: $($exe.FullName)"
                       $p = Start-Process -FilePath $exe.FullName -ArgumentList '--test' -PassThru
                       if (-not $p.WaitForExit(180000)) { Write-Host "$name did not finish"; Stop-Process -Id $p.Id; $failed++; continue }
                       $log = Join-Path $exe.DirectoryName check.log
