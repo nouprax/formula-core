@@ -11,7 +11,8 @@
 using Microsoft::WRL::ComPtr;
 
 static ComPtr<ID2D1RenderTarget> g_rt;
-static ComPtr<IDWriteFontFace> g_face;
+static ComPtr<IDWriteFontFace> g_face, g_seg;
+static ComPtr<ID2D1Brush> g_other;
 
 struct Obj : IDWriteInlineObject {
     ULONG ref = 1;
@@ -65,10 +66,38 @@ struct Obj : IDWriteInlineObject {
             FLOAT adv = 0;
             DWRITE_GLYPH_OFFSET off = {};
             DWRITE_GLYPH_RUN run = {g_face.Get(), 20, 1, &id, &adv, &off, FALSE, 0};
-            printf("  renderer DrawGlyphRun: %08lx\n",
+            WCHAR ch = L'x';
+            UINT16 cm = 0;
+            DWRITE_GLYPH_RUN_DESCRIPTION desc = {L"en-us", &ch, 1, &cm, 0};
+            printf("  renderer DrawGlyphRun natural: %08lx\n",
                    (unsigned long)r->DrawGlyphRun(ctx, x, y + a, DWRITE_MEASURING_MODE_NATURAL, &run, nullptr, effect));
+            printf("  renderer DrawGlyphRun desc: %08lx\n",
+                   (unsigned long)r->DrawGlyphRun(ctx, x, y + a, DWRITE_MEASURING_MODE_NATURAL, &run, &desc, effect));
+            printf("  renderer DrawGlyphRun gdi: %08lx\n",
+                   (unsigned long)r->DrawGlyphRun(ctx, x, y + a, DWRITE_MEASURING_MODE_GDI_CLASSIC, &run, &desc, effect));
+            printf("  renderer DrawGlyphRun noeffect: %08lx\n",
+                   (unsigned long)r->DrawGlyphRun(ctx, x, y + a, DWRITE_MEASURING_MODE_NATURAL, &run, nullptr, nullptr));
+            if (g_seg) {
+                DWRITE_GLYPH_RUN s2 = run;
+                s2.fontFace = g_seg.Get();
+                printf("  renderer DrawGlyphRun segoe: %08lx\n",
+                       (unsigned long)r->DrawGlyphRun(ctx, x, y + a, DWRITE_MEASURING_MODE_NATURAL, &s2, &desc, effect));
+            }
+            ComPtr<IDWriteTextRenderer1> r1;
+            if (SUCCEEDED(r->QueryInterface(IID_PPV_ARGS(&r1))))
+                printf("  renderer1 DrawGlyphRun: %08lx\n",
+                       (unsigned long)r1->DrawGlyphRun(ctx, x, y + a, DWRITE_GLYPH_ORIENTATION_ANGLE_0_DEGREES, DWRITE_MEASURING_MODE_NATURAL, &run, &desc, effect));
             DWRITE_UNDERLINE u = {w, 2, 1, 4, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_FLOW_DIRECTION_TOP_TO_BOTTOM, nullptr, DWRITE_MEASURING_MODE_NATURAL};
             printf("  renderer DrawUnderline: %08lx\n", (unsigned long)r->DrawUnderline(ctx, x, y + a, &u, effect));
+            if (g_other) {
+                printf("  renderer DrawGlyphRun foreign brush: %08lx\n",
+                       (unsigned long)r->DrawGlyphRun(ctx, x, y + a, DWRITE_MEASURING_MODE_NATURAL, &run, &desc, g_other.Get()));
+            }
+            ComPtr<ID2D1SolidColorBrush> mine;
+            g_rt->CreateSolidColorBrush(D2D1::ColorF(0, 0, 1), &mine);
+            g_rt->DrawGlyphRun({x, y + a}, &run, mine.Get());
+            g_rt->FillRectangle({x, y, x + 5, y + 5}, mine.Get());
+            printf("  direct draw ok\n");
         }
         return S_OK;
     }
@@ -122,7 +151,7 @@ static void lines(const char *name, const std::wstring &text, float width, float
         float x, y;
         DWRITE_HIT_TEST_METRICS hm;
         layout->HitTestTextPosition(p, FALSE, &x, &y, &hm);
-        printf(" %u@(%g,%g w%g h%g top%g)", p, x, y, hm.width, hm.height, hm.top);
+        printf(" %u@(%g,%g left%g w%g level%u)", p, x, y, hm.left, hm.width, hm.bidiLevel);
     }
     printf("\n");
 }
@@ -164,6 +193,22 @@ int main(int argc, char **argv) {
     D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties();
     printf("wic rt %08lx\n", (unsigned long)d2->CreateWicBitmapRenderTarget(bmp.Get(), props, &g_rt));
     {
+        ComPtr<IWICBitmap> b2;
+        wic->CreateBitmap(10, 10, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &b2);
+        ComPtr<ID2D1RenderTarget> other;
+        d2->CreateWicBitmapRenderTarget(b2.Get(), props, &other);
+        ComPtr<ID2D1SolidColorBrush> ob;
+        other->CreateSolidColorBrush(D2D1::ColorF(0, 1, 0), &ob);
+        g_other = ob;
+        ComPtr<IDWriteFontCollection> sys;
+        static_cast<IDWriteFactory*>(dw.Get())->GetSystemFontCollection(&sys);
+        UINT32 idx; BOOL ex;
+        sys->FindFamilyName(L"Segoe UI", &idx, &ex);
+        ComPtr<IDWriteFontFamily> fam; sys->GetFontFamily(idx, &fam);
+        ComPtr<IDWriteFont> font; fam->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, &font);
+        font->CreateFontFace(&g_seg);
+    }
+    {
         std::wstring t = L"ab￼cd";
         ComPtr<IDWriteTextLayout> layout;
         dw->CreateTextLayout(t.c_str(), (UINT32)t.size(), fmt.Get(), 200, 100, &layout);
@@ -181,6 +226,19 @@ int main(int argc, char **argv) {
         printf("-- DrawTextLayout with effect\n");
         g_rt->DrawTextLayout({10, 20}, layout.Get(), brush.Get());
         printf("end %08lx\n", (unsigned long)g_rt->EndDraw());
+        // pixels: is anything blue or green or black inside the object box?
+        WICRect rc = {0, 0, 200, 100};
+        std::vector<BYTE> px(200 * 100 * 4);
+        bmp->CopyPixels(&rc, 800, (UINT)px.size(), px.data());
+        int blue = 0, green = 0, black = 0, reds = 0;
+        for (size_t i = 0; i < px.size(); i += 4) {
+            BYTE B = px[i], G = px[i + 1], R = px[i + 2], A = px[i + 3];
+            if (A > 128 && B > 128 && G < 64 && R < 64) blue++;
+            if (A > 128 && G > 128 && B < 64 && R < 64) green++;
+            if (A > 128 && R > 128 && G < 64 && B < 64) reds++;
+            if (A > 128 && R < 64 && G < 64 && B < 64) black++;
+        }
+        printf("pixels blue %d green %d red %d black %d\n", blue, green, reds, black);
         o->Release();
     }
     printf("brush %p\n", nullptr);
@@ -210,5 +268,15 @@ int main(int argc, char **argv) {
     lines("rtl", heb, 400, 40, {}, true);
     std::wstring heb2 = std::wstring(L"הנוסחה ") + OBJ + L' ' + OBJ + L' ' + OBJ + L" באמצע";
     lines("rtl no isolate", heb2, 400, 40, {}, true);
+    const wchar_t LRE = 0x202A, PDF = 0x202C, LRM = 0x200E;
+    std::wstring heb3 = std::wstring(L"\u05D4\u05E0\u05D5\u05E1\u05D7\u05D4 ") + LRE + WJ + OBJ + L' ' + OBJ + L' ' + OBJ + WJ + PDF + L" \u05D1\u05D0\u05DE\u05E6\u05E2";
+    lines("rtl lre", heb3, 400, 40, {}, true);
+    std::wstring heb4 = std::wstring(L"\u05D4\u05E0\u05D5\u05E1\u05D7\u05D4 ") + LRM + OBJ + LRM + L' ' + LRM + OBJ + LRM + L' ' + LRM + OBJ + LRM + L" \u05D1\u05D0\u05DE\u05E6\u05E2";
+    lines("rtl lrm", heb4, 400, 40, {}, true);
+    std::wstring ltr = std::wstring(L"abc ") + LRI + WJ + OBJ + L' ' + OBJ + WJ + PDI + L" def";
+    lines("ltr isolate", ltr, 400, 40);
+    lines("hang +100 w50", std::wstring() + OBJ + L' ', 50, 40, {{1, 100.f}});
+    lines("hang +100 w50 then x", std::wstring() + OBJ + L' ' + L'x', 50, 40, {{1, 100.f}});
+    lines("lre breaks", std::wstring(L"aaa ") + LRE + WJ + OBJ + L' ' + OBJ + L' ' + OBJ + WJ + PDF + L" bbb", 60, 40);
     return 0;
 }
