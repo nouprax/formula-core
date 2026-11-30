@@ -1,0 +1,7 @@
+# The Swift package (platforms/apple) builds the generated file as the
+# module FormulaCoreBindings over the C module FormulaCoreFFI, and wraps it
+# in FormulaCore.
+[bindings.swift]
+module_name = "FormulaCoreBindings"
+ffi_module_name = "FormulaCoreFFI"
+ffi_module_filename = "FormulaCoreFFI"

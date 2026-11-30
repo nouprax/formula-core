@@ -1,0 +1,43 @@
+# The Swift package and its sample, on macOS: the Rust library for macOS
+# and the iOS simulator as an XCFramework, the package's tests, and the
+# sample's tests (geometry on macOS and the iOS simulator; screenshots on
+# macOS).
+name: Apple
+
+on:
+    workflow_call:
+
+permissions:
+    contents: read
+
+env:
+    CARGO_TERM_COLOR: always
+
+jobs:
+    sample:
+        name: samples/apple
+        runs-on: macos-15
+        steps:
+            - uses: actions/checkout@v4
+            - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+              run: rustup toolchain install
+            - uses: Swatinem/rust-cache@v2
+            - name: Build the XCFramework and the bindings
+              env:
+                  TARGETS: aarch64-apple-darwin aarch64-apple-ios-sim
+              run: platforms/apple/build.sh
+            - name: Test the package (Package.swift is at the root)
+              run: swift test
+            - name: Test the sample on macOS
+              working-directory: samples/apple
+              run: swift test
+            - name: Test the sample on the iOS simulator
+              working-directory: samples/apple
+              run: |
+                  # SwiftPM names the scheme that holds the tests "<package>-Package"
+                  # only when the package has more than one product.
+                  scheme=$(xcodebuild -list -json | python3 -c 'import json,sys; s=json.load(sys.stdin)["workspace"]["schemes"]; print(next((x for x in s if x.endswith("-Package")), s[0]))')
+                  echo "scheme: $scheme"
+                  xcodebuild test -scheme "$scheme" -destination 'platform=iOS Simulator,name=iPhone 16' \
+                      -skipPackagePluginValidation | tail -200
+              shell: bash -o pipefail {0}

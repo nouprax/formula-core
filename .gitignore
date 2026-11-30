@@ -13,3 +13,8 @@ node_modules/
 /platforms/web/dist
 /platforms/web/test-results
 /platforms/web/playwright-report
+/samples/apple/.build
+/samples/apple/.swiftpm
+/.build
+/.swiftpm
+/Package.resolved
