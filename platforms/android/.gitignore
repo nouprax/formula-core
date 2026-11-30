@@ -1,0 +1,6 @@
+.gradle/
+build/
+local.properties
+# build.sh's output: the UniFFI Kotlin, the libraries for each ABI and the
+# host's library for the JVM tests.
+/formula/native/

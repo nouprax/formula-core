@@ -5,3 +5,8 @@
 module_name = "FormulaCoreBindings"
 ffi_module_name = "FormulaCoreFFI"
 ffi_module_filename = "FormulaCoreFFI"
+
+# The Android library (platforms/android) compiles the generated file in
+# this package and wraps it in formula.core.
+[bindings.kotlin]
+package_name = "formula.core.bindings"

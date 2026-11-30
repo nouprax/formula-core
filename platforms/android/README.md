@@ -1,50 +1,56 @@
 # Android
 
-Bindings: UniFFI-generated Kotlin (`scripts/gen-bindings.sh`), which loads the
-native library through JNA.
+The Android library, for API 26 and later, as two Gradle modules:
+`formula` (package `formula.core`: spans for `TextView` and `StaticLayout`,
+drawing on `Canvas`) and `compose` (package `formula.compose`: Jetpack
+Compose). Tutorial: [docs/tutorial/android.md](../../docs/tutorial/android.md).
+The sample, [samples/android](../../samples/android), includes both modules
+in its build and holds the tests of the sample host.
 
-Build (requires the Android NDK and `cargo-ndk`; not yet automated):
+Build (requires the Android SDK and NDK, [cargo-ndk](https://github.com/bbqsrc/cargo-ndk)
+and Gradle 8.14):
 
-```bash
-rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+```sh
+platforms/android/build.sh                    # ABIS="x86_64" for fewer, PROFILE=dev for a debug build
+gradle -p samples/android :formula:testDebugUnitTest :host:testDebugUnitTest   # the JVM tests (Robolectric)
+gradle -p samples/android :host:connectedDebugAndroidTest                      # on a device or emulator
 ```
 
-```bash
-cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o android/src/main/jniLibs build -p formula-core-uniffi --release
-```
+`build.sh` writes `formula/native`, a build output that is not checked
+in: the UniFFI Kotlin (package `formula.core.bindings`, which calls the
+Rust library through JNA), `formula-core-uniffi` for each Android ABI
+with cargo-ndk, and the host's build of it for the JVM tests.
+`formula.core` wraps the bindings:
 
-`Renderer(options)` holds the options; its `formula`, `recover`, `pieces`
-and `document` return `Formula` objects whose `packed()` is the packed form
-of [docs/ir.md](../../docs/ir.md#packed-form) (glyph runs ready for
-`Canvas.drawGlyphs`) as one `ByteArray`, and `outlines()` the outlines for
-API levels before 31, with `metrics()` (`width`, `ascent`, `descent`, and
-the ink's `start` and `end`) and `alt()`.
+- `Renderer(Options(...))` holds the options and the math font, made from
+  the bundled bytes (`Font.Builder` from a buffer) and not registered. Its
+  methods are `formula`, `recover`, `pieces`, `document`, `extend` and
+  `Renderer.labels`, as in the other packages; `face` is the math font as
+  a `Typeface`, to set text in.
+- A `Formula` has these properties:
+  - `width`, `ascent` and `descent`, in em;
+  - the ink's `start` and `end`;
+  - `alt`, `tags` and `links`.
 
-Renderer plan:
+  It draws with `draw(canvas, x, y, size, color)` (its baseline origin
+  at (x, y), y down), gives its outline with `path(size)` and
+  a `Drawable` with `drawable(size, color)`. Glyphs are drawn by id with
+  `Canvas.drawGlyphs` on API 31 and later; before, from the core's
+  outlines as `Path`s, made once per glyph and formula.
+- `inline(latex)` is a `Spanned` for in-line math: one `FormulaSpan` (a
+  `ReplacementSpan`) per piece, separated by spaces sized to the glue that
+  the layout drops at a line end, a `\n` at a forced break and a no-break
+  space where no break is allowed, inside a left-to-right isolate. The
+  formula takes the size of the paint it is laid out with, so size spans
+  apply to it. A piece with a `\*` is also a `LineHeightSpan`: StaticLayout
+  tells it each line's range, and it draws its `×` when its line ends
+  right after it.
+- `display(latex, size, width)` is a `Spanned` paragraph: centered, or
+  numbered, as wide as `width` from the start of the line.
 
-* Load the bundled font (`font()`) with `Font.Builder` /
-  `Typeface.CustomFallbackBuilder`; `metrics()` gives its vertical metrics.
-* Draw glyph runs with `Canvas.drawGlyphs` (API 31+); on older APIs draw
-  `outlines()` as paths.
-* Draw rules with `Canvas.drawRect`.
-* Inline in text with a `ReplacementSpan`; Compose via `Canvas`.
+`formula.compose` adds `content(latex, color)`, an in-line formula as
+`InlineTextContent` placeholders for a Compose `Text`, and the composable
+`Formula(latex, renderer)`.
 
-Line breaking: pass `Options(width, overflow, ...)` with the view width in em
-for displayed formulas. For in-line formulas use `pieces` and add one
-`ReplacementSpan` per piece, so `StaticLayout` can wrap between them.
-Separate them with a space sized to `glue` em (e.g. with `ScaleXSpan` or
-letter spacing): the layout keeps it within a line and drops it at a line
-end. A piece's `discretionary` (from `\*`), if any, is drawn at the end of
-the line when the line breaks after it.
-
-Equation numbers: set `tags` (and `side`, `counter`, `labels`) in
-`Options`. A numbered display is as wide as `width`: draw it at the start of
-the line instead of centering it. Its `tags()` give each number's position
-and label; make each of its `links()` (`\ref`, `\eqref`) a `ClickableSpan`
-over that area. For a whole document use `document`, which continues the
-numbering and resolves references, even to later equations.
-
-Errors: with `"noerrors"` in `Options.packages`, `recover` returns a
-`Recovered` whose `formula` shows a formula with an error as its source (red
-on yellow) and whose `error` is the `MathException`; in a document such a
-formula is `Outcome.Recovered`.
+Apps that minify keep JNA's and the bindings' classes, by the library's
+consumer ProGuard rules.

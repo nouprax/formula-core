@@ -4,7 +4,8 @@
 #   lint ──────────────┐
 #   build ─┬─ test ────┤
 #          ├─ bindings ┤
-#          ├─ web ─────┼─ CI passed
+#          ├─ web ─────┤
+#          ├─ android ─┼─ CI passed
 #          └─ perf ────┤  (pull requests only)
 #   apple ─────────────┤  (macOS: builds its own libraries)
 #   fuzz ──────────────┘
@@ -49,6 +50,11 @@ jobs:
         needs: build
         uses: ./.github/workflows/web.yml
 
+    android:
+        name: Android
+        needs: build
+        uses: ./.github/workflows/android.yml
+
     apple:
         name: Apple
         uses: ./.github/workflows/apple.yml
@@ -66,7 +72,7 @@ jobs:
     passed:
         name: CI passed
         if: always()
-        needs: [lint, build, test, bindings, web, apple, fuzz, perf]
+        needs: [lint, build, test, bindings, web, android, apple, fuzz, perf]
         runs-on: ubuntu-latest
         steps:
             - name: Fail if a job failed or was cancelled
