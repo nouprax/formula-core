@@ -922,6 +922,10 @@ pub(crate) async fn go(
             format!("formula nested too deeply (more than {MAX_DEPTH} levels)"),
         ));
     };
+    // Nothing to parse: no call.
+    let Some(input) = input.filter(|s| !s.is_empty()) else {
+        return Ok(Vec::new());
+    };
     calls
         .call_with(|out| go_frame(input, machine, depth, calls, out))
         .await
@@ -930,7 +934,7 @@ pub(crate) async fn go(
 /// [`go_in`]'s frame on the stack of calls (made by a function of its
 /// own, as `go_in` calls [`go`], which calls it).
 fn go_frame<'a>(
-    input: Option<&'a str>,
+    input: &'a str,
     machine: &'static Machine,
     depth: usize,
     calls: &'a Calls,
@@ -940,14 +944,11 @@ fn go_frame<'a>(
 }
 
 async fn go_in(
-    input: Option<&str>,
+    input: &str,
     machine: &'static Machine,
     depth: usize,
     calls: &Calls,
 ) -> Result<Vec<Parsed>, Error> {
-    let Some(input) = input.filter(|s| !s.is_empty()) else {
-        return Ok(Vec::new());
-    };
     let mut state = machine.start;
     let mut buffer = Buffer {
         depth,

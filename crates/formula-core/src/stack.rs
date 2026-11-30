@@ -29,44 +29,49 @@ use std::alloc::Layout;
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::marker::{PhantomData, PhantomPinned};
+use std::mem::MaybeUninit;
 use std::pin::Pin;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
+/// What the stack keeps of a frame, made in the arena just before its
+/// future: the future, where the memory was before the frame was made,
+/// and the frame under it once it is on the stack.
+struct Header {
+    /// The future, borrowing for as long as its frame is on the stack
+    /// (see [`Call`]'s `poll`), in the arena right after the header.
+    future: NonNull<dyn Future<Output = ()>>,
+    mark: Mark,
+    below: Option<NonNull<Header>>,
+}
+
+/// A frame as it is made in the arena.
+#[repr(C)]
+struct Made<F> {
+    header: Header,
+    future: F,
+}
+
 /// A call's frame, made in the stack's memory ([`Calls::frame`]), for
 /// [`Calls::call_with`] to call: it borrows for `'f`.
 pub(crate) struct Frame<'f> {
-    future: NonNull<dyn Future<Output = ()> + 'f>,
-    /// Where the stack's memory was before the frame was made.
-    mark: Mark,
+    header: NonNull<Header>,
     arena: NonNull<Arena>,
     _borrows: PhantomData<&'f ()>,
 }
 
-impl Frame<'_> {
-    /// Polls the future of the frame at `future`, which stays where it is,
-    /// in the arena, until its frame is dropped: it is pinned there.
-    ///
-    /// # Safety
-    ///
-    /// Its frame is not dropped, nor is it polled elsewhere, meanwhile.
-    unsafe fn poll(future: NonNull<dyn Future<Output = ()>>, cx: &mut Context<'_>) -> Poll<()> {
-        // SAFETY: as the caller says.
-        unsafe { Pin::new_unchecked(&mut *future.as_ptr()) }.poll(cx)
-    }
-}
-
 impl Drop for Frame<'_> {
+    /// A frame never called (on the stack, frames are dropped by
+    /// [`Stack::pop`]).
     fn drop(&mut self) {
-        // SAFETY: the frame owns its future, made in the arena, which
-        // outlives the frames (they are dropped before `run` returns, and
-        // the arena is the stack's). Frames are dropped from the last made
-        // down (`Calls::call_with`), so the memory after `mark` is this
-        // frame's and its callees', which are gone.
+        // SAFETY: the frame owns its header and future, made in the
+        // arena, the last memory made there (it is called, or dropped,
+        // right after it is made).
         unsafe {
-            std::ptr::drop_in_place(self.future.as_ptr());
-            self.arena.as_ref().free(self.mark);
+            let header = self.header.as_ptr();
+            std::ptr::drop_in_place((*header).future.as_ptr());
+            self.arena.as_ref().free((*header).mark);
         }
     }
 }
@@ -75,53 +80,96 @@ impl Drop for Frame<'_> {
 #[derive(Clone, Copy)]
 struct Mark(usize, usize);
 
-/// The stack's memory: chunks it keeps once it has needed them, the
-/// frames made in them one after another and taken back from the last
-/// down.
+/// The stack's memory: chunks, the frames made in them one after another
+/// and taken back from the last down. The first chunk is on the machine's
+/// stack, lent by the [`Calls::run`] the frames are made in; the next,
+/// which a formula nested deeper needs, on the heap, kept once made.
 struct Arena {
+    /// The first chunk (its start and size), lent while a run runs.
+    first: Cell<(*mut u8, usize)>,
+    /// The chunks after the first.
     chunks: RefCell<Vec<(NonNull<u8>, usize)>>,
     at: Cell<Mark>,
+    /// The chunk `at` is in (its start and size).
+    here: Cell<(*mut u8, usize)>,
 }
 
-/// The first chunk's size; each next is twice the one before.
-const CHUNK: usize = 4 << 10;
+/// The first chunk, on the machine's stack.
+#[repr(C, align(16))]
+struct First([u8; FIRST]);
+
+/// The first chunk's size: as much as most formulas take.
+const FIRST: usize = 8 << 10;
+
+/// The size of the first chunk on the heap; each next is twice the one
+/// before.
+const CHUNK: usize = 16 << 10;
 
 /// The alignment of the chunks: of any frame.
-const ALIGN: usize = 64;
+const ALIGN: usize = 16;
 
 impl Arena {
-    /// Room for `layout` after the frames made, and where the memory was.
+    /// Chunk `n`'s start and size.
+    fn chunk(&self, n: usize) -> Option<(*mut u8, usize)> {
+        match n {
+            0 => Some(self.first.get()),
+            n => (self.chunks.borrow())
+                .get(n - 1)
+                .map(|&(start, size)| (start.as_ptr(), size)),
+        }
+    }
+
+    /// Room for `layout` (aligned at most as a chunk is) after the frames
+    /// made, and where the memory was.
+    #[inline(always)]
     fn alloc(&self, layout: Layout) -> (NonNull<u8>, Mark) {
-        assert!(layout.align() <= ALIGN, "a frame aligned as a chunk is");
         let mark = self.at.get();
-        let Mark(mut chunk, mut offset) = mark;
-        let mut chunks = self.chunks.borrow_mut();
+        let (start, size) = self.here.get();
+        let at = mark.1.next_multiple_of(layout.align());
+        if at + layout.size() <= size {
+            self.at.set(Mark(mark.0, at + layout.size()));
+            // SAFETY: `at` is in the chunk, which is not null (its size
+            // is not zero).
+            return (unsafe { NonNull::new_unchecked(start.add(at)) }, mark);
+        }
+        self.alloc_next(layout, mark)
+    }
+
+    /// [`Arena::alloc`] in the next chunk with room, made if need be.
+    #[cold]
+    #[inline(never)]
+    fn alloc_next(&self, layout: Layout, mark: Mark) -> (NonNull<u8>, Mark) {
+        let mut n = mark.0 + 1;
         loop {
-            if let Some(&(start, size)) = chunks.get(chunk) {
-                let at = offset.next_multiple_of(layout.align());
-                if at + layout.size() <= size {
-                    self.at.set(Mark(chunk, at + layout.size()));
-                    // SAFETY: `at` is in the chunk.
-                    return (unsafe { start.add(at) }, mark);
+            if let Some((start, size)) = self.chunk(n) {
+                if layout.size() <= size {
+                    self.at.set(Mark(n, layout.size()));
+                    self.here.set((start, size));
+                    // SAFETY: a chunk on the heap is not null.
+                    return (unsafe { NonNull::new_unchecked(start) }, mark);
                 }
-                chunk += 1;
-                offset = 0;
+                n += 1;
                 continue;
             }
+            let mut chunks = self.chunks.borrow_mut();
             let size = chunks
                 .last()
                 .map_or(CHUNK, |&(_, size)| size * 2)
                 .max(layout.size().next_multiple_of(ALIGN));
-            let chunk_layout = Layout::from_size_align(size, ALIGN).expect("a chunk's layout");
+            let chunk = Layout::from_size_align(size, ALIGN).expect("a chunk's layout");
             // SAFETY: the size is not zero.
-            let start = NonNull::new(unsafe { std::alloc::alloc(chunk_layout) })
-                .unwrap_or_else(|| std::alloc::handle_alloc_error(chunk_layout));
+            let start = NonNull::new(unsafe { std::alloc::alloc(chunk) })
+                .unwrap_or_else(|| std::alloc::handle_alloc_error(chunk));
             chunks.push((start, size));
         }
     }
 
     /// Takes back the memory made after `mark`.
+    #[inline(always)]
     fn free(&self, mark: Mark) {
+        if mark.0 != self.at.get().0 {
+            self.here.set(self.chunk(mark.0).expect("a chunk made"));
+        }
         self.at.set(mark);
     }
 }
@@ -130,7 +178,7 @@ impl Drop for Arena {
     fn drop(&mut self) {
         for &(start, size) in self.chunks.get_mut().iter() {
             let layout = Layout::from_size_align(size, ALIGN).expect("a chunk's layout");
-            // SAFETY: allocated with this layout in `alloc`.
+            // SAFETY: allocated with this layout in `alloc_next`.
             unsafe { std::alloc::dealloc(start.as_ptr(), layout) };
         }
     }
@@ -141,17 +189,45 @@ impl Drop for Arena {
 #[derive(Clone)]
 pub(crate) struct Calls(Rc<Stack>);
 
-/// The frames waiting (from the bottom), and the memory they are in.
+/// The frames waiting (the top one, each on the one under it), and the
+/// memory they are in.
 struct Stack {
-    frames: RefCell<Vec<Frame<'static>>>,
+    top: Cell<Option<NonNull<Header>>>,
     arena: Arena,
+}
+
+impl Stack {
+    /// Puts `frame` on top.
+    #[inline(always)]
+    fn push(&self, frame: Frame<'_>) {
+        let header = frame.header;
+        std::mem::forget(frame);
+        // SAFETY: the header is the frame's, which the stack now holds.
+        unsafe { (*header.as_ptr()).below = self.top.get() };
+        self.top.set(Some(header));
+    }
+
+    /// Takes `top`, the frame on top, off the stack and drops it.
+    ///
+    /// # Safety
+    ///
+    /// `top` is the frame on top, not being polled.
+    #[inline(always)]
+    unsafe fn pop(&self, top: NonNull<Header>) {
+        // SAFETY: as the caller says; the frame's future is dropped where
+        // it is, and then its memory (the last made) is taken back.
+        unsafe {
+            let header = top.as_ptr();
+            self.top.set((*header).below);
+            std::ptr::drop_in_place((*header).future.as_ptr());
+            self.arena.free((*header).mark);
+        }
+    }
 }
 
 impl std::fmt::Debug for Calls {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("Calls")
-            .field(&self.0.frames.borrow().len())
-            .finish()
+        f.write_str("Calls")
     }
 }
 
@@ -224,18 +300,17 @@ impl<'f, T, M: Make<'f, T>> Future for Call<'_, 'f, T, M> {
             return call.slot.out.take().map_or(Poll::Pending, Poll::Ready);
         };
         let frame = make.make(Out(&call.slot));
-        // SAFETY: only the lifetime changes. The frame borrows what the
-        // caller's frame borrows or holds, the call's slot too, and it is
-        // polled and dropped only while that is alive: [`Calls::run`]
-        // polls the top frame, so the callee runs while the caller waits
-        // under it, pinned, and the caller holds the call until the callee
-        // is done or dropped (the call's `Drop`). The frames are dropped
-        // from the top down (`run`'s `Clear`), each before the frames under
-        // it, and every frame before `run` returns, before what it borrows
-        // from outside `run` is gone. That is also the order they were
-        // made in the arena, which takes their memory back so.
-        let frame = unsafe { std::mem::transmute::<Frame<'f>, Frame<'static>>(frame) };
-        call.calls.0.frames.borrow_mut().push(frame);
+        // The frame borrows what the caller's frame borrows or holds, the
+        // call's slot too, and it is polled and dropped only while that is
+        // alive: [`Calls::run`] polls the top frame, so the callee runs
+        // while the caller waits under it, pinned, and the caller holds the
+        // call until the callee is done or dropped (the call's `Drop`). The
+        // frames are dropped from the top down (`run`'s `Clear`), each
+        // before the frames under it, and every frame before `run`
+        // returns, before what it borrows from outside `run` is gone. That
+        // is also the order they were made in the arena, which takes their
+        // memory back so.
+        call.calls.0.push(frame);
         Poll::Pending
     }
 }
@@ -252,10 +327,12 @@ impl Calls {
     /// An empty stack.
     pub(crate) fn new() -> Calls {
         Calls(Rc::new(Stack {
-            frames: RefCell::new(Vec::new()),
+            top: Cell::new(None),
             arena: Arena {
+                first: Cell::new((std::ptr::null_mut(), 0)),
                 chunks: RefCell::new(Vec::new()),
                 at: Cell::new(Mark(0, 0)),
+                here: Cell::new((std::ptr::null_mut(), 0)),
             },
         }))
     }
@@ -268,15 +345,30 @@ impl Calls {
         &self,
         make: impl FnOnce() -> F,
     ) -> Frame<'f> {
-        let (at, mark) = self.0.arena.alloc(Layout::new::<F>());
-        let at = at.cast::<F>();
-        // SAFETY: the room is for an `F`, aligned.
-        unsafe { at.write(make()) };
-        let future: NonNull<dyn Future<Output = ()> + 'f> = at;
+        const { assert!(align_of::<Made<F>>() <= ALIGN, "a frame aligned as a chunk is") };
+        let arena = &self.0.arena;
+        let (at, mark) = arena.alloc(Layout::new::<Made<F>>());
+        let made = at.cast::<Made<F>>().as_ptr();
+        // SAFETY: the room is for a `Made<F>`, aligned. Only the lifetime
+        // of the future's pointer changes: the frame, which owns the
+        // future, borrows for `'f` (see `Call`'s `poll`).
+        unsafe {
+            let future = &raw mut (*made).future;
+            future.write(make());
+            let future: NonNull<dyn Future<Output = ()> + 'f> = NonNull::new_unchecked(future);
+            let future = std::mem::transmute::<
+                NonNull<dyn Future<Output = ()> + 'f>,
+                NonNull<dyn Future<Output = ()>>,
+            >(future);
+            (&raw mut (*made).header).write(Header {
+                future,
+                mark,
+                below: None,
+            });
+        }
         Frame {
-            future,
-            mark,
-            arena: NonNull::from(&self.0.arena),
+            header: at.cast(),
+            arena: NonNull::from(arena),
             _borrows: PhantomData,
         }
     }
@@ -321,56 +413,62 @@ impl Calls {
     /// Runs `start` to its end, its calls on this stack (above the frames
     /// on it, if a call runs something to its end in turn).
     pub(crate) fn run<T>(&self, start: impl Future<Output = T>) -> T {
-        let base = self.0.frames.borrow().len();
+        let stack = &*self.0;
+        let base = stack.top.get();
+        // The first chunk, lent by the run that starts the stack: on the
+        // machine's stack, as the frames would be in plain calls.
+        let mut first = MaybeUninit::<First>::uninit();
+        let lent = stack.arena.first.get().1 == 0;
+        if lent {
+            let chunk = (first.as_mut_ptr().cast::<u8>(), FIRST);
+            stack.arena.first.set(chunk);
+            stack.arena.here.set(chunk);
+        }
         // A frame borrows from the ones under it, so after a panic they
         // are dropped from the top down; and they hold the stack (to call),
-        // which would hold itself if they were left on it.
-        struct Clear<'b>(&'b Calls, usize);
+        // which would hold itself if they were left on it. Then the first
+        // chunk is given back.
+        struct Clear<'b>(&'b Stack, Option<NonNull<Header>>, bool);
         impl Drop for Clear<'_> {
             fn drop(&mut self) {
-                loop {
-                    let mut frames = self.0.0.frames.borrow_mut();
-                    if frames.len() <= self.1 {
-                        break;
-                    }
-                    let top = frames.pop();
-                    drop(frames);
-                    drop(top);
+                while let Some(top) = self.0.top.get()
+                    && Some(top) != self.1
+                {
+                    // SAFETY: it is the frame on top, and nothing polls it.
+                    unsafe { self.0.pop(top) };
+                }
+                if self.2 {
+                    let none = (std::ptr::null_mut(), 0);
+                    self.0.arena.first.set(none);
+                    self.0.arena.here.set(none);
                 }
             }
         }
         let mut start = std::pin::pin!(start);
-        let _clear = Clear(self, base);
+        let _clear = Clear(stack, base, lent);
         let mut cx = Context::from_waker(Waker::noop());
         loop {
             if let Poll::Ready(out) = start.as_mut().poll(&mut cx) {
                 return out;
             }
             // It called: run the stack until the call has returned.
-            assert!(
-                self.0.frames.borrow().len() > base,
-                "a call waits only on its callee"
-            );
-            loop {
-                let (top, len) = {
-                    let frames = self.0.frames.borrow();
-                    match frames.last() {
-                        Some(top) if frames.len() > base => (top.future, frames.len()),
-                        _ => break,
-                    }
-                };
+            assert!(stack.top.get() != base, "a call waits only on its callee");
+            while let Some(top) = stack.top.get()
+                && Some(top) != base
+            {
                 // Polled where it is, on top of the stack: its callees go
                 // above it.
-                // SAFETY: the frame stays on the stack until it is done.
-                if unsafe { Frame::poll(top, &mut cx) }.is_ready() {
-                    let done = self.0.frames.borrow_mut().pop();
-                    drop(done);
+                // SAFETY: the frame stays on the stack until it is done,
+                // and its future where it is, pinned.
+                let polled = unsafe {
+                    Pin::new_unchecked(&mut *(*top.as_ptr()).future.as_ptr()).poll(&mut cx)
+                };
+                if polled.is_ready() {
+                    // SAFETY: it is on top, done.
+                    unsafe { stack.pop(top) };
                 } else {
                     // It called: the callee is on top, and it waits under it.
-                    assert!(
-                        self.0.frames.borrow().len() > len,
-                        "a call waits only on its callee"
-                    );
+                    assert!(stack.top.get() != Some(top), "a call waits only on its callee");
                 }
             }
         }

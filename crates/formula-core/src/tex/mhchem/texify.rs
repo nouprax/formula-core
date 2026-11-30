@@ -95,6 +95,10 @@ impl Texify {
 
     /// `go(input, addOuterBraces)`.
     async fn go(&self, input: &[Parsed], add_outer_braces: bool) -> Result<String, Error> {
+        // Nothing to write: no call.
+        if input.is_empty() {
+            return Ok(String::new());
+        }
         self.calls
             .call_with(|out| self.go_frame(input, add_outer_braces, out))
             .await
