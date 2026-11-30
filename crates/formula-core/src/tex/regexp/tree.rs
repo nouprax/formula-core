@@ -560,7 +560,8 @@ impl Matcher<'_> {
         caps: &mut Captures,
         k: Cont<'_>,
     ) -> bool {
-        crate::stack::grown(|| {
+        // The tests match short inputs: a call per iteration will do.
+        {
             let more = |caps: &mut Captures, k: Cont<'_>| {
                 count < max
                     && self.seq(std::slice::from_ref(node), i, caps, &mut |j, caps| {
@@ -580,7 +581,7 @@ impl Matcher<'_> {
                 }
                 more(caps, &mut *k)
             }
-        })
+        }
     }
 }
 
@@ -838,6 +839,20 @@ impl Gen {
     fn repeat(&mut self, node: &Node, (min, max, greedy): (usize, usize, bool), k: &str) -> String {
         let r = self.repeats;
         self.repeats += 1;
+        if max == usize::MAX {
+            // Unbounded: an iteration's ends recorded, and followed
+            // without a call per iteration (`super::repeat`). An empty
+            // iteration ends the repetition (as JavaScript's does).
+            let rec = self.function(&format!(
+                "if i != st.start[{r}] {{\n    st.ends.push((i, st.caps));\n}}\n\
+                 let _ = s;\n\
+                 false"
+            ));
+            let body = self.node(node, &rec);
+            return self.function(&format!(
+                "repeat(s, i, st, {r}, ({min}, {greedy}), {body}, {k})"
+            ));
+        }
         let (enter, again, next) = (self.name(), self.name(), self.name());
         // After an iteration: another, unless it was empty (which ends the
         // repetition, as JavaScript's does).
@@ -860,11 +875,7 @@ impl Gen {
              st.start[{r}] = saved;\n\
              found"
         );
-        if max != usize::MAX {
-            more = format!("st.count[{r}] < {max} && {{\n{more}\n}}");
-        } else {
-            more = format!("{{\n{more}\n}}");
-        }
+        more = format!("st.count[{r}] < {max} && {{\n{more}\n}}");
         let done = if min > 0 {
             format!("(st.count[{r}] >= {min} && {k}(s, i, st))")
         } else {
@@ -875,7 +886,8 @@ impl Gen {
         } else {
             format!("{done} || {more}")
         };
-        self.define(&again, &format!("crate::stack::grown(|| {body})"));
+        // Bounded: at most `max` calls deep.
+        self.define(&again, &body);
         self.define(
             &enter,
             &format!(

@@ -583,7 +583,7 @@ mod r9 {
         let mut st = S::new();
         st.open[0] = i;
         let st = &mut st;
-        if f48(s, i, st) {
+        if f47(s, i, st) {
             if !out.is_empty() {
                 out[..1].copy_from_slice(&st.caps);
             }
@@ -607,206 +607,192 @@ mod r9 {
         search_with(s, from, last, out, true, at, next_char)
     }
 
-    fn f48(s: &str, i: usize, st: &mut S) -> bool {
-        i == 0 && f1(s, i, st)
-    }
-
-    fn f1(s: &str, i: usize, st: &mut S) -> bool {
-        let saved = (st.count[0], st.start[0]);
-        st.count[0] = 0;
-        let found = f2(s, i, st);
-        (st.count[0], st.start[0]) = saved;
-        found
-    }
-
-    fn f2(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| {
-            let saved = st.start[0];
-            st.start[0] = i;
-            let found = f47(s, i, st);
-            st.start[0] = saved;
-            found
-        } || (st.count[0] >= 1 && done(s, i, st)))
-    }
-
     fn f47(s: &str, i: usize, st: &mut S) -> bool {
-        f4(s, i, st) || f46(s, i, st)
+        i == 0 && f46(s, i, st)
     }
 
     fn f46(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("\\") && f45(s, i + 1, st)
+        repeat(s, i, st, 0, (1, true), f45, done)
     }
 
     fn f45(s: &str, i: usize, st: &mut S) -> bool {
-        f10(s, i, st) || f11(s, i, st) || f12(s, i, st) || f13(s, i, st) || f14(s, i, st) || f15(s, i, st) || f16(s, i, st) || f17(s, i, st) || f18(s, i, st) || f19(s, i, st) || f20(s, i, st) || f21(s, i, st) || f22(s, i, st) || f23(s, i, st) || f24(s, i, st) || f25(s, i, st) || f26(s, i, st) || f27(s, i, st) || f28(s, i, st) || f29(s, i, st) || f30(s, i, st) || f31(s, i, st) || f32(s, i, st) || f33(s, i, st) || f34(s, i, st) || f35(s, i, st) || f36(s, i, st) || f37(s, i, st) || f38(s, i, st) || f39(s, i, st) || f40(s, i, st) || f41(s, i, st) || f42(s, i, st) || f43(s, i, st) || f44(s, i, st)
+        f2(s, i, st) || f44(s, i, st)
     }
 
     fn f44(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("Omega") && f9(s, i + 5, st)
+        s[i..].starts_with("\\") && f43(s, i + 1, st)
     }
 
     fn f43(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("Psi") && f9(s, i + 3, st)
+        f8(s, i, st) || f9(s, i, st) || f10(s, i, st) || f11(s, i, st) || f12(s, i, st) || f13(s, i, st) || f14(s, i, st) || f15(s, i, st) || f16(s, i, st) || f17(s, i, st) || f18(s, i, st) || f19(s, i, st) || f20(s, i, st) || f21(s, i, st) || f22(s, i, st) || f23(s, i, st) || f24(s, i, st) || f25(s, i, st) || f26(s, i, st) || f27(s, i, st) || f28(s, i, st) || f29(s, i, st) || f30(s, i, st) || f31(s, i, st) || f32(s, i, st) || f33(s, i, st) || f34(s, i, st) || f35(s, i, st) || f36(s, i, st) || f37(s, i, st) || f38(s, i, st) || f39(s, i, st) || f40(s, i, st) || f41(s, i, st) || f42(s, i, st)
     }
 
     fn f42(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("Phi") && f9(s, i + 3, st)
+        s[i..].starts_with("Omega") && f7(s, i + 5, st)
     }
 
     fn f41(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("Upsilon") && f9(s, i + 7, st)
+        s[i..].starts_with("Psi") && f7(s, i + 3, st)
     }
 
     fn f40(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("Sigma") && f9(s, i + 5, st)
+        s[i..].starts_with("Phi") && f7(s, i + 3, st)
     }
 
     fn f39(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("Pi") && f9(s, i + 2, st)
+        s[i..].starts_with("Upsilon") && f7(s, i + 7, st)
     }
 
     fn f38(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("Xi") && f9(s, i + 2, st)
+        s[i..].starts_with("Sigma") && f7(s, i + 5, st)
     }
 
     fn f37(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("Lambda") && f9(s, i + 6, st)
+        s[i..].starts_with("Pi") && f7(s, i + 2, st)
     }
 
     fn f36(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("Theta") && f9(s, i + 5, st)
+        s[i..].starts_with("Xi") && f7(s, i + 2, st)
     }
 
     fn f35(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("Delta") && f9(s, i + 5, st)
+        s[i..].starts_with("Lambda") && f7(s, i + 6, st)
     }
 
     fn f34(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("Gamma") && f9(s, i + 5, st)
+        s[i..].starts_with("Theta") && f7(s, i + 5, st)
     }
 
     fn f33(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("omega") && f9(s, i + 5, st)
+        s[i..].starts_with("Delta") && f7(s, i + 5, st)
     }
 
     fn f32(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("psi") && f9(s, i + 3, st)
+        s[i..].starts_with("Gamma") && f7(s, i + 5, st)
     }
 
     fn f31(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("chi") && f9(s, i + 3, st)
+        s[i..].starts_with("omega") && f7(s, i + 5, st)
     }
 
     fn f30(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("phi") && f9(s, i + 3, st)
+        s[i..].starts_with("psi") && f7(s, i + 3, st)
     }
 
     fn f29(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("upsilon") && f9(s, i + 7, st)
+        s[i..].starts_with("chi") && f7(s, i + 3, st)
     }
 
     fn f28(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("tau") && f9(s, i + 3, st)
+        s[i..].starts_with("phi") && f7(s, i + 3, st)
     }
 
     fn f27(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("sigma") && f9(s, i + 5, st)
+        s[i..].starts_with("upsilon") && f7(s, i + 7, st)
     }
 
     fn f26(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("rho") && f9(s, i + 3, st)
+        s[i..].starts_with("tau") && f7(s, i + 3, st)
     }
 
     fn f25(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("pi") && f9(s, i + 2, st)
+        s[i..].starts_with("sigma") && f7(s, i + 5, st)
     }
 
     fn f24(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("omicron") && f9(s, i + 7, st)
+        s[i..].starts_with("rho") && f7(s, i + 3, st)
     }
 
     fn f23(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("xi") && f9(s, i + 2, st)
+        s[i..].starts_with("pi") && f7(s, i + 2, st)
     }
 
     fn f22(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("nu") && f9(s, i + 2, st)
+        s[i..].starts_with("omicron") && f7(s, i + 7, st)
     }
 
     fn f21(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("mu") && f9(s, i + 2, st)
+        s[i..].starts_with("xi") && f7(s, i + 2, st)
     }
 
     fn f20(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("lambda") && f9(s, i + 6, st)
+        s[i..].starts_with("nu") && f7(s, i + 2, st)
     }
 
     fn f19(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("kappa") && f9(s, i + 5, st)
+        s[i..].starts_with("mu") && f7(s, i + 2, st)
     }
 
     fn f18(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("iota") && f9(s, i + 4, st)
+        s[i..].starts_with("lambda") && f7(s, i + 6, st)
     }
 
     fn f17(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("theta") && f9(s, i + 5, st)
+        s[i..].starts_with("kappa") && f7(s, i + 5, st)
     }
 
     fn f16(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("eta") && f9(s, i + 3, st)
+        s[i..].starts_with("iota") && f7(s, i + 4, st)
     }
 
     fn f15(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("zeta") && f9(s, i + 4, st)
+        s[i..].starts_with("theta") && f7(s, i + 5, st)
     }
 
     fn f14(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("epsilon") && f9(s, i + 7, st)
+        s[i..].starts_with("eta") && f7(s, i + 3, st)
     }
 
     fn f13(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("delta") && f9(s, i + 5, st)
+        s[i..].starts_with("zeta") && f7(s, i + 4, st)
     }
 
     fn f12(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("gamma") && f9(s, i + 5, st)
+        s[i..].starts_with("epsilon") && f7(s, i + 7, st)
     }
 
     fn f11(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("beta") && f9(s, i + 4, st)
+        s[i..].starts_with("delta") && f7(s, i + 5, st)
     }
 
     fn f10(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("alpha") && f9(s, i + 5, st)
+        s[i..].starts_with("gamma") && f7(s, i + 5, st)
     }
 
     fn f9(s: &str, i: usize, st: &mut S) -> bool {
-        f5(s, i, st) || f6(s, i, st) || f8(s, i, st)
+        s[i..].starts_with("beta") && f7(s, i + 4, st)
     }
 
     fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("alpha") && f7(s, i + 5, st)
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        f3(s, i, st) || f4(s, i, st) || f6(s, i, st)
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
         let saved = st.caps;
-        let found = f7(s, i, st);
+        let found = f5(s, i, st);
         if found == true {
             st.caps = saved;
             return false;
         }
-        f3(s, i, st)
+        f1(s, i, st)
     }
 
-    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
         match s[i..].chars().next() {
             Some(c) if matches!(c, 'a'..='z' | 'A'..='Z') => yes(s, i + c.len_utf8(), st),
             _ => false,
         }
     }
 
-    fn f6(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("{}") && f3(s, i + 2, st)
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("{}") && f1(s, i + 2, st)
     }
 
-    fn f5(s: &str, i: usize, st: &mut S) -> bool {
+    fn f3(s: &str, i: usize, st: &mut S) -> bool {
         let mut j = i;
         let mut n = 0usize;
         loop {
@@ -822,7 +808,7 @@ mod r9 {
             return false;
         }
         loop {
-            if f3(s, j, st) {
+            if f1(s, j, st) {
                 return true;
             }
             if n == 1 {
@@ -833,22 +819,19 @@ mod r9 {
         }
     }
 
-    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+    fn f2(s: &str, i: usize, st: &mut S) -> bool {
         match s[i..].chars().next() {
-            Some(c) if matches!(c, 'a'..='z' | 'A'..='Z' | 'α'..='ω' | 'Α'..='Ω' | '?' | '@') => f3(s, i + c.len_utf8(), st),
+            Some(c) if matches!(c, 'a'..='z' | 'A'..='Z' | 'α'..='ω' | 'Α'..='Ω' | '?' | '@') => f1(s, i + c.len_utf8(), st),
             _ => false,
         }
     }
 
-    fn f3(s: &str, i: usize, st: &mut S) -> bool {
-        if i == st.start[0] {
-            return false;
+    fn f1(s: &str, i: usize, st: &mut S) -> bool {
+        if i != st.start[0] {
+            st.ends.push((i, st.caps));
         }
-        let count = st.count[0];
-        st.count[0] = count + 1;
-        let found = f2(s, i, st);
-        st.count[0] = count;
-        found
+        let _ = s;
+        false
     }
 }
 
@@ -1802,13 +1785,13 @@ mod r15 {
     }
 
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f5(s, i, st);
             st.start[0] = saved;
             found
-        } || done(s, i, st))
+        } || done(s, i, st)
     }
 
     fn f5(s: &str, i: usize, st: &mut S) -> bool {
@@ -1951,13 +1934,13 @@ mod r16 {
     }
 
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f5(s, i, st);
             st.start[0] = saved;
             found
-        } || done(s, i, st))
+        } || done(s, i, st)
     }
 
     fn f5(s: &str, i: usize, st: &mut S) -> bool {
@@ -2049,13 +2032,13 @@ mod r17 {
     }
 
     fn f25(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[2] < 1 && {
+        st.count[2] < 1 && {
             let saved = st.start[2];
             st.start[2] = i;
             let found = f34(s, i, st);
             st.start[2] = saved;
             found
-        } || f23(s, i, st))
+        } || f23(s, i, st)
     }
 
     fn f34(s: &str, i: usize, st: &mut S) -> bool {
@@ -2172,13 +2155,13 @@ mod r17 {
     }
 
     fn f18(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[1] < 1 && {
+        st.count[1] < 1 && {
             let saved = st.start[1];
             st.start[1] = i;
             let found = f21(s, i, st);
             st.start[1] = saved;
             found
-        } || f10(s, i, st))
+        } || f10(s, i, st)
     }
 
     fn f21(s: &str, i: usize, st: &mut S) -> bool {
@@ -2259,13 +2242,13 @@ mod r17 {
     }
 
     fn f12(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f15(s, i, st);
             st.start[0] = saved;
             found
-        } || f10(s, i, st))
+        } || f10(s, i, st)
     }
 
     fn f15(s: &str, i: usize, st: &mut S) -> bool {
@@ -5438,13 +5421,13 @@ mod r55 {
     }
 
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f9(s, i, st);
             st.start[0] = saved;
             found
-        } || f1(s, i, st))
+        } || f1(s, i, st)
     }
 
     fn f9(s: &str, i: usize, st: &mut S) -> bool {
@@ -6082,13 +6065,13 @@ mod r62 {
     }
 
     fn f57(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[5] < 1 && {
+        st.count[5] < 1 && {
             let saved = st.start[5];
             st.start[5] = i;
             let found = f66(s, i, st);
             st.start[5] = saved;
             found
-        } || f42(s, i, st))
+        } || f42(s, i, st)
     }
 
     fn f66(s: &str, i: usize, st: &mut S) -> bool {
@@ -6173,13 +6156,13 @@ mod r62 {
     }
 
     fn f43(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[3] < 1 && {
+        st.count[3] < 1 && {
             let saved = st.start[3];
             st.start[3] = i;
             let found = f55(s, i, st);
             st.start[3] = saved;
             found
-        } || f25(s, i, st))
+        } || f25(s, i, st)
     }
 
     fn f55(s: &str, i: usize, st: &mut S) -> bool {
@@ -6281,13 +6264,13 @@ mod r62 {
     }
 
     fn f47(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[4] < 1 && {
+        st.count[4] < 1 && {
             let saved = st.start[4];
             st.start[4] = i;
             let found = f50(s, i, st);
             st.start[4] = saved;
             found
-        } || f45(s, i, st))
+        } || f45(s, i, st)
     }
 
     fn f50(s: &str, i: usize, st: &mut S) -> bool {
@@ -6365,13 +6348,13 @@ mod r62 {
     }
 
     fn f26(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[1] < 1 && {
+        st.count[1] < 1 && {
             let saved = st.start[1];
             st.start[1] = i;
             let found = f41(s, i, st);
             st.start[1] = saved;
             found
-        } || f1(s, i, st))
+        } || f1(s, i, st)
     }
 
     fn f41(s: &str, i: usize, st: &mut S) -> bool {
@@ -6481,13 +6464,13 @@ mod r62 {
     }
 
     fn f31(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[2] < 1 && {
+        st.count[2] < 1 && {
             let saved = st.start[2];
             st.start[2] = i;
             let found = f34(s, i, st);
             st.start[2] = saved;
             found
-        } || f29(s, i, st))
+        } || f29(s, i, st)
     }
 
     fn f34(s: &str, i: usize, st: &mut S) -> bool {
@@ -6569,13 +6552,13 @@ mod r62 {
     }
 
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f24(s, i, st);
             st.start[0] = saved;
             found
-        } || done(s, i, st))
+        } || done(s, i, st)
     }
 
     fn f24(s: &str, i: usize, st: &mut S) -> bool {
@@ -7031,13 +7014,13 @@ mod r65 {
     }
 
     fn f5(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f8(s, i, st);
             st.start[0] = saved;
             found
-        } || f3(s, i, st))
+        } || f3(s, i, st)
     }
 
     fn f8(s: &str, i: usize, st: &mut S) -> bool {
@@ -7685,13 +7668,13 @@ mod r67 {
     }
 
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f7(s, i, st);
             st.start[0] = saved;
             found
-        } || done(s, i, st))
+        } || done(s, i, st)
     }
 
     fn f7(s: &str, i: usize, st: &mut S) -> bool {
@@ -7861,13 +7844,13 @@ mod r68 {
     }
 
     fn f13(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[1] < 1 && {
+        st.count[1] < 1 && {
             let saved = st.start[1];
             st.start[1] = i;
             let found = f17(s, i, st);
             st.start[1] = saved;
             found
-        } || f11(s, i, st))
+        } || f11(s, i, st)
     }
 
     fn f17(s: &str, i: usize, st: &mut S) -> bool {
@@ -7976,13 +7959,13 @@ mod r68 {
     }
 
     fn f5(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f9(s, i, st);
             st.start[0] = saved;
             found
-        } || f3(s, i, st))
+        } || f3(s, i, st)
     }
 
     fn f9(s: &str, i: usize, st: &mut S) -> bool {
@@ -8168,7 +8151,7 @@ mod r70 {
         let mut st = S::new();
         st.open[0] = i;
         let st = &mut st;
-        if f16(s, i, st) {
+        if f14(s, i, st) {
             if !out.is_empty() {
                 out[..1].copy_from_slice(&st.caps);
             }
@@ -8188,40 +8171,26 @@ mod r70 {
         search_with(s, from, last, out, true, at, next_char)
     }
 
-    fn f16(s: &str, i: usize, st: &mut S) -> bool {
-        i == 0 && f15(s, i, st)
+    fn f14(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f13(s, i, st)
     }
 
-    fn f15(s: &str, i: usize, st: &mut S) -> bool {
-        f2(s, i, st) || f4(s, i, st) || f10(s, i, st)
+    fn f13(s: &str, i: usize, st: &mut S) -> bool {
+        f2(s, i, st) || f7(s, i, st) || f12(s, i, st)
     }
 
-    fn f10(s: &str, i: usize, st: &mut S) -> bool {
-        let saved = (st.count[1], st.start[1]);
-        st.count[1] = 0;
-        let found = f11(s, i, st);
-        (st.count[1], st.start[1]) = saved;
-        found
+    fn f12(s: &str, i: usize, st: &mut S) -> bool {
+        repeat(s, i, st, 1, (1, true), f11, f8)
     }
 
     fn f11(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| {
-            let saved = st.start[1];
-            st.start[1] = i;
-            let found = f14(s, i, st);
-            st.start[1] = saved;
-            found
-        } || (st.count[1] >= 1 && f9(s, i, st)))
-    }
-
-    fn f14(s: &str, i: usize, st: &mut S) -> bool {
         match s[i..].chars().next() {
-            Some(c) if matches!(c, 'a'..='z') => f13(s, i + c.len_utf8(), st),
+            Some(c) if matches!(c, 'a'..='z') => f10(s, i + c.len_utf8(), st),
             _ => false,
         }
     }
 
-    fn f13(s: &str, i: usize, st: &mut S) -> bool {
+    fn f10(s: &str, i: usize, st: &mut S) -> bool {
         let mut j = i;
         let mut n = 0usize;
         loop {
@@ -8237,7 +8206,7 @@ mod r70 {
             return false;
         }
         loop {
-            if f12(s, j, st) {
+            if f9(s, j, st) {
                 return true;
             }
             if n == 1 {
@@ -8248,18 +8217,15 @@ mod r70 {
         }
     }
 
-    fn f12(s: &str, i: usize, st: &mut S) -> bool {
-        if i == st.start[1] {
-            return false;
+    fn f9(s: &str, i: usize, st: &mut S) -> bool {
+        if i != st.start[1] {
+            st.ends.push((i, st.caps));
         }
-        let count = st.count[1];
-        st.count[1] = count + 1;
-        let found = f11(s, i, st);
-        st.count[1] = count;
-        found
+        let _ = s;
+        false
     }
 
-    fn f9(s: &str, i: usize, st: &mut S) -> bool {
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
         let mut j = i;
         let mut n = 0usize;
         while n < 1 {
@@ -8283,25 +8249,11 @@ mod r70 {
         }
     }
 
-    fn f4(s: &str, i: usize, st: &mut S) -> bool {
-        let saved = (st.count[0], st.start[0]);
-        st.count[0] = 0;
-        let found = f5(s, i, st);
-        (st.count[0], st.start[0]) = saved;
-        found
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        repeat(s, i, st, 0, (1, true), f6, f3)
     }
 
-    fn f5(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| {
-            let saved = st.start[0];
-            st.start[0] = i;
-            let found = f8(s, i, st);
-            st.start[0] = saved;
-            found
-        } || (st.count[0] >= 1 && f3(s, i, st)))
-    }
-
-    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
         let mut j = i;
         let mut n = 0usize;
         loop {
@@ -8317,7 +8269,7 @@ mod r70 {
             return false;
         }
         loop {
-            if f7(s, j, st) {
+            if f5(s, j, st) {
                 return true;
             }
             if n == 1 {
@@ -8328,22 +8280,19 @@ mod r70 {
         }
     }
 
-    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
         match s[i..].chars().next() {
-            Some(c) if matches!(c, 'a'..='z') => f6(s, i + c.len_utf8(), st),
+            Some(c) if matches!(c, 'a'..='z') => f4(s, i + c.len_utf8(), st),
             _ => false,
         }
     }
 
-    fn f6(s: &str, i: usize, st: &mut S) -> bool {
-        if i == st.start[0] {
-            return false;
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        if i != st.start[0] {
+            st.ends.push((i, st.caps));
         }
-        let count = st.count[0];
-        st.count[0] = count + 1;
-        let found = f5(s, i, st);
-        st.count[0] = count;
-        found
+        let _ = s;
+        false
     }
 
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
@@ -8583,13 +8532,13 @@ mod r72 {
     }
 
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f10(s, i, st);
             st.start[0] = saved;
             found
-        } || f1(s, i, st))
+        } || f1(s, i, st)
     }
 
     fn f10(s: &str, i: usize, st: &mut S) -> bool {
@@ -8952,7 +8901,7 @@ mod r79 {
         let mut st = S::new();
         st.open[0] = i;
         let st = &mut st;
-        if f20(s, i, st) {
+        if f19(s, i, st) {
             if !out.is_empty() {
                 out[..3].copy_from_slice(&st.caps);
             }
@@ -8972,26 +8921,26 @@ mod r79 {
         search_with(s, from, last, out, false, at, next_char)
     }
 
-    fn f20(s: &str, i: usize, st: &mut S) -> bool {
+    fn f19(s: &str, i: usize, st: &mut S) -> bool {
         let saved = st.open[1];
         st.open[1] = i;
-        let found = f18(s, i, st) || f19(s, i, st);
+        let found = f17(s, i, st) || f18(s, i, st);
         st.open[1] = saved;
         found
     }
 
-    fn f19(s: &str, i: usize, st: &mut S) -> bool {
-        i == 0 && f17(s, i, st)
+    fn f18(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f16(s, i, st)
     }
 
-    fn f18(s: &str, i: usize, st: &mut S) -> bool {
+    fn f17(s: &str, i: usize, st: &mut S) -> bool {
         match s[i..].chars().next() {
-            Some(c) if !(matches!(c, '\\') || is_js_space(c)) => f17(s, i + c.len_utf8(), st),
+            Some(c) if !(matches!(c, '\\') || is_js_space(c)) => f16(s, i + c.len_utf8(), st),
             _ => false,
         }
     }
 
-    fn f17(s: &str, i: usize, st: &mut S) -> bool {
+    fn f16(s: &str, i: usize, st: &mut S) -> bool {
         let before = st.caps[1];
         st.caps[1] = Some((st.open[1], i));
         if f3(s, i, st) {
@@ -9010,54 +8959,37 @@ mod r79 {
     }
 
     fn f4(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
-            let found = f16(s, i, st);
+            let found = f15(s, i, st);
             st.start[0] = saved;
             found
-        } || f2(s, i, st))
+        } || f2(s, i, st)
     }
 
-    fn f16(s: &str, i: usize, st: &mut S) -> bool {
+    fn f15(s: &str, i: usize, st: &mut S) -> bool {
         let saved = st.open[2];
         st.open[2] = i;
-        let found = f12(s, i, st);
+        let found = f14(s, i, st);
         st.open[2] = saved;
         found
     }
 
-    fn f12(s: &str, i: usize, st: &mut S) -> bool {
-        let saved = (st.count[2], st.start[2]);
-        st.count[2] = 0;
-        let found = f13(s, i, st);
-        (st.count[2], st.start[2]) = saved;
-        found
+    fn f14(s: &str, i: usize, st: &mut S) -> bool {
+        repeat(s, i, st, 2, (0, true), f13, f7)
     }
 
     fn f13(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| {
-            let saved = st.start[2];
-            st.start[2] = i;
-            let found = f15(s, i, st);
-            st.start[2] = saved;
-            found
-        } || f7(s, i, st))
+        s[i..].starts_with("\\\\") && f12(s, i + 2, st)
     }
 
-    fn f15(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("\\\\") && f14(s, i + 2, st)
-    }
-
-    fn f14(s: &str, i: usize, st: &mut S) -> bool {
-        if i == st.start[2] {
-            return false;
+    fn f12(s: &str, i: usize, st: &mut S) -> bool {
+        if i != st.start[2] {
+            st.ends.push((i, st.caps));
         }
-        let count = st.count[2];
-        st.count[2] = count + 1;
-        let found = f13(s, i, st);
-        st.count[2] = count;
-        found
+        let _ = s;
+        false
     }
 
     fn f7(s: &str, i: usize, st: &mut S) -> bool {
@@ -9069,13 +9001,13 @@ mod r79 {
     }
 
     fn f8(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[1] < 1 && {
+        st.count[1] < 1 && {
             let saved = st.start[1];
             st.start[1] = i;
             let found = f11(s, i, st);
             st.start[1] = saved;
             found
-        } || f6(s, i, st))
+        } || f6(s, i, st)
     }
 
     fn f11(s: &str, i: usize, st: &mut S) -> bool {
@@ -9258,13 +9190,13 @@ mod r81 {
     }
 
     fn f8(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f10(s, i, st);
             st.start[0] = saved;
             found
-        } || f6(s, i, st))
+        } || f6(s, i, st)
     }
 
     fn f10(s: &str, i: usize, st: &mut S) -> bool {
@@ -9393,13 +9325,13 @@ mod r82 {
     }
 
     fn f5(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f9(s, i, st);
             st.start[0] = saved;
             found
-        } || f3(s, i, st))
+        } || f3(s, i, st)
     }
 
     fn f9(s: &str, i: usize, st: &mut S) -> bool {
@@ -9843,7 +9775,7 @@ mod r88 {
         let mut st = S::new();
         st.open[0] = i;
         let st = &mut st;
-        if f14(s, i, st) {
+        if f13(s, i, st) {
             if !out.is_empty() {
                 out[..3].copy_from_slice(&st.caps);
             }
@@ -9863,94 +9795,77 @@ mod r88 {
         search_with(s, from, last, out, false, at, next_char)
     }
 
-    fn f14(s: &str, i: usize, st: &mut S) -> bool {
+    fn f13(s: &str, i: usize, st: &mut S) -> bool {
         let saved = st.open[1];
         st.open[1] = i;
-        let found = f12(s, i, st) || f13(s, i, st);
+        let found = f11(s, i, st) || f12(s, i, st);
         st.open[1] = saved;
         found
     }
 
-    fn f13(s: &str, i: usize, st: &mut S) -> bool {
+    fn f12(s: &str, i: usize, st: &mut S) -> bool {
         match s[i..].chars().next() {
-            Some(c) if !(matches!(c, '\\')) => f11(s, i + c.len_utf8(), st),
+            Some(c) if !(matches!(c, '\\')) => f10(s, i + c.len_utf8(), st),
             _ => false,
         }
     }
 
-    fn f12(s: &str, i: usize, st: &mut S) -> bool {
-        i == 0 && f11(s, i, st)
+    fn f11(s: &str, i: usize, st: &mut S) -> bool {
+        i == 0 && f10(s, i, st)
     }
 
-    fn f11(s: &str, i: usize, st: &mut S) -> bool {
+    fn f10(s: &str, i: usize, st: &mut S) -> bool {
         let before = st.caps[1];
         st.caps[1] = Some((st.open[1], i));
-        if f4(s, i, st) {
+        if f9(s, i, st) {
             return true;
         }
         st.caps[1] = before;
         false
     }
 
-    fn f4(s: &str, i: usize, st: &mut S) -> bool {
-        let saved = (st.count[0], st.start[0]);
-        st.count[0] = 0;
-        let found = f5(s, i, st);
-        (st.count[0], st.start[0]) = saved;
-        found
+    fn f9(s: &str, i: usize, st: &mut S) -> bool {
+        repeat(s, i, st, 0, (0, true), f8, f3)
     }
 
-    fn f5(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| {
-            let saved = st.start[0];
-            st.start[0] = i;
-            let found = f10(s, i, st);
-            st.start[0] = saved;
-            found
-        } || f3(s, i, st))
-    }
-
-    fn f10(s: &str, i: usize, st: &mut S) -> bool {
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
         let saved = st.open[2];
         st.open[2] = i;
-        let found = f9(s, i, st);
+        let found = f7(s, i, st);
         st.open[2] = saved;
         found
     }
 
-    fn f9(s: &str, i: usize, st: &mut S) -> bool {
-        match s[i..].chars().next() {
-            Some(c) if matches!(c, '\\') => f8(s, i + c.len_utf8(), st),
-            _ => false,
-        }
-    }
-
-    fn f8(s: &str, i: usize, st: &mut S) -> bool {
-        match s[i..].chars().next() {
-            Some(c) if matches!(c, '\\') => f7(s, i + c.len_utf8(), st),
-            _ => false,
-        }
-    }
-
     fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '\\') => f6(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if matches!(c, '\\') => f5(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f5(s: &str, i: usize, st: &mut S) -> bool {
         let before = st.caps[2];
         st.caps[2] = Some((st.open[2], i));
-        if f6(s, i, st) {
+        if f4(s, i, st) {
             return true;
         }
         st.caps[2] = before;
         false
     }
 
-    fn f6(s: &str, i: usize, st: &mut S) -> bool {
-        if i == st.start[0] {
-            return false;
+    fn f4(s: &str, i: usize, st: &mut S) -> bool {
+        if i != st.start[0] {
+            st.ends.push((i, st.caps));
         }
-        let count = st.count[0];
-        st.count[0] = count + 1;
-        let found = f5(s, i, st);
-        st.count[0] = count;
-        found
+        let _ = s;
+        false
     }
 
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
@@ -10002,7 +9917,7 @@ mod r89 {
         let mut st = S::new();
         st.open[0] = i;
         let st = &mut st;
-        if f27(s, i, st) {
+        if f25(s, i, st) {
             if !out.is_empty() {
                 out[..2].copy_from_slice(&st.caps);
             }
@@ -10022,30 +9937,30 @@ mod r89 {
         search_with(s, from, last, out, false, at, next_char)
     }
 
-    fn f27(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("%") && f26(s, i + 1, st)
+    fn f25(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("%") && f24(s, i + 1, st)
     }
 
-    fn f26(s: &str, i: usize, st: &mut S) -> bool {
+    fn f24(s: &str, i: usize, st: &mut S) -> bool {
         let saved = st.open[1];
         st.open[1] = i;
-        let found = f2(s, i, st) || f5(s, i, st) || f24(s, i, st) || f25(s, i, st);
+        let found = f2(s, i, st) || f5(s, i, st) || f22(s, i, st) || f23(s, i, st);
         st.open[1] = saved;
         found
     }
 
-    fn f25(s: &str, i: usize, st: &mut S) -> bool {
+    fn f23(s: &str, i: usize, st: &mut S) -> bool {
         match s[i..].chars().next() {
             Some(c) if is_dot(c) => f1(s, i + c.len_utf8(), st),
             _ => false,
         }
     }
 
-    fn f24(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("{") && f23(s, i + 1, st)
+    fn f22(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("{") && f21(s, i + 1, st)
     }
 
-    fn f23(s: &str, i: usize, st: &mut S) -> bool {
+    fn f21(s: &str, i: usize, st: &mut S) -> bool {
         let mut j = i;
         let mut n = 0usize;
         loop {
@@ -10061,7 +9976,7 @@ mod r89 {
             return false;
         }
         loop {
-            if f22(s, j, st) {
+            if f20(s, j, st) {
                 return true;
             }
             if n == 1 {
@@ -10070,106 +9985,13 @@ mod r89 {
             j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
             n -= 1;
         }
-    }
-
-    fn f22(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with(":%") && f21(s, i + 2, st)
-    }
-
-    fn f21(s: &str, i: usize, st: &mut S) -> bool {
-        let mut j = i;
-        let mut n = 0usize;
-        loop {
-            match s[j..].chars().next() {
-                Some(c) if c.is_ascii_digit() => {
-                    j += c.len_utf8();
-                    n += 1;
-                }
-                _ => break,
-            }
-        }
-        if n < 1 {
-            return false;
-        }
-        loop {
-            if f7(s, j, st) {
-                return true;
-            }
-            if n == 1 {
-                return false;
-            }
-            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
-            n -= 1;
-        }
-    }
-
-    fn f7(s: &str, i: usize, st: &mut S) -> bool {
-        let saved = (st.count[0], st.start[0]);
-        st.count[0] = 0;
-        let found = f8(s, i, st);
-        (st.count[0], st.start[0]) = saved;
-        found
-    }
-
-    fn f8(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| {
-            let saved = st.start[0];
-            st.start[0] = i;
-            let found = f20(s, i, st);
-            st.start[0] = saved;
-            found
-        } || (st.count[0] >= 1 && f6(s, i, st)))
     }
 
     fn f20(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("|") && f10(s, i + 1, st)
-    }
-
-    fn f10(s: &str, i: usize, st: &mut S) -> bool {
-        let saved = (st.count[1], st.start[1]);
-        st.count[1] = 0;
-        let found = f11(s, i, st);
-        (st.count[1], st.start[1]) = saved;
-        found
-    }
-
-    fn f11(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| {
-            let saved = st.start[1];
-            st.start[1] = i;
-            let found = f19(s, i, st);
-            st.start[1] = saved;
-            found
-        } || f9(s, i, st))
+        s[i..].starts_with(":%") && f19(s, i + 2, st)
     }
 
     fn f19(s: &str, i: usize, st: &mut S) -> bool {
-        f15(s, i, st) || f17(s, i, st) || f18(s, i, st)
-    }
-
-    fn f18(s: &str, i: usize, st: &mut S) -> bool {
-        match s[i..].chars().next() {
-            Some(c) if !(matches!(c, '}')) => f12(s, i + c.len_utf8(), st),
-            _ => false,
-        }
-    }
-
-    fn f17(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("%") && f16(s, i + 1, st)
-    }
-
-    fn f16(s: &str, i: usize, st: &mut S) -> bool {
-        match s[i..].chars().next() {
-            Some(c) if is_dot(c) => f12(s, i + c.len_utf8(), st),
-            _ => false,
-        }
-    }
-
-    fn f15(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("%{") && f14(s, i + 2, st)
-    }
-
-    fn f14(s: &str, i: usize, st: &mut S) -> bool {
         let mut j = i;
         let mut n = 0usize;
         loop {
@@ -10185,7 +10007,7 @@ mod r89 {
             return false;
         }
         loop {
-            if f13(s, j, st) {
+            if f18(s, j, st) {
                 return true;
             }
             if n == 1 {
@@ -10193,33 +10015,92 @@ mod r89 {
             }
             j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
             n -= 1;
+        }
+    }
+
+    fn f18(s: &str, i: usize, st: &mut S) -> bool {
+        repeat(s, i, st, 0, (1, true), f17, f6)
+    }
+
+    fn f17(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("|") && f16(s, i + 1, st)
+    }
+
+    fn f16(s: &str, i: usize, st: &mut S) -> bool {
+        repeat(s, i, st, 1, (0, true), f15, f7)
+    }
+
+    fn f15(s: &str, i: usize, st: &mut S) -> bool {
+        f11(s, i, st) || f13(s, i, st) || f14(s, i, st)
+    }
+
+    fn f14(s: &str, i: usize, st: &mut S) -> bool {
+        match s[i..].chars().next() {
+            Some(c) if !(matches!(c, '}')) => f8(s, i + c.len_utf8(), st),
+            _ => false,
         }
     }
 
     fn f13(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("}") && f12(s, i + 1, st)
+        s[i..].starts_with("%") && f12(s, i + 1, st)
     }
 
     fn f12(s: &str, i: usize, st: &mut S) -> bool {
-        if i == st.start[1] {
+        match s[i..].chars().next() {
+            Some(c) if is_dot(c) => f8(s, i + c.len_utf8(), st),
+            _ => false,
+        }
+    }
+
+    fn f11(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("%{") && f10(s, i + 2, st)
+    }
+
+    fn f10(s: &str, i: usize, st: &mut S) -> bool {
+        let mut j = i;
+        let mut n = 0usize;
+        loop {
+            match s[j..].chars().next() {
+                Some(c) if c.is_ascii_digit() => {
+                    j += c.len_utf8();
+                    n += 1;
+                }
+                _ => break,
+            }
+        }
+        if n < 1 {
             return false;
         }
-        let count = st.count[1];
-        st.count[1] = count + 1;
-        let found = f11(s, i, st);
-        st.count[1] = count;
-        found
+        loop {
+            if f9(s, j, st) {
+                return true;
+            }
+            if n == 1 {
+                return false;
+            }
+            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
+            n -= 1;
+        }
     }
 
     fn f9(s: &str, i: usize, st: &mut S) -> bool {
-        if i == st.start[0] {
-            return false;
+        s[i..].starts_with("}") && f8(s, i + 1, st)
+    }
+
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        if i != st.start[1] {
+            st.ends.push((i, st.caps));
         }
-        let count = st.count[0];
-        st.count[0] = count + 1;
-        let found = f8(s, i, st);
-        st.count[0] = count;
-        found
+        let _ = s;
+        false
+    }
+
+    fn f7(s: &str, i: usize, st: &mut S) -> bool {
+        if i != st.start[0] {
+            st.ends.push((i, st.caps));
+        }
+        let _ = s;
+        false
     }
 
     fn f6(s: &str, i: usize, st: &mut S) -> bool {
@@ -10904,7 +10785,7 @@ mod r99 {
         let mut st = S::new();
         st.open[0] = i;
         let st = &mut st;
-        if f15(s, i, st) {
+        if f14(s, i, st) {
             if !out.is_empty() {
                 out[..1].copy_from_slice(&st.caps);
             }
@@ -10924,19 +10805,19 @@ mod r99 {
         search_with(s, from, last, out, true, at, next_char)
     }
 
-    fn f15(s: &str, i: usize, st: &mut S) -> bool {
-        i == 0 && f14(s, i, st)
-    }
-
     fn f14(s: &str, i: usize, st: &mut S) -> bool {
-        f11(s, i, st) || f13(s, i, st)
+        i == 0 && f13(s, i, st)
     }
 
     fn f13(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with(".") && f12(s, i + 1, st)
+        f10(s, i, st) || f12(s, i, st)
     }
 
     fn f12(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with(".") && f11(s, i + 1, st)
+    }
+
+    fn f11(s: &str, i: usize, st: &mut S) -> bool {
         let mut j = i;
         let mut n = 0usize;
         loop {
@@ -10963,7 +10844,7 @@ mod r99 {
         }
     }
 
-    fn f11(s: &str, i: usize, st: &mut S) -> bool {
+    fn f10(s: &str, i: usize, st: &mut S) -> bool {
         let mut j = i;
         let mut n = 0usize;
         loop {
@@ -10979,7 +10860,7 @@ mod r99 {
             return false;
         }
         loop {
-            if f6(s, j, st) {
+            if f9(s, j, st) {
                 return true;
             }
             if n == 1 {
@@ -10990,29 +10871,15 @@ mod r99 {
         }
     }
 
-    fn f6(s: &str, i: usize, st: &mut S) -> bool {
-        let saved = (st.count[1], st.start[1]);
-        st.count[1] = 0;
-        let found = f7(s, i, st);
-        (st.count[1], st.start[1]) = saved;
-        found
+    fn f9(s: &str, i: usize, st: &mut S) -> bool {
+        repeat(s, i, st, 1, (0, true), f8, f1)
+    }
+
+    fn f8(s: &str, i: usize, st: &mut S) -> bool {
+        s[i..].starts_with("{,}") && f7(s, i + 3, st)
     }
 
     fn f7(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| {
-            let saved = st.start[1];
-            st.start[1] = i;
-            let found = f10(s, i, st);
-            st.start[1] = saved;
-            found
-        } || f1(s, i, st))
-    }
-
-    fn f10(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("{,}") && f9(s, i + 3, st)
-    }
-
-    fn f9(s: &str, i: usize, st: &mut S) -> bool {
         let mut j = i;
         let mut n = 0usize;
         while n < 3 {
@@ -11028,7 +10895,7 @@ mod r99 {
             return false;
         }
         loop {
-            if f8(s, j, st) {
+            if f6(s, j, st) {
                 return true;
             }
             if n == 3 {
@@ -11039,15 +10906,12 @@ mod r99 {
         }
     }
 
-    fn f8(s: &str, i: usize, st: &mut S) -> bool {
-        if i == st.start[1] {
-            return false;
+    fn f6(s: &str, i: usize, st: &mut S) -> bool {
+        if i != st.start[1] {
+            st.ends.push((i, st.caps));
         }
-        let count = st.count[1];
-        st.count[1] = count + 1;
-        let found = f7(s, i, st);
-        st.count[1] = count;
-        found
+        let _ = s;
+        false
     }
 
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
@@ -11059,13 +10923,13 @@ mod r99 {
     }
 
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f5(s, i, st);
             st.start[0] = saved;
             found
-        } || done(s, i, st))
+        } || done(s, i, st)
     }
 
     fn f5(s: &str, i: usize, st: &mut S) -> bool {
@@ -12394,13 +12258,13 @@ mod r118 {
     }
 
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f7(s, i, st);
             st.start[0] = saved;
             found
-        } || f1(s, i, st))
+        } || f1(s, i, st)
     }
 
     fn f7(s: &str, i: usize, st: &mut S) -> bool {
@@ -12542,13 +12406,13 @@ mod r119 {
     }
 
     fn f16(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f21(s, i, st);
             st.start[0] = saved;
             found
-        } || f12(s, i, st))
+        } || f12(s, i, st)
     }
 
     fn f21(s: &str, i: usize, st: &mut S) -> bool {
@@ -13280,13 +13144,13 @@ mod r126 {
     }
 
     fn f4(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f9(s, i, st);
             st.start[0] = saved;
             found
-        } || f2(s, i, st))
+        } || f2(s, i, st)
     }
 
     fn f9(s: &str, i: usize, st: &mut S) -> bool {
@@ -13494,13 +13358,13 @@ mod r127 {
     }
 
     fn f5(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f10(s, i, st);
             st.start[0] = saved;
             found
-        } || f3(s, i, st))
+        } || f3(s, i, st)
     }
 
     fn f10(s: &str, i: usize, st: &mut S) -> bool {
@@ -14350,13 +14214,13 @@ mod r138 {
     }
 
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f6(s, i, st);
             st.start[0] = saved;
             found
-        } || f1(s, i, st))
+        } || f1(s, i, st)
     }
 
     fn f6(s: &str, i: usize, st: &mut S) -> bool {
@@ -14849,13 +14713,13 @@ mod r144 {
     }
 
     fn f13(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f15(s, i, st);
             st.start[0] = saved;
             found
-        } || f11(s, i, st))
+        } || f11(s, i, st)
     }
 
     fn f15(s: &str, i: usize, st: &mut S) -> bool {
@@ -15715,13 +15579,13 @@ mod r156 {
     }
 
     fn f17(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[1] < 1 && {
+        st.count[1] < 1 && {
             let saved = st.start[1];
             st.start[1] = i;
             let found = f22(s, i, st);
             st.start[1] = saved;
             found
-        } || f15(s, i, st))
+        } || f15(s, i, st)
     }
 
     fn f22(s: &str, i: usize, st: &mut S) -> bool {
@@ -15870,13 +15734,13 @@ mod r156 {
     }
 
     fn f4(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f9(s, i, st);
             st.start[0] = saved;
             found
-        } || f2(s, i, st))
+        } || f2(s, i, st)
     }
 
     fn f9(s: &str, i: usize, st: &mut S) -> bool {

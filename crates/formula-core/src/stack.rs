@@ -232,8 +232,3 @@ mod tests {
         assert!(result.is_err());
     }
 }
-
-/// TEMPORARY while converting.
-pub(crate) fn grown<R>(step: impl FnOnce() -> R) -> R {
-    step()
-}

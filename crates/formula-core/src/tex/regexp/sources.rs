@@ -625,7 +625,7 @@ mod data {
     // The helpers generated code may call.
     #[allow(unused_imports)]
     use super::super::{
-        RegExp, Span, St, is_dot, is_js_space, is_word, next_char, past_run, search_char,
+        RegExp, Span, St, is_dot, is_js_space, is_word, next_char, past_run, repeat, search_char,
         search_with,
     };
 
@@ -834,6 +834,37 @@ mod tests {
             }
         }
         assert!(checked > 1_000_000, "{checked} matches");
+    }
+
+    #[test]
+    fn repetitions_of_groups_match_long_inputs_on_a_small_stack() {
+        // Without a call per iteration: as deep as the input is long, the
+        // stack would overflow (in WebAssembly, whose stack cannot grow).
+        let thread = std::thread::Builder::new()
+            .stack_size(64 << 10)
+            .spawn(|| {
+                let find = |src: &str, flags: &str| {
+                    &data::ALL
+                        .iter()
+                        .find(|(s, f, _)| (*s, *f) == (src, flags))
+                        .expect("a pattern")
+                        .2
+                };
+                let n = 100_000;
+                let pairs = find(r"(^|[^\\])(\\\\)*\\[a-z]+$", "i");
+                let mut spans = [None; 3];
+                let input = format!("a{}\\b", "\\\\".repeat(n));
+                assert!(pairs.at(&input, 0, &mut spans));
+                assert_eq!(spans[2], Some((2 * n - 1, 2 * n + 1)));
+                // Failing, every iteration backtracked.
+                assert!(!pairs.at(&format!("a{}", "\\\\".repeat(n)), 0, &mut []));
+                let thousands = find(r"^(?:[0-9]+(?:\{,\}[0-9]{3})*(?:\.[0-9]*)?|\.[0-9]+)", "");
+                let input = format!("1{}", "{,}000".repeat(n));
+                assert!(thousands.at(&input, 0, &mut spans));
+                assert_eq!(spans[0], Some((0, input.len())));
+            })
+            .expect("a thread");
+        thread.join().expect("no overflow");
     }
 
     /// A pattern (its tree, whose search the generated one is), counting

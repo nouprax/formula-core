@@ -16,9 +16,6 @@ serde = ["dep:serde"]
 [dependencies]
 serde = { workspace = true, optional = true }
 ttf-parser = { version = "0.25.1", default-features = false, features = ["std", "opentype-layout"] }
-# Grows the stack on the heap where a formula's nesting needs more (on
-# every target, wasm32 included, through psm).
-stacker = "0.1.25"
 
 [dev-dependencies]
 # 0.18: 0.19 and later need a newer Rust than the workspace's rust-version.

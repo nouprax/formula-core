@@ -197,10 +197,10 @@ fn self_reference_ends() {
 
 #[test]
 fn deep_formulas_render_on_a_small_stack() {
-    // The stack grows on the heap where the nesting needs more (stacker),
-    // so even a 256 KiB thread takes the deepest formulas and the deepest
-    // recursion through definitions, which need more than 1 MiB of stack
-    // in a debug build without it.
+    // Parsing and layout go deeper on a stack of calls on the heap, not on
+    // the machine's (`stack`), so even a 256 KiB thread takes the deepest
+    // formulas and the deepest recursion through definitions, which needed
+    // more than 1 MiB of stack in a debug build when they recursed.
     for (name, latex) in [
         ("399 groups", nested("{", "}", 399)),
         ("266 radicals", nested(r"\enclose{radical}{", "}", 266)),

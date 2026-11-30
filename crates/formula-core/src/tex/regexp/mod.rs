@@ -75,6 +75,11 @@ pub(super) struct St<const G: usize, const R: usize> {
     pub(super) open: [usize; G],
     pub(super) start: [usize; R],
     pub(super) count: [usize; R],
+    /// The ends the iterations of the unbounded repetitions being matched
+    /// can have, and the spans there ([`repeat`]).
+    pub(super) ends: Vec<(usize, [Span; G])>,
+    /// The iterations of the unbounded repetitions being matched.
+    pub(super) path: Vec<Iteration>,
 }
 
 impl<const G: usize, const R: usize> St<G, R> {
@@ -84,8 +89,105 @@ impl<const G: usize, const R: usize> St<G, R> {
             open: [0; G],
             start: [0; R],
             count: [0; R],
+            ends: Vec::new(),
+            path: Vec::new(),
         }
     }
+}
+
+/// An iteration of a [`repeat`], on its path: where it starts, which of
+/// the ends of the one before it that is (`None` for the first), and
+/// which of the ends it can have (`St::ends[lo..hi]`, once looked for)
+/// is to be tried next.
+#[derive(Clone, Copy)]
+pub(super) struct Iteration {
+    at: usize,
+    from: Option<usize>,
+    lo: usize,
+    hi: Option<usize>,
+    next: usize,
+}
+
+/// The repetition `r` of a group or of more than one node, at least `min`
+/// times and as often as there are (`*`, `+`, `{n,}`), the most first if
+/// `greedy`, then `k`: as the generated code's other repetitions match,
+/// but without a call per iteration, which would make the stack as deep
+/// as the input is long. Each iteration's ends, where `body` can end
+/// (which it records: `rec`, which then fails, so that `body` tries every
+/// way it matches) and the spans there, are found in the order `body`
+/// tries them; then the first is followed, as the recursion would, and
+/// the next only if what follows it fails.
+pub(super) fn repeat<const G: usize, const R: usize>(
+    s: &str,
+    i: usize,
+    st: &mut St<G, R>,
+    r: usize,
+    (min, greedy): (usize, bool),
+    body: fn(&str, usize, &mut St<G, R>) -> bool,
+    k: fn(&str, usize, &mut St<G, R>) -> bool,
+) -> bool {
+    let saved = st.start[r];
+    let caps = st.caps;
+    let (ends, path) = (st.ends.len(), st.path.len());
+    st.path.push(Iteration {
+        at: i,
+        from: None,
+        lo: 0,
+        hi: None,
+        next: 0,
+    });
+    let found = loop {
+        let top = st.path.len() - 1;
+        let it = st.path[top];
+        // The iterations before this one.
+        let n = top - path;
+        let here = |st: &mut St<G, R>| st.caps = it.from.map_or(caps, |e| st.ends[e].1);
+        let Some(hi) = it.hi else {
+            here(st);
+            if !greedy && n >= min && k(s, it.at, st) {
+                break true;
+            }
+            here(st);
+            let lo = st.ends.len();
+            st.start[r] = it.at;
+            body(s, it.at, st);
+            let hi = st.ends.len();
+            st.path[top] = Iteration {
+                lo,
+                hi: Some(hi),
+                next: lo,
+                ..it
+            };
+            continue;
+        };
+        if it.next < hi {
+            st.path[top].next += 1;
+            st.path.push(Iteration {
+                at: st.ends[it.next].0,
+                from: Some(it.next),
+                lo: 0,
+                hi: None,
+                next: 0,
+            });
+            continue;
+        }
+        here(st);
+        if greedy && n >= min && k(s, it.at, st) {
+            break true;
+        }
+        st.path.pop();
+        st.ends.truncate(it.lo);
+        if top == path {
+            break false;
+        }
+    };
+    st.path.truncate(path);
+    st.ends.truncate(ends);
+    st.start[r] = saved;
+    if !found {
+        st.caps = caps;
+    }
+    found
 }
 
 /// JavaScript's `\s`: white space and line terminators.

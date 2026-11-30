@@ -150,15 +150,28 @@ These are changes of form, not of behavior.
   alone.
 - **Deep nesting does not overflow the stack.** JavaScript's garbage
   collector frees a tree of any depth; Rust's drop recurses once per
-  level. Parsing and layout recurse too, each step wrapped in
-  `stack::grown` (stacker), which goes on on a new segment of stack on
-  the heap when the stack runs low. The compiler's drop cannot be
-  wrapped that way, so `Node` implements `Drop` itself: it moves the
-  nodes in a node to a list and drops them one by one, each emptied of
-  its nodes first, so that an AST of any depth is dropped in bounded
-  stack. A node shared through an `Rc` is emptied only by its last
-  holder. The parser's nesting bound (800 levels) still bounds the time
-  and memory a formula takes; the drop no longer depends on it.
+  level. MathJax's parser and output recurse once per level of nesting
+  on the JavaScript engine's stack. Here no step goes a call deeper on
+  the machine's stack per level of the formula: parsing (an argument, a
+  sub-parse, a parser of its own for text or a definition's expansion),
+  layout (a node's box, a proof's hypotheses), mhchem's parse of `\ce`
+  and `\pu` and its TeX are `async` functions whose deeper calls go on
+  an explicit stack of frames on the heap (`stack::Calls`), which
+  `stack::run` runs one frame at a time. Growing the machine's stack
+  instead (stacker, as this crate did) cannot be done in WebAssembly,
+  where the engine keeps its frames on a stack of its own that cannot
+  grow, so a deep formula overflowed it there. The other walks over a
+  tree (copying an AST, its spans, its class, a `\mathchoice`'s branch,
+  the scripts under `\style`, stack items pushed in turn) keep a list of
+  their own in a loop, and the generated regular expressions follow an
+  unbounded repetition of a group (`(?:...)*`) without a call per
+  iteration (`regexp::repeat`). The compiler's drop recurses too, so
+  `Node` implements `Drop` itself: it moves the nodes in a node to a
+  list and drops them one by one, each emptied of its nodes first, so
+  that an AST of any depth is dropped in bounded stack. A node shared
+  through an `Rc` is emptied only by its last holder. The parser's
+  nesting bound (800 levels) still bounds the time and memory a formula
+  takes.
 
 ## Work in step with the formula
 
