@@ -19,15 +19,17 @@ public sealed record Item(Func<Box>? Box, string? Text, int Spacing);
 
 /// <summary>
 /// An in-line formula as inlines of a RichTextBlock, in a left-to-right
-/// embedding: one box per piece, joined by spaces the text may break at
+/// embedding, each box after a left-to-right mark (U+200E): XAML orders a
+/// box by its neighbors, not by the embedding. One box per piece, joined by spaces the text may break at
 /// (U+0020), or not (U+00A0, or U+2060 without glue), as wide as TeX's glue,
 /// and a line break at <c>\\</c>. XAML does not say where it broke a line, so
 /// a <c>\*</c> shows no ×.
 /// </summary>
 public sealed class Fragment
 {
-    private const string Embed = "‪⁠"; // LEFT-TO-RIGHT EMBEDDING, WORD JOINER
-    private const string Pop = "‬"; // POP DIRECTIONAL FORMATTING
+    private const string Embed = "\u202A\u200E\u2060"; // LEFT-TO-RIGHT EMBEDDING, MARK, WORD JOINER
+    private const string Mark = "\u200E"; // LEFT-TO-RIGHT MARK
+    private const string Pop = "\u202C"; // POP DIRECTIONAL FORMATTING
 
     /// <summary>
     /// <paramref name="pieces"/> for text <paramref name="size"/> DIPs to the em,
@@ -42,6 +44,9 @@ public sealed class Fragment
         {
             Piece piece = p;
             items.Add(new Item(() => new Box(piece.Formula, size, ink) { Piece = piece }, null, 0));
+            // XAML resolves a box's direction from its neighbors, not from the
+            // embedding: a mark on each side keeps it left to right.
+            items.Add(new Item(null, Mark, 0));
             if (p.Penalty <= -10000)
             {
                 items.Add(new Item(null, null, 0));
@@ -52,11 +57,11 @@ public sealed class Fragment
             }
             else if (p.Glue != 0)
             {
-                items.Add(new Item(null, " ", Spacing(p.Glue, space.Fixed)));
+                items.Add(new Item(null, "\u00A0", Spacing(p.Glue, space.Fixed)));
             }
             else
             {
-                items.Add(new Item(null, "⁠", 0));
+                items.Add(new Item(null, "\u2060", 0));
             }
         }
         items.Add(new Item(null, Pop, 0));
@@ -122,7 +127,7 @@ public sealed class Fragment
             return t.DesiredSize.Width;
         }
         double bars = Width("||");
-        return new Space((Width("| |") - bars) / em, (Width("| |") - bars) / em);
+        return new Space((Width("| |") - bars) / em, (Width("|\u00A0|") - bars) / em);
     }
 
     private static int Spacing(float glue, double space) => (int)Math.Round((glue - space) * 1000);

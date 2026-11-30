@@ -88,7 +88,9 @@ else
 - The pieces are joined by runs of U+0020 where the line may break,
   U+00A0 where it may not, U+2060 where there is no glue, and a
   `LineBreak` at a `\\`, inside a left-to-right embedding (U+202A …
-  U+202C), so the formula reads left to right in right-to-left text. A
+  U+202C), each box after a left-to-right mark (U+200E), so the formula
+  reads left to right in right-to-left text: XAML orders a box by the
+  characters around it, not by the embedding. A
   run's `CharacterSpacing` makes its space as wide as TeX's glue: it adds
   the difference to the space's own advance in the text's font, which
   `Fragment.Measure(fontFamily)` measures once, on the UI thread.

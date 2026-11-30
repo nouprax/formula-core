@@ -33,6 +33,16 @@ public static class Tests
     private static readonly List<string> log = [];
     private static int failures;
 
+    /// <summary>
+    /// Writes an exception that ends the process to check.log, for CI: call
+    /// it first thing.
+    /// </summary>
+    public static void Guard()
+    {
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            File.AppendAllText(Path.Combine(AppContext.BaseDirectory, "check.log"), $"FAIL unhandled: {e.ExceptionObject}\n");
+    }
+
     /// <summary>Whether the app was started to run the tests.</summary>
     public static bool Enabled => Environment.GetCommandLineArgs().Contains("--test");
 
@@ -57,10 +67,15 @@ public static class Tests
             var b = new Border
             {
                 Child = child,
-                Padding = new Thickness(-f.Start * em + 4, 4, 4, 4),
+                Width = Math.Ceiling((f.End - f.Start) * em) + 8,
+                Height = Math.Ceiling((f.Ascent + f.Descent) * em) + 8,
+                Padding = new Thickness(-f.Start * em + 4, 4, 0, 0),
                 Background = new SolidColorBrush(Microsoft.UI.Colors.White),
                 HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top,
             };
+            child.HorizontalAlignment = HorizontalAlignment.Left;
+            child.VerticalAlignment = VerticalAlignment.Top;
             AutomationProperties.SetAutomationId(b, id);
             return b;
         }
@@ -149,7 +164,7 @@ public static class Tests
             string what = $"{f.Alt} (box {i})";
             Check(b.Box.Size >= Size, what + ": its em");
             Close(b.Box.ActualHeight, (f.Ascent + f.Descent) * b.Box.Size, 0.01, what + ": height");
-            if (b.Box.Piece is null && b.Width > f.Width * b.Box.Size + 0.5)
+            if (b.Box.Piece is null && f.Tags.Count > 0)
             {
                 displays++;
                 Close(b.Width, Width, 0.01, what + ": a numbered display's width");
@@ -201,6 +216,10 @@ public static class Tests
         (int w, int h, byte[] a) = await Pixels(Find<Border>(root, "glyphs") ?? throw new InvalidOperationException("no probe"));
         (int w2, int h2, byte[] b) = await Pixels(Find<Border>(root, "outline")!);
         Check(w == w2 && h == h2, $"probe sizes {w}x{h}, {w2}x{h2}");
+        if (w != w2 || h != h2)
+        {
+            return;
+        }
         // Dark pixels: the ink, on white.
         bool Covered(byte[] p, int x, int y) => x >= 0 && y >= 0 && x < w && y < h && p[(y * w + x) * 4] < 128;
         bool Around(byte[] p, int x, int y)

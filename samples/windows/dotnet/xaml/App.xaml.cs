@@ -6,7 +6,11 @@ public partial class App : Application
 {
     private Window? window;
 
-    public App() => InitializeComponent();
+    public App()
+    {
+        Check.Tests.Guard();
+        InitializeComponent();
+    }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {

@@ -11,6 +11,7 @@ using Microsoft.UI.Xaml.Media;
 using static Microsoft.UI.Reactor.Factories;
 using Outcome = FormulaCore.Outcome;
 
+Check.Tests.Guard();
 ReactorApp.Run<Sample.App>("formula-core (WinUI Reactor, C#)", 720, 900);
 
 namespace Sample
