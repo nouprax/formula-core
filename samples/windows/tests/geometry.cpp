@@ -170,6 +170,12 @@ TEST(glyphs_match_outlines) {
     D2D1_POINT_2F origin{4 - f.start() * em, 4 + f.ascent() * em};
     test::Canvas a(w, h), b(w, h);
     auto ink = a.brush(0, 0, 0);
+    // Glyphs as shapes are drawn: gray, no gamma, no added contrast.
+    test::ComPtr<IDWriteRenderingParams> plain;
+    test::graphics().write->CreateCustomRenderingParams(1.0f, 0.0f, 0.0f, DWRITE_PIXEL_GEOMETRY_FLAT,
+                                                        DWRITE_RENDERING_MODE_OUTLINE, &plain);
+    a.target->SetTextRenderingParams(plain.Get());
+    a.target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     a.target->BeginDraw();
     f.draw(a.target.Get(), origin, em, ink.Get());
     a.target->EndDraw();
@@ -180,8 +186,7 @@ TEST(glyphs_match_outlines) {
     b.target->FillGeometry(path.Get(), fill.Get());
     b.target->EndDraw();
     std::vector<BYTE> pa = a.pixels(), pb = b.pixels();
-    // Glyphs are rasterized with text's gamma and contrast, outlines as
-    // shapes: compare which pixels are more than half covered.
+    // Compare which pixels are more than half covered.
     double sa = 0, sb = 0;
     size_t differ = 0;
     for (size_t i = 3; i < pa.size(); i += 4) {
@@ -190,6 +195,6 @@ TEST(glyphs_match_outlines) {
         differ += (pa[i] > 128) != (pb[i] > 128) ? 1 : 0;
     }
     CHECK(sa > 0, "glyphs drew nothing");
-    CLOSE(sa / sb, 1, 0.05, "coverage");
+    CLOSE(sa / sb, 1, 0.02, "coverage");
     CHECK(differ < size_t(w + h), std::to_string(differ) + " pixels differ");
 }
