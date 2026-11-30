@@ -50,11 +50,14 @@ async fn padded_content(parser: &TexParser<'_>, content: &Source) -> Result<Node
 /// in. A proof in an axiom, a conclusion or a label (`$...$`) nests its
 /// own inferences, which its parse does not count once it is done.
 fn ast_depth(node: &mut Node) -> usize {
-    crate::stack::grown(|| {
-        let mut depth = 0;
-        node.for_each_child_mut(&mut |child| depth = depth.max(ast_depth(child)));
-        depth + 1
-    })
+    // The deepest node's level, walking the tree with a stack of its own.
+    let mut deepest = 0;
+    let mut pending = vec![(node, 1)];
+    while let Some((node, level)) = pending.pop() {
+        deepest = deepest.max(level);
+        node.for_each_child_mut(&mut |child| pending.push((child, level + 1)));
+    }
+    deepest
 }
 
 /// A line style of MathJax's (`none`, `solid`, `dashed`) and of

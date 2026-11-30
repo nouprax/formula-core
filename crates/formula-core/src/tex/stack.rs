@@ -16,6 +16,13 @@ pub(crate) struct Suspended {
     stack: Vec<Box<dyn StackItem>>,
 }
 
+/// An item for [`Stack::push`] to push, or a node to push as an `mml`
+/// item.
+enum Next {
+    Item(Box<dyn StackItem>),
+    Node(Node),
+}
+
 /// `Stack`.
 pub(crate) struct Stack<'a> {
     options: &'a ParseOptions,
@@ -87,8 +94,31 @@ impl<'a> Stack<'a> {
         self.env.borrow().get(key).cloned()
     }
 
-    /// `Push(...args)` for one item.
-    pub(crate) fn push(&mut self, mut item: Box<dyn StackItem>) -> Result<(), TexError> {
+    /// `Push(...args)` for one item. What the top item's check gives to
+    /// push in its place is pushed in turn, as MathJax's `Push` does in a
+    /// call of its own, from a list of its own.
+    pub(crate) fn push(&mut self, item: Box<dyn StackItem>) -> Result<(), TexError> {
+        let mut pending = vec![Next::Item(item)];
+        while let Some(next) = pending.pop() {
+            let item = match next {
+                Next::Item(item) => item,
+                Next::Node(node) => self.create_mml(node),
+            };
+            let at = pending.len();
+            self.push_one(item, &mut pending)?;
+            // In order: the first is pushed first.
+            pending[at..].reverse();
+        }
+        Ok(())
+    }
+
+    /// [`Stack::push`] of one item, adding to `pending` what is to be
+    /// pushed in its place.
+    fn push_one(
+        &mut self,
+        mut item: Box<dyn StackItem>,
+        pending: &mut Vec<Next>,
+    ) -> Result<(), TexError> {
         item.base_mut().global = Some(Rc::clone(&self.global));
         let check = match self.stack.last_mut() {
             Some(top) => top.check_item(item.as_mut(), self.options)?,
@@ -114,18 +144,17 @@ impl<'a> Stack<'a> {
             }
             let mut item = Some(item);
             for p in pushed {
-                let next = match p {
-                    Pushed::New(new) => new,
+                pending.push(match p {
+                    Pushed::New(new) => Next::Item(new),
                     Pushed::Node(mut node) => {
                         if node.span().is_none() {
                             *node.span_mut() = span;
                         }
-                        self.create_mml(node)
+                        Next::Node(node)
                     }
-                    Pushed::This => this.take().expect("this is pushed once"),
-                    Pushed::Item => item.take().expect("item is pushed once"),
-                };
-                self.push(next)?;
+                    Pushed::This => Next::Item(this.take().expect("this is pushed once")),
+                    Pushed::Item => Next::Item(item.take().expect("item is pushed once")),
+                });
             }
             return Ok(());
         }
