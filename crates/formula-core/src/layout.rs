@@ -17,6 +17,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 
+use crate::stack::Out;
+
 mod bussproofs;
 mod mhchem;
 
@@ -711,7 +713,9 @@ impl<'a> Ctx<'a> {
     /// function's frame holds every arm's locals and temporaries side by
     /// side.)
     pub(crate) async fn node(&self, node: &Node, style: Ms) -> LBox {
-        self.calls.call(layout_of(node)(self, node, style)).await
+        self.calls
+            .call_with(|out| layout_of(node)(self, node, style, out))
+            .await
     }
 
     /// Runs `layout` (of this context) to its end: where a layout starts.
@@ -4065,7 +4069,8 @@ fn dashes(
 }
 
 /// The layout of a node: given the context, the node and the style.
-type Layout<'a> = for<'b> fn(&'b Ctx<'a>, &'b Node, Ms) -> Pin<Box<dyn Future<Output = LBox> + 'b>>;
+type Layout<'a> =
+    for<'b> fn(&'b Ctx<'a>, &'b Node, Ms, Out<LBox>) -> Pin<Box<dyn Future<Output = ()> + 'b>>;
 
 /// `layout_of`'s match on `node`: for each arm, a layout (a function of
 /// its own) that matches the arm's pattern again and lays the
@@ -4083,12 +4088,14 @@ macro_rules! layouts {
                         $c: &'b Ctx<'_>,
                         $n: &'b Node,
                         $style: Ms,
-                    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = LBox> + 'b>> {
+                        out: Out<LBox>,
+                    ) -> Pin<Box<dyn Future<Output = ()> + 'b>> {
+                        // The frame of the call ([`Ctx::node`]), boxed once.
                         Box::pin(async move {
                             // In parentheses for an arm of several patterns.
                             #[allow(unused_parens)]
                             let ($pat) = $n else { unreachable!() };
-                            $body
+                            out.set($body);
                         })
                     }
                     layout

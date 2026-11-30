@@ -45,27 +45,39 @@ impl std::fmt::Debug for Calls {
     }
 }
 
-/// What a callee gives its caller, and whether its frame is gone.
-struct Shared<T> {
+/// What a callee gives its caller, and whether its frame is gone: in the
+/// caller's frame, which waits pinned until the callee's is gone.
+struct Slot<T> {
     out: Cell<Option<T>>,
     gone: Cell<bool>,
 }
 
-/// Held by a callee's frame: says when the frame is dropped.
-struct Gone<T>(Rc<Shared<T>>);
+/// Where a callee's frame puts what it returns ([`Calls::call_with`]):
+/// held by the frame, which it tells, when it is dropped, that it is gone.
+pub(crate) struct Out<T>(*const Slot<T>);
 
-impl<T> Drop for Gone<T> {
+impl<T> Out<T> {
+    /// Returns `out` to the caller.
+    pub(crate) fn set(self, out: T) {
+        // SAFETY: the caller's slot outlives the frame that holds this
+        // (`Calls::call_with`).
+        unsafe { (*self.0).out.set(Some(out)) }
+    }
+}
+
+impl<T> Drop for Out<T> {
     fn drop(&mut self) {
-        self.0.gone.set(true);
+        // SAFETY: as in `set`.
+        unsafe { (*self.0).gone.set(true) }
     }
 }
 
 /// Held by a caller while its callee is on the stack: the caller must not
 /// let go of the call before the callee is done or dropped, as the callee
-/// may borrow from the caller's frame.
-struct Waiting<T>(Rc<Shared<T>>);
+/// may borrow from the caller's frame, and returns to its slot.
+struct Waiting<'s, T>(&'s Slot<T>);
 
-impl<T> Drop for Waiting<T> {
+impl<T> Drop for Waiting<'_, T> {
     fn drop(&mut self) {
         if !self.0.gone.get() {
             // Only a caller that polls a call and then drops it, rather
@@ -84,30 +96,40 @@ impl Calls {
     /// Calls `callee` on top of the stack: the caller waits there until it
     /// returns, and is given what it returns.
     pub(crate) async fn call<T>(&self, callee: impl Future<Output = T>) -> T {
-        let shared = Rc::new(Shared {
+        self.call_with(|out| {
+            Box::pin(async move {
+                out.set(callee.await);
+            })
+        })
+        .await
+    }
+
+    /// [`Calls::call`] of the frame `frame` makes, which returns what the
+    /// callee returns through the [`Out`] it is given (and holds it until
+    /// it is done): a callee that is boxed anyway (one of a node's
+    /// layouts) is then boxed once.
+    pub(crate) async fn call_with<'f, T>(
+        &self,
+        frame: impl FnOnce(Out<T>) -> Pin<Box<dyn Future<Output = ()> + 'f>>,
+    ) -> T {
+        let slot = Slot {
             out: Cell::new(None),
             gone: Cell::new(false),
-        });
-        let frame: Pin<Box<dyn Future<Output = ()> + '_>> = {
-            let gone = Gone(Rc::clone(&shared));
-            Box::pin(async move {
-                let out = callee.await;
-                gone.0.out.set(Some(out));
-            })
         };
+        let frame = frame(Out(&slot));
         // SAFETY: only the lifetime changes. The frame borrows what the
-        // caller's frame borrows or holds, and it is polled and dropped
-        // only while that is alive: [`Calls::run`] polls the top frame, so
-        // the callee runs while the caller waits under it, and the caller
-        // waits (the code below) until the callee is done or dropped
-        // (`Waiting`). The frames are dropped from the top down (`run`'s
-        // `Clear`), each before the frames under it, and every frame
-        // before `run` returns, before what it borrows from outside `run`
-        // is gone.
+        // caller's frame borrows or holds, its slot too, and it is polled
+        // and dropped only while that is alive: [`Calls::run`] polls the
+        // top frame, so the callee runs while the caller waits under it,
+        // pinned, and the caller waits (the code below) until the callee
+        // is done or dropped (`Waiting`). The frames are dropped from the
+        // top down (`run`'s `Clear`), each before the frames under it, and
+        // every frame before `run` returns, before what it borrows from
+        // outside `run` is gone.
         let frame: Frame =
-            unsafe { std::mem::transmute::<Pin<Box<dyn Future<Output = ()> + '_>>, Frame>(frame) };
+            unsafe { std::mem::transmute::<Pin<Box<dyn Future<Output = ()> + 'f>>, Frame>(frame) };
         self.0.borrow_mut().push(frame);
-        let waiting = Waiting(shared);
+        let waiting = Waiting(&slot);
         std::future::poll_fn(|_| waiting.0.out.take().map_or(Poll::Pending, Poll::Ready)).await
     }
 
