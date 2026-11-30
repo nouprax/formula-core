@@ -13,6 +13,7 @@ using Microsoft::WRL::ComPtr;
 static ComPtr<ID2D1RenderTarget> g_rt;
 static ComPtr<IDWriteFontFace> g_face, g_seg;
 static ComPtr<ID2D1Brush> g_other;
+static int g_mode = 0; static float g_y = 0;
 
 struct Obj : IDWriteInlineObject {
     ULONG ref = 1;
@@ -37,6 +38,19 @@ struct Obj : IDWriteInlineObject {
     }
     HRESULT STDMETHODCALLTYPE Draw(void *ctx, IDWriteTextRenderer *r, FLOAT x, FLOAT y, BOOL side, BOOL rtl,
                                    IUnknown *effect) override {
+        if (g_mode) {
+            UINT16 id = 600; FLOAT adv = 0; DWRITE_GLYPH_OFFSET off = {};
+            DWRITE_GLYPH_RUN run = {g_face.Get(), 40, 1, &id, &adv, &off, FALSE, 0};
+            WCHAR ch = L'x'; UINT16 cm = 0;
+            DWRITE_GLYPH_RUN_DESCRIPTION desc = {L"en-us", &ch, 1, &cm, 0};
+            ComPtr<ID2D1SolidColorBrush> b; g_rt->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0), &b);
+            if (g_mode == 1) r->DrawGlyphRun(ctx, 10, g_y, DWRITE_MEASURING_MODE_NATURAL, &run, &desc, effect);
+            if (g_mode == 2) g_rt->DrawGlyphRun({10, g_y}, &run, b.Get());
+            DWRITE_UNDERLINE u = {30, 3, 0, 4, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_FLOW_DIRECTION_TOP_TO_BOTTOM, nullptr, DWRITE_MEASURING_MODE_NATURAL};
+            if (g_mode == 1) r->DrawUnderline(ctx, 60, g_y, &u, effect);
+            if (g_mode == 2) g_rt->FillRectangle({60, g_y, 90, g_y + 3}, b.Get());
+            return S_OK;
+        }
         if (!verbose) return S_OK;
         printf("draw ctx=%p renderer=%p rt=%p x=%g y=%g sideways=%d rtl=%d effect=%p\n", ctx, (void *)r,
                (void *)g_rt.Get(), x, y, side, rtl, (void *)effect);
@@ -268,6 +282,67 @@ int main(int argc, char **argv) {
     lines("rtl", heb, 400, 40, {}, true);
     std::wstring heb2 = std::wstring(L"הנוסחה ") + OBJ + L' ' + OBJ + L' ' + OBJ + L" באמצע";
     lines("rtl no isolate", heb2, 400, 40, {}, true);
+    // spacing via minimum advance
+    lines("min 7.3", two, 400, 40, {});
+    {
+        std::wstring t = two;
+        ComPtr<IDWriteTextLayout> layout;
+        dw->CreateTextLayout(t.c_str(), 3, fmt.Get(), 400, 100, &layout);
+        ComPtr<IDWriteTextLayout1> l1; layout.As(&l1);
+        printf("set %08lx\n", (unsigned long)l1->SetCharacterSpacing(0, -1000, 7.3f, {1, 1}));
+        Obj *o1 = new Obj(40, 14, 4), *o2 = new Obj(40, 14, 4);
+        layout->SetInlineObject(o1, {0, 1}); layout->SetInlineObject(o2, {2, 1});
+        float x, y; DWRITE_HIT_TEST_METRICS hm;
+        layout->HitTestTextPosition(2, FALSE, &x, &y, &hm);
+        printf("min-advance space: next at %g (want 47.3)\n", x);
+        layout->HitTestTextPosition(1, FALSE, &x, &y, &hm);
+        printf("  space at %g w %g\n", x, hm.width);
+        l1->SetCharacterSpacing(0, -1000, 0, {1, 1});
+        layout->HitTestTextPosition(2, FALSE, &x, &y, &hm);
+        printf("min 0: next at %g (want 40)\n", x);
+        l1->SetCharacterSpacing(3, -1000, 7.3f, {1, 1});
+        layout->HitTestTextPosition(2, FALSE, &x, &y, &hm);
+        printf("leading 3 min 7.3: next at %g\n", x);
+        std::wstring nb = std::wstring() + OBJ + NB + OBJ;
+        ComPtr<IDWriteTextLayout> l2;
+        dw->CreateTextLayout(nb.c_str(), 3, fmt.Get(), 400, 100, &l2);
+        ComPtr<IDWriteTextLayout1> l21; l2.As(&l21);
+        l21->SetCharacterSpacing(0, -1000, 7.3f, {1, 1});
+        l2->SetInlineObject(o1, {0, 1}); l2->SetInlineObject(o2, {2, 1});
+        l2->HitTestTextPosition(2, FALSE, &x, &y, &hm);
+        printf("min-advance nbsp: next at %g\n", x);
+        o1->Release(); o2->Release();
+    }
+    // snapping: renderer vs direct
+    for (float yy : {30.f, 30.25f, 30.5f, 30.75f}) {
+        int rows[3][2] = {};
+        for (int mode = 1; mode <= 2; mode++) {
+            ComPtr<IWICBitmap> b;
+            wic->CreateBitmap(100, 60, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &b);
+            ComPtr<ID2D1RenderTarget> rt;
+            d2->CreateWicBitmapRenderTarget(b.Get(), props, &rt);
+            g_rt = rt; g_mode = mode; g_y = yy;
+            std::wstring t = L"\uFFFC";
+            ComPtr<IDWriteTextLayout> layout;
+            dw->CreateTextLayout(t.c_str(), 1, fmt.Get(), 100, 60, &layout);
+            Obj *o = new Obj(10, 10, 0);
+            layout->SetInlineObject(o, {0, 1}); o->Release();
+            ComPtr<ID2D1SolidColorBrush> br; rt->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0), &br);
+            rt->BeginDraw(); rt->Clear(D2D1::ColorF(1, 1, 1)); rt->DrawTextLayout({0, 0}, layout.Get(), br.Get()); rt->EndDraw();
+            WICRect rc = {0, 0, 100, 60};
+            std::vector<BYTE> px(100 * 60 * 4);
+            b->CopyPixels(&rc, 400, (UINT)px.size(), px.data());
+            // weighted centroid row of glyph columns 0..55 and rect columns 60..95
+            double gs = 0, gw = 0, rs = 0, rw = 0;
+            for (int yy2 = 0; yy2 < 60; yy2++)
+                for (int xx = 0; xx < 100; xx++) {
+                    double ink = 255 - px[(yy2 * 100 + xx) * 4];
+                    if (xx < 58) { gs += ink * yy2; gw += ink; } else { rs += ink * yy2; rw += ink; }
+                }
+            printf("snap y=%g mode %d: glyph centroid %.3f ink %.0f rect centroid %.3f ink %.0f\n", yy, mode, gw ? gs / gw : -1, gw, rw ? rs / rw : -1, rw);
+        }
+    }
+    g_mode = 0;
     const wchar_t LRE = 0x202A, PDF = 0x202C, LRM = 0x200E;
     std::wstring heb3 = std::wstring(L"\u05D4\u05E0\u05D5\u05E1\u05D7\u05D4 ") + LRE + WJ + OBJ + L' ' + OBJ + L' ' + OBJ + WJ + PDF + L" \u05D1\u05D0\u05DE\u05E6\u05E2";
     lines("rtl lre", heb3, 400, 40, {}, true);
