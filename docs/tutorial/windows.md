@@ -180,7 +180,7 @@ formula is an `Image` in an `InlineUIContainer`, drawn by `fc::Formula::draw`
 into a bitmap at the display's scale, and the pieces are joined by spaces
 whose `CharacterSpacing` makes them as wide as the glue:
 
-```cpp samples/windows/winui/app.cpp#xaml
+```cpp samples/windows/winui/App.xaml.cpp#xaml
 /// An in-line formula: one image per piece, joined by spaces the
 /// RichTextBlock may break at (U+0020) or not (U+00A0, U+2060), and a
 /// LineBreak at `\\`; inside a left-to-right embedding.

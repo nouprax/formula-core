@@ -3,27 +3,9 @@
 // each formula (each piece of an in-line one) is an Image in an
 // InlineUIContainer, drawn by formula-core with Direct2D at the window's
 // scale, and joined to the next by a space as wide as TeX's glue.
-#include <windows.h>
-#include <unknwn.h>
-#include <wincodec.h>
-// windows.h defines it; Storyboard has a method of that name.
-#undef GetCurrentTime
+#include "pch.h"
 
-#include <winrt/Windows.Foundation.h>
-#include <winrt/Windows.Foundation.Collections.h>
-#include <winrt/Windows.Storage.Streams.h>
-#include <winrt/Windows.UI.Text.h>
-#include <winrt/Windows.UI.Xaml.Interop.h>
-#include <winrt/Microsoft.UI.h>
-#include <winrt/Microsoft.UI.Text.h>
-#include <winrt/Microsoft.UI.Xaml.h>
-#include <winrt/Microsoft.UI.Xaml.Automation.h>
-#include <winrt/Microsoft.UI.Xaml.Controls.h>
-#include <winrt/Microsoft.UI.Xaml.Documents.h>
-#include <winrt/Microsoft.UI.Xaml.Markup.h>
-#include <winrt/Microsoft.UI.Xaml.Media.h>
-#include <winrt/Microsoft.UI.Xaml.Media.Imaging.h>
-#include <winrt/Microsoft.UI.Xaml.XamlTypeInfo.h>
+#include "App.xaml.h"
 
 #include "../host/host.hpp"
 
@@ -252,53 +234,42 @@ std::string document() {
     return "samples/document.md not found.";
 }
 
-struct App : ux::ApplicationT<App, ux::Markup::IXamlMetadataProvider> {
-    void OnLaunched(ux::LaunchActivatedEventArgs const &) {
-        UnhandledException([](auto &&, ux::UnhandledExceptionEventArgs const &e) { report(e.Message()); });
-        try {
-            Resources().MergedDictionaries().Append(ux::Controls::XamlControlsResources());
-            window = ux::Window();
-            window.Title(L"formula-core (WinUI)");
-            ux::Controls::ScrollViewer scroll;
-            ux::Controls::StackPanel panel;
-            panel.Padding({16, 16, 16, 16});
-            page.ink = RequestedTheme() == ux::ApplicationTheme::Dark ? D2D1::ColorF(1, 1, 1) : D2D1::ColorF(0, 0, 0);
-            panel.Children().Append(page.build(document(), 600));
-            scroll.Content(panel);
-            window.Content(scroll);
-            window.Activate();
-        } catch (const winrt::hresult_error &e) {
-            report(e.message());
-            throw;
-        } catch (const std::exception &e) {
-            report(winrt::to_hstring(e.what()));
-            throw;
-        }
-    }
-
-    /// Writes an error next to the executable (winui.log), for CI.
-    static void report(const winrt::hstring &message) {
-        wchar_t path[MAX_PATH];
-        GetModuleFileNameW(nullptr, path, MAX_PATH);
-        std::ofstream(std::filesystem::path(path).replace_filename("winui.log"), std::ios::app)
-            << winrt::to_string(message) << "\n";
-    }
-
-    ux::Markup::IXamlType GetXamlType(winrt::Windows::UI::Xaml::Interop::TypeName const &type) {
-        return provider.GetXamlType(type);
-    }
-    ux::Markup::IXamlType GetXamlType(winrt::hstring const &name) { return provider.GetXamlType(name); }
-    winrt::com_array<ux::Markup::XmlnsDefinition> GetXmlnsDefinitions() { return provider.GetXmlnsDefinitions(); }
-
-    ux::XamlTypeInfo::XamlControlsXamlMetaDataProvider provider;
-    ux::Window window{nullptr};
-    Page page;
-};
+/// Writes an error next to the executable (winui.log), for CI.
+void report(const winrt::hstring &message) {
+    wchar_t path[MAX_PATH];
+    GetModuleFileNameW(nullptr, path, MAX_PATH);
+    std::ofstream(std::filesystem::path(path).replace_filename("winui.log"), std::ios::app)
+        << winrt::to_string(message) << "\n";
+}
 
 } // namespace
 
-int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
-    winrt::init_apartment(winrt::apartment_type::single_threaded);
-    ux::Application::Start([](auto &&) { winrt::make<App>(); });
-    return 0;
+namespace winrt::Sample::implementation {
+
+App::App() {
+    UnhandledException([](auto &&, ux::UnhandledExceptionEventArgs const &e) { report(e.Message()); });
 }
+
+void App::OnLaunched(ux::LaunchActivatedEventArgs const &) {
+    try {
+        window = ux::Window();
+        window.Title(L"formula-core (WinUI)");
+        ux::Controls::ScrollViewer scroll;
+        ux::Controls::StackPanel panel;
+        panel.Padding({16, 16, 16, 16});
+        Page page;
+        page.ink = RequestedTheme() == ux::ApplicationTheme::Dark ? D2D1::ColorF(1, 1, 1) : D2D1::ColorF(0, 0, 0);
+        panel.Children().Append(page.build(document(), 600));
+        scroll.Content(panel);
+        window.Content(scroll);
+        window.Activate();
+    } catch (const winrt::hresult_error &e) {
+        report(e.message());
+        throw;
+    } catch (const std::exception &e) {
+        report(winrt::to_hstring(e.what()));
+        throw;
+    }
+}
+
+} // namespace winrt::Sample::implementation
