@@ -1,0 +1,33 @@
+# The C++ header and its Win32 sample on Windows: the Rust library as a DLL
+# (MSVC), the sample app, and its tests (geometry, and screenshots drawn
+# off-screen through WIC).
+name: Windows
+
+on:
+    workflow_call:
+    push:
+        branches: [claude/project-thread-zgegm7]
+
+permissions:
+    contents: read
+
+env:
+    CARGO_TERM_COLOR: always
+
+jobs:
+    sample:
+        name: samples/windows
+        runs-on: windows-2025
+        steps:
+            - uses: actions/checkout@v4
+            - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+              run: rustup toolchain install
+            - uses: Swatinem/rust-cache@v2
+            - name: Build the C ABI
+              run: cargo build -p formula-core-ffi --release
+            - name: Build the sample and its tests
+              run: |
+                  cmake -S samples/windows -B build/windows
+                  cmake --build build/windows --config Release
+            - name: Test the sample
+              run: build/windows/Release/tests.exe
