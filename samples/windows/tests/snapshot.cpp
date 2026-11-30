@@ -87,14 +87,15 @@ void compare(test::Canvas &canvas, const std::string &name) {
     UINT w = 0, h = 0;
     std::vector<BYTE> golden;
     if (update || !decode(path(name), w, h, golden)) {
-        std::ofstream(test::source("tests/golden/" + name), std::ios::binary).write(reinterpret_cast<const char *>(png.data()), png.size());
+        std::ofstream(test::source("tests/golden/" + name), std::ios::binary)
+            .write(reinterpret_cast<const char *>(png.data()), png.size());
         dump(png, name);
         CHECK(update, name + ": no golden; wrote it (and printed it above)");
         return;
     }
-    CHECK(w == canvas.width && h == canvas.height,
-          name + ": " + std::to_string(canvas.width) + "x" + std::to_string(canvas.height) + ", golden " +
-              std::to_string(w) + "x" + std::to_string(h));
+    CHECK(w == canvas.width && h == canvas.height, name + ": " + std::to_string(canvas.width) + "x" +
+                                                       std::to_string(canvas.height) + ", golden " + std::to_string(w) +
+                                                       "x" + std::to_string(h));
     if (w != canvas.width || h != canvas.height) {
         dump(png, "actual-" + name);
         return;

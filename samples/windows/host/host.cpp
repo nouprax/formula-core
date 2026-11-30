@@ -125,8 +125,8 @@ std::vector<Inline> inlines(std::string_view text) {
         } else if (c == '[' && (mid = text.find("](", i)) != std::string_view::npos &&
                    (close = text.find(')', mid + 2)) != std::string_view::npos) {
             flush();
-            out.push_back(
-                {Inline::link, std::string(text.substr(mid + 2, close - mid - 2)), inlines(text.substr(i + 1, mid - i - 1))});
+            out.push_back({Inline::link, std::string(text.substr(mid + 2, close - mid - 2)),
+                           inlines(text.substr(i + 1, mid - i - 1))});
             i = close + 1;
         } else {
             plain += c;

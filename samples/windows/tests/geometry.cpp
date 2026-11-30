@@ -7,9 +7,7 @@ namespace {
 
 const float points = 18;
 
-std::string where(const fc::Box *b, float width) {
-    return b->formula().alt() + " at " + std::to_string(int(width));
-}
+std::string where(const fc::Box *b, float width) { return b->formula().alt() + " at " + std::to_string(int(width)); }
 
 /// Text before, the fragment of `latex`, text after: its layout, `width`
 /// wide, and the fragment's pieces.
@@ -146,8 +144,7 @@ TEST(negative_glue) {
 
 // In right-to-left text a formula still reads left to right.
 TEST(right_to_left) {
-    Line l(L"הנוסחה ", "a + b = c", L" באמצע", 500,
-           DWRITE_WORD_WRAPPING_WRAP, true);
+    Line l(L"הנוסחה ", "a + b = c", L" באמצע", 500, DWRITE_WORD_WRAPPING_WRAP, true);
     CHECK(l.boxes.size() == 3, std::to_string(l.boxes.size()) + " boxes");
     for (size_t i = 1; i < l.boxes.size(); i++) {
         CHECK(l.boxes[i].x > l.boxes[i - 1].x, "piece " + std::to_string(i) + " is left of the one before");
@@ -186,15 +183,28 @@ TEST(glyphs_match_outlines) {
     b.target->FillGeometry(path.Get(), fill.Get());
     b.target->EndDraw();
     std::vector<BYTE> pa = a.pixels(), pb = b.pixels();
-    // Compare which pixels are more than half covered.
-    double sa = 0, sb = 0;
-    size_t differ = 0;
-    for (size_t i = 3; i < pa.size(); i += 4) {
-        sa += pa[i] > 128 ? 1 : 0;
-        sb += pb[i] > 128 ? 1 : 0;
-        differ += (pa[i] > 128) != (pb[i] > 128) ? 1 : 0;
+    // Rasterized as text or as a shape, the edges differ: every pixel more
+    // than half covered in one is within a pixel of one in the other.
+    auto covered = [&](const std::vector<BYTE> &p, int x, int y) {
+        return x >= 0 && y >= 0 && x < int(w) && y < int(h) && p[(size_t(y) * w + x) * 4 + 3] > 128;
+    };
+    auto around = [&](const std::vector<BYTE> &p, int x, int y) {
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                if (covered(p, x + dx, y + dy)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    size_t solid = 0, stray = 0;
+    for (int y = 0; y < int(h); y++) {
+        for (int x = 0; x < int(w); x++) {
+            solid += covered(pa, x, y) ? 1 : 0;
+            stray += (covered(pa, x, y) && !around(pb, x, y)) || (covered(pb, x, y) && !around(pa, x, y)) ? 1 : 0;
+        }
     }
-    CHECK(sa > 0, "glyphs drew nothing");
-    CLOSE(sa / sb, 1, 0.02, "coverage");
-    CHECK(differ < size_t(w + h), std::to_string(differ) + " pixels differ");
+    CHECK(solid > 0, "glyphs drew nothing");
+    CHECK(stray == 0, std::to_string(stray) + " pixels are more than a pixel away");
 }

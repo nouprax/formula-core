@@ -137,13 +137,9 @@ class Face {
     ComPtr<IDWriteFontCollection1> collection_;
 };
 
-inline D2D1_COLOR_F color(FcColor c) {
-    return D2D1::ColorF(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, c.a / 255.0f);
-}
+inline D2D1_COLOR_F color(FcColor c) { return D2D1::ColorF(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, c.a / 255.0f); }
 
-inline uint32_t key(FcColor c) {
-    return (uint32_t(c.r) << 24) | (uint32_t(c.g) << 16) | (uint32_t(c.b) << 8) | c.a;
-}
+inline uint32_t key(FcColor c) { return (uint32_t(c.r) << 24) | (uint32_t(c.g) << 16) | (uint32_t(c.b) << 8) | c.a; }
 
 /// A formula at one size, ready for Direct2D: its glyph runs as
 /// DWRITE_GLYPH_RUNs (zero advances; each glyph placed by its offset from
@@ -254,7 +250,8 @@ class Paint {
             } else if (op == FC_OP_RULE) {
                 const FcRule &r = rules_[rule++];
                 sink->BeginFigure({r.x, r.y}, D2D1_FIGURE_BEGIN_FILLED);
-                D2D1_POINT_2F corners[] = {{r.x + r.width, r.y}, {r.x + r.width, r.y + r.height}, {r.x, r.y + r.height}};
+                D2D1_POINT_2F corners[] = {
+                    {r.x + r.width, r.y}, {r.x + r.width, r.y + r.height}, {r.x, r.y + r.height}};
                 sink->AddLines(corners, 3);
                 sink->EndFigure(D2D1_FIGURE_END_CLOSED);
             } else if (op == FC_OP_FILL) {
@@ -863,8 +860,9 @@ class Renderer {
             // (`\kern-0.2em`) narrows the piece's box instead; its ink keeps
             // its width.
             float space = p.penalty > -10000 ? p.glue * size : 0;
-            Fragment::Item item{p.formula, p.discretionary, std::max(p.formula.width() * size + std::min(space, 0.0f), 0.0f),
-                                0, std::max(space, 0.0f), false};
+            Fragment::Item item{
+                p.formula, p.discretionary,       std::max(p.formula.width() * size + std::min(space, 0.0f), 0.0f),
+                0,         std::max(space, 0.0f), false};
             if (p.penalty <= -10000) {
                 // U+2028 LINE SEPARATOR: a forced break within the paragraph.
                 out.text_ += detail::separator;
@@ -920,7 +918,7 @@ class Renderer {
             options.overflow = o.overflow == Overflow::scale      ? FC_OVERFLOW_SCALE
                                : o.overflow == Overflow::overflow ? FC_OVERFLOW_OVERFLOW
                                                                   : FC_OVERFLOW_LINEBREAK;
-            options.tags = o.tags == Numbers::ams ? FC_TAG_MODE_AMS
+            options.tags = o.tags == Numbers::ams   ? FC_TAG_MODE_AMS
                            : o.tags == Numbers::all ? FC_TAG_MODE_ALL
                                                     : FC_TAG_MODE_NONE;
             options.tag_side = o.side == Side::left ? FC_TAG_SIDE_LEFT : FC_TAG_SIDE_RIGHT;

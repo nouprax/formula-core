@@ -37,16 +37,16 @@ void fail(const char *file, int line, const std::string &what);
 #define CHECK(condition, what)                                                                                         \
     do {                                                                                                               \
         if (!(condition)) {                                                                                            \
-            test::fail(__FILE__, __LINE__, std::string(#condition) + ": " + (what));                                    \
+            test::fail(__FILE__, __LINE__, std::string(#condition) + ": " + (what));                                   \
         }                                                                                                              \
     } while (0)
 
-#define CLOSE(a, b, tolerance, what)                                                                                    \
+#define CLOSE(a, b, tolerance, what)                                                                                   \
     do {                                                                                                               \
         double a_ = (a), b_ = (b);                                                                                     \
         if (!(std::fabs(a_ - b_) <= (tolerance))) {                                                                    \
             test::fail(__FILE__, __LINE__,                                                                             \
-                       std::string(#a " == " #b ": ") + std::to_string(a_) + " vs " + std::to_string(b_) + ": " +     \
+                       std::string(#a " == " #b ": ") + std::to_string(a_) + " vs " + std::to_string(b_) + ": " +      \
                            (what));                                                                                    \
         }                                                                                                              \
     } while (0)
