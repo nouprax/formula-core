@@ -159,7 +159,7 @@ fun Renderer.inline(latex: String, color: Int? = null, formula: Formula? = null)
     val out = SpannableStringBuilder(LRI + JOINER)
     for ((i, p) in pieces.withIndex()) {
         val last = i == pieces.size - 1
-        val glue = if (p.penalty > -10000 && !last) p.glue else 0f
+        val glue = if (p.penalty > -10000) p.glue else 0f
         val mark = p.discretionary
         val span = if (mark != null) Marked(p.formula, color, min(glue, 0f), mark) else FormulaSpan(p.formula, color, min(glue, 0f))
         append(out, OBJECT, span)

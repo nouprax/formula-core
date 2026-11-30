@@ -61,7 +61,7 @@ fun Renderer.content(
         append("\u2066\u2060")
         for ((i, p) in pieces.withIndex()) {
             val last = i == pieces.size - 1
-            val glue = if (p.penalty > -10000 && !last) p.glue else 0f
+            val glue = if (p.penalty > -10000) p.glue else 0f
             val id = "$key#$i"
             // The alternate text is what accessibility reads and what copying gives.
             appendInlineContent(id, if (i == 0) p.formula.alt else "\uFFFC")

@@ -87,12 +87,11 @@ extension Renderer {
         // away the break there (UAX #14 keeps word joiners before spaces' breaks).
         let out = NSMutableAttributedString(string: isolate.0 + joiner, attributes: attributes)
         for (i, p) in pieces.enumerated() {
-            let last = i == pieces.count - 1
             // Glue is the width of a character after the piece: TextKit
             // ignores an attachment's kern. A character's advance stays
             // >= 0, so negative glue (`\kern-0.2em`) narrows the piece's
             // box instead; its ink, drawn unclipped, keeps its width.
-            let space = p.penalty > -10000 && !last ? p.glue * size : 0
+            let space = p.penalty > -10000 ? p.glue * size : 0
             let box = Box(
                 p.formula, size: size, color: color, mark: p.discretionary, label: i == 0 ? p.formula.alt : nil,
                 trim: min(space, 0))

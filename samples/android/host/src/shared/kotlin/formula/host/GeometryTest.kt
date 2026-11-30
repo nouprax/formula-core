@@ -156,6 +156,20 @@ class GeometryTest {
         assertEquals(2, layout(text, 500, paint(size)).lineCount)
     }
 
+    // Space after a final break stays when the text goes on on the line.
+    @Test
+    fun finalSpace() {
+        val math = Renderer()
+        val latex = "a\\allowbreak\\quad"
+        val piece = math.pieces(latex).single()
+        assertEquals(1f, piece.glue, 1e-4f)
+        val text = SpannableStringBuilder(math.inline(latex)).append("x")
+        val layout = layout(text, 500, paint(size))
+        val box = boxes(layout, paint(size)).single()
+        val x = layout.getPrimaryHorizontal(text.length - 1)
+        assertEquals(box.left + (piece.formula.width + piece.glue) * size, x, 0.5f)
+    }
+
     // In a TextView: the same boxes, where its own layout puts them.
     @Test
     fun textView() {
