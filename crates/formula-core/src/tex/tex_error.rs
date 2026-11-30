@@ -97,5 +97,8 @@ mod tests {
         assert_eq!(e.message, "Missing \\begin{a} or extra \\end{a}");
         let e = TexError::new("X", "%{1} and 100%%", &["one"]);
         assert_eq!(e.message, "one and 100%");
+        // A plural form is kept whole, with its `%`.
+        let e = TexError::new("X", "%1 %{plural:%1|item|items}.", &["2"]);
+        assert_eq!(e.message, "2 %{plural:%1|item|items}.");
     }
 }

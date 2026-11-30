@@ -765,6 +765,16 @@ mod tests {
             }
             out.push(String::new());
         }
+        // Repetitions in repetitions, which random inputs rarely match more
+        // than once (TexError's plural forms).
+        out.extend(
+            [
+                "%{a:%1|one}",
+                "x%{ab:%12|one|%{2}s|%%|}y%1",
+                "%{a:%1|%{1}|}}",
+            ]
+            .map(String::from),
+        );
         let mut chars: Vec<char> = src.chars().filter(|c| *c != '\\').collect();
         let cased: Vec<char> = chars
             .iter()
