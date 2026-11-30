@@ -74,7 +74,7 @@ public static class Markdown
         {
             if (plain.Length > 0)
             {
-                out_.Add(new Node(Node.Kinds.Text, plain.ToString(), []));
+                out_.Add(new Node(Node.Kinds.Text, plain.ToString(), Array.Empty<Node>()));
             }
             plain.Clear();
         }
@@ -86,7 +86,7 @@ public static class Markdown
             if (c == '$' && (close = text.IndexOf('$', i + 1)) >= 0)
             {
                 Flush();
-                out_.Add(new Node(Node.Kinds.Math, text[(i + 1)..close], []));
+                out_.Add(new Node(Node.Kinds.Math, text[(i + 1)..close], Array.Empty<Node>()));
                 i = close + 1;
             }
             else if (c == '*' && (close = text.IndexOf('*', i + 1)) >= 0)
@@ -169,7 +169,7 @@ public sealed class Page
     public Page(string markdown, double width, double size)
     {
         // tutorial:document
-        var options = new Options { Tags = Numbers.Ams, Packages = ["noerrors"] };
+        var options = new Options { Tags = Numbers.Ams, Packages = new[] { "noerrors" } };
         var math = new Renderer(options);
         Blocks = Markdown.Parse(markdown);
         // Lay the page's formulas out together, so that numbers continue and

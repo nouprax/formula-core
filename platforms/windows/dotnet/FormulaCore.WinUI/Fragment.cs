@@ -66,7 +66,7 @@ public sealed class Fragment
 
     /// <summary>A formula already laid out (by Document or Recover), as one box.</summary>
     public Fragment(Formula formula, double size, Brush ink, Space space)
-        : this([new Piece(formula, 10000, 0, null)], size, ink, space)
+        : this(new[] { new Piece(formula, 10000, 0, null) }, size, ink, space)
     {
     }
 

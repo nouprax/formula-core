@@ -61,13 +61,15 @@ jobs:
                 api: [26, 34]
         steps:
             - uses: actions/checkout@v4
+            - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+              run: rustup toolchain install
+            - uses: Swatinem/rust-cache@v2
+            # After the cache: restoring target/ from a cache that only
+            # partly matches replaces what was downloaded into it.
             - uses: actions/download-artifact@v4
               with:
                   name: native-libs
                   path: target/debug
-            - name: Install the pinned Rust toolchain (rust-toolchain.toml)
-              run: rustup toolchain install
-            - uses: Swatinem/rust-cache@v2
             - uses: taiki-e/install-action@v2
               with:
                   tool: cargo-ndk
