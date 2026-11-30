@@ -246,10 +246,15 @@ class Formula internal constructor(private val core: CoreFormula, private val fa
     private fun fill(index: Int, text: Int) = palette(index) ?: text
 }
 
-private class Picture(val formula: Formula, val size: Float, var color: Int) : Drawable() {
+private class Picture(val formula: Formula, val size: Float, val color: Int) : Drawable() {
+    private var alpha = 255
+
     override fun draw(canvas: Canvas) {
         val b = bounds
+        // The alpha applies to every part, colored ones too.
+        val layer = if (alpha < 255) canvas.saveLayerAlpha(null, alpha) else -1
         formula.draw(canvas, b.left.toFloat(), b.top + formula.ascent * size, size, color)
+        if (layer >= 0) canvas.restoreToCount(layer)
     }
 
     override fun getIntrinsicWidth() = ceil(formula.width * size).toInt()
@@ -257,9 +262,11 @@ private class Picture(val formula: Formula, val size: Float, var color: Int) : D
     override fun getIntrinsicHeight() = ceil((formula.ascent + formula.descent) * size).toInt()
 
     override fun setAlpha(alpha: Int) {
-        color = (color and 0x00FFFFFF) or (alpha shl 24)
+        this.alpha = alpha
         invalidateSelf()
     }
+
+    override fun getAlpha() = alpha
 
     override fun setColorFilter(filter: ColorFilter?) {}
 

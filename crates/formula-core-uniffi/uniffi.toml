@@ -10,3 +10,5 @@ ffi_module_filename = "FormulaCoreFFI"
 # this package and wraps it in formula.core.
 [bindings.kotlin]
 package_name = "formula.core.bindings"
+# The library's minSdk (26) has no Reference.reachabilityFence (API 28).
+java_8_compatible = true

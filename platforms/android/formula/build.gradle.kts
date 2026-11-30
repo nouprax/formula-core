@@ -30,6 +30,10 @@ android {
                 // The JVM tests load the host's build of the Rust library.
                 it.systemProperty("jna.library.path", file("native/host").absolutePath)
                 it.systemProperty("robolectric.graphicsMode", "NATIVE")
+                it.testLogging {
+                    events("failed")
+                    exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+                }
             }
         }
     }

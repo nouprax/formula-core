@@ -133,6 +133,9 @@ private class Glue(private val em: Float, private val after: FormulaSpan, privat
     override fun updateDrawState(paint: TextPaint) = fit(paint)
 
     private fun fit(paint: TextPaint) {
+        // Unhinted, fractional advances: without these flags a space's
+        // width is rounded to a whole pixel.
+        paint.flags = paint.flags or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG
         val size = paint.textSize
         val want = em * size + after.rest(size)
         val w = paint.measureText(text)

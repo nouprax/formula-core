@@ -42,7 +42,7 @@ jobs:
             - name: Build the library on its own
               run: gradle -p platforms/android assembleDebug
             - name: Test the library and the sample on the JVM
-              run: gradle -p samples/android :formula:testDebugUnitTest :host:testDebugUnitTest :app:assembleDebug
+              run: gradle -p samples/android --continue :formula:testDebugUnitTest :host:testDebugUnitTest :app:assembleDebug
             - uses: actions/upload-artifact@v4
               if: failure()
               with:

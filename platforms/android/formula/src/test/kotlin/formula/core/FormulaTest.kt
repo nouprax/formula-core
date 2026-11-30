@@ -86,6 +86,9 @@ class FormulaTest {
         assertTrue("outlines draw", ink > 500)
         if (Build.VERSION.SDK_INT < 31) return
         val glyphs = picture(true)
+        var drawn = 0
+        for (y in 0 until glyphs.height) for (x in 0 until glyphs.width) if (glyphs.getPixel(x, y) != Color.WHITE) drawn++
+        assertTrue("glyphs draw: $drawn of $ink", drawn > ink / 2)
         var different = 0
         for (y in 0 until glyphs.height) {
             for (x in 0 until glyphs.width) {
