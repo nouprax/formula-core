@@ -1,0 +1,113 @@
+# The C++ header and its samples on Windows: the Rust library as a DLL
+# (MSVC); the Win32 sample and its tests (geometry, and screenshots drawn
+# off-screen through WIC); the WinUI 3 XAML sample, built, started, and its
+# window printed to the log (base64 PNG lines).
+name: Windows
+
+on:
+    workflow_call:
+
+permissions:
+    contents: read
+
+env:
+    CARGO_TERM_COLOR: always
+
+jobs:
+    sample:
+        name: samples/windows
+        runs-on: windows-2025
+        steps:
+            - uses: actions/checkout@v4
+            - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+              run: rustup toolchain install
+            - uses: Swatinem/rust-cache@v2
+            - name: Build the C ABI
+              run: cargo build -p formula-core-ffi --release
+            - name: Build the sample and its tests
+              run: |
+                  cmake -S samples/windows -B build/windows
+                  cmake --build build/windows --config Release
+            - name: Test the sample
+              run: build/windows/Release/tests.exe
+
+    winui:
+        name: samples/windows (WinUI)
+        runs-on: windows-2025
+        steps:
+            - uses: actions/checkout@v4
+            - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+              run: rustup toolchain install
+            - uses: Swatinem/rust-cache@v2
+            - name: Build the C ABI
+              run: cargo build -p formula-core-ffi --release
+            - uses: microsoft/setup-msbuild@v2
+            - name: Restore the Windows App SDK and C++/WinRT
+              run: nuget restore samples/windows/winui/packages.config -PackagesDirectory samples/windows/packages
+            - name: Build the WinUI 3 XAML sample
+              run: msbuild samples/windows/winui/winui.vcxproj /p:Configuration=Release /p:Platform=x64 /m /v:minimal
+            - name: Start the WinUI sample (it must still run after 20 seconds)
+              shell: pwsh
+              run: |
+                  $exe = Get-ChildItem -Recurse -Filter winui.exe samples/windows/winui | Select-Object -First 1
+                  Get-ChildItem $exe.DirectoryName -Filter *.pri | ForEach-Object { Write-Host "pri: $($_.Name) $($_.Length)" }
+                  Write-Host "starting $($exe.FullName)"
+                  $p = Start-Process -FilePath $exe.FullName -PassThru
+                  Start-Sleep -Seconds 20
+                  $log = Join-Path $exe.DirectoryName winui.log
+                  if (Test-Path $log) { Get-Content $log }
+                  if ($p.HasExited) { Write-Host "exited with $($p.ExitCode)"; exit 1 }
+                  # The screen, to the log as base64 (artifacts cannot be read back here).
+                  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+                  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+                  $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+                  $g = [System.Drawing.Graphics]::FromImage($bmp)
+                  $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+                  $ms = New-Object System.IO.MemoryStream
+                  $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+                  $t = [Convert]::ToBase64String($ms.ToArray())
+                  for ($i = 0; $i * 1000 -lt $t.Length; $i++) {
+                      Write-Host "png screen.png $i $($t.Substring($i * 1000, [Math]::Min(1000, $t.Length - $i * 1000)))"
+                  }
+                  Stop-Process -Id $p.Id
+
+    dotnet:
+        name: samples/windows/dotnet (C#)
+        runs-on: windows-2025
+        steps:
+            - uses: actions/checkout@v4
+            - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+              run: rustup toolchain install
+            - uses: Swatinem/rust-cache@v2
+            - uses: actions/setup-dotnet@v4
+              with:
+                  dotnet-version: 10.0.x
+            - name: Build the C ABI
+              run: cargo build -p formula-core-ffi --release
+            - name: Test the C# wrapper
+              run: dotnet run --project platforms/windows/dotnet/Tests -c Release
+            - name: Build the WinUI XAML and Reactor samples
+              run: |
+                  dotnet build samples/windows/dotnet/xaml -c Release -p:Platform=x64 -r win-x64
+                  dotnet build samples/windows/dotnet/reactor -c Release -p:Platform=x64 -r win-x64
+            - name: Test the samples (in the apps, with --test)
+              shell: pwsh
+              run: |
+                  $failed = 0
+                  foreach ($name in 'xaml', 'reactor') {
+                      $exe = Get-ChildItem -Recurse -Filter "$name*.exe" "samples/windows/dotnet/$name/bin" | Select-Object -First 1
+                      Write-Host "== ${name}: $($exe.FullName)"
+                      $p = Start-Process -FilePath $exe.FullName -ArgumentList '--test' -PassThru
+                      if (-not $p.WaitForExit(180000)) { Write-Host "$name did not finish"; Stop-Process -Id $p.Id; $failed++; continue }
+                      $log = Join-Path $exe.DirectoryName check.log
+                      if (Test-Path $log) { Get-Content $log } else {
+                          # A crash before the tests' guard: the runtime's report.
+                          Write-Host "no check.log"
+                          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $p.StartTime } -ErrorAction SilentlyContinue |
+                              Where-Object { $_.ProviderName -in '.NET Runtime', 'Application Error' } |
+                              ForEach-Object { Write-Host $_.Message }
+                      }
+                      Write-Host "$name exited with $($p.ExitCode)"
+                      if ($p.ExitCode -ne 0) { $failed++ }
+                  }
+                  exit $failed

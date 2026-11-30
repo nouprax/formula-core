@@ -30,7 +30,7 @@ case "${1:-}" in
         ;;
 esac
 
-# The FFI header and the C smoke test: every C file in the repository.
+# The FFI header, the C smoke test and the Windows C++ header and sample: every C and C++ file in the repository.
 # clang_format_args holds several flags and is split on purpose.
 # shellcheck disable=SC2086
-git ls-files -z '*.c' '*.h' | xargs -0 "$CLANG_FORMAT" $clang_format_args
+git ls-files -z '*.c' '*.h' '*.cpp' '*.hpp' | xargs -0 "$CLANG_FORMAT" $clang_format_args

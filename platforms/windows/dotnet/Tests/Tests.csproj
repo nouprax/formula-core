@@ -1,0 +1,15 @@
+<!-- The wrapper's own tests, without a test framework: `dotnet run` exits
+     with the number of failed checks. They need no Windows: they run
+     wherever the C ABI builds. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../FormulaCore/FormulaCore.csproj" />
+  </ItemGroup>
+</Project>
