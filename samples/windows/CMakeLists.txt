@@ -10,7 +10,7 @@ add_subdirectory(../../platforms/windows formula_core)
 if(MSVC)
     add_compile_options(/W4 /WX /utf-8 /permissive-)
 endif()
-add_compile_definitions(UNICODE _UNICODE NOMINMAX SAMPLE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+add_compile_definitions(UNICODE _UNICODE NOMINMAX _CRT_SECURE_NO_WARNINGS SAMPLE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 
 add_library(host STATIC host/host.cpp)
 target_link_libraries(host PUBLIC formula_core)
