@@ -39,7 +39,7 @@ using Microsoft::WRL::ComPtr;
 /// Why a formula could not be laid out, or a DirectWrite call failed.
 class Error : public std::runtime_error {
   public:
-    Error(FcStatus status, const std::string &message) : std::runtime_error(message), status(status) {}
+    Error(FcStatus code, const std::string &message) : std::runtime_error(message), status(code) {}
     /// FC_STATUS_PARSE_ERROR, FC_STATUS_DUPLICATE_LABEL, FC_STATUS_INVALID_ARGUMENT
     /// (an unknown package or option), or FC_STATUS_OK for a failed
     /// DirectWrite or Direct2D call.
