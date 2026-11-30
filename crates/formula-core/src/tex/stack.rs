@@ -23,8 +23,9 @@ pub(crate) struct Stack<'a> {
     pub global: Env,
     stack: Vec<Box<dyn StackItem>>,
     env: Env,
-    /// What [`Stack::push`] has yet to push, the next last, kept for the
-    /// next push (its room allocated once per stack, not once per push).
+    /// What [`Stack::push`] has yet to push after the next, the next last,
+    /// kept for the next push (its room allocated once per stack, not once
+    /// per push, and only if a check gives more than one item to push).
     pending: Vec<Box<dyn StackItem>>,
 }
 
@@ -96,24 +97,26 @@ impl<'a> Stack<'a> {
     /// push in its place is pushed in turn, as MathJax's `Push` does in a
     /// call of its own, from a list of its own.
     pub(crate) fn push(&mut self, item: Box<dyn StackItem>) -> Result<(), TexError> {
-        let base = self.pending.len();
-        let mut item = item;
-        loop {
-            if let Err(error) = self.push_one(item) {
-                self.pending.truncate(base);
-                return Err(error);
+        let mut next = Some(item);
+        while let Some(item) = next.take().or_else(|| self.pending.pop()) {
+            match self.push_one(item) {
+                Ok(first) => next = first,
+                Err(error) => {
+                    self.pending.clear();
+                    return Err(error);
+                }
             }
-            if self.pending.len() == base {
-                return Ok(());
-            }
-            item = self.pending.pop().expect("an item to push");
         }
+        Ok(())
     }
 
-    /// [`Stack::push`] of one item, adding to `pending` what is to be
-    /// pushed in its place (the first last, to be pushed first).
+    /// [`Stack::push`] of one item: of what is to be pushed in its place,
+    /// the first, and the rest in `pending` (the next last).
     #[inline]
-    fn push_one(&mut self, mut item: Box<dyn StackItem>) -> Result<(), TexError> {
+    fn push_one(
+        &mut self,
+        mut item: Box<dyn StackItem>,
+    ) -> Result<Option<Box<dyn StackItem>>, TexError> {
         item.base_mut().global = Some(Rc::clone(&self.global));
         let check = match self.stack.last_mut() {
             Some(top) => top.check_item(item.as_mut(), self.options)?,
@@ -123,10 +126,10 @@ impl<'a> Stack<'a> {
             if let Some(top) = self.stack.last_mut() {
                 top.keep(item, self.options)?;
             }
-            return Ok(());
+            return Ok(None);
         }
         if !check.success {
-            return Ok(());
+            return Ok(None);
         }
         if let Some(pushed) = check.top {
             let mut this = self.pop();
@@ -138,6 +141,7 @@ impl<'a> Stack<'a> {
                 span = span.union(item.base().span);
             }
             let mut item = Some(item);
+            let mut first = None;
             for p in pushed.into_iter().rev() {
                 let next = match p {
                     Pushed::New(new) => new,
@@ -150,9 +154,11 @@ impl<'a> Stack<'a> {
                     Pushed::This => this.take().expect("this is pushed once"),
                     Pushed::Item => item.take().expect("item is pushed once"),
                 };
-                self.pending.push(next);
+                if let Some(later) = first.replace(next) {
+                    self.pending.push(later);
+                }
             }
-            return Ok(());
+            return Ok(first);
         }
         let is_null = item.is_kind("null");
         match item.base().env.clone() {
@@ -173,7 +179,7 @@ impl<'a> Stack<'a> {
             self.options.levels.set(levels);
             self.stack.push(item);
         }
-        Ok(())
+        Ok(None)
     }
 
     /// `Push(node)`: a node, as an `mml` item.

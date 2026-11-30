@@ -1782,9 +1782,11 @@ impl Node {
 impl Clone for Node {
     fn clone(&self) -> Node {
         let mut copy = self.bare();
-        let mut pending: Vec<(&Node, &mut Node)> = vec![(self, &mut copy)];
+        // (Allocated only for a node with nodes in it.)
+        let mut pending: Vec<(&Node, &mut Node)> = Vec::new();
         let mut from = Vec::new();
-        while let Some((node, to)) = pending.pop() {
+        let mut next = Some((self, &mut copy));
+        while let Some((node, to)) = next.take().or_else(|| pending.pop()) {
             node.for_each_owned(&mut |child| from.push(child));
             let mut from = from.drain(..);
             // The copy holds the same nodes in the same places, and shares
