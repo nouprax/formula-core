@@ -639,55 +639,38 @@ impl<'a> TexParser<'a> {
 
     /// Parses `string` in a parser of its own, with the environment in
     /// effect (`new TexParser(string, this.stack.env, configuration).mml()`).
+    /// (On the caller's frame: a method that parses in a parser of its own
+    /// has a frame of its own, [`crate::tex::types::Deep`].)
     pub(crate) async fn sub_parse(&self, string: Source) -> Result<Option<Mml>, TexError> {
         let env = self.stack.env().borrow().clone();
-        let (configuration, calls) = (self.configuration, self.calls.clone());
         if self.text.is_some() {
             // `TextParser.ParseArg`: text, in a text parser.
-            return self
-                .calls
-                .call(async move {
-                    let source = string.as_str().to_string();
-                    let nodes = TexParser::new_text(string, env, configuration, calls)
-                        .await?
-                        .text_nodes(&source);
-                    Ok(Some(super::node_factory::to_mml_inferred(nodes, false)))
-                })
-                .await;
+            let source = string.as_str().to_string();
+            let nodes = self.text_parser(string, env).await?.text_nodes(&source);
+            return Ok(Some(super::node_factory::to_mml_inferred(nodes, false)));
         }
-        self.calls
-            .call(async move {
-                Ok(TexParser::new(string, env, configuration, calls)
-                    .await?
-                    .mml())
-            })
-            .await
+        Ok(self.parser(string, env).await?.mml())
     }
 
     /// A parser of its own for `string` (`new TexParser(string, env,
-    /// configuration)`), on the stack of calls.
+    /// configuration)`), on the same stack of calls.
     pub(crate) async fn parser(
         &self,
         string: Source,
         env: EnvList,
     ) -> Result<TexParser<'a>, TexError> {
-        let (configuration, calls) = (self.configuration, self.calls.clone());
-        self.calls
-            .call(TexParser::new(string, env, configuration, calls))
-            .await
+        TexParser::new(string, env, self.configuration, self.calls.clone()).await
     }
 
     /// A text parser of its own for `string` (textmacros' `new
-    /// TextParser(string, env, configuration)`), on the stack of calls.
+    /// TextParser(string, env, configuration)`), on the same stack of
+    /// calls.
     pub(crate) async fn text_parser(
         &self,
         string: Source,
         env: EnvList,
     ) -> Result<TexParser<'a>, TexError> {
-        let (configuration, calls) = (self.configuration, self.calls.clone());
-        self.calls
-            .call(TexParser::new_text(string, env, configuration, calls))
-            .await
+        TexParser::new_text(string, env, self.configuration, self.calls.clone()).await
     }
 
     /// `ParseArg(name)`.

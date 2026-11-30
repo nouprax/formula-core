@@ -607,14 +607,10 @@ impl TokenMap for CommandMap {
         parser.current_cs = save;
         match result {
             // `currentCS` is the command while its call runs, too.
-            Ok(ParseResult::Deep(call)) => Ok(Some(ParseResult::Deep(Box::new(move |parser| {
-                Box::pin(async move {
-                    let save = std::mem::replace(&mut parser.current_cs, cs);
-                    let result = call(parser).await;
-                    parser.current_cs = save;
-                    result
-                })
-            })))),
+            Ok(ParseResult::Deep(mut call)) => {
+                call.cs = Some(cs);
+                Ok(Some(ParseResult::Deep(call)))
+            }
             result => parse_result(result),
         }
     }

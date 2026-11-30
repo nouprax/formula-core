@@ -10,7 +10,7 @@ use super::node_factory;
 use super::tex_parser::TexParser;
 use super::token::Token;
 use super::token_map::EnvMethod;
-use super::types::{Arg, DONE, HandlerType, PResult, ParseResult};
+use super::types::{Arg, Call, DONE, Deep, PResult, ParseResult};
 
 /// The environment in effect, copied.
 fn env(parser: &TexParser<'_>) -> super::stack_item::EnvList {
@@ -65,13 +65,7 @@ pub(crate) fn control_sequence(parser: &mut TexParser<'_>, _c: &str) -> PResult 
     let name = parser.get_cs();
     // The macro's method may parse arguments in parsers of their own
     // ([`ParseResult::Deep`]).
-    Ok(ParseResult::Deep(Box::new(move |parser| {
-        Box::pin(async move {
-            // Handled, by a map or the fallback (MathJax's returns nothing).
-            parser.parse(HandlerType::Macro, &name).await?;
-            Ok(ParseResult::Done(true))
-        })
-    })))
+    Ok(ParseResult::Deep(Deep::new(Call::Command(name))))
 }
 
 /// A map's character as a `char`.
@@ -193,12 +187,10 @@ pub(crate) fn push_item(parser: &mut TexParser<'_>, result: ParseResult) -> PRes
             parser.push(item)?;
             DONE
         }
-        ParseResult::Deep(call) => Ok(ParseResult::Deep(Box::new(move |parser| {
-            Box::pin(async move {
-                let result = call(parser).await?;
-                push_item(parser, result)
-            })
-        }))),
+        ParseResult::Deep(mut call) => {
+            call.push = true;
+            Ok(ParseResult::Deep(call))
+        }
         other => Ok(other),
     }
 }

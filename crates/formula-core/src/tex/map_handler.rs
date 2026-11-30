@@ -80,7 +80,7 @@ impl SubHandler {
             let map = Rc::clone(self.configuration.get(i).expect("in range"));
             let mut result = map.parse_indexed(parser, token, hits)?;
             if let Some(ParseResult::Deep(call)) = result {
-                result = Some(call(parser).await?);
+                result = Some(call.run(parser).await?);
             }
             match result {
                 Some(ParseResult::Fallback) => break,
@@ -90,7 +90,7 @@ impl SubHandler {
         }
         if let Some(fallback) = self.fallback.get(0) {
             if let ParseResult::Deep(call) = fallback(parser, token)? {
-                call(parser).await?;
+                call.run(parser).await?;
             }
         }
         Ok(ParseResult::Done(false))
