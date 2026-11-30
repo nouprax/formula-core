@@ -14,6 +14,8 @@ use crate::font::{Corner, GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants,
 use crate::shapes;
 use crate::variants::Variant;
 use std::future::Future;
+use std::pin::Pin;
+use std::task::Poll;
 use std::rc::Rc;
 
 use crate::stack::Out;
@@ -715,7 +717,7 @@ impl<'a> Ctx<'a> {
     /// A node that only passes another on (an atom, a `\mathchoice`) is
     /// passed through here, and a leaf (a symbol, a space) is laid out
     /// here, with no frame of its own.
-    pub(crate) async fn node(&self, mut node: &Node, mut style: Ms) -> LBox {
+    pub(crate) fn node<'b>(&'b self, mut node: &'b Node, mut style: Ms) -> Laid<'b, 'a> {
         loop {
             node = match node {
                 Node::Atom { body, .. } => body,
@@ -733,12 +735,14 @@ impl<'a> Ctx<'a> {
                 _ => break,
             };
         }
-        if let Some(b) = self.leaf(node, style) {
-            return b;
+        match self.leaf(node, style) {
+            Some(b) => Laid::Leaf(Some(b)),
+            None => Laid::Call(self.calls.call_made(Lay {
+                ctx: self,
+                node,
+                style,
+            })),
         }
-        self.calls
-            .call_with(|out| layout_of(node)(self, node, style, out))
-            .await
     }
 
     /// The layout of `node` if it is a leaf, which lays out no other node.
@@ -1364,7 +1368,9 @@ impl<'a> Ctx<'a> {
             // frame, paid at every level of nesting, holds one call's
             // temporaries.
             let b = if ahead.is_some() || matches!(node, Node::PreScripts(_, _)) {
-                self.prescript_piece(nodes, i, &mut ahead, style).await
+                // Boxed: a frame several times the size of the rest of
+                // this one, which every row's frame would hold.
+                Box::pin(self.prescript_piece(nodes, i, &mut ahead, style)).await
             } else {
                 self.node(node, style).await
             };
@@ -1554,9 +1560,16 @@ impl<'a> Ctx<'a> {
                 (body.unstyled(), style_color(base), style_color(body))
             {
                 let colors = (inner.or(outer), outer);
-                return self
-                    .accented_char_scripts((*accent, *ch, *stretchy), sup, sub, colors, style)
-                    .await;
+                // Boxed, as rare as it is large, which every scripts'
+                // frame would hold.
+                return Box::pin(self.accented_char_scripts(
+                    (*accent, *ch, *stretchy),
+                    sup,
+                    sub,
+                    colors,
+                    style,
+                ))
+                .await;
             }
         }
         // TeX rule 18a: scripts on a box (not a single character) are placed
@@ -4126,6 +4139,41 @@ fn dashes(
     draw(out, start + len - DASH / 2.0, DASH / 2.0);
 }
 
+/// [`Ctx::node`]'s box: a leaf's, or what the call of the node's layout
+/// returns.
+pub(crate) enum Laid<'b, 'a> {
+    Leaf(Option<LBox>),
+    Call(crate::stack::Call<'b, 'b, LBox, Lay<'b, 'a>>),
+}
+
+impl Future for Laid<'_, '_> {
+    type Output = LBox;
+
+    #[inline]
+    fn poll(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<LBox> {
+        // SAFETY: the call is not moved out of its place (it is pinned
+        // there as the box is).
+        match unsafe { self.get_unchecked_mut() } {
+            Laid::Leaf(b) => Poll::Ready(b.take().expect("a box polled once")),
+            Laid::Call(call) => unsafe { Pin::new_unchecked(call) }.poll(cx),
+        }
+    }
+}
+
+/// The call of a node's layout ([`Ctx::node`]): makes its frame.
+pub(crate) struct Lay<'b, 'a> {
+    ctx: &'b Ctx<'a>,
+    node: &'b Node,
+    style: Ms,
+}
+
+impl<'b> crate::stack::Make<'b, LBox> for Lay<'b, '_> {
+    #[inline(always)]
+    fn make(self, out: Out<LBox>) -> crate::stack::Frame<'b> {
+        layout_of(self.node)(self.ctx, self.node, self.style, out)
+    }
+}
+
 /// The layout of a node: given the context, the node and the style.
 type Layout<'a> = for<'b> fn(&'b Ctx<'a>, &'b Node, Ms, Out<LBox>) -> crate::stack::Frame<'b>;
 
@@ -5497,3 +5545,4 @@ mod tests {
         assert!((glyphs(&raised)[0].y + 0.5).abs() < 1e-6);
     }
 }
+

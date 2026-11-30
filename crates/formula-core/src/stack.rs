@@ -28,7 +28,7 @@
 use std::alloc::Layout;
 use std::cell::{Cell, RefCell};
 use std::future::Future;
-use std::marker::PhantomData;
+use std::marker::{PhantomData, PhantomPinned};
 use std::pin::Pin;
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -182,16 +182,67 @@ impl<T> Drop for Out<T> {
     }
 }
 
-/// Held by a caller while its callee is on the stack: the caller must not
-/// let go of the call before the callee is done or dropped, as the callee
-/// may borrow from the caller's frame, and returns to its slot.
-struct Waiting<'s, T>(&'s Slot<T>);
+/// What makes a callee's frame ([`Calls::call_with`]), given where it
+/// returns to: a closure, or a value of a type of its own (which a caller
+/// can name, to hold its call).
+pub(crate) trait Make<'f, T> {
+    fn make(self, out: Out<T>) -> Frame<'f>;
+}
 
-impl<T> Drop for Waiting<'_, T> {
+impl<'f, T, F: FnOnce(Out<T>) -> Frame<'f>> Make<'f, T> for F {
+    #[inline(always)]
+    fn make(self, out: Out<T>) -> Frame<'f> {
+        self(out)
+    }
+}
+
+/// A call ([`Calls::call_with`]): a future that, polled, puts the
+/// callee's frame on top of the stack, and then, once the callee has
+/// returned, is what it returned. Its caller holds it, pinned, while the
+/// callee is on the stack: the callee may borrow from the caller's frame,
+/// and returns to the call's slot. A call dropped while its callee is on
+/// the stack (only a caller that polls a call and then drops it, rather
+/// than waiting for it, which nothing here does) aborts.
+pub(crate) struct Call<'c, 'f, T, M> {
+    calls: &'c Calls,
+    /// What makes the frame, until it is made.
+    make: Option<M>,
+    slot: Slot<T>,
+    _pinned: PhantomPinned,
+    _borrows: PhantomData<&'f ()>,
+}
+
+impl<'f, T, M: Make<'f, T>> Future for Call<'_, 'f, T, M> {
+    type Output = T;
+
+    #[inline]
+    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<T> {
+        // SAFETY: nothing is moved out of the call: its slot stays where
+        // it is, pinned, while the callee returns to it.
+        let call = unsafe { self.get_unchecked_mut() };
+        let Some(make) = call.make.take() else {
+            return call.slot.out.take().map_or(Poll::Pending, Poll::Ready);
+        };
+        let frame = make.make(Out(&call.slot));
+        // SAFETY: only the lifetime changes. The frame borrows what the
+        // caller's frame borrows or holds, the call's slot too, and it is
+        // polled and dropped only while that is alive: [`Calls::run`]
+        // polls the top frame, so the callee runs while the caller waits
+        // under it, pinned, and the caller holds the call until the callee
+        // is done or dropped (the call's `Drop`). The frames are dropped
+        // from the top down (`run`'s `Clear`), each before the frames under
+        // it, and every frame before `run` returns, before what it borrows
+        // from outside `run` is gone. That is also the order they were
+        // made in the arena, which takes their memory back so.
+        let frame = unsafe { std::mem::transmute::<Frame<'f>, Frame<'static>>(frame) };
+        call.calls.0.frames.borrow_mut().push(frame);
+        Poll::Pending
+    }
+}
+
+impl<T, M> Drop for Call<'_, '_, T, M> {
     fn drop(&mut self) {
-        if !self.0.gone.get() {
-            // Only a caller that polls a call and then drops it, rather
-            // than waiting for it (which nothing here does), gets here.
+        if self.make.is_none() && !self.slot.gone.get() {
             std::process::abort();
         }
     }
@@ -242,30 +293,29 @@ impl Calls {
         .await
     }
 
-    /// Calls the frame `frame` makes ([`Calls::frame`]) on top of the
+    /// Calls the frame `make` makes ([`Calls::frame`]) on top of the
     /// stack: the caller waits there until it returns, and is given what
     /// the callee returns through the [`Out`] the frame is given (and
     /// holds until it is done).
-    pub(crate) async fn call_with<'f, T>(&self, frame: impl FnOnce(Out<T>) -> Frame<'f>) -> T {
-        let slot = Slot {
-            out: Cell::new(None),
-            gone: Cell::new(false),
-        };
-        let frame = frame(Out(&slot));
-        // SAFETY: only the lifetime changes. The frame borrows what the
-        // caller's frame borrows or holds, its slot too, and it is polled
-        // and dropped only while that is alive: [`Calls::run`] polls the
-        // top frame, so the callee runs while the caller waits under it,
-        // pinned, and the caller waits (the code below) until the callee
-        // is done or dropped (`Waiting`). The frames are dropped from the
-        // top down (`run`'s `Clear`), each before the frames under it, and
-        // every frame before `run` returns, before what it borrows from
-        // outside `run` is gone. That is also the order they were made in
-        // the arena, which takes their memory back so.
-        let frame = unsafe { std::mem::transmute::<Frame<'f>, Frame<'static>>(frame) };
-        self.0.frames.borrow_mut().push(frame);
-        let waiting = Waiting(&slot);
-        std::future::poll_fn(|_| waiting.0.out.take().map_or(Poll::Pending, Poll::Ready)).await
+    pub(crate) fn call_with<'c, 'f, T, M: FnOnce(Out<T>) -> Frame<'f>>(
+        &'c self,
+        make: M,
+    ) -> Call<'c, 'f, T, M> {
+        self.call_made(make)
+    }
+
+    /// [`Calls::call_with`] of a [`Make`] of any kind.
+    pub(crate) fn call_made<'c, 'f, T, M: Make<'f, T>>(&'c self, make: M) -> Call<'c, 'f, T, M> {
+        Call {
+            calls: self,
+            make: Some(make),
+            slot: Slot {
+                out: Cell::new(None),
+                gone: Cell::new(false),
+            },
+            _pinned: PhantomPinned,
+            _borrows: PhantomData,
+        }
     }
 
     /// Runs `start` to its end, its calls on this stack (above the frames
