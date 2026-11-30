@@ -625,8 +625,8 @@ mod data {
     // The helpers generated code may call.
     #[allow(unused_imports)]
     use super::super::{
-        RegExp, Span, St, is_dot, is_js_space, is_word, next_char, past_run, repeat, search_char,
-        search_with,
+        Back, RegExp, Span, St, Trail, back, is_dot, is_js_space, is_word, next_char, past_run,
+        search_char, search_with,
     };
 
     include!("data.rs");
@@ -875,6 +875,25 @@ mod tests {
             })
             .expect("a thread");
         thread.join().expect("no overflow");
+    }
+
+    #[test]
+    fn repetitions_of_groups_go_back_only_as_far_as_they_must() {
+        // TexError's plural forms, a `%` either `%.` or `[^}]`: the ways
+        // the repetitions can end double with each two, but the first
+        // way that ends the match is the one found, as JavaScript finds
+        // it, without the others (an odd `%` then takes the first `}`, as
+        // in JavaScript).
+        let (_, _, forms) = data::ALL
+            .iter()
+            .find(|(s, _, _)| s.starts_with(r"%(\d+|\{\d+\}|"))
+            .expect("TexError's pattern");
+        for n in [40, 41, 10_000] {
+            let input = format!("%{{a:%1|{}}}}}x", "%".repeat(n));
+            let mut spans = [None; 2];
+            assert!(forms.at(&input, 0, &mut spans));
+            assert_eq!(spans[0], Some((0, input.len() - 2 + n % 2)));
+        }
     }
 
     /// A pattern (its tree, whose search the generated one is), counting

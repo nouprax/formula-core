@@ -833,26 +833,19 @@ impl Gen {
         }
     }
 
-    /// The function matching `node` repeated (not one character), then
-    /// `k`: as [`Matcher::repeat`] does, the count and the start of the
-    /// iteration kept in the state.
+    /// The function matching `node` repeated (not one character) up to a
+    /// bound, then `k`: as [`Matcher::repeat`] does, the count and the
+    /// start of the iteration kept in the state (at most `max` calls
+    /// deep; a pattern that repeats without bound is generated as states,
+    /// by [`Machine`]).
     fn repeat(&mut self, node: &Node, (min, max, greedy): (usize, usize, bool), k: &str) -> String {
         let r = self.repeats;
         self.repeats += 1;
-        if max == usize::MAX {
-            // Unbounded: an iteration's ends recorded, and followed
-            // without a call per iteration (`super::repeat`). An empty
-            // iteration ends the repetition (as JavaScript's does).
-            let rec = self.function(&format!(
-                "if i != st.start[{r}] {{\n    st.ends[{r}].push((i, st.caps));\n}}\n\
-                 let _ = s;\n\
-                 false"
-            ));
-            let body = self.node(node, &rec);
-            return self.function(&format!(
-                "repeat(s, i, st, {r}, ({min}, {greedy}), {body}, {k})"
-            ));
-        }
+        assert!(
+            max != usize::MAX,
+            "a repetition of more than one character without bound is matched by states \
+             (`Machine`), not in a lookahead"
+        );
         let (enter, again, next) = (self.name(), self.name(), self.name());
         // After an iteration: another, unless it was empty (which ends the
         // repetition, as JavaScript's does).
@@ -886,7 +879,6 @@ impl Gen {
         } else {
             format!("{done} || {more}")
         };
-        // Bounded: at most `max` calls deep.
         self.define(&again, &body);
         self.define(
             &enter,
@@ -899,6 +891,315 @@ impl Gen {
             ),
         );
         enter
+    }
+}
+
+/// Whether `alt`, outside its lookaheads, repeats more than one character
+/// without bound: what [`Machine`] matches, as states.
+fn repeats_groups(alt: &Alt) -> bool {
+    fn node(n: &Node) -> bool {
+        match n {
+            Node::Group(alt, _) => repeats_groups(alt),
+            Node::Repeat { node: n, max, .. } => {
+                (*max == usize::MAX && single(n).is_none()) || node(n)
+            }
+            _ => false,
+        }
+    }
+    alt.0.iter().any(|seq| seq.iter().any(node))
+}
+
+/// The code generator of a pattern that repeats more than one character
+/// without bound: states of one loop, each matching a place in the
+/// pattern and going on to the next (`pc`), the places to go back to on
+/// a trail ([`super::Trail`]) rather than in calls, so that the match
+/// goes on however long the input is, and goes back as a backtracking
+/// matcher does, to the last place first (what a lookahead matches is
+/// generated as calls, by `Gen`).
+struct Machine {
+    states: Vec<String>,
+    calls: Gen,
+}
+
+impl Machine {
+    /// A state, defined later.
+    fn state(&mut self) -> usize {
+        self.states.push(String::new());
+        self.states.len() - 1
+    }
+
+    fn define(&mut self, n: usize, body: String) {
+        self.states[n] = body;
+    }
+
+    fn defined(&mut self, body: String) -> usize {
+        let n = self.state();
+        self.define(n, body);
+        n
+    }
+
+    /// The state matching one of `alt`'s alternatives, then `k`: each,
+    /// and the next if what follows fails.
+    fn alt(&mut self, alt: &Alt, k: usize) -> usize {
+        let entries: Vec<usize> = alt.0.iter().map(|seq| self.seq(seq, k)).collect();
+        let (&last, rest) = entries.split_last().expect("an alternative");
+        rest.iter().rev().fold(last, |next, &entry| {
+            self.defined(format!(
+                "trail.push(Back::Try({next}, i));\npc = {entry};\ncontinue;"
+            ))
+        })
+    }
+
+    /// The state matching `seq`, then `k`.
+    fn seq(&mut self, seq: &[Node], k: usize) -> usize {
+        let mut k = k;
+        let mut end = seq.len();
+        while end > 0 {
+            let mut start = end;
+            while start > 0 && matches!(seq[start - 1], Node::Char(_)) {
+                start -= 1;
+            }
+            if start + 1 < end {
+                let text: String = seq[start..end]
+                    .iter()
+                    .map(|n| match n {
+                        Node::Char(c) => *c,
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                k = self.defined(format!(
+                    "if s[i..].starts_with({text:?}) {{\ni += {};\npc = {k};\ncontinue;\n}}",
+                    text.len()
+                ));
+                end = start;
+            } else {
+                k = self.node(&seq[end - 1], k);
+                end -= 1;
+            }
+        }
+        k
+    }
+
+    /// The state matching `node`, then `k`.
+    fn node(&mut self, node: &Node, k: usize) -> usize {
+        if let Some(test) = single(node) {
+            return self.defined(format!(
+                "if let Some(c) = s[i..].chars().next() {{\nif {test} {{\ni += c.len_utf8();\npc = {k};\ncontinue;\n}}\n}}"
+            ));
+        }
+        match node {
+            Node::Start => self.defined(format!("if i == 0 {{\npc = {k};\ncontinue;\n}}")),
+            Node::End => self.defined(format!("if i == s.len() {{\npc = {k};\ncontinue;\n}}")),
+            Node::Group(alt, None) => self.alt(alt, k),
+            Node::Group(alt, Some(g)) => {
+                let close = self.defined(format!(
+                    "trail.push(Back::Cap({g}, st.caps[{g}]));\n\
+                     st.caps[{g}] = Some((st.open[{g}], i));\n\
+                     pc = {k};\ncontinue;"
+                ));
+                let body = self.alt(alt, close);
+                self.defined(format!(
+                    "trail.push(Back::Open({g}, st.open[{g}]));\n\
+                     st.open[{g}] = i;\n\
+                     pc = {body};\ncontinue;"
+                ))
+            }
+            Node::Backref(n) => self.defined(format!(
+                "match st.caps[{n}] {{\nSome((a, b)) => {{\nif s[i..].starts_with(&s[a..b]) {{\n\
+                 i += b - a;\npc = {k};\ncontinue;\n}}\n}}\nNone => {{\npc = {k};\ncontinue;\n}}\n}}"
+            )),
+            Node::Look(alt, negated) => {
+                self.calls.yes = true;
+                let body = self.calls.alt(alt, "yes");
+                // What the lookahead captured is undone as the rest is.
+                let undo = if *negated {
+                    ""
+                } else {
+                    "for (g, span) in saved.iter().enumerate() {\n\
+                     if st.caps[g] != *span {\n\
+                     trail.push(Back::Cap(g as u8, *span));\n}\n}\n"
+                };
+                self.defined(format!(
+                    "let saved = st.caps;\n\
+                     let found = {body};\n\
+                     if found != {negated} {{\n{undo}pc = {k};\ncontinue;\n}}\n\
+                     st.caps = saved;"
+                ))
+            }
+            Node::Repeat {
+                node: inner,
+                min,
+                max,
+                greedy,
+            } => match single(inner) {
+                Some(test) => self.chars(&test, (*min, *max, *greedy), k),
+                None => self.repeat(inner, (*min, *max, *greedy), k),
+            },
+            Node::Char(_) | Node::Any | Node::Class(_) => unreachable!(),
+        }
+    }
+
+    /// The state matching characters that pass `test`, `min` to `max` of
+    /// them, then `k`: the most first if `greedy` (then one fewer at a
+    /// time, `Back::Fewer`), the fewest otherwise (then one more,
+    /// `Back::More`).
+    fn chars(&mut self, test: &str, (min, max, greedy): (usize, usize, bool), k: usize) -> usize {
+        // One more character, at `j`.
+        let take = format!(
+            "match s[j..].chars().next() {{\nSome(c) if {test} => {{\nj += c.len_utf8();\nn += 1;\n}}\n_ => break,\n}}\n"
+        );
+        if greedy {
+            let read = if max == usize::MAX {
+                format!("loop {{\n{take}}}\n")
+            } else {
+                format!("while n < {max} {{\n{take}}}\n")
+            };
+            let fewer = format!(
+                "if n > {min} {{\ntrail.push(Back::Fewer({k}, j, n, {min}));\n}}\ni = j;\npc = {k};\ncontinue;"
+            );
+            let go = if min > 0 {
+                format!("if n >= {min} {{\n{fewer}\n}}")
+            } else {
+                fewer
+            };
+            return self.defined(format!("let mut j = i;\nlet mut n = 0usize;\n{read}{go}"));
+        }
+        let (more, step) = (self.state(), self.state());
+        let bound = if max == usize::MAX {
+            String::new()
+        } else {
+            format!("if run < {max} ")
+        };
+        self.define(
+            more,
+            format!("{bound}{{\ntrail.push(Back::More({step}, i, run));\n}}\npc = {k};\ncontinue;"),
+        );
+        self.define(
+            step,
+            format!(
+                "if let Some(c) = s[i..].chars().next() {{\nif {test} {{\ni += c.len_utf8();\nrun += 1;\npc = {more};\ncontinue;\n}}\n}}"
+            ),
+        );
+        if min == 0 {
+            return self.defined(format!("run = 0;\npc = {more};\ncontinue;"));
+        }
+        self.defined(format!(
+            "let mut j = i;\nlet mut n = 0usize;\nwhile n < {min} {{\n{take}}}\n\
+             if n == {min} {{\ni = j;\nrun = n;\npc = {more};\ncontinue;\n}}"
+        ))
+    }
+
+    /// The state matching `node` repeated (not one character), then `k`:
+    /// as [`Matcher::repeat`] does, the count and the start of the
+    /// iteration kept in the state, and an empty iteration ending the
+    /// repetition (as JavaScript's does).
+    fn repeat(&mut self, node: &Node, (min, max, greedy): (usize, usize, bool), k: usize) -> usize {
+        let r = self.calls.repeats;
+        self.calls.repeats += 1;
+        let (again, next, more) = (self.state(), self.state(), self.state());
+        let body = self.node(node, next);
+        self.define(
+            next,
+            format!(
+                "if i != st.start[{r}] {{\n\
+                 trail.push(Back::Count({r}, st.count[{r}]));\n\
+                 st.count[{r}] += 1;\n\
+                 pc = {again};\ncontinue;\n}}"
+            ),
+        );
+        self.define(
+            more,
+            format!(
+                "trail.push(Back::Start({r}, st.start[{r}]));\n\
+                 st.start[{r}] = i;\n\
+                 pc = {body};\ncontinue;"
+            ),
+        );
+        let enough = |then: String| {
+            if min > 0 {
+                format!("if st.count[{r}] >= {min} {{\n{then}\n}}")
+            } else {
+                then
+            }
+        };
+        let below = |then: String| {
+            if max == usize::MAX {
+                then
+            } else {
+                format!("if st.count[{r}] < {max} {{\n{then}\n}}")
+            }
+        };
+        let again_body = if greedy {
+            // Another iteration, then (if it fails) the rest.
+            let more = below(format!(
+                "{}\npc = {more};\ncontinue;",
+                enough(format!("trail.push(Back::Try({k}, i));"))
+            ));
+            if max == usize::MAX {
+                more
+            } else {
+                format!("{more}\npc = {k};\ncontinue;")
+            }
+        } else {
+            // The rest, then (if it fails) another iteration.
+            let done = enough(format!(
+                "{}\npc = {k};\ncontinue;",
+                below(format!("trail.push(Back::Try({more}, i));"))
+            ));
+            if min > 0 {
+                format!("{done}\npc = {more};\ncontinue;")
+            } else {
+                done
+            }
+        };
+        self.define(again, again_body);
+        self.defined(format!(
+            "trail.push(Back::Count({r}, st.count[{r}]));\n\
+             st.count[{r}] = 0;\n\
+             pc = {again};\ncontinue;"
+        ))
+    }
+
+    /// The module's `at`: the states, from `entry`, state 0 the end of a
+    /// match.
+    fn at(&self, entry: usize, groups: usize) -> String {
+        assert!(
+            self.states.len() <= usize::from(u16::MAX),
+            "too many states"
+        );
+        let mut out = format!(
+            "pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {{\n\
+             let mut st = S::new();\n\
+             st.open[0] = i;\n\
+             let st = &mut st;\n\
+             let mut trail = Trail::new();\n\
+             let mut i = i;\n\
+             let mut run = 0usize;\n\
+             let mut pc = {entry};\n\
+             loop {{\n\
+             match pc {{\n\
+             0 => {{\n\
+             st.caps[0] = Some((st.open[0], i));\n\
+             if !out.is_empty() {{\n\
+             out[..{groups}].copy_from_slice(&st.caps);\n\
+             }}\n\
+             return true;\n\
+             }}\n"
+        );
+        for (n, body) in self.states.iter().enumerate().skip(1) {
+            writeln!(out, "{n} => {{\n{body}\n}}").expect("a string");
+        }
+        out.push_str(
+            "_ => unreachable!(),\n\
+             }\n\
+             match back(s, &mut trail, st, &mut i, &mut run) {\n\
+             Some(p) => pc = p,\n\
+             None => return false,\n\
+             }\n\
+             }\n\
+             }",
+        );
+        out
     }
 }
 
@@ -1073,34 +1374,55 @@ impl Tree {
             repeats: 0,
             yes: false,
         };
-        let body = g.alt(&self.alt, "done");
+        let states = repeats_groups(&self.alt);
+        let (body, at) = if states {
+            let mut m = Machine {
+                states: vec![String::new()],
+                calls: g,
+            };
+            let entry = m.alt(&self.alt, 0);
+            let at = m.at(entry, self.groups + 1);
+            g = m.calls;
+            (String::new(), at)
+        } else {
+            (g.alt(&self.alt, "done"), String::new())
+        };
         let (groups, repeats) = (self.groups + 1, g.repeats);
         let mut out = String::new();
         writeln!(
             out,
             "mod {name} {{\n\
              use super::*;\n\n\
-             type S = St<{groups}, {repeats}>;\n\n\
-             pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {{\n\
-             let mut st = S::new();\n\
-             st.open[0] = i;\n\
-             let st = &mut st;\n\
-             if {body} {{\n\
-             if !out.is_empty() {{\n\
-             out[..{groups}].copy_from_slice(&st.caps);\n\
-             }}\n\
-             true\n\
-             }} else {{\n\
-             false\n\
-             }}\n\
-             }}\n\n\
-             fn done({PARAMS}) -> bool {{\n\
-             st.caps[0] = Some((st.open[0], i));\n\
-             let _ = s;\n\
-             true\n\
-             }}"
+             type S = St<{groups}, {repeats}>;\n"
         )
         .expect("a string");
+        if states {
+            out.push_str(&at);
+            out.push('\n');
+        } else {
+            writeln!(
+                out,
+                "pub(super) fn at(s: &str, i: usize, out: &mut [Span]) -> bool {{\n\
+                 let mut st = S::new();\n\
+                 st.open[0] = i;\n\
+                 let st = &mut st;\n\
+                 if {body} {{\n\
+                 if !out.is_empty() {{\n\
+                 out[..{groups}].copy_from_slice(&st.caps);\n\
+                 }}\n\
+                 true\n\
+                 }} else {{\n\
+                 false\n\
+                 }}\n\
+                 }}\n\n\
+                 fn done({PARAMS}) -> bool {{\n\
+                 st.caps[0] = Some((st.open[0], i));\n\
+                 let _ = s;\n\
+                 true\n\
+                 }}"
+            )
+            .expect("a string");
+        }
         if g.yes {
             out.push_str("\nfn yes(_: &str, _: usize, _: &mut S) -> bool {\ntrue\n}\n");
         }

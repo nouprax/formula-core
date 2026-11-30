@@ -75,14 +75,6 @@ pub(super) struct St<const G: usize, const R: usize> {
     pub(super) open: [usize; G],
     pub(super) start: [usize; R],
     pub(super) count: [usize; R],
-    /// Where `rec` records, for each unbounded repetition, the ends its
-    /// iteration being looked for can have, and the spans there
-    /// ([`repeat`]): apart from each other, as what follows a repetition
-    /// in the body of another records the other's.
-    pub(super) ends: [Vec<(usize, [Span; G])>; R],
-    /// The iterations of the unbounded repetitions being matched but the
-    /// last of each.
-    pub(super) path: Vec<Iteration>,
 }
 
 impl<const G: usize, const R: usize> St<G, R> {
@@ -92,102 +84,108 @@ impl<const G: usize, const R: usize> St<G, R> {
             open: [0; G],
             start: [0; R],
             count: [0; R],
-            ends: [const { Vec::new() }; R],
-            path: Vec::new(),
         }
     }
 }
 
-/// An iteration of a [`repeat`], on its path: where it starts, which of
-/// the ends of the one before it that is (`None` for the first), and
-/// which of the ends it can have (`[lo..hi]` of the repetition's ends,
-/// once looked for) is to be tried next.
+/// What a match that repeats a group without bound (generated as states,
+/// not calls, so that it goes on however long the input is) has to go
+/// back to when what it tries fails: where to try next, and what to undo
+/// on the way there (the state as it was).
 #[derive(Clone, Copy)]
-pub(super) struct Iteration {
-    at: usize,
-    from: Option<usize>,
-    lo: usize,
-    hi: Option<usize>,
-    next: usize,
+pub(super) enum Back {
+    /// Try state `.0` at `.1`.
+    Try(u16, usize),
+    /// A greedy run of characters at `.1`, `.2` of them, at least `.3`:
+    /// try state `.0` with one fewer.
+    Fewer(u16, usize, usize, usize),
+    /// A lazy run of characters at `.1`, `.2` of them: try state `.0`,
+    /// which takes one more.
+    #[allow(dead_code)] // No pattern has a lazy run in states yet.
+    More(u16, usize, usize),
+    Cap(u8, Span),
+    Open(u8, usize),
+    Start(u8, usize),
+    Count(u8, usize),
 }
 
-/// The repetition `r` of a group or of more than one node, at least `min`
-/// times and as often as there are (`*`, `+`, `{n,}`), the most first if
-/// `greedy`, then `k`: as the generated code's other repetitions match,
-/// but without a call per iteration, which would make the stack as deep
-/// as the input is long. Each iteration's ends, where `body` can end
-/// (which it records: `rec`, which then fails, so that `body` tries every
-/// way it matches) and the spans there, are found in the order `body`
-/// tries them; then the first is followed, as the recursion would, and
-/// the next only if what follows it fails.
-pub(super) fn repeat<const G: usize, const R: usize>(
-    s: &str,
-    i: usize,
-    st: &mut St<G, R>,
-    r: usize,
-    (min, greedy): (usize, bool),
-    body: fn(&str, usize, &mut St<G, R>) -> bool,
-    k: fn(&str, usize, &mut St<G, R>) -> bool,
-) -> bool {
-    let saved = st.start[r];
-    let caps = st.caps;
-    let (path, ends) = (st.path.len(), st.ends[r].len());
-    // The iteration being matched; those before it are on `st.path`.
-    let mut it = Iteration {
-        at: i,
-        from: None,
-        lo: 0,
-        hi: None,
-        next: 0,
-    };
-    let found = loop {
-        // The iterations before this one.
-        let n = st.path.len() - path;
-        let here = it.from.map_or(caps, |e| st.ends[r][e].1);
-        let Some(hi) = it.hi else {
-            st.caps = here;
-            if !greedy && n >= min && k(s, it.at, st) {
-                break true;
-            }
-            st.caps = here;
-            let lo = st.ends[r].len();
-            st.start[r] = it.at;
-            body(s, it.at, st);
-            it.lo = lo;
-            it.hi = Some(st.ends[r].len());
-            it.next = lo;
-            continue;
-        };
-        if it.next < hi {
-            let end = it.next;
-            it.next += 1;
-            st.path.push(it);
-            it = Iteration {
-                at: st.ends[r][end].0,
-                from: Some(end),
-                lo: 0,
-                hi: None,
-                next: 0,
-            };
-            continue;
+/// The places a match goes back to, the last first: on the machine's
+/// stack while they are few, on the heap past them.
+pub(super) struct Trail {
+    near: [std::mem::MaybeUninit<Back>; NEAR],
+    len: usize,
+    far: Vec<Back>,
+}
+
+/// How many places a [`Trail`] keeps on the machine's stack.
+const NEAR: usize = 16;
+
+impl Trail {
+    pub(super) const fn new() -> Self {
+        Trail {
+            near: [std::mem::MaybeUninit::uninit(); NEAR],
+            len: 0,
+            far: Vec::new(),
         }
-        st.caps = here;
-        if greedy && n >= min && k(s, it.at, st) {
-            break true;
-        }
-        st.ends[r].truncate(it.lo);
-        if n == 0 {
-            break false;
-        }
-        it = st.path.pop().expect("an iteration before");
-    };
-    st.path.truncate(path);
-    st.ends[r].truncate(ends);
-    st.start[r] = saved;
-    if !found {
-        st.caps = caps;
     }
-    found
+
+    #[inline]
+    pub(super) fn push(&mut self, back: Back) {
+        if self.len < NEAR {
+            self.near[self.len].write(back);
+            self.len += 1;
+        } else {
+            self.far.push(back);
+        }
+    }
+
+    #[inline]
+    fn pop(&mut self) -> Option<Back> {
+        if let Some(back) = self.far.pop() {
+            return Some(back);
+        }
+        self.len = self.len.checked_sub(1)?;
+        // SAFETY: the places below `len` were written.
+        Some(unsafe { self.near[self.len].assume_init() })
+    }
+}
+
+/// After a failed try: undoes what was done since the last place to go
+/// back to, which it then takes off the trail: the state to try next
+/// (and `i`, and `run` for a run of characters, set for it), `None` if
+/// there is none (the match fails).
+pub(super) fn back<const G: usize, const R: usize>(
+    s: &str,
+    trail: &mut Trail,
+    st: &mut St<G, R>,
+    i: &mut usize,
+    run: &mut usize,
+) -> Option<usize> {
+    loop {
+        match trail.pop()? {
+            Back::Try(p, j) => {
+                *i = j;
+                return Some(usize::from(p));
+            }
+            Back::Fewer(p, j, n, min) => {
+                let j = j - s[..j].chars().next_back().map_or(0, char::len_utf8);
+                if n - 1 > min {
+                    trail.push(Back::Fewer(p, j, n - 1, min));
+                }
+                *i = j;
+                return Some(usize::from(p));
+            }
+            Back::More(p, j, n) => {
+                *i = j;
+                *run = n;
+                return Some(usize::from(p));
+            }
+            Back::Cap(g, span) => st.caps[usize::from(g)] = span,
+            Back::Open(g, at) => st.open[usize::from(g)] = at,
+            Back::Start(r, at) => st.start[usize::from(r)] = at,
+            Back::Count(r, n) => st.count[usize::from(r)] = n,
+        }
+    }
 }
 
 /// JavaScript's `\s`: white space and line terminators.
