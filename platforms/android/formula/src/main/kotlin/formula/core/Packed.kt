@@ -101,21 +101,27 @@ internal class Packed(bytes: ByteArray) {
     }
 }
 
-/** The outlines of a formula's distinct glyphs, sorted by id, in em, y down. */
+/**
+ * The outlines of a formula's distinct glyphs, sorted by id, in em, y down;
+ * each made into a `Path` once, when first drawn.
+ */
 internal class Outlines(bytes: ByteArray) {
     private val ids: IntArray
     private val paths: Paths
+    private val made: Array<Path?>
 
     init {
         val r = Reader(bytes, MAGIC)
         ids = r.u16()
         paths = r.paths()
+        made = arrayOfNulls(ids.size)
     }
 
     /** The outline of glyph [id], or null if the formula has none. */
     fun path(id: Int): Path? {
         val i = ids.binarySearch(id)
-        return if (i >= 0) paths.path(i) else null
+        if (i < 0) return null
+        return made[i] ?: paths.path(i).also { made[i] = it }
     }
 
     companion object {
