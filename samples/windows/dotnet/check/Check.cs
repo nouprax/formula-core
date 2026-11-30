@@ -223,6 +223,8 @@ public static class Tests
         Check(w == w2 && h == h2, $"probe sizes {w}x{h}, {w2}x{h2}");
         if (w != w2 || h != h2)
         {
+            Dump(await Encode(w, h, a), "probe-glyphs.png");
+            Dump(await Encode(w2, h2, b), "probe-outline.png");
             return;
         }
         // Dark pixels: the ink, on white.

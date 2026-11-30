@@ -17,7 +17,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <RootNamespace>Sample</RootNamespace>
-    <AssemblyName>reactor</AssemblyName>
+    <!-- Not "reactor": on Windows that is the file of Reactor's own Reactor.dll. -->
+    <AssemblyName>reactor-sample</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup>
