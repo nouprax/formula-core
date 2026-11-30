@@ -100,7 +100,13 @@ jobs:
                       $p = Start-Process -FilePath $exe.FullName -ArgumentList '--test' -PassThru
                       if (-not $p.WaitForExit(180000)) { Write-Host "$name did not finish"; Stop-Process -Id $p.Id; $failed++; continue }
                       $log = Join-Path $exe.DirectoryName check.log
-                      if (Test-Path $log) { Get-Content $log } else { Write-Host "no check.log" }
+                      if (Test-Path $log) { Get-Content $log } else {
+                          # A crash before the tests' guard: the runtime's report.
+                          Write-Host "no check.log"
+                          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $p.StartTime } -ErrorAction SilentlyContinue |
+                              Where-Object { $_.ProviderName -in '.NET Runtime', 'Application Error' } |
+                              ForEach-Object { Write-Host $_.Message }
+                      }
                       Write-Host "$name exited with $($p.ExitCode)"
                       if ($p.ExitCode -ne 0) { $failed++ }
                   }

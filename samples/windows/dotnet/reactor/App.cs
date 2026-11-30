@@ -12,7 +12,12 @@ using static Microsoft.UI.Reactor.Factories;
 using Outcome = FormulaCore.Outcome;
 
 Check.Tests.Guard();
-ReactorApp.Run<Sample.App>("formula-core (WinUI Reactor, C#)", 720, 900);
+Start();
+
+// Apart from the guard, so that an assembly that fails to load fails here,
+// once the guard is listening.
+[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+static void Start() => ReactorApp.Run<Sample.App>("formula-core (WinUI Reactor, C#)", 720, 900);
 
 namespace Sample
 {
@@ -108,6 +113,7 @@ namespace Sample
                 var inlines = new List<RichTextInline>();
                 double em = Size;
                 Microsoft.UI.Xaml.TextAlignment? alignment = null;
+                double below = 0.75;
                 if (b.Kind == Host.Block.Kinds.Display)
                 {
                     Outcome o = page.Next();
@@ -116,6 +122,8 @@ namespace Sample
                         bool numbered = f.Tags.Count > 0;
                         alignment = numbered ? Microsoft.UI.Xaml.TextAlignment.Left : Microsoft.UI.Xaml.TextAlignment.Center;
                         inlines.Add(InlineUI(() => new Box(f, Size, ink, numbered ? Width : 0)));
+                        // The line is not deeper for the box's descent.
+                        below += f.Descent;
                     }
                     else
                     {
@@ -129,7 +137,7 @@ namespace Sample
                 }
                 paragraphs.Add(new RichTextParagraph([.. inlines])
                 {
-                    Margin = new Thickness(0, 0, 0, Size * 0.75),
+                    Margin = new Thickness(0, 0, 0, Size * below),
                     FontSize = em,
                     TextAlignment = alignment,
                 });

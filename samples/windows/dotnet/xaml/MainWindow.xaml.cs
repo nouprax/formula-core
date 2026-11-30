@@ -127,6 +127,9 @@ public sealed partial class MainWindow : Window
                     bool numbered = f.Tags.Count > 0;
                     paragraph.TextAlignment = numbered ? TextAlignment.Left : TextAlignment.Center;
                     paragraph.Inlines.Add(new InlineUIContainer { Child = new Box(f, Size, ink, numbered ? Width : 0) });
+                    // The line is not deeper for the box's descent: the
+                    // paragraph's margin makes room for it.
+                    paragraph.Margin = new Thickness(0, 0, 0, (0.75 + f.Descent) * Size);
                     // end
                 }
                 else

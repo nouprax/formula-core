@@ -64,11 +64,16 @@ public static class Tests
         }
         Border Frame(FrameworkElement child, string id)
         {
+            double width = Math.Ceiling((f.End - f.Start) * em) + 8;
+            double height = Math.Ceiling((f.Ascent + f.Descent) * em) + 8;
             var b = new Border
             {
                 Child = child,
-                Width = Math.Ceiling((f.End - f.Start) * em) + 8,
-                Height = Math.Ceiling((f.Ascent + f.Descent) * em) + 8,
+                Width = width,
+                Height = height,
+                // A Glyphs element's bounds are the font's line, taller than
+                // its ink, and a bitmap of the frame takes in what overflows.
+                Clip = new RectangleGeometry { Rect = new Windows.Foundation.Rect(0, 0, width, height) },
                 Padding = new Thickness(-f.Start * em + 4, 4, 0, 0),
                 Background = new SolidColorBrush(Microsoft.UI.Colors.White),
                 HorizontalAlignment = HorizontalAlignment.Left,
