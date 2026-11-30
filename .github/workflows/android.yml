@@ -1,0 +1,108 @@
+# The Android library and its sample: the UniFFI Kotlin from the build
+# stage's library, the JVM tests (Robolectric's native graphics: geometry
+# and screenshots, API 30 drawing outlines and API 35 glyphs by id), and the
+# geometry tests on emulators (API 26 and 34) with the library built for
+# x86_64 with the NDK.
+name: Android
+
+on:
+    workflow_call:
+
+permissions:
+    contents: read
+
+env:
+    CARGO_TERM_COLOR: always
+    ABIS: ""
+    PROFILE: dev
+    UNIFFI_LIB: target/debug/libformula_core_uniffi.so
+    UNIFFI_BINDGEN: target/debug/uniffi-bindgen
+
+jobs:
+    jvm:
+        name: samples/android
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - uses: actions/download-artifact@v4
+              with:
+                  name: native-libs
+                  path: target/debug
+            - uses: actions/setup-java@v4
+              with:
+                  distribution: temurin
+                  java-version: 17
+            - uses: gradle/actions/setup-gradle@v4
+              with:
+                  gradle-version: 8.14.3
+            - name: Generate the bindings
+              run: |
+                  chmod +x "$UNIFFI_BINDGEN"
+                  platforms/android/build.sh
+            - name: Build the library on its own
+              run: gradle -p platforms/android assembleDebug
+            - name: Test the library and the sample on the JVM
+              run: gradle -p samples/android --continue :formula:testDebugUnitTest :host:testDebugUnitTest :app:assembleDebug
+            - uses: actions/upload-artifact@v4
+              if: failure()
+              with:
+                  name: android-test-results
+                  path: |
+                      platforms/android/formula/build/reports/tests
+                      samples/android/host/build/reports/tests
+                  retention-days: 7
+
+    device:
+        name: samples/android (API ${{ matrix.api }})
+        runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                api: [26, 34]
+        steps:
+            - uses: actions/checkout@v4
+            - uses: actions/download-artifact@v4
+              with:
+                  name: native-libs
+                  path: target/debug
+            - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+              run: rustup toolchain install
+            - uses: Swatinem/rust-cache@v2
+            - uses: taiki-e/install-action@v2
+              with:
+                  tool: cargo-ndk
+            - uses: actions/setup-java@v4
+              with:
+                  distribution: temurin
+                  java-version: 17
+            - uses: gradle/actions/setup-gradle@v4
+              with:
+                  gradle-version: 8.14.3
+            - name: Build the library for the emulator (x86_64) and the bindings
+              env:
+                  ABIS: x86_64
+              run: |
+                  chmod +x "$UNIFFI_BINDGEN"
+                  platforms/android/build.sh
+            - name: Build the tests
+              run: gradle -p samples/android :host:assembleDebugAndroidTest
+            - name: Enable KVM
+              run: |
+                  echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+                  sudo udevadm control --reload-rules
+                  sudo udevadm trigger --name-match=kvm
+            - name: Run the tests on an emulator
+              uses: reactivecircus/android-emulator-runner@v2
+              with:
+                  api-level: ${{ matrix.api }}
+                  arch: x86_64
+                  target: google_apis
+                  disable-animations: true
+                  emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+                  script: gradle -p samples/android :host:connectedDebugAndroidTest
+            - uses: actions/upload-artifact@v4
+              if: failure()
+              with:
+                  name: android-device-results-${{ matrix.api }}
+                  path: samples/android/host/build/reports/androidTests
+                  retention-days: 7

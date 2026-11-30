@@ -329,32 +329,41 @@ let path: CGPath = formula.path(fontSize: 17)
 #### Android (Kotlin library, AAR)
 
 ```kotlin
-val math = Renderer(context)                     // holds the Typeface / Font from the bundled font
+val math = Renderer()                            // holds the math font, made from the bundled bytes
 
-// A host (any Markdown renderer) building a Spanned, at an in-line formula:
-builder.append(math.inline(node.latex, textPaint))     // ReplacementSpans + breakable spaces
-// at a display formula: a block it lays out as a paragraph of its own
-builder.append(math.display(node.latex, textPaint, widthPx).spanned)
+// A host (any Markdown renderer) building a Spanned, at an in-line formula
+// (size and color: the paint's where it is laid out):
+builder.append(math.inline(node.latex))                // FormulaSpans + breakable spaces
+// at a display formula: a paragraph of its own
+builder.append(math.display(node.latex, textSizePx, widthPx))
 
 // A Compose host building an AnnotatedString:
-val piece = math.content(node.latex, style)   // appendInlineContent(piece.id) + piece.content in inlineContent
+val formula = math.content(node.latex, fontSize, color, face)   // append(formula.text); inlineContent = formula.inline
 
 // Compose
-Formula("\\int_0^1 x\\,dx", mode = Mode.Display)
+Formula("\\int_0^1 x\\,dx", math, display = true)
 
 // Canvas
-canvas.draw(formula, x, baselineY, textSizePx, paint)
+formula.draw(canvas, x, baselineY, textSizePx, color)
 ```
 
-- `FormulaSpan : ReplacementSpan`: `getSize` returns the advance and
-  writes `-ascent`/`descent` into the `FontMetricsInt` (so the line
-  grows for tall formulas); `draw` paints at the given baseline `y` with
-  the span's `paint.color` for uncolored items.
+- `FormulaSpan : ReplacementSpan`: `getSize` returns the advance at the
+  paint's text size and writes `-ascent`/`descent` into the
+  `FontMetricsInt` (so the line grows for tall formulas); `draw` paints at
+  the given baseline `y` with the span's color, or the paint's for
+  uncolored items. The advance is a whole number of pixels (`getSize`
+  returns an `int`); the space after the piece makes up the rest.
 - Glyphs are drawn with `Canvas.drawGlyphs` on API 31+, and from the
   outlines as `Path`s below (built once per glyph id per formula).
-- In-line math: one span per segment, separated by a space with a
-  `ScaleXSpan` / letter spacing sized to `glue`, so `StaticLayout`
-  breaks there.
+- In-line math: one span per segment, separated by a space whose
+  horizontal scale (`textScaleX`, from a `MetricAffectingSpan`) sizes it
+  to `glue`, so `StaticLayout` breaks there and drops it at a line end; a
+  no-break space likewise where the penalty is 10000.
+- A segment with a `pre_break` is also a `LineHeightSpan`: StaticLayout
+  calls `chooseHeight` with each line's range of the paragraph, so the
+  span knows whether its line ends right after it, and draws the `×`
+  then. The `×` is not reserved (a replacement's width cannot depend on
+  the break); a full line's reaches into the end padding.
 - Compose's inline content (`InlineTextContent` + `Placeholder`) has no
   "baseline at this offset" alignment. `content` uses
   `PlaceholderVerticalAlign.TextCenter`, whose center is a known distance
@@ -363,10 +372,11 @@ canvas.draw(formula, x, baselineY, textSizePx, paint)
   as Compose's own placement computes it), and makes the placeholder tall enough,
   `2 × max(ascent + c, descent - c)`, to hold the formula with its
   baseline on the text's; the formula is drawn offset by that much. The
-  cost is unused room on one side of tall or deep formulas. This needs a
-  check on a device before it is relied on.
-- Accessibility: `contentDescription` / an `AccessibilitySpan`-like
-  `TtsSpan` with the alt text.
+  cost is unused room on one side of tall or deep formulas. The sample's
+  tests check the baselines on the JVM and on emulators. The glue is in
+  each placeholder's width, and the line does not break at a `\*`.
+- Accessibility: a `TtsSpan` with the alt text over each formula; in
+  Compose, the placeholder's alternate text.
 
 #### Windows (C++ header over the C ABI, DirectWrite / Direct2D)
 

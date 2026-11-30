@@ -55,6 +55,6 @@ jobs:
             - name: Lint Python
               run: pipx run ruff==0.8.4 check scripts
             - name: Lint shell
-              run: shellcheck scripts/*.sh scripts/tooling/*.sh platforms/web/build.sh
+              run: shellcheck scripts/*.sh scripts/tooling/*.sh platforms/web/build.sh platforms/android/build.sh
             - name: Check that tutorials quote the samples as they are
               run: python3 scripts/check_tutorials.py
