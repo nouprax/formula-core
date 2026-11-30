@@ -254,17 +254,34 @@ std::string document() {
 
 struct App : ux::ApplicationT<App, ux::Markup::IXamlMetadataProvider> {
     void OnLaunched(ux::LaunchActivatedEventArgs const &) {
-        Resources().MergedDictionaries().Append(ux::Controls::XamlControlsResources());
-        window = ux::Window();
-        window.Title(L"formula-core (WinUI)");
-        ux::Controls::ScrollViewer scroll;
-        ux::Controls::StackPanel panel;
-        panel.Padding({16, 16, 16, 16});
-        page.ink = RequestedTheme() == ux::ApplicationTheme::Dark ? D2D1::ColorF(1, 1, 1) : D2D1::ColorF(0, 0, 0);
-        panel.Children().Append(page.build(document(), 600));
-        scroll.Content(panel);
-        window.Content(scroll);
-        window.Activate();
+        UnhandledException([](auto &&, ux::UnhandledExceptionEventArgs const &e) { report(e.Message()); });
+        try {
+            Resources().MergedDictionaries().Append(ux::Controls::XamlControlsResources());
+            window = ux::Window();
+            window.Title(L"formula-core (WinUI)");
+            ux::Controls::ScrollViewer scroll;
+            ux::Controls::StackPanel panel;
+            panel.Padding({16, 16, 16, 16});
+            page.ink = RequestedTheme() == ux::ApplicationTheme::Dark ? D2D1::ColorF(1, 1, 1) : D2D1::ColorF(0, 0, 0);
+            panel.Children().Append(page.build(document(), 600));
+            scroll.Content(panel);
+            window.Content(scroll);
+            window.Activate();
+        } catch (const winrt::hresult_error &e) {
+            report(e.message());
+            throw;
+        } catch (const std::exception &e) {
+            report(winrt::to_hstring(e.what()));
+            throw;
+        }
+    }
+
+    /// Writes an error next to the executable (winui.log), for CI.
+    static void report(const winrt::hstring &message) {
+        wchar_t path[MAX_PATH];
+        GetModuleFileNameW(nullptr, path, MAX_PATH);
+        std::ofstream(std::filesystem::path(path).replace_filename("winui.log"), std::ios::app)
+            << winrt::to_string(message) << "\n";
     }
 
     ux::Markup::IXamlType GetXamlType(winrt::Windows::UI::Xaml::Interop::TypeName const &type) {

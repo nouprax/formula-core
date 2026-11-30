@@ -54,6 +54,8 @@ jobs:
                   Write-Host "starting $($exe.FullName)"
                   $p = Start-Process -FilePath $exe.FullName -PassThru
                   Start-Sleep -Seconds 20
+                  $log = Join-Path $exe.DirectoryName winui.log
+                  if (Test-Path $log) { Get-Content $log }
                   if ($p.HasExited) { Write-Host "exited with $($p.ExitCode)"; exit 1 }
                   # The screen, to the log as base64 (artifacts cannot be read back here).
                   Add-Type -AssemblyName System.Windows.Forms, System.Drawing
