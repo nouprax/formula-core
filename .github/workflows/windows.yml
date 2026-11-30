@@ -47,3 +47,12 @@ jobs:
               run: nuget restore samples/windows/winui/packages.config -PackagesDirectory samples/windows/packages
             - name: Build the WinUI 3 XAML sample
               run: msbuild samples/windows/winui/winui.vcxproj /p:Configuration=Release /p:Platform=x64 /m /v:minimal
+            - name: Start the WinUI sample (it must still run after 20 seconds)
+              shell: pwsh
+              run: |
+                  $exe = Get-ChildItem -Recurse -Filter winui.exe samples/windows/winui | Select-Object -First 1
+                  Write-Host "starting $($exe.FullName)"
+                  $p = Start-Process -FilePath $exe.FullName -PassThru
+                  Start-Sleep -Seconds 20
+                  if ($p.HasExited) { Write-Host "exited with $($p.ExitCode)"; exit 1 }
+                  Stop-Process -Id $p.Id
