@@ -1,11 +1,11 @@
 // Geometry, exact: every formula sits on its line's baseline, its box is
-// the core's metrics times the font em18, and lines wrap only between
+// the core's metrics times the font size, and lines wrap only between
 // pieces.
 #include "support.hpp"
 
 namespace {
 
-const float em18 = 18;
+const float points = 18;
 
 std::string where(const fc::Box *b, float width) {
     return b->formula().alt() + " at " + std::to_string(int(width));
@@ -17,11 +17,11 @@ struct Line {
     Line(const std::wstring &before, const std::string &latex, const std::wstring &after, float width,
          DWRITE_WORD_WRAPPING wrapping = DWRITE_WORD_WRAPPING_WHOLE_WORD, bool rtl = false)
         : canvas(8, 8), math(test::graphics().write.Get()), pieces(math.pieces(latex)) {
-        fc::Fragment f = math.fragment(latex, em18);
+        fc::Fragment f = math.fragment(latex, points);
         text = before + f.text() + after;
-        layout = test::layout(text, width, em18, rtl, wrapping);
+        layout = test::layout(text, width, points, rtl, wrapping);
         brush = canvas.brush(0, 0, 0);
-        f.apply(layout.Get(), UINT32(before.em18()), canvas.target.Get(), brush.Get());
+        f.apply(layout.Get(), UINT32(before.size()), canvas.target.Get(), brush.Get());
         boxes = test::boxes(test::page(layout, text), &lines);
     }
     test::Canvas canvas;
@@ -42,18 +42,18 @@ TEST(boxes_sit_on_the_baseline) {
         test::Canvas canvas(8, 8);
         auto black = canvas.brush(0, 0, 0);
         host::Page page = host::render(test::graphics().write.Get(), markdown,
-                                       test::style(canvas, em18, black.Get(), black.Get()), width);
+                                       test::style(canvas, points, black.Get(), black.Get()), width);
         std::vector<test::Placed> boxes = test::boxes(page);
-        CHECK(boxes.em18() > 40, std::to_string(boxes.em18()) + " boxes at " + std::to_string(int(width)));
+        CHECK(boxes.size() > 40, std::to_string(boxes.size()) + " boxes at " + std::to_string(int(width)));
         bool wrapped = false;
         int displays = 0;
-        for (size_t i = 0; i < boxes.em18(); i++) {
+        for (size_t i = 0; i < boxes.size(); i++) {
             const test::Placed &b = boxes[i];
             const fc::Formula &f = b.box->formula();
             std::string what = where(b.box, width);
             // The em of the text around it: a heading's is larger.
-            float em = b.box->em18();
-            CHECK(em >= em18, what);
+            float em = b.box->size();
+            CHECK(em >= points, what);
             if (b.box->inset() > 0 || !f.tags().empty()) {
                 // A display: as wide as the page, the formula centered, or,
                 // numbered, from the start.
@@ -84,15 +84,15 @@ TEST(pieces_wrap_only_at_breaks) {
     std::string latex = "f(x) = a_0 + a_1 x + a_2 x^2 + a_3 x^3 + a_4 x^4 + a_5 x^5";
     for (float width : {500.0f, 300.0f, 200.0f, 120.0f}) {
         Line l(L"Text before ", latex, L", and text after.", width);
-        CHECK(l.boxes.em18() == l.pieces.em18(), "boxes");
-        if (l.boxes.em18() != l.pieces.em18()) {
+        CHECK(l.boxes.size() == l.pieces.size(), "boxes");
+        if (l.boxes.size() != l.pieces.size()) {
             continue;
         }
-        for (size_t i = 1; i < l.boxes.em18(); i++) {
+        for (size_t i = 1; i < l.boxes.size(); i++) {
             std::string what = "piece " + std::to_string(i) + " at " + std::to_string(int(width));
             if (l.boxes[i].line == l.boxes[i - 1].line) {
                 float gap = l.boxes[i].x - (l.boxes[i - 1].x + l.boxes[i - 1].width);
-                CLOSE(gap, l.pieces[i - 1].glue * em18, 0.05, what);
+                CLOSE(gap, l.pieces[i - 1].glue * points, 0.05, what);
             }
             if (l.pieces[i - 1].penalty >= 10000) {
                 CHECK(l.boxes[i].line == l.boxes[i - 1].line, what + " wrapped");
@@ -107,18 +107,18 @@ TEST(discretionary_shows_at_a_break) {
     int broke = 0;
     for (float width = 420; width >= 120; width -= 7) {
         Line l(L"A discretionary times shows at a break: ", latex, L"", width);
-        CHECK(l.boxes.em18() == l.pieces.em18(), "boxes");
-        if (l.boxes.em18() != l.pieces.em18()) {
+        CHECK(l.boxes.size() == l.pieces.size(), "boxes");
+        if (l.boxes.size() != l.pieces.size()) {
             continue;
         }
-        for (size_t i = 0; i + 1 < l.boxes.em18(); i++) {
+        for (size_t i = 0; i + 1 < l.boxes.size(); i++) {
             std::string what = "piece " + std::to_string(i) + " at " + std::to_string(int(width));
             bool split = l.boxes[i + 1].line != l.boxes[i].line;
             CHECK(l.boxes[i].box->broken() == (split && l.pieces[i].discretionary.has_value()), what);
             broke += split && l.pieces[i].discretionary ? 1 : 0;
             if (!split) {
                 float gap = l.boxes[i + 1].x - (l.boxes[i].x + l.boxes[i].width);
-                CLOSE(gap, l.pieces[i].glue * em18, 0.05, what);
+                CLOSE(gap, l.pieces[i].glue * points, 0.05, what);
             }
         }
         // The last piece ends the paragraph: no break there.
@@ -133,14 +133,14 @@ TEST(negative_glue) {
     std::string latex = "a\\allowbreak\\kern-0.2em b";
     Line l(L"", latex, L"", 500);
     size_t i = 0;
-    while (i < l.pieces.em18() && l.pieces[i].glue >= 0) {
+    while (i < l.pieces.size() && l.pieces[i].glue >= 0) {
         i++;
     }
-    CHECK(i + 1 < l.pieces.em18(), "a piece with negative glue");
-    CHECK(l.boxes.em18() == l.pieces.em18(), "boxes");
-    if (i + 1 < l.boxes.em18()) {
+    CHECK(i + 1 < l.pieces.size(), "a piece with negative glue");
+    CHECK(l.boxes.size() == l.pieces.size(), "boxes");
+    if (i + 1 < l.boxes.size()) {
         float advance = l.boxes[i + 1].x - l.boxes[i].x;
-        CLOSE(advance, (l.pieces[i].formula.width() + l.pieces[i].glue) * em18, 0.05, "advance");
+        CLOSE(advance, (l.pieces[i].formula.width() + l.pieces[i].glue) * points, 0.05, "advance");
     }
 }
 
@@ -148,8 +148,8 @@ TEST(negative_glue) {
 TEST(right_to_left) {
     Line l(L"הנוסחה ", "a + b = c", L" באמצע", 500,
            DWRITE_WORD_WRAPPING_WRAP, true);
-    CHECK(l.boxes.em18() == 3, std::to_string(l.boxes.em18()) + " boxes");
-    for (size_t i = 1; i < l.boxes.em18(); i++) {
+    CHECK(l.boxes.size() == 3, std::to_string(l.boxes.size()) + " boxes");
+    for (size_t i = 1; i < l.boxes.size(); i++) {
         CHECK(l.boxes[i].x > l.boxes[i - 1].x, "piece " + std::to_string(i) + " is left of the one before");
     }
 }
@@ -182,7 +182,7 @@ TEST(glyphs_match_outlines) {
     std::vector<BYTE> pa = a.pixels(), pb = b.pixels();
     double sa = 0, sb = 0;
     size_t differ = 0;
-    for (size_t i = 3; i < pa.em18(); i += 4) {
+    for (size_t i = 3; i < pa.size(); i += 4) {
         sa += pa[i];
         sb += pb[i];
         differ += std::abs(int(pa[i]) - int(pb[i])) > 128 ? 1 : 0;
