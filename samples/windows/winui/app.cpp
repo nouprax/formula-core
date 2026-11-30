@@ -6,6 +6,8 @@
 #include <windows.h>
 #include <unknwn.h>
 #include <wincodec.h>
+// windows.h defines it; Storyboard has a method of that name.
+#undef GetCurrentTime
 
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -87,7 +89,7 @@ ux::Controls::Image picture(Graphics &g, const fc::Formula &f, float em, double 
     float height = (f.ascent() + f.descent()) * em;
     UINT w = std::max(1u, UINT(std::ceil((right - left) * scale)));
     UINT h = std::max(1u, UINT(std::ceil(height * scale)));
-    ux::Media::Imaging::WriteableBitmap bitmap(int(w), int(h));
+    ux::Media::Imaging::WriteableBitmap bitmap{int(w), int(h)};
     ComPtr<IWICBitmap> pixels;
     g.wic->CreateBitmap(w, h, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &pixels);
     D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
