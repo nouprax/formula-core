@@ -27,15 +27,15 @@ fn is_legal_attribute_name(name: &str) -> bool {
 /// `GetArgumentMML`: the argument's node, or an `mrow` of its nodes (a
 /// row here, which is an Ord atom where MathJax's `mrow` takes its
 /// children's spacing).
-fn get_argument_mml(parser: &mut TexParser<'_>, name: &str) -> Result<Node, TexError> {
-    Ok(parser.parse_arg(name)?.into_node())
+async fn get_argument_mml(parser: &mut TexParser<'_>, name: &str) -> Result<Node, TexError> {
+    Ok(parser.parse_arg(name).await?.into_node())
 }
 
 /// `HtmlMethods.Data`: `\data{dataset}{content}`. The keys are checked as
 /// MathJax checks them; the attributes are dropped.
-pub(crate) fn data(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn data(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let dataset = parser.get_arg(name)?.to_string();
-    let arg = get_argument_mml(parser, name)?;
+    let arg = get_argument_mml(parser, name).await?;
     for (key, _) in keyval(&dataset)? {
         if !is_legal_attribute_name(&key) {
             return Err(TexError::new(
@@ -51,25 +51,25 @@ pub(crate) fn data(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult
 
 /// `HtmlMethods.Href`: `\href{url}{math}`: the body, as hyperref typesets
 /// it; the URL is dropped.
-pub(crate) fn href(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn href(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let _url = parser.get_arg(name)?;
-    let arg = get_argument_mml(parser, name)?;
+    let arg = get_argument_mml(parser, name).await?;
     parser.push_node(arg)?;
     DONE
 }
 
 /// `HtmlMethods.Class`: `\class{name}{math}`; the class is dropped.
-pub(crate) fn class(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn class(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let _class = parser.get_arg(name)?;
-    let arg = get_argument_mml(parser, name)?;
+    let arg = get_argument_mml(parser, name).await?;
     parser.push_node(arg)?;
     DONE
 }
 
 /// `HtmlMethods.Id`: `\cssId{id}{math}`; the id is dropped.
-pub(crate) fn id(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn id(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let _id = parser.get_arg(name)?;
-    let arg = get_argument_mml(parser, name)?;
+    let arg = get_argument_mml(parser, name).await?;
     parser.push_node(arg)?;
     DONE
 }
@@ -115,9 +115,9 @@ fn css_colors(style: &str) -> (Option<Color>, Option<Color>) {
 /// `background-color` behind it as `\bbox[color]` draws them, and the
 /// border as `\bbox`'s style gives it; the rest is dropped. Otherwise the
 /// node is the body: its class, its scripts and limits.
-pub(crate) fn style(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn style(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let style = parser.get_arg(name)?.to_string();
-    let body = get_argument_mml(parser, name)?;
+    let body = get_argument_mml(parser, name).await?;
     let (color, background) = css_colors(&style);
     let border = enclose_util::css_border(&style, 0, false)?;
     parser.push_node(Node::Styled {

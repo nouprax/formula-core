@@ -203,7 +203,7 @@ pub(crate) fn hash(_parser: &mut TexParser<'_>, _c: &str, _: &[Arg]) -> PResult 
 }
 
 /// `MathFont`: `\mathbf{...}` and friends: the argument in a font.
-pub(crate) fn math_font(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+pub(crate) async fn math_font(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let variant = arg_str(args, 0).unwrap_or("");
     let italic = arg_str(args, 1).unwrap_or("");
     let text = parser.get_arg(name)?;
@@ -211,7 +211,7 @@ pub(crate) fn math_font(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) ->
     env.insert("font".into(), EnvProp::Str(variant.into()));
     env.insert("italicFont".into(), EnvProp::Str(italic.into()));
     env.insert("noAutoOP".into(), EnvProp::Bool(true));
-    let mml = TexParser::new(text, &env, parser.configuration)?.mml();
+    let mml = parser.parser(text, env).await?.mml();
     let nodes = mml.map_or(Vec::new(), Mml::into_nodes);
     parser.push_node(node_factory::ord_atom(nodes))?;
     DONE
@@ -376,9 +376,9 @@ pub(crate) fn over(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PRes
 }
 
 /// `Frac`: `\frac{num}{den}`.
-pub(crate) fn frac(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
-    let num = math_field(parser, name)?;
-    let den = math_field(parser, name)?;
+pub(crate) async fn frac(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let num = math_field(parser, name).await?;
+    let den = math_field(parser, name).await?;
     parser.push_node(Node::Frac {
         num: Box::new(num),
         den: Box::new(den),
@@ -388,7 +388,7 @@ pub(crate) fn frac(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult
 }
 
 /// `Sqrt`: `\sqrt[n]{arg}`.
-pub(crate) fn sqrt(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn sqrt(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let n = parser.get_brackets(name, false)?;
     let mut arg = parser.get_arg(name)?;
     if arg.as_str() == "\\frac" {
@@ -401,12 +401,16 @@ pub(crate) fn sqrt(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult
         arg.push(&b);
         arg.push_str_at("}", at);
     }
-    let radicand =
-        node_factory::ord_atom(parser.sub_parse(arg)?.map_or(Vec::new(), Mml::into_nodes));
+    let radicand = node_factory::ord_atom(
+        parser
+            .sub_parse(arg)
+            .await?
+            .map_or(Vec::new(), Mml::into_nodes),
+    );
     let node = match n.filter(|n| !n.is_empty()) {
         None => Node::Sqrt(Box::new(radicand), Span::NONE),
         Some(n) => Node::Root {
-            degree: Box::new(parse_root(parser, n)?),
+            degree: Box::new(parse_root(parser, n).await?),
             radicand: Box::new(radicand),
             span: Span::NONE,
         },
@@ -416,10 +420,10 @@ pub(crate) fn sqrt(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult
 }
 
 /// `Root`: `\root n \of {arg}`.
-pub(crate) fn root(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn root(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let n = parser.get_up_to(name, "\\of")?;
-    let radicand = math_field(parser, name)?;
-    let degree = parse_root(parser, n)?;
+    let radicand = math_field(parser, name).await?;
+    let degree = parse_root(parser, n).await?;
     parser.push_node(Node::Root {
         degree: Box::new(degree),
         radicand: Box::new(radicand),
@@ -430,10 +434,10 @@ pub(crate) fn root(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult
 
 /// `parseRoot`: a root's degree, where `\uproot` and `\leftroot` may be
 /// used.
-fn parse_root(parser: &mut TexParser<'_>, n: Source) -> Result<Node, TexError> {
+async fn parse_root(parser: &mut TexParser<'_>, n: Source) -> Result<Node, TexError> {
     let mut env = parser.stack.env().borrow().clone();
     env.insert("inRoot".into(), EnvProp::Bool(true));
-    let inner = TexParser::new(n, &env, parser.configuration)?;
+    let inner = parser.parser(n, env).await?;
     let global = |id: &str| {
         inner
             .stack
@@ -472,10 +476,10 @@ pub(crate) fn left_right(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> P
 }
 
 /// `TeXAtom`: `\mathord`, `\mathop`, `\mathbin` and friends, by TeX class.
-pub(crate) fn tex_atom(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+pub(crate) async fn tex_atom(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let class = tex_class(arg_num(args, 0).unwrap_or(0.0));
     if class == AtomClass::Op {
-        let body = math_field(parser, name)?;
+        let body = math_field(parser, name).await?;
         let mut item = parser.item_factory_create("fn");
         item.base_mut().push(Node::Operator {
             op: Operator::Body(Box::new(body)),
@@ -485,7 +489,7 @@ pub(crate) fn tex_atom(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> 
         parser.push(item)?;
         return DONE;
     }
-    let body = math_field(parser, name)?;
+    let body = math_field(parser, name).await?;
     parser.push_node(Node::Atom {
         class,
         body: Box::new(body),
@@ -509,8 +513,8 @@ pub(crate) fn tex_class(n: f64) -> AtomClass {
 }
 
 /// `Accent`: `\hat` and friends.
-pub(crate) fn accent(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
-    let body = math_field(parser, name)?;
+pub(crate) async fn accent(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+    let body = math_field(parser, name).await?;
     let (accent, stretchy) = symbols::accent_command(&name[1..]).unwrap_or_else(|| {
         let c = arg_str(args, 0)
             .and_then(|s| s.chars().next())
@@ -566,9 +570,9 @@ pub(crate) fn r#macro(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> P
 /// of it, or the one token's node. MathJax's `GetArgument` gives the same
 /// text for `\mathrel=` and `\mathrel{=}`; TeX does not treat them alike
 /// (the second is an Ord atom inside), so the brace is looked at first.
-pub(crate) fn math_field(parser: &mut TexParser<'_>, name: &str) -> Result<Node, TexError> {
+pub(crate) async fn math_field(parser: &mut TexParser<'_>, name: &str) -> Result<Node, TexError> {
     let braced = parser.get_next() == Some('{');
-    let mml = parser.parse_arg(name)?;
+    let mml = parser.parse_arg(name).await?;
     Ok(if braced {
         node_factory::ord_atom(mml.into_nodes())
     } else {
@@ -588,10 +592,10 @@ pub(crate) fn strut(parser: &mut TexParser<'_>, _name: &str, _: &[Arg]) -> PResu
 }
 
 /// `Phantom`: `\phantom`, `\vphantom` (`v`) and `\hphantom` (`h`).
-pub(crate) fn phantom(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+pub(crate) async fn phantom(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let v = args.first().is_some_and(Arg::truthy);
     let h = args.get(1).is_some_and(Arg::truthy);
-    let body = math_field(parser, name)?;
+    let body = math_field(parser, name).await?;
     parser.push_node(Node::Phantom {
         body: Box::new(body),
         h: h || !v,
@@ -602,9 +606,9 @@ pub(crate) fn phantom(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> P
 }
 
 /// `Smash`: `\smash[tb]{...}`.
-pub(crate) fn smash(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn smash(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let bt = unit_util::trim_spaces(&parser.get_brackets_or(name, "")?);
-    let body = math_field(parser, name)?;
+    let body = math_field(parser, name).await?;
     let (top, bottom) = match bt.as_str() {
         "b" => (false, true),
         "t" => (true, false),
@@ -620,8 +624,8 @@ pub(crate) fn smash(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResul
 }
 
 /// `Lap`: `\llap` and `\rlap`.
-pub(crate) fn lap(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
-    let body = math_field(parser, name)?;
+pub(crate) async fn lap(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let body = math_field(parser, name).await?;
     parser.push_node(Node::Lap {
         side: if name == "\\llap" {
             crate::ast::LapSide::Left
@@ -885,10 +889,10 @@ pub(crate) fn dots(parser: &mut TexParser<'_>, _name: &str, _: &[Arg]) -> PResul
 }
 
 /// `MathChoice`: `\mathchoice{D}{T}{S}{SS}`.
-pub(crate) fn math_choice(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn math_choice(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let mut parts = Vec::with_capacity(4);
     for _ in 0..4 {
-        parts.push(math_field(parser, name)?);
+        parts.push(math_field(parser, name).await?);
     }
     let parts: [Node; 4] = parts.try_into().expect("four parts");
     parser.push_node(Node::Choice(Box::new(parts), Span::NONE))?;
@@ -896,7 +900,7 @@ pub(crate) fn math_choice(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
 }
 
 /// `BeginEnd`: `\begin{name}` and `\end{name}`.
-pub(crate) fn begin_end(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn begin_end(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let env = parser.get_arg(name)?.to_string();
     if re!(r"\\").test(&env) {
         return Err(TexError::new(
@@ -922,7 +926,9 @@ pub(crate) fn begin_end(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PR
             .insert("closing".into(), EnvProp::Str(env.clone()));
     }
     parse_util::check_max_macros(parser, false)?;
-    parser.parse(crate::tex::types::HandlerType::Environment, &env)
+    parser
+        .parse(crate::tex::types::HandlerType::Environment, &env)
+        .await
 }
 
 /// `Matrix`: plain TeX's `\matrix{...}` and the alignment macros like it.
@@ -1026,7 +1032,7 @@ fn plain_name(name: &str) -> &'static str {
 }
 
 /// `Entry`: `&`.
-pub(crate) fn entry(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn entry(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let mut item = parser.item_factory_create("cell");
     item.base_mut().set_property("isEntry", true);
     item.base_mut().set_property("name", name.to_string());
@@ -1098,7 +1104,7 @@ pub(crate) fn entry(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResul
         && close.is_some_and(|c| c + 1 == re!(r"\s+$").replace(&text, "").len());
     if !in_text {
         let t = text.trim_spaces();
-        if let Some(node) = parse_util::internal_math(parser, &t, None)? {
+        if let Some(node) = parse_util::internal_math(parser, &t, None).await? {
             parser.push_node(node)?;
         }
         parser.i = i;
@@ -1308,7 +1314,7 @@ pub(crate) fn set_array_align(item: &mut dyn StackItem, align: Option<&str>) {
 
 /// `HBox`: `\text`, `\mbox`, `\hbox`, `\textbf` and friends: text, in
 /// the font given.
-pub(crate) fn h_box(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+pub(crate) async fn h_box(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let text = parser.get_arg(name)?;
     let font = arg_str(args, 1).map(String::from).or_else(|| {
         parser
@@ -1316,7 +1322,7 @@ pub(crate) fn h_box(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PRe
             .env_get("font")
             .and_then(|f| f.as_str().map(String::from))
     });
-    if let Some(node) = parse_util::internal_math(parser, &text, font.as_deref())? {
+    if let Some(node) = parse_util::internal_math(parser, &text, font.as_deref()).await? {
         parser.push_node(node)?;
     }
     DONE
@@ -1324,8 +1330,8 @@ pub(crate) fn h_box(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PRe
 
 /// `UnderOver`: `\overline`, `\underline`, `\overbrace` and friends, by
 /// the character (in hexadecimal) MathJax puts over or under.
-pub(crate) fn under_over(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
-    let body = Box::new(math_field(parser, name)?);
+pub(crate) async fn under_over(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let body = Box::new(math_field(parser, name).await?);
     let over = name.starts_with("\\over");
     let node = match &name[1..] {
         "overline" => Node::Overline(body, Span::NONE),
@@ -1377,9 +1383,9 @@ fn stack_class(base: &Node) -> AtomClass {
 }
 
 /// `Overset`: `\overset{top}{base}`.
-pub(crate) fn overset(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
-    let top = math_field(parser, name)?;
-    let base = math_field(parser, name)?;
+pub(crate) async fn overset(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let top = math_field(parser, name).await?;
+    let base = math_field(parser, name).await?;
     let class = stack_class(&base);
     parser.push_node(Node::Stack {
         base: Box::new(base),
@@ -1392,9 +1398,9 @@ pub(crate) fn overset(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PRes
 }
 
 /// `Underset`: `\underset{bottom}{base}`.
-pub(crate) fn underset(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
-    let bot = math_field(parser, name)?;
-    let base = math_field(parser, name)?;
+pub(crate) async fn underset(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let bot = math_field(parser, name).await?;
+    let base = math_field(parser, name).await?;
     let class = stack_class(&base);
     parser.push_node(Node::Stack {
         base: Box::new(base),
@@ -1407,10 +1413,10 @@ pub(crate) fn underset(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PRe
 }
 
 /// `Overunderset`: `\overunderset{top}{bottom}{base}`.
-pub(crate) fn overunderset(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
-    let top = math_field(parser, name)?;
-    let bot = math_field(parser, name)?;
-    let base = math_field(parser, name)?;
+pub(crate) async fn overunderset(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let top = math_field(parser, name).await?;
+    let bot = math_field(parser, name).await?;
+    let base = math_field(parser, name).await?;
     let class = stack_class(&base);
     parser.push_node(Node::Stack {
         base: Box::new(base),
@@ -1423,9 +1429,12 @@ pub(crate) fn overunderset(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) ->
 }
 
 /// `BuildRel`: plain TeX's `\buildrel top \over base`.
-pub(crate) fn build_rel(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
-    let top = Node::Row(parser.parse_up_to(name, "\\over")?.into_nodes(), Span::NONE);
-    let base = math_field(parser, name)?;
+pub(crate) async fn build_rel(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let top = Node::Row(
+        parser.parse_up_to(name, "\\over").await?.into_nodes(),
+        Span::NONE,
+    );
+    let base = math_field(parser, name).await?;
     parser.push_node(Node::Stack {
         base: Box::new(base),
         over: Some(Box::new(top)),
@@ -1437,8 +1446,10 @@ pub(crate) fn build_rel(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PR
 }
 
 /// Text as `internalMath` makes it, or nothing.
-fn internal_text(parser: &TexParser<'_>, text: &Source) -> Result<Node, TexError> {
-    Ok(parse_util::internal_math(parser, text, None)?.unwrap_or(Node::Row(Vec::new(), Span::NONE)))
+async fn internal_text(parser: &TexParser<'_>, text: &Source) -> Result<Node, TexError> {
+    Ok(parse_util::internal_math(parser, text, None)
+        .await?
+        .unwrap_or(Node::Row(Vec::new(), Span::NONE)))
 }
 
 /// A box around text: `\fbox` and friends (LaTeX's `\fboxsep` 3pt and
@@ -1484,34 +1495,34 @@ fn box_options(
 }
 
 /// `FBox`: `\fbox{text}`.
-pub(crate) fn f_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn f_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let text = parser.get_arg(name)?;
-    let body = internal_text(parser, &text)?;
+    let body = internal_text(parser, &text).await?;
     parser.push_node(framed(body, true, None, ColumnAlign::Center))?;
     DONE
 }
 
 /// `FrameBox`: `\framebox[width][pos]{text}`.
-pub(crate) fn frame_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn frame_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let (width, align) = box_options(parser, name)?;
     let text = parser.get_arg(name)?;
-    let body = internal_text(parser, &text)?;
+    let body = internal_text(parser, &text).await?;
     parser.push_node(framed(body, true, width, align))?;
     DONE
 }
 
 /// `MakeBox`: `\makebox[width][pos]{text}`.
-pub(crate) fn make_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn make_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let (width, align) = box_options(parser, name)?;
     let text = parser.get_arg(name)?;
-    let body = internal_text(parser, &text)?;
+    let body = internal_text(parser, &text).await?;
     parser.push_node(framed(body, false, width, align))?;
     DONE
 }
 
 /// `ParBox`: `\parbox[pos]{width}{text}`, a paragraph `width` wide; `\\`
 /// breaks its lines.
-pub(crate) fn par_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn par_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let c = parser.get_brackets_or(name, "c")?;
     let width = get_length(parser, name)?;
     let text = parser.get_arg(name)?;
@@ -1542,7 +1553,8 @@ pub(crate) fn par_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PRes
                 parser,
                 &Source::synthetic(&balanced, parser.call_span()),
                 None,
-            )?,
+            )
+            .await?,
             line,
         ));
     }
@@ -1587,10 +1599,10 @@ pub(crate) fn split_align_array(align: &str, n: usize) -> Result<String, TexErro
 
 /// `VBox`: `\vbox`, `\vtop`, `\vcenter`: a box of their content, as wide
 /// as MathJax's `\hsize` if it is set (in it or around it).
-pub(crate) fn v_box(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+pub(crate) async fn v_box(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let arg = parser.get_arg(name)?;
     let env = parser.stack.env().borrow().clone();
-    let inner = TexParser::new(arg, &env, parser.configuration)?;
+    let inner = parser.parser(arg, env).await?;
     let width = inner
         .stack
         .env_get("hsize")
@@ -1845,14 +1857,18 @@ fn ref_context(parser: &TexParser<'_>) -> crate::ast::RefContext {
         // A tag of its own, with its own bounds on expansions and nesting
         // (not those the last formula parsed left).
         let counts = (options.macros.replace(0), options.levels.replace(0));
-        let text = match TexParser::new(Source::new(""), &env, &options) {
-            Ok(p) => parse_util::internal_math(&p, &Source::synthetic(text, Span::NONE), None)
-                .map_or_else(
-                    |_| crate::ast::Text::plain(text),
-                    |n| parse_util::as_text(n, text),
-                ),
-            Err(_) => crate::ast::Text::plain(text),
-        };
+        // A parse of its own, at layout (not in a formula's parse).
+        let text = crate::stack::run(|calls| async {
+            match TexParser::new(Source::new(""), env, &options, calls).await {
+                Ok(p) => parse_util::internal_math(&p, &Source::synthetic(text, Span::NONE), None)
+                    .await
+                    .map_or_else(
+                        |_| crate::ast::Text::plain(text),
+                        |n| parse_util::as_text(n, text),
+                    ),
+                Err(_) => crate::ast::Text::plain(text),
+            }
+        });
         options.macros.set(counts.0);
         options.levels.set(counts.1);
         options.restore(&now);

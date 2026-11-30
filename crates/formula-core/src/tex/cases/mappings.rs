@@ -13,19 +13,22 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `cases-macros`.
-pub(crate) static CASES_MACROS: MacroTable<MacroMethod> =
-    &[("&", crate::tex::cases::configuration::entry as _, &[])];
+pub(crate) static CASES_MACROS: MacroTable<MacroMethod> = &[(
+    "&",
+    crate::tex::types::deep!(crate::tex::cases::configuration::entry),
+    &[],
+)];
 
 /// `cases-env`.
 pub(crate) static CASES_ENV: MacroTable<EnvMethod> = &[
     (
         "numcases",
-        crate::tex::cases::configuration::num_cases as _,
+        crate::tex::types::deep!(env crate::tex::cases::configuration::num_cases),
         &[Arg::Str(Cow::Borrowed("cases"))],
     ),
     (
         "subnumcases",
-        crate::tex::cases::configuration::num_cases as _,
+        crate::tex::types::deep!(env crate::tex::cases::configuration::num_cases),
         &[Arg::Str(Cow::Borrowed("cases"))],
     ),
 ];

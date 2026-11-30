@@ -14,66 +14,74 @@ use crate::tex::types::Arg;
 
 /// `Bussproofs-macros`.
 pub(crate) static BUSSPROOFS_MACROS: MacroTable<MacroMethod> = &[
-    ("AxiomC", crate::tex::bussproofs::methods::axiom as _, &[]),
+    (
+        "AxiomC",
+        crate::tex::types::deep!(crate::tex::bussproofs::methods::axiom),
+        &[],
+    ),
     (
         "UnaryInfC",
-        crate::tex::bussproofs::methods::inference as _,
+        crate::tex::types::deep!(crate::tex::bussproofs::methods::inference),
         &[Arg::Num(1.0)],
     ),
     (
         "BinaryInfC",
-        crate::tex::bussproofs::methods::inference as _,
+        crate::tex::types::deep!(crate::tex::bussproofs::methods::inference),
         &[Arg::Num(2.0)],
     ),
     (
         "TrinaryInfC",
-        crate::tex::bussproofs::methods::inference as _,
+        crate::tex::types::deep!(crate::tex::bussproofs::methods::inference),
         &[Arg::Num(3.0)],
     ),
     (
         "QuaternaryInfC",
-        crate::tex::bussproofs::methods::inference as _,
+        crate::tex::types::deep!(crate::tex::bussproofs::methods::inference),
         &[Arg::Num(4.0)],
     ),
     (
         "QuinaryInfC",
-        crate::tex::bussproofs::methods::inference as _,
+        crate::tex::types::deep!(crate::tex::bussproofs::methods::inference),
         &[Arg::Num(5.0)],
     ),
     (
         "RightLabel",
-        crate::tex::bussproofs::methods::label as _,
+        crate::tex::types::deep!(crate::tex::bussproofs::methods::label),
         &[Arg::Str(Cow::Borrowed("right"))],
     ),
     (
         "LeftLabel",
-        crate::tex::bussproofs::methods::label as _,
+        crate::tex::types::deep!(crate::tex::bussproofs::methods::label),
         &[Arg::Str(Cow::Borrowed("left"))],
     ),
-    ("AXC", crate::tex::bussproofs::methods::axiom as _, &[]),
+    (
+        "AXC",
+        crate::tex::types::deep!(crate::tex::bussproofs::methods::axiom),
+        &[],
+    ),
     (
         "UIC",
-        crate::tex::bussproofs::methods::inference as _,
+        crate::tex::types::deep!(crate::tex::bussproofs::methods::inference),
         &[Arg::Num(1.0)],
     ),
     (
         "BIC",
-        crate::tex::bussproofs::methods::inference as _,
+        crate::tex::types::deep!(crate::tex::bussproofs::methods::inference),
         &[Arg::Num(2.0)],
     ),
     (
         "TIC",
-        crate::tex::bussproofs::methods::inference as _,
+        crate::tex::types::deep!(crate::tex::bussproofs::methods::inference),
         &[Arg::Num(3.0)],
     ),
     (
         "RL",
-        crate::tex::bussproofs::methods::label as _,
+        crate::tex::types::deep!(crate::tex::bussproofs::methods::label),
         &[Arg::Str(Cow::Borrowed("right"))],
     ),
     (
         "LL",
-        crate::tex::bussproofs::methods::label as _,
+        crate::tex::types::deep!(crate::tex::bussproofs::methods::label),
         &[Arg::Str(Cow::Borrowed("left"))],
     ),
     (
@@ -141,30 +149,34 @@ pub(crate) static BUSSPROOFS_MACROS: MacroTable<MacroMethod> = &[
         crate::tex::bussproofs::methods::f_center as _,
         &[],
     ),
-    ("Axiom", crate::tex::bussproofs::methods::axiom_f as _, &[]),
+    (
+        "Axiom",
+        crate::tex::types::deep!(crate::tex::bussproofs::methods::axiom_f),
+        &[],
+    ),
     (
         "UnaryInf",
-        crate::tex::bussproofs::methods::inference_f as _,
+        crate::tex::types::deep!(crate::tex::bussproofs::methods::inference_f),
         &[Arg::Num(1.0)],
     ),
     (
         "BinaryInf",
-        crate::tex::bussproofs::methods::inference_f as _,
+        crate::tex::types::deep!(crate::tex::bussproofs::methods::inference_f),
         &[Arg::Num(2.0)],
     ),
     (
         "TrinaryInf",
-        crate::tex::bussproofs::methods::inference_f as _,
+        crate::tex::types::deep!(crate::tex::bussproofs::methods::inference_f),
         &[Arg::Num(3.0)],
     ),
     (
         "QuaternaryInf",
-        crate::tex::bussproofs::methods::inference_f as _,
+        crate::tex::types::deep!(crate::tex::bussproofs::methods::inference_f),
         &[Arg::Num(4.0)],
     ),
     (
         "QuinaryInf",
-        crate::tex::bussproofs::methods::inference_f as _,
+        crate::tex::types::deep!(crate::tex::bussproofs::methods::inference_f),
         &[Arg::Num(5.0)],
     ),
 ];

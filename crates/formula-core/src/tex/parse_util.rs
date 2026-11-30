@@ -278,7 +278,7 @@ use super::stack_item::EnvList;
 /// their characters, and `\U{hex}` the character of that code point.
 /// MathJax turns the spaces at the ends of its `mtext` nodes into no-break
 /// spaces so that MathML keeps them; the AST keeps them as they are.
-pub(crate) fn internal_math(
+pub(crate) async fn internal_math(
     parser: &TexParser<'_>,
     text: &Source,
     font: Option<&str>,
@@ -296,8 +296,10 @@ pub(crate) fn internal_math(
                 super::stack_item::EnvProp::Str(font.to_string()),
             );
         }
-        let mut nodes =
-            TexParser::new_text(text.clone(), &env, parser.configuration)?.text_nodes(text);
+        let mut nodes = parser
+            .text_parser(text.clone(), env)
+            .await?
+            .text_nodes(text);
         return Ok(match nodes.len() {
             0 => None,
             1 => nodes.pop(),
@@ -326,14 +328,12 @@ pub(crate) fn internal_math(
         }
         TextPiece::Plain(out)
     };
-    let math = |t: &[char]| -> Result<TextPiece, TexError> {
+    let math = async |t: &[char]| -> Result<TextPiece, TexError> {
         let src: String = t.iter().collect();
-        let mml = TexParser::new(
-            Source::synthetic(&src, parser.call_span()),
-            &EnvList::new(),
-            parser.configuration,
-        )?
-        .mml();
+        let mml = parser
+            .parser(Source::synthetic(&src, parser.call_span()), EnvList::new())
+            .await?
+            .mml();
         Ok(TextPiece::Math(node_factory::ord_atom(
             mml.map_or(Vec::new(), Mml::into_nodes),
         )))
@@ -349,7 +349,7 @@ pub(crate) fn internal_math(
             match c {
                 '$' => {
                     if matching == "$" && braces == 0 {
-                        parts.push(math(&text[k..i - 1])?);
+                        parts.push(math(&text[k..i - 1]).await?);
                         matching = "";
                         k = i;
                     } else if matching.is_empty() {
@@ -363,7 +363,7 @@ pub(crate) fn internal_math(
                 '{' if !matching.is_empty() => braces += 1,
                 '}' => {
                     if matching == "}" && braces == 0 {
-                        parts.push(math(&text[k..i])?);
+                        parts.push(math(&text[k..i]).await?);
                         matching = "";
                         k = i;
                     } else if !matching.is_empty() && braces > 0 {
@@ -392,7 +392,7 @@ pub(crate) fn internal_math(
                         matching = ")";
                         k = i;
                     } else if c == ')' && matching == ")" && braces == 0 {
-                        parts.push(math(&text[k..i - 2])?);
+                        parts.push(math(&text[k..i - 2]).await?);
                         matching = "";
                         k = i;
                     } else if re!(r"[${}\\]").test_char(c) && matching.is_empty() {

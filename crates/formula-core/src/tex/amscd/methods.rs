@@ -76,7 +76,7 @@ pub(crate) fn cd(parser: &mut TexParser<'_>, begin: Box<dyn StackItem>, _: &[Arg
 /// `\llap{$\vcenter{\hbox{$\scriptstyle a$}}$}\Big\downarrow\rlap{...}`;
 /// two rules `\minCDarrowwidth` wide `2\ex@` apart for `@=`, and
 /// `\Big\Vert` for `@|`. A `@` before anything else is the character.
-pub(crate) fn arrow(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn arrow(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let i = parser.i;
     let c = parser.get_next();
     let Some(c) = c.filter(|&c| re!("[><VA.|=]").test_char(c)) else {
@@ -123,18 +123,19 @@ pub(crate) fn arrow(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResul
             let token = format!("{name}{c}");
             let a = parser.get_up_to(&token, &c.to_string())?;
             let b = parser.get_up_to(&token, &c.to_string())?;
-            let label = |parser: &TexParser<'_>, text: crate::tex::source::Source| {
+            let label = async |parser: &TexParser<'_>, text: crate::tex::source::Source| {
                 Ok::<_, TexError>(
                     parser
-                        .sub_parse(text)?
+                        .sub_parse(text)
+                        .await?
                         .map_or(Node::Row(Vec::new(), Span::NONE), |m| m.into_node()),
                 )
             };
-            let a = label(parser, a)?;
+            let a = label(parser, a).await?;
             let b = if b.trim().is_empty() {
                 None
             } else {
-                Some(label(parser, b)?)
+                Some(label(parser, b).await?)
             };
             Some(if c == '>' || c == '<' {
                 let kerns = if c == '>' {

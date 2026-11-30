@@ -13,8 +13,11 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `bbox`.
-pub(crate) static BBOX: MacroTable<MacroMethod> =
-    &[("bbox", crate::tex::bbox::configuration::b_box as _, &[])];
+pub(crate) static BBOX: MacroTable<MacroMethod> = &[(
+    "bbox",
+    crate::tex::types::deep!(crate::tex::bbox::configuration::b_box),
+    &[],
+)];
 
 /// Registers the package's maps.
 pub(crate) fn register(r: &mut MapHandler) {

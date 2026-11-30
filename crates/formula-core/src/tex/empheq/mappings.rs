@@ -199,7 +199,7 @@ pub(crate) static EMPHEQ_MACROS: MacroTable<MacroMethod> = &[
 /// `empheq-env`.
 pub(crate) static EMPHEQ_ENV: MacroTable<EnvMethod> = &[(
     "empheq",
-    crate::tex::empheq::configuration::empheq as _,
+    crate::tex::types::deep!(env crate::tex::empheq::configuration::empheq),
     &[Arg::Str(Cow::Borrowed("empheq"))],
 )];
 

@@ -16,24 +16,24 @@ use crate::tex::types::Arg;
 pub(crate) static CANCEL: MacroTable<MacroMethod> = &[
     (
         "cancel",
-        crate::tex::cancel::configuration::cancel as _,
+        crate::tex::types::deep!(crate::tex::cancel::configuration::cancel),
         &[Arg::Str(Cow::Borrowed("updiagonalstrike"))],
     ),
     (
         "bcancel",
-        crate::tex::cancel::configuration::cancel as _,
+        crate::tex::types::deep!(crate::tex::cancel::configuration::cancel),
         &[Arg::Str(Cow::Borrowed("downdiagonalstrike"))],
     ),
     (
         "xcancel",
-        crate::tex::cancel::configuration::cancel as _,
+        crate::tex::types::deep!(crate::tex::cancel::configuration::cancel),
         &[Arg::Str(Cow::Borrowed(
             "updiagonalstrike downdiagonalstrike",
         ))],
     ),
     (
         "cancelto",
-        crate::tex::cancel::configuration::cancel_to as _,
+        crate::tex::types::deep!(crate::tex::cancel::configuration::cancel_to),
         &[],
     ),
 ];

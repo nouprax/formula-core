@@ -63,9 +63,15 @@ pub(crate) fn number_pattern(s: &str) -> Option<usize> {
 /// `controlSequence`: a control sequence, by its name.
 pub(crate) fn control_sequence(parser: &mut TexParser<'_>, _c: &str) -> PResult {
     let name = parser.get_cs();
-    // Handled, by a map or the fallback (MathJax's returns nothing).
-    parser.parse(HandlerType::Macro, &name)?;
-    Ok(ParseResult::Done(true))
+    // The macro's method may parse arguments in parsers of their own
+    // ([`ParseResult::Deep`]).
+    Ok(ParseResult::Deep(Box::new(move |parser| {
+        Box::pin(async move {
+            // Handled, by a map or the fallback (MathJax's returns nothing).
+            parser.parse(HandlerType::Macro, &name).await?;
+            Ok(ParseResult::Done(true))
+        })
+    })))
 }
 
 /// A map's character as a `char`.
@@ -174,11 +180,27 @@ pub(crate) fn environment(
     let mut begin = parser.item_factory_create("begin");
     begin.base_mut().set_property("name", env.to_string());
     let rest = args.get(1..).unwrap_or(&[]);
-    match func(parser, begin, rest)? {
-        ParseResult::Item(item) => parser.push(item)?,
-        other => return Ok(other),
+    let result = func(parser, begin, rest)?;
+    push_item(parser, result)
+}
+
+/// Pushes the item an environment's method gave (once the method has run,
+/// if it is a call to run, [`ParseResult::Deep`]); any other result is the
+/// token's.
+pub(crate) fn push_item(parser: &mut TexParser<'_>, result: ParseResult) -> PResult {
+    match result {
+        ParseResult::Item(item) => {
+            parser.push(item)?;
+            DONE
+        }
+        ParseResult::Deep(call) => Ok(ParseResult::Deep(Box::new(move |parser| {
+            Box::pin(async move {
+                let result = call(parser).await?;
+                push_item(parser, result)
+            })
+        }))),
+        other => Ok(other),
     }
-    DONE
 }
 
 #[cfg(test)]

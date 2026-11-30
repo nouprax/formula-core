@@ -474,7 +474,7 @@ pub(crate) static AMSMATH_MATHCHAR0MO: CharTable =
 pub(crate) static AMSMATH_MACROS: MacroTable<MacroMethod> = &[
     (
         "mathring",
-        crate::tex::base::methods::accent as _,
+        crate::tex::types::deep!(crate::tex::base::methods::accent),
         &[Arg::Str(Cow::Borrowed("02DA"))],
     ),
     ("nobreakspace", crate::tex::base::methods::tilde as _, &[]),
@@ -495,15 +495,19 @@ pub(crate) static AMSMATH_MACROS: MacroTable<MacroMethod> = &[
     ),
     (
         "dddot",
-        crate::tex::base::methods::accent as _,
+        crate::tex::types::deep!(crate::tex::base::methods::accent),
         &[Arg::Str(Cow::Borrowed("20DB"))],
     ),
     (
         "ddddot",
-        crate::tex::base::methods::accent as _,
+        crate::tex::types::deep!(crate::tex::base::methods::accent),
         &[Arg::Str(Cow::Borrowed("20DC"))],
     ),
-    ("sideset", crate::tex::ams::methods::side_set as _, &[]),
+    (
+        "sideset",
+        crate::tex::types::deep!(crate::tex::ams::methods::side_set),
+        &[],
+    ),
     (
         "boxed",
         crate::tex::base::methods::r#macro as _,
@@ -512,7 +516,11 @@ pub(crate) static AMSMATH_MACROS: MacroTable<MacroMethod> = &[
             Arg::Num(1.0),
         ],
     ),
-    ("tag", crate::tex::ams::methods::handle_tag as _, &[]),
+    (
+        "tag",
+        crate::tex::types::deep!(crate::tex::ams::methods::handle_tag),
+        &[],
+    ),
     ("notag", crate::tex::base::methods::handle_no_tag as _, &[]),
     (
         "eqref",
@@ -572,13 +580,17 @@ pub(crate) static AMSMATH_MACROS: MacroTable<MacroMethod> = &[
     ),
     (
         "operatorname",
-        crate::tex::ams::methods::handle_operator_name as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::handle_operator_name),
         &[],
     ),
-    ("genfrac", crate::tex::ams::methods::genfrac as _, &[]),
+    (
+        "genfrac",
+        crate::tex::types::deep!(crate::tex::ams::methods::genfrac),
+        &[],
+    ),
     (
         "frac",
-        crate::tex::ams::methods::genfrac as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::genfrac),
         &[
             Arg::Str(Cow::Borrowed("")),
             Arg::Str(Cow::Borrowed("")),
@@ -588,7 +600,7 @@ pub(crate) static AMSMATH_MACROS: MacroTable<MacroMethod> = &[
     ),
     (
         "tfrac",
-        crate::tex::ams::methods::genfrac as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::genfrac),
         &[
             Arg::Str(Cow::Borrowed("")),
             Arg::Str(Cow::Borrowed("")),
@@ -598,7 +610,7 @@ pub(crate) static AMSMATH_MACROS: MacroTable<MacroMethod> = &[
     ),
     (
         "dfrac",
-        crate::tex::ams::methods::genfrac as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::genfrac),
         &[
             Arg::Str(Cow::Borrowed("")),
             Arg::Str(Cow::Borrowed("")),
@@ -608,7 +620,7 @@ pub(crate) static AMSMATH_MACROS: MacroTable<MacroMethod> = &[
     ),
     (
         "binom",
-        crate::tex::ams::methods::genfrac as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::genfrac),
         &[
             Arg::Str(Cow::Borrowed("(")),
             Arg::Str(Cow::Borrowed(")")),
@@ -618,7 +630,7 @@ pub(crate) static AMSMATH_MACROS: MacroTable<MacroMethod> = &[
     ),
     (
         "tbinom",
-        crate::tex::ams::methods::genfrac as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::genfrac),
         &[
             Arg::Str(Cow::Borrowed("(")),
             Arg::Str(Cow::Borrowed(")")),
@@ -628,7 +640,7 @@ pub(crate) static AMSMATH_MACROS: MacroTable<MacroMethod> = &[
     ),
     (
         "dbinom",
-        crate::tex::ams::methods::genfrac as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::genfrac),
         &[
             Arg::Str(Cow::Borrowed("(")),
             Arg::Str(Cow::Borrowed(")")),
@@ -636,7 +648,11 @@ pub(crate) static AMSMATH_MACROS: MacroTable<MacroMethod> = &[
             Arg::Str(Cow::Borrowed("0")),
         ],
     ),
-    ("cfrac", crate::tex::ams::methods::c_frac as _, &[]),
+    (
+        "cfrac",
+        crate::tex::types::deep!(crate::tex::ams::methods::c_frac),
+        &[],
+    ),
     (
         "shoveleft",
         crate::tex::ams::methods::handle_shove as _,
@@ -649,12 +665,12 @@ pub(crate) static AMSMATH_MACROS: MacroTable<MacroMethod> = &[
     ),
     (
         "xrightarrow",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(8594.0), Arg::Num(5.0), Arg::Num(10.0)],
     ),
     (
         "xleftarrow",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(8592.0), Arg::Num(10.0), Arg::Num(5.0)],
     ),
 ];

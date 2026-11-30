@@ -14,14 +14,14 @@ use super::mappings;
 
 /// `ChooseFont`: `\mathds`: the argument in the roman font, or the
 /// sans-serif one with the `dsfont.sans` option.
-pub(crate) fn choose_font(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn choose_font(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let sans = parser
         .options()
         .get("dsfont")
         .and_then(|d| d.as_map().and_then(|m| m.get("sans")).map(OptValue::truthy))
         .unwrap_or(false);
     let font = if sans { "-ds-ss" } else { "-ds-rm" };
-    crate::tex::base::methods::math_font(parser, name, &[Arg::Str(Cow::Borrowed(font))])
+    crate::tex::base::methods::math_font(parser, name, &[Arg::Str(Cow::Borrowed(font))]).await
 }
 
 const OPTIONS: Defaults = &[("dsfont", Def::Map(&[("sans", Def::Bool(false))]))];

@@ -15,7 +15,7 @@ use crate::tex::types::Arg;
 /// `dsfont`.
 pub(crate) static DSFONT: MacroTable<MacroMethod> = &[(
     "mathds",
-    crate::tex::dsfont::configuration::choose_font as _,
+    crate::tex::types::deep!(crate::tex::dsfont::configuration::choose_font),
     &[],
 )];
 

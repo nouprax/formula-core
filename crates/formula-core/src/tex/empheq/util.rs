@@ -28,9 +28,13 @@ pub(crate) fn split_options(
 
 /// `cellBlock(tex, ...)`: the material `tex`, parsed where the display
 /// ends.
-pub(crate) fn cell_block(parser: &TexParser<'_>, tex: &Source) -> Result<Vec<Node>, TexError> {
+pub(crate) async fn cell_block(
+    parser: &TexParser<'_>,
+    tex: &Source,
+) -> Result<Vec<Node>, TexError> {
     Ok(parser
-        .sub_parse(tex.clone())?
+        .sub_parse(tex.clone())
+        .await?
         .map_or(Vec::new(), |m| m.into_nodes()))
 }
 

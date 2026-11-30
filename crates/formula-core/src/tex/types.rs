@@ -102,7 +102,66 @@ pub(crate) enum ParseResult {
     Fallback,
     /// A stack item, which the environment handler pushes.
     Item(Box<dyn StackItem>),
+    /// A method that parses arguments in parsers of their own (an `async
+    /// fn`, see [`crate::stack`]), given what it was given, for the
+    /// parser to run (`deep!`): its result is the token's.
+    Deep(Deep),
 }
+
+/// A method's call that has yet to run: it runs with the parser that
+/// parsed the token, and gives the token's result.
+pub(crate) type Deep = Box<
+    dyn for<'p, 'a> FnOnce(
+        &'p mut super::tex_parser::TexParser<'a>,
+    )
+        -> std::pin::Pin<Box<dyn std::future::Future<Output = PResult> + 'p>>,
+>;
+
+/// A table's entry for an `async fn` method: a method of the table's type
+/// that gives the call for the parser to run ([`ParseResult::Deep`]).
+/// `deep!(method)` for a macro's method (`fn(parser, name, args)`),
+/// `deep!(str method)` for one given a token (`fn(parser, token)`),
+/// `deep!(char method)` for one given a character map's token, and
+/// `deep!(env method)` for an environment's (`fn(parser, begin, args)`).
+macro_rules! deep {
+    (str $method:path) => {
+        |_: &mut $crate::tex::tex_parser::TexParser<'_>, token: &str| {
+            let token = token.to_owned();
+            Ok($crate::tex::types::ParseResult::Deep(Box::new(
+                move |parser| Box::pin(async move { $method(parser, &token).await }),
+            )))
+        }
+    };
+    (char $method:path) => {
+        |_: &mut $crate::tex::tex_parser::TexParser<'_>, token: &$crate::tex::token::Token| {
+            let token = token.clone();
+            Ok($crate::tex::types::ParseResult::Deep(Box::new(
+                move |parser| Box::pin(async move { $method(parser, &token).await }),
+            )))
+        }
+    };
+    (env $method:path) => {
+        |_: &mut $crate::tex::tex_parser::TexParser<'_>,
+         begin: Box<dyn $crate::tex::stack_item::StackItem>,
+         args: &[$crate::tex::types::Arg]| {
+            let args = args.to_vec();
+            Ok($crate::tex::types::ParseResult::Deep(Box::new(
+                move |parser| Box::pin(async move { $method(parser, begin, &args).await }),
+            )))
+        }
+    };
+    ($method:path) => {
+        |_: &mut $crate::tex::tex_parser::TexParser<'_>,
+         name: &str,
+         args: &[$crate::tex::types::Arg]| {
+            let (name, args) = (name.to_owned(), args.to_vec());
+            Ok($crate::tex::types::ParseResult::Deep(Box::new(
+                move |parser| Box::pin(async move { $method(parser, &name, &args).await }),
+            )))
+        }
+    };
+}
+pub(crate) use deep;
 
 impl ParseResult {
     /// JavaScript's truthiness of the result, as `SubHandler.parse` tests it.
@@ -117,6 +176,7 @@ impl std::fmt::Debug for ParseResult {
             ParseResult::Done(b) => write!(f, "Done({b})"),
             ParseResult::Fallback => write!(f, "Fallback"),
             ParseResult::Item(item) => write!(f, "Item({})", item.kind()),
+            ParseResult::Deep(_) => write!(f, "Deep"),
         }
     }
 }

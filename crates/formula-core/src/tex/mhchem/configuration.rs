@@ -166,15 +166,19 @@ pub(crate) fn machine(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> P
 /// `\mhchemtextchoice{X}`: `\mathchoice{\textstyle X}{X}{X}{X}` with `X`
 /// read and parsed once, which the TeX of mhchem's fractions uses
 /// (`texify::to_tex_compact`; not MathJax's).
-pub(crate) fn text_choice(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
-    let body = crate::tex::base::methods::math_field(parser, name)?;
+pub(crate) async fn text_choice(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let body = crate::tex::base::methods::math_field(parser, name).await?;
     parser.push_node(Node::TextChoice(Box::new(body), Span::NONE))?;
     DONE
 }
 
 pub(crate) static MHCHEM_TEXT_CHOICE: crate::tex::token_map::MacroTable<
     crate::tex::token_map::MacroMethod,
-> = &[("mhchemtextchoice", text_choice as _, &[])];
+> = &[(
+    "mhchemtextchoice",
+    crate::tex::types::deep!(text_choice),
+    &[],
+)];
 
 fn maps(registry: &mut crate::tex::map_handler::MapHandler) {
     mappings::register(registry);

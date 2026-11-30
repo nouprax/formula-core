@@ -265,7 +265,7 @@ pub(crate) fn handle_shove(parser: &mut TexParser<'_>, _name: &str, args: &[Arg]
 /// `Genfrac`: `\genfrac{left}{right}{thickness}{style}{num}{den}`, and
 /// `\frac`, `\dfrac`, `\tfrac`, `\binom` and friends, which give its first
 /// four arguments (`\frac` is TeX's plain fraction).
-pub(crate) fn genfrac(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+pub(crate) async fn genfrac(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let given = |i: usize| args.get(i).and_then(Arg::as_str).map(String::from);
     let left = match given(0) {
         Some(l) => l,
@@ -283,8 +283,8 @@ pub(crate) fn genfrac(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> P
         Some(s) => s,
         None => crate::tex::unit_util::trim_spaces(&parser.get_arg(name)?),
     };
-    let num = math_field(parser, name)?;
-    let den = math_field(parser, name)?;
+    let num = math_field(parser, name).await?;
+    let den = math_field(parser, name).await?;
     if name == "\\frac" {
         parser.push_node(Node::Frac {
             num: Box::new(num),
@@ -340,21 +340,21 @@ pub(crate) fn genfrac(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> P
 /// `CFrac`: amsmath's `\cfrac[pos]{num}{den}`: `l` and `r` set the
 /// numerator flush left or right; anything else centers it, as amsmath
 /// tests only for `l` and `r` (MathJax allows only those and none).
-pub(crate) fn c_frac(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn c_frac(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let lr = crate::tex::unit_util::trim_spaces(&parser.get_brackets_or(name, "")?);
     let align = match lr.as_str() {
         "l" => ColumnAlign::Left,
         "r" => ColumnAlign::Right,
         _ => ColumnAlign::Center,
     };
-    let num = math_field(parser, name)?;
-    let den = math_field(parser, name)?;
+    let num = math_field(parser, name).await?;
+    let den = math_field(parser, name).await?;
     parser.push_node(cfrac(align, num, den))?;
     DONE
 }
 
 /// `HandleTag`: `\tag{text}`, `\tag*{text}`.
-pub(crate) fn handle_tag(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn handle_tag(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let cs = parser.current_cs.clone();
     {
         let mut tags = parser.configuration.tags();
@@ -390,7 +390,7 @@ pub(crate) fn handle_tag(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> P
     }
     definitions.restore();
     *parser.configuration.column_parser.defined.borrow_mut() = columns;
-    let text = crate::tex::parse_util::as_text(parsed?, &tag);
+    let text = crate::tex::parse_util::as_text(parsed.await?, &tag);
     parser.configuration.tags().tag(text, star);
     let item = parser.item_factory_create("null");
     parser.push(item)?;
@@ -400,7 +400,7 @@ pub(crate) fn handle_tag(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> P
 /// `xArrow`: amsmath's `\xrightarrow[below]{above}` and
 /// `\xleftarrow`: `\ext@arrow` with its spaces, in mu, before and after
 /// each label and the arrow (0359 and 3095).
-pub(crate) fn x_arrow(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+pub(crate) async fn x_arrow(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let ch = args
         .first()
         .and_then(Arg::as_num)
@@ -433,12 +433,15 @@ pub(crate) fn x_arrow(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> P
     };
     let under = match parser.get_brackets(name, false)? {
         Some(text) => Some(std::rc::Rc::new(Node::Row(
-            parser.sub_parse(text)?.map_or(Vec::new(), Mml::into_nodes),
+            parser
+                .sub_parse(text)
+                .await?
+                .map_or(Vec::new(), Mml::into_nodes),
             Span::NONE,
         ))),
         None => None,
     };
-    let over = math_field(parser, name)?;
+    let over = math_field(parser, name).await?;
     let over =
         (!matches!(&over, Node::Row(items, _) if items.is_empty())).then(|| std::rc::Rc::new(over));
     parser.push_node(Node::XArrow {
@@ -481,10 +484,10 @@ pub(crate) fn multi_integral(parser: &mut TexParser<'_>, _name: &str, _: &[Arg])
 }
 
 /// `SideSet`: `\sideset{pre}{post}{base}`.
-pub(crate) fn side_set(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
-    let pre = math_field(parser, name)?;
-    let post = math_field(parser, name)?;
-    let base = math_field(parser, name)?;
+pub(crate) async fn side_set(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let pre = math_field(parser, name).await?;
+    let post = math_field(parser, name).await?;
+    let base = math_field(parser, name).await?;
     parser.push_node(sideset(pre, post, base))?;
     DONE
 }
@@ -493,7 +496,11 @@ pub(crate) fn side_set(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PRe
 /// the name in upright letters (`-` and `*` as letters) as an operator,
 /// with limits in display style if starred. A name of letters is set as
 /// one word; any other is parsed as math.
-pub(crate) fn handle_operator_name(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn handle_operator_name(
+    parser: &mut TexParser<'_>,
+    name: &str,
+    _: &[Arg],
+) -> PResult {
     let star = parser.get_star();
     let op = crate::tex::unit_util::trim_spaces(&parser.get_arg(name)?);
     let limits = if star { Limits::Display } else { Limits::Never };
@@ -515,12 +522,10 @@ pub(crate) fn handle_operator_name(parser: &mut TexParser<'_>, name: &str, _: &[
         env.insert("operatorLetters".into(), EnvProp::Bool(true));
         env.insert("noAutoOP".into(), EnvProp::Bool(true));
         let at = parser.call_span();
-        let mml = TexParser::new(
-            crate::tex::source::Source::synthetic(&op, at),
-            &env,
-            parser.configuration,
-        )?
-        .mml();
+        let mml = parser
+            .parser(crate::tex::source::Source::synthetic(&op, at), env)
+            .await?
+            .mml();
         Node::Operator {
             op: Operator::Body(Box::new(Node::Row(
                 mml.map_or(Vec::new(), Mml::into_nodes),
@@ -666,29 +671,31 @@ fn strut() -> Node {
 /// amsmath's `\bmod`: `\nonscript\mskip-\medmuskip\mkern5mu
 /// \mathbin{\operator@font mod}\penalty900\mkern5mu\nonscript
 /// \mskip-\medmuskip`.
-pub(crate) fn bmod(parser: &mut TexParser<'_>, _name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn bmod(parser: &mut TexParser<'_>, _name: &str, _: &[Arg]) -> PResult {
     let at = parser.call_span();
-    let part = |parser: &mut TexParser<'_>, tex: &str| -> Result<(), TexError> {
+    let part = async |parser: &mut TexParser<'_>, tex: &str| -> Result<(), TexError> {
         let nodes = parser
-            .sub_parse(crate::tex::source::Source::synthetic(tex, at))?
+            .sub_parse(crate::tex::source::Source::synthetic(tex, at))
+            .await?
             .map_or(Vec::new(), Mml::into_nodes);
         parser.push_all(nodes)
     };
     part(
         parser,
         "\\nonscript\\mskip-4mu\\mkern5mu\\mathbin{\\rm mod}",
-    )?;
+    )
+    .await?;
     parser.push_node(Node::Penalty(900, Span::NONE))?;
-    part(parser, "\\mkern5mu\\nonscript\\mskip-4mu")?;
+    part(parser, "\\mkern5mu\\nonscript\\mskip-4mu").await?;
     DONE
 }
 
 /// amsbsy's `\pmb{x}` in math: the argument set three times, at -.8mu, at
 /// -.4mu raised by .5mu, and where it is, as wide as it is and of its
 /// class (`\binrel@@`).
-pub(crate) fn pmb(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn pmb(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     use crate::ast::{LapSide, Length, LengthUnit};
-    let body = math_field(parser, name)?;
+    let body = math_field(parser, name).await?;
     // `\binrel@`: a relation or binary operator stays one.
     let class = match crate::tex::enclose_util::centered_class(&body) {
         c @ (AtomClass::Rel | AtomClass::Bin) => c,
@@ -992,7 +999,7 @@ pub(crate) fn hdots_for(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PR
 /// of theirs), which keep their alignment across it. If the row before it
 /// has not ended, `\\` ends it first (`\ifvmode\else\\\@empty\fi`).
 /// Elsewhere, amsmath's "Invalid use of \intertext".
-pub(crate) fn intertext(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn intertext(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let cs = parser.current_cs.clone();
     let text = parser.get_arg(name)?;
     let (allowed, empty) = match parser
@@ -1029,7 +1036,7 @@ pub(crate) fn intertext(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PR
         parser.splice_args(&line)?;
         return DONE;
     }
-    let mut node = crate::tex::parse_util::internal_math(parser, &text, None)?;
+    let mut node = crate::tex::parse_util::internal_math(parser, &text, None).await?;
     // The text has the call's span, as `\text`'s has.
     if let Some(node) = node.as_mut().filter(|n| n.span().is_none()) {
         *node.span_mut() = at;

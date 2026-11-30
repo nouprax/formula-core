@@ -13,8 +13,11 @@ use crate::tex::token_map::*;
 use crate::tex::types::Arg;
 
 /// `amscd_special`.
-pub(crate) static AMSCD_SPECIAL: MacroTable<MacroMethod> =
-    &[("@", crate::tex::amscd::methods::arrow as _, &[])];
+pub(crate) static AMSCD_SPECIAL: MacroTable<MacroMethod> = &[(
+    "@",
+    crate::tex::types::deep!(crate::tex::amscd::methods::arrow),
+    &[],
+)];
 
 /// `amscd_macros`.
 pub(crate) static AMSCD_MACROS: MacroTable<MacroMethod> = &[

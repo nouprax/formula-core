@@ -36,9 +36,9 @@ fn proof_tree<'p>(parser: &'p mut TexParser<'_>) -> Result<&'p mut ProofTreeItem
 /// `paddedContent`: the text `content` (spaces trimmed), with its `$...$`
 /// math (MathJax pads it by `.5ex` on each side; bussproofs.sty's
 /// `\ScoreOverhang` is layout's). Empty text is an empty row.
-fn padded_content(parser: &TexParser<'_>, content: &Source) -> Result<Node, TexError> {
+async fn padded_content(parser: &TexParser<'_>, content: &Source) -> Result<Node, TexError> {
     let text = content.trim_spaces();
-    let node = parse_util::internal_math(parser, &text, None)?;
+    let node = parse_util::internal_math(parser, &text, None).await?;
     let mut node = node.unwrap_or(Node::Row(Vec::new(), Span::NONE));
     if node.span().is_none() {
         *node.span_mut() = parser.call_span();
@@ -71,7 +71,7 @@ fn line_style(name: &str) -> ProofLine {
 
 /// `parseFCenterLine`: `$premise \fCenter conclusion$` after `name`, each
 /// part (and `\fCenter`) parsed as math, as a [`Node::Sequent`].
-fn parse_fcenter_line(parser: &mut TexParser<'_>, name: &str) -> Result<Node, TexError> {
+async fn parse_fcenter_line(parser: &mut TexParser<'_>, name: &str) -> Result<Node, TexError> {
     if parser.get_next() != Some('$') {
         return Err(TexError::new(
             "IllegalUseOfCommand",
@@ -97,15 +97,15 @@ fn parse_fcenter_line(parser: &mut TexParser<'_>, name: &str) -> Result<Node, Te
         .map_or(axiom.len(), |k| after + k);
     let conc = axiom.slice(after..conc_end);
     let fcenter = axiom.slice(at..after);
-    let parse = |text: Source| -> Result<Node, TexError> {
-        Ok(match parser.sub_parse(text)? {
+    let parse = async |text: Source| -> Result<Node, TexError> {
+        Ok(match parser.sub_parse(text).await? {
             Some(mml) => mml.into_node(),
             None => Node::Row(Vec::new(), Span::NONE),
         })
     };
-    let premise = parse(prem)?;
-    let conclusion = parse(conc)?;
-    let center = parse(fcenter)?;
+    let premise = parse(prem).await?;
+    let conclusion = parse(conc).await?;
+    let center = parse(fcenter).await?;
     // The sequent spans what is between the dollar signs.
     let span = match axiom.len() {
         0 => Span::NONE,
@@ -133,10 +133,10 @@ pub(crate) fn prooftree(
 }
 
 /// `Axiom`: `\AxiomC{text}`.
-pub(crate) fn axiom(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn axiom(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     proof_tree(parser)?;
     let arg = parser.get_arg(name)?;
-    let mut content = padded_content(parser, &arg)?;
+    let mut content = padded_content(parser, &arg).await?;
     let depth = ast_depth(&mut content);
     let top = proof_tree(parser)?;
     top.base_mut().push(content);
@@ -172,10 +172,10 @@ fn take_settings(top: &mut ProofTreeItem) -> (ProofLine, Option<Node>, Option<No
 
 /// `Inference` and `InferenceF`: the top `n` proofs as the premises of
 /// an inference whose conclusion `conclusion` reads.
-fn infer(
+async fn infer(
     parser: &mut TexParser<'_>,
     args: &[Arg],
-    conclusion: impl FnOnce(&mut TexParser<'_>) -> Result<Node, TexError>,
+    conclusion: impl AsyncFnOnce(&mut TexParser<'_>) -> Result<Node, TexError>,
 ) -> PResult {
     let n = args.first().and_then(Arg::as_num).unwrap_or(1.0) as usize;
     let top = proof_tree(parser)?;
@@ -194,7 +194,7 @@ fn infer(
     if parser.configuration.levels.get() + premises_depth + 1 > MAX_DEPTH {
         return Err(too_deep());
     }
-    let mut conclusion = conclusion(parser)?;
+    let mut conclusion = conclusion(parser).await?;
     let span = parser.call_span();
     let top = proof_tree(parser)?;
     let (line, mut left, mut right, root_at_top) = take_settings(top);
@@ -226,20 +226,22 @@ fn infer(
 
 /// `Inference`: `\UnaryInfC{text}` and the others: an inference of the
 /// top `args[0]` proofs.
-pub(crate) fn inference(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
-    infer(parser, args, |parser| {
+pub(crate) async fn inference(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+    infer(parser, args, async |parser| {
         let arg = parser.get_arg(name)?;
-        padded_content(parser, &arg)
+        padded_content(parser, &arg).await
     })
+    .await
 }
 
 /// `Label`: `\LeftLabel{text}` and `\RightLabel{text}` (`args[0]`, the
 /// side), for the next inference.
-pub(crate) fn label(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+pub(crate) async fn label(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     proof_tree(parser)?;
     let arg = parser.get_arg(name)?;
-    let mut content =
-        parse_util::internal_math(parser, &arg, None)?.unwrap_or(Node::Row(Vec::new(), Span::NONE));
+    let mut content = parse_util::internal_math(parser, &arg, None)
+        .await?
+        .unwrap_or(Node::Row(Vec::new(), Span::NONE));
     if content.span().is_none() {
         *content.span_mut() = parser.call_span();
     }
@@ -280,9 +282,9 @@ pub(crate) fn root_at_top(parser: &mut TexParser<'_>, _: &str, args: &[Arg]) -> 
 }
 
 /// `AxiomF`: `\Axiom$premise \fCenter conclusion$`.
-pub(crate) fn axiom_f(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn axiom_f(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     proof_tree(parser)?;
-    let mut line = parse_fcenter_line(parser, name)?;
+    let mut line = parse_fcenter_line(parser, name).await?;
     let depth = ast_depth(&mut line);
     let top = proof_tree(parser)?;
     top.base_mut().push(line);
@@ -297,6 +299,9 @@ pub(crate) fn f_center(_: &mut TexParser<'_>, _: &str, _: &[Arg]) -> PResult {
 }
 
 /// `InferenceF`: `\UnaryInf$premise \fCenter conclusion$` and the others.
-pub(crate) fn inference_f(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
-    infer(parser, args, |parser| parse_fcenter_line(parser, name))
+pub(crate) async fn inference_f(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+    infer(parser, args, async |parser| {
+        parse_fcenter_line(parser, name).await
+    })
+    .await
 }

@@ -50,7 +50,7 @@ pub(crate) fn new_environment(parser: &mut TexParser<'_>, name: &str, _: &[Arg])
     util::add_environment(
         parser,
         &env,
-        begin_env,
+        crate::tex::types::deep!(env begin_env),
         vec![
             Arg::Bool(true),
             bdef.into(),
@@ -201,7 +201,7 @@ pub(crate) fn macro_with_template(parser: &mut TexParser<'_>, name: &str, args: 
 /// `BeginEnv`: a user's environment, `[bdef, edef, n, default]`: at
 /// `\begin`, its begin text in place, and a `beginEnv` item; at `\end`, its
 /// end text parsed, and an `end` item.
-pub(crate) fn begin_env(
+pub(crate) async fn begin_env(
     parser: &mut TexParser<'_>,
     begin: Box<dyn StackItem>,
     args: &[Arg],
@@ -242,7 +242,9 @@ pub(crate) fn begin_env(
                 }
                 text.push(&edef);
                 parse_util::check_buffer(parser, parser.i + text.len())?;
-                parser.parse_apart(text, |parser| parser.parse_all())?;
+                parser
+                    .parse_apart(text, async |parser| parser.parse_all().await)
+                    .await?;
             }
         }
         let mut end = parser.item_factory_create("end");

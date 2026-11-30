@@ -16,6 +16,7 @@ use super::tex_error::TexError;
 use super::token_map::Entry;
 use super::types::{HandlerType, PResult};
 use super::unit_util;
+use crate::stack::Calls;
 use crate::tex::regexp::re;
 
 /// `TexParser`.
@@ -31,6 +32,9 @@ pub(crate) struct TexParser<'a> {
     token_span: Span,
     string: Source,
     pub configuration: &'a ParseOptions,
+    /// The stack of calls a parse of an argument goes on
+    /// ([`crate::stack`]).
+    pub calls: Calls<'a>,
     /// textmacros' `TextParser`: the parser parses text, with textmacros'
     /// handlers, and keeps what it makes here (its subclass's fields).
     pub text: Option<Box<super::textmacros::text_parser::TextState>>,
@@ -48,31 +52,33 @@ impl<'a> TexParser<'a> {
     /// `new TexParser(string, env, configuration)`: parses `string`. An
     /// `isInner` setting in `env` says whether the parse is of a whole
     /// formula or of part of one (an argument; the default).
-    pub(crate) fn new(
+    pub(crate) async fn new(
         string: Source,
-        env: &EnvList,
+        env: EnvList,
         configuration: &'a ParseOptions,
+        calls: Calls<'a>,
     ) -> Result<Self, TexError> {
-        Self::new_parser(string, env, configuration, None)
+        Self::new_parser(string, env, configuration, calls, None).await
     }
 
     /// textmacros' `new TextParser(text, env, configuration)`: parses text.
-    pub(crate) fn new_text(
+    pub(crate) async fn new_text(
         string: Source,
-        env: &EnvList,
+        env: EnvList,
         configuration: &'a ParseOptions,
+        calls: Calls<'a>,
     ) -> Result<Self, TexError> {
         let state = Box::new(super::textmacros::text_parser::TextState::new());
-        Self::new_parser(string, env, configuration, Some(state))
+        Self::new_parser(string, env, configuration, calls, Some(state)).await
     }
 
-    fn new_parser(
+    async fn new_parser(
         string: Source,
-        env: &EnvList,
+        mut env: EnvList,
         configuration: &'a ParseOptions,
+        calls: Calls<'a>,
         text: Option<Box<super::textmacros::text_parser::TextState>>,
     ) -> Result<Self, TexError> {
-        let mut env = env.clone();
         let inner = match env.remove("isInner") {
             Some(EnvProp::Bool(b)) => b,
             Some(other) => other.truthy(),
@@ -94,10 +100,11 @@ impl<'a> TexParser<'a> {
             token_span: Span::NONE,
             string,
             configuration,
+            calls,
             text,
             released: false,
         };
-        let parsed = crate::stack::grown(|| parser.parse_all());
+        let parsed = parser.parse_all().await;
         if let Err(mut e) = parsed {
             e.locate(parser.string.origin(parser.i.min(parser.string.len())));
             return Err(e);
@@ -127,7 +134,7 @@ impl<'a> TexParser<'a> {
     }
 
     /// `parse(kind, input)`: has the handlers of `kind` parse `token`.
-    pub(crate) fn parse(&mut self, kind: HandlerType, token: &str) -> PResult {
+    pub(crate) async fn parse(&mut self, kind: HandlerType, token: &str) -> PResult {
         let i = self.save_i;
         self.save_i = self.i
             - if kind == HandlerType::Character && token != "&" {
@@ -136,7 +143,7 @@ impl<'a> TexParser<'a> {
                 0
             };
         let handlers = self.handlers();
-        let result = handler(&handlers, kind)?.parse(self, token);
+        let result = handler(&handlers, kind)?.parse(self, token).await;
         self.save_i = i;
         result
     }
@@ -154,9 +161,9 @@ impl<'a> TexParser<'a> {
 
     /// `parse(kind, input)` with the math handlers (textmacros' `texParser`'s
     /// handlers, with this parser).
-    pub(crate) fn parse_math(&mut self, kind: HandlerType, token: &str) -> PResult {
+    pub(crate) async fn parse_math(&mut self, kind: HandlerType, token: &str) -> PResult {
         let handlers = self.configuration.handlers();
-        handler(&handlers, kind)?.parse(self, token)
+        handler(&handlers, kind)?.parse(self, token).await
     }
 
     /// `lookup(kind, token)`.
@@ -175,13 +182,14 @@ impl<'a> TexParser<'a> {
     }
 
     /// `Parse`: parses the string, one character at a time.
-    pub(crate) fn parse_all(&mut self) -> Result<(), TexError> {
+    pub(crate) async fn parse_all(&mut self) -> Result<(), TexError> {
         while self.i < self.string.len() {
             self.token_span = self.string.byte_span(self.i);
             let c = self.get_code_point();
             self.i += c.len_utf8();
             let mut buf = [0; 4];
-            self.parse(HandlerType::Character, c.encode_utf8(&mut buf))?;
+            self.parse(HandlerType::Character, c.encode_utf8(&mut buf))
+                .await?;
         }
         Ok(())
     }
@@ -631,27 +639,73 @@ impl<'a> TexParser<'a> {
 
     /// Parses `string` in a parser of its own, with the environment in
     /// effect (`new TexParser(string, this.stack.env, configuration).mml()`).
-    pub(crate) fn sub_parse(&self, string: Source) -> Result<Option<Mml>, TexError> {
+    pub(crate) async fn sub_parse(&self, string: Source) -> Result<Option<Mml>, TexError> {
         let env = self.stack.env().borrow().clone();
+        let (configuration, calls) = (self.configuration, self.calls.clone());
         if self.text.is_some() {
             // `TextParser.ParseArg`: text, in a text parser.
-            let source = string.as_str().to_string();
-            let nodes = TexParser::new_text(string, &env, self.configuration)?.text_nodes(&source);
-            return Ok(Some(super::node_factory::to_mml_inferred(nodes, false)));
+            return self
+                .calls
+                .call(async move {
+                    let source = string.as_str().to_string();
+                    let nodes = TexParser::new_text(string, env, configuration, calls)
+                        .await?
+                        .text_nodes(&source);
+                    Ok(Some(super::node_factory::to_mml_inferred(nodes, false)))
+                })
+                .await;
         }
-        Ok(TexParser::new(string, &env, self.configuration)?.mml())
+        self.calls
+            .call(async move {
+                Ok(TexParser::new(string, env, configuration, calls)
+                    .await?
+                    .mml())
+            })
+            .await
+    }
+
+    /// A parser of its own for `string` (`new TexParser(string, env,
+    /// configuration)`), on the stack of calls.
+    pub(crate) async fn parser(
+        &self,
+        string: Source,
+        env: EnvList,
+    ) -> Result<TexParser<'a>, TexError> {
+        let (configuration, calls) = (self.configuration, self.calls.clone());
+        self.calls
+            .call(TexParser::new(string, env, configuration, calls))
+            .await
+    }
+
+    /// A text parser of its own for `string` (textmacros' `new
+    /// TextParser(string, env, configuration)`), on the stack of calls.
+    pub(crate) async fn text_parser(
+        &self,
+        string: Source,
+        env: EnvList,
+    ) -> Result<TexParser<'a>, TexError> {
+        let (configuration, calls) = (self.configuration, self.calls.clone());
+        self.calls
+            .call(TexParser::new_text(string, env, configuration, calls))
+            .await
     }
 
     /// `ParseArg(name)`.
-    pub(crate) fn parse_arg(&mut self, name: &str) -> Result<Mml, TexError> {
+    pub(crate) async fn parse_arg(&mut self, name: &str) -> Result<Mml, TexError> {
         let arg = self.get_arg(name)?;
-        Ok(self.sub_parse(arg)?.unwrap_or(Mml::Inferred(Vec::new())))
+        Ok(self
+            .sub_parse(arg)
+            .await?
+            .unwrap_or(Mml::Inferred(Vec::new())))
     }
 
     /// `ParseUpTo(name, token)`.
-    pub(crate) fn parse_up_to(&mut self, name: &str, token: &str) -> Result<Mml, TexError> {
+    pub(crate) async fn parse_up_to(&mut self, name: &str, token: &str) -> Result<Mml, TexError> {
         let arg = self.get_up_to(name, token)?;
-        Ok(self.sub_parse(arg)?.unwrap_or(Mml::Inferred(Vec::new())))
+        Ok(self
+            .sub_parse(arg)
+            .await?
+            .unwrap_or(Mml::Inferred(Vec::new())))
     }
 
     /// `GetDelimiterArg(name)`: a delimiter in braces; `None` for empty
@@ -720,10 +774,10 @@ impl<'a> TexParser<'a> {
     /// from its start (`string = rest; i = 0`): `text` parsed on its own,
     /// where the parser is. What was after `i` is put aside, not copied.
     /// After an error, the string is `text`'s, as it would be in MathJax.
-    pub(crate) fn parse_apart<T>(
+    pub(crate) async fn parse_apart<T>(
         &mut self,
         text: Source,
-        f: impl FnOnce(&mut Self) -> Result<T, TexError>,
+        f: impl AsyncFnOnce(&mut Self) -> Result<T, TexError>,
     ) -> Result<T, TexError> {
         // The character before `i`, which [`TexParser::call_span`] reads.
         let at = self.at();
@@ -737,7 +791,7 @@ impl<'a> TexParser<'a> {
         self.i = at - kept;
         // An error is where the text has it: the string is left as it is,
         // for the error to be located in it.
-        let result = f(self)?;
+        let result = f(self).await?;
         self.string = string;
         self.i = i;
         self.splice(Source::default());

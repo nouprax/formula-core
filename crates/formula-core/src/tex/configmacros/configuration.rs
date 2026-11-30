@@ -106,7 +106,11 @@ fn config(options: &ParseOptions) {
             args.extend(as_args(&def));
             m.map.add(
                 env.clone(),
-                Macro::new(env, crate::tex::newcommand::methods::begin_env as _, args),
+                Macro::new(
+                    env,
+                    crate::tex::types::deep!(env crate::tex::newcommand::methods::begin_env),
+                    args,
+                ),
             );
         }
     }

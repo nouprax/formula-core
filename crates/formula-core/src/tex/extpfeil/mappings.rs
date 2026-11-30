@@ -16,27 +16,27 @@ use crate::tex::types::Arg;
 pub(crate) static EXTPFEIL: MacroTable<MacroMethod> = &[
     (
         "xtwoheadrightarrow",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(8608.0), Arg::Num(12.0), Arg::Num(16.0)],
     ),
     (
         "xtwoheadleftarrow",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(8606.0), Arg::Num(17.0), Arg::Num(13.0)],
     ),
     (
         "xmapsto",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(8614.0), Arg::Num(6.0), Arg::Num(7.0)],
     ),
     (
         "xlongequal",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(61.0), Arg::Num(7.0), Arg::Num(7.0)],
     ),
     (
         "xtofrom",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(8644.0), Arg::Num(12.0), Arg::Num(12.0)],
     ),
     (

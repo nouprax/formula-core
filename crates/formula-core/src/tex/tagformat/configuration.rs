@@ -94,24 +94,41 @@ fn tagformat_config(options: &ParseOptions) {
     let number = option(options, "number");
     let tag = option(options, "tag");
     let reference = option(options, "ref");
-    let Ok(parser) = crate::tex::tex_parser::TexParser::new(
-        crate::tex::source::Source::new(""),
-        &crate::tex::stack_item::EnvList::new(),
-        options,
-    ) else {
+    let format = crate::stack::run(|calls| async move {
+        let parser = crate::tex::tex_parser::TexParser::new(
+            crate::tex::source::Source::new(""),
+            crate::tex::stack_item::EnvList::new(),
+            options,
+            calls,
+        )
+        .await
+        .ok()?;
+        // Each part as text (MathJax's `makeTag` parses `\text{part}`).
+        let form = async |template: &str| {
+            let (left, right) = split(template);
+            crate::tex::mathtools::methods::tag_form_of(&parser, left, right, "")
+                .await
+                .ok()
+        };
+        let format = TagFormat {
+            number: (number != "{n}").then_some(number),
+            tag: if tag != "({tag})" {
+                form(&tag).await
+            } else {
+                None
+            },
+            reference: if reference.is_empty() {
+                None
+            } else {
+                form(&reference).await
+            },
+        };
+        parser.mml();
+        Some(format)
+    });
+    let Some(format) = format else {
         return;
     };
-    // Each part as text (MathJax's `makeTag` parses `\text{part}`).
-    let form = |template: &str| {
-        let (left, right) = split(template);
-        crate::tex::mathtools::methods::tag_form_of(&parser, left, right, "").ok()
-    };
-    let format = TagFormat {
-        number: (number != "{n}").then_some(number),
-        tag: (tag != "({tag})").then(|| form(&tag)).flatten(),
-        reference: (!reference.is_empty()).then(|| form(&reference)).flatten(),
-    };
-    parser.mml();
     options.package_data(DATA, TagFormat::default, |t| *t = format);
 }
 

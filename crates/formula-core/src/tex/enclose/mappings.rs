@@ -15,7 +15,7 @@ use crate::tex::types::Arg;
 /// `enclose`.
 pub(crate) static ENCLOSE: MacroTable<MacroMethod> = &[(
     "enclose",
-    crate::tex::enclose::configuration::enclose as _,
+    crate::tex::types::deep!(crate::tex::enclose::configuration::enclose),
     &[],
 )];
 

@@ -17,7 +17,7 @@ pub(crate) static COLOR: MacroTable<MacroMethod> = &[
     ("color", crate::tex::color::methods::color as _, &[]),
     (
         "textcolor",
-        crate::tex::color::methods::text_color as _,
+        crate::tex::types::deep!(crate::tex::color::methods::text_color),
         &[],
     ),
     (
@@ -25,10 +25,14 @@ pub(crate) static COLOR: MacroTable<MacroMethod> = &[
         crate::tex::color::methods::define_color as _,
         &[],
     ),
-    ("colorbox", crate::tex::color::methods::color_box as _, &[]),
+    (
+        "colorbox",
+        crate::tex::types::deep!(crate::tex::color::methods::color_box),
+        &[],
+    ),
     (
         "fcolorbox",
-        crate::tex::color::methods::f_color_box as _,
+        crate::tex::types::deep!(crate::tex::color::methods::f_color_box),
         &[],
     ),
 ];

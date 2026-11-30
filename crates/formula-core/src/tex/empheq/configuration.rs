@@ -35,7 +35,7 @@ fn inner_env(parser: &TexParser<'_>) -> String {
 /// parses `\begin{env}` in its place (with `{n}` for `env=n`); at
 /// `\end{empheq}` the environment ends, and `left` and `right` are set
 /// beside its display.
-pub(crate) fn empheq(
+pub(crate) async fn empheq(
     parser: &mut TexParser<'_>,
     mut begin: Box<dyn StackItem>,
     _: &[Arg],
@@ -62,12 +62,12 @@ pub(crate) fn empheq(
             .unwrap_or_default();
         // `adjustTable`: the sides parsed where the display ends.
         if left.is_some() || right.is_some() {
-            let parse = |parser: &TexParser<'_>, tex: Option<Source>| match tex {
-                Some(tex) => util::cell_block(parser, &tex),
+            let parse = async |parser: &TexParser<'_>, tex: Option<Source>| match tex {
+                Some(tex) => util::cell_block(parser, &tex).await,
                 None => Ok(Vec::new()),
             };
-            let left = parse(parser, left)?;
-            let right = parse(parser, right)?;
+            let left = parse(parser, left).await?;
+            let right = parse(parser, right).await?;
             if let Some(top) = parser.stack.top_mut(1) {
                 if let Some(mut node) = top.base_mut().pop() {
                     util::sides(&mut node, left, right);

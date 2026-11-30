@@ -75,7 +75,7 @@ struct LeftSides(Vec<Source>);
 /// alignment ends, and the left-hand side is set beside it; a `\label` in
 /// it labels the first row (cases.sty's `\refstepcounter{equation}` before
 /// it).
-pub(crate) fn num_cases(
+pub(crate) async fn num_cases(
     parser: &mut TexParser<'_>,
     begin: Box<dyn StackItem>,
     _: &[Arg],
@@ -98,7 +98,7 @@ pub(crate) fn num_cases(
             .configuration
             .formula_data("cases", LeftSides::default, |l| l.0.pop())
             .unwrap_or_default();
-        let lhs = crate::tex::empheq::util::cell_block(parser, &left)?;
+        let lhs = crate::tex::empheq::util::cell_block(parser, &left).await?;
         let label = {
             let mut tags = parser.configuration.tags();
             let label = tags.label();
@@ -164,13 +164,13 @@ pub(crate) fn num_cases(
 /// `CasesMethods.Entry`: `&` in `numcases`: the rest of the row, up to
 /// `\\`, `\cr`, `\end`, `\label` or a close brace, is text (an `&` in it
 /// is an error); elsewhere base's `Entry`.
-pub(crate) fn entry(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+pub(crate) async fn entry(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let numcases = parser
         .stack
         .top(1)
         .is_some_and(|t| t.get_property("numCases").is_some_and(Prop::truthy));
     if !numcases {
-        return crate::tex::base::methods::entry(parser, name, args);
+        return crate::tex::base::methods::entry(parser, name, args).await;
     }
     let mut item = parser.item_factory_create("cell");
     item.base_mut().set_property("isEntry", true);
@@ -222,7 +222,7 @@ pub(crate) fn entry(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PRe
     // `replace(/^\s*/, '')`, keeping origins.
     let start = re!(r"^\s*").end(&text).unwrap_or(0);
     let text = text.slice_from(start);
-    let node = crate::tex::parse_util::internal_math(parser, &text, None)?;
+    let node = crate::tex::parse_util::internal_math(parser, &text, None).await?;
     // Read: the text is the call's (`&` and what follows it).
     parser.i = i;
     if let Some(node) = node {
@@ -242,11 +242,8 @@ pub(crate) fn environment(
     let mut item = parser.item_factory_create("cases-begin");
     item.base_mut().set_property("name", env.to_string());
     item.base_mut().set_property("end", true);
-    match func(parser, item, args)? {
-        ParseResult::Item(item) => parser.push(item)?,
-        other => return Ok(other),
-    }
-    DONE
+    let result = func(parser, item, args)?;
+    crate::tex::parse_methods::push_item(parser, result)
 }
 
 fn maps(registry: &mut MapHandler) {

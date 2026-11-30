@@ -22,7 +22,7 @@ pub(crate) static UNITS: MacroTable<MacroMethod> = &[
     ),
     (
         "nicefrac",
-        crate::tex::units::configuration::nice_frac as _,
+        crate::tex::types::deep!(crate::tex::units::configuration::nice_frac),
         &[],
     ),
 ];

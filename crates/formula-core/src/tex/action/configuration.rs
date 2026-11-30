@@ -28,14 +28,14 @@ fn push_selected(parser: &mut TexParser<'_>, selected: Option<Mml>) -> PResult {
 
 /// `ActionMethods.Toggle`: `\toggle {math1} {math2} ... \endtoggle` (an
 /// `<maction actiontype="toggle">`): the first state.
-pub(crate) fn toggle(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn toggle(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let mut children = Vec::new();
     loop {
         let arg = parser.get_arg(name)?;
         if arg.as_str() == "\\endtoggle" {
             break;
         }
-        children.push(parser.sub_parse(arg)?);
+        children.push(parser.sub_parse(arg).await?);
     }
     let first = children.into_iter().next().flatten();
     push_selected(parser, first)
@@ -44,9 +44,9 @@ pub(crate) fn toggle(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResu
 /// `ActionMethods.Mathtip`: `\mathtip{math}{tip}` (an
 /// `<maction actiontype="tooltip">`): the math; the tip is parsed and
 /// dropped.
-pub(crate) fn mathtip(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
-    let arg = parser.parse_arg(name)?;
-    let _tip = parser.parse_arg(name)?;
+pub(crate) async fn mathtip(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let arg = parser.parse_arg(name).await?;
+    let _tip = parser.parse_arg(name).await?;
     push_selected(parser, Some(arg))
 }
 

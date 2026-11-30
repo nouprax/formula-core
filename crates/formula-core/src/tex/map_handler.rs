@@ -74,18 +74,24 @@ impl SubHandler {
 
     /// `parse`: the first map that parses the token; if none does (or one
     /// says to fall back), the first fallback.
-    pub(crate) fn parse(&self, parser: &mut TexParser<'_>, token: &str) -> PResult {
+    pub(crate) async fn parse(&self, parser: &mut TexParser<'_>, token: &str) -> PResult {
         let hits = token_index::hits(token);
         for i in 0..self.configuration.len() {
             let map = Rc::clone(self.configuration.get(i).expect("in range"));
-            match map.parse_indexed(parser, token, hits)? {
+            let mut result = map.parse_indexed(parser, token, hits)?;
+            if let Some(ParseResult::Deep(call)) = result {
+                result = Some(call(parser).await?);
+            }
+            match result {
                 Some(ParseResult::Fallback) => break,
                 Some(result) if result.truthy() => return Ok(result),
                 _ => {}
             }
         }
         if let Some(fallback) = self.fallback.get(0) {
-            fallback(parser, token)?;
+            if let ParseResult::Deep(call) = fallback(parser, token)? {
+                call(parser).await?;
+            }
         }
         Ok(ParseResult::Done(false))
     }

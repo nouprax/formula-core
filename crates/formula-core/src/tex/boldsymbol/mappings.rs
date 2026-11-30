@@ -15,7 +15,7 @@ use crate::tex::types::Arg;
 /// `boldsymbol`.
 pub(crate) static BOLDSYMBOL: MacroTable<MacroMethod> = &[(
     "boldsymbol",
-    crate::tex::boldsymbol::configuration::boldsymbol as _,
+    crate::tex::types::deep!(crate::tex::boldsymbol::configuration::boldsymbol),
     &[],
 )];
 
