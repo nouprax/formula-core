@@ -46,7 +46,7 @@ that equation numbers continue and `\eqref` sees every `\label`, even a
 later one; in-line formulas get those labels through `Extend`:
 
 ```csharp samples/windows/dotnet/host/Markdown.cs#document
-var options = new Options { Tags = Numbers.Ams, Packages = ["noerrors"] };
+var options = new Options { Tags = Numbers.Ams, Packages = new[] { "noerrors" } };
 var math = new Renderer(options);
 Blocks = Markdown.Parse(markdown);
 // Lay the page's formulas out together, so that numbers continue and
