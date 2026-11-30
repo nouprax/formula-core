@@ -201,7 +201,7 @@ impl Deep {
 
     /// Where a handler's map `index` gave it: unless a handler under it
     /// had it first, what this one does with its result.
-    pub(crate) fn from_map(
+    pub(crate) fn via_map(
         &mut self,
         handlers: &std::rc::Rc<super::map_handler::SubHandlers>,
         kind: HandlerType,
@@ -217,14 +217,14 @@ impl Deep {
     }
 
     /// Where a handler's fallback gave it.
-    pub(crate) fn from_fallback(&mut self) {
+    pub(crate) fn via_fallback(&mut self) {
         if matches!(self.then, Then::Open) {
             self.then = Then::Fallback;
         }
     }
 
     /// `controlSequence`'s: the parse of the command `name` gave it.
-    pub(crate) fn from_command(&mut self, name: String) {
+    pub(crate) fn via_command(&mut self, name: String) {
         if self.token.is_none() {
             self.token = Some(name);
         }

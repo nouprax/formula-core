@@ -67,7 +67,7 @@ pub(crate) fn control_sequence(parser: &mut TexParser<'_>, _c: &str) -> PResult 
         // The macro's method parses arguments in parsers of their own,
         // which the parse runs.
         ParseResult::Deep(mut call) => {
-            call.from_command(name);
+            call.via_command(name);
             Ok(ParseResult::Deep(call))
         }
         // Handled, by a map or the fallback (MathJax's returns nothing).

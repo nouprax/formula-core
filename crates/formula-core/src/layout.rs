@@ -15,8 +15,8 @@ use crate::shapes;
 use crate::variants::Variant;
 use std::future::Future;
 use std::pin::Pin;
-use std::task::Poll;
 use std::rc::Rc;
+use std::task::Poll;
 
 use crate::stack::Out;
 
@@ -4155,6 +4155,7 @@ impl Future for Laid<'_, '_> {
         // there as the box is).
         match unsafe { self.get_unchecked_mut() } {
             Laid::Leaf(b) => Poll::Ready(b.take().expect("a box polled once")),
+            // SAFETY: as above.
             Laid::Call(call) => unsafe { Pin::new_unchecked(call) }.poll(cx),
         }
     }
@@ -5545,4 +5546,3 @@ mod tests {
         assert!((glyphs(&raised)[0].y + 0.5).abs() < 1e-6);
     }
 }
-

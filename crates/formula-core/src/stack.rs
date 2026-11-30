@@ -345,7 +345,12 @@ impl Calls {
         &self,
         make: impl FnOnce() -> F,
     ) -> Frame<'f> {
-        const { assert!(align_of::<Made<F>>() <= ALIGN, "a frame aligned as a chunk is") };
+        const {
+            assert!(
+                align_of::<Made<F>>() <= ALIGN,
+                "a frame aligned as a chunk is"
+            )
+        };
         let arena = &self.0.arena;
         let (at, mark) = arena.alloc(Layout::new::<Made<F>>());
         let made = at.cast::<Made<F>>().as_ptr();
@@ -468,7 +473,10 @@ impl Calls {
                     unsafe { stack.pop(top) };
                 } else {
                     // It called: the callee is on top, and it waits under it.
-                    assert!(stack.top.get() != Some(top), "a call waits only on its callee");
+                    assert!(
+                        stack.top.get() != Some(top),
+                        "a call waits only on its callee"
+                    );
                 }
             }
         }

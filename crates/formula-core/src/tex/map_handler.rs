@@ -93,7 +93,7 @@ impl SubHandler {
                 match map.parse_indexed(parser, token, hits)? {
                     Some(ParseResult::Fallback) => break,
                     Some(ParseResult::Deep(mut call)) => {
-                        call.from_map(handlers, kind, i);
+                        call.via_map(handlers, kind, i);
                         return Ok(ParseResult::Deep(call));
                     }
                     Some(result) if result.truthy() => return Ok(result),
@@ -103,7 +103,7 @@ impl SubHandler {
         }
         if let Some(fallback) = self.fallback.get(0) {
             if let ParseResult::Deep(mut call) = fallback(parser, token)? {
-                call.from_fallback();
+                call.via_fallback();
                 return Ok(ParseResult::Deep(call));
             }
         }
