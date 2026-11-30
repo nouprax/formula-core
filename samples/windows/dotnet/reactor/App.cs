@@ -31,16 +31,15 @@ namespace Sample
             // The tests: the page on light and dark, its text clear, and the probe.
             var clear = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
             return ScrollViewer(VStack(16,
-                Frame(Page(markdown, clear, new SolidColorBrush(Microsoft.UI.Colors.Black)), "light",
-                      Microsoft.UI.Colors.White),
-                Frame(Page(markdown, clear, new SolidColorBrush(Microsoft.UI.Colors.White)), "dark",
-                      Windows.UI.Color.FromArgb(255, 30, 30, 30)),
+                Frame(Page(markdown, clear, new SolidColorBrush(Microsoft.UI.Colors.Black)), "light", "#FFFFFFFF"),
+                Frame(Page(markdown, clear, new SolidColorBrush(Microsoft.UI.Colors.White)), "dark", "#FF1E1E1E"),
                 XamlHost(Check.Tests.Probe)
             ).Padding(16)).OnMount(root => Check.Tests.Run(root, "reactor"));
         }
 
-        private static Element Frame(Element page, string id, Windows.UI.Color background) =>
-            Border(page).Background(new SolidColorBrush(background)).Padding(16)
+        // The tests' pages are on fixed colors, not the theme's.
+        private static Element Frame(Element page, string id, string background) =>
+            Border(page).Background(background).Padding(16)
                 .HorizontalAlignment(HorizontalAlignment.Left).AutomationId(id);
 
         /// <summary>The page, its text in <paramref name="text"/> (null: the theme's), its formulas in <paramref name="ink"/>.</summary>
