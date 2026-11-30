@@ -818,7 +818,7 @@ fn next_dots_mark(parser: &TexParser<'_>) -> Option<char> {
     use crate::tex::types::HandlerType;
     // What TeX reads next: past spaces and comments, which it drops when
     // it reads a line.
-    let mut rest = &parser.string()[parser.i..];
+    let mut rest = parser.rest();
     loop {
         rest = rest.trim_start_matches(crate::tex::tex_parser::is_space);
         match rest.strip_prefix('%') {

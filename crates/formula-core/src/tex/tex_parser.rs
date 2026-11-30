@@ -133,6 +133,12 @@ impl<'a> TexParser<'a> {
         &self.string
     }
 
+    /// `string.slice(i)`: the text from `i` on, empty when `i` is past
+    /// the end (as a control sequence at the end leaves it).
+    pub(crate) fn rest(&self) -> &str {
+        &self.string[self.at()..]
+    }
+
     /// `parse(kind, input)`: has the handlers of `kind` parse `token`.
     pub(crate) async fn parse(&mut self, kind: HandlerType, token: &str) -> PResult {
         let i = self.save_i;
@@ -361,7 +367,7 @@ impl<'a> TexParser<'a> {
     /// `getCodePoint`: the character at `i` (`'\0'` at the end, MathJax's
     /// empty string; callers test for the end first).
     pub(crate) fn get_code_point(&self) -> char {
-        self.string[self.i..].chars().next().unwrap_or('\0')
+        self.string[self.at()..].chars().next().unwrap_or('\0')
     }
 
     /// The character at `i`, if there is one.
@@ -387,7 +393,7 @@ impl<'a> TexParser<'a> {
     /// backslash): letters, and a space after them skipped, or one
     /// character. A line break (which `.` does not match) is a space.
     pub(crate) fn get_cs(&mut self) -> String {
-        let rest = &self.string[self.i..];
+        let rest = &self.string[self.at()..];
         // `CS[2] || CS[1]`: the letters, or the one character.
         if let Some(cs) = re!(r"^(([a-z]+) ?|[\uD800-\uDBFF].|.)", "i").find(rest)
             && let (Some((_, end)), Some((a, b))) = (cs[0], cs[2].or(cs[1]))
@@ -585,7 +591,7 @@ impl<'a> TexParser<'a> {
                 return Ok(format!("{value}{unit}"));
             }
         } else {
-            let rest = &self.string[self.i..];
+            let rest = &self.string[self.at()..];
             if let Some((value, unit, length)) = unit_util::match_dimen(rest, true) {
                 self.i += length;
                 return Ok(format!("{value}{unit}"));

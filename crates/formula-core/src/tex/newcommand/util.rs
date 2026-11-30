@@ -215,7 +215,7 @@ pub(crate) fn get_parameter(
         } else if c == '\\' {
             parser.i += 1;
             has_braces = false;
-            let rest = &parser.string()[parser.i..];
+            let rest = parser.rest();
             // `parser.i += match[0].length`: the match's length in UTF-16
             // units, from here (a line terminator `.` passed over is one
             // unit), to the end of the character it ends in.
@@ -248,7 +248,7 @@ pub(crate) fn get_parameter(
 /// `MatchParam`: whether `param` is next (and is not the start of a
 /// longer control word), going past it if it is.
 pub(crate) fn match_param(parser: &mut TexParser<'_>, param: &str) -> bool {
-    let s = &parser.string()[parser.i..];
+    let s = parser.rest();
     if !s.starts_with(param) {
         return false;
     }

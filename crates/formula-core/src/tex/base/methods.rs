@@ -187,7 +187,7 @@ pub(crate) fn prime(parser: &mut TexParser<'_>, _c: &str, _: &[Arg]) -> PResult 
 
 /// `Comment`: `%` to the end of the line.
 pub(crate) fn comment(parser: &mut TexParser<'_>, _c: &str, _: &[Arg]) -> PResult {
-    while parser.i < parser.string().len() && !parser.string()[parser.i..].starts_with('\n') {
+    while parser.i < parser.string().len() && !parser.rest().starts_with('\n') {
         parser.i += parser.get_code_point().len_utf8();
     }
     DONE
@@ -703,7 +703,7 @@ pub(crate) fn hskip(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PRe
 fn skip_glue_part(parser: &mut TexParser<'_>, keyword: &str) {
     let start = parser.i;
     parser.get_next();
-    if !parser.string()[parser.i..].starts_with(keyword) {
+    if !parser.rest().starts_with(keyword) {
         parser.i = start;
         return;
     }
@@ -958,7 +958,7 @@ pub(crate) fn matrix(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PR
         // As plain TeX's, a display's whole alignment (MathJax's is
         // anywhere), whose rows' third cells are their numbers.
         check_eqn_env(parser, false)?;
-        array.tag_sources = number_sources(&parser.string()[parser.i..]);
+        array.tag_sources = number_sources(parser.rest());
     }
     if args.get(6).is_some_and(Arg::truthy) {
         array.base_mut().set_property("isCases", true);
@@ -1125,10 +1125,10 @@ pub(crate) fn cr(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
 pub(crate) fn cr_latex(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let mut gap = None;
     if !args.first().is_some_and(Arg::truthy) {
-        if parser.string()[parser.i..].starts_with('*') {
+        if parser.rest().starts_with('*') {
             parser.i += 1;
         }
-        if parser.string()[parser.i..].starts_with('[') {
+        if parser.rest().starts_with('[') {
             let dim = parser.get_brackets_or(name, "")?;
             if !dim.is_empty() {
                 gap = Some(unit_util::length(&dim).ok_or_else(|| {

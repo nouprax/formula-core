@@ -234,7 +234,7 @@ pub(crate) async fn begin_env(
             if !edef.is_empty() {
                 // `addArgs(parser, string.slice(0, i), edef)`: its space
                 // goes after what is before `i`, its length counts all.
-                let before = &parser.string()[..parser.i];
+                let before = &parser.string()[..parser.i.min(parser.string().len())];
                 let mut text = Source::default();
                 if re!("^[a-z]", "i").test(&edef) && parse_util::ends_with_control_word(before) {
                     let at = parser.string().byte_span(parser.i.saturating_sub(1));

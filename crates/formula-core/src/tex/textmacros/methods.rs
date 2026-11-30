@@ -53,7 +53,7 @@ pub(crate) async fn macro_fallback(parser: &mut TexParser<'_>, name: &str) -> PR
 /// `Comment`: `%`, to the end of the line.
 pub(crate) fn comment(parser: &mut TexParser<'_>, _c: &str, _: &[Arg]) -> PResult {
     let s = parser.string().as_str();
-    let end = s[parser.i..]
+    let end = s[parser.i.min(s.len())..]
         .find('\n')
         .map_or(s.len(), |j| parser.i + j + 1);
     parser.i = end;
@@ -194,7 +194,7 @@ pub(crate) fn close_quote(parser: &mut TexParser<'_>, c: &str, _: &[Arg]) -> PRe
 }
 
 fn quote(parser: &mut TexParser<'_>, c: &str, double: &str, single: &str) -> PResult {
-    if parser.string().as_str()[parser.i..].starts_with(c) {
+    if parser.rest().starts_with(c) {
         parser.i += c.len();
         add(parser, double);
     } else {

@@ -90,7 +90,7 @@ fn raw_unicode(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
 fn char_command(parser: &mut TexParser<'_>, _name: &str, _: &[Arg]) -> PResult {
     let cs = parser.current_cs.clone();
     let next = parser.get_next();
-    let s = &parser.string().as_str()[parser.i..];
+    let s = parser.rest();
     let number = |m: Option<crate::tex::regexp::Match>, radix: u32| match m {
         Some(m) => (
             u32::from_str_radix(m.get(1), radix)
