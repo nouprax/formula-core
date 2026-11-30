@@ -43,6 +43,9 @@ public static class Tests
             File.AppendAllText(Path.Combine(AppContext.BaseDirectory, "check.log"), $"FAIL unhandled: {e.ExceptionObject}\n");
     }
 
+    // Between the probe's two frames, in DIPs.
+    private const double Gap = 40;
+
     /// <summary>Whether the app was started to run the tests.</summary>
     public static bool Enabled => Environment.GetCommandLineArgs().Contains("--test");
 
@@ -71,9 +74,6 @@ public static class Tests
                 Child = child,
                 Width = width,
                 Height = height,
-                // A Glyphs element's bounds are the font's line, taller than
-                // its ink, and a bitmap of the frame takes in what overflows.
-                Clip = new RectangleGeometry { Rect = new Windows.Foundation.Rect(0, 0, width, height) },
                 Padding = new Thickness(-f.Start * em + 4, 4, 0, 0),
                 Background = new SolidColorBrush(Microsoft.UI.Colors.White),
                 HorizontalAlignment = HorizontalAlignment.Left,
@@ -84,9 +84,18 @@ public static class Tests
             AutomationProperties.SetAutomationId(b, id);
             return b;
         }
-        var panel = new StackPanel();
+        // Side by side in one bitmap: a Glyphs element's bounds are the
+        // font's line, taller than its ink, and a bitmap of an element takes
+        // in all its children's bounds, so two bitmaps would not line up.
+        var panel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = Gap,
+            HorizontalAlignment = HorizontalAlignment.Left,
+        };
         panel.Children.Add(Frame(glyphs, "glyphs"));
         panel.Children.Add(Frame(outline, "outline"));
+        AutomationProperties.SetAutomationId(panel, "probe");
         return panel;
     }
 
@@ -218,24 +227,27 @@ public static class Tests
     /// <summary>Glyphs drawn by id and the outline cover the same pixels, to a pixel.</summary>
     private static async Task Glyphs(FrameworkElement root)
     {
-        (int w, int h, byte[] a) = await Pixels(Find<Border>(root, "glyphs") ?? throw new InvalidOperationException("no probe"));
-        (int w2, int h2, byte[] b) = await Pixels(Find<Border>(root, "outline")!);
-        Check(w == w2 && h == h2, $"probe sizes {w}x{h}, {w2}x{h2}");
-        if (w != w2 || h != h2)
+        StackPanel probe = Find<StackPanel>(root, "probe") ?? throw new InvalidOperationException("no probe");
+        (int w, int h, byte[] p) = await Pixels(probe);
+        double scale = probe.XamlRoot.RasterizationScale;
+        int frame = (int)Math.Round(Find<Border>(probe, "glyphs")!.ActualWidth * scale);
+        int gap = (int)Math.Round(Gap * scale);
+        // What the glyphs' bounds add on the left; the outline's add nothing.
+        int left = w - 2 * frame - gap;
+        Check(left >= 0, $"probe {w} px wide, its frames {frame} px");
+        if (left < 0)
         {
-            Dump(await Encode(w, h, a), "probe-glyphs.png");
-            Dump(await Encode(w2, h2, b), "probe-outline.png");
             return;
         }
-        // Dark pixels: the ink, on white.
-        bool Covered(byte[] p, int x, int y) => x >= 0 && y >= 0 && x < w && y < h && p[(y * w + x) * 4] < 128;
-        bool Around(byte[] p, int x, int y)
+        // Dark pixels: the ink, on white; a frame's pixel (x, y).
+        bool Covered(int at, int x, int y) => x >= 0 && y >= 0 && x < frame && y < h && p[(y * w + at + x) * 4] < 128;
+        bool Around(int at, int x, int y)
         {
             for (int dy = -1; dy <= 1; dy++)
             {
                 for (int dx = -1; dx <= 1; dx++)
                 {
-                    if (Covered(p, x + dx, y + dy))
+                    if (Covered(at, x + dx, y + dy))
                     {
                         return true;
                     }
@@ -243,10 +255,11 @@ public static class Tests
             }
             return false;
         }
+        int a = left, b = left + frame + gap;
         int solid = 0, stray = 0;
         for (int y = 0; y < h; y++)
         {
-            for (int x = 0; x < w; x++)
+            for (int x = 0; x < frame; x++)
             {
                 solid += Covered(a, x, y) ? 1 : 0;
                 stray += (Covered(a, x, y) && !Around(b, x, y)) || (Covered(b, x, y) && !Around(a, x, y)) ? 1 : 0;
