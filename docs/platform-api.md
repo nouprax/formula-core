@@ -383,30 +383,39 @@ formula.draw(canvas, x, baselineY, textSizePx, color)
 ```cpp
 #include <formula_core.hpp>
 
-fc::Renderer math{dwriteFactory};                  // loads the bundled font as an in-memory collection
+fc::Renderer math{factory};                          // loads the bundled font from memory
 
 // A host (any Markdown renderer) building an IDWriteTextLayout, at an in-line formula:
-// insert fragment.placeholder() (U+FFFC and spaces) into its text, then after creating the layout:
-auto fragment = math.inline_fragment(node.latex, fontSizeDip);
-fragment.apply(layout.get(), textPosition);        // SetInlineObject per segment, spacing on the gaps
+fc::Fragment f = math.fragment(node.latex, sizeDip);
+text += f.text();                                    // U+FFFC per piece, the spaces between, an LTR embedding
+// ... after creating the layout:
+f.apply(layout, position, target, textBrush);        // SetInlineObject per piece, the spaces' widths
 
-// One formula as an inline object in your own layout.
-winrt::com_ptr<IDWriteInlineObject> obj = math.inline_object(math.formula(L"\\pi r^2"), fontSizeDip);
-layout->SetInlineObject(obj.get(), {position, 1});
+// at a display formula: one object as wide as the layout, on a line of its own
+fc::Fragment d = math.display(node.latex, sizeDip, widthDip);
 
 // Direct2D
-formula.draw(d2dContext, baselineOrigin, fontSizeDip, brush);
+formula.draw(target, baselineOrigin, sizeDip, brush);
 ```
 
 - `IDWriteInlineObject::GetMetrics` reports `width`, `height = ascent +
   descent` and `baseline = ascent`; `GetOverhangMetrics` reports the ink
-  overhang; `GetBreakConditions` carries the segment penalties. Drawing
-  uses `DrawGlyphRun` per run (the core's runs map 1:1 onto
-  `DWRITE_GLYPH_RUN`) and `FillRectangle` / `FillGeometry`.
-- RAII handles (`fc::Formula`, `fc::Pieces`) wrap the C ABI, so C
-  users and C++ users share one library.
-- Accessibility: the hosting control exposes the alt text through UI
-  Automation (`Name`).
+  overhang. Break conditions are neutral; the characters between pieces
+  carry the penalties, as on the other platforms (U+0020, U+00A0 or
+  U+2060, U+2028), inside U+202A … U+202C: DirectWrite does not know the
+  isolates. The spaces' widths are set with `SetCharacterSpacing` (no
+  advance of their own, the glue as their minimum advance).
+- Drawing uses `DrawGlyphRun` per run (the core's runs map 1:1 onto
+  `DWRITE_GLYPH_RUN`) and `FillRectangle` / `FillGeometry`. Direct2D's
+  `DrawTextLayout` passes an inline object neither its target nor the
+  text's brush, so `apply` takes them; a brush set as the range's drawing
+  effect takes the brush's place, as for text.
+- A `\*`'s `×` is drawn when `HitTestTextPosition` shows a line break
+  right after its piece; it is not reserved in the line.
+- RAII handles (`fc::Formula`, copies sharing one list) wrap the C ABI,
+  so C users and C++ users share one library.
+- Accessibility: the hosting control exposes the alt text
+  (`fragment.alt()`) through UI Automation (`Name`).
 
 #### Web (npm package `formula-core`, TypeScript)
 
@@ -466,7 +475,7 @@ the code the tutorial shows.
 | `samples/web` | A page rendered by a tiny Markdown-like host, DOM and HTML-string paths, `<fc-math>`, Canvas2D | Playwright on Linux (here too) |
 | `samples/apple` | A host over the package (iOS and macOS) and a macOS SwiftUI app: an `NSTextView` with TextKit 2, SwiftUI `Text`, Core Graphics drawing | `swift test` on the macOS runner (geometry, screenshots) and `xcodebuild test` on the iOS simulator (geometry) |
 | `samples/android` | One app: a `TextView` with spans, Compose `Text` with inline content, `Canvas` drawing; API 31+ and a pre-31 device for the outline path | JVM screenshot tests (Robolectric native graphics) and an emulator job for API 26 and 34 |
-| `samples/windows` | A Win32 C++ app: an `IDWriteTextLayout` with inline objects, Direct2D drawing | A test binary on the Windows runner that renders off-screen through WIC |
+| `samples/windows` | A Win32 C++ app: an `IDWriteTextLayout` with inline objects, Direct2D drawing; a WinUI 3 XAML (C++/WinRT) app with `RichTextBlock` | A test binary on the Windows runner that renders off-screen through WIC; the WinUI app is built |
 
 The host in every sample is the same small, repo-internal stand-in for
 "a Markdown renderer": it splits paragraphs, `*emphasis*`, `[links](…)`,
@@ -517,8 +526,8 @@ Each step is its own PR.
    host and the tutorial-snippet check.
 3. Swift package, with `samples/apple`.
 4. Android library, with `samples/android`.
-5. Windows C++ header, with `samples/windows` (Win32).
-6. Windows C# / WinUI wrapper over the C ABI, with a WinUI sample.
+5. Windows C++ header, with `samples/windows` (Win32 and WinUI 3 XAML).
+6. Windows C# wrapper over the C ABI, with WinUI samples (XAML and Reactor).
 7. Later, optional: FindTeX for plain-text hosts.
 
 ## Open questions
