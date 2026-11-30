@@ -8,6 +8,7 @@
 #          ├─ android ─┼─ CI passed
 #          └─ perf ────┤  (pull requests only)
 #   apple ─────────────┤  (macOS: builds its own libraries)
+#   windows ───────────┤  (Windows: builds its own libraries)
 #   fuzz ──────────────┘
 #
 # Branch protection needs only `CI passed`: it fails when any job above
@@ -59,6 +60,10 @@ jobs:
         name: Apple
         uses: ./.github/workflows/apple.yml
 
+    windows:
+        name: Windows
+        uses: ./.github/workflows/windows.yml
+
     fuzz:
         name: Fuzz
         uses: ./.github/workflows/fuzz.yml
@@ -72,7 +77,7 @@ jobs:
     passed:
         name: CI passed
         if: always()
-        needs: [lint, build, test, bindings, web, android, apple, fuzz, perf]
+        needs: [lint, build, test, bindings, web, android, apple, windows, fuzz, perf]
         runs-on: ubuntu-latest
         steps:
             - name: Fail if a job failed or was cancelled

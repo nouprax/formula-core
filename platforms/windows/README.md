@@ -59,7 +59,14 @@ The header, namespace `fc`:
     or numbered from its start.
   - `fc::box(object)` finds the `fc::Box` behind a layout's inline object.
 
-Samples: [`samples/windows`](../../samples/windows), a Win32 app over a
-tiny Markdown host, and its tests (geometry, and pixel goldens drawn
-off-screen through WIC); CI runs them on `windows-2025`
-(`.github/workflows/windows.yml`).
+Samples, in [`samples/windows`](../../samples/windows), over a tiny
+Markdown host (`host/`):
+
+- `app/`: a Win32 app (CMake), with its tests in `tests/` (geometry, and
+  pixel goldens drawn off-screen through WIC).
+- `winui/`: a WinUI 3 XAML app (C++/WinRT, MSBuild, unpackaged), whose
+  `RichTextBlock` holds each piece of a formula as an image in an
+  `InlineUIContainer`.
+
+CI (`.github/workflows/windows.yml`, `windows-2025`) runs the tests,
+builds the WinUI app and starts it.

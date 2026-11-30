@@ -1,12 +1,11 @@
-# The C++ header and its Win32 sample on Windows: the Rust library as a DLL
-# (MSVC), the sample app, and its tests (geometry, and screenshots drawn
-# off-screen through WIC).
+# The C++ header and its samples on Windows: the Rust library as a DLL
+# (MSVC); the Win32 sample and its tests (geometry, and screenshots drawn
+# off-screen through WIC); the WinUI 3 XAML sample, built, started, and its
+# window printed to the log (base64 PNG lines).
 name: Windows
 
 on:
     workflow_call:
-    push:
-        branches: [claude/project-thread-zgegm7]
 
 permissions:
     contents: read
