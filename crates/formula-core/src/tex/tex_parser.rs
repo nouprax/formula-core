@@ -34,7 +34,7 @@ pub(crate) struct TexParser<'a> {
     pub configuration: &'a ParseOptions,
     /// The stack of calls a parse of an argument goes on
     /// ([`crate::stack`]).
-    pub calls: Calls<'a>,
+    pub calls: Calls,
     /// textmacros' `TextParser`: the parser parses text, with textmacros'
     /// handlers, and keeps what it makes here (its subclass's fields).
     pub text: Option<Box<super::textmacros::text_parser::TextState>>,
@@ -56,7 +56,7 @@ impl<'a> TexParser<'a> {
         string: Source,
         env: EnvList,
         configuration: &'a ParseOptions,
-        calls: Calls<'a>,
+        calls: Calls,
     ) -> Result<Self, TexError> {
         Self::new_parser(string, env, configuration, calls, None).await
     }
@@ -66,7 +66,7 @@ impl<'a> TexParser<'a> {
         string: Source,
         env: EnvList,
         configuration: &'a ParseOptions,
-        calls: Calls<'a>,
+        calls: Calls,
     ) -> Result<Self, TexError> {
         let state = Box::new(super::textmacros::text_parser::TextState::new());
         Self::new_parser(string, env, configuration, calls, Some(state)).await
@@ -76,7 +76,7 @@ impl<'a> TexParser<'a> {
         string: Source,
         mut env: EnvList,
         configuration: &'a ParseOptions,
-        calls: Calls<'a>,
+        calls: Calls,
         text: Option<Box<super::textmacros::text_parser::TextState>>,
     ) -> Result<Self, TexError> {
         let inner = match env.remove("isInner") {

@@ -1341,13 +1341,13 @@ pub(crate) async fn aboxed_phantom(parser: &mut TexParser<'_>, name: &str, _: &[
     // Measured in a group: what it defines is undone after it.
     let definitions = parser.configuration.handlers().save();
     let saved = (!counts).then(|| parser.configuration.tags().state().clone());
-    let parsed = parser.sub_parse(tex);
+    let parsed = parser.sub_parse(tex).await;
     if let Some(saved) = saved {
         *parser.configuration.tags().state() = saved;
     }
     definitions.restore();
     let mut items = vec![Node::StyleSwitch(Style::Display, Span::NONE)];
-    items.extend(parsed.await?.map_or(Vec::new(), Mml::into_nodes));
+    items.extend(parsed?.map_or(Vec::new(), Mml::into_nodes));
     parser.push_node(Node::Phantom {
         body: Box::new(Node::Row(items, Span::NONE)),
         h: true,

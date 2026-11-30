@@ -13,6 +13,8 @@ use crate::display::{Color, DisplayList, Glyph, IR_VERSION, Item, Link, Path, Ru
 use crate::font::{Corner, GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants, MathFont};
 use crate::shapes;
 use crate::variants::Variant;
+use std::future::Future;
+use std::pin::Pin;
 use std::rc::Rc;
 
 mod bussproofs;
@@ -155,7 +157,7 @@ impl Ms {
 /// Lays out `node` in `style`.
 pub fn layout(node: &Node, font: &dyn MathFont, style: Style) -> DisplayList {
     let ctx = Ctx::new(font);
-    finish(ctx.node(node, Ms::new(style)))
+    finish(ctx.run(ctx.node(node, Ms::new(style))))
 }
 
 /// Turns a finished box into a draw list.
@@ -509,6 +511,9 @@ pub(crate) struct Ctx<'a> {
     /// (an [`Array`]'s `sides`), for the [`Node::DisplayDelimiter`]s in
     /// them.
     display_extent: std::cell::Cell<Option<(f32, f32)>>,
+    /// The stack of calls the layout of each node goes on
+    /// ([`crate::stack`]).
+    calls: crate::stack::Calls,
 }
 
 /// [`Ctx`]'s arrow labels.
@@ -534,6 +539,7 @@ impl<'a> Ctx<'a> {
             arrow_labels: Default::default(),
             adjusted: Default::default(),
             display_extent: Default::default(),
+            calls: crate::stack::Calls::new(),
         }
     }
 
@@ -563,14 +569,14 @@ impl<'a> Ctx<'a> {
     /// Text, as in `\text` or a `\tag`: upright glyphs (letters and digits
     /// in `variant` if given), spaces as the font's space, and its in-line
     /// math.
-    pub(crate) fn text(&self, text: &Text, variant: Option<Variant>, style: Ms) -> LBox {
+    pub(crate) async fn text(&self, text: &Text, variant: Option<Variant>, style: Ms) -> LBox {
         let s = self.scale(style);
         let math_style = self.text_math_style(style);
         let mut out = LBox::default();
         for part in &text.parts {
             let b = match part {
                 TextPiece::Plain(t) => self.plain_text(t, variant, s),
-                TextPiece::Math(node) => self.node(node, math_style),
+                TextPiece::Math(node) => self.node(node, math_style).await,
             };
             out.ascent = out.ascent.max(b.ascent);
             out.descent = out.descent.max(b.descent);
@@ -621,14 +627,14 @@ impl<'a> Ctx<'a> {
 
     /// `tag` in tag form `form`: its left and right as text, the tag in
     /// the form's font.
-    pub(crate) fn tag_text(&self, form: &crate::ast::TagForm, tag: &Text, style: Ms) -> LBox {
+    pub(crate) async fn tag_text(&self, form: &crate::ast::TagForm, tag: &Text, style: Ms) -> LBox {
         let mut out = LBox::default();
         for (text, variant) in [
             (&form.left, None),
             (tag, form.variant()),
             (&form.right, None),
         ] {
-            let b = self.text(text, variant, style);
+            let b = self.text(text, variant, style).await;
             out.ascent = out.ascent.max(b.ascent);
             out.descent = out.descent.max(b.descent);
             let x = out.width;
@@ -640,7 +646,7 @@ impl<'a> Ctx<'a> {
 
     /// `\ref` / `\eqref`: the label's tag, `???` if unknown, marked as a
     /// link.
-    fn reference(
+    async fn reference(
         &self,
         label: &str,
         eq: Option<&crate::ast::TagForm>,
@@ -659,9 +665,9 @@ impl<'a> Ctx<'a> {
         // where the reference is, as MathJax parses it there.
         let tag = known.map(|tag| definitions.text(tag, style.size));
         let mut b = match (tag, eq) {
-            (Some(tag), Some(form)) => self.tag_text(form, &tag, style),
-            (Some(tag), None) => self.text(&tag, None, style),
-            (None, _) => self.text(&Text::plain("???"), None, style),
+            (Some(tag), Some(form)) => self.tag_text(form, &tag, style).await,
+            (Some(tag), None) => self.text(&tag, None, style).await,
+            (None, _) => self.text(&Text::plain("???"), None, style).await,
         };
         self.in_reference.set(outer);
         // Only the outermost reference is a link.
@@ -704,8 +710,13 @@ impl<'a> Ctx<'a> {
     /// and only the one in use is on the stack. (In a debug build, one
     /// function's frame holds every arm's locals and temporaries side by
     /// side.)
-    pub(crate) fn node(&self, node: &Node, style: Ms) -> LBox {
-        crate::stack::grown(|| layout_of(node)(self, node, style))
+    pub(crate) async fn node(&self, node: &Node, style: Ms) -> LBox {
+        self.calls.call(layout_of(node)(self, node, style)).await
+    }
+
+    /// Runs `layout` (of this context) to its end: where a layout starts.
+    pub(crate) fn run<T>(&self, layout: impl Future<Output = T>) -> T {
+        self.calls.run(layout)
     }
 
     /// A character without scripts: rule 17, it includes its italic
@@ -719,19 +730,19 @@ impl<'a> Ctx<'a> {
 
     /// Display equations in-line: laid out with their tags by `equations`;
     /// elsewhere only the body.
-    fn inline_equations(&self, eq: &crate::ast::Equations, style: Ms) -> LBox {
+    async fn inline_equations(&self, eq: &crate::ast::Equations, style: Ms) -> LBox {
         match eq.kind {
-            EquationKind::Display | EquationKind::Equation => self.row(&eq.body, style),
+            EquationKind::Display | EquationKind::Equation => self.row(&eq.body, style).await,
             _ => match eq.body.as_slice() {
-                [Node::Array(array, _)] => self.array(array.as_ref(), style),
-                other => self.row(other, style),
+                [Node::Array(array, _)] => self.array(array.as_ref(), style).await,
+                other => self.row(other, style).await,
             },
         }
     }
 
     /// A `\vbox` (`\vtop`, `\vcenter`) `width` wide: its body broken into
     /// lines of that width.
-    fn paragraph_box(&self, body: &Node, position: Position, width: f32, style: Ms) -> LBox {
+    async fn paragraph_box(&self, body: &Node, position: Position, width: f32, style: Ms) -> LBox {
         let items = match body {
             Node::Row(items, _) => items.as_slice(),
             other => std::slice::from_ref(other),
@@ -739,13 +750,13 @@ impl<'a> Ctx<'a> {
         // \hsize already carries the font size it was set at; only a
         // script style scales it.
         let w = width * self.scale(style) / style.size;
-        let (lines, end) = crate::linebreak::paragraph(self, items, style, w);
+        let (lines, end) = crate::linebreak::paragraph(self, items, style, w).await;
         self.stack_lines(lines, w, position, style, end.size)
     }
 
     /// A `\vbox` (`\vtop`, `\vcenter`) of its natural width.
-    fn vbox(&self, body: &Node, position: Position, style: Ms) -> LBox {
-        let mut b = self.node(body, style);
+    async fn vbox(&self, body: &Node, position: Position, style: Ms) -> LBox {
+        let mut b = self.node(body, style).await;
         if position == Position::Center {
             // TeX's \vcenter: height plus depth, centered on the axis.
             let total = b.ascent + b.descent;
@@ -756,7 +767,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// `\parbox[position]{width}{text}`, at least `strut` tall and deep.
-    fn par_box(
+    async fn par_box(
         &self,
         text: &[Text],
         width: Length,
@@ -765,7 +776,7 @@ impl<'a> Ctx<'a> {
         style: Ms,
     ) -> LBox {
         let w = self.length(width, style);
-        let mut lines = crate::paragraph::text_lines(self, text, None, style, w);
+        let mut lines = crate::paragraph::text_lines(self, text, None, style, w).await;
         if let Some(first) = lines.first_mut() {
             first.ascent = first.ascent.max(strut.0 * style.size);
         }
@@ -792,7 +803,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// `\frac{num}{den}`.
-    fn plain_frac(&self, num: &Node, den: &Node, style: Ms) -> LBox {
+    async fn plain_frac(&self, num: &Node, den: &Node, style: Ms) -> LBox {
         self.frac(
             num,
             den,
@@ -802,11 +813,12 @@ impl<'a> Ctx<'a> {
             true,
             (ColumnAlign::Center, ColumnAlign::Center),
         )
+        .await
     }
 
     /// A phantom of `body`: its width if `h`, its height and depth if `v`.
-    fn phantom(&self, body: &Node, h: bool, v: bool, style: Ms) -> LBox {
-        let b = self.node(body, style);
+    async fn phantom(&self, body: &Node, h: bool, v: bool, style: Ms) -> LBox {
+        let b = self.node(body, style).await;
         LBox {
             width: if h { b.width } else { 0.0 },
             ascent: if v { b.ascent } else { 0.0 },
@@ -816,16 +828,16 @@ impl<'a> Ctx<'a> {
     }
 
     /// An empty box half as wide as `body`.
-    fn half_phantom(&self, body: &Node, style: Ms) -> LBox {
+    async fn half_phantom(&self, body: &Node, style: Ms) -> LBox {
         LBox {
-            width: self.node(body, style).width / 2.0,
+            width: self.node(body, style).await.width / 2.0,
             ..LBox::default()
         }
     }
 
     /// `\smash`: `body` without its height if `top`, its depth if `bottom`.
-    fn smash(&self, body: &Node, top: bool, bottom: bool, style: Ms) -> LBox {
-        let mut b = self.node(body, style);
+    async fn smash(&self, body: &Node, top: bool, bottom: bool, style: Ms) -> LBox {
+        let mut b = self.node(body, style).await;
         if top {
             b.ascent = 0.0;
         }
@@ -846,7 +858,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// An extensible arrow, `\xrightarrow` and friends.
-    fn xarrow_node(&self, node: &Node, style: Ms) -> LBox {
+    async fn xarrow_node(&self, node: &Node, style: Ms) -> LBox {
         let Node::XArrow {
             ch,
             over,
@@ -871,13 +883,14 @@ impl<'a> Ctx<'a> {
             (*kerns, *under_kerns),
             style,
         )
+        .await
     }
 
     /// `body` moved right by `dx` and up by `dy`, its size unchanged but
     /// for its height and depth.
-    fn shift(&self, dx: Length, dy: Length, body: &Node, style: Ms) -> LBox {
+    async fn shift(&self, dx: Length, dy: Length, body: &Node, style: Ms) -> LBox {
         let (dx, dy) = (self.length(dx, style), self.length(dy, style));
-        let b = self.node(body, style);
+        let b = self.node(body, style).await;
         let mut out = LBox {
             width: b.width,
             ascent: (b.ascent + dy).max(0.0),
@@ -895,7 +908,7 @@ impl<'a> Ctx<'a> {
     /// cmr5's 6.83pt, 4.78pt and 3.42pt: 2.05pt in display and text, 1.37pt
     /// in script and scriptscript); `\mkern-2mu/\mkern-1mu`; the
     /// denominator in the numerator's style.
-    fn nice_frac(&self, num: &Node, den: &Node, style: Ms) -> LBox {
+    async fn nice_frac(&self, num: &Node, den: &Node, style: Ms) -> LBox {
         let (inner, raise) = match style.level {
             Style::Display | Style::Text => (Style::Script, 0.205),
             Style::Script | Style::ScriptScript => (Style::ScriptScript, 0.137),
@@ -925,13 +938,13 @@ impl<'a> Ctx<'a> {
             ],
             Span::NONE,
         );
-        self.node(&row, style)
+        self.node(&row, style).await
     }
 
     /// `\llap`, `\rlap`, `\clap`: `body` with no width, sticking out to
     /// the `side`.
-    fn lap(&self, side: LapSide, body: &Node, style: Ms) -> LBox {
-        let b = self.node(body, style);
+    async fn lap(&self, side: LapSide, body: &Node, style: Ms) -> LBox {
+        let b = self.node(body, style).await;
         let mut out = LBox {
             ascent: b.ascent,
             descent: b.descent,
@@ -959,13 +972,13 @@ impl<'a> Ctx<'a> {
     }
 
     /// `body` in the cramped style, at `level` if given.
-    fn cramped(&self, level: Option<Style>, body: &Node, style: Ms) -> LBox {
+    async fn cramped(&self, level: Option<Style>, body: &Node, style: Ms) -> LBox {
         let inner = level.map_or(style, |l| style.with_level(l)).cramp();
-        self.node(body, inner)
+        self.node(body, inner).await
     }
 
     /// A framed box (`\fbox`, `\bbox`, ...).
-    fn frame_node(&self, node: &Node, style: Ms) -> LBox {
+    async fn frame_node(&self, node: &Node, style: Ms) -> LBox {
         let Node::Frame {
             body,
             padding,
@@ -988,10 +1001,11 @@ impl<'a> Ctx<'a> {
             (*background, *rule_color, *rule_style),
             style,
         )
+        .await
     }
 
     /// `\cancel` and friends, or `\cancelto` `to`, of `body`.
-    fn cancel_node(
+    async fn cancel_node(
         &self,
         strike: Strike,
         body: &Node,
@@ -1001,18 +1015,18 @@ impl<'a> Ctx<'a> {
     ) -> LBox {
         let width = thickness.map_or(0.4 * PT, |t| self.length(t, style));
         match to {
-            None => self.cancel(strike, body, width, style),
-            Some(to) => self.cancel_to(to, body, width, style),
+            None => self.cancel(strike, body, width, style).await,
+            Some(to) => self.cancel_to(to, body, width, style).await,
         }
     }
 
     /// `body` in `color`.
     /// html's `\style` ([`Node::Styled`]): the body's box, decorated.
-    fn styled(&self, node: &Node, style: Ms) -> LBox {
+    async fn styled(&self, node: &Node, style: Ms) -> LBox {
         let Node::Styled { body, .. } = node else {
             unreachable!("a styled node")
         };
-        let b = self.node(body, styled_style(node, style));
+        let b = self.node(body, styled_style(node, style)).await;
         self.decorated(b, node, style)
     }
 
@@ -1049,12 +1063,12 @@ impl<'a> Ctx<'a> {
         b
     }
 
-    fn colored(&self, color: Color, body: &Node, style: Ms) -> LBox {
+    async fn colored(&self, color: Color, body: &Node, style: Ms) -> LBox {
         let inner = Ms {
             color: Some(color),
             ..style
         };
-        self.node(body, inner).painted(inner)
+        self.node(body, inner).await.painted(inner)
     }
 
     /// A rule (`\rule`, `\Rule`), or the space of one (`\Space`).
@@ -1095,9 +1109,15 @@ impl<'a> Ctx<'a> {
     }
 
     /// `base` with `over` above it and `under` below, as limits.
-    fn stack(&self, base: &Node, over: Option<&Node>, under: Option<&Node>, style: Ms) -> LBox {
-        let base = self.node(base, style);
-        self.limits_box(base, over, under, style)
+    async fn stack(
+        &self,
+        base: &Node,
+        over: Option<&Node>,
+        under: Option<&Node>,
+        style: Ms,
+    ) -> LBox {
+        let base = self.node(base, style).await;
+        self.limits_box(base, over, under, style).await
     }
 
     /// `\big` and friends: `delim` `height` em tall.
@@ -1207,22 +1227,22 @@ impl<'a> Ctx<'a> {
             .fold(f32::INFINITY, f32::min)
     }
 
-    fn row(&self, nodes: &[Node], style: Ms) -> LBox {
+    async fn row(&self, nodes: &[Node], style: Ms) -> LBox {
         // Not through `row_with_style`: a frame less per level of nesting.
-        join_elems(self.elems(nodes, style).0)
+        join_elems(self.elems(nodes, style).await.0)
     }
 
     /// Lays out a list, following its style switches; also returns the style
     /// in effect at the end of the list.
-    fn row_with_style(&self, nodes: &[Node], style: Ms) -> (LBox, Ms) {
-        let (elems, style) = self.elems(nodes, style);
+    async fn row_with_style(&self, nodes: &[Node], style: Ms) -> (LBox, Ms) {
+        let (elems, style) = self.elems(nodes, style).await;
         (join_elems(elems), style)
     }
 
     /// The break of a `\discretionary`: `pre_break`, in text style.
-    fn discretionary(&self, pre_break: &Node, style: Ms) -> Elem {
+    async fn discretionary(&self, pre_break: &Node, style: Ms) -> Elem {
         let text = style.with_level(Style::Text);
-        Elem::Discretionary(self.node(pre_break, text).painted(style))
+        Elem::Discretionary(self.node(pre_break, text).await.painted(style))
     }
 
     /// Adds to `out` the piece of a list that `node`, laid out as `b`,
@@ -1250,7 +1270,7 @@ impl<'a> Ctx<'a> {
 
     /// Lays out each atom of a list on its own, with the space before it,
     /// keeping explicit penalties: the row, before it is joined into a line.
-    pub(crate) fn elems(&self, nodes: &[Node], style: Ms) -> (Vec<Elem>, Ms) {
+    pub(crate) async fn elems(&self, nodes: &[Node], style: Ms) -> (Vec<Elem>, Ms) {
         let resolved;
         let nodes = if nodes
             .iter()
@@ -1272,16 +1292,19 @@ impl<'a> Ctx<'a> {
         let mut ahead: Option<Box<(usize, LBox)>> = None;
         for (i, node) in nodes.iter().enumerate() {
             let class = classes[i];
-            if self.list_item(node, &mut style, &mut nonscript, &mut out) {
+            if self
+                .list_item(node, &mut style, &mut nonscript, &mut out)
+                .await
+            {
                 continue;
             }
             // The one recursive call (or the prescripts'), so that this
             // frame, paid at every level of nesting, holds one call's
             // temporaries.
             let b = if ahead.is_some() || matches!(node, Node::PreScripts(_, _)) {
-                self.prescript_piece(nodes, i, &mut ahead, style)
+                self.prescript_piece(nodes, i, &mut ahead, style).await
             } else {
-                self.node(node, style)
+                self.node(node, style).await
             };
             self.push_piece(&mut out, b, node, (prev, class), style);
             if class.is_some() {
@@ -1295,7 +1318,7 @@ impl<'a> Ctx<'a> {
     /// (which changes `style`), `\nonscript` (which sets `nonscript` for
     /// the next item), a penalty or a discretionary (added to `out`), or a
     /// space dropped after `\nonscript`. Whether it was one.
-    fn list_item(
+    async fn list_item(
         &self,
         node: &Node,
         style: &mut Ms,
@@ -1312,7 +1335,7 @@ impl<'a> Ctx<'a> {
             Node::Space(_, _) | Node::Kern(_, _) if drop_space => {}
             Node::Penalty(p, _) => out.push(Elem::Penalty(*p)),
             Node::Discretionary { pre_break, .. } => {
-                out.push(self.discretionary(pre_break, *style))
+                out.push(self.discretionary(pre_break, *style).await)
             }
             _ => return false,
         }
@@ -1322,7 +1345,7 @@ impl<'a> Ctx<'a> {
     /// The box of `nodes[i]` in a list around `\prescript`: laid out
     /// already in `ahead` as the atom after one, or the prescripts (with
     /// the atom after them kept in `ahead`).
-    fn prescript_piece(
+    async fn prescript_piece(
         &self,
         nodes: &[Node],
         i: usize,
@@ -1337,18 +1360,18 @@ impl<'a> Ctx<'a> {
         }
         match &nodes[i] {
             Node::PreScripts(parts, _) => {
-                let (b, next) = self.prescripts_ahead(parts, nodes.get(i + 1), style);
+                let (b, next) = self.prescripts_ahead(parts, nodes.get(i + 1), style).await;
                 *ahead = next.map(|n| Box::new((i + 1, n)));
                 b
             }
-            node => self.node(node, style),
+            node => self.node(node, style).await,
         }
     }
 
     /// `\prescript`'s scripts `parts`, measured on `next`, the item after
     /// them, if it is an atom: their box, and the atom's, laid out once for
     /// both.
-    fn prescripts_ahead(
+    async fn prescripts_ahead(
         &self,
         parts: &[Node; 2],
         next: Option<&Node>,
@@ -1357,28 +1380,29 @@ impl<'a> Ctx<'a> {
         // Matches, not `Option::map`, whose frames would be on the stack
         // while the atom is laid out.
         let next = match next {
-            Some(n) if atom_after_prescript(n) => Some(self.atom_after_prescript(n, style)),
+            Some(n) if atom_after_prescript(n) => Some(self.atom_after_prescript(n, style).await),
             _ => None,
         };
         let size = next.as_ref().map(|(size, _)| *size);
-        let b = self.prescripts(parts, size, style);
+        let b = self.prescripts(parts, size, style).await;
         (b, next.map(|(_, b)| b))
     }
 
     /// The atom `n` after `\prescript`'s scripts: its height and depth
     /// without scripts attached to it (`\vphantom{arg}`), and its box.
-    fn atom_after_prescript(&self, n: &Node, style: Ms) -> ((f32, f32), LBox) {
+    async fn atom_after_prescript(&self, n: &Node, style: Ms) -> ((f32, f32), LBox) {
         match n {
             Node::Scripts { base, sup, sub, .. } => {
-                let b = self.script_base(base, style);
+                let b = self.script_base(base, style).await;
                 let size = (b.ascent, b.descent);
                 (
                     size,
-                    self.scripted(base, sup.as_deref(), sub.as_deref(), Some(b), style),
+                    self.scripted(base, sup.as_deref(), sub.as_deref(), Some(b), style)
+                        .await,
                 )
             }
             n => {
-                let b = self.node(n, style);
+                let b = self.node(n, style).await;
                 ((b.ascent, b.descent), b)
             }
         }
@@ -1401,21 +1425,29 @@ impl<'a> Ctx<'a> {
     }
 
     /// The box of `base` that its scripts are attached to.
-    fn script_base(&self, base: &Node, style: Ms) -> LBox {
-        match base {
-            Node::Symbol { ch, .. } => self.glyph(*ch, style),
-            // The box of the node the style is on, decorated.
-            Node::Styled { body, .. } => {
-                let b = self.script_base(body, styled_style(base, style));
-                self.decorated(b, base, style)
-            }
-            other => self.node(other, style),
+    async fn script_base(&self, base: &Node, style: Ms) -> LBox {
+        // The box of the node the styles are on, decorated by each from
+        // the inside out: the styles on it, outermost first.
+        let mut styled = Vec::new();
+        let (mut node, mut at) = (base, style);
+        while let Node::Styled { body, .. } = node {
+            styled.push((node, at));
+            at = styled_style(node, at);
+            node = body;
         }
+        let mut b = match node {
+            Node::Symbol { ch, .. } => self.glyph(*ch, at),
+            other => self.node(other, at).await,
+        };
+        for (n, s) in styled.into_iter().rev() {
+            b = self.decorated(b, n, s);
+        }
+        b
     }
 
     /// [`Node::Scripts`]: limits or scripts on `base`, whose box
     /// ([`Ctx::script_base`]) is `base_box` if laid out already.
-    fn scripted(
+    async fn scripted(
         &self,
         base: &Node,
         sup: Option<&Node>,
@@ -1428,15 +1460,15 @@ impl<'a> Ctx<'a> {
             // stack while the base is laid out.
             let op = match base_box {
                 Some(b) => b,
-                None => self.node(base, style),
+                None => self.node(base, style).await,
             };
-            self.limits_box(op, sup, sub, style)
+            self.limits_box(op, sup, sub, style).await
         } else {
-            self.scripts(base, sup, sub, base_box, style)
+            self.scripts(base, sup, sub, base_box, style).await
         }
     }
 
-    fn scripts(
+    async fn scripts(
         &self,
         base: &Node,
         sup: Option<&Node>,
@@ -1460,13 +1492,9 @@ impl<'a> Ctx<'a> {
                 (body.unstyled(), style_color(base), style_color(body))
             {
                 let colors = (inner.or(outer), outer);
-                return self.accented_char_scripts(
-                    (*accent, *ch, *stretchy),
-                    sup,
-                    sub,
-                    colors,
-                    style,
-                );
+                return self
+                    .accented_char_scripts((*accent, *ch, *stretchy), sup, sub, colors, style)
+                    .await;
             }
         }
         // TeX rule 18a: scripts on a box (not a single character) are placed
@@ -1494,13 +1522,14 @@ impl<'a> Ctx<'a> {
         );
         let base = match base_box {
             Some(b) => b,
-            None => self.script_base(base, style),
+            None => self.script_base(base, style).await,
         };
         self.attach_scripts(base, char_base, large_op, sup, sub, style)
+            .await
     }
 
     /// Attaches scripts to an already built base box (TeX rule 18).
-    fn attach_scripts(
+    async fn attach_scripts(
         &self,
         base: LBox,
         char_base: bool,
@@ -1513,12 +1542,12 @@ impl<'a> Ctx<'a> {
         // while the scripts are laid out.
         #[allow(clippy::manual_map, reason = "a frame less per level of nesting")]
         let sup = match sup {
-            Some(n) => Some(self.node(n, style.sup())),
+            Some(n) => Some(self.node(n, style.sup()).await),
             None => None,
         };
         #[allow(clippy::manual_map, reason = "a frame less per level of nesting")]
         let sub = match sub {
-            Some(n) => Some(self.node(n, style.sub())),
+            Some(n) => Some(self.node(n, style.sub()).await),
             None => None,
         };
         self.attach_script_boxes(base, char_base, large_op, sup, sub, style)
@@ -1632,7 +1661,7 @@ impl<'a> Ctx<'a> {
     /// `\nulldelimiterspace` on each side, used when there are no delimiters.
     /// A fraction in `style`; its numerator starts at `outer`'s size.
     #[allow(clippy::too_many_arguments)]
-    fn frac(
+    async fn frac(
         &self,
         num: &Node,
         den: &Node,
@@ -1642,15 +1671,17 @@ impl<'a> Ctx<'a> {
         pad: bool,
         aligns: (ColumnAlign, ColumnAlign),
     ) -> LBox {
-        let n = self.node(
-            num,
-            Ms {
-                size: outer.size,
-                color: outer.color,
-                ..style.num()
-            },
-        );
-        let d = self.node(den, style.den());
+        let n = self
+            .node(
+                num,
+                Ms {
+                    size: outer.size,
+                    color: outer.color,
+                    ..style.num()
+                },
+            )
+            .await;
+        let d = self.node(den, style.den()).await;
         self.frac_box(n, d, style, thickness, pad, aligns)
     }
 
@@ -1785,7 +1816,7 @@ impl<'a> Ctx<'a> {
 
     /// `\genfrac` and its shorthands: an optional style, rule thickness and
     /// delimiters of TeX's `\delim1` / `\delim2` size (rule 15e).
-    fn genfrac(&self, g: &GenFrac, style: Ms) -> LBox {
+    async fn genfrac(&self, g: &GenFrac, style: Ms) -> LBox {
         let style = g.style.map_or(style, |level| style.with_level(level));
         let outer = style;
         let style = Ms {
@@ -1794,15 +1825,17 @@ impl<'a> Ctx<'a> {
             ..style
         };
         let delimited = g.open.is_some() || g.close.is_some();
-        let core = self.frac(
-            &g.num,
-            &g.den,
-            style,
-            outer,
-            g.thickness,
-            !delimited,
-            (g.num_align, g.den_align),
-        );
+        let core = self
+            .frac(
+                &g.num,
+                &g.den,
+                style,
+                outer,
+                g.thickness,
+                !delimited,
+                (g.num_align, g.den_align),
+            )
+            .await;
         if !delimited {
             return core;
         }
@@ -1830,14 +1863,14 @@ impl<'a> Ctx<'a> {
         out
     }
 
-    fn sqrt(&self, body: &Node, degree: Option<&Node>, style: Ms) -> LBox {
+    async fn sqrt(&self, body: &Node, degree: Option<&Node>, style: Ms) -> LBox {
         // Rule 11: the radicand is set in the cramped style.
-        let inner = self.node(body, style.cramp());
-        self.radical(inner, degree, style)
+        let inner = self.node(body, style.cramp()).await;
+        self.radical(inner, degree, style).await
     }
 
     /// [`Ctx::sqrt`] around a radicand already laid out.
-    fn radical(&self, inner: LBox, degree: Option<&Node>, style: Ms) -> LBox {
+    async fn radical(&self, inner: LBox, degree: Option<&Node>, style: Ms) -> LBox {
         let c = self.c;
         let s = self.scale(style);
         let t = c.radical_rule_thickness * s;
@@ -1882,7 +1915,9 @@ impl<'a> Ctx<'a> {
         // after, as plain TeX's `\root` sets it (`\r@@t`, which unicode-math
         // gives OpenType's constants): its baseline raised by a percentage
         // (plain TeX's .6) of the radical's height less its depth.
-        let deg = self.node(degree, style.with_level(Style::ScriptScript));
+        let deg = self
+            .node(degree, style.with_level(Style::ScriptScript))
+            .await;
         let before = c.radical_kern_before_degree * s;
         let after = c.radical_kern_after_degree * s;
         let up = c.radical_degree_bottom_raise * (out.ascent - out.descent);
@@ -1902,7 +1937,7 @@ impl<'a> Ctx<'a> {
     /// attachment point is aligned with the base's (so accents on italic
     /// letters lean right), and it is raised by however much the base is
     /// taller than AccentBaseHeight.
-    fn accent(&self, accent: char, body: &Node, stretchy: bool, style: Ms) -> LBox {
+    async fn accent(&self, accent: char, body: &Node, stretchy: bool, style: Ms) -> LBox {
         let s = self.scale(style);
         // A styled character (html's `\style` of color) is a character.
         let character = match body.unstyled() {
@@ -1913,14 +1948,14 @@ impl<'a> Ctx<'a> {
             Some(ch) => {
                 // TeX's clean_box keeps the character's italic correction in
                 // its width (rule 17); the attachment comes from the glyph.
-                let b = self.node(body, style.cramp());
+                let b = self.node(body, style.cramp()).await;
                 let attach = self
                     .metrics(ch, style)
                     .map_or(b.width / 2.0, |m| m.accent_attachment() * s);
                 (b, attach)
             }
             None => {
-                let b = self.node(body, style.cramp());
+                let b = self.node(body, style.cramp()).await;
                 let attach = self.accent_attachment(body, style).unwrap_or(b.width / 2.0);
                 (b, attach)
             }
@@ -2013,7 +2048,7 @@ impl<'a> Ctx<'a> {
     /// the character as if it had no accent, and the accent then goes over the
     /// character, so neither the accent nor the character's italic correction
     /// moves the scripts.
-    fn accented_char_scripts(
+    async fn accented_char_scripts(
         &self,
         (accent, ch, stretchy): (char, char, bool),
         sup: Option<&Node>,
@@ -2030,7 +2065,9 @@ impl<'a> Ctx<'a> {
         let attach = self
             .metrics(ch, style)
             .map_or(width / 2.0, |m| m.accent_attachment() * s);
-        let mut out = self.attach_scripts(glyph, true, false, sup, sub, style);
+        let mut out = self
+            .attach_scripts(glyph, true, false, sup, sub, style)
+            .await;
         let accent_from = out.parts.len();
         self.put_accent(&mut out, accent, stretchy, width, ascent, attach, style);
         if let Some(color) = accent_color {
@@ -2047,10 +2084,10 @@ impl<'a> Ctx<'a> {
     }
 
     /// `\overline` (rule 9): the body is cramped; a rule a gap above it.
-    fn overline(&self, body: &Node, style: Ms) -> LBox {
+    async fn overline(&self, body: &Node, style: Ms) -> LBox {
         let c = self.c;
         let s = self.scale(style);
-        let inner = self.node(body, style.cramp());
+        let inner = self.node(body, style.cramp()).await;
         let t = c.overbar_rule_thickness * s;
         let rule_top = inner.ascent + c.overbar_vertical_gap * s + t;
         let mut out = LBox {
@@ -2074,10 +2111,10 @@ impl<'a> Ctx<'a> {
     }
 
     /// `\underline` (rule 10): a rule a gap below the body.
-    fn underline(&self, body: &Node, style: Ms) -> LBox {
+    async fn underline(&self, body: &Node, style: Ms) -> LBox {
         let c = self.c;
         let s = self.scale(style);
-        let inner = self.node(body, style);
+        let inner = self.node(body, style).await;
         let t = c.underbar_rule_thickness * s;
         let rule_top = inner.descent + c.underbar_vertical_gap * s;
         let mut out = LBox {
@@ -2105,10 +2142,10 @@ impl<'a> Ctx<'a> {
     /// Braces and parens stand a stretch-stack gap from the body; arrows
     /// (`\underrightarrow`, not limits) touch it, as amsmath's
     /// `\nointerlineskip`.
-    fn brace(&self, body: &Node, over: bool, ch: char, limits: bool, style: Ms) -> LBox {
+    async fn brace(&self, body: &Node, over: bool, ch: char, limits: bool, style: Ms) -> LBox {
         let c = self.c;
         let s = self.scale(style);
-        let base = self.node(body, style);
+        let base = self.node(body, style).await;
         let brace = self.stretch_horizontal(ch, base.width, s);
         let brace_w = brace.b.ink.1 - brace.b.ink.0;
         let width = base.width.max(brace_w);
@@ -2149,7 +2186,7 @@ impl<'a> Ctx<'a> {
     /// labels (each measured with `kerns[2]` mu before and `kerns[3]` after),
     /// which are set above and below it as limits with `kerns[0]` and
     /// `kerns[1]` mu around them.
-    fn xarrow(
+    async fn xarrow(
         &self,
         (ch, natural_ch, least): (char, char, f32),
         over: Option<&Rc<Node>>,
@@ -2161,12 +2198,12 @@ impl<'a> Ctx<'a> {
         // while the labels are laid out.
         #[allow(clippy::manual_map, reason = "a frame less per level of nesting")]
         let over = match over {
-            Some(n) => Some(self.xarrow_label(n, kerns, style.sup(), style)),
+            Some(n) => Some(self.xarrow_label(n, kerns, style.sup(), style).await),
             None => None,
         };
         #[allow(clippy::manual_map, reason = "a frame less per level of nesting")]
         let under = match under {
-            Some(n) => Some(self.xarrow_label(n, under_kerns, style.sub(), style)),
+            Some(n) => Some(self.xarrow_label(n, under_kerns, style.sub(), style).await),
             None => None,
         };
         self.xarrow_box((ch, natural_ch, least), over, under, style)
@@ -2176,17 +2213,19 @@ impl<'a> Ctx<'a> {
     /// `k[0]` and `k[1]` mu before and after it, and its width as measured
     /// with `k[2]` and `k[3]` mu instead, in \scriptstyle wherever the
     /// arrow is, as amsmath's \ext@arrow measures it.
-    fn xarrow_label(&self, n: &Rc<Node>, k: [u16; 4], at: Ms, style: Ms) -> (LBox, f32) {
+    async fn xarrow_label(&self, n: &Rc<Node>, k: [u16; 4], at: Ms, style: Ms) -> (LBox, f32) {
         let label_style = Ms {
             level: Style::Script,
             cramped: style.cramped,
             size: style.size,
             color: style.color,
         };
-        let width = self.arrow_label_width(n, label_style);
+        let width = self.arrow_label_width(n, label_style).await;
         let scale = self.scale(at);
         // Copied from the label kept, only once.
-        let padded = self.with_arrow_label(n, at, |b| pad_label(b, k, scale));
+        let padded = self
+            .with_arrow_label(n, at, |b| pad_label(b, k, scale))
+            .await;
         let measured = width + (f32::from(k[2]) + f32::from(k[3])) / 18.0 * self.scale(label_style);
         (padded.painted(at), measured)
     }
@@ -2230,13 +2269,13 @@ impl<'a> Ctx<'a> {
     /// which in a script is \scriptscriptstyle: laid out again each time,
     /// the labels of nested arrows would be laid out twice as often at
     /// each level. Both styles of each are laid out once.
-    fn with_arrow_label<T>(&self, n: &Rc<Node>, style: Ms, f: impl FnOnce(&LBox) -> T) -> T {
+    async fn with_arrow_label<T>(&self, n: &Rc<Node>, style: Ms, f: impl FnOnce(&LBox) -> T) -> T {
         // `f` lays nothing out: the labels can stay borrowed.
         let mut f = Some(f);
         if let Some(t) = self.known_label(n, style, |b| (f.take().expect("unused"))(b)) {
             return t;
         }
-        let b = self.node(n, style);
+        let b = self.node(n, style).await;
         let t = (f.take().expect("unused"))(&b);
         self.remember_label(n, style, b);
         t
@@ -2244,11 +2283,11 @@ impl<'a> Ctx<'a> {
 
     /// The width of the label `n` of an extensible arrow in `style` (see
     /// [`Ctx::with_arrow_label`]).
-    fn arrow_label_width(&self, n: &Rc<Node>, style: Ms) -> f32 {
+    async fn arrow_label_width(&self, n: &Rc<Node>, style: Ms) -> f32 {
         if let Some(width) = self.known_label(n, style, |b| b.width) {
             return width;
         }
-        let b = self.node(n, style);
+        let b = self.node(n, style).await;
         let width = b.width;
         self.remember_label(n, style, b);
         width
@@ -2279,7 +2318,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// `\fbox`, `\boxed`, `\framebox`, `\makebox`.
-    fn frame(
+    async fn frame(
         &self,
         body: &Node,
         (padding, rule): (Length, Length),
@@ -2288,7 +2327,7 @@ impl<'a> Ctx<'a> {
         (background, rule_color, rule_style): (Option<Color>, Option<Color>, LineStyle),
         style: Ms,
     ) -> LBox {
-        let inner = self.node(body, style);
+        let inner = self.node(body, style).await;
         self.frame_box(
             inner,
             (padding, rule),
@@ -2370,7 +2409,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// mathtools' `\overbracket` and `\underbracket`.
-    fn bracket(
+    async fn bracket(
         &self,
         body: &Node,
         over: bool,
@@ -2379,7 +2418,7 @@ impl<'a> Ctx<'a> {
     ) -> LBox {
         // mathtools: the body in display style, .2 x-height
         // (cmsy10's) from the bracket.
-        let b = self.node(body, style.with_level(Style::Display));
+        let b = self.node(body, style.with_level(Style::Display)).await;
         let (t, h) = (self.length(thickness, style), self.length(height, style));
         let gap = 0.2 * CMSY_XHEIGHT * style.size;
         let w = b.width;
@@ -2428,10 +2467,10 @@ impl<'a> Ctx<'a> {
     /// of no height). As mathtools measures them: both in the style a step
     /// down, uncramped (`\scriptstyle` in display and text style,
     /// `\scriptscriptstyle` below), each once.
-    fn prescripts(&self, parts: &[Node; 2], arg: Option<(f32, f32)>, style: Ms) -> LBox {
+    async fn prescripts(&self, parts: &[Node; 2], arg: Option<(f32, f32)>, style: Ms) -> LBox {
         let script = style.with_level(style.sup().level);
-        let sup = self.node(&parts[0], script);
-        let sub = self.node(&parts[1], script);
+        let sup = self.node(&parts[0], script).await;
+        let sub = self.node(&parts[1], script).await;
         self.prescript_box(sup, sub, arg, style)
     }
 
@@ -2471,11 +2510,11 @@ impl<'a> Ctx<'a> {
     /// in display style gets the other's depth (`\vphantom`), and its limit
     /// the other limit's height, itself smashed at the top; both limits
     /// cramped in script style. Their baselines then meet.
-    fn adjust_limits(&self, parts: &Rc<AdjustedLimits>, style: Ms) -> LBox {
+    async fn adjust_limits(&self, parts: &Rc<AdjustedLimits>, style: Ms) -> LBox {
         if let Some(b) = self.known_adjusted(parts, style) {
             return b;
         }
-        let b = self.adjust_limits_in(parts, style);
+        let b = self.adjust_limits_in(parts, style).await;
         self.remember_adjusted(parts, style, &b);
         b
     }
@@ -2497,28 +2536,30 @@ impl<'a> Ctx<'a> {
     }
 
     /// [`Ctx::adjust_limits`], made.
-    fn adjust_limits_in(&self, adjusted_limits: &AdjustedLimits, style: Ms) -> LBox {
+    async fn adjust_limits_in(&self, adjusted_limits: &AdjustedLimits, style: Ms) -> LBox {
         let [op1, _, op2, _] = &adjusted_limits.parts;
-        let first_deeper = self.display_depth(op1, style) > self.display_depth(op2, style);
+        let first_deeper =
+            self.display_depth(op1, style).await > self.display_depth(op2, style).await;
         self.node(&adjusted_row(adjusted_limits, first_deeper), style)
+            .await
     }
 
     /// The depth of `n` in display style, set in `style`.
-    fn display_depth(&self, n: &Node, style: Ms) -> f32 {
+    async fn display_depth(&self, n: &Node, style: Ms) -> f32 {
         let display = Node::Row(
             vec![Node::StyleSwitch(Style::Display, Span::NONE), n.clone()],
             Span::NONE,
         );
-        self.node(&display, style).descent
+        self.node(&display, style).await.descent
     }
 
     /// MathJax's `\centerOver`: the base, then `over` in a box of no
     /// width, centered on the base.
-    fn center_over(&self, base: &Node, over: &Node, style: Ms) -> LBox {
+    async fn center_over(&self, base: &Node, over: &Node, style: Ms) -> LBox {
         // MathJax's \centerOver: the base, then `over` in a box of
         // no width, centered on the base.
-        let b = self.node(base, style);
-        let o = self.node(over, style);
+        let b = self.node(base, style).await;
+        let o = self.node(over, style).await;
         let mut out = LBox {
             width: b.width,
             ascent: b.ascent.max(o.ascent),
@@ -2537,8 +2578,8 @@ impl<'a> Ctx<'a> {
     /// is wider than tall, as tall as it plus 2pt otherwise (at least
     /// 8pt). The width and depth stay the box's; the height is the line's
     /// top (the first row of `\ooalign`).
-    fn cancel(&self, strike: Strike, body: &Node, line_width: f32, style: Ms) -> LBox {
-        let b = self.node(body, style);
+    async fn cancel(&self, strike: Strike, body: &Node, line_width: f32, style: Ms) -> LBox {
+        let b = self.node(body, style).await;
         let (w, h, d) = (b.width, b.ascent, b.descent);
         let mut dimen = w.max(2.0 * PT);
         let mut th = (h + d).max(6.0 * PT);
@@ -2586,14 +2627,14 @@ impl<'a> Ctx<'a> {
     /// `\vector` of a slope chosen from the body's shape. The vector is a
     /// text-style formula's `\vcenter`, centered on the body, and `to` its
     /// superscript; neither adds width, the height covers both.
-    fn cancel_to(&self, to: &Node, body: &Node, line_width: f32, style: Ms) -> LBox {
+    async fn cancel_to(&self, to: &Node, body: &Node, line_width: f32, style: Ms) -> LBox {
         let (to_level, body_level) = match style.level {
             Style::Display => (Style::Text, Style::Display),
             Style::Text => (Style::Script, Style::Text),
             Style::Script => (Style::ScriptScript, Style::Script),
             Style::ScriptScript => (Style::ScriptScript, Style::ScriptScript),
         };
-        let b = self.node(body, style.with_level(body_level));
+        let b = self.node(body, style.with_level(body_level)).await;
         let (w, h, d) = (b.width, b.ascent, b.descent);
         let mut dimen = w.max(2.0 * PT);
         let mut th = (h + d).max(4.0 * PT);
@@ -2641,7 +2682,7 @@ impl<'a> Ctx<'a> {
         // The label: \kern-1.2pt\kern dx*.5pt, then `to`, in a \vbox of
         // \boxmaxdepth .5pt, raised dy*.5pt.
         let half = 0.5 * PT;
-        let label = self.node(to, style.with_level(to_level));
+        let label = self.node(to, style.with_level(to_level)).await;
         let lift = (label.descent - half).max(0.0) + dy * half;
         let sup_ascent = (label.ascent + lift).max(0.0);
         let sup_descent = (label.descent - lift).max(0.0);
@@ -2685,19 +2726,19 @@ impl<'a> Ctx<'a> {
     /// notation widens the box on the sides it needs
     /// (`getBBoxExtenders`), then draws in the whole box, its strokes made
     /// outlines. Lengths in em follow the style, as MathJax's do.
-    fn enclose(&self, e: &Enclose, style: Ms) -> LBox {
+    async fn enclose(&self, e: &Enclose, style: Ms) -> LBox {
         // The radical: the body under \sqrt (cramped, as TeX sets a
         // radicand), the sign's room added. The body is laid out once.
         let is_radical = e.notations.contains(&Notation::Radical);
         let child_style = if is_radical { style.cramp() } else { style };
-        let child = self.node(&e.body, child_style);
-        self.enclose_box(e, child, style)
+        let child = self.node(&e.body, child_style).await;
+        self.enclose_box(e, child, style).await
     }
 
     /// `\enclose`'s notations around its laid out body, `child` (kept out
     /// of [`Ctx::enclose`], whose frame is on the stack while the body is
     /// laid out).
-    fn enclose_box(&self, e: &Enclose, child: LBox, style: Ms) -> LBox {
+    async fn enclose_box(&self, e: &Enclose, child: LBox, style: Ms) -> LBox {
         use std::f32::consts::{FRAC_PI_2, PI};
         let s = self.scale(style);
         let p = e.padding.map_or(0.2 * s, |l| self.length(l, style));
@@ -2706,7 +2747,7 @@ impl<'a> Ctx<'a> {
         let is_radical = e.notations.contains(&Notation::Radical);
         let (cw, ch, cd) = (child.width, child.ascent, child.descent);
         let (child, radical) = if is_radical {
-            (None, Some(self.radical(child, None, style)))
+            (None, Some(self.radical(child, None, style).await))
         } else {
             (Some(child), None)
         };
@@ -2950,8 +2991,8 @@ impl<'a> Ctx<'a> {
 
     /// `\sideset{_a^b}{_c^d}\sum`: the scripts before the operator at the
     /// heights they would have after it, then the operator with its own.
-    fn sideset(&self, set: &crate::ast::SideSet, style: Ms) -> LBox {
-        let base = self.node(&set.base, style);
+    async fn sideset(&self, set: &crate::ast::SideSet, style: Ms) -> LBox {
+        let base = self.node(&set.base, style).await;
         let phantom = LBox {
             ascent: base.ascent,
             descent: base.descent,
@@ -2966,6 +3007,7 @@ impl<'a> Ctx<'a> {
                 set.pre_sub.as_ref(),
                 style,
             )
+            .await
         } else {
             LBox::default()
         };
@@ -2978,6 +3020,7 @@ impl<'a> Ctx<'a> {
                 set.post_sub.as_ref(),
                 style,
             )
+            .await
         } else {
             base
         };
@@ -3002,40 +3045,53 @@ impl<'a> Ctx<'a> {
     /// The body of an `Operator::Body` (`\mathop{...}`): TeX's rule 13 makes
     /// a single character a large operator, a styled one too (html's
     /// `\style`, decorated after).
-    fn operator_body(&self, body: &Node, style: Ms) -> LBox {
-        match body {
-            Node::Symbol { ch, .. } => self.operator(&Operator::Large(*ch), style),
-            Node::Styled { body: inner, .. } if matches!(inner.unstyled(), Node::Symbol { .. }) => {
-                let b = self.operator_body(inner, styled_style(body, style));
-                self.decorated(b, body, style)
-            }
-            other => self.node(other, style),
+    async fn operator_body(&self, body: &Node, style: Ms) -> LBox {
+        let &Node::Symbol { ch, .. } = body.unstyled() else {
+            return self.node(body, style).await;
+        };
+        // The styles on the character, outermost first, decorate it from
+        // the inside out.
+        let mut styled = Vec::new();
+        let (mut node, mut at) = (body, style);
+        while let Node::Styled { body: inner, .. } = node {
+            styled.push((node, at));
+            at = styled_style(node, at);
+            node = inner;
         }
+        let mut b = self.large_operator(ch, at);
+        for (n, s) in styled.into_iter().rev() {
+            b = self.decorated(b, n, s);
+        }
+        b
     }
 
-    fn operator(&self, op: &Operator, style: Ms) -> LBox {
+    /// A large operator `ch` (TeX rule 13).
+    fn large_operator(&self, ch: char, style: Ms) -> LBox {
+        let s = self.scale(style);
+        let mut b = if style.is_display() {
+            // Display style uses the first size variant that is at
+            // least DisplayOperatorMinHeight tall.
+            let min = self.c.display_operator_min_height * s;
+            let variants = self.font.vertical_variants(ch);
+            match variants
+                .iter()
+                .find(|m| (m.ascent + m.descent) * s >= min)
+                .or(variants.last())
+            {
+                Some(m) => self.glyph_box(*m, ch, s),
+                None => self.glyph(ch, style),
+            }
+        } else {
+            self.glyph(ch, style)
+        };
+        self.center_on_axis(&mut b, s);
+        b
+    }
+
+    async fn operator(&self, op: &Operator, style: Ms) -> LBox {
         let s = self.scale(style);
         match op {
-            Operator::Large(ch) => {
-                let mut b = if style.is_display() {
-                    // Display style uses the first size variant that is at
-                    // least DisplayOperatorMinHeight tall.
-                    let min = self.c.display_operator_min_height * s;
-                    let variants = self.font.vertical_variants(*ch);
-                    match variants
-                        .iter()
-                        .find(|m| (m.ascent + m.descent) * s >= min)
-                        .or(variants.last())
-                    {
-                        Some(m) => self.glyph_box(*m, *ch, s),
-                        None => self.glyph(*ch, style),
-                    }
-                } else {
-                    self.glyph(*ch, style)
-                };
-                self.center_on_axis(&mut b, s);
-                b
-            }
+            Operator::Large(ch) => self.large_operator(*ch, style),
             // TeX rule 13: centered on the axis, without a larger size.
             Operator::Small(ch) => {
                 let mut b = self.glyph(*ch, style);
@@ -3043,7 +3099,7 @@ impl<'a> Ctx<'a> {
                 b
             }
             // TeX rule 13: a single character is a large operator.
-            Operator::Body(body) => self.operator_body(body, style),
+            Operator::Body(body) => self.operator_body(body, style).await,
             Operator::Name(name) => {
                 // Upright letters, set as one unit without inter-letter spacing.
                 let mut out = LBox::default();
@@ -3068,17 +3124,23 @@ impl<'a> Ctx<'a> {
     /// Places scripts above and below an operator (TeX rule 13a).
     /// Centers `over` above and `under` below an already built box, as
     /// limits (also used by `\overset`, `\underset` and brace labels).
-    fn limits_box(&self, op: LBox, sup: Option<&Node>, sub: Option<&Node>, style: Ms) -> LBox {
+    async fn limits_box(
+        &self,
+        op: LBox,
+        sup: Option<&Node>,
+        sub: Option<&Node>,
+        style: Ms,
+    ) -> LBox {
         // Matches, not `Option::map`, whose frames would be on the stack
         // while the limits are laid out.
         #[allow(clippy::manual_map, reason = "a frame less per level of nesting")]
         let sup = match sup {
-            Some(n) => Some(self.node(n, style.sup())),
+            Some(n) => Some(self.node(n, style.sup()).await),
             None => None,
         };
         #[allow(clippy::manual_map, reason = "a frame less per level of nesting")]
         let sub = match sub {
-            Some(n) => Some(self.node(n, style.sub())),
+            Some(n) => Some(self.node(n, style.sub()).await),
             None => None,
         };
         self.place_limits(op, sup, sub, style)
@@ -3133,7 +3195,13 @@ impl<'a> Ctx<'a> {
 
     /// `\left ... \right`: both delimiters cover the body, centered on the
     /// axis (TeX rule 19).
-    fn delimited(&self, open: Option<char>, body: &[Node], close: Option<char>, style: Ms) -> LBox {
+    async fn delimited(
+        &self,
+        open: Option<char>,
+        body: &[Node],
+        close: Option<char>,
+        style: Ms,
+    ) -> LBox {
         // \middle delimiters (possibly with scripts, as in `\middle|_x`) split
         // the body into segments laid out separately.
         // Style switches carry over from one segment to the next.
@@ -3144,18 +3212,19 @@ impl<'a> Ctx<'a> {
             if i > 0 {
                 middle_styles.push(current);
             }
-            let (b, end) = self.row_with_style(segment, current);
+            let (b, end) = self.row_with_style(segment, current).await;
             segments.push(b);
             current = end;
         }
         self.delimit(open, body, close, (segments, middle_styles, current), style)
+            .await
     }
 
     /// The delimiters `open`, `close` and `body`'s `\middle`s around the
     /// laid out segments of `body` (kept out of [`Ctx::delimited`], whose
     /// frame is on the stack while they are laid out): the segments, the
     /// style at each `\middle` and the style at the end.
-    fn delimit(
+    async fn delimit(
         &self,
         open: Option<char>,
         body: &[Node],
@@ -3179,7 +3248,9 @@ impl<'a> Ctx<'a> {
         for (((delim, sup, sub), at), segment) in middles.zip(segments) {
             let mut middle = self.delimiter(delim, target, at);
             if sup.is_some() || sub.is_some() {
-                middle = self.attach_scripts(middle, false, false, sup, sub, at);
+                middle = self
+                    .attach_scripts(middle, false, false, sup, sub, at)
+                    .await;
             }
             // With its scripts: all of it takes the color in effect.
             let middle = middle.painted(at);
@@ -3250,12 +3321,12 @@ impl<'a> Ctx<'a> {
     /// An environment's grid (TeX's `\halign` inside `\vcenter`): columns as
     /// wide as their widest cell, rows at least as tall as a strut, the whole
     /// grid centered on the axis of the surrounding style.
-    fn array(&self, array: &Array, style: Ms) -> LBox {
-        self.array_rows(array, style).0
+    async fn array(&self, array: &Array, style: Ms) -> LBox {
+        self.array_rows(array, style).await.0
     }
 
     /// The cells of an array, laid out, and the width of each column.
-    pub(crate) fn array_cells(&self, array: &Array, style: Ms) -> (Vec<Vec<LBox>>, Vec<f32>) {
+    pub(crate) async fn array_cells(&self, array: &Array, style: Ms) -> (Vec<Vec<LBox>>, Vec<f32>) {
         let cell_style = style.with_level(array.style);
         // Loops, not iterator adapters, whose frames would be on the stack
         // while each cell (which may nest arrays) is laid out.
@@ -3263,7 +3334,7 @@ impl<'a> Ctx<'a> {
         for row in &array.rows {
             let mut boxes = Vec::with_capacity(row.len());
             for cell in row {
-                boxes.push(self.node(cell, cell_style));
+                boxes.push(self.node(cell, cell_style).await);
             }
             cells.push(boxes);
         }
@@ -3344,22 +3415,22 @@ impl<'a> Ctx<'a> {
     /// it, as after any rule) and spans the whole width; a `|` is centered
     /// on its column boundary and takes no width; rules of a kind repeated
     /// are \doublerulesep apart, center to center.
-    pub(crate) fn array_rows(&self, array: &Array, style: Ms) -> (LBox, Vec<RowExtent>) {
-        self.array_rows_with(array, style, &[])
+    pub(crate) async fn array_rows(&self, array: &Array, style: Ms) -> (LBox, Vec<RowExtent>) {
+        self.array_rows_with(array, style, &[]).await
     }
 
     /// An array whose row `i` is at least `mins[i]` high and deep (a tag
     /// beside it).
-    pub(crate) fn array_rows_with(
+    pub(crate) async fn array_rows_with(
         &self,
         array: &Array,
         style: Ms,
         mins: &[(f32, f32)],
     ) -> (LBox, Vec<RowExtent>) {
-        let (cells, widths) = self.array_cells(array, style);
+        let (cells, widths) = self.array_cells(array, style).await;
         let (grid, rows) = self.grid(array, style, mins, (cells, widths));
         match &array.sides {
-            Some(sides) => (self.beside(sides, grid, style), rows),
+            Some(sides) => (self.beside(sides, grid, style).await, rows),
             None => (grid, rows),
         }
     }
@@ -3367,8 +3438,8 @@ impl<'a> Ctx<'a> {
     /// An array's `sides` laid out beside its laid out `grid` (empheq's
     /// `left` and `right`, numcases' left-hand side and brace), on its
     /// baseline.
-    fn beside(&self, sides: &[Node; 2], grid: LBox, style: Ms) -> LBox {
-        let (left, right) = self.sides(sides, (grid.ascent, grid.descent), style);
+    async fn beside(&self, sides: &[Node; 2], grid: LBox, style: Ms) -> LBox {
+        let (left, right) = self.sides(sides, (grid.ascent, grid.descent), style).await;
         let mut out = LBox {
             width: left.width + grid.width + right.width,
             ascent: grid.ascent.max(left.ascent).max(right.ascent),
@@ -3384,11 +3455,16 @@ impl<'a> Ctx<'a> {
 
     /// An array's `sides`, in text style (empheq's `$left ... right$`),
     /// beside a display `extent` high and deep.
-    pub(crate) fn sides(&self, sides: &[Node; 2], extent: (f32, f32), style: Ms) -> (LBox, LBox) {
+    pub(crate) async fn sides(
+        &self,
+        sides: &[Node; 2],
+        extent: (f32, f32),
+        style: Ms,
+    ) -> (LBox, LBox) {
         let side_style = style.with_level(Style::Text);
         let outer = self.display_extent.replace(Some(extent));
-        let left = self.node(&sides[0], side_style);
-        let right = self.node(&sides[1], side_style);
+        let left = self.node(&sides[0], side_style).await;
+        let right = self.node(&sides[1], side_style).await;
         self.display_extent.set(outer);
         (left, right)
     }
@@ -3399,15 +3475,15 @@ impl<'a> Ctx<'a> {
     }
 
     /// The width an array's `sides` add to it, in `style`.
-    pub(crate) fn sides_width(&self, array: &Array, style: Ms) -> f32 {
+    pub(crate) async fn sides_width(&self, array: &Array, style: Ms) -> f32 {
         if array.sides.is_none() {
             return 0.0;
         }
         // Laid out as `beside` lays them out.
-        let (cells, widths) = self.array_cells(array, style);
+        let (cells, widths) = self.array_cells(array, style).await;
         let (grid, _) = self.grid(array, style, &[], (cells, widths));
         let sides = array.sides.as_ref().expect("sides");
-        let (left, right) = self.sides(sides, (grid.ascent, grid.descent), style);
+        let (left, right) = self.sides(sides, (grid.ascent, grid.descent), style).await;
         left.width + right.width
     }
 
@@ -3984,7 +4060,7 @@ fn dashes(
 }
 
 /// The layout of a node: given the context, the node and the style.
-type Layout<'a> = fn(&Ctx<'a>, &Node, Ms) -> LBox;
+type Layout<'a> = for<'b> fn(&'b Ctx<'a>, &'b Node, Ms) -> Pin<Box<dyn Future<Output = LBox> + 'b>>;
 
 /// `layout_of`'s match on `node`: for each arm, a layout (a function of
 /// its own) that matches the arm's pattern again and lays the
@@ -3998,11 +4074,17 @@ macro_rules! layouts {
                 $pat => {
                     // A function, not a closure, which would be called
                     // through a shim, another frame per level of nesting.
-                    fn layout($c: &Ctx<'_>, $n: &Node, $style: Ms) -> LBox {
-                        // In parentheses for an arm of several patterns.
-                        #[allow(unused_parens)]
-                        let ($pat) = $n else { unreachable!() };
-                        $body
+                    fn layout<'b>(
+                        $c: &'b Ctx<'_>,
+                        $n: &'b Node,
+                        $style: Ms,
+                    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = LBox> + 'b>> {
+                        Box::pin(async move {
+                            // In parentheses for an arm of several patterns.
+                            #[allow(unused_parens)]
+                            let ($pat) = $n else { unreachable!() };
+                            $body
+                        })
                     }
                     layout
                 }
@@ -4015,17 +4097,17 @@ macro_rules! layouts {
 fn layout_of<'a>(node: &Node) -> Layout<'a> {
     layouts!(node, |c, node, style| {
             Node::Symbol { ch, .. } => c.symbol(*ch, style),
-            Node::Text { text, variant, .. } => c.text(text, *variant, style),
-            Node::Atom { body, .. } => c.node(body, style),
+            Node::Text { text, variant, .. } => c.text(text, *variant, style).await,
+            Node::Atom { body, .. } => c.node(body, style).await,
             Node::Ref {
                 label,
                 eq,
                 definitions, ..
-            } => c.reference(label, eq.as_deref(), definitions, style),
-            Node::Equations(eq, _) => c.inline_equations(eq, style),
+            } => c.reference(label, eq.as_deref(), definitions, style).await,
+            Node::Equations(eq, _) => c.inline_equations(eq, style).await,
             // Handled by `row`; on its own it is empty.
             // Only a broken display uses its alignment (`linebreak.rs`).
-            Node::IndentAlign { body, .. } => c.node(body, style),
+            Node::IndentAlign { body, .. } => c.node(body, style).await,
             Node::StyleSwitch(_, _)
             | Node::SizeSwitch(_, _)
             | Node::NonScript { .. }
@@ -4037,43 +4119,43 @@ fn layout_of<'a>(node: &Node) -> Layout<'a> {
                 body,
                 position,
                 width: Some(width), ..
-            } => c.paragraph_box(body, *position, *width, style),
-            Node::VBox { body, position, .. } => c.vbox(body, *position, style),
+            } => c.paragraph_box(body, *position, *width, style).await,
+            Node::VBox { body, position, .. } => c.vbox(body, *position, style).await,
             Node::ParBox {
                 text,
                 width,
                 position,
                 strut, ..
-            } => c.par_box(text, *width, *position, *strut, style),
+            } => c.par_box(text, *width, *position, *strut, style).await,
             Node::Space(em, _) => c.space(*em, style),
             Node::Kern(length, _) => c.kern(*length, style),
-            Node::Row(items, _) => c.row(items, style),
+            Node::Row(items, _) => c.row(items, style).await,
             Node::Scripts { base, sup, sub, .. } => {
-                c.scripted(base, sup.as_deref(), sub.as_deref(), None, style)
+                c.scripted(base, sup.as_deref(), sub.as_deref(), None, style).await
             },
-            Node::Frac { num, den, .. } => c.plain_frac(num, den, style),
-            Node::GenFrac(g, _) => c.genfrac(g, style),
-            Node::Sqrt(body, _) => c.sqrt(body, None, style),
-            Node::Root { degree, radicand, .. } => c.sqrt(radicand, Some(degree), style),
+            Node::Frac { num, den, .. } => c.plain_frac(num, den, style).await,
+            Node::GenFrac(g, _) => c.genfrac(g, style).await,
+            Node::Sqrt(body, _) => c.sqrt(body, None, style).await,
+            Node::Root { degree, radicand, .. } => c.sqrt(radicand, Some(degree), style).await,
             Node::Accent {
                 accent,
                 body,
                 stretchy, ..
-            } => c.accent(*accent, body, *stretchy, style),
-            Node::Overline(body, _) => c.overline(body, style),
-            Node::Underline(body, _) => c.underline(body, style),
-            Node::Phantom { body, h, v, .. } => c.phantom(body, *h, *v, style),
-            Node::HalfPhantom(body, _) => c.half_phantom(body, style),
-            Node::Smash { body, top, bottom, .. } => c.smash(body, *top, *bottom, style),
+            } => c.accent(*accent, body, *stretchy, style).await,
+            Node::Overline(body, _) => c.overline(body, style).await,
+            Node::Underline(body, _) => c.underline(body, style).await,
+            Node::Phantom { body, h, v, .. } => c.phantom(body, *h, *v, style).await,
+            Node::HalfPhantom(body, _) => c.half_phantom(body, style).await,
+            Node::Smash { body, top, bottom, .. } => c.smash(body, *top, *bottom, style).await,
             Node::Strut { height, depth, .. } => c.strut(*height, *depth, style),
             Node::Brace {
                 body,
                 over,
                 ch,
                 limits, ..
-            } => c.brace(body, *over, *ch, *limits, style),
-            Node::XArrow { .. } => c.xarrow_node(node, style),
-            Node::Choice(choices, _) => c.node(chosen(choices, style), style),
+            } => c.brace(body, *over, *ch, *limits, style).await,
+            Node::XArrow { .. } => c.xarrow_node(node, style).await,
+            Node::Choice(choices, _) => c.node(chosen(choices, style), style).await,
             // The display branch is `\textstyle X`: `X` in text style.
             Node::TextChoice(body, _) => c.node(
                 body,
@@ -4082,42 +4164,42 @@ fn layout_of<'a>(node: &Node) -> Layout<'a> {
                 } else {
                     style
                 }
-            ),
-            Node::Shift { dx, dy, body, .. } => c.shift(*dx, *dy, body, style),
-            Node::Lap { side, body, .. } => c.lap(*side, body, style),
+            ).await,
+            Node::Shift { dx, dy, body, .. } => c.shift(*dx, *dy, body, style).await,
+            Node::Lap { side, body, .. } => c.lap(*side, body, style).await,
             Node::Bracket {
                 body,
                 over,
                 thickness,
                 height, ..
-            } => c.bracket(body, *over, (*thickness, *height), style),
+            } => c.bracket(body, *over, (*thickness, *height), style).await,
             Node::XMathStrut { up, down, .. } => c.xmathstrut(*up, *down, style),
-            Node::Cramped { level, body, .. } => c.cramped(*level, body, style),
-            Node::NiceFrac { num, den, .. } => c.nice_frac(num, den, style),
-            Node::Frame { .. } => c.frame_node(node, style),
+            Node::Cramped { level, body, .. } => c.cramped(*level, body, style).await,
+            Node::NiceFrac { num, den, .. } => c.nice_frac(num, den, style).await,
+            Node::Frame { .. } => c.frame_node(node, style).await,
             Node::Cancel {
                 strike,
                 body,
                 to,
                 thickness, ..
-            } => c.cancel_node(*strike, body, to.as_deref(), *thickness, style),
-            Node::Enclose(e, _) => c.enclose(e, style),
-            Node::CenterOver { base, over, .. } => c.center_over(base, over, style),
-            Node::PreScripts(parts, _) => c.prescripts(parts, None, style),
-            Node::AdjustLimits(parts, _) => c.adjust_limits(parts, style),
-            Node::Colored { color, body, .. } => c.colored(*color, body, style),
-            Node::Styled { .. } => c.styled(node, style),
+            } => c.cancel_node(*strike, body, to.as_deref(), *thickness, style).await,
+            Node::Enclose(e, _) => c.enclose(e, style).await,
+            Node::CenterOver { base, over, .. } => c.center_over(base, over, style).await,
+            Node::PreScripts(parts, _) => c.prescripts(parts, None, style).await,
+            Node::AdjustLimits(parts, _) => c.adjust_limits(parts, style).await,
+            Node::Colored { color, body, .. } => c.colored(*color, body, style).await,
+            Node::Styled { .. } => c.styled(node, style).await,
             Node::Rule { .. } => c.rule_node(node, style),
-            Node::SideSet(set, _) => c.sideset(set, style),
+            Node::SideSet(set, _) => c.sideset(set, style).await,
             Node::Stack {
                 base, over, under, ..
-            } => c.stack(base, over.as_deref(), under.as_deref(), style),
-            Node::Operator { op, .. } => c.operator(op, style),
-            Node::Delimited { open, body, close, .. } => c.delimited(*open, body, *close, style),
+            } => c.stack(base, over.as_deref(), under.as_deref(), style).await,
+            Node::Operator { op, .. } => c.operator(op, style).await,
+            Node::Delimited { open, body, close, .. } => c.delimited(*open, body, *close, style).await,
             // Outside \left ... \right (which lays it out itself) it has
             // nothing to grow with.
             Node::Middle(delim, _) => c.delimiter(*delim, 0.0, style),
-            Node::Array(array, _) => c.array(array, style),
+            Node::Array(array, _) => c.array(array, style).await,
             Node::SizedDelimiter { delim, height, .. } => {
                 c.sized_delimiter(*delim, *height, style)
             },
@@ -4127,9 +4209,9 @@ fn layout_of<'a>(node: &Node) -> Layout<'a> {
             Node::DisplayDelimiter { delim, open, numcases, .. } => {
                 c.display_delimiter(*delim, *open, *numcases, style)
             },
-            Node::ProofTree(proofs, _) => c.proof_tree(proofs, style),
-            Node::Inference(..) => c.proof_box(node, style),
-            Node::Sequent(parts, _) => c.sequent(parts, style),
+            Node::ProofTree(proofs, _) => c.proof_tree(proofs, style).await,
+            Node::Inference(..) => c.proof_box(node, style).await,
+            Node::Sequent(parts, _) => c.sequent(parts, style).await,
     })
 }
 
@@ -4970,19 +5052,19 @@ mod tests {
         let font = StubFont::default();
         let ctx = Ctx::new(&font);
         let style = Ms::new(Style::Text);
-        let plain = ctx.node(&parse("y").unwrap(), style);
+        let plain = ctx.run(ctx.node(&parse("y").unwrap(), style));
         for src in [
             r"\cancel{y}",
             r"\bcancel{y}",
             r"\xcancel{y}",
             r"\cancelto{0}{y}",
         ] {
-            let b = ctx.node(&parse(src).unwrap(), style);
+            let b = ctx.run(ctx.node(&parse(src).unwrap(), style));
             assert_eq!((b.width, b.descent), (plain.width, plain.descent), "{src}");
             assert!(b.ascent > plain.ascent, "{src}");
         }
         // MathJax's \enclose widens the box on each side it draws on.
-        let b = ctx.node(&parse(r"\enclose{left}{y}").unwrap(), style);
+        let b = ctx.run(ctx.node(&parse(r"\enclose{left}{y}").unwrap(), style));
         assert!((b.width - plain.width - 0.267).abs() < 1e-5);
         assert_eq!((b.ascent, b.descent), (plain.ascent, plain.descent));
     }

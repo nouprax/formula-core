@@ -1616,9 +1616,7 @@ impl Node {
             | Node::DotsFor { .. }
             | Node::DisplayDelimiter { .. }
             | Node::XMathStrut { .. } => {}
-            Node::Row(nodes, _) | Node::Delimited { body: nodes, .. } => {
-                nodes.iter().for_each(f)
-            }
+            Node::Row(nodes, _) | Node::Delimited { body: nodes, .. } => nodes.iter().for_each(f),
             Node::Scripts { base, sup, sub, .. } => {
                 f(base);
                 sup.iter().chain(sub.iter()).for_each(|n| f(n));

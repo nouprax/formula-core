@@ -2,6 +2,7 @@
 //! what parse methods take and give.
 
 use std::borrow::Cow;
+use std::future::Future;
 
 use super::stack_item::StackItem;
 use super::tex_error::TexError;
@@ -113,8 +114,7 @@ pub(crate) enum ParseResult {
 pub(crate) type Deep = Box<
     dyn for<'p, 'a> FnOnce(
         &'p mut super::tex_parser::TexParser<'a>,
-    )
-        -> std::pin::Pin<Box<dyn std::future::Future<Output = PResult> + 'p>>,
+    ) -> std::pin::Pin<Box<dyn Future<Output = PResult> + 'p>>,
 >;
 
 /// A table's entry for an `async fn` method: a method of the table's type

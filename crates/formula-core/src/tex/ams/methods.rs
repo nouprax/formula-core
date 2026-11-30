@@ -384,13 +384,13 @@ pub(crate) async fn handle_tag(parser: &mut TexParser<'_>, name: &str, _: &[Arg]
     let definitions = parser.configuration.handlers().save();
     let columns = parser.configuration.column_parser.defined.borrow().clone();
     let size = parser.stack.env().borrow_mut().remove("size");
-    let parsed = crate::tex::parse_util::internal_math(parser, &tag, None);
+    let parsed = crate::tex::parse_util::internal_math(parser, &tag, None).await;
     if let Some(size) = size {
         parser.stack.env().borrow_mut().insert("size".into(), size);
     }
     definitions.restore();
     *parser.configuration.column_parser.defined.borrow_mut() = columns;
-    let text = crate::tex::parse_util::as_text(parsed.await?, &tag);
+    let text = crate::tex::parse_util::as_text(parsed?, &tag);
     parser.configuration.tags().tag(text, star);
     let item = parser.item_factory_create("null");
     parser.push(item)?;
