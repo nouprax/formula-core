@@ -51,6 +51,7 @@ jobs:
               shell: pwsh
               run: |
                   $exe = Get-ChildItem -Recurse -Filter winui.exe samples/windows/winui | Select-Object -First 1
+                  Get-ChildItem $exe.DirectoryName -Filter *.pri | ForEach-Object { Write-Host "pri: $($_.Name) $($_.Length)" }
                   Write-Host "starting $($exe.FullName)"
                   $p = Start-Process -FilePath $exe.FullName -PassThru
                   Start-Sleep -Seconds 20

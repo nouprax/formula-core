@@ -26,6 +26,7 @@
     <EnableMsixTooling>true</EnableMsixTooling>
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <AppxGeneratePriEnabled>true</AppxGeneratePriEnabled>
     <FormulaCoreRoot>$(MSBuildThisFileDirectory)..\..\..\</FormulaCoreRoot>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
