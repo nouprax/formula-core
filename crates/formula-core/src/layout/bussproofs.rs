@@ -7,8 +7,7 @@
 
 use crate::ast::{AtomClass, Inference, Node, ProofLine, Span};
 
-use std::future::Future;
-use std::pin::Pin;
+use crate::stack::{Frame, Out};
 
 use super::{Ctx, LBox, Ms, rule};
 
@@ -96,14 +95,21 @@ impl Ctx<'_> {
     /// formula (`\AxiomC`).
     async fn proof(&self, node: &Node, style: Ms) -> Proof {
         // On the stack of calls, as a node's layout is (a tree's depth has
-        // no bound); boxed, as it calls itself.
-        let proof: Pin<Box<dyn Future<Output = Proof> + '_>> = Box::pin(async move {
-            match node {
+        // no bound).
+        self.calls
+            .call_with(|out| self.proof_frame(node, style, out))
+            .await
+    }
+
+    /// [`Ctx::proof`]'s frame (made by a function of its own, as the proof
+    /// calls `proof` for its premises).
+    fn proof_frame<'b>(&'b self, node: &'b Node, style: Ms, out: Out<Proof>) -> Frame<'b> {
+        self.calls.frame(|| async move {
+            out.set(match node {
                 Node::Inference(inference, _) => self.inference(inference, style).await,
                 _ => self.proof_formula(node, style).await,
-            }
-        });
-        self.calls.call(proof).await
+            })
+        })
     }
 
     /// A formula with `\ScoreOverhang` on each side (`\AxiomC`,

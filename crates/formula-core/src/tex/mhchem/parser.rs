@@ -10,10 +10,8 @@
 //! mhchemParser is Copyright (c) 2015-2023 Martin Hensel, under the Apache
 //! License 2.0.
 
-use crate::stack::Calls;
+use crate::stack::{Calls, Frame, Out};
 use crate::tex::parse_options::MAX_DEPTH;
-use std::future::Future;
-use std::pin::Pin;
 
 use crate::tex::regexp::{RegExp, is_js_space, re};
 
@@ -924,10 +922,21 @@ pub(crate) async fn go(
             format!("formula nested too deeply (more than {MAX_DEPTH} levels)"),
         ));
     };
-    // Boxed, as it calls itself.
-    let parse: Pin<Box<dyn Future<Output = Result<Vec<Parsed>, Error>> + '_>> =
-        Box::pin(go_in(input, machine, depth, calls));
-    calls.call(parse).await
+    calls
+        .call_with(|out| go_frame(input, machine, depth, calls, out))
+        .await
+}
+
+/// [`go_in`]'s frame on the stack of calls (made by a function of its
+/// own, as `go_in` calls [`go`], which calls it).
+fn go_frame<'a>(
+    input: Option<&'a str>,
+    machine: &'static Machine,
+    depth: usize,
+    calls: &'a Calls,
+    out: Out<Result<Vec<Parsed>, Error>>,
+) -> Frame<'a> {
+    calls.frame(|| async move { out.set(go_in(input, machine, depth, calls).await) })
 }
 
 async fn go_in(

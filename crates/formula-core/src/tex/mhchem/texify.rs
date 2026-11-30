@@ -1,11 +1,8 @@
 //! mhchemParser 4.2.1's `_mhchemTexify` (`mhchemParser.ts`): writes the
 //! parts [`super::parser`] reads as TeX, and `mhchemParser.toTex`.
 
-use std::future::Future;
-use std::pin::Pin;
-
 use super::parser::{self, Error, Machine, Parsed};
-use crate::stack::Calls;
+use crate::stack::{Calls, Frame, Out};
 use crate::tex::regexp::RegExp;
 
 const SIGN: &RegExp = crate::tex::regexp::compiled(r"^[+\-]");
@@ -98,29 +95,44 @@ impl Texify {
 
     /// `go(input, addOuterBraces)`.
     async fn go(&self, input: &[Parsed], add_outer_braces: bool) -> Result<String, Error> {
-        // Boxed, as it calls itself.
-        let write: Pin<Box<dyn Future<Output = Result<String, Error>> + '_>> =
-            Box::pin(async move {
-                let mut res = String::new();
-                let mut cee = false;
-                for inputi in input {
-                    match inputi {
-                        Parsed::Str(s) => res.push_str(s),
-                        _ => {
-                            res.push_str(&self.go2(inputi).await?);
-                            if matches!(inputi, Parsed::P1("1st-level escape", _)) {
-                                cee = true;
-                            }
-                        }
+        self.calls
+            .call_with(|out| self.go_frame(input, add_outer_braces, out))
+            .await
+    }
+
+    /// [`Texify::write`]'s frame on the stack of calls (made by a
+    /// function of its own, as `write` calls [`Texify::go`], which calls
+    /// it).
+    fn go_frame<'a>(
+        &'a self,
+        input: &'a [Parsed],
+        add_outer_braces: bool,
+        out: Out<Result<String, Error>>,
+    ) -> Frame<'a> {
+        self.calls
+            .frame(|| async move { out.set(self.write(input, add_outer_braces).await) })
+    }
+
+    /// `_go(input, addOuterBraces)`'s body.
+    async fn write(&self, input: &[Parsed], add_outer_braces: bool) -> Result<String, Error> {
+        let mut res = String::new();
+        let mut cee = false;
+        for inputi in input {
+            match inputi {
+                Parsed::Str(s) => res.push_str(s),
+                _ => {
+                    res.push_str(&self.go2(inputi).await?);
+                    if matches!(inputi, Parsed::P1("1st-level escape", _)) {
+                        cee = true;
                     }
-                    self.check(&res)?;
                 }
-                if add_outer_braces && !cee && !res.is_empty() {
-                    res = format!("{{{res}}}");
-                }
-                Ok(res)
-            });
-        self.calls.call(write).await
+            }
+            self.check(&res)?;
+        }
+        if add_outer_braces && !cee && !res.is_empty() {
+            res = format!("{{{res}}}");
+        }
+        Ok(res)
     }
 
     /// `_goInner(input)`.

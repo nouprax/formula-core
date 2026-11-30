@@ -1,7 +1,7 @@
 //! Room for a formula's nesting: deep recursion on a stack on the heap.
 //!
 //! Parsing and layout go one call deeper per level of nesting. A call
-//! that goes deeper is a [`Calls::call`]: it does not run inside its
+//! that goes deeper is a [`Calls::call_with`]: it does not run inside its
 //! caller's frame but as a frame of its own on an explicit stack, on the
 //! heap, and its caller waits. Each such function is an `async fn`, so
 //! that the compiler makes its frame (its locals and where it is) a value
@@ -232,6 +232,7 @@ impl Calls {
 
     /// Calls `callee` on top of the stack: the caller waits there until it
     /// returns, and is given what it returns.
+    #[cfg(test)]
     pub(crate) async fn call<T>(&self, callee: impl Future<Output = T>) -> T {
         self.call_with(|out| {
             self.frame(|| async move {
@@ -241,10 +242,10 @@ impl Calls {
         .await
     }
 
-    /// [`Calls::call`] of the frame `frame` makes ([`Calls::frame`]), which
-    /// returns what the callee returns through the [`Out`] it is given
-    /// (and holds it until it is done): a callee that is made as a frame
-    /// anyway (one of a node's layouts) is then made once.
+    /// Calls the frame `frame` makes ([`Calls::frame`]) on top of the
+    /// stack: the caller waits there until it returns, and is given what
+    /// the callee returns through the [`Out`] the frame is given (and
+    /// holds until it is done).
     pub(crate) async fn call_with<'f, T>(&self, frame: impl FnOnce(Out<T>) -> Frame<'f>) -> T {
         let slot = Slot {
             out: Cell::new(None),
