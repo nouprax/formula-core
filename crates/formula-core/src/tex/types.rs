@@ -353,7 +353,7 @@ macro_rules! deep {
                 out: $crate::stack::Out<$crate::tex::types::PResult>,
             ) -> $crate::tex::types::Frame<'p> {
                 let calls = parser.calls.clone();
-                calls.frame(async move { out.set($method(parser, token).await) })
+                calls.frame(|| async move { out.set($method(parser, token).await) })
             }
             Ok($crate::tex::types::ParseResult::Deep(Box::new(
                 $crate::tex::types::Deep::new(
@@ -374,7 +374,7 @@ macro_rules! deep {
                 out: $crate::stack::Out<$crate::tex::types::PResult>,
             ) -> $crate::tex::types::Frame<'p> {
                 let calls = parser.calls.clone();
-                calls.frame(async move { out.set($method(parser, begin, args).await) })
+                calls.frame(|| async move { out.set($method(parser, begin, args).await) })
             }
             Ok($crate::tex::types::ParseResult::Deep(Box::new(
                 $crate::tex::types::Deep::new(
@@ -395,7 +395,7 @@ macro_rules! deep {
                 out: $crate::stack::Out<$crate::tex::types::PResult>,
             ) -> $crate::tex::types::Frame<'p> {
                 let calls = parser.calls.clone();
-                calls.frame(async move { out.set($method(parser, name, args).await) })
+                calls.frame(|| async move { out.set($method(parser, name, args).await) })
             }
             Ok($crate::tex::types::ParseResult::Deep(Box::new(
                 $crate::tex::types::Deep::new(

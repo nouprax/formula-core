@@ -105,29 +105,30 @@ impl<'a> Stack<'a> {
     pub(crate) fn push(&mut self, item: Box<dyn StackItem>) -> Result<(), TexError> {
         let mut pending = std::mem::take(&mut self.pending);
         let mut result = self.push_one(item, &mut pending);
-        if result.is_ok() {
+        if !pending.is_empty() {
             // In order: the first is pushed first.
             pending.reverse();
-            while let Some(next) = pending.pop() {
+            while result.is_ok()
+                && let Some(next) = pending.pop()
+            {
                 let item = match next {
                     Next::Item(item) => item,
                     Next::Node(node) => self.create_mml(node),
                 };
                 let at = pending.len();
                 result = self.push_one(item, &mut pending);
-                if result.is_err() {
-                    break;
-                }
                 pending[at..].reverse();
             }
+            // What is left after an error.
+            pending.clear();
         }
-        pending.clear();
         self.pending = pending;
         result
     }
 
     /// [`Stack::push`] of one item, adding to `pending` what is to be
     /// pushed in its place.
+    #[inline]
     fn push_one(
         &mut self,
         mut item: Box<dyn StackItem>,

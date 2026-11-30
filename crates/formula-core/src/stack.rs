@@ -84,7 +84,7 @@ struct Arena {
 }
 
 /// The first chunk's size; each next is twice the one before.
-const CHUNK: usize = 16 << 10;
+const CHUNK: usize = 4 << 10;
 
 /// The alignment of the chunks: of any frame.
 const ALIGN: usize = 64;
@@ -209,14 +209,18 @@ impl Calls {
         }))
     }
 
-    /// Makes `future` a frame, in place in the stack's memory, for
-    /// [`Calls::call_with`] to call there and then.
+    /// Makes the future `make` makes a frame, in place in the stack's
+    /// memory (made there, not moved there), for [`Calls::call_with`] to
+    /// call there and then.
     #[inline(always)]
-    pub(crate) fn frame<'f, F: Future<Output = ()> + 'f>(&self, future: F) -> Frame<'f> {
+    pub(crate) fn frame<'f, F: Future<Output = ()> + 'f>(
+        &self,
+        make: impl FnOnce() -> F,
+    ) -> Frame<'f> {
         let (at, mark) = self.0.arena.alloc(Layout::new::<F>());
         let at = at.cast::<F>();
         // SAFETY: the room is for an `F`, aligned.
-        unsafe { at.write(future) };
+        unsafe { at.write(make()) };
         let future: NonNull<dyn Future<Output = ()> + 'f> = at;
         Frame {
             future,
@@ -230,7 +234,7 @@ impl Calls {
     /// returns, and is given what it returns.
     pub(crate) async fn call<T>(&self, callee: impl Future<Output = T>) -> T {
         self.call_with(|out| {
-            self.frame(async move {
+            self.frame(|| async move {
                 out.set(callee.await);
             })
         })

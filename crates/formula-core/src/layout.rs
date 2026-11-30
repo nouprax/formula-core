@@ -4149,7 +4149,7 @@ macro_rules! layouts {
                     ) -> crate::stack::Frame<'b> {
                         // The frame of the call ([`Ctx::node`]), made in
                         // place on the stack of calls.
-                        $c.calls.frame(async move {
+                        $c.calls.frame(|| async move {
                             // In parentheses for an arm of several patterns.
                             #[allow(unused_parens)]
                             let ($pat) = $n else { unreachable!() };
