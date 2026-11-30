@@ -19,7 +19,7 @@ LaTeX ──► parser ──► AST ──► layout ──► DisplayList (IR)
 | Crate | Purpose | Consumers |
 |---|---|---|
 | `crates/formula-core` | Parser, layout, IR, debug SVG | everything |
-| `crates/formula-core-ffi` | Stable C ABI + `include/formula_core.h` | Windows, any C/C++ host |
+| `crates/formula-core-ffi` | Stable C ABI + `include/formula_core.h`; C# declarations generated from it (feature `csharp`) | Windows (C++, C#), any C/C++ host |
 | `crates/formula-core-uniffi` | Generated Swift and Kotlin APIs | iOS, macOS, Android |
 | `crates/formula-core-wasm` | `wasm-bindgen` entry points | Web |
 

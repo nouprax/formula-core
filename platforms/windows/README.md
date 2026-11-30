@@ -70,3 +70,6 @@ Markdown host (`host/`):
 
 CI (`.github/workflows/windows.yml`, `windows-2025`) runs the tests,
 builds the WinUI app and starts it.
+
+C#: [`dotnet/`](dotnet) (a wrapper over the same C ABI, and XAML for
+WinUI 3 and Reactor).

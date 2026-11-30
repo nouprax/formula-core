@@ -18,3 +18,8 @@ node_modules/
 /.build
 /.swiftpm
 /Package.resolved
+/platforms/windows/dotnet/*/bin
+/platforms/windows/dotnet/*/obj
+/samples/windows/dotnet/*/bin
+/samples/windows/dotnet/*/obj
+.mono/

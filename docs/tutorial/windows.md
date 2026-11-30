@@ -218,7 +218,8 @@ nuget restore samples/windows/winui/packages.config -PackagesDirectory samples/w
 msbuild samples/windows/winui/winui.vcxproj /p:Configuration=Release /p:Platform=x64
 ```
 
-The C# wrapper (next) will make these XAML pieces a library of their own.
+The C# wrapper makes these XAML pieces a library of their own, for XAML
+and Reactor apps: see [the C# tutorial](dotnet.md).
 
 ## What you get from a formula
 

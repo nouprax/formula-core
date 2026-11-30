@@ -1,0 +1,26 @@
+<!-- XAML for formula-core's formulas: a formula as an element (glyphs by id
+     from the bundled math font, rules, fills), and an in-line formula as
+     the pieces of a RichTextBlock's text. The math font ships next to the
+     app as content (FormulaCore/NewCMMath-Regular.otf): XAML's Glyphs load
+     a font from the app's files only. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.22621.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <UseWinUI>true</UseWinUI>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <RootNamespace>FormulaCore.WinUI</RootNamespace>
+    <Platforms>x64;ARM64</Platforms>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.2.1" />
+    <ProjectReference Include="../FormulaCore/FormulaCore.csproj" />
+    <Content Include="../../../../fonts/new-computer-modern-math/NewCMMath-Regular.otf"
+             Link="FormulaCore/NewCMMath-Regular.otf" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

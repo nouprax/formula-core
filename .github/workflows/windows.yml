@@ -70,3 +70,44 @@ jobs:
                       Write-Host "png screen.png $i $($t.Substring($i * 1000, [Math]::Min(1000, $t.Length - $i * 1000)))"
                   }
                   Stop-Process -Id $p.Id
+
+    dotnet:
+        name: samples/windows/dotnet (C#)
+        runs-on: windows-2025
+        steps:
+            - uses: actions/checkout@v4
+            - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+              run: rustup toolchain install
+            - uses: Swatinem/rust-cache@v2
+            - uses: actions/setup-dotnet@v4
+              with:
+                  dotnet-version: 10.0.x
+            - name: Build the C ABI
+              run: cargo build -p formula-core-ffi --release
+            - name: Test the C# wrapper
+              run: dotnet run --project platforms/windows/dotnet/Tests -c Release
+            - name: Build the WinUI XAML and Reactor samples
+              run: |
+                  dotnet build samples/windows/dotnet/xaml -c Release -p:Platform=x64 -r win-x64
+                  dotnet build samples/windows/dotnet/reactor -c Release -p:Platform=x64 -r win-x64
+            - name: Test the samples (in the apps, with --test)
+              shell: pwsh
+              run: |
+                  $failed = 0
+                  foreach ($name in 'xaml', 'reactor') {
+                      $exe = Get-ChildItem -Recurse -Filter "$name*.exe" "samples/windows/dotnet/$name/bin" | Select-Object -First 1
+                      Write-Host "== ${name}: $($exe.FullName)"
+                      $p = Start-Process -FilePath $exe.FullName -ArgumentList '--test' -PassThru
+                      if (-not $p.WaitForExit(180000)) { Write-Host "$name did not finish"; Stop-Process -Id $p.Id; $failed++; continue }
+                      $log = Join-Path $exe.DirectoryName check.log
+                      if (Test-Path $log) { Get-Content $log } else {
+                          # A crash before the tests' guard: the runtime's report.
+                          Write-Host "no check.log"
+                          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $p.StartTime } -ErrorAction SilentlyContinue |
+                              Where-Object { $_.ProviderName -in '.NET Runtime', 'Application Error' } |
+                              ForEach-Object { Write-Host $_.Message }
+                      }
+                      Write-Host "$name exited with $($p.ExitCode)"
+                      if ($p.ExitCode -ne 0) { $failed++ }
+                  }
+                  exit $failed

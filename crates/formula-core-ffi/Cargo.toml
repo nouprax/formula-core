@@ -11,8 +11,18 @@ license.workspace = true
 name = "formula_core_ffi"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
+[[bin]]
+name = "csharp-bindgen"
+path = "src/bin/csharp-bindgen.rs"
+required-features = ["csharp"]
+
+[features]
+# The C# declarations of this ABI (P/Invoke), generated from src/lib.rs.
+csharp = ["dep:csbindgen"]
+
 [dependencies]
 formula-core.workspace = true
+csbindgen = { version = "1.9", optional = true }
 
 [lints]
 workspace = true
