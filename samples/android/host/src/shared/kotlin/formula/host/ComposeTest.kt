@@ -65,4 +65,13 @@ class ComposeTest {
             assertTrue("line bottom of piece $i", r.getLineBottom(line) >= baseline + f.descent * size - 0.5f)
         }
     }
+
+    // An empty formula has no alternate text; Compose needs some.
+    @Test
+    fun emptyFormula() {
+        val math = Renderer()
+        val formula = math.content(" ", 18.sp, Color.Black)
+        rule.setContent { BasicText(formula.text, inlineContent = formula.inline) }
+        rule.waitForIdle()
+    }
 }

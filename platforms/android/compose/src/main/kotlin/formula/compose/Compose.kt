@@ -63,8 +63,9 @@ fun Renderer.content(
             val last = i == pieces.size - 1
             val glue = if (p.penalty > -10000) p.glue else 0f
             val id = "$key#$i"
-            // The alternate text is what accessibility reads and what copying gives.
-            appendInlineContent(id, if (i == 0) p.formula.alt else "\uFFFC")
+            // The alternate text is what accessibility reads and what copying
+            // gives; Compose takes none empty (an empty formula's is).
+            appendInlineContent(id, if (i == 0) p.formula.alt.ifEmpty { "\uFFFC" } else "\uFFFC")
             inline[id] = piece(p.formula, glue, center, size, face, color)
             when {
                 // A new paragraph ends the isolate: close it and open it again.
