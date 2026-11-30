@@ -83,7 +83,9 @@ extension Renderer {
     ) throws -> NSAttributedString {
         let size = CTFontGetSize(font)
         let pieces = try formula.map { [Piece(formula: $0, penalty: 10000, glue: 0, discretionary: nil)] } ?? self.pieces(latex)
-        let out = NSMutableAttributedString(string: joiner + isolate.0, attributes: attributes)
+        // The isolate first: a joiner right after the host's space would take
+        // away the break there (UAX #14 keeps word joiners before spaces' breaks).
+        let out = NSMutableAttributedString(string: isolate.0 + joiner, attributes: attributes)
         for (i, p) in pieces.enumerated() {
             let last = i == pieces.count - 1
             // Glue is the width of a character after the piece: TextKit

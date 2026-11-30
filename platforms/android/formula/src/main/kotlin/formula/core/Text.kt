@@ -17,24 +17,24 @@ import kotlin.math.max
 import kotlin.math.min
 
 /** U+FFFC OBJECT REPLACEMENT CHARACTER: what a [FormulaSpan] replaces. */
-private const val OBJECT = "￼"
+private const val OBJECT = "\uFFFC"
 
 /** U+2060 WORD JOINER: no line break on either side of it. */
-private const val JOINER = "⁠"
+private const val JOINER = "\u2060"
 
 /** U+00A0 NO-BREAK SPACE. */
-private const val NBSP = " "
+private const val NBSP = "\u00A0"
 
 /** U+200E LEFT-TO-RIGHT MARK. */
-private const val LRM = "‎"
+private const val LRM = "\u200E"
 
 /**
  * U+2066 LEFT-TO-RIGHT ISOLATE and U+2069 POP DIRECTIONAL ISOLATE: a formula
  * reads left to right, even in right-to-left text, and leaves the text
  * around it as it is.
  */
-private const val LRI = "⁦"
-private const val PDI = "⁩"
+private const val LRI = "\u2066"
+private const val PDI = "\u2069"
 
 /**
  * One formula, or one piece of one, in text. The text engine sees a box
@@ -154,7 +154,9 @@ private class Glue(private val em: Float, private val after: FormulaSpan, privat
  */
 fun Renderer.inline(latex: String, color: Int? = null, formula: Formula? = null): Spanned {
     val pieces = formula?.let { listOf(Piece(it, 10000, 0f, null)) } ?: pieces(latex)
-    val out = SpannableStringBuilder(JOINER + LRI)
+    // The isolate first: a joiner right after the host's space would take
+    // away the break there (UAX #14 keeps word joiners before spaces' breaks).
+    val out = SpannableStringBuilder(LRI + JOINER)
     for ((i, p) in pieces.withIndex()) {
         val last = i == pieces.size - 1
         val glue = if (p.penalty > -10000 && !last) p.glue else 0f
@@ -162,15 +164,16 @@ fun Renderer.inline(latex: String, color: Int? = null, formula: Formula? = null)
         val span = if (mark != null) Marked(p.formula, color, min(glue, 0f), mark) else FormulaSpan(p.formula, color, min(glue, 0f))
         append(out, OBJECT, span)
         when {
-            // A forced break; in a Spanned, a new paragraph.
-            p.penalty <= -10000 -> out.append("\n")
+            // A forced break; in a Spanned, a new paragraph, which ends the
+            // isolate: close it and open it again after.
+            p.penalty <= -10000 -> out.append(PDI + "\n" + (if (last) "" else LRI))
             // A breakable space, `glue` em wide, which a line end drops.
             p.penalty < 10000 -> append(out, " ", Glue(max(glue, 0f), span, " "))
             // No break here.
             else -> append(out, NBSP, Glue(max(glue, 0f), span, NBSP))
         }
     }
-    out.append(PDI)
+    if (pieces.last().penalty > -10000) out.append(PDI)
     val alt = pieces.firstOrNull()?.formula?.alt ?: latex
     out.setSpan(TtsSpan.TextBuilder(alt).build(), 0, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     return out

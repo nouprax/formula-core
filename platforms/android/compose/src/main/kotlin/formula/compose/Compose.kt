@@ -56,22 +56,23 @@ fun Renderer.content(
     val center = center(face)
     val inline = mutableMapOf<String, InlineTextContent>()
     val text = buildAnnotatedString {
-        append("⁠⁦")
+        append("\u2066\u2060")
         for ((i, p) in pieces.withIndex()) {
             val last = i == pieces.size - 1
             val glue = if (p.penalty > -10000 && !last) p.glue else 0f
             val id = "$key#$i"
             // The alternate text is what accessibility reads and what copying gives.
-            appendInlineContent(id, if (i == 0) p.formula.alt else "￼")
+            appendInlineContent(id, if (i == 0) p.formula.alt else "\uFFFC")
             inline[id] = piece(p.formula, glue, center, face, color)
             when {
-                p.penalty <= -10000 -> append("\n")
+                // A new paragraph ends the isolate: close it and open it again.
+                p.penalty <= -10000 -> append(if (last) "\u2069\n" else "\u2069\n\u2066")
                 // U+200B ZERO WIDTH SPACE: a break; the glue is in the placeholder.
-                p.penalty < 10000 && p.discretionary == null -> append("​")
-                else -> append("⁠")
+                p.penalty < 10000 && p.discretionary == null -> append("\u200B")
+                else -> append("\u2060")
             }
         }
-        append("⁩")
+        if (pieces.last().penalty > -10000) append("\u2069")
     }
     return Content(text, inline)
 }

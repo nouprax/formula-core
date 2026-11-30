@@ -120,6 +120,34 @@ class GeometryTest {
         assertEquals(Layout.DIR_RIGHT_TO_LEFT, layout.getParagraphDirection(0))
     }
 
+    // The line may break at the host's space before a formula.
+    @Test
+    fun breakBefore() {
+        val math = Renderer()
+        val word = "Before "
+        val formula = math.formula("x + y")
+        val width = (paint(size).measureText(word) + formula.width * size / 2).toInt()
+        val text = SpannableStringBuilder(word).append(math.inline("x + y"))
+        val boxes = boxes(layout(text, width, paint(size)), paint(size))
+        assertTrue(boxes.all { it.line == 1 })
+    }
+
+    // After a forced break in right-to-left text, the formula still reads
+    // left to right.
+    @Test
+    fun rightToLeftAfterBreak() {
+        val math = Renderer()
+        val text = SpannableStringBuilder("הנוסחה ").append(math.inline("a = 1 \\\\ b + c = d")).append(" באמצע")
+        val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint(size), 500)
+            .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_RTL).build()
+        val boxes = boxes(layout, paint(size))
+        for (line in boxes.map { it.line }.distinct()) {
+            val xs = boxes.filter { it.line == line }.map { it.left }
+            assertEquals("line $line", xs.sorted(), xs)
+        }
+        assertTrue(boxes.map { it.line }.distinct().size == 2)
+    }
+
     // A final \\ breaks the text after the formula.
     @Test
     fun finalBreak() {

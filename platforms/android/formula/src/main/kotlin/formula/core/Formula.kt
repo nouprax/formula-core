@@ -125,7 +125,11 @@ class Formula internal constructor(private val core: CoreFormula, private val fa
     private val outlines by lazy { Outlines(core.outlines()) }
     private val shapes by lazy { Array(packed.paths.count) { packed.paths.path(it) } }
     private val points by lazy { FloatArray(packed.positions.size) }
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    // Unhinted glyphs at fractional positions, as the outlines are drawn
+    // (by default Android hints glyphs and rounds their positions).
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG).apply {
+        hinting = Paint.HINTING_OFF
+    }
 
     /**
      * Draws it with its baseline origin at ([x], [y]), [size] pixels to the
