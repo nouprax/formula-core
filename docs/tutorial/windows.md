@@ -170,6 +170,56 @@ fc::Formula f = math->formula("\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}", true);
 f.draw(ctx, {16, y}, 32, brush); // the baseline origin, 32 DIPs to the em
 ```
 
+## WinUI 3 (XAML)
+
+XAML's text (`RichTextBlock`, `TextBlock`) is laid out by WinUI itself and
+takes no DirectWrite inline objects. The second sample,
+[`samples/windows/winui`](../../samples/windows/winui) (C++/WinRT,
+unpackaged), shows the same document in a `RichTextBlock`: each piece of a
+formula is an `Image` in an `InlineUIContainer`, drawn by `fc::Formula::draw`
+into a bitmap at the display's scale, and the pieces are joined by spaces
+whose `CharacterSpacing` makes them as wide as the glue:
+
+```cpp samples/windows/winui/app.cpp#xaml
+/// An in-line formula: one image per piece, joined by spaces the
+/// RichTextBlock may break at (U+0020) or not (U+00A0, U+2060), and a
+/// LineBreak at `\\`; inside a left-to-right embedding.
+void formula(winrt::Windows::Foundation::Collections::IVector<docs::Inline> out,
+             const std::vector<fc::Piece> &pieces, float em) {
+    out.Append(run({wchar_t(0x202A), wchar_t(0x2060)})); // LEFT-TO-RIGHT EMBEDDING, WORD JOINER
+    for (const fc::Piece &p : pieces) {
+        docs::InlineUIContainer box;
+        box.Child(picture(g, p.formula, em, scale, ink));
+        out.Append(box);
+        if (p.penalty <= -10000) {
+            out.Append(docs::LineBreak());
+        } else if (p.penalty < 10000) {
+            out.Append(glue(L" ", p.glue));
+        } else if (p.glue != 0) {
+            out.Append(glue(L"\u00A0", p.glue));
+        } else {
+            out.Append(run(L"\u2060"));
+        }
+    }
+    out.Append(run({wchar_t(0x202C)})); // POP DIRECTIONAL FORMATTING
+}
+```
+
+An `InlineUIContainer` puts its child's bottom on the baseline, so the
+image's bottom margin is minus its descent: the formula sits on the
+baseline, but XAML does not make the line deeper for it. A `Hyperlink`
+holds only text, so a formula cannot be inside one. XAML does not say
+where it broke a line, so a `\*` shows no `×`. Build it with Visual
+Studio's WinUI workload (the Windows App SDK and C++/WinRT come from
+NuGet):
+
+```sh
+nuget restore samples/windows/winui/packages.config -PackagesDirectory samples/windows/packages
+msbuild samples/windows/winui/winui.vcxproj /p:Configuration=Release /p:Platform=x64
+```
+
+The C# wrapper (next) will make these XAML pieces a library of their own.
+
 ## What you get from a formula
 
 `math.formula(latex, display, width)` returns a `fc::Formula` with:
