@@ -1,0 +1,16 @@
+# Temporary: probes DirectWrite behavior on Windows (removed before the PR).
+name: Probe
+on:
+    push:
+        branches: [claude/project-thread-zgegm7]
+jobs:
+    probe:
+        runs-on: windows-latest
+        steps:
+            - uses: actions/checkout@v4
+            - uses: ilammy/msvc-dev-cmd@v1
+            - name: Build and run
+              shell: cmd
+              run: |
+                  cl /nologo /EHsc /std:c++17 /utf-8 probe\probe.cpp d2d1.lib dwrite.lib windowscodecs.lib ole32.lib /Fe:probe.exe || exit /b 1
+                  probe.exe fonts\new-computer-modern-math\NewCMMath-Regular.otf
