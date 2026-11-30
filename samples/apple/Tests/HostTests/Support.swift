@@ -121,8 +121,14 @@ final class Legacy: Engine {
             guard let f = value as? Formula else { return }
             let glyph = manager.glyphIndexForCharacter(at: range.location)
             let line = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-            let frame = manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
-            let baseline = line.minY + manager.location(forGlyphAt: glyph).y
+            let origin = manager.location(forGlyphAt: glyph)
+            let baseline = line.minY + origin.y
+            // The glyph's advance is what TextKit laid out; its height is
+            // the attachment's bounds, which sit on the baseline.
+            let bounds = (storage.attribute(.attachment, at: range.location, effectiveRange: nil) as? NSTextAttachment)?.bounds ?? .zero
+            let frame = CGRect(
+                x: line.minX + origin.x, y: baseline - bounds.maxY,
+                width: manager.attachmentSize(forGlyphAt: glyph).width, height: bounds.height)
             let font = storage.attribute(.font, at: range.location, effectiveRange: nil) as? HostFont
             out.append((f, font?.pointSize ?? 0, frame, baseline, lines.firstIndex(of: line) ?? -1))
         }
