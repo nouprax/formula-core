@@ -46,3 +46,19 @@ jobs:
                   path: bindings
                   retention-days: 7
                   if-no-files-found: error
+
+    csharp:
+        name: C# wrapper (Linux)
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+              run: rustup toolchain install
+            - uses: Swatinem/rust-cache@v2
+            - uses: actions/setup-dotnet@v4
+              with:
+                  dotnet-version: 8.0.x
+            - name: Build the C ABI
+              run: cargo build -p formula-core-ffi --release
+            - name: Test the C# wrapper (P/Invoke generated from the Rust source)
+              run: dotnet run --project platforms/windows/dotnet/Tests -c Release

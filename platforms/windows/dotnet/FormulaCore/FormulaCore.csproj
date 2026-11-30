@@ -1,0 +1,43 @@
+<!-- The C# wrapper over the C ABI (crates/formula-core-ffi). Its P/Invoke
+     declarations are generated from the Rust source at build time
+     (csbindgen, the csharp feature of formula-core-ffi), into obj/;
+     the native library is built by `cargo build -p formula-core-ffi` and
+     copied next to the output. FormulaCoreProfile (debug or release) says
+     which one. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IsAotCompatible>true</IsAotCompatible>
+    <RootNamespace>FormulaCore</RootNamespace>
+    <FormulaCoreRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../../../'))</FormulaCoreRoot>
+    <FormulaCoreProfile Condition="'$(FormulaCoreProfile)' == ''">release</FormulaCoreProfile>
+    <FormulaCoreInterop>$(BaseIntermediateOutputPath)Native.g.cs</FormulaCoreInterop>
+  </PropertyGroup>
+
+  <!-- The declarations, from crates/formula-core-ffi/src/lib.rs. -->
+  <Target Name="FormulaCoreInterop" BeforeTargets="CoreCompile;BeforeBuild"
+          Inputs="$(FormulaCoreRoot)crates/formula-core-ffi/src/lib.rs" Outputs="$(FormulaCoreInterop)">
+    <Exec Command="cargo run -q -p formula-core-ffi --features csharp --bin csharp-bindgen -- &quot;$(MSBuildProjectDirectory)/$(FormulaCoreInterop)&quot;"
+          WorkingDirectory="$(FormulaCoreRoot)" />
+  </Target>
+  <Target Name="FormulaCoreInteropCompile" BeforeTargets="CoreCompile" DependsOnTargets="FormulaCoreInterop">
+    <ItemGroup>
+      <Compile Include="$(FormulaCoreInterop)" />
+    </ItemGroup>
+  </Target>
+
+  <!-- The native library, next to whatever references this project. -->
+  <ItemGroup>
+    <None Include="$(FormulaCoreRoot)target/$(FormulaCoreProfile)/formula_core_ffi.dll" Condition="Exists('$(FormulaCoreRoot)target/$(FormulaCoreProfile)/formula_core_ffi.dll')"
+          Link="formula_core_ffi.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(FormulaCoreRoot)target/$(FormulaCoreProfile)/libformula_core_ffi.so" Condition="Exists('$(FormulaCoreRoot)target/$(FormulaCoreProfile)/libformula_core_ffi.so')"
+          Link="libformula_core_ffi.so" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="$(FormulaCoreRoot)target/$(FormulaCoreProfile)/libformula_core_ffi.dylib" Condition="Exists('$(FormulaCoreRoot)target/$(FormulaCoreProfile)/libformula_core_ffi.dylib')"
+          Link="libformula_core_ffi.dylib" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+</Project>

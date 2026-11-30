@@ -28,6 +28,13 @@ jobs:
                   scripts/tooling/format-c.sh --check
             - name: Check Python formatting
               run: pipx run ruff==0.8.4 format --check scripts
+            - uses: actions/setup-dotnet@v4
+              with:
+                  dotnet-version: 8.0.x
+            - name: Check C# formatting
+              run: |
+                  dotnet format whitespace --folder platforms/windows/dotnet --verify-no-changes
+                  dotnet format whitespace --folder samples/windows/dotnet --verify-no-changes
             - name: Check YAML, JSON and web sources formatting
               run: npx --yes prettier@3.9.10 --check "**/*.{yml,yaml,json}" "platforms/web/**/*.ts" "samples/**/*.{js,mjs,html}"
 
@@ -44,6 +51,8 @@ jobs:
                       .
                       fuzz
             - run: cargo clippy --workspace --all-targets -- -D warnings
+            - name: Clippy the C# declarations' generator (formula-core-ffi's csharp feature)
+              run: cargo clippy -p formula-core-ffi --features csharp --all-targets -- -D warnings
             - name: Clippy the fuzz targets (fuzz/, outside the workspace)
               run: cargo clippy --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
 
