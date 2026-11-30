@@ -2,8 +2,6 @@
 //! what parse methods take and give.
 
 use std::borrow::Cow;
-use std::future::Future;
-use std::pin::Pin;
 
 use crate::stack::Out;
 
@@ -118,7 +116,7 @@ pub(crate) enum ParseResult {
 /// A frame of a method's call, on the parser's stack of calls
 /// ([`crate::stack::Calls::call_with`]): what the method returns goes to
 /// `Out`.
-pub(crate) type Frame<'p> = Pin<Box<dyn Future<Output = ()> + 'p>>;
+pub(crate) type Frame<'p> = crate::stack::Frame<'p>;
 
 /// A method's call that has yet to run: it runs with the parser that
 /// parsed the token, on the parser's stack of calls (so that what it
@@ -354,7 +352,8 @@ macro_rules! deep {
                 token: &'p str,
                 out: $crate::stack::Out<$crate::tex::types::PResult>,
             ) -> $crate::tex::types::Frame<'p> {
-                Box::pin(async move { out.set($method(parser, token).await) })
+                let calls = parser.calls.clone();
+                calls.frame(async move { out.set($method(parser, token).await) })
             }
             Ok($crate::tex::types::ParseResult::Deep(Box::new(
                 $crate::tex::types::Deep::new(
@@ -374,7 +373,8 @@ macro_rules! deep {
                 args: &'p [$crate::tex::types::Arg],
                 out: $crate::stack::Out<$crate::tex::types::PResult>,
             ) -> $crate::tex::types::Frame<'p> {
-                Box::pin(async move { out.set($method(parser, begin, args).await) })
+                let calls = parser.calls.clone();
+                calls.frame(async move { out.set($method(parser, begin, args).await) })
             }
             Ok($crate::tex::types::ParseResult::Deep(Box::new(
                 $crate::tex::types::Deep::new(
@@ -394,7 +394,8 @@ macro_rules! deep {
                 args: &'p [$crate::tex::types::Arg],
                 out: $crate::stack::Out<$crate::tex::types::PResult>,
             ) -> $crate::tex::types::Frame<'p> {
-                Box::pin(async move { out.set($method(parser, name, args).await) })
+                let calls = parser.calls.clone();
+                calls.frame(async move { out.set($method(parser, name, args).await) })
             }
             Ok($crate::tex::types::ParseResult::Deep(Box::new(
                 $crate::tex::types::Deep::new(

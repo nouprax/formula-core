@@ -14,7 +14,6 @@ use crate::font::{Corner, GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants,
 use crate::shapes;
 use crate::variants::Variant;
 use std::future::Future;
-use std::pin::Pin;
 use std::rc::Rc;
 
 use crate::stack::Out;
@@ -4128,8 +4127,7 @@ fn dashes(
 }
 
 /// The layout of a node: given the context, the node and the style.
-type Layout<'a> =
-    for<'b> fn(&'b Ctx<'a>, &'b Node, Ms, Out<LBox>) -> Pin<Box<dyn Future<Output = ()> + 'b>>;
+type Layout<'a> = for<'b> fn(&'b Ctx<'a>, &'b Node, Ms, Out<LBox>) -> crate::stack::Frame<'b>;
 
 /// `layout_of`'s match on `node`: for each arm, a layout (a function of
 /// its own) that matches the arm's pattern again and lays the
@@ -4148,9 +4146,10 @@ macro_rules! layouts {
                         $n: &'b Node,
                         $style: Ms,
                         out: Out<LBox>,
-                    ) -> Pin<Box<dyn Future<Output = ()> + 'b>> {
-                        // The frame of the call ([`Ctx::node`]), boxed once.
-                        Box::pin(async move {
+                    ) -> crate::stack::Frame<'b> {
+                        // The frame of the call ([`Ctx::node`]), made in
+                        // place on the stack of calls.
+                        $c.calls.frame(async move {
                             // In parentheses for an arm of several patterns.
                             #[allow(unused_parens)]
                             let ($pat) = $n else { unreachable!() };

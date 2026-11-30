@@ -2,19 +2,22 @@
 //!
 //! Parsing and layout go one call deeper per level of nesting. A call
 //! that goes deeper is a [`Calls::call`]: it does not run inside its
-//! caller's frame but as a frame of its own on an explicit stack, a
-//! `Vec` on the heap, and its caller waits. Each such function is an
-//! `async fn`, so that the compiler makes its frame (its locals and where
-//! it is) a value that can wait there, and [`run`] runs the frame on top
-//! of the stack until it returns, then the one under it, so that the
-//! machine's stack is as deep as one frame however deep the formula is.
-//! (Growing the machine's stack instead, as `stacker` does, cannot be
-//! done in WebAssembly: there the engine keeps the frames on a stack of
-//! its own.)
+//! caller's frame but as a frame of its own on an explicit stack, on the
+//! heap, and its caller waits. Each such function is an `async fn`, so
+//! that the compiler makes its frame (its locals and where it is) a value
+//! that can wait there, and [`run`] runs the frame on top of the stack
+//! until it returns, then the one under it, so that the machine's stack
+//! is as deep as one frame however deep the formula is. (Growing the
+//! machine's stack instead, as `stacker` does, cannot be done in
+//! WebAssembly: there the engine keeps the frames on a stack of its own.)
+//!
+//! The frames are made in place in memory the stack keeps from call to
+//! call ([`Arena`]): a call costs no allocation once the stack has been as
+//! deep, as on the machine's stack.
 //!
 //! As on the machine's stack, a callee may borrow from its caller's frame
 //! (a node the caller made, the caller's arguments): the caller waits,
-//! pinned in its box under the callee, until the callee has returned.
+//! pinned in its place under the callee, until the callee has returned.
 //!
 //! The parser's [`MAX_DEPTH`](crate::tex::parse_options::MAX_DEPTH) still
 //! bounds nesting: a formula too deep is the same error everywhere, and
@@ -22,25 +25,127 @@
 //! parsing or layout keep their own stack of nodes in a loop, and dropping
 //! an AST does not recurse at all (`Node`'s `Drop`).
 
+use std::alloc::Layout;
 use std::cell::{Cell, RefCell};
 use std::future::Future;
+use std::marker::PhantomData;
 use std::pin::Pin;
+use std::ptr::NonNull;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
-/// A call waiting on the stack, or running on top of it. What it borrows
-/// is erased from its type ([`Calls::call`] says why it outlives it).
-type Frame = Pin<Box<dyn Future<Output = ()>>>;
+/// A call's frame, made in the stack's memory ([`Calls::frame`]), for
+/// [`Calls::call_with`] to call: it borrows for `'f`.
+pub(crate) struct Frame<'f> {
+    future: NonNull<dyn Future<Output = ()> + 'f>,
+    /// Where the stack's memory was before the frame was made.
+    mark: Mark,
+    arena: NonNull<Arena>,
+    _borrows: PhantomData<&'f ()>,
+}
+
+impl Frame<'_> {
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        // SAFETY: the future is in the arena, where it stays until the
+        // frame is dropped: it is pinned there.
+        unsafe { Pin::new_unchecked(self.future.as_mut()) }.poll(cx)
+    }
+}
+
+impl Drop for Frame<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the frame owns its future, made in the arena, which
+        // outlives the frames (they are dropped before `run` returns, and
+        // the arena is the stack's). Frames are dropped from the last made
+        // down (`Calls::call_with`), so the memory after `mark` is this
+        // frame's and its callees', which are gone.
+        unsafe {
+            std::ptr::drop_in_place(self.future.as_ptr());
+            self.arena.as_ref().free(self.mark);
+        }
+    }
+}
+
+/// Where the stack's memory is: the chunk, and the offset in it.
+#[derive(Clone, Copy)]
+struct Mark(usize, usize);
+
+/// The stack's memory: chunks it keeps once it has needed them, the
+/// frames made in them one after another and taken back from the last
+/// down.
+struct Arena {
+    chunks: RefCell<Vec<(NonNull<u8>, usize)>>,
+    at: Cell<Mark>,
+}
+
+/// The first chunk's size; each next is twice the one before.
+const CHUNK: usize = 16 << 10;
+
+/// The alignment of the chunks: of any frame.
+const ALIGN: usize = 64;
+
+impl Arena {
+    /// Room for `layout` after the frames made, and where the memory was.
+    fn alloc(&self, layout: Layout) -> (NonNull<u8>, Mark) {
+        assert!(layout.align() <= ALIGN, "a frame aligned as a chunk is");
+        let mark = self.at.get();
+        let Mark(mut chunk, mut offset) = mark;
+        let mut chunks = self.chunks.borrow_mut();
+        loop {
+            if let Some(&(start, size)) = chunks.get(chunk) {
+                let at = offset.next_multiple_of(layout.align());
+                if at + layout.size() <= size {
+                    self.at.set(Mark(chunk, at + layout.size()));
+                    // SAFETY: `at` is in the chunk.
+                    return (unsafe { start.add(at) }, mark);
+                }
+                chunk += 1;
+                offset = 0;
+                continue;
+            }
+            let size = chunks
+                .last()
+                .map_or(CHUNK, |&(_, size)| size * 2)
+                .max(layout.size().next_multiple_of(ALIGN));
+            let chunk_layout = Layout::from_size_align(size, ALIGN).expect("a chunk's layout");
+            // SAFETY: the size is not zero.
+            let start = NonNull::new(unsafe { std::alloc::alloc(chunk_layout) })
+                .unwrap_or_else(|| std::alloc::handle_alloc_error(chunk_layout));
+            chunks.push((start, size));
+        }
+    }
+
+    /// Takes back the memory made after `mark`.
+    fn free(&self, mark: Mark) {
+        self.at.set(mark);
+    }
+}
+
+impl Drop for Arena {
+    fn drop(&mut self) {
+        for &(start, size) in self.chunks.get_mut().iter() {
+            let layout = Layout::from_size_align(size, ALIGN).expect("a chunk's layout");
+            // SAFETY: allocated with this layout in `alloc`.
+            unsafe { std::alloc::dealloc(start.as_ptr(), layout) };
+        }
+    }
+}
 
 /// The stack of calls of a [`run`], which its calls are given to make
 /// calls of their own.
 #[derive(Clone)]
-pub(crate) struct Calls(Rc<RefCell<Vec<Frame>>>);
+pub(crate) struct Calls(Rc<Stack>);
+
+/// The frames waiting (from the bottom), and the memory they are in.
+struct Stack {
+    frames: RefCell<Vec<Frame<'static>>>,
+    arena: Arena,
+}
 
 impl std::fmt::Debug for Calls {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("Calls")
-            .field(&self.0.borrow().len())
+            .field(&self.0.frames.borrow().len())
             .finish()
     }
 }
@@ -90,28 +195,48 @@ impl<T> Drop for Waiting<'_, T> {
 impl Calls {
     /// An empty stack.
     pub(crate) fn new() -> Calls {
-        Calls(Rc::new(RefCell::new(Vec::new())))
+        Calls(Rc::new(Stack {
+            frames: RefCell::new(Vec::new()),
+            arena: Arena {
+                chunks: RefCell::new(Vec::new()),
+                at: Cell::new(Mark(0, 0)),
+            },
+        }))
+    }
+
+    /// Makes `future` a frame, in place in the stack's memory, for
+    /// [`Calls::call_with`] to call there and then.
+    #[inline(always)]
+    pub(crate) fn frame<'f, F: Future<Output = ()> + 'f>(&self, future: F) -> Frame<'f> {
+        let (at, mark) = self.0.arena.alloc(Layout::new::<F>());
+        let at = at.cast::<F>();
+        // SAFETY: the room is for an `F`, aligned.
+        unsafe { at.write(future) };
+        let future: NonNull<dyn Future<Output = ()> + 'f> = at;
+        Frame {
+            future,
+            mark,
+            arena: NonNull::from(&self.0.arena),
+            _borrows: PhantomData,
+        }
     }
 
     /// Calls `callee` on top of the stack: the caller waits there until it
     /// returns, and is given what it returns.
     pub(crate) async fn call<T>(&self, callee: impl Future<Output = T>) -> T {
         self.call_with(|out| {
-            Box::pin(async move {
+            self.frame(async move {
                 out.set(callee.await);
             })
         })
         .await
     }
 
-    /// [`Calls::call`] of the frame `frame` makes, which returns what the
-    /// callee returns through the [`Out`] it is given (and holds it until
-    /// it is done): a callee that is boxed anyway (one of a node's
-    /// layouts) is then boxed once.
-    pub(crate) async fn call_with<'f, T>(
-        &self,
-        frame: impl FnOnce(Out<T>) -> Pin<Box<dyn Future<Output = ()> + 'f>>,
-    ) -> T {
+    /// [`Calls::call`] of the frame `frame` makes ([`Calls::frame`]), which
+    /// returns what the callee returns through the [`Out`] it is given
+    /// (and holds it until it is done): a callee that is made as a frame
+    /// anyway (one of a node's layouts) is then made once.
+    pub(crate) async fn call_with<'f, T>(&self, frame: impl FnOnce(Out<T>) -> Frame<'f>) -> T {
         let slot = Slot {
             out: Cell::new(None),
             gone: Cell::new(false),
@@ -125,10 +250,10 @@ impl Calls {
         // is done or dropped (`Waiting`). The frames are dropped from the
         // top down (`run`'s `Clear`), each before the frames under it, and
         // every frame before `run` returns, before what it borrows from
-        // outside `run` is gone.
-        let frame: Frame =
-            unsafe { std::mem::transmute::<Pin<Box<dyn Future<Output = ()> + 'f>>, Frame>(frame) };
-        self.0.borrow_mut().push(frame);
+        // outside `run` is gone. That is also the order they were made in
+        // the arena, which takes their memory back so.
+        let frame = unsafe { std::mem::transmute::<Frame<'f>, Frame<'static>>(frame) };
+        self.0.frames.borrow_mut().push(frame);
         let waiting = Waiting(&slot);
         std::future::poll_fn(|_| waiting.0.out.take().map_or(Poll::Pending, Poll::Ready)).await
     }
@@ -136,7 +261,7 @@ impl Calls {
     /// Runs `start` to its end, its calls on this stack (above the frames
     /// on it, if a call runs something to its end in turn).
     pub(crate) fn run<T>(&self, start: impl Future<Output = T>) -> T {
-        let base = self.0.borrow().len();
+        let base = self.0.frames.borrow().len();
         // A frame borrows from the ones under it, so after a panic they
         // are dropped from the top down; and they hold the stack (to call),
         // which would hold itself if they were left on it.
@@ -144,7 +269,7 @@ impl Calls {
         impl Drop for Clear<'_> {
             fn drop(&mut self) {
                 loop {
-                    let mut frames = self.0.0.borrow_mut();
+                    let mut frames = self.0.0.frames.borrow_mut();
                     if frames.len() <= self.1 {
                         break;
                     }
@@ -163,22 +288,22 @@ impl Calls {
             }
             // It called: run the stack until the call has returned.
             assert!(
-                self.0.borrow().len() > base,
+                self.0.frames.borrow().len() > base,
                 "a call waits only on its callee"
             );
             loop {
                 let top = {
-                    let mut frames = self.0.borrow_mut();
+                    let mut frames = self.0.frames.borrow_mut();
                     if frames.len() <= base {
                         break;
                     }
                     frames.pop()
                 };
                 let Some(mut top) = top else { break };
-                let under = self.0.borrow().len();
-                if top.as_mut().poll(&mut cx).is_pending() {
+                let under = self.0.frames.borrow().len();
+                if top.poll(&mut cx).is_pending() {
                     // It called: the callee is on top, and it waits under it.
-                    let mut frames = self.0.borrow_mut();
+                    let mut frames = self.0.frames.borrow_mut();
                     assert!(frames.len() > under, "a call waits only on its callee");
                     frames.insert(under, top);
                 }
@@ -252,5 +377,31 @@ mod tests {
         let result =
             std::panic::catch_unwind(|| run(|calls| async move { fail(&calls, &values).await }));
         assert!(result.is_err());
+    }
+
+    /// Frames of many sizes, the stack's memory taken back and used again:
+    /// what each callee holds is its own.
+    #[test]
+    fn frames_of_any_size_keep_what_they_hold() {
+        fn nest<'a>(calls: &'a Calls, n: usize) -> Pin<Box<dyn Future<Output = usize> + 'a>> {
+            Box::pin(async move {
+                if n == 0 {
+                    return 0;
+                }
+                let big = [n as u8; 3000];
+                let inner = calls.call(nest(calls, n - 1)).await;
+                let small = n;
+                let again = calls.call(nest(calls, n / 2)).await;
+                inner + again + small + usize::from(big[n % 3000] == n as u8)
+            })
+        }
+        let mut expected = vec![0usize; 41];
+        for n in 1..=40 {
+            expected[n] = expected[n - 1] + expected[n / 2] + n + 1;
+        }
+        assert_eq!(
+            run(|calls| async move { nest(&calls, 40).await }),
+            expected[40]
+        );
     }
 }
