@@ -712,10 +712,69 @@ impl<'a> Ctx<'a> {
     /// and only the one in use is on the stack. (In a debug build, one
     /// function's frame holds every arm's locals and temporaries side by
     /// side.)
-    pub(crate) async fn node(&self, node: &Node, style: Ms) -> LBox {
+    ///
+    /// A node that only passes another on (an atom, a `\mathchoice`) is
+    /// passed through here, and a leaf (a symbol, a space) is laid out
+    /// here, with no frame of its own.
+    pub(crate) async fn node(&self, mut node: &Node, mut style: Ms) -> LBox {
+        loop {
+            node = match node {
+                Node::Atom { body, .. } => body,
+                // Handled by `row`; on its own it is empty.
+                // Only a broken display uses its alignment (`linebreak.rs`).
+                Node::IndentAlign { body, .. } => body,
+                Node::Choice(choices, _) => chosen(choices, style),
+                // The display branch is `\textstyle X`: `X` in text style.
+                Node::TextChoice(body, _) => {
+                    if style.level == Style::Display {
+                        style = style.with_level(Style::Text);
+                    }
+                    body
+                }
+                _ => break,
+            };
+        }
+        if let Some(b) = self.leaf(node, style) {
+            return b;
+        }
         self.calls
             .call_with(|out| layout_of(node)(self, node, style, out))
             .await
+    }
+
+    /// The layout of `node` if it is a leaf, which lays out no other node.
+    fn leaf(&self, node: &Node, style: Ms) -> Option<LBox> {
+        Some(match node {
+            Node::Symbol { ch, .. } => self.symbol(*ch, style),
+            Node::StyleSwitch(_, _)
+            | Node::SizeSwitch(_, _)
+            | Node::NonScript { .. }
+            | Node::ColorSwitch(_, _)
+            | Node::Discretionary { .. } => LBox::default(),
+            // Penalties only matter to line breaking; see `elems`.
+            Node::Penalty(_, _) => LBox::default(),
+            Node::Space(em, _) => self.space(*em, style),
+            Node::Kern(length, _) => self.kern(*length, style),
+            Node::Strut { height, depth, .. } => self.strut(*height, *depth, style),
+            Node::XMathStrut { up, down, .. } => self.xmathstrut(*up, *down, style),
+            Node::Rule { .. } => self.rule_node(node, style),
+            // Outside \left ... \right (which lays it out itself) it has
+            // nothing to grow with.
+            Node::Middle(delim, _) => self.delimiter(*delim, 0.0, style),
+            Node::SizedDelimiter { delim, height, .. } => {
+                self.sized_delimiter(*delim, *height, style)
+            }
+            // Its array lays its dots out (`Ctx::dots_for`); its own box is
+            // empty, as its natural width is its leaders'.
+            Node::DotsFor { .. } => LBox::default(),
+            Node::DisplayDelimiter {
+                delim,
+                open,
+                numcases,
+                ..
+            } => self.display_delimiter(*delim, *open, *numcases, style),
+            _ => return None,
+        })
     }
 
     /// Runs `layout` (of this context) to its end: where a layout starts.
@@ -4108,25 +4167,34 @@ macro_rules! layouts {
 /// The layout of `node` (see [`Ctx::node`]).
 fn layout_of<'a>(node: &Node) -> Layout<'a> {
     layouts!(node, |c, node, style| {
-            Node::Symbol { ch, .. } => c.symbol(*ch, style),
+            // Passed through or laid out by `Ctx::node`.
+            Node::Symbol { .. }
+            | Node::Atom { .. }
+            | Node::IndentAlign { .. }
+            | Node::StyleSwitch(_, _)
+            | Node::SizeSwitch(_, _)
+            | Node::NonScript { .. }
+            | Node::ColorSwitch(_, _)
+            | Node::Discretionary { .. }
+            | Node::Penalty(_, _)
+            | Node::Space(_, _)
+            | Node::Kern(_, _)
+            | Node::Strut { .. }
+            | Node::Choice(_, _)
+            | Node::TextChoice(_, _)
+            | Node::XMathStrut { .. }
+            | Node::Rule { .. }
+            | Node::Middle(_, _)
+            | Node::SizedDelimiter { .. }
+            | Node::DotsFor { .. }
+            | Node::DisplayDelimiter { .. } => passed(),
             Node::Text { text, variant, .. } => c.text(text, *variant, style).await,
-            Node::Atom { body, .. } => c.node(body, style).await,
             Node::Ref {
                 label,
                 eq,
                 definitions, ..
             } => c.reference(label, eq.as_deref(), definitions, style).await,
             Node::Equations(eq, _) => c.inline_equations(eq, style).await,
-            // Handled by `row`; on its own it is empty.
-            // Only a broken display uses its alignment (`linebreak.rs`).
-            Node::IndentAlign { body, .. } => c.node(body, style).await,
-            Node::StyleSwitch(_, _)
-            | Node::SizeSwitch(_, _)
-            | Node::NonScript { .. }
-            | Node::ColorSwitch(_, _)
-            | Node::Discretionary { .. } => LBox::default(),
-            // Penalties only matter to line breaking; see `elems`.
-            Node::Penalty(_, _) => LBox::default(),
             Node::VBox {
                 body,
                 position,
@@ -4139,8 +4207,6 @@ fn layout_of<'a>(node: &Node) -> Layout<'a> {
                 position,
                 strut, ..
             } => c.par_box(text, *width, *position, *strut, style).await,
-            Node::Space(em, _) => c.space(*em, style),
-            Node::Kern(length, _) => c.kern(*length, style),
             Node::Row(items, _) => c.row(items, style).await,
             Node::Scripts { base, sup, sub, .. } => {
                 c.scripted(base, sup.as_deref(), sub.as_deref(), None, style).await
@@ -4159,7 +4225,6 @@ fn layout_of<'a>(node: &Node) -> Layout<'a> {
             Node::Phantom { body, h, v, .. } => c.phantom(body, *h, *v, style).await,
             Node::HalfPhantom(body, _) => c.half_phantom(body, style).await,
             Node::Smash { body, top, bottom, .. } => c.smash(body, *top, *bottom, style).await,
-            Node::Strut { height, depth, .. } => c.strut(*height, *depth, style),
             Node::Brace {
                 body,
                 over,
@@ -4167,16 +4232,6 @@ fn layout_of<'a>(node: &Node) -> Layout<'a> {
                 limits, ..
             } => c.brace(body, *over, *ch, *limits, style).await,
             Node::XArrow { .. } => c.xarrow_node(node, style).await,
-            Node::Choice(choices, _) => c.node(chosen(choices, style), style).await,
-            // The display branch is `\textstyle X`: `X` in text style.
-            Node::TextChoice(body, _) => c.node(
-                body,
-                if style.level == Style::Display {
-                    style.with_level(Style::Text)
-                } else {
-                    style
-                }
-            ).await,
             Node::Shift { dx, dy, body, .. } => c.shift(*dx, *dy, body, style).await,
             Node::Lap { side, body, .. } => c.lap(*side, body, style).await,
             Node::Bracket {
@@ -4185,7 +4240,6 @@ fn layout_of<'a>(node: &Node) -> Layout<'a> {
                 thickness,
                 height, ..
             } => c.bracket(body, *over, (*thickness, *height), style).await,
-            Node::XMathStrut { up, down, .. } => c.xmathstrut(*up, *down, style),
             Node::Cramped { level, body, .. } => c.cramped(*level, body, style).await,
             Node::NiceFrac { num, den, .. } => c.nice_frac(num, den, style).await,
             Node::Frame { .. } => c.frame_node(node, style).await,
@@ -4201,30 +4255,22 @@ fn layout_of<'a>(node: &Node) -> Layout<'a> {
             Node::AdjustLimits(parts, _) => c.adjust_limits(parts, style).await,
             Node::Colored { color, body, .. } => c.colored(*color, body, style).await,
             Node::Styled { .. } => c.styled(node, style).await,
-            Node::Rule { .. } => c.rule_node(node, style),
             Node::SideSet(set, _) => c.sideset(set, style).await,
             Node::Stack {
                 base, over, under, ..
             } => c.stack(base, over.as_deref(), under.as_deref(), style).await,
             Node::Operator { op, .. } => c.operator(op, style).await,
             Node::Delimited { open, body, close, .. } => c.delimited(*open, body, *close, style).await,
-            // Outside \left ... \right (which lays it out itself) it has
-            // nothing to grow with.
-            Node::Middle(delim, _) => c.delimiter(*delim, 0.0, style),
             Node::Array(array, _) => c.array(array, style).await,
-            Node::SizedDelimiter { delim, height, .. } => {
-                c.sized_delimiter(*delim, *height, style)
-            },
-            // Its array lays its dots out (`Ctx::dots_for`); its own box is
-            // empty, as its natural width is its leaders'.
-            Node::DotsFor { .. } => LBox::default(),
-            Node::DisplayDelimiter { delim, open, numcases, .. } => {
-                c.display_delimiter(*delim, *open, *numcases, style)
-            },
             Node::ProofTree(proofs, _) => c.proof_tree(proofs, style).await,
             Node::Inference(..) => c.proof_box(node, style).await,
             Node::Sequent(parts, _) => c.sequent(parts, style).await,
     })
+}
+
+/// The layout of a node [`Ctx::node`] lays out itself, never called.
+fn passed() -> LBox {
+    unreachable!("laid out by `Ctx::node`")
 }
 
 /// The `\hdotsfor` that starts cell `j` of row `i` of `array`, if one does
