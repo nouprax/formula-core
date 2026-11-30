@@ -31,3 +31,19 @@ jobs:
                   cmake --build build/windows --config Release
             - name: Test the sample
               run: build/windows/Release/tests.exe
+
+    winui:
+        name: samples/windows (WinUI)
+        runs-on: windows-2025
+        steps:
+            - uses: actions/checkout@v4
+            - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+              run: rustup toolchain install
+            - uses: Swatinem/rust-cache@v2
+            - name: Build the C ABI
+              run: cargo build -p formula-core-ffi --release
+            - uses: microsoft/setup-msbuild@v2
+            - name: Restore the Windows App SDK and C++/WinRT
+              run: nuget restore samples/windows/winui/packages.config -PackagesDirectory samples/windows/packages
+            - name: Build the WinUI 3 XAML sample
+              run: msbuild samples/windows/winui/winui.vcxproj /p:Configuration=Release /p:Platform=x64 /m /v:minimal
