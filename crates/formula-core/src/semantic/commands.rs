@@ -438,7 +438,7 @@ pub(super) fn attach_trailing_scripts(
     let mut prime_chars: Vec<(u32, u32)> = Vec::new();
     let script_mode = ScopeMode {
         in_text: false,
-        font: FontChoice::DefaultMath,
+        font: mode.font,
         bold_mode: mode.bold_mode,
     };
 
@@ -674,6 +674,37 @@ pub(super) fn read_math_arg(
     ctx: &mut LowerCtx<'_, '_>,
     fallback_rel: u32,
 ) -> Option<SemanticItem> {
+    if ctx.depth > super::MAX_NESTING {
+        ctx.issue(
+            "max-depth",
+            "maximum TeX nesting depth exceeded",
+            fallback_rel,
+            0,
+        );
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return Some(SemanticItem {
+            rel_src_start: fallback_rel,
+            src_len: 0,
+            node: Arc::new(SemanticNode::new(
+                0,
+                SemanticKind::Malformed {
+                    label: "max nesting exceeded".into(),
+                },
+            )),
+        });
+    }
+    ctx.depth += 1;
+    let out = read_math_arg_inner(stream, mode, ctx, fallback_rel);
+    ctx.depth -= 1;
+    out
+}
+
+fn read_math_arg_inner(
+    stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+    fallback_rel: u32,
+) -> Option<SemanticItem> {
     loop {
         stream.skip_ws_and_comments();
         let next_it = stream.next()?;
@@ -767,8 +798,26 @@ pub(super) fn read_math_arg(
                     let name = tok.as_str().strip_prefix('\\').unwrap_or("");
                     if !is_macro_def_command(name)
                         && let Some(mac) = ctx.probe_macro(name)
-                        && ctx.expansions < 2_048
                     {
+                        if ctx.expansions >= super::MAX_EXPANSIONS {
+                            ctx.issue(
+                                "macro-loop",
+                                format!("macro expansion limit exceeded at \\{name}"),
+                                rel_start,
+                                src_len,
+                            );
+                            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                            return Some(SemanticItem {
+                                rel_src_start: rel_start,
+                                src_len,
+                                node: Arc::new(SemanticNode::new(
+                                    src_len,
+                                    SemanticKind::Malformed {
+                                        label: format!("\\{name}"),
+                                    },
+                                )),
+                            });
+                        }
                         ctx.expansions += 1;
                         let (expanded_toks, total_end) =
                             expand_macro_invocation(&mac, stream, rel_start, src_len, ctx);
@@ -2082,24 +2131,25 @@ pub(super) fn dispatch_math_command(
                 )),
             });
         }
-        let mut combined_src = String::new();
-        if let Some(sz) = size_opt {
-            combined_src.push_str(sz.trim());
-            combined_src.push('l');
-            combined_src.push_str(&open_str);
+        let (open_tex, close_tex) = if let Some(sz) = size_opt {
+            let trimmed = sz.trim();
+            (
+                format!("{trimmed}l{open_str}"),
+                format!("{trimmed}r{close_str}"),
+            )
         } else {
-            combined_src.push_str("\\mathopen{");
-            combined_src.push_str(&open_str);
-            combined_src.push('}');
-        }
-        let mut open_stream = TokenStream::from_expanded_tokens(&lex_tokens(&combined_src), 0, 0);
+            (
+                format!("\\mathopen{{{open_str}}}"),
+                format!("\\mathclose{{{close_str}}}"),
+            )
+        };
+        let mut open_stream = TokenStream::from_expanded_tokens(&lex_tokens(&open_tex), 0, 0);
         let (mut seq, _) = lower_stream_until(&mut open_stream, mode, ctx, StopCond::None);
         seq.push(SemanticItem {
             rel_src_start: body.rel_src_start.saturating_sub(rel_start),
             src_len: body.src_len,
             node: body.node,
         });
-        let close_tex = format!("\\mathclose{{{close_str}}}");
         let mut close_stream = TokenStream::from_expanded_tokens(&lex_tokens(&close_tex), 0, 0);
         let (close_seq, _) = lower_stream_until(&mut close_stream, mode, ctx, StopCond::None);
         seq.extend(close_seq);

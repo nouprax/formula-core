@@ -110,11 +110,14 @@ impl TypesetCtx {
     }
 }
 
+const MAX_COMPOSE_DEPTH: usize = 256;
+
 struct Composer<'a, 'b> {
     font: &'a dyn MathFont,
     consts: FixedMathConsts,
     cache: &'b mut ComposeCache,
     counts: ComposeStepCounts,
+    depth: usize,
 }
 
 /// Composes a Stage-2 [`SemanticNode`] root into a root [`Frame`] (`(0, 0)` local baseline).
@@ -132,6 +135,7 @@ pub fn compose_root(
         consts,
         cache,
         counts: ComposeStepCounts::default(),
+        depth: 0,
     };
 
     // Assemble the top-level `Root` row directly without caching the whole-document root,
@@ -151,13 +155,25 @@ pub fn compose_root(
 
 impl Composer<'_, '_> {
     fn compose_cached(&mut self, node: &Arc<SemanticNode>, ctx: TypesetCtx) -> ComposedBox {
+        if self.depth > MAX_COMPOSE_DEPTH {
+            return ComposedBox {
+                frame: Arc::new(Frame::blank(FrameRole::ErrorBox, false)),
+                first_class: SemAtomClass::Ord,
+                last_class: SemAtomClass::Ord,
+                italic_corr: 0,
+                accent_attach: 0,
+                is_one_char: false,
+            };
+        }
         let key = ctx.cache_key(node.ir_hash128, &self.consts);
         if let Some(hit) = self.cache.frames.get(&key) {
             self.counts.frame_hits = self.counts.frame_hits.saturating_add(1);
             return hit.clone();
         }
         self.counts.frame_misses = self.counts.frame_misses.saturating_add(1);
+        self.depth += 1;
         let built = self.compose_uncached(node, ctx);
+        self.depth -= 1;
         self.cache.frames.insert(key, built.clone());
         built
     }

@@ -934,4 +934,66 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
         xdef_snap.emit_tape().as_slice()[0].codepoint,
         u32::from('w')
     );
+
+    // 13. Pathological recursive brace/arg macros (`\def\a{{\a}}\a`) stay bounded on a 512 KiB stack!
+    let small_stack_res = std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(|| {
+            for pat in [
+                r"\def\a{{\a}}\a",
+                r"\def\a{\text{{\a}}}\a",
+                r"\def\a{x_{\a}}\a",
+                r"\def\a{\frac{\a}{1}}\a",
+            ] {
+                let s = compile_math(pat, MathMode::Disp);
+                assert!(
+                    !s.issues().is_empty(),
+                    "recursive macro `{pat}` must report max-depth/macro-loop diagnostic"
+                );
+                let _ = s.emit_tape();
+            }
+        })
+        .expect("spawn small-stack thread")
+        .join();
+    assert!(small_stack_res.is_ok(), "small-stack thread panicked");
+
+    // 14. Active math alphabet (`\mathbf`, `\mathrm`, `\mathsf`, `{\rm ...}`) carries into scripts!
+    let bf_script = compile_math(r"\mathbf{x_i}", MathMode::Disp);
+    let bf_cmds = bf_script.emit_tape();
+    assert_eq!(bf_cmds.count(), 2);
+    assert_eq!(bf_cmds.as_slice()[0].slot, FontSlot::MainBold);
+    assert_eq!(
+        bf_cmds.as_slice()[1].slot,
+        FontSlot::MainBold,
+        "subscript `i` inside `\\mathbf{{x_i}}` must inherit MainBold"
+    );
+
+    let rm_script = compile_math(r"\mathrm{x_i}", MathMode::Disp);
+    assert_eq!(
+        rm_script.emit_tape().as_slice()[1].slot,
+        FontSlot::MainRegular
+    );
+
+    let sf_script = compile_math(r"\mathsf{x^a}", MathMode::Disp);
+    assert_eq!(
+        sf_script.emit_tape().as_slice()[1].slot,
+        FontSlot::SansRegular
+    );
+
+    // 15. `\DeclarePairedDelimiter{\abs}{|}{|}\abs[\Big]{x}` sizes both opening and closing delimiters!
+    let paired_snap = compile_math(
+        r"\DeclarePairedDelimiter{\abs}{|}{|}\abs[\Big]{x}",
+        MathMode::Disp,
+    );
+    let p_cmds = paired_snap.emit_tape();
+    assert_eq!(p_cmds.count(), 3);
+    assert_eq!(
+        (p_cmds.as_slice()[0].ascent, p_cmds.as_slice()[0].descent),
+        (p_cmds.as_slice()[2].ascent, p_cmds.as_slice()[2].descent),
+        "opening and closing \\Big paired delimiters must have matching vertical bounds"
+    );
+    assert!(
+        p_cmds.as_slice()[0].ascent > p_cmds.as_slice()[1].ascent,
+        "\\Big| should be taller than body 'x'"
+    );
 }

@@ -21,7 +21,7 @@ use super::{
 };
 
 const MAX_EXPANSIONS: usize = 2_048;
-const MAX_NESTING: usize = 512;
+const MAX_NESTING: usize = 32;
 
 /// Entry point lowering a CST root into a position-independent [`SemanticNode`] tree.
 pub fn lower_cst(
@@ -592,6 +592,47 @@ enum StopReason {
 
 fn lower_stream_until(
     stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+    stop: StopCond,
+) -> (Vec<SemanticItem>, StopReason) {
+    if ctx.depth > MAX_NESTING {
+        ctx.issue("max-depth", "maximum TeX nesting depth exceeded", 0, 0);
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return (
+            vec![SemanticItem {
+                rel_src_start: 0,
+                src_len: 0,
+                node: Arc::new(SemanticNode::new(
+                    0,
+                    SemanticKind::Malformed {
+                        label: "max nesting exceeded".into(),
+                    },
+                )),
+            }],
+            StopReason::Eof,
+        );
+    }
+    ctx.depth += 1;
+    let res = lower_stream_until_inner(stream, mode, ctx, stop);
+    ctx.depth -= 1;
+    res
+}
+
+struct ExpandedGroupFrame {
+    outer_stream: TokenStream,
+    parent_items: Vec<SemanticItem>,
+    parent_infix: Option<(Vec<SemanticItem>, PendingInfix)>,
+    parent_mode: ScopeMode,
+    saved_env: MacroEnv,
+    saved_local: MacroDelta,
+    group_rel_start: u32,
+    group_src_len: u32,
+    in_text: bool,
+}
+
+fn lower_stream_until_inner(
+    stream: &mut TokenStream,
     mut mode: ScopeMode,
     ctx: &mut LowerCtx<'_, '_>,
     stop: StopCond,
@@ -599,8 +640,50 @@ fn lower_stream_until(
     let mut items: Vec<SemanticItem> = Vec::new();
     let mut infix: Option<(Vec<SemanticItem>, PendingInfix)> = None;
     let mut stop_reason = StopReason::Eof;
+    let mut group_stack: Vec<ExpandedGroupFrame> = Vec::new();
 
-    while let Some(item) = stream.next() {
+    loop {
+        let Some(item) = stream.next() else {
+            let Some(frame) = group_stack.pop() else {
+                break;
+            };
+            ctx.depth = ctx.depth.saturating_sub(1);
+            if let Some((num_items, inf)) = infix.take() {
+                let den_items = std::mem::take(&mut items);
+                items.push(build_infix_frac_item(num_items, den_items, inf, ctx));
+            }
+            let sub_items = std::mem::take(&mut items);
+            *stream = frame.outer_stream;
+            *ctx.env = frame.saved_env;
+            ctx.env.merge_from(&ctx.global_delta);
+            ctx.local_delta = frame.saved_local;
+            mode = frame.parent_mode;
+            infix = frame.parent_infix;
+            items = frame.parent_items;
+
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            let group_node = Arc::new(SemanticNode::new(
+                frame.group_src_len,
+                SemanticKind::Row {
+                    items: sub_items.into(),
+                    is_brace_scope: true,
+                    edit_zone: false,
+                },
+            ));
+            let base_item = SemanticItem {
+                rel_src_start: frame.group_rel_start,
+                src_len: frame.group_src_len,
+                node: group_node,
+            };
+            if frame.in_text {
+                items.push(base_item);
+            } else {
+                let scripted = attach_trailing_scripts(base_item, stream, mode, ctx);
+                items.push(scripted);
+            }
+            continue;
+        };
+
         let item_start = item.rel_start();
         let item_len = item.src_len();
 
@@ -682,44 +765,55 @@ fn lower_stream_until(
                 rel_start,
                 src_len,
             } => {
+                if tok.kind() == TokenKind::OpenBrace {
+                    // Expanded `{ ... }` from a macro body! Lower iteratively on `group_stack`
+                    // so deeply nested macro braces consume zero C call-stack frames.
+                    let group_toks = collect_expanded_brace_group(stream);
+                    if ctx.depth >= MAX_NESTING {
+                        ctx.issue(
+                            "max-depth",
+                            "maximum TeX nesting depth exceeded",
+                            rel_start,
+                            src_len,
+                        );
+                        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                        items.push(SemanticItem {
+                            rel_src_start: rel_start,
+                            src_len,
+                            node: Arc::new(SemanticNode::new(
+                                src_len,
+                                SemanticKind::Malformed {
+                                    label: "max nesting exceeded".into(),
+                                },
+                            )),
+                        });
+                        continue;
+                    }
+                    let sub_stream = TokenStream::from_expanded_tokens(&group_toks, 0, src_len);
+                    let outer_stream = std::mem::replace(stream, sub_stream);
+                    ctx.depth += 1;
+                    group_stack.push(ExpandedGroupFrame {
+                        outer_stream,
+                        parent_items: std::mem::take(&mut items),
+                        parent_infix: infix.take(),
+                        parent_mode: mode,
+                        saved_env: ctx.env.clone(),
+                        saved_local: ctx.local_delta.clone(),
+                        group_rel_start: rel_start,
+                        group_src_len: src_len,
+                        in_text: mode.in_text,
+                    });
+                    continue;
+                }
+
                 if mode.in_text {
                     lower_text_token(tok, rel_start, src_len, stream, &mut mode, ctx, &mut items);
                     continue;
                 }
 
                 match tok.kind() {
-                    TokenKind::Whitespace | TokenKind::Comment => continue,
-                    TokenKind::OpenBrace => {
-                        // Expanded `{ ... }` from a macro body! Collect balanced tokens up to matching `}`.
-                        let group_toks = collect_expanded_brace_group(stream);
-                        let mut sub_stream =
-                            TokenStream::from_expanded_tokens(&group_toks, 0, src_len);
-                        let sub_env = ctx.env.clone();
-                        let saved_local = ctx.local_delta.clone();
-                        let (sub_items, _) =
-                            lower_stream_until(&mut sub_stream, mode, ctx, StopCond::None);
-                        // Revert non-global macro/color definitions upon exiting expanded `{...}`!
-                        *ctx.env = sub_env;
-                        ctx.env.merge_from(&ctx.global_delta);
-                        ctx.local_delta = saved_local;
+                    TokenKind::Whitespace | TokenKind::Comment | TokenKind::OpenBrace => continue,
 
-                        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
-                        let group_node = Arc::new(SemanticNode::new(
-                            src_len,
-                            SemanticKind::Row {
-                                items: sub_items.into(),
-                                is_brace_scope: true,
-                                edit_zone: false,
-                            },
-                        ));
-                        let base_item = SemanticItem {
-                            rel_src_start: rel_start,
-                            src_len,
-                            node: group_node,
-                        };
-                        let scripted = attach_trailing_scripts(base_item, stream, mode, ctx);
-                        items.push(scripted);
-                    }
                     TokenKind::CloseBrace => {
                         ctx.issue("stray-brace", "unexpected '}'", rel_start, src_len);
                     }
@@ -862,8 +956,14 @@ fn lower_stream_until(
                             continue;
                         }
 
-                        // Stop-condition checks BEFORE macro fallback for `\right`, `\middle`, `\of`.
-                        if stop == StopCond::OfKeyword && name == "of" {
+                        // Stop-condition checks BEFORE macro fallback for `\right`, `\middle`, `\of`
+                        // (active only at the outer stream level, not inside an expanded `{...}` group).
+                        let active_stop = if group_stack.is_empty() {
+                            stop
+                        } else {
+                            StopCond::None
+                        };
+                        if active_stop == StopCond::OfKeyword && name == "of" {
                             // Record negative/positive macro probe as well for INV-3 completeness.
                             let _ = ctx.probe_macro(name);
                             stop_reason = StopReason::OfKeyword {
@@ -871,7 +971,7 @@ fn lower_stream_until(
                             };
                             break;
                         }
-                        if stop == StopCond::RightDelim && name == "right" {
+                        if active_stop == StopCond::RightDelim && name == "right" {
                             let _ = ctx.probe_macro(name);
                             let (delim, end_rel) = read_delimiter_token(
                                 stream,
@@ -881,7 +981,7 @@ fn lower_stream_until(
                             stop_reason = StopReason::RightDelim { delim, end_rel };
                             break;
                         }
-                        if stop == StopCond::RightDelim && name == "middle" {
+                        if active_stop == StopCond::RightDelim && name == "middle" {
                             let _ = ctx.probe_macro(name);
                             let (delim, end_rel) = read_delimiter_token(
                                 stream,
