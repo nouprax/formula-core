@@ -1535,4 +1535,34 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
     assert!(env_math.issues().is_empty());
     assert_eq!(env_math.bounds(), direct_inline.bounds());
     assert_eq!(geom(&env_math), geom(&direct_inline));
+
+    // 42. `\overset` and `\underset` preserve braced single-atom relation/binary spacing (`a\overset{x}{=}b`),
+    //     while double-braced `{{=}}` still suppresses relation spacing as `Ord`!
+    let overset_rel = compile_math(r"a\overset{x}{=}b", MathMode::Disp);
+    let overset_ord = compile_math(r"a\overset{x}{{=}}b", MathMode::Disp);
+    assert!(
+        overset_rel.bounds().width > overset_ord.bounds().width,
+        "\\overset{{x}}{{=}} ({}) must preserve thick relation spacing vs Ord ({})",
+        overset_rel.bounds().width,
+        overset_ord.bounds().width
+    );
+    let underset_bin = compile_math(r"a\underset{x}{+}b", MathMode::Disp);
+    let underset_ord = compile_math(r"a\underset{x}{{+}}b", MathMode::Disp);
+    assert!(
+        underset_bin.bounds().width > underset_ord.bounds().width,
+        "\\underset{{x}}{{+}} ({}) must preserve medium binary spacing vs Ord ({})",
+        underset_bin.bounds().width,
+        underset_ord.bounds().width
+    );
+
+    // 43. Starred cases (`cases*`, `dcases*`, `rcases*`, `drcases*`) lower column 0 in math mode
+    //     and column 1 in upright text mode with word spaces preserved!
+    let dcases_star = compile_math(r"\begin{dcases*}x&if $x>0$\end{dcases*}", MathMode::Disp);
+    let dcases_explicit = compile_math(
+        r"\begin{dcases}x&\text{if $x>0$}\end{dcases}",
+        MathMode::Disp,
+    );
+    assert!(dcases_star.issues().is_empty());
+    assert_eq!(dcases_star.bounds(), dcases_explicit.bounds());
+    assert_eq!(geom(&dcases_star), geom(&dcases_explicit));
 }

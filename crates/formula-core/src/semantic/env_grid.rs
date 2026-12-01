@@ -8,9 +8,9 @@ use super::commands::{
     substitute_macro_params_bounded,
 };
 use super::{
-    ColPlacement, LowerCtx, MathLevel, ONE_EM, ONE_PT, PaintToken, ScopeMode, SemDim, SemanticItem,
-    SemanticKind, SemanticNode, StreamItem, TokenStream, em_from_f32, em_ratio, is_empty_brace_row,
-    lower_scope_cached,
+    ColPlacement, FontChoice, LowerCtx, MathLevel, ONE_EM, ONE_PT, PaintToken, ScopeMode, SemDim,
+    SemanticItem, SemanticKind, SemanticNode, StreamItem, TokenStream, em_from_f32, em_ratio,
+    is_empty_brace_row, lower_scope_cached,
 };
 use crate::cst::{CstElement, CstNode, CstToken, NodeKind, TokenKind, lex_tokens, parse_cst};
 use crate::semantic::{ColSpec, StrokeKind, TableRow, TableSpec, VertAnchor};
@@ -393,7 +393,7 @@ fn lower_grid_env(
             strut_descent_em = em_from_f32(0.25);
             default_col_gap = SemDim::math_mu(em_ratio(ONE_EM, 6, 18)); // `\thickspace`
         }
-        "cases" | "dcases" | "dcases*" | "numcases" | "subnumcases" => {
+        "cases" | "cases*" | "dcases" | "dcases*" | "numcases" | "subnumcases" => {
             open_delim = Some('{');
             close_delim = None;
             cell_style = Some(if env_name.starts_with("dcases") {
@@ -567,8 +567,12 @@ fn lower_grid_env(
                 extra_space = extract_row_break_extra(&cst_node.children[idx + 1..next_idx]);
             }
 
+            let second_col_is_text = matches!(
+                env_name,
+                "cases*" | "dcases*" | "rcases*" | "drcases*" | "numcases" | "subnumcases"
+            );
             let (mut cell_items, lead_rule, row_bg, trail_rule) =
-                lower_table_row_cells(row_cst, elem_off, mode, ctx);
+                lower_table_row_cells(row_cst, elem_off, mode, second_col_is_text, ctx);
 
             if lead_rule != StrokeKind::None
                 && let Some(slot) = h_rules.last_mut()
@@ -662,7 +666,6 @@ fn lower_grid_env(
         v_rules.push(StrokeKind::None);
     }
 
-    // Handle `cases` second column text/math mode cleanly (`cases` sets col 1 in math/text).
     let spec = TableSpec {
         env_name: env_name.to_owned(),
         rows: rows_out.into(),
@@ -692,6 +695,7 @@ fn lower_table_row_cells(
     row_cst: &CstNode,
     row_rel_offset: u32,
     mode: ScopeMode,
+    second_col_is_text: bool,
     ctx: &mut LowerCtx<'_, '_>,
 ) -> (Vec<SemanticItem>, StrokeKind, PaintToken, StrokeKind) {
     let mut cells = Vec::new();
@@ -700,11 +704,22 @@ fn lower_table_row_cells(
     let mut row_bg = PaintToken::Inherit;
     let mut cur_off = row_rel_offset;
 
-    for (c_idx, child) in row_cst.children.iter().enumerate() {
+    for child in row_cst.children.iter() {
         let c_len = child.text_len();
         if let Some(cell_cst) = child.as_node().filter(|n| n.kind == NodeKind::EnvCell) {
+            let col_idx = cells.len();
+            let cell_mode = if second_col_is_text && col_idx == 1 {
+                ScopeMode {
+                    in_text: true,
+                    font: FontChoice::Roman,
+                    bold_mode: false,
+                }
+            } else {
+                mode
+            };
+
             // Check for leading `\hline` / `\hdashline` / `\rowcolor{...}` at the start of cell 0!
-            let (strip_elems, rule_found, bg_found) = if c_idx == 0 {
+            let (strip_elems, rule_found, bg_found) = if col_idx == 0 {
                 scan_row_directives(&cell_cst.children, ctx, cur_off)
             } else {
                 (0, StrokeKind::None, PaintToken::Inherit)
@@ -716,25 +731,37 @@ fn lower_table_row_cells(
                 row_bg = bg_found;
             }
 
-            if strip_elems > 0 {
-                let skip_bytes: u32 = cell_cst.children[..strip_elems]
+            let is_ws_tok = |el: &CstElement| {
+                el.as_token()
+                    .is_some_and(|t| matches!(t.kind(), TokenKind::Whitespace | TokenKind::Comment))
+            };
+
+            let mut start_el = strip_elems;
+            let mut end_el = cell_cst.children.len();
+            if cell_mode.in_text {
+                while start_el < end_el && is_ws_tok(&cell_cst.children[start_el]) {
+                    start_el += 1;
+                }
+                while end_el > start_el && is_ws_tok(&cell_cst.children[end_el - 1]) {
+                    end_el -= 1;
+                }
+            }
+
+            if start_el > 0 || end_el < cell_cst.children.len() {
+                let skip_bytes: u32 = cell_cst.children[..start_el]
                     .iter()
                     .map(CstElement::text_len)
                     .sum();
-                let rem = &cell_cst.children[strip_elems..];
-                // Also check if the ENTIRE cell was just `\hline` (e.g. trailing `\hline` after last `\\`).
-                if rem.iter().all(|e| {
-                    e.as_token().is_some_and(|t| {
-                        matches!(t.kind(), TokenKind::Whitespace | TokenKind::Comment)
-                    })
-                }) {
+                let rem = &cell_cst.children[start_el..end_el];
+                let rem_bytes: u32 = rem.iter().map(CstElement::text_len).sum();
+                if rem.iter().all(is_ws_tok) {
                     let _ = trail_rule;
                     ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
                     cells.push(SemanticItem {
                         rel_src_start: cur_off.saturating_add(skip_bytes),
-                        src_len: c_len.saturating_sub(skip_bytes),
+                        src_len: rem_bytes,
                         node: Arc::new(SemanticNode::new(
-                            c_len.saturating_sub(skip_bytes),
+                            rem_bytes,
                             SemanticKind::Row {
                                 items: Arc::from(&[][..]),
                                 is_brace_scope: false,
@@ -752,7 +779,7 @@ fn lower_table_row_cells(
                     let cell_out = lower_scope_cached(
                         &rem_cell,
                         cell_abs,
-                        mode,
+                        cell_mode,
                         ctx.env,
                         ctx.cache,
                         ctx.counts,
@@ -762,7 +789,7 @@ fn lower_table_row_cells(
                     ctx.merge_child_scope(&cell_out);
                     cells.push(SemanticItem {
                         rel_src_start: cur_off.saturating_add(skip_bytes),
-                        src_len: c_len.saturating_sub(skip_bytes),
+                        src_len: rem_bytes,
                         node: cell_out.node,
                     });
                 }
@@ -770,7 +797,7 @@ fn lower_table_row_cells(
                 let cell_out = lower_scope_cached(
                     cell_cst,
                     ctx.scope_abs_base.saturating_add(cur_off),
-                    mode,
+                    cell_mode,
                     ctx.env,
                     ctx.cache,
                     ctx.counts,

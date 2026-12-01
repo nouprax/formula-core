@@ -4255,10 +4255,23 @@ fn match_atom_class_cmd(name: &str) -> Option<SemAtomClass> {
 }
 
 fn infer_semantic_class(node: &SemanticNode) -> SemAtomClass {
+    let target = match &node.kind {
+        SemanticKind::Row { items, .. } if items.len() == 1 => &items[0].node,
+        _ => node,
+    };
+    infer_unwrapped_semantic_class(target)
+}
+
+fn infer_unwrapped_semantic_class(node: &SemanticNode) -> SemAtomClass {
     match &node.kind {
         SemanticKind::Sym { class, .. } => *class,
         SemanticKind::OpAtom { .. } => SemAtomClass::Op,
-        SemanticKind::ClassOverride { class, .. } => *class,
+        SemanticKind::ClassOverride { class, .. } | SemanticKind::Stack { class, .. } => *class,
+        SemanticKind::Scripts {
+            base,
+            is_prescript: false,
+            ..
+        } => infer_unwrapped_semantic_class(&base.node),
         SemanticKind::Frac { .. } | SemanticKind::DelimGroup { .. } => SemAtomClass::Inner,
         SemanticKind::FixedDelim { class, .. } => *class,
         SemanticKind::ExtArrow { .. } => SemAtomClass::Rel,
