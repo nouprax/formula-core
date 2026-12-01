@@ -1695,4 +1695,67 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
     assert!(ceil_pieces.contains(&u32::from('\u{23A2}')));
     assert!(ceil_pieces.contains(&u32::from('\u{23A4}')));
     assert!(ceil_pieces.contains(&u32::from('\u{23A5}')));
+
+    // 46. `\Braket` / `\braket` / `\Set` / `\set` split `|` (and `||` / `\|` for `\Braket`/`\Set`)
+    //     only outside nested brace scopes and `\left...\right` groups!
+    let nested_braket = compile_math(r"\Braket{\frac{a|b}{c}|d}", MathMode::Disp);
+    let explicit_braket = compile_math(
+        r"\left\langle\frac{a|b}{c}\middle|d\right\rangle",
+        MathMode::Disp,
+    );
+    assert!(
+        nested_braket.issues().is_empty(),
+        "nested bar inside \\Braket{{\\frac{{a|b}}{{c}}|d}} must not emit diagnostics: {:?}",
+        nested_braket.issues()
+    );
+    assert_eq!(cps(&nested_braket), cps(&explicit_braket));
+    assert_eq!(nested_braket.bounds(), explicit_braket.bounds());
+
+    let double_braket = compile_math(r"\Braket{a||b\|c}", MathMode::Disp);
+    assert!(double_braket.issues().is_empty());
+    assert_eq!(
+        cps(&double_braket),
+        vec![
+            u32::from('\u{27E8}'),
+            u32::from('a'),
+            u32::from('\u{2016}'),
+            u32::from('b'),
+            u32::from('\u{2016}'),
+            u32::from('c'),
+            u32::from('\u{27E9}'),
+        ]
+    );
+
+    let lr_braket = compile_math(r"\Braket{\left|x\right||w}", MathMode::Disp);
+    assert!(
+        lr_braket.issues().is_empty(),
+        "\\left|x\\right| inside \\Braket must stay intact: {:?}",
+        lr_braket.issues()
+    );
+
+    // 47. `\genfrac` accepts empty delimiter braces `{}` (and empty delimiter macros) without
+    //     spurious `missing-delim` diagnostics, while `\left{}` still flags `missing-delim`!
+    let genfrac_empty = compile_math(r"\genfrac{}{}{0pt}{}{a}{b}", MathMode::Disp);
+    assert!(
+        genfrac_empty.issues().is_empty(),
+        "\\genfrac{{}}{{}}{{0pt}}{{}}{{a}}{{b}} must not emit diagnostics: {:?}",
+        genfrac_empty.issues()
+    );
+    assert_eq!(cps(&genfrac_empty), vec![u32::from('a'), u32::from('b')]);
+
+    let genfrac_mac = compile_math(r"\def\d{}\genfrac\d{)}{0pt}{0}{a}{b}", MathMode::Disp);
+    assert!(genfrac_mac.issues().is_empty());
+    assert_eq!(
+        cps(&genfrac_mac),
+        vec![u32::from('a'), u32::from('b'), u32::from(')')]
+    );
+
+    let bad_left_empty = compile_math(r"\left{}x\right)", MathMode::Disp);
+    assert!(
+        bad_left_empty
+            .issues()
+            .iter()
+            .any(|i| i.code == "missing-delim"),
+        "\\left{{}} must still report missing-delim"
+    );
 }

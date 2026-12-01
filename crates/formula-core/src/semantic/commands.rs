@@ -1676,6 +1676,8 @@ fn is_builtin_control_sequence(name: &str) -> bool {
                 | "Ket"
                 | "braket"
                 | "Braket"
+                | "ketbra"
+                | "Ketbra"
                 | "set"
                 | "Set"
                 | "mhchemtextchoice"
@@ -2745,15 +2747,37 @@ pub(super) fn read_delimiter_token(
     ctx: &mut LowerCtx<'_, '_>,
     fallback_end: u32,
 ) -> (Option<char>, u32) {
+    read_delimiter_token_inner(stream, ctx, fallback_end, false)
+}
+
+pub(super) fn read_optional_delimiter_token(
+    stream: &mut TokenStream,
+    ctx: &mut LowerCtx<'_, '_>,
+    fallback_end: u32,
+) -> (Option<char>, u32) {
+    read_delimiter_token_inner(stream, ctx, fallback_end, true)
+}
+
+fn read_delimiter_token_inner(
+    stream: &mut TokenStream,
+    ctx: &mut LowerCtx<'_, '_>,
+    fallback_end: u32,
+    allow_empty_group: bool,
+) -> (Option<char>, u32) {
     let mut local_stream: Option<TokenStream> = None;
     let mut outer_end_override: Option<u32> = None;
+    let mut in_arg_scope = false;
     loop {
+        let has_local = local_stream.is_some();
         let cur_stream = local_stream.as_mut().unwrap_or(stream);
         cur_stream.skip_ws_and_comments();
         let Some(it) = cur_stream.next() else {
-            let err_pos = outer_end_override.unwrap_or(fallback_end);
-            ctx.issue("missing-delim", "missing delimiter", err_pos, 0);
-            return (None, err_pos);
+            let end_pos = outer_end_override.unwrap_or(fallback_end);
+            if allow_empty_group && in_arg_scope {
+                return (None, end_pos);
+            }
+            ctx.issue("missing-delim", "missing delimiter", end_pos, 0);
+            return (None, end_pos);
         };
         let rel_start = it.rel_start();
         let src_len = it.src_len();
@@ -2766,8 +2790,9 @@ pub(super) fn read_delimiter_token(
             && n.kind == NodeKind::BraceScope
             && n.children.len() >= 2
         {
-            // `{ ( }` braced single delimiter — unwrap iteratively without C stack recursion!
+            // `{ ( }` or `{}` braced delimiter argument — unwrap iteratively without C stack recursion!
             outer_end_override.get_or_insert(rel_start.saturating_add(src_len));
+            in_arg_scope = true;
             local_stream = Some(TokenStream::from_elements(
                 &n.children[1..n.children.len() - 1],
                 rel_start + 1,
@@ -2778,6 +2803,18 @@ pub(super) fn read_delimiter_token(
         let Some(tok) = it.as_token() else {
             return (None, end_rel);
         };
+
+        if tok.kind() == TokenKind::OpenBrace {
+            let group = collect_expanded_brace_group(cur_stream);
+            outer_end_override.get_or_insert(end_rel);
+            in_arg_scope = true;
+            local_stream = Some(TokenStream::from_expanded_tokens(
+                &group,
+                rel_start,
+                end_rel.saturating_sub(rel_start),
+            ));
+            continue;
+        }
 
         if tok.kind() == TokenKind::ControlWord {
             let (name, is_frozen_builtin) = split_control_word_name(tok.as_str());
@@ -2791,11 +2828,21 @@ pub(super) fn read_delimiter_token(
                 else {
                     return (None, end_rel);
                 };
-                cur_stream.push_expanded_tokens(
-                    &exp_toks,
-                    rel_start,
-                    tot_end.saturating_sub(rel_start),
-                );
+                if allow_empty_group && !has_local {
+                    outer_end_override.get_or_insert(tot_end);
+                    in_arg_scope = true;
+                    local_stream = Some(TokenStream::from_expanded_tokens(
+                        &exp_toks,
+                        rel_start,
+                        tot_end.saturating_sub(rel_start),
+                    ));
+                } else {
+                    cur_stream.push_expanded_tokens(
+                        &exp_toks,
+                        rel_start,
+                        tot_end.saturating_sub(rel_start),
+                    );
+                }
                 continue;
             }
             let ch = match name {
@@ -2844,11 +2891,21 @@ pub(super) fn read_delimiter_token(
                 else {
                     return (None, end_rel);
                 };
-                cur_stream.push_expanded_tokens(
-                    &exp_toks,
-                    rel_start,
-                    tot_end.saturating_sub(rel_start),
-                );
+                if allow_empty_group && !has_local {
+                    outer_end_override.get_or_insert(tot_end);
+                    in_arg_scope = true;
+                    local_stream = Some(TokenStream::from_expanded_tokens(
+                        &exp_toks,
+                        rel_start,
+                        tot_end.saturating_sub(rel_start),
+                    ));
+                } else {
+                    cur_stream.push_expanded_tokens(
+                        &exp_toks,
+                        rel_start,
+                        tot_end.saturating_sub(rel_start),
+                    );
+                }
                 continue;
             }
             let ch = match s {
@@ -3021,12 +3078,20 @@ pub(super) fn dispatch_math_command(
         let end_rel = body.rel_src_start.saturating_add(body.src_len);
         let total_len = end_rel.saturating_sub(rel_start);
         if starred {
-            let mut o_stream =
-                TokenStream::from_expanded_tokens(&lex_tokens(&open_str), rel_start, 0);
-            let (od, _) = read_delimiter_token(&mut o_stream, ctx, cmd_end);
-            let mut c_stream =
-                TokenStream::from_expanded_tokens(&lex_tokens(&close_str), rel_start, 0);
-            let (cd, _) = read_delimiter_token(&mut c_stream, ctx, cmd_end);
+            let od = if open_str.trim().is_empty() {
+                None
+            } else {
+                let mut o_stream =
+                    TokenStream::from_expanded_tokens(&lex_tokens(&open_str), rel_start, 0);
+                read_optional_delimiter_token(&mut o_stream, ctx, cmd_end).0
+            };
+            let cd = if close_str.trim().is_empty() {
+                None
+            } else {
+                let mut c_stream =
+                    TokenStream::from_expanded_tokens(&lex_tokens(&close_str), rel_start, 0);
+                read_optional_delimiter_token(&mut c_stream, ctx, cmd_end).0
+            };
             let body_rel = body.rel_src_start.saturating_sub(rel_start);
             let close_span = if total_len > body_rel && total_len > 0 {
                 (total_len - 1, 1)
@@ -3056,15 +3121,29 @@ pub(super) fn dispatch_math_command(
         }
         let (open_tex, close_tex) = if let Some(sz) = size_opt {
             let trimmed = sz.trim();
-            (
-                format!("{trimmed}l{open_str}"),
-                format!("{trimmed}r{close_str}"),
-            )
+            let o = if open_str.trim().is_empty() {
+                String::new()
+            } else {
+                format!("{trimmed}l{open_str}")
+            };
+            let c = if close_str.trim().is_empty() {
+                String::new()
+            } else {
+                format!("{trimmed}r{close_str}")
+            };
+            (o, c)
         } else {
-            (
-                format!("\\mathopen{{{open_str}}}"),
-                format!("\\mathclose{{{close_str}}}"),
-            )
+            let o = if open_str.trim().is_empty() || open_str.trim() == "." {
+                String::new()
+            } else {
+                format!("\\mathopen{{{open_str}}}")
+            };
+            let c = if close_str.trim().is_empty() || close_str.trim() == "." {
+                String::new()
+            } else {
+                format!("\\mathclose{{{close_str}}}")
+            };
+            (o, c)
         };
         let mut open_stream = TokenStream::from_expanded_tokens(&lex_tokens(&open_tex), 0, 0);
         let (mut seq, _) = lower_stream_until(&mut open_stream, mode, ctx, StopCond::None);
@@ -4116,8 +4195,8 @@ fn lower_fraction_command(
             }
         }
         "genfrac" => {
-            let (od, p1) = read_delimiter_token(stream, ctx, cmd_end);
-            let (cd, p2) = read_delimiter_token(stream, ctx, p1);
+            let (od, p1) = read_optional_delimiter_token(stream, ctx, cmd_end);
+            let (cd, p2) = read_optional_delimiter_token(stream, ctx, p1);
             open_delim = od;
             close_delim = cd;
             if let Some((th_str, _)) = read_braced_str(stream)
@@ -5147,6 +5226,78 @@ fn try_lower_special_command(
                 )),
             })
         }
+        "ketbra" | "Ketbra" => {
+            let first = read_field_arg(stream, mode, ctx, cmd_end);
+            let after_first = first
+                .rel_src_start
+                .saturating_add(first.src_len)
+                .max(cmd_end);
+            let second = read_field_arg(stream, mode, ctx, after_first);
+            let end_rel = second
+                .rel_src_start
+                .saturating_add(second.src_len)
+                .max(after_first);
+            let total_len = end_rel.saturating_sub(rel_start);
+            let f_rel = first.rel_src_start.saturating_sub(rel_start);
+            let f_tot = f_rel.saturating_add(first.src_len);
+            let s_rel = second.rel_src_start.saturating_sub(rel_start);
+            let s_tot = total_len.saturating_sub(s_rel);
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(3);
+            let ket_part = SemanticItem {
+                rel_src_start: 0,
+                src_len: f_tot,
+                node: Arc::new(SemanticNode::new(
+                    f_tot,
+                    SemanticKind::DelimGroup {
+                        open_delim: Some('|'),
+                        open_span: (0, cmd_end.saturating_sub(rel_start).min(f_tot)),
+                        segments: Arc::from([SemanticItem {
+                            rel_src_start: f_rel,
+                            src_len: first.src_len,
+                            node: first.node,
+                        }]),
+                        middles: Arc::from(&[][..]),
+                        close_delim: Some('\u{27E9}'),
+                        close_span: if f_tot > f_rel && f_tot > 0 {
+                            (f_tot - 1, 1)
+                        } else {
+                            (0, f_tot)
+                        },
+                    },
+                )),
+            };
+            let bra_part = SemanticItem {
+                rel_src_start: s_rel,
+                src_len: s_tot,
+                node: Arc::new(SemanticNode::new(
+                    s_tot,
+                    SemanticKind::DelimGroup {
+                        open_delim: Some('\u{27E8}'),
+                        open_span: (0, u32::from(s_tot > 0)),
+                        segments: Arc::from([SemanticItem {
+                            rel_src_start: 0,
+                            src_len: second.src_len,
+                            node: second.node,
+                        }]),
+                        middles: Arc::from(&[][..]),
+                        close_delim: Some('|'),
+                        close_span: if s_tot > 0 { (s_tot - 1, 1) } else { (0, 0) },
+                    },
+                )),
+            };
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::Row {
+                        items: Arc::from([ket_part, bra_part]),
+                        is_brace_scope: true,
+                        edit_zone: false,
+                    },
+                )),
+            })
+        }
         "braket" | "Braket" | "set" | "Set" => {
             let (raw, end_rel, inner_start_opt) =
                 read_braced_str_with_inner_start(stream).unwrap_or_default();
@@ -5166,53 +5317,81 @@ fn try_lower_special_command(
             } else {
                 ('\u{27E8}', '\u{27E9}')
             };
-            let parts: Vec<&str> = raw.split('|').collect();
-            let mut segs = Vec::with_capacity(parts.len());
-            let mut mids = Vec::new();
-            let mut byte_cursor = 0u32;
-            for (idx, part) in parts.iter().enumerate() {
-                if idx > 0 {
-                    let (m_rel, m_len) =
-                        inner_rel_opt.map_or((0, 0), |ir| (ir.saturating_add(byte_cursor - 1), 1));
-                    mids.push((Some('|'), m_rel, m_len));
-                }
-                let part_len = part.len() as u32;
-                let (seg_rel, seg_len, mut sub_s) = if let Some(ir) = inner_rel_opt {
-                    let (p_cst, _) = parse_cst(part);
-                    (
-                        ir.saturating_add(byte_cursor),
-                        part_len,
-                        TokenStream::from_elements(&p_cst.children, 0),
-                    )
+            let allow_double = matches!(name, "Braket" | "Set");
+            let (p_cst, _) = parse_cst(&raw);
+            let (raw_segs, raw_mids) = split_braket_cst_elements(&p_cst.children, allow_double);
+
+            let mut segs = Vec::with_capacity(raw_segs.len());
+            let mut mids = Vec::with_capacity(raw_mids.len());
+            for (mid_ch, m_off, m_len) in raw_mids {
+                let (m_rel, mapped_m_len) =
+                    inner_rel_opt.map_or((0, total_len), |ir| (ir.saturating_add(m_off), m_len));
+                mids.push((mid_ch, m_rel, mapped_m_len));
+            }
+
+            for (s_el_start, s_el_end, seg_off, part_len) in raw_segs {
+                let seg_elems = &p_cst.children[s_el_start..s_el_end];
+                let mut sub_s = TokenStream::from_elements(seg_elems, 0);
+                let (seg_rel, seg_len) = inner_rel_opt
+                    .map_or((0, total_len), |ir| (ir.saturating_add(seg_off), part_len));
+
+                let p_items = if ctx.depth + 1 > super::MAX_NESTING {
+                    ctx.issue(
+                        "max-depth",
+                        "maximum TeX nesting depth exceeded",
+                        seg_rel,
+                        seg_len,
+                    );
+                    Vec::new()
                 } else {
-                    (
+                    let saved_abs = ctx.scope_abs_base;
+                    let issue_mark = ctx.rel_issues.len();
+                    if inner_rel_opt.is_some() {
+                        ctx.scope_abs_base = saved_abs.saturating_add(rel_start + seg_rel);
+                    }
+                    ctx.depth += 1;
+                    let (items, _) = lower_stream_until(&mut sub_s, mode, ctx, StopCond::None);
+                    ctx.depth -= 1;
+                    ctx.scope_abs_base = saved_abs;
+                    for iss in &mut ctx.rel_issues[issue_mark..] {
+                        if inner_rel_opt.is_some() {
+                            iss.utf8_offset = iss.utf8_offset.saturating_add(rel_start + seg_rel);
+                        } else {
+                            iss.utf8_offset = rel_start;
+                            iss.src_len = total_len;
+                        }
+                    }
+                    items
+                };
+
+                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                let raw_row = Arc::new(SemanticNode::new(
+                    part_len,
+                    SemanticKind::Row {
+                        items: p_items.into(),
+                        is_brace_scope: false,
+                        edit_zone: inner_rel_opt.is_some(),
+                    },
+                ));
+                let seg_node = if inner_rel_opt.is_some() {
+                    raw_row
+                } else {
+                    remap_synthetic_node(
+                        &raw_row,
+                        0,
                         0,
                         total_len,
-                        TokenStream::from_expanded_tokens(&lex_tokens(part), 0, total_len),
+                        SynSpanMap {
+                            outer_len: total_len,
+                            inner_1to1: None,
+                        },
                     )
                 };
-                let saved_abs = ctx.scope_abs_base;
-                let issue_mark = ctx.rel_issues.len();
-                ctx.scope_abs_base = saved_abs.saturating_add(rel_start + seg_rel);
-                let (p_items, _) = lower_stream_until(&mut sub_s, mode, ctx, StopCond::None);
-                ctx.scope_abs_base = saved_abs;
-                for iss in &mut ctx.rel_issues[issue_mark..] {
-                    iss.utf8_offset = iss.utf8_offset.saturating_add(rel_start + seg_rel);
-                }
-                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
                 segs.push(SemanticItem {
                     rel_src_start: seg_rel,
                     src_len: seg_len,
-                    node: Arc::new(SemanticNode::new(
-                        seg_len,
-                        SemanticKind::Row {
-                            items: p_items.into(),
-                            is_brace_scope: false,
-                            edit_zone: true,
-                        },
-                    )),
+                    node: seg_node,
                 });
-                byte_cursor = byte_cursor.saturating_add(part_len + 1);
             }
             ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
             Some(SemanticItem {
@@ -5766,4 +5945,144 @@ fn read_sideset_scripts(
         return (shift(sup, 0), shift(sub, 0));
     }
     (None, None)
+}
+
+type BraketSegSlice = (usize, usize, u32, u32);
+type BraketMidSlice = (Option<char>, u32, u32);
+
+fn split_braket_cst_elements(
+    elems: &[CstElement],
+    allow_double: bool,
+) -> (Vec<BraketSegSlice>, Vec<BraketMidSlice>) {
+    let mut segs: Vec<BraketSegSlice> = Vec::new();
+    let mut mids: Vec<BraketMidSlice> = Vec::new();
+    let mut seg_start_idx = 0usize;
+    let mut seg_start_byte = 0u32;
+    let mut cur_byte = 0u32;
+    let mut lr_depth = 0usize;
+    let mut idx = 0usize;
+
+    while idx < elems.len() {
+        let el = &elems[idx];
+        let el_len = el.text_len();
+
+        if let Some(tok) = el.as_token() {
+            if tok.kind() == TokenKind::ControlWord {
+                let (cw, _) = split_control_word_name(tok.as_str());
+                if cw == "left" {
+                    lr_depth += 1;
+                } else if cw == "right" {
+                    lr_depth = lr_depth.saturating_sub(1);
+                }
+                if matches!(
+                    cw,
+                    "left"
+                        | "right"
+                        | "middle"
+                        | "big"
+                        | "Big"
+                        | "bigg"
+                        | "Bigg"
+                        | "bigl"
+                        | "Bigl"
+                        | "biggl"
+                        | "Biggl"
+                        | "bigr"
+                        | "Bigr"
+                        | "biggr"
+                        | "Biggr"
+                        | "bigm"
+                        | "Bigm"
+                        | "biggm"
+                        | "Biggm"
+                ) {
+                    cur_byte = cur_byte.saturating_add(el_len);
+                    idx += 1;
+                    while idx < elems.len()
+                        && elems[idx].as_token().is_some_and(|t| {
+                            matches!(t.kind(), TokenKind::Whitespace | TokenKind::Comment)
+                        })
+                    {
+                        cur_byte = cur_byte.saturating_add(elems[idx].text_len());
+                        idx += 1;
+                    }
+                    if idx < elems.len() {
+                        cur_byte = cur_byte.saturating_add(elems[idx].text_len());
+                        idx += 1;
+                    }
+                    continue;
+                }
+            }
+
+            if lr_depth == 0 {
+                if allow_double && tok.kind() == TokenKind::ControlChar && tok.as_str() == "\\|" {
+                    segs.push((
+                        seg_start_idx,
+                        idx,
+                        seg_start_byte,
+                        cur_byte.saturating_sub(seg_start_byte),
+                    ));
+                    mids.push((Some('\u{2016}'), cur_byte, el_len));
+                    cur_byte = cur_byte.saturating_add(el_len);
+                    idx += 1;
+                    seg_start_idx = idx;
+                    seg_start_byte = cur_byte;
+                    continue;
+                }
+                if tok.as_str() == "|" {
+                    if allow_double {
+                        let mut look = idx + 1;
+                        while look < elems.len()
+                            && elems[look].as_token().is_some_and(|t| {
+                                matches!(t.kind(), TokenKind::Whitespace | TokenKind::Comment)
+                            })
+                        {
+                            look += 1;
+                        }
+                        if look < elems.len()
+                            && elems[look].as_token().is_some_and(|t| t.as_str() == "|")
+                        {
+                            let sep_len: u32 =
+                                elems[idx..=look].iter().map(CstElement::text_len).sum();
+                            segs.push((
+                                seg_start_idx,
+                                idx,
+                                seg_start_byte,
+                                cur_byte.saturating_sub(seg_start_byte),
+                            ));
+                            mids.push((Some('\u{2016}'), cur_byte, sep_len));
+                            cur_byte = cur_byte.saturating_add(sep_len);
+                            idx = look + 1;
+                            seg_start_idx = idx;
+                            seg_start_byte = cur_byte;
+                            continue;
+                        }
+                    }
+                    segs.push((
+                        seg_start_idx,
+                        idx,
+                        seg_start_byte,
+                        cur_byte.saturating_sub(seg_start_byte),
+                    ));
+                    mids.push((Some('|'), cur_byte, el_len));
+                    cur_byte = cur_byte.saturating_add(el_len);
+                    idx += 1;
+                    seg_start_idx = idx;
+                    seg_start_byte = cur_byte;
+                    continue;
+                }
+            }
+        }
+
+        cur_byte = cur_byte.saturating_add(el_len);
+        idx += 1;
+    }
+
+    segs.push((
+        seg_start_idx,
+        elems.len(),
+        seg_start_byte,
+        cur_byte.saturating_sub(seg_start_byte),
+    ));
+    (segs, mids)
 }
