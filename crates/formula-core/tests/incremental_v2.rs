@@ -1793,4 +1793,81 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
         PaintToken::Semantic(ThemeSlot::TokenRed)
     );
     assert_eq!(mc_color_cmds.as_slice()[2].ink, PaintToken::Inherit);
+
+    // 49. Shared expansion budgets across recursively lowered scopes and cached subtrees:
+    //     branching user-environment recursion (`4^N`) and finite-depth Billion-Laughs DAGs
+    //     terminate deterministically in milliseconds with `"macro-loop"` diagnostics!
+    let t_branch = Instant::now();
+    let env_branch_bomb = compile_math(
+        r"\newenvironment{a}{\begin{a}\end{a}\begin{a}\end{a}\begin{a}\end{a}\begin{a}\end{a}}{}\begin{a}\end{a}",
+        MathMode::Disp,
+    );
+    assert!(
+        t_branch.elapsed().as_millis() < 500,
+        "branching recursive user environment took {:?}",
+        t_branch.elapsed()
+    );
+    assert!(
+        env_branch_bomb
+            .issues()
+            .iter()
+            .any(|i| matches!(i.code, "macro-loop" | "macro-buffer")),
+        "expected shared expansion/buffer limit issue for branching user-env bomb, got {:?}",
+        env_branch_bomb.issues()
+    );
+    assert!(env_branch_bomb.issues().len() <= 16);
+    let _ = env_branch_bomb.emit_tape();
+
+    let t_dag = Instant::now();
+    let dag_bomb_src = r"\newenvironment{e8}{x}{}\newenvironment{e7}{\begin{e8}\end{e8}\begin{e8}\end{e8}\begin{e8}\end{e8}\begin{e8}\end{e8}}{}\newenvironment{e6}{\begin{e7}\end{e7}\begin{e7}\end{e7}\begin{e7}\end{e7}\begin{e7}\end{e7}}{}\newenvironment{e5}{\begin{e6}\end{e6}\begin{e6}\end{e6}\begin{e6}\end{e6}\begin{e6}\end{e6}}{}\newenvironment{e4}{\begin{e5}\end{e5}\begin{e5}\end{e5}\begin{e5}\end{e5}\begin{e5}\end{e5}}{}\newenvironment{e3}{\begin{e4}\end{e4}\begin{e4}\end{e4}\begin{e4}\end{e4}\begin{e4}\end{e4}}{}\newenvironment{e2}{\begin{e3}\end{e3}\begin{e3}\end{e3}\begin{e3}\end{e3}\begin{e3}\end{e3}}{}\newenvironment{e1}{\begin{e2}\end{e2}\begin{e2}\end{e2}\begin{e2}\end{e2}\begin{e2}\end{e2}}{}\begin{e1}\end{e1}";
+    let dag_bomb = compile_math(dag_bomb_src, MathMode::Disp);
+    assert!(
+        t_dag.elapsed().as_millis() < 500,
+        "finite-depth DAG bomb took {:?}",
+        t_dag.elapsed()
+    );
+    assert!(
+        dag_bomb.issues().iter().any(|i| i.code == "macro-loop"),
+        "expected macro-loop issue for finite-depth DAG bomb, got {:?}",
+        dag_bomb.issues()
+    );
+    let _ = dag_bomb.emit_tape();
+
+    // 50. Optional math arguments (`[...]`, `\root...\of`, `\braket` segments) isolate local
+    //     macro assignments while still propagating `\gdef` / `\xdef`!
+    let opt_sqrt = compile_math(r"\def\a{x}\sqrt[\def\a{w}2]{\a}\a", MathMode::Disp);
+    let expected_opt_sqrt = compile_math(r"\sqrt[2]{x}x", MathMode::Disp);
+    assert_eq!(cps(&opt_sqrt), cps(&expected_opt_sqrt));
+    assert_eq!(opt_sqrt.bounds(), expected_opt_sqrt.bounds());
+
+    let opt_xarrow = compile_math(r"\def\a{x}\xrightarrow[\def\a{w}2]{\a}\a", MathMode::Disp);
+    let expected_opt_xarrow = compile_math(r"\xrightarrow[2]{x}x", MathMode::Disp);
+    assert_eq!(cps(&opt_xarrow), cps(&expected_opt_xarrow));
+    assert_eq!(opt_xarrow.bounds(), expected_opt_xarrow.bounds());
+
+    let opt_root = compile_math(r"\def\a{x}\root \def\a{w}2 \of {\a}\a", MathMode::Disp);
+    assert_eq!(cps(&opt_root), cps(&expected_opt_sqrt));
+
+    let opt_gdef = compile_math(r"\def\a{x}\sqrt[\gdef\a{w}2]{\a}\a", MathMode::Disp);
+    let expected_opt_gdef = compile_math(r"\sqrt[2]{w}w", MathMode::Disp);
+    assert_eq!(cps(&opt_gdef), cps(&expected_opt_gdef));
+
+    // Incremental dependency check: editing outer `\def\a{x}` -> `\def\a{z}` still updates
+    // sibling scopes when `[...]` overrides `\a` locally!
+    let mut opt_sess = Session::with_text(
+        r"\def\a{x}\sqrt[\def\a{w}\a]{1}{\a}",
+        SessionOpts::default(),
+    );
+    assert_eq!(
+        cps(opt_sess.snapshot()),
+        cps(&compile_math(r"\sqrt[w]{1}{x}", MathMode::Disp))
+    );
+    let edited_opt = opt_sess.edit(Edit {
+        delete: 7..8,
+        insert: "z",
+    });
+    assert_eq!(
+        cps(edited_opt),
+        cps(&compile_math(r"\sqrt[w]{1}{z}", MathMode::Disp))
+    );
 }

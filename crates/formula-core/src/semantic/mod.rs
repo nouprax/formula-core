@@ -1343,6 +1343,7 @@ pub(crate) struct CachedScopeIr {
     pub(crate) global_delta: MacroDelta,
     pub(crate) issues: Arc<[ParseIssue]>,
     pub(crate) max_rel_depth: usize,
+    pub(crate) expanded_weight: usize,
 }
 
 /// Persistent Stage-2 memoization table across edits in a `Session`.
@@ -1391,11 +1392,15 @@ impl SemanticCache {
     }
 }
 
-/// Helper counting semantic nodes in a cached subtree for `ir_reused`.
+/// Helper counting unique semantic nodes in a cached subtree for `ir_reused`.
 pub(crate) fn count_semantic_nodes(root: &Arc<SemanticNode>) -> u32 {
     let mut total = 0u32;
-    let mut stack: Vec<&SemanticNode> = vec![root];
+    let mut visited: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let mut stack: Vec<&Arc<SemanticNode>> = vec![root];
     while let Some(cur) = stack.pop() {
+        if !visited.insert(Arc::as_ptr(cur) as usize) {
+            continue;
+        }
         total = total.saturating_add(1);
         match &cur.kind {
             SemanticKind::Row { items, .. } => {

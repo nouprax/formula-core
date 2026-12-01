@@ -405,7 +405,7 @@ pub(super) fn lower_text_token(
                 && !s.is_empty()
                 && let Some(mac) = ctx.probe_macro(s)
             {
-                if ctx.expansions >= super::MAX_EXPANSIONS {
+                if ctx.budget.expansions >= super::MAX_EXPANSIONS {
                     ctx.issue(
                         "macro-loop",
                         format!("macro expansion limit exceeded at \\{s}"),
@@ -425,7 +425,7 @@ pub(super) fn lower_text_token(
                     });
                     return;
                 }
-                ctx.expansions += 1;
+                ctx.budget.expansions += 1;
                 let Some((expanded_toks, total_end)) =
                     expand_macro_invocation(&mac, stream, rel_start, src_len, ctx)
                 else {
@@ -466,7 +466,7 @@ pub(super) fn lower_text_token(
         TokenKind::ControlWord => {
             let (name, is_frozen_builtin) = split_control_word_name(tok.as_str());
             if !is_frozen_builtin && let Some(mac) = ctx.probe_macro(name) {
-                if ctx.expansions >= super::MAX_EXPANSIONS {
+                if ctx.budget.expansions >= super::MAX_EXPANSIONS {
                     ctx.issue(
                         "macro-loop",
                         format!("macro expansion limit exceeded at \\{name}"),
@@ -486,7 +486,7 @@ pub(super) fn lower_text_token(
                     });
                     return;
                 }
-                ctx.expansions += 1;
+                ctx.budget.expansions += 1;
                 let Some((expanded_toks, total_end)) =
                     expand_macro_invocation(&mac, stream, rel_start, src_len, ctx)
                 else {
@@ -687,13 +687,13 @@ pub(super) fn attach_trailing_scripts(
                     && !is_def_cmd
                     && let Some(mac) = ctx.probe_macro(peek_cs)
                 {
-                    if ctx.expansions >= super::MAX_EXPANSIONS {
+                    if ctx.budget.expansions >= super::MAX_EXPANSIONS {
                         break;
                     }
                     let call_it = stream.next().unwrap();
                     let call_start = call_it.rel_start();
                     let call_len = call_it.src_len();
-                    ctx.expansions += 1;
+                    ctx.budget.expansions += 1;
                     let Some((expanded_toks, total_end)) =
                         expand_macro_invocation(&mac, stream, call_start, call_len, ctx)
                     else {
@@ -1064,6 +1064,7 @@ fn read_math_arg_inner(
                     ctx.env,
                     ctx.cache,
                     ctx.counts,
+                    ctx.budget,
                     ctx.depth + 1,
                     false,
                 );
@@ -1159,7 +1160,7 @@ fn read_math_arg_inner(
                         && !is_macro_def_command(name)
                         && let Some(mac) = ctx.probe_macro(name)
                     {
-                        if ctx.expansions >= super::MAX_EXPANSIONS {
+                        if ctx.budget.expansions >= super::MAX_EXPANSIONS {
                             ctx.issue(
                                 "macro-loop",
                                 format!("macro expansion limit exceeded at \\{name}"),
@@ -1183,7 +1184,7 @@ fn read_math_arg_inner(
                                 tok, rel_start, src_len, mode, ctx,
                             ));
                         }
-                        ctx.expansions += 1;
+                        ctx.budget.expansions += 1;
                         let Some((expanded_toks, total_end)) =
                             expand_macro_invocation(&mac, stream, rel_start, src_len, ctx)
                         else {
@@ -1265,7 +1266,7 @@ fn read_math_arg_inner(
                         && !s.is_empty()
                         && let Some(mac) = ctx.probe_macro(s)
                     {
-                        if ctx.expansions >= super::MAX_EXPANSIONS {
+                        if ctx.budget.expansions >= super::MAX_EXPANSIONS {
                             ctx.issue(
                                 "macro-loop",
                                 format!("macro expansion limit exceeded at \\{s}"),
@@ -1289,7 +1290,7 @@ fn read_math_arg_inner(
                                 tok, rel_start, src_len, mode, ctx,
                             ));
                         }
-                        ctx.expansions += 1;
+                        ctx.budget.expansions += 1;
                         let Some((expanded_toks, total_end)) =
                             expand_macro_invocation(&mac, stream, rel_start, src_len, ctx)
                         else {
@@ -1406,7 +1407,11 @@ fn read_optional_bracket_math_arg(
     let saved_abs = ctx.scope_abs_base;
     let issue_mark = ctx.rel_issues.len();
     ctx.scope_abs_base = saved_abs.saturating_add(start_rel);
-    let (inner_items, _) = lower_stream_until(&mut inner_stream, mode, ctx, StopCond::None);
+    ctx.depth += 1;
+    ctx.max_abs_depth = ctx.max_abs_depth.max(ctx.depth);
+    let (inner_items, _) = ctx
+        .with_local_group(|ctx| lower_stream_until(&mut inner_stream, mode, ctx, StopCond::None));
+    ctx.depth -= 1;
     ctx.scope_abs_base = saved_abs;
     for iss in &mut ctx.rel_issues[issue_mark..] {
         iss.utf8_offset = iss.utf8_offset.saturating_add(start_rel);
@@ -1901,10 +1906,10 @@ pub(super) fn expand_macro_invocation(
     }
 
     let rem_toks = super::MAX_EXPANDED_TOKENS
-        .saturating_sub(ctx.expanded_tokens)
+        .saturating_sub(ctx.budget.expanded_tokens)
         .min(super::MAX_SUBST_TOKENS);
     let rem_bytes = super::MAX_EXPANDED_BYTES
-        .saturating_sub(ctx.expanded_bytes)
+        .saturating_sub(ctx.budget.expanded_bytes)
         .min(super::MAX_SUBST_BYTES);
     let Some((subst_toks, subst_bytes)) =
         substitute_macro_params_bounded(&mac.body, &args, rem_toks, rem_bytes)
@@ -1926,8 +1931,8 @@ pub(super) fn expand_macro_invocation(
         );
         return None;
     }
-    ctx.expanded_tokens = ctx.expanded_tokens.saturating_add(subst_toks.len());
-    ctx.expanded_bytes = ctx.expanded_bytes.saturating_add(subst_bytes);
+    ctx.budget.expanded_tokens = ctx.budget.expanded_tokens.saturating_add(subst_toks.len());
+    ctx.budget.expanded_bytes = ctx.budget.expanded_bytes.saturating_add(subst_bytes);
     Some((subst_toks, end_rel))
 }
 
@@ -2081,9 +2086,9 @@ fn handle_macro_def_command(
         if !sub_frozen
             && !sub_cs.is_empty()
             && let Some(mac) = ctx.probe_macro(sub_cs)
-            && ctx.expansions < super::MAX_EXPANSIONS
+            && ctx.budget.expansions < super::MAX_EXPANSIONS
         {
-            ctx.expansions += 1;
+            ctx.budget.expansions += 1;
             let Some((exp_toks, tot_end)) =
                 expand_macro_invocation(&mac, stream, next_rel, next_len, ctx)
             else {
@@ -2438,7 +2443,7 @@ fn expand_edef_tokens(
                 && !(tok.kind() == TokenKind::ControlWord && is_macro_def_command(cs))
                 && let Some(mac) = ctx.probe_macro(cs)
             {
-                if ctx.expansions >= super::MAX_EXPANSIONS {
+                if ctx.budget.expansions >= super::MAX_EXPANSIONS {
                     ctx.issue(
                         "macro-loop",
                         format!("macro expansion limit exceeded in \\edef at \\{cs}"),
@@ -2448,7 +2453,7 @@ fn expand_edef_tokens(
                     out.push(tok);
                     continue;
                 }
-                ctx.expansions += 1;
+                ctx.budget.expansions += 1;
                 let Some((expanded, _)) =
                     expand_macro_invocation(&mac, &mut s, call_start, call_len, ctx)
                 else {
@@ -2820,9 +2825,9 @@ fn read_delimiter_token_inner(
             let (name, is_frozen_builtin) = split_control_word_name(tok.as_str());
             if !is_frozen_builtin
                 && let Some(mac) = ctx.probe_macro(name)
-                && ctx.expansions < super::MAX_EXPANSIONS
+                && ctx.budget.expansions < super::MAX_EXPANSIONS
             {
-                ctx.expansions += 1;
+                ctx.budget.expansions += 1;
                 let Some((exp_toks, tot_end)) =
                     expand_macro_invocation(&mac, cur_stream, rel_start, src_len, ctx)
                 else {
@@ -2883,9 +2888,9 @@ fn read_delimiter_token_inner(
             if !is_frozen_builtin
                 && !s.is_empty()
                 && let Some(mac) = ctx.probe_macro(s)
-                && ctx.expansions < super::MAX_EXPANSIONS
+                && ctx.budget.expansions < super::MAX_EXPANSIONS
             {
-                ctx.expansions += 1;
+                ctx.budget.expansions += 1;
                 let Some((exp_toks, tot_end)) =
                     expand_macro_invocation(&mac, cur_stream, rel_start, src_len, ctx)
                 else {
@@ -3299,7 +3304,11 @@ pub(super) fn dispatch_math_command(
         });
     }
     if name == "root" {
-        let (mut deg_items, reason) = lower_stream_until(stream, mode, ctx, StopCond::OfKeyword);
+        ctx.depth += 1;
+        ctx.max_abs_depth = ctx.max_abs_depth.max(ctx.depth);
+        let (mut deg_items, reason) =
+            ctx.with_local_group(|ctx| lower_stream_until(stream, mode, ctx, StopCond::OfKeyword));
+        ctx.depth -= 1;
         let of_end = match reason {
             StopReason::OfKeyword { end_rel } => end_rel,
             _ => {
@@ -3980,6 +3989,7 @@ fn lower_expanded_begin_env(
         ctx.env,
         ctx.cache,
         ctx.counts,
+        ctx.budget,
         ctx.depth + 1,
         true,
     );
@@ -5350,7 +5360,10 @@ fn try_lower_special_command(
                         ctx.scope_abs_base = saved_abs.saturating_add(rel_start + seg_rel);
                     }
                     ctx.depth += 1;
-                    let (items, _) = lower_stream_until(&mut sub_s, mode, ctx, StopCond::None);
+                    ctx.max_abs_depth = ctx.max_abs_depth.max(ctx.depth);
+                    let (items, _) = ctx.with_local_group(|ctx| {
+                        lower_stream_until(&mut sub_s, mode, ctx, StopCond::None)
+                    });
                     ctx.depth -= 1;
                     ctx.scope_abs_base = saved_abs;
                     for iss in &mut ctx.rel_issues[issue_mark..] {
@@ -5562,12 +5575,12 @@ pub(super) fn merge_synthetic_scope_deps(
     for iss in sub_out.issues.iter() {
         let (m_start, m_len) =
             span_map.map_span(iss.utf8_offset, iss.src_len, 0, span_map.outer_len);
-        ctx.rel_issues.push(crate::tape::ParseIssue {
-            code: iss.code,
-            reason: iss.reason.clone(),
-            utf8_offset: base_rel_start.saturating_add(m_start),
-            src_len: m_len,
-        });
+        ctx.issue(
+            iss.code,
+            iss.reason.clone(),
+            base_rel_start.saturating_add(m_start),
+            m_len,
+        );
     }
 }
 
@@ -5594,6 +5607,7 @@ fn lower_synthetic_env_command(
         ctx.env,
         ctx.cache,
         ctx.counts,
+        ctx.budget,
         ctx.depth + 1,
         true,
     );
@@ -5614,12 +5628,16 @@ fn lower_synthetic_env_command(
     }
 }
 
+type RemapMemo =
+    std::cell::RefCell<std::collections::HashMap<(usize, u32, u32, u32), Arc<SemanticNode>>>;
+
 fn remap_item(
     it: &SemanticItem,
     parent_syn_abs: u32,
     parent_orig_start: u32,
     parent_orig_len: u32,
     map: SynSpanMap,
+    memo: &RemapMemo,
 ) -> SemanticItem {
     let syn_start = parent_syn_abs.saturating_add(it.rel_src_start);
     let (my_orig_start, my_orig_len) =
@@ -5627,7 +5645,7 @@ fn remap_item(
     SemanticItem {
         rel_src_start: my_orig_start.saturating_sub(parent_orig_start),
         src_len: my_orig_len,
-        node: remap_synthetic_node(&it.node, syn_start, my_orig_start, my_orig_len, map),
+        node: remap_synthetic_node_memo(&it.node, syn_start, my_orig_start, my_orig_len, map, memo),
     }
 }
 
@@ -5638,7 +5656,29 @@ pub(super) fn remap_synthetic_node(
     orig_len: u32,
     map: SynSpanMap,
 ) -> Arc<SemanticNode> {
-    let r = |it: &SemanticItem| remap_item(it, syn_abs, orig_start, orig_len, map);
+    let memo: RemapMemo = std::cell::RefCell::new(std::collections::HashMap::new());
+    remap_synthetic_node_memo(node, syn_abs, orig_start, orig_len, map, &memo)
+}
+
+fn remap_synthetic_node_memo(
+    node: &Arc<SemanticNode>,
+    syn_abs: u32,
+    orig_start: u32,
+    orig_len: u32,
+    map: SynSpanMap,
+    memo: &RemapMemo,
+) -> Arc<SemanticNode> {
+    let key = (
+        Arc::as_ptr(node) as usize,
+        if map.inner_1to1.is_some() { syn_abs } else { 0 },
+        orig_start,
+        orig_len,
+    );
+    if let Some(cached) = memo.borrow().get(&key).cloned() {
+        return cached;
+    }
+
+    let r = |it: &SemanticItem| remap_item(it, syn_abs, orig_start, orig_len, map, memo);
     let ro = |opt: &Option<SemanticItem>| opt.as_ref().map(&r);
 
     let new_kind = match &node.kind {
@@ -5912,7 +5952,9 @@ pub(super) fn remap_synthetic_node(
         }
     };
 
-    Arc::new(SemanticNode::new(orig_len, new_kind))
+    let built = Arc::new(SemanticNode::new(orig_len, new_kind));
+    memo.borrow_mut().insert(key, Arc::clone(&built));
+    built
 }
 
 fn read_sideset_scripts(

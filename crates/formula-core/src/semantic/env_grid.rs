@@ -47,7 +47,7 @@ fn lower_user_env(
     mode: ScopeMode,
     ctx: &mut LowerCtx<'_, '_>,
 ) -> Arc<SemanticNode> {
-    if ctx.expansions >= super::MAX_EXPANSIONS {
+    if ctx.budget.expansions >= super::MAX_EXPANSIONS {
         ctx.issue(
             "macro-loop",
             format!("environment expansion limit exceeded at \\begin{{{env_name}}}"),
@@ -62,7 +62,7 @@ fn lower_user_env(
             },
         ));
     }
-    ctx.expansions += 1;
+    ctx.budget.expansions += 1;
 
     // Flatten interior tokens between `\begin{name}` and `\end{name}`.
     let first_row = cst_node
@@ -116,10 +116,10 @@ fn lower_user_env(
     }
 
     let rem_toks = super::MAX_EXPANDED_TOKENS
-        .saturating_sub(ctx.expanded_tokens)
+        .saturating_sub(ctx.budget.expanded_tokens)
         .min(super::MAX_SUBST_TOKENS);
     let rem_bytes = super::MAX_EXPANDED_BYTES
-        .saturating_sub(ctx.expanded_bytes)
+        .saturating_sub(ctx.budget.expanded_bytes)
         .min(super::MAX_SUBST_BYTES);
     let Some((open_expanded, open_bytes)) =
         substitute_macro_params_bounded(&user_env.open_toks, &args, rem_toks, rem_bytes)
@@ -157,10 +157,6 @@ fn lower_user_env(
             },
         ));
     };
-    ctx.expanded_tokens = ctx
-        .expanded_tokens
-        .saturating_add(open_expanded.len() + close_expanded.len());
-    ctx.expanded_bytes = ctx.expanded_bytes.saturating_add(open_bytes + close_bytes);
 
     let mut all_toks =
         Vec::with_capacity(open_expanded.len() + body_toks.len() + close_expanded.len());
@@ -177,7 +173,7 @@ fn lower_user_env(
                 ..
             } => all_toks.extend(lex_tokens(&n.reconstruct_text())),
         }
-        if all_toks.len() > super::MAX_EXPANDED_TOKENS {
+        if ctx.budget.expanded_tokens.saturating_add(all_toks.len()) > super::MAX_EXPANDED_TOKENS {
             ctx.issue(
                 "macro-buffer",
                 format!("macro expansion buffer limit exceeded in \\begin{{{env_name}}}"),
@@ -193,13 +189,13 @@ fn lower_user_env(
             ));
         }
     }
-    all_toks.extend(close_expanded);
-
-    // Join safely without fusing a trailing `\controlword` into a leading ASCII letter,
-    // then parse as CST so nested `\begin{matrix}...\end{matrix}` or `{...}` scopes in
-    // `open_toks` / `close_toks` form structured CST scopes.
-    let combined_src = join_tokens_safely(&all_toks);
-    if combined_src.len() > super::MAX_EXPANDED_BYTES {
+    if ctx
+        .budget
+        .expanded_tokens
+        .saturating_add(all_toks.len())
+        .saturating_add(close_expanded.len())
+        > super::MAX_EXPANDED_TOKENS
+    {
         ctx.issue(
             "macro-buffer",
             format!("macro expansion buffer limit exceeded in \\begin{{{env_name}}}"),
@@ -214,6 +210,31 @@ fn lower_user_env(
             },
         ));
     }
+    all_toks.extend(close_expanded);
+
+    // Join safely without fusing a trailing `\controlword` into a leading ASCII letter,
+    // then parse as CST so nested `\begin{matrix}...\end{matrix}` or `{...}` scopes in
+    // `open_toks` / `close_toks` form structured CST scopes.
+    let combined_src = join_tokens_safely(&all_toks);
+    if ctx.budget.expanded_bytes.saturating_add(combined_src.len()) > super::MAX_EXPANDED_BYTES {
+        ctx.issue(
+            "macro-buffer",
+            format!("macro expansion buffer limit exceeded in \\begin{{{env_name}}}"),
+            0,
+            cst_node.text_len,
+        );
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return Arc::new(SemanticNode::new(
+            cst_node.text_len,
+            SemanticKind::Malformed {
+                label: format!("\\begin{{{env_name}}}"),
+            },
+        ));
+    }
+    ctx.budget.expanded_tokens = ctx.budget.expanded_tokens.saturating_add(all_toks.len());
+    ctx.budget.expanded_bytes = ctx.budget.expanded_bytes.saturating_add(combined_src.len());
+    let _ = (open_bytes, close_bytes);
+
     let (expanded_cst, _) = parse_cst(&combined_src);
     let sub_out = lower_scope_cached(
         &expanded_cst,
@@ -222,6 +243,7 @@ fn lower_user_env(
         ctx.env,
         ctx.cache,
         ctx.counts,
+        ctx.budget,
         ctx.depth + 1,
         true,
     );
@@ -307,6 +329,7 @@ fn lower_wrapper_env(
                         ctx.env,
                         ctx.cache,
                         ctx.counts,
+                        ctx.budget,
                         ctx.depth + 1,
                         false,
                     );
@@ -703,11 +726,38 @@ fn lower_grid_env(
                             inner_1to1: span_is_1to1.then_some((0, src_len, 0)),
                         };
                         let sub_out = if let Some(cached) = sep_memo.get(&src) {
-                            ctx.counts.ir_reused = ctx
-                                .counts
-                                .ir_reused
-                                .saturating_add(super::count_semantic_nodes(&cached.node));
-                            cached.clone()
+                            if cached.expanded_weight > 0
+                                && ctx.budget.expansions.saturating_add(cached.expanded_weight)
+                                    > super::MAX_EXPANSIONS
+                            {
+                                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                                super::ScopeOut {
+                                    node: Arc::new(SemanticNode::new(
+                                        src_len,
+                                        SemanticKind::Malformed {
+                                            label: "expansion budget exceeded".into(),
+                                        },
+                                    )),
+                                    read_set: cached.read_set.clone(),
+                                    global_delta: super::MacroDelta::default(),
+                                    issues: Arc::from([crate::ParseIssue {
+                                        code: "macro-loop",
+                                        reason: "macro/environment expansion limit exceeded".into(),
+                                        utf8_offset: 0,
+                                        src_len,
+                                    }]),
+                                    max_rel_depth: 0,
+                                    expanded_weight: cached.expanded_weight,
+                                }
+                            } else {
+                                ctx.budget.expansions =
+                                    ctx.budget.expansions.saturating_add(cached.expanded_weight);
+                                ctx.counts.ir_reused = ctx
+                                    .counts
+                                    .ir_reused
+                                    .saturating_add(super::count_semantic_nodes(&cached.node));
+                                cached.clone()
+                            }
                         } else {
                             let (sep_cst, _) = parse_cst(&src);
                             let built = lower_scope_cached(
@@ -717,10 +767,14 @@ fn lower_grid_env(
                                 ctx.env,
                                 ctx.cache,
                                 ctx.counts,
+                                ctx.budget,
                                 ctx.depth + 1,
                                 true,
                             );
-                            if !built.global_delta.has_entries() {
+                            let hit_limit = built.issues.iter().any(|iss| {
+                                matches!(iss.code, "max-depth" | "macro-loop" | "macro-buffer")
+                            });
+                            if !built.global_delta.has_entries() && !hit_limit {
                                 sep_memo.insert(src.clone(), built.clone());
                             }
                             built
@@ -920,6 +974,7 @@ fn lower_table_row_cells(
                         ctx.env,
                         ctx.cache,
                         ctx.counts,
+                        ctx.budget,
                         ctx.depth + 1,
                         false,
                     );
@@ -938,6 +993,7 @@ fn lower_table_row_cells(
                     ctx.env,
                     ctx.cache,
                     ctx.counts,
+                    ctx.budget,
                     ctx.depth + 1,
                     false,
                 );

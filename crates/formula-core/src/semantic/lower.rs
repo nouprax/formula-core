@@ -25,7 +25,18 @@ const MAX_SUBST_TOKENS: usize = 16_384;
 const MAX_SUBST_BYTES: usize = 65_536;
 const MAX_EXPANDED_TOKENS: usize = 32_768;
 const MAX_EXPANDED_BYTES: usize = 262_144;
+const MAX_LOWER_WORK: usize = 65_536;
 const MAX_NESTING: usize = 32;
+
+/// Cumulative expansion & work budget shared across an entire `lower_cst` pass so
+/// recursive or branching macros/user-environments cannot amplify exponentially.
+#[derive(Default)]
+struct LowerBudget {
+    expansions: usize,
+    expanded_tokens: usize,
+    expanded_bytes: usize,
+    work_steps: usize,
+}
 
 /// Entry point lowering a CST root into a position-independent [`SemanticNode`] tree.
 pub fn lower_cst(
@@ -34,8 +45,19 @@ pub fn lower_cst(
 ) -> (Arc<SemanticNode>, Vec<ParseIssue>, SemanticStepCounts) {
     let mut env = MacroEnv::new();
     let mut counts = SemanticStepCounts::default();
+    let mut budget = LowerBudget::default();
     let mode = ScopeMode::default();
-    let out = lower_scope_cached(root, 0, mode, &mut env, cache, &mut counts, 0, true);
+    let out = lower_scope_cached(
+        root,
+        0,
+        mode,
+        &mut env,
+        cache,
+        &mut counts,
+        &mut budget,
+        0,
+        true,
+    );
     let issues = out.issues.iter().cloned().collect();
     (out.node, issues, counts)
 }
@@ -47,6 +69,7 @@ struct ScopeOut {
     global_delta: MacroDelta,
     issues: Arc<[ParseIssue]>,
     max_rel_depth: usize,
+    expanded_weight: usize,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -57,6 +80,7 @@ fn lower_scope_cached(
     caller_env: &mut MacroEnv,
     cache: &mut SemanticCache,
     counts: &mut SemanticStepCounts,
+    budget: &mut LowerBudget,
     depth: usize,
     is_root: bool,
 ) -> ScopeOut {
@@ -78,8 +102,32 @@ fn lower_scope_cached(
                 src_len: cst_node.text_len,
             }]),
             max_rel_depth: 0,
+            expanded_weight: 0,
         };
     }
+
+    if budget.work_steps >= MAX_LOWER_WORK {
+        counts.ir_rebuilt = counts.ir_rebuilt.saturating_add(1);
+        return ScopeOut {
+            node: Arc::new(SemanticNode::new(
+                cst_node.text_len,
+                SemanticKind::Malformed {
+                    label: "expansion budget exceeded".into(),
+                },
+            )),
+            read_set: MacroReadSet::default(),
+            global_delta: MacroDelta::default(),
+            issues: Arc::from([ParseIssue {
+                code: "macro-loop",
+                reason: "cumulative expansion work budget exceeded".into(),
+                utf8_offset: abs_offset,
+                src_len: cst_node.text_len,
+            }]),
+            max_rel_depth: 0,
+            expanded_weight: 0,
+        };
+    }
+    budget.work_steps = budget.work_steps.saturating_add(1);
 
     let can_memoize = !is_root
         && matches!(
@@ -90,10 +138,35 @@ fn lower_scope_cached(
     if can_memoize
         && let Some(hit) = cache.probe(cst_node.hash128, mode, caller_env, depth, MAX_NESTING)
     {
+        if hit.expanded_weight > 0
+            && budget.expansions.saturating_add(hit.expanded_weight) > MAX_EXPANSIONS
+        {
+            counts.ir_rebuilt = counts.ir_rebuilt.saturating_add(1);
+            return ScopeOut {
+                node: Arc::new(SemanticNode::new(
+                    cst_node.text_len,
+                    SemanticKind::Malformed {
+                        label: "expansion budget exceeded".into(),
+                    },
+                )),
+                read_set: hit.read_set.clone(),
+                global_delta: MacroDelta::default(),
+                issues: Arc::from([ParseIssue {
+                    code: "macro-loop",
+                    reason: "macro/environment expansion limit exceeded".into(),
+                    utf8_offset: abs_offset,
+                    src_len: cst_node.text_len,
+                }]),
+                max_rel_depth: 0,
+                expanded_weight: hit.expanded_weight,
+            };
+        }
+        budget.expansions = budget.expansions.saturating_add(hit.expanded_weight);
         let hit_node = Arc::clone(&hit.node);
         let hit_reads = hit.read_set.clone();
         let hit_global = hit.global_delta.clone();
         let hit_rel_depth = hit.max_rel_depth;
+        let hit_exp_weight = hit.expanded_weight;
         let hit_issues: Vec<ParseIssue> = hit
             .issues
             .iter()
@@ -116,9 +189,11 @@ fn lower_scope_cached(
             global_delta: hit_global,
             issues: hit_issues.into(),
             max_rel_depth: hit_rel_depth,
+            expanded_weight: hit_exp_weight,
         };
     }
 
+    let start_expansions = budget.expansions;
     let mut scoped_env = caller_env.clone();
     let mut ctx = LowerCtx {
         env: &mut scoped_env,
@@ -128,9 +203,7 @@ fn lower_scope_cached(
         rel_issues: Vec::new(),
         cache,
         counts,
-        expansions: 0,
-        expanded_tokens: 0,
-        expanded_bytes: 0,
+        budget,
         depth,
         max_abs_depth: depth,
         scope_abs_base: abs_offset,
@@ -248,13 +321,16 @@ fn lower_scope_cached(
     let global_delta = ctx.global_delta;
     let read_set = ctx.read_set;
     let max_rel_depth = ctx.max_abs_depth.saturating_sub(depth);
-    let hit_max_depth = rel_issues.iter().any(|iss| iss.code == "max-depth");
+    let expanded_weight = ctx.budget.expansions.saturating_sub(start_expansions);
+    let hit_resource_limit = rel_issues
+        .iter()
+        .any(|iss| matches!(iss.code, "max-depth" | "macro-loop" | "macro-buffer"));
 
     if global_delta.has_entries() {
         caller_env.merge_from(&global_delta);
     }
 
-    if can_memoize && !hit_max_depth {
+    if can_memoize && !hit_resource_limit {
         cache.insert(
             cst_node.hash128,
             mode,
@@ -264,6 +340,7 @@ fn lower_scope_cached(
                 global_delta: global_delta.clone(),
                 issues: Arc::clone(&rel_issues),
                 max_rel_depth,
+                expanded_weight,
             },
         );
     }
@@ -284,6 +361,7 @@ fn lower_scope_cached(
         global_delta,
         issues: abs_issues.into(),
         max_rel_depth,
+        expanded_weight,
     }
 }
 
@@ -325,9 +403,7 @@ struct LowerCtx<'a, 'b> {
     rel_issues: Vec<ParseIssue>,
     cache: &'b mut SemanticCache,
     counts: &'b mut SemanticStepCounts,
-    expansions: usize,
-    expanded_tokens: usize,
-    expanded_bytes: usize,
+    budget: &'b mut LowerBudget,
     depth: usize,
     max_abs_depth: usize,
     scope_abs_base: u32,
@@ -381,12 +457,33 @@ impl LowerCtx<'_, '_> {
     }
 
     fn issue(&mut self, code: &'static str, reason: impl Into<String>, rel_off: u32, len: u32) {
+        if matches!(code, "max-depth" | "macro-loop" | "macro-buffer")
+            && self.rel_issues.iter().filter(|i| i.code == code).count() >= 4
+        {
+            return;
+        }
         self.rel_issues.push(ParseIssue {
             code,
             reason: reason.into(),
             utf8_offset: rel_off,
             src_len: len,
         });
+    }
+
+    pub(super) fn with_local_group<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let saved_env = self.env.clone();
+        let mut saved_local = self.local_delta.clone();
+        let saved_global = std::mem::take(&mut self.global_delta);
+        let out = f(self);
+        let inner_global = std::mem::replace(&mut self.global_delta, saved_global);
+        *self.env = saved_env;
+        if inner_global.has_entries() {
+            self.env.merge_from(&inner_global);
+            self.global_delta.merge_from(&inner_global);
+            saved_local.merge_from(&inner_global);
+        }
+        self.local_delta = saved_local;
+        out
     }
 
     pub(super) fn merge_child_scope(&mut self, child: &ScopeOut) {
@@ -721,6 +818,7 @@ fn lower_stream_until_inner(
                         ctx.env,
                         ctx.cache,
                         ctx.counts,
+                        ctx.budget,
                         ctx.depth + 1,
                         false,
                     );
@@ -740,6 +838,7 @@ fn lower_stream_until_inner(
                     ctx.env,
                     ctx.cache,
                     ctx.counts,
+                    ctx.budget,
                     ctx.depth + 1,
                     false,
                 );
@@ -936,7 +1035,7 @@ fn lower_stream_until_inner(
                             && !suffix.is_empty()
                             && let Some(mac) = ctx.probe_macro(suffix)
                         {
-                            if ctx.expansions >= MAX_EXPANSIONS {
+                            if ctx.budget.expansions >= MAX_EXPANSIONS {
                                 ctx.issue(
                                     "macro-loop",
                                     format!("macro expansion limit exceeded at \\{suffix}"),
@@ -956,7 +1055,7 @@ fn lower_stream_until_inner(
                                 });
                                 continue;
                             }
-                            ctx.expansions += 1;
+                            ctx.budget.expansions += 1;
                             let Some((expanded_toks, total_end)) =
                                 expand_macro_invocation(&mac, stream, rel_start, src_len, ctx)
                             else {
@@ -1098,7 +1197,7 @@ fn lower_stream_until_inner(
                             && !is_macro_def_command(name)
                             && let Some(mac) = ctx.probe_macro(name)
                         {
-                            if ctx.expansions >= MAX_EXPANSIONS {
+                            if ctx.budget.expansions >= MAX_EXPANSIONS {
                                 ctx.issue(
                                     "macro-loop",
                                     format!("macro expansion limit exceeded at \\{name}"),
@@ -1118,7 +1217,7 @@ fn lower_stream_until_inner(
                                 });
                                 continue;
                             }
-                            ctx.expansions += 1;
+                            ctx.budget.expansions += 1;
                             let Some((expanded_toks, total_end)) =
                                 expand_macro_invocation(&mac, stream, rel_start, src_len, ctx)
                             else {
@@ -1199,12 +1298,12 @@ fn lower_stream_until_inner(
 
 fn record_child_issues(ctx: &mut LowerCtx<'_, '_>, abs_child_issues: &[ParseIssue]) {
     for iss in abs_child_issues {
-        ctx.rel_issues.push(ParseIssue {
-            code: iss.code,
-            reason: iss.reason.clone(),
-            utf8_offset: iss.utf8_offset.saturating_sub(ctx.scope_abs_base),
-            src_len: iss.src_len,
-        });
+        ctx.issue(
+            iss.code,
+            iss.reason.clone(),
+            iss.utf8_offset.saturating_sub(ctx.scope_abs_base),
+            iss.src_len,
+        );
     }
 }
 
