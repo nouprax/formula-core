@@ -1565,4 +1565,134 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
     assert!(dcases_star.issues().is_empty());
     assert_eq!(dcases_star.bounds(), dcases_explicit.bounds());
     assert_eq!(geom(&dcases_star), geom(&dcases_explicit));
+
+    // 44. Array preamble `@{...}` and `!{...}` preserve and render intercolumn/edge material,
+    //     suppress `\arraycolsep` beside `@{...}` (unless separated by a rule), skip omitted
+    //     trailing columns on short rows, and track `MacroEnv` dependencies!
+    let arr_at_src = r"\begin{array}{r@{=}l}a&b\\c&d\end{array}";
+    let arr_at = compile_math(arr_at_src, MathMode::Disp);
+    assert!(arr_at.issues().is_empty());
+    assert_eq!(
+        cps(&arr_at),
+        vec![
+            u32::from('a'),
+            u32::from('='),
+            u32::from('b'),
+            u32::from('c'),
+            u32::from('='),
+            u32::from('d'),
+        ]
+    );
+    for cmd in arr_at.emit_tape().as_slice() {
+        assert!(
+            cmd.src_start <= cmd.src_end && cmd.src_end <= arr_at_src.len() as u32,
+            "invalid span in array @{{=}}: {cmd:?}"
+        );
+    }
+
+    let one_w = compile_math("1", MathMode::Disp).bounds().width;
+    let arr_tight = compile_math(r"\begin{array}{@{}c@{}}1\end{array}", MathMode::Disp);
+    assert!(
+        (arr_tight.bounds().width - one_w).abs() <= 4,
+        "@{{}}c@{{}} width ({}) must equal bare '1' width ({})",
+        arr_tight.bounds().width,
+        one_w
+    );
+    let arr_cc = compile_math(r"\begin{array}{cc}1&1\end{array}", MathMode::Disp);
+    let arr_bang = compile_math(r"\begin{array}{c!{}c}1&1\end{array}", MathMode::Disp);
+    let arr_at_empty = compile_math(r"\begin{array}{c@{}c}1&1\end{array}", MathMode::Disp);
+    let arr_rule_at = compile_math(r"\begin{array}{c|@{}c}1&1\end{array}", MathMode::Disp);
+    assert!(
+        (arr_bang.bounds().width - arr_cc.bounds().width).abs() <= 4,
+        "c!{{}}c must retain 2\\arraycolsep"
+    );
+    assert!(
+        (arr_cc.bounds().width - arr_at_empty.bounds().width - ONE_EM).abs() <= 8,
+        "c@{{}}c must remove 10pt (1em) intercolumn gap"
+    );
+    assert!(
+        (arr_rule_at.bounds().width - arr_at_empty.bounds().width - ONE_EM / 2).abs() <= 8,
+        "c|@{{}}c must retain 5pt (0.5em) before the rule"
+    );
+
+    let arr_short = compile_math(r"\begin{array}{cc@{3}}1\\1&1\end{array}", MathMode::Disp);
+    assert_eq!(
+        cps(&arr_short)
+            .into_iter()
+            .filter(|&c| c == u32::from('3'))
+            .count(),
+        1,
+        "short row stopping before column 2 must not render trailing @{{3}}"
+    );
+
+    let mut mac_arr_sess = Session::with_text(
+        r"\def\sep{+}\begin{array}{c@{\sep}c}a&b\end{array}",
+        SessionOpts::default(),
+    );
+    assert_eq!(
+        cps(mac_arr_sess.snapshot()),
+        vec![u32::from('a'), u32::from('+'), u32::from('b')]
+    );
+    let edited_mac_arr = mac_arr_sess.edit(Edit {
+        delete: 9..10,
+        insert: "-",
+    });
+    assert_eq!(
+        cps(edited_mac_arr),
+        vec![u32::from('a'), u32::from('\u{2212}'), u32::from('b')]
+    );
+
+    // 45. Tall extensible `\sqrt{...}` and `\left\lceil...\right\rceil` emit distinct
+    //     bottom, extender, and top assembly piece codepoints in `Size4Regular`!
+    let tall_sqrt = compile_math(
+        r"\sqrt{\begin{matrix}a\\b\\c\\d\\e\\f\\h\end{matrix}}",
+        MathMode::Disp,
+    );
+    let sqrt_pieces: Vec<u32> = tall_sqrt
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .filter(|c| c.op == FlatOp::DrawChar && c.slot == FontSlot::Size4Regular)
+        .map(|c| c.codepoint)
+        .collect();
+    assert!(
+        sqrt_pieces.len() >= 3,
+        "expected multi-piece radical assembly in Size4Regular, got {sqrt_pieces:?}"
+    );
+    assert!(
+        !sqrt_pieces.contains(&u32::from('\u{221A}')),
+        "extensible radical assembly must not fall back to repeated U+221A: {sqrt_pieces:?}"
+    );
+    assert_eq!(
+        sqrt_pieces.first().copied(),
+        Some(u32::from('\u{23B7}')),
+        "radical bottom piece must be U+23B7"
+    );
+    assert_eq!(
+        sqrt_pieces.last().copied(),
+        Some(u32::from('\u{E001}')),
+        "radical top corner piece must be U+E001"
+    );
+    assert!(
+        sqrt_pieces[1..sqrt_pieces.len() - 1]
+            .iter()
+            .all(|&cp| cp == u32::from('\u{E000}')),
+        "radical extender pieces must be U+E000: {sqrt_pieces:?}"
+    );
+
+    let tall_ceil = compile_math(
+        r"\left\lceil\begin{matrix}a\\b\\c\\d\\e\\f\end{matrix}\right\rceil",
+        MathMode::Disp,
+    );
+    let ceil_pieces: Vec<u32> = tall_ceil
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .filter(|c| c.op == FlatOp::DrawChar && c.slot == FontSlot::Size4Regular)
+        .map(|c| c.codepoint)
+        .collect();
+    assert!(ceil_pieces.contains(&u32::from('\u{23A1}')));
+    assert!(ceil_pieces.contains(&u32::from('\u{23A2}')));
+    assert!(ceil_pieces.contains(&u32::from('\u{23A4}')));
+    assert!(ceil_pieces.contains(&u32::from('\u{23A5}')));
 }

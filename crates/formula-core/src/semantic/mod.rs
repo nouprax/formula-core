@@ -457,12 +457,50 @@ pub(crate) struct TableRow {
     pub(crate) row_surface: PaintToken,
 }
 
+/// Preamble slot in an `array` / `darray` table, preserving `@{...}` and `!{...}` items.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TableSlot {
+    /// User-supplied cell column (`l`, `c`, `r`, `p`, `m`, `b`, `w`, `W`).
+    UserCol {
+        col_idx: usize,
+        align: ColPlacement,
+        left_pad_em: EmUnit,
+        right_pad_em: EmUnit,
+    },
+    /// Intercolumn or outer-edge template item (`@{...}` or `!{...}`).
+    ExtraCol {
+        min_user_cols: usize,
+        item: Option<SemanticItem>,
+        left_pad_em: EmUnit,
+        right_pad_em: EmUnit,
+    },
+}
+
+impl TableSlot {
+    #[inline]
+    pub(crate) fn left_pad_em(&self) -> EmUnit {
+        match self {
+            Self::UserCol { left_pad_em, .. } | Self::ExtraCol { left_pad_em, .. } => *left_pad_em,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn right_pad_em(&self) -> EmUnit {
+        match self {
+            Self::UserCol { right_pad_em, .. } | Self::ExtraCol { right_pad_em, .. } => {
+                *right_pad_em
+            }
+        }
+    }
+}
+
 /// Complete semantic specification of an `amsmath` / `array` grid (**INV-6**).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TableSpec {
     pub(crate) env_name: String,
     pub(crate) rows: Arc<[TableRow]>,
     pub(crate) cols: Arc<[ColSpec]>,
+    pub(crate) array_slots: Option<Arc<[TableSlot]>>,
     pub(crate) cell_style: Option<MathLevel>,
     pub(crate) anchor: VertAnchor,
     pub(crate) open_delim: Option<char>,
@@ -474,7 +512,7 @@ pub(crate) struct TableSpec {
     pub(crate) edge_pad_em: EmUnit,
     /// Horizontal rules before row `r` (`0..=rows.len()`).
     pub(crate) h_rules: Arc<[StrokeKind]>,
-    /// Vertical rules before col `c` (`0..=cols.len()`).
+    /// Vertical rules before col/slot `c` (`0..=cols_or_slots.len()`).
     pub(crate) v_rules: Arc<[StrokeKind]>,
     /// Alternating right/left alignment pairs (`align`, `aligned`, `alignat`, `split`).
     pub(crate) is_pair_alignment: bool,
@@ -801,6 +839,18 @@ fn drain_semantic_children(kind: &mut SemanticKind, out: &mut Vec<Arc<SemanticNo
             take_item(over, out);
         }
         SemanticKind::Table(spec) => {
+            if let Some(slots_arc) = &mut spec.array_slots
+                && let Some(slots) = Arc::get_mut(slots_arc)
+            {
+                for slot in slots.iter_mut() {
+                    if let TableSlot::ExtraCol {
+                        item: Some(sep_it), ..
+                    } = slot
+                    {
+                        take_item(sep_it, out);
+                    }
+                }
+            }
             if let Some(rows) = Arc::get_mut(&mut spec.rows) {
                 for row in rows.iter_mut() {
                     if let Some(cells) = Arc::get_mut(&mut row.cells) {
@@ -1216,6 +1266,45 @@ fn compute_semantic_hash(src_len: u32, kind: &SemanticKind) -> u128 {
                 h.write_u8(c.align as u8);
                 hash_dim(&mut h, c.gap_after);
             }
+            if let Some(slots) = &spec.array_slots {
+                h.write_u8(1);
+                h.write_u64(slots.len() as u64);
+                for slot in slots.iter() {
+                    match slot {
+                        TableSlot::UserCol {
+                            col_idx,
+                            align,
+                            left_pad_em,
+                            right_pad_em,
+                        } => {
+                            h.write_u8(1);
+                            h.write_u64(*col_idx as u64);
+                            h.write_u8(*align as u8);
+                            h.write_i32(*left_pad_em);
+                            h.write_i32(*right_pad_em);
+                        }
+                        TableSlot::ExtraCol {
+                            min_user_cols,
+                            item,
+                            left_pad_em,
+                            right_pad_em,
+                        } => {
+                            h.write_u8(2);
+                            h.write_u64(*min_user_cols as u64);
+                            h.write_i32(*left_pad_em);
+                            h.write_i32(*right_pad_em);
+                            if let Some(sep_it) = item {
+                                h.write_u8(1);
+                                hash_item(&mut h, sep_it);
+                            } else {
+                                h.write_u8(0);
+                            }
+                        }
+                    }
+                }
+            } else {
+                h.write_u8(0);
+            }
             h.write_u64(spec.h_rules.len() as u64);
             for r in spec.h_rules.iter() {
                 h.write_u8(*r as u8);
@@ -1398,6 +1487,16 @@ pub(crate) fn count_semantic_nodes(root: &Arc<SemanticNode>) -> u32 {
                 stack.push(&over.node);
             }
             SemanticKind::Table(spec) => {
+                if let Some(slots) = &spec.array_slots {
+                    for slot in slots.iter() {
+                        if let TableSlot::ExtraCol {
+                            item: Some(sep_it), ..
+                        } = slot
+                        {
+                            stack.push(&sep_it.node);
+                        }
+                    }
+                }
                 for row in spec.rows.iter() {
                     for cell in row.cells.iter() {
                         stack.push(&cell.node);

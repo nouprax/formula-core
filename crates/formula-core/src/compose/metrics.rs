@@ -804,8 +804,154 @@ fn extensible_piece_codepoint(ch: char, idx: usize, total: usize, is_ext: bool) 
                 '\u{23AC}'
             }
         }
-        '|' => '\u{23D0}',
-        '\u{2016}' => '\u{2016}',
+        '|' | '\u{2223}' => '\u{23D0}',
+        '\u{2016}' | '\u{2225}' => '\u{2016}',
+        '\u{221A}' => {
+            if is_ext {
+                '\u{E000}'
+            } else if is_top {
+                '\u{E001}'
+            } else {
+                '\u{23B7}'
+            }
+        }
+        '\u{2308}' => {
+            if is_top && !is_ext {
+                '\u{23A1}'
+            } else {
+                '\u{23A2}'
+            }
+        }
+        '\u{2309}' => {
+            if is_top && !is_ext {
+                '\u{23A4}'
+            } else {
+                '\u{23A5}'
+            }
+        }
+        '\u{230A}' => {
+            if is_bot && !is_ext {
+                '\u{23A3}'
+            } else {
+                '\u{23A2}'
+            }
+        }
+        '\u{230B}' => {
+            if is_bot && !is_ext {
+                '\u{23A6}'
+            } else {
+                '\u{23A5}'
+            }
+        }
+        '\u{27EE}' => {
+            if is_ext {
+                '\u{23AA}'
+            } else if is_top {
+                '\u{23A7}'
+            } else {
+                '\u{23A9}'
+            }
+        }
+        '\u{27EF}' => {
+            if is_ext {
+                '\u{23AA}'
+            } else if is_top {
+                '\u{23AB}'
+            } else {
+                '\u{23AD}'
+            }
+        }
+        '\u{23B0}' => {
+            if is_ext {
+                '\u{23AA}'
+            } else if is_top {
+                '\u{23A7}'
+            } else {
+                '\u{23AD}'
+            }
+        }
+        '\u{23B1}' => {
+            if is_ext {
+                '\u{23AA}'
+            } else if is_top {
+                '\u{23AB}'
+            } else {
+                '\u{23A9}'
+            }
+        }
+        '\u{222B}' => {
+            if is_ext {
+                '\u{23AE}'
+            } else if is_top {
+                '\u{2320}'
+            } else {
+                '\u{2321}'
+            }
+        }
+        '\u{2191}' => {
+            if is_top && !is_ext {
+                '\u{2191}'
+            } else {
+                '\u{23D0}'
+            }
+        }
+        '\u{2193}' => {
+            if is_bot && !is_ext {
+                '\u{2193}'
+            } else {
+                '\u{23D0}'
+            }
+        }
+        '\u{2195}' => {
+            if is_ext {
+                '\u{23D0}'
+            } else if is_top {
+                '\u{2191}'
+            } else {
+                '\u{2193}'
+            }
+        }
+        '\u{21D1}' => {
+            if is_top && !is_ext {
+                '\u{21D1}'
+            } else {
+                '\u{2016}'
+            }
+        }
+        '\u{21D3}' => {
+            if is_bot && !is_ext {
+                '\u{21D3}'
+            } else {
+                '\u{2016}'
+            }
+        }
+        '\u{21D5}' => {
+            if is_ext {
+                '\u{2016}'
+            } else if is_top {
+                '\u{21D1}'
+            } else {
+                '\u{21D3}'
+            }
+        }
+        '\u{27E6}' => {
+            if is_ext {
+                '\u{E003}'
+            } else if is_top {
+                '\u{E002}'
+            } else {
+                '\u{E004}'
+            }
+        }
+        '\u{27E7}' => {
+            if is_ext {
+                '\u{E006}'
+            } else if is_top {
+                '\u{E005}'
+            } else {
+                '\u{E007}'
+            }
+        }
         _ => ch,
     };
     u32::from(cp)

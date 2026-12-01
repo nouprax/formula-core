@@ -5693,8 +5693,29 @@ pub(super) fn remap_synthetic_node(
                     row_surface: row.row_surface,
                 })
                 .collect();
+            let new_slots = spec.array_slots.as_ref().map(|slots| {
+                slots
+                    .iter()
+                    .map(|slot| match slot {
+                        crate::semantic::TableSlot::UserCol { .. } => slot.clone(),
+                        crate::semantic::TableSlot::ExtraCol {
+                            min_user_cols,
+                            item,
+                            left_pad_em,
+                            right_pad_em,
+                        } => crate::semantic::TableSlot::ExtraCol {
+                            min_user_cols: *min_user_cols,
+                            item: item.as_ref().map(&r),
+                            left_pad_em: *left_pad_em,
+                            right_pad_em: *right_pad_em,
+                        },
+                    })
+                    .collect::<Vec<_>>()
+                    .into()
+            });
             SemanticKind::Table(Box::new(TableSpec {
                 rows: new_rows.into(),
+                array_slots: new_slots,
                 ..(**spec).clone()
             }))
         }

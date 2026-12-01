@@ -13,7 +13,8 @@ use super::{
     is_empty_brace_row, lower_scope_cached,
 };
 use crate::cst::{CstElement, CstNode, CstToken, NodeKind, TokenKind, lex_tokens, parse_cst};
-use crate::semantic::{ColSpec, StrokeKind, TableRow, TableSpec, VertAnchor};
+use crate::ir::EmUnit;
+use crate::semantic::{ColSpec, StrokeKind, TableRow, TableSlot, TableSpec, VertAnchor};
 
 pub(super) fn lower_env_scope_node(
     cst_node: &CstNode,
@@ -361,6 +362,7 @@ fn lower_grid_env(
     let mut default_col_align = ColPlacement::Mid;
     let mut default_col_gap = SemDim::font_em(ONE_EM); // `\quad` (1em) in matrix
     let mut cols: Vec<ColSpec> = Vec::new();
+    let mut raw_array_slots: Option<Vec<RawPreambleSlot>> = None;
     let mut v_rules: Vec<StrokeKind> = Vec::new();
     let mut is_pair_alignment = false;
 
@@ -440,8 +442,9 @@ fn lower_grid_env(
             if let Some(ref pos) = opt_bracket {
                 anchor = parse_vert_anchor(pos);
             }
-            if let Some(ref pre) = hdr_brace {
-                let (parsed_cols, parsed_v, preamble_exceeded) = parse_array_preamble(pre);
+            if let Some((ref pre, pre_inner_off)) = hdr_brace {
+                let (parsed_slots, parsed_v, preamble_exceeded) =
+                    parse_array_preamble(pre, pre_inner_off);
                 if preamble_exceeded {
                     ctx.issue(
                         "preamble-limit",
@@ -450,7 +453,7 @@ fn lower_grid_env(
                         cst_node.text_len,
                     );
                 }
-                cols = parsed_cols;
+                raw_array_slots = Some(parsed_slots);
                 v_rules = parsed_v;
             }
         }
@@ -461,7 +464,7 @@ fn lower_grid_env(
             strut_ascent_em = em_from_f32(0.58);
             strut_descent_em = em_from_f32(0.22);
             default_col_gap = SemDim::ZERO;
-            if let Some(ref pre) = hdr_brace {
+            if let Some((ref pre, _)) = hdr_brace {
                 default_col_align = match pre.trim() {
                     "l" => ColPlacement::Start,
                     "r" => ColPlacement::End,
@@ -623,8 +626,138 @@ fn lower_grid_env(
         idx += 1;
     }
 
-    // Populate column specs up to `max_cols`.
-    if is_pair_alignment {
+    // Populate column specs (and `array_slots` when an `array`/`darray` preamble is present) up to `max_cols`.
+    let mut array_slots: Option<Arc<[TableSlot]>> = None;
+    if let Some(mut raw_slots) = raw_array_slots {
+        let mut user_col_count = raw_slots
+            .iter()
+            .filter(|s| matches!(s, RawPreambleSlot::UserCol { .. }))
+            .count();
+        let target_user_cols = max_cols.max(1);
+        while user_col_count < target_user_cols {
+            raw_slots.push(RawPreambleSlot::UserCol {
+                align: default_col_align,
+            });
+            v_rules.push(StrokeKind::None);
+            user_col_count += 1;
+        }
+        while v_rules.len() <= raw_slots.len() {
+            v_rules.push(StrokeKind::None);
+        }
+
+        let colsep = 5 * ONE_PT;
+        let mut pads: Vec<(EmUnit, EmUnit)> = raw_slots
+            .iter()
+            .map(|s| match s {
+                RawPreambleSlot::UserCol { .. } => (colsep, colsep),
+                RawPreambleSlot::ExtraCol { .. } => (0, 0),
+            })
+            .collect();
+        for (k, s) in raw_slots.iter().enumerate() {
+            if matches!(s, RawPreambleSlot::ExtraCol { unspaced: true, .. }) {
+                if k > 0 && v_rules[k] == StrokeKind::None {
+                    pads[k - 1].1 = 0;
+                }
+                if k + 1 < raw_slots.len() && v_rules[k + 1] == StrokeKind::None {
+                    pads[k + 1].0 = 0;
+                }
+            }
+        }
+
+        cols.clear();
+        let mut seen_user_cols = 0usize;
+        let mut sep_memo: std::collections::BTreeMap<String, super::ScopeOut> =
+            std::collections::BTreeMap::new();
+        let mut table_slots = Vec::with_capacity(raw_slots.len());
+
+        for (k, raw_slot) in raw_slots.into_iter().enumerate() {
+            let (lpad, rpad) = pads[k];
+            match raw_slot {
+                RawPreambleSlot::UserCol { align } => {
+                    let col_idx = seen_user_cols;
+                    seen_user_cols += 1;
+                    cols.push(ColSpec {
+                        align,
+                        gap_after: SemDim::ZERO,
+                    });
+                    table_slots.push(TableSlot::UserCol {
+                        col_idx,
+                        align,
+                        left_pad_em: lpad,
+                        right_pad_em: rpad,
+                    });
+                }
+                RawPreambleSlot::ExtraCol {
+                    src,
+                    rel_start,
+                    src_len,
+                    span_is_1to1,
+                    ..
+                } => {
+                    let min_user_cols = seen_user_cols.max(1);
+                    let item = if src.trim().is_empty() {
+                        None
+                    } else {
+                        let span_map = SynSpanMap {
+                            outer_len: src_len,
+                            inner_1to1: span_is_1to1.then_some((0, src_len, 0)),
+                        };
+                        let sub_out = if let Some(cached) = sep_memo.get(&src) {
+                            ctx.counts.ir_reused = ctx
+                                .counts
+                                .ir_reused
+                                .saturating_add(super::count_semantic_nodes(&cached.node));
+                            cached.clone()
+                        } else {
+                            let (sep_cst, _) = parse_cst(&src);
+                            let built = lower_scope_cached(
+                                &sep_cst,
+                                0,
+                                mode,
+                                ctx.env,
+                                ctx.cache,
+                                ctx.counts,
+                                ctx.depth + 1,
+                                true,
+                            );
+                            if !built.global_delta.has_entries() {
+                                sep_memo.insert(src.clone(), built.clone());
+                            }
+                            built
+                        };
+                        merge_synthetic_scope_deps(ctx, &sub_out, rel_start, span_map);
+                        let remapped = remap_synthetic_node(&sub_out.node, 0, 0, src_len, span_map);
+                        let sep_node = match &remapped.kind {
+                            SemanticKind::Row { items, .. } => {
+                                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                                Arc::new(SemanticNode::new(
+                                    remapped.src_len,
+                                    SemanticKind::Row {
+                                        items: Arc::clone(items),
+                                        is_brace_scope: true,
+                                        edit_zone: false,
+                                    },
+                                ))
+                            }
+                            _ => remapped,
+                        };
+                        Some(SemanticItem {
+                            rel_src_start: rel_start,
+                            src_len,
+                            node: sep_node,
+                        })
+                    };
+                    table_slots.push(TableSlot::ExtraCol {
+                        min_user_cols,
+                        item,
+                        left_pad_em: lpad,
+                        right_pad_em: rpad,
+                    });
+                }
+            }
+        }
+        array_slots = Some(table_slots.into());
+    } else if is_pair_alignment {
         cols.clear();
         for c in 0..max_cols {
             let align = if c % 2 == 0 {
@@ -646,6 +779,9 @@ fn lower_grid_env(
                 gap_after: gap,
             });
         }
+        while v_rules.len() <= cols.len() {
+            v_rules.push(StrokeKind::None);
+        }
     } else {
         while cols.len() < max_cols {
             let is_last = cols.len() + 1 == max_cols;
@@ -661,15 +797,16 @@ fn lower_grid_env(
         if let Some(last) = cols.last_mut() {
             last.gap_after = SemDim::ZERO;
         }
-    }
-    while v_rules.len() <= cols.len() {
-        v_rules.push(StrokeKind::None);
+        while v_rules.len() <= cols.len() {
+            v_rules.push(StrokeKind::None);
+        }
     }
 
     let spec = TableSpec {
         env_name: env_name.to_owned(),
         rows: rows_out.into(),
         cols: cols.into(),
+        array_slots,
         cell_style,
         anchor,
         open_delim,
@@ -920,11 +1057,13 @@ fn scan_row_directives(
     (i, rule, bg)
 }
 
-fn extract_header_args(hdr_elems: &[CstElement]) -> (Option<String>, Option<String>) {
+fn extract_header_args(hdr_elems: &[CstElement]) -> (Option<String>, Option<(String, u32)>) {
     // Skip `\begin { name }` first!
     let mut pos = 0usize;
+    let mut rel_off = 0u32;
     let mut saw_close_brace = false;
     while pos < hdr_elems.len() {
+        rel_off = rel_off.saturating_add(hdr_elems[pos].text_len());
         if hdr_elems[pos]
             .as_token()
             .is_some_and(|t| t.kind() == TokenKind::CloseBrace)
@@ -945,14 +1084,17 @@ fn extract_header_args(hdr_elems: &[CstElement]) -> (Option<String>, Option<Stri
     while pos < hdr_elems.len() {
         if let Some(tok) = hdr_elems[pos].as_token() {
             if matches!(tok.kind(), TokenKind::Whitespace | TokenKind::Comment) {
+                rel_off = rel_off.saturating_add(tok.text_len());
                 pos += 1;
                 continue;
             }
             if tok.kind() == TokenKind::OpenBracket && opt_bracket.is_none() {
+                rel_off = rel_off.saturating_add(tok.text_len());
                 pos += 1;
                 let mut s = String::new();
                 let mut depth = 1usize;
                 while pos < hdr_elems.len() {
+                    rel_off = rel_off.saturating_add(hdr_elems[pos].text_len());
                     if let Some(t) = hdr_elems[pos].as_token() {
                         match t.kind() {
                             TokenKind::OpenBracket => depth += 1,
@@ -980,14 +1122,16 @@ fn extract_header_args(hdr_elems: &[CstElement]) -> (Option<String>, Option<Stri
             .filter(|n| n.kind == NodeKind::BraceScope)
         {
             let full = n.reconstruct_text();
-            let inner = full
-                .strip_prefix('{')
-                .and_then(|s| s.strip_suffix('}'))
-                .unwrap_or(&full)
-                .to_owned();
-            hdr_brace = Some(inner);
+            let (inner, inner_off) =
+                if let Some(s) = full.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+                    (s.to_owned(), rel_off.saturating_add(1))
+                } else {
+                    (full, rel_off)
+                };
+            hdr_brace = Some((inner, inner_off));
             break;
         }
+        rel_off = rel_off.saturating_add(hdr_elems[pos].text_len());
         pos += 1;
     }
 
@@ -1031,96 +1175,151 @@ fn parse_vert_anchor(s: &str) -> VertAnchor {
 }
 
 const MAX_ARRAY_PREAMBLE_COLS: usize = 256;
+const MAX_ARRAY_PREAMBLE_SLOTS: usize = 512;
 const MAX_ARRAY_PREAMBLE_DEPTH: usize = 16;
 
-fn parse_array_preamble(preamble: &str) -> (Vec<ColSpec>, Vec<StrokeKind>, bool) {
+#[derive(Clone, Debug)]
+enum RawPreambleSlot {
+    UserCol {
+        align: ColPlacement,
+    },
+    ExtraCol {
+        src: String,
+        rel_start: u32,
+        src_len: u32,
+        span_is_1to1: bool,
+        unspaced: bool,
+    },
+}
+
+fn parse_array_preamble(
+    preamble: &str,
+    pre_inner_off: u32,
+) -> (Vec<RawPreambleSlot>, Vec<StrokeKind>, bool) {
     let mut exceeded = false;
-    let (cols, v_rules) =
-        parse_array_preamble_bounded(preamble, MAX_ARRAY_PREAMBLE_COLS, &mut exceeded, 0);
-    (cols, v_rules, exceeded)
+    let mut user_cols = 0usize;
+    let (slots, v_rules) = parse_array_preamble_bounded(
+        preamble,
+        pre_inner_off,
+        MAX_ARRAY_PREAMBLE_SLOTS,
+        &mut user_cols,
+        &mut exceeded,
+        0,
+    );
+    (slots, v_rules, exceeded)
 }
 
 fn parse_array_preamble_bounded(
     preamble: &str,
-    max_cols: usize,
+    pre_inner_off: u32,
+    max_slots: usize,
+    user_cols: &mut usize,
     exceeded: &mut bool,
     depth: usize,
-) -> (Vec<ColSpec>, Vec<StrokeKind>) {
-    let mut cols: Vec<ColSpec> = Vec::new();
+) -> (Vec<RawPreambleSlot>, Vec<StrokeKind>) {
+    let mut slots: Vec<RawPreambleSlot> = Vec::new();
     let mut v_rules: Vec<StrokeKind> = vec![StrokeKind::None];
     if depth > MAX_ARRAY_PREAMBLE_DEPTH {
         *exceeded = true;
-        return (cols, v_rules);
+        return (slots, v_rules);
     }
-    let chars: Vec<char> = preamble.chars().collect();
-    let mut i = 0usize;
+    let mut pos = 0usize;
 
-    while i < chars.len() {
-        match chars[i] {
-            'l' | 'c' | 'r' | 'p' | 'm' | 'b' => {
-                let align = match chars[i] {
-                    'l' | 'p' | 'm' | 'b' => ColPlacement::Start,
+    while pos < preamble.len() {
+        let ch = preamble[pos..].chars().next().expect("pos < len");
+        match ch {
+            'l' | 'c' | 'r' | 'p' | 'm' | 'b' | 'P' | 'M' | 'B' | 'w' | 'W' => {
+                pos += ch.len_utf8();
+                let align = match ch {
+                    'w' | 'W' => {
+                        let (al_str, _, _, _) =
+                            read_preamble_arg(preamble, &mut pos, pre_inner_off, depth);
+                        let _ = read_preamble_arg(preamble, &mut pos, pre_inner_off, depth);
+                        match al_str.trim().to_ascii_lowercase().as_str() {
+                            "l" => ColPlacement::Start,
+                            "r" => ColPlacement::End,
+                            _ => ColPlacement::Mid,
+                        }
+                    }
+                    'p' | 'm' | 'b' | 'P' | 'M' | 'B' => {
+                        let _ = read_preamble_arg(preamble, &mut pos, pre_inner_off, depth);
+                        ColPlacement::Start
+                    }
+                    'l' => ColPlacement::Start,
                     'r' => ColPlacement::End,
                     _ => ColPlacement::Mid,
                 };
-                if matches!(chars[i], 'p' | 'm' | 'b') {
-                    i += 1;
-                    skip_braced_chars(&chars, &mut i);
-                } else {
-                    i += 1;
-                }
-                if cols.len() >= max_cols {
+                if slots.len() >= max_slots || *user_cols >= MAX_ARRAY_PREAMBLE_COLS {
                     *exceeded = true;
                     break;
                 }
-                cols.push(ColSpec {
-                    align,
-                    gap_after: SemDim::fixed_em(10 * ONE_PT),
-                });
+                *user_cols += 1;
+                slots.push(RawPreambleSlot::UserCol { align });
                 v_rules.push(StrokeKind::None);
             }
             '|' => {
                 if let Some(last_v) = v_rules.last_mut() {
                     *last_v = StrokeKind::Solid;
                 }
-                i += 1;
+                pos += 1;
             }
             ':' => {
                 if let Some(last_v) = v_rules.last_mut() {
                     *last_v = StrokeKind::Dashed;
                 }
-                i += 1;
+                pos += 1;
             }
-            '@' => {
-                i += 1;
-                skip_braced_chars(&chars, &mut i);
-                if let Some(last_col) = cols.last_mut() {
-                    last_col.gap_after = SemDim::ZERO;
+            '@' | '!' => {
+                let unspaced = ch == '@';
+                pos += 1;
+                let (src, rel_start, src_len, span_is_1to1) =
+                    read_preamble_arg(preamble, &mut pos, pre_inner_off, depth);
+                if slots.len() >= max_slots {
+                    *exceeded = true;
+                    break;
                 }
+                slots.push(RawPreambleSlot::ExtraCol {
+                    src,
+                    rel_start,
+                    src_len,
+                    span_is_1to1,
+                    unspaced,
+                });
+                v_rules.push(StrokeKind::None);
             }
             '*' => {
-                // `*{num}{sub_preamble}` repetition bounded by shared `max_cols` budget!
-                i += 1;
-                let count_str = read_braced_chars(&chars, &mut i);
-                let sub_pre = read_braced_chars(&chars, &mut i);
+                let star_start = pos;
+                pos += 1;
+                let (count_str, _, _, _) =
+                    read_preamble_arg(preamble, &mut pos, pre_inner_off, depth);
+                let (sub_pre, sub_inner_off, _, _) =
+                    read_preamble_arg(preamble, &mut pos, pre_inner_off, depth);
+                let star_end = pos;
                 let raw_rep = count_str.trim().parse::<usize>().unwrap_or(0);
                 if raw_rep == 0 {
                     continue;
                 }
-                let remaining = max_cols.saturating_sub(cols.len());
-                if remaining == 0 {
+                let remaining = max_slots.saturating_sub(slots.len());
+                if remaining == 0 || *user_cols >= MAX_ARRAY_PREAMBLE_COLS {
                     *exceeded = true;
                     break;
                 }
-                let rep = if raw_rep > MAX_ARRAY_PREAMBLE_COLS {
+                let rep = if raw_rep > MAX_ARRAY_PREAMBLE_SLOTS {
                     *exceeded = true;
-                    MAX_ARRAY_PREAMBLE_COLS
+                    MAX_ARRAY_PREAMBLE_SLOTS
                 } else {
                     raw_rep
                 };
-                let (sub_cols, sub_v) =
-                    parse_array_preamble_bounded(&sub_pre, remaining, exceeded, depth + 1);
-                if sub_cols.is_empty() {
+                let mut sub_user_cols = 0usize;
+                let (sub_slots, sub_v) = parse_array_preamble_bounded(
+                    &sub_pre,
+                    sub_inner_off,
+                    remaining,
+                    &mut sub_user_cols,
+                    exceeded,
+                    depth + 1,
+                );
+                if sub_slots.is_empty() {
                     if let Some(&first_v) = sub_v.first()
                         && first_v != StrokeKind::None
                         && let Some(last_v) = v_rules.last_mut()
@@ -1129,8 +1328,10 @@ fn parse_array_preamble_bounded(
                     }
                     continue;
                 }
+                let star_rel_start = pre_inner_off.saturating_add(star_start as u32);
+                let star_src_len = star_end.saturating_sub(star_start) as u32;
                 'rep_loop: for _ in 0..rep {
-                    if cols.len() >= max_cols {
+                    if slots.len() >= max_slots {
                         *exceeded = true;
                         break;
                     }
@@ -1140,60 +1341,158 @@ fn parse_array_preamble_bounded(
                     {
                         *last_v = first_v;
                     }
-                    for (ci, c_spec) in sub_cols.iter().enumerate() {
-                        if cols.len() >= max_cols {
+                    for (si, s_slot) in sub_slots.iter().enumerate() {
+                        if slots.len() >= max_slots {
                             *exceeded = true;
                             break 'rep_loop;
                         }
-                        cols.push(c_spec.clone());
-                        v_rules.push(*sub_v.get(ci + 1).unwrap_or(&StrokeKind::None));
+                        match s_slot {
+                            RawPreambleSlot::UserCol { align } => {
+                                if *user_cols >= MAX_ARRAY_PREAMBLE_COLS {
+                                    *exceeded = true;
+                                    break 'rep_loop;
+                                }
+                                *user_cols += 1;
+                                slots.push(RawPreambleSlot::UserCol { align: *align });
+                            }
+                            RawPreambleSlot::ExtraCol { src, unspaced, .. } => {
+                                slots.push(RawPreambleSlot::ExtraCol {
+                                    src: src.clone(),
+                                    rel_start: star_rel_start,
+                                    src_len: star_src_len,
+                                    span_is_1to1: false,
+                                    unspaced: *unspaced,
+                                });
+                            }
+                        }
+                        v_rules.push(*sub_v.get(si + 1).unwrap_or(&StrokeKind::None));
+                    }
+                }
+            }
+            '{' => {
+                let (braced, braced_off, _, _) =
+                    read_preamble_arg(preamble, &mut pos, pre_inner_off, depth);
+                let trimmed = braced.trim();
+                let mut cs = trimmed.chars();
+                if let (Some(_), None) = (cs.next(), cs.next()) {
+                    let remaining = max_slots.saturating_sub(slots.len());
+                    let (sub_slots, sub_v) = parse_array_preamble_bounded(
+                        trimmed,
+                        braced_off,
+                        remaining,
+                        user_cols,
+                        exceeded,
+                        depth + 1,
+                    );
+                    if let Some(&first_v) = sub_v.first()
+                        && first_v != StrokeKind::None
+                        && let Some(last_v) = v_rules.last_mut()
+                    {
+                        *last_v = first_v;
+                    }
+                    for (si, s_slot) in sub_slots.into_iter().enumerate() {
+                        slots.push(s_slot);
+                        v_rules.push(*sub_v.get(si + 1).unwrap_or(&StrokeKind::None));
                     }
                 }
             }
             '>' | '<' => {
-                i += 1;
-                skip_braced_chars(&chars, &mut i);
+                pos += 1;
+                let _ = read_preamble_arg(preamble, &mut pos, pre_inner_off, depth);
             }
             _ => {
-                i += 1;
+                pos += ch.len_utf8();
             }
         }
     }
 
-    (cols, v_rules)
+    (slots, v_rules)
 }
 
-fn skip_braced_chars(chars: &[char], i: &mut usize) {
-    let _ = read_braced_chars(chars, i);
-}
-
-fn read_braced_chars(chars: &[char], i: &mut usize) -> String {
-    while *i < chars.len() && chars[*i].is_whitespace() {
-        *i += 1;
+fn read_preamble_arg(
+    pre: &str,
+    pos: &mut usize,
+    pre_inner_off: u32,
+    depth: usize,
+) -> (String, u32, u32, bool) {
+    while *pos < pre.len() {
+        let c = pre[*pos..].chars().next().expect("pos < len");
+        if c.is_whitespace() {
+            *pos += c.len_utf8();
+        } else {
+            break;
+        }
     }
-    if *i >= chars.len() || chars[*i] != '{' {
-        return String::new();
+    if *pos >= pre.len() {
+        return (
+            String::new(),
+            pre_inner_off.saturating_add(*pos as u32),
+            0,
+            false,
+        );
     }
-    *i += 1;
-    let mut depth = 1usize;
-    let mut out = String::new();
-    while *i < chars.len() {
-        let c = chars[*i];
-        *i += 1;
-        match c {
-            '{' => {
-                depth += 1;
-                out.push(c);
-            }
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    break;
+    if pre[*pos..].starts_with('{') {
+        *pos += 1;
+        let inner_start = *pos;
+        let mut brace_depth = 1usize;
+        let mut iter = pre[inner_start..].char_indices();
+        while let Some((rel_k, c)) = iter.next() {
+            match c {
+                '\\' => {
+                    let _ = iter.next();
                 }
-                out.push(c);
+                '{' => brace_depth += 1,
+                '}' => {
+                    brace_depth -= 1;
+                    if brace_depth == 0 {
+                        *pos = inner_start + rel_k + 1;
+                        return (
+                            pre[inner_start..inner_start + rel_k].to_owned(),
+                            pre_inner_off.saturating_add(inner_start as u32),
+                            rel_k as u32,
+                            depth == 0,
+                        );
+                    }
+                }
+                _ => {}
             }
-            _ => out.push(c),
         }
+        let rest = &pre[inner_start..];
+        *pos = pre.len();
+        return (
+            rest.to_owned(),
+            pre_inner_off.saturating_add(inner_start as u32),
+            rest.len() as u32,
+            depth == 0,
+        );
     }
-    out
+    if pre[*pos..].starts_with('\\') {
+        let tok_start = *pos;
+        *pos += 1;
+        if *pos < pre.len() {
+            let first = pre[*pos..].chars().next().expect("pos < len");
+            *pos += first.len_utf8();
+            if first.is_ascii_alphabetic() {
+                while *pos < pre.len() && pre.as_bytes()[*pos].is_ascii_alphabetic() {
+                    *pos += 1;
+                }
+            }
+        }
+        let len = *pos - tok_start;
+        return (
+            pre[tok_start..*pos].to_owned(),
+            pre_inner_off.saturating_add(tok_start as u32),
+            len as u32,
+            depth == 0,
+        );
+    }
+    let tok_start = *pos;
+    let c = pre[tok_start..].chars().next().expect("pos < len");
+    *pos += c.len_utf8();
+    (
+        pre[tok_start..*pos].to_owned(),
+        pre_inner_off.saturating_add(tok_start as u32),
+        c.len_utf8() as u32,
+        depth == 0,
+    )
 }

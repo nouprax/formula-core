@@ -11,7 +11,7 @@ use crate::ir::{
 };
 use crate::semantic::{
     ColPlacement, DimUnit, FontChoice, MathLevel, SemAtomClass, SemDim, SemLimits, SemanticItem,
-    SemanticKind, SemanticNode, StrokeKind, TableSpec, VertAnchor,
+    SemanticKind, SemanticNode, StrokeKind, TableSlot, TableSpec, VertAnchor,
 };
 
 use super::metrics::{
@@ -2761,23 +2761,124 @@ impl Composer<'_, '_> {
 
         // TIER 2: Compute column `u` positions, row `v` baselines, rules, backgrounds, and delimiters
         // strictly from cached `Bounds` (**INV-6**)!
-        let edge_pad = em_mul(spec.edge_pad_em, cell_ctx.user_scale);
-        let mut col_starts = Vec::with_capacity(num_cols);
-        let mut v_rule_u = Vec::with_capacity(num_cols + 1);
-        let mut cur_col_u = edge_pad;
-        v_rule_u.push(edge_pad / 2);
+        let mut col_starts = vec![0; num_cols];
+        let mut v_rule_u: Vec<EmUnit>;
+        let grid_inner_w: EmUnit;
+        type ExtraFrameSlot = Option<(usize, u32, u32, Arc<Frame>)>;
+        let mut active_array_layout: Option<(&[TableSlot], Vec<EmUnit>, Vec<ExtraFrameSlot>)> =
+            None;
 
-        for (c, &col_w) in col_widths.iter().enumerate().take(num_cols) {
-            col_starts.push(cur_col_u);
-            cur_col_u = em_add(cur_col_u, col_w);
-            let gap = spec
-                .cols
-                .get(c)
-                .map_or(0, |cs| self.resolve_dim(cs.gap_after, cell_ctx));
-            v_rule_u.push(em_add(cur_col_u, gap / 2));
-            cur_col_u = em_add(cur_col_u, gap);
+        if let Some(slots) = &spec.array_slots {
+            let active_user_cols = spec
+                .rows
+                .iter()
+                .map(|r| r.cells.len())
+                .max()
+                .unwrap_or(1)
+                .max(1);
+            let active_len = slots
+                .iter()
+                .take_while(|s| match s {
+                    TableSlot::UserCol { col_idx, .. } => *col_idx < active_user_cols,
+                    TableSlot::ExtraCol { min_user_cols, .. } => *min_user_cols <= active_user_cols,
+                })
+                .count();
+            let active_slots = &slots[..active_len];
+
+            let mut slot_widths = Vec::with_capacity(active_len);
+            let mut extra_frames: Vec<ExtraFrameSlot> = Vec::with_capacity(active_len);
+
+            for slot in active_slots {
+                match slot {
+                    TableSlot::UserCol { col_idx, .. } => {
+                        slot_widths.push(col_widths.get(*col_idx).copied().unwrap_or(0));
+                        extra_frames.push(None);
+                    }
+                    TableSlot::ExtraCol {
+                        min_user_cols,
+                        item: Some(sep_it),
+                        ..
+                    } => {
+                        let sep_box = self.compose_cached(&sep_it.node, cell_ctx);
+                        let mut used_in_any_row = false;
+                        for (r, row) in spec.rows.iter().enumerate() {
+                            if row.cells.len() >= *min_user_cols {
+                                used_in_any_row = true;
+                                row_ascents[r] = row_ascents[r].max(sep_box.frame.bounds.ascent);
+                                row_descents[r] = row_descents[r].max(sep_box.frame.bounds.descent);
+                            }
+                        }
+                        slot_widths.push(if used_in_any_row {
+                            sep_box.frame.bounds.width
+                        } else {
+                            0
+                        });
+                        extra_frames.push(Some((
+                            *min_user_cols,
+                            sep_it.rel_src_start,
+                            sep_it.src_len,
+                            sep_box.frame,
+                        )));
+                    }
+                    TableSlot::ExtraCol { item: None, .. } => {
+                        slot_widths.push(0);
+                        extra_frames.push(None);
+                    }
+                }
+            }
+
+            v_rule_u = Vec::with_capacity(active_len + 1);
+            let mut slot_starts = Vec::with_capacity(active_len);
+            if active_slots.is_empty() {
+                let edge_pad = em_mul(spec.edge_pad_em, cell_ctx.user_scale);
+                v_rule_u.push(edge_pad / 2);
+                grid_inner_w = em_add(edge_pad, edge_pad);
+            } else {
+                let scale_pad = |em: EmUnit| em_mul(em, cell_ctx.user_scale);
+                let first_lpad = scale_pad(active_slots[0].left_pad_em());
+                v_rule_u.push(first_lpad / 2);
+                let mut cur_u = first_lpad;
+
+                for (k, slot) in active_slots.iter().enumerate() {
+                    if k > 0 {
+                        let prev_rpad = scale_pad(active_slots[k - 1].right_pad_em());
+                        let cur_lpad = scale_pad(slot.left_pad_em());
+                        v_rule_u.push(em_add(cur_u, prev_rpad));
+                        cur_u = em_add(cur_u, em_add(prev_rpad, cur_lpad));
+                    }
+                    slot_starts.push(cur_u);
+                    if let TableSlot::UserCol { col_idx, .. } = slot
+                        && *col_idx < col_starts.len()
+                    {
+                        col_starts[*col_idx] = cur_u;
+                    }
+                    cur_u = em_add(cur_u, slot_widths[k]);
+                }
+
+                let last_rpad = scale_pad(active_slots[active_len - 1].right_pad_em());
+                v_rule_u.push(em_add(cur_u, last_rpad / 2));
+                grid_inner_w = em_add(cur_u, last_rpad);
+            }
+
+            active_array_layout = Some((active_slots, slot_starts, extra_frames));
+        } else {
+            let edge_pad = em_mul(spec.edge_pad_em, cell_ctx.user_scale);
+            v_rule_u = Vec::with_capacity(num_cols + 1);
+            let mut cur_col_u = edge_pad;
+            v_rule_u.push(edge_pad / 2);
+
+            for (c, &col_w) in col_widths.iter().enumerate().take(num_cols) {
+                col_starts[c] = cur_col_u;
+                cur_col_u = em_add(cur_col_u, col_w);
+                let gap = spec
+                    .cols
+                    .get(c)
+                    .map_or(0, |cs| self.resolve_dim(cs.gap_after, cell_ctx));
+                v_rule_u.push(em_add(cur_col_u, gap / 2));
+                cur_col_u = em_add(cur_col_u, gap);
+            }
+            grid_inner_w = em_add(cur_col_u, edge_pad);
         }
-        let grid_inner_w = em_add(cur_col_u, edge_pad);
 
         // Compute relative row baselines downward from row 0 (`rel_v[0] = 0`, `rel_v[r] <= 0`).
         let base_skip = em_mul(spec.row_baseline_em, cell_ctx.user_scale);
@@ -2911,20 +3012,65 @@ impl Composer<'_, '_> {
                 );
             }
 
-            for (c, (rel_s, s_len, cell_frame)) in row_cells.into_iter().enumerate() {
-                let align = spec.cols.get(c).map_or(ColPlacement::Mid, |cs| cs.align);
-                let slack = em_sub(col_widths[c], cell_frame.bounds.width).max(0);
-                let cell_du = em_add(
-                    grid_u_offset,
-                    em_add(col_starts[c], align_offset(align, slack)),
-                );
-                children.push(ChildItem {
-                    du: cell_du,
-                    dv: rv,
-                    rel_src_start: rel_s,
-                    src_len: s_len,
-                    content: IrElement::SubFrame(cell_frame),
-                });
+            if let Some((active_slots, slot_starts, extra_frames)) = &active_array_layout {
+                let row_user_len = row_cells.len();
+                let mut cell_opts: Vec<Option<(u32, u32, Arc<Frame>)>> =
+                    row_cells.into_iter().map(Some).collect();
+                for (k, slot) in active_slots.iter().enumerate() {
+                    match slot {
+                        TableSlot::UserCol { col_idx, align, .. } => {
+                            if let Some((rel_s, s_len, cell_frame)) =
+                                cell_opts.get_mut(*col_idx).and_then(Option::take)
+                            {
+                                let slack =
+                                    em_sub(col_widths[*col_idx], cell_frame.bounds.width).max(0);
+                                let cell_du = em_add(
+                                    grid_u_offset,
+                                    em_add(slot_starts[k], align_offset(*align, slack)),
+                                );
+                                children.push(ChildItem {
+                                    du: cell_du,
+                                    dv: rv,
+                                    rel_src_start: rel_s,
+                                    src_len: s_len,
+                                    content: IrElement::SubFrame(cell_frame),
+                                });
+                            }
+                        }
+                        TableSlot::ExtraCol { .. } => {
+                            if let Some((min_cols, rel_s, s_len, sep_frame)) = &extra_frames[k]
+                                && row_user_len >= *min_cols
+                                && (!sep_frame.items.is_empty()
+                                    || sep_frame.surface.is_explicit()
+                                    || sep_frame.border.is_some())
+                            {
+                                children.push(ChildItem {
+                                    du: em_add(grid_u_offset, slot_starts[k]),
+                                    dv: rv,
+                                    rel_src_start: *rel_s,
+                                    src_len: *s_len,
+                                    content: IrElement::SubFrame(Arc::clone(sep_frame)),
+                                });
+                            }
+                        }
+                    }
+                }
+            } else {
+                for (c, (rel_s, s_len, cell_frame)) in row_cells.into_iter().enumerate() {
+                    let align = spec.cols.get(c).map_or(ColPlacement::Mid, |cs| cs.align);
+                    let slack = em_sub(col_widths[c], cell_frame.bounds.width).max(0);
+                    let cell_du = em_add(
+                        grid_u_offset,
+                        em_add(col_starts[c], align_offset(align, slack)),
+                    );
+                    children.push(ChildItem {
+                        du: cell_du,
+                        dv: rv,
+                        rel_src_start: rel_s,
+                        src_len: s_len,
+                        content: IrElement::SubFrame(cell_frame),
+                    });
+                }
             }
         }
 

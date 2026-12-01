@@ -40,6 +40,7 @@ pub fn lower_cst(
     (out.node, issues, counts)
 }
 
+#[derive(Clone)]
 struct ScopeOut {
     node: Arc<SemanticNode>,
     read_set: MacroReadSet,
