@@ -8,8 +8,8 @@ use super::commands::{
 };
 use super::{
     ColPlacement, LowerCtx, MathLevel, ONE_EM, ONE_PT, PaintToken, ScopeMode, SemDim, SemanticItem,
-    SemanticKind, SemanticNode, StopCond, StreamItem, TokenStream, em_from_f32, em_ratio,
-    is_empty_brace_row, lower_scope_cached, lower_stream_until,
+    SemanticKind, SemanticNode, StreamItem, TokenStream, em_from_f32, em_ratio, is_empty_brace_row,
+    lower_scope_cached,
 };
 use crate::cst::{CstElement, CstNode, CstToken, NodeKind, TokenKind, lex_tokens, parse_cst};
 use crate::semantic::{ColSpec, StrokeKind, TableRow, TableSpec, VertAnchor};
@@ -667,20 +667,27 @@ fn lower_table_row_cells(
                         )),
                     });
                 } else {
-                    let mut stream = TokenStream::from_elements(rem, 0);
-                    let (sub_items, _) = lower_stream_until(&mut stream, mode, ctx, StopCond::None);
                     ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                    let rem_cell = Arc::new(CstNode::new(NodeKind::EnvCell, rem.into()));
+                    let cell_abs = ctx
+                        .scope_abs_base
+                        .saturating_add(cur_off)
+                        .saturating_add(skip_bytes);
+                    let cell_out = lower_scope_cached(
+                        &rem_cell,
+                        cell_abs,
+                        mode,
+                        ctx.env,
+                        ctx.cache,
+                        ctx.counts,
+                        ctx.depth + 1,
+                        false,
+                    );
+                    ctx.merge_child_scope(&cell_out);
                     cells.push(SemanticItem {
                         rel_src_start: cur_off.saturating_add(skip_bytes),
                         src_len: c_len.saturating_sub(skip_bytes),
-                        node: Arc::new(SemanticNode::new(
-                            c_len.saturating_sub(skip_bytes),
-                            SemanticKind::Row {
-                                items: sub_items.into(),
-                                is_brace_scope: false,
-                                edit_zone: true,
-                            },
-                        )),
+                        node: cell_out.node,
                     });
                 }
             } else {

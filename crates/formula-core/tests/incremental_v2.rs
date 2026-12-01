@@ -1299,4 +1299,37 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
         "\\foo must still render 3-letter operator `sin`, not `x`"
     );
     assert_eq!(let_sin.bounds(), direct_sin.bounds());
+
+    // 28. Delimited macro arguments inside another macro's expansion ignore delimiters inside `{...}`!
+    let exp_delim = compile_math(r"\def\f#1,#2{#1+#2}\def\m{\f{a,b},c}\m", MathMode::Disp);
+    let direct_delim = compile_math(r"\def\f#1,#2{#1+#2}\f{a,b},c", MathMode::Disp);
+    let expected_delim = compile_math(r"a,b+c", MathMode::Disp);
+    let cps = |s: &formula_core::Snapshot| -> Vec<u32> {
+        s.emit_tape()
+            .as_slice()
+            .iter()
+            .map(|c| c.codepoint)
+            .collect()
+    };
+    assert_eq!(cps(&exp_delim), cps(&expected_delim));
+    assert_eq!(cps(&direct_delim), cps(&expected_delim));
+
+    // 29. `\left ... \right` restores local macro bindings while allowing `\gdef` to escape!
+    let lr_local = compile_math(r"\def\a{x}\left(\def\a{w}\a\right)\a", MathMode::Disp);
+    let lr_expected = compile_math(r"\left(w\right)x", MathMode::Disp);
+    assert_eq!(cps(&lr_local), cps(&lr_expected));
+
+    let lr_global = compile_math(r"\def\a{x}\left(\gdef\a{z}\a\right)\a", MathMode::Disp);
+    let lr_glob_expected = compile_math(r"\left(z\right)z", MathMode::Disp);
+    assert_eq!(cps(&lr_global), cps(&lr_glob_expected));
+
+    // 30. Stripping `\hline` / `\hdashline` / `\rowcolor` from a cell preserves cell-local scoping!
+    let hline_cell = compile_math(
+        r"\begin{array}{cc}\hline \def\a{x}\a & \a\end{array}",
+        MathMode::Disp,
+    );
+    assert!(
+        hline_cell.issues().iter().any(|i| i.code == "undefined-cs"),
+        "local \\def\\a inside \\hline cell must not leak into sibling cell"
+    );
 }

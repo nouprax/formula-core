@@ -1288,20 +1288,41 @@ pub(super) fn expand_macro_invocation(
                     // Check if immediately followed by a literal delimiter!
                     if let Some(DefPatPart::Literal(delim_lit)) = pat.get(p_idx + 1) {
                         let mut collected = Vec::new();
+                        let mut brace_depth = 0usize;
                         while let Some(it) = stream.next() {
                             end_rel = end_rel.max(it.rel_start() + it.src_len());
-                            if it.as_token().is_some_and(|t| t.as_str() == delim_lit) {
+                            if brace_depth == 0
+                                && it.as_token().is_some_and(|t| t.as_str() == delim_lit)
+                            {
                                 p_idx += 1; // also consumed `delim_lit`!
                                 break;
                             }
                             match it {
                                 StreamItem::Cst { elem, .. } => {
+                                    if let CstElement::Token(ref t) = elem {
+                                        match t.kind() {
+                                            TokenKind::OpenBrace => brace_depth += 1,
+                                            TokenKind::CloseBrace => {
+                                                brace_depth = brace_depth.saturating_sub(1);
+                                            }
+                                            _ => {}
+                                        }
+                                    }
                                     flatten_elements_to_tokens(&[elem], &mut collected);
                                 }
-                                StreamItem::Expanded { tok, .. } => collected.push(tok),
+                                StreamItem::Expanded { tok, .. } => {
+                                    match tok.kind() {
+                                        TokenKind::OpenBrace => brace_depth += 1,
+                                        TokenKind::CloseBrace => {
+                                            brace_depth = brace_depth.saturating_sub(1);
+                                        }
+                                        _ => {}
+                                    }
+                                    collected.push(tok);
+                                }
                             }
                         }
-                        args[slot_idx] = collected;
+                        args[slot_idx] = unwrap_single_outer_brace_group(collected);
                     } else if let Some((toks, arg_end)) = read_raw_token_group(stream) {
                         end_rel = end_rel.max(arg_end);
                         args[slot_idx] = toks;
@@ -1334,6 +1355,35 @@ pub(super) fn expand_macro_invocation(
     }
 
     (substitute_macro_params(&mac.body, &args), end_rel)
+}
+
+/// Per TeX's delimited-parameter rule, if an entire delimited argument is enclosed in a single
+/// balanced `{ ... }` brace group, strip that outer brace pair while preserving nested braces.
+fn unwrap_single_outer_brace_group(toks: Vec<CstToken>) -> Vec<CstToken> {
+    if toks.len() >= 2
+        && toks.first().map(CstToken::kind) == Some(TokenKind::OpenBrace)
+        && toks.last().map(CstToken::kind) == Some(TokenKind::CloseBrace)
+    {
+        let mut depth = 1usize;
+        let mut closed_early = false;
+        for t in &toks[1..toks.len() - 1] {
+            match t.kind() {
+                TokenKind::OpenBrace => depth += 1,
+                TokenKind::CloseBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        closed_early = true;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !closed_early && depth == 1 {
+            return toks[1..toks.len() - 1].to_vec();
+        }
+    }
+    toks
 }
 
 /// Substitutes `#1`..`#9` (and `##` -> `#`) into `template`.
@@ -2542,7 +2592,7 @@ pub(super) fn dispatch_math_command(
         });
     }
 
-    // 9. Auto-sized `\left ... \middle ... \right` (cannot escape `{...}`, INV-2).
+    // 9. Auto-sized `\left ... \middle ... \right` (forms a TeX group; cannot escape `{...}`, INV-2).
     if name == "left" {
         let (open_delim, after_open) = read_delimiter_token(stream, ctx, cmd_end);
         let mut segments: Vec<SemanticItem> = Vec::new();
@@ -2550,6 +2600,10 @@ pub(super) fn dispatch_math_command(
         let mut seg_hint_start = after_open;
         let close_delim;
         let final_end;
+
+        let saved_env = ctx.env.clone();
+        let mut saved_local = ctx.local_delta.clone();
+        let saved_global = std::mem::take(&mut ctx.global_delta);
 
         loop {
             let (mut seg_items, reason) =
@@ -2604,6 +2658,15 @@ pub(super) fn dispatch_math_command(
                 }
             }
         }
+
+        let inner_global = std::mem::replace(&mut ctx.global_delta, saved_global);
+        *ctx.env = saved_env;
+        if inner_global.has_entries() {
+            ctx.env.merge_from(&inner_global);
+            ctx.global_delta.merge_from(&inner_global);
+            saved_local.merge_from(&inner_global);
+        }
+        ctx.local_delta = saved_local;
 
         let total_len = final_end.saturating_sub(rel_start);
         ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
