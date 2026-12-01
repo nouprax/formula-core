@@ -10,8 +10,8 @@ use super::{
     SemAtomClass, SemDim, SemLimits, SemanticItem, SemanticKind, SemanticNode, StopCond,
     StopReason, StreamItem, SymKind, ThemeSlot, TokenStream, UserEnvDef, Variant, accent_command,
     classify_char, collect_expanded_brace_group, em_from_f32, em_ratio, is_empty_brace_row,
-    large_operator, lower_scope_cached, lower_stream_until, negated, operator_name,
-    record_child_issues, space_command, style_char, symbol_command,
+    large_operator, lower_scope_cached, lower_stream_until, negated, operator_name, space_command,
+    style_char, symbol_command,
 };
 use crate::ast::{AtomClass, Length, LengthUnit, Limits};
 use crate::cst::{CstElement, CstToken, NodeKind, TokenKind, lex_tokens, parse_cst};
@@ -211,9 +211,9 @@ pub(super) fn lower_text_token(
             ctx.issue("stray-brace", "unexpected '}'", rel_start, src_len);
         }
         TokenKind::DollarMark => {
-            // Inline `$...$` math inside `\text{...}`!
+            // Inline `$...$` math inside `\text{...}` — preserve individual item spans!
             let delim = tok.as_str();
-            let mut math_toks = Vec::new();
+            let mut math_stream_items = Vec::new();
             let mut end_rel = rel_start.saturating_add(src_len);
             while let Some(next_it) = stream.next() {
                 end_rel = next_it.rel_start().saturating_add(next_it.src_len());
@@ -223,13 +223,7 @@ pub(super) fn lower_text_token(
                 {
                     break;
                 }
-                match next_it {
-                    StreamItem::Cst { elem, .. } => match elem {
-                        CstElement::Token(t) => math_toks.push(t),
-                        CstElement::Node(n) => math_toks.extend(lex_tokens(&n.reconstruct_text())),
-                    },
-                    StreamItem::Expanded { tok: t, .. } => math_toks.push(t),
-                }
+                math_stream_items.push(next_it.rebased(rel_start));
             }
             let math_mode = ScopeMode {
                 in_text: false,
@@ -237,9 +231,16 @@ pub(super) fn lower_text_token(
                 bold_mode: false,
             };
             let span_len = end_rel.saturating_sub(rel_start);
-            let mut math_stream = TokenStream::from_expanded_tokens(&math_toks, 0, span_len);
+            let mut math_stream = TokenStream::from_items(math_stream_items);
+            let saved_abs = ctx.scope_abs_base;
+            let issue_mark = ctx.rel_issues.len();
+            ctx.scope_abs_base = saved_abs.saturating_add(rel_start);
             let (math_items, _) =
                 lower_stream_until(&mut math_stream, math_mode, ctx, StopCond::None);
+            ctx.scope_abs_base = saved_abs;
+            for iss in &mut ctx.rel_issues[issue_mark..] {
+                iss.utf8_offset = iss.utf8_offset.saturating_add(rel_start);
+            }
             ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
             items.push(SemanticItem {
                 rel_src_start: rel_start,
@@ -694,19 +695,7 @@ pub(super) fn read_math_arg(
                     ctx.depth + 1,
                     false,
                 );
-                ctx.read_set
-                    .extend_outer(&sub_out.read_set, &ctx.local_delta);
-                if sub_out.global_delta.has_entries() {
-                    ctx.local_delta
-                        .macros
-                        .extend(sub_out.global_delta.macros.clone());
-                    ctx.global_delta.macros.extend(sub_out.global_delta.macros);
-                    ctx.local_delta
-                        .colors
-                        .extend(sub_out.global_delta.colors.clone());
-                    ctx.global_delta.colors.extend(sub_out.global_delta.colors);
-                }
-                record_child_issues(ctx, &sub_out.issues);
+                ctx.merge_child_scope(&sub_out);
 
                 // Empty `{}` argument (`\frac{}{x}`, `x^{}`): emit interactive `Placeholder`!
                 let node =
@@ -1298,7 +1287,7 @@ fn handle_macro_def_command(
                     }
                 }
             }
-            let Some((body_toks, _)) = read_raw_token_group(stream) else {
+            let Some((raw_body_toks, _)) = read_raw_token_group(stream) else {
                 ctx.issue(
                     "bad-def",
                     "missing replacement body after \\def",
@@ -1306,6 +1295,11 @@ fn handle_macro_def_command(
                     src_len,
                 );
                 return;
+            };
+            let body_toks = if matches!(name, "edef" | "xdef") {
+                expand_edef_tokens(raw_body_toks, rel_start, src_len, ctx)
+            } else {
+                raw_body_toks
             };
             let pattern = if has_literals {
                 Some(Arc::from(pat_parts))
@@ -1488,6 +1482,56 @@ fn handle_macro_def_command(
         }
         _ => {}
     }
+}
+
+/// Expands macros inside `\edef` / `\xdef` replacement token lists against the definition-time
+/// [`MacroEnv`] while leaving parameters (`#1`..`#9`), `\noexpand`, and primitives unexpanded.
+fn expand_edef_tokens(
+    raw_toks: Vec<CstToken>,
+    call_start: u32,
+    call_len: u32,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> Vec<CstToken> {
+    let mut s = TokenStream::from_expanded_tokens(&raw_toks, call_start, call_len);
+    let mut out = Vec::with_capacity(raw_toks.len());
+    while let Some(it) = s.next() {
+        let Some(tok) = it.as_token().cloned() else {
+            continue;
+        };
+        if tok.kind() == TokenKind::ControlWord {
+            let cs = tok.as_str().strip_prefix('\\').unwrap_or("");
+            if cs == "noexpand" {
+                if let Some(next_it) = s.next()
+                    && let Some(next_tok) = next_it.as_token()
+                {
+                    out.push(next_tok.clone());
+                }
+                continue;
+            }
+            if !cs.is_empty()
+                && !is_macro_def_command(cs)
+                && let Some(mac) = ctx.probe_macro(cs)
+            {
+                if ctx.expansions >= 2_048 {
+                    ctx.issue(
+                        "macro-loop",
+                        format!("macro expansion limit exceeded in \\edef at \\{cs}"),
+                        call_start,
+                        call_len,
+                    );
+                    out.push(tok);
+                    continue;
+                }
+                ctx.expansions += 1;
+                let (expanded, _) =
+                    expand_macro_invocation(&mac, &mut s, call_start, call_len, ctx);
+                s.push_expanded_tokens(&expanded, call_start, call_len);
+                continue;
+            }
+        }
+        out.push(tok);
+    }
+    out
 }
 
 fn consume_optional_star(stream: &mut TokenStream) -> bool {
@@ -3909,7 +3953,13 @@ fn try_lower_special_command(
             })
         }
         "braket" | "Braket" | "set" | "Set" => {
-            let (raw, end_rel) = read_braced_str(stream).unwrap_or_default();
+            let (raw, end_rel, inner_start_opt) =
+                read_braced_str_with_inner_start(stream).unwrap_or_default();
+            let total_len = end_rel.max(cmd_end).saturating_sub(rel_start);
+            let inner_rel_opt = inner_start_opt.and_then(|istart| {
+                let r = istart.saturating_sub(rel_start);
+                (r.saturating_add(raw.len() as u32) <= total_len).then_some(r)
+            });
             let (od, cd) = if matches!(name, "set" | "Set") {
                 ('{', '}')
             } else {
@@ -3918,27 +3968,51 @@ fn try_lower_special_command(
             let parts: Vec<&str> = raw.split('|').collect();
             let mut segs = Vec::with_capacity(parts.len());
             let mut mids = Vec::new();
+            let mut byte_cursor = 0u32;
             for (idx, part) in parts.iter().enumerate() {
                 if idx > 0 {
-                    mids.push((Some('|'), 0, 0));
+                    let (m_rel, m_len) =
+                        inner_rel_opt.map_or((0, 0), |ir| (ir.saturating_add(byte_cursor - 1), 1));
+                    mids.push((Some('|'), m_rel, m_len));
                 }
-                let mut sub_s = TokenStream::from_expanded_tokens(&lex_tokens(part), 0, 0);
+                let part_len = part.len() as u32;
+                let (seg_rel, seg_len, mut sub_s) = if let Some(ir) = inner_rel_opt {
+                    let (p_cst, _) = parse_cst(part);
+                    (
+                        ir.saturating_add(byte_cursor),
+                        part_len,
+                        TokenStream::from_elements(&p_cst.children, 0),
+                    )
+                } else {
+                    (
+                        0,
+                        total_len,
+                        TokenStream::from_expanded_tokens(&lex_tokens(part), 0, total_len),
+                    )
+                };
+                let saved_abs = ctx.scope_abs_base;
+                let issue_mark = ctx.rel_issues.len();
+                ctx.scope_abs_base = saved_abs.saturating_add(rel_start + seg_rel);
                 let (p_items, _) = lower_stream_until(&mut sub_s, mode, ctx, StopCond::None);
+                ctx.scope_abs_base = saved_abs;
+                for iss in &mut ctx.rel_issues[issue_mark..] {
+                    iss.utf8_offset = iss.utf8_offset.saturating_add(rel_start + seg_rel);
+                }
                 ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
                 segs.push(SemanticItem {
-                    rel_src_start: 0,
-                    src_len: 0,
+                    rel_src_start: seg_rel,
+                    src_len: seg_len,
                     node: Arc::new(SemanticNode::new(
-                        0,
+                        seg_len,
                         SemanticKind::Row {
                             items: p_items.into(),
                             is_brace_scope: false,
-                            edit_zone: false,
+                            edit_zone: true,
                         },
                     )),
                 });
+                byte_cursor = byte_cursor.saturating_add(part_len + 1);
             }
-            let total_len = end_rel.max(cmd_end).saturating_sub(rel_start);
             ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
             Some(SemanticItem {
                 rel_src_start: rel_start,

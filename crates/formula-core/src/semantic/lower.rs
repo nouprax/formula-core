@@ -367,6 +367,32 @@ impl LowerCtx<'_, '_> {
             src_len: len,
         });
     }
+
+    pub(super) fn merge_child_scope(&mut self, child: &ScopeOut) {
+        self.read_set
+            .extend_outer(&child.read_set, &self.local_delta);
+        if child.global_delta.has_entries() {
+            self.local_delta
+                .macros
+                .extend(child.global_delta.macros.clone());
+            self.global_delta
+                .macros
+                .extend(child.global_delta.macros.clone());
+            self.local_delta
+                .envs
+                .extend(child.global_delta.envs.clone());
+            self.global_delta
+                .envs
+                .extend(child.global_delta.envs.clone());
+            self.local_delta
+                .colors
+                .extend(child.global_delta.colors.clone());
+            self.global_delta
+                .colors
+                .extend(child.global_delta.colors.clone());
+        }
+        record_child_issues(self, &child.issues);
+    }
 }
 
 // ============================================================================
@@ -400,6 +426,29 @@ impl StreamItem {
         }
     }
 
+    pub(super) fn rebased(self, base: u32) -> Self {
+        match self {
+            Self::Cst {
+                elem,
+                rel_start,
+                src_len,
+            } => Self::Cst {
+                elem,
+                rel_start: rel_start.saturating_sub(base),
+                src_len,
+            },
+            Self::Expanded {
+                tok,
+                rel_start,
+                src_len,
+            } => Self::Expanded {
+                tok,
+                rel_start: rel_start.saturating_sub(base),
+                src_len,
+            },
+        }
+    }
+
     fn as_token(&self) -> Option<&CstToken> {
         match self {
             Self::Cst {
@@ -423,6 +472,12 @@ struct TokenStream {
 }
 
 impl TokenStream {
+    pub(super) fn from_items(items: Vec<StreamItem>) -> Self {
+        Self {
+            rev_queue: items.into_iter().rev().collect(),
+        }
+    }
+
     fn from_elements(elems: &[CstElement], base_rel: u32) -> Self {
         let mut rev_queue = Vec::with_capacity(elems.len() + 8);
         let mut offsets = Vec::with_capacity(elems.len());
@@ -566,19 +621,7 @@ fn lower_stream_until(
                         ctx.depth + 1,
                         false,
                     );
-                    ctx.read_set
-                        .extend_outer(&sub_out.read_set, &ctx.local_delta);
-                    if sub_out.global_delta.has_entries() {
-                        ctx.local_delta
-                            .macros
-                            .extend(sub_out.global_delta.macros.clone());
-                        ctx.global_delta.macros.extend(sub_out.global_delta.macros);
-                        ctx.local_delta
-                            .colors
-                            .extend(sub_out.global_delta.colors.clone());
-                        ctx.global_delta.colors.extend(sub_out.global_delta.colors);
-                    }
-                    record_child_issues(ctx, &sub_out.issues);
+                    ctx.merge_child_scope(&sub_out);
                     items.push(SemanticItem {
                         rel_src_start: rel_start,
                         src_len,
@@ -597,19 +640,7 @@ fn lower_stream_until(
                     ctx.depth + 1,
                     false,
                 );
-                ctx.read_set
-                    .extend_outer(&sub_out.read_set, &ctx.local_delta);
-                if sub_out.global_delta.has_entries() {
-                    ctx.local_delta
-                        .macros
-                        .extend(sub_out.global_delta.macros.clone());
-                    ctx.global_delta.macros.extend(sub_out.global_delta.macros);
-                    ctx.local_delta
-                        .colors
-                        .extend(sub_out.global_delta.colors.clone());
-                    ctx.global_delta.colors.extend(sub_out.global_delta.colors);
-                }
-                record_child_issues(ctx, &sub_out.issues);
+                ctx.merge_child_scope(&sub_out);
 
                 // Empty `{}` inside math sequence: emit `Placeholder` inside `Row` so caret can land!
                 let base_node =

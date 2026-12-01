@@ -9,7 +9,7 @@ use super::commands::{
 use super::{
     ColPlacement, LowerCtx, MathLevel, ONE_EM, ONE_PT, PaintToken, ScopeMode, SemAtomClass, SemDim,
     SemanticItem, SemanticKind, SemanticNode, StopCond, StreamItem, TokenStream, em_from_f32,
-    em_ratio, is_empty_brace_row, lower_scope_cached, lower_stream_until, record_child_issues,
+    em_ratio, is_empty_brace_row, lower_scope_cached, lower_stream_until,
 };
 use crate::cst::{CstElement, CstNode, CstToken, NodeKind, TokenKind, lex_tokens, parse_cst};
 use crate::semantic::{ColSpec, StrokeKind, TableRow, TableSpec, VertAnchor};
@@ -231,9 +231,7 @@ fn lower_wrapper_env(
                         ctx.depth + 1,
                         false,
                     );
-                    ctx.read_set
-                        .extend_outer(&cell_out.read_set, &ctx.local_delta);
-                    record_child_issues(ctx, &cell_out.issues);
+                    ctx.merge_child_scope(&cell_out);
                     seq.push(SemanticItem {
                         rel_src_start: cell_off,
                         src_len: c_len,
@@ -688,19 +686,7 @@ fn lower_table_row_cells(
                     ctx.depth + 1,
                     false,
                 );
-                ctx.read_set
-                    .extend_outer(&cell_out.read_set, &ctx.local_delta);
-                if cell_out.global_delta.has_entries() {
-                    ctx.local_delta
-                        .macros
-                        .extend(cell_out.global_delta.macros.clone());
-                    ctx.global_delta.macros.extend(cell_out.global_delta.macros);
-                    ctx.local_delta
-                        .colors
-                        .extend(cell_out.global_delta.colors.clone());
-                    ctx.global_delta.colors.extend(cell_out.global_delta.colors);
-                }
-                record_child_issues(ctx, &cell_out.issues);
+                ctx.merge_child_scope(&cell_out);
                 cells.push(SemanticItem {
                     rel_src_start: cur_off,
                     src_len: c_len,

@@ -879,4 +879,59 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
         utf8_sess.snapshot().emit_tape(),
         compile_math("x+β", MathMode::Disp).emit_tape()
     );
+
+    // 10. Inline math `$x+z$` inside `\text{a $x+z$ b}` preserves individual character spans!
+    let inline_math_src = r"\text{a $x+z$ b}";
+    let inline_snap = compile_math(inline_math_src, MathMode::Disp);
+    let inline_tape = inline_snap.emit_tape();
+    for (ch, expected_off) in [('x', 9u32), ('+', 10u32), ('z', 11u32)] {
+        let cmd = inline_tape
+            .as_slice()
+            .iter()
+            .find(|c| c.codepoint == u32::from(ch))
+            .expect("found inline math char");
+        assert_eq!(
+            (cmd.src_start, cmd.src_end),
+            (expected_off, expected_off + 1),
+            "inline math char '{ch}' should map to {}..{}",
+            expected_off,
+            expected_off + 1
+        );
+    }
+
+    // 11. `\gdef` inside wrapper environments (`\begin{equation}...\end{equation}`) propagates to caller!
+    let eq_gdef_a = r"\begin{equation}\gdef\foo{a}x\end{equation}\foo";
+    let eq_gdef_b = r"\begin{equation}\gdef\foo{b}x\end{equation}\foo";
+    let mut eq_sess = Session::with_text(eq_gdef_a, SessionOpts::default());
+    assert!(
+        eq_sess.snapshot().issues().is_empty(),
+        "\\gdef inside equation must propagate to trailing \\foo: {:?}",
+        eq_sess.snapshot().issues()
+    );
+    assert_eq!(eq_sess.snapshot().emit_tape().count(), 2);
+    let pos_gdef_a = eq_gdef_a.find("{a}").unwrap() + 1;
+    eq_sess.edit(Edit {
+        delete: pos_gdef_a..(pos_gdef_a + 1),
+        insert: "b",
+    });
+    assert_eq!(
+        eq_sess.snapshot().emit_tape(),
+        compile_math(eq_gdef_b, MathMode::Disp).emit_tape()
+    );
+
+    // 12. `\edef` & `\xdef` expand replacement tokens at definition time!
+    let edef_snap = compile_math(r"\def\a{x}\edef\b{\a}\def\a{z}\b", MathMode::Disp);
+    let edef_tape = edef_snap.emit_tape();
+    assert_eq!(edef_tape.count(), 1);
+    assert_eq!(
+        edef_tape.as_slice()[0].codepoint,
+        u32::from('x'),
+        "\\edef\\b{{\\a}} must retain definition-time expansion 'x', not 'z'"
+    );
+    let xdef_snap = compile_math(r"{\def\a{w}\xdef\b{\a}}\b", MathMode::Disp);
+    assert!(xdef_snap.issues().is_empty());
+    assert_eq!(
+        xdef_snap.emit_tape().as_slice()[0].codepoint,
+        u32::from('w')
+    );
 }
