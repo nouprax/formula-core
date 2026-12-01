@@ -1412,4 +1412,25 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
     assert!(macro_sub.issues().is_empty());
     assert_eq!(macro_sub.bounds(), direct_sub.bounds());
     assert_eq!(geom(&macro_sub), geom(&direct_sub));
+
+    // 35. `\providecommand` preserves built-in commands (`\sin`, `\frac`, `\alpha`) while providing undefined ones!
+    let prov_builtin = compile_math(
+        r"\providecommand{\sin}{x}\providecommand{\frac}[2]{#1}\providecommand{\myfallback}[1]{(#1)}\sin\alpha + \frac{1}{2} + \myfallback{z}",
+        MathMode::Disp,
+    );
+    let expected_prov = compile_math(r"\sin\alpha + \frac{1}{2} + (z)", MathMode::Disp);
+    assert!(prov_builtin.issues().is_empty());
+    assert_eq!(prov_builtin.bounds(), expected_prov.bounds());
+    assert_eq!(geom(&prov_builtin), geom(&expected_prov));
+
+    // 36. Inline math `$...$` inside `\text{...}` isolates local `\def` while propagating `\gdef`!
+    let text_inline_local = compile_math(r"\def\a{x}\text{$\def\a{w}\a$ $\a$}", MathMode::Disp);
+    let expected_text_local = compile_math(r"\text{$w$ $x$}", MathMode::Disp);
+    assert!(text_inline_local.issues().is_empty());
+    assert_eq!(cps(&text_inline_local), cps(&expected_text_local));
+
+    let text_inline_global = compile_math(r"\def\a{x}\text{$\gdef\a{w}\a$ $\a$}\a", MathMode::Disp);
+    let expected_text_global = compile_math(r"\text{$w$ $w$}w", MathMode::Disp);
+    assert!(text_inline_global.issues().is_empty());
+    assert_eq!(cps(&text_inline_global), cps(&expected_text_global));
 }

@@ -307,12 +307,47 @@ pub(super) fn lower_text_token(
                 bold_mode: false,
             };
             let span_len = end_rel.saturating_sub(rel_start);
+            if ctx.depth > super::MAX_NESTING {
+                ctx.max_abs_depth = ctx.max_abs_depth.max(ctx.depth);
+                ctx.issue(
+                    "max-depth",
+                    "maximum TeX nesting depth exceeded",
+                    rel_start,
+                    span_len,
+                );
+                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                items.push(SemanticItem {
+                    rel_src_start: rel_start,
+                    src_len: span_len,
+                    node: Arc::new(SemanticNode::new(
+                        span_len,
+                        SemanticKind::Malformed {
+                            label: "max nesting exceeded".into(),
+                        },
+                    )),
+                });
+                return;
+            }
             let mut math_stream = TokenStream::from_items(math_stream_items);
             let saved_abs = ctx.scope_abs_base;
             let issue_mark = ctx.rel_issues.len();
             ctx.scope_abs_base = saved_abs.saturating_add(rel_start);
+            let saved_env = ctx.env.clone();
+            let mut saved_local = ctx.local_delta.clone();
+            let saved_global = std::mem::take(&mut ctx.global_delta);
+            ctx.depth += 1;
+            ctx.max_abs_depth = ctx.max_abs_depth.max(ctx.depth);
             let (math_items, _) =
                 lower_stream_until(&mut math_stream, math_mode, ctx, StopCond::None);
+            ctx.depth -= 1;
+            let inner_global = std::mem::replace(&mut ctx.global_delta, saved_global);
+            *ctx.env = saved_env;
+            if inner_global.has_entries() {
+                ctx.env.merge_from(&inner_global);
+                ctx.global_delta.merge_from(&inner_global);
+                saved_local.merge_from(&inner_global);
+            }
+            ctx.local_delta = saved_local;
             ctx.scope_abs_base = saved_abs;
             for iss in &mut ctx.rel_issues[issue_mark..] {
                 iss.utf8_offset = iss.utf8_offset.saturating_add(rel_start);
@@ -1447,6 +1482,151 @@ pub(super) fn is_macro_def_command(name: &str) -> bool {
     )
 }
 
+fn is_builtin_control_sequence(name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let default_mode = ScopeMode {
+        in_text: false,
+        font: FontChoice::DefaultMath,
+        bold_mode: false,
+    };
+    is_macro_def_command(name)
+        || space_command(name).is_some()
+        || symbol_command(name).is_some()
+        || large_operator(name).is_some()
+        || operator_name(name).is_some()
+        || accent_command(name).is_some()
+        || match_style_or_size_switch(name).is_some()
+        || match_font_declaration(name).is_some()
+        || match_math_alphabet(name, default_mode).is_some()
+        || match_text_box_command(name).is_some()
+        || match_fixed_delim_size(name).is_some()
+        || match_horiz_brace(name).is_some()
+        || match_extensible_arrow(name).is_some()
+        || match_atom_class_cmd(name).is_some()
+        || matches!(
+            name,
+            "frac"
+                | "dfrac"
+                | "tfrac"
+                | "cfrac"
+                | "binom"
+                | "dbinom"
+                | "tbinom"
+                | "genfrac"
+                | "nicefrac"
+                | "splitfrac"
+                | "splitdfrac"
+                | "over"
+                | "atop"
+                | "choose"
+                | "brack"
+                | "brace"
+                | "above"
+                | "overwithdelims"
+                | "atopwithdelims"
+                | "abovewithdelims"
+                | "sqrt"
+                | "root"
+                | "of"
+                | "left"
+                | "right"
+                | "middle"
+                | "begin"
+                | "end"
+                | "begingroup"
+                | "endgroup"
+                | "limits"
+                | "nolimits"
+                | "displaylimits"
+                | "noexpand"
+                | "verb"
+                | "smallint"
+                | "operatorname"
+                | "not"
+                | "centernot"
+                | "bmod"
+                | "pmod"
+                | "mod"
+                | "pod"
+                | "mathchoice"
+                | "cramped"
+                | "prescript"
+                | "sideset"
+                | "substack"
+                | "bra"
+                | "ket"
+                | "Bra"
+                | "Ket"
+                | "braket"
+                | "Braket"
+                | "set"
+                | "Set"
+                | "mhchemtextchoice"
+                | "ce"
+                | "pu"
+                | "matrix"
+                | "pmatrix"
+                | "cases"
+                | "eqalign"
+                | "displaylines"
+                | "color"
+                | "textcolor"
+                | "colorbox"
+                | "fcolorbox"
+                | "boxed"
+                | "fbox"
+                | "framebox"
+                | "makebox"
+                | "bbox"
+                | "phantom"
+                | "hphantom"
+                | "vphantom"
+                | "smash"
+                | "llap"
+                | "rlap"
+                | "clap"
+                | "mathllap"
+                | "mathrlap"
+                | "mathclap"
+                | "raise"
+                | "lower"
+                | "moveright"
+                | "moveleft"
+                | "kern"
+                | "mkern"
+                | "mskip"
+                | "hskip"
+                | "hspace"
+                | "strut"
+                | "mathstrut"
+                | "rule"
+                | "Rule"
+                | "Space"
+                | "cancel"
+                | "bcancel"
+                | "xcancel"
+                | "cancelto"
+                | "enclose"
+                | "hline"
+                | "hdashline"
+                | "rowcolor"
+                | "cline"
+                | "multicolumn"
+                | "cr"
+                | "\\"
+                | "{"
+                | "}"
+                | "%"
+                | "&"
+                | "#"
+                | "$"
+                | "_"
+                | "*"
+        )
+}
+
 pub(super) fn expand_macro_invocation(
     mac: &MacroDef,
     stream: &mut TokenStream,
@@ -1699,7 +1879,8 @@ fn handle_macro_def_command(
                 return;
             };
             // Probe first for `providecommand` / dependency tracking!
-            let already_exists = ctx.probe_macro(&cs_name).is_some();
+            let already_exists =
+                ctx.probe_macro(&cs_name).is_some() || is_builtin_control_sequence(&cs_name);
             let mut num_params = 0u8;
             let mut opt_default = None;
             if let Some((n_str, _)) = read_optional_bracket_str(stream) {
