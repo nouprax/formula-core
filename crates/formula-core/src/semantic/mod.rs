@@ -348,6 +348,21 @@ impl MacroDelta {
     pub fn has_entries(&self) -> bool {
         !self.macros.is_empty() || !self.envs.is_empty() || !self.colors.is_empty()
     }
+
+    pub(crate) fn merge_from(&mut self, other: &Self) {
+        if !other.macros.is_empty() {
+            self.macros
+                .extend(other.macros.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        if !other.envs.is_empty() {
+            self.envs
+                .extend(other.envs.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        if !other.colors.is_empty() {
+            self.colors
+                .extend(other.colors.iter().map(|(k, v)| (k.clone(), *v)));
+        }
+    }
 }
 
 /// Namespace of a symbol probed against [`MacroEnv`].

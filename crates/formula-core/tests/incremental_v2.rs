@@ -996,4 +996,98 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
         p_cmds.as_slice()[0].ascent > p_cmds.as_slice()[1].ascent,
         "\\Big| should be taller than body 'x'"
     );
+
+    // 16. 5,000 consecutive `\global` prefixes stay iterative on a 512 KiB thread stack!
+    let many_globals = format!("{}\\def\\a{{x}}\\a", "\\global".repeat(5_000));
+    let global_stack_res = std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(move || {
+            let s = compile_math(&many_globals, MathMode::Disp);
+            let t = s.emit_tape();
+            assert_eq!(t.count(), 1);
+            assert_eq!(t.as_slice()[0].codepoint, u32::from('x'));
+        })
+        .expect("spawn global-prefix stack thread")
+        .join();
+    assert!(global_stack_res.is_ok(), "5,000 \\global prefixes panicked");
+
+    // 17. Wide `\overbrace` and `\xrightarrow` assemble multi-piece horizontal stretchers (`Size4Regular`)!
+    let wide_brace = compile_math(r"\overbrace{a+b+c+d+e+f+h+i+k+l+m+n+o+p}", MathMode::Disp);
+    let wb_tape = wide_brace.emit_tape();
+    let size4_pieces = wb_tape
+        .as_slice()
+        .iter()
+        .filter(|c| c.slot == FontSlot::Size4Regular)
+        .count();
+    assert!(
+        size4_pieces >= 5,
+        "wide \\overbrace must emit multi-piece horizontal assembly in Size4Regular, found {size4_pieces}"
+    );
+
+    let wide_arrow = compile_math(
+        r"\xrightarrow{\text{long horizontal extensible arrow label}}",
+        MathMode::Disp,
+    );
+    let wa_size4 = wide_arrow
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .filter(|c| c.slot == FontSlot::Size4Regular)
+        .count();
+    assert!(
+        wa_size4 >= 3,
+        "wide \\xrightarrow must emit multi-piece horizontal assembly in Size4Regular, found {wa_size4}"
+    );
+
+    // 18. Macro-expanded optional bracket arguments (`\def\a{\sqrt[12345]{x}}\a`) keep spans inside source!
+    let opt_macro_src = r"\def\a{\sqrt[12345]{x}}\a";
+    let opt_snap = compile_math(opt_macro_src, MathMode::Disp);
+    let opt_len = opt_macro_src.len() as u32;
+    for cmd in opt_snap.emit_tape().as_slice() {
+        assert!(
+            cmd.src_end <= opt_len && cmd.src_start <= cmd.src_end,
+            "FlatCmd span {}..{} exceeded source length {}",
+            cmd.src_start,
+            cmd.src_end,
+            opt_len
+        );
+    }
+    let hit = opt_snap.hit_test(ONE_EM / 4, ONE_EM / 2);
+    assert!(
+        hit.utf8_offset <= opt_macro_src.len(),
+        "hit_test returned out-of-bounds offset {} > {}",
+        hit.utf8_offset,
+        opt_macro_src.len()
+    );
+
+    // 19. Local shadowing after `\gdef` survives empty expanded `{}` groups (`\gdef\a{x}\def\a{w}\def\b{{}}\b\a`)!
+    let shadow_snap = compile_math(r"\gdef\a{x}\def\a{w}\def\b{{}}\b\a", MathMode::Disp);
+    let shadow_tape = shadow_snap.emit_tape();
+    assert_eq!(shadow_tape.count(), 1);
+    assert_eq!(
+        shadow_tape.as_slice()[0].codepoint,
+        u32::from('w'),
+        "local \\def\\a{{w}} after \\gdef\\a{{x}} must not be clobbered by empty expanded group \\b"
+    );
+
+    let shadow_arg = compile_math(
+        r"\gdef\a{x}\def\a{w}\def\b{{}}\frac{\b}{1}\a",
+        MathMode::Disp,
+    );
+    let last_cp = shadow_arg.emit_tape().as_slice().last().unwrap().codepoint;
+    assert_eq!(
+        last_cp,
+        u32::from('w'),
+        "local \\def\\a{{w}} must survive expanded brace argument in read_math_arg_inner"
+    );
+
+    let inner_gdef = compile_math(
+        r"\gdef\a{x}\def\a{w}\def\b{{\gdef\a{z}}}\b\a",
+        MathMode::Disp,
+    );
+    assert_eq!(
+        inner_gdef.emit_tape().as_slice()[0].codepoint,
+        u32::from('z'),
+        "explicit \\gdef inside expanded group \\b must propagate outward"
+    );
 }

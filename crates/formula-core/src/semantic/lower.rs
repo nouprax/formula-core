@@ -626,6 +626,7 @@ struct ExpandedGroupFrame {
     parent_mode: ScopeMode,
     saved_env: MacroEnv,
     saved_local: MacroDelta,
+    saved_global: MacroDelta,
     group_rel_start: u32,
     group_src_len: u32,
     in_text: bool,
@@ -644,7 +645,7 @@ fn lower_stream_until_inner(
 
     loop {
         let Some(item) = stream.next() else {
-            let Some(frame) = group_stack.pop() else {
+            let Some(mut frame) = group_stack.pop() else {
                 break;
             };
             ctx.depth = ctx.depth.saturating_sub(1);
@@ -653,9 +654,14 @@ fn lower_stream_until_inner(
                 items.push(build_infix_frac_item(num_items, den_items, inf, ctx));
             }
             let sub_items = std::mem::take(&mut items);
+            let inner_global = std::mem::replace(&mut ctx.global_delta, frame.saved_global);
             *stream = frame.outer_stream;
             *ctx.env = frame.saved_env;
-            ctx.env.merge_from(&ctx.global_delta);
+            if inner_global.has_entries() {
+                ctx.env.merge_from(&inner_global);
+                ctx.global_delta.merge_from(&inner_global);
+                frame.saved_local.merge_from(&inner_global);
+            }
             ctx.local_delta = frame.saved_local;
             mode = frame.parent_mode;
             infix = frame.parent_infix;
@@ -799,6 +805,7 @@ fn lower_stream_until_inner(
                         parent_mode: mode,
                         saved_env: ctx.env.clone(),
                         saved_local: ctx.local_delta.clone(),
+                        saved_global: std::mem::take(&mut ctx.global_delta),
                         group_rel_start: rel_start,
                         group_src_len: src_len,
                         in_text: mode.in_text,

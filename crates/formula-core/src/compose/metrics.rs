@@ -526,43 +526,206 @@ pub(crate) fn build_horizontal_stretchy(
         em_to_f32(min_width)
     };
     let variants = font.horizontal_variants(ch);
+    let var_width_f = |m: &GlyphMetrics| (m.ink_right - m.ink_left).max(m.advance);
     let var_m = variants
         .iter()
-        .find(|v| v.advance + 0.01 >= unscaled_w)
+        .find(|v| var_width_f(v) + 0.01 >= unscaled_w)
         .or_else(|| variants.last())
         .copied()
         .unwrap_or(base_m);
+    let var_w_f = var_width_f(&var_m);
 
-    let vw = em_mul(em_from_f32(var_m.advance), scale).max(min_width);
-    let v_asc = em_mul(em_from_f32(var_m.ascent.max(0.05)), scale);
-    let v_desc = em_mul(em_from_f32(var_m.descent.max(0.0)), scale);
-    let slot = if var_m.glyph_id == base_m.glyph_id {
-        FontSlot::MainRegular
+    if var_w_f + 0.01 >= unscaled_w || font.horizontal_assembly(ch).is_none() {
+        let vw = em_mul(em_from_f32(var_w_f), scale);
+        let v_asc = em_mul(em_from_f32(var_m.ascent.max(0.05)), scale);
+        let v_desc = em_mul(em_from_f32(var_m.descent.max(0.0)), scale);
+        let slot = size_slot_for_variant(base_m.glyph_id, var_m.glyph_id, var_w_f);
+
+        return Frame {
+            role: FrameRole::Accent,
+            bounds: Bounds::new(vw, v_asc, v_desc),
+            ink,
+            surface: PaintToken::Inherit,
+            border: None,
+            edit_zone: false,
+            items: Arc::from([ChildItem {
+                du: 0,
+                dv: 0,
+                rel_src_start: 0,
+                src_len: 0,
+                content: IrElement::CharAtom {
+                    slot,
+                    scale,
+                    codepoint: u32::from(ch),
+                    ink: PaintToken::Inherit,
+                    bounds: Bounds::new(vw, v_asc, v_desc),
+                },
+            }]),
+        };
+    }
+
+    // Extensible multi-piece horizontal assembly (`left`, `mid`, `right`, `extender` repeaters) in `Size4Regular`!
+    let asm = font.horizontal_assembly(ch).unwrap();
+    let min_overlap = em_mul(em_from_f32(asm.min_connector_overlap.max(0.0)), scale).max(0);
+    let mut fixed_sum: EmUnit = 0;
+    let mut n_fixed: usize = 0;
+    let mut ext_sum: EmUnit = 0;
+    let mut n_ext: usize = 0;
+    for p in &asm.parts {
+        let adv = em_mul(em_from_f32(p.full_advance), scale);
+        if p.extender {
+            ext_sum = em_add(ext_sum, adv);
+            n_ext += 1;
+        } else {
+            fixed_sum = em_add(fixed_sum, adv);
+            n_fixed += 1;
+        }
+    }
+
+    let mut repeats: usize = 1;
+    if n_ext > 0 {
+        while repeats < 256 {
+            let count = n_fixed + repeats * n_ext;
+            let joins_min = (count.saturating_sub(1) as i64) * i64::from(min_overlap);
+            let span = i64::from(fixed_sum) + (repeats as i64) * i64::from(ext_sum) - joins_min;
+            if span >= i64::from(min_width) {
+                break;
+            }
+            repeats += 1;
+        }
+    }
+
+    let mut seq = Vec::with_capacity(n_fixed + repeats * n_ext);
+    for (p_idx, part) in asm.parts.iter().enumerate() {
+        let count = if part.extender { repeats } else { 1 };
+        for _ in 0..count {
+            seq.push((p_idx, part));
+        }
+    }
+
+    let total_adv: i64 = seq
+        .iter()
+        .map(|(_, p)| i64::from(em_mul(em_from_f32(p.full_advance), scale)))
+        .sum();
+    let joins = seq.len().saturating_sub(1);
+    let overlap: EmUnit = if joins == 0 {
+        0
     } else {
-        FontSlot::Size2Regular
+        let max_ov = seq
+            .windows(2)
+            .map(|w| {
+                let conn = w[0].1.end_connector.min(w[1].1.start_connector);
+                em_mul(em_from_f32(conn), scale)
+            })
+            .min()
+            .unwrap_or(min_overlap)
+            .max(min_overlap);
+        let ideal = ((total_adv - i64::from(min_width)) / (joins as i64))
+            .clamp(i64::from(min_overlap), i64::from(max_ov));
+        ideal as EmUnit
     };
 
-    Frame {
-        role: FrameRole::Accent,
-        bounds: Bounds::new(vw, v_asc, v_desc),
-        ink,
-        surface: PaintToken::Inherit,
-        border: None,
-        edit_zone: false,
-        items: Arc::from([ChildItem {
-            du: 0,
+    let mut children = Vec::with_capacity(seq.len());
+    let mut cur_u: EmUnit = 0;
+    let mut max_asc: EmUnit = 0;
+    let mut max_desc: EmUnit = 0;
+    let total_parts = asm.parts.len();
+
+    for (p_idx, part) in &seq {
+        let pm = part.glyph;
+        let pw = em_mul(
+            em_from_f32((pm.ink_right - pm.ink_left).max(pm.advance)),
+            scale,
+        );
+        let p_asc = em_mul(em_from_f32(pm.ascent.max(0.05)), scale);
+        let p_desc = em_mul(em_from_f32(pm.descent.max(0.0)), scale);
+        let p_full = em_mul(em_from_f32(part.full_advance), scale);
+        max_asc = max_asc.max(p_asc);
+        max_desc = max_desc.max(p_desc);
+        let piece_cp = horizontal_piece_codepoint(ch, *p_idx, total_parts, part.extender);
+        children.push(ChildItem {
+            du: cur_u,
             dv: 0,
             rel_src_start: 0,
             src_len: 0,
             content: IrElement::CharAtom {
-                slot,
+                slot: FontSlot::Size4Regular,
                 scale,
-                codepoint: u32::from(ch),
+                codepoint: piece_cp,
                 ink: PaintToken::Inherit,
-                bounds: Bounds::new(vw, v_asc, v_desc),
+                bounds: Bounds::new(pw, p_asc, p_desc),
             },
-        }]),
+        });
+        cur_u = em_sub(em_add(cur_u, p_full), overlap);
     }
+
+    let assembled_w = if seq.is_empty() {
+        min_width
+    } else {
+        em_add(cur_u, overlap)
+    };
+
+    Frame {
+        role: FrameRole::Accent,
+        bounds: Bounds::new(assembled_w, max_asc, max_desc),
+        ink,
+        surface: PaintToken::Inherit,
+        border: None,
+        edit_zone: false,
+        items: children.into(),
+    }
+}
+
+fn horizontal_piece_codepoint(ch: char, idx: usize, total: usize, is_ext: bool) -> u32 {
+    let is_left = idx == 0;
+    let is_right = idx + 1 == total;
+    let cp = match ch {
+        '\u{23DE}' => {
+            if is_ext {
+                '\u{E154}'
+            } else if is_left {
+                '\u{E150}'
+            } else if is_right {
+                '\u{E151}'
+            } else {
+                '\u{E152}'
+            }
+        }
+        '\u{23DF}' => {
+            if is_ext {
+                '\u{E154}'
+            } else if is_left {
+                '\u{E152}'
+            } else if is_right {
+                '\u{E153}'
+            } else {
+                '\u{E151}'
+            }
+        }
+        '\u{21D0}' | '\u{21D2}' | '\u{21D4}' => {
+            if is_ext {
+                '\u{2550}'
+            } else if is_left && ch != '\u{21D2}' {
+                '\u{21D0}'
+            } else if is_right && ch != '\u{21D0}' {
+                '\u{21D2}'
+            } else {
+                '\u{2550}'
+            }
+        }
+        _ => {
+            if is_ext {
+                '\u{23AF}'
+            } else if is_left && ch == '\u{2194}' {
+                '\u{2190}'
+            } else if is_right && ch == '\u{2194}' {
+                '\u{2192}'
+            } else {
+                ch
+            }
+        }
+    };
+    u32::from(cp)
 }
 
 fn size_slot_for_variant(base_gid: u16, var_gid: u16, total_em_f: f32) -> FontSlot {

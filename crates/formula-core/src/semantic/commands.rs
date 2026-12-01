@@ -188,10 +188,16 @@ pub(super) fn lower_text_token(
             let group_toks = collect_expanded_brace_group(stream);
             let mut sub_stream = TokenStream::from_expanded_tokens(&group_toks, 0, src_len);
             let sub_env = ctx.env.clone();
-            let saved_local = ctx.local_delta.clone();
+            let mut saved_local = ctx.local_delta.clone();
+            let saved_global = std::mem::take(&mut ctx.global_delta);
             let (sub_items, _) = lower_stream_until(&mut sub_stream, *mode, ctx, StopCond::None);
+            let inner_global = std::mem::replace(&mut ctx.global_delta, saved_global);
             *ctx.env = sub_env;
-            ctx.env.merge_from(&ctx.global_delta);
+            if inner_global.has_entries() {
+                ctx.env.merge_from(&inner_global);
+                ctx.global_delta.merge_from(&inner_global);
+                saved_local.merge_from(&inner_global);
+            }
             ctx.local_delta = saved_local;
             ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
             items.push(SemanticItem {
@@ -764,11 +770,17 @@ fn read_math_arg_inner(
                     let group_toks = collect_expanded_brace_group(stream);
                     let mut sub_stream = TokenStream::from_expanded_tokens(&group_toks, 0, src_len);
                     let saved_env = ctx.env.clone();
-                    let saved_local = ctx.local_delta.clone();
+                    let mut saved_local = ctx.local_delta.clone();
+                    let saved_global = std::mem::take(&mut ctx.global_delta);
                     let (sub_items, _) =
                         lower_stream_until(&mut sub_stream, mode, ctx, StopCond::None);
+                    let inner_global = std::mem::replace(&mut ctx.global_delta, saved_global);
                     *ctx.env = saved_env;
-                    ctx.env.merge_from(&ctx.global_delta);
+                    if inner_global.has_entries() {
+                        ctx.env.merge_from(&inner_global);
+                        ctx.global_delta.merge_from(&inner_global);
+                        saved_local.merge_from(&inner_global);
+                    }
                     ctx.local_delta = saved_local;
 
                     ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
@@ -892,11 +904,11 @@ fn read_optional_bracket_math_arg(
     let open_it = stream.next().unwrap();
     let start_rel = open_it.rel_start();
     let mut end_rel = start_rel.saturating_add(open_it.src_len());
-    let mut bracket_elems: Vec<CstElement> = Vec::new();
+    let mut bracket_items: Vec<StreamItem> = Vec::new();
     let mut depth = 1usize;
 
     while let Some(it) = stream.next() {
-        end_rel = it.rel_start().saturating_add(it.src_len());
+        end_rel = end_rel.max(it.rel_start().saturating_add(it.src_len()));
         if let Some(tok) = it.as_token() {
             match tok.kind() {
                 TokenKind::OpenBracket => depth += 1,
@@ -909,17 +921,17 @@ fn read_optional_bracket_math_arg(
                 _ => {}
             }
         }
-        match it {
-            StreamItem::Cst { elem, .. } => bracket_elems.push(elem),
-            StreamItem::Expanded { tok, .. } => bracket_elems.push(CstElement::Token(tok)),
-        }
+        bracket_items.push(it.rebased(start_rel));
     }
 
-    let inner_base = start_rel.saturating_add(1);
-    let mut inner_stream = TokenStream::from_elements(&bracket_elems, inner_base);
-    let (mut inner_items, _) = lower_stream_until(&mut inner_stream, mode, ctx, StopCond::None);
-    for child in &mut inner_items {
-        child.rel_src_start = child.rel_src_start.saturating_sub(start_rel);
+    let mut inner_stream = TokenStream::from_items(bracket_items);
+    let saved_abs = ctx.scope_abs_base;
+    let issue_mark = ctx.rel_issues.len();
+    ctx.scope_abs_base = saved_abs.saturating_add(start_rel);
+    let (inner_items, _) = lower_stream_until(&mut inner_stream, mode, ctx, StopCond::None);
+    ctx.scope_abs_base = saved_abs;
+    for iss in &mut ctx.rel_issues[issue_mark..] {
+        iss.utf8_offset = iss.utf8_offset.saturating_add(start_rel);
     }
     let span_len = end_rel.saturating_sub(start_rel);
     ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
@@ -1217,31 +1229,59 @@ pub(super) fn substitute_macro_params(
 }
 
 fn handle_macro_def_command(
-    name: &str,
-    rel_start: u32,
-    src_len: u32,
+    initial_name: &str,
+    mut rel_start: u32,
+    mut src_len: u32,
     stream: &mut TokenStream,
     ctx: &mut LowerCtx<'_, '_>,
-    force_global: bool,
+    mut force_global: bool,
 ) {
-    match name {
-        "global" => {
-            stream.skip_ws_and_comments();
-            if let Some(next_it) = stream.next()
-                && let Some(tok) = next_it.as_token()
-                && tok.kind() == TokenKind::ControlWord
-            {
-                let sub_name = tok.as_str().strip_prefix('\\').unwrap_or("");
-                handle_macro_def_command(
-                    sub_name,
-                    next_it.rel_start(),
-                    next_it.src_len(),
-                    stream,
-                    ctx,
-                    true,
-                );
-            }
+    let owned_tok: CstToken;
+    let mut name: &str = initial_name;
+    while name == "global" {
+        force_global = true;
+        stream.skip_ws_and_comments();
+        let Some(next_it) = stream.next() else {
+            return;
+        };
+        let next_rel = next_it.rel_start();
+        let next_len = next_it.src_len();
+        let Some(tok) = next_it.as_token() else {
+            stream.push_front(next_it);
+            return;
+        };
+        if tok.kind() != TokenKind::ControlWord {
+            stream.push_front(next_it);
+            return;
         }
+        let sub_cs = tok.as_str().strip_prefix('\\').unwrap_or("");
+        if sub_cs == "global" {
+            rel_start = next_rel;
+            src_len = next_len;
+            continue;
+        }
+        if is_macro_def_command(sub_cs) {
+            rel_start = next_rel;
+            src_len = next_len;
+            owned_tok = tok.clone();
+            name = owned_tok.as_str().strip_prefix('\\').unwrap_or("");
+            break;
+        }
+        if !sub_cs.is_empty()
+            && let Some(mac) = ctx.probe_macro(sub_cs)
+            && ctx.expansions < super::MAX_EXPANSIONS
+        {
+            ctx.expansions += 1;
+            let (exp_toks, tot_end) =
+                expand_macro_invocation(&mac, stream, next_rel, next_len, ctx);
+            stream.push_expanded_tokens(&exp_toks, next_rel, tot_end.saturating_sub(next_rel));
+            continue;
+        }
+        stream.push_front(next_it);
+        return;
+    }
+
+    match name {
         "newcommand" | "renewcommand" | "providecommand" => {
             // Optional `*`
             consume_optional_star(stream);
@@ -1858,15 +1898,19 @@ pub(super) fn read_delimiter_token(
     ctx: &mut LowerCtx<'_, '_>,
     fallback_end: u32,
 ) -> (Option<char>, u32) {
+    let mut local_stream: Option<TokenStream> = None;
+    let mut outer_end_override: Option<u32> = None;
     loop {
-        stream.skip_ws_and_comments();
-        let Some(it) = stream.next() else {
-            ctx.issue("missing-delim", "missing delimiter", fallback_end, 0);
-            return (None, fallback_end);
+        let cur_stream = local_stream.as_mut().unwrap_or(stream);
+        cur_stream.skip_ws_and_comments();
+        let Some(it) = cur_stream.next() else {
+            let err_pos = outer_end_override.unwrap_or(fallback_end);
+            ctx.issue("missing-delim", "missing delimiter", err_pos, 0);
+            return (None, err_pos);
         };
         let rel_start = it.rel_start();
         let src_len = it.src_len();
-        let end_rel = rel_start.saturating_add(src_len);
+        let end_rel = outer_end_override.unwrap_or_else(|| rel_start.saturating_add(src_len));
 
         if let StreamItem::Cst {
             elem: CstElement::Node(n),
@@ -1875,11 +1919,13 @@ pub(super) fn read_delimiter_token(
             && n.kind == NodeKind::BraceScope
             && n.children.len() >= 2
         {
-            // `{ ( }` braced single delimiter
-            let mut sub =
-                TokenStream::from_elements(&n.children[1..n.children.len() - 1], rel_start + 1);
-            let (d, _) = read_delimiter_token(&mut sub, ctx, end_rel);
-            return (d, end_rel);
+            // `{ ( }` braced single delimiter — unwrap iteratively without C stack recursion!
+            outer_end_override.get_or_insert(rel_start.saturating_add(src_len));
+            local_stream = Some(TokenStream::from_elements(
+                &n.children[1..n.children.len() - 1],
+                rel_start + 1,
+            ));
+            continue;
         }
 
         let Some(tok) = it.as_token() else {
@@ -1893,8 +1939,8 @@ pub(super) fn read_delimiter_token(
             {
                 ctx.expansions += 1;
                 let (exp_toks, tot_end) =
-                    expand_macro_invocation(&mac, stream, rel_start, src_len, ctx);
-                stream.push_expanded_tokens(
+                    expand_macro_invocation(&mac, cur_stream, rel_start, src_len, ctx);
+                cur_stream.push_expanded_tokens(
                     &exp_toks,
                     rel_start,
                     tot_end.saturating_sub(rel_start),
