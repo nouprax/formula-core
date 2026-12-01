@@ -1758,4 +1758,39 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
             .any(|i| i.code == "missing-delim"),
         "\\left{{}} must still report missing-delim"
     );
+
+    // 48. `\mathchoice` splices its active branch into the surrounding math list (TeX §731),
+    //     preserving `Rel`/`Bin` spacing, `Bin -> Ord` context conversion, inner `{{=}}` `Ord`
+    //     suppression, and branch-scoped `\color` / size restoration!
+    let mc_rel = compile_math(r"a\mathchoice{=}{=}{=}{=}b", MathMode::Disp);
+    let direct_rel = compile_math(r"a=b", MathMode::Disp);
+    assert_eq!(mc_rel.bounds(), direct_rel.bounds());
+    assert_eq!(geom(&mc_rel), geom(&direct_rel));
+
+    let mc_bin = compile_math(r"a\mathchoice{+}{+}{+}{+}b", MathMode::Inline);
+    let direct_bin = compile_math(r"a+b", MathMode::Inline);
+    assert_eq!(mc_bin.bounds(), direct_bin.bounds());
+    assert_eq!(geom(&mc_bin), geom(&direct_bin));
+
+    let mc_unary = compile_math(r"\mathchoice{+}{+}{+}{+}x", MathMode::Disp);
+    let direct_unary = compile_math(r"+x", MathMode::Disp);
+    assert_eq!(mc_unary.bounds(), direct_unary.bounds());
+    assert_eq!(geom(&mc_unary), geom(&direct_unary));
+
+    let mc_empty = compile_math(r"+\mathchoice{}{}{}{}x", MathMode::Disp);
+    assert_eq!(mc_empty.bounds(), direct_unary.bounds());
+    assert_eq!(geom(&mc_empty), geom(&direct_unary));
+
+    let mc_inner_ord = compile_math(r"a\mathchoice{{=}}{{=}}{{=}}{{=}}b", MathMode::Disp);
+    let direct_ord = compile_math(r"a{=}b", MathMode::Disp);
+    assert_eq!(mc_inner_ord.bounds(), direct_ord.bounds());
+    assert_eq!(geom(&mc_inner_ord), geom(&direct_ord));
+
+    let mc_color = compile_math(r"a\mathchoice{\color{red}=}{=}{=}{=}b", MathMode::Disp);
+    let mc_color_cmds = mc_color.emit_tape();
+    assert_eq!(
+        mc_color_cmds.as_slice()[1].ink,
+        PaintToken::Semantic(ThemeSlot::TokenRed)
+    );
+    assert_eq!(mc_color_cmds.as_slice()[2].ink, PaintToken::Inherit);
 }

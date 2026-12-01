@@ -764,7 +764,17 @@ impl Composer<'_, '_> {
                     MathLevel::SubScript => 3,
                 };
                 let chosen = &choices[idx];
-                let inner = self.compose_cached(&chosen.node, ctx);
+                let inner = match &chosen.node.kind {
+                    SemanticKind::Row { items, .. } => self.compose_row_sequence(
+                        items,
+                        FrameRole::GroupScope,
+                        false,
+                        false,
+                        ctx,
+                        false,
+                    ),
+                    _ => self.compose_cached(&chosen.node, ctx),
+                };
                 ComposedBox {
                     frame: Arc::new(Frame {
                         role: FrameRole::GroupScope,
@@ -886,9 +896,36 @@ impl Composer<'_, '_> {
             scale_at_entry: EmUnit,
         }
 
-        let mut entries: Vec<PlacedEntry> = Vec::with_capacity(items.len());
+        struct SeqFrame<'a> {
+            slice: &'a [SemanticItem],
+            idx: usize,
+            base_rel_start: u32,
+            restore_group: Option<(EmUnit, PaintToken)>,
+        }
 
-        for item in items {
+        let mut entries: Vec<PlacedEntry> = Vec::with_capacity(items.len());
+        let mut stack: Vec<SeqFrame<'_>> = vec![SeqFrame {
+            slice: items,
+            idx: 0,
+            base_rel_start: 0,
+            restore_group: None,
+        }];
+
+        while let Some(top) = stack.last_mut() {
+            if top.idx >= top.slice.len() {
+                if let Some(finished) = stack.pop()
+                    && let Some((saved_scale, saved_ink)) = finished.restore_group
+                {
+                    active_ctx.user_scale = saved_scale;
+                    active_ctx.ink = saved_ink;
+                }
+                continue;
+            }
+
+            let item = &top.slice[top.idx];
+            top.idx += 1;
+            let item_rel_start = top.base_rel_start.saturating_add(item.rel_src_start);
+
             if let SemanticKind::StyleChange {
                 style,
                 cramped,
@@ -915,6 +952,41 @@ impl Composer<'_, '_> {
                 continue;
             }
 
+            // TeX §731: splice the active `\mathchoice` branch directly into the surrounding
+            // math list so its atoms participate in neighbour spacing & `Bin <-> Ord` rules!
+            if let SemanticKind::MathChoice { choices } = &item.node.kind {
+                let c_idx = match active_ctx.style {
+                    MathLevel::Disp => 0,
+                    MathLevel::Inline => 1,
+                    MathLevel::Script => 2,
+                    MathLevel::SubScript => 3,
+                };
+                let chosen = &choices[c_idx];
+                let restore = Some((active_ctx.user_scale, active_ctx.ink));
+                match &chosen.node.kind {
+                    SemanticKind::Row {
+                        items: branch_items,
+                        ..
+                    } => {
+                        stack.push(SeqFrame {
+                            slice: branch_items,
+                            idx: 0,
+                            base_rel_start: item_rel_start.saturating_add(chosen.rel_src_start),
+                            restore_group: restore,
+                        });
+                    }
+                    _ => {
+                        stack.push(SeqFrame {
+                            slice: std::slice::from_ref(chosen),
+                            idx: 0,
+                            base_rel_start: item_rel_start,
+                            restore_group: restore,
+                        });
+                    }
+                }
+                continue;
+            }
+
             let is_glue = matches!(item.node.kind, SemanticKind::Kern(_));
             let drop_in_script = non_script_next
                 && is_glue
@@ -923,7 +995,7 @@ impl Composer<'_, '_> {
 
             let cbox = self.compose_cached(&item.node, active_ctx);
             entries.push(PlacedEntry {
-                rel_src_start: item.rel_src_start,
+                rel_src_start: item_rel_start,
                 src_len: item.src_len,
                 cbox,
                 is_glue,
@@ -3279,15 +3351,33 @@ fn align_offset(align: ColPlacement, slack: EmUnit) -> EmUnit {
 }
 
 fn should_place_limits_over_under(base_node: &SemanticNode, style: MathLevel) -> bool {
-    match &base_node.kind {
-        SemanticKind::OpAtom { limits, .. } => match limits {
-            SemLimits::AboveBelow => true,
-            SemLimits::Side => false,
-            SemLimits::AutoDisp => style == MathLevel::Disp,
-        },
-        SemanticKind::SideSet { op, .. } => should_place_limits_over_under(&op.node, style),
-        SemanticKind::HorizBrace { limits, .. } => *limits,
-        _ => false,
+    let mut cur = base_node;
+    loop {
+        match &cur.kind {
+            SemanticKind::OpAtom { limits, .. } => {
+                return match limits {
+                    SemLimits::AboveBelow => true,
+                    SemLimits::Side => false,
+                    SemLimits::AutoDisp => style == MathLevel::Disp,
+                };
+            }
+            SemanticKind::SideSet { op, .. } => cur = &op.node,
+            SemanticKind::MathChoice { choices } => {
+                let idx = match style {
+                    MathLevel::Disp => 0,
+                    MathLevel::Inline => 1,
+                    MathLevel::Script => 2,
+                    MathLevel::SubScript => 3,
+                };
+                let chosen = &choices[idx].node;
+                match &chosen.kind {
+                    SemanticKind::Row { items, .. } if items.len() == 1 => cur = &items[0].node,
+                    _ => cur = chosen,
+                }
+            }
+            SemanticKind::HorizBrace { limits, .. } => return *limits,
+            _ => return false,
+        }
     }
 }
 
