@@ -166,13 +166,23 @@ fn len_u32(n: usize) -> u32 {
 
 impl PackedList {
     pub fn new(list: &DisplayList) -> PackedList {
+        let n = list.items.len();
+        let mut run_start = Vec::with_capacity(n / 2 + 2);
+        run_start.push(0);
         let mut p = PackedList {
             width: list.width,
             ascent: list.ascent,
             descent: list.descent,
             ink_left: list.ink_left,
             ink_right: list.ink_right,
-            run_start: vec![0],
+            ops: Vec::with_capacity(n / 2 + 2),
+            run_start,
+            run_font: Vec::with_capacity(n / 2 + 2),
+            run_scale: Vec::with_capacity(n / 2 + 2),
+            run_color: Vec::with_capacity(n / 2 + 2),
+            glyph_ids: Vec::with_capacity(n),
+            codepoints: Vec::with_capacity(n),
+            glyph_positions: Vec::with_capacity(2 * n),
             ..Default::default()
         };
         let mut run_open = false;
@@ -245,9 +255,21 @@ impl PackedList {
     /// can view it in place (`Float32Array`, `ByteBuffer`).
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Writer(Vec::with_capacity(
-            64 + self.ops.len()
-                + 4 * (self.glyph_positions.len() + self.rules.len() + self.paths.coords.len())
-                + 8 * self.glyph_ids.len(),
+            128 + self.ops.len()
+                + 4 * (self.palette.len()
+                    + self.run_start.len()
+                    + self.run_scale.len()
+                    + self.run_color.len()
+                    + self.glyph_positions.len()
+                    + self.rules.len()
+                    + self.rule_color.len()
+                    + self.paths.verb_start.len()
+                    + self.paths.coord_start.len()
+                    + self.paths.coords.len()
+                    + self.path_color.len())
+                + 2 * self.run_font.len()
+                + 6 * self.glyph_ids.len()
+                + self.paths.verbs.len(),
         ));
         out.u32(PACKED_LIST_MAGIC);
         out.u32(crate::IR_VERSION);
@@ -365,27 +387,22 @@ pub fn alt_text(latex: &str) -> String {
 struct Writer(Vec<u8>);
 
 impl Writer {
-    #[inline]
     fn u32(&mut self, v: u32) {
         self.0.extend_from_slice(&v.to_le_bytes());
     }
-    #[inline]
     fn f32(&mut self, v: f32) {
         self.0.extend_from_slice(&v.to_le_bytes());
     }
-    #[inline]
     fn pad(&mut self) {
         while self.0.len() % 4 != 0 {
             self.0.push(0);
         }
     }
-    #[inline]
     fn u8s(&mut self, v: &[u8]) {
         self.u32(len_u32(v.len()));
         self.0.extend_from_slice(v);
         self.pad();
     }
-    #[inline]
     fn u16s(&mut self, v: &[u16]) {
         self.u32(len_u32(v.len()));
         for x in v {
@@ -393,14 +410,12 @@ impl Writer {
         }
         self.pad();
     }
-    #[inline]
     fn u32s(&mut self, v: &[u32]) {
         self.u32(len_u32(v.len()));
         for x in v {
             self.u32(*x);
         }
     }
-    #[inline]
     fn f32s(&mut self, v: &[f32]) {
         self.u32(len_u32(v.len()));
         for x in v {

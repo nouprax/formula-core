@@ -6,16 +6,16 @@ use std::sync::Arc;
 
 use super::{
     ColPlacement, DefPatPart, EmUnit, FontChoice, Hasher128, LowerCtx, MacroDef, MathLevel, ONE_EM,
-    ONE_PT, PaintToken, PendingInfix, SLANT_CROSS, SLANT_DOWN, SLANT_UP, ScopeMode, SemAtomClass,
-    SemDim, SemLimits, SemanticItem, SemanticKind, SemanticNode, StopCond, StopReason, StreamItem,
-    SymKind, ThemeSlot, TokenStream, UserEnvDef, Variant, accent_command, classify_char,
-    collect_expanded_brace_group, em_from_f32, em_ratio, is_empty_brace_row, large_operator,
-    lower_scope_cached, lower_stream_until, negated, operator_name, record_child_issues,
-    space_command, style_char, symbol_command,
+    ONE_PT, PaintToken, PendingInfix, SLANT_CROSS, SLANT_DOWN, SLANT_UP, ScopeMode, ScopeOut,
+    SemAtomClass, SemDim, SemLimits, SemanticItem, SemanticKind, SemanticNode, StopCond,
+    StopReason, StreamItem, SymKind, ThemeSlot, TokenStream, UserEnvDef, Variant, accent_command,
+    classify_char, collect_expanded_brace_group, em_from_f32, em_ratio, is_empty_brace_row,
+    large_operator, lower_scope_cached, lower_stream_until, negated, operator_name,
+    record_child_issues, space_command, style_char, symbol_command,
 };
 use crate::ast::{AtomClass, Length, LengthUnit, Limits};
 use crate::cst::{CstElement, CstToken, NodeKind, TokenKind, lex_tokens, parse_cst};
-use crate::semantic::DimUnit;
+use crate::semantic::{DimUnit, TableRow, TableSpec};
 
 pub(super) fn conv_atom_class(cls: AtomClass) -> SemAtomClass {
     match cls {
@@ -942,15 +942,25 @@ pub(super) fn read_optional_bracket_str(stream: &mut TokenStream) -> Option<(Str
 
 /// Reads a mandatory `{...}` (or single token) argument as plain string + end offset.
 pub(super) fn read_braced_str(stream: &mut TokenStream) -> Option<(String, u32)> {
+    read_braced_str_with_inner_start(stream).map(|(s, end_rel, _)| (s, end_rel))
+}
+
+/// Reads a mandatory `{...}` (or single token) argument along with its 1-to-1 inner CST offset
+/// (`None` if produced by macro token expansion).
+pub(super) fn read_braced_str_with_inner_start(
+    stream: &mut TokenStream,
+) -> Option<(String, u32, Option<u32>)> {
     stream.skip_ws_and_comments();
     let it = stream.next()?;
-    let end_rel = it.rel_start().saturating_add(it.src_len());
+    let arg_start = it.rel_start();
+    let end_rel = arg_start.saturating_add(it.src_len());
     match it {
         StreamItem::Cst {
             elem: CstElement::Node(n),
             ..
         } => {
             if n.kind == NodeKind::BraceScope && n.children.len() >= 2 {
+                let open_len = n.children[0].text_len();
                 let mut s = String::new();
                 for c in &n.children[1..n.children.len() - 1] {
                     match c {
@@ -958,25 +968,36 @@ pub(super) fn read_braced_str(stream: &mut TokenStream) -> Option<(String, u32)>
                         CstElement::Node(sub) => s.push_str(&sub.reconstruct_text()),
                     }
                 }
-                Some((s, end_rel))
+                Some((s, end_rel, Some(arg_start.saturating_add(open_len))))
             } else {
-                Some((n.reconstruct_text(), end_rel))
+                Some((n.reconstruct_text(), end_rel, Some(arg_start)))
             }
         }
         StreamItem::Cst {
             elem: CstElement::Token(tok),
             ..
-        }
-        | StreamItem::Expanded { tok, .. } => {
+        } => {
             if tok.kind() == TokenKind::OpenBrace {
                 let group = collect_expanded_brace_group(stream);
                 let mut s = String::new();
                 for t in &group {
                     s.push_str(t.as_str());
                 }
-                Some((s, end_rel))
+                Some((s, end_rel, None))
             } else {
-                Some((tok.as_str().to_owned(), end_rel))
+                Some((tok.as_str().to_owned(), end_rel, Some(arg_start)))
+            }
+        }
+        StreamItem::Expanded { tok, .. } => {
+            if tok.kind() == TokenKind::OpenBrace {
+                let group = collect_expanded_brace_group(stream);
+                let mut s = String::new();
+                for t in &group {
+                    s.push_str(t.as_str());
+                }
+                Some((s, end_rel, None))
+            } else {
+                Some((tok.as_str().to_owned(), end_rel, None))
             }
         }
     }
@@ -3841,27 +3862,15 @@ fn try_lower_special_command(
                 )),
             })
         }
-        "substack" => {
-            let (body_str, end_rel) = read_braced_str(stream).unwrap_or_default();
-            let env_src = format!("\\begin{{subarray}}{{c}}{body_str}\\end{{subarray}}");
-            let (sub_cst, _) = parse_cst(&env_src);
-            let sub_out = lower_scope_cached(
-                &sub_cst,
-                ctx.scope_abs_base.saturating_add(rel_start),
-                mode,
-                ctx.env,
-                ctx.cache,
-                ctx.counts,
-                ctx.depth + 1,
-                true,
-            );
-            let total_len = end_rel.max(cmd_end).saturating_sub(rel_start);
-            Some(SemanticItem {
-                rel_src_start: rel_start,
-                src_len: total_len,
-                node: sub_out.node,
-            })
-        }
+        "substack" => Some(lower_synthetic_env_command(
+            "\\begin{subarray}{c}",
+            "\\end{subarray}",
+            rel_start,
+            cmd_end,
+            stream,
+            mode,
+            ctx,
+        )),
         "bra" | "ket" | "Bra" | "Ket" => {
             let body = read_script_arg(stream, mode, ctx, cmd_end);
             let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
@@ -4012,7 +4021,6 @@ fn try_lower_special_command(
         }
         "matrix" | "pmatrix" | "cases" | "eqalign" | "displaylines" => {
             // Plain TeX `\pmatrix{ a & b \cr c & d }`
-            let (body_str, end_rel) = read_braced_str(stream).unwrap_or_default();
             let mapped_env = match name {
                 "pmatrix" => "pmatrix",
                 "cases" => "cases",
@@ -4020,27 +4028,407 @@ fn try_lower_special_command(
                 "displaylines" => "gathered",
                 _ => "matrix",
             };
-            let env_src = format!("\\begin{{{mapped_env}}}{body_str}\\end{{{mapped_env}}}");
-            let (sub_cst, _) = parse_cst(&env_src);
-            let sub_out = lower_scope_cached(
-                &sub_cst,
-                ctx.scope_abs_base.saturating_add(rel_start),
-                mode,
-                ctx.env,
-                ctx.cache,
-                ctx.counts,
-                ctx.depth + 1,
-                true,
-            );
-            let total_len = end_rel.max(cmd_end).saturating_sub(rel_start);
-            Some(SemanticItem {
-                rel_src_start: rel_start,
-                src_len: total_len,
-                node: sub_out.node,
-            })
+            let prefix = format!("\\begin{{{mapped_env}}}");
+            let suffix = format!("\\end{{{mapped_env}}}");
+            Some(lower_synthetic_env_command(
+                &prefix, &suffix, rel_start, cmd_end, stream, mode, ctx,
+            ))
         }
         _ => None,
     }
+}
+
+/// Source-span remapper for synthetic CST wrappers (`\substack{...}`, plain-TeX `\matrix{...}`,
+/// and `\newenvironment` expansions).
+#[derive(Copy, Clone, Debug)]
+pub(super) struct SynSpanMap {
+    pub(super) outer_len: u32,
+    /// `(syn_body_start, syn_body_len, orig_body_rel_start)` when the synthetic string wraps
+    /// a verbatim substring of the original CST scope.
+    pub(super) inner_1to1: Option<(u32, u32, u32)>,
+}
+
+impl SynSpanMap {
+    fn map_span(
+        self,
+        syn_start: u32,
+        syn_len: u32,
+        parent_orig_start: u32,
+        parent_orig_len: u32,
+    ) -> (u32, u32) {
+        let parent_orig_end = parent_orig_start.saturating_add(parent_orig_len);
+        if let Some((sb_start, sb_len, ob_start)) = self.inner_1to1 {
+            let sb_end = sb_start.saturating_add(sb_len);
+            if syn_start >= sb_start && syn_start.saturating_add(syn_len) <= sb_end {
+                let raw_start = ob_start.saturating_add(syn_start - sb_start);
+                let c_start = raw_start.clamp(parent_orig_start, parent_orig_end);
+                let c_end = raw_start
+                    .saturating_add(syn_len)
+                    .clamp(c_start, parent_orig_end);
+                return (c_start, c_end - c_start);
+            }
+        }
+        if syn_len == 0 {
+            (parent_orig_start, 0)
+        } else {
+            (parent_orig_start, parent_orig_len)
+        }
+    }
+}
+
+pub(super) fn merge_synthetic_scope_deps(
+    ctx: &mut LowerCtx<'_, '_>,
+    sub_out: &ScopeOut,
+    base_rel_start: u32,
+    span_map: SynSpanMap,
+) {
+    ctx.read_set
+        .extend_outer(&sub_out.read_set, &ctx.local_delta);
+    if sub_out.global_delta.has_entries() {
+        ctx.local_delta
+            .macros
+            .extend(sub_out.global_delta.macros.clone());
+        ctx.global_delta
+            .macros
+            .extend(sub_out.global_delta.macros.clone());
+        ctx.local_delta
+            .envs
+            .extend(sub_out.global_delta.envs.clone());
+        ctx.global_delta
+            .envs
+            .extend(sub_out.global_delta.envs.clone());
+        ctx.local_delta
+            .colors
+            .extend(sub_out.global_delta.colors.clone());
+        ctx.global_delta
+            .colors
+            .extend(sub_out.global_delta.colors.clone());
+    }
+    for iss in sub_out.issues.iter() {
+        let (m_start, m_len) =
+            span_map.map_span(iss.utf8_offset, iss.src_len, 0, span_map.outer_len);
+        ctx.rel_issues.push(crate::tape::ParseIssue {
+            code: iss.code,
+            reason: iss.reason.clone(),
+            utf8_offset: base_rel_start.saturating_add(m_start),
+            src_len: m_len,
+        });
+    }
+}
+
+fn lower_synthetic_env_command(
+    prefix: &str,
+    suffix: &str,
+    rel_start: u32,
+    cmd_end: u32,
+    stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> SemanticItem {
+    let (body_str, end_rel, inner_start_opt) =
+        read_braced_str_with_inner_start(stream).unwrap_or_default();
+    let total_len = end_rel.max(cmd_end).saturating_sub(rel_start);
+    let prefix_len = prefix.len() as u32;
+    let body_len = body_str.len() as u32;
+    let env_src = format!("{prefix}{body_str}{suffix}");
+    let (sub_cst, _) = parse_cst(&env_src);
+    let sub_out = lower_scope_cached(
+        &sub_cst,
+        0,
+        mode,
+        ctx.env,
+        ctx.cache,
+        ctx.counts,
+        ctx.depth + 1,
+        true,
+    );
+    let inner_1to1 = inner_start_opt.and_then(|istart| {
+        let orig_rel = istart.saturating_sub(rel_start);
+        (orig_rel.saturating_add(body_len) <= total_len).then_some((prefix_len, body_len, orig_rel))
+    });
+    let span_map = SynSpanMap {
+        outer_len: total_len,
+        inner_1to1,
+    };
+    merge_synthetic_scope_deps(ctx, &sub_out, rel_start, span_map);
+    let remapped = remap_synthetic_node(&sub_out.node, 0, 0, total_len, span_map);
+    SemanticItem {
+        rel_src_start: rel_start,
+        src_len: total_len,
+        node: remapped,
+    }
+}
+
+fn remap_item(
+    it: &SemanticItem,
+    parent_syn_abs: u32,
+    parent_orig_start: u32,
+    parent_orig_len: u32,
+    map: SynSpanMap,
+) -> SemanticItem {
+    let syn_start = parent_syn_abs.saturating_add(it.rel_src_start);
+    let (my_orig_start, my_orig_len) =
+        map.map_span(syn_start, it.src_len, parent_orig_start, parent_orig_len);
+    SemanticItem {
+        rel_src_start: my_orig_start.saturating_sub(parent_orig_start),
+        src_len: my_orig_len,
+        node: remap_synthetic_node(&it.node, syn_start, my_orig_start, my_orig_len, map),
+    }
+}
+
+pub(super) fn remap_synthetic_node(
+    node: &Arc<SemanticNode>,
+    syn_abs: u32,
+    orig_start: u32,
+    orig_len: u32,
+    map: SynSpanMap,
+) -> Arc<SemanticNode> {
+    let r = |it: &SemanticItem| remap_item(it, syn_abs, orig_start, orig_len, map);
+    let ro = |opt: &Option<SemanticItem>| opt.as_ref().map(&r);
+
+    let new_kind = match &node.kind {
+        SemanticKind::Row {
+            items,
+            is_brace_scope,
+            edit_zone,
+        } => SemanticKind::Row {
+            items: items.iter().map(&r).collect::<Vec<_>>().into(),
+            is_brace_scope: *is_brace_scope,
+            edit_zone: *edit_zone,
+        },
+        SemanticKind::OpAtom {
+            large_ch,
+            small_ch,
+            label,
+            body,
+            limits,
+        } => SemanticKind::OpAtom {
+            large_ch: *large_ch,
+            small_ch: *small_ch,
+            label: label.clone(),
+            body: ro(body),
+            limits: *limits,
+        },
+        SemanticKind::Scripts {
+            base,
+            sup,
+            sub,
+            is_prescript,
+        } => SemanticKind::Scripts {
+            base: r(base),
+            sup: ro(sup),
+            sub: ro(sub),
+            is_prescript: *is_prescript,
+        },
+        SemanticKind::SideSet {
+            left_sup,
+            left_sub,
+            right_sup,
+            right_sub,
+            op,
+        } => SemanticKind::SideSet {
+            left_sup: ro(left_sup),
+            left_sub: ro(left_sub),
+            right_sup: ro(right_sup),
+            right_sub: ro(right_sub),
+            op: r(op),
+        },
+        SemanticKind::Frac {
+            num,
+            den,
+            rule_thickness,
+            forced_style,
+            open_delim,
+            close_delim,
+            num_align,
+            den_align,
+            nice,
+        } => SemanticKind::Frac {
+            num: r(num),
+            den: r(den),
+            rule_thickness: *rule_thickness,
+            forced_style: *forced_style,
+            open_delim: *open_delim,
+            close_delim: *close_delim,
+            num_align: *num_align,
+            den_align: *den_align,
+            nice: *nice,
+        },
+        SemanticKind::Radical { deg, body } => SemanticKind::Radical {
+            deg: ro(deg),
+            body: r(body),
+        },
+        SemanticKind::DelimGroup {
+            open_delim,
+            segments,
+            middles,
+            close_delim,
+        } => {
+            let new_mids: Vec<(Option<char>, u32, u32)> = middles
+                .iter()
+                .map(|&(ch, m_rel, m_len)| {
+                    let m_syn = syn_abs.saturating_add(m_rel);
+                    let (mo, ml) = map.map_span(m_syn, m_len, orig_start, orig_len);
+                    (ch, mo.saturating_sub(orig_start), ml)
+                })
+                .collect();
+            SemanticKind::DelimGroup {
+                open_delim: *open_delim,
+                segments: segments.iter().map(&r).collect::<Vec<_>>().into(),
+                middles: new_mids.into(),
+                close_delim: *close_delim,
+            }
+        }
+        SemanticKind::Accent {
+            accent_ch,
+            wide,
+            body,
+        } => SemanticKind::Accent {
+            accent_ch: *accent_ch,
+            wide: *wide,
+            body: r(body),
+        },
+        SemanticKind::BarLine { over, body } => SemanticKind::BarLine {
+            over: *over,
+            body: r(body),
+        },
+        SemanticKind::HorizBrace {
+            ch,
+            over,
+            is_square_bracket,
+            limits,
+            body,
+        } => SemanticKind::HorizBrace {
+            ch: *ch,
+            over: *over,
+            is_square_bracket: *is_square_bracket,
+            limits: *limits,
+            body: r(body),
+        },
+        SemanticKind::Stack {
+            base,
+            over,
+            under,
+            class,
+        } => SemanticKind::Stack {
+            base: r(base),
+            over: ro(over),
+            under: ro(under),
+            class: *class,
+        },
+        SemanticKind::ExtArrow {
+            arrow_ch,
+            over,
+            under,
+            min_width_em,
+        } => SemanticKind::ExtArrow {
+            arrow_ch: *arrow_ch,
+            over: ro(over),
+            under: ro(under),
+            min_width_em: *min_width_em,
+        },
+        SemanticKind::Boxed {
+            body,
+            ink,
+            surface,
+            border_ink,
+            border_thickness,
+            border_dashed,
+            padding,
+            class,
+        } => SemanticKind::Boxed {
+            body: r(body),
+            ink: *ink,
+            surface: *surface,
+            border_ink: *border_ink,
+            border_thickness: *border_thickness,
+            border_dashed: *border_dashed,
+            padding: *padding,
+            class: *class,
+        },
+        SemanticKind::Phantom {
+            body,
+            keep_w,
+            keep_v,
+        } => SemanticKind::Phantom {
+            body: r(body),
+            keep_w: *keep_w,
+            keep_v: *keep_v,
+        },
+        SemanticKind::Smash {
+            body,
+            zero_ascent,
+            zero_descent,
+        } => SemanticKind::Smash {
+            body: r(body),
+            zero_ascent: *zero_ascent,
+            zero_descent: *zero_descent,
+        },
+        SemanticKind::Lap { align, body } => SemanticKind::Lap {
+            align: *align,
+            body: r(body),
+        },
+        SemanticKind::Shift { du, dv, body } => SemanticKind::Shift {
+            du: *du,
+            dv: *dv,
+            body: r(body),
+        },
+        SemanticKind::Strike {
+            dir_mask,
+            body,
+            tip,
+        } => SemanticKind::Strike {
+            dir_mask: *dir_mask,
+            body: r(body),
+            tip: ro(tip),
+        },
+        SemanticKind::ClassOverride { class, body } => SemanticKind::ClassOverride {
+            class: *class,
+            body: r(body),
+        },
+        SemanticKind::MathChoice { choices } => SemanticKind::MathChoice {
+            choices: Box::new([
+                r(&choices[0]),
+                r(&choices[1]),
+                r(&choices[2]),
+                r(&choices[3]),
+            ]),
+        },
+        SemanticKind::CenterOver { base, over, class } => SemanticKind::CenterOver {
+            base: r(base),
+            over: r(over),
+            class: *class,
+        },
+        SemanticKind::Table(spec) => {
+            let new_rows: Vec<TableRow> = spec
+                .rows
+                .iter()
+                .map(|row| TableRow {
+                    cells: row.cells.iter().map(&r).collect::<Vec<_>>().into(),
+                    extra_space: row.extra_space,
+                    row_surface: row.row_surface,
+                })
+                .collect();
+            SemanticKind::Table(Box::new(TableSpec {
+                rows: new_rows.into(),
+                ..(**spec).clone()
+            }))
+        }
+        leaf @ (SemanticKind::Sym { .. }
+        | SemanticKind::FixedDelim { .. }
+        | SemanticKind::StyleChange { .. }
+        | SemanticKind::Kern(_)
+        | SemanticKind::Rule { .. }
+        | SemanticKind::Placeholder
+        | SemanticKind::Malformed { .. }) => {
+            if node.src_len == orig_len {
+                return Arc::clone(node);
+            }
+            leaf.clone()
+        }
+    };
+
+    Arc::new(SemanticNode::new(orig_len, new_kind))
 }
 
 fn read_sideset_scripts(

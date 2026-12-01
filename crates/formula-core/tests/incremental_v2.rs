@@ -767,4 +767,60 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
     );
     assert!(user_env_opt.issues().is_empty());
     assert_eq!(user_env_opt.emit_tape().count(), 5);
+
+    // 5. `\substack` & plain-TeX `\matrix` propagate macro dependencies (`MacroReadSet`) across cached scopes!
+    for wrapper in ["substack", "matrix"] {
+        let init_src = format!(r"\def\foo{{a}}{{\{wrapper}{{\foo}}}}");
+        let next_src = format!(r"\def\foo{{b}}{{\{wrapper}{{\foo}}}}");
+        let mut sess = Session::with_text(&init_src, SessionOpts::default());
+        sess.edit(Edit {
+            delete: 9..10,
+            insert: "b",
+        });
+        assert_eq!(sess.source(), next_src);
+        assert_eq!(
+            sess.snapshot().emit_tape(),
+            compile_math(&next_src, MathMode::Disp).emit_tape(),
+            "macro change inside \\{wrapper} must invalidate enclosing cached scope"
+        );
+    }
+
+    // 6. `\substack{x}` & `\matrix{x}` remap synthetic spans back to exact original source offsets!
+    let sub_src = r"\substack{x}";
+    let sub_snap = compile_math(sub_src, MathMode::Disp);
+    let sub_x = sub_snap
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.codepoint == u32::from('x'))
+        .copied()
+        .expect("found 'x' in \\substack{x}");
+    assert_eq!(
+        (sub_x.src_start, sub_x.src_end),
+        (10, 11),
+        "\\substack{{x}} 'x' span must map to original byte 10..11"
+    );
+    let sub_hit = sub_snap.hit_test(sub_x.u + sub_x.width / 2, sub_x.v + sub_x.ascent / 2);
+    assert!(
+        sub_hit.utf8_offset <= sub_src.len(),
+        "hit_test offset {} exceeded source length {}",
+        sub_hit.utf8_offset,
+        sub_src.len()
+    );
+    assert_eq!((sub_hit.src_start, sub_hit.src_len), (10, 1));
+
+    let mat_src = r"\matrix{x}";
+    let mat_snap = compile_math(mat_src, MathMode::Disp);
+    let mat_x = mat_snap
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.codepoint == u32::from('x'))
+        .copied()
+        .expect("found 'x' in \\matrix{x}");
+    assert_eq!(
+        (mat_x.src_start, mat_x.src_end),
+        (8, 9),
+        "\\matrix{{x}} 'x' span must map to original byte 8..9"
+    );
 }

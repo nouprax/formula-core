@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use super::commands::{
-    parse_dim_str, read_optional_bracket_str, read_raw_token_group, resolve_paint_spec,
-    substitute_macro_params,
+    SynSpanMap, merge_synthetic_scope_deps, parse_dim_str, read_optional_bracket_str,
+    read_raw_token_group, remap_synthetic_node, resolve_paint_spec, substitute_macro_params,
 };
 use super::{
     ColPlacement, LowerCtx, MathLevel, ONE_EM, ONE_PT, PaintToken, ScopeMode, SemAtomClass, SemDim,
@@ -141,7 +141,7 @@ fn lower_user_env(
     let (expanded_cst, _) = parse_cst(&combined_src);
     let sub_out = lower_scope_cached(
         &expanded_cst,
-        ctx.scope_abs_base,
+        0,
         mode,
         ctx.env,
         ctx.cache,
@@ -149,42 +149,18 @@ fn lower_user_env(
         ctx.depth + 1,
         true,
     );
-    ctx.read_set
-        .extend_outer(&sub_out.read_set, &ctx.local_delta);
-    if sub_out.global_delta.has_entries() {
-        ctx.local_delta
-            .macros
-            .extend(sub_out.global_delta.macros.clone());
-        ctx.global_delta.macros.extend(sub_out.global_delta.macros);
-        ctx.local_delta
-            .colors
-            .extend(sub_out.global_delta.colors.clone());
-        ctx.global_delta.colors.extend(sub_out.global_delta.colors);
-    }
-    for iss in sub_out.issues.iter() {
-        ctx.rel_issues.push(crate::tape::ParseIssue {
-            code: iss.code,
-            reason: iss.reason.clone(),
-            utf8_offset: 0,
-            src_len: cst_node.text_len,
-        });
-    }
-
-    // Re-tag synthetic `src_len` to match `cst_node.text_len` on the outer `Row` scope.
-    let items: Arc<[SemanticItem]> = match &sub_out.node.kind {
-        SemanticKind::Row { items, .. } => items
-            .iter()
-            .map(|it| SemanticItem {
-                rel_src_start: 0,
-                src_len: cst_node.text_len,
-                node: Arc::clone(&it.node),
-            })
-            .collect::<Vec<_>>()
-            .into(),
+    let span_map = SynSpanMap {
+        outer_len: cst_node.text_len,
+        inner_1to1: None,
+    };
+    merge_synthetic_scope_deps(ctx, &sub_out, 0, span_map);
+    let remapped = remap_synthetic_node(&sub_out.node, 0, 0, cst_node.text_len, span_map);
+    let items: Arc<[SemanticItem]> = match &remapped.kind {
+        SemanticKind::Row { items, .. } => Arc::clone(items),
         _ => Arc::from([SemanticItem {
             rel_src_start: 0,
             src_len: cst_node.text_len,
-            node: sub_out.node,
+            node: remapped,
         }]),
     };
     ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
