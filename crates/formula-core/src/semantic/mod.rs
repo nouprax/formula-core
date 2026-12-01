@@ -1245,6 +1245,7 @@ pub(crate) struct CachedScopeIr {
     pub(crate) read_set: MacroReadSet,
     pub(crate) global_delta: MacroDelta,
     pub(crate) issues: Arc<[ParseIssue]>,
+    pub(crate) max_rel_depth: usize,
 }
 
 /// Persistent Stage-2 memoization table across edits in a `Session`.
@@ -1270,9 +1271,14 @@ impl SemanticCache {
         cst_hash: u128,
         mode: ScopeMode,
         env: &MacroEnv,
+        depth: usize,
+        max_nesting: usize,
     ) -> Option<&CachedScopeIr> {
         let bucket = self.entries.get(&(cst_hash, mode))?;
-        bucket.iter().find(|entry| entry.read_set.matches_env(env))
+        bucket.iter().find(|entry| {
+            depth.saturating_add(entry.max_rel_depth) <= max_nesting
+                && entry.read_set.matches_env(env)
+        })
     }
 
     pub(crate) fn insert(&mut self, cst_hash: u128, mode: ScopeMode, entry: CachedScopeIr) {

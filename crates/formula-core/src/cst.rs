@@ -888,6 +888,13 @@ pub fn parse_cst(src: &str) -> (Arc<CstNode>, CstStepCounts) {
     (root, counts)
 }
 
+/// Parses an already-tokenized slice directly into a [`CstNode`] root without re-lexing.
+pub(crate) fn parse_cst_tokens(tokens: &[CstToken]) -> Arc<CstNode> {
+    let mut counts = CstStepCounts::default();
+    let children = parse_tokens_to_elements(tokens, &mut counts);
+    Arc::new(CstNode::new(NodeKind::Root, children.into()))
+}
+
 fn parse_tokens_to_elements(tokens: &[CstToken], counts: &mut CstStepCounts) -> Vec<CstElement> {
     let mut stack: Vec<OpenScope> = Vec::with_capacity(16);
     stack.push(OpenScope {

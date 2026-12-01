@@ -41,6 +41,7 @@ struct ScopeOut {
     read_set: MacroReadSet,
     global_delta: MacroDelta,
     issues: Arc<[ParseIssue]>,
+    max_rel_depth: usize,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -71,6 +72,7 @@ fn lower_scope_cached(
                 utf8_offset: abs_offset,
                 src_len: cst_node.text_len,
             }]),
+            max_rel_depth: 0,
         };
     }
 
@@ -80,10 +82,13 @@ fn lower_scope_cached(
             NodeKind::BraceScope | NodeKind::CmdScope | NodeKind::EnvCell | NodeKind::EnvScope
         );
 
-    if can_memoize && let Some(hit) = cache.probe(cst_node.hash128, mode, caller_env) {
+    if can_memoize
+        && let Some(hit) = cache.probe(cst_node.hash128, mode, caller_env, depth, MAX_NESTING)
+    {
         let hit_node = Arc::clone(&hit.node);
         let hit_reads = hit.read_set.clone();
         let hit_global = hit.global_delta.clone();
+        let hit_rel_depth = hit.max_rel_depth;
         let hit_issues: Vec<ParseIssue> = hit
             .issues
             .iter()
@@ -105,6 +110,7 @@ fn lower_scope_cached(
             read_set: hit_reads,
             global_delta: hit_global,
             issues: hit_issues.into(),
+            max_rel_depth: hit_rel_depth,
         };
     }
 
@@ -119,6 +125,7 @@ fn lower_scope_cached(
         counts,
         expansions: 0,
         depth,
+        max_abs_depth: depth,
         scope_abs_base: abs_offset,
     };
 
@@ -233,12 +240,14 @@ fn lower_scope_cached(
     let rel_issues: Arc<[ParseIssue]> = ctx.rel_issues.into();
     let global_delta = ctx.global_delta;
     let read_set = ctx.read_set;
+    let max_rel_depth = ctx.max_abs_depth.saturating_sub(depth);
+    let hit_max_depth = rel_issues.iter().any(|iss| iss.code == "max-depth");
 
     if global_delta.has_entries() {
         caller_env.merge_from(&global_delta);
     }
 
-    if can_memoize {
+    if can_memoize && !hit_max_depth {
         cache.insert(
             cst_node.hash128,
             mode,
@@ -247,6 +256,7 @@ fn lower_scope_cached(
                 read_set: read_set.clone(),
                 global_delta: global_delta.clone(),
                 issues: Arc::clone(&rel_issues),
+                max_rel_depth,
             },
         );
     }
@@ -266,6 +276,7 @@ fn lower_scope_cached(
         read_set,
         global_delta,
         issues: abs_issues.into(),
+        max_rel_depth,
     }
 }
 
@@ -309,6 +320,7 @@ struct LowerCtx<'a, 'b> {
     counts: &'b mut SemanticStepCounts,
     expansions: usize,
     depth: usize,
+    max_abs_depth: usize,
     scope_abs_base: u32,
 }
 
@@ -369,27 +381,16 @@ impl LowerCtx<'_, '_> {
     }
 
     pub(super) fn merge_child_scope(&mut self, child: &ScopeOut) {
+        self.max_abs_depth = self.max_abs_depth.max(
+            self.depth
+                .saturating_add(1)
+                .saturating_add(child.max_rel_depth),
+        );
         self.read_set
             .extend_outer(&child.read_set, &self.local_delta);
         if child.global_delta.has_entries() {
-            self.local_delta
-                .macros
-                .extend(child.global_delta.macros.clone());
-            self.global_delta
-                .macros
-                .extend(child.global_delta.macros.clone());
-            self.local_delta
-                .envs
-                .extend(child.global_delta.envs.clone());
-            self.global_delta
-                .envs
-                .extend(child.global_delta.envs.clone());
-            self.local_delta
-                .colors
-                .extend(child.global_delta.colors.clone());
-            self.global_delta
-                .colors
-                .extend(child.global_delta.colors.clone());
+            self.local_delta.merge_from(&child.global_delta);
+            self.global_delta.merge_from(&child.global_delta);
         }
         record_child_issues(self, &child.issues);
     }
@@ -597,6 +598,7 @@ fn lower_stream_until(
     stop: StopCond,
 ) -> (Vec<SemanticItem>, StopReason) {
     if ctx.depth > MAX_NESTING {
+        ctx.max_abs_depth = ctx.max_abs_depth.max(ctx.depth);
         ctx.issue("max-depth", "maximum TeX nesting depth exceeded", 0, 0);
         ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
         return (
@@ -614,6 +616,7 @@ fn lower_stream_until(
         );
     }
     ctx.depth += 1;
+    ctx.max_abs_depth = ctx.max_abs_depth.max(ctx.depth);
     let res = lower_stream_until_inner(stream, mode, ctx, stop);
     ctx.depth -= 1;
     res
@@ -772,9 +775,10 @@ fn lower_stream_until_inner(
                 rel_start,
                 src_len,
             } => {
-                let is_cmd_group_open = tok.kind() == TokenKind::ControlWord
-                    && tok.as_str() == "\\begingroup"
-                    && ctx.probe_macro("begingroup").is_none();
+                let is_cmd_group_open = tok.kind() == TokenKind::ControlWord && {
+                    let (cs, frozen) = split_control_word_name(tok.as_str());
+                    cs == "begingroup" && (frozen || ctx.probe_macro("begingroup").is_none())
+                };
                 if tok.kind() == TokenKind::OpenBrace || is_cmd_group_open {
                     // Expanded `{ ... }` or `\begingroup ... \endgroup` from a macro body!
                     // Lower iteratively on `group_stack` using zero C call-stack frames.
@@ -788,6 +792,7 @@ fn lower_stream_until_inner(
                     };
                     let span_len = group_end.saturating_sub(rel_start).max(src_len);
                     if ctx.depth >= MAX_NESTING {
+                        ctx.max_abs_depth = ctx.max_abs_depth.max(ctx.depth + 1);
                         ctx.issue(
                             "max-depth",
                             "maximum TeX nesting depth exceeded",
@@ -810,6 +815,7 @@ fn lower_stream_until_inner(
                     let sub_stream = TokenStream::from_expanded_tokens(&group_toks, 0, span_len);
                     let outer_stream = std::mem::replace(stream, sub_stream);
                     ctx.depth += 1;
+                    ctx.max_abs_depth = ctx.max_abs_depth.max(ctx.depth);
                     group_stack.push(ExpandedGroupFrame {
                         outer_stream,
                         parent_items: std::mem::take(&mut items),
@@ -963,8 +969,7 @@ fn lower_stream_until_inner(
                         }
                     }
                     TokenKind::ControlWord => {
-                        let raw_word = tok.as_str();
-                        let name = raw_word.strip_prefix('\\').unwrap_or(raw_word);
+                        let (name, is_frozen_builtin) = split_control_word_name(tok.as_str());
                         if name.is_empty() {
                             ctx.issue(
                                 "dangling-escape",
@@ -992,15 +997,18 @@ fn lower_stream_until_inner(
                             StopCond::None
                         };
                         if active_stop == StopCond::OfKeyword && name == "of" {
-                            // Record negative/positive macro probe as well for INV-3 completeness.
-                            let _ = ctx.probe_macro(name);
+                            if !is_frozen_builtin {
+                                let _ = ctx.probe_macro(name);
+                            }
                             stop_reason = StopReason::OfKeyword {
                                 end_rel: item_start.saturating_add(item_len),
                             };
                             break;
                         }
                         if active_stop == StopCond::RightDelim && name == "right" {
-                            let _ = ctx.probe_macro(name);
+                            if !is_frozen_builtin {
+                                let _ = ctx.probe_macro(name);
+                            }
                             let (delim, end_rel) = read_delimiter_token(
                                 stream,
                                 ctx,
@@ -1010,7 +1018,9 @@ fn lower_stream_until_inner(
                             break;
                         }
                         if active_stop == StopCond::RightDelim && name == "middle" {
-                            let _ = ctx.probe_macro(name);
+                            if !is_frozen_builtin {
+                                let _ = ctx.probe_macro(name);
+                            }
                             let (delim, end_rel) = read_delimiter_token(
                                 stream,
                                 ctx,
@@ -1024,8 +1034,9 @@ fn lower_stream_until_inner(
                             break;
                         }
 
-                        // 1. Always probe `MacroEnv` (records BOTH positive AND negative probes in `MacroReadSet`, INV-3)!
-                        if !is_macro_def_command(name)
+                        // 1. Probe `MacroEnv` unless frozen by `\let` (records BOTH positive AND negative probes in `MacroReadSet`, INV-3)!
+                        if !is_frozen_builtin
+                            && !is_macro_def_command(name)
                             && let Some(mac) = ctx.probe_macro(name)
                         {
                             if ctx.expansions >= MAX_EXPANSIONS {
@@ -1226,4 +1237,4 @@ use commands::*;
 
 #[path = "env_grid.rs"]
 mod env_grid;
-use env_grid::{join_tokens_safely, lower_env_scope_node};
+use env_grid::lower_env_scope_node;

@@ -1209,4 +1209,94 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
     for cmd in exp_verb.emit_tape().as_slice() {
         assert_eq!((cmd.src_start, cmd.src_end), (18, 20));
     }
+
+    // 24. SemanticCache validates nesting depth budget across incremental brace edits (17 <-> 16 pairs)!
+    let deep17 = format!("{}x{}", "{".repeat(17), "}".repeat(17));
+    let deep16 = format!("{}x{}", "{".repeat(16), "}".repeat(16));
+    let mut depth_sess = Session::with_text(&deep17, SessionOpts::default());
+    assert!(
+        depth_sess
+            .snapshot()
+            .issues()
+            .iter()
+            .any(|i| i.code == "max-depth")
+    );
+    let snap16 = depth_sess.edit(Edit {
+        delete: 0..deep17.len(),
+        insert: &deep16,
+    });
+    let cold16 = compile_math(&deep16, MathMode::Disp);
+    assert!(
+        snap16.issues().is_empty(),
+        "16 nested braces must render without stale max-depth, got {:?}",
+        snap16.issues()
+    );
+    assert_eq!(snap16.emit_tape().as_slice(), cold16.emit_tape().as_slice());
+
+    let snap17_again = depth_sess.edit(Edit {
+        delete: 0..deep16.len(),
+        insert: &deep17,
+    });
+    let cold17 = compile_math(&deep17, MathMode::Disp);
+    assert_eq!(snap17_again.issues().len(), cold17.issues().len());
+    assert_eq!(
+        snap17_again.emit_tape().as_slice(),
+        cold17.emit_tape().as_slice()
+    );
+
+    // 25 & 26. `\sideset{_a^b}{_c^d}\sum` places right scripts beside `\sum` (not over/under),
+    //          draws `\sum` once, and keeps every span inside `0..24`!
+    let sideset_src = r"\sideset{_a^b}{_c^d}\sum";
+    let sideset_snap = compile_math(sideset_src, MathMode::Disp);
+    let ss_tape = sideset_snap.emit_tape();
+    let ss_cmds = ss_tape.as_slice();
+    assert_eq!(
+        ss_cmds.len(),
+        5,
+        "expected b, a, sum, d, c (5 glyphs, single sum), got {}",
+        ss_cmds.len()
+    );
+    for cmd in ss_cmds {
+        assert!(
+            cmd.src_end <= sideset_src.len() as u32 && cmd.src_start < cmd.src_end,
+            "sideset span {}..{} out of bounds for len {}",
+            cmd.src_start,
+            cmd.src_end,
+            sideset_src.len()
+        );
+    }
+    let find_ss = |ch: char| {
+        ss_cmds
+            .iter()
+            .find(|c| c.codepoint == u32::from(ch))
+            .unwrap()
+    };
+    let sum_cmd = ss_cmds
+        .iter()
+        .find(|c| {
+            c.codepoint != u32::from('a')
+                && c.codepoint != u32::from('b')
+                && c.codepoint != u32::from('c')
+                && c.codepoint != u32::from('d')
+        })
+        .unwrap();
+    assert_eq!((sum_cmd.src_start, sum_cmd.src_end), (20, 24));
+    let d_cmd = find_ss('d');
+    let c_cmd = find_ss('c');
+    assert_eq!((d_cmd.src_start, d_cmd.src_end), (18, 19));
+    assert_eq!((c_cmd.src_start, c_cmd.src_end), (16, 17));
+    assert!(
+        d_cmd.u >= sum_cmd.u + sum_cmd.width / 2 && c_cmd.u >= sum_cmd.u + sum_cmd.width / 2,
+        "sideset right scripts `c` and `d` must sit to the right of `\\sum`, not centered above/below"
+    );
+
+    // 27. `\let\foo\sin\def\sin{x}\foo` freezes `\sin`'s built-in operator meaning at `\let` time!
+    let let_sin = compile_math(r"\let\foo\sin\def\sin{x}\foo", MathMode::Disp);
+    let direct_sin = compile_math(r"\sin", MathMode::Disp);
+    assert_eq!(
+        let_sin.emit_tape().count(),
+        3,
+        "\\foo must still render 3-letter operator `sin`, not `x`"
+    );
+    assert_eq!(let_sin.bounds(), direct_sin.bounds());
 }

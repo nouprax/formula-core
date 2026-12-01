@@ -1277,18 +1277,33 @@ impl Composer<'_, '_> {
 
     fn compose_scripts(
         &mut self,
-        _src_len: u32,
+        src_len: u32,
         base: &SemanticItem,
         sup: Option<&SemanticItem>,
         sub: Option<&SemanticItem>,
         is_prescript: bool,
         ctx: TypesetCtx,
     ) -> ComposedBox {
+        self.compose_scripts_mode(src_len, base, sup, sub, is_prescript, false, ctx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compose_scripts_mode(
+        &mut self,
+        _src_len: u32,
+        base: &SemanticItem,
+        sup: Option<&SemanticItem>,
+        sub: Option<&SemanticItem>,
+        is_prescript: bool,
+        force_side: bool,
+        ctx: TypesetCtx,
+    ) -> ComposedBox {
         let base_box = self.compose_cached(&base.node, ctx);
         let scale = ctx.total_scale(&self.consts);
 
         // Check if `base` uses `\limits` above/below placement (TeX Rule 13a)!
-        let use_limits = !is_prescript && should_place_limits_over_under(&base.node, ctx.style);
+        let use_limits =
+            !is_prescript && !force_side && should_place_limits_over_under(&base.node, ctx.style);
         let sup_box = sup.map(|s| (s, self.compose_cached(&s.node, ctx.sup_ctx())));
         let sub_box = sub.map(|s| (s, self.compose_cached(&s.node, ctx.sub_ctx())));
 
@@ -1559,19 +1574,19 @@ impl Composer<'_, '_> {
         op: &SemanticItem,
         ctx: TypesetCtx,
     ) -> ComposedBox {
-        let with_left = self.compose_scripts(src_len, op, l_sup, l_sub, true, ctx);
         if r_sup.is_none() && r_sub.is_none() {
-            return with_left;
+            return self.compose_scripts_mode(src_len, op, l_sup, l_sub, true, true, ctx);
         }
-        let synthetic_base = SemanticItem {
-            rel_src_start: 0,
-            src_len,
-            node: op.node.clone(),
-        };
-        let _ = synthetic_base;
-        let r_part = self.compose_scripts(src_len, op, r_sup, r_sub, false, ctx);
-        let left_extra = em_sub(with_left.frame.bounds.width, r_part.frame.bounds.width).max(0);
-        let tot_w = em_add(left_extra, r_part.frame.bounds.width);
+        if l_sup.is_none() && l_sub.is_none() {
+            return self.compose_scripts_mode(src_len, op, r_sup, r_sub, false, true, ctx);
+        }
+
+        let op_box = self.compose_cached(&op.node, ctx);
+        let op_w = op_box.frame.bounds.width;
+        let with_left = self.compose_scripts_mode(src_len, op, l_sup, l_sub, true, true, ctx);
+        let r_part = self.compose_scripts_mode(src_len, op, r_sup, r_sub, false, true, ctx);
+        let left_pad = em_sub(with_left.frame.bounds.width, op_w).max(0);
+        let tot_w = em_add(left_pad, r_part.frame.bounds.width);
         let asc = with_left
             .frame
             .bounds
@@ -1582,6 +1597,23 @@ impl Composer<'_, '_> {
             .bounds
             .descent
             .max(r_part.frame.bounds.descent);
+
+        // `with_left.frame.items` holds `l_sup`, `l_sub`, and `op` (shifted right by `left_pad`);
+        // `r_part.frame.items[1..]` holds `r_sup` and/or `r_sub` with command-relative spans!
+        let mut combined = Vec::with_capacity(
+            with_left.frame.items.len() + r_part.frame.items.len().saturating_sub(1),
+        );
+        combined.extend(with_left.frame.items.iter().cloned());
+        for rit in r_part.frame.items.iter().skip(1) {
+            combined.push(ChildItem {
+                du: em_add(left_pad, rit.du),
+                dv: rit.dv,
+                rel_src_start: rit.rel_src_start,
+                src_len: rit.src_len,
+                content: rit.content.clone(),
+            });
+        }
+
         ComposedBox {
             frame: Arc::new(Frame {
                 role: FrameRole::Scripts,
@@ -1590,22 +1622,7 @@ impl Composer<'_, '_> {
                 surface: PaintToken::Inherit,
                 border: None,
                 edit_zone: false,
-                items: Arc::from([
-                    ChildItem {
-                        du: 0,
-                        dv: 0,
-                        rel_src_start: 0,
-                        src_len: 0,
-                        content: IrElement::SubFrame(with_left.frame),
-                    },
-                    ChildItem {
-                        du: left_extra,
-                        dv: 0,
-                        rel_src_start: op.rel_src_start,
-                        src_len: op.src_len,
-                        content: IrElement::SubFrame(r_part.frame),
-                    },
-                ]),
+                items: combined.into(),
             }),
             first_class: SemAtomClass::Op,
             last_class: SemAtomClass::Op,
@@ -3113,6 +3130,7 @@ fn should_place_limits_over_under(base_node: &SemanticNode, style: MathLevel) ->
             SemLimits::Side => false,
             SemLimits::AutoDisp => style == MathLevel::Disp,
         },
+        SemanticKind::SideSet { op, .. } => should_place_limits_over_under(&op.node, style),
         SemanticKind::HorizBrace { limits, .. } => *limits,
         _ => false,
     }
