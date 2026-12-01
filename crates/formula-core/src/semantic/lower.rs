@@ -579,6 +579,7 @@ enum StopReason {
     Eof,
     RightDelim {
         delim: Option<char>,
+        rel_start: u32,
         end_rel: u32,
     },
     MiddleDelim {
@@ -1045,7 +1046,11 @@ fn lower_stream_until_inner(
                                 ctx,
                                 item_start.saturating_add(item_len),
                             );
-                            stop_reason = StopReason::RightDelim { delim, end_rel };
+                            stop_reason = StopReason::RightDelim {
+                                delim,
+                                rel_start: item_start,
+                                end_rel,
+                            };
                             break;
                         }
                         if active_stop == StopCond::RightDelim && name == "middle" {

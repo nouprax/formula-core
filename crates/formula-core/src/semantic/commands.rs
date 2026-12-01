@@ -352,6 +352,28 @@ pub(super) fn lower_text_token(
             for iss in &mut ctx.rel_issues[issue_mark..] {
                 iss.utf8_offset = iss.utf8_offset.saturating_add(rel_start);
             }
+            let init_style = if delim == "$$" {
+                MathLevel::Disp
+            } else {
+                MathLevel::Inline
+            };
+            let mut row_items = Vec::with_capacity(math_items.len() + 1);
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            row_items.push(SemanticItem {
+                rel_src_start: 0,
+                src_len: 0,
+                node: Arc::new(SemanticNode::new(
+                    0,
+                    SemanticKind::StyleChange {
+                        style: Some(init_style),
+                        cramped: Some(false),
+                        scale_factor: None,
+                        ink: None,
+                        non_script: false,
+                    },
+                )),
+            });
+            row_items.extend(math_items);
             ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
             items.push(SemanticItem {
                 rel_src_start: rel_start,
@@ -359,7 +381,7 @@ pub(super) fn lower_text_token(
                 node: Arc::new(SemanticNode::new(
                     span_len,
                     SemanticKind::Row {
-                        items: math_items.into(),
+                        items: row_items.into(),
                         is_brace_scope: true,
                         edit_zone: true,
                     },
@@ -2771,6 +2793,12 @@ pub(super) fn dispatch_math_command(
             let mut c_stream =
                 TokenStream::from_expanded_tokens(&lex_tokens(&close_str), rel_start, 0);
             let (cd, _) = read_delimiter_token(&mut c_stream, ctx, cmd_end);
+            let body_rel = body.rel_src_start.saturating_sub(rel_start);
+            let close_span = if total_len > body_rel && total_len > 0 {
+                (total_len - 1, 1)
+            } else {
+                (0, total_len)
+            };
             ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
             return Some(SemanticItem {
                 rel_src_start: rel_start,
@@ -2779,13 +2807,15 @@ pub(super) fn dispatch_math_command(
                     total_len,
                     SemanticKind::DelimGroup {
                         open_delim: od,
+                        open_span: (0, body_rel.max(u32::from(total_len > 0))),
                         segments: Arc::from([SemanticItem {
-                            rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+                            rel_src_start: body_rel,
                             src_len: body.src_len,
                             node: body.node,
                         }]),
                         middles: Arc::from(&[][..]),
                         close_delim: cd,
+                        close_span,
                     },
                 )),
             });
@@ -3012,10 +3042,12 @@ pub(super) fn dispatch_math_command(
     // 9. Auto-sized `\left ... \middle ... \right` (forms a TeX group; cannot escape `{...}`, INV-2).
     if name == "left" {
         let (open_delim, after_open) = read_delimiter_token(stream, ctx, cmd_end);
+        let open_span = (0, after_open.saturating_sub(rel_start));
         let mut segments: Vec<SemanticItem> = Vec::new();
         let mut middles: Vec<(Option<char>, u32, u32)> = Vec::new();
         let mut seg_hint_start = after_open;
         let close_delim;
+        let close_span;
         let final_end;
 
         let saved_env = ctx.env.clone();
@@ -3057,8 +3089,13 @@ pub(super) fn dispatch_math_command(
                     middles.push((delim, ms.saturating_sub(rel_start), ml));
                     seg_hint_start = ms.saturating_add(ml);
                 }
-                StopReason::RightDelim { delim, end_rel } => {
+                StopReason::RightDelim {
+                    delim,
+                    rel_start: rs,
+                    end_rel,
+                } => {
                     close_delim = delim;
+                    close_span = (rs.saturating_sub(rel_start), end_rel.saturating_sub(rs));
                     final_end = end_rel;
                     break;
                 }
@@ -3071,6 +3108,7 @@ pub(super) fn dispatch_math_command(
                     );
                     close_delim = None;
                     final_end = seg_e.max(after_open);
+                    close_span = (final_end.saturating_sub(rel_start), 0);
                     break;
                 }
             }
@@ -3094,9 +3132,11 @@ pub(super) fn dispatch_math_command(
                 total_len,
                 SemanticKind::DelimGroup {
                     open_delim,
+                    open_span,
                     segments: segments.into(),
                     middles: middles.into(),
                     close_delim,
+                    close_span,
                 },
             )),
         });
@@ -4829,6 +4869,12 @@ fn try_lower_special_command(
             let body = read_field_arg(stream, mode, ctx, cmd_end);
             let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);
+            let cmd_len = cmd_end.saturating_sub(rel_start).min(total_len);
+            let close_span = if total_len > cmd_len {
+                (total_len - 1, 1)
+            } else {
+                (0, total_len)
+            };
             let (od, cd) = match name {
                 "bra" | "Bra" => (Some('\u{27E8}'), Some('|')),
                 _ => (Some('|'), Some('\u{27E9}')),
@@ -4841,6 +4887,7 @@ fn try_lower_special_command(
                     total_len,
                     SemanticKind::DelimGroup {
                         open_delim: od,
+                        open_span: (0, cmd_len),
                         segments: Arc::from([SemanticItem {
                             rel_src_start: body.rel_src_start.saturating_sub(rel_start),
                             src_len: body.src_len,
@@ -4848,6 +4895,7 @@ fn try_lower_special_command(
                         }]),
                         middles: Arc::from(&[][..]),
                         close_delim: cd,
+                        close_span,
                     },
                 )),
             })
@@ -4860,6 +4908,12 @@ fn try_lower_special_command(
                 let r = istart.saturating_sub(rel_start);
                 (r.saturating_add(raw.len() as u32) <= total_len).then_some(r)
             });
+            let (open_span, close_span) = if let Some(ir) = inner_rel_opt {
+                let close_rel = ir.saturating_add(raw.len() as u32);
+                ((0, ir), (close_rel, total_len.saturating_sub(close_rel)))
+            } else {
+                ((0, total_len), (0, total_len))
+            };
             let (od, cd) = if matches!(name, "set" | "Set") {
                 ('{', '}')
             } else {
@@ -4921,9 +4975,11 @@ fn try_lower_special_command(
                     total_len,
                     SemanticKind::DelimGroup {
                         open_delim: Some(od),
+                        open_span,
                         segments: segs.into(),
                         middles: mids.into(),
                         close_delim: Some(cd),
+                        close_span,
                     },
                 )),
             })
@@ -5233,23 +5289,31 @@ pub(super) fn remap_synthetic_node(
         },
         SemanticKind::DelimGroup {
             open_delim,
+            open_span,
             segments,
             middles,
             close_delim,
+            close_span,
         } => {
+            let map_rel = |(s_rel, s_len): (u32, u32)| {
+                let s_syn = syn_abs.saturating_add(s_rel);
+                let (so, sl) = map.map_span(s_syn, s_len, orig_start, orig_len);
+                (so.saturating_sub(orig_start), sl)
+            };
             let new_mids: Vec<(Option<char>, u32, u32)> = middles
                 .iter()
                 .map(|&(ch, m_rel, m_len)| {
-                    let m_syn = syn_abs.saturating_add(m_rel);
-                    let (mo, ml) = map.map_span(m_syn, m_len, orig_start, orig_len);
-                    (ch, mo.saturating_sub(orig_start), ml)
+                    let (mr, ml) = map_rel((m_rel, m_len));
+                    (ch, mr, ml)
                 })
                 .collect();
             SemanticKind::DelimGroup {
                 open_delim: *open_delim,
+                open_span: map_rel(*open_span),
                 segments: segments.iter().map(&r).collect::<Vec<_>>().into(),
                 middles: new_mids.into(),
                 close_delim: *close_delim,
+                close_span: map_rel(*close_span),
             }
         }
         SemanticKind::Accent {

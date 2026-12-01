@@ -317,15 +317,16 @@ impl Composer<'_, '_> {
             }
             SemanticKind::DelimGroup {
                 open_delim,
+                open_span,
                 segments,
                 middles,
                 close_delim,
+                close_span,
             } => self.compose_delim_group(
-                node.src_len,
-                *open_delim,
+                (*open_delim, *open_span),
                 segments,
                 middles,
-                *close_delim,
+                (*close_delim, *close_span),
                 ctx,
             ),
             SemanticKind::FixedDelim {
@@ -2085,11 +2086,10 @@ impl Composer<'_, '_> {
 
     fn compose_delim_group(
         &mut self,
-        _src_len: u32,
-        open_delim: Option<char>,
+        (open_delim, open_span): (Option<char>, (u32, u32)),
         segments: &[SemanticItem],
         middles: &[(Option<char>, u32, u32)],
-        close_delim: Option<char>,
+        (close_delim, close_span): (Option<char>, (u32, u32)),
         ctx: TypesetCtx,
     ) -> ComposedBox {
         let scale = ctx.total_scale(&self.consts);
@@ -2115,21 +2115,27 @@ impl Composer<'_, '_> {
             .max(shortfall_target)
             .max(em_ratio(ONE_EM, 4, 5));
 
-        let open_f = build_vertical_delimiter(
-            self.font,
-            &self.consts,
-            open_delim,
-            delim_h,
-            scale,
-            PaintToken::Inherit,
+        let open_f = rebind_frame_span(
+            build_vertical_delimiter(
+                self.font,
+                &self.consts,
+                open_delim,
+                delim_h,
+                scale,
+                PaintToken::Inherit,
+            ),
+            open_span.1,
         );
-        let close_f = build_vertical_delimiter(
-            self.font,
-            &self.consts,
-            close_delim,
-            delim_h,
-            scale,
-            PaintToken::Inherit,
+        let close_f = rebind_frame_span(
+            build_vertical_delimiter(
+                self.font,
+                &self.consts,
+                close_delim,
+                delim_h,
+                scale,
+                PaintToken::Inherit,
+            ),
+            close_span.1,
         );
 
         let mut children: Vec<ChildItem> = Vec::with_capacity(segments.len() + middles.len() + 2);
@@ -2141,8 +2147,8 @@ impl Composer<'_, '_> {
         children.push(ChildItem {
             du: cur_u,
             dv: 0,
-            rel_src_start: 0,
-            src_len: 0,
+            rel_src_start: open_span.0,
+            src_len: open_span.1,
             content: IrElement::SubFrame(Arc::new(open_f)),
         });
         cur_u = em_add(cur_u, ow);
@@ -2153,13 +2159,16 @@ impl Composer<'_, '_> {
                 && let Some(&(mid_ch, m_start, m_len)) = middles.get(i - 1)
             {
                 cur_u = em_add(cur_u, mid_gap);
-                let mf = build_vertical_delimiter(
-                    self.font,
-                    &self.consts,
-                    mid_ch,
-                    delim_h,
-                    scale,
-                    PaintToken::Inherit,
+                let mf = rebind_frame_span(
+                    build_vertical_delimiter(
+                        self.font,
+                        &self.consts,
+                        mid_ch,
+                        delim_h,
+                        scale,
+                        PaintToken::Inherit,
+                    ),
+                    m_len,
                 );
                 final_asc = final_asc.max(mf.bounds.ascent);
                 final_desc = final_desc.max(mf.bounds.descent);
@@ -2191,8 +2200,8 @@ impl Composer<'_, '_> {
         children.push(ChildItem {
             du: cur_u,
             dv: 0,
-            rel_src_start: 0,
-            src_len: 0,
+            rel_src_start: close_span.0,
+            src_len: close_span.1,
             content: IrElement::SubFrame(Arc::new(close_f)),
         });
         cur_u = em_add(cur_u, cw);

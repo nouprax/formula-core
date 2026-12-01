@@ -1433,4 +1433,57 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
     let expected_text_global = compile_math(r"\text{$w$ $w$}w", MathMode::Disp);
     assert!(text_inline_global.issues().is_empty());
     assert_eq!(cps(&text_inline_global), cps(&expected_text_global));
+
+    // 37. Auto-sized `\left...\middle...\right` delimiters (single-glyph and multi-piece assemblies)
+    //     preserve exact opening/middle/closing source spans for `emit_tape`, `hit_test`, and `selection_rects`!
+    let delim_snap = compile_math(r"\left(x\right)", MathMode::Disp);
+    let delim_tape = delim_snap.emit_tape();
+    let open_cmd = delim_tape.as_slice().first().expect("open paren");
+    let close_cmd = delim_tape.as_slice().last().expect("close paren");
+    assert_eq!((open_cmd.src_start, open_cmd.src_end), (0, 6));
+    assert_eq!((close_cmd.src_start, close_cmd.src_end), (7, 14));
+    let close_hit = delim_snap.hit_test(
+        close_cmd.u + close_cmd.width / 2,
+        close_cmd.v + (close_cmd.ascent - close_cmd.descent) / 2,
+    );
+    assert!(
+        close_hit.utf8_offset >= 7,
+        "clicking closing paren must not snap to byte 0: {close_hit:?}"
+    );
+    assert!(
+        !delim_snap.selection_rects(13..14).is_empty(),
+        "selecting ')' in \\left(x\\right) must produce a highlight"
+    );
+
+    let tall_src = r"\left(\begin{matrix}a\\b\\c\\d\\e\end{matrix}\right)";
+    let tall_snap = compile_math(tall_src, MathMode::Disp);
+    let tall_tape = tall_snap.emit_tape();
+    let tall_close = tall_tape.as_slice().last().expect("tall close piece");
+    let right_off = tall_src.find(r"\right)").unwrap() as u32;
+    assert_eq!(
+        (tall_close.src_start, tall_close.src_end),
+        (right_off, tall_src.len() as u32)
+    );
+    assert!(
+        !tall_snap
+            .selection_rects(tall_src.len() - 1..tall_src.len())
+            .is_empty()
+    );
+
+    // 38. `$...$` inside `\text{...}` in Display mode defaults to inline math style (`\textstyle`)
+    //     while allowing explicit `\displaystyle` inside `$...$`!
+    let text_dollar = compile_math(r"\text{$\sum_{n=1}^{N} + \frac{a}{b}$}", MathMode::Disp);
+    let text_explicit = compile_math(
+        r"\text{$\textstyle\sum_{n=1}^{N} + \frac{a}{b}$}",
+        MathMode::Disp,
+    );
+    assert_eq!(text_dollar.bounds(), text_explicit.bounds());
+    assert_eq!(geom(&text_dollar), geom(&text_explicit));
+
+    let text_disp_override =
+        compile_math(r"\text{$\displaystyle\sum_{n=1}^{N}$}", MathMode::Inline);
+    assert!(
+        text_disp_override.bounds().ascent > text_dollar.bounds().ascent,
+        "explicit \\displaystyle inside $...$ must still place limits above/below"
+    );
 }

@@ -541,10 +541,12 @@ pub(crate) enum SemanticKind {
     /// Auto-sized `\left ... \middle ... \right` group.
     DelimGroup {
         open_delim: Option<char>,
+        open_span: (u32, u32),
         /// Segments split by `\middle` delimiters: `segments.len() == middles.len() + 1`.
         segments: Arc<[SemanticItem]>,
         middles: Arc<[(Option<char>, u32, u32)]>,
         close_delim: Option<char>,
+        close_span: (u32, u32),
     },
     /// Fixed-size delimiter (`\big`, `\Big`, `\bigg`, `\Bigg` + `l/r/m`).
     FixedDelim {
@@ -969,13 +971,19 @@ fn compute_semantic_hash(src_len: u32, kind: &SemanticKind) -> u128 {
         }
         SemanticKind::DelimGroup {
             open_delim,
+            open_span,
             segments,
             middles,
             close_delim,
+            close_span,
         } => {
             h.write_u8(8);
             h.write_u32(open_delim.map_or(0, u32::from));
+            h.write_u32(open_span.0);
+            h.write_u32(open_span.1);
             h.write_u32(close_delim.map_or(0, u32::from));
+            h.write_u32(close_span.0);
+            h.write_u32(close_span.1);
             h.write_u64(segments.len() as u64);
             for seg in segments.iter() {
                 hash_item(&mut h, seg);
