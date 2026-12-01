@@ -1350,4 +1350,66 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
     let expected_ctrl = compile_math(r"x + w + \frac{x}{1} + \text{x}", MathMode::Disp);
     assert!(ctrl_sym.issues().is_empty());
     assert_eq!(cps(&ctrl_sym), cps(&expected_ctrl));
+
+    // 33. Unbraced multi-token macro arguments stay scoped to macro-style commands (`\frac`, `\sqrt`, `\overline`, `\mathbf`),
+    //     while primitive scripts (`x^\a`) still consume only the first expanded atom!
+    let geom = |s: &formula_core::Snapshot| {
+        s.emit_tape()
+            .as_slice()
+            .iter()
+            .map(|c| {
+                (
+                    c.op,
+                    c.slot,
+                    c.u,
+                    c.v,
+                    c.width,
+                    c.ascent,
+                    c.descent,
+                    c.thickness,
+                    c.scale,
+                    c.codepoint,
+                    c.ink,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let unbraced_frac = compile_math(r"\def\a{xy}\def\b{z+1}\frac\a\b", MathMode::Disp);
+    let braced_frac = compile_math(r"\frac{xy}{z+1}", MathMode::Disp);
+    assert!(unbraced_frac.issues().is_empty());
+    assert_eq!(unbraced_frac.bounds(), braced_frac.bounds());
+    assert_eq!(geom(&unbraced_frac), geom(&braced_frac));
+
+    let unbraced_sqrt = compile_math(r"\def\a{x+y}\sqrt\a + \overline\a", MathMode::Disp);
+    let braced_sqrt = compile_math(r"\sqrt{x+y} + \overline{x+y}", MathMode::Disp);
+    assert!(unbraced_sqrt.issues().is_empty());
+    assert_eq!(unbraced_sqrt.bounds(), braced_sqrt.bounds());
+    assert_eq!(geom(&unbraced_sqrt), geom(&braced_sqrt));
+
+    let prim_sup = compile_math(r"\def\a{xy}x^\a", MathMode::Disp);
+    let expected_prim_sup = compile_math(r"x^{x}y", MathMode::Disp);
+    assert_eq!(prim_sup.bounds(), expected_prim_sup.bounds());
+    assert_eq!(geom(&prim_sup), geom(&expected_prim_sup));
+
+    let unbraced_rec = std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(|| compile_math(r"\def\a{\frac\a{1}}\a", MathMode::Disp))
+        .expect("spawn 512KiB thread")
+        .join()
+        .expect("unbraced recursive \\frac must not overflow 512KiB stack");
+    assert!(unbraced_rec.issues().iter().any(|i| i.code == "max-depth"));
+
+    // 34. Macros supplying trailing `\limits`, subscripts, superscripts, and primes attach to the preceding base!
+    let macro_limits = compile_math(r"\def\l{\limits}\sum\l_{n}^{N}", MathMode::Inline);
+    let direct_limits = compile_math(r"\sum\limits_{n}^{N}", MathMode::Inline);
+    assert!(macro_limits.issues().is_empty());
+    assert_eq!(macro_limits.bounds(), direct_limits.bounds());
+    assert_eq!(geom(&macro_limits), geom(&direct_limits));
+
+    let macro_sub = compile_math(r"\def\p{_n}\def\q{^2 + 1}\sum\p + x\q", MathMode::Disp);
+    let direct_sub = compile_math(r"\sum_n + x^2 + 1", MathMode::Disp);
+    assert!(macro_sub.issues().is_empty());
+    assert_eq!(macro_sub.bounds(), direct_sub.bounds());
+    assert_eq!(geom(&macro_sub), geom(&direct_sub));
 }

@@ -557,29 +557,52 @@ pub(super) fn attach_trailing_scripts(
                 let it = stream.next().unwrap();
                 prime_chars.push((it.rel_start(), it.src_len()));
             }
-            TokenKind::ControlWord
-                if matches!(
-                    split_control_word_name(tok.as_str()).0,
-                    "limits" | "nolimits" | "displaylimits"
-                ) =>
-            {
+            TokenKind::ControlWord | TokenKind::ControlChar => {
                 let (peek_cs, peek_frozen) = split_control_word_name(tok.as_str());
-                if !peek_frozen && ctx.env.lookup_macro(peek_cs).is_some() {
+                let is_def_cmd =
+                    tok.kind() == TokenKind::ControlWord && is_macro_def_command(peek_cs);
+                if !peek_frozen
+                    && !peek_cs.is_empty()
+                    && !is_def_cmd
+                    && let Some(mac) = ctx.probe_macro(peek_cs)
+                {
+                    if ctx.expansions >= super::MAX_EXPANSIONS {
+                        break;
+                    }
+                    let call_it = stream.next().unwrap();
+                    let call_start = call_it.rel_start();
+                    let call_len = call_it.src_len();
+                    ctx.expansions += 1;
+                    let (expanded_toks, total_end) =
+                        expand_macro_invocation(&mac, stream, call_start, call_len, ctx);
+                    stream.push_expanded_tokens(
+                        &expanded_toks,
+                        call_start,
+                        total_end.saturating_sub(call_start),
+                    );
+                    continue;
+                }
+                let limits_override = if tok.kind() == TokenKind::ControlWord {
+                    match peek_cs {
+                        "limits" => Some(SemLimits::AboveBelow),
+                        "nolimits" => Some(SemLimits::Side),
+                        "displaylimits" => Some(SemLimits::AutoDisp),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some(new_lim) = limits_override {
+                    let kw_it = stream.next().unwrap();
+                    base = apply_limits_override(
+                        base,
+                        new_lim,
+                        kw_it.rel_start() + kw_it.src_len(),
+                        ctx,
+                    );
+                } else {
                     break;
                 }
-                let kw_it = stream.next().unwrap();
-                let (kw_cs, kw_frozen) =
-                    split_control_word_name(kw_it.as_token().unwrap().as_str());
-                if !kw_frozen {
-                    let _ = ctx.probe_macro(kw_cs);
-                }
-                let new_lim = match kw_cs {
-                    "limits" => SemLimits::AboveBelow,
-                    "nolimits" => SemLimits::Side,
-                    _ => SemLimits::AutoDisp,
-                };
-                base =
-                    apply_limits_override(base, new_lim, kw_it.rel_start() + kw_it.src_len(), ctx);
             }
             TokenKind::SuperMark | TokenKind::SubMark => {
                 let is_sup = tok.kind() == TokenKind::SuperMark;
@@ -757,15 +780,15 @@ fn apply_limits_override(
     }
 }
 
-/// Reads a single TeX script/macro argument (`{...}` group or single unbraced token/atom,
-/// e.g. `x^12` consumes ONLY `'1'`, leaving `'2'` on the stream!).
+/// Reads a single TeX primitive script argument (`{...}` group or next expanded atom on `stream`,
+/// e.g. `\def\a{xy} x^\a` attaches `'x'` and leaves `'y'` on `stream`).
 fn read_script_arg(
     stream: &mut TokenStream,
     mode: ScopeMode,
     ctx: &mut LowerCtx<'_, '_>,
     fallback_rel: u32,
 ) -> SemanticItem {
-    if let Some(arg) = read_math_arg(stream, mode, ctx, fallback_rel) {
+    if let Some(arg) = read_math_arg_scoped(stream, mode, ctx, fallback_rel, false) {
         arg
     } else {
         ctx.issue("missing-script", "missing script argument", fallback_rel, 0);
@@ -778,12 +801,43 @@ fn read_script_arg(
     }
 }
 
-/// Reads one mandatory TeX math argument from `stream` (`{...}` scope or next expanded token/command).
+/// Reads a single TeX/MathJax command field argument (`{...}` group or single unexpanded token,
+/// lowering all expanded tokens of an unbraced macro inside the argument scope).
+fn read_field_arg(
+    stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+    fallback_rel: u32,
+) -> SemanticItem {
+    if let Some(arg) = read_math_arg_scoped(stream, mode, ctx, fallback_rel, true) {
+        arg
+    } else {
+        ctx.issue("missing-arg", "missing command argument", fallback_rel, 0);
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        SemanticItem {
+            rel_src_start: fallback_rel,
+            src_len: 0,
+            node: Arc::new(SemanticNode::new(0, SemanticKind::Placeholder)),
+        }
+    }
+}
+
+/// Reads one mandatory TeX math argument from `stream` (`{...}` scope or next token/command).
 pub(super) fn read_math_arg(
     stream: &mut TokenStream,
     mode: ScopeMode,
     ctx: &mut LowerCtx<'_, '_>,
     fallback_rel: u32,
+) -> Option<SemanticItem> {
+    read_math_arg_scoped(stream, mode, ctx, fallback_rel, true)
+}
+
+fn read_math_arg_scoped(
+    stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+    fallback_rel: u32,
+    expand_in_arg_scope: bool,
 ) -> Option<SemanticItem> {
     if ctx.depth > super::MAX_NESTING {
         ctx.max_abs_depth = ctx.max_abs_depth.max(ctx.depth);
@@ -807,9 +861,56 @@ pub(super) fn read_math_arg(
     }
     ctx.depth += 1;
     ctx.max_abs_depth = ctx.max_abs_depth.max(ctx.depth);
-    let out = read_math_arg_inner(stream, mode, ctx, fallback_rel);
+    let out = read_math_arg_inner(stream, mode, ctx, fallback_rel, expand_in_arg_scope);
     ctx.depth -= 1;
     out
+}
+
+#[inline(always)]
+fn lower_unbraced_macro_arg(
+    tok: CstToken,
+    rel_start: u32,
+    src_len: u32,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> SemanticItem {
+    let mut sub_stream =
+        TokenStream::from_expanded_tokens(std::slice::from_ref(&tok), rel_start, src_len);
+    let saved_env = ctx.env.clone();
+    let mut saved_local = ctx.local_delta.clone();
+    let saved_global = std::mem::take(&mut ctx.global_delta);
+    ctx.depth += 1;
+    ctx.max_abs_depth = ctx.max_abs_depth.max(ctx.depth);
+    let (mut sub_items, _) = lower_stream_until(&mut sub_stream, mode, ctx, StopCond::None);
+    ctx.depth -= 1;
+    let inner_global = std::mem::replace(&mut ctx.global_delta, saved_global);
+    *ctx.env = saved_env;
+    if inner_global.has_entries() {
+        ctx.env.merge_from(&inner_global);
+        ctx.global_delta.merge_from(&inner_global);
+        saved_local.merge_from(&inner_global);
+    }
+    ctx.local_delta = saved_local;
+
+    if sub_items.len() == 1 {
+        return sub_items.pop().unwrap();
+    }
+    for it in &mut sub_items {
+        it.rel_src_start = it.rel_src_start.saturating_sub(rel_start);
+    }
+    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+    SemanticItem {
+        rel_src_start: rel_start,
+        src_len,
+        node: Arc::new(SemanticNode::new(
+            src_len,
+            SemanticKind::Row {
+                items: sub_items.into(),
+                is_brace_scope: false,
+                edit_zone: false,
+            },
+        )),
+    }
 }
 
 fn read_math_arg_inner(
@@ -817,6 +918,7 @@ fn read_math_arg_inner(
     mode: ScopeMode,
     ctx: &mut LowerCtx<'_, '_>,
     fallback_rel: u32,
+    expand_in_arg_scope: bool,
 ) -> Option<SemanticItem> {
     loop {
         stream.skip_ws_and_comments();
@@ -881,8 +983,11 @@ fn read_math_arg_inner(
                     let saved_env = ctx.env.clone();
                     let mut saved_local = ctx.local_delta.clone();
                     let saved_global = std::mem::take(&mut ctx.global_delta);
+                    ctx.depth += 1;
+                    ctx.max_abs_depth = ctx.max_abs_depth.max(ctx.depth);
                     let (sub_items, _) =
                         lower_stream_until(&mut sub_stream, mode, ctx, StopCond::None);
+                    ctx.depth -= 1;
                     let inner_global = std::mem::replace(&mut ctx.global_delta, saved_global);
                     *ctx.env = saved_env;
                     if inner_global.has_entries() {
@@ -949,6 +1054,11 @@ fn read_math_arg_inner(
                                 )),
                             });
                         }
+                        if expand_in_arg_scope {
+                            return Some(lower_unbraced_macro_arg(
+                                tok, rel_start, src_len, mode, ctx,
+                            ));
+                        }
                         ctx.expansions += 1;
                         let (expanded_toks, total_end) =
                             expand_macro_invocation(&mac, stream, rel_start, src_len, ctx);
@@ -968,8 +1078,11 @@ fn read_math_arg_inner(
                         let saved_env = ctx.env.clone();
                         let mut saved_local = ctx.local_delta.clone();
                         let saved_global = std::mem::take(&mut ctx.global_delta);
+                        ctx.depth += 1;
+                        ctx.max_abs_depth = ctx.max_abs_depth.max(ctx.depth);
                         let (sub_items, _) =
                             lower_stream_until(&mut sub_stream, mode, ctx, StopCond::None);
+                        ctx.depth -= 1;
                         let inner_global = std::mem::replace(&mut ctx.global_delta, saved_global);
                         *ctx.env = saved_env;
                         if inner_global.has_entries() {
@@ -1033,6 +1146,11 @@ fn read_math_arg_inner(
                                     },
                                 )),
                             });
+                        }
+                        if expand_in_arg_scope {
+                            return Some(lower_unbraced_macro_arg(
+                                tok, rel_start, src_len, mode, ctx,
+                            ));
                         }
                         ctx.expansions += 1;
                         let (expanded_toks, total_end) =
@@ -2462,7 +2580,7 @@ pub(super) fn dispatch_math_command(
         } else {
             None
         };
-        let body = read_script_arg(stream, mode, ctx, cmd_end);
+        let body = read_field_arg(stream, mode, ctx, cmd_end);
         let end_rel = body.rel_src_start.saturating_add(body.src_len);
         let total_len = end_rel.saturating_sub(rel_start);
         if starred {
@@ -2556,7 +2674,7 @@ pub(super) fn dispatch_math_command(
             font: next_font,
             bold_mode: next_bold,
         };
-        let arg = read_script_arg(stream, sub_mode, ctx, cmd_end);
+        let arg = read_field_arg(stream, sub_mode, ctx, cmd_end);
         let end_rel = arg.rel_src_start.saturating_add(arg.src_len).max(cmd_end);
         let total_len = end_rel.saturating_sub(rel_start);
         ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
@@ -2585,7 +2703,7 @@ pub(super) fn dispatch_math_command(
             font: t_font,
             bold_mode: false,
         };
-        let arg = read_script_arg(stream, sub_mode, ctx, cmd_end);
+        let arg = read_field_arg(stream, sub_mode, ctx, cmd_end);
         let end_rel = arg.rel_src_start.saturating_add(arg.src_len).max(cmd_end);
         let total_len = end_rel.saturating_sub(rel_start);
         ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
@@ -2630,7 +2748,7 @@ pub(super) fn dispatch_math_command(
     // 8. Radicals (`\sqrt`, `\root ... \of`).
     if name == "sqrt" {
         let deg = read_optional_bracket_math_arg(stream, mode, ctx);
-        let body = read_script_arg(stream, mode, ctx, cmd_end);
+        let body = read_field_arg(stream, mode, ctx, cmd_end);
         let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
         let total_len = end_rel.saturating_sub(rel_start);
         let reb_deg = deg.map(|d| SemanticItem {
@@ -2677,7 +2795,7 @@ pub(super) fn dispatch_math_command(
         for it in &mut deg_items {
             it.rel_src_start = it.rel_src_start.saturating_sub(deg_start);
         }
-        let body = read_script_arg(stream, mode, ctx, of_end);
+        let body = read_field_arg(stream, mode, ctx, of_end);
         let end_rel = body.rel_src_start.saturating_add(body.src_len).max(of_end);
         let total_len = end_rel.saturating_sub(rel_start);
         ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(2);
@@ -2845,7 +2963,7 @@ pub(super) fn dispatch_math_command(
 
     // 11. Accents (`\hat`, `\widehat`, `\tilde`, `\widetilde`, `\vec`, `\dot`, `\ddot`, ...).
     if let Some((accent_ch, wide)) = accent_command(name) {
-        let body = read_script_arg(stream, mode, ctx, cmd_end);
+        let body = read_field_arg(stream, mode, ctx, cmd_end);
         let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
         let total_len = end_rel.saturating_sub(rel_start);
         ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
@@ -2869,7 +2987,7 @@ pub(super) fn dispatch_math_command(
 
     // 12. Over/under lines, braces, brackets, stacks, extensible arrows.
     if matches!(name, "overline" | "underline") {
-        let body = read_script_arg(stream, mode, ctx, cmd_end);
+        let body = read_field_arg(stream, mode, ctx, cmd_end);
         let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
         let total_len = end_rel.saturating_sub(rel_start);
         ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
@@ -2895,7 +3013,7 @@ pub(super) fn dispatch_math_command(
             let _ = read_optional_bracket_str(stream);
             let _ = read_optional_bracket_str(stream);
         }
-        let body = read_script_arg(stream, mode, ctx, cmd_end);
+        let body = read_field_arg(stream, mode, ctx, cmd_end);
         let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
         let total_len = end_rel.saturating_sub(rel_start);
         ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
@@ -2924,8 +3042,8 @@ pub(super) fn dispatch_math_command(
         } else {
             None
         };
-        let label = read_script_arg(stream, mode, ctx, cmd_end);
-        let base = read_script_arg(
+        let label = read_field_arg(stream, mode, ctx, cmd_end);
+        let base = read_field_arg(
             stream,
             mode,
             ctx,
@@ -2977,7 +3095,7 @@ pub(super) fn dispatch_math_command(
     }
     if let Some((arrow_ch, min_w)) = match_extensible_arrow(name) {
         let under = read_optional_bracket_math_arg(stream, mode, ctx);
-        let over = read_script_arg(stream, mode, ctx, cmd_end);
+        let over = read_field_arg(stream, mode, ctx, cmd_end);
         let end_rel = over.rel_src_start.saturating_add(over.src_len).max(cmd_end);
         let total_len = end_rel.saturating_sub(rel_start);
         ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
@@ -3081,7 +3199,7 @@ pub(super) fn dispatch_math_command(
             font: FontChoice::Roman,
             bold_mode: mode.bold_mode,
         };
-        let body = read_script_arg(stream, op_mode, ctx, cmd_end);
+        let body = read_field_arg(stream, op_mode, ctx, cmd_end);
         let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
         let total_len = end_rel.saturating_sub(rel_start);
         ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
@@ -3105,7 +3223,7 @@ pub(super) fn dispatch_math_command(
         });
     }
     if let Some(override_cls) = match_atom_class_cmd(name) {
-        let body = read_script_arg(stream, mode, ctx, cmd_end);
+        let body = read_field_arg(stream, mode, ctx, cmd_end);
         let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
         let total_len = end_rel.saturating_sub(rel_start);
         ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
@@ -3567,9 +3685,9 @@ fn lower_fraction_command(
         _ => {}
     }
 
-    let num = read_script_arg(stream, mode, ctx, cmd_end);
+    let num = read_field_arg(stream, mode, ctx, cmd_end);
     let after_num = num.rel_src_start.saturating_add(num.src_len).max(cmd_end);
-    let den = read_script_arg(stream, mode, ctx, after_num);
+    let den = read_field_arg(stream, mode, ctx, after_num);
     let end_rel = den.rel_src_start.saturating_add(den.src_len).max(after_num);
     let total_len = end_rel.saturating_sub(rel_start);
 
@@ -3732,7 +3850,7 @@ fn try_lower_color_or_box(
                 .unwrap_or_default();
             let (spec, after_spec) = read_braced_str(stream).unwrap_or_default();
             let paint = resolve_paint_spec(&model, &spec, ctx, rel_start, src_len);
-            let body = read_script_arg(stream, mode, ctx, after_spec.max(cmd_end));
+            let body = read_field_arg(stream, mode, ctx, after_spec.max(cmd_end));
             let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);
             ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
@@ -3769,7 +3887,7 @@ fn try_lower_color_or_box(
                 font: FontChoice::Roman,
                 bold_mode: false,
             };
-            let body = read_script_arg(stream, text_mode, ctx, after_spec.max(cmd_end));
+            let body = read_field_arg(stream, text_mode, ctx, after_spec.max(cmd_end));
             let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);
             ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
@@ -3808,7 +3926,7 @@ fn try_lower_color_or_box(
                 font: FontChoice::Roman,
                 bold_mode: false,
             };
-            let body = read_script_arg(stream, text_mode, ctx, after_bg.max(cmd_end));
+            let body = read_field_arg(stream, text_mode, ctx, after_bg.max(cmd_end));
             let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);
             ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
@@ -3848,7 +3966,7 @@ fn try_lower_color_or_box(
                     bold_mode: false,
                 }
             };
-            let body = read_script_arg(stream, sub_mode, ctx, cmd_end);
+            let body = read_field_arg(stream, sub_mode, ctx, cmd_end);
             let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);
             let has_border = name != "makebox";
@@ -3910,7 +4028,7 @@ fn try_lower_color_or_box(
                     }
                 }
             }
-            let body = read_script_arg(stream, mode, ctx, cmd_end);
+            let body = read_field_arg(stream, mode, ctx, cmd_end);
             let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);
             ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
@@ -3951,7 +4069,7 @@ fn try_lower_box_adjustment(
 ) -> Option<SemanticItem> {
     match name {
         "phantom" | "hphantom" | "vphantom" => {
-            let body = read_script_arg(stream, mode, ctx, cmd_end);
+            let body = read_field_arg(stream, mode, ctx, cmd_end);
             let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);
             ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
@@ -3978,7 +4096,7 @@ fn try_lower_box_adjustment(
                 z_asc = opt.contains('t');
                 z_desc = opt.contains('b');
             }
-            let body = read_script_arg(stream, mode, ctx, cmd_end);
+            let body = read_field_arg(stream, mode, ctx, cmd_end);
             let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);
             ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
@@ -4014,7 +4132,7 @@ fn try_lower_box_adjustment(
                     bold_mode: false,
                 }
             };
-            let body = read_script_arg(stream, sub_mode, ctx, cmd_end);
+            let body = read_field_arg(stream, sub_mode, ctx, cmd_end);
             let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);
             ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
@@ -4036,7 +4154,7 @@ fn try_lower_box_adjustment(
         }
         "raise" | "lower" | "moveright" | "moveleft" => {
             let dim = read_inline_dimen(stream, ctx, cmd_end);
-            let body = read_script_arg(stream, mode, ctx, cmd_end);
+            let body = read_field_arg(stream, mode, ctx, cmd_end);
             let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);
             let (du, dv) = match name {
@@ -4169,11 +4287,11 @@ fn try_lower_box_adjustment(
         }
         "cancel" | "bcancel" | "xcancel" | "cancelto" => {
             let tip = if name == "cancelto" {
-                Some(read_script_arg(stream, mode, ctx, cmd_end))
+                Some(read_field_arg(stream, mode, ctx, cmd_end))
             } else {
                 None
             };
-            let body = read_script_arg(stream, mode, ctx, cmd_end);
+            let body = read_field_arg(stream, mode, ctx, cmd_end);
             let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);
             let dir_mask = match name {
@@ -4206,7 +4324,7 @@ fn try_lower_box_adjustment(
         "enclose" => {
             let (notations, _) = read_braced_str(stream).unwrap_or_default();
             let _ = read_optional_bracket_str(stream);
-            let body = read_script_arg(stream, mode, ctx, cmd_end);
+            let body = read_field_arg(stream, mode, ctx, cmd_end);
             let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);
             let reb_body = SemanticItem {
@@ -4269,7 +4387,11 @@ fn try_lower_special_command(
 ) -> Option<SemanticItem> {
     match name {
         "not" | "centernot" => {
-            let target = read_script_arg(stream, mode, ctx, cmd_end);
+            let target = if name == "not" {
+                read_script_arg(stream, mode, ctx, cmd_end)
+            } else {
+                read_field_arg(stream, mode, ctx, cmd_end)
+            };
             let end_rel = target
                 .rel_src_start
                 .saturating_add(target.src_len)
@@ -4321,7 +4443,7 @@ fn try_lower_special_command(
                 .next()
         }
         "pmod" | "mod" | "pod" => {
-            let arg = read_script_arg(stream, mode, ctx, cmd_end);
+            let arg = read_field_arg(stream, mode, ctx, cmd_end);
             let end_rel = arg.rel_src_start.saturating_add(arg.src_len).max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);
             let mut seq = Vec::with_capacity(5);
@@ -4387,10 +4509,10 @@ fn try_lower_special_command(
             })
         }
         "mathchoice" => {
-            let d = read_script_arg(stream, mode, ctx, cmd_end);
-            let t = read_script_arg(stream, mode, ctx, cmd_end);
-            let s = read_script_arg(stream, mode, ctx, cmd_end);
-            let ss = read_script_arg(stream, mode, ctx, cmd_end);
+            let d = read_field_arg(stream, mode, ctx, cmd_end);
+            let t = read_field_arg(stream, mode, ctx, cmd_end);
+            let s = read_field_arg(stream, mode, ctx, cmd_end);
+            let ss = read_field_arg(stream, mode, ctx, cmd_end);
             let end_rel = ss.rel_src_start.saturating_add(ss.src_len).max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);
             let reb = |it: SemanticItem| SemanticItem {
@@ -4418,7 +4540,7 @@ fn try_lower_special_command(
                 "\\scriptscriptstyle" => Some(MathLevel::SubScript),
                 _ => None,
             });
-            let body = read_script_arg(stream, mode, ctx, cmd_end);
+            let body = read_field_arg(stream, mode, ctx, cmd_end);
             let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);
             ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(2);
@@ -4455,9 +4577,9 @@ fn try_lower_special_command(
             })
         }
         "prescript" => {
-            let sup = read_script_arg(stream, mode, ctx, cmd_end);
-            let sub = read_script_arg(stream, mode, ctx, cmd_end);
-            let base = read_script_arg(stream, mode, ctx, cmd_end);
+            let sup = read_field_arg(stream, mode, ctx, cmd_end);
+            let sub = read_field_arg(stream, mode, ctx, cmd_end);
+            let base = read_field_arg(stream, mode, ctx, cmd_end);
             let end_rel = base.rel_src_start.saturating_add(base.src_len).max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);
             ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
@@ -4490,7 +4612,7 @@ fn try_lower_special_command(
         "sideset" => {
             let (l_sup, l_sub) = read_sideset_scripts(stream, mode, ctx, rel_start);
             let (r_sup, r_sub) = read_sideset_scripts(stream, mode, ctx, rel_start);
-            let op = read_script_arg(stream, mode, ctx, cmd_end);
+            let op = read_field_arg(stream, mode, ctx, cmd_end);
             let end_rel = op.rel_src_start.saturating_add(op.src_len).max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);
             ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
@@ -4523,7 +4645,7 @@ fn try_lower_special_command(
             ctx,
         )),
         "bra" | "ket" | "Bra" | "Ket" => {
-            let body = read_script_arg(stream, mode, ctx, cmd_end);
+            let body = read_field_arg(stream, mode, ctx, cmd_end);
             let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);
             let (od, cd) = match name {
@@ -4626,7 +4748,7 @@ fn try_lower_special_command(
             })
         }
         "mhchemtextchoice" => {
-            let body = read_script_arg(stream, mode, ctx, cmd_end);
+            let body = read_field_arg(stream, mode, ctx, cmd_end);
             let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);
             ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(2);
