@@ -1,0 +1,649 @@
+//! Fixed-point `EmUnit` OpenType `MATH` & split-font metric resolver (`FontSlot`).
+
+use std::sync::Arc;
+
+use crate::font::{Corner, GlyphMetrics, MathConstants, MathFont};
+use crate::ir::{
+    Bounds, ChildItem, EmUnit, FontSlot, Frame, FrameRole, IrElement, ONE_EM, ONE_PT, PaintToken,
+    em_add, em_from_f32, em_mul, em_ratio, em_sub, em_to_f32,
+};
+use crate::semantic::{FontChoice, MathLevel};
+
+/// Pre-converted fixed-point OpenType `MATH` constants in [`EmUnit`] at `1.0 em`.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct FixedMathConsts {
+    pub(crate) script_scale: EmUnit,
+    pub(crate) script_script_scale: EmUnit,
+    pub(crate) axis_height: EmUnit,
+    pub(crate) accent_base_height: EmUnit,
+    pub(crate) subscript_shift_down: EmUnit,
+    pub(crate) subscript_top_max: EmUnit,
+    pub(crate) subscript_baseline_drop_min: EmUnit,
+    pub(crate) superscript_baseline_drop_max: EmUnit,
+    pub(crate) superscript_bottom_min: EmUnit,
+    pub(crate) superscript_shift_up: EmUnit,
+    pub(crate) superscript_shift_up_cramped: EmUnit,
+    pub(crate) sub_superscript_gap_min: EmUnit,
+    pub(crate) superscript_bottom_max_with_subscript: EmUnit,
+    pub(crate) space_after_script: EmUnit,
+    pub(crate) stack_top_shift_up: EmUnit,
+    pub(crate) stack_top_display_style_shift_up: EmUnit,
+    pub(crate) stack_bottom_shift_down: EmUnit,
+    pub(crate) stack_bottom_display_style_shift_down: EmUnit,
+    pub(crate) stack_gap_min: EmUnit,
+    pub(crate) stack_display_style_gap_min: EmUnit,
+    pub(crate) fraction_numerator_shift_up: EmUnit,
+    pub(crate) fraction_numerator_display_style_shift_up: EmUnit,
+    pub(crate) fraction_denominator_shift_down: EmUnit,
+    pub(crate) fraction_denominator_display_style_shift_down: EmUnit,
+    pub(crate) fraction_num_gap_min: EmUnit,
+    pub(crate) fraction_num_display_style_gap_min: EmUnit,
+    pub(crate) fraction_rule_thickness: EmUnit,
+    pub(crate) fraction_denom_gap_min: EmUnit,
+    pub(crate) fraction_denom_display_style_gap_min: EmUnit,
+    pub(crate) overbar_vertical_gap: EmUnit,
+    pub(crate) overbar_rule_thickness: EmUnit,
+    pub(crate) overbar_extra_ascender: EmUnit,
+    pub(crate) underbar_vertical_gap: EmUnit,
+    pub(crate) underbar_rule_thickness: EmUnit,
+    pub(crate) underbar_extra_descender: EmUnit,
+    pub(crate) radical_vertical_gap: EmUnit,
+    pub(crate) radical_display_style_vertical_gap: EmUnit,
+    pub(crate) radical_rule_thickness: EmUnit,
+    pub(crate) radical_extra_ascender: EmUnit,
+    pub(crate) radical_kern_before_degree: EmUnit,
+    pub(crate) radical_kern_after_degree: EmUnit,
+    pub(crate) radical_degree_bottom_raise_percent: i64,
+    pub(crate) upper_limit_gap_min: EmUnit,
+    pub(crate) upper_limit_baseline_rise_min: EmUnit,
+    pub(crate) lower_limit_gap_min: EmUnit,
+    pub(crate) lower_limit_baseline_drop_min: EmUnit,
+}
+
+impl FixedMathConsts {
+    pub(crate) fn from_math_constants(c: &MathConstants) -> Self {
+        Self {
+            script_scale: em_from_f32(c.script_percent_scale_down),
+            script_script_scale: em_from_f32(c.script_script_percent_scale_down),
+            axis_height: em_from_f32(c.axis_height),
+            accent_base_height: em_from_f32(c.accent_base_height),
+            subscript_shift_down: em_from_f32(c.subscript_shift_down),
+            subscript_top_max: em_from_f32(c.subscript_top_max),
+            subscript_baseline_drop_min: em_from_f32(c.subscript_baseline_drop_min),
+            superscript_baseline_drop_max: em_from_f32(c.superscript_baseline_drop_max),
+            superscript_bottom_min: em_from_f32(c.superscript_bottom_min),
+            superscript_shift_up: em_from_f32(c.superscript_shift_up),
+            superscript_shift_up_cramped: em_from_f32(c.superscript_shift_up_cramped),
+            sub_superscript_gap_min: em_from_f32(c.sub_superscript_gap_min),
+            superscript_bottom_max_with_subscript: em_from_f32(
+                c.superscript_bottom_max_with_subscript,
+            ),
+            space_after_script: em_from_f32(c.space_after_script),
+            stack_top_shift_up: em_from_f32(c.stack_top_shift_up),
+            stack_top_display_style_shift_up: em_from_f32(c.stack_top_display_style_shift_up),
+            stack_bottom_shift_down: em_from_f32(c.stack_bottom_shift_down),
+            stack_bottom_display_style_shift_down: em_from_f32(
+                c.stack_bottom_display_style_shift_down,
+            ),
+            stack_gap_min: em_from_f32(c.stack_gap_min),
+            stack_display_style_gap_min: em_from_f32(c.stack_display_style_gap_min),
+            fraction_numerator_shift_up: em_from_f32(c.fraction_numerator_shift_up),
+            fraction_numerator_display_style_shift_up: em_from_f32(
+                c.fraction_numerator_display_style_shift_up,
+            ),
+            fraction_denominator_shift_down: em_from_f32(c.fraction_denominator_shift_down),
+            fraction_denominator_display_style_shift_down: em_from_f32(
+                c.fraction_denominator_display_style_shift_down,
+            ),
+            fraction_num_gap_min: em_from_f32(c.fraction_numerator_gap_min),
+            fraction_num_display_style_gap_min: em_from_f32(c.fraction_num_display_style_gap_min),
+            fraction_rule_thickness: em_from_f32(c.fraction_rule_thickness),
+            fraction_denom_gap_min: em_from_f32(c.fraction_denominator_gap_min),
+            fraction_denom_display_style_gap_min: em_from_f32(
+                c.fraction_denom_display_style_gap_min,
+            ),
+            overbar_vertical_gap: em_from_f32(c.overbar_vertical_gap),
+            overbar_rule_thickness: em_from_f32(c.overbar_rule_thickness),
+            overbar_extra_ascender: em_from_f32(c.overbar_extra_ascender),
+            underbar_vertical_gap: em_from_f32(c.underbar_vertical_gap),
+            underbar_rule_thickness: em_from_f32(c.underbar_rule_thickness),
+            underbar_extra_descender: em_from_f32(c.underbar_extra_descender),
+            radical_vertical_gap: em_from_f32(c.radical_vertical_gap),
+            radical_display_style_vertical_gap: em_from_f32(c.radical_display_style_vertical_gap),
+            radical_rule_thickness: em_from_f32(c.radical_rule_thickness),
+            radical_extra_ascender: em_from_f32(c.radical_extra_ascender),
+            radical_kern_before_degree: em_from_f32(c.radical_kern_before_degree),
+            radical_kern_after_degree: em_from_f32(c.radical_kern_after_degree),
+            radical_degree_bottom_raise_percent: (c.radical_degree_bottom_raise * 100.0).round()
+                as i64,
+            upper_limit_gap_min: em_from_f32(c.upper_limit_gap_min),
+            upper_limit_baseline_rise_min: em_from_f32(c.upper_limit_baseline_rise_min),
+            lower_limit_gap_min: em_from_f32(c.lower_limit_gap_min),
+            lower_limit_baseline_drop_min: em_from_f32(c.lower_limit_baseline_drop_min),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn style_scale(&self, style: MathLevel) -> EmUnit {
+        match style {
+            MathLevel::Disp | MathLevel::Inline => ONE_EM,
+            MathLevel::Script => self.script_scale,
+            MathLevel::SubScript => self.script_script_scale,
+        }
+    }
+}
+
+/// Resolved metrics and [`FontSlot`] for a character at `total_scale`.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct ResolvedChar {
+    pub(crate) slot: FontSlot,
+    pub(crate) codepoint: u32,
+    pub(crate) bounds: Bounds,
+    pub(crate) italic_corr: EmUnit,
+    pub(crate) accent_attach: EmUnit,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_char_metrics(
+    font: &dyn MathFont,
+    raw_ch: char,
+    styled_ch: char,
+    font_choice: FontChoice,
+    bold_sym: bool,
+    in_text: bool,
+    style: MathLevel,
+    total_scale: EmUnit,
+) -> ResolvedChar {
+    let base_slot = select_font_slot(raw_ch, styled_ch, font_choice, bold_sym, in_text);
+
+    // Look up OpenType glyph (and `ssty` optical script alternate `1 | 2` in Script / SubScript!).
+    let lookup_ch = if font.glyph(styled_ch).is_some() {
+        styled_ch
+    } else {
+        raw_ch
+    };
+    let gm_opt = if !in_text {
+        match style {
+            MathLevel::Script => font.script_glyph(lookup_ch, 1),
+            MathLevel::SubScript => font.script_glyph(lookup_ch, 2),
+            _ => font.glyph(lookup_ch),
+        }
+    } else {
+        font.glyph(lookup_ch)
+    };
+
+    let Some(m) = gm_opt else {
+        let is_wide = is_cjk_or_fullwidth(raw_ch);
+        let w = em_mul(
+            if is_wide { ONE_EM } else { em_from_f32(0.55) },
+            total_scale,
+        );
+        let asc = em_mul(em_from_f32(0.80), total_scale);
+        let desc = em_mul(em_from_f32(0.20), total_scale);
+        return ResolvedChar {
+            slot: FontSlot::TextFallback,
+            codepoint: u32::from(raw_ch),
+            bounds: Bounds::new(w, asc, desc),
+            italic_corr: 0,
+            accent_attach: w / 2,
+        };
+    };
+
+    let ic = em_mul(em_from_f32(m.italic_correction), total_scale);
+    let w = em_mul(em_from_f32(m.advance), total_scale);
+    let asc = em_mul(em_from_f32(m.ascent.max(0.0)), total_scale);
+    let desc = em_mul(em_from_f32(m.descent.max(0.0)), total_scale);
+    let acc = m
+        .top_accent
+        .map_or(w / 2, |a| em_mul(em_from_f32(a), total_scale));
+
+    ResolvedChar {
+        slot: base_slot,
+        codepoint: u32::from(raw_ch),
+        bounds: Bounds::new(w, asc, desc),
+        italic_corr: ic,
+        accent_attach: acc,
+    }
+}
+
+fn select_font_slot(
+    raw_ch: char,
+    styled_ch: char,
+    fc: FontChoice,
+    bold_sym: bool,
+    in_text: bool,
+) -> FontSlot {
+    if in_text {
+        return match fc {
+            FontChoice::Bold => FontSlot::MainBold,
+            FontChoice::Italic => FontSlot::MainItalic,
+            FontChoice::BoldItalic => FontSlot::MainBoldItalic,
+            FontChoice::Sans => FontSlot::SansRegular,
+            FontChoice::SansBold => FontSlot::SansBold,
+            FontChoice::SansItalic => FontSlot::SansItalic,
+            FontChoice::Mono => FontSlot::MonoRegular,
+            _ => FontSlot::MainRegular,
+        };
+    }
+
+    match fc {
+        FontChoice::Roman => FontSlot::MainRegular,
+        FontChoice::Bold => FontSlot::MainBold,
+        FontChoice::Italic => FontSlot::MainItalic,
+        FontChoice::BoldItalic => {
+            if raw_ch.is_ascii_alphabetic() {
+                FontSlot::MathBoldItalic
+            } else {
+                FontSlot::MainBoldItalic
+            }
+        }
+        FontChoice::Cal => FontSlot::CalRegular,
+        FontChoice::BoldCal => FontSlot::CalBold,
+        FontChoice::ScriptFont => FontSlot::ScriptRegular,
+        FontChoice::Frak => FontSlot::FrakRegular,
+        FontChoice::BoldFrak => FontSlot::FrakBold,
+        FontChoice::DoubleStruck => FontSlot::AmsRegular,
+        FontChoice::Sans => FontSlot::SansRegular,
+        FontChoice::SansBold => FontSlot::SansBold,
+        FontChoice::SansItalic => FontSlot::SansItalic,
+        FontChoice::Mono => FontSlot::MonoRegular,
+        FontChoice::DefaultMath => {
+            if bold_sym {
+                return FontSlot::MathBoldItalic;
+            }
+            if styled_ch != raw_ch
+                || raw_ch.is_ascii_alphabetic()
+                || matches!(
+                    raw_ch,
+                    '\u{03B1}'..='\u{03C9}' | 'ϵ' | 'ϑ' | 'ϕ' | 'ϱ' | 'ϖ' | 'ϰ' | '∂'
+                )
+            {
+                FontSlot::MathItalic
+            } else {
+                FontSlot::MainRegular
+            }
+        }
+    }
+}
+
+fn is_cjk_or_fullwidth(ch: char) -> bool {
+    let u = u32::from(ch);
+    matches!(
+        u,
+        0x1100..=0x115F
+            | 0x2E80..=0x303F
+            | 0x3040..=0x30FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF
+            | 0xFF01..=0xFF60
+            | 0x1F300..=0x1FAFF
+    )
+}
+
+/// Computes OpenType `MathKernInfo` cut-in kern in [`EmUnit`] if available.
+pub(crate) fn math_cut_in_kern(
+    font: &dyn MathFont,
+    gid: Option<u16>,
+    corner: Corner,
+    cut_height: EmUnit,
+    scale: EmUnit,
+) -> EmUnit {
+    let Some(g) = gid else {
+        return 0;
+    };
+    if scale <= 0 {
+        return 0;
+    }
+    let unscaled_h = em_to_f32(cut_height) / em_to_f32(scale).max(0.01);
+    em_mul(em_from_f32(font.math_kern(g, corner, unscaled_h)), scale)
+}
+
+/// Picks a vertical variant of `ch` at least `unscaled_target` tall (or largest available).
+pub(crate) fn pick_vertical_variant(
+    font: &dyn MathFont,
+    ch: char,
+    base: GlyphMetrics,
+    unscaled_target: f32,
+) -> GlyphMetrics {
+    let variants = font.vertical_variants(ch);
+    if variants.is_empty() {
+        return base;
+    }
+    for v in &variants {
+        if v.ascent + v.descent + 0.01 >= unscaled_target {
+            return *v;
+        }
+    }
+    *variants.last().unwrap_or(&base)
+}
+
+/// Builds a vertically stretched delimiter [`Frame`] (`Size1Regular`..`Size4Regular` or
+/// multi-piece extensible assembly `[top, mid, bot, repeaters]`) centered on `axis_height`!
+pub(crate) fn build_vertical_delimiter(
+    font: &dyn MathFont,
+    consts: &FixedMathConsts,
+    delim_ch: Option<char>,
+    min_total_height: EmUnit,
+    scale: EmUnit,
+    ink: PaintToken,
+) -> Frame {
+    let Some(ch) = delim_ch else {
+        let null_w = em_ratio(ONE_PT, 6, 5);
+        return Frame {
+            role: FrameRole::Delimited,
+            bounds: Bounds::new(null_w, 0, 0),
+            ink: PaintToken::Inherit,
+            surface: PaintToken::Inherit,
+            border: None,
+            edit_zone: false,
+            items: Arc::from(&[][..]),
+        };
+    };
+
+    let axis = em_mul(consts.axis_height, scale);
+    let Some(base_m) = font.glyph(ch) else {
+        let fallback_w = em_mul(em_from_f32(0.4), scale);
+        let half = min_total_height / 2;
+        return Frame {
+            role: FrameRole::Delimited,
+            bounds: Bounds::new(fallback_w, em_add(axis, half), em_sub(half, axis).max(0)),
+            ink,
+            surface: PaintToken::Inherit,
+            border: None,
+            edit_zone: false,
+            items: Arc::from([ChildItem {
+                du: 0,
+                dv: 0,
+                rel_src_start: 0,
+                src_len: 0,
+                content: IrElement::CharAtom {
+                    slot: FontSlot::MainRegular,
+                    scale,
+                    codepoint: u32::from(ch),
+                    ink: PaintToken::Inherit,
+                    bounds: Bounds::new(fallback_w, em_add(axis, half), em_sub(half, axis).max(0)),
+                },
+            }]),
+        };
+    };
+
+    let unscaled_target = if scale > 0 {
+        em_to_f32(min_total_height) / em_to_f32(scale).max(0.05)
+    } else {
+        em_to_f32(min_total_height)
+    };
+
+    let var_m = pick_vertical_variant(font, ch, base_m, unscaled_target);
+    let var_total_f = var_m.ascent + var_m.descent;
+
+    if var_total_f + 0.02 >= unscaled_target || font.vertical_assembly(ch).is_none() {
+        let slot = size_slot_for_variant(base_m.glyph_id, var_m.glyph_id, var_total_f);
+        let w = em_mul(em_from_f32(var_m.advance), scale);
+        let asc = em_mul(em_from_f32(var_m.ascent), scale);
+        let desc = em_mul(em_from_f32(var_m.descent), scale);
+        let glyph_mid = (asc - desc) / 2;
+        let dv = em_sub(axis, glyph_mid);
+        let final_asc = em_add(asc, dv).max(0);
+        let final_desc = em_sub(desc, dv).max(0);
+        return Frame {
+            role: FrameRole::Delimited,
+            bounds: Bounds::new(w, final_asc, final_desc),
+            ink,
+            surface: PaintToken::Inherit,
+            border: None,
+            edit_zone: false,
+            items: Arc::from([ChildItem {
+                du: 0,
+                dv,
+                rel_src_start: 0,
+                src_len: 0,
+                content: IrElement::CharAtom {
+                    slot,
+                    scale,
+                    codepoint: u32::from(ch),
+                    ink: PaintToken::Inherit,
+                    bounds: Bounds::new(w, asc, desc),
+                },
+            }]),
+        };
+    }
+
+    // Extensible multi-piece assembly (`top`, `mid`, `bot`, `extender` repeaters) in `Size4Regular`!
+    let asm = font.vertical_assembly(ch).unwrap();
+    let min_overlap = em_mul(em_from_f32(asm.min_connector_overlap.max(0.02)), scale);
+    let non_ext_sum: EmUnit = asm
+        .parts
+        .iter()
+        .filter(|p| !p.extender)
+        .map(|p| em_mul(em_from_f32(p.full_advance), scale))
+        .fold(0, em_add);
+    let ext_count = asm.parts.iter().filter(|p| p.extender).count().max(1);
+    let ext_adv = asm
+        .parts
+        .iter()
+        .find(|p| p.extender)
+        .map_or(ONE_EM / 2, |p| {
+            em_mul(em_from_f32(p.full_advance), scale).max(ONE_PT)
+        });
+    let eff_step = em_sub(ext_adv, min_overlap).max(ONE_PT);
+    let needed = em_sub(min_total_height, non_ext_sum).max(0);
+    let reps = (((needed as i64) + (eff_step as i64 * ext_count as i64) - 1)
+        / (eff_step as i64 * ext_count as i64))
+        .clamp(1, 64) as usize;
+
+    let mut children: Vec<ChildItem> = Vec::with_capacity(asm.parts.len() + reps * ext_count);
+    let mut cur_bottom: EmUnit = 0;
+    let mut max_w: EmUnit = 0;
+    let total_parts = asm.parts.len();
+
+    for (p_idx, part) in asm.parts.iter().enumerate() {
+        let count = if part.extender { reps } else { 1 };
+        let pm = part.glyph;
+        let pw = em_mul(em_from_f32(pm.advance), scale);
+        let p_asc = em_mul(em_from_f32(pm.ascent), scale);
+        let p_desc = em_mul(em_from_f32(pm.descent), scale);
+        let p_full = em_mul(em_from_f32(part.full_advance), scale);
+        max_w = max_w.max(pw);
+        let piece_cp = extensible_piece_codepoint(ch, p_idx, total_parts, part.extender);
+
+        for r in 0..count {
+            if !(p_idx == 0 && r == 0) {
+                cur_bottom = em_sub(cur_bottom, min_overlap);
+            }
+            let dv = em_add(cur_bottom, p_desc);
+            children.push(ChildItem {
+                du: 0,
+                dv,
+                rel_src_start: 0,
+                src_len: 0,
+                content: IrElement::CharAtom {
+                    slot: FontSlot::Size4Regular,
+                    scale,
+                    codepoint: piece_cp,
+                    ink: PaintToken::Inherit,
+                    bounds: Bounds::new(pw, p_asc, p_desc),
+                },
+            });
+            cur_bottom = em_add(cur_bottom, p_full);
+        }
+    }
+
+    let assembled_h = cur_bottom.max(min_total_height);
+    let shift_v = em_sub(axis, assembled_h / 2);
+    for child in &mut children {
+        child.dv = em_add(child.dv, shift_v);
+    }
+    let final_asc = em_add(assembled_h, shift_v).max(0);
+    let final_desc = (-shift_v).max(0);
+
+    Frame {
+        role: FrameRole::Delimited,
+        bounds: Bounds::new(max_w, final_asc, final_desc),
+        ink,
+        surface: PaintToken::Inherit,
+        border: None,
+        edit_zone: false,
+        items: children.into(),
+    }
+}
+
+/// Builds a horizontally stretched accent / brace / arrow [`Frame`] of at least `min_width`.
+pub(crate) fn build_horizontal_stretchy(
+    font: &dyn MathFont,
+    ch: char,
+    min_width: EmUnit,
+    scale: EmUnit,
+    ink: PaintToken,
+) -> Frame {
+    let Some(base_m) = font.glyph(ch) else {
+        let th = em_ratio(ONE_PT, 2, 5);
+        return Frame {
+            role: FrameRole::Accent,
+            bounds: Bounds::new(min_width, th, 0),
+            ink,
+            surface: PaintToken::Inherit,
+            border: None,
+            edit_zone: false,
+            items: Arc::from([ChildItem {
+                du: 0,
+                dv: 0,
+                rel_src_start: 0,
+                src_len: 0,
+                content: IrElement::RuleBar {
+                    width: min_width,
+                    thickness: th,
+                    ink: PaintToken::Inherit,
+                },
+            }]),
+        };
+    };
+
+    let unscaled_w = if scale > 0 {
+        em_to_f32(min_width) / em_to_f32(scale).max(0.05)
+    } else {
+        em_to_f32(min_width)
+    };
+    let variants = font.horizontal_variants(ch);
+    let var_m = variants
+        .iter()
+        .find(|v| v.advance + 0.01 >= unscaled_w)
+        .or_else(|| variants.last())
+        .copied()
+        .unwrap_or(base_m);
+
+    let vw = em_mul(em_from_f32(var_m.advance), scale).max(min_width);
+    let v_asc = em_mul(em_from_f32(var_m.ascent.max(0.05)), scale);
+    let v_desc = em_mul(em_from_f32(var_m.descent.max(0.0)), scale);
+    let slot = if var_m.glyph_id == base_m.glyph_id {
+        FontSlot::MainRegular
+    } else {
+        FontSlot::Size2Regular
+    };
+
+    Frame {
+        role: FrameRole::Accent,
+        bounds: Bounds::new(vw, v_asc, v_desc),
+        ink,
+        surface: PaintToken::Inherit,
+        border: None,
+        edit_zone: false,
+        items: Arc::from([ChildItem {
+            du: 0,
+            dv: 0,
+            rel_src_start: 0,
+            src_len: 0,
+            content: IrElement::CharAtom {
+                slot,
+                scale,
+                codepoint: u32::from(ch),
+                ink: PaintToken::Inherit,
+                bounds: Bounds::new(vw, v_asc, v_desc),
+            },
+        }]),
+    }
+}
+
+fn size_slot_for_variant(base_gid: u16, var_gid: u16, total_em_f: f32) -> FontSlot {
+    if var_gid == base_gid {
+        FontSlot::MainRegular
+    } else if total_em_f < 1.5 {
+        FontSlot::Size1Regular
+    } else if total_em_f < 2.1 {
+        FontSlot::Size2Regular
+    } else if total_em_f < 2.7 {
+        FontSlot::Size3Regular
+    } else {
+        FontSlot::Size4Regular
+    }
+}
+
+fn extensible_piece_codepoint(ch: char, idx: usize, total: usize, is_ext: bool) -> u32 {
+    let is_bot = idx == 0;
+    let is_top = idx + 1 == total;
+    let cp = match ch {
+        '(' => {
+            if is_ext {
+                '\u{239C}'
+            } else if is_top {
+                '\u{239B}'
+            } else {
+                '\u{239D}'
+            }
+        }
+        ')' => {
+            if is_ext {
+                '\u{239F}'
+            } else if is_top {
+                '\u{239E}'
+            } else {
+                '\u{23A0}'
+            }
+        }
+        '[' => {
+            if is_ext {
+                '\u{23A2}'
+            } else if is_top {
+                '\u{23A1}'
+            } else {
+                '\u{23A3}'
+            }
+        }
+        ']' => {
+            if is_ext {
+                '\u{23A5}'
+            } else if is_top {
+                '\u{23A4}'
+            } else {
+                '\u{23A6}'
+            }
+        }
+        '{' => {
+            if is_ext {
+                '\u{23AA}'
+            } else if is_top {
+                '\u{23A7}'
+            } else if is_bot {
+                '\u{23A9}'
+            } else {
+                '\u{23A8}'
+            }
+        }
+        '}' => {
+            if is_ext {
+                '\u{23AA}'
+            } else if is_top {
+                '\u{23AB}'
+            } else if is_bot {
+                '\u{23AD}'
+            } else {
+                '\u{23AC}'
+            }
+        }
+        '|' => '\u{23D0}',
+        '\u{2016}' => '\u{2016}',
+        _ => ch,
+    };
+    u32::from(cp)
+}

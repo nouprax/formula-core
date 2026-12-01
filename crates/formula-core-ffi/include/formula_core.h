@@ -329,6 +329,94 @@ const FcDisplayList *fc_document_list(const FcDocument *doc, size_t index);
 const char *fc_document_error(const FcDocument *doc, size_t index);
 void fc_document_free(FcDocument *doc);
 
+/* =========================================================================
+ * Composition IR v2 & Sub-Millisecond Incremental Session C ABI
+ * Coordinates are 16.16 fixed-point EmUnit (1 em == 65536, u right, v up).
+ * ========================================================================= */
+
+typedef struct FcSession FcSession;
+
+typedef enum FcMathMode {
+    FC_MATH_MODE_DISP = 0,
+    FC_MATH_MODE_INLINE = 1,
+} FcMathMode;
+
+typedef struct FcBounds {
+    int32_t width;
+    int32_t ascent;
+    int32_t descent;
+} FcBounds;
+
+typedef struct FcFlatCmd {
+    uint8_t op;
+    uint8_t slot;
+    uint8_t dir_mask;
+    uint8_t dashed;
+    uint8_t paint_kind;
+    uint8_t theme_slot;
+    uint16_t pad0;
+    uint32_t fixed_color;
+    int32_t u;
+    int32_t v;
+    int32_t width;
+    int32_t ascent;
+    int32_t descent;
+    int32_t thickness;
+    int32_t scale;
+    uint32_t codepoint;
+    uint32_t src_start;
+    uint32_t src_end;
+} FcFlatCmd;
+
+typedef struct FcStepStats {
+    uint32_t cst_rebuilt;
+    uint32_t cst_reused;
+    uint32_t ir_rebuilt;
+    uint32_t ir_reused;
+    uint32_t frame_hits;
+    uint32_t frame_misses;
+    uint32_t cells_computed;
+    uint32_t cells_reused;
+} FcStepStats;
+
+typedef struct FcHitOutcome {
+    size_t utf8_offset;
+    uint8_t side;
+    uint8_t role;
+    uint16_t pad0;
+    uint32_t src_start;
+    uint32_t src_len;
+    int32_t distance;
+} FcHitOutcome;
+
+typedef struct FcCaretBox {
+    int32_t u;
+    int32_t v_base;
+    int32_t ascent;
+    int32_t descent;
+    int32_t scale;
+    uint8_t role;
+} FcCaretBox;
+
+typedef struct FcRectBox {
+    int32_t u;
+    int32_t v;
+    int32_t width;
+    int32_t extent_v;
+} FcRectBox;
+
+FcSession *fc_session_create(FcMathMode mode);
+FcSession *fc_session_with_source(const char *utf8_src, FcMathMode mode);
+void fc_session_free(FcSession *session);
+FcStatus fc_session_set_source(FcSession *session, const char *utf8_src);
+FcStatus fc_session_edit(FcSession *session, size_t del_start, size_t del_end, const char *insert_utf8);
+FcBounds fc_session_bounds(const FcSession *session);
+FcStepStats fc_session_stats(const FcSession *session);
+const FcFlatCmd *fc_session_tape(const FcSession *session, size_t *out_count);
+FcHitOutcome fc_session_hit_test(const FcSession *session, int32_t u, int32_t v);
+FcCaretBox fc_session_caret_rect(const FcSession *session, size_t utf8_offset, uint8_t side);
+const FcRectBox *fc_session_selection_rects(FcSession *session, size_t start_utf8, size_t end_utf8, size_t *out_count);
+
 #ifdef __cplusplus
 }
 #endif

@@ -459,9 +459,255 @@ impl Renderer {
     }
 }
 
+// ============================================================================
+// Composition IR v2 & Incremental LiveSession (Swift / Kotlin UniFFI)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, uniffi::Record)]
+pub struct BoundsItem {
+    pub width: i32,
+    pub ascent: i32,
+    pub descent: i32,
+}
+
+#[derive(Debug, Clone, Copy, uniffi::Record)]
+pub struct FlatCmdItem {
+    pub op: u8,
+    pub slot: u8,
+    pub dir_mask: u8,
+    pub dashed: u8,
+    pub paint_kind: u8,
+    pub theme_slot: u8,
+    pub fixed_color: u32,
+    pub u: i32,
+    pub v: i32,
+    pub width: i32,
+    pub ascent: i32,
+    pub descent: i32,
+    pub thickness: i32,
+    pub scale: i32,
+    pub codepoint: u32,
+    pub src_start: u32,
+    pub src_end: u32,
+}
+
+#[derive(Debug, Clone, Copy, uniffi::Record)]
+pub struct StepStatsItem {
+    pub cst_rebuilt: u32,
+    pub cst_reused: u32,
+    pub ir_rebuilt: u32,
+    pub ir_reused: u32,
+    pub frame_hits: u32,
+    pub frame_misses: u32,
+    pub cells_computed: u32,
+    pub cells_reused: u32,
+}
+
+#[derive(Debug, Clone, Copy, uniffi::Record)]
+pub struct HitOutcomeItem {
+    pub utf8_offset: u64,
+    pub side: u8,
+    pub role: u8,
+    pub src_start: u32,
+    pub src_len: u32,
+    pub distance: i32,
+}
+
+#[derive(Debug, Clone, Copy, uniffi::Record)]
+pub struct CaretBoxItem {
+    pub u: i32,
+    pub v_base: i32,
+    pub ascent: i32,
+    pub descent: i32,
+    pub scale: i32,
+    pub role: u8,
+}
+
+#[derive(Debug, Clone, Copy, uniffi::Record)]
+pub struct RectBoxItem {
+    pub u: i32,
+    pub v: i32,
+    pub width: i32,
+    pub extent_v: i32,
+}
+
+/// Thread-safe incremental Composition IR v2 session for Swift & Kotlin hosts.
+#[derive(Debug, uniffi::Object)]
+pub struct LiveSession {
+    inner: std::sync::Mutex<formula_core::Session>,
+}
+
+#[uniffi::export]
+impl LiveSession {
+    #[uniffi::constructor]
+    pub fn new(disp_mode: bool) -> Arc<LiveSession> {
+        let opts = formula_core::SessionOpts {
+            mode: if disp_mode {
+                formula_core::MathMode::Disp
+            } else {
+                formula_core::MathMode::Inline
+            },
+            ..Default::default()
+        };
+        Arc::new(LiveSession {
+            inner: std::sync::Mutex::new(formula_core::Session::new(opts)),
+        })
+    }
+
+    #[uniffi::constructor]
+    pub fn with_source(src: String, disp_mode: bool) -> Arc<LiveSession> {
+        let opts = formula_core::SessionOpts {
+            mode: if disp_mode {
+                formula_core::MathMode::Disp
+            } else {
+                formula_core::MathMode::Inline
+            },
+            ..Default::default()
+        };
+        Arc::new(LiveSession {
+            inner: std::sync::Mutex::new(formula_core::Session::with_text(&src, opts)),
+        })
+    }
+
+    pub fn set_source(&self, src: String) {
+        if let Ok(mut s) = self.inner.lock() {
+            s.set_source(&src);
+        }
+    }
+
+    pub fn edit(&self, del_start: u64, del_end: u64, insert_text: String) {
+        if let Ok(mut s) = self.inner.lock() {
+            s.edit(formula_core::Edit {
+                delete: (del_start as usize)..(del_end as usize),
+                insert: &insert_text,
+            });
+        }
+    }
+
+    pub fn bounds(&self) -> BoundsItem {
+        let s = self.inner.lock().expect("session lock");
+        let b = s.snapshot().bounds();
+        BoundsItem {
+            width: b.width,
+            ascent: b.ascent,
+            descent: b.descent,
+        }
+    }
+
+    pub fn stats(&self) -> StepStatsItem {
+        let s = self.inner.lock().expect("session lock");
+        let st = s.last_stats();
+        StepStatsItem {
+            cst_rebuilt: st.cst_rebuilt,
+            cst_reused: st.cst_reused,
+            ir_rebuilt: st.ir_rebuilt,
+            ir_reused: st.ir_reused,
+            frame_hits: st.frame_hits,
+            frame_misses: st.frame_misses,
+            cells_computed: st.cells_computed,
+            cells_reused: st.cells_reused,
+        }
+    }
+
+    pub fn tape(&self) -> Vec<FlatCmdItem> {
+        let s = self.inner.lock().expect("session lock");
+        let t = s.snapshot().emit_tape();
+        t.as_slice()
+            .iter()
+            .map(|cmd| {
+                let (paint_kind, theme_slot, fixed_color) = match cmd.ink {
+                    formula_core::PaintToken::Inherit => (0u8, 0u8, 0u32),
+                    formula_core::PaintToken::Semantic(slot) => (1u8, slot as u8, 0u32),
+                    formula_core::PaintToken::FixedSrgb(r, ch_2, b, a) => {
+                        (2u8, 0u8, u32::from_be_bytes([r, ch_2, b, a]))
+                    }
+                };
+                FlatCmdItem {
+                    op: cmd.op as u8,
+                    slot: cmd.slot as u8,
+                    dir_mask: cmd.dir_mask,
+                    dashed: cmd.dashed,
+                    paint_kind,
+                    theme_slot,
+                    fixed_color,
+                    u: cmd.u,
+                    v: cmd.v,
+                    width: cmd.width,
+                    ascent: cmd.ascent,
+                    descent: cmd.descent,
+                    thickness: cmd.thickness,
+                    scale: cmd.scale,
+                    codepoint: cmd.codepoint,
+                    src_start: cmd.src_start,
+                    src_end: cmd.src_end,
+                }
+            })
+            .collect()
+    }
+
+    pub fn hit_test(&self, u: i32, v: i32) -> HitOutcomeItem {
+        let s = self.inner.lock().expect("session lock");
+        let h = s.snapshot().hit_test(u, v);
+        HitOutcomeItem {
+            utf8_offset: h.utf8_offset as u64,
+            side: h.side as u8,
+            role: h.role as u8,
+            src_start: h.src_start,
+            src_len: h.src_len,
+            distance: h.distance,
+        }
+    }
+
+    pub fn caret_rect(&self, utf8_offset: u64, upstream: bool) -> CaretBoxItem {
+        let s = self.inner.lock().expect("session lock");
+        let side = if upstream {
+            formula_core::CaretSide::Upstream
+        } else {
+            formula_core::CaretSide::Downstream
+        };
+        let c = s.snapshot().caret_rect(utf8_offset as usize, side);
+        CaretBoxItem {
+            u: c.u,
+            v_base: c.v_base,
+            ascent: c.ascent,
+            descent: c.descent,
+            scale: c.scale,
+            role: c.role as u8,
+        }
+    }
+
+    pub fn selection_rects(&self, start_utf8: u64, end_utf8: u64) -> Vec<RectBoxItem> {
+        let s = self.inner.lock().expect("session lock");
+        s.snapshot()
+            .selection_rects((start_utf8 as usize)..(end_utf8 as usize))
+            .into_iter()
+            .map(|r| RectBoxItem {
+                u: r.u,
+                v: r.v,
+                width: r.width,
+                extent_v: r.extent_v,
+            })
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_session_uniffi_round_trip() {
+        let ls = LiveSession::with_source(r"\frac{a+b}{c+d}".into(), true);
+        assert!(ls.bounds().width > 0);
+        assert!(ls.tape().len() >= 5);
+        ls.edit(6, 7, "x_1".into());
+        assert!(ls.stats().frame_hits >= 2);
+        let c = ls.caret_rect(6, false);
+        assert!(c.scale > 0);
+        let h = ls.hit_test(c.u + 1000, c.v_base + 4000);
+        assert!(h.utf8_offset <= 20);
+        assert!(!ls.selection_rects(6, 9).is_empty());
+    }
 
     fn renderer() -> Arc<Renderer> {
         Renderer::new(Options {

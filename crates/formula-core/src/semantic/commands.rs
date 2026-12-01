@@ -1,0 +1,4005 @@
+//! Built-in TeX / MathJax / `amsmath` command handlers, macro definition/expansion,
+//! script attachment, and design-token `PaintToken` resolution.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use super::{
+    ColPlacement, DefPatPart, EmUnit, FontChoice, Hasher128, LowerCtx, MacroDef, MathLevel, ONE_EM,
+    ONE_PT, PaintToken, PendingInfix, SLANT_CROSS, SLANT_DOWN, SLANT_UP, ScopeMode, SemAtomClass,
+    SemDim, SemLimits, SemanticItem, SemanticKind, SemanticNode, StopCond, StopReason, StreamItem,
+    SymKind, ThemeSlot, TokenStream, UserEnvDef, Variant, accent_command, classify_char,
+    collect_expanded_brace_group, em_from_f32, em_ratio, is_empty_brace_row, large_operator,
+    lower_scope_cached, lower_stream_until, negated, operator_name, record_child_issues,
+    space_command, style_char, symbol_command,
+};
+use crate::ast::{AtomClass, Length, LengthUnit, Limits};
+use crate::cst::{CstElement, CstToken, NodeKind, TokenKind, lex_tokens, parse_cst};
+use crate::semantic::DimUnit;
+
+pub(super) fn conv_atom_class(cls: AtomClass) -> SemAtomClass {
+    match cls {
+        AtomClass::Ord => SemAtomClass::Ord,
+        AtomClass::Op => SemAtomClass::Op,
+        AtomClass::Bin => SemAtomClass::Bin,
+        AtomClass::Rel => SemAtomClass::Rel,
+        AtomClass::Open => SemAtomClass::Open,
+        AtomClass::Close => SemAtomClass::Close,
+        AtomClass::Punct => SemAtomClass::Punct,
+        AtomClass::Inner => SemAtomClass::Inner,
+    }
+}
+
+pub(super) fn conv_limits(lim: Limits) -> SemLimits {
+    match lim {
+        Limits::Display => SemLimits::AutoDisp,
+        Limits::Always => SemLimits::AboveBelow,
+        Limits::Never => SemLimits::Side,
+    }
+}
+
+pub(super) fn conv_ast_length(len: Length) -> SemDim {
+    let val = em_from_f32(len.em);
+    let unit = match len.unit {
+        LengthUnit::Font => DimUnit::FontEm,
+        LengthUnit::Math => DimUnit::MathMu,
+        LengthUnit::Absolute => DimUnit::FixedEm,
+    };
+    SemDim { value: val, unit }
+}
+
+pub(super) fn font_choice_to_variant(fc: FontChoice) -> Option<Variant> {
+    Some(match fc {
+        FontChoice::DefaultMath => return None,
+        FontChoice::Roman => Variant::Normal,
+        FontChoice::Bold => Variant::Bold,
+        FontChoice::Italic => Variant::Italic,
+        FontChoice::BoldItalic => Variant::BoldItalic,
+        FontChoice::Cal | FontChoice::ScriptFont => Variant::Script,
+        FontChoice::BoldCal => Variant::BoldScript,
+        FontChoice::Frak => Variant::Fraktur,
+        FontChoice::BoldFrak => Variant::BoldFraktur,
+        FontChoice::DoubleStruck => Variant::DoubleStruck,
+        FontChoice::Sans => Variant::SansSerif,
+        FontChoice::SansBold => Variant::SansSerifBold,
+        FontChoice::SansItalic => Variant::SansSerifItalic,
+        FontChoice::Mono => Variant::Monospace,
+    })
+}
+
+pub(super) fn make_math_char_item(
+    ch: char,
+    rel_start: u32,
+    src_len: u32,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> SemanticItem {
+    let (mapped_ch, ac, kind) = classify_char(ch);
+    make_symbol_item(
+        mapped_ch,
+        conv_atom_class(ac),
+        kind,
+        rel_start,
+        src_len,
+        mode,
+        ctx,
+    )
+}
+
+pub(super) fn make_symbol_item(
+    ch: char,
+    class: SemAtomClass,
+    kind: SymKind,
+    rel_start: u32,
+    src_len: u32,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> SemanticItem {
+    let var = font_choice_to_variant(mode.font);
+    let styled_ch = style_char(ch, kind, var, mode.bold_mode);
+    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+    SemanticItem {
+        rel_src_start: rel_start,
+        src_len,
+        node: Arc::new(SemanticNode::new(
+            src_len,
+            SemanticKind::Sym {
+                raw_ch: ch,
+                styled_ch,
+                font: mode.font,
+                bold_mode: mode.bold_mode,
+                in_text: false,
+                class,
+            },
+        )),
+    }
+}
+
+pub(super) fn extract_verb_body(span: &str) -> &str {
+    let rest = span.strip_prefix("\\verb").unwrap_or("");
+    let rest = rest.strip_prefix('*').unwrap_or(rest);
+    let mut chars = rest.chars();
+    let Some(delim) = chars.next() else {
+        return "";
+    };
+    let body = chars.as_str();
+    body.strip_suffix(delim).unwrap_or(body)
+}
+
+pub(super) fn build_mono_text_run(
+    text: &str,
+    rel_start: u32,
+    src_len: u32,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> SemanticItem {
+    let mut children = Vec::with_capacity(text.len());
+    let mut byte_off = 0u32;
+    for ch in text.chars() {
+        let clen = ch.len_utf8() as u32;
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        children.push(SemanticItem {
+            rel_src_start: byte_off,
+            src_len: clen,
+            node: Arc::new(SemanticNode::new(
+                clen,
+                SemanticKind::Sym {
+                    raw_ch: ch,
+                    styled_ch: crate::variants::styled(ch, Variant::Monospace),
+                    font: FontChoice::Mono,
+                    bold_mode: false,
+                    in_text: true,
+                    class: SemAtomClass::Ord,
+                },
+            )),
+        });
+        byte_off = byte_off.saturating_add(clen);
+    }
+    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+    SemanticItem {
+        rel_src_start: rel_start,
+        src_len,
+        node: Arc::new(SemanticNode::new(
+            src_len,
+            SemanticKind::Row {
+                items: children.into(),
+                is_brace_scope: false,
+                edit_zone: false,
+            },
+        )),
+    }
+}
+
+// ============================================================================
+// Text Mode Token Lowering (`\text{...}`, `$...$` inline math, CJK `TextFallback`)
+// ============================================================================
+
+pub(super) fn lower_text_token(
+    tok: CstToken,
+    rel_start: u32,
+    src_len: u32,
+    stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+    items: &mut Vec<SemanticItem>,
+) {
+    match tok.kind() {
+        TokenKind::Comment => {}
+        TokenKind::DollarMark => {
+            // Inline `$...$` math inside `\text{...}`!
+            let delim = tok.as_str();
+            let mut math_toks = Vec::new();
+            let mut end_rel = rel_start.saturating_add(src_len);
+            while let Some(next_it) = stream.next() {
+                end_rel = next_it.rel_start().saturating_add(next_it.src_len());
+                if next_it
+                    .as_token()
+                    .is_some_and(|t| t.kind() == TokenKind::DollarMark && t.as_str() == delim)
+                {
+                    break;
+                }
+                match next_it {
+                    StreamItem::Cst { elem, .. } => match elem {
+                        CstElement::Token(t) => math_toks.push(t),
+                        CstElement::Node(n) => math_toks.extend(lex_tokens(&n.reconstruct_text())),
+                    },
+                    StreamItem::Expanded { tok: t, .. } => math_toks.push(t),
+                }
+            }
+            let math_mode = ScopeMode {
+                in_text: false,
+                font: FontChoice::DefaultMath,
+                bold_mode: false,
+            };
+            let span_len = end_rel.saturating_sub(rel_start);
+            let mut math_stream = TokenStream::from_expanded_tokens(&math_toks, 0, span_len);
+            let (math_items, _) =
+                lower_stream_until(&mut math_stream, math_mode, ctx, StopCond::None);
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            items.push(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: span_len,
+                node: Arc::new(SemanticNode::new(
+                    span_len,
+                    SemanticKind::Row {
+                        items: math_items.into(),
+                        is_brace_scope: true,
+                        edit_zone: true,
+                    },
+                )),
+            });
+        }
+        TokenKind::Whitespace | TokenKind::TildeSpace => {
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            items.push(SemanticItem {
+                rel_src_start: rel_start,
+                src_len,
+                node: Arc::new(SemanticNode::new(
+                    src_len,
+                    SemanticKind::Kern(SemDim::font_em(ONE_EM / 4)),
+                )),
+            });
+        }
+        TokenKind::ControlChar => {
+            let s = &tok.as_str()[1..];
+            if s == " " {
+                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                items.push(SemanticItem {
+                    rel_src_start: rel_start,
+                    src_len,
+                    node: Arc::new(SemanticNode::new(
+                        src_len,
+                        SemanticKind::Kern(SemDim::font_em(ONE_EM / 4)),
+                    )),
+                });
+            } else if let Some(ch) = s.chars().next() {
+                items.push(make_text_char_item(ch, rel_start, src_len, mode, ctx));
+            }
+        }
+        TokenKind::ControlWord => {
+            let name = tok.as_str().strip_prefix('\\').unwrap_or("");
+            if let Some(mac) = ctx.probe_macro(name)
+                && ctx.expansions < 2_048
+            {
+                ctx.expansions += 1;
+                let (expanded_toks, total_end) =
+                    expand_macro_invocation(&mac, stream, rel_start, src_len, ctx);
+                stream.push_expanded_tokens(
+                    &expanded_toks,
+                    rel_start,
+                    total_end.saturating_sub(rel_start),
+                );
+                return;
+            }
+            match name {
+                "textbf" => {
+                    let sub_mode = ScopeMode {
+                        in_text: true,
+                        font: FontChoice::Bold,
+                        bold_mode: false,
+                    };
+                    if let Some(arg) = read_math_arg(stream, sub_mode, ctx, rel_start + src_len) {
+                        items.push(arg);
+                    }
+                }
+                "textit" | "emph" => {
+                    let sub_mode = ScopeMode {
+                        in_text: true,
+                        font: FontChoice::Italic,
+                        bold_mode: false,
+                    };
+                    if let Some(arg) = read_math_arg(stream, sub_mode, ctx, rel_start + src_len) {
+                        items.push(arg);
+                    }
+                }
+                "textrm" | "textnormal" | "text" => {
+                    let sub_mode = ScopeMode {
+                        in_text: true,
+                        font: FontChoice::Roman,
+                        bold_mode: false,
+                    };
+                    if let Some(arg) = read_math_arg(stream, sub_mode, ctx, rel_start + src_len) {
+                        items.push(arg);
+                    }
+                }
+                "textsf" => {
+                    let sub_mode = ScopeMode {
+                        in_text: true,
+                        font: FontChoice::Sans,
+                        bold_mode: false,
+                    };
+                    if let Some(arg) = read_math_arg(stream, sub_mode, ctx, rel_start + src_len) {
+                        items.push(arg);
+                    }
+                }
+                "texttt" => {
+                    let sub_mode = ScopeMode {
+                        in_text: true,
+                        font: FontChoice::Mono,
+                        bold_mode: false,
+                    };
+                    if let Some(arg) = read_math_arg(stream, sub_mode, ctx, rel_start + src_len) {
+                        items.push(arg);
+                    }
+                }
+                "textcolor" | "color" => {
+                    if let Some(it) =
+                        dispatch_math_command(name, rel_start, src_len, stream, mode, ctx)
+                    {
+                        items.push(it);
+                    }
+                }
+                _ => {
+                    // Skip spaces after control word in text mode per TeX lexical rule.
+                    if stream
+                        .peek()
+                        .and_then(StreamItem::as_token)
+                        .is_some_and(|t| t.kind() == TokenKind::Whitespace)
+                    {
+                        stream.next();
+                    }
+                    if let Some((ch, _, _)) = symbol_command(name) {
+                        items.push(make_text_char_item(ch, rel_start, src_len, mode, ctx));
+                    }
+                }
+            }
+        }
+        _ => {
+            for ch in tok.as_str().chars() {
+                items.push(make_text_char_item(ch, rel_start, src_len, mode, ctx));
+            }
+        }
+    }
+}
+
+fn make_text_char_item(
+    ch: char,
+    rel_start: u32,
+    src_len: u32,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> SemanticItem {
+    let font = if mode.font == FontChoice::DefaultMath {
+        FontChoice::Roman
+    } else {
+        mode.font
+    };
+    let styled_ch = match font_choice_to_variant(font) {
+        Some(v) if v != Variant::Normal => crate::variants::styled(ch, v),
+        _ => ch,
+    };
+    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+    SemanticItem {
+        rel_src_start: rel_start,
+        src_len,
+        node: Arc::new(SemanticNode::new(
+            src_len,
+            SemanticKind::Sym {
+                raw_ch: ch,
+                styled_ch,
+                font,
+                bold_mode: false,
+                in_text: true,
+                class: SemAtomClass::Ord,
+            },
+        )),
+    }
+}
+
+// ============================================================================
+// Post-Atom Script & Limit Attachment (`^`, `_`, `'`, `\limits`, `\nolimits`)
+// ============================================================================
+
+pub(super) fn attach_trailing_scripts(
+    mut base: SemanticItem,
+    stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> SemanticItem {
+    let mut sup: Option<SemanticItem> = None;
+    let mut sub: Option<SemanticItem> = None;
+    let mut prime_chars: Vec<(u32, u32)> = Vec::new();
+    let script_mode = ScopeMode {
+        in_text: false,
+        font: FontChoice::DefaultMath,
+        bold_mode: mode.bold_mode,
+    };
+
+    loop {
+        stream.skip_ws_and_comments();
+        let Some(peek) = stream.peek() else {
+            break;
+        };
+        let Some(tok) = peek.as_token() else {
+            break;
+        };
+
+        match tok.kind() {
+            TokenKind::PrimeMark => {
+                let it = stream.next().unwrap();
+                prime_chars.push((it.rel_start(), it.src_len()));
+            }
+            TokenKind::ControlWord
+                if matches!(tok.as_str(), "\\limits" | "\\nolimits" | "\\displaylimits") =>
+            {
+                let kw_it = stream.next().unwrap();
+                let kw = kw_it.as_token().unwrap().as_str();
+                let _ = ctx.probe_macro(&kw[1..]);
+                let new_lim = match kw {
+                    "\\limits" => SemLimits::AboveBelow,
+                    "\\nolimits" => SemLimits::Side,
+                    _ => SemLimits::AutoDisp,
+                };
+                base =
+                    apply_limits_override(base, new_lim, kw_it.rel_start() + kw_it.src_len(), ctx);
+            }
+            TokenKind::SuperMark | TokenKind::SubMark => {
+                let is_sup = tok.kind() == TokenKind::SuperMark;
+                let mark_it = stream.next().unwrap();
+                let mark_end = mark_it.rel_start().saturating_add(mark_it.src_len());
+                let arg = read_script_arg(stream, script_mode, ctx, mark_end);
+                if is_sup {
+                    if sup.is_some() {
+                        ctx.issue(
+                            "double-superscript",
+                            "double superscript; wrap base in braces",
+                            mark_it.rel_start(),
+                            mark_it.src_len(),
+                        );
+                    }
+                    sup = Some(arg);
+                } else {
+                    if sub.is_some() {
+                        ctx.issue(
+                            "double-subscript",
+                            "double subscript; wrap base in braces",
+                            mark_it.rel_start(),
+                            mark_it.src_len(),
+                        );
+                    }
+                    sub = Some(arg);
+                }
+            }
+            _ => break,
+        }
+    }
+
+    if !prime_chars.is_empty() {
+        let p_start = prime_chars[0].0;
+        let last_p = prime_chars[prime_chars.len() - 1];
+        let p_end = last_p.0.saturating_add(last_p.1);
+        let mut prime_items = Vec::with_capacity(prime_chars.len() + 1);
+        for (ps, pl) in &prime_chars {
+            prime_items.push(make_symbol_item(
+                '\u{2032}',
+                SemAtomClass::Ord,
+                SymKind::Fixed,
+                ps.saturating_sub(p_start),
+                *pl,
+                script_mode,
+                ctx,
+            ));
+        }
+        if let Some(existing_sup) = sup.take() {
+            let s_end = existing_sup
+                .rel_src_start
+                .saturating_add(existing_sup.src_len);
+            let total_start = p_start.min(existing_sup.rel_src_start);
+            let total_len = p_end.max(s_end).saturating_sub(total_start);
+            prime_items.push(SemanticItem {
+                rel_src_start: existing_sup.rel_src_start.saturating_sub(total_start),
+                src_len: existing_sup.src_len,
+                node: existing_sup.node,
+            });
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            sup = Some(SemanticItem {
+                rel_src_start: total_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::Row {
+                        items: prime_items.into(),
+                        is_brace_scope: false,
+                        edit_zone: true,
+                    },
+                )),
+            });
+        } else {
+            let plen = p_end.saturating_sub(p_start);
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            sup = Some(SemanticItem {
+                rel_src_start: p_start,
+                src_len: plen,
+                node: Arc::new(SemanticNode::new(
+                    plen,
+                    SemanticKind::Row {
+                        items: prime_items.into(),
+                        is_brace_scope: false,
+                        edit_zone: false,
+                    },
+                )),
+            });
+        }
+    }
+
+    if sup.is_none() && sub.is_none() {
+        return base;
+    }
+
+    let group_start = base.rel_src_start;
+    let mut group_end = base.rel_src_start.saturating_add(base.src_len);
+    if let Some(ref s) = sup {
+        group_end = group_end.max(s.rel_src_start.saturating_add(s.src_len));
+    }
+    if let Some(ref s) = sub {
+        group_end = group_end.max(s.rel_src_start.saturating_add(s.src_len));
+    }
+    let total_len = group_end.saturating_sub(group_start);
+
+    let reb_base = SemanticItem {
+        rel_src_start: 0,
+        src_len: base.src_len,
+        node: base.node,
+    };
+    let reb_sup = sup.map(|s| SemanticItem {
+        rel_src_start: s.rel_src_start.saturating_sub(group_start),
+        src_len: s.src_len,
+        node: s.node,
+    });
+    let reb_sub = sub.map(|s| SemanticItem {
+        rel_src_start: s.rel_src_start.saturating_sub(group_start),
+        src_len: s.src_len,
+        node: s.node,
+    });
+
+    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+    SemanticItem {
+        rel_src_start: group_start,
+        src_len: total_len,
+        node: Arc::new(SemanticNode::new(
+            total_len,
+            SemanticKind::Scripts {
+                base: reb_base,
+                sup: reb_sup,
+                sub: reb_sub,
+                is_prescript: false,
+            },
+        )),
+    }
+}
+
+fn apply_limits_override(
+    base: SemanticItem,
+    new_lim: SemLimits,
+    end_rel: u32,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> SemanticItem {
+    let span_len = end_rel.saturating_sub(base.rel_src_start);
+    let updated_kind = match &base.node.kind {
+        SemanticKind::OpAtom {
+            large_ch,
+            small_ch,
+            label,
+            body,
+            ..
+        } => SemanticKind::OpAtom {
+            large_ch: *large_ch,
+            small_ch: *small_ch,
+            label: label.clone(),
+            body: body.clone(),
+            limits: new_lim,
+        },
+        _ => SemanticKind::OpAtom {
+            large_ch: None,
+            small_ch: None,
+            label: None,
+            body: Some(SemanticItem {
+                rel_src_start: 0,
+                src_len: base.src_len,
+                node: base.node,
+            }),
+            limits: new_lim,
+        },
+    };
+    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+    SemanticItem {
+        rel_src_start: base.rel_src_start,
+        src_len: span_len,
+        node: Arc::new(SemanticNode::new(span_len, updated_kind)),
+    }
+}
+
+/// Reads a single TeX script/macro argument (`{...}` group or single unbraced token/atom,
+/// e.g. `x^12` consumes ONLY `'1'`, leaving `'2'` on the stream!).
+fn read_script_arg(
+    stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+    fallback_rel: u32,
+) -> SemanticItem {
+    if let Some(arg) = read_math_arg(stream, mode, ctx, fallback_rel) {
+        arg
+    } else {
+        ctx.issue("missing-script", "missing script argument", fallback_rel, 0);
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        SemanticItem {
+            rel_src_start: fallback_rel,
+            src_len: 0,
+            node: Arc::new(SemanticNode::new(0, SemanticKind::Placeholder)),
+        }
+    }
+}
+
+/// Reads one mandatory TeX math argument from `stream` (`{...}` scope or next expanded token/command).
+pub(super) fn read_math_arg(
+    stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+    fallback_rel: u32,
+) -> Option<SemanticItem> {
+    loop {
+        stream.skip_ws_and_comments();
+        let next_it = stream.next()?;
+        let rel_start = next_it.rel_start();
+        let src_len = next_it.src_len();
+
+        match next_it {
+            StreamItem::Cst {
+                elem: CstElement::Node(cst_sub),
+                ..
+            } => {
+                let sub_out = lower_scope_cached(
+                    &cst_sub,
+                    ctx.scope_abs_base.saturating_add(rel_start),
+                    mode,
+                    ctx.env,
+                    ctx.cache,
+                    ctx.counts,
+                    ctx.depth + 1,
+                    false,
+                );
+                ctx.read_set
+                    .extend_outer(&sub_out.read_set, &ctx.local_delta);
+                if sub_out.global_delta.has_entries() {
+                    ctx.local_delta
+                        .macros
+                        .extend(sub_out.global_delta.macros.clone());
+                    ctx.global_delta.macros.extend(sub_out.global_delta.macros);
+                    ctx.local_delta
+                        .colors
+                        .extend(sub_out.global_delta.colors.clone());
+                    ctx.global_delta.colors.extend(sub_out.global_delta.colors);
+                }
+                record_child_issues(ctx, &sub_out.issues);
+
+                // Empty `{}` argument (`\frac{}{x}`, `x^{}`): emit interactive `Placeholder`!
+                let node =
+                    if is_empty_brace_row(&sub_out.node) && cst_sub.kind == NodeKind::BraceScope {
+                        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                        let ph = Arc::new(SemanticNode::new(0, SemanticKind::Placeholder));
+                        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                        Arc::new(SemanticNode::new(
+                            src_len,
+                            SemanticKind::Row {
+                                items: Arc::from([SemanticItem {
+                                    rel_src_start: src_len / 2,
+                                    src_len: 0,
+                                    node: ph,
+                                }]),
+                                is_brace_scope: true,
+                                edit_zone: true,
+                            },
+                        ))
+                    } else {
+                        sub_out.node
+                    };
+                return Some(SemanticItem {
+                    rel_src_start: rel_start,
+                    src_len,
+                    node,
+                });
+            }
+            StreamItem::Cst {
+                elem: CstElement::Token(tok),
+                ..
+            }
+            | StreamItem::Expanded { tok, .. } => match tok.kind() {
+                TokenKind::OpenBrace => {
+                    let group_toks = collect_expanded_brace_group(stream);
+                    let mut sub_stream =
+                        TokenStream::from_expanded_tokens(&group_toks, rel_start, src_len);
+                    let saved_env = ctx.env.clone();
+                    let saved_local = ctx.local_delta.clone();
+                    let (sub_items, _) =
+                        lower_stream_until(&mut sub_stream, mode, ctx, StopCond::None);
+                    *ctx.env = saved_env;
+                    ctx.env.merge_from(&ctx.global_delta);
+                    ctx.local_delta = saved_local;
+
+                    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                    return Some(SemanticItem {
+                        rel_src_start: rel_start,
+                        src_len,
+                        node: Arc::new(SemanticNode::new(
+                            src_len,
+                            SemanticKind::Row {
+                                items: sub_items.into(),
+                                is_brace_scope: true,
+                                edit_zone: false,
+                            },
+                        )),
+                    });
+                }
+                TokenKind::CloseBrace => {
+                    ctx.issue(
+                        "missing-arg",
+                        "unexpected '}' instead of argument",
+                        rel_start,
+                        src_len,
+                    );
+                    return None;
+                }
+                TokenKind::ControlWord => {
+                    let name = tok.as_str().strip_prefix('\\').unwrap_or("");
+                    if !is_macro_def_command(name)
+                        && let Some(mac) = ctx.probe_macro(name)
+                        && ctx.expansions < 2_048
+                    {
+                        ctx.expansions += 1;
+                        let (expanded_toks, total_end) =
+                            expand_macro_invocation(&mac, stream, rel_start, src_len, ctx);
+                        stream.push_expanded_tokens(
+                            &expanded_toks,
+                            rel_start,
+                            total_end.saturating_sub(rel_start),
+                        );
+                        continue;
+                    }
+                    if mode.in_text {
+                        let mut tmp = Vec::new();
+                        lower_text_token(tok, rel_start, src_len, stream, mode, ctx, &mut tmp);
+                        return tmp.into_iter().next();
+                    }
+                    return dispatch_math_command(name, rel_start, src_len, stream, mode, ctx);
+                }
+                TokenKind::ControlChar => {
+                    let s = &tok.as_str()[1..];
+                    if let Some((ch, ac, kind)) = symbol_command(s) {
+                        return Some(make_symbol_item(
+                            ch,
+                            conv_atom_class(ac),
+                            kind,
+                            rel_start,
+                            src_len,
+                            mode,
+                            ctx,
+                        ));
+                    }
+                    let ch = s.chars().next().unwrap_or('?');
+                    return Some(make_math_char_item(ch, rel_start, src_len, mode, ctx));
+                }
+                _ => {
+                    if mode.in_text {
+                        let ch = tok.as_str().chars().next().unwrap_or(' ');
+                        return Some(make_text_char_item(ch, rel_start, src_len, mode, ctx));
+                    }
+                    let ch = tok.as_str().chars().next().unwrap_or('?');
+                    let item = make_math_char_item(ch, rel_start, src_len, mode, ctx);
+                    let _ = fallback_rel;
+                    return Some(item);
+                }
+            },
+        }
+    }
+}
+
+/// Reads an optional `[...]` math argument if the next non-ws token is `[`.
+fn read_optional_bracket_math_arg(
+    stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> Option<SemanticItem> {
+    stream.skip_ws_and_comments();
+    let is_open = stream
+        .peek()
+        .and_then(StreamItem::as_token)
+        .is_some_and(|t| t.kind() == TokenKind::OpenBracket);
+    if !is_open {
+        return None;
+    }
+    let open_it = stream.next().unwrap();
+    let start_rel = open_it.rel_start();
+    let mut end_rel = start_rel.saturating_add(open_it.src_len());
+    let mut bracket_elems: Vec<CstElement> = Vec::new();
+    let mut depth = 1usize;
+
+    while let Some(it) = stream.next() {
+        end_rel = it.rel_start().saturating_add(it.src_len());
+        if let Some(tok) = it.as_token() {
+            match tok.kind() {
+                TokenKind::OpenBracket => depth += 1,
+                TokenKind::CloseBracket => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        match it {
+            StreamItem::Cst { elem, .. } => bracket_elems.push(elem),
+            StreamItem::Expanded { tok, .. } => bracket_elems.push(CstElement::Token(tok)),
+        }
+    }
+
+    let inner_base = start_rel.saturating_add(1);
+    let mut inner_stream = TokenStream::from_elements(&bracket_elems, inner_base);
+    let (mut inner_items, _) = lower_stream_until(&mut inner_stream, mode, ctx, StopCond::None);
+    for child in &mut inner_items {
+        child.rel_src_start = child.rel_src_start.saturating_sub(start_rel);
+    }
+    let span_len = end_rel.saturating_sub(start_rel);
+    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+    Some(SemanticItem {
+        rel_src_start: start_rel,
+        src_len: span_len,
+        node: Arc::new(SemanticNode::new(
+            span_len,
+            SemanticKind::Row {
+                items: inner_items.into(),
+                is_brace_scope: false,
+                edit_zone: true,
+            },
+        )),
+    })
+}
+
+/// Reads an optional `[...]` argument as raw trimmed text (e.g. `[RGB]`, `[2]`, `[l]`, `[4pt]`).
+pub(super) fn read_optional_bracket_str(stream: &mut TokenStream) -> Option<(String, u32)> {
+    stream.skip_ws_and_comments();
+    let is_open = stream
+        .peek()
+        .and_then(StreamItem::as_token)
+        .is_some_and(|t| t.kind() == TokenKind::OpenBracket);
+    if !is_open {
+        return None;
+    }
+    let open_it = stream.next().unwrap();
+    let mut end_rel = open_it.rel_start().saturating_add(open_it.src_len());
+    let mut out = String::new();
+    let mut depth = 1usize;
+
+    while let Some(it) = stream.next() {
+        end_rel = it.rel_start().saturating_add(it.src_len());
+        if let Some(tok) = it.as_token() {
+            match tok.kind() {
+                TokenKind::OpenBracket => depth += 1,
+                TokenKind::CloseBracket => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            out.push_str(tok.as_str());
+        } else if let StreamItem::Cst {
+            elem: CstElement::Node(n),
+            ..
+        } = it
+        {
+            out.push_str(&n.reconstruct_text());
+        }
+    }
+    Some((out, end_rel))
+}
+
+/// Reads a mandatory `{...}` (or single token) argument as plain string + end offset.
+pub(super) fn read_braced_str(stream: &mut TokenStream) -> Option<(String, u32)> {
+    stream.skip_ws_and_comments();
+    let it = stream.next()?;
+    let end_rel = it.rel_start().saturating_add(it.src_len());
+    match it {
+        StreamItem::Cst {
+            elem: CstElement::Node(n),
+            ..
+        } => {
+            if n.kind == NodeKind::BraceScope && n.children.len() >= 2 {
+                let mut s = String::new();
+                for c in &n.children[1..n.children.len() - 1] {
+                    match c {
+                        CstElement::Token(t) => s.push_str(t.as_str()),
+                        CstElement::Node(sub) => s.push_str(&sub.reconstruct_text()),
+                    }
+                }
+                Some((s, end_rel))
+            } else {
+                Some((n.reconstruct_text(), end_rel))
+            }
+        }
+        StreamItem::Cst {
+            elem: CstElement::Token(tok),
+            ..
+        }
+        | StreamItem::Expanded { tok, .. } => {
+            if tok.kind() == TokenKind::OpenBrace {
+                let group = collect_expanded_brace_group(stream);
+                let mut s = String::new();
+                for t in &group {
+                    s.push_str(t.as_str());
+                }
+                Some((s, end_rel))
+            } else {
+                Some((tok.as_str().to_owned(), end_rel))
+            }
+        }
+    }
+}
+
+/// Reads a mandatory `{...}` (or single token) argument as raw `Vec<CstToken>` for macro bodies.
+fn read_raw_token_group(stream: &mut TokenStream) -> Option<(Vec<CstToken>, u32)> {
+    stream.skip_ws_and_comments();
+    let it = stream.next()?;
+    let end_rel = it.rel_start().saturating_add(it.src_len());
+    match it {
+        StreamItem::Cst {
+            elem: CstElement::Node(n),
+            ..
+        } => {
+            if n.kind == NodeKind::BraceScope && n.children.len() >= 2 {
+                let mut toks = Vec::new();
+                flatten_elements_to_tokens(&n.children[1..n.children.len() - 1], &mut toks);
+                Some((toks, end_rel))
+            } else {
+                let mut toks = Vec::new();
+                flatten_elements_to_tokens(&n.children, &mut toks);
+                Some((toks, end_rel))
+            }
+        }
+        StreamItem::Cst {
+            elem: CstElement::Token(tok),
+            ..
+        }
+        | StreamItem::Expanded { tok, .. } => {
+            if tok.kind() == TokenKind::OpenBrace {
+                Some((collect_expanded_brace_group(stream), end_rel))
+            } else {
+                Some((vec![tok], end_rel))
+            }
+        }
+    }
+}
+
+fn flatten_elements_to_tokens(elems: &[CstElement], out: &mut Vec<CstToken>) {
+    for el in elems {
+        match el {
+            CstElement::Token(t) => out.push(t.clone()),
+            CstElement::Node(n) => flatten_elements_to_tokens(&n.children, out),
+        }
+    }
+}
+
+// ============================================================================
+// Scoped Macro Definitions & Parameterized Stream Expansion (INV-3)
+// ============================================================================
+
+pub(super) fn is_macro_def_command(name: &str) -> bool {
+    matches!(
+        name,
+        "newcommand"
+            | "renewcommand"
+            | "providecommand"
+            | "def"
+            | "edef"
+            | "gdef"
+            | "xdef"
+            | "let"
+            | "global"
+            | "DeclareMathOperator"
+            | "DeclarePairedDelimiter"
+            | "newenvironment"
+            | "renewenvironment"
+            | "definecolor"
+    )
+}
+
+pub(super) fn expand_macro_invocation(
+    mac: &MacroDef,
+    stream: &mut TokenStream,
+    call_start: u32,
+    call_len: u32,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> (Vec<CstToken>, u32) {
+    let mut end_rel = call_start.saturating_add(call_len);
+    let mut args: [Vec<CstToken>; 9] = Default::default();
+
+    if let Some(ref pat) = mac.pattern {
+        // Delimited `\def` template matching (`\def\pair(#1,#2){...}`).
+        let mut p_idx = 0usize;
+        while p_idx < pat.len() {
+            match &pat[p_idx] {
+                DefPatPart::Literal(lit) => {
+                    // Consume matching literal from stream if present.
+                    stream.skip_ws_and_comments();
+                    if let Some(it) = stream.peek()
+                        && it.as_token().is_some_and(|t| t.as_str() == lit)
+                    {
+                        let consumed = stream.next().unwrap();
+                        end_rel = end_rel.max(consumed.rel_start() + consumed.src_len());
+                    }
+                    p_idx += 1;
+                }
+                DefPatPart::Param(slot) => {
+                    let slot_idx = usize::from(slot.saturating_sub(1)).min(8);
+                    // Check if immediately followed by a literal delimiter!
+                    if let Some(DefPatPart::Literal(delim_lit)) = pat.get(p_idx + 1) {
+                        let mut collected = Vec::new();
+                        while let Some(it) = stream.next() {
+                            end_rel = end_rel.max(it.rel_start() + it.src_len());
+                            if it.as_token().is_some_and(|t| t.as_str() == delim_lit) {
+                                p_idx += 1; // also consumed `delim_lit`!
+                                break;
+                            }
+                            match it {
+                                StreamItem::Cst { elem, .. } => {
+                                    flatten_elements_to_tokens(&[elem], &mut collected);
+                                }
+                                StreamItem::Expanded { tok, .. } => collected.push(tok),
+                            }
+                        }
+                        args[slot_idx] = collected;
+                    } else if let Some((toks, arg_end)) = read_raw_token_group(stream) {
+                        end_rel = end_rel.max(arg_end);
+                        args[slot_idx] = toks;
+                    } else {
+                        ctx.issue("macro-arg", "missing macro argument", call_start, call_len);
+                    }
+                    p_idx += 1;
+                }
+            }
+        }
+    } else if mac.num_params > 0 {
+        let mut start_param = 0u8;
+        if let Some(ref default_arg1) = mac.opt_default {
+            if let Some((opt_str, opt_end)) = read_optional_bracket_str(stream) {
+                end_rel = end_rel.max(opt_end);
+                args[0] = lex_tokens(&opt_str);
+            } else {
+                args[0] = default_arg1.to_vec();
+            }
+            start_param = 1;
+        }
+        for p in start_param..mac.num_params.min(9) {
+            if let Some((toks, arg_end)) = read_raw_token_group(stream) {
+                end_rel = end_rel.max(arg_end);
+                args[usize::from(p)] = toks;
+            } else {
+                ctx.issue("macro-arg", "missing macro argument", call_start, call_len);
+            }
+        }
+    }
+
+    // Substitute `#1`..`#9` (and `##` -> `#`) into `mac.body`.
+    let mut out = Vec::with_capacity(mac.body.len() + 4);
+    let mut i = 0usize;
+    while i < mac.body.len() {
+        if mac.body[i].kind() == TokenKind::HashMark && i + 1 < mac.body.len() {
+            let next = &mac.body[i + 1];
+            if next.kind() == TokenKind::HashMark {
+                out.push(next.clone());
+                i += 2;
+                continue;
+            }
+            if next.kind() == TokenKind::CharTok
+                && let Some(digit) = next.as_str().chars().next().and_then(|c| c.to_digit(10))
+                && (1..=9).contains(&digit)
+            {
+                out.extend_from_slice(&args[(digit - 1) as usize]);
+                i += 2;
+                continue;
+            }
+        }
+        out.push(mac.body[i].clone());
+        i += 1;
+    }
+
+    (out, end_rel)
+}
+
+fn handle_macro_def_command(
+    name: &str,
+    rel_start: u32,
+    src_len: u32,
+    stream: &mut TokenStream,
+    ctx: &mut LowerCtx<'_, '_>,
+    force_global: bool,
+) {
+    match name {
+        "global" => {
+            stream.skip_ws_and_comments();
+            if let Some(next_it) = stream.next()
+                && let Some(tok) = next_it.as_token()
+                && tok.kind() == TokenKind::ControlWord
+            {
+                let sub_name = tok.as_str().strip_prefix('\\').unwrap_or("");
+                handle_macro_def_command(
+                    sub_name,
+                    next_it.rel_start(),
+                    next_it.src_len(),
+                    stream,
+                    ctx,
+                    true,
+                );
+            }
+        }
+        "newcommand" | "renewcommand" | "providecommand" => {
+            // Optional `*`
+            consume_optional_star(stream);
+            let Some(cs_name) = read_control_sequence_name(stream) else {
+                ctx.issue(
+                    "bad-macro-def",
+                    "expected macro name after \\newcommand",
+                    rel_start,
+                    src_len,
+                );
+                return;
+            };
+            // Probe first for `providecommand` / dependency tracking!
+            let already_exists = ctx.probe_macro(&cs_name).is_some();
+            let mut num_params = 0u8;
+            let mut opt_default = None;
+            if let Some((n_str, _)) = read_optional_bracket_str(stream) {
+                num_params = n_str.trim().parse::<u8>().unwrap_or(0).min(9);
+                if let Some((def_str, _)) = read_optional_bracket_str(stream) {
+                    opt_default = Some(Arc::from(lex_tokens(&def_str)));
+                }
+            }
+            let Some((body_toks, _)) = read_raw_token_group(stream) else {
+                ctx.issue(
+                    "bad-macro-def",
+                    "missing replacement body in \\newcommand",
+                    rel_start,
+                    src_len,
+                );
+                return;
+            };
+            if name == "providecommand" && already_exists {
+                return;
+            }
+            let hash = MacroDef::compute_hash(num_params, &opt_default, &None, &body_toks);
+            let def = MacroDef {
+                num_params,
+                opt_default,
+                pattern: None,
+                body: body_toks.into(),
+                def_hash128: hash,
+            };
+            ctx.install_macro(cs_name, def, force_global);
+        }
+        "def" | "edef" | "gdef" | "xdef" => {
+            let is_global = force_global || matches!(name, "gdef" | "xdef");
+            let Some(cs_name) = read_control_sequence_name(stream) else {
+                ctx.issue(
+                    "bad-def",
+                    "expected control sequence after \\def",
+                    rel_start,
+                    src_len,
+                );
+                return;
+            };
+            // Read parameter template up to `{`!
+            let mut pat_parts: Vec<DefPatPart> = Vec::new();
+            let mut max_param = 0u8;
+            let mut has_literals = false;
+            while let Some(peek) = stream.peek() {
+                let is_brace = match peek {
+                    StreamItem::Cst {
+                        elem: CstElement::Node(n),
+                        ..
+                    } => n.kind == NodeKind::BraceScope,
+                    _ => peek
+                        .as_token()
+                        .is_some_and(|t| t.kind() == TokenKind::OpenBrace),
+                };
+                if is_brace {
+                    break;
+                }
+                let it = stream.next().unwrap();
+                if let Some(tok) = it.as_token() {
+                    if tok.kind() == TokenKind::Whitespace || tok.kind() == TokenKind::Comment {
+                        continue;
+                    }
+                    if tok.kind() == TokenKind::HashMark {
+                        if let Some(next_it) = stream.next()
+                            && let Some(nt) = next_it.as_token()
+                            && let Some(d) = nt.as_str().chars().next().and_then(|c| c.to_digit(10))
+                            && (1..=9).contains(&d)
+                        {
+                            let p = d as u8;
+                            max_param = max_param.max(p);
+                            pat_parts.push(DefPatPart::Param(p));
+                            continue;
+                        }
+                    } else {
+                        has_literals = true;
+                        pat_parts.push(DefPatPart::Literal(tok.as_str().to_owned()));
+                    }
+                }
+            }
+            let Some((body_toks, _)) = read_raw_token_group(stream) else {
+                ctx.issue(
+                    "bad-def",
+                    "missing replacement body after \\def",
+                    rel_start,
+                    src_len,
+                );
+                return;
+            };
+            let pattern = if has_literals {
+                Some(Arc::from(pat_parts))
+            } else {
+                None
+            };
+            let hash = MacroDef::compute_hash(max_param, &None, &pattern, &body_toks);
+            let def = MacroDef {
+                num_params: max_param,
+                opt_default: None,
+                pattern,
+                body: body_toks.into(),
+                def_hash128: hash,
+            };
+            ctx.install_macro(cs_name, def, is_global);
+        }
+        "let" => {
+            let Some(cs_name) = read_control_sequence_name(stream) else {
+                return;
+            };
+            stream.skip_ws_and_comments();
+            if stream
+                .peek()
+                .and_then(StreamItem::as_token)
+                .is_some_and(|t| t.as_str() == "=")
+            {
+                stream.next();
+                stream.skip_ws_and_comments();
+            }
+            if let Some(rhs_it) = stream.next()
+                && let Some(rhs_tok) = rhs_it.as_token()
+            {
+                if rhs_tok.kind() == TokenKind::ControlWord {
+                    let target_name = rhs_tok.as_str().strip_prefix('\\').unwrap_or("");
+                    if let Some(existing_def) = ctx.probe_macro(target_name) {
+                        ctx.install_macro(cs_name, existing_def, force_global);
+                        return;
+                    }
+                }
+                let body = vec![rhs_tok.clone()];
+                let hash = MacroDef::compute_hash(0, &None, &None, &body);
+                ctx.install_macro(
+                    cs_name,
+                    MacroDef {
+                        num_params: 0,
+                        opt_default: None,
+                        pattern: None,
+                        body: body.into(),
+                        def_hash128: hash,
+                    },
+                    force_global,
+                );
+            }
+        }
+        "DeclareMathOperator" => {
+            let starred = consume_optional_star(stream);
+            let Some(cs_name) = read_control_sequence_name(stream) else {
+                return;
+            };
+            let Some((op_toks, _)) = read_raw_token_group(stream) else {
+                return;
+            };
+            let mut body = Vec::with_capacity(op_toks.len() + 4);
+            body.push(CstToken::new(
+                TokenKind::ControlWord,
+                if starred {
+                    "\\operatorname*"
+                } else {
+                    "\\operatorname"
+                },
+            ));
+            body.push(CstToken::new(TokenKind::OpenBrace, "{"));
+            body.extend(op_toks);
+            body.push(CstToken::new(TokenKind::CloseBrace, "}"));
+            let hash = MacroDef::compute_hash(0, &None, &None, &body);
+            ctx.install_macro(
+                cs_name,
+                MacroDef {
+                    num_params: 0,
+                    opt_default: None,
+                    pattern: None,
+                    body: body.into(),
+                    def_hash128: hash,
+                },
+                force_global,
+            );
+        }
+        "DeclarePairedDelimiter" => {
+            let Some(cs_name) = read_control_sequence_name(stream) else {
+                return;
+            };
+            let Some((open_toks, _)) = read_raw_token_group(stream) else {
+                return;
+            };
+            let Some((close_toks, _)) = read_raw_token_group(stream) else {
+                return;
+            };
+            // `\norm{x}` -> `\mathopen{open} x \mathclose{close}` (and `*` / `[\big]` handled via `\__paired`!)
+            let mut body = Vec::new();
+            body.push(CstToken::new(TokenKind::ControlWord, "\\__paired"));
+            body.push(CstToken::new(TokenKind::OpenBrace, "{"));
+            body.extend(open_toks);
+            body.push(CstToken::new(TokenKind::CloseBrace, "}"));
+            body.push(CstToken::new(TokenKind::OpenBrace, "{"));
+            body.extend(close_toks);
+            body.push(CstToken::new(TokenKind::CloseBrace, "}"));
+            let hash = MacroDef::compute_hash(0, &None, &None, &body);
+            ctx.install_macro(
+                cs_name,
+                MacroDef {
+                    num_params: 0,
+                    opt_default: None,
+                    pattern: None,
+                    body: body.into(),
+                    def_hash128: hash,
+                },
+                force_global,
+            );
+        }
+        "newenvironment" | "renewenvironment" => {
+            consume_optional_star(stream);
+            let Some((env_name, _)) = read_braced_str(stream) else {
+                return;
+            };
+            let mut num_params = 0u8;
+            let mut opt_default = None;
+            if let Some((n_str, _)) = read_optional_bracket_str(stream) {
+                num_params = n_str.trim().parse::<u8>().unwrap_or(0).min(9);
+                if let Some((def_str, _)) = read_optional_bracket_str(stream) {
+                    opt_default = Some(Arc::from(lex_tokens(&def_str)));
+                }
+            }
+            let Some((open_toks, _)) = read_raw_token_group(stream) else {
+                return;
+            };
+            let Some((close_toks, _)) = read_raw_token_group(stream) else {
+                return;
+            };
+            let mut h = Hasher128::new(0x5553_4552_454E_5632);
+            h.write_u8(num_params);
+            for t in &open_toks {
+                h.write_u128(t.hash128());
+            }
+            for t in &close_toks {
+                h.write_u128(t.hash128());
+            }
+            let def = UserEnvDef {
+                num_params,
+                opt_default,
+                open_toks: open_toks.into(),
+                close_toks: close_toks.into(),
+                def_hash128: h.finish(),
+            };
+            let trimmed = env_name.trim().to_owned();
+            ctx.env.define_env(trimmed.clone(), def.clone());
+            ctx.local_delta.envs.insert(trimmed.clone(), def.clone());
+            if force_global {
+                ctx.global_delta.envs.insert(trimmed, def);
+            }
+        }
+        "definecolor" => {
+            let Some((cname, _)) = read_braced_str(stream) else {
+                return;
+            };
+            let Some((model, _)) = read_braced_str(stream) else {
+                return;
+            };
+            let Some((spec, _)) = read_braced_str(stream) else {
+                return;
+            };
+            let paint = resolve_paint_spec(model.trim(), spec.trim(), ctx, rel_start, src_len);
+            ctx.install_color(cname.trim().to_owned(), paint);
+        }
+        _ => {}
+    }
+}
+
+fn consume_optional_star(stream: &mut TokenStream) -> bool {
+    stream.skip_ws_and_comments();
+    if stream
+        .peek()
+        .and_then(StreamItem::as_token)
+        .is_some_and(|t| t.kind() == TokenKind::CharTok && t.as_str() == "*")
+    {
+        stream.next();
+        true
+    } else {
+        false
+    }
+}
+
+fn read_control_sequence_name(stream: &mut TokenStream) -> Option<String> {
+    let (toks, _) = read_raw_token_group(stream)?;
+    for t in toks {
+        if t.kind() == TokenKind::ControlWord {
+            return Some(
+                t.as_str()
+                    .strip_prefix('\\')
+                    .unwrap_or(t.as_str())
+                    .to_owned(),
+            );
+        }
+        if t.kind() == TokenKind::ControlChar {
+            return Some(
+                t.as_str()
+                    .strip_prefix('\\')
+                    .unwrap_or(t.as_str())
+                    .to_owned(),
+            );
+        }
+    }
+    None
+}
+
+// ============================================================================
+// Design-Token Color Resolution (`PaintToken` & `ThemeSlot`)
+// ============================================================================
+
+pub(super) fn resolve_paint_spec(
+    model: &str,
+    spec: &str,
+    ctx: &mut LowerCtx<'_, '_>,
+    rel_start: u32,
+    src_len: u32,
+) -> PaintToken {
+    let model_trim = model.trim();
+    let spec_trim = spec.trim();
+
+    if model_trim.is_empty() || model_trim == "named" {
+        // 1. Check `\definecolor` custom table first (with positive/negative probe!).
+        if let Some(custom) = ctx.probe_color(spec_trim) {
+            return custom;
+        }
+        // 2. Explicit hex literal `#RGB` / `#RRGGBB` / `#RRGGBBAA` -> `FixedSrgb`!
+        if spec_trim.starts_with('#') {
+            if let Some(c) = crate::display::Color::from_hex(spec_trim) {
+                return PaintToken::FixedSrgb(c.r, c.g, c.b, c.a);
+            }
+            ctx.issue(
+                "bad-color",
+                format!("invalid hex color '{spec_trim}'"),
+                rel_start,
+                src_len,
+            );
+            return PaintToken::Semantic(ThemeSlot::ErrorStroke);
+        }
+        // 3. Semantic named colors -> host-themeable `ThemeSlot` design tokens!
+        if let Some(slot) = match_theme_slot(spec_trim) {
+            return PaintToken::Semantic(slot);
+        }
+    }
+
+    // 4. Explicit numeric models (`rgb`, `RGB`, `gray`) or exotic dvips/CSS shades -> `FixedSrgb`.
+    match crate::color::color(model_trim, spec_trim, &BTreeMap::new()) {
+        Ok(c) => PaintToken::FixedSrgb(c.r, c.g, c.b, c.a),
+        Err(msg) => {
+            ctx.issue("bad-color", msg, rel_start, src_len);
+            PaintToken::Semantic(ThemeSlot::ErrorStroke)
+        }
+    }
+}
+
+fn match_theme_slot(name: &str) -> Option<ThemeSlot> {
+    let lower = name.to_ascii_lowercase();
+    Some(match lower.as_str() {
+        "red" | "brickred" | "crimson" | "maroon" | "darkred" | "orangered" | "salmon" => {
+            ThemeSlot::TokenRed
+        }
+        "blue" | "navyblue" | "royalblue" | "midnightblue" | "darkblue" | "dodgerblue"
+        | "cornflowerblue" => ThemeSlot::TokenBlue,
+        "green" | "forestgreen" | "olivegreen" | "olive" | "teal" | "tealblue" | "lime"
+        | "darkgreen" | "emerald" | "seagreen" => ThemeSlot::TokenGreen,
+        "orange" | "burntorange" | "brown" | "tan" | "sepia" | "amber" | "coral" => {
+            ThemeSlot::TokenOrange
+        }
+        "purple" | "violet" | "magenta" | "plum" | "orchid" | "indigo" | "pink" | "fuchsia" => {
+            ThemeSlot::TokenPurple
+        }
+        "cyan" | "turquoise" | "skyblue" | "aqua" | "cerulean" => ThemeSlot::TokenCyan,
+        "yellow" | "goldenrod" | "dandelion" | "gold" | "apricot" => ThemeSlot::TokenYellow,
+        "black" | "white" | "gray" | "grey" | "darkgray" | "lightgray" | "silver" => {
+            ThemeSlot::TokenNeutral
+        }
+        _ => return None,
+    })
+}
+
+// ============================================================================
+// Infix Fractions (`\over`, `\atop`, `\choose`, `\brace`, `\brack`, `\above`)
+// ============================================================================
+
+pub(super) fn try_parse_infix_fraction(
+    name: &str,
+    rel_start: u32,
+    src_len: u32,
+    stream: &mut TokenStream,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> Option<PendingInfix> {
+    match name {
+        "over" => Some(PendingInfix {
+            rel_start,
+            src_len,
+            rule_thickness: None,
+            open_delim: None,
+            close_delim: None,
+        }),
+        "atop" => Some(PendingInfix {
+            rel_start,
+            src_len,
+            rule_thickness: Some(0),
+            open_delim: None,
+            close_delim: None,
+        }),
+        "choose" => Some(PendingInfix {
+            rel_start,
+            src_len,
+            rule_thickness: Some(0),
+            open_delim: Some('('),
+            close_delim: Some(')'),
+        }),
+        "brack" => Some(PendingInfix {
+            rel_start,
+            src_len,
+            rule_thickness: Some(0),
+            open_delim: Some('['),
+            close_delim: Some(']'),
+        }),
+        "brace" => Some(PendingInfix {
+            rel_start,
+            src_len,
+            rule_thickness: Some(0),
+            open_delim: Some('{'),
+            close_delim: Some('}'),
+        }),
+        "above" => {
+            let dim = read_inline_dimen(stream, ctx, rel_start + src_len);
+            Some(PendingInfix {
+                rel_start,
+                src_len,
+                rule_thickness: Some(dim.value.max(0)),
+                open_delim: None,
+                close_delim: None,
+            })
+        }
+        "overwithdelims" | "atopwithdelims" | "abovewithdelims" => {
+            let (open_delim, p1) = read_delimiter_token(stream, ctx, rel_start + src_len);
+            let (close_delim, p2) = read_delimiter_token(stream, ctx, p1);
+            let rule_thickness = if name == "abovewithdelims" {
+                Some(read_inline_dimen(stream, ctx, p2).value.max(0))
+            } else if name == "atopwithdelims" {
+                Some(0)
+            } else {
+                None
+            };
+            Some(PendingInfix {
+                rel_start,
+                src_len: p2.saturating_sub(rel_start),
+                rule_thickness,
+                open_delim,
+                close_delim,
+            })
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn build_infix_frac_item(
+    mut num_items: Vec<SemanticItem>,
+    mut den_items: Vec<SemanticItem>,
+    inf: PendingInfix,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> SemanticItem {
+    let start_rel = num_items
+        .first()
+        .map_or(inf.rel_start, |f| f.rel_src_start.min(inf.rel_start));
+    let end_rel = den_items
+        .last()
+        .map(|l| l.rel_src_start.saturating_add(l.src_len))
+        .unwrap_or(inf.rel_start.saturating_add(inf.src_len));
+    let total_len = end_rel.saturating_sub(start_rel);
+
+    let num_start = num_items.first().map_or(start_rel, |f| f.rel_src_start);
+    let num_end = num_items
+        .last()
+        .map_or(inf.rel_start, |l| l.rel_src_start + l.src_len);
+    for it in &mut num_items {
+        it.rel_src_start = it.rel_src_start.saturating_sub(num_start);
+    }
+    let den_start = den_items
+        .first()
+        .map_or(inf.rel_start + inf.src_len, |f| f.rel_src_start);
+    let den_end = den_items
+        .last()
+        .map_or(end_rel, |l| l.rel_src_start + l.src_len);
+    for it in &mut den_items {
+        it.rel_src_start = it.rel_src_start.saturating_sub(den_start);
+    }
+
+    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(3);
+    let num_item = SemanticItem {
+        rel_src_start: num_start.saturating_sub(start_rel),
+        src_len: num_end.saturating_sub(num_start),
+        node: Arc::new(SemanticNode::new(
+            num_end.saturating_sub(num_start),
+            SemanticKind::Row {
+                items: num_items.into(),
+                is_brace_scope: false,
+                edit_zone: true,
+            },
+        )),
+    };
+    let den_item = SemanticItem {
+        rel_src_start: den_start.saturating_sub(start_rel),
+        src_len: den_end.saturating_sub(den_start),
+        node: Arc::new(SemanticNode::new(
+            den_end.saturating_sub(den_start),
+            SemanticKind::Row {
+                items: den_items.into(),
+                is_brace_scope: false,
+                edit_zone: true,
+            },
+        )),
+    };
+    SemanticItem {
+        rel_src_start: start_rel,
+        src_len: total_len,
+        node: Arc::new(SemanticNode::new(
+            total_len,
+            SemanticKind::Frac {
+                num: num_item,
+                den: den_item,
+                rule_thickness: inf.rule_thickness,
+                forced_style: None,
+                open_delim: inf.open_delim,
+                close_delim: inf.close_delim,
+                num_align: ColPlacement::Mid,
+                den_align: ColPlacement::Mid,
+                nice: false,
+            },
+        )),
+    }
+}
+
+// ============================================================================
+// Delimiter & Dimension Parsing Helpers
+// ============================================================================
+
+pub(super) fn read_delimiter_token(
+    stream: &mut TokenStream,
+    ctx: &mut LowerCtx<'_, '_>,
+    fallback_end: u32,
+) -> (Option<char>, u32) {
+    loop {
+        stream.skip_ws_and_comments();
+        let Some(it) = stream.next() else {
+            ctx.issue("missing-delim", "missing delimiter", fallback_end, 0);
+            return (None, fallback_end);
+        };
+        let rel_start = it.rel_start();
+        let src_len = it.src_len();
+        let end_rel = rel_start.saturating_add(src_len);
+
+        if let StreamItem::Cst {
+            elem: CstElement::Node(n),
+            ..
+        } = &it
+            && n.kind == NodeKind::BraceScope
+            && n.children.len() >= 2
+        {
+            // `{ ( }` braced single delimiter
+            let mut sub =
+                TokenStream::from_elements(&n.children[1..n.children.len() - 1], rel_start + 1);
+            let (d, _) = read_delimiter_token(&mut sub, ctx, end_rel);
+            return (d, end_rel);
+        }
+
+        let Some(tok) = it.as_token() else {
+            return (None, end_rel);
+        };
+
+        if tok.kind() == TokenKind::ControlWord {
+            let name = tok.as_str().strip_prefix('\\').unwrap_or("");
+            if let Some(mac) = ctx.probe_macro(name)
+                && ctx.expansions < 2_048
+            {
+                ctx.expansions += 1;
+                let (exp_toks, tot_end) =
+                    expand_macro_invocation(&mac, stream, rel_start, src_len, ctx);
+                stream.push_expanded_tokens(
+                    &exp_toks,
+                    rel_start,
+                    tot_end.saturating_sub(rel_start),
+                );
+                continue;
+            }
+            let ch = match name {
+                "lvert" | "rvert" | "vert" => Some('|'),
+                "lVert" | "rVert" | "Vert" => Some('\u{2016}'),
+                "langle" => Some('\u{27E8}'),
+                "rangle" => Some('\u{27E9}'),
+                "lfloor" => Some('\u{230A}'),
+                "rfloor" => Some('\u{230B}'),
+                "lceil" => Some('\u{2308}'),
+                "rceil" => Some('\u{2309}'),
+                "lbrace" => Some('{'),
+                "rbrace" => Some('}'),
+                "lbrack" => Some('['),
+                "rbrack" => Some(']'),
+                "lgroup" => Some('\u{27EE}'),
+                "rgroup" => Some('\u{27EF}'),
+                "lmoustache" => Some('\u{23B0}'),
+                "rmoustache" => Some('\u{23B1}'),
+                "ulcorner" => Some('\u{231C}'),
+                "urcorner" => Some('\u{231D}'),
+                "llcorner" => Some('\u{231E}'),
+                "lrcorner" => Some('\u{231F}'),
+                "uparrow" => Some('\u{2191}'),
+                "downarrow" => Some('\u{2193}'),
+                "updownarrow" => Some('\u{2195}'),
+                "Uparrow" => Some('\u{21D1}'),
+                "Downarrow" => Some('\u{21D3}'),
+                "Updownarrow" => Some('\u{21D5}'),
+                "backslash" => Some('\\'),
+                _ => symbol_command(name).map(|(c, _, _)| c),
+            };
+            return (ch, end_rel);
+        }
+
+        if tok.kind() == TokenKind::ControlChar {
+            let s = &tok.as_str()[1..];
+            let ch = match s {
+                "{" => Some('{'),
+                "}" => Some('}'),
+                "|" => Some('\u{2016}'),
+                _ => s.chars().next(),
+            };
+            return (ch, end_rel);
+        }
+
+        let s = tok.as_str();
+        if s == "." {
+            return (None, end_rel);
+        }
+        return (s.chars().next(), end_rel);
+    }
+}
+
+pub(super) fn parse_dim_str(raw: &str) -> Option<SemDim> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let units: &[(&str, f32, DimUnit)] = &[
+        ("truept", 0.1, DimUnit::FixedEm),
+        ("trueem", 1.0, DimUnit::FontEm),
+        ("em", 1.0, DimUnit::FontEm),
+        ("ex", 0.430_555, DimUnit::FontEm),
+        ("mu", 1.0 / 18.0, DimUnit::MathMu),
+        ("pt", 0.1, DimUnit::FixedEm),
+        ("pc", 1.2, DimUnit::FixedEm),
+        ("bp", 0.1 * (72.27 / 72.0), DimUnit::FixedEm),
+        ("in", 7.227, DimUnit::FixedEm),
+        ("cm", 7.227 / 2.54, DimUnit::FixedEm),
+        ("mm", 7.227 / 25.4, DimUnit::FixedEm),
+        ("dd", 0.1 * (1238.0 / 1157.0), DimUnit::FixedEm),
+        ("cc", 1.2 * (1238.0 / 1157.0), DimUnit::FixedEm),
+        ("sp", 0.1 / 65536.0, DimUnit::FixedEm),
+        ("px", 0.1, DimUnit::FixedEm),
+    ];
+    for &(u_str, factor, domain) in units {
+        if let Some(num_part) = s.strip_suffix(u_str)
+            && let Ok(val) = num_part.trim().parse::<f32>()
+        {
+            return Some(SemDim {
+                value: em_from_f32(val * factor),
+                unit: domain,
+            });
+        }
+    }
+    s.parse::<f32>().ok().map(|v| SemDim {
+        value: em_from_f32(v * 0.1),
+        unit: DimUnit::FixedEm,
+    })
+}
+
+fn read_braced_dimen(
+    stream: &mut TokenStream,
+    ctx: &mut LowerCtx<'_, '_>,
+    fallback: u32,
+) -> (SemDim, u32) {
+    if let Some((s, end_rel)) = read_braced_str(stream) {
+        if let Some(d) = parse_dim_str(&s) {
+            return (d, end_rel);
+        }
+        ctx.issue("bad-dimen", format!("invalid dimension '{s}'"), fallback, 0);
+        return (SemDim::ZERO, end_rel);
+    }
+    ctx.issue("missing-dimen", "missing dimension argument", fallback, 0);
+    (SemDim::ZERO, fallback)
+}
+
+fn read_inline_dimen(
+    stream: &mut TokenStream,
+    ctx: &mut LowerCtx<'_, '_>,
+    fallback: u32,
+) -> SemDim {
+    stream.skip_ws_and_comments();
+    // If braced (`\kern{2pt}`), read braced!
+    if stream.peek().is_some_and(|it| match it {
+        StreamItem::Cst {
+            elem: CstElement::Node(n),
+            ..
+        } => n.kind == NodeKind::BraceScope,
+        _ => it
+            .as_token()
+            .is_some_and(|t| t.kind() == TokenKind::OpenBrace),
+    }) {
+        return read_braced_dimen(stream, ctx, fallback).0;
+    }
+
+    // Unbraced TeX dimen: optional `+`/`-` signs, digits/`.`/`,`, then 2-letter unit (`em`, `ex`, `pt`, `mu`, `mm`, `cm`, `in`, `pc`, `bp`, `sp`).
+    let mut buf = String::new();
+    while let Some(it) = stream.peek() {
+        let Some(tok) = it.as_token() else {
+            break;
+        };
+        if tok.kind() == TokenKind::Whitespace && buf.is_empty() {
+            stream.next();
+            continue;
+        }
+        let s = tok.as_str();
+        if s.len() == 1 {
+            let b = s.as_bytes()[0];
+            if b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.') {
+                buf.push(b as char);
+                stream.next();
+                continue;
+            }
+        }
+        break;
+    }
+    stream.skip_ws_and_comments();
+    let mut unit_letters = String::new();
+    for _ in 0..2 {
+        if let Some(it) = stream.peek()
+            && let Some(tok) = it.as_token()
+            && tok.kind() == TokenKind::CharTok
+            && tok.as_str().len() == 1
+            && tok.as_str().as_bytes()[0].is_ascii_alphabetic()
+        {
+            unit_letters.push_str(tok.as_str());
+            stream.next();
+        }
+    }
+    buf.push_str(&unit_letters);
+    parse_dim_str(&buf).unwrap_or_else(|| {
+        ctx.issue(
+            "bad-dimen",
+            format!("invalid inline dimension '{buf}'"),
+            fallback,
+            0,
+        );
+        SemDim::ZERO
+    })
+}
+
+// ============================================================================
+// Main Built-In Command Dispatcher (`dispatch_math_command`)
+// ============================================================================
+
+pub(super) fn dispatch_math_command(
+    name: &str,
+    rel_start: u32,
+    src_len: u32,
+    stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> Option<SemanticItem> {
+    let cmd_end = rel_start.saturating_add(src_len);
+
+    // 1. Scoped macro/env/color definition commands (produce zero visual items).
+    if is_macro_def_command(name) {
+        handle_macro_def_command(name, rel_start, src_len, stream, ctx, false);
+        return None;
+    }
+
+    // 2. Paired delimiter expansion helper (`\DeclarePairedDelimiter`).
+    if name == "__paired" {
+        let (open_str, _) = read_braced_str(stream).unwrap_or_default();
+        let (close_str, _) = read_braced_str(stream).unwrap_or_default();
+        let starred = consume_optional_star(stream);
+        let size_opt = if !starred {
+            read_optional_bracket_str(stream).map(|(s, _)| s)
+        } else {
+            None
+        };
+        let body = read_script_arg(stream, mode, ctx, cmd_end);
+        let end_rel = body.rel_src_start.saturating_add(body.src_len);
+        let total_len = end_rel.saturating_sub(rel_start);
+        if starred {
+            let mut o_stream =
+                TokenStream::from_expanded_tokens(&lex_tokens(&open_str), rel_start, 0);
+            let (od, _) = read_delimiter_token(&mut o_stream, ctx, cmd_end);
+            let mut c_stream =
+                TokenStream::from_expanded_tokens(&lex_tokens(&close_str), rel_start, 0);
+            let (cd, _) = read_delimiter_token(&mut c_stream, ctx, cmd_end);
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            return Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::DelimGroup {
+                        open_delim: od,
+                        segments: Arc::from([SemanticItem {
+                            rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+                            src_len: body.src_len,
+                            node: body.node,
+                        }]),
+                        middles: Arc::from(&[][..]),
+                        close_delim: cd,
+                    },
+                )),
+            });
+        }
+        let mut combined_src = String::new();
+        if let Some(sz) = size_opt {
+            combined_src.push_str(sz.trim());
+            combined_src.push('l');
+            combined_src.push_str(&open_str);
+        } else {
+            combined_src.push_str("\\mathopen{");
+            combined_src.push_str(&open_str);
+            combined_src.push('}');
+        }
+        let mut open_stream = TokenStream::from_expanded_tokens(&lex_tokens(&combined_src), 0, 0);
+        let (mut seq, _) = lower_stream_until(&mut open_stream, mode, ctx, StopCond::None);
+        seq.push(SemanticItem {
+            rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+            src_len: body.src_len,
+            node: body.node,
+        });
+        let close_tex = format!("\\mathclose{{{close_str}}}");
+        let mut close_stream = TokenStream::from_expanded_tokens(&lex_tokens(&close_tex), 0, 0);
+        let (close_seq, _) = lower_stream_until(&mut close_stream, mode, ctx, StopCond::None);
+        seq.extend(close_seq);
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return Some(SemanticItem {
+            rel_src_start: rel_start,
+            src_len: total_len,
+            node: Arc::new(SemanticNode::new(
+                total_len,
+                SemanticKind::Row {
+                    items: seq.into(),
+                    is_brace_scope: false,
+                    edit_zone: true,
+                },
+            )),
+        });
+    }
+
+    // 3. Explicit spacing commands (`\quad`, `\qquad`, `\,`, `\thinspace`, etc.).
+    if let Some(sp) = space_command(name) {
+        let dim = conv_ast_length(sp);
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return Some(SemanticItem {
+            rel_src_start: rel_start,
+            src_len,
+            node: Arc::new(SemanticNode::new(src_len, SemanticKind::Kern(dim))),
+        });
+    }
+
+    // 4. Style, size, cramped, and `\nonscript` inline switches.
+    if let Some(sw) = match_style_or_size_switch(name) {
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return Some(SemanticItem {
+            rel_src_start: rel_start,
+            src_len,
+            node: Arc::new(SemanticNode::new(src_len, sw)),
+        });
+    }
+
+    // 5. Math alphabet wrappers (`\mathrm`, `\mathbf`, `\mathcal`, `\mathbb`, `\mathfrak`, `\mathsf`, `\mathtt`, `\mathscr`, `\boldsymbol`).
+    if let Some((next_font, next_bold)) = match_math_alphabet(name, mode) {
+        let sub_mode = ScopeMode {
+            in_text: false,
+            font: next_font,
+            bold_mode: next_bold,
+        };
+        let arg = read_script_arg(stream, sub_mode, ctx, cmd_end);
+        let end_rel = arg.rel_src_start.saturating_add(arg.src_len).max(cmd_end);
+        let total_len = end_rel.saturating_sub(rel_start);
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return Some(SemanticItem {
+            rel_src_start: rel_start,
+            src_len: total_len,
+            node: Arc::new(SemanticNode::new(
+                total_len,
+                SemanticKind::Row {
+                    items: Arc::from([SemanticItem {
+                        rel_src_start: arg.rel_src_start.saturating_sub(rel_start),
+                        src_len: arg.src_len,
+                        node: arg.node,
+                    }]),
+                    is_brace_scope: true,
+                    edit_zone: true,
+                },
+            )),
+        });
+    }
+
+    // 6. Text boxes (`\text`, `\textrm`, `\textbf`, `\textit`, `\textsf`, `\texttt`, `\mbox`, `\hbox`).
+    if let Some(t_font) = match_text_box_command(name) {
+        let sub_mode = ScopeMode {
+            in_text: true,
+            font: t_font,
+            bold_mode: false,
+        };
+        let arg = read_script_arg(stream, sub_mode, ctx, cmd_end);
+        let end_rel = arg.rel_src_start.saturating_add(arg.src_len).max(cmd_end);
+        let total_len = end_rel.saturating_sub(rel_start);
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return Some(SemanticItem {
+            rel_src_start: rel_start,
+            src_len: total_len,
+            node: Arc::new(SemanticNode::new(
+                total_len,
+                SemanticKind::Row {
+                    items: Arc::from([SemanticItem {
+                        rel_src_start: arg.rel_src_start.saturating_sub(rel_start),
+                        src_len: arg.src_len,
+                        node: arg.node,
+                    }]),
+                    is_brace_scope: true,
+                    edit_zone: true,
+                },
+            )),
+        });
+    }
+
+    // 7. Fractions & Binomials (`\frac`, `\dfrac`, `\tfrac`, `\cfrac`, `\binom`, `\dbinom`, `\tbinom`, `\genfrac`, `\nicefrac`, `\splitfrac`).
+    if matches!(
+        name,
+        "frac"
+            | "dfrac"
+            | "tfrac"
+            | "cfrac"
+            | "binom"
+            | "dbinom"
+            | "tbinom"
+            | "genfrac"
+            | "nicefrac"
+            | "splitfrac"
+            | "splitdfrac"
+    ) {
+        return Some(lower_fraction_command(
+            name, rel_start, cmd_end, stream, mode, ctx,
+        ));
+    }
+
+    // 8. Radicals (`\sqrt`, `\root ... \of`).
+    if name == "sqrt" {
+        let deg = read_optional_bracket_math_arg(stream, mode, ctx);
+        let body = read_script_arg(stream, mode, ctx, cmd_end);
+        let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
+        let total_len = end_rel.saturating_sub(rel_start);
+        let reb_deg = deg.map(|d| SemanticItem {
+            rel_src_start: d.rel_src_start.saturating_sub(rel_start),
+            src_len: d.src_len,
+            node: d.node,
+        });
+        let reb_body = SemanticItem {
+            rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+            src_len: body.src_len,
+            node: body.node,
+        };
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return Some(SemanticItem {
+            rel_src_start: rel_start,
+            src_len: total_len,
+            node: Arc::new(SemanticNode::new(
+                total_len,
+                SemanticKind::Radical {
+                    deg: reb_deg,
+                    body: reb_body,
+                },
+            )),
+        });
+    }
+    if name == "root" {
+        let (mut deg_items, reason) = lower_stream_until(stream, mode, ctx, StopCond::OfKeyword);
+        let of_end = match reason {
+            StopReason::OfKeyword { end_rel } => end_rel,
+            _ => {
+                ctx.issue(
+                    "missing-of",
+                    "expected \\of after \\root",
+                    rel_start,
+                    src_len,
+                );
+                cmd_end
+            }
+        };
+        let deg_start = deg_items.first().map_or(cmd_end, |f| f.rel_src_start);
+        let deg_end = deg_items
+            .last()
+            .map_or(of_end, |l| l.rel_src_start + l.src_len);
+        for it in &mut deg_items {
+            it.rel_src_start = it.rel_src_start.saturating_sub(deg_start);
+        }
+        let body = read_script_arg(stream, mode, ctx, of_end);
+        let end_rel = body.rel_src_start.saturating_add(body.src_len).max(of_end);
+        let total_len = end_rel.saturating_sub(rel_start);
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(2);
+        let deg_item = SemanticItem {
+            rel_src_start: deg_start.saturating_sub(rel_start),
+            src_len: deg_end.saturating_sub(deg_start),
+            node: Arc::new(SemanticNode::new(
+                deg_end.saturating_sub(deg_start),
+                SemanticKind::Row {
+                    items: deg_items.into(),
+                    is_brace_scope: false,
+                    edit_zone: true,
+                },
+            )),
+        };
+        return Some(SemanticItem {
+            rel_src_start: rel_start,
+            src_len: total_len,
+            node: Arc::new(SemanticNode::new(
+                total_len,
+                SemanticKind::Radical {
+                    deg: Some(deg_item),
+                    body: SemanticItem {
+                        rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+                        src_len: body.src_len,
+                        node: body.node,
+                    },
+                },
+            )),
+        });
+    }
+
+    // 9. Auto-sized `\left ... \middle ... \right` (cannot escape `{...}`, INV-2).
+    if name == "left" {
+        let (open_delim, after_open) = read_delimiter_token(stream, ctx, cmd_end);
+        let mut segments: Vec<SemanticItem> = Vec::new();
+        let mut middles: Vec<(Option<char>, u32, u32)> = Vec::new();
+        let mut seg_hint_start = after_open;
+        let close_delim;
+        let final_end;
+
+        loop {
+            let (mut seg_items, reason) =
+                lower_stream_until(stream, mode, ctx, StopCond::RightDelim);
+            let seg_s = seg_items
+                .first()
+                .map_or(seg_hint_start, |f| f.rel_src_start);
+            let seg_e = seg_items
+                .last()
+                .map_or(seg_s, |l| l.rel_src_start.saturating_add(l.src_len));
+            for it in &mut seg_items {
+                it.rel_src_start = it.rel_src_start.saturating_sub(seg_s);
+            }
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            segments.push(SemanticItem {
+                rel_src_start: seg_s.saturating_sub(rel_start),
+                src_len: seg_e.saturating_sub(seg_s),
+                node: Arc::new(SemanticNode::new(
+                    seg_e.saturating_sub(seg_s),
+                    SemanticKind::Row {
+                        items: seg_items.into(),
+                        is_brace_scope: false,
+                        edit_zone: true,
+                    },
+                )),
+            });
+
+            match reason {
+                StopReason::MiddleDelim {
+                    delim,
+                    rel_start: ms,
+                    src_len: ml,
+                } => {
+                    middles.push((delim, ms.saturating_sub(rel_start), ml));
+                    seg_hint_start = ms.saturating_add(ml);
+                }
+                StopReason::RightDelim { delim, end_rel } => {
+                    close_delim = delim;
+                    final_end = end_rel;
+                    break;
+                }
+                StopReason::Eof | StopReason::OfKeyword { .. } => {
+                    ctx.issue(
+                        "unmatched-left",
+                        "missing \\right for \\left delimiter",
+                        rel_start,
+                        src_len,
+                    );
+                    close_delim = None;
+                    final_end = seg_e.max(after_open);
+                    break;
+                }
+            }
+        }
+
+        let total_len = final_end.saturating_sub(rel_start);
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return Some(SemanticItem {
+            rel_src_start: rel_start,
+            src_len: total_len,
+            node: Arc::new(SemanticNode::new(
+                total_len,
+                SemanticKind::DelimGroup {
+                    open_delim,
+                    segments: segments.into(),
+                    middles: middles.into(),
+                    close_delim,
+                },
+            )),
+        });
+    }
+    if matches!(name, "right" | "middle") {
+        ctx.issue(
+            "stray-right",
+            format!("unexpected \\{name} without matching \\left"),
+            rel_start,
+            src_len,
+        );
+        let (_, end_rel) = read_delimiter_token(stream, ctx, cmd_end);
+        let total_len = end_rel.saturating_sub(rel_start);
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return Some(SemanticItem {
+            rel_src_start: rel_start,
+            src_len: total_len,
+            node: Arc::new(SemanticNode::new(
+                total_len,
+                SemanticKind::Malformed {
+                    label: format!("\\{name}"),
+                },
+            )),
+        });
+    }
+
+    // 10. Fixed delimiter sizing chains (`\big`, `\Big`, `\bigg`, `\Bigg` + `l`, `r`, `m`).
+    if let Some((target_em, d_class)) = match_fixed_delim_size(name) {
+        let (delim, end_rel) = read_delimiter_token(stream, ctx, cmd_end);
+        let total_len = end_rel.saturating_sub(rel_start);
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return Some(SemanticItem {
+            rel_src_start: rel_start,
+            src_len: total_len,
+            node: Arc::new(SemanticNode::new(
+                total_len,
+                SemanticKind::FixedDelim {
+                    delim,
+                    target_total_em: target_em,
+                    class: d_class,
+                },
+            )),
+        });
+    }
+
+    // 11. Accents (`\hat`, `\widehat`, `\tilde`, `\widetilde`, `\vec`, `\dot`, `\ddot`, ...).
+    if let Some((accent_ch, wide)) = accent_command(name) {
+        let body = read_script_arg(stream, mode, ctx, cmd_end);
+        let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
+        let total_len = end_rel.saturating_sub(rel_start);
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return Some(SemanticItem {
+            rel_src_start: rel_start,
+            src_len: total_len,
+            node: Arc::new(SemanticNode::new(
+                total_len,
+                SemanticKind::Accent {
+                    accent_ch,
+                    wide,
+                    body: SemanticItem {
+                        rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+                        src_len: body.src_len,
+                        node: body.node,
+                    },
+                },
+            )),
+        });
+    }
+
+    // 12. Over/under lines, braces, brackets, stacks, extensible arrows.
+    if matches!(name, "overline" | "underline") {
+        let body = read_script_arg(stream, mode, ctx, cmd_end);
+        let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
+        let total_len = end_rel.saturating_sub(rel_start);
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return Some(SemanticItem {
+            rel_src_start: rel_start,
+            src_len: total_len,
+            node: Arc::new(SemanticNode::new(
+                total_len,
+                SemanticKind::BarLine {
+                    over: name == "overline",
+                    body: SemanticItem {
+                        rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+                        src_len: body.src_len,
+                        node: body.node,
+                    },
+                },
+            )),
+        });
+    }
+    if let Some((b_ch, over, sq, lims)) = match_horiz_brace(name) {
+        if sq {
+            // `\overbracket[thick][height]{body}` optional dims
+            let _ = read_optional_bracket_str(stream);
+            let _ = read_optional_bracket_str(stream);
+        }
+        let body = read_script_arg(stream, mode, ctx, cmd_end);
+        let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
+        let total_len = end_rel.saturating_sub(rel_start);
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return Some(SemanticItem {
+            rel_src_start: rel_start,
+            src_len: total_len,
+            node: Arc::new(SemanticNode::new(
+                total_len,
+                SemanticKind::HorizBrace {
+                    ch: b_ch,
+                    over,
+                    is_square_bracket: sq,
+                    limits: lims,
+                    body: SemanticItem {
+                        rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+                        src_len: body.src_len,
+                        node: body.node,
+                    },
+                },
+            )),
+        });
+    }
+    if matches!(name, "overset" | "underset" | "stackrel") {
+        let opt_sub = if name == "stackrel" {
+            read_optional_bracket_math_arg(stream, mode, ctx)
+        } else {
+            None
+        };
+        let label = read_script_arg(stream, mode, ctx, cmd_end);
+        let base = read_script_arg(
+            stream,
+            mode,
+            ctx,
+            label.rel_src_start.saturating_add(label.src_len),
+        );
+        let end_rel = base.rel_src_start.saturating_add(base.src_len).max(cmd_end);
+        let total_len = end_rel.saturating_sub(rel_start);
+        let cls = if name == "stackrel" {
+            SemAtomClass::Rel
+        } else {
+            infer_semantic_class(&base.node)
+        };
+        let reb_label = SemanticItem {
+            rel_src_start: label.rel_src_start.saturating_sub(rel_start),
+            src_len: label.src_len,
+            node: label.node,
+        };
+        let reb_base = SemanticItem {
+            rel_src_start: base.rel_src_start.saturating_sub(rel_start),
+            src_len: base.src_len,
+            node: base.node,
+        };
+        let (over, under) = if name == "underset" {
+            (None, Some(reb_label))
+        } else {
+            (
+                Some(reb_label),
+                opt_sub.map(|u| SemanticItem {
+                    rel_src_start: u.rel_src_start.saturating_sub(rel_start),
+                    src_len: u.src_len,
+                    node: u.node,
+                }),
+            )
+        };
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return Some(SemanticItem {
+            rel_src_start: rel_start,
+            src_len: total_len,
+            node: Arc::new(SemanticNode::new(
+                total_len,
+                SemanticKind::Stack {
+                    base: reb_base,
+                    over,
+                    under,
+                    class: cls,
+                },
+            )),
+        });
+    }
+    if let Some((arrow_ch, min_w)) = match_extensible_arrow(name) {
+        let under = read_optional_bracket_math_arg(stream, mode, ctx);
+        let over = read_script_arg(stream, mode, ctx, cmd_end);
+        let end_rel = over.rel_src_start.saturating_add(over.src_len).max(cmd_end);
+        let total_len = end_rel.saturating_sub(rel_start);
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return Some(SemanticItem {
+            rel_src_start: rel_start,
+            src_len: total_len,
+            node: Arc::new(SemanticNode::new(
+                total_len,
+                SemanticKind::ExtArrow {
+                    arrow_ch,
+                    over: Some(SemanticItem {
+                        rel_src_start: over.rel_src_start.saturating_sub(rel_start),
+                        src_len: over.src_len,
+                        node: over.node,
+                    }),
+                    under: under.map(|u| SemanticItem {
+                        rel_src_start: u.rel_src_start.saturating_sub(rel_start),
+                        src_len: u.src_len,
+                        node: u.node,
+                    }),
+                    min_width_em: min_w,
+                },
+            )),
+        });
+    }
+
+    // 13. Color & Box commands (`\color`, `\textcolor`, `\colorbox`, `\fcolorbox`, `\boxed`, `\fbox`, `\framebox`, `\makebox`, `\bbox`, `\style`).
+    if let Some(item) = try_lower_color_or_box(name, rel_start, src_len, cmd_end, stream, mode, ctx)
+    {
+        return Some(item);
+    }
+
+    // 14. Phantoms, Smash, Lap, Raise/Lower, Kerns, Rules, Cancel, Enclose.
+    if let Some(item) =
+        try_lower_box_adjustment(name, rel_start, src_len, cmd_end, stream, mode, ctx)
+    {
+        return Some(item);
+    }
+
+    // 15. Large operators (`\sum`, `\int`, ...), named operators (`\sin`, `\lim`, `\operatorname`), class wrappers (`\mathbin`, `\mathop`, ...).
+    if let Some((op_ch, lims)) = large_operator(name) {
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return Some(SemanticItem {
+            rel_src_start: rel_start,
+            src_len,
+            node: Arc::new(SemanticNode::new(
+                src_len,
+                SemanticKind::OpAtom {
+                    large_ch: Some(op_ch),
+                    small_ch: None,
+                    label: None,
+                    body: None,
+                    limits: conv_limits(lims),
+                },
+            )),
+        });
+    }
+    if name == "smallint" {
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return Some(SemanticItem {
+            rel_src_start: rel_start,
+            src_len,
+            node: Arc::new(SemanticNode::new(
+                src_len,
+                SemanticKind::OpAtom {
+                    large_ch: None,
+                    small_ch: Some('\u{222B}'),
+                    label: None,
+                    body: None,
+                    limits: SemLimits::Side,
+                },
+            )),
+        });
+    }
+    if let Some((op_text, lims)) = operator_name(name) {
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return Some(SemanticItem {
+            rel_src_start: rel_start,
+            src_len,
+            node: Arc::new(SemanticNode::new(
+                src_len,
+                SemanticKind::OpAtom {
+                    large_ch: None,
+                    small_ch: None,
+                    label: Some(op_text.to_owned()),
+                    body: None,
+                    limits: conv_limits(lims),
+                },
+            )),
+        });
+    }
+    if name == "operatorname" {
+        let starred = consume_optional_star(stream);
+        let lims = if starred {
+            SemLimits::AutoDisp
+        } else {
+            SemLimits::Side
+        };
+        let op_mode = ScopeMode {
+            in_text: false,
+            font: FontChoice::Roman,
+            bold_mode: mode.bold_mode,
+        };
+        let body = read_script_arg(stream, op_mode, ctx, cmd_end);
+        let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
+        let total_len = end_rel.saturating_sub(rel_start);
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return Some(SemanticItem {
+            rel_src_start: rel_start,
+            src_len: total_len,
+            node: Arc::new(SemanticNode::new(
+                total_len,
+                SemanticKind::OpAtom {
+                    large_ch: None,
+                    small_ch: None,
+                    label: None,
+                    body: Some(SemanticItem {
+                        rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+                        src_len: body.src_len,
+                        node: body.node,
+                    }),
+                    limits: lims,
+                },
+            )),
+        });
+    }
+    if let Some(override_cls) = match_atom_class_cmd(name) {
+        let body = read_script_arg(stream, mode, ctx, cmd_end);
+        let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
+        let total_len = end_rel.saturating_sub(rel_start);
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        let kind = if override_cls == SemAtomClass::Op {
+            SemanticKind::OpAtom {
+                large_ch: None,
+                small_ch: None,
+                label: None,
+                body: Some(SemanticItem {
+                    rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+                    src_len: body.src_len,
+                    node: body.node,
+                }),
+                limits: SemLimits::AutoDisp,
+            }
+        } else {
+            SemanticKind::ClassOverride {
+                class: override_cls,
+                body: SemanticItem {
+                    rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+                    src_len: body.src_len,
+                    node: body.node,
+                },
+            }
+        };
+        return Some(SemanticItem {
+            rel_src_start: rel_start,
+            src_len: total_len,
+            node: Arc::new(SemanticNode::new(total_len, kind)),
+        });
+    }
+
+    // 16. Special constructs: `\not`, `\centernot`, `\pmod`/`\bmod`/`\mod`/`\pod`, `\substack`, `\sideset`, `\prescript`, `\mathchoice`, `braket`, `\ce`/`\pu`.
+    if let Some(special) =
+        try_lower_special_command(name, rel_start, src_len, cmd_end, stream, mode, ctx)
+    {
+        return Some(special);
+    }
+
+    // 17. Symbol lookup (`\alpha`, `\beta`, `\leq`, `\infty`, `\cdots`, `\partial`, ...).
+    if let Some((ch, cls, kind)) = symbol_command(name) {
+        return Some(make_symbol_item(
+            ch,
+            conv_atom_class(cls),
+            kind,
+            rel_start,
+            src_len,
+            mode,
+            ctx,
+        ));
+    }
+
+    // 18. Unknown / half-typed control sequence during live editing: emit `Malformed` (`ErrorBox`) without panicking!
+    ctx.issue(
+        "undefined-cs",
+        format!("undefined control sequence \\{name}"),
+        rel_start,
+        src_len,
+    );
+    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+    Some(SemanticItem {
+        rel_src_start: rel_start,
+        src_len,
+        node: Arc::new(SemanticNode::new(
+            src_len,
+            SemanticKind::Malformed {
+                label: format!("\\{name}"),
+            },
+        )),
+    })
+}
+
+fn match_style_or_size_switch(name: &str) -> Option<SemanticKind> {
+    Some(match name {
+        "displaystyle" => SemanticKind::StyleChange {
+            style: Some(MathLevel::Disp),
+            cramped: Some(false),
+            scale_factor: None,
+            ink: None,
+            non_script: false,
+        },
+        "textstyle" => SemanticKind::StyleChange {
+            style: Some(MathLevel::Inline),
+            cramped: Some(false),
+            scale_factor: None,
+            ink: None,
+            non_script: false,
+        },
+        "scriptstyle" => SemanticKind::StyleChange {
+            style: Some(MathLevel::Script),
+            cramped: Some(false),
+            scale_factor: None,
+            ink: None,
+            non_script: false,
+        },
+        "scriptscriptstyle" => SemanticKind::StyleChange {
+            style: Some(MathLevel::SubScript),
+            cramped: Some(false),
+            scale_factor: None,
+            ink: None,
+            non_script: false,
+        },
+        "crampeddisplaystyle" => SemanticKind::StyleChange {
+            style: Some(MathLevel::Disp),
+            cramped: Some(true),
+            scale_factor: None,
+            ink: None,
+            non_script: false,
+        },
+        "crampedtextstyle" => SemanticKind::StyleChange {
+            style: Some(MathLevel::Inline),
+            cramped: Some(true),
+            scale_factor: None,
+            ink: None,
+            non_script: false,
+        },
+        "crampedscriptstyle" => SemanticKind::StyleChange {
+            style: Some(MathLevel::Script),
+            cramped: Some(true),
+            scale_factor: None,
+            ink: None,
+            non_script: false,
+        },
+        "crampedscriptscriptstyle" => SemanticKind::StyleChange {
+            style: Some(MathLevel::SubScript),
+            cramped: Some(true),
+            scale_factor: None,
+            ink: None,
+            non_script: false,
+        },
+        "nonscript" => SemanticKind::StyleChange {
+            style: None,
+            cramped: None,
+            scale_factor: None,
+            ink: None,
+            non_script: true,
+        },
+        "tiny" => size_change(0.5),
+        "scriptsize" => size_change(0.7),
+        "footnotesize" => size_change(0.8),
+        "small" => size_change(0.9),
+        "normalsize" => size_change(1.0),
+        "large" => size_change(1.2),
+        "Large" => size_change(1.44),
+        "LARGE" => size_change(1.728),
+        "huge" => size_change(2.074),
+        "Huge" => size_change(2.488),
+        _ => return None,
+    })
+}
+
+fn size_change(factor: f32) -> SemanticKind {
+    SemanticKind::StyleChange {
+        style: None,
+        cramped: None,
+        scale_factor: Some(em_from_f32(factor)),
+        ink: None,
+        non_script: false,
+    }
+}
+
+fn match_math_alphabet(name: &str, mode: ScopeMode) -> Option<(FontChoice, bool)> {
+    Some(match name {
+        "mathrm" | "rm" => (FontChoice::Roman, mode.bold_mode),
+        "mathbf" | "bf" => (FontChoice::Bold, mode.bold_mode),
+        "mathit" | "it" | "mit" => (FontChoice::Italic, mode.bold_mode),
+        "mathbfit" => (FontChoice::BoldItalic, mode.bold_mode),
+        "mathcal" | "cal" => (FontChoice::Cal, mode.bold_mode),
+        "mathbfcal" => (FontChoice::BoldCal, mode.bold_mode),
+        "mathscr" | "scr" => (FontChoice::ScriptFont, mode.bold_mode),
+        "mathfrak" | "frak" => (FontChoice::Frak, mode.bold_mode),
+        "mathbffrak" => (FontChoice::BoldFrak, mode.bold_mode),
+        "mathbb" | "Bbb" | "mathds" => (FontChoice::DoubleStruck, mode.bold_mode),
+        "mathsf" | "sf" => (FontChoice::Sans, mode.bold_mode),
+        "mathbfsf" => (FontChoice::SansBold, mode.bold_mode),
+        "mathsfit" => (FontChoice::SansItalic, mode.bold_mode),
+        "mathtt" | "tt" => (FontChoice::Mono, mode.bold_mode),
+        "mathnormal" => (FontChoice::DefaultMath, mode.bold_mode),
+        "boldsymbol" | "pmb" | "bm" => (mode.font.to_bold(), true),
+        _ => return None,
+    })
+}
+
+fn match_text_box_command(name: &str) -> Option<FontChoice> {
+    Some(match name {
+        "text" | "textrm" | "textnormal" | "mbox" | "hbox" => FontChoice::Roman,
+        "textbf" => FontChoice::Bold,
+        "textit" | "emph" => FontChoice::Italic,
+        "textsf" => FontChoice::Sans,
+        "texttt" => FontChoice::Mono,
+        _ => return None,
+    })
+}
+
+fn lower_fraction_command(
+    name: &str,
+    rel_start: u32,
+    cmd_end: u32,
+    stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> SemanticItem {
+    let mut open_delim = None;
+    let mut close_delim = None;
+    let mut rule_thickness = None;
+    let mut forced_style = None;
+    let mut num_align = ColPlacement::Mid;
+    let mut den_align = ColPlacement::Mid;
+    let mut nice = false;
+
+    match name {
+        "dfrac" => forced_style = Some(MathLevel::Disp),
+        "tfrac" => forced_style = Some(MathLevel::Inline),
+        "cfrac" => {
+            forced_style = Some(MathLevel::Disp);
+            if let Some((al, _)) = read_optional_bracket_str(stream) {
+                num_align = match al.trim() {
+                    "l" => ColPlacement::Start,
+                    "r" => ColPlacement::End,
+                    _ => ColPlacement::Mid,
+                };
+            }
+        }
+        "binom" => {
+            rule_thickness = Some(0);
+            open_delim = Some('(');
+            close_delim = Some(')');
+        }
+        "dbinom" => {
+            rule_thickness = Some(0);
+            forced_style = Some(MathLevel::Disp);
+            open_delim = Some('(');
+            close_delim = Some(')');
+        }
+        "tbinom" => {
+            rule_thickness = Some(0);
+            forced_style = Some(MathLevel::Inline);
+            open_delim = Some('(');
+            close_delim = Some(')');
+        }
+        "nicefrac" => nice = true,
+        "splitfrac" | "splitdfrac" => {
+            rule_thickness = Some(0);
+            num_align = ColPlacement::Start;
+            den_align = ColPlacement::End;
+            if name == "splitdfrac" {
+                forced_style = Some(MathLevel::Disp);
+            }
+        }
+        "genfrac" => {
+            let (od, p1) = read_delimiter_token(stream, ctx, cmd_end);
+            let (cd, p2) = read_delimiter_token(stream, ctx, p1);
+            open_delim = od;
+            close_delim = cd;
+            if let Some((th_str, _)) = read_braced_str(stream)
+                && !th_str.trim().is_empty()
+                && let Some(d) = parse_dim_str(&th_str)
+            {
+                rule_thickness = Some(d.value.max(0));
+            }
+            if let Some((st_str, _)) = read_braced_str(stream) {
+                forced_style = match st_str.trim() {
+                    "0" => Some(MathLevel::Disp),
+                    "1" => Some(MathLevel::Inline),
+                    "2" => Some(MathLevel::Script),
+                    "3" => Some(MathLevel::SubScript),
+                    _ => None,
+                };
+            }
+            let _ = p2;
+        }
+        _ => {}
+    }
+
+    let num = read_script_arg(stream, mode, ctx, cmd_end);
+    let after_num = num.rel_src_start.saturating_add(num.src_len).max(cmd_end);
+    let den = read_script_arg(stream, mode, ctx, after_num);
+    let end_rel = den.rel_src_start.saturating_add(den.src_len).max(after_num);
+    let total_len = end_rel.saturating_sub(rel_start);
+
+    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+    SemanticItem {
+        rel_src_start: rel_start,
+        src_len: total_len,
+        node: Arc::new(SemanticNode::new(
+            total_len,
+            SemanticKind::Frac {
+                num: SemanticItem {
+                    rel_src_start: num.rel_src_start.saturating_sub(rel_start),
+                    src_len: num.src_len,
+                    node: num.node,
+                },
+                den: SemanticItem {
+                    rel_src_start: den.rel_src_start.saturating_sub(rel_start),
+                    src_len: den.src_len,
+                    node: den.node,
+                },
+                rule_thickness,
+                forced_style,
+                open_delim,
+                close_delim,
+                num_align,
+                den_align,
+                nice,
+            },
+        )),
+    }
+}
+
+fn match_fixed_delim_size(name: &str) -> Option<(EmUnit, SemAtomClass)> {
+    // Plain TeX / amsmath `\big` (0.85 * 1.2em = 1.02em -> 1.2em total), `\Big` (1.8em), `\bigg` (2.4em), `\Bigg` (3.0em).
+    let (mult_num, mult_den, cls) = match name {
+        "big" => (6, 5, SemAtomClass::Ord),
+        "bigl" => (6, 5, SemAtomClass::Open),
+        "bigr" => (6, 5, SemAtomClass::Close),
+        "bigm" => (6, 5, SemAtomClass::Rel),
+        "Big" => (9, 5, SemAtomClass::Ord),
+        "Bigl" => (9, 5, SemAtomClass::Open),
+        "Bigr" => (9, 5, SemAtomClass::Close),
+        "Bigm" => (9, 5, SemAtomClass::Rel),
+        "bigg" => (12, 5, SemAtomClass::Ord),
+        "biggl" => (12, 5, SemAtomClass::Open),
+        "biggr" => (12, 5, SemAtomClass::Close),
+        "biggm" => (12, 5, SemAtomClass::Rel),
+        "Bigg" => (15, 5, SemAtomClass::Ord),
+        "Biggl" => (15, 5, SemAtomClass::Open),
+        "Biggr" => (15, 5, SemAtomClass::Close),
+        "Biggm" => (15, 5, SemAtomClass::Rel),
+        _ => return None,
+    };
+    Some((em_ratio(ONE_EM, mult_num, mult_den), cls))
+}
+
+fn match_horiz_brace(name: &str) -> Option<(char, bool, bool, bool)> {
+    Some(match name {
+        "overbrace" => ('\u{23DE}', true, false, true),
+        "underbrace" => ('\u{23DF}', false, false, true),
+        "overparen" => ('\u{23DC}', true, false, true),
+        "underparen" => ('\u{23DD}', false, false, true),
+        "overbracket" => ('[', true, true, true),
+        "underbracket" => (']', false, true, true),
+        "underrightarrow" => ('\u{20EF}', false, false, false),
+        "underleftarrow" => ('\u{20EE}', false, false, false),
+        "underleftrightarrow" => ('\u{034D}', false, false, false),
+        _ => return None,
+    })
+}
+
+fn match_extensible_arrow(name: &str) -> Option<(char, EmUnit)> {
+    let std_min = ONE_EM;
+    Some(match name {
+        "xrightarrow" => ('\u{2192}', std_min),
+        "xleftarrow" => ('\u{2190}', std_min),
+        "xleftrightarrow" => ('\u{2194}', std_min),
+        "xRightarrow" => ('\u{21D2}', std_min),
+        "xLeftarrow" => ('\u{21D0}', std_min),
+        "xLeftrightarrow" => ('\u{21D4}', std_min),
+        "xhookrightarrow" => ('\u{21AA}', std_min),
+        "xhookleftarrow" => ('\u{21A9}', std_min),
+        "xmapsto" => ('\u{21A6}', std_min),
+        "xrightharpoonup" => ('\u{21C0}', std_min),
+        "xrightharpoondown" => ('\u{21C1}', std_min),
+        "xleftharpoonup" => ('\u{21BC}', std_min),
+        "xleftharpoondown" => ('\u{21BD}', std_min),
+        "xrightleftharpoons" => ('\u{21CC}', std_min),
+        "xleftrightharpoons" => ('\u{21CB}', std_min),
+        "xlongequal" => ('=', std_min),
+        "xtwoheadrightarrow" => ('\u{21A0}', std_min),
+        "xtwoheadleftarrow" => ('\u{219E}', std_min),
+        "xtofrom" => ('\u{21C4}', std_min),
+        _ => return None,
+    })
+}
+
+fn match_atom_class_cmd(name: &str) -> Option<SemAtomClass> {
+    Some(match name {
+        "mathord" => SemAtomClass::Ord,
+        "mathop" => SemAtomClass::Op,
+        "mathbin" => SemAtomClass::Bin,
+        "mathrel" => SemAtomClass::Rel,
+        "mathopen" => SemAtomClass::Open,
+        "mathclose" => SemAtomClass::Close,
+        "mathpunct" => SemAtomClass::Punct,
+        "mathinner" => SemAtomClass::Inner,
+        _ => return None,
+    })
+}
+
+fn infer_semantic_class(node: &SemanticNode) -> SemAtomClass {
+    match &node.kind {
+        SemanticKind::Sym { class, .. } => *class,
+        SemanticKind::OpAtom { .. } => SemAtomClass::Op,
+        SemanticKind::ClassOverride { class, .. } => *class,
+        SemanticKind::Frac { .. } | SemanticKind::DelimGroup { .. } => SemAtomClass::Inner,
+        SemanticKind::FixedDelim { class, .. } => *class,
+        SemanticKind::ExtArrow { .. } => SemAtomClass::Rel,
+        _ => SemAtomClass::Ord,
+    }
+}
+
+fn try_lower_color_or_box(
+    name: &str,
+    rel_start: u32,
+    src_len: u32,
+    cmd_end: u32,
+    stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> Option<SemanticItem> {
+    match name {
+        "color" => {
+            let model = read_optional_bracket_str(stream)
+                .map(|(m, _)| m)
+                .unwrap_or_default();
+            let (spec, spec_end) = read_braced_str(stream).unwrap_or_default();
+            let paint = resolve_paint_spec(&model, &spec, ctx, rel_start, src_len);
+            let total_len = spec_end.max(cmd_end).saturating_sub(rel_start);
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::StyleChange {
+                        style: None,
+                        cramped: None,
+                        scale_factor: None,
+                        ink: Some(paint),
+                        non_script: false,
+                    },
+                )),
+            })
+        }
+        "textcolor" => {
+            let model = read_optional_bracket_str(stream)
+                .map(|(m, _)| m)
+                .unwrap_or_default();
+            let (spec, after_spec) = read_braced_str(stream).unwrap_or_default();
+            let paint = resolve_paint_spec(&model, &spec, ctx, rel_start, src_len);
+            let body = read_script_arg(stream, mode, ctx, after_spec.max(cmd_end));
+            let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
+            let total_len = end_rel.saturating_sub(rel_start);
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::Boxed {
+                        body: SemanticItem {
+                            rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+                            src_len: body.src_len,
+                            node: body.node,
+                        },
+                        ink: paint,
+                        surface: PaintToken::Inherit,
+                        border_ink: PaintToken::Inherit,
+                        border_thickness: 0,
+                        border_dashed: false,
+                        padding: SemDim::ZERO,
+                        class: SemAtomClass::Ord,
+                    },
+                )),
+            })
+        }
+        "colorbox" => {
+            let model = read_optional_bracket_str(stream)
+                .map(|(m, _)| m)
+                .unwrap_or_default();
+            let (spec, after_spec) = read_braced_str(stream).unwrap_or_default();
+            let bg = resolve_paint_spec(&model, &spec, ctx, rel_start, src_len);
+            let text_mode = ScopeMode {
+                in_text: true,
+                font: FontChoice::Roman,
+                bold_mode: false,
+            };
+            let body = read_script_arg(stream, text_mode, ctx, after_spec.max(cmd_end));
+            let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
+            let total_len = end_rel.saturating_sub(rel_start);
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::Boxed {
+                        body: SemanticItem {
+                            rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+                            src_len: body.src_len,
+                            node: body.node,
+                        },
+                        ink: PaintToken::Inherit,
+                        surface: bg,
+                        border_ink: PaintToken::Inherit,
+                        border_thickness: 0,
+                        border_dashed: false,
+                        padding: SemDim::fixed_em(3 * ONE_PT),
+                        class: SemAtomClass::Ord,
+                    },
+                )),
+            })
+        }
+        "fcolorbox" => {
+            let model = read_optional_bracket_str(stream)
+                .map(|(m, _)| m)
+                .unwrap_or_default();
+            let (f_spec, _) = read_braced_str(stream).unwrap_or_default();
+            let (bg_spec, after_bg) = read_braced_str(stream).unwrap_or_default();
+            let border_paint = resolve_paint_spec(&model, &f_spec, ctx, rel_start, src_len);
+            let bg_paint = resolve_paint_spec(&model, &bg_spec, ctx, rel_start, src_len);
+            let text_mode = ScopeMode {
+                in_text: true,
+                font: FontChoice::Roman,
+                bold_mode: false,
+            };
+            let body = read_script_arg(stream, text_mode, ctx, after_bg.max(cmd_end));
+            let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
+            let total_len = end_rel.saturating_sub(rel_start);
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::Boxed {
+                        body: SemanticItem {
+                            rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+                            src_len: body.src_len,
+                            node: body.node,
+                        },
+                        ink: PaintToken::Inherit,
+                        surface: bg_paint,
+                        border_ink: border_paint,
+                        border_thickness: em_ratio(ONE_PT, 2, 5), // 0.4pt \fboxrule
+                        border_dashed: false,
+                        padding: SemDim::fixed_em(3 * ONE_PT), // 3pt \fboxsep
+                        class: SemAtomClass::Ord,
+                    },
+                )),
+            })
+        }
+        "boxed" | "fbox" | "framebox" | "makebox" => {
+            if matches!(name, "framebox" | "makebox") {
+                let _ = read_optional_bracket_str(stream);
+                let _ = read_optional_bracket_str(stream);
+            }
+            let sub_mode = if name == "boxed" {
+                mode
+            } else {
+                ScopeMode {
+                    in_text: true,
+                    font: FontChoice::Roman,
+                    bold_mode: false,
+                }
+            };
+            let body = read_script_arg(stream, sub_mode, ctx, cmd_end);
+            let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
+            let total_len = end_rel.saturating_sub(rel_start);
+            let has_border = name != "makebox";
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::Boxed {
+                        body: SemanticItem {
+                            rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+                            src_len: body.src_len,
+                            node: body.node,
+                        },
+                        ink: PaintToken::Inherit,
+                        surface: PaintToken::Inherit,
+                        border_ink: PaintToken::Inherit,
+                        border_thickness: if has_border {
+                            em_ratio(ONE_PT, 2, 5)
+                        } else {
+                            0
+                        },
+                        border_dashed: false,
+                        padding: if has_border {
+                            SemDim::fixed_em(3 * ONE_PT)
+                        } else {
+                            SemDim::ZERO
+                        },
+                        class: SemAtomClass::Ord,
+                    },
+                )),
+            })
+        }
+        "bbox" => {
+            let mut pad = SemDim::ZERO;
+            let mut surface = PaintToken::Inherit;
+            let mut b_thick = 0;
+            let mut b_dashed = false;
+            let mut b_ink = PaintToken::Inherit;
+            if let Some((opts, _)) = read_optional_bracket_str(stream) {
+                for part in opts.split(',') {
+                    let p = part.trim();
+                    if let Some(rest) = p.strip_prefix("border:") {
+                        b_thick = ONE_PT;
+                        for tok in rest.split_whitespace() {
+                            if let Some(d) = parse_dim_str(tok) {
+                                b_thick = d.value.max(0);
+                            } else if matches!(tok, "dashed" | "dotted") {
+                                b_dashed = true;
+                            } else if tok != "solid" {
+                                b_ink = resolve_paint_spec("", tok, ctx, rel_start, src_len);
+                            }
+                        }
+                    } else if let Some(d) = parse_dim_str(p) {
+                        pad = d;
+                    } else if !p.is_empty() {
+                        surface = resolve_paint_spec("", p, ctx, rel_start, src_len);
+                    }
+                }
+            }
+            let body = read_script_arg(stream, mode, ctx, cmd_end);
+            let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
+            let total_len = end_rel.saturating_sub(rel_start);
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::Boxed {
+                        body: SemanticItem {
+                            rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+                            src_len: body.src_len,
+                            node: body.node,
+                        },
+                        ink: PaintToken::Inherit,
+                        surface,
+                        border_ink: b_ink,
+                        border_thickness: b_thick,
+                        border_dashed: b_dashed,
+                        padding: pad,
+                        class: SemAtomClass::Ord,
+                    },
+                )),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn try_lower_box_adjustment(
+    name: &str,
+    rel_start: u32,
+    _src_len: u32,
+    cmd_end: u32,
+    stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> Option<SemanticItem> {
+    match name {
+        "phantom" | "hphantom" | "vphantom" => {
+            let body = read_script_arg(stream, mode, ctx, cmd_end);
+            let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
+            let total_len = end_rel.saturating_sub(rel_start);
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::Phantom {
+                        body: SemanticItem {
+                            rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+                            src_len: body.src_len,
+                            node: body.node,
+                        },
+                        keep_w: name != "vphantom",
+                        keep_v: name != "hphantom",
+                    },
+                )),
+            })
+        }
+        "smash" => {
+            let (mut z_asc, mut z_desc) = (true, true);
+            if let Some((opt, _)) = read_optional_bracket_str(stream) {
+                z_asc = opt.contains('t');
+                z_desc = opt.contains('b');
+            }
+            let body = read_script_arg(stream, mode, ctx, cmd_end);
+            let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
+            let total_len = end_rel.saturating_sub(rel_start);
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::Smash {
+                        body: SemanticItem {
+                            rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+                            src_len: body.src_len,
+                            node: body.node,
+                        },
+                        zero_ascent: z_asc,
+                        zero_descent: z_desc,
+                    },
+                )),
+            })
+        }
+        "llap" | "rlap" | "clap" | "mathllap" | "mathrlap" | "mathclap" => {
+            let align = match name {
+                "llap" | "mathllap" => ColPlacement::End,
+                "rlap" | "mathrlap" => ColPlacement::Start,
+                _ => ColPlacement::Mid,
+            };
+            let sub_mode = if name.starts_with("math") {
+                mode
+            } else {
+                ScopeMode {
+                    in_text: true,
+                    font: FontChoice::Roman,
+                    bold_mode: false,
+                }
+            };
+            let body = read_script_arg(stream, sub_mode, ctx, cmd_end);
+            let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
+            let total_len = end_rel.saturating_sub(rel_start);
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::Lap {
+                        align,
+                        body: SemanticItem {
+                            rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+                            src_len: body.src_len,
+                            node: body.node,
+                        },
+                    },
+                )),
+            })
+        }
+        "raise" | "lower" | "moveright" | "moveleft" => {
+            let dim = read_inline_dimen(stream, ctx, cmd_end);
+            let body = read_script_arg(stream, mode, ctx, cmd_end);
+            let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
+            let total_len = end_rel.saturating_sub(rel_start);
+            let (du, dv) = match name {
+                "raise" => (SemDim::ZERO, dim),
+                "lower" => (
+                    SemDim::ZERO,
+                    SemDim {
+                        value: -dim.value,
+                        unit: dim.unit,
+                    },
+                ),
+                "moveright" => (dim, SemDim::ZERO),
+                _ => (
+                    SemDim {
+                        value: -dim.value,
+                        unit: dim.unit,
+                    },
+                    SemDim::ZERO,
+                ),
+            };
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::Shift {
+                        du,
+                        dv,
+                        body: SemanticItem {
+                            rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+                            src_len: body.src_len,
+                            node: body.node,
+                        },
+                    },
+                )),
+            })
+        }
+        "kern" | "mkern" | "mskip" | "hskip" => {
+            let mut dim = read_inline_dimen(stream, ctx, cmd_end);
+            if matches!(name, "mkern" | "mskip") && dim.unit != DimUnit::MathMu {
+                dim.unit = DimUnit::MathMu;
+            }
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: cmd_end.saturating_sub(rel_start),
+                node: Arc::new(SemanticNode::new(
+                    cmd_end.saturating_sub(rel_start),
+                    SemanticKind::Kern(dim),
+                )),
+            })
+        }
+        "hspace" => {
+            consume_optional_star(stream);
+            let (dim, end_rel) = read_braced_dimen(stream, ctx, cmd_end);
+            let total_len = end_rel.max(cmd_end).saturating_sub(rel_start);
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(total_len, SemanticKind::Kern(dim))),
+            })
+        }
+        "strut" => {
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: cmd_end.saturating_sub(rel_start),
+                node: Arc::new(SemanticNode::new(
+                    cmd_end.saturating_sub(rel_start),
+                    SemanticKind::Rule {
+                        width: SemDim::ZERO,
+                        ascent: SemDim::font_em(em_from_f32(0.84)),
+                        descent: SemDim::font_em(em_from_f32(0.36)),
+                        raise: SemDim::ZERO,
+                        visible: false,
+                    },
+                )),
+            })
+        }
+        "mathstrut" => {
+            // `\vphantom{(}`
+            let paren = make_math_char_item('(', 0, 0, mode, ctx);
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: cmd_end.saturating_sub(rel_start),
+                node: Arc::new(SemanticNode::new(
+                    cmd_end.saturating_sub(rel_start),
+                    SemanticKind::Phantom {
+                        body: paren,
+                        keep_w: false,
+                        keep_v: true,
+                    },
+                )),
+            })
+        }
+        "rule" | "Rule" | "Space" => {
+            let raise = if name == "rule" {
+                read_optional_bracket_str(stream)
+                    .and_then(|(s, _)| parse_dim_str(&s))
+                    .unwrap_or(SemDim::ZERO)
+            } else {
+                SemDim::ZERO
+            };
+            let (width, p1) = read_braced_dimen(stream, ctx, cmd_end);
+            let (ascent, p2) = read_braced_dimen(stream, ctx, p1);
+            let (descent, end_rel) = if matches!(name, "Rule" | "Space") {
+                read_braced_dimen(stream, ctx, p2)
+            } else {
+                (SemDim::ZERO, p2)
+            };
+            let total_len = end_rel.max(cmd_end).saturating_sub(rel_start);
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::Rule {
+                        width,
+                        ascent,
+                        descent,
+                        raise,
+                        visible: name != "Space",
+                    },
+                )),
+            })
+        }
+        "cancel" | "bcancel" | "xcancel" | "cancelto" => {
+            let tip = if name == "cancelto" {
+                Some(read_script_arg(stream, mode, ctx, cmd_end))
+            } else {
+                None
+            };
+            let body = read_script_arg(stream, mode, ctx, cmd_end);
+            let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
+            let total_len = end_rel.saturating_sub(rel_start);
+            let dir_mask = match name {
+                "cancel" | "cancelto" => SLANT_UP,
+                "bcancel" => SLANT_DOWN,
+                _ => SLANT_CROSS,
+            };
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::Strike {
+                        dir_mask,
+                        body: SemanticItem {
+                            rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+                            src_len: body.src_len,
+                            node: body.node,
+                        },
+                        tip: tip.map(|t| SemanticItem {
+                            rel_src_start: t.rel_src_start.saturating_sub(rel_start),
+                            src_len: t.src_len,
+                            node: t.node,
+                        }),
+                    },
+                )),
+            })
+        }
+        "enclose" => {
+            let (notations, _) = read_braced_str(stream).unwrap_or_default();
+            let _ = read_optional_bracket_str(stream);
+            let body = read_script_arg(stream, mode, ctx, cmd_end);
+            let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
+            let total_len = end_rel.saturating_sub(rel_start);
+            let reb_body = SemanticItem {
+                rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+                src_len: body.src_len,
+                node: body.node,
+            };
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            if notations.contains("updiagonalstrike") || notations.contains("downdiagonalstrike") {
+                let mut mask = 0u8;
+                if notations.contains("updiagonalstrike") {
+                    mask |= SLANT_UP;
+                }
+                if notations.contains("downdiagonalstrike") {
+                    mask |= SLANT_DOWN;
+                }
+                return Some(SemanticItem {
+                    rel_src_start: rel_start,
+                    src_len: total_len,
+                    node: Arc::new(SemanticNode::new(
+                        total_len,
+                        SemanticKind::Strike {
+                            dir_mask: mask,
+                            body: reb_body,
+                            tip: None,
+                        },
+                    )),
+                });
+            }
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::Boxed {
+                        body: reb_body,
+                        ink: PaintToken::Inherit,
+                        surface: PaintToken::Inherit,
+                        border_ink: PaintToken::Inherit,
+                        border_thickness: em_ratio(ONE_PT, 2, 5),
+                        border_dashed: false,
+                        padding: SemDim::fixed_em(2 * ONE_PT),
+                        class: SemAtomClass::Ord,
+                    },
+                )),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn try_lower_special_command(
+    name: &str,
+    rel_start: u32,
+    _src_len: u32,
+    cmd_end: u32,
+    stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> Option<SemanticItem> {
+    match name {
+        "not" | "centernot" => {
+            let target = read_script_arg(stream, mode, ctx, cmd_end);
+            let end_rel = target
+                .rel_src_start
+                .saturating_add(target.src_len)
+                .max(cmd_end);
+            let total_len = end_rel.saturating_sub(rel_start);
+            if let SemanticKind::Sym { raw_ch, class, .. } = &target.node.kind
+                && let Some(neg_ch) = negated(*raw_ch)
+            {
+                return Some(make_symbol_item(
+                    neg_ch,
+                    *class,
+                    SymKind::Fixed,
+                    rel_start,
+                    total_len,
+                    mode,
+                    ctx,
+                ));
+            }
+            let slash = make_symbol_item('/', SemAtomClass::Ord, SymKind::Fixed, 0, 0, mode, ctx);
+            let cls = infer_semantic_class(&target.node);
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::CenterOver {
+                        base: SemanticItem {
+                            rel_src_start: target.rel_src_start.saturating_sub(rel_start),
+                            src_len: target.src_len,
+                            node: target.node,
+                        },
+                        over: slash,
+                        class: cls,
+                    },
+                )),
+            })
+        }
+        "bmod" => {
+            let mod_tex = r"\mathbin{\mathrm{mod}}";
+            let mut s = TokenStream::from_expanded_tokens(
+                &lex_tokens(mod_tex),
+                rel_start,
+                cmd_end - rel_start,
+            );
+            lower_stream_until(&mut s, mode, ctx, StopCond::None)
+                .0
+                .into_iter()
+                .next()
+        }
+        "pmod" | "mod" | "pod" => {
+            let arg = read_script_arg(stream, mode, ctx, cmd_end);
+            let end_rel = arg.rel_src_start.saturating_add(arg.src_len).max(cmd_end);
+            let total_len = end_rel.saturating_sub(rel_start);
+            let mut seq = Vec::with_capacity(5);
+            // Leading `\quad` (1em in display, 8mu in non-display approximated as 8mu math space)
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            seq.push(SemanticItem {
+                rel_src_start: 0,
+                src_len: 0,
+                node: Arc::new(SemanticNode::new(
+                    0,
+                    SemanticKind::Kern(SemDim::math_mu(em_ratio(ONE_EM, 8, 18))),
+                )),
+            });
+            if matches!(name, "pmod" | "pod") {
+                seq.push(make_math_char_item('(', 0, 0, mode, ctx));
+            }
+            if name != "pod" {
+                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                seq.push(SemanticItem {
+                    rel_src_start: 0,
+                    src_len: 0,
+                    node: Arc::new(SemanticNode::new(
+                        0,
+                        SemanticKind::OpAtom {
+                            large_ch: None,
+                            small_ch: None,
+                            label: Some("mod".into()),
+                            body: None,
+                            limits: SemLimits::Side,
+                        },
+                    )),
+                });
+                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                seq.push(SemanticItem {
+                    rel_src_start: 0,
+                    src_len: 0,
+                    node: Arc::new(SemanticNode::new(
+                        0,
+                        SemanticKind::Kern(SemDim::math_mu(em_ratio(ONE_EM, 6, 18))),
+                    )),
+                });
+            }
+            seq.push(SemanticItem {
+                rel_src_start: arg.rel_src_start.saturating_sub(rel_start),
+                src_len: arg.src_len,
+                node: arg.node,
+            });
+            if matches!(name, "pmod" | "pod") {
+                seq.push(make_math_char_item(')', 0, 0, mode, ctx));
+            }
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::Row {
+                        items: seq.into(),
+                        is_brace_scope: false,
+                        edit_zone: true,
+                    },
+                )),
+            })
+        }
+        "mathchoice" => {
+            let d = read_script_arg(stream, mode, ctx, cmd_end);
+            let t = read_script_arg(stream, mode, ctx, cmd_end);
+            let s = read_script_arg(stream, mode, ctx, cmd_end);
+            let ss = read_script_arg(stream, mode, ctx, cmd_end);
+            let end_rel = ss.rel_src_start.saturating_add(ss.src_len).max(cmd_end);
+            let total_len = end_rel.saturating_sub(rel_start);
+            let reb = |it: SemanticItem| SemanticItem {
+                rel_src_start: it.rel_src_start.saturating_sub(rel_start),
+                src_len: it.src_len,
+                node: it.node,
+            };
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::MathChoice {
+                        choices: Box::new([reb(d), reb(t), reb(s), reb(ss)]),
+                    },
+                )),
+            })
+        }
+        "cramped" => {
+            let opt_st = read_optional_bracket_str(stream).and_then(|(s, _)| match s.trim() {
+                "\\displaystyle" => Some(MathLevel::Disp),
+                "\\textstyle" => Some(MathLevel::Inline),
+                "\\scriptstyle" => Some(MathLevel::Script),
+                "\\scriptscriptstyle" => Some(MathLevel::SubScript),
+                _ => None,
+            });
+            let body = read_script_arg(stream, mode, ctx, cmd_end);
+            let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
+            let total_len = end_rel.saturating_sub(rel_start);
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(2);
+            let sw = SemanticItem {
+                rel_src_start: 0,
+                src_len: 0,
+                node: Arc::new(SemanticNode::new(
+                    0,
+                    SemanticKind::StyleChange {
+                        style: opt_st,
+                        cramped: Some(true),
+                        scale_factor: None,
+                        ink: None,
+                        non_script: false,
+                    },
+                )),
+            };
+            let reb_body = SemanticItem {
+                rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+                src_len: body.src_len,
+                node: body.node,
+            };
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::Row {
+                        items: Arc::from([sw, reb_body]),
+                        is_brace_scope: true,
+                        edit_zone: true,
+                    },
+                )),
+            })
+        }
+        "prescript" => {
+            let sup = read_script_arg(stream, mode, ctx, cmd_end);
+            let sub = read_script_arg(stream, mode, ctx, cmd_end);
+            let base = read_script_arg(stream, mode, ctx, cmd_end);
+            let end_rel = base.rel_src_start.saturating_add(base.src_len).max(cmd_end);
+            let total_len = end_rel.saturating_sub(rel_start);
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::Scripts {
+                        base: SemanticItem {
+                            rel_src_start: base.rel_src_start.saturating_sub(rel_start),
+                            src_len: base.src_len,
+                            node: base.node,
+                        },
+                        sup: Some(SemanticItem {
+                            rel_src_start: sup.rel_src_start.saturating_sub(rel_start),
+                            src_len: sup.src_len,
+                            node: sup.node,
+                        }),
+                        sub: Some(SemanticItem {
+                            rel_src_start: sub.rel_src_start.saturating_sub(rel_start),
+                            src_len: sub.src_len,
+                            node: sub.node,
+                        }),
+                        is_prescript: true,
+                    },
+                )),
+            })
+        }
+        "sideset" => {
+            let (l_sup, l_sub) = read_sideset_scripts(stream, mode, ctx, rel_start);
+            let (r_sup, r_sub) = read_sideset_scripts(stream, mode, ctx, rel_start);
+            let op = read_script_arg(stream, mode, ctx, cmd_end);
+            let end_rel = op.rel_src_start.saturating_add(op.src_len).max(cmd_end);
+            let total_len = end_rel.saturating_sub(rel_start);
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::SideSet {
+                        left_sup: l_sup,
+                        left_sub: l_sub,
+                        right_sup: r_sup,
+                        right_sub: r_sub,
+                        op: SemanticItem {
+                            rel_src_start: op.rel_src_start.saturating_sub(rel_start),
+                            src_len: op.src_len,
+                            node: op.node,
+                        },
+                    },
+                )),
+            })
+        }
+        "substack" => {
+            let (body_str, end_rel) = read_braced_str(stream).unwrap_or_default();
+            let env_src = format!("\\begin{{subarray}}{{c}}{body_str}\\end{{subarray}}");
+            let (sub_cst, _) = parse_cst(&env_src);
+            let sub_out = lower_scope_cached(
+                &sub_cst,
+                ctx.scope_abs_base.saturating_add(rel_start),
+                mode,
+                ctx.env,
+                ctx.cache,
+                ctx.counts,
+                ctx.depth + 1,
+                true,
+            );
+            let total_len = end_rel.max(cmd_end).saturating_sub(rel_start);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: sub_out.node,
+            })
+        }
+        "bra" | "ket" | "Bra" | "Ket" => {
+            let body = read_script_arg(stream, mode, ctx, cmd_end);
+            let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
+            let total_len = end_rel.saturating_sub(rel_start);
+            let (od, cd) = match name {
+                "bra" | "Bra" => (Some('\u{27E8}'), Some('|')),
+                _ => (Some('|'), Some('\u{27E9}')),
+            };
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::DelimGroup {
+                        open_delim: od,
+                        segments: Arc::from([SemanticItem {
+                            rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+                            src_len: body.src_len,
+                            node: body.node,
+                        }]),
+                        middles: Arc::from(&[][..]),
+                        close_delim: cd,
+                    },
+                )),
+            })
+        }
+        "braket" | "Braket" | "set" | "Set" => {
+            let (raw, end_rel) = read_braced_str(stream).unwrap_or_default();
+            let (od, cd) = if matches!(name, "set" | "Set") {
+                ('{', '}')
+            } else {
+                ('\u{27E8}', '\u{27E9}')
+            };
+            let parts: Vec<&str> = raw.split('|').collect();
+            let mut segs = Vec::with_capacity(parts.len());
+            let mut mids = Vec::new();
+            for (idx, part) in parts.iter().enumerate() {
+                if idx > 0 {
+                    mids.push((Some('|'), 0, 0));
+                }
+                let mut sub_s = TokenStream::from_expanded_tokens(&lex_tokens(part), 0, 0);
+                let (p_items, _) = lower_stream_until(&mut sub_s, mode, ctx, StopCond::None);
+                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                segs.push(SemanticItem {
+                    rel_src_start: 0,
+                    src_len: 0,
+                    node: Arc::new(SemanticNode::new(
+                        0,
+                        SemanticKind::Row {
+                            items: p_items.into(),
+                            is_brace_scope: false,
+                            edit_zone: false,
+                        },
+                    )),
+                });
+            }
+            let total_len = end_rel.max(cmd_end).saturating_sub(rel_start);
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::DelimGroup {
+                        open_delim: Some(od),
+                        segments: segs.into(),
+                        middles: mids.into(),
+                        close_delim: Some(cd),
+                    },
+                )),
+            })
+        }
+        "mhchemtextchoice" => {
+            let body = read_script_arg(stream, mode, ctx, cmd_end);
+            let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
+            let total_len = end_rel.saturating_sub(rel_start);
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(2);
+            let sw = SemanticItem {
+                rel_src_start: 0,
+                src_len: 0,
+                node: Arc::new(SemanticNode::new(
+                    0,
+                    SemanticKind::StyleChange {
+                        style: Some(MathLevel::Inline),
+                        cramped: None,
+                        scale_factor: None,
+                        ink: None,
+                        non_script: false,
+                    },
+                )),
+            };
+            let reb = SemanticItem {
+                rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+                src_len: body.src_len,
+                node: body.node,
+            };
+            let d_row = SemanticItem {
+                rel_src_start: 0,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::Row {
+                        items: Arc::from([sw, reb.clone()]),
+                        is_brace_scope: false,
+                        edit_zone: false,
+                    },
+                )),
+            };
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::MathChoice {
+                        choices: Box::new([d_row, reb.clone(), reb.clone(), reb]),
+                    },
+                )),
+            })
+        }
+        "ce" | "pu" => {
+            let (chem_src, end_rel) = read_braced_str(stream).unwrap_or_default();
+            let total_len = end_rel.max(cmd_end).saturating_sub(rel_start);
+            let mach = crate::tex::mhchem::machines::named(if name == "pu" { "pu" } else { "ce" });
+            if let Ok(parsed) =
+                crate::tex::mhchem::texify::to_tex_compact(&chem_src, mach, 16_384, 64)
+            {
+                let mut sub_s =
+                    TokenStream::from_expanded_tokens(&lex_tokens(&parsed), 0, total_len);
+                let (items, _) = lower_stream_until(&mut sub_s, mode, ctx, StopCond::None);
+                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                return Some(SemanticItem {
+                    rel_src_start: rel_start,
+                    src_len: total_len,
+                    node: Arc::new(SemanticNode::new(
+                        total_len,
+                        SemanticKind::Row {
+                            items: items.into(),
+                            is_brace_scope: true,
+                            edit_zone: false,
+                        },
+                    )),
+                });
+            }
+            let mono = build_mono_text_run(&chem_src, rel_start, total_len, ctx);
+            Some(mono)
+        }
+        "matrix" | "pmatrix" | "cases" | "eqalign" | "displaylines" => {
+            // Plain TeX `\pmatrix{ a & b \cr c & d }`
+            let (body_str, end_rel) = read_braced_str(stream).unwrap_or_default();
+            let mapped_env = match name {
+                "pmatrix" => "pmatrix",
+                "cases" => "cases",
+                "eqalign" => "aligned",
+                "displaylines" => "gathered",
+                _ => "matrix",
+            };
+            let env_src = format!("\\begin{{{mapped_env}}}{body_str}\\end{{{mapped_env}}}");
+            let (sub_cst, _) = parse_cst(&env_src);
+            let sub_out = lower_scope_cached(
+                &sub_cst,
+                ctx.scope_abs_base.saturating_add(rel_start),
+                mode,
+                ctx.env,
+                ctx.cache,
+                ctx.counts,
+                ctx.depth + 1,
+                true,
+            );
+            let total_len = end_rel.max(cmd_end).saturating_sub(rel_start);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: sub_out.node,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn read_sideset_scripts(
+    stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+    base_rel: u32,
+) -> (Option<SemanticItem>, Option<SemanticItem>) {
+    let Some(grp) = read_math_arg(stream, mode, ctx, base_rel) else {
+        return (None, None);
+    };
+    if let SemanticKind::Row { items, .. } = &grp.node.kind {
+        for it in items.iter() {
+            if let SemanticKind::Scripts { sup, sub, .. } = &it.node.kind {
+                return (sup.clone(), sub.clone());
+            }
+        }
+    }
+    if let SemanticKind::Scripts { sup, sub, .. } = &grp.node.kind {
+        return (sup.clone(), sub.clone());
+    }
+    (None, None)
+}

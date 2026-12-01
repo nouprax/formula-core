@@ -1415,9 +1415,467 @@ pub unsafe extern "C" fn fc_document_free(doc: *mut FcDocument) {
     }
 }
 
+// ============================================================================
+// Composition IR v2 & Incremental Editing Session C ABI (Zero g/j/y Identifiers)
+// ============================================================================
+
+/// Math mode for Composition IR v2 incremental sessions (`Disp` = `$$...$$`, `Inline` = `$...$`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FcMathMode {
+    Disp = 0,
+    Inline = 1,
+}
+
+/// Baseline-relative box dimensions in 16.16 fixed-point `EmUnit` (`ONE_EM == 65536`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FcBounds {
+    pub width: i32,
+    pub ascent: i32,
+    pub descent: i32,
+}
+
+/// Contiguous `#[repr(C)]` flat drawing command emitted by `fc_session_tape`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FcFlatCmd {
+    pub op: u8,
+    pub slot: u8,
+    pub dir_mask: u8,
+    pub dashed: u8,
+    /// `0` = `Inherit`, `1` = `Semantic(theme_slot)`, `2` = `FixedSrgb(fixed_color)`.
+    pub paint_kind: u8,
+    pub theme_slot: u8,
+    pub pad0: u16,
+    /// Packed `0xRRGGBBAA` when `paint_kind == 2`.
+    pub fixed_color: u32,
+    pub u: i32,
+    pub v: i32,
+    pub width: i32,
+    pub ascent: i32,
+    pub descent: i32,
+    pub thickness: i32,
+    pub scale: i32,
+    pub codepoint: u32,
+    pub src_start: u32,
+    pub src_end: u32,
+}
+
+/// Per-step incremental instrumentation counters.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FcStepStats {
+    pub cst_rebuilt: u32,
+    pub cst_reused: u32,
+    pub ir_rebuilt: u32,
+    pub ir_reused: u32,
+    pub frame_hits: u32,
+    pub frame_misses: u32,
+    pub cells_computed: u32,
+    pub cells_reused: u32,
+}
+
+/// Spatial hit-test result in UTF-8 byte coordinates and 16.16 `EmUnit` distance.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FcHitOutcome {
+    pub utf8_offset: usize,
+    pub side: u8,
+    pub role: u8,
+    pub pad0: u16,
+    pub src_start: u32,
+    pub src_len: u32,
+    pub distance: i32,
+}
+
+/// Scaled caret geometry in 16.16 `EmUnit`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FcCaretBox {
+    pub u: i32,
+    pub v_base: i32,
+    pub ascent: i32,
+    pub descent: i32,
+    pub scale: i32,
+    pub role: u8,
+}
+
+/// Tight selection highlight box in 16.16 `EmUnit` (`[u, u + width] x [v, v + extent_v]`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FcRectBox {
+    pub u: i32,
+    pub v: i32,
+    pub width: i32,
+    pub extent_v: i32,
+}
+
+/// Opaque stateful incremental editing session with reusable flat command & selection buffers.
+#[derive(Debug)]
+pub struct FcSession {
+    inner: formula_core::Session,
+    core_tape: formula_core::RenderTape,
+    ffi_tape: Vec<FcFlatCmd>,
+    sel_buf: Vec<FcRectBox>,
+}
+
+impl FcSession {
+    fn sync_tape(&mut self) {
+        self.inner.snapshot().emit_tape_into(&mut self.core_tape);
+        self.ffi_tape.clear();
+        self.ffi_tape.reserve(self.core_tape.count());
+        for cmd in self.core_tape.as_slice() {
+            let (paint_kind, theme_slot, fixed_color) = match cmd.ink {
+                formula_core::PaintToken::Inherit => (0u8, 0u8, 0u32),
+                formula_core::PaintToken::Semantic(slot) => (1u8, slot as u8, 0u32),
+                formula_core::PaintToken::FixedSrgb(r, ch_2, b, a) => {
+                    (2u8, 0u8, u32::from_be_bytes([r, ch_2, b, a]))
+                }
+            };
+            self.ffi_tape.push(FcFlatCmd {
+                op: cmd.op as u8,
+                slot: cmd.slot as u8,
+                dir_mask: cmd.dir_mask,
+                dashed: cmd.dashed,
+                paint_kind,
+                theme_slot,
+                pad0: 0,
+                fixed_color,
+                u: cmd.u,
+                v: cmd.v,
+                width: cmd.width,
+                ascent: cmd.ascent,
+                descent: cmd.descent,
+                thickness: cmd.thickness,
+                scale: cmd.scale,
+                codepoint: cmd.codepoint,
+                src_start: cmd.src_start,
+                src_end: cmd.src_end,
+            });
+        }
+    }
+}
+
+fn conv_fc_mode(mode: FcMathMode) -> formula_core::MathMode {
+    match mode {
+        FcMathMode::Disp => formula_core::MathMode::Disp,
+        FcMathMode::Inline => formula_core::MathMode::Inline,
+    }
+}
+
+/// Creates a blank incremental `FcSession`. Release with `fc_session_free`.
+#[unsafe(no_mangle)]
+pub extern "C" fn fc_session_create(mode: FcMathMode) -> *mut FcSession {
+    let opts = formula_core::SessionOpts {
+        mode: conv_fc_mode(mode),
+        ..Default::default()
+    };
+    let mut sess = Box::new(FcSession {
+        inner: formula_core::Session::new(opts),
+        core_tape: formula_core::RenderTape::reserved(32),
+        ffi_tape: Vec::with_capacity(32),
+        sel_buf: Vec::new(),
+    });
+    sess.sync_tape();
+    Box::into_raw(sess)
+}
+
+/// Creates an `FcSession` initialized with NUL-terminated UTF-8 `utf8_src`.
+///
+/// # Safety
+/// `utf8_src` must be NULL (treated as empty) or a valid NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_session_with_source(
+    utf8_src: *const c_char,
+    mode: FcMathMode,
+) -> *mut FcSession {
+    let text = if utf8_src.is_null() {
+        ""
+    } else {
+        // SAFETY: caller guarantees valid NUL-terminated string.
+        match unsafe { CStr::from_ptr(utf8_src) }.to_str() {
+            Ok(s) => s,
+            Err(_) => {
+                set_error("source is not valid UTF-8".into());
+                return ptr::null_mut();
+            }
+        }
+    };
+    let opts = formula_core::SessionOpts {
+        mode: conv_fc_mode(mode),
+        ..Default::default()
+    };
+    let mut sess = Box::new(FcSession {
+        inner: formula_core::Session::with_text(text, opts),
+        core_tape: formula_core::RenderTape::reserved(32),
+        ffi_tape: Vec::with_capacity(32),
+        sel_buf: Vec::new(),
+    });
+    sess.sync_tape();
+    Box::into_raw(sess)
+}
+
+/// Releases an `FcSession` allocated by `fc_session_create` or `fc_session_with_source`.
+///
+/// # Safety
+/// `session` must be NULL or a live pointer returned by `fc_session_create` / `fc_session_with_source`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_session_free(session: *mut FcSession) {
+    if !session.is_null() {
+        // SAFETY: allocated by Box::into_raw above.
+        drop(unsafe { Box::from_raw(session) });
+    }
+}
+
+/// Replaces the entire source buffer in `session`.
+///
+/// # Safety
+/// `session` must be a valid live `FcSession` pointer, and `utf8_src` must be a valid NUL-terminated C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_session_set_source(
+    session: *mut FcSession,
+    utf8_src: *const c_char,
+) -> FcStatus {
+    // SAFETY: caller guarantees valid `session`.
+    let Some(sess) = (unsafe { session.as_mut() }) else {
+        return FcStatus::InvalidArgument;
+    };
+    if utf8_src.is_null() {
+        return FcStatus::InvalidArgument;
+    }
+    // SAFETY: caller guarantees valid NUL-terminated `utf8_src`.
+    let Ok(s) = (unsafe { CStr::from_ptr(utf8_src) }).to_str() else {
+        set_error("source is not valid UTF-8".into());
+        return FcStatus::InvalidArgument;
+    };
+    sess.inner.set_source(s);
+    sess.sync_tape();
+    FcStatus::Ok
+}
+
+/// Applies an incremental edit (`del_start..del_end` replaced by `insert_utf8`).
+///
+/// # Safety
+/// `session` must be a valid live `FcSession` pointer, and `insert_utf8` must be NULL or a valid NUL-terminated C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_session_edit(
+    session: *mut FcSession,
+    del_start: usize,
+    del_end: usize,
+    insert_utf8: *const c_char,
+) -> FcStatus {
+    // SAFETY: caller guarantees valid `session`.
+    let Some(sess) = (unsafe { session.as_mut() }) else {
+        return FcStatus::InvalidArgument;
+    };
+    let ins = if insert_utf8.is_null() {
+        ""
+    } else {
+        // SAFETY: caller guarantees valid NUL-terminated `insert_utf8`.
+        match unsafe { CStr::from_ptr(insert_utf8) }.to_str() {
+            Ok(s) => s,
+            Err(_) => {
+                set_error("insert_utf8 is not valid UTF-8".into());
+                return FcStatus::InvalidArgument;
+            }
+        }
+    };
+    sess.inner.edit(formula_core::Edit {
+        delete: del_start..del_end,
+        insert: ins,
+    });
+    sess.sync_tape();
+    FcStatus::Ok
+}
+
+/// Returns the root `FcBounds` in 16.16 `EmUnit`.
+///
+/// # Safety
+/// `session` must be NULL or a valid `FcSession` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_session_bounds(session: *const FcSession) -> FcBounds {
+    // SAFETY: caller contract.
+    let Some(sess) = (unsafe { session.as_ref() }) else {
+        return FcBounds::default();
+    };
+    let b = sess.inner.snapshot().bounds();
+    FcBounds {
+        width: b.width,
+        ascent: b.ascent,
+        descent: b.descent,
+    }
+}
+
+/// Returns the `FcStepStats` from the most recent compile or `fc_session_edit` step.
+///
+/// # Safety
+/// `session` must be NULL or a valid `FcSession` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_session_stats(session: *const FcSession) -> FcStepStats {
+    // SAFETY: caller contract.
+    let Some(sess) = (unsafe { session.as_ref() }) else {
+        return FcStepStats::default();
+    };
+    let st = sess.inner.last_stats();
+    FcStepStats {
+        cst_rebuilt: st.cst_rebuilt,
+        cst_reused: st.cst_reused,
+        ir_rebuilt: st.ir_rebuilt,
+        ir_reused: st.ir_reused,
+        frame_hits: st.frame_hits,
+        frame_misses: st.frame_misses,
+        cells_computed: st.cells_computed,
+        cells_reused: st.cells_reused,
+    }
+}
+
+/// Returns a pointer to the contiguous flat `FcFlatCmd` slice owned by `session`
+/// (valid until the next mutation or `fc_session_free`).
+///
+/// # Safety
+/// `session` must be NULL or a valid `FcSession` pointer; `out_count` must be NULL or a valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_session_tape(
+    session: *const FcSession,
+    out_count: *mut usize,
+) -> *const FcFlatCmd {
+    // SAFETY: caller contract.
+    let Some(sess) = (unsafe { session.as_ref() }) else {
+        // SAFETY: caller contract.
+        if let Some(c) = unsafe { out_count.as_mut() } {
+            *c = 0;
+        }
+        return ptr::null();
+    };
+    // SAFETY: caller contract.
+    if let Some(c) = unsafe { out_count.as_mut() } {
+        *c = sess.ffi_tape.len();
+    }
+    sess.ffi_tape.as_ptr()
+}
+
+/// Performs a spatial hit-test at `(u, v)` (`u` right, `v` up from baseline in `EmUnit`).
+///
+/// # Safety
+/// `session` must be NULL or a valid `FcSession` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_session_hit_test(
+    session: *const FcSession,
+    u: i32,
+    v: i32,
+) -> FcHitOutcome {
+    // SAFETY: caller contract.
+    let Some(sess) = (unsafe { session.as_ref() }) else {
+        return FcHitOutcome::default();
+    };
+    let h = sess.inner.snapshot().hit_test(u, v);
+    FcHitOutcome {
+        utf8_offset: h.utf8_offset,
+        side: h.side as u8,
+        role: h.role as u8,
+        pad0: 0,
+        src_start: h.src_start,
+        src_len: h.src_len,
+        distance: h.distance,
+    }
+}
+
+/// Returns the scaled `FcCaretBox` at `utf8_offset` (`side`: `0` = `Upstream`, `1` = `Downstream`).
+///
+/// # Safety
+/// `session` must be NULL or a valid `FcSession` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_session_caret_rect(
+    session: *const FcSession,
+    utf8_offset: usize,
+    side: u8,
+) -> FcCaretBox {
+    // SAFETY: caller contract.
+    let Some(sess) = (unsafe { session.as_ref() }) else {
+        return FcCaretBox::default();
+    };
+    let c_side =
+        formula_core::CaretSide::from_u8(side).unwrap_or(formula_core::CaretSide::Downstream);
+    let c = sess.inner.snapshot().caret_rect(utf8_offset, c_side);
+    FcCaretBox {
+        u: c.u,
+        v_base: c.v_base,
+        ascent: c.ascent,
+        descent: c.descent,
+        scale: c.scale,
+        role: c.role as u8,
+    }
+}
+
+/// Computes highlight boxes for `[start_utf8, end_utf8)` into `session`'s reusable buffer.
+///
+/// # Safety
+/// `session` must be NULL or a valid live `FcSession` pointer; `out_count` must be NULL or valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fc_session_selection_rects(
+    session: *mut FcSession,
+    start_utf8: usize,
+    end_utf8: usize,
+    out_count: *mut usize,
+) -> *const FcRectBox {
+    // SAFETY: caller contract.
+    let Some(sess) = (unsafe { session.as_mut() }) else {
+        // SAFETY: caller contract.
+        if let Some(c) = unsafe { out_count.as_mut() } {
+            *c = 0;
+        }
+        return ptr::null();
+    };
+    let rects = sess.inner.snapshot().selection_rects(start_utf8..end_utf8);
+    sess.sel_buf.clear();
+    sess.sel_buf.extend(rects.into_iter().map(|r| FcRectBox {
+        u: r.u,
+        v: r.v,
+        width: r.width,
+        extent_v: r.extent_v,
+    }));
+    // SAFETY: caller contract.
+    if let Some(c) = unsafe { out_count.as_mut() } {
+        *c = sess.sel_buf.len();
+    }
+    sess.sel_buf.as_ptr()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incremental_session_c_abi_round_trip() {
+        // SAFETY: all pointers are valid C literals or live handles freed once at the end.
+        unsafe {
+            let sess = fc_session_with_source(c"\\frac{a + b}{c + d}".as_ptr(), FcMathMode::Disp);
+            assert!(!sess.is_null());
+            let b0 = fc_session_bounds(sess);
+            assert!(b0.width > 0 && b0.ascent > 0 && b0.descent > 0);
+
+            let mut count = 0usize;
+            let tape_ptr = fc_session_tape(sess, &mut count);
+            assert!(count >= 5 && !tape_ptr.is_null());
+
+            assert_eq!(fc_session_edit(sess, 6, 7, c"x_1".as_ptr()), FcStatus::Ok);
+            let st = fc_session_stats(sess);
+            assert!(st.cst_reused >= 1);
+            assert!(st.frame_hits >= 2);
+
+            let caret = fc_session_caret_rect(sess, 6, 1);
+            assert!(caret.scale > 0);
+            let hit = fc_session_hit_test(sess, caret.u + 1000, caret.v_base + 5000);
+            assert!(hit.utf8_offset <= 22);
+
+            let mut sel_count = 0usize;
+            let sel_ptr = fc_session_selection_rects(sess, 6, 9, &mut sel_count);
+            assert!(sel_count >= 1 && !sel_ptr.is_null());
+
+            fc_session_free(sess);
+        }
+    }
 
     #[test]
     fn round_trip() {

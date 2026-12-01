@@ -1,0 +1,3150 @@
+//! TeX Appendix G fixed-point layout rules, `MemoSlot` memoization (**INV-5**),
+//! seam-only horizontal sequence assembly (`Bin <-> Ord` & Rule 20), and two-tier
+//! `amsmath` grid layout (**INV-6**).
+
+use std::sync::Arc;
+
+use crate::font::{Corner, MathFont};
+use crate::ir::{
+    BorderSpec, Bounds, ChildItem, EmUnit, FontSlot, Frame, FrameRole, IrElement, ONE_EM, ONE_PT,
+    PaintToken, ThemeSlot, em_add, em_from_f32, em_mul, em_ratio, em_sub,
+};
+use crate::semantic::{
+    ColPlacement, DimUnit, FontChoice, MathLevel, SemAtomClass, SemDim, SemLimits, SemanticItem,
+    SemanticKind, SemanticNode, StrokeKind, TableSpec, VertAnchor,
+};
+
+use super::metrics::{
+    FixedMathConsts, build_horizontal_stretchy, build_vertical_delimiter, math_cut_in_kern,
+    pick_vertical_variant, resolve_char_metrics,
+};
+use super::{ComposeCache, ComposeStepCounts, ComposedBox, MemoSlot};
+
+/// Active local math typesetting state passed top-down (**INV-5**).
+#[derive(Copy, Clone, Debug)]
+struct TypesetCtx {
+    style: MathLevel,
+    cramped: bool,
+    /// User size multiplier (`ONE_EM` = `\normalsize`, `1.2 * ONE_EM` = `\large`, etc.).
+    user_scale: EmUnit,
+    ink: PaintToken,
+}
+
+impl TypesetCtx {
+    fn new(style: MathLevel) -> Self {
+        Self {
+            style,
+            cramped: false,
+            user_scale: ONE_EM,
+            ink: PaintToken::Inherit,
+        }
+    }
+
+    #[inline]
+    fn total_scale(self, consts: &FixedMathConsts) -> EmUnit {
+        em_mul(self.user_scale, consts.style_scale(self.style))
+    }
+
+    fn script_style(self) -> MathLevel {
+        match self.style {
+            MathLevel::Disp | MathLevel::Inline => MathLevel::Script,
+            MathLevel::Script | MathLevel::SubScript => MathLevel::SubScript,
+        }
+    }
+
+    fn sup_ctx(self) -> Self {
+        Self {
+            style: self.script_style(),
+            cramped: self.cramped,
+            ..self
+        }
+    }
+
+    fn sub_ctx(self) -> Self {
+        Self {
+            style: self.script_style(),
+            cramped: true,
+            ..self
+        }
+    }
+
+    fn frac_style(self) -> MathLevel {
+        match self.style {
+            MathLevel::Disp => MathLevel::Inline,
+            _ => self.script_style(),
+        }
+    }
+
+    fn num_ctx(self) -> Self {
+        Self {
+            style: self.frac_style(),
+            cramped: self.cramped,
+            ..self
+        }
+    }
+
+    fn den_ctx(self) -> Self {
+        Self {
+            style: self.frac_style(),
+            cramped: true,
+            ..self
+        }
+    }
+
+    fn cramped_ctx(self) -> Self {
+        Self {
+            cramped: true,
+            ..self
+        }
+    }
+
+    #[inline]
+    fn cache_key(self, ir_hash128: u128, consts: &FixedMathConsts) -> MemoSlot {
+        MemoSlot {
+            ir_hash128,
+            level: self.style,
+            cramped: self.cramped,
+            scale: self.total_scale(consts),
+            ink: self.ink,
+        }
+    }
+}
+
+struct Composer<'a, 'b> {
+    font: &'a dyn MathFont,
+    consts: FixedMathConsts,
+    cache: &'b mut ComposeCache,
+    counts: ComposeStepCounts,
+}
+
+/// Composes a Stage-2 [`SemanticNode`] root into a root [`Frame`] (`(0, 0)` local baseline).
+pub fn compose_root(
+    sem_root: &Arc<SemanticNode>,
+    font: &dyn MathFont,
+    init_style: MathLevel,
+    cache: &mut ComposeCache,
+) -> (Arc<Frame>, EmUnit, ComposeStepCounts) {
+    let consts = FixedMathConsts::from_math_constants(font.constants());
+    let ctx = TypesetCtx::new(init_style);
+    let root_scale = ctx.total_scale(&consts);
+    let mut comp = Composer {
+        font,
+        consts,
+        cache,
+        counts: ComposeStepCounts::default(),
+    };
+
+    // Assemble the top-level `Root` row directly without caching the whole-document root,
+    // so prepending `a + ` at byte 0 has `frame_misses <= 2` and reuses 100% of shifted terms!
+    let root_frame = match &sem_root.kind {
+        SemanticKind::Row {
+            items, edit_zone, ..
+        } => {
+            comp.compose_row_sequence(items, FrameRole::Row, *edit_zone, false, ctx, false)
+                .frame
+        }
+        _ => comp.compose_cached(sem_root, ctx).frame,
+    };
+
+    (root_frame, root_scale, comp.counts)
+}
+
+impl Composer<'_, '_> {
+    fn compose_cached(&mut self, node: &Arc<SemanticNode>, ctx: TypesetCtx) -> ComposedBox {
+        let key = ctx.cache_key(node.ir_hash128, &self.consts);
+        if let Some(hit) = self.cache.frames.get(&key) {
+            self.counts.frame_hits = self.counts.frame_hits.saturating_add(1);
+            return hit.clone();
+        }
+        self.counts.frame_misses = self.counts.frame_misses.saturating_add(1);
+        let built = self.compose_uncached(node, ctx);
+        self.cache.frames.insert(key, built.clone());
+        built
+    }
+
+    fn resolve_dim(&self, dim: SemDim, ctx: TypesetCtx) -> EmUnit {
+        match dim.unit {
+            DimUnit::FixedEm => dim.value,
+            DimUnit::FontEm => em_mul(dim.value, ctx.user_scale),
+            DimUnit::MathMu => em_mul(dim.value, ctx.total_scale(&self.consts)),
+        }
+    }
+
+    fn compose_uncached(&mut self, node: &Arc<SemanticNode>, ctx: TypesetCtx) -> ComposedBox {
+        match &node.kind {
+            SemanticKind::Row {
+                items,
+                is_brace_scope,
+                edit_zone,
+            } => {
+                let role = if *is_brace_scope {
+                    FrameRole::GroupScope
+                } else {
+                    FrameRole::Row
+                };
+                self.compose_row_sequence(items, role, *edit_zone, *is_brace_scope, ctx, false)
+            }
+            SemanticKind::Sym {
+                raw_ch,
+                styled_ch,
+                font: fc,
+                bold_mode,
+                in_text,
+                class,
+            } => {
+                let scale = if *in_text {
+                    ctx.user_scale
+                } else {
+                    ctx.total_scale(&self.consts)
+                };
+                let rc = resolve_char_metrics(
+                    self.font, *raw_ch, *styled_ch, *fc, *bold_mode, *in_text, ctx.style, scale,
+                );
+                let role = if *in_text {
+                    FrameRole::TextRun
+                } else {
+                    FrameRole::Row
+                };
+                let frame = Arc::new(Frame {
+                    role,
+                    bounds: rc.bounds,
+                    ink: ctx.ink,
+                    surface: PaintToken::Inherit,
+                    border: None,
+                    edit_zone: false,
+                    items: Arc::from([ChildItem {
+                        du: 0,
+                        dv: 0,
+                        rel_src_start: 0,
+                        src_len: node.src_len,
+                        content: IrElement::CharAtom {
+                            slot: rc.slot,
+                            scale,
+                            codepoint: rc.codepoint,
+                            ink: PaintToken::Inherit,
+                            bounds: rc.bounds,
+                        },
+                    }]),
+                });
+                ComposedBox {
+                    frame,
+                    first_class: *class,
+                    last_class: *class,
+                    italic_corr: rc.italic_corr,
+                    accent_attach: rc.accent_attach,
+                    is_one_char: true,
+                }
+            }
+            SemanticKind::OpAtom {
+                large_ch,
+                small_ch,
+                label,
+                body,
+                ..
+            } => self.compose_op_atom(
+                node.src_len,
+                *large_ch,
+                *small_ch,
+                label.as_deref(),
+                body.as_ref(),
+                ctx,
+            ),
+            SemanticKind::Scripts {
+                base,
+                sup,
+                sub,
+                is_prescript,
+            } => self.compose_scripts(
+                node.src_len,
+                base,
+                sup.as_ref(),
+                sub.as_ref(),
+                *is_prescript,
+                ctx,
+            ),
+            SemanticKind::SideSet {
+                left_sup,
+                left_sub,
+                right_sup,
+                right_sub,
+                op,
+            } => self.compose_sideset(
+                node.src_len,
+                left_sup.as_ref(),
+                left_sub.as_ref(),
+                right_sup.as_ref(),
+                right_sub.as_ref(),
+                op,
+                ctx,
+            ),
+            SemanticKind::Frac {
+                num,
+                den,
+                rule_thickness,
+                forced_style,
+                open_delim,
+                close_delim,
+                num_align,
+                den_align,
+                nice,
+            } => self.compose_fraction(
+                node.src_len,
+                num,
+                den,
+                *rule_thickness,
+                *forced_style,
+                *open_delim,
+                *close_delim,
+                *num_align,
+                *den_align,
+                *nice,
+                ctx,
+            ),
+            SemanticKind::Radical { deg, body } => {
+                self.compose_radical(node.src_len, deg.as_ref(), body, ctx)
+            }
+            SemanticKind::DelimGroup {
+                open_delim,
+                segments,
+                middles,
+                close_delim,
+            } => self.compose_delim_group(
+                node.src_len,
+                *open_delim,
+                segments,
+                middles,
+                *close_delim,
+                ctx,
+            ),
+            SemanticKind::FixedDelim {
+                delim,
+                target_total_em,
+                class,
+            } => {
+                let scale = ctx.total_scale(&self.consts);
+                let target_h = em_mul(*target_total_em, scale);
+                let d_frame = build_vertical_delimiter(
+                    self.font,
+                    &self.consts,
+                    *delim,
+                    target_h,
+                    scale,
+                    ctx.ink,
+                );
+                // Rebind leaf spans to `0..node.src_len` so clicking/selecting fixed delims maps cleanly.
+                let rebound = rebind_frame_span(d_frame, node.src_len);
+                ComposedBox {
+                    frame: Arc::new(rebound),
+                    first_class: *class,
+                    last_class: *class,
+                    italic_corr: 0,
+                    accent_attach: 0,
+                    is_one_char: true,
+                }
+            }
+            SemanticKind::Accent {
+                accent_ch,
+                wide,
+                body,
+            } => self.compose_accent(node.src_len, *accent_ch, *wide, body, ctx),
+            SemanticKind::BarLine { over, body } => {
+                self.compose_bar_line(node.src_len, *over, body, ctx)
+            }
+            SemanticKind::HorizBrace {
+                ch,
+                over,
+                is_square_bracket,
+                body,
+                ..
+            } => self.compose_horiz_brace(node.src_len, *ch, *over, *is_square_bracket, body, ctx),
+            SemanticKind::Stack {
+                base,
+                over,
+                under,
+                class,
+            } => self.compose_stack(
+                node.src_len,
+                base,
+                over.as_ref(),
+                under.as_ref(),
+                *class,
+                ctx,
+            ),
+            SemanticKind::ExtArrow {
+                arrow_ch,
+                over,
+                under,
+                min_width_em,
+            } => self.compose_ext_arrow(
+                node.src_len,
+                *arrow_ch,
+                over.as_ref(),
+                under.as_ref(),
+                *min_width_em,
+                ctx,
+            ),
+            SemanticKind::StyleChange { .. } => ComposedBox {
+                frame: Arc::new(Frame::blank(FrameRole::Row, false)),
+                first_class: SemAtomClass::Ord,
+                last_class: SemAtomClass::Ord,
+                italic_corr: 0,
+                accent_attach: 0,
+                is_one_char: false,
+            },
+            SemanticKind::Boxed {
+                body,
+                ink,
+                surface,
+                border_ink,
+                border_thickness,
+                border_dashed,
+                padding,
+                class,
+            } => {
+                let mut inner_ctx = ctx;
+                if ink.is_explicit() {
+                    inner_ctx.ink = *ink;
+                }
+                let inner = self.compose_cached(&body.node, inner_ctx);
+                let pad = self.resolve_dim(*padding, ctx);
+                let rule_th = *border_thickness;
+                let side_off = em_add(pad, rule_th);
+                let w = em_add(inner.frame.bounds.width, em_add(side_off, side_off));
+                let asc = em_add(inner.frame.bounds.ascent, side_off);
+                let desc = em_add(inner.frame.bounds.descent, side_off);
+                let border = (rule_th > 0).then_some(BorderSpec {
+                    thickness: rule_th,
+                    dashed: *border_dashed,
+                    ink: *border_ink,
+                });
+                let role = if surface.is_explicit() || border.is_some() {
+                    FrameRole::Boxed
+                } else {
+                    FrameRole::GroupScope
+                };
+                let frame = Arc::new(Frame {
+                    role,
+                    bounds: Bounds::new(w, asc, desc),
+                    ink: ink.resolve(ctx.ink),
+                    surface: *surface,
+                    border,
+                    edit_zone: false,
+                    items: Arc::from([ChildItem {
+                        du: side_off,
+                        dv: 0,
+                        rel_src_start: body.rel_src_start,
+                        src_len: body.src_len,
+                        content: IrElement::SubFrame(inner.frame),
+                    }]),
+                });
+                ComposedBox {
+                    frame,
+                    first_class: *class,
+                    last_class: *class,
+                    italic_corr: 0,
+                    accent_attach: w / 2,
+                    is_one_char: false,
+                }
+            }
+            SemanticKind::Phantom {
+                body,
+                keep_w,
+                keep_v,
+            } => {
+                let inner = self.compose_cached(&body.node, ctx);
+                let b = Bounds::new(
+                    if *keep_w { inner.frame.bounds.width } else { 0 },
+                    if *keep_v {
+                        inner.frame.bounds.ascent
+                    } else {
+                        0
+                    },
+                    if *keep_v {
+                        inner.frame.bounds.descent
+                    } else {
+                        0
+                    },
+                );
+                // Zero-draw frame preserving exact TeX phantom metrics!
+                ComposedBox {
+                    frame: Arc::new(Frame {
+                        role: FrameRole::GroupScope,
+                        bounds: b,
+                        ink: PaintToken::Inherit,
+                        surface: PaintToken::Inherit,
+                        border: None,
+                        edit_zone: false,
+                        items: Arc::from(&[][..]),
+                    }),
+                    first_class: SemAtomClass::Ord,
+                    last_class: SemAtomClass::Ord,
+                    italic_corr: 0,
+                    accent_attach: b.width / 2,
+                    is_one_char: false,
+                }
+            }
+            SemanticKind::Smash {
+                body,
+                zero_ascent,
+                zero_descent,
+            } => {
+                let inner = self.compose_cached(&body.node, ctx);
+                let b = Bounds::new(
+                    inner.frame.bounds.width,
+                    if *zero_ascent {
+                        0
+                    } else {
+                        inner.frame.bounds.ascent
+                    },
+                    if *zero_descent {
+                        0
+                    } else {
+                        inner.frame.bounds.descent
+                    },
+                );
+                ComposedBox {
+                    frame: Arc::new(Frame {
+                        role: FrameRole::GroupScope,
+                        bounds: b,
+                        ink: ctx.ink,
+                        surface: PaintToken::Inherit,
+                        border: None,
+                        edit_zone: false,
+                        items: Arc::from([ChildItem {
+                            du: 0,
+                            dv: 0,
+                            rel_src_start: body.rel_src_start,
+                            src_len: body.src_len,
+                            content: IrElement::SubFrame(inner.frame),
+                        }]),
+                    }),
+                    first_class: SemAtomClass::Ord,
+                    last_class: SemAtomClass::Ord,
+                    italic_corr: 0,
+                    accent_attach: b.width / 2,
+                    is_one_char: false,
+                }
+            }
+            SemanticKind::Lap { align, body } => {
+                let inner = self.compose_cached(&body.node, ctx);
+                let du = match align {
+                    ColPlacement::Start => 0,
+                    ColPlacement::Mid => -(inner.frame.bounds.width / 2),
+                    ColPlacement::End => -inner.frame.bounds.width,
+                };
+                let b = Bounds::new(0, inner.frame.bounds.ascent, inner.frame.bounds.descent);
+                ComposedBox {
+                    frame: Arc::new(Frame {
+                        role: FrameRole::GroupScope,
+                        bounds: b,
+                        ink: ctx.ink,
+                        surface: PaintToken::Inherit,
+                        border: None,
+                        edit_zone: false,
+                        items: Arc::from([ChildItem {
+                            du,
+                            dv: 0,
+                            rel_src_start: body.rel_src_start,
+                            src_len: body.src_len,
+                            content: IrElement::SubFrame(inner.frame),
+                        }]),
+                    }),
+                    first_class: SemAtomClass::Ord,
+                    last_class: SemAtomClass::Ord,
+                    italic_corr: 0,
+                    accent_attach: 0,
+                    is_one_char: false,
+                }
+            }
+            SemanticKind::Shift { du, dv, body } => {
+                let inner = self.compose_cached(&body.node, ctx);
+                let shift_u = self.resolve_dim(*du, ctx);
+                let shift_v = self.resolve_dim(*dv, ctx);
+                let w = em_add(inner.frame.bounds.width, shift_u).max(0);
+                let asc = em_add(inner.frame.bounds.ascent, shift_v).max(0);
+                let desc = em_sub(inner.frame.bounds.descent, shift_v).max(0);
+                ComposedBox {
+                    frame: Arc::new(Frame {
+                        role: FrameRole::GroupScope,
+                        bounds: Bounds::new(w, asc, desc),
+                        ink: ctx.ink,
+                        surface: PaintToken::Inherit,
+                        border: None,
+                        edit_zone: false,
+                        items: Arc::from([ChildItem {
+                            du: shift_u,
+                            dv: shift_v,
+                            rel_src_start: body.rel_src_start,
+                            src_len: body.src_len,
+                            content: IrElement::SubFrame(inner.frame),
+                        }]),
+                    }),
+                    first_class: SemAtomClass::Ord,
+                    last_class: SemAtomClass::Ord,
+                    italic_corr: 0,
+                    accent_attach: w / 2,
+                    is_one_char: false,
+                }
+            }
+            SemanticKind::Kern(dim) => {
+                let w = self.resolve_dim(*dim, ctx);
+                ComposedBox {
+                    frame: Arc::new(Frame {
+                        role: FrameRole::Row,
+                        bounds: Bounds::new(w, 0, 0),
+                        ink: PaintToken::Inherit,
+                        surface: PaintToken::Inherit,
+                        border: None,
+                        edit_zone: false,
+                        items: Arc::from(&[][..]),
+                    }),
+                    first_class: SemAtomClass::Ord,
+                    last_class: SemAtomClass::Ord,
+                    italic_corr: 0,
+                    accent_attach: 0,
+                    is_one_char: false,
+                }
+            }
+            SemanticKind::Rule {
+                width,
+                ascent,
+                descent,
+                raise,
+                visible,
+            } => {
+                let w = self.resolve_dim(*width, ctx).max(0);
+                let asc = self.resolve_dim(*ascent, ctx).max(0);
+                let desc = self.resolve_dim(*descent, ctx).max(0);
+                let r = self.resolve_dim(*raise, ctx);
+                let th = em_add(asc, desc);
+                let final_asc = em_add(asc, r).max(0);
+                let final_desc = em_sub(desc, r).max(0);
+                let items: Arc<[ChildItem]> = if *visible && w > 0 && th > 0 {
+                    Arc::from([ChildItem {
+                        du: 0,
+                        dv: em_sub(r, desc),
+                        rel_src_start: 0,
+                        src_len: node.src_len,
+                        content: IrElement::RuleBar {
+                            width: w,
+                            thickness: th,
+                            ink: PaintToken::Inherit,
+                        },
+                    }])
+                } else {
+                    Arc::from(&[][..])
+                };
+                ComposedBox {
+                    frame: Arc::new(Frame {
+                        role: FrameRole::Row,
+                        bounds: Bounds::new(w, final_asc, final_desc),
+                        ink: ctx.ink,
+                        surface: PaintToken::Inherit,
+                        border: None,
+                        edit_zone: false,
+                        items,
+                    }),
+                    first_class: SemAtomClass::Ord,
+                    last_class: SemAtomClass::Ord,
+                    italic_corr: 0,
+                    accent_attach: w / 2,
+                    is_one_char: false,
+                }
+            }
+            SemanticKind::Strike {
+                dir_mask,
+                body,
+                tip,
+            } => {
+                let inner = self.compose_cached(&body.node, ctx);
+                let pad = em_ratio(ONE_PT, 3, 2);
+                let strike_w = em_add(inner.frame.bounds.width, em_add(pad, pad));
+                let strike_asc = em_add(inner.frame.bounds.ascent, pad);
+                let strike_desc = em_add(inner.frame.bounds.descent, pad);
+                let th = em_ratio(ONE_PT, 2, 5);
+                let mut children = vec![
+                    ChildItem {
+                        du: pad,
+                        dv: 0,
+                        rel_src_start: body.rel_src_start,
+                        src_len: body.src_len,
+                        content: IrElement::SubFrame(inner.frame),
+                    },
+                    ChildItem {
+                        du: 0,
+                        dv: 0,
+                        rel_src_start: 0,
+                        src_len: node.src_len,
+                        content: IrElement::SlantStroke {
+                            width: strike_w,
+                            ascent: strike_asc,
+                            descent: strike_desc,
+                            thickness: th,
+                            dir_mask: *dir_mask,
+                            ink: PaintToken::Inherit,
+                        },
+                    },
+                ];
+                let mut tot_w = strike_w;
+                let mut tot_asc = strike_asc;
+                if let Some(t) = tip {
+                    let tip_box = self.compose_cached(&t.node, ctx.sup_ctx());
+                    let tip_u = strike_w;
+                    let tip_v = strike_asc;
+                    tot_w = em_add(strike_w, tip_box.frame.bounds.width);
+                    tot_asc = strike_asc.max(em_add(tip_v, tip_box.frame.bounds.ascent));
+                    children.push(ChildItem {
+                        du: tip_u,
+                        dv: tip_v,
+                        rel_src_start: t.rel_src_start,
+                        src_len: t.src_len,
+                        content: IrElement::SubFrame(tip_box.frame),
+                    });
+                }
+                ComposedBox {
+                    frame: Arc::new(Frame {
+                        role: FrameRole::Boxed,
+                        bounds: Bounds::new(tot_w, tot_asc, strike_desc),
+                        ink: ctx.ink,
+                        surface: PaintToken::Inherit,
+                        border: None,
+                        edit_zone: false,
+                        items: children.into(),
+                    }),
+                    first_class: SemAtomClass::Ord,
+                    last_class: SemAtomClass::Ord,
+                    italic_corr: 0,
+                    accent_attach: tot_w / 2,
+                    is_one_char: false,
+                }
+            }
+            SemanticKind::ClassOverride { class, body } => {
+                let inner = self.compose_cached(&body.node, ctx);
+                ComposedBox {
+                    frame: Arc::new(Frame {
+                        role: FrameRole::GroupScope,
+                        bounds: inner.frame.bounds,
+                        ink: ctx.ink,
+                        surface: PaintToken::Inherit,
+                        border: None,
+                        edit_zone: false,
+                        items: Arc::from([ChildItem {
+                            du: 0,
+                            dv: 0,
+                            rel_src_start: body.rel_src_start,
+                            src_len: body.src_len,
+                            content: IrElement::SubFrame(inner.frame),
+                        }]),
+                    }),
+                    first_class: *class,
+                    last_class: *class,
+                    italic_corr: inner.italic_corr,
+                    accent_attach: inner.accent_attach,
+                    is_one_char: inner.is_one_char,
+                }
+            }
+            SemanticKind::MathChoice { choices } => {
+                let idx = match ctx.style {
+                    MathLevel::Disp => 0,
+                    MathLevel::Inline => 1,
+                    MathLevel::Script => 2,
+                    MathLevel::SubScript => 3,
+                };
+                let chosen = &choices[idx];
+                let inner = self.compose_cached(&chosen.node, ctx);
+                ComposedBox {
+                    frame: Arc::new(Frame {
+                        role: FrameRole::GroupScope,
+                        bounds: inner.frame.bounds,
+                        ink: ctx.ink,
+                        surface: PaintToken::Inherit,
+                        border: None,
+                        edit_zone: false,
+                        items: Arc::from([ChildItem {
+                            du: 0,
+                            dv: 0,
+                            rel_src_start: chosen.rel_src_start,
+                            src_len: chosen.src_len,
+                            content: IrElement::SubFrame(inner.frame),
+                        }]),
+                    }),
+                    ..inner
+                }
+            }
+            SemanticKind::CenterOver { base, over, class } => {
+                let b_box = self.compose_cached(&base.node, ctx);
+                let o_box = self.compose_cached(&over.node, ctx);
+                let w = b_box.frame.bounds.width;
+                let o_du = (w - o_box.frame.bounds.width) / 2;
+                let asc = b_box.frame.bounds.ascent.max(o_box.frame.bounds.ascent);
+                let desc = b_box.frame.bounds.descent.max(o_box.frame.bounds.descent);
+                ComposedBox {
+                    frame: Arc::new(Frame {
+                        role: FrameRole::GroupScope,
+                        bounds: Bounds::new(w, asc, desc),
+                        ink: ctx.ink,
+                        surface: PaintToken::Inherit,
+                        border: None,
+                        edit_zone: false,
+                        items: Arc::from([
+                            ChildItem {
+                                du: 0,
+                                dv: 0,
+                                rel_src_start: base.rel_src_start,
+                                src_len: base.src_len,
+                                content: IrElement::SubFrame(b_box.frame),
+                            },
+                            ChildItem {
+                                du: o_du,
+                                dv: 0,
+                                rel_src_start: over.rel_src_start,
+                                src_len: over.src_len,
+                                content: IrElement::SubFrame(o_box.frame),
+                            },
+                        ]),
+                    }),
+                    first_class: *class,
+                    last_class: *class,
+                    italic_corr: 0,
+                    accent_attach: w / 2,
+                    is_one_char: false,
+                }
+            }
+            SemanticKind::Table(spec) => self.compose_table(node.src_len, spec, ctx),
+            SemanticKind::Placeholder => {
+                let scale = ctx.total_scale(&self.consts);
+                let asc = em_mul(em_from_f32(0.70), scale);
+                let desc = em_mul(em_from_f32(0.20), scale);
+                // Zero-width `CaretStop` so TeX layout metrics stay untouched while empty `{}` is clickable!
+                ComposedBox {
+                    frame: Arc::new(Frame {
+                        role: FrameRole::Row,
+                        bounds: Bounds::ZERO,
+                        ink: PaintToken::Inherit,
+                        surface: PaintToken::Inherit,
+                        border: None,
+                        edit_zone: true,
+                        items: Arc::from([ChildItem {
+                            du: 0,
+                            dv: 0,
+                            rel_src_start: 0,
+                            src_len: 0,
+                            content: IrElement::CaretStop {
+                                width: 0,
+                                ascent: asc,
+                                descent: desc,
+                            },
+                        }]),
+                    }),
+                    first_class: SemAtomClass::Ord,
+                    last_class: SemAtomClass::Ord,
+                    italic_corr: 0,
+                    accent_attach: 0,
+                    is_one_char: false,
+                }
+            }
+            SemanticKind::Malformed { label } => self.compose_error_box(node.src_len, label, ctx),
+        }
+    }
+
+    // ========================================================================
+    // Seam-Only Horizontal Sequence Assembly (`Bin <-> Ord` & TeX Rule 20, INV-6)
+    // ========================================================================
+
+    fn compose_row_sequence(
+        &mut self,
+        items: &[SemanticItem],
+        role: FrameRole,
+        edit_zone: bool,
+        treat_as_ord_box: bool,
+        init_ctx: TypesetCtx,
+        leading_virtual_ord: bool,
+    ) -> ComposedBox {
+        let mut active_ctx = init_ctx;
+        let mut non_script_next = false;
+
+        struct PlacedEntry {
+            rel_src_start: u32,
+            src_len: u32,
+            cbox: ComposedBox,
+            is_glue: bool,
+            drop_in_script: bool,
+            style_at_entry: MathLevel,
+            scale_at_entry: EmUnit,
+        }
+
+        let mut entries: Vec<PlacedEntry> = Vec::with_capacity(items.len());
+
+        for item in items {
+            if let SemanticKind::StyleChange {
+                style,
+                cramped,
+                scale_factor,
+                ink,
+                non_script,
+            } = &item.node.kind
+            {
+                if let Some(s) = style {
+                    active_ctx.style = *s;
+                }
+                if let Some(c) = cramped {
+                    active_ctx.cramped = *c;
+                }
+                if let Some(sc) = scale_factor {
+                    active_ctx.user_scale = *sc;
+                }
+                if let Some(p) = ink {
+                    active_ctx.ink = *p;
+                }
+                if *non_script {
+                    non_script_next = true;
+                }
+                continue;
+            }
+
+            let is_glue = matches!(item.node.kind, SemanticKind::Kern(_));
+            let drop_in_script = non_script_next
+                && is_glue
+                && matches!(active_ctx.style, MathLevel::Script | MathLevel::SubScript);
+            non_script_next = false;
+
+            let cbox = self.compose_cached(&item.node, active_ctx);
+            entries.push(PlacedEntry {
+                rel_src_start: item.rel_src_start,
+                src_len: item.src_len,
+                cbox,
+                is_glue,
+                drop_in_script,
+                style_at_entry: active_ctx.style,
+                scale_at_entry: active_ctx.total_scale(&self.consts),
+            });
+        }
+
+        if entries.is_empty() {
+            return ComposedBox {
+                frame: Arc::new(Frame::blank(role, edit_zone)),
+                first_class: SemAtomClass::Ord,
+                last_class: SemAtomClass::Ord,
+                italic_corr: 0,
+                accent_attach: 0,
+                is_one_char: false,
+            };
+        }
+
+        // Resolve TeX Appendix G Rule 5 & 6 (`Bin -> Ord` context conversion) across non-glue atoms!
+        // Collect indices of non-glue atoms so explicit kerns don't break `Bin` adjacency checks.
+        let atom_indices: Vec<usize> = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| !e.is_glue)
+            .map(|(i, _)| i)
+            .collect();
+
+        let mut eff_first: Vec<SemAtomClass> = entries.iter().map(|e| e.cbox.first_class).collect();
+        let mut eff_last: Vec<SemAtomClass> = entries.iter().map(|e| e.cbox.last_class).collect();
+
+        for (pos, &e_idx) in atom_indices.iter().enumerate() {
+            if eff_first[e_idx] == SemAtomClass::Bin {
+                let prev_cls = if pos == 0 {
+                    leading_virtual_ord.then_some(SemAtomClass::Ord)
+                } else {
+                    Some(eff_last[atom_indices[pos - 1]])
+                };
+                let next_cls = atom_indices.get(pos + 1).map(|&ni| eff_first[ni]);
+
+                let preceded_by_non_operand = match prev_cls {
+                    None => true,
+                    Some(
+                        SemAtomClass::Bin
+                        | SemAtomClass::Op
+                        | SemAtomClass::Rel
+                        | SemAtomClass::Open
+                        | SemAtomClass::Punct,
+                    ) => true,
+                    Some(SemAtomClass::Ord | SemAtomClass::Close | SemAtomClass::Inner) => false,
+                };
+                let followed_by_closer = matches!(
+                    next_cls,
+                    None | Some(SemAtomClass::Rel | SemAtomClass::Close | SemAtomClass::Punct)
+                );
+
+                if preceded_by_non_operand || followed_by_closer {
+                    eff_first[e_idx] = SemAtomClass::Ord;
+                    if entries[e_idx].cbox.last_class == SemAtomClass::Bin {
+                        eff_last[e_idx] = SemAtomClass::Ord;
+                    }
+                }
+            }
+        }
+
+        // Place child `SubFrame`s (or single leaf) along horizontal baseline `(u, 0)` using Rule 20!
+        let mut children: Vec<ChildItem> = Vec::with_capacity(entries.len());
+        let mut cur_u: EmUnit = 0;
+        let mut max_asc: EmUnit = 0;
+        let mut max_desc: EmUnit = 0;
+        let mut prev_atom_class: Option<SemAtomClass> =
+            leading_virtual_ord.then_some(SemAtomClass::Ord);
+
+        for (idx, entry) in entries.iter().enumerate() {
+            if entry.drop_in_script {
+                continue;
+            }
+            if !entry.is_glue {
+                if let Some(left_cls) = prev_atom_class {
+                    let right_cls = eff_first[idx];
+                    let space_mu = inter_atom_mu(left_cls, right_cls, entry.style_at_entry);
+                    if space_mu > 0 {
+                        let space_em = em_mul(em_ratio(ONE_EM, space_mu, 18), entry.scale_at_entry);
+                        cur_u = em_add(cur_u, space_em);
+                    }
+                }
+                prev_atom_class = Some(eff_last[idx]);
+            }
+
+            let fb = entry.cbox.frame.bounds;
+            max_asc = max_asc.max(fb.ascent);
+            max_desc = max_desc.max(fb.descent);
+
+            // Preserve `Arc<Frame>` identity (`SubFrame(Arc::clone(&entry.cbox.frame))`) for O(1) sharing!
+            if !entry.is_glue {
+                children.push(ChildItem {
+                    du: cur_u,
+                    dv: 0,
+                    rel_src_start: entry.rel_src_start,
+                    src_len: entry.src_len,
+                    content: IrElement::SubFrame(Arc::clone(&entry.cbox.frame)),
+                });
+            }
+            cur_u = em_add(cur_u, fb.width);
+        }
+
+        let total_w = cur_u.max(0);
+        let first_cls = if treat_as_ord_box {
+            SemAtomClass::Ord
+        } else {
+            atom_indices
+                .first()
+                .map_or(SemAtomClass::Ord, |&i| eff_first[i])
+        };
+        let last_cls = if treat_as_ord_box {
+            SemAtomClass::Ord
+        } else {
+            atom_indices
+                .last()
+                .map_or(SemAtomClass::Ord, |&i| eff_last[i])
+        };
+        let single = entries.len() == 1 && entries[0].cbox.is_one_char;
+        let ic = if entries.len() == 1 {
+            entries[0].cbox.italic_corr
+        } else {
+            0
+        };
+        let acc = if entries.len() == 1 {
+            entries[0].cbox.accent_attach
+        } else {
+            total_w / 2
+        };
+
+        ComposedBox {
+            frame: Arc::new(Frame {
+                role,
+                bounds: Bounds::new(total_w, max_asc, max_desc),
+                ink: init_ctx.ink,
+                surface: PaintToken::Inherit,
+                border: None,
+                edit_zone,
+                items: children.into(),
+            }),
+            first_class: first_cls,
+            last_class: last_cls,
+            italic_corr: ic,
+            accent_attach: acc,
+            is_one_char: single,
+        }
+    }
+
+    // ========================================================================
+    // Operators, Scripts, Fractions, Radicals, Delimiters, Accents, Arrows
+    // ========================================================================
+
+    fn compose_op_atom(
+        &mut self,
+        src_len: u32,
+        large_ch: Option<char>,
+        small_ch: Option<char>,
+        label: Option<&str>,
+        body: Option<&SemanticItem>,
+        ctx: TypesetCtx,
+    ) -> ComposedBox {
+        let scale = ctx.total_scale(&self.consts);
+        if let Some(ch) = large_ch
+            && let Some(base_m) = self.font.glyph(ch)
+        {
+            let m = if ctx.style == MathLevel::Disp {
+                let target_f = (self.font.constants().display_operator_min_height).max(1.35);
+                pick_vertical_variant(self.font, ch, base_m, target_f)
+            } else {
+                base_m
+            };
+            let ic = em_mul(em_from_f32(m.italic_correction), scale);
+            let w = em_mul(em_from_f32(m.advance), scale);
+            let asc = em_mul(em_from_f32(m.ascent), scale);
+            let desc = em_mul(em_from_f32(m.descent), scale);
+            let axis = em_mul(self.consts.axis_height, scale);
+            // TeX Rule 13: center large operator symbol vertically on `axis_height`!
+            let mid = (asc - desc) / 2;
+            let dv = em_sub(axis, mid);
+            let final_asc = em_add(asc, dv).max(0);
+            let final_desc = em_sub(desc, dv).max(0);
+            let slot = if m.glyph_id == base_m.glyph_id {
+                FontSlot::Size1Regular
+            } else {
+                FontSlot::Size2Regular
+            };
+            return ComposedBox {
+                frame: Arc::new(Frame {
+                    role: FrameRole::Row,
+                    bounds: Bounds::new(w, final_asc, final_desc),
+                    ink: ctx.ink,
+                    surface: PaintToken::Inherit,
+                    border: None,
+                    edit_zone: false,
+                    items: Arc::from([ChildItem {
+                        du: 0,
+                        dv,
+                        rel_src_start: 0,
+                        src_len,
+                        content: IrElement::CharAtom {
+                            slot,
+                            scale,
+                            codepoint: u32::from(ch),
+                            ink: PaintToken::Inherit,
+                            bounds: Bounds::new(w, asc, desc),
+                        },
+                    }]),
+                }),
+                first_class: SemAtomClass::Op,
+                last_class: SemAtomClass::Op,
+                italic_corr: ic,
+                accent_attach: w / 2,
+                is_one_char: true,
+            };
+        }
+
+        if let Some(ch) = small_ch {
+            let rc = resolve_char_metrics(
+                self.font,
+                ch,
+                ch,
+                FontChoice::Roman,
+                false,
+                false,
+                ctx.style,
+                scale,
+            );
+            return ComposedBox {
+                frame: Arc::new(Frame {
+                    role: FrameRole::Row,
+                    bounds: rc.bounds,
+                    ink: ctx.ink,
+                    surface: PaintToken::Inherit,
+                    border: None,
+                    edit_zone: false,
+                    items: Arc::from([ChildItem {
+                        du: 0,
+                        dv: 0,
+                        rel_src_start: 0,
+                        src_len,
+                        content: IrElement::CharAtom {
+                            slot: FontSlot::MainRegular,
+                            scale,
+                            codepoint: rc.codepoint,
+                            ink: PaintToken::Inherit,
+                            bounds: rc.bounds,
+                        },
+                    }]),
+                }),
+                first_class: SemAtomClass::Op,
+                last_class: SemAtomClass::Op,
+                italic_corr: rc.italic_corr,
+                accent_attach: rc.accent_attach,
+                is_one_char: true,
+            };
+        }
+
+        if let Some(text) = label {
+            let mut items = Vec::with_capacity(text.len());
+            let mut cur_u = 0;
+            let mut max_asc = 0;
+            let mut max_desc = 0;
+            for ch in text.chars() {
+                if ch == ' ' {
+                    cur_u = em_add(cur_u, em_mul(em_ratio(ONE_EM, 3, 18), scale));
+                    continue;
+                }
+                let rc = resolve_char_metrics(
+                    self.font,
+                    ch,
+                    ch,
+                    FontChoice::Roman,
+                    false,
+                    false,
+                    ctx.style,
+                    scale,
+                );
+                max_asc = max_asc.max(rc.bounds.ascent);
+                max_desc = max_desc.max(rc.bounds.descent);
+                items.push(ChildItem {
+                    du: cur_u,
+                    dv: 0,
+                    rel_src_start: 0,
+                    src_len,
+                    content: IrElement::CharAtom {
+                        slot: FontSlot::MainRegular,
+                        scale,
+                        codepoint: u32::from(ch),
+                        ink: PaintToken::Inherit,
+                        bounds: rc.bounds,
+                    },
+                });
+                cur_u = em_add(cur_u, rc.bounds.width);
+            }
+            return ComposedBox {
+                frame: Arc::new(Frame {
+                    role: FrameRole::Row,
+                    bounds: Bounds::new(cur_u, max_asc, max_desc),
+                    ink: ctx.ink,
+                    surface: PaintToken::Inherit,
+                    border: None,
+                    edit_zone: false,
+                    items: items.into(),
+                }),
+                first_class: SemAtomClass::Op,
+                last_class: SemAtomClass::Op,
+                italic_corr: 0,
+                accent_attach: cur_u / 2,
+                is_one_char: false,
+            };
+        }
+
+        if let Some(b_item) = body {
+            let b_box = self.compose_cached(&b_item.node, ctx);
+            return ComposedBox {
+                frame: Arc::new(Frame {
+                    role: FrameRole::GroupScope,
+                    bounds: b_box.frame.bounds,
+                    ink: ctx.ink,
+                    surface: PaintToken::Inherit,
+                    border: None,
+                    edit_zone: false,
+                    items: Arc::from([ChildItem {
+                        du: 0,
+                        dv: 0,
+                        rel_src_start: b_item.rel_src_start,
+                        src_len: b_item.src_len,
+                        content: IrElement::SubFrame(b_box.frame),
+                    }]),
+                }),
+                first_class: SemAtomClass::Op,
+                last_class: SemAtomClass::Op,
+                italic_corr: b_box.italic_corr,
+                accent_attach: b_box.accent_attach,
+                is_one_char: b_box.is_one_char,
+            };
+        }
+
+        ComposedBox {
+            frame: Arc::new(Frame::blank(FrameRole::Row, false)),
+            first_class: SemAtomClass::Op,
+            last_class: SemAtomClass::Op,
+            italic_corr: 0,
+            accent_attach: 0,
+            is_one_char: false,
+        }
+    }
+
+    fn compose_scripts(
+        &mut self,
+        _src_len: u32,
+        base: &SemanticItem,
+        sup: Option<&SemanticItem>,
+        sub: Option<&SemanticItem>,
+        is_prescript: bool,
+        ctx: TypesetCtx,
+    ) -> ComposedBox {
+        let base_box = self.compose_cached(&base.node, ctx);
+        let scale = ctx.total_scale(&self.consts);
+
+        // Check if `base` uses `\limits` above/below placement (TeX Rule 13a)!
+        let use_limits = !is_prescript && should_place_limits_over_under(&base.node, ctx.style);
+        let sup_box = sup.map(|s| (s, self.compose_cached(&s.node, ctx.sup_ctx())));
+        let sub_box = sub.map(|s| (s, self.compose_cached(&s.node, ctx.sub_ctx())));
+
+        if use_limits {
+            let b_w = base_box.frame.bounds.width;
+            let sup_w = sup_box.as_ref().map_or(0, |(_, sb)| sb.frame.bounds.width);
+            let sub_w = sub_box.as_ref().map_or(0, |(_, sb)| sb.frame.bounds.width);
+            let max_w = b_w.max(sup_w).max(sub_w);
+            let base_du = (max_w - b_w) / 2;
+            let ic_half = base_box.italic_corr / 2;
+
+            let mut children = Vec::with_capacity(3);
+            children.push(ChildItem {
+                du: base_du,
+                dv: 0,
+                rel_src_start: base.rel_src_start,
+                src_len: base.src_len,
+                content: IrElement::SubFrame(Arc::clone(&base_box.frame)),
+            });
+
+            let mut final_asc = base_box.frame.bounds.ascent;
+            let mut final_desc = base_box.frame.bounds.descent;
+
+            if let Some((s_it, sb)) = sup_box {
+                let gap_min = em_mul(self.consts.upper_limit_gap_min, scale);
+                let rise_min = em_mul(self.consts.upper_limit_baseline_rise_min, scale);
+                let shift_up = rise_min.max(em_add(gap_min, sb.frame.bounds.descent));
+                let sup_v = em_add(base_box.frame.bounds.ascent, shift_up);
+                let sup_du = em_add((max_w - sup_w) / 2, ic_half).max(0);
+                final_asc = final_asc.max(em_add(sup_v, sb.frame.bounds.ascent));
+                children.push(ChildItem {
+                    du: sup_du,
+                    dv: sup_v,
+                    rel_src_start: s_it.rel_src_start,
+                    src_len: s_it.src_len,
+                    content: IrElement::SubFrame(sb.frame),
+                });
+            }
+
+            if let Some((s_it, sb)) = sub_box {
+                let gap_min = em_mul(self.consts.lower_limit_gap_min, scale);
+                let drop_min = em_mul(self.consts.lower_limit_baseline_drop_min, scale);
+                let shift_down = drop_min.max(em_add(gap_min, sb.frame.bounds.ascent));
+                let sub_v = -em_add(base_box.frame.bounds.descent, shift_down);
+                let sub_du = em_sub((max_w - sub_w) / 2, ic_half).max(0);
+                final_desc = final_desc.max(em_sub(sb.frame.bounds.descent, sub_v));
+                children.push(ChildItem {
+                    du: sub_du,
+                    dv: sub_v,
+                    rel_src_start: s_it.rel_src_start,
+                    src_len: s_it.src_len,
+                    content: IrElement::SubFrame(sb.frame),
+                });
+            }
+
+            return ComposedBox {
+                frame: Arc::new(Frame {
+                    role: FrameRole::Scripts,
+                    bounds: Bounds::new(max_w, final_asc, final_desc),
+                    ink: ctx.ink,
+                    surface: PaintToken::Inherit,
+                    border: None,
+                    edit_zone: false,
+                    items: children.into(),
+                }),
+                first_class: base_box.first_class,
+                last_class: base_box.last_class,
+                italic_corr: 0,
+                accent_attach: max_w / 2,
+                is_one_char: false,
+            };
+        }
+
+        // TeX Rule 18a–18f side scripts!
+        let b_bounds = base_box.frame.bounds;
+        let mut u_up = if base_box.is_one_char {
+            0
+        } else {
+            em_sub(
+                b_bounds.ascent,
+                em_mul(self.consts.superscript_baseline_drop_max, scale),
+            )
+            .max(0)
+        };
+        let mut v_down = if base_box.is_one_char {
+            0
+        } else {
+            em_add(
+                b_bounds.descent,
+                em_mul(self.consts.subscript_baseline_drop_min, scale),
+            )
+            .max(0)
+        };
+
+        if let Some((_, ref sp)) = sup_box {
+            let std_up = if ctx.cramped {
+                em_mul(self.consts.superscript_shift_up_cramped, scale)
+            } else {
+                em_mul(self.consts.superscript_shift_up, scale)
+            };
+            let bot_min = em_mul(self.consts.superscript_bottom_min, scale);
+            u_up = u_up
+                .max(std_up)
+                .max(em_add(sp.frame.bounds.descent, bot_min));
+        }
+
+        if let Some((_, ref sb)) = sub_box {
+            let std_down = em_mul(self.consts.subscript_shift_down, scale);
+            let top_max = em_mul(self.consts.subscript_top_max, scale);
+            v_down = v_down
+                .max(std_down)
+                .max(em_sub(sb.frame.bounds.ascent, top_max));
+        }
+
+        if let (Some((_, sp)), Some((_, sb))) = (&sup_box, &sub_box) {
+            let gap_min = em_mul(self.consts.sub_superscript_gap_min, scale);
+            let cur_gap = em_sub(
+                em_sub(u_up, sp.frame.bounds.descent),
+                em_sub(sb.frame.bounds.ascent, v_down),
+            );
+            if cur_gap < gap_min {
+                let deficit = em_sub(gap_min, cur_gap);
+                let bot_max = em_mul(self.consts.superscript_bottom_max_with_subscript, scale);
+                let push_up =
+                    em_sub(bot_max, em_sub(u_up, sp.frame.bounds.descent)).clamp(0, deficit);
+                u_up = em_add(u_up, push_up);
+                v_down = em_add(v_down, em_sub(deficit, push_up));
+            }
+        }
+
+        let after_space = em_mul(self.consts.space_after_script, scale);
+        let mut children = Vec::with_capacity(3);
+
+        if is_prescript {
+            let sup_w = sup_box.as_ref().map_or(0, |(_, s)| s.frame.bounds.width);
+            let sub_w = sub_box.as_ref().map_or(0, |(_, s)| s.frame.bounds.width);
+            let pre_w = em_add(sup_w.max(sub_w), after_space / 2);
+            let mut asc = b_bounds.ascent;
+            let mut desc = b_bounds.descent;
+            if let Some((s_it, sp)) = sup_box {
+                asc = asc.max(em_add(u_up, sp.frame.bounds.ascent));
+                children.push(ChildItem {
+                    du: sup_w.max(sub_w) - sup_w,
+                    dv: u_up,
+                    rel_src_start: s_it.rel_src_start,
+                    src_len: s_it.src_len,
+                    content: IrElement::SubFrame(sp.frame),
+                });
+            }
+            if let Some((s_it, sb)) = sub_box {
+                desc = desc.max(em_add(v_down, sb.frame.bounds.descent));
+                children.push(ChildItem {
+                    du: sup_w.max(sub_w) - sub_w,
+                    dv: -v_down,
+                    rel_src_start: s_it.rel_src_start,
+                    src_len: s_it.src_len,
+                    content: IrElement::SubFrame(sb.frame),
+                });
+            }
+            children.push(ChildItem {
+                du: pre_w,
+                dv: 0,
+                rel_src_start: base.rel_src_start,
+                src_len: base.src_len,
+                content: IrElement::SubFrame(base_box.frame),
+            });
+            let tot_w = em_add(pre_w, b_bounds.width);
+            return ComposedBox {
+                frame: Arc::new(Frame {
+                    role: FrameRole::Scripts,
+                    bounds: Bounds::new(tot_w, asc, desc),
+                    ink: ctx.ink,
+                    surface: PaintToken::Inherit,
+                    border: None,
+                    edit_zone: false,
+                    items: children.into(),
+                }),
+                first_class: base_box.first_class,
+                last_class: base_box.last_class,
+                italic_corr: 0,
+                accent_attach: tot_w / 2,
+                is_one_char: false,
+            };
+        }
+
+        children.push(ChildItem {
+            du: 0,
+            dv: 0,
+            rel_src_start: base.rel_src_start,
+            src_len: base.src_len,
+            content: IrElement::SubFrame(Arc::clone(&base_box.frame)),
+        });
+
+        let base_gid = extract_single_char_gid(self.font, &base.node, ctx.style);
+        let mut right_edge = b_bounds.width;
+        let mut final_asc = b_bounds.ascent;
+        let mut final_desc = b_bounds.descent;
+
+        if let Some((s_it, sp)) = sup_box {
+            let cut = math_cut_in_kern(
+                self.font,
+                base_gid,
+                Corner::TopRight,
+                em_sub(u_up, sp.frame.bounds.descent),
+                scale,
+            );
+            let sup_du = em_add(b_bounds.width, cut).max(0);
+            right_edge = right_edge.max(em_add(em_add(sup_du, sp.frame.bounds.width), after_space));
+            final_asc = final_asc.max(em_add(u_up, sp.frame.bounds.ascent));
+            final_desc = final_desc.max(em_sub(sp.frame.bounds.descent, u_up));
+            children.push(ChildItem {
+                du: sup_du,
+                dv: u_up,
+                rel_src_start: s_it.rel_src_start,
+                src_len: s_it.src_len,
+                content: IrElement::SubFrame(sp.frame),
+            });
+        }
+
+        if let Some((s_it, sb)) = sub_box {
+            let cut = math_cut_in_kern(
+                self.font,
+                base_gid,
+                Corner::BottomRight,
+                em_sub(sb.frame.bounds.ascent, v_down),
+                scale,
+            );
+            // Subscript pulls in by `italic_corr` on slanted characters/operators!
+            let sub_du = em_add(em_sub(b_bounds.width, base_box.italic_corr / 2), cut).max(0);
+            right_edge = right_edge.max(em_add(em_add(sub_du, sb.frame.bounds.width), after_space));
+            final_desc = final_desc.max(em_add(v_down, sb.frame.bounds.descent));
+            final_asc = final_asc.max(em_sub(sb.frame.bounds.ascent, v_down));
+            children.push(ChildItem {
+                du: sub_du,
+                dv: -v_down,
+                rel_src_start: s_it.rel_src_start,
+                src_len: s_it.src_len,
+                content: IrElement::SubFrame(sb.frame),
+            });
+        }
+
+        ComposedBox {
+            frame: Arc::new(Frame {
+                role: FrameRole::Scripts,
+                bounds: Bounds::new(right_edge, final_asc, final_desc),
+                ink: ctx.ink,
+                surface: PaintToken::Inherit,
+                border: None,
+                edit_zone: false,
+                items: children.into(),
+            }),
+            first_class: base_box.first_class,
+            last_class: base_box.last_class,
+            italic_corr: 0,
+            accent_attach: b_bounds.width / 2,
+            is_one_char: false,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compose_sideset(
+        &mut self,
+        src_len: u32,
+        l_sup: Option<&SemanticItem>,
+        l_sub: Option<&SemanticItem>,
+        r_sup: Option<&SemanticItem>,
+        r_sub: Option<&SemanticItem>,
+        op: &SemanticItem,
+        ctx: TypesetCtx,
+    ) -> ComposedBox {
+        let with_left = self.compose_scripts(src_len, op, l_sup, l_sub, true, ctx);
+        if r_sup.is_none() && r_sub.is_none() {
+            return with_left;
+        }
+        let synthetic_base = SemanticItem {
+            rel_src_start: 0,
+            src_len,
+            node: op.node.clone(),
+        };
+        let _ = synthetic_base;
+        let r_part = self.compose_scripts(src_len, op, r_sup, r_sub, false, ctx);
+        let left_extra = em_sub(with_left.frame.bounds.width, r_part.frame.bounds.width).max(0);
+        let tot_w = em_add(left_extra, r_part.frame.bounds.width);
+        let asc = with_left
+            .frame
+            .bounds
+            .ascent
+            .max(r_part.frame.bounds.ascent);
+        let desc = with_left
+            .frame
+            .bounds
+            .descent
+            .max(r_part.frame.bounds.descent);
+        ComposedBox {
+            frame: Arc::new(Frame {
+                role: FrameRole::Scripts,
+                bounds: Bounds::new(tot_w, asc, desc),
+                ink: ctx.ink,
+                surface: PaintToken::Inherit,
+                border: None,
+                edit_zone: false,
+                items: Arc::from([
+                    ChildItem {
+                        du: 0,
+                        dv: 0,
+                        rel_src_start: 0,
+                        src_len: 0,
+                        content: IrElement::SubFrame(with_left.frame),
+                    },
+                    ChildItem {
+                        du: left_extra,
+                        dv: 0,
+                        rel_src_start: op.rel_src_start,
+                        src_len: op.src_len,
+                        content: IrElement::SubFrame(r_part.frame),
+                    },
+                ]),
+            }),
+            first_class: SemAtomClass::Op,
+            last_class: SemAtomClass::Op,
+            italic_corr: 0,
+            accent_attach: tot_w / 2,
+            is_one_char: false,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compose_fraction(
+        &mut self,
+        src_len: u32,
+        num: &SemanticItem,
+        den: &SemanticItem,
+        rule_thickness: Option<EmUnit>,
+        forced_style: Option<MathLevel>,
+        open_delim: Option<char>,
+        close_delim: Option<char>,
+        num_align: ColPlacement,
+        den_align: ColPlacement,
+        nice: bool,
+        mut ctx: TypesetCtx,
+    ) -> ComposedBox {
+        if let Some(fs) = forced_style {
+            ctx.style = fs;
+        }
+        let scale = ctx.total_scale(&self.consts);
+
+        if nice {
+            let n_box = self.compose_cached(&num.node, ctx.sup_ctx());
+            let d_box = self.compose_cached(&den.node, ctx.sub_ctx());
+            let slash = resolve_char_metrics(
+                self.font,
+                '/',
+                '/',
+                FontChoice::Roman,
+                false,
+                false,
+                ctx.style,
+                scale,
+            );
+            let n_v = em_sub(slash.bounds.ascent, n_box.frame.bounds.ascent).max(ONE_EM / 4);
+            let kern_neg = -em_mul(em_ratio(ONE_EM, 2, 18), scale);
+            let s_du = em_add(n_box.frame.bounds.width, kern_neg).max(0);
+            let d_du = em_add(em_add(s_du, slash.bounds.width), kern_neg / 2).max(0);
+            let tot_w = em_add(d_du, d_box.frame.bounds.width);
+            let asc = slash
+                .bounds
+                .ascent
+                .max(em_add(n_v, n_box.frame.bounds.ascent));
+            let desc = slash.bounds.descent.max(d_box.frame.bounds.descent);
+            return ComposedBox {
+                frame: Arc::new(Frame {
+                    role: FrameRole::Fraction,
+                    bounds: Bounds::new(tot_w, asc, desc),
+                    ink: ctx.ink,
+                    surface: PaintToken::Inherit,
+                    border: None,
+                    edit_zone: false,
+                    items: Arc::from([
+                        ChildItem {
+                            du: 0,
+                            dv: n_v,
+                            rel_src_start: num.rel_src_start,
+                            src_len: num.src_len,
+                            content: IrElement::SubFrame(n_box.frame),
+                        },
+                        ChildItem {
+                            du: s_du,
+                            dv: 0,
+                            rel_src_start: 0,
+                            src_len,
+                            content: IrElement::CharAtom {
+                                slot: FontSlot::MainRegular,
+                                scale,
+                                codepoint: u32::from('/'),
+                                ink: PaintToken::Inherit,
+                                bounds: slash.bounds,
+                            },
+                        },
+                        ChildItem {
+                            du: d_du,
+                            dv: 0,
+                            rel_src_start: den.rel_src_start,
+                            src_len: den.src_len,
+                            content: IrElement::SubFrame(d_box.frame),
+                        },
+                    ]),
+                }),
+                first_class: SemAtomClass::Ord,
+                last_class: SemAtomClass::Ord,
+                italic_corr: 0,
+                accent_attach: tot_w / 2,
+                is_one_char: false,
+            };
+        }
+
+        let n_box = self.compose_cached(&num.node, ctx.num_ctx());
+        let d_box = self.compose_cached(&den.node, ctx.den_ctx());
+        let is_disp = ctx.style == MathLevel::Disp;
+
+        let th = match rule_thickness {
+            Some(explicit) => em_mul(explicit, ctx.user_scale),
+            None => em_mul(self.consts.fraction_rule_thickness, scale),
+        };
+        let axis = em_mul(self.consts.axis_height, scale);
+
+        let (num_v, den_v) = if th == 0 {
+            // Atop / Binomial stack (TeX Rule 15c):
+            let mut u = em_mul(
+                if is_disp {
+                    self.consts.stack_top_display_style_shift_up
+                } else {
+                    self.consts.stack_top_shift_up
+                },
+                scale,
+            );
+            let mut v = em_mul(
+                if is_disp {
+                    self.consts.stack_bottom_display_style_shift_down
+                } else {
+                    self.consts.stack_bottom_shift_down
+                },
+                scale,
+            );
+            let gap_min = em_mul(
+                if is_disp {
+                    self.consts.stack_display_style_gap_min
+                } else {
+                    self.consts.stack_gap_min
+                },
+                scale,
+            );
+            let cur_gap = em_sub(
+                em_sub(u, n_box.frame.bounds.descent),
+                em_sub(d_box.frame.bounds.ascent, v),
+            );
+            if cur_gap < gap_min {
+                let half = (gap_min - cur_gap + 1) / 2;
+                u = em_add(u, half);
+                v = em_add(v, gap_min - cur_gap - half);
+            }
+            (u, -v)
+        } else {
+            // Standard ruled fraction (TeX Rule 15d):
+            let mut u = em_mul(
+                if is_disp {
+                    self.consts.fraction_numerator_display_style_shift_up
+                } else {
+                    self.consts.fraction_numerator_shift_up
+                },
+                scale,
+            );
+            let mut v = em_mul(
+                if is_disp {
+                    self.consts.fraction_denominator_display_style_shift_down
+                } else {
+                    self.consts.fraction_denominator_shift_down
+                },
+                scale,
+            );
+            let n_gap_min = em_mul(
+                if is_disp {
+                    self.consts.fraction_num_display_style_gap_min
+                } else {
+                    self.consts.fraction_num_gap_min
+                },
+                scale,
+            );
+            let d_gap_min = em_mul(
+                if is_disp {
+                    self.consts.fraction_denom_display_style_gap_min
+                } else {
+                    self.consts.fraction_denom_gap_min
+                },
+                scale,
+            );
+            let half_th = th / 2;
+            let req_u = em_add(
+                em_add(axis, half_th),
+                em_add(n_gap_min, n_box.frame.bounds.descent),
+            );
+            if u < req_u {
+                u = req_u;
+            }
+            let req_v = em_sub(
+                em_add(d_gap_min, d_box.frame.bounds.ascent),
+                em_sub(axis, half_th),
+            );
+            if v < req_v {
+                v = req_v;
+            }
+            (u, -v)
+        };
+
+        let inner_w = n_box.frame.bounds.width.max(d_box.frame.bounds.width);
+        let null_delim_space = em_ratio(ONE_PT, 6, 5); // 1.2pt `\nulldelimiterspace`
+
+        let mut children: Vec<ChildItem> = Vec::with_capacity(5);
+        let mut cur_u: EmUnit = 0;
+
+        let frac_asc = em_add(num_v, n_box.frame.bounds.ascent).max(em_add(axis, th / 2));
+        let frac_desc = em_sub(d_box.frame.bounds.descent, den_v).max(em_sub(th / 2, axis));
+
+        // Optional binomial / `\genfrac` delimiters (TeX Rule 15e: `2.4em` in display, `1.2em` otherwise).
+        let delim_target = em_mul(
+            if is_disp {
+                em_from_f32(2.39)
+            } else {
+                em_from_f32(1.01)
+            },
+            scale,
+        )
+        .max(em_add(frac_asc, frac_desc));
+
+        let mut final_asc = frac_asc;
+        let mut final_desc = frac_desc;
+
+        if open_delim.is_some() {
+            let od = build_vertical_delimiter(
+                self.font,
+                &self.consts,
+                open_delim,
+                delim_target,
+                scale,
+                PaintToken::Inherit,
+            );
+            final_asc = final_asc.max(od.bounds.ascent);
+            final_desc = final_desc.max(od.bounds.descent);
+            let ow = od.bounds.width;
+            children.push(ChildItem {
+                du: cur_u,
+                dv: 0,
+                rel_src_start: 0,
+                src_len: 0,
+                content: IrElement::SubFrame(Arc::new(od)),
+            });
+            cur_u = em_add(cur_u, ow);
+        } else {
+            cur_u = em_add(cur_u, null_delim_space);
+        }
+
+        let bar_u = cur_u;
+        if th > 0 {
+            children.push(ChildItem {
+                du: bar_u,
+                dv: em_sub(axis, th / 2),
+                rel_src_start: 0,
+                src_len,
+                content: IrElement::RuleBar {
+                    width: inner_w,
+                    thickness: th,
+                    ink: PaintToken::Inherit,
+                },
+            });
+        }
+
+        let num_du = em_add(
+            bar_u,
+            align_offset(num_align, em_sub(inner_w, n_box.frame.bounds.width)),
+        );
+        children.push(ChildItem {
+            du: num_du,
+            dv: num_v,
+            rel_src_start: num.rel_src_start,
+            src_len: num.src_len,
+            content: IrElement::SubFrame(n_box.frame),
+        });
+
+        let den_du = em_add(
+            bar_u,
+            align_offset(den_align, em_sub(inner_w, d_box.frame.bounds.width)),
+        );
+        children.push(ChildItem {
+            du: den_du,
+            dv: den_v,
+            rel_src_start: den.rel_src_start,
+            src_len: den.src_len,
+            content: IrElement::SubFrame(d_box.frame),
+        });
+
+        cur_u = em_add(cur_u, inner_w);
+        if close_delim.is_some() {
+            let cd = build_vertical_delimiter(
+                self.font,
+                &self.consts,
+                close_delim,
+                delim_target,
+                scale,
+                PaintToken::Inherit,
+            );
+            final_asc = final_asc.max(cd.bounds.ascent);
+            final_desc = final_desc.max(cd.bounds.descent);
+            let cw = cd.bounds.width;
+            children.push(ChildItem {
+                du: cur_u,
+                dv: 0,
+                rel_src_start: 0,
+                src_len: 0,
+                content: IrElement::SubFrame(Arc::new(cd)),
+            });
+            cur_u = em_add(cur_u, cw);
+        } else {
+            cur_u = em_add(cur_u, null_delim_space);
+        }
+
+        let cls = if open_delim.is_some() || close_delim.is_some() {
+            SemAtomClass::Ord
+        } else {
+            SemAtomClass::Inner
+        };
+
+        ComposedBox {
+            frame: Arc::new(Frame {
+                role: FrameRole::Fraction,
+                bounds: Bounds::new(cur_u, final_asc, final_desc),
+                ink: ctx.ink,
+                surface: PaintToken::Inherit,
+                border: None,
+                edit_zone: false,
+                items: children.into(),
+            }),
+            first_class: cls,
+            last_class: cls,
+            italic_corr: 0,
+            accent_attach: cur_u / 2,
+            is_one_char: false,
+        }
+    }
+
+    fn compose_radical(
+        &mut self,
+        src_len: u32,
+        deg: Option<&SemanticItem>,
+        body: &SemanticItem,
+        ctx: TypesetCtx,
+    ) -> ComposedBox {
+        let scale = ctx.total_scale(&self.consts);
+        let rad_box = self.compose_cached(&body.node, ctx.cramped_ctx());
+        let th = em_mul(self.consts.radical_rule_thickness, scale);
+        let v_gap = em_mul(
+            if ctx.style == MathLevel::Disp {
+                self.consts.radical_display_style_vertical_gap
+            } else {
+                self.consts.radical_vertical_gap
+            },
+            scale,
+        );
+        let extra_asc = em_mul(self.consts.radical_extra_ascender, scale);
+
+        let target_surd_h = em_add(
+            em_add(rad_box.frame.bounds.ascent, rad_box.frame.bounds.descent),
+            em_add(v_gap, th),
+        );
+        let surd_frame = build_vertical_delimiter(
+            self.font,
+            &self.consts,
+            Some('\u{221A}'),
+            target_surd_h,
+            scale,
+            PaintToken::Inherit,
+        );
+
+        // Align top of surd (`surd_dv + surd_frame.bounds.ascent`) with top of vinculum rule!
+        let surd_total = em_add(surd_frame.bounds.ascent, surd_frame.bounds.descent);
+        let slack = em_sub(surd_total, target_surd_h).max(0);
+        let eff_gap = em_add(v_gap, slack / 2);
+        let bar_bottom_v = em_add(rad_box.frame.bounds.ascent, eff_gap);
+        let bar_top_v = em_add(bar_bottom_v, th);
+        let surd_dv = em_sub(bar_top_v, surd_frame.bounds.ascent);
+
+        let mut children: Vec<ChildItem> = Vec::with_capacity(4);
+        let mut surd_du: EmUnit = 0;
+        let mut final_asc = em_add(bar_top_v, extra_asc);
+        let final_desc = rad_box
+            .frame
+            .bounds
+            .descent
+            .max(em_sub(surd_frame.bounds.descent, surd_dv));
+
+        if let Some(d_it) = deg {
+            let deg_ctx = TypesetCtx {
+                style: MathLevel::SubScript,
+                cramped: false,
+                ..ctx
+            };
+            let deg_box = self.compose_cached(&d_it.node, deg_ctx);
+            let k_before = em_mul(self.consts.radical_kern_before_degree, scale);
+            let k_after = em_mul(self.consts.radical_kern_after_degree, scale);
+            let deg_du = k_before.max(0);
+            surd_du = em_add(em_add(deg_du, deg_box.frame.bounds.width), k_after).max(0);
+            let surd_bot = em_sub(surd_dv, surd_frame.bounds.descent);
+            let deg_bot = em_add(
+                surd_bot,
+                em_ratio(
+                    surd_total,
+                    self.consts.radical_degree_bottom_raise_percent,
+                    100,
+                ),
+            );
+            let deg_dv = em_add(deg_bot, deg_box.frame.bounds.descent);
+            final_asc = final_asc.max(em_add(deg_dv, deg_box.frame.bounds.ascent));
+            children.push(ChildItem {
+                du: deg_du,
+                dv: deg_dv,
+                rel_src_start: d_it.rel_src_start,
+                src_len: d_it.src_len,
+                content: IrElement::SubFrame(deg_box.frame),
+            });
+        }
+
+        let body_du = em_add(surd_du, surd_frame.bounds.width);
+        let body_w = rad_box.frame.bounds.width;
+        let tot_w = em_add(body_du, body_w);
+
+        children.push(ChildItem {
+            du: surd_du,
+            dv: surd_dv,
+            rel_src_start: 0,
+            src_len: 0,
+            content: IrElement::SubFrame(Arc::new(surd_frame)),
+        });
+        children.push(ChildItem {
+            du: body_du,
+            dv: bar_bottom_v,
+            rel_src_start: 0,
+            src_len,
+            content: IrElement::RuleBar {
+                width: body_w.max(ONE_EM / 4),
+                thickness: th,
+                ink: PaintToken::Inherit,
+            },
+        });
+        children.push(ChildItem {
+            du: body_du,
+            dv: 0,
+            rel_src_start: body.rel_src_start,
+            src_len: body.src_len,
+            content: IrElement::SubFrame(rad_box.frame),
+        });
+
+        ComposedBox {
+            frame: Arc::new(Frame {
+                role: FrameRole::Radical,
+                bounds: Bounds::new(tot_w, final_asc, final_desc),
+                ink: ctx.ink,
+                surface: PaintToken::Inherit,
+                border: None,
+                edit_zone: false,
+                items: children.into(),
+            }),
+            first_class: SemAtomClass::Ord,
+            last_class: SemAtomClass::Ord,
+            italic_corr: 0,
+            accent_attach: tot_w / 2,
+            is_one_char: false,
+        }
+    }
+
+    fn compose_delim_group(
+        &mut self,
+        _src_len: u32,
+        open_delim: Option<char>,
+        segments: &[SemanticItem],
+        middles: &[(Option<char>, u32, u32)],
+        close_delim: Option<char>,
+        ctx: TypesetCtx,
+    ) -> ComposedBox {
+        let scale = ctx.total_scale(&self.consts);
+        let axis = em_mul(self.consts.axis_height, scale);
+
+        let mut seg_boxes = Vec::with_capacity(segments.len());
+        let mut max_above_axis = 0;
+        let mut max_below_axis = 0;
+
+        for seg in segments {
+            let sb = self.compose_cached(&seg.node, ctx);
+            max_above_axis = max_above_axis.max(em_sub(sb.frame.bounds.ascent, axis));
+            max_below_axis = max_below_axis.max(em_add(sb.frame.bounds.descent, axis));
+            seg_boxes.push(sb);
+        }
+
+        // TeX Rule 19: `delta = max(above_axis, below_axis)`, target = `max(2*delta*901/1000, 2*delta - 5pt)`.
+        let delta = max_above_axis.max(max_below_axis).max(0);
+        let two_delta = em_add(delta, delta);
+        let scaled_target = em_ratio(two_delta, 901, 1000);
+        let shortfall_target = em_sub(two_delta, 5 * ONE_PT);
+        let delim_h = scaled_target
+            .max(shortfall_target)
+            .max(em_ratio(ONE_EM, 4, 5));
+
+        let open_f = build_vertical_delimiter(
+            self.font,
+            &self.consts,
+            open_delim,
+            delim_h,
+            scale,
+            PaintToken::Inherit,
+        );
+        let close_f = build_vertical_delimiter(
+            self.font,
+            &self.consts,
+            close_delim,
+            delim_h,
+            scale,
+            PaintToken::Inherit,
+        );
+
+        let mut children: Vec<ChildItem> = Vec::with_capacity(segments.len() + middles.len() + 2);
+        let mut cur_u = 0;
+        let mut final_asc = open_f.bounds.ascent.max(close_f.bounds.ascent);
+        let mut final_desc = open_f.bounds.descent.max(close_f.bounds.descent);
+
+        let ow = open_f.bounds.width;
+        children.push(ChildItem {
+            du: cur_u,
+            dv: 0,
+            rel_src_start: 0,
+            src_len: 0,
+            content: IrElement::SubFrame(Arc::new(open_f)),
+        });
+        cur_u = em_add(cur_u, ow);
+
+        let mid_gap = em_mul(em_ratio(ONE_EM, 4, 18), scale);
+        for (i, sb) in seg_boxes.into_iter().enumerate() {
+            if i > 0
+                && let Some(&(mid_ch, m_start, m_len)) = middles.get(i - 1)
+            {
+                cur_u = em_add(cur_u, mid_gap);
+                let mf = build_vertical_delimiter(
+                    self.font,
+                    &self.consts,
+                    mid_ch,
+                    delim_h,
+                    scale,
+                    PaintToken::Inherit,
+                );
+                final_asc = final_asc.max(mf.bounds.ascent);
+                final_desc = final_desc.max(mf.bounds.descent);
+                let mw = mf.bounds.width;
+                children.push(ChildItem {
+                    du: cur_u,
+                    dv: 0,
+                    rel_src_start: m_start,
+                    src_len: m_len,
+                    content: IrElement::SubFrame(Arc::new(mf)),
+                });
+                cur_u = em_add(em_add(cur_u, mw), mid_gap);
+            }
+
+            final_asc = final_asc.max(sb.frame.bounds.ascent);
+            final_desc = final_desc.max(sb.frame.bounds.descent);
+            let sw = sb.frame.bounds.width;
+            children.push(ChildItem {
+                du: cur_u,
+                dv: 0,
+                rel_src_start: segments[i].rel_src_start,
+                src_len: segments[i].src_len,
+                content: IrElement::SubFrame(sb.frame),
+            });
+            cur_u = em_add(cur_u, sw);
+        }
+
+        let cw = close_f.bounds.width;
+        children.push(ChildItem {
+            du: cur_u,
+            dv: 0,
+            rel_src_start: 0,
+            src_len: 0,
+            content: IrElement::SubFrame(Arc::new(close_f)),
+        });
+        cur_u = em_add(cur_u, cw);
+
+        ComposedBox {
+            frame: Arc::new(Frame {
+                role: FrameRole::Delimited,
+                bounds: Bounds::new(cur_u, final_asc, final_desc),
+                ink: ctx.ink,
+                surface: PaintToken::Inherit,
+                border: None,
+                edit_zone: false,
+                items: children.into(),
+            }),
+            first_class: SemAtomClass::Inner,
+            last_class: SemAtomClass::Inner,
+            italic_corr: 0,
+            accent_attach: cur_u / 2,
+            is_one_char: false,
+        }
+    }
+
+    fn compose_accent(
+        &mut self,
+        src_len: u32,
+        accent_ch: char,
+        wide: bool,
+        body: &SemanticItem,
+        ctx: TypesetCtx,
+    ) -> ComposedBox {
+        let scale = ctx.total_scale(&self.consts);
+        let b_box = self.compose_cached(&body.node, ctx.cramped_ctx());
+        let b_bounds = b_box.frame.bounds;
+        let x_h = em_mul(self.consts.accent_base_height, scale);
+
+        let acc_frame = if wide {
+            build_horizontal_stretchy(
+                self.font,
+                accent_ch,
+                b_bounds.width,
+                scale,
+                PaintToken::Inherit,
+            )
+        } else {
+            let rc = resolve_char_metrics(
+                self.font,
+                accent_ch,
+                accent_ch,
+                FontChoice::Roman,
+                false,
+                false,
+                ctx.style,
+                scale,
+            );
+            Frame {
+                role: FrameRole::Accent,
+                bounds: rc.bounds,
+                ink: PaintToken::Inherit,
+                surface: PaintToken::Inherit,
+                border: None,
+                edit_zone: false,
+                items: Arc::from([ChildItem {
+                    du: 0,
+                    dv: 0,
+                    rel_src_start: 0,
+                    src_len,
+                    content: IrElement::CharAtom {
+                        slot: rc.slot,
+                        scale,
+                        codepoint: rc.codepoint,
+                        ink: PaintToken::Inherit,
+                        bounds: rc.bounds,
+                    },
+                }]),
+            }
+        };
+
+        // TeX Rule 12: raise combining accent by `max(0, body.ascent - accent_base_height)`.
+        let acc_dv = em_sub(b_bounds.ascent, x_h).max(0);
+        let acc_du = if wide {
+            (b_bounds.width - acc_frame.bounds.width) / 2
+        } else {
+            em_sub(b_box.accent_attach, acc_frame.bounds.width / 2)
+        };
+        let final_asc = b_bounds
+            .ascent
+            .max(em_add(acc_dv, acc_frame.bounds.ascent))
+            .max(em_add(b_bounds.ascent, ONE_PT * 2));
+
+        ComposedBox {
+            frame: Arc::new(Frame {
+                role: FrameRole::Accent,
+                bounds: Bounds::new(b_bounds.width, final_asc, b_bounds.descent),
+                ink: ctx.ink,
+                surface: PaintToken::Inherit,
+                border: None,
+                edit_zone: false,
+                items: Arc::from([
+                    ChildItem {
+                        du: 0,
+                        dv: 0,
+                        rel_src_start: body.rel_src_start,
+                        src_len: body.src_len,
+                        content: IrElement::SubFrame(b_box.frame),
+                    },
+                    ChildItem {
+                        du: acc_du,
+                        dv: acc_dv,
+                        rel_src_start: 0,
+                        src_len: 0,
+                        content: IrElement::SubFrame(Arc::new(acc_frame)),
+                    },
+                ]),
+            }),
+            first_class: SemAtomClass::Ord,
+            last_class: SemAtomClass::Ord,
+            italic_corr: b_box.italic_corr,
+            accent_attach: b_box.accent_attach,
+            is_one_char: b_box.is_one_char,
+        }
+    }
+
+    fn compose_bar_line(
+        &mut self,
+        src_len: u32,
+        over: bool,
+        body: &SemanticItem,
+        ctx: TypesetCtx,
+    ) -> ComposedBox {
+        let scale = ctx.total_scale(&self.consts);
+        let inner_ctx = if over { ctx.cramped_ctx() } else { ctx };
+        let b_box = self.compose_cached(&body.node, inner_ctx);
+        let b_bounds = b_box.frame.bounds;
+
+        let (bar_dv, th, final_asc, final_desc) = if over {
+            // TeX Rule 9 (`\overline`)
+            let gap = em_mul(self.consts.overbar_vertical_gap, scale);
+            let th = em_mul(self.consts.overbar_rule_thickness, scale);
+            let extra = em_mul(self.consts.overbar_extra_ascender, scale);
+            let dv = em_add(b_bounds.ascent, gap);
+            (dv, th, em_add(em_add(dv, th), extra), b_bounds.descent)
+        } else {
+            // TeX Rule 10 (`\underline`)
+            let gap = em_mul(self.consts.underbar_vertical_gap, scale);
+            let th = em_mul(self.consts.underbar_rule_thickness, scale);
+            let extra = em_mul(self.consts.underbar_extra_descender, scale);
+            let dv = -em_add(em_add(b_bounds.descent, gap), th);
+            (
+                dv,
+                th,
+                b_bounds.ascent,
+                em_add(em_add(em_add(b_bounds.descent, gap), th), extra),
+            )
+        };
+
+        ComposedBox {
+            frame: Arc::new(Frame {
+                role: FrameRole::Accent,
+                bounds: Bounds::new(b_bounds.width, final_asc, final_desc),
+                ink: ctx.ink,
+                surface: PaintToken::Inherit,
+                border: None,
+                edit_zone: false,
+                items: Arc::from([
+                    ChildItem {
+                        du: 0,
+                        dv: 0,
+                        rel_src_start: body.rel_src_start,
+                        src_len: body.src_len,
+                        content: IrElement::SubFrame(b_box.frame),
+                    },
+                    ChildItem {
+                        du: 0,
+                        dv: bar_dv,
+                        rel_src_start: 0,
+                        src_len,
+                        content: IrElement::RuleBar {
+                            width: b_bounds.width,
+                            thickness: th,
+                            ink: PaintToken::Inherit,
+                        },
+                    },
+                ]),
+            }),
+            first_class: SemAtomClass::Ord,
+            last_class: SemAtomClass::Ord,
+            italic_corr: 0,
+            accent_attach: b_bounds.width / 2,
+            is_one_char: false,
+        }
+    }
+
+    fn compose_horiz_brace(
+        &mut self,
+        src_len: u32,
+        ch: char,
+        over: bool,
+        is_square_bracket: bool,
+        body: &SemanticItem,
+        ctx: TypesetCtx,
+    ) -> ComposedBox {
+        let scale = ctx.total_scale(&self.consts);
+        let disp_ctx = TypesetCtx {
+            style: MathLevel::Disp,
+            cramped: !over,
+            ..ctx
+        };
+        let b_box = self.compose_cached(&body.node, disp_ctx);
+        let b_bounds = b_box.frame.bounds;
+        let gap = em_mul(em_from_f32(0.15), scale);
+
+        let brace_frame = if is_square_bracket {
+            let th = em_ratio(ONE_PT, 2, 5);
+            let leg_h = em_mul(em_from_f32(0.20), scale);
+            let w = b_bounds.width.max(ONE_EM / 2);
+            Frame {
+                role: FrameRole::Accent,
+                bounds: Bounds::new(w, leg_h, 0),
+                ink: PaintToken::Inherit,
+                surface: PaintToken::Inherit,
+                border: None,
+                edit_zone: false,
+                items: Arc::from([
+                    ChildItem {
+                        du: 0,
+                        dv: if over { em_sub(leg_h, th) } else { 0 },
+                        rel_src_start: 0,
+                        src_len,
+                        content: IrElement::RuleBar {
+                            width: w,
+                            thickness: th,
+                            ink: PaintToken::Inherit,
+                        },
+                    },
+                    ChildItem {
+                        du: 0,
+                        dv: 0,
+                        rel_src_start: 0,
+                        src_len: 0,
+                        content: IrElement::RuleBar {
+                            width: th,
+                            thickness: leg_h,
+                            ink: PaintToken::Inherit,
+                        },
+                    },
+                    ChildItem {
+                        du: em_sub(w, th).max(0),
+                        dv: 0,
+                        rel_src_start: 0,
+                        src_len: 0,
+                        content: IrElement::RuleBar {
+                            width: th,
+                            thickness: leg_h,
+                            ink: PaintToken::Inherit,
+                        },
+                    },
+                ]),
+            }
+        } else {
+            build_horizontal_stretchy(self.font, ch, b_bounds.width, scale, PaintToken::Inherit)
+        };
+
+        let tot_w = b_bounds.width.max(brace_frame.bounds.width);
+        let b_du = (tot_w - b_bounds.width) / 2;
+        let br_du = (tot_w - brace_frame.bounds.width) / 2;
+
+        let (br_dv, final_asc, final_desc) = if over {
+            let dv = em_add(em_add(b_bounds.ascent, gap), brace_frame.bounds.descent);
+            (dv, em_add(dv, brace_frame.bounds.ascent), b_bounds.descent)
+        } else {
+            let dv = -em_add(em_add(b_bounds.descent, gap), brace_frame.bounds.ascent);
+            (dv, b_bounds.ascent, em_sub(brace_frame.bounds.descent, dv))
+        };
+
+        ComposedBox {
+            frame: Arc::new(Frame {
+                role: FrameRole::Accent,
+                bounds: Bounds::new(tot_w, final_asc, final_desc),
+                ink: ctx.ink,
+                surface: PaintToken::Inherit,
+                border: None,
+                edit_zone: false,
+                items: Arc::from([
+                    ChildItem {
+                        du: b_du,
+                        dv: 0,
+                        rel_src_start: body.rel_src_start,
+                        src_len: body.src_len,
+                        content: IrElement::SubFrame(b_box.frame),
+                    },
+                    ChildItem {
+                        du: br_du,
+                        dv: br_dv,
+                        rel_src_start: 0,
+                        src_len: 0,
+                        content: IrElement::SubFrame(Arc::new(brace_frame)),
+                    },
+                ]),
+            }),
+            first_class: SemAtomClass::Op,
+            last_class: SemAtomClass::Op,
+            italic_corr: 0,
+            accent_attach: tot_w / 2,
+            is_one_char: false,
+        }
+    }
+
+    fn compose_stack(
+        &mut self,
+        _src_len: u32,
+        base: &SemanticItem,
+        over: Option<&SemanticItem>,
+        under: Option<&SemanticItem>,
+        class: SemAtomClass,
+        ctx: TypesetCtx,
+    ) -> ComposedBox {
+        let scale = ctx.total_scale(&self.consts);
+        let b_box = self.compose_cached(&base.node, ctx);
+        let o_box = over.map(|o| (o, self.compose_cached(&o.node, ctx.sup_ctx())));
+        let u_box = under.map(|u| (u, self.compose_cached(&u.node, ctx.sub_ctx())));
+
+        let max_w = b_box
+            .frame
+            .bounds
+            .width
+            .max(o_box.as_ref().map_or(0, |(_, b)| b.frame.bounds.width))
+            .max(u_box.as_ref().map_or(0, |(_, b)| b.frame.bounds.width));
+
+        let mut children = Vec::with_capacity(3);
+        children.push(ChildItem {
+            du: (max_w - b_box.frame.bounds.width) / 2,
+            dv: 0,
+            rel_src_start: base.rel_src_start,
+            src_len: base.src_len,
+            content: IrElement::SubFrame(b_box.frame.clone()),
+        });
+
+        let mut final_asc = b_box.frame.bounds.ascent;
+        let mut final_desc = b_box.frame.bounds.descent;
+
+        if let Some((o_it, ob)) = o_box {
+            let gap = em_mul(self.consts.upper_limit_gap_min, scale);
+            let dv = em_add(
+                em_add(b_box.frame.bounds.ascent, gap),
+                ob.frame.bounds.descent,
+            );
+            final_asc = final_asc.max(em_add(dv, ob.frame.bounds.ascent));
+            children.push(ChildItem {
+                du: (max_w - ob.frame.bounds.width) / 2,
+                dv,
+                rel_src_start: o_it.rel_src_start,
+                src_len: o_it.src_len,
+                content: IrElement::SubFrame(ob.frame),
+            });
+        }
+        if let Some((u_it, ub)) = u_box {
+            let gap = em_mul(self.consts.lower_limit_gap_min, scale);
+            let dv = -em_add(
+                em_add(b_box.frame.bounds.descent, gap),
+                ub.frame.bounds.ascent,
+            );
+            final_desc = final_desc.max(em_sub(ub.frame.bounds.descent, dv));
+            children.push(ChildItem {
+                du: (max_w - ub.frame.bounds.width) / 2,
+                dv,
+                rel_src_start: u_it.rel_src_start,
+                src_len: u_it.src_len,
+                content: IrElement::SubFrame(ub.frame),
+            });
+        }
+
+        ComposedBox {
+            frame: Arc::new(Frame {
+                role: FrameRole::Scripts,
+                bounds: Bounds::new(max_w, final_asc, final_desc),
+                ink: ctx.ink,
+                surface: PaintToken::Inherit,
+                border: None,
+                edit_zone: false,
+                items: children.into(),
+            }),
+            first_class: class,
+            last_class: class,
+            italic_corr: 0,
+            accent_attach: max_w / 2,
+            is_one_char: false,
+        }
+    }
+
+    fn compose_ext_arrow(
+        &mut self,
+        _src_len: u32,
+        arrow_ch: char,
+        over: Option<&SemanticItem>,
+        under: Option<&SemanticItem>,
+        min_width_em: EmUnit,
+        ctx: TypesetCtx,
+    ) -> ComposedBox {
+        let scale = ctx.total_scale(&self.consts);
+        let pad = em_mul(em_ratio(ONE_EM, 6, 18), scale);
+        let o_box = over.map(|o| (o, self.compose_cached(&o.node, ctx.sup_ctx())));
+        let u_box = under.map(|u| (u, self.compose_cached(&u.node, ctx.sub_ctx())));
+        let label_w = o_box
+            .as_ref()
+            .map_or(0, |(_, b)| b.frame.bounds.width)
+            .max(u_box.as_ref().map_or(0, |(_, b)| b.frame.bounds.width));
+        let target_w = em_add(label_w, em_add(pad, pad)).max(em_mul(min_width_em, scale));
+
+        let arr_frame =
+            build_horizontal_stretchy(self.font, arrow_ch, target_w, scale, PaintToken::Inherit);
+        let tot_w = arr_frame.bounds.width.max(target_w);
+        let gap = em_mul(em_from_f32(0.10), scale);
+
+        let mut final_asc = arr_frame.bounds.ascent;
+        let mut final_desc = arr_frame.bounds.descent;
+        let mut children = Vec::with_capacity(3);
+        children.push(ChildItem {
+            du: (tot_w - arr_frame.bounds.width) / 2,
+            dv: 0,
+            rel_src_start: 0,
+            src_len: 0,
+            content: IrElement::SubFrame(Arc::new(arr_frame)),
+        });
+
+        if let Some((o_it, ob)) = o_box {
+            let dv = em_add(em_add(final_asc, gap), ob.frame.bounds.descent);
+            final_asc = final_asc.max(em_add(dv, ob.frame.bounds.ascent));
+            children.push(ChildItem {
+                du: (tot_w - ob.frame.bounds.width) / 2,
+                dv,
+                rel_src_start: o_it.rel_src_start,
+                src_len: o_it.src_len,
+                content: IrElement::SubFrame(ob.frame),
+            });
+        }
+        if let Some((u_it, ub)) = u_box {
+            let dv = -em_add(em_add(final_desc, gap), ub.frame.bounds.ascent);
+            final_desc = final_desc.max(em_sub(ub.frame.bounds.descent, dv));
+            children.push(ChildItem {
+                du: (tot_w - ub.frame.bounds.width) / 2,
+                dv,
+                rel_src_start: u_it.rel_src_start,
+                src_len: u_it.src_len,
+                content: IrElement::SubFrame(ub.frame),
+            });
+        }
+
+        ComposedBox {
+            frame: Arc::new(Frame {
+                role: FrameRole::Scripts,
+                bounds: Bounds::new(tot_w, final_asc, final_desc),
+                ink: ctx.ink,
+                surface: PaintToken::Inherit,
+                border: None,
+                edit_zone: false,
+                items: children.into(),
+            }),
+            first_class: SemAtomClass::Rel,
+            last_class: SemAtomClass::Rel,
+            italic_corr: 0,
+            accent_attach: tot_w / 2,
+            is_one_char: false,
+        }
+    }
+
+    // ========================================================================
+    // Two-Tier `amsmath` / `array` Grid Decoupler (**INV-6**)
+    // ========================================================================
+
+    fn compose_table(&mut self, src_len: u32, spec: &TableSpec, ctx: TypesetCtx) -> ComposedBox {
+        let mut cell_ctx = ctx;
+        if let Some(cs) = spec.cell_style {
+            cell_ctx.style = cs;
+            cell_ctx.cramped = false;
+        }
+        let scale = cell_ctx.total_scale(&self.consts);
+        let num_rows = spec.rows.len();
+        let num_cols = spec.cols.len().max(1);
+
+        if num_rows == 0 {
+            return ComposedBox {
+                frame: Arc::new(Frame::blank(FrameRole::Table, false)),
+                first_class: SemAtomClass::Ord,
+                last_class: SemAtomClass::Ord,
+                italic_corr: 0,
+                accent_attach: 0,
+                is_one_char: false,
+            };
+        }
+
+        // TIER 1: Compose each `(row, col)` cell independently into `Arc<Frame>` (`FrameRole::TableCell`),
+        // hitting `cache.table_cells` (`cells_reused`) when untouched (**INV-6**)!
+        let mut cell_grid: Vec<Vec<(u32, u32, Arc<Frame>)>> = Vec::with_capacity(num_rows);
+        let mut col_widths = vec![0; num_cols];
+        let strut_asc = em_mul(spec.strut_ascent_em, cell_ctx.user_scale);
+        let strut_desc = em_mul(spec.strut_descent_em, cell_ctx.user_scale);
+        let mut row_ascents = vec![strut_asc; num_rows];
+        let mut row_descents = vec![strut_desc; num_rows];
+
+        for (r, row) in spec.rows.iter().enumerate() {
+            let mut row_frames = Vec::with_capacity(row.cells.len());
+            for (c, cell_item) in row.cells.iter().enumerate() {
+                let odd_pair_col = spec.is_pair_alignment && (c % 2 == 1);
+                let cell_key = (
+                    cell_ctx.cache_key(cell_item.node.ir_hash128, &self.consts),
+                    odd_pair_col,
+                );
+                let cell_frame = if let Some(cached_cell) = self.cache.table_cells.get(&cell_key) {
+                    self.counts.cells_reused = self.counts.cells_reused.saturating_add(1);
+                    Arc::clone(cached_cell)
+                } else {
+                    self.counts.cells_computed = self.counts.cells_computed.saturating_add(1);
+                    let built = match &cell_item.node.kind {
+                        SemanticKind::Row { items, .. } => {
+                            self.compose_row_sequence(
+                                items,
+                                FrameRole::TableCell,
+                                true,
+                                false,
+                                cell_ctx,
+                                odd_pair_col,
+                            )
+                            .frame
+                        }
+                        _ => {
+                            let b = self.compose_cached(&cell_item.node, cell_ctx);
+                            Arc::new(Frame {
+                                role: FrameRole::TableCell,
+                                bounds: b.frame.bounds,
+                                ink: cell_ctx.ink,
+                                surface: PaintToken::Inherit,
+                                border: None,
+                                edit_zone: true,
+                                items: Arc::from([ChildItem {
+                                    du: 0,
+                                    dv: 0,
+                                    rel_src_start: 0,
+                                    src_len: cell_item.src_len,
+                                    content: IrElement::SubFrame(b.frame),
+                                }]),
+                            })
+                        }
+                    };
+                    self.cache.table_cells.insert(cell_key, Arc::clone(&built));
+                    built
+                };
+
+                if c < col_widths.len() {
+                    col_widths[c] = col_widths[c].max(cell_frame.bounds.width);
+                }
+                row_ascents[r] = row_ascents[r].max(cell_frame.bounds.ascent);
+                row_descents[r] = row_descents[r].max(cell_frame.bounds.descent);
+                row_frames.push((cell_item.rel_src_start, cell_item.src_len, cell_frame));
+            }
+            cell_grid.push(row_frames);
+        }
+
+        // TIER 2: Compute column `u` positions, row `v` baselines, rules, backgrounds, and delimiters
+        // strictly from cached `Bounds` (**INV-6**)!
+        let edge_pad = em_mul(spec.edge_pad_em, cell_ctx.user_scale);
+        let mut col_starts = Vec::with_capacity(num_cols);
+        let mut v_rule_u = Vec::with_capacity(num_cols + 1);
+        let mut cur_col_u = edge_pad;
+        v_rule_u.push(edge_pad / 2);
+
+        for (c, &col_w) in col_widths.iter().enumerate().take(num_cols) {
+            col_starts.push(cur_col_u);
+            cur_col_u = em_add(cur_col_u, col_w);
+            let gap = spec
+                .cols
+                .get(c)
+                .map_or(0, |cs| self.resolve_dim(cs.gap_after, cell_ctx));
+            v_rule_u.push(em_add(cur_col_u, gap / 2));
+            cur_col_u = em_add(cur_col_u, gap);
+        }
+        let grid_inner_w = em_add(cur_col_u, edge_pad);
+
+        // Compute relative row baselines downward from row 0 (`rel_v[0] = 0`, `rel_v[r] <= 0`).
+        let base_skip = em_mul(spec.row_baseline_em, cell_ctx.user_scale);
+        let line_gap = em_mul(spec.row_line_gap_em, cell_ctx.user_scale);
+        let rule_th = em_ratio(ONE_PT, 2, 5);
+        let mut rel_row_v = vec![0; num_rows];
+        for r in 1..num_rows {
+            let extra = self.resolve_dim(spec.rows[r - 1].extra_space, cell_ctx);
+            let h_rule_pad = if spec
+                .h_rules
+                .get(r)
+                .is_some_and(|&rk| rk != StrokeKind::None)
+            {
+                4 * ONE_PT
+            } else {
+                0
+            };
+            let min_dist = em_add(em_add(row_descents[r - 1], row_ascents[r]), line_gap);
+            let step = base_skip.max(min_dist);
+            rel_row_v[r] = em_sub(rel_row_v[r - 1], em_add(em_add(step, extra), h_rule_pad));
+        }
+
+        let top_rel = row_ascents[0];
+        let bot_rel = em_sub(rel_row_v[num_rows - 1], row_descents[num_rows - 1]);
+        let total_grid_h = em_sub(top_rel, bot_rel);
+        let axis = em_mul(self.consts.axis_height, ctx.total_scale(&self.consts));
+
+        // Shift `rel_row_v` so the table's vertical anchor (`Top`, `Axis`, or `Bot`) sits at `v = 0`!
+        let anchor_shift = match spec.anchor {
+            VertAnchor::Top => 0,
+            VertAnchor::Bot => -rel_row_v[num_rows - 1],
+            VertAnchor::Axis => {
+                let cur_mid = (top_rel + bot_rel) / 2;
+                em_sub(axis, cur_mid)
+            }
+        };
+
+        let grid_asc = em_add(top_rel, anchor_shift).max(0);
+        let grid_desc = (-em_add(bot_rel, anchor_shift)).max(0);
+
+        // Optional outer extensible delimiters (`pmatrix`, `bmatrix`, `cases`, `rcases`).
+        let open_f = spec.open_delim.map(|ch| {
+            build_vertical_delimiter(
+                self.font,
+                &self.consts,
+                Some(ch),
+                total_grid_h,
+                scale,
+                PaintToken::Inherit,
+            )
+        });
+        let close_f = spec.close_delim.map(|ch| {
+            build_vertical_delimiter(
+                self.font,
+                &self.consts,
+                Some(ch),
+                total_grid_h,
+                scale,
+                PaintToken::Inherit,
+            )
+        });
+
+        let delim_pad = if open_f.is_some() || close_f.is_some() {
+            em_mul(em_ratio(ONE_EM, 2, 18), scale)
+        } else {
+            0
+        };
+
+        let mut children: Vec<ChildItem> = Vec::with_capacity(num_rows * num_cols + 8);
+        let mut grid_u_offset = 0;
+        let mut final_asc = grid_asc;
+        let mut final_desc = grid_desc;
+
+        if let Some(of) = open_f {
+            final_asc = final_asc.max(of.bounds.ascent);
+            final_desc = final_desc.max(of.bounds.descent);
+            let ow = of.bounds.width;
+            children.push(ChildItem {
+                du: 0,
+                dv: 0,
+                rel_src_start: 0,
+                src_len: 0,
+                content: IrElement::SubFrame(Arc::new(of)),
+            });
+            grid_u_offset = em_add(ow, delim_pad);
+        }
+
+        // Row background fills (`\rowcolor`), horizontal `\hline`s, and positioned `TableCell` `SubFrame`s!
+        for (r, row_cells) in cell_grid.into_iter().enumerate() {
+            let rv = em_add(rel_row_v[r], anchor_shift);
+
+            if spec.rows[r].row_surface.is_explicit() {
+                let bg_frame = Frame {
+                    role: FrameRole::Boxed,
+                    bounds: Bounds::new(grid_inner_w, row_ascents[r], row_descents[r]),
+                    ink: PaintToken::Inherit,
+                    surface: spec.rows[r].row_surface,
+                    border: None,
+                    edit_zone: false,
+                    items: Arc::from(&[][..]),
+                };
+                children.push(ChildItem {
+                    du: grid_u_offset,
+                    dv: rv,
+                    rel_src_start: 0,
+                    src_len: 0,
+                    content: IrElement::SubFrame(Arc::new(bg_frame)),
+                });
+            }
+
+            if spec
+                .h_rules
+                .get(r)
+                .is_some_and(|&rk| rk != StrokeKind::None)
+            {
+                let h_v = if r == 0 {
+                    em_add(rv, row_ascents[0] + ONE_PT)
+                } else {
+                    let prev_bot =
+                        em_sub(em_add(rel_row_v[r - 1], anchor_shift), row_descents[r - 1]);
+                    let cur_top = em_add(rv, row_ascents[r]);
+                    (prev_bot + cur_top) / 2
+                };
+                children.push(ChildItem {
+                    du: grid_u_offset,
+                    dv: h_v,
+                    rel_src_start: 0,
+                    src_len,
+                    content: IrElement::RuleBar {
+                        width: grid_inner_w,
+                        thickness: rule_th,
+                        ink: PaintToken::Inherit,
+                    },
+                });
+            }
+
+            for (c, (rel_s, s_len, cell_frame)) in row_cells.into_iter().enumerate() {
+                let align = spec.cols.get(c).map_or(ColPlacement::Mid, |cs| cs.align);
+                let slack = em_sub(col_widths[c], cell_frame.bounds.width).max(0);
+                let cell_du = em_add(
+                    grid_u_offset,
+                    em_add(col_starts[c], align_offset(align, slack)),
+                );
+                children.push(ChildItem {
+                    du: cell_du,
+                    dv: rv,
+                    rel_src_start: rel_s,
+                    src_len: s_len,
+                    content: IrElement::SubFrame(cell_frame),
+                });
+            }
+        }
+
+        // Bottom `\hline` if present.
+        if spec
+            .h_rules
+            .get(num_rows)
+            .is_some_and(|&rk| rk != StrokeKind::None)
+        {
+            let bot_v = em_sub(
+                em_add(rel_row_v[num_rows - 1], anchor_shift),
+                row_descents[num_rows - 1] + ONE_PT,
+            );
+            children.push(ChildItem {
+                du: grid_u_offset,
+                dv: bot_v,
+                rel_src_start: 0,
+                src_len,
+                content: IrElement::RuleBar {
+                    width: grid_inner_w,
+                    thickness: rule_th,
+                    ink: PaintToken::Inherit,
+                },
+            });
+        }
+
+        // Vertical `|` / `:` rules in `array`!
+        for (v_idx, &v_kind) in spec.v_rules.iter().enumerate() {
+            if v_kind != StrokeKind::None
+                && let Some(&ru) = v_rule_u.get(v_idx)
+            {
+                children.push(ChildItem {
+                    du: em_add(grid_u_offset, ru),
+                    dv: -grid_desc,
+                    rel_src_start: 0,
+                    src_len,
+                    content: IrElement::RuleBar {
+                        width: rule_th,
+                        thickness: em_add(grid_asc, grid_desc),
+                        ink: PaintToken::Inherit,
+                    },
+                });
+            }
+        }
+
+        let mut total_w = em_add(grid_u_offset, grid_inner_w);
+        if let Some(cf) = close_f {
+            total_w = em_add(total_w, delim_pad);
+            final_asc = final_asc.max(cf.bounds.ascent);
+            final_desc = final_desc.max(cf.bounds.descent);
+            let cw = cf.bounds.width;
+            children.push(ChildItem {
+                du: total_w,
+                dv: 0,
+                rel_src_start: 0,
+                src_len: 0,
+                content: IrElement::SubFrame(Arc::new(cf)),
+            });
+            total_w = em_add(total_w, cw);
+        }
+
+        let cls = if spec.open_delim.is_some() || spec.close_delim.is_some() {
+            SemAtomClass::Inner
+        } else {
+            SemAtomClass::Ord
+        };
+
+        ComposedBox {
+            frame: Arc::new(Frame {
+                role: FrameRole::Table,
+                bounds: Bounds::new(total_w, final_asc, final_desc),
+                ink: ctx.ink,
+                surface: PaintToken::Inherit,
+                border: None,
+                edit_zone: false,
+                items: children.into(),
+            }),
+            first_class: cls,
+            last_class: cls,
+            italic_corr: 0,
+            accent_attach: total_w / 2,
+            is_one_char: false,
+        }
+    }
+
+    fn compose_error_box(&mut self, src_len: u32, label: &str, ctx: TypesetCtx) -> ComposedBox {
+        let scale = em_ratio(ctx.user_scale, 4, 5);
+        let pad = 2 * ONE_PT;
+        let rule_th = ONE_PT / 2;
+        let mut children = Vec::with_capacity(label.len());
+        let mut cur_u = pad + rule_th;
+        let mut max_asc = em_mul(em_from_f32(0.65), scale);
+        let mut max_desc = em_mul(em_from_f32(0.15), scale);
+
+        for ch in label.chars().take(24) {
+            let rc = resolve_char_metrics(
+                self.font,
+                ch,
+                ch,
+                FontChoice::Mono,
+                false,
+                true,
+                ctx.style,
+                scale,
+            );
+            max_asc = max_asc.max(rc.bounds.ascent);
+            max_desc = max_desc.max(rc.bounds.descent);
+            children.push(ChildItem {
+                du: cur_u,
+                dv: 0,
+                rel_src_start: 0,
+                src_len,
+                content: IrElement::CharAtom {
+                    slot: FontSlot::MonoRegular,
+                    scale,
+                    codepoint: u32::from(ch),
+                    ink: PaintToken::Semantic(ThemeSlot::ErrorStroke),
+                    bounds: rc.bounds,
+                },
+            });
+            cur_u = em_add(cur_u, rc.bounds.width);
+        }
+        let tot_w = em_add(cur_u, pad + rule_th);
+        let tot_asc = em_add(max_asc, pad + rule_th);
+        let tot_desc = em_add(max_desc, pad + rule_th);
+
+        ComposedBox {
+            frame: Arc::new(Frame {
+                role: FrameRole::ErrorBox,
+                bounds: Bounds::new(tot_w, tot_asc, tot_desc),
+                ink: PaintToken::Semantic(ThemeSlot::ErrorStroke),
+                surface: PaintToken::Semantic(ThemeSlot::ErrorSurface),
+                border: Some(BorderSpec {
+                    thickness: rule_th,
+                    dashed: true,
+                    ink: PaintToken::Semantic(ThemeSlot::ErrorStroke),
+                }),
+                edit_zone: true,
+                items: children.into(),
+            }),
+            first_class: SemAtomClass::Ord,
+            last_class: SemAtomClass::Ord,
+            italic_corr: 0,
+            accent_attach: tot_w / 2,
+            is_one_char: false,
+        }
+    }
+}
+
+// ============================================================================
+// TeXbook Chapter 18 Inter-Atom Spacing Table (Rule 20)
+// ============================================================================
+
+/// Returns TeX inter-atom spacing in `mu` (`0, 3, 4, 5`) for `(left, right)` in `style`.
+fn inter_atom_mu(left: SemAtomClass, right: SemAtomClass, style: MathLevel) -> i64 {
+    use SemAtomClass::*;
+    let in_script = matches!(style, MathLevel::Script | MathLevel::SubScript);
+
+    // `(always_mu, display_text_only_mu)` from The TeXbook p. 170!
+    let (always, non_script) = match (left, right) {
+        (Ord, Op) => (3, 0),
+        (Ord, Bin) => (0, 4),
+        (Ord, Rel) => (0, 5),
+        (Ord, Inner) => (0, 3),
+
+        (Op, Ord) | (Op, Op) => (3, 0),
+        (Op, Rel) => (0, 5),
+        (Op, Inner) => (0, 3),
+
+        (Bin, Ord) | (Bin, Op) | (Bin, Open) | (Bin, Inner) => (0, 4),
+
+        (Rel, Ord) | (Rel, Op) | (Rel, Open) | (Rel, Inner) => (0, 5),
+
+        (Close, Op) => (3, 0),
+        (Close, Bin) => (0, 4),
+        (Close, Rel) => (0, 5),
+        (Close, Inner) => (0, 3),
+
+        (Punct, Ord)
+        | (Punct, Op)
+        | (Punct, Rel)
+        | (Punct, Open)
+        | (Punct, Close)
+        | (Punct, Punct)
+        | (Punct, Inner) => (0, 3),
+
+        (Inner, Ord) => (0, 3),
+        (Inner, Op) => (3, 0),
+        (Inner, Bin) => (0, 4),
+        (Inner, Rel) => (0, 5),
+        (Inner, Open) | (Inner, Punct) | (Inner, Inner) => (0, 3),
+
+        _ => (0, 0),
+    };
+
+    if in_script {
+        always
+    } else {
+        always.max(non_script)
+    }
+}
+
+#[inline]
+fn align_offset(align: ColPlacement, slack: EmUnit) -> EmUnit {
+    match align {
+        ColPlacement::Start => 0,
+        ColPlacement::Mid => slack / 2,
+        ColPlacement::End => slack,
+    }
+}
+
+fn should_place_limits_over_under(base_node: &SemanticNode, style: MathLevel) -> bool {
+    match &base_node.kind {
+        SemanticKind::OpAtom { limits, .. } => match limits {
+            SemLimits::AboveBelow => true,
+            SemLimits::Side => false,
+            SemLimits::AutoDisp => style == MathLevel::Disp,
+        },
+        SemanticKind::HorizBrace { limits, .. } => *limits,
+        _ => false,
+    }
+}
+
+fn extract_single_char_gid(
+    font: &dyn MathFont,
+    node: &SemanticNode,
+    style: MathLevel,
+) -> Option<u16> {
+    if let SemanticKind::Sym {
+        raw_ch,
+        styled_ch,
+        in_text: false,
+        ..
+    } = &node.kind
+    {
+        let ch = if font.glyph(*styled_ch).is_some() {
+            *styled_ch
+        } else {
+            *raw_ch
+        };
+        let gm = match style {
+            MathLevel::Script => font.script_glyph(ch, 1),
+            MathLevel::SubScript => font.script_glyph(ch, 2),
+            _ => font.glyph(ch),
+        }?;
+        return Some(gm.glyph_id);
+    }
+    None
+}
+
+fn rebind_frame_span(mut frame: Frame, src_len: u32) -> Frame {
+    if let Some(slice) = Arc::get_mut(&mut frame.items) {
+        for item in slice.iter_mut() {
+            item.src_len = src_len;
+        }
+    }
+    frame
+}

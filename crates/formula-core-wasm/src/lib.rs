@@ -431,10 +431,180 @@ impl Renderer {
     }
 }
 
+// ============================================================================
+// Composition IR v2 & Incremental LiveSession (WebAssembly)
+// ============================================================================
+
+/// Stateful incremental TeX session exposing a linear `Int32Array` command tape
+/// (`14` `i32` words per `FlatCmd`) and built-in spatial/caret queries.
+#[wasm_bindgen]
+#[derive(Debug)]
+pub struct LiveSession {
+    inner: formula_core::Session,
+    tape_buf: formula_core::RenderTape,
+}
+
+#[wasm_bindgen]
+impl LiveSession {
+    #[wasm_bindgen(constructor)]
+    pub fn new(disp_mode: bool) -> LiveSession {
+        let opts = formula_core::SessionOpts {
+            mode: if disp_mode {
+                formula_core::MathMode::Disp
+            } else {
+                formula_core::MathMode::Inline
+            },
+            ..Default::default()
+        };
+        LiveSession {
+            inner: formula_core::Session::new(opts),
+            tape_buf: formula_core::RenderTape::reserved(32),
+        }
+    }
+
+    pub fn with_source(src: &str, disp_mode: bool) -> LiveSession {
+        let opts = formula_core::SessionOpts {
+            mode: if disp_mode {
+                formula_core::MathMode::Disp
+            } else {
+                formula_core::MathMode::Inline
+            },
+            ..Default::default()
+        };
+        LiveSession {
+            inner: formula_core::Session::with_text(src, opts),
+            tape_buf: formula_core::RenderTape::reserved(32),
+        }
+    }
+
+    pub fn set_source(&mut self, src: &str) {
+        self.inner.set_source(src);
+    }
+
+    pub fn edit(&mut self, del_start: usize, del_end: usize, insert_text: &str) {
+        self.inner.edit(formula_core::Edit {
+            delete: del_start..del_end,
+            insert: insert_text,
+        });
+    }
+
+    /// `[width, ascent, descent]` in 16.16 `EmUnit`.
+    pub fn bounds_em(&self) -> Vec<i32> {
+        let b = self.inner.snapshot().bounds();
+        vec![b.width, b.ascent, b.descent]
+    }
+
+    /// `[cst_rebuilt, cst_reused, ir_rebuilt, ir_reused, frame_hits, frame_misses, cells_computed, cells_reused]`.
+    pub fn stats_words(&self) -> Vec<u32> {
+        let st = self.inner.last_stats();
+        vec![
+            st.cst_rebuilt,
+            st.cst_reused,
+            st.ir_rebuilt,
+            st.ir_reused,
+            st.frame_hits,
+            st.frame_misses,
+            st.cells_computed,
+            st.cells_reused,
+        ]
+    }
+
+    /// Contiguous flat command buffer (`14` `i32` words per `FlatCmd`, zero JSON overhead):
+    /// `[op_slot_dir_dash, paint_packed, fixed_rgba, u, v, width, ascent, descent, thickness, scale, codepoint, src_start, src_end, 0]`.
+    pub fn tape_words(&mut self) -> Vec<i32> {
+        self.inner.snapshot().emit_tape_into(&mut self.tape_buf);
+        let slice = self.tape_buf.as_slice();
+        let mut out = Vec::with_capacity(slice.len() * 14);
+        for cmd in slice {
+            let head = i32::from_le_bytes([cmd.op as u8, cmd.slot as u8, cmd.dir_mask, cmd.dashed]);
+            let (paint_kind, theme_slot, fixed_rgba) = match cmd.ink {
+                formula_core::PaintToken::Inherit => (0u8, 0u8, 0i32),
+                formula_core::PaintToken::Semantic(slot) => (1u8, slot as u8, 0i32),
+                formula_core::PaintToken::FixedSrgb(r, ch_2, b, a) => {
+                    (2u8, 0u8, i32::from_be_bytes([r, ch_2, b, a]))
+                }
+            };
+            let paint_word = i32::from_le_bytes([paint_kind, theme_slot, 0, 0]);
+            out.extend_from_slice(&[
+                head,
+                paint_word,
+                fixed_rgba,
+                cmd.u,
+                cmd.v,
+                cmd.width,
+                cmd.ascent,
+                cmd.descent,
+                cmd.thickness,
+                cmd.scale,
+                cmd.codepoint as i32,
+                cmd.src_start as i32,
+                cmd.src_end as i32,
+                0,
+            ]);
+        }
+        out
+    }
+
+    /// `[utf8_offset, side, role, src_start, src_len, distance]`.
+    pub fn hit_test(&self, u: i32, v: i32) -> Vec<i32> {
+        let h = self.inner.snapshot().hit_test(u, v);
+        vec![
+            h.utf8_offset as i32,
+            i32::from(h.side as u8),
+            i32::from(h.role as u8),
+            h.src_start as i32,
+            h.src_len as i32,
+            h.distance,
+        ]
+    }
+
+    /// `[u, v_base, ascent, descent, scale, role]`.
+    pub fn caret_rect(&self, utf8_offset: usize, upstream: bool) -> Vec<i32> {
+        let side = if upstream {
+            formula_core::CaretSide::Upstream
+        } else {
+            formula_core::CaretSide::Downstream
+        };
+        let c = self.inner.snapshot().caret_rect(utf8_offset, side);
+        vec![
+            c.u,
+            c.v_base,
+            c.ascent,
+            c.descent,
+            c.scale,
+            i32::from(c.role as u8),
+        ]
+    }
+
+    /// Packed `[u, v, width, extent_v, ...]` (`4` `i32`s per highlight box).
+    pub fn selection_rects(&self, start_utf8: usize, end_utf8: usize) -> Vec<i32> {
+        let rects = self.inner.snapshot().selection_rects(start_utf8..end_utf8);
+        let mut out = Vec::with_capacity(rects.len() * 4);
+        for r in rects {
+            out.extend_from_slice(&[r.u, r.v, r.width, r.extent_v]);
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Renderer, metrics, parse_options};
+    use super::{LiveSession, Renderer, metrics, parse_options};
     use formula_core::{Color, Item, RenderOptions, bundled_font, render_latex};
+
+    #[test]
+    fn live_session_wasm_round_trip() {
+        let mut s = LiveSession::with_source(r"\frac{a+b}{c+d}", true);
+        assert!(s.bounds_em()[0] > 0);
+        assert!(s.tape_words().len() >= 14 * 5);
+        s.edit(6, 7, "x_1");
+        assert!(s.stats_words()[4] >= 2);
+        let caret = s.caret_rect(6, false);
+        assert!(caret[4] > 0);
+        let hit = s.hit_test(caret[0] + 1000, caret[1] + 4000);
+        assert!(hit[0] >= 0);
+        assert!(!s.selection_rects(6, 9).is_empty());
+    }
 
     #[test]
     fn recovered_formulas_have_a_list_and_an_error() {

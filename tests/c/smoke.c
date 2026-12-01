@@ -152,5 +152,25 @@ int main(void) {
     }
     printf("recovered: %zu items, error: %s\n", fc_display_list_item_count(dl), fc_last_error_message());
     fc_display_list_free(dl);
+
+    /* Composition IR v2 incremental session smoke check. */
+    FcSession *sess = fc_session_with_source("\\frac{a+b}{c+d}", FC_MATH_MODE_DISP);
+    if (sess == NULL) {
+        return 1;
+    }
+    size_t cmd_count = 0;
+    const FcFlatCmd *cmds = fc_session_tape(sess, &cmd_count);
+    if (cmd_count < 5 || cmds == NULL) {
+        return 1;
+    }
+    if (fc_session_edit(sess, 6, 7, "x_1") != FC_STATUS_OK) {
+        return 1;
+    }
+    FcStepStats st = fc_session_stats(sess);
+    FcCaretBox caret = fc_session_caret_rect(sess, 6, 1);
+    FcHitOutcome hit = fc_session_hit_test(sess, caret.u + 1024, caret.v_base + 4096);
+    printf("ir v2 session: cmds=%zu hits=%u reused_cst=%u hit_off=%zu\n", cmd_count, st.frame_hits, st.cst_reused,
+           hit.utf8_offset);
+    fc_session_free(sess);
     return 0;
 }

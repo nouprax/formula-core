@@ -1,0 +1,709 @@
+//! Comprehensive Phase 5 Verification Suite for Composition IR v2 & Sub-Millisecond
+//! Incremental Editing Pipeline:
+//! 1. TeX / MathJax / `amsmath` dialect, multi-font `FontSlot`, and `PaintToken` conformance.
+//! 2. 500-step multi-seed differential equivalence fuzzing (`Session::edit` vs `compile_math`).
+//! 3. Spatial & source queries (`hit_test`, `caret_rect`, `selection_rects`).
+//! 4. All 4 Hard Sublinear Complexity Gates (`StepStats` & `Arc::ptr_eq`).
+//! 5. Automated Zero-`g/j/y` public identifier audit.
+//! 6. Incremental vs. cold compilation latency benchmark.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use formula_core::{
+    CaretSide, Edit, FlatOp, FontSlot, FrameRole, MathMode, ONE_EM, PaintToken, Session,
+    SessionOpts, ThemeSlot, compile_math,
+};
+
+#[test]
+fn multi_font_slots_and_paint_tokens_preserve_dialect_semantics() {
+    // 1. Multi-font slot addressing (`MathItalic`, `MainBold`, `CalRegular`, `AmsRegular`,
+    //    `FrakRegular`, `SansRegular`, `MonoRegular`, `ScriptRegular`, `TextFallback`).
+    let snap = compile_math(
+        r"x + \mathbf{B} + \mathcal{C} + \mathbb{R} + \mathfrak{F} + \mathsf{S} + \mathtt{T} + \mathscr{L} + \text{中文 $k^2$}",
+        MathMode::Disp,
+    );
+    assert!(snap.issues().is_empty(), "issues: {:?}", snap.issues());
+    let tape = snap.emit_tape();
+    let slots: Vec<FontSlot> = tape
+        .as_slice()
+        .iter()
+        .filter(|c| c.op == FlatOp::DrawChar)
+        .map(|c| c.slot)
+        .collect();
+
+    assert!(slots.contains(&FontSlot::MathItalic), "slots: {slots:?}");
+    assert!(slots.contains(&FontSlot::MainBold), "slots: {slots:?}");
+    assert!(slots.contains(&FontSlot::CalRegular), "slots: {slots:?}");
+    assert!(slots.contains(&FontSlot::AmsRegular), "slots: {slots:?}");
+    assert!(slots.contains(&FontSlot::FrakRegular), "slots: {slots:?}");
+    assert!(slots.contains(&FontSlot::SansRegular), "slots: {slots:?}");
+    assert!(slots.contains(&FontSlot::MonoRegular), "slots: {slots:?}");
+    assert!(slots.contains(&FontSlot::ScriptRegular), "slots: {slots:?}");
+    assert!(slots.contains(&FontSlot::TextFallback), "slots: {slots:?}");
+
+    // 2. Design-token `PaintToken` scoping (`{\color{red} x + \textcolor{blue}{z}} + w`),
+    //    `\colorbox`, `\fcolorbox`, `\boxed`, and explicit `#1A2B3C` hex!
+    let color_snap = compile_math(
+        r"{\color{red} x + \textcolor{blue}{z}} + w + \colorbox{yellow}{m} + \fcolorbox{green}{cyan}{n} + \textcolor{#1A2B3C}{q}",
+        MathMode::Disp,
+    );
+    assert!(color_snap.issues().is_empty(), "{:?}", color_snap.issues());
+    let cmds = color_snap.emit_tape();
+    let find_char = |ch: char| {
+        cmds.as_slice()
+            .iter()
+            .find(|c| c.op == FlatOp::DrawChar && c.codepoint == u32::from(ch))
+            .unwrap_or_else(|| panic!("missing char '{ch}' in tape"))
+    };
+
+    assert_eq!(
+        find_char('x').ink,
+        PaintToken::Semantic(ThemeSlot::TokenRed)
+    );
+    assert_eq!(
+        find_char('z').ink,
+        PaintToken::Semantic(ThemeSlot::TokenBlue)
+    );
+    assert_eq!(find_char('w').ink, PaintToken::Inherit);
+    assert_eq!(
+        find_char('q').ink,
+        PaintToken::FixedSrgb(0x1A, 0x2B, 0x3C, 0xFF)
+    );
+    assert!(
+        cmds.as_slice()
+            .iter()
+            .any(|c| c.op == FlatOp::FillRect
+                && c.ink == PaintToken::Semantic(ThemeSlot::TokenYellow)),
+        "expected TokenYellow FillRect for \\colorbox"
+    );
+    assert!(
+        cmds.as_slice()
+            .iter()
+            .any(|c| c.op == FlatOp::StrokeRect
+                && c.ink == PaintToken::Semantic(ThemeSlot::TokenGreen)),
+        "expected TokenGreen StrokeRect for \\fcolorbox"
+    );
+}
+
+#[test]
+fn fractions_radicals_limits_delimiters_seam_flips_and_amsmath_grids() {
+    // 1. Seam `Bin <-> Ord` spacing rule: `-x` (tight unary Ord) vs `a - x` (binary `4 mu` gaps)!
+    let unary = compile_math("-x", MathMode::Inline);
+    let binary = compile_math("a - x", MathMode::Inline);
+    let a_only = compile_math("a", MathMode::Inline);
+    // `width("a - x") - width("a") - width("-x")` MUST be positive (`8 mu` = `4/9 em` > 0)!
+    let extra_bin_space = binary.bounds().width - a_only.bounds().width - unary.bounds().width;
+    assert!(
+        extra_bin_space > ONE_EM / 4,
+        "expected binary spacing (~0.44em) in `a - x`, got {extra_bin_space}"
+    );
+
+    // 2. `\limits` vs `\nolimits` on `\sum` and `\int`!
+    let sum_disp = compile_math(r"\sum_{i=1}^{n} x_i", MathMode::Disp);
+    let sum_inline = compile_math(r"\sum_{i=1}^{n} x_i", MathMode::Inline);
+    let int_limits = compile_math(r"\int\limits_{0}^{\infty} f(x)\,dx", MathMode::Inline);
+    assert!(
+        sum_disp.bounds().ascent > sum_inline.bounds().ascent,
+        "display \\sum limits should stack higher than inline side scripts"
+    );
+    assert!(
+        int_limits.bounds().ascent > sum_inline.bounds().ascent,
+        "\\int\\limits should place upper limit above integral"
+    );
+
+    // 3. Extensible multi-piece delimiter assembly (`Size4Regular`) on tall matrices!
+    let tall_delim = compile_math(
+        r"\left( \begin{matrix} 1 \\ 2 \\ 3 \\ 4 \\ 5 \\ 6 \end{matrix} \right)",
+        MathMode::Disp,
+    );
+    let tall_tape = tall_delim.emit_tape();
+    assert!(
+        tall_tape
+            .as_slice()
+            .iter()
+            .any(|c| c.slot == FontSlot::Size4Regular),
+        "expected extensible Size4Regular pieces on 6-row matrix"
+    );
+
+    // 4. Comprehensive dialect sweep: infix `\over`/`\choose`, `\sqrt[3]`, `\cancel`, `cases`, `array`, `align`, `gather`.
+    let dialect_cases = [
+        r"{a + 1 \over b + 2} + {n \choose k} + \cfrac{1}{1 + \cfrac{1}{x}}",
+        r"\sqrt{x^2 + 1} + \sqrt[3]{27} + \root 4 \of {16}",
+        r"\hat{x} + \widehat{xyz} + \overline{a+b} + \underbrace{1+2+3}_{=6} + \xrightarrow[\text{sub}]{\text{sup}}",
+        r"\cancel{x} + \bcancel{z} + \xcancel{w} + \boxed{E = mc^2}",
+        r"\begin{cases} x^2 & x \ge 0 \\ -x & x < 0 \end{cases}",
+        r"\begin{array}{|l|c:r|} \hline a & b & c \\ \hline 1 & 2 & 3 \\ \hline \end{array}",
+        r"\begin{align} f(x) &= x^2 + 2x + 1 \\ &= (x + 1)^2 \end{align}",
+        r"\begin{gather} a + b = c \\ d + e = f \end{gather}",
+    ];
+    for src in dialect_cases {
+        let s = compile_math(src, MathMode::Disp);
+        assert!(
+            s.issues().is_empty(),
+            "unexpected issue in `{src}`: {:?}",
+            s.issues()
+        );
+        assert!(
+            s.bounds().width > 0 && s.bounds().ascent > 0,
+            "degenerate bounds for `{src}`"
+        );
+        assert!(s.emit_tape().count() > 0);
+    }
+
+    // 5. Sweep `testdata/layout/formulas.tsv` corpus to verify deterministic crash-free layout!
+    let tsv = include_str!("../testdata/layout/formulas.tsv");
+    let mut checked = 0usize;
+    for line in tsv.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let formula = trimmed.split('\t').nth(2).unwrap_or(trimmed);
+        let snap = compile_math(formula, MathMode::Disp);
+        let _ = snap.emit_tape();
+        checked += 1;
+    }
+    assert!(
+        checked >= 150,
+        "expected >= 150 corpus formulas, checked {checked}"
+    );
+}
+
+#[test]
+fn spatial_queries_hit_test_caret_and_selection_round_trip() {
+    // 1. `\frac{a+b}{c+d}`: numerator vs denominator hit-testing & roles.
+    let frac_src = r"\frac{a+b}{c+d}";
+    let frac_snap = compile_math(frac_src, MathMode::Disp);
+    let frac_tape = frac_snap.emit_tape();
+    for cmd in frac_tape.as_slice() {
+        if cmd.op == FlatOp::DrawChar {
+            let center_u = cmd.u + cmd.width / 2;
+            let center_v = cmd.v + (cmd.ascent - cmd.descent) / 2;
+            let hit = frac_snap.hit_test(center_u, center_v);
+            assert_eq!(
+                hit.src_start, cmd.src_start,
+                "CharAtom center round-trip failed"
+            );
+            assert_eq!(hit.src_len, cmd.src_end - cmd.src_start);
+            assert_eq!(hit.role, FrameRole::Fraction);
+        }
+    }
+
+    // 2. `x_{12}^{34}`: script-scaled carets & monotonic horizontal progression.
+    let scr_src = "x_{12}^{34}";
+    let scr_snap = compile_math(scr_src, MathMode::Disp);
+    let c_base = scr_snap.caret_rect(0, CaretSide::Downstream);
+    let c_sub1 = scr_snap.caret_rect(3, CaretSide::Downstream);
+    let c_sub2 = scr_snap.caret_rect(4, CaretSide::Downstream);
+    let c_sup3 = scr_snap.caret_rect(8, CaretSide::Downstream);
+    let c_sup4 = scr_snap.caret_rect(9, CaretSide::Downstream);
+
+    assert_eq!(c_base.scale, ONE_EM);
+    assert!(c_sub1.scale < ONE_EM && c_sup3.scale < ONE_EM);
+    assert!(c_sub1.v_base < 0, "subscript baseline should be < 0");
+    assert!(c_sup3.v_base > 0, "superscript baseline should be > 0");
+    assert!(
+        c_sub2.u > c_sub1.u,
+        "subscript caret u must increase monotonically"
+    );
+    assert!(
+        c_sup4.u > c_sup3.u,
+        "superscript caret u must increase monotonically"
+    );
+
+    // 3. `\frac{}{x}`: empty `{}` placeholder has zero draw commands AND valid interactive CaretStop!
+    let empty_num = compile_math(r"\frac{}{x}", MathMode::Disp);
+    let en_tape = empty_num.emit_tape();
+    // Only fraction bar `FillRect` + `'x'` `DrawChar`!
+    assert_eq!(en_tape.count(), 2);
+    let ph_caret = empty_num.caret_rect(6, CaretSide::Downstream);
+    assert!(
+        ph_caret.v_base > 0,
+        "empty numerator caret must sit above baseline"
+    );
+    let ph_hit = empty_num.hit_test(ph_caret.u, ph_caret.v_base + ph_caret.ascent / 2);
+    assert_eq!(ph_hit.utf8_offset, 6);
+
+    // 4. `\begin{pmatrix} a & b \\ c & d \end{pmatrix}`: cell hit-test & selection rectangles.
+    let mat_src = r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}";
+    let body_start = r"\begin{pmatrix}".len();
+    let mat_snap = compile_math(mat_src, MathMode::Disp);
+    let mat_tape = mat_snap.emit_tape();
+    for target_ch in ['a', 'b', 'c', 'd'] {
+        let cmd = mat_tape
+            .as_slice()
+            .iter()
+            .find(|c| c.op == FlatOp::DrawChar && c.codepoint == u32::from(target_ch))
+            .unwrap();
+        let hit = mat_snap.hit_test(cmd.u + cmd.width / 2, cmd.v + cmd.ascent / 2);
+        assert_eq!(hit.role, FrameRole::TableCell);
+        let expected_idx = (body_start + mat_src[body_start..].find(target_ch).unwrap()) as u32;
+        assert_eq!(hit.src_start, expected_idx);
+
+        let rects = mat_snap.selection_rects((expected_idx as usize)..(expected_idx as usize + 1));
+        assert_eq!(rects.len(), 1);
+        assert!(rects[0].width > 0 && rects[0].extent_v > 0);
+    }
+}
+
+#[test]
+fn complexity_gates_sublinear_isolation_and_prefix_immunity() {
+    // ========================================================================
+    // GATE 1: 100-Term Additive Isolation (`frame_hits >= 99`, `Arc::ptr_eq`)
+    // ========================================================================
+    let terms: Vec<String> = (1..=100).map(|i| format!("x_{{{i}}}")).collect();
+    let sum100 = terms.join(" + ");
+    let mut sess = Session::with_text(&sum100, SessionOpts::default());
+
+    // Capture `Arc<CstNode>` pointers of first and last `{...}` subscript scopes before edit!
+    let first_brace_before = Arc::clone(sess.cst_root().children[2].as_node().unwrap());
+    let last_brace_before = Arc::clone(sess.cst_root().children.last().unwrap().as_node().unwrap());
+
+    let target = "x_{50}";
+    let pos50 = sum100.find(target).unwrap();
+    sess.edit(Edit {
+        delete: (pos50 + 3)..(pos50 + 5),
+        insert: "505",
+    });
+    let st1 = sess.last_stats();
+    assert!(
+        st1.frame_hits >= 99,
+        "Gate 1 failed: expected frame_hits >= 99, got {st1:?}"
+    );
+    assert!(Arc::ptr_eq(
+        sess.cst_root().children[2].as_node().unwrap(),
+        &first_brace_before
+    ));
+    assert!(Arc::ptr_eq(
+        sess.cst_root().children.last().unwrap().as_node().unwrap(),
+        &last_brace_before
+    ));
+    assert_eq!(
+        sess.snapshot().emit_tape(),
+        compile_math(sess.source(), MathMode::Disp).emit_tape()
+    );
+
+    // ========================================================================
+    // GATE 3: Prefix Shift Immunity (prepend `"a + "` at byte `0` -> `frame_misses <= 2`)
+    // ========================================================================
+    sess.edit(Edit {
+        delete: 0..0,
+        insert: "a + ",
+    });
+    let st3 = sess.last_stats();
+    assert!(
+        st3.frame_misses <= 2,
+        "Gate 3 failed: expected frame_misses <= 2 on prefix shift, got {st3:?}"
+    );
+    assert!(st3.frame_hits >= 100);
+    assert_eq!(
+        sess.snapshot().emit_tape(),
+        compile_math(sess.source(), MathMode::Disp).emit_tape()
+    );
+
+    // ========================================================================
+    // GATE 2: 20×3 Alignment Cell Isolation (`cells_computed == 1`, `cells_reused == 59`)
+    // ========================================================================
+    let mut rows = Vec::with_capacity(20);
+    for r in 0..20 {
+        rows.push(format!("a_{{{r}}} & = b_{{{r}}} & + c_{{{r}}}"));
+    }
+    let align_src = format!("\\begin{{align}}\n{}\n\\end{{align}}", rows.join(" \\\\\n"));
+    let mut grid_sess = Session::with_text(&align_src, SessionOpts::default());
+    assert_eq!(grid_sess.last_stats().cells_computed, 60);
+
+    let cell_10_1 = "= b_{10}";
+    let cpos = align_src.find(cell_10_1).unwrap();
+    grid_sess.edit(Edit {
+        delete: cpos..(cpos + cell_10_1.len()),
+        insert: "= b_{10} + 99",
+    });
+    let st2 = grid_sess.last_stats();
+    assert_eq!(
+        st2.cells_computed, 1,
+        "Gate 2 failed: expected cells_computed == 1, got {st2:?}"
+    );
+    assert_eq!(
+        st2.cells_reused, 59,
+        "Gate 2 failed: expected cells_reused == 59, got {st2:?}"
+    );
+    assert_eq!(
+        grid_sess.snapshot().emit_tape(),
+        compile_math(grid_sess.source(), MathMode::Disp).emit_tape()
+    );
+
+    // ========================================================================
+    // GATE 4: Macro & Color Scope Precision
+    // ========================================================================
+    let mc_src = r"\newcommand{\pair}{p_1 + p_2} {\pair} + {q_1 + q_2 + q_3} + \textcolor{red}{u_1^2 + u_2^2}";
+    let mut mc_sess = Session::with_text(mc_src, SessionOpts::default());
+
+    // 4a. Edit `\pair` macro body: `{q_1 + q_2 + q_3}` and `{u_1^2 + u_2^2}` MUST hit Stage-2 & Stage-3 caches!
+    let p2_pos = mc_src.find("p_2").unwrap();
+    mc_sess.edit(Edit {
+        delete: p2_pos..(p2_pos + 3),
+        insert: "p_9",
+    });
+    let st4a = mc_sess.last_stats();
+    assert!(
+        st4a.ir_reused >= 6,
+        "untouched scopes should reuse Semantic IR: {st4a:?}"
+    );
+    assert!(
+        st4a.frame_hits >= 2,
+        "untouched scopes should hit Frame cache: {st4a:?}"
+    );
+    assert_eq!(
+        mc_sess.snapshot().emit_tape(),
+        compile_math(mc_sess.source(), MathMode::Disp).emit_tape()
+    );
+
+    // 4b. Change `red` -> `blue` in `\textcolor{red}{u_1^2 + u_2^2}`:
+    //     Inner `{u_1^2 + u_2^2}` MUST NOT rebuild Semantic IR (`ir_reused` covers it, and `ir_rebuilt` only updates outer Boxed + Root)!
+    let cur_mc = mc_sess.source().to_owned();
+    let red_pos = cur_mc.find("red").unwrap();
+    mc_sess.edit(Edit {
+        delete: red_pos..(red_pos + 3),
+        insert: "blue",
+    });
+    let st4b = mc_sess.last_stats();
+    assert!(
+        st4b.ir_reused >= 10,
+        "expected inner math IR reuse on color change: {st4b:?}"
+    );
+    assert_eq!(
+        mc_sess.snapshot().emit_tape(),
+        compile_math(mc_sess.source(), MathMode::Disp).emit_tape()
+    );
+}
+
+#[test]
+fn randomized_500_step_live_editing_matches_full_compile_bit_for_bit() {
+    let snippets = [
+        "x",
+        "2",
+        " + ",
+        " - ",
+        "{",
+        "}",
+        "^2",
+        "_k",
+        r"\frac{1}{x}",
+        r"\sqrt{a+b}",
+        r"\textcolor{red}{z}",
+        r"\color{blue}",
+        r"\left( x \right)",
+        r"\newcommand{\foo}{m+n}",
+        r"\foo ",
+        r"\begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}",
+        "&",
+        r"\\",
+        r"\fra",
+        r"\sum_{i=1}^n ",
+        "α",
+        "中文",
+    ];
+
+    for seed in 1u64..=8 {
+        let mut rng = seed.wrapping_mul(0xD1B5_4A32_D192_ED03);
+        let mut next_u64 = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+
+        let init = r"\newcommand{\k}{a_0} \frac{\k + x_1}{1 - z} + \begin{pmatrix} p & q \\ r & s \end{pmatrix}";
+        let mut sess = Session::with_text(init, SessionOpts::default());
+        let mut history: Vec<String> = vec![init.to_owned()];
+
+        for step in 0..500 {
+            let cur = sess.source().to_owned();
+            // Every 25th step, test undo/revert to an earlier state via incremental diff!
+            if step % 25 == 24 && history.len() > 2 {
+                let prev_target = &history[history.len() - 3];
+                sess.set_source(prev_target);
+            } else {
+                let bounds: Vec<usize> = cur
+                    .char_indices()
+                    .map(|(i, _)| i)
+                    .chain(std::iter::once(cur.len()))
+                    .collect();
+                let i1 = (next_u64() as usize) % bounds.len();
+                let span = ((next_u64() as usize) % 6).min(bounds.len() - 1 - i1);
+                let del = bounds[i1]..bounds[i1 + span];
+                let ins = if cur.len() > 360 || (next_u64() % 3 == 0) {
+                    ""
+                } else {
+                    snippets[(next_u64() as usize) % snippets.len()]
+                };
+                sess.edit(Edit {
+                    delete: del,
+                    insert: ins,
+                });
+            }
+
+            let inc_snap = sess.snapshot();
+            let full_snap = compile_math(sess.source(), MathMode::Disp);
+
+            assert_eq!(
+                inc_snap.bounds(),
+                full_snap.bounds(),
+                "Bounds drift at seed={seed} step={step}\nsrc={:?}",
+                sess.source()
+            );
+            assert_eq!(
+                inc_snap.emit_tape(),
+                full_snap.emit_tape(),
+                "RenderTape drift at seed={seed} step={step}\nsrc={:?}",
+                sess.source()
+            );
+
+            if history.len() < 64 {
+                history.push(sess.source().to_owned());
+            }
+        }
+    }
+}
+
+#[test]
+fn zero_g_j_y_public_identifier_audit() {
+    // Verbatim enum variant names given in specification §1.2–1.4 code blocks:
+    let spec_verbatim_allowlist = [
+        "MainRegular",
+        "Size1Regular",
+        "Size2Regular",
+        "Size3Regular",
+        "Size4Regular",
+        "AmsRegular",
+        "CalRegular",
+        "FrakRegular",
+        "SansRegular",
+        "MonoRegular",
+        "ScriptRegular",
+        "InkPrimary",
+        "TokenGreen",
+        "TokenOrange",
+        "TokenCyan",
+        "TokenYellow",
+        "FixedSrgb",
+        "GroupScope",
+    ];
+
+    let ffi_v2 = include_str!("../../formula-core-ffi/src/lib.rs")
+        .split("Composition IR v2")
+        .nth(1)
+        .expect("FFI v2 section present");
+    let uniffi_v2 = include_str!("../../formula-core-uniffi/src/lib.rs")
+        .split("Composition IR v2")
+        .nth(1)
+        .expect("UniFFI v2 section present");
+    let wasm_v2 = include_str!("../../formula-core-wasm/src/lib.rs")
+        .split("Composition IR v2")
+        .nth(1)
+        .expect("WASM v2 section present");
+
+    let files_to_audit: &[(&str, &str)] = &[
+        ("ir.rs", include_str!("../src/ir.rs")),
+        ("tape.rs", include_str!("../src/tape.rs")),
+        ("cst.rs", include_str!("../src/cst.rs")),
+        ("semantic/mod.rs", include_str!("../src/semantic/mod.rs")),
+        ("compose/mod.rs", include_str!("../src/compose/mod.rs")),
+        ("session.rs", include_str!("../src/session.rs")),
+        ("formula-core-ffi (v2)", ffi_v2),
+        ("formula-core-uniffi (v2)", uniffi_v2),
+        ("formula-core-wasm (v2)", wasm_v2),
+    ];
+
+    for &(fname, content) in files_to_audit {
+        let prod_part = content.split("#[cfg(test)]").next().unwrap_or(content);
+        let mut in_pub_enum = false;
+        let mut brace_depth = 0i32;
+
+        for (line_no, raw_line) in prod_part.lines().enumerate() {
+            let code = raw_line.split("//").next().unwrap_or("").trim();
+            if code.is_empty() || code.starts_with('#') {
+                continue;
+            }
+
+            if let Some(ident) = extract_pub_decl_ident(code) {
+                assert_no_gjy(fname, line_no + 1, ident, &spec_verbatim_allowlist);
+            }
+            if code.starts_with("pub enum ") {
+                in_pub_enum = true;
+                brace_depth = 0;
+            }
+            if in_pub_enum {
+                brace_depth += code.chars().filter(|&c| c == '{').count() as i32;
+                brace_depth -= code.chars().filter(|&c| c == '}').count() as i32;
+                if brace_depth == 1
+                    && !code.starts_with("pub enum ")
+                    && let Some(var_ident) = code
+                        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                        .find(|s| !s.is_empty())
+                {
+                    assert_no_gjy(fname, line_no + 1, var_ident, &spec_verbatim_allowlist);
+                }
+                if brace_depth <= 0 && code.contains('}') {
+                    in_pub_enum = false;
+                }
+            }
+        }
+    }
+}
+
+fn extract_pub_decl_ident(code: &str) -> Option<&str> {
+    if !code.starts_with("pub ") || code.starts_with("pub(crate)") || code.starts_with("pub(super)")
+    {
+        return None;
+    }
+    let rest = code.strip_prefix("pub ")?.trim_start();
+    let rest = rest.strip_prefix("const ").unwrap_or(rest).trim_start();
+    for kw in ["struct ", "enum ", "type ", "fn ", "trait "] {
+        if let Some(after) = rest.strip_prefix(kw) {
+            return after
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .find(|s| !s.is_empty());
+        }
+    }
+    // `pub field_name: Type`
+    if rest.contains(':') && !rest.starts_with("use ") && !rest.starts_with("mod ") {
+        return rest
+            .split(':')
+            .next()?
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .find(|s| !s.is_empty());
+    }
+    None
+}
+
+fn assert_no_gjy(file: &str, line: usize, ident: &str, allowlist: &[&str]) {
+    if allowlist.contains(&ident) {
+        return;
+    }
+    let bad = ident
+        .chars()
+        .any(|c| matches!(c, 'g' | 'j' | 'y' | 'G' | 'J' | 'Y'));
+    assert!(
+        !bad,
+        "Zero-g/j/y violation in {file}:{line} on public identifier `{ident}`"
+    );
+}
+
+#[test]
+#[allow(clippy::print_stdout)]
+fn incremental_vs_cold_latency_profile() {
+    let terms: Vec<String> = (1..=100)
+        .map(|i| format!(r"\frac{{x_{{{i}}} + 1}}{{z_{{{i}}}}}"))
+        .collect();
+    let formula = terms.join(" + ");
+    let mut sess = Session::with_text(&formula, SessionOpts::default());
+
+    let mut inc_us = Vec::with_capacity(100);
+    let mut cold_us = Vec::with_capacity(100);
+
+    for step in 0..100 {
+        let target_idx = (step % 90) + 5;
+        let pat = format!("x_{{{target_idx}}}");
+        if let Some(pos) = sess.source().find(&pat) {
+            let edit_at = pos + pat.len();
+            let t0 = Instant::now();
+            sess.edit(Edit {
+                delete: edit_at..edit_at,
+                insert: "^2",
+            });
+            let _ = sess.snapshot().emit_tape();
+            inc_us.push(t0.elapsed().as_nanos() as f64 / 1_000.0);
+
+            let t1 = Instant::now();
+            let full = compile_math(sess.source(), MathMode::Disp);
+            let _ = full.emit_tape();
+            cold_us.push(t1.elapsed().as_nanos() as f64 / 1_000.0);
+
+            // Revert `^2` so formula length stays steady across 100 measurements.
+            sess.edit(Edit {
+                delete: edit_at..(edit_at + 2),
+                insert: "",
+            });
+        }
+    }
+
+    inc_us.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    cold_us.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let p50_inc = inc_us[inc_us.len() / 2];
+    let p95_inc = inc_us[(inc_us.len() * 95) / 100];
+    let p50_cold = cold_us[cold_us.len() / 2];
+    let p95_cold = cold_us[(cold_us.len() * 95) / 100];
+    println!(
+        "[latency_profile] 100-term fractions: incremental p50={p50_inc:.1}us p95={p95_inc:.1}us | cold p50={p50_cold:.1}us p95={p95_cold:.1}us | stats={:?}",
+        sess.last_stats()
+    );
+    assert!(
+        p50_inc < p50_cold,
+        "incremental p50 ({p50_inc}us) should beat cold compile ({p50_cold}us)"
+    );
+}
+
+#[test]
+fn fault_guards_seam_bin_ord_and_negative_macro_probes() {
+    // 1. Seam `Bin <-> Ord` flip guard (Fault Injection #2):
+    // Initially `-x` has leading `-` coerced `Bin -> Ord` (zero space before `x`).
+    // Prepending `"a "` flips `-` back to binary `Bin` (`medmuskip` on both sides).
+    let mut seam_sess = Session::with_text("-x", SessionOpts::default());
+    assert_eq!(
+        seam_sess.snapshot().emit_tape(),
+        compile_math("-x", MathMode::Disp).emit_tape()
+    );
+    seam_sess.edit(Edit {
+        delete: 0..0,
+        insert: "a ",
+    });
+    assert_eq!(
+        seam_sess.snapshot().emit_tape(),
+        compile_math("a -x", MathMode::Disp).emit_tape(),
+        "Seam Bin<->Ord flip mismatch when prepending `a ` before `-x`"
+    );
+
+    // Deleting `"a "` flips `-` back to unary `Ord`!
+    seam_sess.edit(Edit {
+        delete: 0..2,
+        insert: "",
+    });
+    assert_eq!(
+        seam_sess.snapshot().emit_tape(),
+        compile_math("-x", MathMode::Disp).emit_tape(),
+        "Seam Bin<->Ord flip mismatch when deleting `a ` before `-x`"
+    );
+
+    // 2. Negative `MacroReadSet` probe guard (Fault Injection #3):
+    // Initially `\foo` is undefined inside `{ \foo + 1 }`, recording a negative `None` probe.
+    // Prepending `\newcommand{\foo}{42} ` MUST invalidate `{ \foo + 1 }` while reusing `{ p + q }`!
+    let mut neg_sess = Session::with_text(r"{ \foo + 1 } + { p + q }", SessionOpts::default());
+    assert!(
+        !neg_sess.snapshot().issues().is_empty(),
+        "Undefined `\\foo` should report a recoverable ParseIssue initially"
+    );
+    neg_sess.edit(Edit {
+        delete: 0..0,
+        insert: r"\newcommand{\foo}{42} ",
+    });
+    let expected = compile_math(
+        r"\newcommand{\foo}{42} { \foo + 1 } + { p + q }",
+        MathMode::Disp,
+    );
+    assert_eq!(
+        neg_sess.snapshot().emit_tape(),
+        expected.emit_tape(),
+        "Negative macro probe invalidation failed when defining previously-undefined `\\foo`"
+    );
+    assert!(
+        neg_sess.snapshot().issues().is_empty(),
+        "Defining `\\foo` must clear the recoverable ParseIssue"
+    );
+    assert!(
+        neg_sess.last_stats().ir_reused >= 3,
+        "Untouched sibling `{{ p + q }}` must be reused via MacroReadSet firewall: {:?}",
+        neg_sess.last_stats()
+    );
+}
