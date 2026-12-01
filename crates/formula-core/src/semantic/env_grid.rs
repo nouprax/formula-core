@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use super::commands::{
     SynSpanMap, merge_synthetic_scope_deps, parse_dim_str, read_optional_bracket_str,
-    read_raw_token_group, remap_synthetic_node, resolve_paint_spec, substitute_macro_params,
+    read_raw_token_group, remap_synthetic_node, resolve_paint_spec,
+    substitute_macro_params_bounded,
 };
 use super::{
     ColPlacement, LowerCtx, MathLevel, ONE_EM, ONE_PT, PaintToken, ScopeMode, SemDim, SemanticItem,
@@ -113,8 +114,52 @@ fn lower_user_env(
         }
     }
 
-    let open_expanded = substitute_macro_params(&user_env.open_toks, &args);
-    let close_expanded = substitute_macro_params(&user_env.close_toks, &args);
+    let rem_toks = super::MAX_EXPANDED_TOKENS
+        .saturating_sub(ctx.expanded_tokens)
+        .min(super::MAX_SUBST_TOKENS);
+    let rem_bytes = super::MAX_EXPANDED_BYTES
+        .saturating_sub(ctx.expanded_bytes)
+        .min(super::MAX_SUBST_BYTES);
+    let Some((open_expanded, open_bytes)) =
+        substitute_macro_params_bounded(&user_env.open_toks, &args, rem_toks, rem_bytes)
+    else {
+        ctx.issue(
+            "macro-buffer",
+            format!("macro expansion buffer limit exceeded in \\begin{{{env_name}}}"),
+            0,
+            cst_node.text_len,
+        );
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return Arc::new(SemanticNode::new(
+            cst_node.text_len,
+            SemanticKind::Malformed {
+                label: format!("\\begin{{{env_name}}}"),
+            },
+        ));
+    };
+    let rem_toks2 = rem_toks.saturating_sub(open_expanded.len());
+    let rem_bytes2 = rem_bytes.saturating_sub(open_bytes);
+    let Some((close_expanded, close_bytes)) =
+        substitute_macro_params_bounded(&user_env.close_toks, &args, rem_toks2, rem_bytes2)
+    else {
+        ctx.issue(
+            "macro-buffer",
+            format!("macro expansion buffer limit exceeded in \\end{{{env_name}}}"),
+            0,
+            cst_node.text_len,
+        );
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return Arc::new(SemanticNode::new(
+            cst_node.text_len,
+            SemanticKind::Malformed {
+                label: format!("\\begin{{{env_name}}}"),
+            },
+        ));
+    };
+    ctx.expanded_tokens = ctx
+        .expanded_tokens
+        .saturating_add(open_expanded.len() + close_expanded.len());
+    ctx.expanded_bytes = ctx.expanded_bytes.saturating_add(open_bytes + close_bytes);
 
     let mut all_toks =
         Vec::with_capacity(open_expanded.len() + body_toks.len() + close_expanded.len());
@@ -131,6 +176,21 @@ fn lower_user_env(
                 ..
             } => all_toks.extend(lex_tokens(&n.reconstruct_text())),
         }
+        if all_toks.len() > super::MAX_EXPANDED_TOKENS {
+            ctx.issue(
+                "macro-buffer",
+                format!("macro expansion buffer limit exceeded in \\begin{{{env_name}}}"),
+                0,
+                cst_node.text_len,
+            );
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            return Arc::new(SemanticNode::new(
+                cst_node.text_len,
+                SemanticKind::Malformed {
+                    label: format!("\\begin{{{env_name}}}"),
+                },
+            ));
+        }
     }
     all_toks.extend(close_expanded);
 
@@ -138,6 +198,21 @@ fn lower_user_env(
     // then parse as CST so nested `\begin{matrix}...\end{matrix}` or `{...}` scopes in
     // `open_toks` / `close_toks` form structured CST scopes.
     let combined_src = join_tokens_safely(&all_toks);
+    if combined_src.len() > super::MAX_EXPANDED_BYTES {
+        ctx.issue(
+            "macro-buffer",
+            format!("macro expansion buffer limit exceeded in \\begin{{{env_name}}}"),
+            0,
+            cst_node.text_len,
+        );
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return Arc::new(SemanticNode::new(
+            cst_node.text_len,
+            SemanticKind::Malformed {
+                label: format!("\\begin{{{env_name}}}"),
+            },
+        ));
+    }
     let (expanded_cst, _) = parse_cst(&combined_src);
     let sub_out = lower_scope_cached(
         &expanded_cst,
@@ -195,23 +270,26 @@ fn lower_wrapper_env(
     ctx: &mut LowerCtx<'_, '_>,
 ) -> Arc<SemanticNode> {
     let mut seq = Vec::new();
-    if env_name != "math" {
-        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
-        seq.push(SemanticItem {
-            rel_src_start: 0,
-            src_len: 0,
-            node: Arc::new(SemanticNode::new(
-                0,
-                SemanticKind::StyleChange {
-                    style: Some(MathLevel::Disp),
-                    cramped: Some(false),
-                    scale_factor: None,
-                    ink: None,
-                    non_script: false,
-                },
-            )),
-        });
-    }
+    let target_style = if env_name == "math" {
+        MathLevel::Inline
+    } else {
+        MathLevel::Disp
+    };
+    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+    seq.push(SemanticItem {
+        rel_src_start: 0,
+        src_len: 0,
+        node: Arc::new(SemanticNode::new(
+            0,
+            SemanticKind::StyleChange {
+                style: Some(target_style),
+                cramped: Some(false),
+                scale_factor: None,
+                ink: None,
+                non_script: false,
+            },
+        )),
+    });
 
     let mut rel_off = 0u32;
     for el in cst_node.children.iter() {
@@ -576,9 +654,7 @@ fn lower_grid_env(
                 },
             });
         }
-        if let Some(last) = cols.last_mut()
-            && !matches!(env_name, "array" | "darray")
-        {
+        if let Some(last) = cols.last_mut() {
             last.gap_after = SemDim::ZERO;
         }
     }

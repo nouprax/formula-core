@@ -1486,4 +1486,53 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
         text_disp_override.bounds().ascent > text_dollar.bounds().ascent,
         "explicit \\displaystyle inside $...$ must still place limits above/below"
     );
+
+    // 39. Exponential macro argument-doubling (`\def\a#1{\a{#1#1}}\a{x}`) and `\edef` doubling
+    //     terminate in sub-millisecond time with a recoverable `macro-buffer` diagnostic!
+    let t_bomb = Instant::now();
+    let arg_bomb = compile_math(r"\def\a#1{\a{#1#1}}\a{x}", MathMode::Disp);
+    assert!(
+        t_bomb.elapsed().as_millis() < 200,
+        "exponential macro bomb took {:?}",
+        t_bomb.elapsed()
+    );
+    assert!(
+        arg_bomb.issues().iter().any(|i| i.code == "macro-buffer"),
+        "expected macro-buffer diagnostic, got {:?}",
+        arg_bomb.issues()
+    );
+
+    let mut edef_bomb_src = String::from(r"\def\a{xx}");
+    for _ in 0..20 {
+        edef_bomb_src.push_str(r"\edef\a{\a\a}");
+    }
+    edef_bomb_src.push_str(r"\a");
+    let edef_bomb = compile_math(&edef_bomb_src, MathMode::Disp);
+    assert!(
+        edef_bomb.issues().iter().any(|i| i.code == "macro-buffer"),
+        "expected macro-buffer diagnostic on \\edef doubling, got {:?}",
+        edef_bomb.issues()
+    );
+
+    // 40. `\begin{array}{c}a\end{array}` clears the final column's intercolumn gap while keeping 5pt left/right edge padding!
+    let single_a = compile_math("a", MathMode::Disp);
+    let arr_1col = compile_math(r"\begin{array}{c}a\end{array}", MathMode::Disp);
+    let ten_pt = ONE_EM; // 10pt == 1em at 10pt design size
+    assert!(
+        (arr_1col.bounds().width - (single_a.bounds().width + ten_pt)).abs() <= 4,
+        "1-col array width ({}) should equal char width ({}) + 10pt edge pad ({})",
+        arr_1col.bounds().width,
+        single_a.bounds().width,
+        ten_pt
+    );
+
+    // 41. `\begin{math}...\end{math}` inside a Display session explicitly establishes Inline math style!
+    let env_math = compile_math(
+        r"\begin{math}\sum_{n=1}^{N} + \frac{a}{b}\end{math}",
+        MathMode::Disp,
+    );
+    let direct_inline = compile_math(r"\sum_{n=1}^{N} + \frac{a}{b}", MathMode::Inline);
+    assert!(env_math.issues().is_empty());
+    assert_eq!(env_math.bounds(), direct_inline.bounds());
+    assert_eq!(geom(&env_math), geom(&direct_inline));
 }

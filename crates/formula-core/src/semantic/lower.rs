@@ -21,6 +21,10 @@ use super::{
 };
 
 const MAX_EXPANSIONS: usize = 2_048;
+const MAX_SUBST_TOKENS: usize = 16_384;
+const MAX_SUBST_BYTES: usize = 65_536;
+const MAX_EXPANDED_TOKENS: usize = 32_768;
+const MAX_EXPANDED_BYTES: usize = 262_144;
 const MAX_NESTING: usize = 32;
 
 /// Entry point lowering a CST root into a position-independent [`SemanticNode`] tree.
@@ -124,6 +128,8 @@ fn lower_scope_cached(
         cache,
         counts,
         expansions: 0,
+        expanded_tokens: 0,
+        expanded_bytes: 0,
         depth,
         max_abs_depth: depth,
         scope_abs_base: abs_offset,
@@ -319,6 +325,8 @@ struct LowerCtx<'a, 'b> {
     cache: &'b mut SemanticCache,
     counts: &'b mut SemanticStepCounts,
     expansions: usize,
+    expanded_tokens: usize,
+    expanded_bytes: usize,
     depth: usize,
     max_abs_depth: usize,
     scope_abs_base: u32,
@@ -948,8 +956,22 @@ fn lower_stream_until_inner(
                                 continue;
                             }
                             ctx.expansions += 1;
-                            let (expanded_toks, total_end) =
-                                expand_macro_invocation(&mac, stream, rel_start, src_len, ctx);
+                            let Some((expanded_toks, total_end)) =
+                                expand_macro_invocation(&mac, stream, rel_start, src_len, ctx)
+                            else {
+                                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                                items.push(SemanticItem {
+                                    rel_src_start: rel_start,
+                                    src_len,
+                                    node: Arc::new(SemanticNode::new(
+                                        src_len,
+                                        SemanticKind::Malformed {
+                                            label: format!("\\{suffix}"),
+                                        },
+                                    )),
+                                });
+                                continue;
+                            };
                             let call_len = total_end.saturating_sub(rel_start);
                             stream.push_expanded_tokens(&expanded_toks, rel_start, call_len);
                             continue;
@@ -1096,8 +1118,22 @@ fn lower_stream_until_inner(
                                 continue;
                             }
                             ctx.expansions += 1;
-                            let (expanded_toks, total_end) =
-                                expand_macro_invocation(&mac, stream, rel_start, src_len, ctx);
+                            let Some((expanded_toks, total_end)) =
+                                expand_macro_invocation(&mac, stream, rel_start, src_len, ctx)
+                            else {
+                                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                                items.push(SemanticItem {
+                                    rel_src_start: rel_start,
+                                    src_len,
+                                    node: Arc::new(SemanticNode::new(
+                                        src_len,
+                                        SemanticKind::Malformed {
+                                            label: format!("\\{name}"),
+                                        },
+                                    )),
+                                });
+                                continue;
+                            };
                             let call_len = total_end.saturating_sub(rel_start);
                             stream.push_expanded_tokens(&expanded_toks, rel_start, call_len);
                             continue;

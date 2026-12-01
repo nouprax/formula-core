@@ -404,11 +404,44 @@ pub(super) fn lower_text_token(
             if !is_frozen_builtin
                 && !s.is_empty()
                 && let Some(mac) = ctx.probe_macro(s)
-                && ctx.expansions < 2_048
             {
+                if ctx.expansions >= super::MAX_EXPANSIONS {
+                    ctx.issue(
+                        "macro-loop",
+                        format!("macro expansion limit exceeded at \\{s}"),
+                        rel_start,
+                        src_len,
+                    );
+                    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                    items.push(SemanticItem {
+                        rel_src_start: rel_start,
+                        src_len,
+                        node: Arc::new(SemanticNode::new(
+                            src_len,
+                            SemanticKind::Malformed {
+                                label: format!("\\{s}"),
+                            },
+                        )),
+                    });
+                    return;
+                }
                 ctx.expansions += 1;
-                let (expanded_toks, total_end) =
-                    expand_macro_invocation(&mac, stream, rel_start, src_len, ctx);
+                let Some((expanded_toks, total_end)) =
+                    expand_macro_invocation(&mac, stream, rel_start, src_len, ctx)
+                else {
+                    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                    items.push(SemanticItem {
+                        rel_src_start: rel_start,
+                        src_len,
+                        node: Arc::new(SemanticNode::new(
+                            src_len,
+                            SemanticKind::Malformed {
+                                label: format!("\\{s}"),
+                            },
+                        )),
+                    });
+                    return;
+                };
                 stream.push_expanded_tokens(
                     &expanded_toks,
                     rel_start,
@@ -432,13 +465,44 @@ pub(super) fn lower_text_token(
         }
         TokenKind::ControlWord => {
             let (name, is_frozen_builtin) = split_control_word_name(tok.as_str());
-            if !is_frozen_builtin
-                && let Some(mac) = ctx.probe_macro(name)
-                && ctx.expansions < 2_048
-            {
+            if !is_frozen_builtin && let Some(mac) = ctx.probe_macro(name) {
+                if ctx.expansions >= super::MAX_EXPANSIONS {
+                    ctx.issue(
+                        "macro-loop",
+                        format!("macro expansion limit exceeded at \\{name}"),
+                        rel_start,
+                        src_len,
+                    );
+                    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                    items.push(SemanticItem {
+                        rel_src_start: rel_start,
+                        src_len,
+                        node: Arc::new(SemanticNode::new(
+                            src_len,
+                            SemanticKind::Malformed {
+                                label: format!("\\{name}"),
+                            },
+                        )),
+                    });
+                    return;
+                }
                 ctx.expansions += 1;
-                let (expanded_toks, total_end) =
-                    expand_macro_invocation(&mac, stream, rel_start, src_len, ctx);
+                let Some((expanded_toks, total_end)) =
+                    expand_macro_invocation(&mac, stream, rel_start, src_len, ctx)
+                else {
+                    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                    items.push(SemanticItem {
+                        rel_src_start: rel_start,
+                        src_len,
+                        node: Arc::new(SemanticNode::new(
+                            src_len,
+                            SemanticKind::Malformed {
+                                label: format!("\\{name}"),
+                            },
+                        )),
+                    });
+                    return;
+                };
                 stream.push_expanded_tokens(
                     &expanded_toks,
                     rel_start,
@@ -630,8 +694,11 @@ pub(super) fn attach_trailing_scripts(
                     let call_start = call_it.rel_start();
                     let call_len = call_it.src_len();
                     ctx.expansions += 1;
-                    let (expanded_toks, total_end) =
-                        expand_macro_invocation(&mac, stream, call_start, call_len, ctx);
+                    let Some((expanded_toks, total_end)) =
+                        expand_macro_invocation(&mac, stream, call_start, call_len, ctx)
+                    else {
+                        break;
+                    };
                     stream.push_expanded_tokens(
                         &expanded_toks,
                         call_start,
@@ -1117,8 +1184,21 @@ fn read_math_arg_inner(
                             ));
                         }
                         ctx.expansions += 1;
-                        let (expanded_toks, total_end) =
-                            expand_macro_invocation(&mac, stream, rel_start, src_len, ctx);
+                        let Some((expanded_toks, total_end)) =
+                            expand_macro_invocation(&mac, stream, rel_start, src_len, ctx)
+                        else {
+                            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                            return Some(SemanticItem {
+                                rel_src_start: rel_start,
+                                src_len,
+                                node: Arc::new(SemanticNode::new(
+                                    src_len,
+                                    SemanticKind::Malformed {
+                                        label: format!("\\{name}"),
+                                    },
+                                )),
+                            });
+                        };
                         stream.push_expanded_tokens(
                             &expanded_toks,
                             rel_start,
@@ -1210,8 +1290,21 @@ fn read_math_arg_inner(
                             ));
                         }
                         ctx.expansions += 1;
-                        let (expanded_toks, total_end) =
-                            expand_macro_invocation(&mac, stream, rel_start, src_len, ctx);
+                        let Some((expanded_toks, total_end)) =
+                            expand_macro_invocation(&mac, stream, rel_start, src_len, ctx)
+                        else {
+                            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                            return Some(SemanticItem {
+                                rel_src_start: rel_start,
+                                src_len,
+                                node: Arc::new(SemanticNode::new(
+                                    src_len,
+                                    SemanticKind::Malformed {
+                                        label: format!("\\{s}"),
+                                    },
+                                )),
+                            });
+                        };
                         stream.push_expanded_tokens(
                             &expanded_toks,
                             rel_start,
@@ -1655,7 +1748,7 @@ pub(super) fn expand_macro_invocation(
     call_start: u32,
     call_len: u32,
     ctx: &mut LowerCtx<'_, '_>,
-) -> (Vec<CstToken>, u32) {
+) -> Option<(Vec<CstToken>, u32)> {
     let mut end_rel = call_start.saturating_add(call_len);
     let mut args: [Vec<CstToken>; 9] = Default::default();
 
@@ -1696,13 +1789,11 @@ pub(super) fn expand_macro_invocation(
                                     elem: CstElement::Node(n),
                                     ..
                                 } => {
-                                    let prev_len = collected.len();
                                     flatten_elements_to_tokens(
                                         &[CstElement::Node(n)],
                                         &mut collected,
                                     );
                                     top_level.resize(collected.len(), false);
-                                    let _ = prev_len;
                                 }
                                 StreamItem::Cst {
                                     elem: CstElement::Token(tok),
@@ -1738,10 +1829,28 @@ pub(super) fn expand_macro_invocation(
                                     }
                                 }
                             }
+                            if collected.len() > super::MAX_SUBST_TOKENS {
+                                ctx.issue(
+                                    "macro-buffer",
+                                    "macro argument token buffer limit exceeded",
+                                    call_start,
+                                    call_len,
+                                );
+                                return None;
+                            }
                         }
                         args[slot_idx] = unwrap_single_outer_brace_group(collected);
                     } else if let Some((toks, arg_end)) = read_raw_token_group(stream) {
                         end_rel = end_rel.max(arg_end);
+                        if toks.len() > super::MAX_SUBST_TOKENS {
+                            ctx.issue(
+                                "macro-buffer",
+                                "macro argument token buffer limit exceeded",
+                                call_start,
+                                call_len,
+                            );
+                            return None;
+                        }
                         args[slot_idx] = toks;
                     } else {
                         ctx.issue("macro-arg", "missing macro argument", call_start, call_len);
@@ -1755,6 +1864,15 @@ pub(super) fn expand_macro_invocation(
         if let Some(ref default_arg1) = mac.opt_default {
             if let Some((opt_str, opt_end)) = read_optional_bracket_str(stream) {
                 end_rel = end_rel.max(opt_end);
+                if opt_str.len() > super::MAX_SUBST_BYTES {
+                    ctx.issue(
+                        "macro-buffer",
+                        "macro argument buffer limit exceeded",
+                        call_start,
+                        call_len,
+                    );
+                    return None;
+                }
                 args[0] = lex_tokens(&opt_str);
             } else {
                 args[0] = default_arg1.to_vec();
@@ -1764,6 +1882,15 @@ pub(super) fn expand_macro_invocation(
         for p in start_param..mac.num_params.min(9) {
             if let Some((toks, arg_end)) = read_raw_token_group(stream) {
                 end_rel = end_rel.max(arg_end);
+                if toks.len() > super::MAX_SUBST_TOKENS {
+                    ctx.issue(
+                        "macro-buffer",
+                        "macro argument token buffer limit exceeded",
+                        call_start,
+                        call_len,
+                    );
+                    return None;
+                }
                 args[usize::from(p)] = toks;
             } else {
                 ctx.issue("macro-arg", "missing macro argument", call_start, call_len);
@@ -1771,7 +1898,35 @@ pub(super) fn expand_macro_invocation(
         }
     }
 
-    (substitute_macro_params(&mac.body, &args), end_rel)
+    let rem_toks = super::MAX_EXPANDED_TOKENS
+        .saturating_sub(ctx.expanded_tokens)
+        .min(super::MAX_SUBST_TOKENS);
+    let rem_bytes = super::MAX_EXPANDED_BYTES
+        .saturating_sub(ctx.expanded_bytes)
+        .min(super::MAX_SUBST_BYTES);
+    let Some((subst_toks, subst_bytes)) =
+        substitute_macro_params_bounded(&mac.body, &args, rem_toks, rem_bytes)
+    else {
+        ctx.issue(
+            "macro-buffer",
+            "macro expansion buffer limit exceeded",
+            call_start,
+            call_len,
+        );
+        return None;
+    };
+    if stream.rev_queue.len().saturating_add(subst_toks.len()) > super::MAX_EXPANDED_TOKENS {
+        ctx.issue(
+            "macro-buffer",
+            "macro expansion buffer limit exceeded",
+            call_start,
+            call_len,
+        );
+        return None;
+    }
+    ctx.expanded_tokens = ctx.expanded_tokens.saturating_add(subst_toks.len());
+    ctx.expanded_bytes = ctx.expanded_bytes.saturating_add(subst_bytes);
+    Some((subst_toks, end_rel))
 }
 
 /// Per TeX's delimited-parameter rule, if an entire delimited argument is enclosed in a single
@@ -1803,18 +1958,35 @@ fn unwrap_single_outer_brace_group(toks: Vec<CstToken>) -> Vec<CstToken> {
     toks
 }
 
-/// Substitutes `#1`..`#9` (and `##` -> `#`) into `template`.
-pub(super) fn substitute_macro_params(
+/// Computes exact `(token_count, byte_count)` before allocating, returning `None` if `max_toks`
+/// or `max_bytes` would be exceeded, and substitutes `#1`..`#9` (and `##` -> `#`) into `template`.
+pub(super) fn substitute_macro_params_bounded(
     template: &[CstToken],
     args: &[Vec<CstToken>; 9],
-) -> Vec<CstToken> {
-    let mut out = Vec::with_capacity(template.len() + 4);
+    max_toks: usize,
+    max_bytes: usize,
+) -> Option<(Vec<CstToken>, usize)> {
+    let mut arg_stats = [(0usize, 0usize); 9];
+    for (slot, arg) in args.iter().enumerate() {
+        let mut bytes = 0usize;
+        for t in arg {
+            bytes = bytes.saturating_add(t.as_str().len());
+        }
+        arg_stats[slot] = (arg.len(), bytes);
+    }
+
+    let mut total_toks = 0usize;
+    let mut total_bytes = 0usize;
     let mut i = 0usize;
     while i < template.len() {
         if template[i].kind() == TokenKind::HashMark && i + 1 < template.len() {
             let next = &template[i + 1];
             if next.kind() == TokenKind::HashMark {
-                out.push(next.clone());
+                total_toks = total_toks.checked_add(1)?;
+                total_bytes = total_bytes.checked_add(next.as_str().len())?;
+                if total_toks > max_toks || total_bytes > max_bytes {
+                    return None;
+                }
                 i += 2;
                 continue;
             }
@@ -1822,15 +1994,47 @@ pub(super) fn substitute_macro_params(
                 && let Some(digit) = next.as_str().chars().next().and_then(|c| c.to_digit(10))
                 && (1..=9).contains(&digit)
             {
-                out.extend_from_slice(&args[(digit - 1) as usize]);
+                let (at, ab) = arg_stats[(digit - 1) as usize];
+                total_toks = total_toks.checked_add(at)?;
+                total_bytes = total_bytes.checked_add(ab)?;
+                if total_toks > max_toks || total_bytes > max_bytes {
+                    return None;
+                }
                 i += 2;
                 continue;
             }
         }
-        out.push(template[i].clone());
+        total_toks = total_toks.checked_add(1)?;
+        total_bytes = total_bytes.checked_add(template[i].as_str().len())?;
+        if total_toks > max_toks || total_bytes > max_bytes {
+            return None;
+        }
         i += 1;
     }
-    out
+
+    let mut out = Vec::with_capacity(total_toks);
+    let mut j = 0usize;
+    while j < template.len() {
+        if template[j].kind() == TokenKind::HashMark && j + 1 < template.len() {
+            let next = &template[j + 1];
+            if next.kind() == TokenKind::HashMark {
+                out.push(next.clone());
+                j += 2;
+                continue;
+            }
+            if next.kind() == TokenKind::CharTok
+                && let Some(digit) = next.as_str().chars().next().and_then(|c| c.to_digit(10))
+                && (1..=9).contains(&digit)
+            {
+                out.extend_from_slice(&args[(digit - 1) as usize]);
+                j += 2;
+                continue;
+            }
+        }
+        out.push(template[j].clone());
+        j += 1;
+    }
+    Some((out, total_bytes))
 }
 
 fn handle_macro_def_command(
@@ -1878,8 +2082,11 @@ fn handle_macro_def_command(
             && ctx.expansions < super::MAX_EXPANSIONS
         {
             ctx.expansions += 1;
-            let (exp_toks, tot_end) =
-                expand_macro_invocation(&mac, stream, next_rel, next_len, ctx);
+            let Some((exp_toks, tot_end)) =
+                expand_macro_invocation(&mac, stream, next_rel, next_len, ctx)
+            else {
+                return;
+            };
             stream.push_expanded_tokens(&exp_toks, next_rel, tot_end.saturating_sub(next_rel));
             continue;
         }
@@ -2211,6 +2418,15 @@ fn expand_edef_tokens(
                 if let Some(next_it) = s.next()
                     && let Some(next_tok) = next_it.as_token()
                 {
+                    if out.len() >= super::MAX_SUBST_TOKENS {
+                        ctx.issue(
+                            "macro-buffer",
+                            "macro expansion buffer limit exceeded in \\edef",
+                            call_start,
+                            call_len,
+                        );
+                        break;
+                    }
                     out.push(next_tok.clone());
                 }
                 continue;
@@ -2220,7 +2436,7 @@ fn expand_edef_tokens(
                 && !(tok.kind() == TokenKind::ControlWord && is_macro_def_command(cs))
                 && let Some(mac) = ctx.probe_macro(cs)
             {
-                if ctx.expansions >= 2_048 {
+                if ctx.expansions >= super::MAX_EXPANSIONS {
                     ctx.issue(
                         "macro-loop",
                         format!("macro expansion limit exceeded in \\edef at \\{cs}"),
@@ -2231,11 +2447,23 @@ fn expand_edef_tokens(
                     continue;
                 }
                 ctx.expansions += 1;
-                let (expanded, _) =
-                    expand_macro_invocation(&mac, &mut s, call_start, call_len, ctx);
+                let Some((expanded, _)) =
+                    expand_macro_invocation(&mac, &mut s, call_start, call_len, ctx)
+                else {
+                    break;
+                };
                 s.push_expanded_tokens(&expanded, call_start, call_len);
                 continue;
             }
+        }
+        if out.len() >= super::MAX_SUBST_TOKENS {
+            ctx.issue(
+                "macro-buffer",
+                "macro expansion buffer limit exceeded in \\edef",
+                call_start,
+                call_len,
+            );
+            break;
         }
         out.push(tok);
     }
@@ -2555,11 +2783,14 @@ pub(super) fn read_delimiter_token(
             let (name, is_frozen_builtin) = split_control_word_name(tok.as_str());
             if !is_frozen_builtin
                 && let Some(mac) = ctx.probe_macro(name)
-                && ctx.expansions < 2_048
+                && ctx.expansions < super::MAX_EXPANSIONS
             {
                 ctx.expansions += 1;
-                let (exp_toks, tot_end) =
-                    expand_macro_invocation(&mac, cur_stream, rel_start, src_len, ctx);
+                let Some((exp_toks, tot_end)) =
+                    expand_macro_invocation(&mac, cur_stream, rel_start, src_len, ctx)
+                else {
+                    return (None, end_rel);
+                };
                 cur_stream.push_expanded_tokens(
                     &exp_toks,
                     rel_start,
@@ -2605,11 +2836,14 @@ pub(super) fn read_delimiter_token(
             if !is_frozen_builtin
                 && !s.is_empty()
                 && let Some(mac) = ctx.probe_macro(s)
-                && ctx.expansions < 2_048
+                && ctx.expansions < super::MAX_EXPANSIONS
             {
                 ctx.expansions += 1;
-                let (exp_toks, tot_end) =
-                    expand_macro_invocation(&mac, cur_stream, rel_start, src_len, ctx);
+                let Some((exp_toks, tot_end)) =
+                    expand_macro_invocation(&mac, cur_stream, rel_start, src_len, ctx)
+                else {
+                    return (None, end_rel);
+                };
                 cur_stream.push_expanded_tokens(
                     &exp_toks,
                     rel_start,
