@@ -343,7 +343,22 @@ pub(super) fn lower_text_token(
             });
         }
         TokenKind::ControlChar => {
-            let s = &tok.as_str()[1..];
+            let (s, is_frozen_builtin) = split_control_word_name(tok.as_str());
+            if !is_frozen_builtin
+                && !s.is_empty()
+                && let Some(mac) = ctx.probe_macro(s)
+                && ctx.expansions < 2_048
+            {
+                ctx.expansions += 1;
+                let (expanded_toks, total_end) =
+                    expand_macro_invocation(&mac, stream, rel_start, src_len, ctx);
+                stream.push_expanded_tokens(
+                    &expanded_toks,
+                    rel_start,
+                    total_end.saturating_sub(rel_start),
+                );
+                return;
+            }
             if s == " " {
                 ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
                 items.push(SemanticItem {
@@ -995,7 +1010,64 @@ fn read_math_arg_inner(
                     return dispatch_math_command(name, rel_start, src_len, stream, mode, ctx);
                 }
                 TokenKind::ControlChar => {
-                    let s = &tok.as_str()[1..];
+                    let (s, is_frozen_builtin) = split_control_word_name(tok.as_str());
+                    if !is_frozen_builtin
+                        && !s.is_empty()
+                        && let Some(mac) = ctx.probe_macro(s)
+                    {
+                        if ctx.expansions >= super::MAX_EXPANSIONS {
+                            ctx.issue(
+                                "macro-loop",
+                                format!("macro expansion limit exceeded at \\{s}"),
+                                rel_start,
+                                src_len,
+                            );
+                            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                            return Some(SemanticItem {
+                                rel_src_start: rel_start,
+                                src_len,
+                                node: Arc::new(SemanticNode::new(
+                                    src_len,
+                                    SemanticKind::Malformed {
+                                        label: format!("\\{s}"),
+                                    },
+                                )),
+                            });
+                        }
+                        ctx.expansions += 1;
+                        let (expanded_toks, total_end) =
+                            expand_macro_invocation(&mac, stream, rel_start, src_len, ctx);
+                        stream.push_expanded_tokens(
+                            &expanded_toks,
+                            rel_start,
+                            total_end.saturating_sub(rel_start),
+                        );
+                        continue;
+                    }
+                    if mode.in_text {
+                        let mut local_mode = mode;
+                        let mut tmp = Vec::new();
+                        lower_text_token(
+                            tok,
+                            rel_start,
+                            src_len,
+                            is_expanded,
+                            stream,
+                            &mut local_mode,
+                            ctx,
+                            &mut tmp,
+                        );
+                        return tmp.into_iter().next();
+                    }
+                    if let Some(sp) = space_command(s) {
+                        let dim = conv_ast_length(sp);
+                        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                        return Some(SemanticItem {
+                            rel_src_start: rel_start,
+                            src_len,
+                            node: Arc::new(SemanticNode::new(src_len, SemanticKind::Kern(dim))),
+                        });
+                    }
                     if let Some((ch, ac, kind)) = symbol_command(s) {
                         return Some(make_symbol_item(
                             ch,
@@ -1285,32 +1357,43 @@ pub(super) fn expand_macro_invocation(
                 }
                 DefPatPart::Param(slot) => {
                     let slot_idx = usize::from(slot.saturating_sub(1)).min(8);
-                    // Check if immediately followed by a literal delimiter!
-                    if let Some(DefPatPart::Literal(delim_lit)) = pat.get(p_idx + 1) {
-                        let mut collected = Vec::new();
+                    // Collect the complete consecutive literal delimiter sequence following `#slot`!
+                    let mut delim_seq: Vec<&str> = Vec::new();
+                    let mut look = p_idx + 1;
+                    while let Some(DefPatPart::Literal(lit)) = pat.get(look) {
+                        delim_seq.push(lit.as_str());
+                        look += 1;
+                    }
+                    if !delim_seq.is_empty() {
+                        let k = delim_seq.len();
+                        let mut collected: Vec<CstToken> = Vec::new();
+                        let mut top_level: Vec<bool> = Vec::new();
                         let mut brace_depth = 0usize;
                         while let Some(it) = stream.next() {
                             end_rel = end_rel.max(it.rel_start() + it.src_len());
-                            if brace_depth == 0
-                                && it.as_token().is_some_and(|t| t.as_str() == delim_lit)
-                            {
-                                p_idx += 1; // also consumed `delim_lit`!
-                                break;
-                            }
                             match it {
-                                StreamItem::Cst { elem, .. } => {
-                                    if let CstElement::Token(ref t) = elem {
-                                        match t.kind() {
-                                            TokenKind::OpenBrace => brace_depth += 1,
-                                            TokenKind::CloseBrace => {
-                                                brace_depth = brace_depth.saturating_sub(1);
-                                            }
-                                            _ => {}
-                                        }
-                                    }
-                                    flatten_elements_to_tokens(&[elem], &mut collected);
+                                StreamItem::Cst {
+                                    elem: CstElement::Node(n),
+                                    ..
+                                } => {
+                                    let prev_len = collected.len();
+                                    flatten_elements_to_tokens(
+                                        &[CstElement::Node(n)],
+                                        &mut collected,
+                                    );
+                                    top_level.resize(collected.len(), false);
+                                    let _ = prev_len;
                                 }
-                                StreamItem::Expanded { tok, .. } => {
+                                StreamItem::Cst {
+                                    elem: CstElement::Token(tok),
+                                    ..
+                                }
+                                | StreamItem::Expanded { tok, .. } => {
+                                    let is_top = brace_depth == 0
+                                        && !matches!(
+                                            tok.kind(),
+                                            TokenKind::OpenBrace | TokenKind::CloseBrace
+                                        );
                                     match tok.kind() {
                                         TokenKind::OpenBrace => brace_depth += 1,
                                         TokenKind::CloseBrace => {
@@ -1319,6 +1402,20 @@ pub(super) fn expand_macro_invocation(
                                         _ => {}
                                     }
                                     collected.push(tok);
+                                    top_level.push(is_top);
+
+                                    if collected.len() >= k {
+                                        let base = collected.len() - k;
+                                        let matched = (0..k).all(|j| {
+                                            top_level[base + j]
+                                                && collected[base + j].as_str() == delim_seq[j]
+                                        });
+                                        if matched {
+                                            collected.truncate(base);
+                                            p_idx += k; // consumed all `k` delimiter literals!
+                                            break;
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1610,7 +1707,10 @@ fn handle_macro_def_command(
             if let Some(rhs_it) = stream.next()
                 && let Some(rhs_tok) = rhs_it.as_token()
             {
-                let frozen_tok = if rhs_tok.kind() == TokenKind::ControlWord {
+                let frozen_tok = if matches!(
+                    rhs_tok.kind(),
+                    TokenKind::ControlWord | TokenKind::ControlChar
+                ) {
                     let (target_name, already_frozen) = split_control_word_name(rhs_tok.as_str());
                     if !already_frozen && let Some(existing_def) = ctx.probe_macro(target_name) {
                         ctx.install_macro(cs_name, existing_def, force_global);
@@ -1618,7 +1718,7 @@ fn handle_macro_def_command(
                     }
                     // Freeze built-in meaning at definition time so subsequent `\def\<target>`
                     // cannot retroactively alter `\cs_name`!
-                    CstToken::new(TokenKind::ControlWord, &format!("\\@builtin@{target_name}"))
+                    CstToken::new(rhs_tok.kind(), &format!("\\@builtin@{target_name}"))
                 } else {
                     rhs_tok.clone()
                 };
@@ -1781,9 +1881,12 @@ fn expand_edef_tokens(
         let Some(tok) = it.as_token().cloned() else {
             continue;
         };
-        if tok.kind() == TokenKind::ControlWord {
+        if matches!(tok.kind(), TokenKind::ControlWord | TokenKind::ControlChar) {
             let (cs, cs_frozen) = split_control_word_name(tok.as_str());
-            if cs == "noexpand" && (cs_frozen || ctx.probe_macro("noexpand").is_none()) {
+            if tok.kind() == TokenKind::ControlWord
+                && cs == "noexpand"
+                && (cs_frozen || ctx.probe_macro("noexpand").is_none())
+            {
                 if let Some(next_it) = s.next()
                     && let Some(next_tok) = next_it.as_token()
                 {
@@ -1793,7 +1896,7 @@ fn expand_edef_tokens(
             }
             if !cs_frozen
                 && !cs.is_empty()
-                && !is_macro_def_command(cs)
+                && !(tok.kind() == TokenKind::ControlWord && is_macro_def_command(cs))
                 && let Some(mac) = ctx.probe_macro(cs)
             {
                 if ctx.expansions >= 2_048 {
@@ -2177,7 +2280,22 @@ pub(super) fn read_delimiter_token(
         }
 
         if tok.kind() == TokenKind::ControlChar {
-            let s = &tok.as_str()[1..];
+            let (s, is_frozen_builtin) = split_control_word_name(tok.as_str());
+            if !is_frozen_builtin
+                && !s.is_empty()
+                && let Some(mac) = ctx.probe_macro(s)
+                && ctx.expansions < 2_048
+            {
+                ctx.expansions += 1;
+                let (exp_toks, tot_end) =
+                    expand_macro_invocation(&mac, cur_stream, rel_start, src_len, ctx);
+                cur_stream.push_expanded_tokens(
+                    &exp_toks,
+                    rel_start,
+                    tot_end.saturating_sub(rel_start),
+                );
+                continue;
+            }
             let ch = match s {
                 "{" => Some('{'),
                 "}" => Some('}'),

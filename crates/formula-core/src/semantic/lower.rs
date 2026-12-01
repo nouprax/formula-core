@@ -921,7 +921,38 @@ fn lower_stream_until_inner(
                         items.push(scripted);
                     }
                     TokenKind::ControlChar => {
-                        let suffix = &tok.as_str()[1..];
+                        let (suffix, is_frozen_builtin) = split_control_word_name(tok.as_str());
+                        if !is_frozen_builtin
+                            && !suffix.is_empty()
+                            && let Some(mac) = ctx.probe_macro(suffix)
+                        {
+                            if ctx.expansions >= MAX_EXPANSIONS {
+                                ctx.issue(
+                                    "macro-loop",
+                                    format!("macro expansion limit exceeded at \\{suffix}"),
+                                    rel_start,
+                                    src_len,
+                                );
+                                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                                items.push(SemanticItem {
+                                    rel_src_start: rel_start,
+                                    src_len,
+                                    node: Arc::new(SemanticNode::new(
+                                        src_len,
+                                        SemanticKind::Malformed {
+                                            label: format!("\\{suffix}"),
+                                        },
+                                    )),
+                                });
+                                continue;
+                            }
+                            ctx.expansions += 1;
+                            let (expanded_toks, total_end) =
+                                expand_macro_invocation(&mac, stream, rel_start, src_len, ctx);
+                            let call_len = total_end.saturating_sub(rel_start);
+                            stream.push_expanded_tokens(&expanded_toks, rel_start, call_len);
+                            continue;
+                        }
                         if let Some(sp) = space_command(suffix) {
                             let dim = conv_ast_length(sp);
                             ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);

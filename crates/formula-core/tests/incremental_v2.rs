@@ -1332,4 +1332,22 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
         hline_cell.issues().iter().any(|i| i.code == "undefined-cs"),
         "local \\def\\a inside \\hline cell must not leak into sibling cell"
     );
+
+    // 31. Multi-token delimited macro arguments match the complete delimiter sequence!
+    let multi_delim = compile_math(r"\def\f#1ab{#1}\f xac ab", MathMode::Disp);
+    let expected_xac = compile_math(r"xac", MathMode::Disp);
+    assert_eq!(cps(&multi_delim), cps(&expected_xac));
+
+    let braced_multi = compile_math(r"\def\f#1ab{#1}\f{ab}ab", MathMode::Disp);
+    let expected_ab = compile_math(r"ab", MathMode::Disp);
+    assert_eq!(cps(&braced_multi), cps(&expected_ab));
+
+    // 32. User-defined single-character control-symbol macros (`\?`, `\!`) expand across math, arg, and text modes!
+    let ctrl_sym = compile_math(
+        r"\newcommand{\?}{x}\def\!{w}\? + \! + \frac{\?}{1} + \text{\?}",
+        MathMode::Disp,
+    );
+    let expected_ctrl = compile_math(r"x + w + \frac{x}{1} + \text{x}", MathMode::Disp);
+    assert!(ctrl_sym.issues().is_empty());
+    assert_eq!(cps(&ctrl_sym), cps(&expected_ctrl));
 }
