@@ -1870,4 +1870,97 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
         cps(edited_opt),
         cps(&compile_math(r"\sqrt[w]{1}{z}", MathMode::Disp))
     );
+
+    // 51. Side-script italic correction & large-operator extent baseline drops (TeX Rule 18a):
+    //     - Ordinary slanted characters (`f^2`, `f_2`) add `italic_corr` (`0.05 em`) to `sup`
+    //       (`0.55 em`) and leave `sub` at `advance` (`0.50 em`).
+    //     - Large operators (`\int_2^3` inline) keep `sup` at `advance` (`0.55 em`), pull `sub`
+    //       left by `italic_corr` (`0.55 - 0.15 = 0.40 em`), and compute baseline drops from the
+    //       operator's height/depth (`+0.625 em` up, `-0.44 em` down).
+    //     - Operator names (`\log_2`) behave like character bases (`-0.247 em`, matching `x_2`).
+    let stub = formula_core::StubFont::default();
+    let f_sup = formula_core::compile_with_font(r"f^2", MathMode::Inline, &stub);
+    let f_sup_cmds = f_sup.emit_tape();
+    let f_sup_two = f_sup_cmds
+        .as_slice()
+        .iter()
+        .find(|c| c.codepoint == u32::from('2'))
+        .unwrap();
+    assert!(
+        (f_sup_two.u - (ONE_EM * 55 / 100)).abs() <= 4,
+        "f^2 sup u expected ~0.55 em, got {}",
+        f_sup_two.u as f64 / ONE_EM as f64
+    );
+
+    let f_sub = formula_core::compile_with_font(r"f_2", MathMode::Inline, &stub);
+    let f_sub_cmds = f_sub.emit_tape();
+    let f_sub_two = f_sub_cmds
+        .as_slice()
+        .iter()
+        .find(|c| c.codepoint == u32::from('2'))
+        .unwrap();
+    assert!(
+        (f_sub_two.u - (ONE_EM / 2)).abs() <= 4,
+        "f_2 sub u expected ~0.50 em, got {}",
+        f_sub_two.u as f64 / ONE_EM as f64
+    );
+
+    let int_side = formula_core::compile_with_font(r"\int_2^3", MathMode::Inline, &stub);
+    let int_cmds = int_side.emit_tape();
+    let int_sup = int_cmds
+        .as_slice()
+        .iter()
+        .find(|c| c.codepoint == u32::from('3'))
+        .unwrap();
+    let int_sub = int_cmds
+        .as_slice()
+        .iter()
+        .find(|c| c.codepoint == u32::from('2'))
+        .unwrap();
+    assert!(
+        (int_sup.u - (ONE_EM * 55 / 100)).abs() <= 4,
+        "\\int^3 sup u expected ~0.55 em, got {}",
+        int_sup.u as f64 / ONE_EM as f64
+    );
+    assert!(
+        (int_sub.u - (ONE_EM * 40 / 100)).abs() <= 4,
+        "\\int_2 sub u expected ~0.40 em, got {}",
+        int_sub.u as f64 / ONE_EM as f64
+    );
+    assert!(
+        (int_sup.v - (ONE_EM * 625 / 1000)).abs() <= 8,
+        "\\int^3 sup v expected ~+0.625 em, got {}",
+        int_sup.v as f64 / ONE_EM as f64
+    );
+    assert!(
+        (int_sub.v - (-(ONE_EM * 44 / 100))).abs() <= 8,
+        "\\int_2 sub v expected ~-0.44 em, got {}",
+        int_sub.v as f64 / ONE_EM as f64
+    );
+
+    // Also verify bundled OpenType `NewCMMath` font preserves `f^2 > f_2` and `\int^3 > \int_2`!
+    let bf_sup = compile_math(r"f^2", MathMode::Inline);
+    let bf_sub = compile_math(r"f_2", MathMode::Inline);
+    assert!(bf_sup.emit_tape().as_slice()[1].u > bf_sub.emit_tape().as_slice()[1].u);
+    let bint = compile_math(r"\int_2^3", MathMode::Inline);
+    let bint_tape = bint.emit_tape();
+    assert!(bint_tape.as_slice()[1].u > bint_tape.as_slice()[2].u);
+
+    let log_sub = compile_math(r"\log_2", MathMode::Inline);
+    let x_sub = compile_math(r"x_2", MathMode::Inline);
+    let log_two_v = log_sub
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.codepoint == u32::from('2'))
+        .unwrap()
+        .v;
+    let x_two_v = x_sub
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.codepoint == u32::from('2'))
+        .unwrap()
+        .v;
+    assert_eq!(log_two_v, x_two_v);
 }

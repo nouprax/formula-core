@@ -45,6 +45,7 @@ pub struct ComposedBox {
     pub italic_corr: EmUnit,
     pub accent_attach: EmUnit,
     pub is_one_char: bool,
+    pub slant_in_advance: bool,
 }
 
 /// Persistent Stage-3 `Frame` and Tier-1 `TableCell` memoization tables.

@@ -163,6 +163,7 @@ impl Composer<'_, '_> {
                 italic_corr: 0,
                 accent_attach: 0,
                 is_one_char: false,
+                slant_in_advance: false,
             };
         }
         let key = ctx.cache_key(node.ir_hash128, &self.consts);
@@ -245,6 +246,7 @@ impl Composer<'_, '_> {
                     italic_corr: rc.italic_corr,
                     accent_attach: rc.accent_attach,
                     is_one_char: true,
+                    slant_in_advance: false,
                 }
             }
             SemanticKind::OpAtom {
@@ -352,7 +354,8 @@ impl Composer<'_, '_> {
                     last_class: *class,
                     italic_corr: 0,
                     accent_attach: 0,
-                    is_one_char: true,
+                    is_one_char: false,
+                    slant_in_advance: false,
                 }
             }
             SemanticKind::Accent {
@@ -403,6 +406,7 @@ impl Composer<'_, '_> {
                 italic_corr: 0,
                 accent_attach: 0,
                 is_one_char: false,
+                slant_in_advance: false,
             },
             SemanticKind::Boxed {
                 body,
@@ -457,6 +461,7 @@ impl Composer<'_, '_> {
                     italic_corr: 0,
                     accent_attach: w / 2,
                     is_one_char: false,
+                    slant_in_advance: false,
                 }
             }
             SemanticKind::Phantom {
@@ -494,6 +499,7 @@ impl Composer<'_, '_> {
                     italic_corr: 0,
                     accent_attach: b.width / 2,
                     is_one_char: false,
+                    slant_in_advance: false,
                 }
             }
             SemanticKind::Smash {
@@ -536,6 +542,7 @@ impl Composer<'_, '_> {
                     italic_corr: 0,
                     accent_attach: b.width / 2,
                     is_one_char: false,
+                    slant_in_advance: false,
                 }
             }
             SemanticKind::Lap { align, body } => {
@@ -567,6 +574,7 @@ impl Composer<'_, '_> {
                     italic_corr: 0,
                     accent_attach: 0,
                     is_one_char: false,
+                    slant_in_advance: false,
                 }
             }
             SemanticKind::Shift { du, dv, body } => {
@@ -597,6 +605,7 @@ impl Composer<'_, '_> {
                     italic_corr: 0,
                     accent_attach: w / 2,
                     is_one_char: false,
+                    slant_in_advance: false,
                 }
             }
             SemanticKind::Kern(dim) => {
@@ -616,6 +625,7 @@ impl Composer<'_, '_> {
                     italic_corr: 0,
                     accent_attach: 0,
                     is_one_char: false,
+                    slant_in_advance: false,
                 }
             }
             SemanticKind::Rule {
@@ -662,6 +672,7 @@ impl Composer<'_, '_> {
                     italic_corr: 0,
                     accent_attach: w / 2,
                     is_one_char: false,
+                    slant_in_advance: false,
                 }
             }
             SemanticKind::Strike {
@@ -729,6 +740,7 @@ impl Composer<'_, '_> {
                     italic_corr: 0,
                     accent_attach: tot_w / 2,
                     is_one_char: false,
+                    slant_in_advance: false,
                 }
             }
             SemanticKind::ClassOverride { class, body } => {
@@ -754,6 +766,7 @@ impl Composer<'_, '_> {
                     italic_corr: inner.italic_corr,
                     accent_attach: inner.accent_attach,
                     is_one_char: inner.is_one_char,
+                    slant_in_advance: inner.slant_in_advance,
                 }
             }
             SemanticKind::MathChoice { choices } => {
@@ -831,6 +844,7 @@ impl Composer<'_, '_> {
                     italic_corr: 0,
                     accent_attach: w / 2,
                     is_one_char: false,
+                    slant_in_advance: false,
                 }
             }
             SemanticKind::Table(spec) => self.compose_table(node.src_len, spec, ctx),
@@ -864,6 +878,7 @@ impl Composer<'_, '_> {
                     italic_corr: 0,
                     accent_attach: 0,
                     is_one_char: false,
+                    slant_in_advance: false,
                 }
             }
             SemanticKind::Malformed { label } => self.compose_error_box(node.src_len, label, ctx),
@@ -1013,6 +1028,7 @@ impl Composer<'_, '_> {
                 italic_corr: 0,
                 accent_attach: 0,
                 is_one_char: false,
+                slant_in_advance: false,
             };
         }
 
@@ -1119,6 +1135,7 @@ impl Composer<'_, '_> {
                 .map_or(SemAtomClass::Ord, |&i| eff_last[i])
         };
         let single = entries.len() == 1 && entries[0].cbox.is_one_char;
+        let slant_adv = entries.len() == 1 && entries[0].cbox.slant_in_advance;
         let ic = if entries.len() == 1 {
             entries[0].cbox.italic_corr
         } else {
@@ -1145,6 +1162,7 @@ impl Composer<'_, '_> {
             italic_corr: ic,
             accent_attach: acc,
             is_one_char: single,
+            slant_in_advance: slant_adv,
         }
     }
 
@@ -1212,7 +1230,8 @@ impl Composer<'_, '_> {
                 last_class: SemAtomClass::Op,
                 italic_corr: ic,
                 accent_attach: w / 2,
-                is_one_char: true,
+                is_one_char: false,
+                slant_in_advance: true,
             };
         }
 
@@ -1227,17 +1246,22 @@ impl Composer<'_, '_> {
                 ctx.style,
                 scale,
             );
+            let axis = em_mul(self.consts.axis_height, scale);
+            let mid = (rc.bounds.ascent - rc.bounds.descent) / 2;
+            let dv = em_sub(axis, mid);
+            let final_asc = em_add(rc.bounds.ascent, dv).max(0);
+            let final_desc = em_sub(rc.bounds.descent, dv).max(0);
             return ComposedBox {
                 frame: Arc::new(Frame {
                     role: FrameRole::Row,
-                    bounds: rc.bounds,
+                    bounds: Bounds::new(rc.bounds.width, final_asc, final_desc),
                     ink: ctx.ink,
                     surface: PaintToken::Inherit,
                     border: None,
                     edit_zone: false,
                     items: Arc::from([ChildItem {
                         du: 0,
-                        dv: 0,
+                        dv,
                         rel_src_start: 0,
                         src_len,
                         content: IrElement::CharAtom {
@@ -1253,7 +1277,8 @@ impl Composer<'_, '_> {
                 last_class: SemAtomClass::Op,
                 italic_corr: rc.italic_corr,
                 accent_attach: rc.accent_attach,
-                is_one_char: true,
+                is_one_char: false,
+                slant_in_advance: true,
             };
         }
 
@@ -1308,23 +1333,33 @@ impl Composer<'_, '_> {
                 last_class: SemAtomClass::Op,
                 italic_corr: 0,
                 accent_attach: cur_u / 2,
-                is_one_char: false,
+                is_one_char: true,
+                slant_in_advance: false,
             };
         }
 
         if let Some(b_item) = body {
             let b_box = self.compose_cached(&b_item.node, ctx);
+            let axis = em_mul(self.consts.axis_height, scale);
+            let dv = if b_box.is_one_char {
+                let mid = (b_box.frame.bounds.ascent - b_box.frame.bounds.descent) / 2;
+                em_sub(axis, mid)
+            } else {
+                0
+            };
+            let final_asc = em_add(b_box.frame.bounds.ascent, dv).max(0);
+            let final_desc = em_sub(b_box.frame.bounds.descent, dv).max(0);
             return ComposedBox {
                 frame: Arc::new(Frame {
                     role: FrameRole::GroupScope,
-                    bounds: b_box.frame.bounds,
+                    bounds: Bounds::new(b_box.frame.bounds.width, final_asc, final_desc),
                     ink: ctx.ink,
                     surface: PaintToken::Inherit,
                     border: None,
                     edit_zone: false,
                     items: Arc::from([ChildItem {
                         du: 0,
-                        dv: 0,
+                        dv,
                         rel_src_start: b_item.rel_src_start,
                         src_len: b_item.src_len,
                         content: IrElement::SubFrame(b_box.frame),
@@ -1334,7 +1369,8 @@ impl Composer<'_, '_> {
                 last_class: SemAtomClass::Op,
                 italic_corr: b_box.italic_corr,
                 accent_attach: b_box.accent_attach,
-                is_one_char: b_box.is_one_char,
+                is_one_char: false,
+                slant_in_advance: b_box.slant_in_advance,
             };
         }
 
@@ -1345,6 +1381,7 @@ impl Composer<'_, '_> {
             italic_corr: 0,
             accent_attach: 0,
             is_one_char: false,
+            slant_in_advance: false,
         }
     }
 
@@ -1447,17 +1484,20 @@ impl Composer<'_, '_> {
                 italic_corr: 0,
                 accent_attach: max_w / 2,
                 is_one_char: false,
+                slant_in_advance: false,
             };
         }
 
         // TeX Rule 18a–18f side scripts!
+        // Rule 18a (`tex.web` §756): baseline drops use the script style's scale!
+        let script_scale = ctx.sup_ctx().total_scale(&self.consts);
         let b_bounds = base_box.frame.bounds;
         let mut u_up = if base_box.is_one_char {
             0
         } else {
             em_sub(
                 b_bounds.ascent,
-                em_mul(self.consts.superscript_baseline_drop_max, scale),
+                em_mul(self.consts.superscript_baseline_drop_max, script_scale),
             )
             .max(0)
         };
@@ -1466,7 +1506,7 @@ impl Composer<'_, '_> {
         } else {
             em_add(
                 b_bounds.descent,
-                em_mul(self.consts.subscript_baseline_drop_min, scale),
+                em_mul(self.consts.subscript_baseline_drop_min, script_scale),
             )
             .max(0)
         };
@@ -1559,6 +1599,7 @@ impl Composer<'_, '_> {
                 italic_corr: 0,
                 accent_attach: tot_w / 2,
                 is_one_char: false,
+                slant_in_advance: false,
             };
         }
 
@@ -1571,6 +1612,14 @@ impl Composer<'_, '_> {
         });
 
         let base_gid = extract_single_char_gid(self.font, &base.node, ctx.style);
+        // Ordinary slanted characters place superscripts at `width + italic_corr` and subscripts
+        // at `width`; OpenType large operators (integrals) already include their slant in `width`,
+        // so superscripts start at `width` and subscripts pull left by `italic_corr`!
+        let (sup_base_u, sub_base_u) = if base_box.slant_in_advance {
+            (b_bounds.width, em_sub(b_bounds.width, base_box.italic_corr))
+        } else {
+            (em_add(b_bounds.width, base_box.italic_corr), b_bounds.width)
+        };
         let mut right_edge = b_bounds.width;
         let mut final_asc = b_bounds.ascent;
         let mut final_desc = b_bounds.descent;
@@ -1583,7 +1632,7 @@ impl Composer<'_, '_> {
                 em_sub(u_up, sp.frame.bounds.descent),
                 scale,
             );
-            let sup_du = em_add(b_bounds.width, cut).max(0);
+            let sup_du = em_add(sup_base_u, cut).max(0);
             right_edge = right_edge.max(em_add(em_add(sup_du, sp.frame.bounds.width), after_space));
             final_asc = final_asc.max(em_add(u_up, sp.frame.bounds.ascent));
             final_desc = final_desc.max(em_sub(sp.frame.bounds.descent, u_up));
@@ -1604,8 +1653,7 @@ impl Composer<'_, '_> {
                 em_sub(sb.frame.bounds.ascent, v_down),
                 scale,
             );
-            // Subscript pulls in by `italic_corr` on slanted characters/operators!
-            let sub_du = em_add(em_sub(b_bounds.width, base_box.italic_corr / 2), cut).max(0);
+            let sub_du = em_add(sub_base_u, cut).max(0);
             right_edge = right_edge.max(em_add(em_add(sub_du, sb.frame.bounds.width), after_space));
             final_desc = final_desc.max(em_add(v_down, sb.frame.bounds.descent));
             final_asc = final_asc.max(em_sub(sb.frame.bounds.ascent, v_down));
@@ -1633,6 +1681,7 @@ impl Composer<'_, '_> {
             italic_corr: 0,
             accent_attach: b_bounds.width / 2,
             is_one_char: false,
+            slant_in_advance: false,
         }
     }
 
@@ -1702,6 +1751,7 @@ impl Composer<'_, '_> {
             italic_corr: 0,
             accent_attach: tot_w / 2,
             is_one_char: false,
+            slant_in_advance: false,
         }
     }
 
@@ -1791,6 +1841,7 @@ impl Composer<'_, '_> {
                 italic_corr: 0,
                 accent_attach: tot_w / 2,
                 is_one_char: false,
+                slant_in_advance: false,
             };
         }
 
@@ -2024,6 +2075,7 @@ impl Composer<'_, '_> {
             italic_corr: 0,
             accent_attach: cur_u / 2,
             is_one_char: false,
+            slant_in_advance: false,
         }
     }
 
@@ -2153,6 +2205,7 @@ impl Composer<'_, '_> {
             italic_corr: 0,
             accent_attach: tot_w / 2,
             is_one_char: false,
+            slant_in_advance: false,
         }
     }
 
@@ -2293,6 +2346,7 @@ impl Composer<'_, '_> {
             italic_corr: 0,
             accent_attach: cur_u / 2,
             is_one_char: false,
+            slant_in_advance: false,
         }
     }
 
@@ -2393,6 +2447,7 @@ impl Composer<'_, '_> {
             italic_corr: b_box.italic_corr,
             accent_attach: b_box.accent_attach,
             is_one_char: b_box.is_one_char,
+            slant_in_advance: b_box.slant_in_advance,
         }
     }
 
@@ -2463,6 +2518,7 @@ impl Composer<'_, '_> {
             italic_corr: 0,
             accent_attach: b_bounds.width / 2,
             is_one_char: false,
+            slant_in_advance: false,
         }
     }
 
@@ -2578,6 +2634,7 @@ impl Composer<'_, '_> {
             italic_corr: 0,
             accent_attach: tot_w / 2,
             is_one_char: false,
+            slant_in_advance: false,
         }
     }
 
@@ -2660,6 +2717,7 @@ impl Composer<'_, '_> {
             italic_corr: 0,
             accent_attach: max_w / 2,
             is_one_char: false,
+            slant_in_advance: false,
         }
     }
 
@@ -2736,6 +2794,7 @@ impl Composer<'_, '_> {
             italic_corr: 0,
             accent_attach: tot_w / 2,
             is_one_char: false,
+            slant_in_advance: false,
         }
     }
 
@@ -2761,6 +2820,7 @@ impl Composer<'_, '_> {
                 italic_corr: 0,
                 accent_attach: 0,
                 is_one_char: false,
+                slant_in_advance: false,
             };
         }
 
@@ -3221,6 +3281,7 @@ impl Composer<'_, '_> {
             italic_corr: 0,
             accent_attach: total_w / 2,
             is_one_char: false,
+            slant_in_advance: false,
         }
     }
 
@@ -3284,6 +3345,7 @@ impl Composer<'_, '_> {
             italic_corr: 0,
             accent_attach: tot_w / 2,
             is_one_char: false,
+            slant_in_advance: false,
         }
     }
 }
