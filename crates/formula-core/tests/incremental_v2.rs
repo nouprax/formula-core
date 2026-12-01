@@ -1090,4 +1090,45 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
         u32::from('z'),
         "explicit \\gdef inside expanded group \\b must propagate outward"
     );
+
+    // 20. Exponential nested array preambles (`*{64}{*{64}{...}}`) stay bounded and report `preamble-limit`!
+    let huge_pre = compile_math(
+        r"\begin{array}{*{64}{*{64}{*{64}{*{64}{*{64}{c}}}}}}a\end{array}",
+        MathMode::Disp,
+    );
+    assert!(
+        huge_pre.issues().iter().any(|i| i.code == "preamble-limit"),
+        "nested array preamble exceeding column budget must report preamble-limit issue"
+    );
+    assert!(huge_pre.emit_tape().count() >= 1);
+
+    // 21. Dashed array rules (`:` column separator and `\hdashline`) emit multi-segment dashes!
+    let solid_arr = compile_math(
+        r"\begin{array}{c|c}\hline a&b\\\hline\end{array}",
+        MathMode::Disp,
+    );
+    let dashed_arr = compile_math(
+        r"\begin{array}{c:c}\hdashline a&b\\\hdashline\end{array}",
+        MathMode::Disp,
+    );
+    let solid_rects = solid_arr
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .filter(|c| c.op == FlatOp::FillRect)
+        .count();
+    let dashed_rects = dashed_arr
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .filter(|c| c.op == FlatOp::FillRect)
+        .count();
+    assert_eq!(
+        solid_rects, 3,
+        "solid array has 2 hlines + 1 vline = 3 FillRects"
+    );
+    assert!(
+        dashed_rects >= 8,
+        "dashed array (`c:c` + 2 `\\hdashline`s) must emit multi-segment dashes, found {dashed_rects}"
+    );
 }

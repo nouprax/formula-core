@@ -2862,10 +2862,8 @@ impl Composer<'_, '_> {
                 });
             }
 
-            if spec
-                .h_rules
-                .get(r)
-                .is_some_and(|&rk| rk != StrokeKind::None)
+            if let Some(&rk) = spec.h_rules.get(r)
+                && rk != StrokeKind::None
             {
                 let h_v = if r == 0 {
                     em_add(rv, row_ascents[0] + ONE_PT)
@@ -2875,17 +2873,16 @@ impl Composer<'_, '_> {
                     let cur_top = em_add(rv, row_ascents[r]);
                     (prev_bot + cur_top) / 2
                 };
-                children.push(ChildItem {
-                    du: grid_u_offset,
-                    dv: h_v,
-                    rel_src_start: 0,
+                emit_styled_rule_segments(
+                    &mut children,
+                    rk,
+                    grid_u_offset,
+                    h_v,
+                    grid_inner_w,
+                    rule_th,
+                    true,
                     src_len,
-                    content: IrElement::RuleBar {
-                        width: grid_inner_w,
-                        thickness: rule_th,
-                        ink: PaintToken::Inherit,
-                    },
-                });
+                );
             }
 
             for (c, (rel_s, s_len, cell_frame)) in row_cells.into_iter().enumerate() {
@@ -2905,27 +2902,24 @@ impl Composer<'_, '_> {
             }
         }
 
-        // Bottom `\hline` if present.
-        if spec
-            .h_rules
-            .get(num_rows)
-            .is_some_and(|&rk| rk != StrokeKind::None)
+        // Bottom `\hline` / `\hdashline` if present.
+        if let Some(&bot_rk) = spec.h_rules.get(num_rows)
+            && bot_rk != StrokeKind::None
         {
             let bot_v = em_sub(
                 em_add(rel_row_v[num_rows - 1], anchor_shift),
                 row_descents[num_rows - 1] + ONE_PT,
             );
-            children.push(ChildItem {
-                du: grid_u_offset,
-                dv: bot_v,
-                rel_src_start: 0,
+            emit_styled_rule_segments(
+                &mut children,
+                bot_rk,
+                grid_u_offset,
+                bot_v,
+                grid_inner_w,
+                rule_th,
+                true,
                 src_len,
-                content: IrElement::RuleBar {
-                    width: grid_inner_w,
-                    thickness: rule_th,
-                    ink: PaintToken::Inherit,
-                },
-            });
+            );
         }
 
         // Vertical `|` / `:` rules in `array`!
@@ -2933,17 +2927,16 @@ impl Composer<'_, '_> {
             if v_kind != StrokeKind::None
                 && let Some(&ru) = v_rule_u.get(v_idx)
             {
-                children.push(ChildItem {
-                    du: em_add(grid_u_offset, ru),
-                    dv: -grid_desc,
-                    rel_src_start: 0,
+                emit_styled_rule_segments(
+                    &mut children,
+                    v_kind,
+                    em_add(grid_u_offset, ru),
+                    -grid_desc,
+                    em_add(grid_asc, grid_desc),
+                    rule_th,
+                    false,
                     src_len,
-                    content: IrElement::RuleBar {
-                        width: rule_th,
-                        thickness: em_add(grid_asc, grid_desc),
-                        ink: PaintToken::Inherit,
-                    },
-                });
+                );
             }
         }
 
@@ -3159,4 +3152,62 @@ fn rebind_frame_span(mut frame: Frame, src_len: u32) -> Frame {
         }
     }
     frame
+}
+
+/// Emits either a single solid [`IrElement::RuleBar`] or `arydshln`-style dashed segments
+/// (`\dashlinedash = 4pt`, `\dashlinegap = 4pt`: half-dash at each end and evenly spaced
+/// whole dashes in between) along a horizontal (`\hdashline`) or vertical (`:`) table axis.
+#[allow(clippy::too_many_arguments)]
+fn emit_styled_rule_segments(
+    children: &mut Vec<ChildItem>,
+    stroke: StrokeKind,
+    base_u: EmUnit,
+    base_v: EmUnit,
+    along_len: EmUnit,
+    rule_th: EmUnit,
+    horizontal: bool,
+    src_len: u32,
+) {
+    let mut push_seg = |offset: EmUnit, seg_len: EmUnit| {
+        if seg_len <= 0 {
+            return;
+        }
+        let (du, dv, width, thickness) = if horizontal {
+            (em_add(base_u, offset), base_v, seg_len, rule_th)
+        } else {
+            (base_u, em_add(base_v, offset), rule_th, seg_len)
+        };
+        children.push(ChildItem {
+            du,
+            dv,
+            rel_src_start: 0,
+            src_len,
+            content: IrElement::RuleBar {
+                width,
+                thickness,
+                ink: PaintToken::Inherit,
+            },
+        });
+    };
+
+    let dash = 4 * ONE_PT;
+    let gap = 4 * ONE_PT;
+    if stroke != StrokeKind::Dashed || along_len <= dash {
+        push_seg(0, along_len);
+        return;
+    }
+
+    let half_dash = 2 * ONE_PT;
+    let half_gap = 2 * ONE_PT;
+    let period = dash + gap;
+    push_seg(0, half_dash);
+
+    let middle = along_len - period;
+    let n = if middle > 0 { middle / period } else { 0 };
+    let spare = (middle - n * period).max(0) / (n + 1);
+    for i in 0..n {
+        let off = half_dash + half_gap + (i + 1) * spare + i * period + half_gap;
+        push_seg(off, dash);
+    }
+    push_seg(along_len - half_dash, half_dash);
 }

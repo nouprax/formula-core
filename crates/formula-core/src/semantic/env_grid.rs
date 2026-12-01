@@ -7,9 +7,9 @@ use super::commands::{
     read_raw_token_group, remap_synthetic_node, resolve_paint_spec, substitute_macro_params,
 };
 use super::{
-    ColPlacement, LowerCtx, MathLevel, ONE_EM, ONE_PT, PaintToken, ScopeMode, SemAtomClass, SemDim,
-    SemanticItem, SemanticKind, SemanticNode, StopCond, StreamItem, TokenStream, em_from_f32,
-    em_ratio, is_empty_brace_row, lower_scope_cached, lower_stream_until,
+    ColPlacement, LowerCtx, MathLevel, ONE_EM, ONE_PT, PaintToken, ScopeMode, SemDim, SemanticItem,
+    SemanticKind, SemanticNode, StopCond, StreamItem, TokenStream, em_from_f32, em_ratio,
+    is_empty_brace_row, lower_scope_cached, lower_stream_until,
 };
 use crate::cst::{CstElement, CstNode, CstToken, NodeKind, TokenKind, lex_tokens, parse_cst};
 use crate::semantic::{ColSpec, StrokeKind, TableRow, TableSpec, VertAnchor};
@@ -363,7 +363,15 @@ fn lower_grid_env(
                 anchor = parse_vert_anchor(pos);
             }
             if let Some(ref pre) = hdr_brace {
-                let (parsed_cols, parsed_v) = parse_array_preamble(pre);
+                let (parsed_cols, parsed_v, preamble_exceeded) = parse_array_preamble(pre);
+                if preamble_exceeded {
+                    ctx.issue(
+                        "preamble-limit",
+                        "array preamble exceeded maximum column count",
+                        0,
+                        cst_node.text_len,
+                    );
+                }
                 cols = parsed_cols;
                 v_rules = parsed_v;
             }
@@ -912,9 +920,28 @@ fn parse_vert_anchor(s: &str) -> VertAnchor {
     }
 }
 
-fn parse_array_preamble(preamble: &str) -> (Vec<ColSpec>, Vec<StrokeKind>) {
+const MAX_ARRAY_PREAMBLE_COLS: usize = 256;
+const MAX_ARRAY_PREAMBLE_DEPTH: usize = 16;
+
+fn parse_array_preamble(preamble: &str) -> (Vec<ColSpec>, Vec<StrokeKind>, bool) {
+    let mut exceeded = false;
+    let (cols, v_rules) =
+        parse_array_preamble_bounded(preamble, MAX_ARRAY_PREAMBLE_COLS, &mut exceeded, 0);
+    (cols, v_rules, exceeded)
+}
+
+fn parse_array_preamble_bounded(
+    preamble: &str,
+    max_cols: usize,
+    exceeded: &mut bool,
+    depth: usize,
+) -> (Vec<ColSpec>, Vec<StrokeKind>) {
     let mut cols: Vec<ColSpec> = Vec::new();
     let mut v_rules: Vec<StrokeKind> = vec![StrokeKind::None];
+    if depth > MAX_ARRAY_PREAMBLE_DEPTH {
+        *exceeded = true;
+        return (cols, v_rules);
+    }
     let chars: Vec<char> = preamble.chars().collect();
     let mut i = 0usize;
 
@@ -931,6 +958,10 @@ fn parse_array_preamble(preamble: &str) -> (Vec<ColSpec>, Vec<StrokeKind>) {
                     skip_braced_chars(&chars, &mut i);
                 } else {
                     i += 1;
+                }
+                if cols.len() >= max_cols {
+                    *exceeded = true;
+                    break;
                 }
                 cols.push(ColSpec {
                     align,
@@ -958,13 +989,41 @@ fn parse_array_preamble(preamble: &str) -> (Vec<ColSpec>, Vec<StrokeKind>) {
                 }
             }
             '*' => {
-                // `*{num}{sub_preamble}` repetition!
+                // `*{num}{sub_preamble}` repetition bounded by shared `max_cols` budget!
                 i += 1;
                 let count_str = read_braced_chars(&chars, &mut i);
                 let sub_pre = read_braced_chars(&chars, &mut i);
-                let rep = count_str.trim().parse::<usize>().unwrap_or(0).min(64);
-                let (sub_cols, sub_v) = parse_array_preamble(&sub_pre);
-                for _ in 0..rep {
+                let raw_rep = count_str.trim().parse::<usize>().unwrap_or(0);
+                if raw_rep == 0 {
+                    continue;
+                }
+                let remaining = max_cols.saturating_sub(cols.len());
+                if remaining == 0 {
+                    *exceeded = true;
+                    break;
+                }
+                let rep = if raw_rep > MAX_ARRAY_PREAMBLE_COLS {
+                    *exceeded = true;
+                    MAX_ARRAY_PREAMBLE_COLS
+                } else {
+                    raw_rep
+                };
+                let (sub_cols, sub_v) =
+                    parse_array_preamble_bounded(&sub_pre, remaining, exceeded, depth + 1);
+                if sub_cols.is_empty() {
+                    if let Some(&first_v) = sub_v.first()
+                        && first_v != StrokeKind::None
+                        && let Some(last_v) = v_rules.last_mut()
+                    {
+                        *last_v = first_v;
+                    }
+                    continue;
+                }
+                'rep_loop: for _ in 0..rep {
+                    if cols.len() >= max_cols {
+                        *exceeded = true;
+                        break;
+                    }
                     if let Some(&first_v) = sub_v.first()
                         && first_v != StrokeKind::None
                         && let Some(last_v) = v_rules.last_mut()
@@ -972,6 +1031,10 @@ fn parse_array_preamble(preamble: &str) -> (Vec<ColSpec>, Vec<StrokeKind>) {
                         *last_v = first_v;
                     }
                     for (ci, c_spec) in sub_cols.iter().enumerate() {
+                        if cols.len() >= max_cols {
+                            *exceeded = true;
+                            break 'rep_loop;
+                        }
                         cols.push(c_spec.clone());
                         v_rules.push(*sub_v.get(ci + 1).unwrap_or(&StrokeKind::None));
                     }
@@ -987,7 +1050,6 @@ fn parse_array_preamble(preamble: &str) -> (Vec<ColSpec>, Vec<StrokeKind>) {
         }
     }
 
-    let _ = SemAtomClass::Ord;
     (cols, v_rules)
 }
 
