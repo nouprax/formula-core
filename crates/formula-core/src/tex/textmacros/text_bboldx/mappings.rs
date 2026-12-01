@@ -16,7 +16,7 @@ use crate::tex::types::Arg;
 pub(crate) static TEXT_BBOLDX: MacroTable<MacroMethod> = &[
     (
         "textbb",
-        crate::tex::bboldx::methods::choose_text_font as _,
+        crate::tex::types::deep!(crate::tex::bboldx::methods::choose_text_font),
         &[
             Arg::Str(Cow::Borrowed("-bboldx")),
             Arg::Str(Cow::Borrowed("-bboldx-light")),
@@ -25,7 +25,7 @@ pub(crate) static TEXT_BBOLDX: MacroTable<MacroMethod> = &[
     ),
     (
         "textbfbb",
-        crate::tex::bboldx::methods::choose_text_font as _,
+        crate::tex::types::deep!(crate::tex::bboldx::methods::choose_text_font),
         &[
             Arg::Str(Cow::Borrowed("-bboldx-bold")),
             Arg::Str(Cow::Borrowed("-bboldx")),

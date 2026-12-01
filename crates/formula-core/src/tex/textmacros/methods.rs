@@ -30,7 +30,7 @@ pub(crate) fn character(parser: &mut TexParser<'_>, c: &str) -> PResult {
 /// text-base's fallback for a macro: one the math parser defines by a
 /// replacement text (`\newcommand`) is expanded; any other is an error
 /// (undefined ones the math parser's: "Undefined control sequence").
-pub(crate) fn macro_fallback(parser: &mut TexParser<'_>, name: &str) -> PResult {
+pub(crate) async fn macro_fallback(parser: &mut TexParser<'_>, name: &str) -> PResult {
     if let Some(entry) = parser.lookup_math(HandlerType::Macro, name) {
         let replacement = |f: MacroMethod| {
             std::ptr::fn_addr_eq(f, crate::tex::base::methods::r#macro as MacroMethod)
@@ -47,13 +47,13 @@ pub(crate) fn macro_fallback(parser: &mut TexParser<'_>, name: &str) -> PResult 
             ));
         }
     }
-    parser.parse_math(HandlerType::Macro, name)
+    parser.parse_math(HandlerType::Macro, name).await
 }
 
 /// `Comment`: `%`, to the end of the line.
 pub(crate) fn comment(parser: &mut TexParser<'_>, _c: &str, _: &[Arg]) -> PResult {
     let s = parser.string().as_str();
-    let end = s[parser.i..]
+    let end = s[parser.i.min(s.len())..]
         .find('\n')
         .map_or(s.len(), |j| parser.i + j + 1);
     parser.i = end;
@@ -62,7 +62,7 @@ pub(crate) fn comment(parser: &mut TexParser<'_>, _c: &str, _: &[Arg]) -> PResul
 
 /// `Math`: `$...$` and `\(...\)`: the math in a parser of its own, with the
 /// text's environment, an Ord atom in the text.
-pub(crate) fn math(parser: &mut TexParser<'_>, open: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn math(parser: &mut TexParser<'_>, open: &str, _: &[Arg]) -> PResult {
     parser.save_text();
     let open = if open == "$" { "$" } else { "\\(" };
     let s = parser.string();
@@ -84,14 +84,14 @@ pub(crate) fn math(parser: &mut TexParser<'_>, open: &str, _: &[Arg]) -> PResult
                 };
                 if braces == 0 && open == "\\(" && rest.starts_with(')') {
                     let math = s.slice(start..j);
-                    return math_found(parser, math, open, j + 2);
+                    return math_found(parser, math, open, j + 2).await;
                 }
                 j += 1 + len;
                 continue;
             }
             '$' if braces == 0 && open == "$" => {
                 let math = s.slice(start..j);
-                return math_found(parser, math, open, j + 1);
+                return math_found(parser, math, open, j + 1).await;
             }
             '{' => braces += 1,
             '}' => {
@@ -116,14 +116,14 @@ pub(crate) fn math(parser: &mut TexParser<'_>, open: &str, _: &[Arg]) -> PResult
 }
 
 /// The math of [`math`], `math`, after which the text goes on at `next`.
-fn math_found(parser: &mut TexParser<'_>, math: Source, open: &str, next: usize) -> PResult {
+async fn math_found(parser: &mut TexParser<'_>, math: Source, open: &str, next: usize) -> PResult {
     let env = parser.stack.env().borrow().clone();
     let source = format!(
         "{open}{}{}",
         math.as_str(),
         if open == "$" { "$" } else { "\\)" }
     );
-    let mml = TexParser::new(math, &env, parser.configuration)?.mml();
+    let mml = parser.parser(math, env).await?.mml();
     let node = crate::tex::node_factory::ord_atom(
         mml.map_or(Vec::new(), crate::tex::node_factory::Mml::into_nodes),
     );
@@ -194,7 +194,7 @@ pub(crate) fn close_quote(parser: &mut TexParser<'_>, c: &str, _: &[Arg]) -> PRe
 }
 
 fn quote(parser: &mut TexParser<'_>, c: &str, double: &str, single: &str) -> PResult {
-    if parser.string().as_str()[parser.i..].starts_with(c) {
+    if parser.rest().starts_with(c) {
         parser.i += c.len();
         add(parser, double);
     } else {
@@ -230,13 +230,13 @@ pub(crate) fn insert(parser: &mut TexParser<'_>, _name: &str, args: &[Arg]) -> P
 }
 
 /// `Accent`: `\'e` and friends: the accent over the argument.
-pub(crate) fn accent(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+pub(crate) async fn accent(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let accent = args
         .first()
         .and_then(Arg::as_str)
         .and_then(|a| a.chars().next())
         .unwrap_or('´');
-    let body = parser.parse_arg(name)?.into_node();
+    let body = parser.parse_arg(name).await?.into_node();
     parser.push_node(Node::Accent {
         accent,
         body: Box::new(body),
@@ -247,36 +247,36 @@ pub(crate) fn accent(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PR
 }
 
 /// The text of the argument, in the font `variant`.
-fn text_arg(parser: &mut TexParser<'_>, name: &str, variant: &str) -> PResult {
+async fn text_arg(parser: &mut TexParser<'_>, name: &str, variant: &str) -> PResult {
     parser.save_text();
     let arg = parser.get_arg(name)?;
     let mut env = parser.stack.env().borrow().clone();
     env.insert("mathvariant".into(), EnvProp::Str(variant.to_string()));
     let source = arg.as_str().to_string();
-    let nodes = TexParser::new_text(arg, &env, parser.configuration)?.text_nodes(&source);
+    let nodes = parser.text_parser(arg, env).await?.text_nodes(&source);
     parser.push_all(nodes)?;
     DONE
 }
 
 /// `Emph`: the argument in italic, or upright in italic text.
-pub(crate) fn emph(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn emph(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let italic = parser
         .stack
         .env_get("mathvariant")
         .and_then(|v| v.as_str().map(String::from))
         .as_deref()
         == Some("-tex-mathit");
-    text_arg(parser, name, if italic { "normal" } else { "-tex-mathit" })
+    text_arg(parser, name, if italic { "normal" } else { "-tex-mathit" }).await
 }
 
 /// `TextFont`: `\frak{...}`, `\Bbb{...}`.
-pub(crate) fn text_font(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+pub(crate) async fn text_font(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let variant = args
         .first()
         .and_then(Arg::as_str)
         .unwrap_or("normal")
         .to_string();
-    text_arg(parser, name, &variant)
+    text_arg(parser, name, &variant).await
 }
 
 /// `SetFont`: `\bf` and friends, for the rest of the group.
@@ -316,6 +316,6 @@ pub(crate) fn set_size(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> 
 
 /// `CheckAutoload`: `\color`, `\ref`, ...: the math parser's command, with
 /// the text parser.
-pub(crate) fn check_autoload(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
-    parser.parse_math(HandlerType::Macro, &name[1..])
+pub(crate) async fn check_autoload(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    parser.parse_math(HandlerType::Macro, &name[1..]).await
 }

@@ -65,9 +65,9 @@ pub(crate) static AMSMATH_TABLE: crate::tex::token_map::MacroTable<
             Arg::Num(1.0),
         ],
     ),
-    ("bmod", super::methods::bmod as _, &[]),
+    ("bmod", crate::tex::types::deep!(super::methods::bmod), &[]),
     // amsbsy's `\pmb` (MathJax's is `\rlap{#1}\kern1px{#1}`).
-    ("pmb", super::methods::pmb as _, &[]),
+    ("pmb", crate::tex::types::deep!(super::methods::pmb), &[]),
     // amsopn.sty's: `\operator@font lim` (set as `\lim` is) with a line or
     // arrow under or over it, in a `\mathop` (MathJax's is `\mmlToken{mi}`).
     (
@@ -170,7 +170,11 @@ pub(crate) static AMSMATH_TABLE: crate::tex::token_map::MacroTable<
     ("DOTSX", super::methods::relax as _, &[]),
     ("dots", super::methods::dots as _, &[]),
     ("hdotsfor", super::methods::hdots_for as _, &[]),
-    ("intertext", super::methods::intertext as _, &[]),
+    (
+        "intertext",
+        crate::tex::types::deep!(super::methods::intertext),
+        &[],
+    ),
     ("displaybreak", super::methods::display_break as _, &[]),
     (
         "allowdisplaybreaks",

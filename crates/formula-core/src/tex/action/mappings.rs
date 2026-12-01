@@ -16,12 +16,12 @@ use crate::tex::types::Arg;
 pub(crate) static ACTION_MACROS: MacroTable<MacroMethod> = &[
     (
         "toggle",
-        crate::tex::action::configuration::toggle as _,
+        crate::tex::types::deep!(crate::tex::action::configuration::toggle),
         &[],
     ),
     (
         "mathtip",
-        crate::tex::action::configuration::mathtip as _,
+        crate::tex::types::deep!(crate::tex::action::configuration::mathtip),
         &[],
     ),
     (

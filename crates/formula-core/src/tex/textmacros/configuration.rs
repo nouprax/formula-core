@@ -23,7 +23,10 @@ pub(crate) static TEXT_BASE: Configuration = Configuration {
     ],
     fallback: &[
         (HandlerType::Character, super::methods::character),
-        (HandlerType::Macro, super::methods::macro_fallback),
+        (
+            HandlerType::Macro,
+            crate::tex::types::deep!(str super::methods::macro_fallback),
+        ),
     ],
     maps: text_base_maps,
     ..Configuration::EMPTY

@@ -2,6 +2,7 @@
 //! parts [`super::parser`] reads as TeX, and `mhchemParser.toTex`.
 
 use super::parser::{self, Error, Machine, Parsed};
+use crate::stack::{Calls, Frame, Out};
 use crate::tex::regexp::RegExp;
 
 const SIGN: &RegExp = crate::tex::regexp::compiled(r"^[+\-]");
@@ -20,12 +21,16 @@ pub(crate) fn to_tex(
     depth: usize,
 ) -> Result<String, Error> {
     let machine = super::machines::named(type_);
-    let parsed = parser::go(Some(input), machine, depth)?;
-    Texify {
-        limit,
-        compact: false,
-    }
-    .go(&parsed, type_ != "tex")
+    crate::stack::run(|calls| async move {
+        let parsed = parser::go(Some(input), machine, depth, &calls).await?;
+        Texify {
+            limit,
+            compact: false,
+            calls,
+        }
+        .go(&parsed, type_ != "tex")
+        .await
+    })
 }
 
 /// [`to_tex`], each fraction's `\mathchoice{\textstyle X}{X}{X}{X}` written
@@ -38,12 +43,18 @@ pub(crate) fn to_tex_compact(
     limit: usize,
     depth: usize,
 ) -> Result<String, Error> {
-    let parsed = parser::go(Some(input), machine, depth)?;
-    Texify {
-        limit,
-        compact: true,
-    }
-    .go(&parsed, machine.name != "tex")
+    // A stack of calls of its own: the parse and its TeX nest as deep as
+    // the input, and TeX is parsed only once they are done.
+    crate::stack::run(|calls| async move {
+        let parsed = parser::go(Some(input), machine, depth, &calls).await?;
+        Texify {
+            limit,
+            compact: true,
+            calls,
+        }
+        .go(&parsed, machine.name != "tex")
+        .await
+    })
 }
 
 /// The writer, with the bound on what it writes.
@@ -51,6 +62,8 @@ struct Texify {
     limit: usize,
     /// Fractions as `\mhchemtextchoice{X}` (see [`to_tex_compact`]).
     compact: bool,
+    /// The stack of calls its parts are written on.
+    calls: Calls,
 }
 
 /// The error for TeX past the bound.
@@ -81,45 +94,67 @@ impl Texify {
     }
 
     /// `go(input, addOuterBraces)`.
-    fn go(&self, input: &[Parsed], add_outer_braces: bool) -> Result<String, Error> {
-        crate::stack::grown(|| {
-            let mut res = String::new();
-            let mut cee = false;
-            for inputi in input {
-                match inputi {
-                    Parsed::Str(s) => res.push_str(s),
-                    _ => {
-                        res.push_str(&self.go2(inputi)?);
-                        if matches!(inputi, Parsed::P1("1st-level escape", _)) {
-                            cee = true;
-                        }
+    async fn go(&self, input: &[Parsed], add_outer_braces: bool) -> Result<String, Error> {
+        // Nothing to write: no call.
+        if input.is_empty() {
+            return Ok(String::new());
+        }
+        self.calls
+            .call_with(|out| self.go_frame(input, add_outer_braces, out))
+            .await
+    }
+
+    /// [`Texify::write`]'s frame on the stack of calls (made by a
+    /// function of its own, as `write` calls [`Texify::go`], which calls
+    /// it).
+    fn go_frame<'a>(
+        &'a self,
+        input: &'a [Parsed],
+        add_outer_braces: bool,
+        out: Out<Result<String, Error>>,
+    ) -> Frame<'a> {
+        self.calls
+            .frame(|| async move { out.set(self.write(input, add_outer_braces).await) })
+    }
+
+    /// `_go(input, addOuterBraces)`'s body.
+    async fn write(&self, input: &[Parsed], add_outer_braces: bool) -> Result<String, Error> {
+        let mut res = String::new();
+        let mut cee = false;
+        for inputi in input {
+            match inputi {
+                Parsed::Str(s) => res.push_str(s),
+                _ => {
+                    res.push_str(&self.go2(inputi).await?);
+                    if matches!(inputi, Parsed::P1("1st-level escape", _)) {
+                        cee = true;
                     }
                 }
-                self.check(&res)?;
             }
-            if add_outer_braces && !cee && !res.is_empty() {
-                res = format!("{{{res}}}");
-            }
-            Ok(res)
-        })
+            self.check(&res)?;
+        }
+        if add_outer_braces && !cee && !res.is_empty() {
+            res = format!("{{{res}}}");
+        }
+        Ok(res)
     }
 
     /// `_goInner(input)`.
-    fn inner(&self, input: &[Parsed]) -> Result<String, Error> {
-        self.go(input, false)
+    async fn inner(&self, input: &[Parsed]) -> Result<String, Error> {
+        self.go(input, false).await
     }
 
     /// `_go2(buf)`.
-    fn go2(&self, buf: &Parsed) -> Result<String, Error> {
+    async fn go2(&self, buf: &Parsed) -> Result<String, Error> {
         let res = match buf {
             Parsed::Chemfive(c) => {
                 let mut res = String::new();
-                let mut a = self.inner(&c.a)?;
-                let b = self.inner(&c.b)?;
-                let p = self.inner(&c.p)?;
-                let mut o = self.inner(&c.o)?;
-                let q = self.inner(&c.q)?;
-                let d = self.inner(&c.d)?;
+                let mut a = self.inner(&c.a).await?;
+                let b = self.inner(&c.b).await?;
+                let p = self.inner(&c.p).await?;
+                let mut o = self.inner(&c.o).await?;
+                let q = self.inner(&c.q).await?;
+                let d = self.inner(&c.d).await?;
                 // a
                 if !a.is_empty() {
                     if SIGN.test(&a) {
@@ -192,10 +227,10 @@ impl Texify {
             }
             Parsed::P1("roman numeral", p1) => format!("\\mathrm{{{p1}}}"),
             Parsed::P1List("state of aggregation", p1) => {
-                format!("\\mskip2mu {}", self.inner(p1)?)
+                format!("\\mskip2mu {}", self.inner(p1).await?)
             }
             Parsed::P1List("state of aggregation subscript", p1) => {
-                format!("\\mskip1mu {}", self.inner(p1)?)
+                format!("\\mskip1mu {}", self.inner(p1).await?)
             }
             Parsed::Bond(kind) => match get_bond(kind) {
                 Some(res) => res.to_string(),
@@ -206,7 +241,11 @@ impl Texify {
                 self.text_choice(&c)
             }
             Parsed::P1P2List("pu-frac", p1, p2) => {
-                let d = format!("\\frac{{{}}}{{{}}}", self.inner(p1)?, self.inner(p2)?);
+                let d = format!(
+                    "\\frac{{{}}}{{{}}}",
+                    self.inner(p1).await?,
+                    self.inner(p2).await?
+                );
                 self.text_choice(&d)
             }
             Parsed::P1("tex-math", p1) => format!("{p1} "),
@@ -215,22 +254,26 @@ impl Texify {
                     "frac-ce" => "frac",
                     k => k,
                 };
-                format!("\\{name}{{{}}}{{{}}}", self.inner(p1)?, self.inner(p2)?)
+                format!(
+                    "\\{name}{{{}}}{{{}}}",
+                    self.inner(p1).await?,
+                    self.inner(p2).await?
+                )
             }
             Parsed::P1P2List("underbrace", p1, p2) => {
                 format!(
                     "\\underbrace{{{}}}_{{{}}}",
-                    self.inner(p1)?,
-                    self.inner(p2)?
+                    self.inner(p1).await?,
+                    self.inner(p2).await?
                 )
             }
             Parsed::Color(color1, color2) => {
-                format!("{{\\color{{{color1}}}{{{}}}}}", self.inner(color2)?)
+                format!("{{\\color{{{color1}}}{{{}}}}}", self.inner(color2).await?)
             }
             Parsed::Color0(color) => format!("\\color{{{color}}}"),
             Parsed::Arrow(r, rd, rq) => {
-                let rd = self.inner(rd)?;
-                let rq = self.inner(rq)?;
+                let rd = self.inner(rd).await?;
+                let rq = self.inner(rq).await?;
                 let mut arrow = get_arrow(r).ok_or_else(bug_t)?.to_string();
                 if !rd.is_empty() || !rq.is_empty() {
                     if matches!(r.as_str(), "<=>" | "<=>>" | "<<=>" | "<-->") {

@@ -43,7 +43,7 @@ fn xp_size(parser: &mut TexParser<'_>) -> Option<&'static str> {
     let mut size = None;
     for name in ["big", "Big", "bigg", "Bigg"] {
         parser.get_next();
-        let rest = &parser.string()[parser.i..];
+        let rest = parser.rest();
         let word = rest.strip_prefix('\\').map(|r| {
             &r[..r
                 .find(|c: char| !c.is_ascii_alphabetic())
@@ -649,7 +649,7 @@ pub(crate) fn physics_tex(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
 fn xp_token(parser: &mut TexParser<'_>, word: &str) -> bool {
     let before = parser.i;
     parser.get_next();
-    let rest = &parser.string()[parser.i..];
+    let rest = parser.rest();
     let found = rest
         .strip_prefix('\\')
         .and_then(|r| r.strip_prefix(word))

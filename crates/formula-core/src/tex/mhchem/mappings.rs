@@ -26,37 +26,37 @@ pub(crate) static MHCHEM: MacroTable<MacroMethod> = &[
     ),
     (
         "mhchemxrightarrow",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(58409.0), Arg::Num(5.0), Arg::Num(9.0)],
     ),
     (
         "mhchemxleftarrow",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(58408.0), Arg::Num(9.0), Arg::Num(5.0)],
     ),
     (
         "mhchemxleftrightarrow",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(58410.0), Arg::Num(9.0), Arg::Num(9.0)],
     ),
     (
         "mhchemxleftrightarrows",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(58411.0), Arg::Num(9.0), Arg::Num(9.0)],
     ),
     (
         "mhchemxrightleftharpoons",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(58376.0), Arg::Num(5.0), Arg::Num(9.0)],
     ),
     (
         "mhchemxRightleftharpoons",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(58377.0), Arg::Num(5.0), Arg::Num(9.0)],
     ),
     (
         "mhchemxLeftrightharpoons",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(58378.0), Arg::Num(9.0), Arg::Num(11.0)],
     ),
 ];

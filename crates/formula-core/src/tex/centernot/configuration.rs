@@ -17,9 +17,9 @@ use super::mappings;
 
 /// `CenterOver`: MathJax's `\centerOver{base}{over}`: `over` centered on
 /// `base`, of `base`'s class.
-pub(crate) fn center_over(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
-    let base = math_field(parser, name)?;
-    let over = math_field(parser, name)?;
+pub(crate) async fn center_over(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let base = math_field(parser, name).await?;
+    let over = math_field(parser, name).await?;
     let class = crate::tex::enclose_util::centered_class(&base);
     parser.push_node(Node::CenterOver {
         base: Box::new(base),
@@ -34,8 +34,8 @@ pub(crate) fn center_over(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> 
 /// centered on the argument, a relation (`\mathrel`). (MathJax's is
 /// `\centerOver{#1}{⧸}`, of the class of the argument's first atom: an
 /// Ord for `\implies`, whose first atom is a space.)
-pub(crate) fn centernot(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
-    let base = math_field(parser, name)?;
+pub(crate) async fn centernot(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+    let base = math_field(parser, name).await?;
     parser.push_node(Node::CenterOver {
         base: Box::new(base),
         over: Box::new(Node::Symbol {
@@ -51,7 +51,7 @@ pub(crate) fn centernot(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PR
 
 pub(crate) static CENTERNOT_TEX: crate::tex::token_map::MacroTable<
     crate::tex::token_map::MacroMethod,
-> = &[("centernot", centernot as _, &[])];
+> = &[("centernot", crate::tex::types::deep!(centernot), &[])];
 
 fn maps(registry: &mut MapHandler) {
     mappings::register(registry);

@@ -123,14 +123,16 @@ fn join(pieces: Vec<Piece>, x: f32) -> LBox {
 
 /// Splits an in-line formula at its allowed breaks (tex.web §761).
 pub fn segments(node: &Node, font: &dyn MathFont, style: Style) -> Vec<Segment> {
-    segments_with(&Ctx::new(font), node, style)
+    let ctx = Ctx::new(font);
+    ctx.run(segments_with(&ctx, node, style))
 }
 
 /// The text goes on after an in-line formula, so a penalty that ends it (a
 /// final `\\`) stays on the last segment, as TeX keeps a penalty that ends
 /// a math list.
-pub(crate) fn segments_with(ctx: &Ctx, node: &Node, style: Style) -> Vec<Segment> {
+pub(crate) async fn segments_with(ctx: &Ctx<'_>, node: &Node, style: Style) -> Vec<Segment> {
     segment_boxes_with(ctx, top_level(node), Ms::new(style), true)
+        .await
         .0
         .into_iter()
         .map(|s| Segment {
@@ -152,20 +154,24 @@ pub(crate) struct SegmentBox {
 
 /// Cuts a list at the places TeX allows an in-line formula to break.
 /// Also returns the style at the end of the list.
-pub(crate) fn segment_boxes(ctx: &Ctx, items: &[Node], style: Ms) -> (Vec<SegmentBox>, Ms) {
-    segment_boxes_with(ctx, items, style, false)
+pub(crate) async fn segment_boxes(
+    ctx: &Ctx<'_>,
+    items: &[Node],
+    style: Ms,
+) -> (Vec<SegmentBox>, Ms) {
+    segment_boxes_with(ctx, items, style, false).await
 }
 
 /// [`segment_boxes`], the last segment keeping an explicit penalty (or
 /// discretionary) at its end if `open`: math in a paragraph of text, which
 /// goes on after it, as TeX keeps a penalty that ends a math list.
-pub(crate) fn segment_boxes_with(
-    ctx: &Ctx,
+pub(crate) async fn segment_boxes_with(
+    ctx: &Ctx<'_>,
     items: &[Node],
     style: Ms,
     open: bool,
 ) -> (Vec<SegmentBox>, Ms) {
-    let (elems, end_style) = ctx.elems(items, style);
+    let (elems, end_style) = ctx.elems(items, style).await;
     segments_of(elems, end_style, open)
 }
 
@@ -301,8 +307,13 @@ fn segments_of(elems: Vec<Elem>, end_style: Ms, open: bool) -> (Vec<SegmentBox>,
 /// discretionary it breaks at. Also returns the style at the end, whose
 /// size sets the lines' \baselineskip, as TeX uses the one in effect at
 /// the end of a paragraph.
-pub(crate) fn paragraph(ctx: &Ctx, items: &[Node], style: Ms, width: f32) -> (Vec<LBox>, Ms) {
-    let (segments, end_style) = segment_boxes(ctx, items, style);
+pub(crate) async fn paragraph(
+    ctx: &Ctx<'_>,
+    items: &[Node],
+    style: Ms,
+    width: f32,
+) -> (Vec<LBox>, Ms) {
+    let (segments, end_style) = segment_boxes(ctx, items, style).await;
     let m = segments.len();
     if m == 0 {
         return (vec![LBox::default()], end_style);
@@ -414,13 +425,15 @@ pub fn layout_display(
     max_width: Option<f32>,
     overflow: Overflow,
 ) -> DisplayList {
-    display_lines(&Ctx::new(font), node, style, max_width, overflow).0
+    let ctx = Ctx::new(font);
+    ctx.run(display_lines(&ctx, node, style, max_width, overflow))
+        .0
 }
 
 /// [`layout_display`], also returning the baseline of each line (down from
 /// the first's).
-pub(crate) fn display_lines(
-    ctx: &Ctx,
+pub(crate) async fn display_lines(
+    ctx: &Ctx<'_>,
     node: &Node,
     style: Style,
     max_width: Option<f32>,
@@ -476,15 +489,15 @@ pub(crate) fn display_lines(
     let forced = items
         .iter()
         .any(|n| matches!(n, Node::Penalty(p, _) if *p <= FORCE_BREAK));
-    let natural = finish(ctx.node(node, Ms::new(style)));
+    let natural = finish(ctx.node(node, Ms::new(style)).await);
     let too_wide = max_width.is_some_and(|w| natural.width > w);
-    let broken = |max_width| {
-        let (b, baselines) = break_display(ctx, items, style, max_width, indent.as_ref());
+    let broken = async |max_width| {
+        let (b, baselines) = break_display(ctx, items, style, max_width, indent.as_ref()).await;
         (finish(b), baselines)
     };
     match overflow {
         // Lines placed by indentalign, even a single one.
-        Overflow::Linebreak if indent.is_some() => broken(max_width),
+        Overflow::Linebreak if indent.is_some() => broken(max_width).await,
         _ if !too_wide && !forced => (natural, vec![0.0]),
         Overflow::Overflow if !forced => (natural, vec![0.0]),
         // Nothing can be scaled to a width of zero or less.
@@ -497,7 +510,7 @@ pub(crate) fn display_lines(
         // Forced breaks always apply; with Scale or Overflow the lines are
         // otherwise kept whole.
         Overflow::Scale | Overflow::Overflow => {
-            let (list, baselines) = broken(None);
+            let (list, baselines) = broken(None).await;
             match (overflow, max_width) {
                 (Overflow::Scale, Some(w)) if list.width > w && w > 0.0 => {
                     let k = w / list.width;
@@ -506,7 +519,7 @@ pub(crate) fn display_lines(
                 _ => (list, baselines),
             }
         }
-        Overflow::Linebreak => broken(max_width),
+        Overflow::Linebreak => broken(max_width).await,
     }
 }
 
@@ -589,14 +602,14 @@ impl Indent {
     }
 }
 
-fn break_display(
-    ctx: &Ctx,
+async fn break_display(
+    ctx: &Ctx<'_>,
     items: &[Node],
     style: Style,
     max_width: Option<f32>,
     indent_rules: Option<&Indent>,
 ) -> (LBox, Vec<f32>) {
-    let (elems, _) = ctx.elems(items, Ms::new(style));
+    let (elems, _) = ctx.elems(items, Ms::new(style)).await;
 
     // Pieces, and for each the penalty for breaking before it (if allowed)
     // and what a discretionary break there shows at the end of the line.

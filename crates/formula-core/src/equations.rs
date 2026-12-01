@@ -188,13 +188,13 @@ pub(crate) fn display(
         }
         other => {
             let ctx = Ctx::with_labels(font, labels);
-            let (list, _) = display_lines(
+            let (list, _) = ctx.run(display_lines(
                 &ctx,
                 other,
                 Style::Display,
                 options.max_width,
                 options.overflow,
-            );
+            ));
             return (list, ctx.take_missing());
         }
     };
@@ -208,44 +208,51 @@ pub(crate) fn display(
         .filter_map(|t| Some((t.label.clone()?, t.reference.clone())))
         .collect();
     let ctx = Ctx::with_own_labels(font, labels, &own);
-    let tag_lists: Vec<Option<(DisplayList, &Assigned)>> = tags
-        .iter()
-        .map(|t| {
-            t.as_ref().map(|t| {
-                let style = Ms::new(Style::Text);
-                let tag = match &t.form {
-                    Some(form) => ctx.tag_text(form, &t.tag, style),
-                    None => ctx.text(&t.tag, None, style),
+    let list = ctx.run(async {
+        let mut tag_lists: Vec<Option<(DisplayList, &Assigned)>> = Vec::with_capacity(tags.len());
+        for t in &tags {
+            tag_lists.push(match t {
+                Some(t) => {
+                    let style = Ms::new(Style::Text);
+                    let tag = match &t.form {
+                        Some(form) => ctx.tag_text(form, &t.tag, style).await,
+                        None => ctx.text(&t.tag, None, style).await,
+                    };
+                    Some((finish(tag), t))
+                }
+                None => None,
+            });
+        }
+        let layout = Placement {
+            ctx: &ctx,
+            options,
+            left: tagging.side == TagSide::Left || eq.tags_left,
+        };
+        match (eq.kind, eq.body.as_slice()) {
+            (EquationKind::Align, [Node::Array(array, _)])
+                if options.max_width.is_some() && eq.spacing != PairSpacing::Natural =>
+            {
+                layout.align_rows(array, eq.spacing, tag_lists).await
+            }
+            (EquationKind::Align | EquationKind::Gather, [Node::Array(array, _)]) => {
+                layout.rows(array, tag_lists).await
+            }
+            (EquationKind::Multline, [Node::Array(array, _)]) => {
+                layout
+                    .multline(array, &eq.shoves, tag_lists.into_iter().next().flatten())
+                    .await
+            }
+            (_, body) => {
+                let row = match body {
+                    [one] => one.clone(),
+                    many => Node::Row(many.to_vec(), Span::NONE),
                 };
-                (finish(tag), t)
-            })
-        })
-        .collect();
-    let layout = Placement {
-        ctx: &ctx,
-        options,
-        left: tagging.side == TagSide::Left || eq.tags_left,
-    };
-    let list = match (eq.kind, eq.body.as_slice()) {
-        (EquationKind::Align, [Node::Array(array, _)])
-            if options.max_width.is_some() && eq.spacing != PairSpacing::Natural =>
-        {
-            layout.align_rows(array, eq.spacing, tag_lists)
+                layout
+                    .single(&row, tag_lists.into_iter().next().flatten())
+                    .await
+            }
         }
-        (EquationKind::Align | EquationKind::Gather, [Node::Array(array, _)]) => {
-            layout.rows(array, tag_lists)
-        }
-        (EquationKind::Multline, [Node::Array(array, _)]) => {
-            layout.multline(array, &eq.shoves, tag_lists.into_iter().next().flatten())
-        }
-        (_, body) => {
-            let row = match body {
-                [one] => one.clone(),
-                many => Node::Row(many.to_vec(), Span::NONE),
-            };
-            layout.single(&row, tag_lists.into_iter().next().flatten())
-        }
-    };
+    });
     (list, ctx.take_missing())
 }
 
@@ -337,11 +344,11 @@ impl Placement<'_> {
     /// `equation`, or a display with `\tag`: one tag on the first line's
     /// baseline. Line breaking leaves room for the tag; if the equation
     /// still does not fit beside it, the tag gets a line of its own.
-    fn single(&self, body: &Node, tag: Option<(DisplayList, &Assigned)>) -> DisplayList {
+    async fn single(&self, body: &Node, tag: Option<(DisplayList, &Assigned)>) -> DisplayList {
         let o = self.options;
         let lines = |width| display_lines(self.ctx, body, Style::Display, width, o.overflow);
         let Some(tag) = tag else {
-            return lines(o.max_width).0;
+            return lines(o.max_width).await.0;
         };
         let e = tag.0.width;
         let q = e + QUAD;
@@ -351,13 +358,13 @@ impl Placement<'_> {
         let (mut content, mut baselines, mut own_line) = match beside {
             Some(w) if w <= EPS => (empty(0.0), Vec::new(), true),
             _ => {
-                let (c, b) = lines(beside);
+                let (c, b) = lines(beside).await;
                 let own = o.max_width.is_some_and(|z| c.width + q > z + EPS);
                 (c, b, own)
             }
         };
         if own_line {
-            (content, baselines) = lines(o.max_width);
+            (content, baselines) = lines(o.max_width).await;
         }
         own_line = own_line && o.max_width.is_some();
         let w = content.width;
@@ -402,7 +409,7 @@ impl Placement<'_> {
     /// `align` and its relatives with a display width: the column pairs
     /// placed as amsmath places them (see [`align_shift`]), a tag per row
     /// at the margin, or on a line of its own if the row leaves no room.
-    fn align_rows(
+    async fn align_rows(
         &self,
         array: &Array,
         spacing: PairSpacing,
@@ -411,7 +418,7 @@ impl Placement<'_> {
         let o = self.options;
         let z = o.max_width.unwrap_or_default();
         let ms = Ms::new(Style::Display);
-        let (cells, widths) = self.ctx.array_cells(array, ms);
+        let (cells, widths) = self.ctx.array_cells(array, ms).await;
         // empheq sets its tags beside the whole display, sides included
         // (one `\tag*` of its tag box, `\EQ_place_tag:N`, in an `equation*`
         // around `left`, the display and `right`): with sides, every row
@@ -440,7 +447,7 @@ impl Placement<'_> {
             .fold(0.0, f32::max);
         // empheq's sides take their width from the display's (its
         // `\EQ_modify_linewidth`): the alignment is placed in what is left.
-        let sides = self.ctx.sides_width(array, ms);
+        let sides = self.ctx.sides_width(array, ms).await;
         let tightest = total + sides + pairs.saturating_sub(1) as f32 * min_sep;
         let k = if e > 0.0 {
             self.fit(tightest, z - e - 2.0 * MIN_TAG_SEP)
@@ -464,7 +471,7 @@ impl Placement<'_> {
         spaced.column_gaps = (0..widths.len().saturating_sub(1).max(1))
             .map(|j| if j % 2 == 0 { 0.0 } else { placed.sep })
             .collect();
-        let (_, rows) = self.ctx.array_rows(&spaced, ms);
+        let (_, rows) = self.ctx.array_rows(&spaced, ms).await;
         // Room between the rows for tags on lines of their own, or taller
         // or deeper than their rows.
         let n = rows.len();
@@ -493,7 +500,7 @@ impl Placement<'_> {
                 mins[i] = (ta / k, td / k);
             }
         }
-        let (b, rows) = self.ctx.array_rows_with(&spaced, ms, &mins);
+        let (b, rows) = self.ctx.array_rows_with(&spaced, ms, &mins).await;
         let content = scale(finish(b), k);
         let mut out = empty(z.max(content.width + placed.shift * k));
         put(&mut out, content, placed.shift * k, 0.0);
@@ -508,7 +515,7 @@ impl Placement<'_> {
     /// Where amsmath's `\shoveleft` starts a `multline` line, `{}#1`,
     /// relative to the margin: half the space the `{}` adds to the left
     /// (\hskip.5\wd\@ne \hskip-.5\wdz@).
-    fn shove_left_fix(&self, line: &Node) -> f32 {
+    async fn shove_left_fix(&self, line: &Node) -> f32 {
         let ms = Ms::new(Style::Display);
         let plain = match line {
             Node::Row(items, _) => match items.split_first() {
@@ -519,14 +526,18 @@ impl Placement<'_> {
             },
             _ => return 0.0,
         };
-        (self.ctx.node(&plain, ms).width - self.ctx.node(line, ms).width) / 2.0
+        (self.ctx.node(&plain, ms).await.width - self.ctx.node(line, ms).await.width) / 2.0
     }
 
     /// `align` and `gather`: a tag per row, on its baseline.
-    fn rows(&self, array: &Array, tags: Vec<Option<(DisplayList, &Assigned)>>) -> DisplayList {
+    async fn rows(
+        &self,
+        array: &Array,
+        tags: Vec<Option<(DisplayList, &Assigned)>>,
+    ) -> DisplayList {
         let o = self.options;
         let ms = Ms::new(Style::Display);
-        let (b, rows) = self.ctx.array_rows(array, ms);
+        let (b, rows) = self.ctx.array_rows(array, ms).await;
         let natural = b.width;
         if tags.iter().all(Option::is_none) {
             let k = o.max_width.map_or(1.0, |z| self.fit(natural, z));
@@ -591,7 +602,7 @@ impl Placement<'_> {
             .any(|(a, b)| a != b)
             || mins.iter().any(|m| *m != (0.0, 0.0));
         let (b, rows) = if moved {
-            self.ctx.array_rows_with(&spaced, ms, &mins)
+            self.ctx.array_rows_with(&spaced, ms, &mins).await
         } else {
             (b, rows)
         };
@@ -612,7 +623,7 @@ impl Placement<'_> {
     /// `multline`: the first line flush left, the last flush right (a
     /// \multlinegap from the margins), the others centered; the tag on the
     /// last line (the first for tags on the left).
-    fn multline(
+    async fn multline(
         &self,
         array: &Array,
         shoves: &[Option<ColumnAlign>],
@@ -620,23 +631,25 @@ impl Placement<'_> {
     ) -> DisplayList {
         let o = self.options;
         let ms = Ms::new(Style::Display);
-        let mut lines: Vec<DisplayList> = array
-            .rows
-            .iter()
-            .map(|row| finish(self.ctx.node(&row[0], ms)))
-            .collect();
+        let mut lines: Vec<DisplayList> = Vec::with_capacity(array.rows.len());
+        for row in &array.rows {
+            lines.push(finish(self.ctx.node(&row[0], ms).await));
+        }
         let n = lines.len();
         // empheq's sides: beside the lines, on the baseline of their block
         // centered on the axis (a \parbox[c] of the display), from the
         // lines' margins.
-        let sides = array.sides.as_ref().map(|sides| {
-            let (_, rows) = self.ctx.array_rows(array, ms);
-            let top = rows.first().map_or(0.0, |r| r.baseline - r.ascent);
-            let bottom = rows.last().map_or(0.0, |r| r.baseline + r.descent);
-            let y = (top + bottom) / 2.0 + self.ctx.axis(ms);
-            let (left, right) = self.ctx.sides(sides, (y - top, bottom - y), ms);
-            (finish(left), finish(right), y)
-        });
+        let sides = match &array.sides {
+            Some(sides) => {
+                let (_, rows) = self.ctx.array_rows(array, ms).await;
+                let top = rows.first().map_or(0.0, |r| r.baseline - r.ascent);
+                let bottom = rows.last().map_or(0.0, |r| r.baseline + r.descent);
+                let y = (top + bottom) / 2.0 + self.ctx.axis(ms);
+                let (left, right) = self.ctx.sides(sides, (y - top, bottom - y), ms).await;
+                Some((finish(left), finish(right), y))
+            }
+            None => None,
+        };
         let (lw, rw) = sides
             .as_ref()
             .map_or((0.0, 0.0), |(l, r, _)| (l.width, r.width));
@@ -716,7 +729,7 @@ impl Placement<'_> {
         if let (Some((t, _)), false, Some(min)) = (&tag, own_line, mins.get_mut(tagged)) {
             *min = (t.ascent / k, t.descent / k);
         }
-        let (_, rows) = self.ctx.array_rows_with(array, ms, &mins);
+        let (_, rows) = self.ctx.array_rows_with(array, ms, &mins).await;
         let z = o.max_width.unwrap_or(need);
         let mut out = empty(z);
         for (i, (line, row)) in lines.into_iter().zip(&rows).enumerate() {
@@ -725,7 +738,9 @@ impl Placement<'_> {
                 // amsmath's \shoveleft sets the line as `{}#1` would be
                 // set, half the difference to the left: \hskip.5\wd\@ne
                 // \hskip-.5\wdz@.
-                (Some(ColumnAlign::Left), _) => lead + self.shove_left_fix(&array.rows[i][0]) * k,
+                (Some(ColumnAlign::Left), _) => {
+                    lead + self.shove_left_fix(&array.rows[i][0]).await * k
+                }
                 (Some(ColumnAlign::Right), _) => z - trail - w,
                 (_, 0) => lead,
                 (_, i) if i + 1 == n => z - trail - w,

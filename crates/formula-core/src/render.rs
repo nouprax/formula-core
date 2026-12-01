@@ -161,13 +161,13 @@ fn lay_out(
     // In-line formulas have no equation numbers, nor has noerrors' node
     // (MathJax's tags do not finish a formula that has an error).
     let ctx = layout::Ctx::with_labels(font, labels);
-    let (list, _) = linebreak::display_lines(
+    let (list, _) = ctx.run(linebreak::display_lines(
         &ctx,
         &parsed.ast,
         options.style,
         options.max_width,
         options.overflow,
-    );
+    ));
     (list, ctx.take_missing())
 }
 
@@ -300,5 +300,5 @@ pub fn render_latex_segments(
     let tex = tex_engine(options)?;
     let ast = parse(latex, options.style == Style::Display, &tex)?;
     let ctx = layout::Ctx::with_labels(font, &options.labels);
-    Ok(linebreak::segments_with(&ctx, &ast, options.style))
+    Ok(ctx.run(linebreak::segments_with(&ctx, &ast, options.style)))
 }

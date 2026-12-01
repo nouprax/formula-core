@@ -88,6 +88,106 @@ impl<const G: usize, const R: usize> St<G, R> {
     }
 }
 
+/// What a match that repeats a group without bound (generated as states,
+/// not calls, so that it goes on however long the input is) has to go
+/// back to when what it tries fails: where to try next, and what to undo
+/// on the way there (the state as it was).
+#[derive(Clone, Copy)]
+pub(super) enum Back {
+    /// Try state `.0` at `.1`.
+    Try(u16, usize),
+    /// A greedy run of characters at `.1`, `.2` of them, at least `.3`:
+    /// try state `.0` with one fewer.
+    Fewer(u16, usize, usize, usize),
+    /// A lazy run of characters at `.1`, `.2` of them: try state `.0`,
+    /// which takes one more.
+    #[allow(dead_code)] // No pattern has a lazy run in states yet.
+    More(u16, usize, usize),
+    Cap(u8, Span),
+    Open(u8, usize),
+    Start(u8, usize),
+    Count(u8, usize),
+}
+
+/// The places a match goes back to, the last first: on the machine's
+/// stack while they are few, on the heap past them.
+pub(super) struct Trail {
+    near: [std::mem::MaybeUninit<Back>; NEAR],
+    len: usize,
+    far: Vec<Back>,
+}
+
+/// How many places a [`Trail`] keeps on the machine's stack.
+const NEAR: usize = 16;
+
+impl Trail {
+    pub(super) const fn new() -> Self {
+        Trail {
+            near: [std::mem::MaybeUninit::uninit(); NEAR],
+            len: 0,
+            far: Vec::new(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn push(&mut self, back: Back) {
+        if self.len < NEAR {
+            self.near[self.len].write(back);
+            self.len += 1;
+        } else {
+            self.far.push(back);
+        }
+    }
+
+    #[inline]
+    fn pop(&mut self) -> Option<Back> {
+        if let Some(back) = self.far.pop() {
+            return Some(back);
+        }
+        self.len = self.len.checked_sub(1)?;
+        // SAFETY: the places below `len` were written.
+        Some(unsafe { self.near[self.len].assume_init() })
+    }
+}
+
+/// After a failed try: undoes what was done since the last place to go
+/// back to, which it then takes off the trail: the state to try next
+/// (and `i`, and `run` for a run of characters, set for it), `None` if
+/// there is none (the match fails).
+pub(super) fn back<const G: usize, const R: usize>(
+    s: &str,
+    trail: &mut Trail,
+    st: &mut St<G, R>,
+    i: &mut usize,
+    run: &mut usize,
+) -> Option<usize> {
+    loop {
+        match trail.pop()? {
+            Back::Try(p, j) => {
+                *i = j;
+                return Some(usize::from(p));
+            }
+            Back::Fewer(p, j, n, min) => {
+                let j = j - s[..j].chars().next_back().map_or(0, char::len_utf8);
+                if n - 1 > min {
+                    trail.push(Back::Fewer(p, j, n - 1, min));
+                }
+                *i = j;
+                return Some(usize::from(p));
+            }
+            Back::More(p, j, n) => {
+                *i = j;
+                *run = n;
+                return Some(usize::from(p));
+            }
+            Back::Cap(g, span) => st.caps[usize::from(g)] = span,
+            Back::Open(g, at) => st.open[usize::from(g)] = at,
+            Back::Start(r, at) => st.start[usize::from(r)] = at,
+            Back::Count(r, n) => st.count[usize::from(r)] = n,
+        }
+    }
+}
+
 /// JavaScript's `\s`: white space and line terminators.
 pub(crate) fn is_js_space(c: char) -> bool {
     matches!(

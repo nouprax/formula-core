@@ -16,7 +16,7 @@ use crate::tex::types::Arg;
 pub(crate) static CENTERNOT: MacroTable<MacroMethod> = &[
     (
         "centerOver",
-        crate::tex::centernot::configuration::center_over as _,
+        crate::tex::types::deep!(crate::tex::centernot::configuration::center_over),
         &[],
     ),
     (

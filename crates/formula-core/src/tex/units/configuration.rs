@@ -73,7 +73,7 @@ pub(crate) fn unit_frac(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PR
 /// of their own), which layout sets in the style it is in. The font is
 /// nicefrac.sty's default, none (MathJax's is `\mathrm`). With the `ugly`
 /// option, `\frac{font{num}}{font{den}}` (`\@UnitsUglyFrac`).
-pub(crate) fn nice_frac(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn nice_frac(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let mut slots = Slots::default();
     let font = parser
         .get_brackets(name, false)?
@@ -89,16 +89,16 @@ pub(crate) fn nice_frac(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PR
         );
     }
     let at = parser.call_span();
-    let part = |arg: &str| -> Result<Node, TexError> {
+    let part = async |arg: &str| -> Result<Node, TexError> {
         let text = slots.fill(&format!("{font}{{{arg}}}"), at);
         let env = parser.stack.env().borrow().clone();
-        let mml = TexParser::new(text, &env, parser.configuration)?.mml();
+        let mml = parser.parser(text, env).await?.mml();
         Ok(node_factory::ord_atom(
             mml.map_or(Vec::new(), Mml::into_nodes),
         ))
     };
-    let num = part(&num)?;
-    let den = part(&den)?;
+    let num = part(&num).await?;
+    let den = part(&den).await?;
     parser.push_node(Node::NiceFrac {
         num: Box::new(num),
         den: Box::new(den),

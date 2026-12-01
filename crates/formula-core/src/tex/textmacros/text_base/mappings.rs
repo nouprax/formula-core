@@ -15,7 +15,11 @@ use crate::tex::types::Arg;
 
 /// `text-special`.
 pub(crate) static TEXT_SPECIAL: MacroTable<MacroMethod> = &[
-    ("$", crate::tex::textmacros::methods::math as _, &[]),
+    (
+        "$",
+        crate::tex::types::deep!(crate::tex::textmacros::methods::math),
+        &[],
+    ),
     ("%", crate::tex::textmacros::methods::comment as _, &[]),
     (
         "^",
@@ -43,7 +47,11 @@ pub(crate) static TEXT_SPECIAL: MacroTable<MacroMethod> = &[
 
 /// `text-macros`.
 pub(crate) static TEXT_MACROS: MacroTable<MacroMethod> = &[
-    ("(", crate::tex::textmacros::methods::math as _, &[]),
+    (
+        "(",
+        crate::tex::types::deep!(crate::tex::textmacros::methods::math),
+        &[],
+    ),
     ("$", crate::tex::textmacros::methods::self_quote as _, &[]),
     ("_", crate::tex::textmacros::methods::self_quote as _, &[]),
     ("%", crate::tex::textmacros::methods::self_quote as _, &[]),
@@ -59,60 +67,64 @@ pub(crate) static TEXT_MACROS: MacroTable<MacroMethod> = &[
     ),
     (
         "'",
-        crate::tex::textmacros::methods::accent as _,
+        crate::tex::types::deep!(crate::tex::textmacros::methods::accent),
         &[Arg::Str(Cow::Borrowed("´"))],
     ),
     (
         "’",
-        crate::tex::textmacros::methods::accent as _,
+        crate::tex::types::deep!(crate::tex::textmacros::methods::accent),
         &[Arg::Str(Cow::Borrowed("´"))],
     ),
     (
         "`",
-        crate::tex::textmacros::methods::accent as _,
+        crate::tex::types::deep!(crate::tex::textmacros::methods::accent),
         &[Arg::Str(Cow::Borrowed("`"))],
     ),
     (
         "‘",
-        crate::tex::textmacros::methods::accent as _,
+        crate::tex::types::deep!(crate::tex::textmacros::methods::accent),
         &[Arg::Str(Cow::Borrowed("`"))],
     ),
     (
         "^",
-        crate::tex::textmacros::methods::accent as _,
+        crate::tex::types::deep!(crate::tex::textmacros::methods::accent),
         &[Arg::Str(Cow::Borrowed("^"))],
     ),
     (
         "\"",
-        crate::tex::textmacros::methods::accent as _,
+        crate::tex::types::deep!(crate::tex::textmacros::methods::accent),
         &[Arg::Str(Cow::Borrowed("¨"))],
     ),
     (
         "~",
-        crate::tex::textmacros::methods::accent as _,
+        crate::tex::types::deep!(crate::tex::textmacros::methods::accent),
         &[Arg::Str(Cow::Borrowed("~"))],
     ),
     (
         "=",
-        crate::tex::textmacros::methods::accent as _,
+        crate::tex::types::deep!(crate::tex::textmacros::methods::accent),
         &[Arg::Str(Cow::Borrowed("¯"))],
     ),
     (
         ".",
-        crate::tex::textmacros::methods::accent as _,
+        crate::tex::types::deep!(crate::tex::textmacros::methods::accent),
         &[Arg::Str(Cow::Borrowed("˙"))],
     ),
     (
         "u",
-        crate::tex::textmacros::methods::accent as _,
+        crate::tex::types::deep!(crate::tex::textmacros::methods::accent),
         &[Arg::Str(Cow::Borrowed("˘"))],
     ),
     (
         "v",
-        crate::tex::textmacros::methods::accent as _,
+        crate::tex::types::deep!(crate::tex::textmacros::methods::accent),
         &[Arg::Str(Cow::Borrowed("ˇ"))],
     ),
-    ("emph", crate::tex::textmacros::methods::emph as _, &[]),
+    (
+        "emph",
+        crate::tex::types::deep!(crate::tex::textmacros::methods::emph),
+        &[],
+    ),
     (
         "rm",
         crate::tex::textmacros::methods::set_font as _,
@@ -155,12 +167,12 @@ pub(crate) static TEXT_MACROS: MacroTable<MacroMethod> = &[
     ),
     (
         "frak",
-        crate::tex::textmacros::methods::text_font as _,
+        crate::tex::types::deep!(crate::tex::textmacros::methods::text_font),
         &[Arg::Str(Cow::Borrowed("fraktur"))],
     ),
     (
         "Bbb",
-        crate::tex::textmacros::methods::text_font as _,
+        crate::tex::types::deep!(crate::tex::textmacros::methods::text_font),
         &[Arg::Str(Cow::Borrowed("double-struck"))],
     ),
     (
@@ -363,62 +375,62 @@ pub(crate) static TEXT_MACROS: MacroTable<MacroMethod> = &[
     ),
     (
         "color",
-        crate::tex::textmacros::methods::check_autoload as _,
+        crate::tex::types::deep!(crate::tex::textmacros::methods::check_autoload),
         &[],
     ),
     (
         "textcolor",
-        crate::tex::textmacros::methods::check_autoload as _,
+        crate::tex::types::deep!(crate::tex::textmacros::methods::check_autoload),
         &[],
     ),
     (
         "colorbox",
-        crate::tex::textmacros::methods::check_autoload as _,
+        crate::tex::types::deep!(crate::tex::textmacros::methods::check_autoload),
         &[],
     ),
     (
         "fcolorbox",
-        crate::tex::textmacros::methods::check_autoload as _,
+        crate::tex::types::deep!(crate::tex::textmacros::methods::check_autoload),
         &[],
     ),
     (
         "href",
-        crate::tex::textmacros::methods::check_autoload as _,
+        crate::tex::types::deep!(crate::tex::textmacros::methods::check_autoload),
         &[],
     ),
     (
         "style",
-        crate::tex::textmacros::methods::check_autoload as _,
+        crate::tex::types::deep!(crate::tex::textmacros::methods::check_autoload),
         &[],
     ),
     (
         "class",
-        crate::tex::textmacros::methods::check_autoload as _,
+        crate::tex::types::deep!(crate::tex::textmacros::methods::check_autoload),
         &[],
     ),
     (
         "data",
-        crate::tex::textmacros::methods::check_autoload as _,
+        crate::tex::types::deep!(crate::tex::textmacros::methods::check_autoload),
         &[],
     ),
     (
         "cssId",
-        crate::tex::textmacros::methods::check_autoload as _,
+        crate::tex::types::deep!(crate::tex::textmacros::methods::check_autoload),
         &[],
     ),
     (
         "unicode",
-        crate::tex::textmacros::methods::check_autoload as _,
+        crate::tex::types::deep!(crate::tex::textmacros::methods::check_autoload),
         &[],
     ),
     (
         "U",
-        crate::tex::textmacros::methods::check_autoload as _,
+        crate::tex::types::deep!(crate::tex::textmacros::methods::check_autoload),
         &[],
     ),
     (
         "char",
-        crate::tex::textmacros::methods::check_autoload as _,
+        crate::tex::types::deep!(crate::tex::textmacros::methods::check_autoload),
         &[],
     ),
     (
@@ -433,23 +445,39 @@ pub(crate) static TEXT_MACROS: MacroTable<MacroMethod> = &[
     ),
     (
         "underline",
-        crate::tex::base::methods::under_over as _,
+        crate::tex::types::deep!(crate::tex::base::methods::under_over),
         &[Arg::Str(Cow::Borrowed("2015"))],
     ),
-    ("llap", crate::tex::base::methods::lap as _, &[]),
-    ("rlap", crate::tex::base::methods::lap as _, &[]),
-    ("phantom", crate::tex::base::methods::phantom as _, &[]),
+    (
+        "llap",
+        crate::tex::types::deep!(crate::tex::base::methods::lap),
+        &[],
+    ),
+    (
+        "rlap",
+        crate::tex::types::deep!(crate::tex::base::methods::lap),
+        &[],
+    ),
+    (
+        "phantom",
+        crate::tex::types::deep!(crate::tex::base::methods::phantom),
+        &[],
+    ),
     (
         "vphantom",
-        crate::tex::base::methods::phantom as _,
+        crate::tex::types::deep!(crate::tex::base::methods::phantom),
         &[Arg::Num(1.0), Arg::Num(0.0)],
     ),
     (
         "hphantom",
-        crate::tex::base::methods::phantom as _,
+        crate::tex::types::deep!(crate::tex::base::methods::phantom),
         &[Arg::Num(0.0), Arg::Num(1.0)],
     ),
-    ("smash", crate::tex::base::methods::smash as _, &[]),
+    (
+        "smash",
+        crate::tex::types::deep!(crate::tex::base::methods::smash),
+        &[],
+    ),
     ("mmlToken", crate::tex::base::methods::mml_token as _, &[]),
 ];
 

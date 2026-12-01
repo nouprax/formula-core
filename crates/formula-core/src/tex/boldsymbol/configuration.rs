@@ -17,14 +17,14 @@ use super::mappings;
 /// `BoldsymbolMethods.Boldsymbol`: `\boldsymbol{math}`: its symbols bold
 /// (MathJax marks its tokens and makes them bold in a filter of the MathML
 /// tree; the AST's symbols are made bold as they are made).
-pub(crate) fn boldsymbol(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn boldsymbol(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let old = parser.stack.env_get("boldsymbol");
     parser
         .stack
         .env()
         .borrow_mut()
         .insert("boldsymbol".into(), EnvProp::Bool(true));
-    let body = math_field(parser, name);
+    let body = math_field(parser, name).await;
     {
         let env = parser.stack.env();
         let mut env = env.borrow_mut();

@@ -34,17 +34,21 @@ fn fonts(args: &[Arg]) -> [&str; 3] {
 
 /// `ChooseFont`: `\mathbb`, `\mathbfbb`: the argument in the font for the
 /// options.
-pub(crate) fn choose_font(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+pub(crate) async fn choose_font(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let [normal, light, bfbb] = fonts(args);
     let font = bbx_font(parser, normal, light, bfbb).to_string();
-    crate::tex::base::methods::math_font(parser, name, &[Arg::Str(Cow::Owned(font))])
+    crate::tex::base::methods::math_font(parser, name, &[Arg::Str(Cow::Owned(font))]).await
 }
 
 /// `ChooseTextFont`: `\textbb`, `\textbfbb` in text.
-pub(crate) fn choose_text_font(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+pub(crate) async fn choose_text_font(
+    parser: &mut TexParser<'_>,
+    name: &str,
+    args: &[Arg],
+) -> PResult {
     let [normal, light, bfbb] = fonts(args);
     let font = bbx_font(parser, normal, light, bfbb).to_string();
-    crate::tex::textmacros::methods::text_font(parser, name, &[Arg::Str(Cow::Owned(font))])
+    crate::tex::textmacros::methods::text_font(parser, name, &[Arg::Str(Cow::Owned(font))]).await
 }
 
 /// A bboldx character as Unicode has it double-struck: the Greek letters

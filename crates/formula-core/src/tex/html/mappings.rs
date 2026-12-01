@@ -14,11 +14,31 @@ use crate::tex::types::Arg;
 
 /// `html_macros`.
 pub(crate) static HTML_MACROS: MacroTable<MacroMethod> = &[
-    ("data", crate::tex::html::methods::data as _, &[]),
-    ("href", crate::tex::html::methods::href as _, &[]),
-    ("class", crate::tex::html::methods::class as _, &[]),
-    ("style", crate::tex::html::methods::style as _, &[]),
-    ("cssId", crate::tex::html::methods::id as _, &[]),
+    (
+        "data",
+        crate::tex::types::deep!(crate::tex::html::methods::data),
+        &[],
+    ),
+    (
+        "href",
+        crate::tex::types::deep!(crate::tex::html::methods::href),
+        &[],
+    ),
+    (
+        "class",
+        crate::tex::types::deep!(crate::tex::html::methods::class),
+        &[],
+    ),
+    (
+        "style",
+        crate::tex::types::deep!(crate::tex::html::methods::style),
+        &[],
+    ),
+    (
+        "cssId",
+        crate::tex::types::deep!(crate::tex::html::methods::id),
+        &[],
+    ),
 ];
 
 /// Registers the package's maps.

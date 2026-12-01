@@ -512,7 +512,7 @@ impl Span {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum Node {
     Symbol {
         ch: char,
@@ -1316,13 +1316,45 @@ impl Node {
 
     /// [`Node::unstyled`], to change.
     pub fn unstyled_mut(&mut self) -> &mut Node {
-        match self {
-            Node::Styled { body, .. } => body.unstyled_mut(),
-            node => node,
+        let mut node = self;
+        while let Node::Styled { body, .. } = node {
+            node = body;
         }
+        node
     }
 
     pub fn class(&self) -> Option<AtomClass> {
+        // A node that takes its class from a node in it (its body, its
+        // base) passes it on: in a loop, as such nodes nest as deep as a
+        // formula does.
+        let mut node = self;
+        let mut enclosed = false;
+        let class = loop {
+            node = match node {
+                Node::IndentAlign { body, .. } | Node::Styled { body, .. } => body,
+                Node::Scripts { base, .. } => base,
+                // MathJax's menclose takes its body's class: that of a
+                // single atom in its braces (MathJax reads them as the
+                // argument's delimiters, not as a group), else Ord.
+                Node::Enclose(e, _) => {
+                    enclosed = true;
+                    match &e.body {
+                        Node::Row(items, _) if items.len() == 1 => &items[0],
+                        body => body,
+                    }
+                }
+                node => break node.own_class(),
+            };
+        };
+        if enclosed {
+            class.or(Some(AtomClass::Ord))
+        } else {
+            class
+        }
+    }
+
+    /// The class of a node that does not take it from a node in it.
+    fn own_class(&self) -> Option<AtomClass> {
         match self {
             Node::Symbol { class, .. } | Node::SizedDelimiter { class, .. } => Some(*class),
             Node::Space(_, _)
@@ -1341,8 +1373,10 @@ impl Node {
                 AtomClass::Inner
             }),
             Node::VBox { .. } | Node::ParBox { .. } => Some(AtomClass::Ord),
-            Node::IndentAlign { body, .. } => body.class(),
-            Node::Scripts { base, .. } => base.class(),
+            Node::IndentAlign { .. }
+            | Node::Scripts { .. }
+            | Node::Styled { .. }
+            | Node::Enclose(..) => unreachable!("passed on by `class`"),
             Node::Operator { .. } | Node::SideSet(_, _) | Node::AdjustLimits(_, _) => {
                 Some(AtomClass::Op)
             }
@@ -1367,18 +1401,9 @@ impl Node {
             | Node::Inference(_, _)
             | Node::Sequent(_, _)
             | Node::Colored { .. } => Some(AtomClass::Ord),
-            Node::Styled { body, .. } => body.class(),
             Node::Stack { class, .. }
             | Node::Atom { class, .. }
             | Node::CenterOver { class, .. } => Some(*class),
-            // MathJax's menclose takes its body's class: that of a single
-            // atom in its braces (MathJax reads them as the argument's
-            // delimiters, not as a group), else Ord.
-            Node::Enclose(e, _) => match &e.body {
-                Node::Row(items, _) if items.len() == 1 => items[0].class(),
-                body => body.class(),
-            }
-            .or(Some(AtomClass::Ord)),
             Node::Root { .. }
             | Node::Phantom { .. }
             | Node::HalfPhantom(_, _)
@@ -1404,8 +1429,8 @@ impl Node {
     /// Calls `f` on each node directly in this one (in its fields, its
     /// array's cells, the math in its text). Children shared with another
     /// node (an `Rc` held twice) are skipped.
-    pub fn for_each_child_mut(&mut self, f: &mut dyn FnMut(&mut Node)) {
-        fn text(t: &mut Text, f: &mut dyn FnMut(&mut Node)) {
+    pub fn for_each_child_mut<'a>(&'a mut self, f: &mut dyn FnMut(&'a mut Node)) {
+        fn text<'a>(t: &'a mut Text, f: &mut dyn FnMut(&'a mut Node)) {
             for part in &mut t.parts {
                 if let TextPiece::Math(n) = part {
                     f(n);
@@ -1526,14 +1551,14 @@ impl Node {
             }
             Node::PreScripts(nodes, _) => nodes.iter_mut().for_each(f),
             Node::SideSet(side, _) => {
-                f(&mut side.base);
                 let SideSet {
+                    base,
                     pre_sub,
                     pre_sup,
                     post_sub,
                     post_sup,
-                    ..
                 } = &mut **side;
+                f(base);
                 for n in [pre_sub, pre_sup, post_sub, post_sup].into_iter().flatten() {
                     f(n);
                 }
@@ -1562,32 +1587,761 @@ impl Node {
         }
     }
 
+    /// [`Node::for_each_child_mut`], to read: the same nodes in the same
+    /// order, but none shared through an `Rc` (an `Rc` the node holds alone
+    /// is reached by [`Node::for_each_child_mut`]; see [`Clone for
+    /// Node`](#impl-Clone-for-Node)).
+    pub fn for_each_child<'a>(&'a self, f: &mut dyn FnMut(&'a Node)) {
+        fn text<'a>(t: &'a Text, f: &mut dyn FnMut(&'a Node)) {
+            for part in &t.parts {
+                if let TextPiece::Math(n) = part {
+                    f(n);
+                }
+            }
+        }
+        match self {
+            Node::Symbol { .. }
+            | Node::Space(..)
+            | Node::Penalty(..)
+            | Node::Strut { .. }
+            | Node::Operator { .. }
+            | Node::Middle(..)
+            | Node::StyleSwitch(..)
+            | Node::SizeSwitch(..)
+            | Node::NonScript { .. }
+            | Node::Kern(..)
+            | Node::SizedDelimiter { .. }
+            | Node::ColorSwitch(..)
+            | Node::Rule { .. }
+            | Node::DotsFor { .. }
+            | Node::DisplayDelimiter { .. }
+            | Node::XMathStrut { .. } => {}
+            Node::Row(nodes, _) | Node::Delimited { body: nodes, .. } => nodes.iter().for_each(f),
+            Node::Scripts { base, sup, sub, .. } => {
+                f(base);
+                sup.iter().chain(sub.iter()).for_each(|n| f(n));
+            }
+            Node::Frac { num, den, .. } => {
+                f(num);
+                f(den);
+            }
+            Node::Root {
+                degree, radicand, ..
+            } => {
+                f(degree);
+                f(radicand);
+            }
+            Node::Sqrt(body, _)
+            | Node::Overline(body, _)
+            | Node::Underline(body, _)
+            | Node::HalfPhantom(body, _)
+            | Node::Accent { body, .. }
+            | Node::Brace { body, .. }
+            | Node::Phantom { body, .. }
+            | Node::Smash { body, .. }
+            | Node::Discretionary {
+                pre_break: body, ..
+            }
+            | Node::VBox { body, .. }
+            | Node::IndentAlign { body, .. }
+            | Node::Atom { body, .. }
+            | Node::Shift { body, .. }
+            | Node::Lap { body, .. }
+            | Node::Cramped { body, .. }
+            | Node::Frame { body, .. }
+            | Node::Colored { body, .. }
+            | Node::Styled { body, .. }
+            | Node::Bracket { body, .. } => f(body),
+            Node::Stack {
+                base, over, under, ..
+            } => {
+                f(base);
+                over.iter().chain(under.iter()).for_each(|n| f(n));
+            }
+            Node::CenterOver { base, over, .. } => {
+                f(base);
+                f(over);
+            }
+            Node::Cancel { body, to, .. } => {
+                f(body);
+                to.iter().for_each(|n| f(n));
+            }
+            Node::GenFrac(g, _) => {
+                f(&g.num);
+                f(&g.den);
+            }
+            Node::ParBox { text: texts, .. } => texts.iter().for_each(|t| text(t, f)),
+            Node::Text { text: t, .. } => text(t, f),
+            Node::Ref { eq, .. } => {
+                if let Some(form) = eq {
+                    text(&form.left, f);
+                    text(&form.right, f);
+                }
+            }
+            Node::Array(array, _) => {
+                array.rows.iter().flatten().for_each(&mut *f);
+                if let Some(sides) = &array.sides {
+                    sides.iter().for_each(f);
+                }
+            }
+            Node::Equations(eq, _) => {
+                eq.body.iter().for_each(&mut *f);
+                for spec in &eq.tags {
+                    if let Some((t, _)) = &spec.tag {
+                        text(t, f);
+                    }
+                }
+                for form in &eq.tag_forms {
+                    text(&form.left, f);
+                    text(&form.right, f);
+                }
+            }
+            // Shared, with an `Rc`.
+            Node::XArrow { .. } => {}
+            Node::Choice(nodes, _) => nodes.iter().for_each(f),
+            Node::TextChoice(node, _) => f(node),
+            Node::NiceFrac { num, den, .. } => {
+                f(num);
+                f(den);
+            }
+            Node::PreScripts(nodes, _) => nodes.iter().for_each(f),
+            Node::SideSet(side, _) => {
+                let SideSet {
+                    base,
+                    pre_sub,
+                    pre_sup,
+                    post_sub,
+                    post_sup,
+                } = &**side;
+                f(base);
+                for n in [pre_sub, pre_sup, post_sub, post_sup].into_iter().flatten() {
+                    f(n);
+                }
+            }
+            Node::Enclose(e, _) => f(&e.body),
+            Node::Inference(inference, _) => {
+                let Inference {
+                    premises,
+                    conclusion,
+                    left,
+                    right,
+                    ..
+                } = &**inference;
+                premises.iter().for_each(&mut *f);
+                f(conclusion);
+                left.iter().chain(right.iter()).for_each(f);
+            }
+            Node::Sequent(parts, _) => parts.iter().for_each(f),
+            Node::ProofTree(proofs, _) => proofs.iter().for_each(f),
+            Node::AdjustLimits(..) => {}
+        }
+    }
+
     /// Makes every node's span cover the nodes in it (`x^2`'s scripts are
     /// made at the `^`), and gives a node made from nothing typed the span
     /// of the node it is in.
+    ///
+    /// A walk over the tree with a stack of its own, in two passes over the
+    /// nodes in the same order (one that reaches a node before the nodes in
+    /// it): the first reads each node's span and the node it is in, from
+    /// which the spans covering the nodes in each are found from the last
+    /// node back; the second sets them.
     pub(crate) fn fill_spans(&mut self) {
-        fn up(node: &mut Node) {
-            crate::stack::grown(|| {
-                let mut inner = Span::NONE;
-                node.for_each_child_mut(&mut |child| {
-                    up(child);
-                    inner = inner.union(child.span());
-                });
-                let span = node.span_mut();
-                *span = span.union(inner);
-            })
+        // Each node's span and the index of the node it is in.
+        let mut nodes: Vec<(Span, usize)> = Vec::new();
+        let mut pending: Vec<(&mut Node, usize)> = vec![(self, usize::MAX)];
+        while let Some((node, outer)) = pending.pop() {
+            let index = nodes.len();
+            nodes.push((node.span(), outer));
+            node.for_each_child_mut(&mut |child| pending.push((child, index)));
         }
-        fn down(node: &mut Node, outer: Span) {
-            crate::stack::grown(|| {
-                if node.span().is_none() {
-                    *node.span_mut() = outer;
-                }
-                let span = node.span();
-                node.for_each_child_mut(&mut |child| down(child, span));
-            })
+        // The nodes in a node come after it: from the last node back, each
+        // node's span is whole when it is reached.
+        for index in (1..nodes.len()).rev() {
+            let (span, outer) = nodes[index];
+            let whole = nodes[outer].0.union(span);
+            nodes[outer].0 = whole;
         }
-        up(self);
-        down(self, Span::NONE);
+        let mut spans = nodes.into_iter().map(|(span, _)| span);
+        let mut pending: Vec<(&mut Node, Span)> = vec![(self, Span::NONE)];
+        while let Some((node, outer)) = pending.pop() {
+            let mut span = spans.next().expect("the same nodes");
+            if span.is_none() {
+                span = outer;
+            }
+            *node.span_mut() = span;
+            node.for_each_child_mut(&mut |child| pending.push((child, span)));
+        }
+    }
+}
+
+/// A copy of a node, made with a stack of its own (a derived `clone`
+/// recurses once per level of nesting): the node with the nodes in it left
+/// empty ([`Node::bare`]), then each of those the same way, in place. The
+/// nodes held through an `Rc` are shared, as a derived `clone` shares them.
+impl Clone for Node {
+    fn clone(&self) -> Node {
+        let mut copy = self.bare();
+        // (Allocated only for a node with nodes in it.)
+        let mut pending: Vec<(&Node, &mut Node)> = Vec::new();
+        let mut from = Vec::new();
+        let mut next = Some((self, &mut copy));
+        while let Some((node, to)) = next.take().or_else(|| pending.pop()) {
+            node.for_each_owned(&mut |child| from.push(child));
+            let mut from = from.drain(..);
+            // The copy holds the same nodes in the same places, and shares
+            // the `Rc`s, which `for_each_owned_mut` skips as
+            // `for_each_owned` does.
+            to.for_each_owned_mut(&mut |child| {
+                let node = from.next().expect("the copy has the node's nodes");
+                *child = node.bare();
+                pending.push((node, child));
+            });
+        }
+        copy
+    }
+}
+
+impl Node {
+    /// [`Node::for_each_child`] and an operator's body.
+    fn for_each_owned<'a>(&'a self, f: &mut dyn FnMut(&'a Node)) {
+        match self {
+            Node::Operator {
+                op: Operator::Body(body),
+                ..
+            } => f(body),
+            node => node.for_each_child(f),
+        }
+    }
+
+    /// [`Node::for_each_child_mut`] and an operator's body.
+    fn for_each_owned_mut<'a>(&'a mut self, f: &mut dyn FnMut(&'a mut Node)) {
+        match self {
+            Node::Operator {
+                op: Operator::Body(body),
+                ..
+            } => f(body),
+            node => node.for_each_child_mut(f),
+        }
+    }
+
+    /// A copy of the node with each node [`Node::for_each_owned`] reaches
+    /// in it empty (the copy has them in the same places, for
+    /// [`Node::clone`] to fill).
+    fn bare(&self) -> Node {
+        fn empty(_: &Node) -> Node {
+            Node::empty()
+        }
+        fn boxed(_: &Node) -> Box<Node> {
+            Box::new(Node::empty())
+        }
+        fn all(nodes: &[Node]) -> Vec<Node> {
+            nodes.iter().map(empty).collect()
+        }
+        fn text(t: &Text) -> Text {
+            Text {
+                source: t.source.clone(),
+                parts: t
+                    .parts
+                    .iter()
+                    .map(|part| match part {
+                        TextPiece::Plain(p) => TextPiece::Plain(p.clone()),
+                        TextPiece::Math(_) => TextPiece::Math(Node::empty()),
+                    })
+                    .collect(),
+            }
+        }
+        fn form(f: &TagForm) -> TagForm {
+            TagForm {
+                left: text(&f.left),
+                right: text(&f.right),
+                format: f.format.clone(),
+            }
+        }
+        match self {
+            Node::Symbol { ch, class, span } => Node::Symbol {
+                ch: *ch,
+                class: *class,
+                span: *span,
+            },
+            Node::Space(em, span) => Node::Space(*em, *span),
+            Node::Row(nodes, span) => Node::Row(all(nodes), *span),
+            Node::Scripts { sup, sub, span, .. } => Node::Scripts {
+                base: Box::new(Node::empty()),
+                sup: sup.as_deref().map(boxed),
+                sub: sub.as_deref().map(boxed),
+                span: *span,
+            },
+            Node::Frac { span, .. } => Node::Frac {
+                num: Box::new(Node::empty()),
+                den: Box::new(Node::empty()),
+                span: *span,
+            },
+            Node::Sqrt(_, span) => Node::Sqrt(Box::new(Node::empty()), *span),
+            Node::Root { span, .. } => Node::Root {
+                degree: Box::new(Node::empty()),
+                radicand: Box::new(Node::empty()),
+                span: *span,
+            },
+            Node::Accent {
+                accent,
+                stretchy,
+                span,
+                ..
+            } => Node::Accent {
+                accent: *accent,
+                body: Box::new(Node::empty()),
+                stretchy: *stretchy,
+                span: *span,
+            },
+            Node::Overline(_, span) => Node::Overline(Box::new(Node::empty()), *span),
+            Node::Underline(_, span) => Node::Underline(Box::new(Node::empty()), *span),
+            Node::Brace {
+                over,
+                ch,
+                limits,
+                span,
+                ..
+            } => Node::Brace {
+                body: Box::new(Node::empty()),
+                over: *over,
+                ch: *ch,
+                limits: *limits,
+                span: *span,
+            },
+            Node::Stack {
+                over,
+                under,
+                class,
+                span,
+                ..
+            } => Node::Stack {
+                base: Box::new(Node::empty()),
+                over: over.as_deref().map(boxed),
+                under: under.as_deref().map(boxed),
+                class: *class,
+                span: *span,
+            },
+            Node::GenFrac(g, span) => Node::GenFrac(
+                Box::new(GenFrac {
+                    num: Node::empty(),
+                    den: Node::empty(),
+                    ..**g
+                }),
+                *span,
+            ),
+            Node::Phantom { h, v, span, .. } => Node::Phantom {
+                body: Box::new(Node::empty()),
+                h: *h,
+                v: *v,
+                span: *span,
+            },
+            Node::HalfPhantom(_, span) => Node::HalfPhantom(Box::new(Node::empty()), *span),
+            Node::Smash {
+                top, bottom, span, ..
+            } => Node::Smash {
+                body: Box::new(Node::empty()),
+                top: *top,
+                bottom: *bottom,
+                span: *span,
+            },
+            Node::Penalty(p, span) => Node::Penalty(*p, *span),
+            Node::Strut {
+                height,
+                depth,
+                span,
+            } => Node::Strut {
+                height: *height,
+                depth: *depth,
+                span: *span,
+            },
+            Node::Operator { op, limits, span } => Node::Operator {
+                op: match op {
+                    Operator::Large(c) => Operator::Large(*c),
+                    Operator::Name(n) => Operator::Name(n.clone()),
+                    Operator::Small(c) => Operator::Small(*c),
+                    Operator::Body(_) => Operator::Body(Box::new(Node::empty())),
+                },
+                limits: *limits,
+                span: *span,
+            },
+            Node::Delimited {
+                open,
+                body,
+                close,
+                span,
+            } => Node::Delimited {
+                open: *open,
+                body: all(body),
+                close: *close,
+                span: *span,
+            },
+            Node::Middle(c, span) => Node::Middle(*c, *span),
+            Node::StyleSwitch(style, span) => Node::StyleSwitch(*style, *span),
+            Node::SizeSwitch(size, span) => Node::SizeSwitch(*size, *span),
+            Node::NonScript { span } => Node::NonScript { span: *span },
+            Node::Kern(length, span) => Node::Kern(*length, *span),
+            Node::Discretionary { span, .. } => Node::Discretionary {
+                pre_break: Box::new(Node::empty()),
+                span: *span,
+            },
+            Node::VBox {
+                position,
+                width,
+                span,
+                ..
+            } => Node::VBox {
+                body: Box::new(Node::empty()),
+                position: *position,
+                width: *width,
+                span: *span,
+            },
+            Node::IndentAlign {
+                aligns,
+                shifts,
+                span,
+                ..
+            } => Node::IndentAlign {
+                body: Box::new(Node::empty()),
+                aligns: *aligns,
+                shifts: *shifts,
+                span: *span,
+            },
+            Node::ParBox {
+                text: texts,
+                width,
+                position,
+                strut,
+                span,
+            } => Node::ParBox {
+                text: texts.iter().map(text).collect(),
+                width: *width,
+                position: *position,
+                strut: *strut,
+                span: *span,
+            },
+            Node::Array(array, span) => {
+                let Array {
+                    rows,
+                    columns,
+                    column_gaps,
+                    edge,
+                    edge_right,
+                    rule_offsets,
+                    style,
+                    strut,
+                    interline,
+                    mathstrut,
+                    extra_gaps,
+                    absolute_gaps,
+                    hlines,
+                    vlines,
+                    position,
+                    backgrounds,
+                    row_aligns,
+                    min_width,
+                    intertexts,
+                    sides,
+                } = &**array;
+                Node::Array(
+                    Box::new(Array {
+                        rows: rows.iter().map(|row| all(row)).collect(),
+                        columns: columns.clone(),
+                        column_gaps: column_gaps.clone(),
+                        edge: *edge,
+                        edge_right: *edge_right,
+                        rule_offsets: rule_offsets.clone(),
+                        style: *style,
+                        strut: *strut,
+                        interline: *interline,
+                        mathstrut: *mathstrut,
+                        extra_gaps: extra_gaps.clone(),
+                        absolute_gaps: absolute_gaps.clone(),
+                        hlines: hlines.clone(),
+                        vlines: vlines.clone(),
+                        position: *position,
+                        backgrounds: backgrounds.clone(),
+                        row_aligns: row_aligns.clone(),
+                        min_width: *min_width,
+                        intertexts: intertexts.clone(),
+                        sides: sides
+                            .as_ref()
+                            .map(|_| Box::new([Node::empty(), Node::empty()])),
+                    }),
+                    *span,
+                )
+            }
+            Node::SizedDelimiter {
+                delim,
+                height,
+                class,
+                span,
+            } => Node::SizedDelimiter {
+                delim: *delim,
+                height: *height,
+                class: *class,
+                span: *span,
+            },
+            Node::Text {
+                text: t,
+                variant,
+                span,
+            } => Node::Text {
+                text: Box::new(text(t)),
+                variant: *variant,
+                span: *span,
+            },
+            Node::Ref {
+                label,
+                eq,
+                definitions,
+                span,
+            } => Node::Ref {
+                label: label.clone(),
+                eq: eq.as_deref().map(|f| Box::new(form(f))),
+                definitions: definitions.clone(),
+                span: *span,
+            },
+            Node::Equations(eq, span) => {
+                let Equations {
+                    kind,
+                    numbered,
+                    body,
+                    tags,
+                    spacing,
+                    tags_left,
+                    shoves,
+                    tag_forms,
+                    sub_numbered,
+                } = &**eq;
+                Node::Equations(
+                    Box::new(Equations {
+                        kind: *kind,
+                        numbered: *numbered,
+                        body: all(body),
+                        tags: tags
+                            .iter()
+                            .map(|spec| TagSpec {
+                                tag: spec.tag.as_ref().map(|(t, star)| (text(t), *star)),
+                                no_tag: spec.no_tag,
+                                label: spec.label.clone(),
+                                raise: spec.raise,
+                            })
+                            .collect(),
+                        spacing: *spacing,
+                        tags_left: *tags_left,
+                        shoves: shoves.clone(),
+                        tag_forms: tag_forms.iter().map(form).collect(),
+                        sub_numbered: *sub_numbered,
+                    }),
+                    *span,
+                )
+            }
+            Node::Atom { class, span, .. } => Node::Atom {
+                class: *class,
+                body: Box::new(Node::empty()),
+                span: *span,
+            },
+            Node::XArrow {
+                ch,
+                over,
+                under,
+                kerns,
+                under_kerns,
+                natural,
+                span,
+            } => Node::XArrow {
+                ch: *ch,
+                over: over.clone(),
+                under: under.clone(),
+                kerns: *kerns,
+                under_kerns: *under_kerns,
+                natural: *natural,
+                span: *span,
+            },
+            Node::Choice(_, span) => Node::Choice(
+                Box::new([Node::empty(), Node::empty(), Node::empty(), Node::empty()]),
+                *span,
+            ),
+            Node::TextChoice(_, span) => Node::TextChoice(Box::new(Node::empty()), *span),
+            Node::Shift { dx, dy, span, .. } => Node::Shift {
+                dx: *dx,
+                dy: *dy,
+                body: Box::new(Node::empty()),
+                span: *span,
+            },
+            Node::Lap { side, span, .. } => Node::Lap {
+                side: *side,
+                body: Box::new(Node::empty()),
+                span: *span,
+            },
+            Node::NiceFrac { span, .. } => Node::NiceFrac {
+                num: Box::new(Node::empty()),
+                den: Box::new(Node::empty()),
+                span: *span,
+            },
+            Node::Cramped { level, span, .. } => Node::Cramped {
+                level: *level,
+                body: Box::new(Node::empty()),
+                span: *span,
+            },
+            Node::Frame {
+                padding,
+                rule,
+                width,
+                align,
+                background,
+                rule_color,
+                rule_style,
+                span,
+                ..
+            } => Node::Frame {
+                body: Box::new(Node::empty()),
+                padding: *padding,
+                rule: *rule,
+                width: *width,
+                align: *align,
+                background: *background,
+                rule_color: *rule_color,
+                rule_style: *rule_style,
+                span: *span,
+            },
+            Node::ColorSwitch(color, span) => Node::ColorSwitch(*color, *span),
+            Node::Colored { color, span, .. } => Node::Colored {
+                color: *color,
+                body: Box::new(Node::empty()),
+                span: *span,
+            },
+            Node::Styled {
+                color,
+                background,
+                rule,
+                rule_color,
+                rule_style,
+                span,
+                ..
+            } => Node::Styled {
+                body: Box::new(Node::empty()),
+                color: *color,
+                background: *background,
+                rule: *rule,
+                rule_color: *rule_color,
+                rule_style: *rule_style,
+                span: *span,
+            },
+            Node::Rule {
+                width,
+                height,
+                depth,
+                raise,
+                visible,
+                span,
+            } => Node::Rule {
+                width: *width,
+                height: *height,
+                depth: *depth,
+                raise: *raise,
+                visible: *visible,
+                span: *span,
+            },
+            Node::SideSet(side, span) => Node::SideSet(
+                Box::new(SideSet {
+                    base: Node::empty(),
+                    pre_sub: side.pre_sub.as_ref().map(empty),
+                    pre_sup: side.pre_sup.as_ref().map(empty),
+                    post_sub: side.post_sub.as_ref().map(empty),
+                    post_sup: side.post_sup.as_ref().map(empty),
+                }),
+                *span,
+            ),
+            Node::Cancel {
+                strike,
+                to,
+                thickness,
+                span,
+                ..
+            } => Node::Cancel {
+                strike: *strike,
+                body: Box::new(Node::empty()),
+                to: to.as_deref().map(boxed),
+                thickness: *thickness,
+                span: *span,
+            },
+            Node::Enclose(e, span) => Node::Enclose(
+                Box::new(Enclose {
+                    notations: e.notations.clone(),
+                    body: Node::empty(),
+                    padding: e.padding,
+                    thickness: e.thickness,
+                    arrowhead: e.arrowhead,
+                }),
+                *span,
+            ),
+            Node::Bracket {
+                over,
+                thickness,
+                height,
+                span,
+                ..
+            } => Node::Bracket {
+                body: Box::new(Node::empty()),
+                over: *over,
+                thickness: *thickness,
+                height: *height,
+                span: *span,
+            },
+            Node::XMathStrut { up, down, span } => Node::XMathStrut {
+                up: *up,
+                down: *down,
+                span: *span,
+            },
+            Node::PreScripts(_, span) => {
+                Node::PreScripts(Box::new([Node::empty(), Node::empty()]), *span)
+            }
+            Node::AdjustLimits(limits, span) => Node::AdjustLimits(Rc::clone(limits), *span),
+            Node::DotsFor {
+                columns,
+                spread,
+                span,
+            } => Node::DotsFor {
+                columns: *columns,
+                spread: *spread,
+                span: *span,
+            },
+            Node::DisplayDelimiter {
+                delim,
+                open,
+                numcases,
+                span,
+            } => Node::DisplayDelimiter {
+                delim: *delim,
+                open: *open,
+                numcases: *numcases,
+                span: *span,
+            },
+            Node::CenterOver { class, span, .. } => Node::CenterOver {
+                base: Box::new(Node::empty()),
+                over: Box::new(Node::empty()),
+                class: *class,
+                span: *span,
+            },
+            Node::ProofTree(proofs, span) => Node::ProofTree(all(proofs), *span),
+            Node::Inference(inference, span) => Node::Inference(
+                Box::new(Inference {
+                    premises: all(&inference.premises),
+                    conclusion: Node::empty(),
+                    left: inference.left.as_ref().map(empty),
+                    right: inference.right.as_ref().map(empty),
+                    line: inference.line,
+                    root_at_top: inference.root_at_top,
+                }),
+                *span,
+            ),
+            Node::Sequent(_, span) => Node::Sequent(
+                Box::new([Node::empty(), Node::empty(), Node::empty()]),
+                *span,
+            ),
+        }
     }
 }
 
@@ -1660,9 +2414,8 @@ impl Node {
     }
 }
 
-/// The compiler's drop recurses once per level of nesting, which no
-/// [`crate::stack::grown`] can wrap: a formula nested deep enough would
-/// overflow the stack when it is dropped. Instead the nodes in a node are
+/// The compiler's drop recurses once per level of nesting: a formula
+/// nested deep enough would overflow the stack when it is dropped. Instead the nodes in a node are
 /// moved to a list of their own and dropped one by one, each emptied of
 /// its nodes first, so that the drop of each recurses at most one level.
 impl Drop for Node {
@@ -1702,11 +2455,17 @@ mod tests {
         }
     }
 
-    /// `leaf` wrapped `DEEP` times by `wrap`, built and dropped on a
-    /// thread with a 2 MiB stack (a spawned thread's default). A recursive
-    /// drop overflows it, which aborts the process; the thread's name
-    /// says which chain did.
+    /// `leaf` wrapped `DEEP` times by `wrap`, built, copied, walked and
+    /// dropped on a thread with a 2 MiB stack (a spawned thread's default).
+    /// A recursive drop, `clone` or walk overflows it, which aborts the
+    /// process; the thread's name says which chain did. A copy of it
+    /// wrapped a few times is the same node.
     fn drops_on_small_stack(name: &str, wrap: fn(Node) -> Node) {
+        let mut node = leaf();
+        for _ in 0..3 {
+            node = wrap(node);
+        }
+        assert_eq!(node.clone(), node, "{name}");
         std::thread::Builder::new()
             .name(name.into())
             .stack_size(2 << 20)
@@ -1715,7 +2474,11 @@ mod tests {
                 for _ in 0..DEEP {
                     node = wrap(node);
                 }
+                let mut copy = node.clone();
+                copy.fill_spans();
+                let _ = copy.class();
                 drop(node);
+                drop(copy);
             })
             .unwrap()
             .join()

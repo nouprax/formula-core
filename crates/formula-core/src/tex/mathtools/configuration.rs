@@ -56,12 +56,24 @@ pub(crate) static MATHTOOLS_TEX: crate::tex::token_map::MacroTable<
         ],
     ),
     // `\Aboxed`'s measures of its parts.
-    ("MTAboxedphantom", super::methods::aboxed_phantom as _, &[]),
+    (
+        "MTAboxedphantom",
+        crate::tex::types::deep!(super::methods::aboxed_phantom),
+        &[],
+    ),
     ("MTAboxedcut", super::methods::aboxed_cut as _, &[]),
-    ("MTAboxedhalf", super::methods::aboxed_half as _, &[]),
+    (
+        "MTAboxedhalf",
+        crate::tex::types::deep!(super::methods::aboxed_half),
+        &[],
+    ),
     // As mathtools.sty (this map, listed last, is looked in before
     // MathJax's, whose `\adjustlimits` is a template).
-    ("adjustlimits", super::methods::adjust_limits as _, &[]),
+    (
+        "adjustlimits",
+        crate::tex::types::deep!(super::methods::adjust_limits),
+        &[],
+    ),
     // mathtools.sty's `\bigtimes`: a `\times` of a size by style,
     // centered on the axis (MathJax's is `\Large` in any style).
     (
@@ -72,15 +84,51 @@ pub(crate) static MATHTOOLS_TEX: crate::tex::token_map::MacroTable<
         ))],
     ),
     // Its arrows as mathtools.sty spaces and sizes them.
-    ("xLeftarrow", super::methods::mt_arrow as _, &[]),
-    ("xRightarrow", super::methods::mt_arrow as _, &[]),
-    ("xLeftrightarrow", super::methods::mt_arrow as _, &[]),
-    ("xleftrightharpoons", super::methods::mt_arrow as _, &[]),
-    ("xrightleftharpoons", super::methods::mt_arrow as _, &[]),
-    ("xlongrightarrow", super::methods::mt_arrow as _, &[]),
-    ("xlongleftarrow", super::methods::mt_arrow as _, &[]),
-    ("xLongrightarrow", super::methods::mt_arrow as _, &[]),
-    ("xLongleftarrow", super::methods::mt_arrow as _, &[]),
+    (
+        "xLeftarrow",
+        crate::tex::types::deep!(super::methods::mt_arrow),
+        &[],
+    ),
+    (
+        "xRightarrow",
+        crate::tex::types::deep!(super::methods::mt_arrow),
+        &[],
+    ),
+    (
+        "xLeftrightarrow",
+        crate::tex::types::deep!(super::methods::mt_arrow),
+        &[],
+    ),
+    (
+        "xleftrightharpoons",
+        crate::tex::types::deep!(super::methods::mt_arrow),
+        &[],
+    ),
+    (
+        "xrightleftharpoons",
+        crate::tex::types::deep!(super::methods::mt_arrow),
+        &[],
+    ),
+    (
+        "xlongrightarrow",
+        crate::tex::types::deep!(super::methods::mt_arrow),
+        &[],
+    ),
+    (
+        "xlongleftarrow",
+        crate::tex::types::deep!(super::methods::mt_arrow),
+        &[],
+    ),
+    (
+        "xLongrightarrow",
+        crate::tex::types::deep!(super::methods::mt_arrow),
+        &[],
+    ),
+    (
+        "xLongleftarrow",
+        crate::tex::types::deep!(super::methods::mt_arrow),
+        &[],
+    ),
 ];
 
 fn maps(registry: &mut MapHandler) {
@@ -134,30 +182,35 @@ fn config(options: &crate::tex::parse_options::ParseOptions) {
     }
     let forms = entries("tagforms");
     if !forms.is_empty() {
-        let Ok(parser) = crate::tex::tex_parser::TexParser::new(
-            crate::tex::source::Source::new(""),
-            &crate::tex::stack_item::EnvList::new(),
-            options,
-        ) else {
-            return;
-        };
-        for (id, def) in forms {
-            let text = |i: usize| {
-                def.get(i)
-                    .and_then(OptValue::as_str)
-                    .unwrap_or("")
-                    .to_string()
+        crate::stack::run(|calls| async move {
+            let Ok(parser) = crate::tex::tex_parser::TexParser::new(
+                crate::tex::source::Source::new(""),
+                crate::tex::stack_item::EnvList::new(),
+                options,
+                calls,
+            )
+            .await
+            else {
+                return;
             };
-            let form = super::methods::tag_form_of(&parser, &text(0), &text(1), &text(2));
-            if let Ok(form) = form {
-                options.package_data(
-                    "mathtools-tagforms",
-                    super::methods::TagForms::default,
-                    |t| t.forms.insert(id, form),
-                );
+            for (id, def) in forms {
+                let text = |i: usize| {
+                    def.get(i)
+                        .and_then(OptValue::as_str)
+                        .unwrap_or("")
+                        .to_string()
+                };
+                let form = super::methods::tag_form_of(&parser, &text(0), &text(1), &text(2)).await;
+                if let Ok(form) = form {
+                    options.package_data(
+                        "mathtools-tagforms",
+                        super::methods::TagForms::default,
+                        |t| t.forms.insert(id, form),
+                    );
+                }
             }
-        }
-        parser.mml();
+            parser.mml();
+        });
     }
 }
 

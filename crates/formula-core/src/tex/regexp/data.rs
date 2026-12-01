@@ -583,20 +583,544 @@ mod r9 {
         let mut st = S::new();
         st.open[0] = i;
         let st = &mut st;
-        if f48(s, i, st) {
-            if !out.is_empty() {
-                out[..1].copy_from_slice(&st.caps);
+        let mut trail = Trail::new();
+        let mut i = i;
+        let mut run = 0usize;
+        let mut pc = 82;
+        loop {
+            match pc {
+                0 => {
+                    st.caps[0] = Some((st.open[0], i));
+                    if !out.is_empty() {
+                        out[..1].copy_from_slice(&st.caps);
+                    }
+                    return true;
+                }
+                1 => {
+                    if st.count[0] >= 1 {
+                        trail.push(Back::Try(0, i));
+                    }
+                    pc = 3;
+                    continue;
+                }
+                2 => {
+                    if i != st.start[0] {
+                        trail.push(Back::Count(0, st.count[0]));
+                        st.count[0] += 1;
+                        pc = 1;
+                        continue;
+                    }
+                }
+                3 => {
+                    trail.push(Back::Start(0, st.start[0]));
+                    st.start[0] = i;
+                    pc = 80;
+                    continue;
+                }
+                4 => {
+                    if let Some(c) = s[i..].chars().next() {
+                        if matches!(c, 'a'..='z' | 'A'..='Z' | 'α'..='ω' | 'Α'..='Ω' | '?' | '@') {
+                            i += c.len_utf8();
+                            pc = 2;
+                            continue;
+                        }
+                    }
+                }
+                5 => {
+                    let mut j = i;
+                    let mut n = 0usize;
+                    loop {
+                        match s[j..].chars().next() {
+                            Some(c) if is_js_space(c) => {
+                                j += c.len_utf8();
+                                n += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    if n >= 1 {
+                        if n > 1 {
+                            trail.push(Back::Fewer(2, j, n, 1));
+                        }
+                        i = j;
+                        pc = 2;
+                        continue;
+                    }
+                }
+                6 => {
+                    if s[i..].starts_with("{}") {
+                        i += 2;
+                        pc = 2;
+                        continue;
+                    }
+                }
+                7 => {
+                    let saved = st.caps;
+                    let found = f1(s, i, st);
+                    if found != true {
+                        pc = 2;
+                        continue;
+                    }
+                    st.caps = saved;
+                }
+                8 => {
+                    trail.push(Back::Try(7, i));
+                    pc = 6;
+                    continue;
+                }
+                9 => {
+                    trail.push(Back::Try(8, i));
+                    pc = 5;
+                    continue;
+                }
+                10 => {
+                    if s[i..].starts_with("alpha") {
+                        i += 5;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                11 => {
+                    if s[i..].starts_with("beta") {
+                        i += 4;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                12 => {
+                    if s[i..].starts_with("gamma") {
+                        i += 5;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                13 => {
+                    if s[i..].starts_with("delta") {
+                        i += 5;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                14 => {
+                    if s[i..].starts_with("epsilon") {
+                        i += 7;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                15 => {
+                    if s[i..].starts_with("zeta") {
+                        i += 4;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                16 => {
+                    if s[i..].starts_with("eta") {
+                        i += 3;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                17 => {
+                    if s[i..].starts_with("theta") {
+                        i += 5;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                18 => {
+                    if s[i..].starts_with("iota") {
+                        i += 4;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                19 => {
+                    if s[i..].starts_with("kappa") {
+                        i += 5;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                20 => {
+                    if s[i..].starts_with("lambda") {
+                        i += 6;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                21 => {
+                    if s[i..].starts_with("mu") {
+                        i += 2;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                22 => {
+                    if s[i..].starts_with("nu") {
+                        i += 2;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                23 => {
+                    if s[i..].starts_with("xi") {
+                        i += 2;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                24 => {
+                    if s[i..].starts_with("omicron") {
+                        i += 7;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                25 => {
+                    if s[i..].starts_with("pi") {
+                        i += 2;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                26 => {
+                    if s[i..].starts_with("rho") {
+                        i += 3;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                27 => {
+                    if s[i..].starts_with("sigma") {
+                        i += 5;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                28 => {
+                    if s[i..].starts_with("tau") {
+                        i += 3;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                29 => {
+                    if s[i..].starts_with("upsilon") {
+                        i += 7;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                30 => {
+                    if s[i..].starts_with("phi") {
+                        i += 3;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                31 => {
+                    if s[i..].starts_with("chi") {
+                        i += 3;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                32 => {
+                    if s[i..].starts_with("psi") {
+                        i += 3;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                33 => {
+                    if s[i..].starts_with("omega") {
+                        i += 5;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                34 => {
+                    if s[i..].starts_with("Gamma") {
+                        i += 5;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                35 => {
+                    if s[i..].starts_with("Delta") {
+                        i += 5;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                36 => {
+                    if s[i..].starts_with("Theta") {
+                        i += 5;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                37 => {
+                    if s[i..].starts_with("Lambda") {
+                        i += 6;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                38 => {
+                    if s[i..].starts_with("Xi") {
+                        i += 2;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                39 => {
+                    if s[i..].starts_with("Pi") {
+                        i += 2;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                40 => {
+                    if s[i..].starts_with("Sigma") {
+                        i += 5;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                41 => {
+                    if s[i..].starts_with("Upsilon") {
+                        i += 7;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                42 => {
+                    if s[i..].starts_with("Phi") {
+                        i += 3;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                43 => {
+                    if s[i..].starts_with("Psi") {
+                        i += 3;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                44 => {
+                    if s[i..].starts_with("Omega") {
+                        i += 5;
+                        pc = 9;
+                        continue;
+                    }
+                }
+                45 => {
+                    trail.push(Back::Try(44, i));
+                    pc = 43;
+                    continue;
+                }
+                46 => {
+                    trail.push(Back::Try(45, i));
+                    pc = 42;
+                    continue;
+                }
+                47 => {
+                    trail.push(Back::Try(46, i));
+                    pc = 41;
+                    continue;
+                }
+                48 => {
+                    trail.push(Back::Try(47, i));
+                    pc = 40;
+                    continue;
+                }
+                49 => {
+                    trail.push(Back::Try(48, i));
+                    pc = 39;
+                    continue;
+                }
+                50 => {
+                    trail.push(Back::Try(49, i));
+                    pc = 38;
+                    continue;
+                }
+                51 => {
+                    trail.push(Back::Try(50, i));
+                    pc = 37;
+                    continue;
+                }
+                52 => {
+                    trail.push(Back::Try(51, i));
+                    pc = 36;
+                    continue;
+                }
+                53 => {
+                    trail.push(Back::Try(52, i));
+                    pc = 35;
+                    continue;
+                }
+                54 => {
+                    trail.push(Back::Try(53, i));
+                    pc = 34;
+                    continue;
+                }
+                55 => {
+                    trail.push(Back::Try(54, i));
+                    pc = 33;
+                    continue;
+                }
+                56 => {
+                    trail.push(Back::Try(55, i));
+                    pc = 32;
+                    continue;
+                }
+                57 => {
+                    trail.push(Back::Try(56, i));
+                    pc = 31;
+                    continue;
+                }
+                58 => {
+                    trail.push(Back::Try(57, i));
+                    pc = 30;
+                    continue;
+                }
+                59 => {
+                    trail.push(Back::Try(58, i));
+                    pc = 29;
+                    continue;
+                }
+                60 => {
+                    trail.push(Back::Try(59, i));
+                    pc = 28;
+                    continue;
+                }
+                61 => {
+                    trail.push(Back::Try(60, i));
+                    pc = 27;
+                    continue;
+                }
+                62 => {
+                    trail.push(Back::Try(61, i));
+                    pc = 26;
+                    continue;
+                }
+                63 => {
+                    trail.push(Back::Try(62, i));
+                    pc = 25;
+                    continue;
+                }
+                64 => {
+                    trail.push(Back::Try(63, i));
+                    pc = 24;
+                    continue;
+                }
+                65 => {
+                    trail.push(Back::Try(64, i));
+                    pc = 23;
+                    continue;
+                }
+                66 => {
+                    trail.push(Back::Try(65, i));
+                    pc = 22;
+                    continue;
+                }
+                67 => {
+                    trail.push(Back::Try(66, i));
+                    pc = 21;
+                    continue;
+                }
+                68 => {
+                    trail.push(Back::Try(67, i));
+                    pc = 20;
+                    continue;
+                }
+                69 => {
+                    trail.push(Back::Try(68, i));
+                    pc = 19;
+                    continue;
+                }
+                70 => {
+                    trail.push(Back::Try(69, i));
+                    pc = 18;
+                    continue;
+                }
+                71 => {
+                    trail.push(Back::Try(70, i));
+                    pc = 17;
+                    continue;
+                }
+                72 => {
+                    trail.push(Back::Try(71, i));
+                    pc = 16;
+                    continue;
+                }
+                73 => {
+                    trail.push(Back::Try(72, i));
+                    pc = 15;
+                    continue;
+                }
+                74 => {
+                    trail.push(Back::Try(73, i));
+                    pc = 14;
+                    continue;
+                }
+                75 => {
+                    trail.push(Back::Try(74, i));
+                    pc = 13;
+                    continue;
+                }
+                76 => {
+                    trail.push(Back::Try(75, i));
+                    pc = 12;
+                    continue;
+                }
+                77 => {
+                    trail.push(Back::Try(76, i));
+                    pc = 11;
+                    continue;
+                }
+                78 => {
+                    trail.push(Back::Try(77, i));
+                    pc = 10;
+                    continue;
+                }
+                79 => {
+                    if let Some(c) = s[i..].chars().next() {
+                        if c == '\\' {
+                            i += c.len_utf8();
+                            pc = 78;
+                            continue;
+                        }
+                    }
+                }
+                80 => {
+                    trail.push(Back::Try(79, i));
+                    pc = 4;
+                    continue;
+                }
+                81 => {
+                    trail.push(Back::Count(0, st.count[0]));
+                    st.count[0] = 0;
+                    pc = 1;
+                    continue;
+                }
+                82 => {
+                    if i == 0 {
+                        pc = 81;
+                        continue;
+                    }
+                }
+                _ => unreachable!(),
             }
-            true
-        } else {
-            false
+            match back(s, &mut trail, st, &mut i, &mut run) {
+                Some(p) => pc = p,
+                None => return false,
+            }
         }
-    }
-
-    fn done(s: &str, i: usize, st: &mut S) -> bool {
-        st.caps[0] = Some((st.open[0], i));
-        let _ = s;
-        true
     }
 
     fn yes(_: &str, _: usize, _: &mut S) -> bool {
@@ -607,248 +1131,11 @@ mod r9 {
         search_with(s, from, last, out, true, at, next_char)
     }
 
-    fn f48(s: &str, i: usize, st: &mut S) -> bool {
-        i == 0 && f1(s, i, st)
-    }
-
     fn f1(s: &str, i: usize, st: &mut S) -> bool {
-        let saved = (st.count[0], st.start[0]);
-        st.count[0] = 0;
-        let found = f2(s, i, st);
-        (st.count[0], st.start[0]) = saved;
-        found
-    }
-
-    fn f2(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| {
-            let saved = st.start[0];
-            st.start[0] = i;
-            let found = f47(s, i, st);
-            st.start[0] = saved;
-            found
-        } || (st.count[0] >= 1 && done(s, i, st)))
-    }
-
-    fn f47(s: &str, i: usize, st: &mut S) -> bool {
-        f4(s, i, st) || f46(s, i, st)
-    }
-
-    fn f46(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("\\") && f45(s, i + 1, st)
-    }
-
-    fn f45(s: &str, i: usize, st: &mut S) -> bool {
-        f10(s, i, st) || f11(s, i, st) || f12(s, i, st) || f13(s, i, st) || f14(s, i, st) || f15(s, i, st) || f16(s, i, st) || f17(s, i, st) || f18(s, i, st) || f19(s, i, st) || f20(s, i, st) || f21(s, i, st) || f22(s, i, st) || f23(s, i, st) || f24(s, i, st) || f25(s, i, st) || f26(s, i, st) || f27(s, i, st) || f28(s, i, st) || f29(s, i, st) || f30(s, i, st) || f31(s, i, st) || f32(s, i, st) || f33(s, i, st) || f34(s, i, st) || f35(s, i, st) || f36(s, i, st) || f37(s, i, st) || f38(s, i, st) || f39(s, i, st) || f40(s, i, st) || f41(s, i, st) || f42(s, i, st) || f43(s, i, st) || f44(s, i, st)
-    }
-
-    fn f44(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("Omega") && f9(s, i + 5, st)
-    }
-
-    fn f43(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("Psi") && f9(s, i + 3, st)
-    }
-
-    fn f42(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("Phi") && f9(s, i + 3, st)
-    }
-
-    fn f41(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("Upsilon") && f9(s, i + 7, st)
-    }
-
-    fn f40(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("Sigma") && f9(s, i + 5, st)
-    }
-
-    fn f39(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("Pi") && f9(s, i + 2, st)
-    }
-
-    fn f38(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("Xi") && f9(s, i + 2, st)
-    }
-
-    fn f37(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("Lambda") && f9(s, i + 6, st)
-    }
-
-    fn f36(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("Theta") && f9(s, i + 5, st)
-    }
-
-    fn f35(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("Delta") && f9(s, i + 5, st)
-    }
-
-    fn f34(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("Gamma") && f9(s, i + 5, st)
-    }
-
-    fn f33(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("omega") && f9(s, i + 5, st)
-    }
-
-    fn f32(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("psi") && f9(s, i + 3, st)
-    }
-
-    fn f31(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("chi") && f9(s, i + 3, st)
-    }
-
-    fn f30(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("phi") && f9(s, i + 3, st)
-    }
-
-    fn f29(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("upsilon") && f9(s, i + 7, st)
-    }
-
-    fn f28(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("tau") && f9(s, i + 3, st)
-    }
-
-    fn f27(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("sigma") && f9(s, i + 5, st)
-    }
-
-    fn f26(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("rho") && f9(s, i + 3, st)
-    }
-
-    fn f25(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("pi") && f9(s, i + 2, st)
-    }
-
-    fn f24(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("omicron") && f9(s, i + 7, st)
-    }
-
-    fn f23(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("xi") && f9(s, i + 2, st)
-    }
-
-    fn f22(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("nu") && f9(s, i + 2, st)
-    }
-
-    fn f21(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("mu") && f9(s, i + 2, st)
-    }
-
-    fn f20(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("lambda") && f9(s, i + 6, st)
-    }
-
-    fn f19(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("kappa") && f9(s, i + 5, st)
-    }
-
-    fn f18(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("iota") && f9(s, i + 4, st)
-    }
-
-    fn f17(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("theta") && f9(s, i + 5, st)
-    }
-
-    fn f16(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("eta") && f9(s, i + 3, st)
-    }
-
-    fn f15(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("zeta") && f9(s, i + 4, st)
-    }
-
-    fn f14(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("epsilon") && f9(s, i + 7, st)
-    }
-
-    fn f13(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("delta") && f9(s, i + 5, st)
-    }
-
-    fn f12(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("gamma") && f9(s, i + 5, st)
-    }
-
-    fn f11(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("beta") && f9(s, i + 4, st)
-    }
-
-    fn f10(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("alpha") && f9(s, i + 5, st)
-    }
-
-    fn f9(s: &str, i: usize, st: &mut S) -> bool {
-        f5(s, i, st) || f6(s, i, st) || f8(s, i, st)
-    }
-
-    fn f8(s: &str, i: usize, st: &mut S) -> bool {
-        let saved = st.caps;
-        let found = f7(s, i, st);
-        if found == true {
-            st.caps = saved;
-            return false;
-        }
-        f3(s, i, st)
-    }
-
-    fn f7(s: &str, i: usize, st: &mut S) -> bool {
         match s[i..].chars().next() {
             Some(c) if matches!(c, 'a'..='z' | 'A'..='Z') => yes(s, i + c.len_utf8(), st),
             _ => false,
         }
-    }
-
-    fn f6(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("{}") && f3(s, i + 2, st)
-    }
-
-    fn f5(s: &str, i: usize, st: &mut S) -> bool {
-        let mut j = i;
-        let mut n = 0usize;
-        loop {
-            match s[j..].chars().next() {
-                Some(c) if is_js_space(c) => {
-                    j += c.len_utf8();
-                    n += 1;
-                }
-                _ => break,
-            }
-        }
-        if n < 1 {
-            return false;
-        }
-        loop {
-            if f3(s, j, st) {
-                return true;
-            }
-            if n == 1 {
-                return false;
-            }
-            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
-            n -= 1;
-        }
-    }
-
-    fn f4(s: &str, i: usize, st: &mut S) -> bool {
-        match s[i..].chars().next() {
-            Some(c) if matches!(c, 'a'..='z' | 'A'..='Z' | 'α'..='ω' | 'Α'..='Ω' | '?' | '@') => f3(s, i + c.len_utf8(), st),
-            _ => false,
-        }
-    }
-
-    fn f3(s: &str, i: usize, st: &mut S) -> bool {
-        if i == st.start[0] {
-            return false;
-        }
-        let count = st.count[0];
-        st.count[0] = count + 1;
-        let found = f2(s, i, st);
-        st.count[0] = count;
-        found
     }
 }
 
@@ -1802,13 +2089,13 @@ mod r15 {
     }
 
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f5(s, i, st);
             st.start[0] = saved;
             found
-        } || done(s, i, st))
+        } || done(s, i, st)
     }
 
     fn f5(s: &str, i: usize, st: &mut S) -> bool {
@@ -1951,13 +2238,13 @@ mod r16 {
     }
 
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f5(s, i, st);
             st.start[0] = saved;
             found
-        } || done(s, i, st))
+        } || done(s, i, st)
     }
 
     fn f5(s: &str, i: usize, st: &mut S) -> bool {
@@ -2049,13 +2336,13 @@ mod r17 {
     }
 
     fn f25(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[2] < 1 && {
+        st.count[2] < 1 && {
             let saved = st.start[2];
             st.start[2] = i;
             let found = f34(s, i, st);
             st.start[2] = saved;
             found
-        } || f23(s, i, st))
+        } || f23(s, i, st)
     }
 
     fn f34(s: &str, i: usize, st: &mut S) -> bool {
@@ -2172,13 +2459,13 @@ mod r17 {
     }
 
     fn f18(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[1] < 1 && {
+        st.count[1] < 1 && {
             let saved = st.start[1];
             st.start[1] = i;
             let found = f21(s, i, st);
             st.start[1] = saved;
             found
-        } || f10(s, i, st))
+        } || f10(s, i, st)
     }
 
     fn f21(s: &str, i: usize, st: &mut S) -> bool {
@@ -2259,13 +2546,13 @@ mod r17 {
     }
 
     fn f12(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f15(s, i, st);
             st.start[0] = saved;
             found
-        } || f10(s, i, st))
+        } || f10(s, i, st)
     }
 
     fn f15(s: &str, i: usize, st: &mut S) -> bool {
@@ -5438,13 +5725,13 @@ mod r55 {
     }
 
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f9(s, i, st);
             st.start[0] = saved;
             found
-        } || f1(s, i, st))
+        } || f1(s, i, st)
     }
 
     fn f9(s: &str, i: usize, st: &mut S) -> bool {
@@ -6082,13 +6369,13 @@ mod r62 {
     }
 
     fn f57(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[5] < 1 && {
+        st.count[5] < 1 && {
             let saved = st.start[5];
             st.start[5] = i;
             let found = f66(s, i, st);
             st.start[5] = saved;
             found
-        } || f42(s, i, st))
+        } || f42(s, i, st)
     }
 
     fn f66(s: &str, i: usize, st: &mut S) -> bool {
@@ -6173,13 +6460,13 @@ mod r62 {
     }
 
     fn f43(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[3] < 1 && {
+        st.count[3] < 1 && {
             let saved = st.start[3];
             st.start[3] = i;
             let found = f55(s, i, st);
             st.start[3] = saved;
             found
-        } || f25(s, i, st))
+        } || f25(s, i, st)
     }
 
     fn f55(s: &str, i: usize, st: &mut S) -> bool {
@@ -6281,13 +6568,13 @@ mod r62 {
     }
 
     fn f47(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[4] < 1 && {
+        st.count[4] < 1 && {
             let saved = st.start[4];
             st.start[4] = i;
             let found = f50(s, i, st);
             st.start[4] = saved;
             found
-        } || f45(s, i, st))
+        } || f45(s, i, st)
     }
 
     fn f50(s: &str, i: usize, st: &mut S) -> bool {
@@ -6365,13 +6652,13 @@ mod r62 {
     }
 
     fn f26(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[1] < 1 && {
+        st.count[1] < 1 && {
             let saved = st.start[1];
             st.start[1] = i;
             let found = f41(s, i, st);
             st.start[1] = saved;
             found
-        } || f1(s, i, st))
+        } || f1(s, i, st)
     }
 
     fn f41(s: &str, i: usize, st: &mut S) -> bool {
@@ -6481,13 +6768,13 @@ mod r62 {
     }
 
     fn f31(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[2] < 1 && {
+        st.count[2] < 1 && {
             let saved = st.start[2];
             st.start[2] = i;
             let found = f34(s, i, st);
             st.start[2] = saved;
             found
-        } || f29(s, i, st))
+        } || f29(s, i, st)
     }
 
     fn f34(s: &str, i: usize, st: &mut S) -> bool {
@@ -6569,13 +6856,13 @@ mod r62 {
     }
 
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f24(s, i, st);
             st.start[0] = saved;
             found
-        } || done(s, i, st))
+        } || done(s, i, st)
     }
 
     fn f24(s: &str, i: usize, st: &mut S) -> bool {
@@ -7031,13 +7318,13 @@ mod r65 {
     }
 
     fn f5(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f8(s, i, st);
             st.start[0] = saved;
             found
-        } || f3(s, i, st))
+        } || f3(s, i, st)
     }
 
     fn f8(s: &str, i: usize, st: &mut S) -> bool {
@@ -7685,13 +7972,13 @@ mod r67 {
     }
 
     fn f2(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f7(s, i, st);
             st.start[0] = saved;
             found
-        } || done(s, i, st))
+        } || done(s, i, st)
     }
 
     fn f7(s: &str, i: usize, st: &mut S) -> bool {
@@ -7861,13 +8148,13 @@ mod r68 {
     }
 
     fn f13(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[1] < 1 && {
+        st.count[1] < 1 && {
             let saved = st.start[1];
             st.start[1] = i;
             let found = f17(s, i, st);
             st.start[1] = saved;
             found
-        } || f11(s, i, st))
+        } || f11(s, i, st)
     }
 
     fn f17(s: &str, i: usize, st: &mut S) -> bool {
@@ -7976,13 +8263,13 @@ mod r68 {
     }
 
     fn f5(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f9(s, i, st);
             st.start[0] = saved;
             found
-        } || f3(s, i, st))
+        } || f3(s, i, st)
     }
 
     fn f9(s: &str, i: usize, st: &mut S) -> bool {
@@ -8168,217 +8455,213 @@ mod r70 {
         let mut st = S::new();
         st.open[0] = i;
         let st = &mut st;
-        if f16(s, i, st) {
-            if !out.is_empty() {
-                out[..1].copy_from_slice(&st.caps);
+        let mut trail = Trail::new();
+        let mut i = i;
+        let mut run = 0usize;
+        let mut pc = 19;
+        loop {
+            match pc {
+                0 => {
+                    st.caps[0] = Some((st.open[0], i));
+                    if !out.is_empty() {
+                        out[..1].copy_from_slice(&st.caps);
+                    }
+                    return true;
+                }
+                1 => {
+                    if i == s.len() {
+                        pc = 0;
+                        continue;
+                    }
+                }
+                2 => {
+                    if let Some(c) = s[i..].chars().next() {
+                        if matches!(c, 'a'..='z') {
+                            i += c.len_utf8();
+                            pc = 1;
+                            continue;
+                        }
+                    }
+                }
+                3 => {
+                    let mut j = i;
+                    let mut n = 0usize;
+                    loop {
+                        match s[j..].chars().next() {
+                            Some(c) if matches!(c, '0'..='9' | ' ' | '+' | '-' | ',' | '.' | '(' | ')') => {
+                                j += c.len_utf8();
+                                n += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    if n > 0 {
+                        trail.push(Back::Fewer(1, j, n, 0));
+                    }
+                    i = j;
+                    pc = 1;
+                    continue;
+                }
+                4 => {
+                    if st.count[0] >= 1 {
+                        trail.push(Back::Try(3, i));
+                    }
+                    pc = 6;
+                    continue;
+                }
+                5 => {
+                    if i != st.start[0] {
+                        trail.push(Back::Count(0, st.count[0]));
+                        st.count[0] += 1;
+                        pc = 4;
+                        continue;
+                    }
+                }
+                6 => {
+                    trail.push(Back::Start(0, st.start[0]));
+                    st.start[0] = i;
+                    pc = 8;
+                    continue;
+                }
+                7 => {
+                    if let Some(c) = s[i..].chars().next() {
+                        if matches!(c, 'a'..='z') {
+                            i += c.len_utf8();
+                            pc = 5;
+                            continue;
+                        }
+                    }
+                }
+                8 => {
+                    let mut j = i;
+                    let mut n = 0usize;
+                    loop {
+                        match s[j..].chars().next() {
+                            Some(c) if matches!(c, '0'..='9' | ' ' | '+' | '-' | ',' | '.' | '(' | ')') => {
+                                j += c.len_utf8();
+                                n += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    if n >= 1 {
+                        if n > 1 {
+                            trail.push(Back::Fewer(7, j, n, 1));
+                        }
+                        i = j;
+                        pc = 7;
+                        continue;
+                    }
+                }
+                9 => {
+                    trail.push(Back::Count(0, st.count[0]));
+                    st.count[0] = 0;
+                    pc = 4;
+                    continue;
+                }
+                10 => {
+                    let mut j = i;
+                    let mut n = 0usize;
+                    while n < 1 {
+                        match s[j..].chars().next() {
+                            Some(c) if matches!(c, 'a'..='z') => {
+                                j += c.len_utf8();
+                                n += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    if n > 0 {
+                        trail.push(Back::Fewer(1, j, n, 0));
+                    }
+                    i = j;
+                    pc = 1;
+                    continue;
+                }
+                11 => {
+                    if st.count[1] >= 1 {
+                        trail.push(Back::Try(10, i));
+                    }
+                    pc = 13;
+                    continue;
+                }
+                12 => {
+                    if i != st.start[1] {
+                        trail.push(Back::Count(1, st.count[1]));
+                        st.count[1] += 1;
+                        pc = 11;
+                        continue;
+                    }
+                }
+                13 => {
+                    trail.push(Back::Start(1, st.start[1]));
+                    st.start[1] = i;
+                    pc = 15;
+                    continue;
+                }
+                14 => {
+                    let mut j = i;
+                    let mut n = 0usize;
+                    loop {
+                        match s[j..].chars().next() {
+                            Some(c) if matches!(c, '0'..='9' | ' ' | '+' | '-' | ',' | '.' | '(' | ')') => {
+                                j += c.len_utf8();
+                                n += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    if n >= 1 {
+                        if n > 1 {
+                            trail.push(Back::Fewer(12, j, n, 1));
+                        }
+                        i = j;
+                        pc = 12;
+                        continue;
+                    }
+                }
+                15 => {
+                    if let Some(c) = s[i..].chars().next() {
+                        if matches!(c, 'a'..='z') {
+                            i += c.len_utf8();
+                            pc = 14;
+                            continue;
+                        }
+                    }
+                }
+                16 => {
+                    trail.push(Back::Count(1, st.count[1]));
+                    st.count[1] = 0;
+                    pc = 11;
+                    continue;
+                }
+                17 => {
+                    trail.push(Back::Try(16, i));
+                    pc = 9;
+                    continue;
+                }
+                18 => {
+                    trail.push(Back::Try(17, i));
+                    pc = 2;
+                    continue;
+                }
+                19 => {
+                    if i == 0 {
+                        pc = 18;
+                        continue;
+                    }
+                }
+                _ => unreachable!(),
             }
-            true
-        } else {
-            false
+            match back(s, &mut trail, st, &mut i, &mut run) {
+                Some(p) => pc = p,
+                None => return false,
+            }
         }
-    }
-
-    fn done(s: &str, i: usize, st: &mut S) -> bool {
-        st.caps[0] = Some((st.open[0], i));
-        let _ = s;
-        true
     }
 
     pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
         search_with(s, from, last, out, true, at, next_char)
-    }
-
-    fn f16(s: &str, i: usize, st: &mut S) -> bool {
-        i == 0 && f15(s, i, st)
-    }
-
-    fn f15(s: &str, i: usize, st: &mut S) -> bool {
-        f2(s, i, st) || f4(s, i, st) || f10(s, i, st)
-    }
-
-    fn f10(s: &str, i: usize, st: &mut S) -> bool {
-        let saved = (st.count[1], st.start[1]);
-        st.count[1] = 0;
-        let found = f11(s, i, st);
-        (st.count[1], st.start[1]) = saved;
-        found
-    }
-
-    fn f11(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| {
-            let saved = st.start[1];
-            st.start[1] = i;
-            let found = f14(s, i, st);
-            st.start[1] = saved;
-            found
-        } || (st.count[1] >= 1 && f9(s, i, st)))
-    }
-
-    fn f14(s: &str, i: usize, st: &mut S) -> bool {
-        match s[i..].chars().next() {
-            Some(c) if matches!(c, 'a'..='z') => f13(s, i + c.len_utf8(), st),
-            _ => false,
-        }
-    }
-
-    fn f13(s: &str, i: usize, st: &mut S) -> bool {
-        let mut j = i;
-        let mut n = 0usize;
-        loop {
-            match s[j..].chars().next() {
-                Some(c) if matches!(c, '0'..='9' | ' ' | '+' | '-' | ',' | '.' | '(' | ')') => {
-                    j += c.len_utf8();
-                    n += 1;
-                }
-                _ => break,
-            }
-        }
-        if n < 1 {
-            return false;
-        }
-        loop {
-            if f12(s, j, st) {
-                return true;
-            }
-            if n == 1 {
-                return false;
-            }
-            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
-            n -= 1;
-        }
-    }
-
-    fn f12(s: &str, i: usize, st: &mut S) -> bool {
-        if i == st.start[1] {
-            return false;
-        }
-        let count = st.count[1];
-        st.count[1] = count + 1;
-        let found = f11(s, i, st);
-        st.count[1] = count;
-        found
-    }
-
-    fn f9(s: &str, i: usize, st: &mut S) -> bool {
-        let mut j = i;
-        let mut n = 0usize;
-        while n < 1 {
-            match s[j..].chars().next() {
-                Some(c) if matches!(c, 'a'..='z') => {
-                    j += c.len_utf8();
-                    n += 1;
-                }
-                _ => break,
-            }
-        }
-        loop {
-            if f1(s, j, st) {
-                return true;
-            }
-            if n == 0 {
-                return false;
-            }
-            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
-            n -= 1;
-        }
-    }
-
-    fn f4(s: &str, i: usize, st: &mut S) -> bool {
-        let saved = (st.count[0], st.start[0]);
-        st.count[0] = 0;
-        let found = f5(s, i, st);
-        (st.count[0], st.start[0]) = saved;
-        found
-    }
-
-    fn f5(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| {
-            let saved = st.start[0];
-            st.start[0] = i;
-            let found = f8(s, i, st);
-            st.start[0] = saved;
-            found
-        } || (st.count[0] >= 1 && f3(s, i, st)))
-    }
-
-    fn f8(s: &str, i: usize, st: &mut S) -> bool {
-        let mut j = i;
-        let mut n = 0usize;
-        loop {
-            match s[j..].chars().next() {
-                Some(c) if matches!(c, '0'..='9' | ' ' | '+' | '-' | ',' | '.' | '(' | ')') => {
-                    j += c.len_utf8();
-                    n += 1;
-                }
-                _ => break,
-            }
-        }
-        if n < 1 {
-            return false;
-        }
-        loop {
-            if f7(s, j, st) {
-                return true;
-            }
-            if n == 1 {
-                return false;
-            }
-            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
-            n -= 1;
-        }
-    }
-
-    fn f7(s: &str, i: usize, st: &mut S) -> bool {
-        match s[i..].chars().next() {
-            Some(c) if matches!(c, 'a'..='z') => f6(s, i + c.len_utf8(), st),
-            _ => false,
-        }
-    }
-
-    fn f6(s: &str, i: usize, st: &mut S) -> bool {
-        if i == st.start[0] {
-            return false;
-        }
-        let count = st.count[0];
-        st.count[0] = count + 1;
-        let found = f5(s, i, st);
-        st.count[0] = count;
-        found
-    }
-
-    fn f3(s: &str, i: usize, st: &mut S) -> bool {
-        let mut j = i;
-        let mut n = 0usize;
-        loop {
-            match s[j..].chars().next() {
-                Some(c) if matches!(c, '0'..='9' | ' ' | '+' | '-' | ',' | '.' | '(' | ')') => {
-                    j += c.len_utf8();
-                    n += 1;
-                }
-                _ => break,
-            }
-        }
-        loop {
-            if f1(s, j, st) {
-                return true;
-            }
-            if n == 0 {
-                return false;
-            }
-            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
-            n -= 1;
-        }
-    }
-
-    fn f2(s: &str, i: usize, st: &mut S) -> bool {
-        match s[i..].chars().next() {
-            Some(c) if matches!(c, 'a'..='z') => f1(s, i + c.len_utf8(), st),
-            _ => false,
-        }
-    }
-
-    fn f1(s: &str, i: usize, st: &mut S) -> bool {
-        i == s.len() && done(s, i, st)
     }
 }
 
@@ -8583,13 +8866,13 @@ mod r72 {
     }
 
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f10(s, i, st);
             st.start[0] = saved;
             found
-        } || f1(s, i, st))
+        } || f1(s, i, st)
     }
 
     fn f10(s: &str, i: usize, st: &mut S) -> bool {
@@ -8952,204 +9235,209 @@ mod r79 {
         let mut st = S::new();
         st.open[0] = i;
         let st = &mut st;
-        if f20(s, i, st) {
-            if !out.is_empty() {
-                out[..3].copy_from_slice(&st.caps);
+        let mut trail = Trail::new();
+        let mut i = i;
+        let mut run = 0usize;
+        let mut pc = 24;
+        loop {
+            match pc {
+                0 => {
+                    st.caps[0] = Some((st.open[0], i));
+                    if !out.is_empty() {
+                        out[..3].copy_from_slice(&st.caps);
+                    }
+                    return true;
+                }
+                1 => {
+                    if i == s.len() {
+                        pc = 0;
+                        continue;
+                    }
+                }
+                2 => {
+                    let mut j = i;
+                    let mut n = 0usize;
+                    loop {
+                        match s[j..].chars().next() {
+                            Some(c) if is_js_space(c) => {
+                                j += c.len_utf8();
+                                n += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    if n >= 1 {
+                        if n > 1 {
+                            trail.push(Back::Fewer(1, j, n, 1));
+                        }
+                        i = j;
+                        pc = 1;
+                        continue;
+                    }
+                }
+                3 => {
+                    if st.count[0] < 1 {
+                        trail.push(Back::Try(2, i));
+                        pc = 5;
+                        continue;
+                    }
+                    pc = 2;
+                    continue;
+                }
+                4 => {
+                    if i != st.start[0] {
+                        trail.push(Back::Count(0, st.count[0]));
+                        st.count[0] += 1;
+                        pc = 3;
+                        continue;
+                    }
+                }
+                5 => {
+                    trail.push(Back::Start(0, st.start[0]));
+                    st.start[0] = i;
+                    pc = 18;
+                    continue;
+                }
+                6 => {
+                    trail.push(Back::Cap(2, st.caps[2]));
+                    st.caps[2] = Some((st.open[2], i));
+                    pc = 4;
+                    continue;
+                }
+                7 => {
+                    if st.count[1] < 1 {
+                        trail.push(Back::Try(6, i));
+                        pc = 9;
+                        continue;
+                    }
+                    pc = 6;
+                    continue;
+                }
+                8 => {
+                    if i != st.start[1] {
+                        trail.push(Back::Count(1, st.count[1]));
+                        st.count[1] += 1;
+                        pc = 7;
+                        continue;
+                    }
+                }
+                9 => {
+                    trail.push(Back::Start(1, st.start[1]));
+                    st.start[1] = i;
+                    pc = 11;
+                    continue;
+                }
+                10 => {
+                    if let Some(c) = s[i..].chars().next() {
+                        if is_js_space(c) {
+                            i += c.len_utf8();
+                            pc = 8;
+                            continue;
+                        }
+                    }
+                }
+                11 => {
+                    if let Some(c) = s[i..].chars().next() {
+                        if c == '\\' {
+                            i += c.len_utf8();
+                            pc = 10;
+                            continue;
+                        }
+                    }
+                }
+                12 => {
+                    trail.push(Back::Count(1, st.count[1]));
+                    st.count[1] = 0;
+                    pc = 7;
+                    continue;
+                }
+                13 => {
+                    trail.push(Back::Try(12, i));
+                    pc = 15;
+                    continue;
+                }
+                14 => {
+                    if i != st.start[2] {
+                        trail.push(Back::Count(2, st.count[2]));
+                        st.count[2] += 1;
+                        pc = 13;
+                        continue;
+                    }
+                }
+                15 => {
+                    trail.push(Back::Start(2, st.start[2]));
+                    st.start[2] = i;
+                    pc = 16;
+                    continue;
+                }
+                16 => {
+                    if s[i..].starts_with("\\\\") {
+                        i += 2;
+                        pc = 14;
+                        continue;
+                    }
+                }
+                17 => {
+                    trail.push(Back::Count(2, st.count[2]));
+                    st.count[2] = 0;
+                    pc = 13;
+                    continue;
+                }
+                18 => {
+                    trail.push(Back::Open(2, st.open[2]));
+                    st.open[2] = i;
+                    pc = 17;
+                    continue;
+                }
+                19 => {
+                    trail.push(Back::Count(0, st.count[0]));
+                    st.count[0] = 0;
+                    pc = 3;
+                    continue;
+                }
+                20 => {
+                    trail.push(Back::Cap(1, st.caps[1]));
+                    st.caps[1] = Some((st.open[1], i));
+                    pc = 19;
+                    continue;
+                }
+                21 => {
+                    if let Some(c) = s[i..].chars().next() {
+                        if !(matches!(c, '\\') || is_js_space(c)) {
+                            i += c.len_utf8();
+                            pc = 20;
+                            continue;
+                        }
+                    }
+                }
+                22 => {
+                    if i == 0 {
+                        pc = 20;
+                        continue;
+                    }
+                }
+                23 => {
+                    trail.push(Back::Try(22, i));
+                    pc = 21;
+                    continue;
+                }
+                24 => {
+                    trail.push(Back::Open(1, st.open[1]));
+                    st.open[1] = i;
+                    pc = 23;
+                    continue;
+                }
+                _ => unreachable!(),
             }
-            true
-        } else {
-            false
+            match back(s, &mut trail, st, &mut i, &mut run) {
+                Some(p) => pc = p,
+                None => return false,
+            }
         }
-    }
-
-    fn done(s: &str, i: usize, st: &mut S) -> bool {
-        st.caps[0] = Some((st.open[0], i));
-        let _ = s;
-        true
     }
 
     pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
         search_with(s, from, last, out, false, at, next_char)
-    }
-
-    fn f20(s: &str, i: usize, st: &mut S) -> bool {
-        let saved = st.open[1];
-        st.open[1] = i;
-        let found = f18(s, i, st) || f19(s, i, st);
-        st.open[1] = saved;
-        found
-    }
-
-    fn f19(s: &str, i: usize, st: &mut S) -> bool {
-        i == 0 && f17(s, i, st)
-    }
-
-    fn f18(s: &str, i: usize, st: &mut S) -> bool {
-        match s[i..].chars().next() {
-            Some(c) if !(matches!(c, '\\') || is_js_space(c)) => f17(s, i + c.len_utf8(), st),
-            _ => false,
-        }
-    }
-
-    fn f17(s: &str, i: usize, st: &mut S) -> bool {
-        let before = st.caps[1];
-        st.caps[1] = Some((st.open[1], i));
-        if f3(s, i, st) {
-            return true;
-        }
-        st.caps[1] = before;
-        false
-    }
-
-    fn f3(s: &str, i: usize, st: &mut S) -> bool {
-        let saved = (st.count[0], st.start[0]);
-        st.count[0] = 0;
-        let found = f4(s, i, st);
-        (st.count[0], st.start[0]) = saved;
-        found
-    }
-
-    fn f4(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
-            let saved = st.start[0];
-            st.start[0] = i;
-            let found = f16(s, i, st);
-            st.start[0] = saved;
-            found
-        } || f2(s, i, st))
-    }
-
-    fn f16(s: &str, i: usize, st: &mut S) -> bool {
-        let saved = st.open[2];
-        st.open[2] = i;
-        let found = f12(s, i, st);
-        st.open[2] = saved;
-        found
-    }
-
-    fn f12(s: &str, i: usize, st: &mut S) -> bool {
-        let saved = (st.count[2], st.start[2]);
-        st.count[2] = 0;
-        let found = f13(s, i, st);
-        (st.count[2], st.start[2]) = saved;
-        found
-    }
-
-    fn f13(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| {
-            let saved = st.start[2];
-            st.start[2] = i;
-            let found = f15(s, i, st);
-            st.start[2] = saved;
-            found
-        } || f7(s, i, st))
-    }
-
-    fn f15(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("\\\\") && f14(s, i + 2, st)
-    }
-
-    fn f14(s: &str, i: usize, st: &mut S) -> bool {
-        if i == st.start[2] {
-            return false;
-        }
-        let count = st.count[2];
-        st.count[2] = count + 1;
-        let found = f13(s, i, st);
-        st.count[2] = count;
-        found
-    }
-
-    fn f7(s: &str, i: usize, st: &mut S) -> bool {
-        let saved = (st.count[1], st.start[1]);
-        st.count[1] = 0;
-        let found = f8(s, i, st);
-        (st.count[1], st.start[1]) = saved;
-        found
-    }
-
-    fn f8(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[1] < 1 && {
-            let saved = st.start[1];
-            st.start[1] = i;
-            let found = f11(s, i, st);
-            st.start[1] = saved;
-            found
-        } || f6(s, i, st))
-    }
-
-    fn f11(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("\\") && f10(s, i + 1, st)
-    }
-
-    fn f10(s: &str, i: usize, st: &mut S) -> bool {
-        match s[i..].chars().next() {
-            Some(c) if is_js_space(c) => f9(s, i + c.len_utf8(), st),
-            _ => false,
-        }
-    }
-
-    fn f9(s: &str, i: usize, st: &mut S) -> bool {
-        if i == st.start[1] {
-            return false;
-        }
-        let count = st.count[1];
-        st.count[1] = count + 1;
-        let found = f8(s, i, st);
-        st.count[1] = count;
-        found
-    }
-
-    fn f6(s: &str, i: usize, st: &mut S) -> bool {
-        let before = st.caps[2];
-        st.caps[2] = Some((st.open[2], i));
-        if f5(s, i, st) {
-            return true;
-        }
-        st.caps[2] = before;
-        false
-    }
-
-    fn f5(s: &str, i: usize, st: &mut S) -> bool {
-        if i == st.start[0] {
-            return false;
-        }
-        let count = st.count[0];
-        st.count[0] = count + 1;
-        let found = f4(s, i, st);
-        st.count[0] = count;
-        found
-    }
-
-    fn f2(s: &str, i: usize, st: &mut S) -> bool {
-        let mut j = i;
-        let mut n = 0usize;
-        loop {
-            match s[j..].chars().next() {
-                Some(c) if is_js_space(c) => {
-                    j += c.len_utf8();
-                    n += 1;
-                }
-                _ => break,
-            }
-        }
-        if n < 1 {
-            return false;
-        }
-        loop {
-            if f1(s, j, st) {
-                return true;
-            }
-            if n == 1 {
-                return false;
-            }
-            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
-            n -= 1;
-        }
-    }
-
-    fn f1(s: &str, i: usize, st: &mut S) -> bool {
-        i == s.len() && done(s, i, st)
     }
 }
 
@@ -9258,13 +9546,13 @@ mod r81 {
     }
 
     fn f8(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f10(s, i, st);
             st.start[0] = saved;
             found
-        } || f6(s, i, st))
+        } || f6(s, i, st)
     }
 
     fn f10(s: &str, i: usize, st: &mut S) -> bool {
@@ -9393,13 +9681,13 @@ mod r82 {
     }
 
     fn f5(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f9(s, i, st);
             st.start[0] = saved;
             found
-        } || f3(s, i, st))
+        } || f3(s, i, st)
     }
 
     fn f9(s: &str, i: usize, st: &mut S) -> bool {
@@ -9843,152 +10131,153 @@ mod r88 {
         let mut st = S::new();
         st.open[0] = i;
         let st = &mut st;
-        if f14(s, i, st) {
-            if !out.is_empty() {
-                out[..3].copy_from_slice(&st.caps);
+        let mut trail = Trail::new();
+        let mut i = i;
+        let mut run = 0usize;
+        let mut pc = 16;
+        loop {
+            match pc {
+                0 => {
+                    st.caps[0] = Some((st.open[0], i));
+                    if !out.is_empty() {
+                        out[..3].copy_from_slice(&st.caps);
+                    }
+                    return true;
+                }
+                1 => {
+                    if i == s.len() {
+                        pc = 0;
+                        continue;
+                    }
+                }
+                2 => {
+                    let mut j = i;
+                    let mut n = 0usize;
+                    loop {
+                        match s[j..].chars().next() {
+                            Some(c) if matches!(c, 'A'..='Z' | 'a'..='z') => {
+                                j += c.len_utf8();
+                                n += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    if n >= 1 {
+                        if n > 1 {
+                            trail.push(Back::Fewer(1, j, n, 1));
+                        }
+                        i = j;
+                        pc = 1;
+                        continue;
+                    }
+                }
+                3 => {
+                    if let Some(c) = s[i..].chars().next() {
+                        if matches!(c, '\\') {
+                            i += c.len_utf8();
+                            pc = 2;
+                            continue;
+                        }
+                    }
+                }
+                4 => {
+                    trail.push(Back::Try(3, i));
+                    pc = 6;
+                    continue;
+                }
+                5 => {
+                    if i != st.start[0] {
+                        trail.push(Back::Count(0, st.count[0]));
+                        st.count[0] += 1;
+                        pc = 4;
+                        continue;
+                    }
+                }
+                6 => {
+                    trail.push(Back::Start(0, st.start[0]));
+                    st.start[0] = i;
+                    pc = 10;
+                    continue;
+                }
+                7 => {
+                    trail.push(Back::Cap(2, st.caps[2]));
+                    st.caps[2] = Some((st.open[2], i));
+                    pc = 5;
+                    continue;
+                }
+                8 => {
+                    if let Some(c) = s[i..].chars().next() {
+                        if matches!(c, '\\') {
+                            i += c.len_utf8();
+                            pc = 7;
+                            continue;
+                        }
+                    }
+                }
+                9 => {
+                    if let Some(c) = s[i..].chars().next() {
+                        if matches!(c, '\\') {
+                            i += c.len_utf8();
+                            pc = 8;
+                            continue;
+                        }
+                    }
+                }
+                10 => {
+                    trail.push(Back::Open(2, st.open[2]));
+                    st.open[2] = i;
+                    pc = 9;
+                    continue;
+                }
+                11 => {
+                    trail.push(Back::Count(0, st.count[0]));
+                    st.count[0] = 0;
+                    pc = 4;
+                    continue;
+                }
+                12 => {
+                    trail.push(Back::Cap(1, st.caps[1]));
+                    st.caps[1] = Some((st.open[1], i));
+                    pc = 11;
+                    continue;
+                }
+                13 => {
+                    if i == 0 {
+                        pc = 12;
+                        continue;
+                    }
+                }
+                14 => {
+                    if let Some(c) = s[i..].chars().next() {
+                        if !(matches!(c, '\\')) {
+                            i += c.len_utf8();
+                            pc = 12;
+                            continue;
+                        }
+                    }
+                }
+                15 => {
+                    trail.push(Back::Try(14, i));
+                    pc = 13;
+                    continue;
+                }
+                16 => {
+                    trail.push(Back::Open(1, st.open[1]));
+                    st.open[1] = i;
+                    pc = 15;
+                    continue;
+                }
+                _ => unreachable!(),
             }
-            true
-        } else {
-            false
+            match back(s, &mut trail, st, &mut i, &mut run) {
+                Some(p) => pc = p,
+                None => return false,
+            }
         }
-    }
-
-    fn done(s: &str, i: usize, st: &mut S) -> bool {
-        st.caps[0] = Some((st.open[0], i));
-        let _ = s;
-        true
     }
 
     pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
         search_with(s, from, last, out, false, at, next_char)
-    }
-
-    fn f14(s: &str, i: usize, st: &mut S) -> bool {
-        let saved = st.open[1];
-        st.open[1] = i;
-        let found = f12(s, i, st) || f13(s, i, st);
-        st.open[1] = saved;
-        found
-    }
-
-    fn f13(s: &str, i: usize, st: &mut S) -> bool {
-        match s[i..].chars().next() {
-            Some(c) if !(matches!(c, '\\')) => f11(s, i + c.len_utf8(), st),
-            _ => false,
-        }
-    }
-
-    fn f12(s: &str, i: usize, st: &mut S) -> bool {
-        i == 0 && f11(s, i, st)
-    }
-
-    fn f11(s: &str, i: usize, st: &mut S) -> bool {
-        let before = st.caps[1];
-        st.caps[1] = Some((st.open[1], i));
-        if f4(s, i, st) {
-            return true;
-        }
-        st.caps[1] = before;
-        false
-    }
-
-    fn f4(s: &str, i: usize, st: &mut S) -> bool {
-        let saved = (st.count[0], st.start[0]);
-        st.count[0] = 0;
-        let found = f5(s, i, st);
-        (st.count[0], st.start[0]) = saved;
-        found
-    }
-
-    fn f5(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| {
-            let saved = st.start[0];
-            st.start[0] = i;
-            let found = f10(s, i, st);
-            st.start[0] = saved;
-            found
-        } || f3(s, i, st))
-    }
-
-    fn f10(s: &str, i: usize, st: &mut S) -> bool {
-        let saved = st.open[2];
-        st.open[2] = i;
-        let found = f9(s, i, st);
-        st.open[2] = saved;
-        found
-    }
-
-    fn f9(s: &str, i: usize, st: &mut S) -> bool {
-        match s[i..].chars().next() {
-            Some(c) if matches!(c, '\\') => f8(s, i + c.len_utf8(), st),
-            _ => false,
-        }
-    }
-
-    fn f8(s: &str, i: usize, st: &mut S) -> bool {
-        match s[i..].chars().next() {
-            Some(c) if matches!(c, '\\') => f7(s, i + c.len_utf8(), st),
-            _ => false,
-        }
-    }
-
-    fn f7(s: &str, i: usize, st: &mut S) -> bool {
-        let before = st.caps[2];
-        st.caps[2] = Some((st.open[2], i));
-        if f6(s, i, st) {
-            return true;
-        }
-        st.caps[2] = before;
-        false
-    }
-
-    fn f6(s: &str, i: usize, st: &mut S) -> bool {
-        if i == st.start[0] {
-            return false;
-        }
-        let count = st.count[0];
-        st.count[0] = count + 1;
-        let found = f5(s, i, st);
-        st.count[0] = count;
-        found
-    }
-
-    fn f3(s: &str, i: usize, st: &mut S) -> bool {
-        match s[i..].chars().next() {
-            Some(c) if matches!(c, '\\') => f2(s, i + c.len_utf8(), st),
-            _ => false,
-        }
-    }
-
-    fn f2(s: &str, i: usize, st: &mut S) -> bool {
-        let mut j = i;
-        let mut n = 0usize;
-        loop {
-            match s[j..].chars().next() {
-                Some(c) if matches!(c, 'A'..='Z' | 'a'..='z') => {
-                    j += c.len_utf8();
-                    n += 1;
-                }
-                _ => break,
-            }
-        }
-        if n < 1 {
-            return false;
-        }
-        loop {
-            if f1(s, j, st) {
-                return true;
-            }
-            if n == 1 {
-                return false;
-            }
-            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
-            n -= 1;
-        }
-    }
-
-    fn f1(s: &str, i: usize, st: &mut S) -> bool {
-        i == s.len() && done(s, i, st)
     }
 }
 
@@ -10002,300 +10291,337 @@ mod r89 {
         let mut st = S::new();
         st.open[0] = i;
         let st = &mut st;
-        if f27(s, i, st) {
-            if !out.is_empty() {
-                out[..2].copy_from_slice(&st.caps);
+        let mut trail = Trail::new();
+        let mut i = i;
+        let mut run = 0usize;
+        let mut pc = 33;
+        loop {
+            match pc {
+                0 => {
+                    st.caps[0] = Some((st.open[0], i));
+                    if !out.is_empty() {
+                        out[..2].copy_from_slice(&st.caps);
+                    }
+                    return true;
+                }
+                1 => {
+                    trail.push(Back::Cap(1, st.caps[1]));
+                    st.caps[1] = Some((st.open[1], i));
+                    pc = 0;
+                    continue;
+                }
+                2 => {
+                    let mut j = i;
+                    let mut n = 0usize;
+                    loop {
+                        match s[j..].chars().next() {
+                            Some(c) if c.is_ascii_digit() => {
+                                j += c.len_utf8();
+                                n += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    if n >= 1 {
+                        if n > 1 {
+                            trail.push(Back::Fewer(1, j, n, 1));
+                        }
+                        i = j;
+                        pc = 1;
+                        continue;
+                    }
+                }
+                3 => {
+                    if let Some(c) = s[i..].chars().next() {
+                        if c == '}' {
+                            i += c.len_utf8();
+                            pc = 1;
+                            continue;
+                        }
+                    }
+                }
+                4 => {
+                    let mut j = i;
+                    let mut n = 0usize;
+                    loop {
+                        match s[j..].chars().next() {
+                            Some(c) if c.is_ascii_digit() => {
+                                j += c.len_utf8();
+                                n += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    if n >= 1 {
+                        if n > 1 {
+                            trail.push(Back::Fewer(3, j, n, 1));
+                        }
+                        i = j;
+                        pc = 3;
+                        continue;
+                    }
+                }
+                5 => {
+                    if let Some(c) = s[i..].chars().next() {
+                        if c == '{' {
+                            i += c.len_utf8();
+                            pc = 4;
+                            continue;
+                        }
+                    }
+                }
+                6 => {
+                    if let Some(c) = s[i..].chars().next() {
+                        if c == '}' {
+                            i += c.len_utf8();
+                            pc = 1;
+                            continue;
+                        }
+                    }
+                }
+                7 => {
+                    if st.count[0] >= 1 {
+                        trail.push(Back::Try(6, i));
+                    }
+                    pc = 9;
+                    continue;
+                }
+                8 => {
+                    if i != st.start[0] {
+                        trail.push(Back::Count(0, st.count[0]));
+                        st.count[0] += 1;
+                        pc = 7;
+                        continue;
+                    }
+                }
+                9 => {
+                    trail.push(Back::Start(0, st.start[0]));
+                    st.start[0] = i;
+                    pc = 22;
+                    continue;
+                }
+                10 => {
+                    trail.push(Back::Try(8, i));
+                    pc = 12;
+                    continue;
+                }
+                11 => {
+                    if i != st.start[1] {
+                        trail.push(Back::Count(1, st.count[1]));
+                        st.count[1] += 1;
+                        pc = 10;
+                        continue;
+                    }
+                }
+                12 => {
+                    trail.push(Back::Start(1, st.start[1]));
+                    st.start[1] = i;
+                    pc = 20;
+                    continue;
+                }
+                13 => {
+                    if let Some(c) = s[i..].chars().next() {
+                        if c == '}' {
+                            i += c.len_utf8();
+                            pc = 11;
+                            continue;
+                        }
+                    }
+                }
+                14 => {
+                    let mut j = i;
+                    let mut n = 0usize;
+                    loop {
+                        match s[j..].chars().next() {
+                            Some(c) if c.is_ascii_digit() => {
+                                j += c.len_utf8();
+                                n += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    if n >= 1 {
+                        if n > 1 {
+                            trail.push(Back::Fewer(13, j, n, 1));
+                        }
+                        i = j;
+                        pc = 13;
+                        continue;
+                    }
+                }
+                15 => {
+                    if s[i..].starts_with("%{") {
+                        i += 2;
+                        pc = 14;
+                        continue;
+                    }
+                }
+                16 => {
+                    if let Some(c) = s[i..].chars().next() {
+                        if is_dot(c) {
+                            i += c.len_utf8();
+                            pc = 11;
+                            continue;
+                        }
+                    }
+                }
+                17 => {
+                    if let Some(c) = s[i..].chars().next() {
+                        if c == '%' {
+                            i += c.len_utf8();
+                            pc = 16;
+                            continue;
+                        }
+                    }
+                }
+                18 => {
+                    if let Some(c) = s[i..].chars().next() {
+                        if !(matches!(c, '}')) {
+                            i += c.len_utf8();
+                            pc = 11;
+                            continue;
+                        }
+                    }
+                }
+                19 => {
+                    trail.push(Back::Try(18, i));
+                    pc = 17;
+                    continue;
+                }
+                20 => {
+                    trail.push(Back::Try(19, i));
+                    pc = 15;
+                    continue;
+                }
+                21 => {
+                    trail.push(Back::Count(1, st.count[1]));
+                    st.count[1] = 0;
+                    pc = 10;
+                    continue;
+                }
+                22 => {
+                    if let Some(c) = s[i..].chars().next() {
+                        if c == '|' {
+                            i += c.len_utf8();
+                            pc = 21;
+                            continue;
+                        }
+                    }
+                }
+                23 => {
+                    trail.push(Back::Count(0, st.count[0]));
+                    st.count[0] = 0;
+                    pc = 7;
+                    continue;
+                }
+                24 => {
+                    let mut j = i;
+                    let mut n = 0usize;
+                    loop {
+                        match s[j..].chars().next() {
+                            Some(c) if c.is_ascii_digit() => {
+                                j += c.len_utf8();
+                                n += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    if n >= 1 {
+                        if n > 1 {
+                            trail.push(Back::Fewer(23, j, n, 1));
+                        }
+                        i = j;
+                        pc = 23;
+                        continue;
+                    }
+                }
+                25 => {
+                    if s[i..].starts_with(":%") {
+                        i += 2;
+                        pc = 24;
+                        continue;
+                    }
+                }
+                26 => {
+                    let mut j = i;
+                    let mut n = 0usize;
+                    loop {
+                        match s[j..].chars().next() {
+                            Some(c) if matches!(c, 'a'..='z') => {
+                                j += c.len_utf8();
+                                n += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    if n >= 1 {
+                        if n > 1 {
+                            trail.push(Back::Fewer(25, j, n, 1));
+                        }
+                        i = j;
+                        pc = 25;
+                        continue;
+                    }
+                }
+                27 => {
+                    if let Some(c) = s[i..].chars().next() {
+                        if c == '{' {
+                            i += c.len_utf8();
+                            pc = 26;
+                            continue;
+                        }
+                    }
+                }
+                28 => {
+                    if let Some(c) = s[i..].chars().next() {
+                        if is_dot(c) {
+                            i += c.len_utf8();
+                            pc = 1;
+                            continue;
+                        }
+                    }
+                }
+                29 => {
+                    trail.push(Back::Try(28, i));
+                    pc = 27;
+                    continue;
+                }
+                30 => {
+                    trail.push(Back::Try(29, i));
+                    pc = 5;
+                    continue;
+                }
+                31 => {
+                    trail.push(Back::Try(30, i));
+                    pc = 2;
+                    continue;
+                }
+                32 => {
+                    trail.push(Back::Open(1, st.open[1]));
+                    st.open[1] = i;
+                    pc = 31;
+                    continue;
+                }
+                33 => {
+                    if let Some(c) = s[i..].chars().next() {
+                        if c == '%' {
+                            i += c.len_utf8();
+                            pc = 32;
+                            continue;
+                        }
+                    }
+                }
+                _ => unreachable!(),
             }
-            true
-        } else {
-            false
+            match back(s, &mut trail, st, &mut i, &mut run) {
+                Some(p) => pc = p,
+                None => return false,
+            }
         }
-    }
-
-    fn done(s: &str, i: usize, st: &mut S) -> bool {
-        st.caps[0] = Some((st.open[0], i));
-        let _ = s;
-        true
     }
 
     pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
         search_with(s, from, last, out, false, at, next_char)
-    }
-
-    fn f27(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("%") && f26(s, i + 1, st)
-    }
-
-    fn f26(s: &str, i: usize, st: &mut S) -> bool {
-        let saved = st.open[1];
-        st.open[1] = i;
-        let found = f2(s, i, st) || f5(s, i, st) || f24(s, i, st) || f25(s, i, st);
-        st.open[1] = saved;
-        found
-    }
-
-    fn f25(s: &str, i: usize, st: &mut S) -> bool {
-        match s[i..].chars().next() {
-            Some(c) if is_dot(c) => f1(s, i + c.len_utf8(), st),
-            _ => false,
-        }
-    }
-
-    fn f24(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("{") && f23(s, i + 1, st)
-    }
-
-    fn f23(s: &str, i: usize, st: &mut S) -> bool {
-        let mut j = i;
-        let mut n = 0usize;
-        loop {
-            match s[j..].chars().next() {
-                Some(c) if matches!(c, 'a'..='z') => {
-                    j += c.len_utf8();
-                    n += 1;
-                }
-                _ => break,
-            }
-        }
-        if n < 1 {
-            return false;
-        }
-        loop {
-            if f22(s, j, st) {
-                return true;
-            }
-            if n == 1 {
-                return false;
-            }
-            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
-            n -= 1;
-        }
-    }
-
-    fn f22(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with(":%") && f21(s, i + 2, st)
-    }
-
-    fn f21(s: &str, i: usize, st: &mut S) -> bool {
-        let mut j = i;
-        let mut n = 0usize;
-        loop {
-            match s[j..].chars().next() {
-                Some(c) if c.is_ascii_digit() => {
-                    j += c.len_utf8();
-                    n += 1;
-                }
-                _ => break,
-            }
-        }
-        if n < 1 {
-            return false;
-        }
-        loop {
-            if f7(s, j, st) {
-                return true;
-            }
-            if n == 1 {
-                return false;
-            }
-            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
-            n -= 1;
-        }
-    }
-
-    fn f7(s: &str, i: usize, st: &mut S) -> bool {
-        let saved = (st.count[0], st.start[0]);
-        st.count[0] = 0;
-        let found = f8(s, i, st);
-        (st.count[0], st.start[0]) = saved;
-        found
-    }
-
-    fn f8(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| {
-            let saved = st.start[0];
-            st.start[0] = i;
-            let found = f20(s, i, st);
-            st.start[0] = saved;
-            found
-        } || (st.count[0] >= 1 && f6(s, i, st)))
-    }
-
-    fn f20(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("|") && f10(s, i + 1, st)
-    }
-
-    fn f10(s: &str, i: usize, st: &mut S) -> bool {
-        let saved = (st.count[1], st.start[1]);
-        st.count[1] = 0;
-        let found = f11(s, i, st);
-        (st.count[1], st.start[1]) = saved;
-        found
-    }
-
-    fn f11(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| {
-            let saved = st.start[1];
-            st.start[1] = i;
-            let found = f19(s, i, st);
-            st.start[1] = saved;
-            found
-        } || f9(s, i, st))
-    }
-
-    fn f19(s: &str, i: usize, st: &mut S) -> bool {
-        f15(s, i, st) || f17(s, i, st) || f18(s, i, st)
-    }
-
-    fn f18(s: &str, i: usize, st: &mut S) -> bool {
-        match s[i..].chars().next() {
-            Some(c) if !(matches!(c, '}')) => f12(s, i + c.len_utf8(), st),
-            _ => false,
-        }
-    }
-
-    fn f17(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("%") && f16(s, i + 1, st)
-    }
-
-    fn f16(s: &str, i: usize, st: &mut S) -> bool {
-        match s[i..].chars().next() {
-            Some(c) if is_dot(c) => f12(s, i + c.len_utf8(), st),
-            _ => false,
-        }
-    }
-
-    fn f15(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("%{") && f14(s, i + 2, st)
-    }
-
-    fn f14(s: &str, i: usize, st: &mut S) -> bool {
-        let mut j = i;
-        let mut n = 0usize;
-        loop {
-            match s[j..].chars().next() {
-                Some(c) if c.is_ascii_digit() => {
-                    j += c.len_utf8();
-                    n += 1;
-                }
-                _ => break,
-            }
-        }
-        if n < 1 {
-            return false;
-        }
-        loop {
-            if f13(s, j, st) {
-                return true;
-            }
-            if n == 1 {
-                return false;
-            }
-            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
-            n -= 1;
-        }
-    }
-
-    fn f13(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("}") && f12(s, i + 1, st)
-    }
-
-    fn f12(s: &str, i: usize, st: &mut S) -> bool {
-        if i == st.start[1] {
-            return false;
-        }
-        let count = st.count[1];
-        st.count[1] = count + 1;
-        let found = f11(s, i, st);
-        st.count[1] = count;
-        found
-    }
-
-    fn f9(s: &str, i: usize, st: &mut S) -> bool {
-        if i == st.start[0] {
-            return false;
-        }
-        let count = st.count[0];
-        st.count[0] = count + 1;
-        let found = f8(s, i, st);
-        st.count[0] = count;
-        found
-    }
-
-    fn f6(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("}") && f1(s, i + 1, st)
-    }
-
-    fn f5(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("{") && f4(s, i + 1, st)
-    }
-
-    fn f4(s: &str, i: usize, st: &mut S) -> bool {
-        let mut j = i;
-        let mut n = 0usize;
-        loop {
-            match s[j..].chars().next() {
-                Some(c) if c.is_ascii_digit() => {
-                    j += c.len_utf8();
-                    n += 1;
-                }
-                _ => break,
-            }
-        }
-        if n < 1 {
-            return false;
-        }
-        loop {
-            if f3(s, j, st) {
-                return true;
-            }
-            if n == 1 {
-                return false;
-            }
-            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
-            n -= 1;
-        }
-    }
-
-    fn f3(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("}") && f1(s, i + 1, st)
-    }
-
-    fn f2(s: &str, i: usize, st: &mut S) -> bool {
-        let mut j = i;
-        let mut n = 0usize;
-        loop {
-            match s[j..].chars().next() {
-                Some(c) if c.is_ascii_digit() => {
-                    j += c.len_utf8();
-                    n += 1;
-                }
-                _ => break,
-            }
-        }
-        if n < 1 {
-            return false;
-        }
-        loop {
-            if f1(s, j, st) {
-                return true;
-            }
-            if n == 1 {
-                return false;
-            }
-            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
-            n -= 1;
-        }
-    }
-
-    fn f1(s: &str, i: usize, st: &mut S) -> bool {
-        let before = st.caps[1];
-        st.caps[1] = Some((st.open[1], i));
-        if done(s, i, st) {
-            return true;
-        }
-        st.caps[1] = before;
-        false
     }
 }
 
@@ -10904,207 +11230,202 @@ mod r99 {
         let mut st = S::new();
         st.open[0] = i;
         let st = &mut st;
-        if f15(s, i, st) {
-            if !out.is_empty() {
-                out[..1].copy_from_slice(&st.caps);
+        let mut trail = Trail::new();
+        let mut i = i;
+        let mut run = 0usize;
+        let mut pc = 17;
+        loop {
+            match pc {
+                0 => {
+                    st.caps[0] = Some((st.open[0], i));
+                    if !out.is_empty() {
+                        out[..1].copy_from_slice(&st.caps);
+                    }
+                    return true;
+                }
+                1 => {
+                    if st.count[0] < 1 {
+                        trail.push(Back::Try(0, i));
+                        pc = 3;
+                        continue;
+                    }
+                    pc = 0;
+                    continue;
+                }
+                2 => {
+                    if i != st.start[0] {
+                        trail.push(Back::Count(0, st.count[0]));
+                        st.count[0] += 1;
+                        pc = 1;
+                        continue;
+                    }
+                }
+                3 => {
+                    trail.push(Back::Start(0, st.start[0]));
+                    st.start[0] = i;
+                    pc = 5;
+                    continue;
+                }
+                4 => {
+                    let mut j = i;
+                    let mut n = 0usize;
+                    loop {
+                        match s[j..].chars().next() {
+                            Some(c) if matches!(c, '0'..='9') => {
+                                j += c.len_utf8();
+                                n += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    if n > 0 {
+                        trail.push(Back::Fewer(2, j, n, 0));
+                    }
+                    i = j;
+                    pc = 2;
+                    continue;
+                }
+                5 => {
+                    if let Some(c) = s[i..].chars().next() {
+                        if c == '.' {
+                            i += c.len_utf8();
+                            pc = 4;
+                            continue;
+                        }
+                    }
+                }
+                6 => {
+                    trail.push(Back::Count(0, st.count[0]));
+                    st.count[0] = 0;
+                    pc = 1;
+                    continue;
+                }
+                7 => {
+                    trail.push(Back::Try(6, i));
+                    pc = 9;
+                    continue;
+                }
+                8 => {
+                    if i != st.start[1] {
+                        trail.push(Back::Count(1, st.count[1]));
+                        st.count[1] += 1;
+                        pc = 7;
+                        continue;
+                    }
+                }
+                9 => {
+                    trail.push(Back::Start(1, st.start[1]));
+                    st.start[1] = i;
+                    pc = 11;
+                    continue;
+                }
+                10 => {
+                    let mut j = i;
+                    let mut n = 0usize;
+                    while n < 3 {
+                        match s[j..].chars().next() {
+                            Some(c) if matches!(c, '0'..='9') => {
+                                j += c.len_utf8();
+                                n += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    if n >= 3 {
+                        if n > 3 {
+                            trail.push(Back::Fewer(8, j, n, 3));
+                        }
+                        i = j;
+                        pc = 8;
+                        continue;
+                    }
+                }
+                11 => {
+                    if s[i..].starts_with("{,}") {
+                        i += 3;
+                        pc = 10;
+                        continue;
+                    }
+                }
+                12 => {
+                    trail.push(Back::Count(1, st.count[1]));
+                    st.count[1] = 0;
+                    pc = 7;
+                    continue;
+                }
+                13 => {
+                    let mut j = i;
+                    let mut n = 0usize;
+                    loop {
+                        match s[j..].chars().next() {
+                            Some(c) if matches!(c, '0'..='9') => {
+                                j += c.len_utf8();
+                                n += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    if n >= 1 {
+                        if n > 1 {
+                            trail.push(Back::Fewer(12, j, n, 1));
+                        }
+                        i = j;
+                        pc = 12;
+                        continue;
+                    }
+                }
+                14 => {
+                    let mut j = i;
+                    let mut n = 0usize;
+                    loop {
+                        match s[j..].chars().next() {
+                            Some(c) if matches!(c, '0'..='9') => {
+                                j += c.len_utf8();
+                                n += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    if n >= 1 {
+                        if n > 1 {
+                            trail.push(Back::Fewer(0, j, n, 1));
+                        }
+                        i = j;
+                        pc = 0;
+                        continue;
+                    }
+                }
+                15 => {
+                    if let Some(c) = s[i..].chars().next() {
+                        if c == '.' {
+                            i += c.len_utf8();
+                            pc = 14;
+                            continue;
+                        }
+                    }
+                }
+                16 => {
+                    trail.push(Back::Try(15, i));
+                    pc = 13;
+                    continue;
+                }
+                17 => {
+                    if i == 0 {
+                        pc = 16;
+                        continue;
+                    }
+                }
+                _ => unreachable!(),
             }
-            true
-        } else {
-            false
+            match back(s, &mut trail, st, &mut i, &mut run) {
+                Some(p) => pc = p,
+                None => return false,
+            }
         }
-    }
-
-    fn done(s: &str, i: usize, st: &mut S) -> bool {
-        st.caps[0] = Some((st.open[0], i));
-        let _ = s;
-        true
     }
 
     pub(super) fn search(s: &str, from: usize, last: usize, out: &mut [Span]) -> Option<usize> {
         search_with(s, from, last, out, true, at, next_char)
-    }
-
-    fn f15(s: &str, i: usize, st: &mut S) -> bool {
-        i == 0 && f14(s, i, st)
-    }
-
-    fn f14(s: &str, i: usize, st: &mut S) -> bool {
-        f11(s, i, st) || f13(s, i, st)
-    }
-
-    fn f13(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with(".") && f12(s, i + 1, st)
-    }
-
-    fn f12(s: &str, i: usize, st: &mut S) -> bool {
-        let mut j = i;
-        let mut n = 0usize;
-        loop {
-            match s[j..].chars().next() {
-                Some(c) if matches!(c, '0'..='9') => {
-                    j += c.len_utf8();
-                    n += 1;
-                }
-                _ => break,
-            }
-        }
-        if n < 1 {
-            return false;
-        }
-        loop {
-            if done(s, j, st) {
-                return true;
-            }
-            if n == 1 {
-                return false;
-            }
-            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
-            n -= 1;
-        }
-    }
-
-    fn f11(s: &str, i: usize, st: &mut S) -> bool {
-        let mut j = i;
-        let mut n = 0usize;
-        loop {
-            match s[j..].chars().next() {
-                Some(c) if matches!(c, '0'..='9') => {
-                    j += c.len_utf8();
-                    n += 1;
-                }
-                _ => break,
-            }
-        }
-        if n < 1 {
-            return false;
-        }
-        loop {
-            if f6(s, j, st) {
-                return true;
-            }
-            if n == 1 {
-                return false;
-            }
-            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
-            n -= 1;
-        }
-    }
-
-    fn f6(s: &str, i: usize, st: &mut S) -> bool {
-        let saved = (st.count[1], st.start[1]);
-        st.count[1] = 0;
-        let found = f7(s, i, st);
-        (st.count[1], st.start[1]) = saved;
-        found
-    }
-
-    fn f7(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| {
-            let saved = st.start[1];
-            st.start[1] = i;
-            let found = f10(s, i, st);
-            st.start[1] = saved;
-            found
-        } || f1(s, i, st))
-    }
-
-    fn f10(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with("{,}") && f9(s, i + 3, st)
-    }
-
-    fn f9(s: &str, i: usize, st: &mut S) -> bool {
-        let mut j = i;
-        let mut n = 0usize;
-        while n < 3 {
-            match s[j..].chars().next() {
-                Some(c) if matches!(c, '0'..='9') => {
-                    j += c.len_utf8();
-                    n += 1;
-                }
-                _ => break,
-            }
-        }
-        if n < 3 {
-            return false;
-        }
-        loop {
-            if f8(s, j, st) {
-                return true;
-            }
-            if n == 3 {
-                return false;
-            }
-            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
-            n -= 1;
-        }
-    }
-
-    fn f8(s: &str, i: usize, st: &mut S) -> bool {
-        if i == st.start[1] {
-            return false;
-        }
-        let count = st.count[1];
-        st.count[1] = count + 1;
-        let found = f7(s, i, st);
-        st.count[1] = count;
-        found
-    }
-
-    fn f1(s: &str, i: usize, st: &mut S) -> bool {
-        let saved = (st.count[0], st.start[0]);
-        st.count[0] = 0;
-        let found = f2(s, i, st);
-        (st.count[0], st.start[0]) = saved;
-        found
-    }
-
-    fn f2(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
-            let saved = st.start[0];
-            st.start[0] = i;
-            let found = f5(s, i, st);
-            st.start[0] = saved;
-            found
-        } || done(s, i, st))
-    }
-
-    fn f5(s: &str, i: usize, st: &mut S) -> bool {
-        s[i..].starts_with(".") && f4(s, i + 1, st)
-    }
-
-    fn f4(s: &str, i: usize, st: &mut S) -> bool {
-        let mut j = i;
-        let mut n = 0usize;
-        loop {
-            match s[j..].chars().next() {
-                Some(c) if matches!(c, '0'..='9') => {
-                    j += c.len_utf8();
-                    n += 1;
-                }
-                _ => break,
-            }
-        }
-        loop {
-            if f3(s, j, st) {
-                return true;
-            }
-            if n == 0 {
-                return false;
-            }
-            j -= s[..j].chars().next_back().map_or(0, char::len_utf8);
-            n -= 1;
-        }
-    }
-
-    fn f3(s: &str, i: usize, st: &mut S) -> bool {
-        if i == st.start[0] {
-            return false;
-        }
-        let count = st.count[0];
-        st.count[0] = count + 1;
-        let found = f2(s, i, st);
-        st.count[0] = count;
-        found
     }
 }
 
@@ -12394,13 +12715,13 @@ mod r118 {
     }
 
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f7(s, i, st);
             st.start[0] = saved;
             found
-        } || f1(s, i, st))
+        } || f1(s, i, st)
     }
 
     fn f7(s: &str, i: usize, st: &mut S) -> bool {
@@ -12542,13 +12863,13 @@ mod r119 {
     }
 
     fn f16(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f21(s, i, st);
             st.start[0] = saved;
             found
-        } || f12(s, i, st))
+        } || f12(s, i, st)
     }
 
     fn f21(s: &str, i: usize, st: &mut S) -> bool {
@@ -13280,13 +13601,13 @@ mod r126 {
     }
 
     fn f4(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f9(s, i, st);
             st.start[0] = saved;
             found
-        } || f2(s, i, st))
+        } || f2(s, i, st)
     }
 
     fn f9(s: &str, i: usize, st: &mut S) -> bool {
@@ -13494,13 +13815,13 @@ mod r127 {
     }
 
     fn f5(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f10(s, i, st);
             st.start[0] = saved;
             found
-        } || f3(s, i, st))
+        } || f3(s, i, st)
     }
 
     fn f10(s: &str, i: usize, st: &mut S) -> bool {
@@ -14350,13 +14671,13 @@ mod r138 {
     }
 
     fn f3(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f6(s, i, st);
             st.start[0] = saved;
             found
-        } || f1(s, i, st))
+        } || f1(s, i, st)
     }
 
     fn f6(s: &str, i: usize, st: &mut S) -> bool {
@@ -14849,13 +15170,13 @@ mod r144 {
     }
 
     fn f13(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f15(s, i, st);
             st.start[0] = saved;
             found
-        } || f11(s, i, st))
+        } || f11(s, i, st)
     }
 
     fn f15(s: &str, i: usize, st: &mut S) -> bool {
@@ -15715,13 +16036,13 @@ mod r156 {
     }
 
     fn f17(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[1] < 1 && {
+        st.count[1] < 1 && {
             let saved = st.start[1];
             st.start[1] = i;
             let found = f22(s, i, st);
             st.start[1] = saved;
             found
-        } || f15(s, i, st))
+        } || f15(s, i, st)
     }
 
     fn f22(s: &str, i: usize, st: &mut S) -> bool {
@@ -15870,13 +16191,13 @@ mod r156 {
     }
 
     fn f4(s: &str, i: usize, st: &mut S) -> bool {
-        crate::stack::grown(|| st.count[0] < 1 && {
+        st.count[0] < 1 && {
             let saved = st.start[0];
             st.start[0] = i;
             let found = f9(s, i, st);
             st.start[0] = saved;
             found
-        } || f2(s, i, st))
+        } || f2(s, i, st)
     }
 
     fn f9(s: &str, i: usize, st: &mut S) -> bool {

@@ -21,7 +21,7 @@ pub(crate) static BBM: MacroTable<MacroMethod> = &[
     ),
     (
         "mathbbm",
-        crate::tex::bbm::configuration::choose_font as _,
+        crate::tex::types::deep!(crate::tex::bbm::configuration::choose_font),
         &[
             Arg::Str(Cow::Borrowed("-bbm-normal")),
             Arg::Str(Cow::Borrowed("-bbm-bold")),
@@ -29,7 +29,7 @@ pub(crate) static BBM: MacroTable<MacroMethod> = &[
     ),
     (
         "mathbbmss",
-        crate::tex::bbm::configuration::choose_font as _,
+        crate::tex::types::deep!(crate::tex::bbm::configuration::choose_font),
         &[
             Arg::Str(Cow::Borrowed("-bbm-sans-serif")),
             Arg::Str(Cow::Borrowed("-bbm-sans-serif-bold")),
@@ -37,7 +37,7 @@ pub(crate) static BBM: MacroTable<MacroMethod> = &[
     ),
     (
         "mathbbmtt",
-        crate::tex::base::methods::math_font as _,
+        crate::tex::types::deep!(crate::tex::base::methods::math_font),
         &[Arg::Str(Cow::Borrowed("-bbm-monospace"))],
     ),
 ];

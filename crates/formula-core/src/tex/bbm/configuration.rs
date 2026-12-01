@@ -21,9 +21,9 @@ fn bold(parser: &TexParser<'_>) -> bool {
 
 /// `BbmMethods.ChooseFont`: `\mathbbm`, `\mathbbmss`: the argument in the
 /// regular font, or the bold one after `\mathversion{bold}`.
-pub(crate) fn choose_font(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
+pub(crate) async fn choose_font(parser: &mut TexParser<'_>, name: &str, args: &[Arg]) -> PResult {
     let font = args.get(usize::from(bold(parser))).cloned();
-    crate::tex::base::methods::math_font(parser, name, font.as_slice())
+    crate::tex::base::methods::math_font(parser, name, font.as_slice()).await
 }
 
 /// `BbmMethods.ChangeBold`: `\mathversion{bold}` (any other version is

@@ -7,6 +7,8 @@
 
 use crate::ast::{AtomClass, Inference, Node, ProofLine, Span};
 
+use crate::stack::{Frame, Out};
+
 use super::{Ctx, LBox, Ms, rule};
 
 /// `\ScoreOverhang`: how far a line goes past its formulas (4pt).
@@ -65,11 +67,11 @@ impl Ctx<'_> {
     /// its height less 3pt (side by side, `\defaultHypSeparation` apart,
     /// if there are more than one: a badly specified tree, which
     /// bussproofs.sty reports and MathJax sets so).
-    pub(super) fn proof_tree(&self, proofs: &[Node], style: Ms) -> LBox {
+    pub(super) async fn proof_tree(&self, proofs: &[Node], style: Ms) -> LBox {
         let s = self.scale(style);
         let mut out = LBox::default();
         for (i, node) in proofs.iter().enumerate() {
-            let mut b = self.proof(node, style).b;
+            let mut b = self.proof(node, style).await.b;
             b.raise(DISPLAY_RAISE * s - 0.5 * b.ascent);
             if i > 0 {
                 out.width += HYP_SEPARATION * s;
@@ -85,16 +87,28 @@ impl Ctx<'_> {
 
     /// An inference or a sequent laid out on its own (as the proofs of a
     /// tree are).
-    pub(super) fn proof_box(&self, node: &Node, style: Ms) -> LBox {
-        self.proof(node, style).b
+    pub(super) async fn proof_box(&self, node: &Node, style: Ms) -> LBox {
+        self.proof(node, style).await.b
     }
 
     /// The proof `node`: an inference, a sequent (`\Axiom$...$`), or a
     /// formula (`\AxiomC`).
-    fn proof(&self, node: &Node, style: Ms) -> Proof {
-        crate::stack::grown(|| match node {
-            Node::Inference(inference, _) => self.inference(inference, style),
-            _ => self.proof_formula(node, style),
+    async fn proof(&self, node: &Node, style: Ms) -> Proof {
+        // On the stack of calls, as a node's layout is (a tree's depth has
+        // no bound).
+        self.calls
+            .call_with(|out| self.proof_frame(node, style, out))
+            .await
+    }
+
+    /// [`Ctx::proof`]'s frame (made by a function of its own, as the proof
+    /// calls `proof` for its premises).
+    fn proof_frame<'b>(&'b self, node: &'b Node, style: Ms, out: Out<Proof>) -> Frame<'b> {
+        self.calls.frame(|| async move {
+            out.set(match node {
+                Node::Inference(inference, _) => self.inference(inference, style).await,
+                _ => self.proof_formula(node, style).await,
+            })
         })
     }
 
@@ -102,16 +116,16 @@ impl Ctx<'_> {
     /// `\buildConclusionC`, and `\Axiom$...$`, `\buildConclusion` for a
     /// sequent), its center its middle plus `\ScoreOverhangLeft` (as
     /// bussproofs.sty computes it), or a sequent's at its `\fCenter`.
-    fn proof_formula(&self, node: &Node, style: Ms) -> Proof {
+    async fn proof_formula(&self, node: &Node, style: Ms) -> Proof {
         let s = self.scale(style);
         let overhang = SCORE_OVERHANG * s;
         let (b, center) = match node {
             Node::Sequent(parts, _) => {
-                let (b, center) = self.sequent_parts(parts, style);
+                let (b, center) = self.sequent_parts(parts, style).await;
                 (b, center + overhang)
             }
             _ => {
-                let b = self.node(node, style);
+                let b = self.node(node, style).await;
                 let center = (b.width + 2.0 * overhang) / 2.0 + overhang;
                 (b, center)
             }
@@ -134,25 +148,27 @@ impl Ctx<'_> {
 
     /// A sequent: `\hbox{$\mathord{left}\fCenter\mathord{\relax}$}`, then
     /// `\hbox{$right$}`; and where the first box ends, its center.
-    fn sequent_parts(&self, parts: &[Node; 3], style: Ms) -> (LBox, f32) {
+    async fn sequent_parts(&self, parts: &[Node; 3], style: Ms) -> (LBox, f32) {
         let [left, center, right] = parts;
         let ord = |body: &Node| Node::Atom {
             class: AtomClass::Ord,
             body: Box::new(body.clone()),
             span: Span::NONE,
         };
-        let a = self.node(
-            &Node::Row(
-                vec![
-                    ord(left),
-                    center.clone(),
-                    ord(&Node::Row(Vec::new(), Span::NONE)),
-                ],
-                Span::NONE,
-            ),
-            style,
-        );
-        let b = self.node(right, style);
+        let a = self
+            .node(
+                &Node::Row(
+                    vec![
+                        ord(left),
+                        center.clone(),
+                        ord(&Node::Row(Vec::new(), Span::NONE)),
+                    ],
+                    Span::NONE,
+                ),
+                style,
+            )
+            .await;
+        let b = self.node(right, style).await;
         let split = a.width;
         let mut out = LBox {
             width: a.width + b.width,
@@ -166,18 +182,18 @@ impl Ctx<'_> {
     }
 
     /// [`Node::Sequent`] in a formula.
-    pub(super) fn sequent(&self, parts: &[Node; 3], style: Ms) -> LBox {
-        self.sequent_parts(parts, style).0
+    pub(super) async fn sequent(&self, parts: &[Node; 3], style: Ms) -> LBox {
+        self.sequent_parts(parts, style).await.0
     }
 
     /// An inference: its hypotheses joined (`\joinBinary` and the others,
     /// for more than one), then the conclusion put under or over them
     /// (`\joinUnary`).
-    fn inference(&self, inference: &Inference, style: Ms) -> Proof {
+    async fn inference(&self, inference: &Inference, style: Ms) -> Proof {
         let s = self.scale(style);
         let top = inference.root_at_top;
-        let mut conclusion = self.proof_formula(&inference.conclusion, style);
-        let mut hyps = self.hypotheses(&inference.premises, top, style);
+        let mut conclusion = self.proof_formula(&inference.conclusion, style).await;
+        let mut hyps = self.hypotheses(&inference.premises, top, style).await;
         if inference.premises.len() > 1 {
             // Adjust the center of the hypotheses by how much the
             // conclusion is off-center.
@@ -192,8 +208,14 @@ impl Ctx<'_> {
         let mut start = hyps.start.min(conclusion.start);
         let mut end = hyps.end.max(conclusion.end);
         // Room for the left label (`\myBoxLL`: the label, `\labelSpacing`).
-        let label = |n: &Option<Node>| n.as_ref().map(|n| self.node(n, style));
-        let (left, right) = (label(&inference.left), label(&inference.right));
+        let left = match &inference.left {
+            Some(n) => Some(self.node(n, style).await),
+            None => None,
+        };
+        let right = match &inference.right {
+            Some(n) => Some(self.node(n, style).await),
+            None => None,
+        };
         let spacing = LABEL_SPACING * s;
         let ll = left.as_ref().map_or(0.0, |b| b.width + spacing);
         if start < ll {
@@ -238,15 +260,15 @@ impl Ctx<'_> {
     /// `\defaultHypSeparation` apart, on a baseline (each `\lower`ed by
     /// its height, root at top), the line going from the first one's start
     /// to the last one's end and centered between them.
-    fn hypotheses(&self, premises: &[Node], top: bool, style: Ms) -> Proof {
+    async fn hypotheses(&self, premises: &[Node], top: bool, style: Ms) -> Proof {
         if let [premise] = premises {
-            return self.proof(premise, style);
+            return self.proof(premise, style).await;
         }
         let sep = HYP_SEPARATION * self.scale(style);
         let mut out = LBox::default();
         let (mut start, mut end, mut center) = (0.0, 0.0, 0.0);
         for (i, premise) in premises.iter().enumerate() {
-            let p = self.proof(premise, style);
+            let p = self.proof(premise, style).await;
             if i > 0 {
                 out.width += sep;
             }

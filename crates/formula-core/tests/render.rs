@@ -5839,3 +5839,13 @@ fn delimited_arguments_go_past_line_terminators_whole() {
         let _ = render_latex(&latex, &bundled_font(), &RenderOptions::default());
     }
 }
+
+#[test]
+fn a_control_sequence_at_the_end_reads_nothing_past_it() {
+    // `\` at the end is the control space, and the parser is then past
+    // the end (MathJax's `i += 1`): what reads on from there reads nothing.
+    assert_eq!(
+        parse_error_of(r"\def\ \x{a}\", &RenderOptions::default()),
+        r"Use of \  doesn't match its definition"
+    );
+}

@@ -16,10 +16,10 @@ use super::mappings;
 
 /// `EncloseMethods.Enclose`: `\enclose{notations}[attributes]{math}`.
 /// Unknown notations are dropped, as MathJax drops them.
-pub(crate) fn enclose(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn enclose(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let notation = parser.get_arg(name)?;
     let attr = parser.get_brackets_or(name, "")?;
-    let body = math_field(parser, name)?;
+    let body = math_field(parser, name).await?;
     let options = EncloseOptions::read(&attr)?;
     let node = options.enclose(crate::tex::enclose_util::notations(&notation), body);
     parser.push_node(node)?;

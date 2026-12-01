@@ -16,9 +16,9 @@ use super::mappings;
 
 /// `BboxMethods.BBox`: `\bbox[options]{math}`: a padding, a background
 /// color and a CSS style, of which the border is drawn.
-pub(crate) fn b_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
+pub(crate) async fn b_box(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -> PResult {
     let options = parser.get_brackets_or(name, "")?;
-    let body = math_field(parser, name)?;
+    let body = math_field(parser, name).await?;
     let node = crate::tex::enclose_util::bbox(&options, 0, body)?;
     parser.push_node(node)?;
     DONE

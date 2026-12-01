@@ -605,7 +605,14 @@ impl TokenMap for CommandMap {
         let save = std::mem::replace(&mut parser.current_cs, cs.clone());
         let result = (m.func)(parser, &format!("\\{}", m.token), &m.args);
         parser.current_cs = save;
-        parse_result(result)
+        match result {
+            // `currentCS` is the command while its call runs, too.
+            Ok(ParseResult::Deep(mut call)) => {
+                call.cs = Some(cs);
+                Ok(Some(ParseResult::Deep(call)))
+            }
+            result => parse_result(result),
+        }
     }
 
     fn as_any(&self) -> &dyn Any {

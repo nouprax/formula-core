@@ -46,8 +46,8 @@ enum Item {
 }
 
 /// Breaks `text` (text mode, with `$...$` math) into lines `width` wide.
-pub(crate) fn text_lines(
-    ctx: &Ctx,
+pub(crate) async fn text_lines(
+    ctx: &Ctx<'_>,
     text: &[Text],
     variant: Option<Variant>,
     style: Ms,
@@ -57,7 +57,7 @@ pub(crate) fn text_lines(
     for group in text {
         // A forced break in math (`\break`) ends a justified line; a `\\`
         // ends one filled with \parfillskip, like the end of the paragraph.
-        let items = items(ctx, group, variant, style);
+        let items = items(ctx, group, variant, style).await;
         set_lines(items, width, &mut lines);
     }
     lines
@@ -135,7 +135,7 @@ pub(crate) fn forced_lines(text: &str) -> Vec<&str> {
 
 /// The paragraph's items: words, interword glue, and math cut at its
 /// in-line break points.
-fn items(ctx: &Ctx, text: &Text, variant: Option<Variant>, style: Ms) -> Vec<Item> {
+async fn items(ctx: &Ctx<'_>, text: &Text, variant: Option<Variant>, style: Ms) -> Vec<Item> {
     let s = ctx.scale(style);
     let space = ctx.plain_text(" ", None, s).width;
     let mut items = Vec::new();
@@ -165,7 +165,7 @@ fn items(ctx: &Ctx, text: &Text, variant: Option<Variant>, style: Ms) -> Vec<Ite
                 }
             }
             TextPiece::Math(node) => {
-                math_items(ctx, node, style, space, &mut items, &mut pending_glue);
+                math_items(ctx, node, style, space, &mut items, &mut pending_glue).await;
             }
         }
     }
@@ -196,8 +196,8 @@ fn push_box(items: &mut Vec<Item>, b: LBox, pending: &mut Option<bool>, space: f
 /// Adds the items of the math `node` in a paragraph in `style` (its spaces
 /// `space` wide) to `items`, after the glue `pending_glue`: the math cut at
 /// its in-line break points.
-fn math_items(
-    ctx: &Ctx,
+async fn math_items(
+    ctx: &Ctx<'_>,
     node: &Node,
     style: Ms,
     space: f32,
@@ -209,11 +209,11 @@ fn math_items(
         Node::Row(nodes, _) => nodes.as_slice(),
         other => std::slice::from_ref(other),
     };
-    let Some(list) = lead_items(ctx, list, math_style, space, items, pending_glue) else {
+    let Some(list) = lead_items(ctx, list, math_style, space, items, pending_glue).await else {
         return;
     };
     // It goes on after the math: a break that ends it stays.
-    let (segments, _) = segment_boxes_with(ctx, &list, math_style, true);
+    let (segments, _) = segment_boxes_with(ctx, &list, math_style, true).await;
     push_segments(segments, space, items, pending_glue);
 }
 
@@ -223,8 +223,8 @@ fn math_items(
 /// (tex.web §879), in their order, as in TeX's list (at the start of the
 /// paragraph they break nothing). The rest of the list, `None` if nothing
 /// is left of it.
-fn lead_items<'n>(
-    ctx: &Ctx,
+async fn lead_items<'n>(
+    ctx: &Ctx<'_>,
     list: &'n [Node],
     math_style: Ms,
     space: f32,
@@ -269,7 +269,7 @@ fn lead_items<'n>(
             Node::Penalty(_, _) => {}
             n if switch(n) => {}
             space => items.push(Item::Glue {
-                width: ctx.node(space, math_style).width,
+                width: ctx.node(space, math_style).await.width,
                 stretch: 0.0,
                 shrink: 0.0,
                 breakable: false,

@@ -72,20 +72,40 @@ impl SubHandler {
         }
     }
 
-    /// `parse`: the first map that parses the token; if none does (or one
-    /// says to fall back), the first fallback.
-    pub(crate) fn parse(&self, parser: &mut TexParser<'_>, token: &str) -> PResult {
-        let hits = token_index::hits(token);
-        for i in 0..self.configuration.len() {
-            let map = Rc::clone(self.configuration.get(i).expect("in range"));
-            match map.parse_indexed(parser, token, hits)? {
-                Some(ParseResult::Fallback) => break,
-                Some(result) if result.truthy() => return Ok(result),
-                _ => {}
+    /// `parse`: the first map that parses the token, from map `from` on;
+    /// if none does (or one says to fall back), the first fallback. With
+    /// no `from`, the fallback (a map's call said to fall back: see
+    /// [`Deep`](super::types::Deep), which a map or the fallback gives for
+    /// the parse to run, and which comes back here with its result).
+    /// `handlers` are the handlers this is the one of `kind` of.
+    pub(crate) fn parse_from(
+        &self,
+        parser: &mut TexParser<'_>,
+        handlers: &Rc<SubHandlers>,
+        kind: HandlerType,
+        token: &str,
+        from: Option<usize>,
+    ) -> PResult {
+        if let Some(from) = from {
+            let hits = token_index::hits(token);
+            for i in from..self.configuration.len() {
+                let map = Rc::clone(self.configuration.get(i).expect("in range"));
+                match map.parse_indexed(parser, token, hits)? {
+                    Some(ParseResult::Fallback) => break,
+                    Some(ParseResult::Deep(mut call)) => {
+                        call.via_map(handlers, kind, i);
+                        return Ok(ParseResult::Deep(call));
+                    }
+                    Some(result) if result.truthy() => return Ok(result),
+                    _ => {}
+                }
             }
         }
         if let Some(fallback) = self.fallback.get(0) {
-            fallback(parser, token)?;
+            if let ParseResult::Deep(mut call) = fallback(parser, token)? {
+                call.via_fallback();
+                return Ok(ParseResult::Deep(call));
+            }
         }
         Ok(ParseResult::Done(false))
     }

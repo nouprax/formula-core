@@ -15,6 +15,7 @@ page [`samples/web`](../../samples/web), which is also its test:
 ```bash
 platforms/web/build.sh                      # needs wasm-bindgen-cli 0.2.130
 cd platforms/web && npx playwright test     # geometry and screenshots
+npm run test:deep                           # the deepest formulas, on a small stack
 ```
 
 The WASM module underneath:

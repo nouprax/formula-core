@@ -18,7 +18,8 @@
     "scripts": {
         "build": "./build.sh",
         "check": "tsc --noEmit -p .",
-        "test": "playwright test"
+        "test": "playwright test",
+        "test:deep": "node --stack-size=100 tests/deep.mjs"
     },
     "devDependencies": {
         "@playwright/test": "1.63.0",

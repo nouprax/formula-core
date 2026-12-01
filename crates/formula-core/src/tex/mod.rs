@@ -229,8 +229,15 @@ impl TeX {
         let mut env = EnvList::new();
         env.insert("display".into(), EnvProp::Bool(display));
         env.insert("isInner".into(), EnvProp::Bool(false));
-        let parser = TexParser::new(Source::new(latex), &env, &self.parse_options)?;
-        let mut nodes = parser.mml().map_or(Vec::new(), Mml::into_nodes);
+        let options = &self.parse_options;
+        let parsed = crate::stack::run(|calls| async move {
+            Ok::<_, TexError>(
+                TexParser::new(Source::new(latex), env, options, calls)
+                    .await?
+                    .mml(),
+            )
+        })?;
+        let mut nodes = parsed.map_or(Vec::new(), Mml::into_nodes);
         // A display environment is the whole formula: the AST has no
         // equations inside a formula (MathJax's input may go on after
         // one).

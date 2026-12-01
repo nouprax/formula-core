@@ -27,82 +27,82 @@ pub(crate) static MATHTOOLS_DELIMITERS: CharTable =
 pub(crate) static MATHTOOLS_MACROS: MacroTable<MacroMethod> = &[
     (
         "shoveleft",
-        crate::tex::mathtools::methods::handle_shove as _,
+        crate::tex::types::deep!(crate::tex::mathtools::methods::handle_shove),
         &[Arg::Str(Cow::Borrowed("left"))],
     ),
     (
         "shoveright",
-        crate::tex::mathtools::methods::handle_shove as _,
+        crate::tex::types::deep!(crate::tex::mathtools::methods::handle_shove),
         &[Arg::Str(Cow::Borrowed("right"))],
     ),
     (
         "xleftrightarrow",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(8596.0), Arg::Num(10.0), Arg::Num(10.0)],
     ),
     (
         "xLeftarrow",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(8656.0), Arg::Num(12.0), Arg::Num(7.0)],
     ),
     (
         "xRightarrow",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(8658.0), Arg::Num(7.0), Arg::Num(12.0)],
     ),
     (
         "xLeftrightarrow",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(8660.0), Arg::Num(12.0), Arg::Num(12.0)],
     ),
     (
         "xhookleftarrow",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(8617.0), Arg::Num(10.0), Arg::Num(5.0)],
     ),
     (
         "xhookrightarrow",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(8618.0), Arg::Num(5.0), Arg::Num(10.0)],
     ),
     (
         "xmapsto",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(8614.0), Arg::Num(10.0), Arg::Num(10.0)],
     ),
     (
         "xrightharpoondown",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(8641.0), Arg::Num(5.0), Arg::Num(10.0)],
     ),
     (
         "xleftharpoondown",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(8637.0), Arg::Num(10.0), Arg::Num(5.0)],
     ),
     (
         "xrightleftharpoons",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(8652.0), Arg::Num(10.0), Arg::Num(10.0)],
     ),
     (
         "xrightharpoonup",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(8640.0), Arg::Num(5.0), Arg::Num(10.0)],
     ),
     (
         "xleftharpoonup",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(8636.0), Arg::Num(10.0), Arg::Num(5.0)],
     ),
     (
         "xleftrightharpoons",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[Arg::Num(8651.0), Arg::Num(10.0), Arg::Num(10.0)],
     ),
     (
         "xlongrightarrow",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[
             Arg::Num(10230.0),
             Arg::Num(7.0),
@@ -112,7 +112,7 @@ pub(crate) static MATHTOOLS_MACROS: MacroTable<MacroMethod> = &[
     ),
     (
         "xlongleftarrow",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[
             Arg::Num(10229.0),
             Arg::Num(12.0),
@@ -122,7 +122,7 @@ pub(crate) static MATHTOOLS_MACROS: MacroTable<MacroMethod> = &[
     ),
     (
         "xLongrightarrow",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[
             Arg::Num(10233.0),
             Arg::Num(7.0),
@@ -132,7 +132,7 @@ pub(crate) static MATHTOOLS_MACROS: MacroTable<MacroMethod> = &[
     ),
     (
         "xLongleftarrow",
-        crate::tex::ams::methods::x_arrow as _,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         &[
             Arg::Num(10232.0),
             Arg::Num(12.0),
@@ -142,53 +142,57 @@ pub(crate) static MATHTOOLS_MACROS: MacroTable<MacroMethod> = &[
     ),
     (
         "mathllap",
-        crate::tex::mathtools::methods::math_lap as _,
+        crate::tex::types::deep!(crate::tex::mathtools::methods::math_lap),
         &[Arg::Str(Cow::Borrowed("l")), Arg::Bool(false)],
     ),
     (
         "mathrlap",
-        crate::tex::mathtools::methods::math_lap as _,
+        crate::tex::types::deep!(crate::tex::mathtools::methods::math_lap),
         &[Arg::Str(Cow::Borrowed("r")), Arg::Bool(false)],
     ),
     (
         "mathclap",
-        crate::tex::mathtools::methods::math_lap as _,
+        crate::tex::types::deep!(crate::tex::mathtools::methods::math_lap),
         &[Arg::Str(Cow::Borrowed("c")), Arg::Bool(false)],
     ),
     (
         "clap",
-        crate::tex::mathtools::methods::mt_lap as _,
+        crate::tex::types::deep!(crate::tex::mathtools::methods::mt_lap),
         &[Arg::Str(Cow::Borrowed("c"))],
     ),
     (
         "textllap",
-        crate::tex::mathtools::methods::mt_lap as _,
+        crate::tex::types::deep!(crate::tex::mathtools::methods::mt_lap),
         &[Arg::Str(Cow::Borrowed("l"))],
     ),
     (
         "textrlap",
-        crate::tex::mathtools::methods::mt_lap as _,
+        crate::tex::types::deep!(crate::tex::mathtools::methods::mt_lap),
         &[Arg::Str(Cow::Borrowed("r"))],
     ),
     (
         "textclap",
-        crate::tex::mathtools::methods::mt_lap as _,
+        crate::tex::types::deep!(crate::tex::mathtools::methods::mt_lap),
         &[Arg::Str(Cow::Borrowed("c"))],
     ),
-    ("cramped", crate::tex::mathtools::methods::cramped as _, &[]),
+    (
+        "cramped",
+        crate::tex::types::deep!(crate::tex::mathtools::methods::cramped),
+        &[],
+    ),
     (
         "crampedllap",
-        crate::tex::mathtools::methods::math_lap as _,
+        crate::tex::types::deep!(crate::tex::mathtools::methods::math_lap),
         &[Arg::Str(Cow::Borrowed("l")), Arg::Bool(true)],
     ),
     (
         "crampedrlap",
-        crate::tex::mathtools::methods::math_lap as _,
+        crate::tex::types::deep!(crate::tex::mathtools::methods::math_lap),
         &[Arg::Str(Cow::Borrowed("r")), Arg::Bool(true)],
     ),
     (
         "crampedclap",
-        crate::tex::mathtools::methods::math_lap as _,
+        crate::tex::types::deep!(crate::tex::mathtools::methods::math_lap),
         &[Arg::Str(Cow::Borrowed("c")), Arg::Bool(true)],
     ),
     (
@@ -203,22 +207,22 @@ pub(crate) static MATHTOOLS_MACROS: MacroTable<MacroMethod> = &[
     ),
     (
         "mathmbox",
-        crate::tex::mathtools::methods::math_m_box as _,
+        crate::tex::types::deep!(crate::tex::mathtools::methods::math_m_box),
         &[],
     ),
     (
         "mathmakebox",
-        crate::tex::mathtools::methods::math_make_box as _,
+        crate::tex::types::deep!(crate::tex::mathtools::methods::math_make_box),
         &[],
     ),
     (
         "overbracket",
-        crate::tex::mathtools::methods::under_over_bracket as _,
+        crate::tex::types::deep!(crate::tex::mathtools::methods::under_over_bracket),
         &[],
     ),
     (
         "underbracket",
-        crate::tex::mathtools::methods::under_over_bracket as _,
+        crate::tex::types::deep!(crate::tex::mathtools::methods::under_over_bracket),
         &[],
     ),
     ("refeq", crate::tex::base::methods::handle_ref as _, &[]),
@@ -244,7 +248,7 @@ pub(crate) static MATHTOOLS_MACROS: MacroTable<MacroMethod> = &[
     ),
     (
         "vdotswithin",
-        crate::tex::mathtools::methods::v_dots_within as _,
+        crate::tex::types::deep!(crate::tex::mathtools::methods::v_dots_within),
         &[],
     ),
     (
@@ -437,12 +441,12 @@ pub(crate) static MATHTOOLS_MACROS: MacroTable<MacroMethod> = &[
     ),
     (
         "splitfrac",
-        crate::tex::mathtools::methods::split_frac as _,
+        crate::tex::types::deep!(crate::tex::mathtools::methods::split_frac),
         &[Arg::Bool(false)],
     ),
     (
         "splitdfrac",
-        crate::tex::mathtools::methods::split_frac as _,
+        crate::tex::types::deep!(crate::tex::mathtools::methods::split_frac),
         &[Arg::Bool(true)],
     ),
     (
@@ -452,17 +456,17 @@ pub(crate) static MATHTOOLS_MACROS: MacroTable<MacroMethod> = &[
     ),
     (
         "prescript",
-        crate::tex::mathtools::methods::prescript as _,
+        crate::tex::types::deep!(crate::tex::mathtools::methods::prescript),
         &[],
     ),
     (
         "newtagform",
-        crate::tex::mathtools::methods::new_tag_form as _,
+        crate::tex::types::deep!(crate::tex::mathtools::methods::new_tag_form),
         &[Arg::Bool(false)],
     ),
     (
         "renewtagform",
-        crate::tex::mathtools::methods::new_tag_form as _,
+        crate::tex::types::deep!(crate::tex::mathtools::methods::new_tag_form),
         &[Arg::Bool(true)],
     ),
     (

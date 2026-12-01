@@ -57,7 +57,7 @@ pub(crate) fn new_ext_arrow(parser: &mut TexParser<'_>, name: &str, _: &[Arg]) -
     crate::tex::newcommand::util::add_macro(
         parser,
         &cs[1..],
-        crate::tex::ams::methods::x_arrow,
+        crate::tex::types::deep!(crate::tex::ams::methods::x_arrow),
         vec![
             Arg::Num(f64::from(code)),
             Arg::Num(l),

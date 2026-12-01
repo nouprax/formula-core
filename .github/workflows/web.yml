@@ -35,6 +35,11 @@ jobs:
               env:
                   WASM: ../../target/wasm32-unknown-unknown/release/formula_core_wasm.wasm
               run: ./build.sh
+            # WebAssembly's stack cannot grow: the deepest formulas render on
+            # a tenth of a browser's (a version that recursed per level of
+            # nesting needed more than 300 KiB).
+            - name: Render the deepest formulas on a small stack
+              run: npm run test:deep
             - name: Install Chromium
               run: npx playwright install --with-deps chromium
             - name: Test the sample
