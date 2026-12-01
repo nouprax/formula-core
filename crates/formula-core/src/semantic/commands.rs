@@ -186,7 +186,7 @@ pub(super) fn lower_text_token(
         TokenKind::Comment => {}
         TokenKind::OpenBrace => {
             let group_toks = collect_expanded_brace_group(stream);
-            let mut sub_stream = TokenStream::from_expanded_tokens(&group_toks, rel_start, src_len);
+            let mut sub_stream = TokenStream::from_expanded_tokens(&group_toks, 0, src_len);
             let sub_env = ctx.env.clone();
             let saved_local = ctx.local_delta.clone();
             let (sub_items, _) = lower_stream_until(&mut sub_stream, *mode, ctx, StopCond::None);
@@ -742,8 +742,7 @@ pub(super) fn read_math_arg(
             | StreamItem::Expanded { tok, .. } => match tok.kind() {
                 TokenKind::OpenBrace => {
                     let group_toks = collect_expanded_brace_group(stream);
-                    let mut sub_stream =
-                        TokenStream::from_expanded_tokens(&group_toks, rel_start, src_len);
+                    let mut sub_stream = TokenStream::from_expanded_tokens(&group_toks, 0, src_len);
                     let saved_env = ctx.env.clone();
                     let saved_local = ctx.local_delta.clone();
                     let (sub_items, _) =
@@ -1428,7 +1427,7 @@ fn handle_macro_def_command(
                 return;
             };
             let mut num_params = 0u8;
-            let mut opt_default = None;
+            let mut opt_default: Option<Arc<[CstToken]>> = None;
             if let Some((n_str, _)) = read_optional_bracket_str(stream) {
                 num_params = n_str.trim().parse::<u8>().unwrap_or(0).min(9);
                 if let Some((def_str, _)) = read_optional_bracket_str(stream) {
@@ -1443,9 +1442,20 @@ fn handle_macro_def_command(
             };
             let mut h = Hasher128::new(0x5553_4552_454E_5632);
             h.write_u8(num_params);
+            if let Some(ref def_toks) = opt_default {
+                h.write_u8(1);
+                h.write_u64(def_toks.len() as u64);
+                for t in def_toks.iter() {
+                    h.write_u128(t.hash128());
+                }
+            } else {
+                h.write_u8(0);
+            }
+            h.write_u64(open_toks.len() as u64);
             for t in &open_toks {
                 h.write_u128(t.hash128());
             }
+            h.write_u64(close_toks.len() as u64);
             for t in &close_toks {
                 h.write_u128(t.hash128());
             }
@@ -4440,15 +4450,25 @@ fn read_sideset_scripts(
     let Some(grp) = read_math_arg(stream, mode, ctx, base_rel) else {
         return (None, None);
     };
+    let grp_rel = grp.rel_src_start.saturating_sub(base_rel);
+    let shift = |opt: &Option<SemanticItem>, extra: u32| {
+        opt.as_ref().map(|s| SemanticItem {
+            rel_src_start: grp_rel
+                .saturating_add(extra)
+                .saturating_add(s.rel_src_start),
+            src_len: s.src_len,
+            node: Arc::clone(&s.node),
+        })
+    };
     if let SemanticKind::Row { items, .. } = &grp.node.kind {
         for it in items.iter() {
             if let SemanticKind::Scripts { sup, sub, .. } = &it.node.kind {
-                return (sup.clone(), sub.clone());
+                return (shift(sup, it.rel_src_start), shift(sub, it.rel_src_start));
             }
         }
     }
     if let SemanticKind::Scripts { sup, sub, .. } = &grp.node.kind {
-        return (sup.clone(), sub.clone());
+        return (shift(sup, 0), shift(sub, 0));
     }
     (None, None)
 }

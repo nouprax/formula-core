@@ -823,4 +823,60 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
         (8, 9),
         "\\matrix{{x}} 'x' span must map to original byte 8..9"
     );
+
+    // 7. Changing optional default `[a]` -> `[b]` on `\newenvironment` invalidates cached expansions!
+    let env_def_a = r"\newenvironment{foo}[1][a]{#1}{}\begin{foo}x\end{foo}";
+    let env_def_b = r"\newenvironment{foo}[1][b]{#1}{}\begin{foo}x\end{foo}";
+    let mut env_sess = Session::with_text(env_def_a, SessionOpts::default());
+    let idx_a = env_def_a.find("[a]").unwrap() + 1;
+    env_sess.edit(Edit {
+        delete: idx_a..(idx_a + 1),
+        insert: "b",
+    });
+    assert_eq!(env_sess.source(), env_def_b);
+    assert_eq!(
+        env_sess.snapshot().emit_tape(),
+        compile_math(env_def_b, MathMode::Disp).emit_tape(),
+        "changing optional default on \\newenvironment must invalidate cached expansion"
+    );
+
+    // 8. Macro-expanded brace groups (`\def\foo{{x}}\foo`) rebase child spans within source length!
+    let mac_brace_src = r"\def\foo{{x}}\foo";
+    let mac_brace_snap = compile_math(mac_brace_src, MathMode::Disp);
+    let mac_x = mac_brace_snap
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.codepoint == u32::from('x'))
+        .copied()
+        .expect("found 'x' in \\def\\foo{{x}}\\foo");
+    assert_eq!(
+        (mac_x.src_start, mac_x.src_end),
+        (13, 17),
+        "expanded brace child span must map to macro invocation 13..17, got {}..{}",
+        mac_x.src_start,
+        mac_x.src_end
+    );
+
+    // 9. Mid-codepoint UTF-8 edit spans are rejected by `checked_edit` and safely normalized by `edit`!
+    let mut utf8_sess = Session::with_text("α+β", SessionOpts::default());
+    assert!(
+        utf8_sess
+            .checked_edit(Edit {
+                delete: 1..1,
+                insert: "x",
+            })
+            .is_err(),
+        "mid-codepoint offset 1..1 inside 2-byte 'α' must return Err from checked_edit"
+    );
+    // `Session::edit` normalizes 1..1 -> 0..2 without panicking and matches cold compile!
+    utf8_sess.edit(Edit {
+        delete: 1..1,
+        insert: "x",
+    });
+    assert_eq!(utf8_sess.source(), "x+β");
+    assert_eq!(
+        utf8_sess.snapshot().emit_tape(),
+        compile_math("x+β", MathMode::Disp).emit_tape()
+    );
 }

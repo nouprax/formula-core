@@ -662,7 +662,7 @@ fn lower_stream_until(
                         // Expanded `{ ... }` from a macro body! Collect balanced tokens up to matching `}`.
                         let group_toks = collect_expanded_brace_group(stream);
                         let mut sub_stream =
-                            TokenStream::from_expanded_tokens(&group_toks, rel_start, src_len);
+                            TokenStream::from_expanded_tokens(&group_toks, 0, src_len);
                         let sub_env = ctx.env.clone();
                         let saved_local = ctx.local_delta.clone();
                         let (sub_items, _) =

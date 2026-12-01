@@ -193,11 +193,30 @@ impl Session {
         })
     }
 
+    /// Strictly validates `edit.delete` bounds and UTF-8 character boundaries before applying [`Session::edit`].
+    pub fn checked_edit(&mut self, edit: Edit<'_>) -> Result<&Snapshot, &'static str> {
+        if edit.delete.start > edit.delete.end || edit.delete.end > self.src.len() {
+            return Err("edit byte span is out of bounds");
+        }
+        if !self.src.is_char_boundary(edit.delete.start)
+            || !self.src.is_char_boundary(edit.delete.end)
+        {
+            return Err("edit byte span splits a UTF-8 codepoint");
+        }
+        Ok(self.edit(edit))
+    }
+
     /// Applies a single incremental UTF-8 [`Edit`] (`delete` byte span + `insert` text),
     /// updating CST, Semantic IR, and `Frame` layout in sub-millisecond time.
     pub fn edit(&mut self, edit: Edit<'_>) -> &Snapshot {
-        let del_start = edit.delete.start.min(self.src.len());
-        let del_end = edit.delete.end.clamp(del_start, self.src.len());
+        let mut del_start = edit.delete.start.min(self.src.len());
+        while del_start > 0 && !self.src.is_char_boundary(del_start) {
+            del_start -= 1;
+        }
+        let mut del_end = edit.delete.end.clamp(del_start, self.src.len());
+        while del_end < self.src.len() && !self.src.is_char_boundary(del_end) {
+            del_end += 1;
+        }
         let clamped_edit = Edit {
             delete: del_start..del_end,
             insert: edit.insert,

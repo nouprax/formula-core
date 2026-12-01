@@ -1681,10 +1681,13 @@ pub unsafe extern "C" fn fc_session_edit(
             }
         }
     };
-    sess.inner.edit(formula_core::Edit {
+    if let Err(msg) = sess.inner.checked_edit(formula_core::Edit {
         delete: del_start..del_end,
         insert: ins,
-    });
+    }) {
+        set_error(msg.into());
+        return FcStatus::InvalidArgument;
+    }
     sess.sync_tape();
     FcStatus::Ok
 }
