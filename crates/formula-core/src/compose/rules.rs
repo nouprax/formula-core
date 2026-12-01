@@ -192,11 +192,7 @@ impl Composer<'_, '_> {
                 in_text,
                 class,
             } => {
-                let scale = if *in_text {
-                    ctx.user_scale
-                } else {
-                    ctx.total_scale(&self.consts)
-                };
+                let scale = ctx.total_scale(&self.consts);
                 let rc = resolve_char_metrics(
                     self.font, *raw_ch, *styled_ch, *fc, *bold_mode, *in_text, ctx.style, scale,
                 );

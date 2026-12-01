@@ -537,7 +537,7 @@ enum StopReason {
 
 fn lower_stream_until(
     stream: &mut TokenStream,
-    mode: ScopeMode,
+    mut mode: ScopeMode,
     ctx: &mut LowerCtx<'_, '_>,
     stop: StopCond,
 ) -> (Vec<SemanticItem>, StopReason) {
@@ -652,7 +652,7 @@ fn lower_stream_until(
                 src_len,
             } => {
                 if mode.in_text {
-                    lower_text_token(tok, rel_start, src_len, stream, mode, ctx, &mut items);
+                    lower_text_token(tok, rel_start, src_len, stream, &mut mode, ctx, &mut items);
                     continue;
                 }
 
@@ -914,6 +914,13 @@ fn lower_stream_until(
                                 let num_items = std::mem::take(&mut items);
                                 infix = Some((num_items, pending));
                             }
+                            continue;
+                        }
+
+                        // 2b. Scoped font declarations (`\rm`, `\bf`, `\it`, `\cal`, `\sf`, `\tt`, ...)
+                        // apply to the remainder of the current group rather than taking a single argument!
+                        if let Some(decl_font) = match_font_declaration(name) {
+                            mode.font = decl_font;
                             continue;
                         }
 

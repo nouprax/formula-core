@@ -2,13 +2,16 @@
 
 use std::sync::Arc;
 
-use super::commands::{parse_dim_str, resolve_paint_spec};
+use super::commands::{
+    parse_dim_str, read_optional_bracket_str, read_raw_token_group, resolve_paint_spec,
+    substitute_macro_params,
+};
 use super::{
     ColPlacement, LowerCtx, MathLevel, ONE_EM, ONE_PT, PaintToken, ScopeMode, SemAtomClass, SemDim,
-    SemanticItem, SemanticKind, SemanticNode, StopCond, TokenStream, em_from_f32, em_ratio,
-    is_empty_brace_row, lower_scope_cached, lower_stream_until, record_child_issues,
+    SemanticItem, SemanticKind, SemanticNode, StopCond, StreamItem, TokenStream, em_from_f32,
+    em_ratio, is_empty_brace_row, lower_scope_cached, lower_stream_until, record_child_issues,
 };
-use crate::cst::{CstElement, CstNode, NodeKind, TokenKind, lex_tokens};
+use crate::cst::{CstElement, CstNode, CstToken, NodeKind, TokenKind, lex_tokens, parse_cst};
 use crate::semantic::{ColSpec, StrokeKind, TableRow, TableSpec, VertAnchor};
 
 pub(super) fn lower_env_scope_node(
@@ -20,7 +23,7 @@ pub(super) fn lower_env_scope_node(
 
     // 1. Always probe `MacroEnv` user-environment namespace (records positive & negative probe!).
     if let Some(user_env) = ctx.probe_env(&env_name) {
-        return lower_user_env(cst_node, &user_env, mode, ctx);
+        return lower_user_env(cst_node, &env_name, &user_env, mode, ctx);
     }
 
     // 2. Single-formula wrapper environments (`equation`, `equation*`, `displaymath`, `math`, `subequations`).
@@ -37,16 +40,34 @@ pub(super) fn lower_env_scope_node(
 
 fn lower_user_env(
     cst_node: &CstNode,
+    env_name: &str,
     user_env: &super::UserEnvDef,
     mode: ScopeMode,
     ctx: &mut LowerCtx<'_, '_>,
 ) -> Arc<SemanticNode> {
-    // Flatten interior tokens between `\begin{name}` and `\end{name}` and splice `open_toks .. body .. close_toks`.
+    if ctx.expansions >= super::MAX_EXPANSIONS {
+        ctx.issue(
+            "macro-loop",
+            format!("environment expansion limit exceeded at \\begin{{{env_name}}}"),
+            0,
+            cst_node.text_len,
+        );
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return Arc::new(SemanticNode::new(
+            cst_node.text_len,
+            SemanticKind::Malformed {
+                label: format!("\\begin{{{env_name}}}"),
+            },
+        ));
+    }
+    ctx.expansions += 1;
+
+    // Flatten interior tokens between `\begin{name}` and `\end{name}`.
     let first_row = cst_node
         .children
         .iter()
         .position(|c| c.as_node().is_some_and(|n| n.kind == NodeKind::EnvRow))
-        .unwrap_or(0);
+        .unwrap_or(usize::MAX);
     let last_row = cst_node
         .children
         .iter()
@@ -62,22 +83,133 @@ fn lower_user_env(
             }
         }
     }
-    let mut all_toks = Vec::new();
-    all_toks.extend_from_slice(&user_env.open_toks);
-    all_toks.extend(lex_tokens(&body_src));
-    all_toks.extend_from_slice(&user_env.close_toks);
 
-    let mut stream = TokenStream::from_expanded_tokens(&all_toks, 0, cst_node.text_len);
-    let (items, _) = lower_stream_until(&mut stream, mode, ctx, StopCond::None);
+    let body_toks = lex_tokens(&body_src);
+    let mut body_stream = TokenStream::from_expanded_tokens(&body_toks, 0, cst_node.text_len);
+
+    // Consume declared `[default]` and `{arg1}..{argN}` parameters from the start of the body.
+    let mut args: [Vec<CstToken>; 9] = Default::default();
+    if user_env.num_params > 0 {
+        let mut start_param = 0u8;
+        if let Some(ref default_arg1) = user_env.opt_default {
+            if let Some((opt_str, _)) = read_optional_bracket_str(&mut body_stream) {
+                args[0] = lex_tokens(&opt_str);
+            } else {
+                args[0] = default_arg1.to_vec();
+            }
+            start_param = 1;
+        }
+        for p in start_param..user_env.num_params.min(9) {
+            if let Some((toks, _)) = read_raw_token_group(&mut body_stream) {
+                args[usize::from(p)] = toks;
+            } else {
+                ctx.issue(
+                    "env-arg",
+                    format!("missing argument for environment '{env_name}'"),
+                    0,
+                    cst_node.text_len,
+                );
+            }
+        }
+    }
+
+    let open_expanded = substitute_macro_params(&user_env.open_toks, &args);
+    let close_expanded = substitute_macro_params(&user_env.close_toks, &args);
+
+    let mut all_toks =
+        Vec::with_capacity(open_expanded.len() + body_toks.len() + close_expanded.len());
+    all_toks.extend(open_expanded);
+    while let Some(rem) = body_stream.next() {
+        match rem {
+            StreamItem::Expanded { tok, .. }
+            | StreamItem::Cst {
+                elem: CstElement::Token(tok),
+                ..
+            } => all_toks.push(tok),
+            StreamItem::Cst {
+                elem: CstElement::Node(n),
+                ..
+            } => all_toks.extend(lex_tokens(&n.reconstruct_text())),
+        }
+    }
+    all_toks.extend(close_expanded);
+
+    // Join safely without fusing a trailing `\controlword` into a leading ASCII letter,
+    // then parse as CST so nested `\begin{matrix}...\end{matrix}` or `{...}` scopes in
+    // `open_toks` / `close_toks` form structured CST scopes.
+    let combined_src = join_tokens_safely(&all_toks);
+    let (expanded_cst, _) = parse_cst(&combined_src);
+    let sub_out = lower_scope_cached(
+        &expanded_cst,
+        ctx.scope_abs_base,
+        mode,
+        ctx.env,
+        ctx.cache,
+        ctx.counts,
+        ctx.depth + 1,
+        true,
+    );
+    ctx.read_set
+        .extend_outer(&sub_out.read_set, &ctx.local_delta);
+    if sub_out.global_delta.has_entries() {
+        ctx.local_delta
+            .macros
+            .extend(sub_out.global_delta.macros.clone());
+        ctx.global_delta.macros.extend(sub_out.global_delta.macros);
+        ctx.local_delta
+            .colors
+            .extend(sub_out.global_delta.colors.clone());
+        ctx.global_delta.colors.extend(sub_out.global_delta.colors);
+    }
+    for iss in sub_out.issues.iter() {
+        ctx.rel_issues.push(crate::tape::ParseIssue {
+            code: iss.code,
+            reason: iss.reason.clone(),
+            utf8_offset: 0,
+            src_len: cst_node.text_len,
+        });
+    }
+
+    // Re-tag synthetic `src_len` to match `cst_node.text_len` on the outer `Row` scope.
+    let items: Arc<[SemanticItem]> = match &sub_out.node.kind {
+        SemanticKind::Row { items, .. } => items
+            .iter()
+            .map(|it| SemanticItem {
+                rel_src_start: 0,
+                src_len: cst_node.text_len,
+                node: Arc::clone(&it.node),
+            })
+            .collect::<Vec<_>>()
+            .into(),
+        _ => Arc::from([SemanticItem {
+            rel_src_start: 0,
+            src_len: cst_node.text_len,
+            node: sub_out.node,
+        }]),
+    };
     ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
     Arc::new(SemanticNode::new(
         cst_node.text_len,
         SemanticKind::Row {
-            items: items.into(),
+            items,
             is_brace_scope: true,
             edit_zone: false,
         },
     ))
+}
+
+fn join_tokens_safely(toks: &[CstToken]) -> String {
+    let mut out = String::new();
+    let mut prev_was_ctrl_word = false;
+    for t in toks {
+        let s = t.as_str();
+        if prev_was_ctrl_word && s.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
+            out.push(' ');
+        }
+        out.push_str(s);
+        prev_was_ctrl_word = t.kind() == TokenKind::ControlWord;
+    }
+    out
 }
 
 fn lower_wrapper_env(

@@ -58,6 +58,19 @@ impl Default for Paths {
 }
 
 impl Paths {
+    fn with_capacity(path_count: usize) -> Self {
+        let mut verb_start = Vec::with_capacity(path_count + 1);
+        verb_start.push(0);
+        let mut coord_start = Vec::with_capacity(path_count + 1);
+        coord_start.push(0);
+        Paths {
+            verb_start,
+            coord_start,
+            verbs: Vec::with_capacity(32 * path_count),
+            coords: Vec::with_capacity(128 * path_count),
+        }
+    }
+
     /// The number of paths.
     pub fn len(&self) -> usize {
         self.verb_start.len() - 1
@@ -67,7 +80,10 @@ impl Paths {
         self.len() == 0
     }
 
+    #[inline]
     fn push(&mut self, commands: &[PathCmd]) {
+        self.verbs.reserve(commands.len());
+        self.coords.reserve(2 * commands.len());
         for c in commands {
             let (verb, points): (u8, &[f32]) = match c {
                 PathCmd::MoveTo(x, y) => (VERB_MOVE, &[*x, *y]),
@@ -305,9 +321,13 @@ impl GlyphOutlines {
         let mut ids = list.glyph_ids.clone();
         ids.sort_unstable();
         ids.dedup();
-        let mut paths = Paths::default();
+        let mut paths = Paths::with_capacity(ids.len());
         for &id in &ids {
-            paths.push(&font.glyph_outline(id).unwrap_or_default());
+            if let Some(cmds) = font.glyph_outline(id) {
+                paths.push(&cmds);
+            } else {
+                paths.push(&[]);
+            }
         }
         GlyphOutlines { ids, paths }
     }
@@ -322,7 +342,10 @@ impl GlyphOutlines {
     /// `paths`.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Writer(Vec::with_capacity(
-            32 + 2 * self.ids.len() + self.paths.verbs.len() + 4 * self.paths.coords.len(),
+            48 + 2 * self.ids.len()
+                + 4 * (self.paths.verb_start.len() + self.paths.coord_start.len())
+                + self.paths.verbs.len()
+                + 4 * self.paths.coords.len(),
         ));
         out.u32(GLYPH_OUTLINES_MAGIC);
         out.u32(crate::IR_VERSION);
@@ -342,22 +365,27 @@ pub fn alt_text(latex: &str) -> String {
 struct Writer(Vec<u8>);
 
 impl Writer {
+    #[inline]
     fn u32(&mut self, v: u32) {
         self.0.extend_from_slice(&v.to_le_bytes());
     }
+    #[inline]
     fn f32(&mut self, v: f32) {
         self.0.extend_from_slice(&v.to_le_bytes());
     }
+    #[inline]
     fn pad(&mut self) {
         while self.0.len() % 4 != 0 {
             self.0.push(0);
         }
     }
+    #[inline]
     fn u8s(&mut self, v: &[u8]) {
         self.u32(len_u32(v.len()));
         self.0.extend_from_slice(v);
         self.pad();
     }
+    #[inline]
     fn u16s(&mut self, v: &[u16]) {
         self.u32(len_u32(v.len()));
         for x in v {
@@ -365,12 +393,14 @@ impl Writer {
         }
         self.pad();
     }
+    #[inline]
     fn u32s(&mut self, v: &[u32]) {
         self.u32(len_u32(v.len()));
         for x in v {
             self.u32(*x);
         }
     }
+    #[inline]
     fn f32s(&mut self, v: &[f32]) {
         self.u32(len_u32(v.len()));
         for x in v {

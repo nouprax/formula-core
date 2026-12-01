@@ -707,3 +707,64 @@ fn fault_guards_seam_bin_ord_and_negative_macro_probes() {
         neg_sess.last_stats()
     );
 }
+
+#[test]
+fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
+    // 1. `\text{...}` inside subscripts/superscripts scales with active `MathLevel`!
+    let sub_text = compile_math(r"x_{\text{foo}}", MathMode::Disp);
+    let sub_cmds = sub_text.emit_tape();
+    let f_cmd = sub_cmds
+        .as_slice()
+        .iter()
+        .find(|c| c.codepoint == u32::from('f'))
+        .expect("found 'f' in \\text{foo}");
+    assert!(
+        f_cmd.scale < ONE_EM,
+        "expected subscript \\text{{foo}} scale < ONE_EM, got {}",
+        f_cmd.scale
+    );
+
+    // 2. Legacy font declarations (`{\rm ab} c`, `{\bf xy}`) apply to the remainder of the group!
+    let rm_decl = compile_math(r"{\rm ab} c", MathMode::Disp);
+    let rm_cmds = rm_decl.emit_tape();
+    assert_eq!(rm_cmds.count(), 3);
+    assert_eq!(rm_cmds.as_slice()[0].slot, FontSlot::MainRegular);
+    assert_eq!(rm_cmds.as_slice()[1].slot, FontSlot::MainRegular);
+    assert_eq!(rm_cmds.as_slice()[2].slot, FontSlot::MathItalic);
+
+    // 3. `\DeclareMathOperator*{\foo}{foo}\foo_{x}` emits `\operatorname` + `*` and stacks limits in Disp!
+    let star_op = compile_math(r"\DeclareMathOperator*{\foo}{foo}\foo_{x}", MathMode::Disp);
+    assert!(
+        star_op.issues().is_empty(),
+        "unexpected issue on starred DeclareMathOperator*: {:?}",
+        star_op.issues()
+    );
+    let plain_op = compile_math(r"\DeclareMathOperator{\foo}{foo}\foo_{x}", MathMode::Disp);
+    assert!(
+        star_op.bounds().descent > plain_op.bounds().descent,
+        "starred operator should place `_x` below `foo` in display mode"
+    );
+
+    // 4. Parameterized `\newenvironment{foo}[n][default]{open}{close}` substitutes `#1..#n`!
+    let user_env = compile_math(
+        r"\newenvironment{foo}[1]{#1}{}\begin{foo}{x}z\end{foo}",
+        MathMode::Disp,
+    );
+    assert!(
+        user_env.issues().is_empty(),
+        "unexpected issue on parameterized \\newenvironment: {:?}",
+        user_env.issues()
+    );
+    assert_eq!(
+        user_env.emit_tape().count(),
+        2,
+        "expected `xz` (2 chars), not literal `#1xz`"
+    );
+
+    let user_env_opt = compile_math(
+        r"\newenvironment{wrap}[2][k]{#1+#2}{}\begin{wrap}{m}+n\end{wrap}",
+        MathMode::Disp,
+    );
+    assert!(user_env_opt.issues().is_empty());
+    assert_eq!(user_env_opt.emit_tape().count(), 5);
+}

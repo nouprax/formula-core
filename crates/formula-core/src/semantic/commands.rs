@@ -178,12 +178,38 @@ pub(super) fn lower_text_token(
     rel_start: u32,
     src_len: u32,
     stream: &mut TokenStream,
-    mode: ScopeMode,
+    mode: &mut ScopeMode,
     ctx: &mut LowerCtx<'_, '_>,
     items: &mut Vec<SemanticItem>,
 ) {
     match tok.kind() {
         TokenKind::Comment => {}
+        TokenKind::OpenBrace => {
+            let group_toks = collect_expanded_brace_group(stream);
+            let mut sub_stream = TokenStream::from_expanded_tokens(&group_toks, rel_start, src_len);
+            let sub_env = ctx.env.clone();
+            let saved_local = ctx.local_delta.clone();
+            let (sub_items, _) = lower_stream_until(&mut sub_stream, *mode, ctx, StopCond::None);
+            *ctx.env = sub_env;
+            ctx.env.merge_from(&ctx.global_delta);
+            ctx.local_delta = saved_local;
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            items.push(SemanticItem {
+                rel_src_start: rel_start,
+                src_len,
+                node: Arc::new(SemanticNode::new(
+                    src_len,
+                    SemanticKind::Row {
+                        items: sub_items.into(),
+                        is_brace_scope: true,
+                        edit_zone: false,
+                    },
+                )),
+            });
+        }
+        TokenKind::CloseBrace => {
+            ctx.issue("stray-brace", "unexpected '}'", rel_start, src_len);
+        }
         TokenKind::DollarMark => {
             // Inline `$...$` math inside `\text{...}`!
             let delim = tok.as_str();
@@ -252,7 +278,7 @@ pub(super) fn lower_text_token(
                     )),
                 });
             } else if let Some(ch) = s.chars().next() {
-                items.push(make_text_char_item(ch, rel_start, src_len, mode, ctx));
+                items.push(make_text_char_item(ch, rel_start, src_len, *mode, ctx));
             }
         }
         TokenKind::ControlWord => {
@@ -268,6 +294,17 @@ pub(super) fn lower_text_token(
                     rel_start,
                     total_end.saturating_sub(rel_start),
                 );
+                return;
+            }
+            if let Some(decl_font) = match_font_declaration(name) {
+                mode.font = decl_font;
+                if stream
+                    .peek()
+                    .and_then(StreamItem::as_token)
+                    .is_some_and(|t| t.kind() == TokenKind::Whitespace)
+                {
+                    stream.next();
+                }
                 return;
             }
             match name {
@@ -323,7 +360,7 @@ pub(super) fn lower_text_token(
                 }
                 "textcolor" | "color" => {
                     if let Some(it) =
-                        dispatch_math_command(name, rel_start, src_len, stream, mode, ctx)
+                        dispatch_math_command(name, rel_start, src_len, stream, *mode, ctx)
                     {
                         items.push(it);
                     }
@@ -338,14 +375,14 @@ pub(super) fn lower_text_token(
                         stream.next();
                     }
                     if let Some((ch, _, _)) = symbol_command(name) {
-                        items.push(make_text_char_item(ch, rel_start, src_len, mode, ctx));
+                        items.push(make_text_char_item(ch, rel_start, src_len, *mode, ctx));
                     }
                 }
             }
         }
         _ => {
             for ch in tok.as_str().chars() {
-                items.push(make_text_char_item(ch, rel_start, src_len, mode, ctx));
+                items.push(make_text_char_item(ch, rel_start, src_len, *mode, ctx));
             }
         }
     }
@@ -755,8 +792,17 @@ pub(super) fn read_math_arg(
                         continue;
                     }
                     if mode.in_text {
+                        let mut local_mode = mode;
                         let mut tmp = Vec::new();
-                        lower_text_token(tok, rel_start, src_len, stream, mode, ctx, &mut tmp);
+                        lower_text_token(
+                            tok,
+                            rel_start,
+                            src_len,
+                            stream,
+                            &mut local_mode,
+                            ctx,
+                            &mut tmp,
+                        );
                         return tmp.into_iter().next();
                     }
                     return dispatch_math_command(name, rel_start, src_len, stream, mode, ctx);
@@ -937,7 +983,7 @@ pub(super) fn read_braced_str(stream: &mut TokenStream) -> Option<(String, u32)>
 }
 
 /// Reads a mandatory `{...}` (or single token) argument as raw `Vec<CstToken>` for macro bodies.
-fn read_raw_token_group(stream: &mut TokenStream) -> Option<(Vec<CstToken>, u32)> {
+pub(super) fn read_raw_token_group(stream: &mut TokenStream) -> Option<(Vec<CstToken>, u32)> {
     stream.skip_ws_and_comments();
     let it = stream.next()?;
     let end_rel = it.rel_start().saturating_add(it.src_len());
@@ -1079,12 +1125,19 @@ pub(super) fn expand_macro_invocation(
         }
     }
 
-    // Substitute `#1`..`#9` (and `##` -> `#`) into `mac.body`.
-    let mut out = Vec::with_capacity(mac.body.len() + 4);
+    (substitute_macro_params(&mac.body, &args), end_rel)
+}
+
+/// Substitutes `#1`..`#9` (and `##` -> `#`) into `template`.
+pub(super) fn substitute_macro_params(
+    template: &[CstToken],
+    args: &[Vec<CstToken>; 9],
+) -> Vec<CstToken> {
+    let mut out = Vec::with_capacity(template.len() + 4);
     let mut i = 0usize;
-    while i < mac.body.len() {
-        if mac.body[i].kind() == TokenKind::HashMark && i + 1 < mac.body.len() {
-            let next = &mac.body[i + 1];
+    while i < template.len() {
+        if template[i].kind() == TokenKind::HashMark && i + 1 < template.len() {
+            let next = &template[i + 1];
             if next.kind() == TokenKind::HashMark {
                 out.push(next.clone());
                 i += 2;
@@ -1099,11 +1152,10 @@ pub(super) fn expand_macro_invocation(
                 continue;
             }
         }
-        out.push(mac.body[i].clone());
+        out.push(template[i].clone());
         i += 1;
     }
-
-    (out, end_rel)
+    out
 }
 
 fn handle_macro_def_command(
@@ -1297,14 +1349,10 @@ fn handle_macro_def_command(
                 return;
             };
             let mut body = Vec::with_capacity(op_toks.len() + 4);
-            body.push(CstToken::new(
-                TokenKind::ControlWord,
-                if starred {
-                    "\\operatorname*"
-                } else {
-                    "\\operatorname"
-                },
-            ));
+            body.push(CstToken::new(TokenKind::ControlWord, "\\operatorname"));
+            if starred {
+                body.push(CstToken::new(TokenKind::CharTok, "*"));
+            }
             body.push(CstToken::new(TokenKind::OpenBrace, "{"));
             body.extend(op_toks);
             body.push(CstToken::new(TokenKind::CloseBrace, "}"));
@@ -2721,22 +2769,35 @@ fn size_change(factor: f32) -> SemanticKind {
     }
 }
 
+pub(super) fn match_font_declaration(name: &str) -> Option<FontChoice> {
+    Some(match name {
+        "rm" | "rmfamily" | "normalfont" | "upshape" | "mdseries" | "oldstyle" => FontChoice::Roman,
+        "bf" | "bfseries" => FontChoice::Bold,
+        "it" | "mit" | "itshape" => FontChoice::Italic,
+        "cal" => FontChoice::Cal,
+        "scr" => FontChoice::ScriptFont,
+        "sf" | "sffamily" => FontChoice::Sans,
+        "tt" | "ttfamily" => FontChoice::Mono,
+        _ => return None,
+    })
+}
+
 fn match_math_alphabet(name: &str, mode: ScopeMode) -> Option<(FontChoice, bool)> {
     Some(match name {
-        "mathrm" | "rm" => (FontChoice::Roman, mode.bold_mode),
-        "mathbf" | "bf" => (FontChoice::Bold, mode.bold_mode),
-        "mathit" | "it" | "mit" => (FontChoice::Italic, mode.bold_mode),
+        "mathrm" | "mathup" => (FontChoice::Roman, mode.bold_mode),
+        "mathbf" => (FontChoice::Bold, mode.bold_mode),
+        "mathit" => (FontChoice::Italic, mode.bold_mode),
         "mathbfit" => (FontChoice::BoldItalic, mode.bold_mode),
-        "mathcal" | "cal" => (FontChoice::Cal, mode.bold_mode),
+        "mathcal" => (FontChoice::Cal, mode.bold_mode),
         "mathbfcal" => (FontChoice::BoldCal, mode.bold_mode),
-        "mathscr" | "scr" => (FontChoice::ScriptFont, mode.bold_mode),
+        "mathscr" => (FontChoice::ScriptFont, mode.bold_mode),
         "mathfrak" | "frak" => (FontChoice::Frak, mode.bold_mode),
         "mathbffrak" => (FontChoice::BoldFrak, mode.bold_mode),
         "mathbb" | "Bbb" | "mathds" => (FontChoice::DoubleStruck, mode.bold_mode),
-        "mathsf" | "sf" => (FontChoice::Sans, mode.bold_mode),
+        "mathsf" => (FontChoice::Sans, mode.bold_mode),
         "mathbfsf" => (FontChoice::SansBold, mode.bold_mode),
         "mathsfit" => (FontChoice::SansItalic, mode.bold_mode),
-        "mathtt" | "tt" => (FontChoice::Mono, mode.bold_mode),
+        "mathtt" => (FontChoice::Mono, mode.bold_mode),
         "mathnormal" => (FontChoice::DefaultMath, mode.bold_mode),
         "boldsymbol" | "pmb" | "bm" => (mode.font.to_bold(), true),
         _ => return None,
