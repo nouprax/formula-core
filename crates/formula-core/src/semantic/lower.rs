@@ -692,6 +692,7 @@ fn lower_stream_until_inner(
 
         let item_start = item.rel_start();
         let item_len = item.src_len();
+        let is_expanded = matches!(item, StreamItem::Expanded { .. });
 
         match item {
             StreamItem::Cst {
@@ -771,23 +772,34 @@ fn lower_stream_until_inner(
                 rel_start,
                 src_len,
             } => {
-                if tok.kind() == TokenKind::OpenBrace {
-                    // Expanded `{ ... }` from a macro body! Lower iteratively on `group_stack`
-                    // so deeply nested macro braces consume zero C call-stack frames.
-                    let group_toks = collect_expanded_brace_group(stream);
+                let is_cmd_group_open = tok.kind() == TokenKind::ControlWord
+                    && tok.as_str() == "\\begingroup"
+                    && ctx.probe_macro("begingroup").is_none();
+                if tok.kind() == TokenKind::OpenBrace || is_cmd_group_open {
+                    // Expanded `{ ... }` or `\begingroup ... \endgroup` from a macro body!
+                    // Lower iteratively on `group_stack` using zero C call-stack frames.
+                    let (group_toks, group_end) = if is_cmd_group_open {
+                        collect_expanded_cmd_group(stream, rel_start.saturating_add(src_len))
+                    } else {
+                        (
+                            collect_expanded_brace_group(stream),
+                            rel_start.saturating_add(src_len),
+                        )
+                    };
+                    let span_len = group_end.saturating_sub(rel_start).max(src_len);
                     if ctx.depth >= MAX_NESTING {
                         ctx.issue(
                             "max-depth",
                             "maximum TeX nesting depth exceeded",
                             rel_start,
-                            src_len,
+                            span_len,
                         );
                         ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
                         items.push(SemanticItem {
                             rel_src_start: rel_start,
-                            src_len,
+                            src_len: span_len,
                             node: Arc::new(SemanticNode::new(
-                                src_len,
+                                span_len,
                                 SemanticKind::Malformed {
                                     label: "max nesting exceeded".into(),
                                 },
@@ -795,7 +807,7 @@ fn lower_stream_until_inner(
                         });
                         continue;
                     }
-                    let sub_stream = TokenStream::from_expanded_tokens(&group_toks, 0, src_len);
+                    let sub_stream = TokenStream::from_expanded_tokens(&group_toks, 0, span_len);
                     let outer_stream = std::mem::replace(stream, sub_stream);
                     ctx.depth += 1;
                     group_stack.push(ExpandedGroupFrame {
@@ -807,14 +819,23 @@ fn lower_stream_until_inner(
                         saved_local: ctx.local_delta.clone(),
                         saved_global: std::mem::take(&mut ctx.global_delta),
                         group_rel_start: rel_start,
-                        group_src_len: src_len,
+                        group_src_len: span_len,
                         in_text: mode.in_text,
                     });
                     continue;
                 }
 
                 if mode.in_text {
-                    lower_text_token(tok, rel_start, src_len, stream, &mut mode, ctx, &mut items);
+                    lower_text_token(
+                        tok,
+                        rel_start,
+                        src_len,
+                        is_expanded,
+                        stream,
+                        &mut mode,
+                        ctx,
+                        &mut items,
+                    );
                     continue;
                 }
 
@@ -880,8 +901,8 @@ fn lower_stream_until_inner(
                         continue;
                     }
                     TokenKind::VerbSpan => {
-                        let body_text = extract_verb_body(tok.as_str());
-                        let verb_item = build_mono_text_run(body_text, rel_start, src_len, ctx);
+                        let verb_item =
+                            build_verb_text_run(tok.as_str(), rel_start, src_len, is_expanded, ctx);
                         items.push(verb_item);
                     }
                     TokenKind::OpenBracket
@@ -1153,6 +1174,51 @@ fn collect_expanded_brace_group(stream: &mut TokenStream) -> Vec<CstToken> {
     out
 }
 
+fn collect_expanded_cmd_group(stream: &mut TokenStream, initial_end: u32) -> (Vec<CstToken>, u32) {
+    let mut out = Vec::new();
+    let mut depth = 1usize;
+    let mut max_end = initial_end;
+    while let Some(item) = stream.next() {
+        max_end = max_end.max(item.rel_start().saturating_add(item.src_len()));
+        match item {
+            StreamItem::Cst { elem, .. } => match elem {
+                CstElement::Token(t) => {
+                    if t.kind() == TokenKind::ControlWord {
+                        match t.as_str() {
+                            "\\begingroup" => depth += 1,
+                            "\\endgroup" => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    out.push(t);
+                }
+                CstElement::Node(n) => out.extend(crate::cst::lex_tokens(&n.reconstruct_text())),
+            },
+            StreamItem::Expanded { tok, .. } => {
+                if tok.kind() == TokenKind::ControlWord {
+                    match tok.as_str() {
+                        "\\begingroup" => depth += 1,
+                        "\\endgroup" => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                out.push(tok);
+            }
+        }
+    }
+    (out, max_end)
+}
+
 // Include helper sub-implementations in modular companion files.
 #[path = "commands.rs"]
 mod commands;
@@ -1160,4 +1226,4 @@ use commands::*;
 
 #[path = "env_grid.rs"]
 mod env_grid;
-use env_grid::lower_env_scope_node;
+use env_grid::{join_tokens_safely, lower_env_scope_node};

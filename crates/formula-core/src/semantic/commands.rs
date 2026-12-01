@@ -9,9 +9,9 @@ use super::{
     ONE_PT, PaintToken, PendingInfix, SLANT_CROSS, SLANT_DOWN, SLANT_UP, ScopeMode, ScopeOut,
     SemAtomClass, SemDim, SemLimits, SemanticItem, SemanticKind, SemanticNode, StopCond,
     StopReason, StreamItem, SymKind, ThemeSlot, TokenStream, UserEnvDef, Variant, accent_command,
-    classify_char, collect_expanded_brace_group, em_from_f32, em_ratio, is_empty_brace_row,
-    large_operator, lower_scope_cached, lower_stream_until, negated, operator_name, space_command,
-    style_char, symbol_command,
+    classify_char, collect_expanded_brace_group, collect_expanded_cmd_group, em_from_f32, em_ratio,
+    is_empty_brace_row, join_tokens_safely, large_operator, lower_scope_cached, lower_stream_until,
+    negated, operator_name, space_command, style_char, symbol_command,
 };
 use crate::ast::{AtomClass, Length, LengthUnit, Limits};
 use crate::cst::{CstElement, CstToken, NodeKind, TokenKind, lex_tokens, parse_cst};
@@ -115,33 +115,49 @@ pub(super) fn make_symbol_item(
     }
 }
 
-pub(super) fn extract_verb_body(span: &str) -> &str {
-    let rest = span.strip_prefix("\\verb").unwrap_or("");
-    let rest = rest.strip_prefix('*').unwrap_or(rest);
+fn extract_verb_body_and_prefix(span: &str) -> (&str, u32) {
+    let Some(after_verb) = span.strip_prefix("\\verb") else {
+        return ("", 0);
+    };
+    let (starred, rest) = if let Some(s) = after_verb.strip_prefix('*') {
+        (true, s)
+    } else {
+        (false, after_verb)
+    };
     let mut chars = rest.chars();
     let Some(delim) = chars.next() else {
-        return "";
+        return ("", span.len() as u32);
     };
+    let prefix_len = 5 + u32::from(starred) + (delim.len_utf8() as u32);
     let body = chars.as_str();
-    body.strip_suffix(delim).unwrap_or(body)
+    let body = body.strip_suffix(delim).unwrap_or(body);
+    (body, prefix_len)
 }
 
-pub(super) fn build_mono_text_run(
-    text: &str,
+pub(super) fn build_verb_text_run(
+    raw_verb_span: &str,
     rel_start: u32,
     src_len: u32,
+    is_expanded: bool,
     ctx: &mut LowerCtx<'_, '_>,
 ) -> SemanticItem {
+    let (text, prefix_len) = extract_verb_body_and_prefix(raw_verb_span);
+    let map_1to1 = !is_expanded && prefix_len.saturating_add(text.len() as u32) <= src_len;
     let mut children = Vec::with_capacity(text.len());
-    let mut byte_off = 0u32;
+    let mut byte_off = prefix_len;
     for ch in text.chars() {
         let clen = ch.len_utf8() as u32;
+        let (ch_rel, ch_len) = if map_1to1 {
+            (byte_off, clen)
+        } else {
+            (0, src_len)
+        };
         ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
         children.push(SemanticItem {
-            rel_src_start: byte_off,
-            src_len: clen,
+            rel_src_start: ch_rel,
+            src_len: ch_len,
             node: Arc::new(SemanticNode::new(
-                clen,
+                ch_len,
                 SemanticKind::Sym {
                     raw_ch: ch,
                     styled_ch: crate::variants::styled(ch, Variant::Monospace),
@@ -169,14 +185,56 @@ pub(super) fn build_mono_text_run(
     }
 }
 
+pub(super) fn build_mono_text_run(
+    text: &str,
+    rel_start: u32,
+    src_len: u32,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> SemanticItem {
+    let mut children = Vec::with_capacity(text.len());
+    for ch in text.chars() {
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        children.push(SemanticItem {
+            rel_src_start: 0,
+            src_len,
+            node: Arc::new(SemanticNode::new(
+                src_len,
+                SemanticKind::Sym {
+                    raw_ch: ch,
+                    styled_ch: crate::variants::styled(ch, Variant::Monospace),
+                    font: FontChoice::Mono,
+                    bold_mode: false,
+                    in_text: true,
+                    class: SemAtomClass::Ord,
+                },
+            )),
+        });
+    }
+    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+    SemanticItem {
+        rel_src_start: rel_start,
+        src_len,
+        node: Arc::new(SemanticNode::new(
+            src_len,
+            SemanticKind::Row {
+                items: children.into(),
+                is_brace_scope: false,
+                edit_zone: false,
+            },
+        )),
+    }
+}
+
 // ============================================================================
 // Text Mode Token Lowering (`\text{...}`, `$...$` inline math, CJK `TextFallback`)
 // ============================================================================
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn lower_text_token(
     tok: CstToken,
     rel_start: u32,
     src_len: u32,
+    is_expanded: bool,
     stream: &mut TokenStream,
     mode: &mut ScopeMode,
     ctx: &mut LowerCtx<'_, '_>,
@@ -386,6 +444,15 @@ pub(super) fn lower_text_token(
                     }
                 }
             }
+        }
+        TokenKind::VerbSpan => {
+            items.push(build_verb_text_run(
+                tok.as_str(),
+                rel_start,
+                src_len,
+                is_expanded,
+                ctx,
+            ));
         }
         _ => {
             for ch in tok.as_str().chars() {
@@ -717,6 +784,8 @@ fn read_math_arg_inner(
         let rel_start = next_it.rel_start();
         let src_len = next_it.src_len();
 
+        let is_expanded = matches!(next_it, StreamItem::Expanded { .. });
+
         match next_it {
             StreamItem::Cst {
                 elem: CstElement::Node(cst_sub),
@@ -806,6 +875,15 @@ fn read_math_arg_inner(
                     );
                     return None;
                 }
+                TokenKind::VerbSpan => {
+                    return Some(build_verb_text_run(
+                        tok.as_str(),
+                        rel_start,
+                        src_len,
+                        is_expanded,
+                        ctx,
+                    ));
+                }
                 TokenKind::ControlWord => {
                     let name = tok.as_str().strip_prefix('\\').unwrap_or("");
                     if !is_macro_def_command(name)
@@ -840,6 +918,39 @@ fn read_math_arg_inner(
                         );
                         continue;
                     }
+                    if name == "begingroup" {
+                        let (group_toks, group_end) =
+                            collect_expanded_cmd_group(stream, rel_start.saturating_add(src_len));
+                        let span_len = group_end.saturating_sub(rel_start).max(src_len);
+                        let mut sub_stream =
+                            TokenStream::from_expanded_tokens(&group_toks, 0, span_len);
+                        let saved_env = ctx.env.clone();
+                        let mut saved_local = ctx.local_delta.clone();
+                        let saved_global = std::mem::take(&mut ctx.global_delta);
+                        let (sub_items, _) =
+                            lower_stream_until(&mut sub_stream, mode, ctx, StopCond::None);
+                        let inner_global = std::mem::replace(&mut ctx.global_delta, saved_global);
+                        *ctx.env = saved_env;
+                        if inner_global.has_entries() {
+                            ctx.env.merge_from(&inner_global);
+                            ctx.global_delta.merge_from(&inner_global);
+                            saved_local.merge_from(&inner_global);
+                        }
+                        ctx.local_delta = saved_local;
+                        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                        return Some(SemanticItem {
+                            rel_src_start: rel_start,
+                            src_len: span_len,
+                            node: Arc::new(SemanticNode::new(
+                                span_len,
+                                SemanticKind::Row {
+                                    items: sub_items.into(),
+                                    is_brace_scope: true,
+                                    edit_zone: false,
+                                },
+                            )),
+                        });
+                    }
                     if mode.in_text {
                         let mut local_mode = mode;
                         let mut tmp = Vec::new();
@@ -847,6 +958,7 @@ fn read_math_arg_inner(
                             tok,
                             rel_start,
                             src_len,
+                            is_expanded,
                             stream,
                             &mut local_mode,
                             ctx,
@@ -2831,6 +2943,33 @@ pub(super) fn dispatch_math_command(
         ));
     }
 
+    // 17b. Environment delimiters produced via macro expansion (`\def\a{\begin{matrix}...\end{matrix}}\a`).
+    if name == "begin" {
+        return Some(lower_expanded_begin_env(
+            rel_start, src_len, cmd_end, stream, mode, ctx,
+        ));
+    }
+    if name == "end" {
+        let end_pos = read_braced_str(stream).map_or(cmd_end, |(_, e)| e.max(cmd_end));
+        let span_len = end_pos.saturating_sub(rel_start).max(src_len);
+        ctx.issue(
+            "unbalanced-scope",
+            "unexpected \\end without matching \\begin",
+            rel_start,
+            span_len,
+        );
+        return None;
+    }
+    if name == "endgroup" {
+        ctx.issue(
+            "unbalanced-scope",
+            "unexpected \\endgroup without matching \\begingroup",
+            rel_start,
+            src_len,
+        );
+        return None;
+    }
+
     // 18. Unknown / half-typed control sequence during live editing: emit `Malformed` (`ErrorBox`) without panicking!
     ctx.issue(
         "undefined-cs",
@@ -2849,6 +2988,145 @@ pub(super) fn dispatch_math_command(
             },
         )),
     })
+}
+
+fn lower_expanded_begin_env(
+    rel_start: u32,
+    src_len: u32,
+    cmd_end: u32,
+    stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> SemanticItem {
+    let Some((raw_env_name, hdr_end)) = read_braced_str(stream) else {
+        ctx.issue(
+            "unbalanced-scope",
+            "expected {environment} after \\begin",
+            rel_start,
+            src_len,
+        );
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return SemanticItem {
+            rel_src_start: rel_start,
+            src_len,
+            node: Arc::new(SemanticNode::new(
+                src_len,
+                SemanticKind::Malformed {
+                    label: "\\begin".into(),
+                },
+            )),
+        };
+    };
+
+    let env_name = raw_env_name.trim().to_owned();
+    let mut max_end = cmd_end.max(hdr_end);
+    let mut env_stack: Vec<String> = vec![env_name.clone()];
+    let mut body_toks: Vec<CstToken> = Vec::new();
+    let mut matched_close = false;
+
+    while let Some(it) = stream.next() {
+        max_end = max_end.max(it.rel_start().saturating_add(it.src_len()));
+        match it {
+            StreamItem::Cst {
+                elem: CstElement::Node(n),
+                ..
+            } => {
+                body_toks.extend(lex_tokens(&n.reconstruct_text()));
+            }
+            StreamItem::Cst {
+                elem: CstElement::Token(tok),
+                ..
+            }
+            | StreamItem::Expanded { tok, .. } => {
+                if tok.kind() == TokenKind::ControlWord {
+                    let cs = tok.as_str().strip_prefix('\\').unwrap_or("");
+                    if cs == "begin"
+                        && let Some((sub_raw, sub_end)) = read_braced_str(stream)
+                    {
+                        max_end = max_end.max(sub_end);
+                        let sub_trimmed = sub_raw.trim().to_owned();
+                        env_stack.push(sub_trimmed.clone());
+                        body_toks.push(CstToken::new(TokenKind::ControlWord, "\\begin"));
+                        body_toks.push(CstToken::new(TokenKind::OpenBrace, "{"));
+                        body_toks.extend(lex_tokens(&sub_trimmed));
+                        body_toks.push(CstToken::new(TokenKind::CloseBrace, "}"));
+                        continue;
+                    }
+                    if cs == "end"
+                        && let Some((end_raw, end_end)) = read_braced_str(stream)
+                    {
+                        max_end = max_end.max(end_end);
+                        let end_trimmed = end_raw.trim();
+                        if env_stack.last().is_some_and(|open| open == end_trimmed) {
+                            env_stack.pop();
+                            if env_stack.is_empty() {
+                                matched_close = true;
+                                break;
+                            }
+                            body_toks.push(CstToken::new(TokenKind::ControlWord, "\\end"));
+                            body_toks.push(CstToken::new(TokenKind::OpenBrace, "{"));
+                            body_toks.extend(lex_tokens(end_trimmed));
+                            body_toks.push(CstToken::new(TokenKind::CloseBrace, "}"));
+                            continue;
+                        }
+                        ctx.issue(
+                            "unbalanced-scope",
+                            format!("mismatched \\end{{{end_trimmed}}} in \\begin{{{env_name}}}"),
+                            rel_start,
+                            max_end.saturating_sub(rel_start).max(src_len),
+                        );
+                        break;
+                    }
+                }
+                body_toks.push(tok);
+            }
+        }
+    }
+
+    let total_len = max_end.saturating_sub(rel_start).max(src_len);
+    if !matched_close && env_stack.len() == 1 {
+        ctx.issue(
+            "unbalanced-scope",
+            format!("unclosed \\begin{{{env_name}}}"),
+            rel_start,
+            total_len,
+        );
+    }
+
+    let env_src = format!(
+        "\\begin{{{env_name}}}{}\\end{{{env_name}}}",
+        join_tokens_safely(&body_toks)
+    );
+    let (sub_cst, _) = parse_cst(&env_src);
+    let sub_out = lower_scope_cached(
+        &sub_cst,
+        0,
+        mode,
+        ctx.env,
+        ctx.cache,
+        ctx.counts,
+        ctx.depth + 1,
+        true,
+    );
+    let span_map = SynSpanMap {
+        outer_len: total_len,
+        inner_1to1: None,
+    };
+    merge_synthetic_scope_deps(ctx, &sub_out, rel_start, span_map);
+    let remapped = remap_synthetic_node(&sub_out.node, 0, 0, total_len, span_map);
+    let unwrapped = match &remapped.kind {
+        SemanticKind::Row {
+            items,
+            is_brace_scope: false,
+            ..
+        } if items.len() == 1 => Arc::clone(&items[0].node),
+        _ => remapped,
+    };
+    SemanticItem {
+        rel_src_start: rel_start,
+        src_len: total_len,
+        node: unwrapped,
+    }
 }
 
 fn match_style_or_size_switch(name: &str) -> Option<SemanticKind> {

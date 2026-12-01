@@ -1131,4 +1131,82 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
         dashed_rects >= 8,
         "dashed array (`c:c` + 2 `\\hdashline`s) must emit multi-segment dashes, found {dashed_rects}"
     );
+
+    // 22. Environments inside macro expansions (`\def\a{\begin{matrix}a&b\end{matrix}}\a`) render cleanly!
+    let mac_mat_src = r"\def\a{\begin{matrix}a&b\\c&d\end{matrix}}\a";
+    let mac_mat = compile_math(mac_mat_src, MathMode::Disp);
+    assert!(
+        mac_mat.issues().is_empty(),
+        "macro-expanded matrix should have zero issues, got {:?}",
+        mac_mat.issues()
+    );
+    let direct_mat = compile_math(r"\begin{matrix}a&b\\c&d\end{matrix}", MathMode::Disp);
+    assert_eq!(mac_mat.bounds(), direct_mat.bounds());
+    for cmd in mac_mat.emit_tape().as_slice() {
+        assert_eq!(
+            (cmd.src_start, cmd.src_end),
+            (42, 44),
+            "macro-expanded matrix items must map to `\\a` invocation span 42..44"
+        );
+    }
+
+    let param_env = compile_math(
+        r"\newcommand{\pvec}[2]{\begin{pmatrix}#1\\#2\end{pmatrix}}\pvec{x}{z}",
+        MathMode::Disp,
+    );
+    assert!(param_env.issues().is_empty());
+    let direct_pvec = compile_math(r"\begin{pmatrix}x\\z\end{pmatrix}", MathMode::Disp);
+    assert_eq!(param_env.bounds(), direct_pvec.bounds());
+
+    let nested_mac_env = compile_math(
+        r"\def\n{\begin{pmatrix}\begin{matrix}1&2\end{matrix}&3\end{pmatrix}}\n",
+        MathMode::Disp,
+    );
+    assert!(nested_mac_env.issues().is_empty());
+
+    let cmd_grp = compile_math(r"\def\bg{\begingroup\bf x\endgroup}\bg z", MathMode::Disp);
+    assert!(cmd_grp.issues().is_empty());
+    let cg_cmds = cmd_grp.emit_tape();
+    assert_eq!(cg_cmds.as_slice()[0].slot, FontSlot::MainBold);
+    assert_eq!(cg_cmds.as_slice()[1].slot, FontSlot::MathItalic);
+
+    // 23. Verbatim `\verb|abc|` & `\verb*|abc|` offset character spans past command + opening delimiter!
+    let verb_snap = compile_math(r"\verb|abc|", MathMode::Disp);
+    let v_cmds = verb_snap.emit_tape();
+    assert_eq!(v_cmds.count(), 3);
+    assert_eq!(
+        (v_cmds.as_slice()[0].src_start, v_cmds.as_slice()[0].src_end),
+        (6, 7)
+    );
+    assert_eq!(
+        (v_cmds.as_slice()[1].src_start, v_cmds.as_slice()[1].src_end),
+        (7, 8)
+    );
+    assert_eq!(
+        (v_cmds.as_slice()[2].src_start, v_cmds.as_slice()[2].src_end),
+        (8, 9)
+    );
+    assert!(!verb_snap.selection_rects(6..9).is_empty());
+
+    let verb_star = compile_math(r"\verb*|abc|", MathMode::Disp);
+    let vs_cmds = verb_star.emit_tape();
+    assert_eq!(
+        (
+            vs_cmds.as_slice()[0].src_start,
+            vs_cmds.as_slice()[0].src_end
+        ),
+        (7, 8)
+    );
+    assert_eq!(
+        (
+            vs_cmds.as_slice()[2].src_start,
+            vs_cmds.as_slice()[2].src_end
+        ),
+        (9, 10)
+    );
+
+    let exp_verb = compile_math(r"\def\v{\verb|abc|}\v", MathMode::Disp);
+    for cmd in exp_verb.emit_tape().as_slice() {
+        assert_eq!((cmd.src_start, cmd.src_end), (18, 20));
+    }
 }

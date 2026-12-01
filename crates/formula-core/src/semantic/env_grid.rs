@@ -174,7 +174,7 @@ fn lower_user_env(
     ))
 }
 
-fn join_tokens_safely(toks: &[CstToken]) -> String {
+pub(super) fn join_tokens_safely(toks: &[CstToken]) -> String {
     let mut out = String::new();
     let mut prev_was_ctrl_word = false;
     for t in toks {
