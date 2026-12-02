@@ -570,10 +570,35 @@ impl Composer<'_, '_> {
                 let has_right = (sides & 0x02) != 0 && raw_th > 0;
                 let has_bot = (sides & 0x04) != 0 && raw_th > 0;
                 let has_left = (sides & 0x08) != 0 && raw_th > 0;
-                let l_off = em_add(pad, if has_left { raw_th } else { 0 });
-                let r_off = em_add(pad, if has_right { raw_th } else { 0 });
-                let t_off = em_add(pad, if has_top { raw_th } else { 0 });
-                let b_off = em_add(pad, if has_bot { raw_th } else { 0 });
+                let pad_all = sides == 0 || sides == 0x0F || surface.is_explicit();
+                let l_off = if has_left {
+                    em_add(pad, raw_th)
+                } else if pad_all {
+                    pad
+                } else {
+                    0
+                };
+                let r_off = if has_right {
+                    em_add(pad, raw_th)
+                } else if pad_all {
+                    pad
+                } else {
+                    0
+                };
+                let t_off = if has_top {
+                    em_add(pad, raw_th)
+                } else if pad_all {
+                    pad
+                } else {
+                    0
+                };
+                let b_off = if has_bot {
+                    em_add(pad, raw_th)
+                } else if pad_all {
+                    pad
+                } else {
+                    0
+                };
                 let content_w = width_override.map_or(inner.frame.bounds.width, |d| {
                     self.resolve_dim(d, ctx).max(0)
                 });
@@ -994,67 +1019,93 @@ impl Composer<'_, '_> {
                 class,
             } => {
                 let inner = self.compose_cached(&body.node, ctx);
-                let pad =
-                    padding.map_or(em_ratio(ONE_PT, 3, 2), |d| self.resolve_dim(d, ctx).max(0));
-                let strike_w = em_add(inner.frame.bounds.width, em_add(pad, pad));
-                let strike_asc = em_add(inner.frame.bounds.ascent, pad);
-                let strike_desc = em_add(inner.frame.bounds.descent, pad);
+                let bw = inner.frame.bounds.width;
+                let basc = inner.frame.bounds.ascent;
+                let bdesc = inner.frame.bounds.descent;
                 let th = stroke_thickness
                     .map_or(em_ratio(ONE_PT, 2, 5), |d| self.resolve_dim(d, ctx).max(0));
+
+                // Distinguish cancellation (`padding.is_none()`: `\cancel`, `\bcancel`, `\xcancel`, `\cancelto`)
+                // — which keeps nucleus origin `du = 0` and nucleus advance `bw` while overhanging the stroke
+                // and arrow tip (`layout.rs::cancel` / `cancel_to`) — from `\enclose` (`padding.is_some()`).
+                let (body_du, stroke_du, stroke_w, stroke_asc, stroke_desc, box_w, box_desc) =
+                    if let Some(pad_dim) = *padding {
+                        let raw_pad = self.resolve_dim(pad_dim, ctx).max(0);
+                        let (pad_h, pad_v) = if (*dir_mask & 0x03) != 0 {
+                            let full = em_add(raw_pad, th);
+                            (full, full)
+                        } else {
+                            (
+                                if (*dir_mask & 0x04) != 0 { raw_pad } else { 0 },
+                                if (*dir_mask & 0x08) != 0 { raw_pad } else { 0 },
+                            )
+                        };
+                        let sw = em_add(bw, em_add(pad_h, pad_h));
+                        let sa = em_add(basc, pad_v);
+                        let sd = em_add(bdesc, pad_v);
+                        (pad_h, 0, sw, sa, sd, sw, sd)
+                    } else {
+                        let ov_h = ONE_PT;
+                        let ov_v = em_ratio(ONE_PT, 3, 2);
+                        let sw = em_add(bw, em_add(ov_h, ov_h));
+                        let sa = em_add(basc, ov_v);
+                        let sd = em_add(bdesc, ov_v);
+                        (0, -ov_h, sw, sa, sd, bw, bdesc)
+                    };
+
                 let mut children = Vec::with_capacity(5);
                 children.push(ChildItem {
-                    du: pad,
+                    du: body_du,
                     dv: 0,
                     rel_src_start: body.rel_src_start,
                     src_len: body.src_len,
                     content: IrElement::SubFrame(inner.frame),
                 });
                 let diag_mask = *dir_mask & 0x03;
-                if diag_mask != 0 && strike_w > 0 && th > 0 {
+                if diag_mask != 0 && stroke_w > 0 && th > 0 {
                     children.push(ChildItem {
-                        du: 0,
+                        du: stroke_du,
                         dv: 0,
                         rel_src_start: 0,
                         src_len: node.src_len,
                         content: IrElement::SlantStroke {
-                            width: strike_w,
-                            ascent: strike_asc,
-                            descent: strike_desc,
+                            width: stroke_w,
+                            ascent: stroke_asc,
+                            descent: stroke_desc,
                             thickness: th,
                             dir_mask: diag_mask,
                             ink: *stroke_ink,
                         },
                     });
                 }
-                if (*dir_mask & 0x04) != 0 && strike_w > 0 && th > 0 {
+                if (*dir_mask & 0x04) != 0 && stroke_w > 0 && th > 0 {
                     let axis = em_mul(self.consts.axis_height, ctx.total_scale(&self.consts));
                     children.push(ChildItem {
-                        du: 0,
+                        du: stroke_du,
                         dv: em_sub(axis, th / 2),
                         rel_src_start: 0,
                         src_len: node.src_len,
                         content: IrElement::RuleBar {
-                            width: strike_w,
+                            width: stroke_w,
                             thickness: th,
                             ink: *stroke_ink,
                         },
                     });
                 }
-                if (*dir_mask & 0x08) != 0 && em_add(strike_asc, strike_desc) > 0 && th > 0 {
+                if (*dir_mask & 0x08) != 0 && em_add(stroke_asc, stroke_desc) > 0 && th > 0 {
                     children.push(ChildItem {
-                        du: em_sub(strike_w / 2, th / 2).max(0),
-                        dv: -strike_desc,
+                        du: em_add(stroke_du, em_sub(stroke_w / 2, th / 2).max(0)),
+                        dv: -stroke_desc,
                         rel_src_start: 0,
                         src_len: node.src_len,
                         content: IrElement::RuleBar {
                             width: th,
-                            thickness: em_add(strike_asc, strike_desc),
+                            thickness: em_add(stroke_asc, stroke_desc),
                             ink: *stroke_ink,
                         },
                     });
                 }
-                let mut tot_w = strike_w;
-                let mut tot_asc = strike_asc;
+                let mut tot_asc = stroke_asc;
                 if let Some(t) = tip {
                     let tip_ctx = if ctx.style == MathLevel::Disp {
                         TypesetCtx {
@@ -1066,10 +1117,9 @@ impl Composer<'_, '_> {
                         ctx.sup_ctx()
                     };
                     let tip_box = self.compose_cached(&t.node, tip_ctx);
-                    let tip_u = strike_w;
-                    let tip_v = strike_asc;
-                    tot_w = em_add(strike_w, tip_box.frame.bounds.width);
-                    tot_asc = strike_asc.max(em_add(tip_v, tip_box.frame.bounds.ascent));
+                    let tip_u = em_add(stroke_du, stroke_w);
+                    let tip_v = stroke_asc;
+                    tot_asc = stroke_asc.max(em_add(tip_v, tip_box.frame.bounds.ascent));
                     children.push(ChildItem {
                         du: tip_u,
                         dv: tip_v,
@@ -1081,7 +1131,7 @@ impl Composer<'_, '_> {
                 ComposedBox {
                     frame: Arc::new(Frame {
                         role: FrameRole::Boxed,
-                        bounds: Bounds::new(tot_w, tot_asc, strike_desc),
+                        bounds: Bounds::new(box_w, tot_asc, box_desc),
                         ink: ctx.ink,
                         surface: *surface,
                         border: None,
@@ -1091,7 +1141,7 @@ impl Composer<'_, '_> {
                     first_class: *class,
                     last_class: *class,
                     italic_corr: 0,
-                    accent_attach: tot_w / 2,
+                    accent_attach: box_w / 2,
                     is_one_char: false,
                     slant_in_advance: false,
                 }

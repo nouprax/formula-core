@@ -3024,4 +3024,98 @@ fn systematic_self_review_preserved_options_units_envs_and_commands() {
     );
     let f_pos = mel_src.find("f(x)").unwrap();
     assert!(!mel_snap.selection_rects(f_pos..f_pos + 1).is_empty());
+
+    // 10. Shared local macro scope across `\Braket` / `\Set` / `\set` separators (restoring outer env),
+    //     nucleus advance/origin preservation on `\cancel` / `\bcancel` / `\xcancel` / `\cancelto`
+    //     vs `\enclose`, side-specific `\enclose{top}`, and field-by-field `\toggle`!
+    let bk_def = compile_math(r"\def\a{w}\Braket{\def\a{x}a|\a}\a", MathMode::Disp);
+    assert!(bk_def.issues().is_empty(), "issues: {:?}", bk_def.issues());
+    let bk_cps: Vec<u32> = bk_def
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .filter(|c| c.op == FlatOp::DrawChar)
+        .map(|c| c.codepoint)
+        .collect();
+    // `[ '⟨', 'a', '|', 'x', '⟩', 'w' ]`
+    assert_eq!(bk_cps.len(), 6, "cps: {bk_cps:?}");
+    assert!(
+        matches!(bk_cps[3], 0x78 | 0x1D465),
+        "second segment of `\\Braket` must see `\\def\\a{{x}}` from first segment"
+    );
+    assert!(
+        matches!(bk_cps[5], 0x77 | 0x1D464),
+        "outer `\\a` after `\\Braket` must restore to `'w'`"
+    );
+
+    let set_def = compile_math(r"\Set{\def\a{x}a|\a} + \set{\def\b{z}b|\b}", MathMode::Disp);
+    assert!(
+        set_def.issues().is_empty(),
+        "issues: {:?}",
+        set_def.issues()
+    );
+
+    let bk_braced_local = compile_math(r"\Braket{{\def\a{x}a}|\a}", MathMode::Disp);
+    assert!(
+        bk_braced_local
+            .issues()
+            .iter()
+            .any(|i| i.code == "undefined-cs"),
+        "nested braced `{{\\def\\a{{x}}a}}` inside `\\Braket` must not leak across `|`"
+    );
+
+    let x_plain = formula_core::compile_with_font("x", MathMode::Inline, &stub);
+    let can_x = formula_core::compile_with_font(r"\cancel{x}", MathMode::Inline, &stub);
+    let bcan_x = formula_core::compile_with_font(r"\bcancel{x}", MathMode::Inline, &stub);
+    let xcan_x = formula_core::compile_with_font(r"\xcancel{x}", MathMode::Inline, &stub);
+    let canto_x = formula_core::compile_with_font(r"\cancelto{0}{x}", MathMode::Inline, &stub);
+    assert_eq!(x_plain.bounds().width, 32_768);
+    assert_eq!(can_x.bounds().width, 32_768);
+    assert_eq!(bcan_x.bounds().width, 32_768);
+    assert_eq!(xcan_x.bounds().width, 32_768);
+    assert_eq!(canto_x.bounds().width, 32_768);
+    let can_x_char = can_x
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.op == FlatOp::DrawChar)
+        .unwrap()
+        .u;
+    let canto_x_char = canto_x
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| {
+            c.op == FlatOp::DrawChar && (c.codepoint == u32::from('x') || c.codepoint == 0x1D465)
+        })
+        .unwrap()
+        .u;
+    assert_eq!(
+        can_x_char, 0,
+        "`\\cancel{{x}}` must keep nucleus `'x'` at u = 0"
+    );
+    assert_eq!(
+        canto_x_char, 0,
+        "`\\cancelto{{0}}{{x}}` must keep nucleus `'x'` at u = 0"
+    );
+
+    let enc_diag =
+        formula_core::compile_with_font(r"\enclose{updiagonalstrike}{x}", MathMode::Inline, &stub);
+    assert!(
+        enc_diag.bounds().width > x_plain.bounds().width,
+        "`\\enclose{{updiagonalstrike}}{{x}}` retains enclosure padding"
+    );
+    let enc_top = formula_core::compile_with_font(r"\enclose{top}{x}", MathMode::Inline, &stub);
+    assert_eq!(
+        enc_top.bounds().width,
+        x_plain.bounds().width,
+        "`\\enclose{{top}}{{x}}` pads only top without widening horizontal advance"
+    );
+
+    let tog = compile_math(
+        r"\toggle {\toggle {a} {b} \endtoggle} {c} \endtoggle",
+        MathMode::Inline,
+    );
+    assert!(tog.issues().is_empty(), "issues: {:?}", tog.issues());
+    assert_eq!(tog.emit_tape().as_slice().len(), 1);
 }

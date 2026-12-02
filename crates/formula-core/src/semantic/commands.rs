@@ -4333,10 +4333,7 @@ pub(super) fn dispatch_math_command(
                     final_end = end_rel;
                     break;
                 }
-                StopReason::Eof
-                | StopReason::OfKeyword { .. }
-                | StopReason::OverKeyword { .. }
-                | StopReason::EndToggle { .. } => {
+                StopReason::Eof | StopReason::OfKeyword { .. } | StopReason::OverKeyword { .. } => {
                     ctx.issue(
                         "unmatched-left",
                         "missing \\right for \\left delimiter",
@@ -6730,7 +6727,7 @@ fn try_lower_box_adjustment(
                         stroke_thickness: attrs.thickness,
                         stroke_ink: attrs.stroke_ink,
                         surface: attrs.surface,
-                        padding: attrs.padding,
+                        padding: None,
                         class: cls,
                     },
                 )),
@@ -7823,117 +7820,118 @@ fn try_lower_special_command(
                 }
             };
 
-            for (seg_idx, (s_el_start, s_el_end, seg_off, part_len)) in
-                raw_segs.into_iter().enumerate()
-            {
-                let seg_elems = &p_cst.children[s_el_start..s_el_end];
-                let mut sub_s = TokenStream::from_elements(seg_elems, 0);
-                let (seg_rel, seg_len) = inner_rel_opt
-                    .map_or((0, total_len), |ir| (ir.saturating_add(seg_off), part_len));
+            ctx.with_local_group(|ctx| {
+                for (seg_idx, (s_el_start, s_el_end, seg_off, part_len)) in
+                    raw_segs.into_iter().enumerate()
+                {
+                    let seg_elems = &p_cst.children[s_el_start..s_el_end];
+                    let mut sub_s = TokenStream::from_elements(seg_elems, 0);
+                    let (seg_rel, seg_len) = inner_rel_opt
+                        .map_or((0, total_len), |ir| (ir.saturating_add(seg_off), part_len));
 
-                let p_items = if ctx.depth + 1 > super::MAX_NESTING {
-                    ctx.issue(
-                        "max-depth",
-                        "maximum TeX nesting depth exceeded",
-                        seg_rel,
-                        seg_len,
-                    );
-                    Vec::new()
-                } else {
-                    let saved_abs = ctx.scope_abs_base;
-                    let issue_mark = ctx.rel_issues.len();
-                    if inner_rel_opt.is_some() {
-                        ctx.scope_abs_base = saved_abs.saturating_add(rel_start + seg_rel);
-                    }
-                    ctx.depth += 1;
-                    ctx.max_abs_depth = ctx.max_abs_depth.max(ctx.depth);
-                    let (items, _) = ctx.with_local_group(|ctx| {
-                        lower_stream_until(&mut sub_s, mode, ctx, StopCond::None)
-                    });
-                    ctx.depth -= 1;
-                    ctx.scope_abs_base = saved_abs;
-                    for iss in &mut ctx.rel_issues[issue_mark..] {
-                        if inner_rel_opt.is_some() {
-                            iss.utf8_offset = iss.utf8_offset.saturating_add(rel_start + seg_rel);
-                        } else {
-                            iss.utf8_offset = rel_start;
-                            iss.src_len = total_len;
-                        }
-                    }
-                    items
-                };
-
-                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
-                let inner_brace_row = Arc::new(SemanticNode::new(
-                    part_len,
-                    SemanticKind::Row {
-                        items: p_items.into(),
-                        is_brace_scope: true,
-                        edit_zone: inner_rel_opt.is_some(),
-                    },
-                ));
-
-                // `braket.sty`: `\Braket` has no outer kern and pads middles with `\,` (3mu);
-                // `\Set` pads outer with `\:` (4mu) and middles with `\;` (5mu).
-                let raw_row = if is_lowercase_set {
-                    inner_brace_row
-                } else {
-                    let outer_mu = if is_uppercase_set { 4 } else { 0 };
-                    let mid_mu = if is_uppercase_set { 5 } else { 3 };
-                    let lead_mu = if seg_idx == 0 { outer_mu } else { mid_mu };
-                    let trail_mu = if seg_idx + 1 == seg_count {
-                        outer_mu
+                    let p_items = if ctx.depth + 1 > super::MAX_NESTING {
+                        ctx.issue(
+                            "max-depth",
+                            "maximum TeX nesting depth exceeded",
+                            seg_rel,
+                            seg_len,
+                        );
+                        Vec::new()
                     } else {
-                        mid_mu
+                        let saved_abs = ctx.scope_abs_base;
+                        let issue_mark = ctx.rel_issues.len();
+                        if inner_rel_opt.is_some() {
+                            ctx.scope_abs_base = saved_abs.saturating_add(rel_start + seg_rel);
+                        }
+                        ctx.depth += 1;
+                        ctx.max_abs_depth = ctx.max_abs_depth.max(ctx.depth);
+                        let (items, _) = lower_stream_until(&mut sub_s, mode, ctx, StopCond::None);
+                        ctx.depth -= 1;
+                        ctx.scope_abs_base = saved_abs;
+                        for iss in &mut ctx.rel_issues[issue_mark..] {
+                            if inner_rel_opt.is_some() {
+                                iss.utf8_offset =
+                                    iss.utf8_offset.saturating_add(rel_start + seg_rel);
+                            } else {
+                                iss.utf8_offset = rel_start;
+                                iss.src_len = total_len;
+                            }
+                        }
+                        items
                     };
-                    if lead_mu == 0 && trail_mu == 0 {
+
+                    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                    let inner_brace_row = Arc::new(SemanticNode::new(
+                        part_len,
+                        SemanticKind::Row {
+                            items: p_items.into(),
+                            is_brace_scope: true,
+                            edit_zone: inner_rel_opt.is_some(),
+                        },
+                    ));
+
+                    // `braket.sty`: `\Braket` has no outer kern and pads middles with `\,` (3mu);
+                    // `\Set` pads outer with `\:` (4mu) and middles with `\;` (5mu).
+                    let raw_row = if is_lowercase_set {
                         inner_brace_row
                     } else {
-                        let mut padded = Vec::with_capacity(3);
-                        if lead_mu > 0 {
-                            padded.push(make_mu_kern(lead_mu, ctx));
+                        let outer_mu = if is_uppercase_set { 4 } else { 0 };
+                        let mid_mu = if is_uppercase_set { 5 } else { 3 };
+                        let lead_mu = if seg_idx == 0 { outer_mu } else { mid_mu };
+                        let trail_mu = if seg_idx + 1 == seg_count {
+                            outer_mu
+                        } else {
+                            mid_mu
+                        };
+                        if lead_mu == 0 && trail_mu == 0 {
+                            inner_brace_row
+                        } else {
+                            let mut padded = Vec::with_capacity(3);
+                            if lead_mu > 0 {
+                                padded.push(make_mu_kern(lead_mu, ctx));
+                            }
+                            padded.push(SemanticItem {
+                                rel_src_start: 0,
+                                src_len: part_len,
+                                node: inner_brace_row,
+                            });
+                            if trail_mu > 0 {
+                                let mut trailing = make_mu_kern(trail_mu, ctx);
+                                trailing.rel_src_start = part_len;
+                                padded.push(trailing);
+                            }
+                            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                            Arc::new(SemanticNode::new(
+                                part_len,
+                                SemanticKind::Row {
+                                    items: padded.into(),
+                                    is_brace_scope: false,
+                                    edit_zone: false,
+                                },
+                            ))
                         }
-                        padded.push(SemanticItem {
-                            rel_src_start: 0,
-                            src_len: part_len,
-                            node: inner_brace_row,
-                        });
-                        if trail_mu > 0 {
-                            let mut trailing = make_mu_kern(trail_mu, ctx);
-                            trailing.rel_src_start = part_len;
-                            padded.push(trailing);
-                        }
-                        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
-                        Arc::new(SemanticNode::new(
-                            part_len,
-                            SemanticKind::Row {
-                                items: padded.into(),
-                                is_brace_scope: false,
-                                edit_zone: false,
+                    };
+                    let seg_node = if inner_rel_opt.is_some() {
+                        raw_row
+                    } else {
+                        remap_synthetic_node(
+                            &raw_row,
+                            0,
+                            0,
+                            total_len,
+                            SynSpanMap {
+                                outer_len: total_len,
+                                inner_1to1: None,
                             },
-                        ))
-                    }
-                };
-                let seg_node = if inner_rel_opt.is_some() {
-                    raw_row
-                } else {
-                    remap_synthetic_node(
-                        &raw_row,
-                        0,
-                        0,
-                        total_len,
-                        SynSpanMap {
-                            outer_len: total_len,
-                            inner_1to1: None,
-                        },
-                    )
-                };
-                segs.push(SemanticItem {
-                    rel_src_start: seg_rel,
-                    src_len: seg_len,
-                    node: seg_node,
-                });
-            }
+                        )
+                    };
+                    segs.push(SemanticItem {
+                        rel_src_start: seg_rel,
+                        src_len: seg_len,
+                        node: seg_node,
+                    });
+                }
+            });
 
             if is_lowercase_set {
                 // `braket.sty`: `\mathinner{\lbrace\,{seg_0}\mid{seg_1}\,\rbrace}` (natural-size!).
@@ -8812,24 +8810,35 @@ fn try_lower_special_command(
             })
         }
         "toggle" => {
-            let (mut toggle_items, reason) = ctx
-                .with_local_group(|ctx| lower_stream_until(stream, mode, ctx, StopCond::EndToggle));
-            let end_rel = match reason {
-                StopReason::EndToggle { end_rel } => end_rel,
-                _ => {
+            let mut first_state: Option<SemanticItem> = None;
+            let mut cur_end = cmd_end;
+            loop {
+                stream.skip_ws_and_comments();
+                let Some(peeked) = stream.peek() else {
                     ctx.issue(
                         "missing-endtoggle",
                         "expected \\endtoggle after \\toggle",
                         rel_start,
                         src_len,
                     );
-                    toggle_items
-                        .last()
-                        .map_or(cmd_end, |l| l.rel_src_start + l.src_len)
+                    break;
+                };
+                if peeked.as_token().is_some_and(|t| {
+                    t.kind() == TokenKind::ControlWord
+                        && t.as_str().trim_start_matches('\\').trim() == "endtoggle"
+                }) {
+                    let consumed = stream.next().unwrap();
+                    cur_end = cur_end.max(consumed.rel_start().saturating_add(consumed.src_len()));
+                    break;
                 }
-            };
-            let total_len = end_rel.max(cmd_end).saturating_sub(rel_start);
-            if let Some(first) = toggle_items.drain(..1).next() {
+                let state = ctx.with_local_group(|ctx| read_field_arg(stream, mode, ctx, cur_end));
+                cur_end = cur_end.max(state.rel_src_start.saturating_add(state.src_len));
+                if first_state.is_none() {
+                    first_state = Some(state);
+                }
+            }
+            let total_len = cur_end.max(cmd_end).saturating_sub(rel_start);
+            if let Some(first) = first_state {
                 let cls = infer_semantic_class(&first.node);
                 ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
                 return Some(SemanticItem {

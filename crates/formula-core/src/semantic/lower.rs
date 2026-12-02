@@ -682,7 +682,6 @@ enum StopCond {
     RightDelim,
     OfKeyword,
     OverKeyword,
-    EndToggle,
 }
 
 #[derive(Debug)]
@@ -702,9 +701,6 @@ enum StopReason {
         end_rel: u32,
     },
     OverKeyword {
-        end_rel: u32,
-    },
-    EndToggle {
         end_rel: u32,
     },
 }
@@ -1186,15 +1182,6 @@ fn lower_stream_until_inner(
                                 let _ = ctx.probe_macro(name);
                             }
                             stop_reason = StopReason::OverKeyword {
-                                end_rel: item_start.saturating_add(item_len),
-                            };
-                            break;
-                        }
-                        if active_stop == StopCond::EndToggle && name == "endtoggle" {
-                            if !is_frozen_builtin {
-                                let _ = ctx.probe_macro(name);
-                            }
-                            stop_reason = StopReason::EndToggle {
                                 end_rel: item_start.saturating_add(item_len),
                             };
                             break;
