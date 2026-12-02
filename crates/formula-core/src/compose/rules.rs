@@ -416,6 +416,8 @@ impl Composer<'_, '_> {
                 border_thickness,
                 border_dashed,
                 padding,
+                width_override,
+                placement,
                 class,
             } => {
                 let mut inner_ctx = ctx;
@@ -426,7 +428,16 @@ impl Composer<'_, '_> {
                 let pad = self.resolve_dim(*padding, ctx);
                 let rule_th = *border_thickness;
                 let side_off = em_add(pad, rule_th);
-                let w = em_add(inner.frame.bounds.width, em_add(side_off, side_off));
+                let content_w = width_override.map_or(inner.frame.bounds.width, |d| {
+                    self.resolve_dim(d, ctx).max(0)
+                });
+                let w = em_add(content_w, em_add(side_off, side_off));
+                let slack = em_sub(content_w, inner.frame.bounds.width);
+                let align_du = match *placement {
+                    ColPlacement::Start => 0,
+                    ColPlacement::Mid => slack / 2,
+                    ColPlacement::End => slack,
+                };
                 let asc = em_add(inner.frame.bounds.ascent, side_off);
                 let desc = em_add(inner.frame.bounds.descent, side_off);
                 let border = (rule_th > 0).then_some(BorderSpec {
@@ -447,7 +458,7 @@ impl Composer<'_, '_> {
                     border,
                     edit_zone: false,
                     items: Arc::from([ChildItem {
-                        du: side_off,
+                        du: em_add(side_off, align_du),
                         dv: 0,
                         rel_src_start: body.rel_src_start,
                         src_len: body.src_len,
@@ -2893,6 +2904,11 @@ impl Composer<'_, '_> {
 
         // TIER 2: Compute column `u` positions, row `v` baselines, rules, backgrounds, and delimiters
         // strictly from cached `Bounds` (**INV-6**)!
+        if let Some(mw) = spec.min_width
+            && !col_widths.is_empty()
+        {
+            col_widths[0] = col_widths[0].max(self.resolve_dim(mw, cell_ctx).max(0));
+        }
         let mut col_starts = vec![0; num_cols];
         let mut v_rule_u: Vec<EmUnit>;
         let grid_inner_w: EmUnit;
@@ -3189,7 +3205,13 @@ impl Composer<'_, '_> {
                 }
             } else {
                 for (c, (rel_s, s_len, cell_frame)) in row_cells.into_iter().enumerate() {
-                    let align = spec.cols.get(c).map_or(ColPlacement::Mid, |cs| cs.align);
+                    let align = if c == 0 {
+                        spec.rows[r].col0_placement.unwrap_or_else(|| {
+                            spec.cols.first().map_or(ColPlacement::Mid, |cs| cs.align)
+                        })
+                    } else {
+                        spec.cols.get(c).map_or(ColPlacement::Mid, |cs| cs.align)
+                    };
                     let slack = em_sub(col_widths[c], cell_frame.bounds.width).max(0);
                     let cell_du = em_add(
                         grid_u_offset,

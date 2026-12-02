@@ -572,7 +572,8 @@ pub(super) fn lower_text_token(
                         items.push(arg);
                     }
                 }
-                "textcolor" | "color" => {
+                "textcolor" | "color" | "colorbox" | "fcolorbox" | "fbox" | "framebox"
+                | "makebox" | "mbox" | "hbox" => {
                     if let Some(it) =
                         dispatch_math_command(name, rel_start, src_len, stream, *mode, ctx)
                     {
@@ -1704,7 +1705,11 @@ fn is_builtin_control_sequence(name: &str) -> bool {
                 | "fbox"
                 | "framebox"
                 | "makebox"
+                | "mathmakebox"
+                | "mathmbox"
                 | "bbox"
+                | "shoveleft"
+                | "shoveright"
                 | "phantom"
                 | "hphantom"
                 | "vphantom"
@@ -4431,6 +4436,8 @@ fn try_lower_color_or_box(
                         border_thickness: 0,
                         border_dashed: false,
                         padding: SemDim::ZERO,
+                        width_override: None,
+                        placement: ColPlacement::Mid,
                         class: SemAtomClass::Ord,
                     },
                 )),
@@ -4468,6 +4475,8 @@ fn try_lower_color_or_box(
                         border_thickness: 0,
                         border_dashed: false,
                         padding: SemDim::fixed_em(3 * ONE_PT),
+                        width_override: None,
+                        placement: ColPlacement::Mid,
                         class: SemAtomClass::Ord,
                     },
                 )),
@@ -4507,17 +4516,40 @@ fn try_lower_color_or_box(
                         border_thickness: em_ratio(ONE_PT, 2, 5), // 0.4pt \fboxrule
                         border_dashed: false,
                         padding: SemDim::fixed_em(3 * ONE_PT), // 3pt \fboxsep
+                        width_override: None,
+                        placement: ColPlacement::Mid,
                         class: SemAtomClass::Ord,
                     },
                 )),
             })
         }
-        "boxed" | "fbox" | "framebox" | "makebox" => {
-            if matches!(name, "framebox" | "makebox") {
-                let _ = read_optional_bracket_str(stream);
-                let _ = read_optional_bracket_str(stream);
+        "boxed" | "fbox" | "framebox" | "makebox" | "mathmakebox" | "mathmbox" => {
+            let mut width_override = None;
+            let mut placement = ColPlacement::Mid;
+            if matches!(name, "framebox" | "makebox" | "mathmakebox")
+                && let Some((w_str, w_end)) = read_optional_bracket_str(stream)
+            {
+                let pos_opt = read_optional_bracket_str(stream);
+                let w_trimmed = w_str.trim();
+                if !w_trimmed.is_empty() {
+                    if let Some(dim) = parse_dim_str(w_trimmed) {
+                        width_override = Some(dim);
+                    } else {
+                        ctx.issue(
+                            "bad-dim",
+                            format!("invalid dimension in \\{name}"),
+                            rel_start,
+                            w_end.saturating_sub(rel_start),
+                        );
+                    }
+                }
+                placement = match pos_opt.as_ref().map(|(s, _)| s.trim()) {
+                    Some("l") => ColPlacement::Start,
+                    Some("r") => ColPlacement::End,
+                    _ => ColPlacement::Mid,
+                };
             }
-            let sub_mode = if name == "boxed" {
+            let sub_mode = if matches!(name, "boxed" | "mathmakebox" | "mathmbox") {
                 mode
             } else {
                 ScopeMode {
@@ -4529,7 +4561,7 @@ fn try_lower_color_or_box(
             let body = read_field_arg(stream, sub_mode, ctx, cmd_end);
             let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);
-            let has_border = name != "makebox";
+            let has_border = matches!(name, "boxed" | "fbox" | "framebox");
             ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
             Some(SemanticItem {
                 rel_src_start: rel_start,
@@ -4556,6 +4588,8 @@ fn try_lower_color_or_box(
                         } else {
                             SemDim::ZERO
                         },
+                        width_override,
+                        placement,
                         class: SemAtomClass::Ord,
                     },
                 )),
@@ -4609,6 +4643,8 @@ fn try_lower_color_or_box(
                         border_thickness: b_thick,
                         border_dashed: b_dashed,
                         padding: pad,
+                        width_override: None,
+                        placement: ColPlacement::Mid,
                         class: SemAtomClass::Ord,
                     },
                 )),
@@ -4628,6 +4664,45 @@ fn try_lower_box_adjustment(
     ctx: &mut LowerCtx<'_, '_>,
 ) -> Option<SemanticItem> {
     match name {
+        "shoveleft" | "shoveright" => {
+            let shift = read_optional_bracket_str(stream).and_then(|(s, _)| parse_dim_str(&s));
+            let body = read_field_arg(stream, mode, ctx, cmd_end);
+            let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
+            let total_len = end_rel.saturating_sub(rel_start);
+            let reb_body = SemanticItem {
+                rel_src_start: body.rel_src_start.saturating_sub(rel_start),
+                src_len: body.src_len,
+                node: body.node,
+            };
+            let items = if let Some(sh) = shift {
+                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                let kern = SemanticItem {
+                    rel_src_start: 0,
+                    src_len: 0,
+                    node: Arc::new(SemanticNode::new(0, SemanticKind::Kern(sh))),
+                };
+                if name == "shoveleft" {
+                    vec![kern, reb_body]
+                } else {
+                    vec![reb_body, kern]
+                }
+            } else {
+                vec![reb_body]
+            };
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::Row {
+                        items: items.into(),
+                        is_brace_scope: false,
+                        edit_zone: true,
+                    },
+                )),
+            })
+        }
         "phantom" | "hphantom" | "vphantom" => {
             let body = read_field_arg(stream, mode, ctx, cmd_end);
             let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
@@ -4927,6 +5002,8 @@ fn try_lower_box_adjustment(
                         border_thickness: em_ratio(ONE_PT, 2, 5),
                         border_dashed: false,
                         padding: SemDim::fixed_em(2 * ONE_PT),
+                        width_override: None,
+                        placement: ColPlacement::Mid,
                         class: SemAtomClass::Ord,
                     },
                 )),
@@ -5841,6 +5918,8 @@ fn remap_synthetic_node_memo(
             border_thickness,
             border_dashed,
             padding,
+            width_override,
+            placement,
             class,
         } => SemanticKind::Boxed {
             body: r(body),
@@ -5850,6 +5929,8 @@ fn remap_synthetic_node_memo(
             border_thickness: *border_thickness,
             border_dashed: *border_dashed,
             padding: *padding,
+            width_override: *width_override,
+            placement: *placement,
             class: *class,
         },
         SemanticKind::Phantom {
@@ -5913,6 +5994,7 @@ fn remap_synthetic_node_memo(
                     cells: row.cells.iter().map(&r).collect::<Vec<_>>().into(),
                     extra_space: row.extra_space,
                     row_surface: row.row_surface,
+                    col0_placement: row.col0_placement,
                 })
                 .collect();
             let new_slots = spec.array_slots.as_ref().map(|slots| {

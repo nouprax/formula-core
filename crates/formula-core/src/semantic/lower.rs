@@ -310,6 +310,8 @@ fn lower_scope_cached(
                         border_thickness: ONE_PT / 2,
                         border_dashed: true,
                         padding: SemDim::fixed_em(ONE_PT),
+                        width_override: None,
+                        placement: ColPlacement::Mid,
                         class: SemAtomClass::Ord,
                     },
                 ))

@@ -2028,4 +2028,110 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
     assert!(interval_sqrt.issues().is_empty());
     assert!(cps(&interval_sqrt).contains(&u32::from('[')));
     assert!(cps(&interval_sqrt).contains(&u32::from('x')));
+
+    // 54. Explicit box widths and alignments (`\makebox`, `\framebox`, `\mathmakebox`):
+    //     `\makebox[3em][r]{x}` produces a `3.0 em` box with `x` (`0.5 em` in `StubFont`) at
+    //     `2.5 em`; `[l]` places `x` at `0.0 em`; `[c]` places `x` at `1.25 em`!
+    let stub = formula_core::StubFont::default();
+    let mb_r = formula_core::compile_with_font(r"\makebox[3em][r]{x}z", MathMode::Inline, &stub);
+    assert!(mb_r.issues().is_empty());
+    assert_eq!(mb_r.bounds().width, 3 * ONE_EM + ONE_EM / 2);
+    let mb_r_tape = mb_r.emit_tape();
+    let x_cmd = mb_r_tape
+        .as_slice()
+        .iter()
+        .find(|c| c.codepoint == u32::from('x'))
+        .unwrap();
+    let z_cmd = mb_r_tape
+        .as_slice()
+        .iter()
+        .find(|c| c.codepoint == u32::from('z'))
+        .unwrap();
+    assert_eq!(x_cmd.u, 2 * ONE_EM + ONE_EM / 2);
+    assert_eq!(z_cmd.u, 3 * ONE_EM);
+
+    let mb_l = formula_core::compile_with_font(r"\makebox[3em][l]{x}", MathMode::Inline, &stub);
+    assert_eq!(mb_l.bounds().width, 3 * ONE_EM);
+    assert_eq!(mb_l.emit_tape().as_slice()[0].u, 0);
+
+    let mb_c = formula_core::compile_with_font(r"\makebox[3em][c]{x}", MathMode::Inline, &stub);
+    assert_eq!(mb_c.bounds().width, 3 * ONE_EM);
+    assert_eq!(mb_c.emit_tape().as_slice()[0].u, ONE_EM + ONE_EM / 4);
+
+    let fb_r = formula_core::compile_with_font(r"\framebox[3em][r]{x}", MathMode::Inline, &stub);
+    let fb_nat = formula_core::compile_with_font(r"\fbox{x}", MathMode::Inline, &stub);
+    assert!(fb_r.bounds().width > fb_nat.bounds().width + 2 * ONE_EM);
+
+    let mmb_r =
+        formula_core::compile_with_font(r"\mathmakebox[3em][r]{x}", MathMode::Inline, &stub);
+    assert_eq!(mmb_r.bounds().width, 3 * ONE_EM);
+    assert_eq!(mmb_r.emit_tape().as_slice()[0].u, 2 * ONE_EM + ONE_EM / 2);
+
+    // 55. `multline`, `multline*`, and `multlined` preserve left-aligned first row, centered
+    //     middle rows, right-aligned last row, and `\shoveleft` / `\shoveright` overrides!
+    let ml_two = formula_core::compile_with_font(
+        r"\begin{multline}a\\bbbb\end{multline}",
+        MathMode::Disp,
+        &stub,
+    );
+    assert_eq!(ml_two.bounds().width, 2 * ONE_EM);
+    let ml_two_tape = ml_two.emit_tape();
+    let ml_a = ml_two_tape
+        .as_slice()
+        .iter()
+        .find(|c| c.codepoint == u32::from('a'))
+        .unwrap();
+    assert_eq!(ml_a.u, 0, "multline first row must be flush left at u = 0");
+
+    let ml_three = formula_core::compile_with_font(
+        r"\begin{multline*}a\\cc\\dddd\end{multline*}",
+        MathMode::Disp,
+        &stub,
+    );
+    assert_eq!(ml_three.bounds().width, 2 * ONE_EM);
+    let ml_three_tape = ml_three.emit_tape();
+    let row0_a = ml_three_tape
+        .as_slice()
+        .iter()
+        .find(|c| c.codepoint == u32::from('a'))
+        .unwrap();
+    let row1_c = ml_three_tape
+        .as_slice()
+        .iter()
+        .find(|c| c.codepoint == u32::from('c'))
+        .unwrap();
+    assert_eq!(row0_a.u, 0);
+    assert_eq!(row1_c.u, ONE_EM / 2);
+
+    let ml_last_short = formula_core::compile_with_font(
+        r"\begin{multlined}bbbb\\a\end{multlined}",
+        MathMode::Disp,
+        &stub,
+    );
+    let last_a = ml_last_short
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.codepoint == u32::from('a'))
+        .unwrap()
+        .u;
+    assert_eq!(
+        last_a,
+        ONE_EM + ONE_EM / 2,
+        "multlined last row must be flush right"
+    );
+
+    let ml_shove = formula_core::compile_with_font(
+        r"\begin{multline}bbbb\\\shoveright{a}\\bbbb\end{multline}",
+        MathMode::Disp,
+        &stub,
+    );
+    let shoved_a = ml_shove
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.codepoint == u32::from('a'))
+        .unwrap()
+        .u;
+    assert_eq!(shoved_a, ONE_EM + ONE_EM / 2);
 }

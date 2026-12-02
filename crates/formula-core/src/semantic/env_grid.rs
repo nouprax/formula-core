@@ -370,7 +370,8 @@ fn lower_grid_env(
         .unwrap_or(cst_node.children.len());
 
     // Extract optional `[...]` and `{...}` header args from `cst_node.children[..first_row_idx]`.
-    let (opt_bracket, hdr_brace) = extract_header_args(&cst_node.children[..first_row_idx]);
+    let (opt_bracket, opt_bracket2, hdr_brace) =
+        extract_header_args(&cst_node.children[..first_row_idx]);
 
     // Configure environment defaults matching TeX / `amsmath` / `mathtools`.
     let mut open_delim = None;
@@ -382,6 +383,7 @@ fn lower_grid_env(
     let mut strut_ascent_em = em_from_f32(0.84);
     let mut strut_descent_em = em_from_f32(0.36);
     let mut edge_pad_em = 0;
+    let mut min_width = None;
     let mut default_col_align = ColPlacement::Mid;
     let mut default_col_gap = SemDim::font_em(ONE_EM); // `\quad` (1em) in matrix
     let mut cols: Vec<ColSpec> = Vec::new();
@@ -523,10 +525,24 @@ fn lower_grid_env(
             row_baseline_em = em_from_f32(1.5);
             row_line_gap_em = em_from_f32(0.4);
             default_col_align = ColPlacement::Mid;
-            if matches!(env_name, "gathered" | "multlined")
+            if env_name == "gathered"
                 && let Some(ref pos) = opt_bracket
             {
                 anchor = parse_vert_anchor(pos);
+            } else if env_name == "multlined"
+                && let Some(ref first_opt) = opt_bracket
+            {
+                let trimmed = first_opt.trim();
+                if matches!(trimmed, "t" | "c" | "b") {
+                    anchor = parse_vert_anchor(trimmed);
+                    if let Some(ref w_str) = opt_bracket2
+                        && !w_str.trim().is_empty()
+                    {
+                        min_width = parse_dim_str(w_str.trim());
+                    }
+                } else if !trimmed.is_empty() {
+                    min_width = parse_dim_str(trimmed);
+                }
             }
         }
         "eqnarray" | "eqnarray*" => {
@@ -565,6 +581,7 @@ fn lower_grid_env(
     let mut rows_out: Vec<TableRow> = Vec::new();
     let mut h_rules: Vec<StrokeKind> = vec![StrokeKind::None];
     let mut max_cols = 0usize;
+    let is_multline_env = matches!(env_name, "multline" | "multline*" | "multlined");
 
     let mut elem_off = 0u32;
     let mut idx = 0usize;
@@ -597,7 +614,7 @@ fn lower_grid_env(
                 env_name,
                 "cases*" | "dcases*" | "rcases*" | "drcases*" | "numcases" | "subnumcases"
             );
-            let (mut cell_items, lead_rule, row_bg, trail_rule) =
+            let (mut cell_items, lead_rule, row_bg, trail_rule, row_shove) =
                 lower_table_row_cells(row_cst, elem_off, mode, second_col_is_text, ctx);
 
             if lead_rule != StrokeKind::None
@@ -638,6 +655,7 @@ fn lower_grid_env(
                     cells: cell_items.into(),
                     extra_space,
                     row_surface: row_bg,
+                    col0_placement: if is_multline_env { row_shove } else { None },
                 });
                 h_rules.push(trail_rule);
             }
@@ -647,6 +665,21 @@ fn lower_grid_env(
 
         elem_off = elem_off.saturating_add(el_len);
         idx += 1;
+    }
+
+    if is_multline_env {
+        let num_rows = rows_out.len();
+        for (r, row) in rows_out.iter_mut().enumerate() {
+            if row.col0_placement.is_none() {
+                row.col0_placement = Some(if r == 0 {
+                    ColPlacement::Start
+                } else if r + 1 == num_rows {
+                    ColPlacement::End
+                } else {
+                    ColPlacement::Mid
+                });
+            }
+        }
     }
 
     // Populate column specs (and `array_slots` when an `array`/`darray` preamble is present) up to `max_cols`.
@@ -870,6 +903,7 @@ fn lower_grid_env(
         strut_ascent_em,
         strut_descent_em,
         edge_pad_em,
+        min_width,
         h_rules: h_rules.into(),
         v_rules: v_rules.into(),
         is_pair_alignment,
@@ -888,11 +922,18 @@ fn lower_table_row_cells(
     mode: ScopeMode,
     second_col_is_text: bool,
     ctx: &mut LowerCtx<'_, '_>,
-) -> (Vec<SemanticItem>, StrokeKind, PaintToken, StrokeKind) {
+) -> (
+    Vec<SemanticItem>,
+    StrokeKind,
+    PaintToken,
+    StrokeKind,
+    Option<ColPlacement>,
+) {
     let mut cells = Vec::new();
     let mut lead_rule = StrokeKind::None;
     let mut trail_rule = StrokeKind::None;
     let mut row_bg = PaintToken::Inherit;
+    let mut row_shove = None;
     let mut cur_off = row_rel_offset;
 
     for child in row_cst.children.iter() {
@@ -909,17 +950,20 @@ fn lower_table_row_cells(
                 mode
             };
 
-            // Check for leading `\hline` / `\hdashline` / `\rowcolor{...}` at the start of cell 0!
-            let (strip_elems, rule_found, bg_found) = if col_idx == 0 {
+            // Check for leading `\hline` / `\hdashline` / `\rowcolor{...}` / `\shoveleft` / `\shoveright` at cell 0!
+            let (strip_elems, rule_found, bg_found, shove_found) = if col_idx == 0 {
                 scan_row_directives(&cell_cst.children, ctx, cur_off)
             } else {
-                (0, StrokeKind::None, PaintToken::Inherit)
+                (0, StrokeKind::None, PaintToken::Inherit, None)
             };
             if rule_found != StrokeKind::None {
                 lead_rule = rule_found;
             }
             if bg_found.is_explicit() {
                 row_bg = bg_found;
+            }
+            if shove_found.is_some() {
+                row_shove = shove_found;
             }
 
             let is_ws_tok = |el: &CstElement| {
@@ -1009,7 +1053,7 @@ fn lower_table_row_cells(
     }
 
     trail_rule = StrokeKind::None;
-    (cells, lead_rule, row_bg, trail_rule)
+    (cells, lead_rule, row_bg, trail_rule, row_shove)
 }
 
 fn is_empty_cell(node: &SemanticNode) -> bool {
@@ -1027,10 +1071,11 @@ fn scan_row_directives(
     elems: &[CstElement],
     ctx: &mut LowerCtx<'_, '_>,
     rel_off: u32,
-) -> (usize, StrokeKind, PaintToken) {
+) -> (usize, StrokeKind, PaintToken, Option<ColPlacement>) {
     let mut i = 0usize;
     let mut rule = StrokeKind::None;
     let mut bg = PaintToken::Inherit;
+    let mut shove = None;
 
     while i < elems.len() {
         if let Some(tok) = elems[i].as_token() {
@@ -1049,6 +1094,14 @@ fn scan_row_directives(
                         rule = StrokeKind::Dashed;
                         i += 1;
                         continue;
+                    }
+                    "\\shoveleft" => {
+                        shove = Some(ColPlacement::Start);
+                        break;
+                    }
+                    "\\shoveright" => {
+                        shove = Some(ColPlacement::End);
+                        break;
                     }
                     "\\rowcolor" => {
                         i += 1;
@@ -1110,10 +1163,12 @@ fn scan_row_directives(
         break;
     }
 
-    (i, rule, bg)
+    (i, rule, bg, shove)
 }
 
-fn extract_header_args(hdr_elems: &[CstElement]) -> (Option<String>, Option<(String, u32)>) {
+fn extract_header_args(
+    hdr_elems: &[CstElement],
+) -> (Option<String>, Option<String>, Option<(String, u32)>) {
     // Skip `\begin { name }` first!
     let mut pos = 0usize;
     let mut rel_off = 0u32;
@@ -1131,10 +1186,11 @@ fn extract_header_args(hdr_elems: &[CstElement]) -> (Option<String>, Option<(Str
         pos += 1;
     }
     if !saw_close_brace {
-        return (None, None);
+        return (None, None, None);
     }
 
     let mut opt_bracket = None;
+    let mut opt_bracket2 = None;
     let mut hdr_brace = None;
 
     while pos < hdr_elems.len() {
@@ -1144,22 +1200,22 @@ fn extract_header_args(hdr_elems: &[CstElement]) -> (Option<String>, Option<(Str
                 pos += 1;
                 continue;
             }
-            if tok.kind() == TokenKind::OpenBracket && opt_bracket.is_none() {
+            if tok.kind() == TokenKind::OpenBracket
+                && (opt_bracket.is_none() || opt_bracket2.is_none())
+            {
                 rel_off = rel_off.saturating_add(tok.text_len());
                 pos += 1;
                 let mut s = String::new();
-                let mut depth = 1usize;
+                let mut brace_depth = 0usize;
                 while pos < hdr_elems.len() {
                     rel_off = rel_off.saturating_add(hdr_elems[pos].text_len());
                     if let Some(t) = hdr_elems[pos].as_token() {
                         match t.kind() {
-                            TokenKind::OpenBracket => depth += 1,
-                            TokenKind::CloseBracket => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    pos += 1;
-                                    break;
-                                }
+                            TokenKind::OpenBrace => brace_depth += 1,
+                            TokenKind::CloseBrace => brace_depth = brace_depth.saturating_sub(1),
+                            TokenKind::CloseBracket if brace_depth == 0 => {
+                                pos += 1;
+                                break;
                             }
                             _ => {}
                         }
@@ -1169,7 +1225,11 @@ fn extract_header_args(hdr_elems: &[CstElement]) -> (Option<String>, Option<(Str
                     }
                     pos += 1;
                 }
-                opt_bracket = Some(s);
+                if opt_bracket.is_none() {
+                    opt_bracket = Some(s);
+                } else {
+                    opt_bracket2 = Some(s);
+                }
                 continue;
             }
         }
@@ -1191,7 +1251,7 @@ fn extract_header_args(hdr_elems: &[CstElement]) -> (Option<String>, Option<(Str
         pos += 1;
     }
 
-    (opt_bracket, hdr_brace)
+    (opt_bracket, opt_bracket2, hdr_brace)
 }
 
 fn extract_row_break_extra(sep_elems: &[CstElement]) -> SemDim {

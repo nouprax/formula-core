@@ -455,6 +455,7 @@ pub(crate) struct TableRow {
     pub(crate) cells: Arc<[SemanticItem]>,
     pub(crate) extra_space: SemDim,
     pub(crate) row_surface: PaintToken,
+    pub(crate) col0_placement: Option<ColPlacement>,
 }
 
 /// Preamble slot in an `array` / `darray` table, preserving `@{...}` and `!{...}` items.
@@ -510,6 +511,7 @@ pub(crate) struct TableSpec {
     pub(crate) strut_ascent_em: EmUnit,
     pub(crate) strut_descent_em: EmUnit,
     pub(crate) edge_pad_em: EmUnit,
+    pub(crate) min_width: Option<SemDim>,
     /// Horizontal rules before row `r` (`0..=rows.len()`).
     pub(crate) h_rules: Arc<[StrokeKind]>,
     /// Vertical rules before col/slot `c` (`0..=cols_or_slots.len()`).
@@ -630,7 +632,7 @@ pub(crate) enum SemanticKind {
         ink: Option<PaintToken>,
         non_script: bool,
     },
-    /// Scoped color / box / border wrapper (`\textcolor`, `\colorbox`, `\fcolorbox`, `\boxed`, `\fbox`, `\bbox`).
+    /// Scoped color / box / border wrapper (`\textcolor`, `\colorbox`, `\fcolorbox`, `\boxed`, `\fbox`, `\framebox`, `\makebox`, `\bbox`).
     Boxed {
         body: SemanticItem,
         ink: PaintToken,
@@ -639,6 +641,8 @@ pub(crate) enum SemanticKind {
         border_thickness: EmUnit,
         border_dashed: bool,
         padding: SemDim,
+        width_override: Option<SemDim>,
+        placement: ColPlacement,
         class: SemAtomClass,
     },
     /// `\phantom`, `\hphantom`, `\vphantom`
@@ -1155,6 +1159,8 @@ fn compute_semantic_hash(src_len: u32, kind: &SemanticKind) -> u128 {
             border_thickness,
             border_dashed,
             padding,
+            width_override,
+            placement,
             class,
         } => {
             h.write_u8(16);
@@ -1165,6 +1171,13 @@ fn compute_semantic_hash(src_len: u32, kind: &SemanticKind) -> u128 {
             h.write_i32(*border_thickness);
             h.write_u8(u8::from(*border_dashed));
             hash_dim(&mut h, *padding);
+            if let Some(w) = width_override {
+                h.write_u8(1);
+                hash_dim(&mut h, *w);
+            } else {
+                h.write_u8(0);
+            }
+            h.write_u8(*placement as u8);
             h.write_u8(*class as u8);
         }
         SemanticKind::Phantom {
@@ -1238,8 +1251,8 @@ fn compute_semantic_hash(src_len: u32, kind: &SemanticKind) -> u128 {
         }
         SemanticKind::MathChoice { choices } => {
             h.write_u8(25);
-            for c in choices.iter() {
-                hash_item(&mut h, c);
+            for ch in choices.iter() {
+                hash_item(&mut h, ch);
             }
         }
         SemanticKind::CenterOver { base, over, class } => {
@@ -1260,6 +1273,12 @@ fn compute_semantic_hash(src_len: u32, kind: &SemanticKind) -> u128 {
             h.write_i32(spec.strut_ascent_em);
             h.write_i32(spec.strut_descent_em);
             h.write_i32(spec.edge_pad_em);
+            if let Some(mw) = spec.min_width {
+                h.write_u8(1);
+                hash_dim(&mut h, mw);
+            } else {
+                h.write_u8(0);
+            }
             h.write_u8(u8::from(spec.is_pair_alignment));
             h.write_u64(spec.cols.len() as u64);
             for c in spec.cols.iter() {
@@ -1317,6 +1336,7 @@ fn compute_semantic_hash(src_len: u32, kind: &SemanticKind) -> u128 {
             for row in spec.rows.iter() {
                 hash_dim(&mut h, row.extra_space);
                 hash_paint(&mut h, row.row_surface);
+                h.write_u8(row.col0_placement.map_or(255, |p| p as u8));
                 h.write_u64(row.cells.len() as u64);
                 for cell in row.cells.iter() {
                     hash_item(&mut h, cell);
