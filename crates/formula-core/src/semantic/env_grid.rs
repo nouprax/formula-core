@@ -1260,6 +1260,143 @@ fn lower_table_row_cells(
                 }
             }
 
+            // `mathtools` `\MoveEqLeft[n]` (`\hspace{#1em}&\hspace{-#1em}`, default `n = 2`):
+            // split the cell across the implicit `&` boundary while preserving exact source offsets!
+            if let Some(rel_mel) = cell_cst.children[start_el..end_el].iter().position(|el| {
+                el.as_token().is_some_and(|t| {
+                    t.kind() == TokenKind::ControlWord
+                        && t.as_str().trim_start_matches('\\').trim() == "MoveEqLeft"
+                })
+            }) {
+                let mel_abs_idx = start_el + rel_mel;
+                let skip_before: u32 = cell_cst.children[..start_el]
+                    .iter()
+                    .map(CstElement::text_len)
+                    .sum();
+                let before_elems = &cell_cst.children[start_el..mel_abs_idx];
+                let before_bytes: u32 = before_elems.iter().map(CstElement::text_len).sum();
+                let mel_tok_len = cell_cst.children[mel_abs_idx].text_len();
+
+                let tail_slice = &cell_cst.children[mel_abs_idx + 1..end_el];
+                let mut probe_stream = TokenStream::from_elements(tail_slice, 0);
+                let (factor, opt_consumed_bytes) =
+                    if let Some((opt_s, opt_end)) = read_optional_bracket_str(&mut probe_stream) {
+                        let f = opt_s.trim().parse::<f32>().unwrap_or(2.0);
+                        (f, opt_end)
+                    } else {
+                        (2.0, 0)
+                    };
+
+                // Count how many elements in `tail_slice` belong to the optional `[...]` bracket.
+                let mut acc_b = 0u32;
+                let mut after_rel_idx = 0usize;
+                while after_rel_idx < tail_slice.len() && acc_b < opt_consumed_bytes {
+                    acc_b = acc_b.saturating_add(tail_slice[after_rel_idx].text_len());
+                    after_rel_idx += 1;
+                }
+                let after_elems = &tail_slice[after_rel_idx..];
+                let after_bytes: u32 = after_elems.iter().map(CstElement::text_len).sum();
+
+                let left_span_len = before_bytes
+                    .saturating_add(mel_tok_len)
+                    .saturating_add(acc_b);
+                let pos_em = em_from_f32(factor);
+                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(4);
+                let mut left_items = Vec::new();
+                if !before_elems.is_empty() {
+                    let b_cst = Arc::new(CstNode::new(
+                        NodeKind::EnvCell,
+                        before_elems.to_vec().into(),
+                    ));
+                    let b_out = lower_scope_cached(
+                        &b_cst,
+                        ctx.scope_abs_base.saturating_add(cur_off + skip_before),
+                        cell_mode,
+                        ctx.env,
+                        ctx.cache,
+                        ctx.counts,
+                        ctx.budget,
+                        ctx.depth + 1,
+                        false,
+                    );
+                    ctx.merge_child_scope(&b_out);
+                    left_items.push(SemanticItem {
+                        rel_src_start: 0,
+                        src_len: before_bytes,
+                        node: b_out.node,
+                    });
+                }
+                left_items.push(SemanticItem {
+                    rel_src_start: before_bytes,
+                    src_len: mel_tok_len.saturating_add(acc_b),
+                    node: Arc::new(SemanticNode::new(
+                        mel_tok_len.saturating_add(acc_b),
+                        SemanticKind::Kern(SemDim::font_em(pos_em)),
+                    )),
+                });
+                cells.push(SemanticItem {
+                    rel_src_start: cur_off.saturating_add(skip_before),
+                    src_len: left_span_len,
+                    node: Arc::new(SemanticNode::new(
+                        left_span_len,
+                        SemanticKind::Row {
+                            items: left_items.into(),
+                            is_brace_scope: false,
+                            edit_zone: true,
+                        },
+                    )),
+                });
+
+                cell_bgs.push(PaintToken::Inherit);
+                let right_start_off = cur_off
+                    .saturating_add(skip_before)
+                    .saturating_add(left_span_len);
+                let mut right_items = vec![SemanticItem {
+                    rel_src_start: 0,
+                    src_len: 0,
+                    node: Arc::new(SemanticNode::new(
+                        0,
+                        SemanticKind::Kern(SemDim::font_em(-pos_em)),
+                    )),
+                }];
+                if !after_elems.is_empty() {
+                    let a_cst =
+                        Arc::new(CstNode::new(NodeKind::EnvCell, after_elems.to_vec().into()));
+                    let a_out = lower_scope_cached(
+                        &a_cst,
+                        ctx.scope_abs_base.saturating_add(right_start_off),
+                        cell_mode,
+                        ctx.env,
+                        ctx.cache,
+                        ctx.counts,
+                        ctx.budget,
+                        ctx.depth + 1,
+                        false,
+                    );
+                    ctx.merge_child_scope(&a_out);
+                    right_items.push(SemanticItem {
+                        rel_src_start: 0,
+                        src_len: after_bytes,
+                        node: a_out.node,
+                    });
+                }
+                cells.push(SemanticItem {
+                    rel_src_start: right_start_off,
+                    src_len: after_bytes,
+                    node: Arc::new(SemanticNode::new(
+                        after_bytes,
+                        SemanticKind::Row {
+                            items: right_items.into(),
+                            is_brace_scope: false,
+                            edit_zone: true,
+                        },
+                    )),
+                });
+
+                cur_off = cur_off.saturating_add(c_len);
+                continue;
+            }
+
             let has_col_decl = meta
                 .is_some_and(|m| !m.pre_decl.trim().is_empty() || !m.post_decl.trim().is_empty());
 

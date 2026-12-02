@@ -489,7 +489,91 @@ pub(crate) fn build_vertical_delimiter(
     }
 }
 
-/// Builds a horizontally stretched accent / brace / arrow [`Frame`] of at least `min_width`.
+#[inline]
+fn horiz_ink_width(m: &GlyphMetrics) -> f32 {
+    if m.ink_right > m.ink_left {
+        m.ink_right - m.ink_left
+    } else {
+        m.advance
+    }
+}
+
+fn horiz_slot_for_variant(base_gid: u16, variants: &[GlyphMetrics], var_gid: u16) -> FontSlot {
+    if var_gid == base_gid {
+        return FontSlot::MainRegular;
+    }
+    let rank = variants
+        .iter()
+        .filter(|v| v.glyph_id != base_gid)
+        .position(|v| v.glyph_id == var_gid)
+        .unwrap_or(0);
+    match rank {
+        0 => FontSlot::Size1Regular,
+        1 => FontSlot::Size2Regular,
+        2 => FontSlot::Size3Regular,
+        _ => FontSlot::Size4Regular,
+    }
+}
+
+/// Builds a wide math accent (`\widehat`, `\widetilde`, `\widecheck`, `\overrightarrow`, ...).
+///
+/// Per TeX Rule 12 and `layout.rs::put_accent`, non-assemblable wide accents (`\widehat`,
+/// `\widetilde`, `\widecheck`) pick the **widest discrete variant not wider than `base_width`**
+/// (falling back to the smallest variant) so they never overhang the base, whereas assemblable
+/// accents (`\overrightarrow`, `\overleftarrow`, `\overleftrightarrow`) stretch to at least
+/// `base_width`.
+pub(crate) fn build_wide_accent(
+    font: &dyn MathFont,
+    ch: char,
+    base_width: EmUnit,
+    scale: EmUnit,
+    ink: PaintToken,
+) -> Frame {
+    if font.horizontal_assembly(ch).is_some() {
+        return build_horizontal_stretchy(font, ch, base_width, scale, ink);
+    }
+    let variants = font.horizontal_variants(ch);
+    if variants.is_empty() {
+        return build_horizontal_stretchy(font, ch, base_width, scale, ink);
+    }
+    let var_m = variants
+        .iter()
+        .rev()
+        .find(|v| em_mul(em_from_f32(horiz_ink_width(v)), scale) <= base_width)
+        .or_else(|| variants.first())
+        .copied()
+        .unwrap();
+    let var_w_f = horiz_ink_width(&var_m);
+    let vw = em_mul(em_from_f32(var_w_f), scale);
+    let v_asc = em_mul(em_from_f32(var_m.ascent.max(0.05)), scale);
+    let v_desc = em_mul(em_from_f32(var_m.descent.max(0.0)), scale);
+    let base_gid = font.glyph(ch).map_or(var_m.glyph_id, |bm| bm.glyph_id);
+    let slot = horiz_slot_for_variant(base_gid, &variants, var_m.glyph_id);
+
+    Frame {
+        role: FrameRole::Accent,
+        bounds: Bounds::new(vw, v_asc, v_desc),
+        ink,
+        surface: PaintToken::Inherit,
+        border: None,
+        edit_zone: false,
+        items: Arc::from([ChildItem {
+            du: 0,
+            dv: 0,
+            rel_src_start: 0,
+            src_len: 0,
+            content: IrElement::CharAtom {
+                slot,
+                scale,
+                codepoint: u32::from(ch),
+                ink: PaintToken::Inherit,
+                bounds: Bounds::new(vw, v_asc, v_desc),
+            },
+        }]),
+    }
+}
+
+/// Builds a horizontally stretched brace / arrow [`Frame`] of at least `min_width`.
 pub(crate) fn build_horizontal_stretchy(
     font: &dyn MathFont,
     ch: char,
@@ -526,20 +610,19 @@ pub(crate) fn build_horizontal_stretchy(
         em_to_f32(min_width)
     };
     let variants = font.horizontal_variants(ch);
-    let var_width_f = |m: &GlyphMetrics| (m.ink_right - m.ink_left).max(m.advance);
     let var_m = variants
         .iter()
-        .find(|v| var_width_f(v) + 0.01 >= unscaled_w)
+        .find(|v| horiz_ink_width(v) + 0.01 >= unscaled_w)
         .or_else(|| variants.last())
         .copied()
         .unwrap_or(base_m);
-    let var_w_f = var_width_f(&var_m);
+    let var_w_f = horiz_ink_width(&var_m);
 
     if var_w_f + 0.01 >= unscaled_w || font.horizontal_assembly(ch).is_none() {
         let vw = em_mul(em_from_f32(var_w_f), scale);
         let v_asc = em_mul(em_from_f32(var_m.ascent.max(0.05)), scale);
         let v_desc = em_mul(em_from_f32(var_m.descent.max(0.0)), scale);
-        let slot = size_slot_for_variant(base_m.glyph_id, var_m.glyph_id, var_w_f);
+        let slot = horiz_slot_for_variant(base_m.glyph_id, &variants, var_m.glyph_id);
 
         return Frame {
             role: FrameRole::Accent,
@@ -633,10 +716,7 @@ pub(crate) fn build_horizontal_stretchy(
 
     for (p_idx, part) in &seq {
         let pm = part.glyph;
-        let pw = em_mul(
-            em_from_f32((pm.ink_right - pm.ink_left).max(pm.advance)),
-            scale,
-        );
+        let pw = em_mul(em_from_f32(horiz_ink_width(&pm)), scale);
         let p_asc = em_mul(em_from_f32(pm.ascent.max(0.05)), scale);
         let p_desc = em_mul(em_from_f32(pm.descent.max(0.0)), scale);
         let p_full = em_mul(em_from_f32(part.full_advance), scale);
@@ -1128,7 +1208,8 @@ pub(crate) fn compute_font_hash128(font: &dyn MathFont) -> u128 {
         }
     }
     for ch in [
-        '(', ')', '[', '{', '\u{222B}', '\u{2211}', '\u{221A}', '\u{0302}', '\u{2192}',
+        '(', ')', '[', '{', '\u{222B}', '\u{2211}', '\u{221A}', '\u{0302}', '\u{0303}', '\u{030C}',
+        '\u{2192}',
     ] {
         h.write_u128(encode_char_probe(font, ch));
     }

@@ -1928,7 +1928,7 @@ fn is_builtin_control_sequence(name: &str) -> bool {
         || symbol_command(name).is_some()
         || large_operator(name).is_some()
         || operator_name(name).is_some()
-        || accent_command(name).is_some()
+        || lookup_accent_any(name).is_some()
         || match_style_or_size_switch(name).is_some()
         || match_font_declaration(name).is_some()
         || match_math_alphabet(name, default_mode).is_some()
@@ -1942,6 +1942,7 @@ fn is_builtin_control_sequence(name: &str) -> bool {
         || matches!(
             name,
             "frac"
+                | "pmb"
                 | "dfrac"
                 | "tfrac"
                 | "cfrac"
@@ -4418,8 +4419,8 @@ pub(super) fn dispatch_math_command(
         });
     }
 
-    // 11. Accents (`\hat`, `\widehat`, `\tilde`, `\widetilde`, `\vec`, `\dot`, `\ddot`, ...).
-    if let Some((accent_ch, wide)) = accent_command(name) {
+    // 11. Accents (`\hat`, `\Hat`, `\widehat`, `\tilde`, `\widetilde`, `\vec`, `\dot`, `\ddot`, ...).
+    if let Some((accent_ch, wide)) = lookup_accent_any(name) {
         let body = read_field_arg(stream, mode, ctx, cmd_end);
         let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
         let total_len = end_rel.saturating_sub(rel_start);
@@ -5182,7 +5183,26 @@ fn match_math_alphabet(name: &str, mode: ScopeMode) -> Option<(FontChoice, bool)
         "mathsfit" | "symsfit" => (FontChoice::SansItalic, mode.bold_mode),
         "mathtt" | "symtt" => (FontChoice::Mono, mode.bold_mode),
         "mathnormal" => (FontChoice::DefaultMath, mode.bold_mode),
-        "boldsymbol" | "pmb" | "bm" => (mode.font.to_bold(), true),
+        "boldsymbol" | "bm" => (mode.font.to_bold(), true),
+        _ => return None,
+    })
+}
+
+fn lookup_accent_any(name: &str) -> Option<(char, bool)> {
+    if let Some(a) = accent_command(name) {
+        return Some(a);
+    }
+    Some(match name {
+        "Hat" => ('\u{0302}', false),
+        "Check" => ('\u{030C}', false),
+        "Tilde" => ('\u{0303}', false),
+        "Acute" => ('\u{0301}', false),
+        "Grave" => ('\u{0300}', false),
+        "Dot" => ('\u{0307}', false),
+        "Ddot" => ('\u{0308}', false),
+        "Breve" => ('\u{0306}', false),
+        "Bar" => ('\u{0304}', false),
+        "Vec" => ('\u{20D7}', false),
         _ => return None,
     })
 }
@@ -8264,19 +8284,253 @@ fn try_lower_special_command(
             mode,
             ctx,
         )),
-        "skew" => {
-            let (mu_str, _) = read_braced_str(stream).unwrap_or_default();
-            let _ = mu_str;
-            let acc_body = read_field_arg(stream, mode, ctx, cmd_end);
-            let end_rel = acc_body
-                .rel_src_start
-                .saturating_add(acc_body.src_len)
-                .max(cmd_end);
+        "colon" => Some(lower_inline_macro_tex(
+            r"\mskip2mu\mathpunct{}\nonscript\mkern-3mu{:}\mskip6mu",
+            rel_start,
+            src_len,
+            mode,
+            ctx,
+        )),
+        "pmb" => {
+            let body = read_field_arg(stream, mode, ctx, cmd_end);
+            let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
+            let total_len = end_rel.saturating_sub(rel_start);
+            let shadow_node = remap_synthetic_node(
+                &body.node,
+                0,
+                0,
+                0,
+                SynSpanMap {
+                    outer_len: 0,
+                    inner_1to1: None,
+                },
+            );
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(3);
+            let shadow_lap = SemanticItem {
+                rel_src_start: 0,
+                src_len: 0,
+                node: Arc::new(SemanticNode::new(
+                    0,
+                    SemanticKind::Lap {
+                        align: ColPlacement::Start,
+                        body: SemanticItem {
+                            rel_src_start: 0,
+                            src_len: 0,
+                            node: shadow_node,
+                        },
+                    },
+                )),
+            };
+            let px_kern = SemanticItem {
+                rel_src_start: 0,
+                src_len: 0,
+                node: Arc::new(SemanticNode::new(
+                    0,
+                    SemanticKind::Kern(parse_dim_str("1px").unwrap_or(SemDim::fixed_em(ONE_PT))),
+                )),
+            };
+            let real_body = wrap_as_ord_box(
+                body.node,
+                body.rel_src_start.saturating_sub(rel_start),
+                body.src_len,
+                ctx,
+            );
             Some(SemanticItem {
                 rel_src_start: rel_start,
-                src_len: end_rel.saturating_sub(rel_start),
-                node: acc_body.node,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::Row {
+                        items: Arc::from([shadow_lap, px_kern, real_body]),
+                        is_brace_scope: true,
+                        edit_zone: true,
+                    },
+                )),
             })
+        }
+        "skew" => {
+            // TeX `plain.tex` / `tex/base/mappings.rs`: `{{#2{#3\mkern#1mu}\mkern-#1mu}{}}` (3 args!).
+            let Some((mu_toks, after_mu)) = read_raw_token_group(stream) else {
+                ctx.issue(
+                    "missing-arg",
+                    "missing skew amount for \\skew",
+                    rel_start,
+                    src_len,
+                );
+                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                return Some(SemanticItem {
+                    rel_src_start: rel_start,
+                    src_len,
+                    node: Arc::new(SemanticNode::new(
+                        src_len,
+                        SemanticKind::Malformed {
+                            label: "\\skew".into(),
+                        },
+                    )),
+                });
+            };
+            let mu_raw: String = mu_toks.iter().map(CstToken::as_str).collect();
+            let mu_trimmed = mu_raw.trim();
+            let mu_dim = parse_dim_str(&format!("{mu_trimmed}mu")).unwrap_or_else(|| {
+                ctx.issue(
+                    "bad-dimen",
+                    format!("invalid \\skew amount '{mu_trimmed}'"),
+                    rel_start,
+                    after_mu.max(cmd_end).saturating_sub(rel_start),
+                );
+                SemDim::ZERO
+            });
+            let neg_mu_dim = SemDim {
+                value: -mu_dim.value,
+                unit: mu_dim.unit,
+            };
+
+            let Some((acc_toks, after_acc)) = read_raw_token_group(stream) else {
+                let cur_len = after_mu.max(cmd_end).saturating_sub(rel_start);
+                ctx.issue(
+                    "missing-arg",
+                    "missing accent command for \\skew",
+                    rel_start,
+                    cur_len,
+                );
+                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                return Some(SemanticItem {
+                    rel_src_start: rel_start,
+                    src_len: cur_len,
+                    node: Arc::new(SemanticNode::new(
+                        cur_len,
+                        SemanticKind::Malformed {
+                            label: "\\skew".into(),
+                        },
+                    )),
+                });
+            };
+
+            let non_ws_acc: Vec<&CstToken> = acc_toks
+                .iter()
+                .filter(|t| !matches!(t.kind(), TokenKind::Whitespace | TokenKind::Comment))
+                .collect();
+            let mut direct_accents: Option<Vec<(char, bool)>> =
+                (!non_ws_acc.is_empty()).then(Vec::new);
+            if let Some(ref mut acc_vec) = direct_accents {
+                for &t in &non_ws_acc {
+                    if t.kind() == TokenKind::ControlWord {
+                        let (cs, _) = split_control_word_name(t.as_str());
+                        if let Some(pair) = lookup_accent_any(cs) {
+                            acc_vec.push(pair);
+                            continue;
+                        }
+                    }
+                    direct_accents = None;
+                    break;
+                }
+            }
+
+            if let Some(acc_chain) = direct_accents {
+                let arg3 = read_field_arg(stream, mode, ctx, after_acc.max(cmd_end));
+                let end_rel = arg3
+                    .rel_src_start
+                    .saturating_add(arg3.src_len)
+                    .max(after_acc)
+                    .max(cmd_end);
+                let total_len = end_rel.saturating_sub(rel_start);
+                let arg3_rel = arg3.rel_src_start.saturating_sub(rel_start);
+
+                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(3);
+                let pos_kern = SemanticItem {
+                    rel_src_start: arg3.src_len,
+                    src_len: 0,
+                    node: Arc::new(SemanticNode::new(0, SemanticKind::Kern(mu_dim))),
+                };
+                let skewed_base = Arc::new(SemanticNode::new(
+                    arg3.src_len,
+                    SemanticKind::Row {
+                        items: Arc::from([
+                            SemanticItem {
+                                rel_src_start: 0,
+                                src_len: arg3.src_len,
+                                node: arg3.node,
+                            },
+                            pos_kern,
+                        ]),
+                        is_brace_scope: true,
+                        edit_zone: true,
+                    },
+                ));
+
+                let cur_len = arg3_rel.saturating_add(arg3.src_len);
+                let mut cur_item = SemanticItem {
+                    rel_src_start: arg3_rel,
+                    src_len: arg3.src_len,
+                    node: skewed_base,
+                };
+                for &(acc_ch, wide) in acc_chain.iter().rev() {
+                    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                    let wrapped = Arc::new(SemanticNode::new(
+                        cur_len,
+                        SemanticKind::Accent {
+                            accent_ch: acc_ch,
+                            wide,
+                            body: cur_item,
+                        },
+                    ));
+                    cur_item = SemanticItem {
+                        rel_src_start: 0,
+                        src_len: cur_len,
+                        node: wrapped,
+                    };
+                }
+
+                let neg_kern = SemanticItem {
+                    rel_src_start: total_len,
+                    src_len: 0,
+                    node: Arc::new(SemanticNode::new(0, SemanticKind::Kern(neg_mu_dim))),
+                };
+                return Some(SemanticItem {
+                    rel_src_start: rel_start,
+                    src_len: total_len,
+                    node: Arc::new(SemanticNode::new(
+                        total_len,
+                        SemanticKind::Row {
+                            items: Arc::from([cur_item, neg_kern]),
+                            is_brace_scope: true,
+                            edit_zone: true,
+                        },
+                    )),
+                });
+            }
+
+            // Fallback when `#2` is a general macro / box command (e.g. `\overline` or user macro):
+            let Some((arg3_toks, after_arg3)) = read_raw_token_group(stream) else {
+                let cur_len = after_acc.max(cmd_end).saturating_sub(rel_start);
+                ctx.issue(
+                    "missing-arg",
+                    "missing base argument for \\skew",
+                    rel_start,
+                    cur_len,
+                );
+                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                return Some(SemanticItem {
+                    rel_src_start: rel_start,
+                    src_len: cur_len,
+                    node: Arc::new(SemanticNode::new(
+                        cur_len,
+                        SemanticKind::Malformed {
+                            label: "\\skew".into(),
+                        },
+                    )),
+                });
+            };
+            let end_rel = after_arg3.max(after_acc).max(cmd_end);
+            let total_len = end_rel.saturating_sub(rel_start);
+            let acc_src: String = acc_toks.iter().map(CstToken::as_str).collect();
+            let arg3_src: String = arg3_toks.iter().map(CstToken::as_str).collect();
+            let syn_tex = format!(
+                "{{{{{acc_src}{{{arg3_src}\\mkern{mu_trimmed}mu}}\\mkern-{mu_trimmed}mu}}{{}}}}"
+            );
+            Some(lower_inline_macro_tex(
+                &syn_tex, rel_start, total_len, mode, ctx,
+            ))
         }
         "unit" | "units" => {
             let val_opt = read_optional_bracket_math_arg(stream, mode, ctx);
@@ -8291,6 +8545,11 @@ fn try_lower_special_command(
                 .saturating_add(u_body.src_len)
                 .max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);
+            let rebased_unit = SemanticItem {
+                rel_src_start: u_body.rel_src_start.saturating_sub(rel_start),
+                src_len: u_body.src_len,
+                node: u_body.node,
+            };
             if let Some(val_it) = val_opt.filter(|v| !is_empty_or_placeholder(&v.node)) {
                 ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(2);
                 let thin = SemanticItem {
@@ -8314,11 +8573,7 @@ fn try_lower_special_command(
                                     node: val_it.node,
                                 },
                                 thin,
-                                SemanticItem {
-                                    rel_src_start: u_body.rel_src_start.saturating_sub(rel_start),
-                                    src_len: u_body.src_len,
-                                    node: u_body.node,
-                                },
+                                rebased_unit,
                             ]),
                             is_brace_scope: true,
                             edit_zone: true,
@@ -8326,10 +8581,18 @@ fn try_lower_special_command(
                     )),
                 });
             }
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
             Some(SemanticItem {
                 rel_src_start: rel_start,
                 src_len: total_len,
-                node: u_body.node,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::Row {
+                        items: Arc::from([rebased_unit]),
+                        is_brace_scope: true,
+                        edit_zone: true,
+                    },
+                )),
             })
         }
         "vdotswithin" | "shortvdotswithin" => {
@@ -8421,26 +8684,75 @@ fn try_lower_special_command(
             })
         }
         "ArrowBetweenLines" => {
-            consume_optional_star(stream);
-            let sym = read_optional_bracket_math_arg(stream, mode, ctx).unwrap_or_else(|| {
-                make_symbol_item(
-                    '\u{21D5}',
-                    SemAtomClass::Rel,
-                    SymKind::Fixed,
-                    rel_start,
-                    src_len,
-                    mode,
-                    ctx,
-                )
-            });
-            Some(SemanticItem {
-                rel_src_start: rel_start,
-                src_len: sym
+            let starred = consume_optional_star(stream);
+            if let Some(sym) = read_optional_bracket_math_arg(stream, mode, ctx) {
+                let total_len = sym
                     .rel_src_start
                     .saturating_add(sym.src_len)
                     .max(cmd_end)
-                    .saturating_sub(rel_start),
-                node: sym.node,
+                    .saturating_sub(rel_start);
+                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(2);
+                let quad = SemanticItem {
+                    rel_src_start: 0,
+                    src_len: 0,
+                    node: Arc::new(SemanticNode::new(
+                        0,
+                        SemanticKind::Kern(SemDim::font_em(ONE_EM)),
+                    )),
+                };
+                let rebased_sym = SemanticItem {
+                    rel_src_start: sym.rel_src_start.saturating_sub(rel_start),
+                    src_len: sym.src_len,
+                    node: sym.node,
+                };
+                let row_items = if starred {
+                    [quad, rebased_sym]
+                } else {
+                    [rebased_sym, quad]
+                };
+                return Some(SemanticItem {
+                    rel_src_start: rel_start,
+                    src_len: total_len,
+                    node: Arc::new(SemanticNode::new(
+                        total_len,
+                        SemanticKind::Row {
+                            items: Arc::from(row_items),
+                            is_brace_scope: false,
+                            edit_zone: true,
+                        },
+                    )),
+                });
+            }
+            let sym = make_symbol_item(
+                '\u{21D5}',
+                SemAtomClass::Rel,
+                SymKind::Fixed,
+                0,
+                src_len,
+                mode,
+                ctx,
+            );
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(2);
+            let quad = SemanticItem {
+                rel_src_start: 0,
+                src_len: 0,
+                node: Arc::new(SemanticNode::new(
+                    0,
+                    SemanticKind::Kern(SemDim::font_em(ONE_EM)),
+                )),
+            };
+            let row_items = if starred { [quad, sym] } else { [sym, quad] };
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len,
+                node: Arc::new(SemanticNode::new(
+                    src_len,
+                    SemanticKind::Row {
+                        items: Arc::from(row_items),
+                        is_brace_scope: false,
+                        edit_zone: false,
+                    },
+                )),
             })
         }
         "eqref" | "ref" | "refeq" => {

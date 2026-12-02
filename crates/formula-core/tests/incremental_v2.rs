@@ -2844,4 +2844,184 @@ fn systematic_self_review_preserved_options_units_envs_and_commands() {
         .emit_tape();
     let cold_snap = compile_math(sess.source(), MathMode::Disp);
     assert_eq!(edited_tape.as_slice(), cold_snap.emit_tape().as_slice());
+
+    // 7. `\skew` 3-arg accent displacement + braced `{\hat}` + source span preservation,
+    //    plus `amsmath` uppercase double accents (`\Hat{\Hat{x}}`).
+    let hat_plain = compile_math(r"\hat{x}", MathMode::Inline);
+    let skew_unbraced = compile_math(r"\skew{10}\hat{x}", MathMode::Inline);
+    let skew_braced = compile_math(r"\skew{10}{\hat}{x}", MathMode::Inline);
+    assert!(
+        skew_unbraced.issues().is_empty(),
+        "issues: {:?}",
+        skew_unbraced.issues()
+    );
+    assert!(
+        skew_braced.issues().is_empty(),
+        "issues: {:?}",
+        skew_braced.issues()
+    );
+    assert_eq!(skew_unbraced.bounds().width, hat_plain.bounds().width);
+    assert_eq!(skew_braced.bounds().width, hat_plain.bounds().width);
+    let hat_u_plain = hat_plain
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.codepoint == 0x0302)
+        .unwrap()
+        .u;
+    let hat_u_skew1 = skew_unbraced
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.codepoint == 0x0302)
+        .unwrap()
+        .u;
+    let hat_u_skew2 = skew_braced
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.codepoint == 0x0302)
+        .unwrap()
+        .u;
+    assert!(
+        hat_u_skew1 > hat_u_plain,
+        "`\\skew{{10}}\\hat{{x}}` must shift the accent rightward"
+    );
+    assert_eq!(hat_u_skew1, hat_u_skew2);
+    assert!(
+        !skew_braced.selection_rects(16..17).is_empty(),
+        "`x` inside `\\skew{{10}}{{\\hat}}{{x}}` must retain its exact source offset `16..17`"
+    );
+
+    let cap_hat = compile_math(r"\Hat{\Hat{x}}", MathMode::Inline);
+    assert!(
+        cap_hat.issues().is_empty(),
+        "issues: {:?}",
+        cap_hat.issues()
+    );
+
+    // 8. Argument source-offset preservation on `\unit{m}` / `\units{kg}` and `\ArrowBetweenLines[\downarrow]`.
+    let stub = formula_core::StubFont::default();
+    let unit_snap = formula_core::compile_with_font(r"\unit{m}", MathMode::Inline, &stub);
+    let unit_m_cmd = unit_snap.emit_tape().as_slice()[0];
+    assert_eq!(
+        (unit_m_cmd.src_start, unit_m_cmd.src_end),
+        (6, 7),
+        "`\\unit{{m}}` must emit `'m'` with source span `6..7`"
+    );
+    assert!(!unit_snap.selection_rects(6..7).is_empty());
+
+    let abl_src = r"\ArrowBetweenLines[\downarrow]";
+    let abl_snap = compile_math(abl_src, MathMode::Disp);
+    assert!(abl_snap.issues().is_empty());
+    let abl_cmd = abl_snap.emit_tape().as_slice()[0];
+    assert_eq!(
+        (abl_cmd.src_start, abl_cmd.src_end),
+        (19, 29),
+        "`\\ArrowBetweenLines[\\downarrow]` must retain `\\downarrow`'s source span `19..29`"
+    );
+    assert!(!abl_snap.selection_rects(19..29).is_empty());
+
+    // 9. Discrete wide accents (`\widehat`, `\widetilde`) select the largest variant `<= base_width`
+    //    without overhanging, whereas extensible arrows (`\xrightarrow`) retain `>= target_width`;
+    //    plus `\colon`, `\pmb`, and `\MoveEqLeft` inside `align`.
+    struct DiscreteWideFont {
+        consts: formula_core::MathConstants,
+    }
+    impl formula_core::MathFont for DiscreteWideFont {
+        fn glyph(&self, ch: char) -> Option<formula_core::GlyphMetrics> {
+            formula_core::StubFont::default().glyph(ch)
+        }
+        fn constants(&self) -> &formula_core::MathConstants {
+            &self.consts
+        }
+        fn horizontal_variants(&self, ch: char) -> Vec<formula_core::GlyphMetrics> {
+            if matches!(ch, '\u{0302}' | '\u{0303}' | '\u{2192}') {
+                let mk = |gid: u16, w: f32| formula_core::GlyphMetrics {
+                    glyph_id: gid,
+                    advance: w,
+                    ascent: 0.30,
+                    descent: 0.0,
+                    italic_correction: 0.0,
+                    ink_left: 0.0,
+                    ink_right: w,
+                    ink_bottom: 0.0,
+                    ink_top: 0.30,
+                    top_accent: None,
+                };
+                vec![mk(9001, 0.60), mk(9002, 1.40)]
+            } else {
+                Vec::new()
+            }
+        }
+    }
+    let dw_font = DiscreteWideFont {
+        consts: formula_core::MathConstants::default(),
+    };
+    // Base `ab` in StubFont is `0.5em + 0.5em = 1.0em` wide!
+    let wh_snap = formula_core::compile_with_font(r"\widehat{ab}", MathMode::Inline, &dw_font);
+    let wh_cmd = wh_snap
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.codepoint == 0x0302)
+        .copied()
+        .unwrap();
+    let xarr_snap = formula_core::compile_with_font(r"\xrightarrow{a}", MathMode::Inline, &dw_font);
+    let xarr_cmd = xarr_snap
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.codepoint == 0x2192)
+        .copied()
+        .unwrap();
+    assert!(
+        wh_cmd.slot != xarr_cmd.slot && wh_cmd.u > 0,
+        "`\\widehat{{ab}}` (1.0em base) must pick the non-overshooting 0.6em variant centered inside 1.0em, while `\\xrightarrow` picks the >= 1.0em (1.4em) variant"
+    );
+
+    let colon_fn = compile_math(r"f\colon X", MathMode::Disp);
+    let rel_colon = compile_math(r"f:X", MathMode::Disp);
+    assert_ne!(colon_fn.bounds().width, rel_colon.bounds().width);
+
+    let pmb_src = r"\pmb{\infty}";
+    let pmb_snap = compile_math(pmb_src, MathMode::Inline);
+    assert_eq!(
+        pmb_snap
+            .emit_tape()
+            .as_slice()
+            .iter()
+            .filter(|c| c.op == FlatOp::DrawChar)
+            .count(),
+        2,
+        "`\\pmb{{\\infty}}` must draw an overlapped copy plus the real glyph"
+    );
+    assert!(!pmb_snap.selection_rects(5..11).is_empty());
+
+    let mel_src = r"\begin{align}\MoveEqLeft f(x)\\ &= w\end{align}";
+    let mel_snap = compile_math(mel_src, MathMode::Disp);
+    assert!(
+        mel_snap.issues().is_empty(),
+        "issues: {:?}",
+        mel_snap.issues()
+    );
+    let mel_tape = mel_snap.emit_tape();
+    let f_u = mel_tape
+        .as_slice()
+        .iter()
+        .find(|c| c.codepoint == u32::from('f') || c.codepoint == 0x1D453)
+        .unwrap()
+        .u;
+    let eq_u = mel_tape
+        .as_slice()
+        .iter()
+        .find(|c| c.codepoint == u32::from('='))
+        .unwrap()
+        .u;
+    assert!(
+        f_u < eq_u,
+        "`\\MoveEqLeft f(x)` in `align` must pull `f(x)` to the left of the `=` alignment point (`f_u={f_u}`, `eq_u={eq_u}`)"
+    );
+    let f_pos = mel_src.find("f(x)").unwrap();
+    assert!(!mel_snap.selection_rects(f_pos..f_pos + 1).is_empty());
 }

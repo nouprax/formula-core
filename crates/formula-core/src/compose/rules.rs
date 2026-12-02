@@ -16,8 +16,8 @@ use crate::semantic::{
 
 use super::metrics::{
     DEFAULT_FONT_HASH128, FixedMathConsts, build_horizontal_stretchy, build_vertical_delimiter,
-    compute_font_hash128, encode_char_probe, math_cut_in_kern, pick_vertical_variant,
-    resolve_char_metrics,
+    build_wide_accent, compute_font_hash128, encode_char_probe, math_cut_in_kern,
+    pick_vertical_variant, resolve_char_metrics,
 };
 use super::{ComposeCache, ComposeStepCounts, ComposedBox, MemoSlot};
 
@@ -244,6 +244,12 @@ impl Composer<'_, '_> {
                 self.record_char(*styled_ch);
                 let scale = ctx.total_scale(&self.consts);
                 if matches!(*raw_ch, '\u{E408}'..='\u{E42E}') {
+                    for mc in [
+                        '\u{2212}', '\u{2190}', '\u{2192}', '\u{2194}', '\u{21C0}', '\u{21BD}',
+                        '\u{21CC}', '\u{21C6}',
+                    ] {
+                        self.record_char(mc);
+                    }
                     let mh_frame = compose_mhchem_glyph(
                         self.font,
                         &self.consts,
@@ -508,6 +514,14 @@ impl Composer<'_, '_> {
                 min_width_em,
             } => {
                 self.record_char(*arrow_ch);
+                if matches!(*arrow_ch, '\u{E408}'..='\u{E42E}') {
+                    for mc in [
+                        '\u{2212}', '\u{2190}', '\u{2192}', '\u{2194}', '\u{21C0}', '\u{21BD}',
+                        '\u{21CC}', '\u{21C6}',
+                    ] {
+                        self.record_char(mc);
+                    }
+                }
                 self.compose_ext_arrow(
                     node.src_len,
                     *arrow_ch,
@@ -894,6 +908,7 @@ impl Composer<'_, '_> {
                 up_scale,
                 down_scale,
             } => {
+                self.record_char('(');
                 let scale = ctx.total_scale(&self.consts);
                 let paren = resolve_char_metrics(
                     self.font,
@@ -2768,7 +2783,7 @@ impl Composer<'_, '_> {
         let x_h = em_mul(self.consts.accent_base_height, scale);
 
         let acc_frame = if wide {
-            build_horizontal_stretchy(
+            build_wide_accent(
                 self.font,
                 accent_ch,
                 b_bounds.width,
@@ -2809,13 +2824,10 @@ impl Composer<'_, '_> {
             }
         };
 
-        // TeX Rule 12: raise combining accent by `max(0, body.ascent - accent_base_height)`.
+        // TeX Rule 12: raise combining accent by `max(0, body.ascent - accent_base_height)`
+        // and center on `b_box.accent_attach` (supporting both italic `top_accent` and `\skew`).
         let acc_dv = em_sub(b_bounds.ascent, x_h).max(0);
-        let acc_du = if wide {
-            (b_bounds.width - acc_frame.bounds.width) / 2
-        } else {
-            em_sub(b_box.accent_attach, acc_frame.bounds.width / 2)
-        };
+        let acc_du = em_sub(b_box.accent_attach, acc_frame.bounds.width / 2);
         let final_asc = b_bounds
             .ascent
             .max(em_add(acc_dv, acc_frame.bounds.ascent))
