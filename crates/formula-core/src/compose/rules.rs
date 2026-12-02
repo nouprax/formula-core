@@ -15,8 +15,9 @@ use crate::semantic::{
 };
 
 use super::metrics::{
-    FixedMathConsts, build_horizontal_stretchy, build_vertical_delimiter, math_cut_in_kern,
-    pick_vertical_variant, resolve_char_metrics,
+    DEFAULT_FONT_HASH128, FixedMathConsts, build_horizontal_stretchy, build_vertical_delimiter,
+    compute_font_hash128, encode_char_probe, math_cut_in_kern, pick_vertical_variant,
+    resolve_char_metrics,
 };
 use super::{ComposeCache, ComposeStepCounts, ComposedBox, MemoSlot};
 
@@ -114,6 +115,7 @@ const MAX_COMPOSE_DEPTH: usize = 256;
 
 struct Composer<'a, 'b> {
     font: &'a dyn MathFont,
+    is_default_font: bool,
     consts: FixedMathConsts,
     cache: &'b mut ComposeCache,
     counts: ComposeStepCounts,
@@ -127,11 +129,29 @@ pub fn compose_root(
     init_style: MathLevel,
     cache: &mut ComposeCache,
 ) -> (Arc<Frame>, EmUnit, ComposeStepCounts) {
+    let is_default_font = crate::session::is_default_math_font(font);
+    let fh = if is_default_font {
+        DEFAULT_FONT_HASH128
+    } else {
+        compute_font_hash128(font)
+    };
+    let probes_mismatch = !is_default_font
+        && cache.font_hash128 == Some(fh)
+        && cache
+            .char_probes
+            .iter()
+            .any(|(&ch, &expected)| encode_char_probe(font, ch) != expected);
+    if cache.font_hash128 != Some(fh) || probes_mismatch {
+        cache.clear_all();
+        cache.font_hash128 = Some(fh);
+    }
+
     let consts = FixedMathConsts::from_math_constants(font.constants());
     let ctx = TypesetCtx::new(init_style);
     let root_scale = ctx.total_scale(&consts);
     let mut comp = Composer {
         font,
+        is_default_font,
         consts,
         cache,
         counts: ComposeStepCounts::default(),
@@ -154,6 +174,17 @@ pub fn compose_root(
 }
 
 impl Composer<'_, '_> {
+    #[inline]
+    fn record_char(&mut self, ch: char) {
+        if !self.is_default_font {
+            let f = self.font;
+            self.cache
+                .char_probes
+                .entry(ch)
+                .or_insert_with(|| encode_char_probe(f, ch));
+        }
+    }
+
     fn compose_cached(&mut self, node: &Arc<SemanticNode>, ctx: TypesetCtx) -> ComposedBox {
         if self.depth > MAX_COMPOSE_DEPTH {
             return ComposedBox {
@@ -209,6 +240,8 @@ impl Composer<'_, '_> {
                 in_text,
                 class,
             } => {
+                self.record_char(*raw_ch);
+                self.record_char(*styled_ch);
                 let scale = ctx.total_scale(&self.consts);
                 let rc = resolve_char_metrics(
                     self.font, *raw_ch, *styled_ch, *fc, *bold_mode, *in_text, ctx.style, scale,
@@ -255,14 +288,27 @@ impl Composer<'_, '_> {
                 label,
                 body,
                 ..
-            } => self.compose_op_atom(
-                node.src_len,
-                *large_ch,
-                *small_ch,
-                label.as_deref(),
-                body.as_ref(),
-                ctx,
-            ),
+            } => {
+                if let Some(ch) = *large_ch {
+                    self.record_char(ch);
+                }
+                if let Some(ch) = *small_ch {
+                    self.record_char(ch);
+                }
+                if let Some(s) = label {
+                    for ch in s.chars() {
+                        self.record_char(ch);
+                    }
+                }
+                self.compose_op_atom(
+                    node.src_len,
+                    *large_ch,
+                    *small_ch,
+                    label.as_deref(),
+                    body.as_ref(),
+                    ctx,
+                )
+            }
             SemanticKind::Scripts {
                 base,
                 sup,
@@ -301,20 +347,29 @@ impl Composer<'_, '_> {
                 num_align,
                 den_align,
                 nice,
-            } => self.compose_fraction(
-                node.src_len,
-                num,
-                den,
-                *rule_thickness,
-                *forced_style,
-                *open_delim,
-                *close_delim,
-                *num_align,
-                *den_align,
-                *nice,
-                ctx,
-            ),
+            } => {
+                if let Some(ch) = *open_delim {
+                    self.record_char(ch);
+                }
+                if let Some(ch) = *close_delim {
+                    self.record_char(ch);
+                }
+                self.compose_fraction(
+                    node.src_len,
+                    num,
+                    den,
+                    *rule_thickness,
+                    *forced_style,
+                    *open_delim,
+                    *close_delim,
+                    *num_align,
+                    *den_align,
+                    *nice,
+                    ctx,
+                )
+            }
             SemanticKind::Radical { deg, body } => {
+                self.record_char('\u{221A}');
                 self.compose_radical(node.src_len, deg.as_ref(), body, ctx)
             }
             SemanticKind::DelimGroup {
@@ -324,18 +379,34 @@ impl Composer<'_, '_> {
                 middles,
                 close_delim,
                 close_span,
-            } => self.compose_delim_group(
-                (*open_delim, *open_span),
-                segments,
-                middles,
-                (*close_delim, *close_span),
-                ctx,
-            ),
+            } => {
+                if let Some(ch) = *open_delim {
+                    self.record_char(ch);
+                }
+                for (mc, _, _) in middles.iter() {
+                    if let Some(ch) = *mc {
+                        self.record_char(ch);
+                    }
+                }
+                if let Some(ch) = *close_delim {
+                    self.record_char(ch);
+                }
+                self.compose_delim_group(
+                    (*open_delim, *open_span),
+                    segments,
+                    middles,
+                    (*close_delim, *close_span),
+                    ctx,
+                )
+            }
             SemanticKind::FixedDelim {
                 delim,
                 target_total_em,
                 class,
             } => {
+                if let Some(ch) = *delim {
+                    self.record_char(ch);
+                }
                 let scale = ctx.total_scale(&self.consts);
                 let target_h = em_mul(*target_total_em, scale);
                 let d_frame = build_vertical_delimiter(
@@ -362,7 +433,10 @@ impl Composer<'_, '_> {
                 accent_ch,
                 wide,
                 body,
-            } => self.compose_accent(node.src_len, *accent_ch, *wide, body, ctx),
+            } => {
+                self.record_char(*accent_ch);
+                self.compose_accent(node.src_len, *accent_ch, *wide, body, ctx)
+            }
             SemanticKind::BarLine { over, body } => {
                 self.compose_bar_line(node.src_len, *over, body, ctx)
             }
@@ -372,7 +446,10 @@ impl Composer<'_, '_> {
                 is_square_bracket,
                 body,
                 ..
-            } => self.compose_horiz_brace(node.src_len, *ch, *over, *is_square_bracket, body, ctx),
+            } => {
+                self.record_char(*ch);
+                self.compose_horiz_brace(node.src_len, *ch, *over, *is_square_bracket, body, ctx)
+            }
             SemanticKind::Stack {
                 base,
                 over,
@@ -391,14 +468,17 @@ impl Composer<'_, '_> {
                 over,
                 under,
                 min_width_em,
-            } => self.compose_ext_arrow(
-                node.src_len,
-                *arrow_ch,
-                over.as_ref(),
-                under.as_ref(),
-                *min_width_em,
-                ctx,
-            ),
+            } => {
+                self.record_char(*arrow_ch);
+                self.compose_ext_arrow(
+                    node.src_len,
+                    *arrow_ch,
+                    over.as_ref(),
+                    under.as_ref(),
+                    *min_width_em,
+                    ctx,
+                )
+            }
             SemanticKind::StyleChange { .. } => ComposedBox {
                 frame: Arc::new(Frame::blank(FrameRole::Row, false)),
                 first_class: SemAtomClass::Ord,
@@ -858,7 +938,15 @@ impl Composer<'_, '_> {
                     slant_in_advance: false,
                 }
             }
-            SemanticKind::Table(spec) => self.compose_table(node.src_len, spec, ctx),
+            SemanticKind::Table(spec) => {
+                if let Some(ch) = spec.open_delim {
+                    self.record_char(ch);
+                }
+                if let Some(ch) = spec.close_delim {
+                    self.record_char(ch);
+                }
+                self.compose_table(node.src_len, spec, ctx)
+            }
             SemanticKind::Placeholder => {
                 let scale = ctx.total_scale(&self.consts);
                 let asc = em_mul(em_from_f32(0.70), scale);

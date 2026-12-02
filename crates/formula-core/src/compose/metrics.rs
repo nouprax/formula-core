@@ -956,3 +956,187 @@ fn extensible_piece_codepoint(ch: char, idx: usize, total: usize, is_ext: bool) 
     };
     u32::from(cp)
 }
+
+pub(crate) const DEFAULT_FONT_HASH128: u128 = 0x4445_4641_554C_545F_4D41_5448_464F_4E54;
+
+fn hash_glyph_metrics(h: &mut crate::cst::Hasher128, opt: Option<GlyphMetrics>) {
+    match opt {
+        None => h.write_u8(0),
+        Some(m) => {
+            h.write_u8(1);
+            h.write_u32(u32::from(m.glyph_id));
+            h.write_u32(m.advance.to_bits());
+            h.write_u32(m.ascent.to_bits());
+            h.write_u32(m.descent.to_bits());
+            h.write_u32(m.italic_correction.to_bits());
+            h.write_u32(m.ink_left.to_bits());
+            h.write_u32(m.ink_right.to_bits());
+            h.write_u32(m.ink_bottom.to_bits());
+            h.write_u32(m.ink_top.to_bits());
+            match m.top_accent {
+                None => h.write_u8(0),
+                Some(ta) => {
+                    h.write_u8(1);
+                    h.write_u32(ta.to_bits());
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn encode_char_probe(font: &dyn MathFont, ch: char) -> u128 {
+    let mut h = crate::cst::Hasher128::new(0x4348_4152_5052_4F42 ^ u64::from(ch));
+    hash_glyph_metrics(&mut h, font.glyph(ch));
+    hash_glyph_metrics(&mut h, font.script_glyph(ch, 1));
+    hash_glyph_metrics(&mut h, font.script_glyph(ch, 2));
+    let vv = font.vertical_variants(ch);
+    h.write_u32(vv.len() as u32);
+    for gm in vv {
+        hash_glyph_metrics(&mut h, Some(gm));
+    }
+    if let Some(va) = font.vertical_assembly(ch) {
+        h.write_u8(1);
+        h.write_u32(va.min_connector_overlap.to_bits());
+        h.write_u32(va.parts.len() as u32);
+        for p in va.parts {
+            hash_glyph_metrics(&mut h, Some(p.glyph));
+            h.write_u32(p.full_advance.to_bits());
+            h.write_u32(p.start_connector.to_bits());
+            h.write_u32(p.end_connector.to_bits());
+            h.write_u8(u8::from(p.extender));
+        }
+    } else {
+        h.write_u8(0);
+    }
+    let hv = font.horizontal_variants(ch);
+    h.write_u32(hv.len() as u32);
+    for gm in hv {
+        hash_glyph_metrics(&mut h, Some(gm));
+    }
+    if let Some(ha) = font.horizontal_assembly(ch) {
+        h.write_u8(1);
+        h.write_u32(ha.min_connector_overlap.to_bits());
+        h.write_u32(ha.parts.len() as u32);
+        for p in ha.parts {
+            hash_glyph_metrics(&mut h, Some(p.glyph));
+            h.write_u32(p.full_advance.to_bits());
+            h.write_u32(p.start_connector.to_bits());
+            h.write_u32(p.end_connector.to_bits());
+            h.write_u8(u8::from(p.extender));
+        }
+    } else {
+        h.write_u8(0);
+    }
+    h.finish()
+}
+
+pub(crate) fn compute_font_hash128(font: &dyn MathFont) -> u128 {
+    let mut h = crate::cst::Hasher128::new(0x464F_4E54_4944_5F32);
+    let c = font.constants();
+    for val in [
+        c.script_percent_scale_down,
+        c.script_script_percent_scale_down,
+        c.axis_height,
+        c.fraction_rule_thickness,
+        c.fraction_numerator_shift_up,
+        c.fraction_numerator_display_style_shift_up,
+        c.fraction_denominator_shift_down,
+        c.fraction_denominator_display_style_shift_down,
+        c.fraction_numerator_gap_min,
+        c.fraction_num_display_style_gap_min,
+        c.fraction_denominator_gap_min,
+        c.fraction_denom_display_style_gap_min,
+        c.superscript_shift_up,
+        c.superscript_shift_up_cramped,
+        c.superscript_bottom_min,
+        c.superscript_bottom_max_with_subscript,
+        c.superscript_baseline_drop_max,
+        c.subscript_shift_down,
+        c.subscript_top_max,
+        c.subscript_baseline_drop_min,
+        c.sub_superscript_gap_min,
+        c.space_after_script,
+        c.display_operator_min_height,
+        c.upper_limit_gap_min,
+        c.upper_limit_baseline_rise_min,
+        c.lower_limit_gap_min,
+        c.lower_limit_baseline_drop_min,
+        c.radical_vertical_gap,
+        c.radical_display_style_vertical_gap,
+        c.radical_rule_thickness,
+        c.radical_extra_ascender,
+        c.radical_kern_before_degree,
+        c.radical_kern_after_degree,
+        c.radical_degree_bottom_raise,
+        c.accent_base_height,
+        c.overbar_vertical_gap,
+        c.overbar_rule_thickness,
+        c.overbar_extra_ascender,
+        c.underbar_vertical_gap,
+        c.underbar_rule_thickness,
+        c.underbar_extra_descender,
+        c.stack_top_shift_up,
+        c.stack_top_display_style_shift_up,
+        c.stack_bottom_shift_down,
+        c.stack_bottom_display_style_shift_down,
+        c.stack_gap_min,
+        c.stack_display_style_gap_min,
+        c.stretch_stack_gap_above_min,
+        c.stretch_stack_gap_below_min,
+    ] {
+        h.write_u32(val.to_bits());
+    }
+
+    for b in b'!'..=b'~' {
+        hash_glyph_metrics(&mut h, font.glyph(char::from(b)));
+    }
+    for ch in [
+        '\u{03B1}',
+        '\u{03B2}',
+        '\u{03C0}',
+        '\u{0394}',
+        '\u{03A9}',
+        '\u{1D44E}',
+        '\u{1D453}',
+        '\u{1D465}',
+        '\u{1D434}',
+        '\u{2211}',
+        '\u{220F}',
+        '\u{222B}',
+        '\u{222E}',
+        '\u{221A}',
+        '\u{27E8}',
+        '\u{27E9}',
+        '\u{2190}',
+        '\u{2192}',
+        '\u{21D2}',
+        '\u{2212}',
+        '\u{0302}',
+        '\u{23DE}',
+    ] {
+        hash_glyph_metrics(&mut h, font.glyph(ch));
+    }
+    for ch in ['x', 'f', '2', '\u{1D465}', '\u{1D453}'] {
+        hash_glyph_metrics(&mut h, font.script_glyph(ch, 1));
+        hash_glyph_metrics(&mut h, font.script_glyph(ch, 2));
+        if let Some(gm) = font.glyph(ch) {
+            for corner in [Corner::TopRight, Corner::BottomRight] {
+                for ht in [0.0, 0.25, 0.5] {
+                    h.write_u32(font.math_kern(gm.glyph_id, corner, ht).to_bits());
+                }
+            }
+        }
+    }
+    for ch in [
+        '(', ')', '[', '{', '\u{222B}', '\u{2211}', '\u{221A}', '\u{0302}', '\u{2192}',
+    ] {
+        h.write_u128(encode_char_probe(font, ch));
+    }
+
+    let out = h.finish();
+    if out == DEFAULT_FONT_HASH128 {
+        out ^ 1
+    } else {
+        out
+    }
+}

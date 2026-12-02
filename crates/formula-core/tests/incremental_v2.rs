@@ -2134,4 +2134,107 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
         .unwrap()
         .u;
     assert_eq!(shoved_a, ONE_EM + ONE_EM / 2);
+
+    // 56. Reusing `ComposeCache` across `compose_root` calls with distinct `MathFont`s (even
+    //     sharing identical `MathConstants` or differing only on non-ASCII symbols) invalidates
+    //     both `frames` and `table_cells` while retaining hits for the same font!
+    struct CustomAdvFont {
+        consts: formula_core::MathConstants,
+        x_adv: f32,
+        aleph_adv: f32,
+    }
+    impl formula_core::MathFont for CustomAdvFont {
+        fn glyph(&self, ch: char) -> Option<formula_core::GlyphMetrics> {
+            let mut gm = formula_core::StubFont::default().glyph(ch)?;
+            if cps_is_x_or_aleph(ch, true) {
+                gm.advance = self.x_adv;
+            } else if cps_is_x_or_aleph(ch, false) {
+                gm.advance = self.aleph_adv;
+            }
+            Some(gm)
+        }
+        fn constants(&self) -> &formula_core::MathConstants {
+            &self.consts
+        }
+    }
+
+    let font_half = CustomAdvFont {
+        consts: formula_core::MathConstants::default(),
+        x_adv: 0.5,
+        aleph_adv: 0.5,
+    };
+    let font_one = CustomAdvFont {
+        consts: formula_core::MathConstants::default(),
+        x_adv: 1.0,
+        aleph_adv: 0.5,
+    };
+    let font_aleph_wide = CustomAdvFont {
+        consts: formula_core::MathConstants::default(),
+        x_adv: 1.0,
+        aleph_adv: 1.5,
+    };
+
+    let mut shared_sem_cache = formula_core::semantic::SemanticCache::new();
+    let mut shared_comp_cache = formula_core::ComposeCache::new();
+    let (cst_x, _) = formula_core::parse_cst("x");
+    let (sem_x, _, _) = formula_core::semantic::lower_cst(&cst_x, &mut shared_sem_cache);
+
+    let (f_half_1, _, _) = formula_core::compose_root(
+        &sem_x,
+        &font_half,
+        formula_core::semantic::MathLevel::Inline,
+        &mut shared_comp_cache,
+    );
+    assert_eq!(f_half_1.bounds.width, ONE_EM / 2);
+    let (f_half_2, _, stats_same) = formula_core::compose_root(
+        &sem_x,
+        &font_half,
+        formula_core::semantic::MathLevel::Inline,
+        &mut shared_comp_cache,
+    );
+    assert_eq!(f_half_2.bounds.width, ONE_EM / 2);
+    assert!(stats_same.frame_hits > 0);
+
+    let (f_one, _, _) = formula_core::compose_root(
+        &sem_x,
+        &font_one,
+        formula_core::semantic::MathLevel::Inline,
+        &mut shared_comp_cache,
+    );
+    assert_eq!(f_one.bounds.width, ONE_EM);
+
+    // Also verify `table_cells` reuse with the same font and invalidation on `\aleph` font change!
+    let (cst_mat1, _) = formula_core::parse_cst(r"\begin{matrix}\aleph & 1\\ 2 & 3\end{matrix}");
+    let (sem_mat1, _, _) = formula_core::semantic::lower_cst(&cst_mat1, &mut shared_sem_cache);
+    let _ = formula_core::compose_root(
+        &sem_mat1,
+        &font_one,
+        formula_core::semantic::MathLevel::Disp,
+        &mut shared_comp_cache,
+    );
+    let (cst_mat2, _) = formula_core::parse_cst(r"\begin{matrix}\aleph & 1\\ 2 & 4\end{matrix}");
+    let (sem_mat2, _, _) = formula_core::semantic::lower_cst(&cst_mat2, &mut shared_sem_cache);
+    let (mat_narrow, _, mat_same_stats) = formula_core::compose_root(
+        &sem_mat2,
+        &font_one,
+        formula_core::semantic::MathLevel::Disp,
+        &mut shared_comp_cache,
+    );
+    assert_eq!(mat_same_stats.cells_reused, 3);
+    let (mat_wide, _, mat_switched_stats) = formula_core::compose_root(
+        &sem_mat2,
+        &font_aleph_wide,
+        formula_core::semantic::MathLevel::Disp,
+        &mut shared_comp_cache,
+    );
+    assert_eq!(mat_switched_stats.cells_reused, 0);
+    assert_eq!(mat_wide.bounds.width - mat_narrow.bounds.width, ONE_EM);
+}
+
+fn cps_is_x_or_aleph(ch: char, check_x: bool) -> bool {
+    if check_x {
+        matches!(ch, 'x' | '\u{1D465}')
+    } else {
+        ch == '\u{2135}'
+    }
 }

@@ -51,6 +51,8 @@ pub struct ComposedBox {
 /// Persistent Stage-3 `Frame` and Tier-1 `TableCell` memoization tables.
 #[derive(Clone, Debug, Default)]
 pub struct ComposeCache {
+    pub(crate) font_hash128: Option<u128>,
+    pub(crate) char_probes: HashMap<char, u128>,
     pub(crate) frames: HashMap<MemoSlot, ComposedBox>,
     pub(crate) table_cells: HashMap<(MemoSlot, bool), Arc<Frame>>,
 }
@@ -63,10 +65,17 @@ impl ComposeCache {
     pub fn trim_to(&mut self, limit: usize) {
         if self.frames.len() > limit {
             self.frames.clear();
+            self.char_probes.clear();
         }
         if self.table_cells.len() > limit {
             self.table_cells.clear();
         }
+    }
+
+    pub(crate) fn clear_all(&mut self) {
+        self.frames.clear();
+        self.table_cells.clear();
+        self.char_probes.clear();
     }
 }
 

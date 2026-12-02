@@ -319,6 +319,11 @@ pub fn compile_with_font(src: &str, mode: MathMode, font: &dyn MathFont) -> Snap
     )
 }
 
+pub(crate) fn is_default_math_font(font: &dyn MathFont) -> bool {
+    let def = default_math_font();
+    size_of_val(font) > 0 && size_of_val(font) == size_of_val(def) && std::ptr::addr_eq(font, def)
+}
+
 fn default_math_font() -> &'static dyn MathFont {
     #[cfg(feature = "bundled-font")]
     {
