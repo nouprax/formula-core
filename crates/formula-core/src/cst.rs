@@ -2167,16 +2167,23 @@ fn is_safe_suffix_boundary(children: &[CstElement], idx: usize) -> bool {
 }
 
 fn first_byte_of_elements(elems: &[CstElement]) -> Option<u8> {
-    for el in elems {
-        match el {
-            CstElement::Token(t) => {
-                if let Some(&b) = t.as_str().as_bytes().first() {
-                    return Some(b);
-                }
+    let mut stack: Vec<&[CstElement]> = Vec::with_capacity(8);
+    stack.push(elems);
+    while let Some(slice) = stack.pop() {
+        if let Some((first, rest)) = slice.split_first() {
+            if !rest.is_empty() {
+                stack.push(rest);
             }
-            CstElement::Node(n) => {
-                if let Some(b) = first_byte_of_elements(&n.children) {
-                    return Some(b);
+            match first {
+                CstElement::Token(t) => {
+                    if let Some(&b) = t.as_str().as_bytes().first() {
+                        return Some(b);
+                    }
+                }
+                CstElement::Node(n) => {
+                    if !n.children.is_empty() {
+                        stack.push(&n.children);
+                    }
                 }
             }
         }

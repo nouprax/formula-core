@@ -1384,19 +1384,15 @@ fn read_optional_bracket_math_arg(
     let start_rel = open_it.rel_start();
     let mut end_rel = start_rel.saturating_add(open_it.src_len());
     let mut bracket_items: Vec<StreamItem> = Vec::new();
-    let mut depth = 1usize;
+    let mut brace_depth = 0usize;
 
     while let Some(it) = stream.next() {
         end_rel = end_rel.max(it.rel_start().saturating_add(it.src_len()));
         if let Some(tok) = it.as_token() {
             match tok.kind() {
-                TokenKind::OpenBracket => depth += 1,
-                TokenKind::CloseBracket => {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
-                }
+                TokenKind::OpenBrace => brace_depth += 1,
+                TokenKind::CloseBrace => brace_depth = brace_depth.saturating_sub(1),
+                TokenKind::CloseBracket if brace_depth == 0 => break,
                 _ => {}
             }
         }
@@ -1445,19 +1441,15 @@ pub(super) fn read_optional_bracket_str(stream: &mut TokenStream) -> Option<(Str
     let open_it = stream.next().unwrap();
     let mut end_rel = open_it.rel_start().saturating_add(open_it.src_len());
     let mut out = String::new();
-    let mut depth = 1usize;
+    let mut brace_depth = 0usize;
 
     while let Some(it) = stream.next() {
         end_rel = it.rel_start().saturating_add(it.src_len());
         if let Some(tok) = it.as_token() {
             match tok.kind() {
-                TokenKind::OpenBracket => depth += 1,
-                TokenKind::CloseBracket => {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
-                }
+                TokenKind::OpenBrace => brace_depth += 1,
+                TokenKind::CloseBrace => brace_depth = brace_depth.saturating_sub(1),
+                TokenKind::CloseBracket if brace_depth == 0 => break,
                 _ => {}
             }
             out.push_str(tok.as_str());
@@ -1570,10 +1562,21 @@ pub(super) fn read_raw_token_group(stream: &mut TokenStream) -> Option<(Vec<CstT
 }
 
 fn flatten_elements_to_tokens(elems: &[CstElement], out: &mut Vec<CstToken>) {
-    for el in elems {
-        match el {
-            CstElement::Token(t) => out.push(t.clone()),
-            CstElement::Node(n) => flatten_elements_to_tokens(&n.children, out),
+    let mut stack: Vec<&[CstElement]> = Vec::with_capacity(16);
+    stack.push(elems);
+    while let Some(slice) = stack.pop() {
+        if let Some((first, rest)) = slice.split_first() {
+            if !rest.is_empty() {
+                stack.push(rest);
+            }
+            match first {
+                CstElement::Token(t) => out.push(t.clone()),
+                CstElement::Node(n) => {
+                    if !n.children.is_empty() {
+                        stack.push(&n.children);
+                    }
+                }
+            }
         }
     }
 }

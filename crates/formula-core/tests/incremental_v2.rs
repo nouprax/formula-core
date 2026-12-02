@@ -1963,4 +1963,69 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
         .unwrap()
         .v;
     assert_eq!(log_two_v, x_two_v);
+
+    // 52. Iterative raw-token flattening and CST traversal: 30,000-deep nested braces in
+    //     `\def\a{...}` and direct input never overflow a 2 MB thread stack!
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            let stub = formula_core::StubFont::default();
+            let deep_def = format!("\\def\\a{{{}x{}}}", "{".repeat(30_000), "}".repeat(30_000));
+            let snap_def = formula_core::compile_with_font(&deep_def, MathMode::Disp, &stub);
+            assert!(snap_def.issues().is_empty());
+            let _ = snap_def.emit_tape();
+
+            let deep_call = format!("{deep_def}\\a");
+            let snap_call = formula_core::compile_with_font(&deep_call, MathMode::Disp, &stub);
+            assert!(
+                snap_call
+                    .issues()
+                    .iter()
+                    .any(|i| matches!(i.code, "macro-buffer" | "max-depth")),
+                "expected recoverable macro-buffer/max-depth issue when expanding 30k-deep macro, got {:?}",
+                snap_call.issues()
+            );
+            let _ = snap_call.emit_tape();
+
+            let deep_direct = format!("{}x{}", "{".repeat(30_000), "}".repeat(30_000));
+            let snap_direct = formula_core::compile_with_font(&deep_direct, MathMode::Disp, &stub);
+            assert!(
+                snap_direct.issues().iter().any(|i| i.code == "max-depth"),
+                "expected recoverable max-depth issue on 30k-deep braces, got {:?}",
+                snap_direct.issues()
+            );
+            let _ = snap_direct.emit_tape();
+        })
+        .unwrap()
+        .join()
+        .expect("30,000-deep macro definition/expansion must not overflow 2 MB stack");
+
+    // 53. Brace-protected `]` / `[` inside macro-expanded optional math arguments (`\sqrt`,
+    //     `\xrightarrow`) and unbraced interval brackets (`\sqrt[[0,1)]{x}`)!
+    let mac_sqrt_close = compile_math(r"\def\f{\sqrt[{]}]{x}}\f", MathMode::Disp);
+    let dir_sqrt_close = compile_math(r"\sqrt[{]}]{x}", MathMode::Disp);
+    assert!(
+        mac_sqrt_close.issues().is_empty(),
+        "unexpected issues on \\def\\f{{\\sqrt[{{]}}]{{x}}}}\\f: {:?}",
+        mac_sqrt_close.issues()
+    );
+    assert_eq!(cps(&mac_sqrt_close), cps(&dir_sqrt_close));
+    assert_eq!(mac_sqrt_close.bounds(), dir_sqrt_close.bounds());
+
+    let mac_sqrt_open = compile_math(r"\def\f{\sqrt[{[}]{x}}\f", MathMode::Disp);
+    let dir_sqrt_open = compile_math(r"\sqrt[{[}]{x}", MathMode::Disp);
+    assert!(mac_sqrt_open.issues().is_empty());
+    assert_eq!(cps(&mac_sqrt_open), cps(&dir_sqrt_open));
+    assert_eq!(mac_sqrt_open.bounds(), dir_sqrt_open.bounds());
+
+    let mac_xarrow_close = compile_math(r"\def\f{\xrightarrow[{]}]{x}}\f", MathMode::Disp);
+    let dir_xarrow_close = compile_math(r"\xrightarrow[{]}]{x}", MathMode::Disp);
+    assert!(mac_xarrow_close.issues().is_empty());
+    assert_eq!(cps(&mac_xarrow_close), cps(&dir_xarrow_close));
+    assert_eq!(mac_xarrow_close.bounds(), dir_xarrow_close.bounds());
+
+    let interval_sqrt = compile_math(r"\sqrt[[0,1)]{x}", MathMode::Disp);
+    assert!(interval_sqrt.issues().is_empty());
+    assert!(cps(&interval_sqrt).contains(&u32::from('[')));
+    assert!(cps(&interval_sqrt).contains(&u32::from('x')));
 }
