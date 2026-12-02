@@ -660,7 +660,7 @@ impl TokenStream {
 struct PendingInfix {
     rel_start: u32,
     src_len: u32,
-    rule_thickness: Option<EmUnit>,
+    rule_thickness: Option<SemDim>,
     open_delim: Option<char>,
     close_delim: Option<char>,
 }

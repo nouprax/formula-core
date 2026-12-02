@@ -885,6 +885,19 @@ fn apply_limits_override(
             body: body.clone(),
             limits: new_lim,
         },
+        SemanticKind::Row {
+            items,
+            is_brace_scope: false,
+            edit_zone,
+        } if items.len() == 1 => {
+            let inner_end = span_len.max(items[0].rel_src_start.saturating_add(items[0].src_len));
+            let updated_inner = apply_limits_override(items[0].clone(), new_lim, inner_end, ctx);
+            SemanticKind::Row {
+                items: Arc::from([updated_inner]),
+                is_brace_scope: false,
+                edit_zone: *edit_zone,
+            }
+        }
         _ => SemanticKind::OpAtom {
             large_ch: None,
             small_ch: None,
@@ -2617,37 +2630,38 @@ pub(super) fn try_parse_infix_fraction(
         "atop" => Some(PendingInfix {
             rel_start,
             src_len,
-            rule_thickness: Some(0),
+            rule_thickness: Some(SemDim::ZERO),
             open_delim: None,
             close_delim: None,
         }),
         "choose" => Some(PendingInfix {
             rel_start,
             src_len,
-            rule_thickness: Some(0),
+            rule_thickness: Some(SemDim::ZERO),
             open_delim: Some('('),
             close_delim: Some(')'),
         }),
         "brack" => Some(PendingInfix {
             rel_start,
             src_len,
-            rule_thickness: Some(0),
+            rule_thickness: Some(SemDim::ZERO),
             open_delim: Some('['),
             close_delim: Some(']'),
         }),
         "brace" => Some(PendingInfix {
             rel_start,
             src_len,
-            rule_thickness: Some(0),
+            rule_thickness: Some(SemDim::ZERO),
             open_delim: Some('{'),
             close_delim: Some('}'),
         }),
         "above" => {
-            let dim = read_inline_dimen(stream, ctx, rel_start + src_len);
+            let mut dim = read_inline_dimen(stream, ctx, rel_start + src_len);
+            dim.value = dim.value.max(0);
             Some(PendingInfix {
                 rel_start,
                 src_len,
-                rule_thickness: Some(dim.value.max(0)),
+                rule_thickness: Some(dim),
                 open_delim: None,
                 close_delim: None,
             })
@@ -2656,9 +2670,11 @@ pub(super) fn try_parse_infix_fraction(
             let (open_delim, p1) = read_delimiter_token(stream, ctx, rel_start + src_len);
             let (close_delim, p2) = read_delimiter_token(stream, ctx, p1);
             let rule_thickness = if name == "abovewithdelims" {
-                Some(read_inline_dimen(stream, ctx, p2).value.max(0))
+                let mut dim = read_inline_dimen(stream, ctx, p2);
+                dim.value = dim.value.max(0);
+                Some(dim)
             } else if name == "atopwithdelims" {
-                Some(0)
+                Some(SemDim::ZERO)
             } else {
                 None
             };
@@ -3226,7 +3242,7 @@ pub(super) fn dispatch_math_command(
                         src_len: arg.src_len,
                         node: arg.node,
                     }]),
-                    is_brace_scope: true,
+                    is_brace_scope: false,
                     edit_zone: true,
                 },
             )),
@@ -4190,25 +4206,25 @@ fn lower_fraction_command(
             }
         }
         "binom" => {
-            rule_thickness = Some(0);
+            rule_thickness = Some(SemDim::ZERO);
             open_delim = Some('(');
             close_delim = Some(')');
         }
         "dbinom" => {
-            rule_thickness = Some(0);
+            rule_thickness = Some(SemDim::ZERO);
             forced_style = Some(MathLevel::Disp);
             open_delim = Some('(');
             close_delim = Some(')');
         }
         "tbinom" => {
-            rule_thickness = Some(0);
+            rule_thickness = Some(SemDim::ZERO);
             forced_style = Some(MathLevel::Inline);
             open_delim = Some('(');
             close_delim = Some(')');
         }
         "nicefrac" => nice = true,
         "splitfrac" | "splitdfrac" => {
-            rule_thickness = Some(0);
+            rule_thickness = Some(SemDim::ZERO);
             num_align = ColPlacement::Start;
             den_align = ColPlacement::End;
             if name == "splitdfrac" {
@@ -4222,9 +4238,10 @@ fn lower_fraction_command(
             close_delim = cd;
             if let Some((th_str, _)) = read_braced_str(stream)
                 && !th_str.trim().is_empty()
-                && let Some(d) = parse_dim_str(&th_str)
             {
-                rule_thickness = Some(d.value.max(0));
+                let mut d = parse_dim_str(&th_str).unwrap_or(SemDim::ZERO);
+                d.value = d.value.max(0);
+                rule_thickness = Some(d);
             }
             if let Some((st_str, _)) = read_braced_str(stream) {
                 forced_style = match st_str.trim() {
@@ -4362,7 +4379,16 @@ fn infer_semantic_class(node: &SemanticNode) -> SemAtomClass {
     infer_unwrapped_semantic_class(target)
 }
 
-fn infer_unwrapped_semantic_class(node: &SemanticNode) -> SemAtomClass {
+fn infer_unwrapped_semantic_class(mut node: &SemanticNode) -> SemAtomClass {
+    while let SemanticKind::Row {
+        items,
+        is_brace_scope: false,
+        ..
+    } = &node.kind
+        && items.len() == 1
+    {
+        node = &items[0].node;
+    }
     match &node.kind {
         SemanticKind::Sym { class, .. } => *class,
         SemanticKind::OpAtom { .. } => SemAtomClass::Op,

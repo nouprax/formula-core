@@ -565,7 +565,7 @@ pub(crate) enum SemanticKind {
     Frac {
         num: SemanticItem,
         den: SemanticItem,
-        rule_thickness: Option<EmUnit>,
+        rule_thickness: Option<SemDim>,
         forced_style: Option<MathLevel>,
         open_delim: Option<char>,
         close_delim: Option<char>,
@@ -1005,7 +1005,13 @@ fn compute_semantic_hash(src_len: u32, kind: &SemanticKind) -> u128 {
             h.write_u8(6);
             hash_item(&mut h, num);
             hash_item(&mut h, den);
-            h.write_i32(rule_thickness.unwrap_or(-1));
+            if let Some(rt) = rule_thickness {
+                h.write_u8(1);
+                h.write_i32(rt.value);
+                h.write_u8(rt.unit as u8);
+            } else {
+                h.write_u8(0);
+            }
             h.write_u8(forced_style.map_or(255, |s| s as u8));
             h.write_u32(open_delim.map_or(0, u32::from));
             h.write_u32(close_delim.map_or(0, u32::from));

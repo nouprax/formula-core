@@ -1859,7 +1859,7 @@ impl Composer<'_, '_> {
         src_len: u32,
         num: &SemanticItem,
         den: &SemanticItem,
-        rule_thickness: Option<EmUnit>,
+        rule_thickness: Option<SemDim>,
         forced_style: Option<MathLevel>,
         open_delim: Option<char>,
         close_delim: Option<char>,
@@ -1948,7 +1948,7 @@ impl Composer<'_, '_> {
         let is_disp = ctx.style == MathLevel::Disp;
 
         let th = match rule_thickness {
-            Some(explicit) => em_mul(explicit, ctx.user_scale),
+            Some(explicit) => self.resolve_dim(explicit, ctx).max(0),
             None => em_mul(self.consts.fraction_rule_thickness, scale),
         };
         let axis = em_mul(self.consts.axis_height, scale);
@@ -3544,6 +3544,13 @@ fn should_place_limits_over_under(base_node: &SemanticNode, style: MathLevel) ->
     let mut cur = base_node;
     loop {
         match &cur.kind {
+            SemanticKind::Row {
+                items,
+                is_brace_scope: false,
+                ..
+            } if items.len() == 1 => {
+                cur = &items[0].node;
+            }
             SemanticKind::OpAtom { limits, .. } => {
                 return match limits {
                     SemLimits::AboveBelow => true,
@@ -3576,12 +3583,22 @@ fn extract_single_char_gid(
     node: &SemanticNode,
     style: MathLevel,
 ) -> Option<u16> {
+    let mut cur = node;
+    while let SemanticKind::Row {
+        items,
+        is_brace_scope: false,
+        ..
+    } = &cur.kind
+        && items.len() == 1
+    {
+        cur = &items[0].node;
+    }
     if let SemanticKind::Sym {
         raw_ch,
         styled_ch,
         in_text: false,
         ..
-    } = &node.kind
+    } = &cur.kind
     {
         let ch = if font.glyph(*styled_ch).is_some() {
             *styled_ch

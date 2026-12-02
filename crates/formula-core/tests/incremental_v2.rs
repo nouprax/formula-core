@@ -2360,6 +2360,98 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
         ketbra_uc.emit_tape().as_slice()[0].slot,
         FontSlot::MainRegular
     );
+
+    // 59. Unbraced math-alphabet arguments (`a\boldsymbol=b`, `\boldsymbol\sum_n^N`) preserve
+    //     their underlying `Rel` / `OpAtom` class and `\limits` placement, whereas braced
+    //     `a\boldsymbol{=}b` and `\boldsymbol{\sum}_n^N` form an ordinary `{...}` group!
+    let rel_unbraced = compile_math(r"a\boldsymbol=b", MathMode::Disp);
+    let rel_braced = compile_math(r"a\boldsymbol{=}b", MathMode::Disp);
+    assert!(
+        rel_unbraced.bounds().width > rel_braced.bounds().width + ONE_EM / 4,
+        "unbraced `a\\boldsymbol=b` must keep thick relation spaces while braced `a\\boldsymbol{{=}}b` is Ord"
+    );
+
+    let sum_unbraced = compile_math(r"\boldsymbol\sum_n^N", MathMode::Disp);
+    let sum_braced = compile_math(r"\boldsymbol{\sum}_n^N", MathMode::Disp);
+    assert!(
+        sum_unbraced.bounds().ascent + sum_unbraced.bounds().descent
+            > sum_braced.bounds().ascent + sum_braced.bounds().descent,
+        "display-mode unbraced `\\boldsymbol\\sum_n^N` must place limits above/below while braced places side scripts"
+    );
+
+    let sum_nolim = compile_math(r"\boldsymbol\sum\nolimits_n^N", MathMode::Disp);
+    assert!(
+        sum_nolim.bounds().ascent + sum_nolim.bounds().descent
+            < sum_unbraced.bounds().ascent + sum_unbraced.bounds().descent,
+        "`\\nolimits` after unbraced `\\boldsymbol\\sum` must switch to side scripts"
+    );
+
+    // 60. Explicit fraction thicknesses preserve their parsed unit domain: physical `1pt` stays
+    //     `1pt` under `\Large`, while font-relative `0.1em` scales with `\Large`!
+    let gf_norm_pt = compile_math(r"\genfrac{}{}{1pt}{}{a}{b}", MathMode::Disp);
+    let gf_large_pt = compile_math(r"\Large\genfrac{}{}{1pt}{}{a}{b}", MathMode::Disp);
+    let rule_norm_pt = gf_norm_pt
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.op == FlatOp::FillRect)
+        .unwrap()
+        .thickness;
+    let rule_large_pt = gf_large_pt
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.op == FlatOp::FillRect)
+        .unwrap()
+        .thickness;
+    let ref_rule_pt = compile_math(r"\Large\rule{1pt}{1pt}", MathMode::Disp)
+        .emit_tape()
+        .as_slice()[0]
+        .thickness;
+    assert_eq!(
+        rule_large_pt, rule_norm_pt,
+        "physical `1pt` fraction thickness must not scale with `\\Large`"
+    );
+    assert_eq!(rule_large_pt, ref_rule_pt);
+
+    let above_norm_pt = compile_math(r"{a \above 1pt b}", MathMode::Disp);
+    let above_large_pt = compile_math(r"\Large{a \above 1pt b}", MathMode::Disp);
+    let ab_th_norm = above_norm_pt
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.op == FlatOp::FillRect)
+        .unwrap()
+        .thickness;
+    let ab_th_large = above_large_pt
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.op == FlatOp::FillRect)
+        .unwrap()
+        .thickness;
+    assert_eq!(ab_th_large, ab_th_norm);
+
+    let gf_norm_em = compile_math(r"\genfrac{}{}{0.1em}{}{a}{b}", MathMode::Disp);
+    let gf_large_em = compile_math(r"\Large\genfrac{}{}{0.1em}{}{a}{b}", MathMode::Disp);
+    let rule_norm_em = gf_norm_em
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.op == FlatOp::FillRect)
+        .unwrap()
+        .thickness;
+    let rule_large_em = gf_large_em
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.op == FlatOp::FillRect)
+        .unwrap()
+        .thickness;
+    assert!(
+        rule_large_em > rule_norm_em,
+        "font-relative `0.1em` fraction thickness must scale with `\\Large`"
+    );
 }
 
 fn cps_is_x_or_aleph(ch: char, check_x: bool) -> bool {
