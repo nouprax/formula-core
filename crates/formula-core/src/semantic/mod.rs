@@ -1501,6 +1501,14 @@ fn compute_semantic_hash(src_len: u32, kind: &SemanticKind) -> u128 {
 // Stage-2 Memoization Cache (`(CstHash128, ScopeMode)` + `MacroReadSet`)
 // ============================================================================
 
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ScopeCost {
+    pub(crate) expansions: usize,
+    pub(crate) expanded_tokens: usize,
+    pub(crate) expanded_bytes: usize,
+    pub(crate) child_work_steps: usize,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct CachedScopeIr {
     pub(crate) node: Arc<SemanticNode>,
@@ -1508,7 +1516,7 @@ pub(crate) struct CachedScopeIr {
     pub(crate) global_delta: MacroDelta,
     pub(crate) issues: Arc<[ParseIssue]>,
     pub(crate) max_rel_depth: usize,
-    pub(crate) expanded_weight: usize,
+    pub(crate) cost: ScopeCost,
 }
 
 /// Persistent Stage-2 memoization table across edits in a `Session`.

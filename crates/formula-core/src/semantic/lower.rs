@@ -16,8 +16,9 @@ use crate::variants::Variant;
 
 use super::{
     CachedScopeIr, ColPlacement, DefPatPart, FontChoice, MacroDef, MacroDelta, MacroEnv,
-    MacroReadSet, MathLevel, ProbeSpace, ScopeMode, SemAtomClass, SemDim, SemLimits, SemanticCache,
-    SemanticItem, SemanticKind, SemanticNode, SemanticStepCounts, UserEnvDef, count_semantic_nodes,
+    MacroReadSet, MathLevel, ProbeSpace, ScopeCost, ScopeMode, SemAtomClass, SemDim, SemLimits,
+    SemanticCache, SemanticItem, SemanticKind, SemanticNode, SemanticStepCounts, UserEnvDef,
+    count_semantic_nodes,
 };
 
 const MAX_EXPANSIONS: usize = 2_048;
@@ -31,11 +32,48 @@ const MAX_NESTING: usize = 32;
 /// Cumulative expansion & work budget shared across an entire `lower_cst` pass so
 /// recursive or branching macros/user-environments cannot amplify exponentially.
 #[derive(Default)]
-struct LowerBudget {
-    expansions: usize,
-    expanded_tokens: usize,
-    expanded_bytes: usize,
-    work_steps: usize,
+pub(super) struct LowerBudget {
+    pub(super) expansions: usize,
+    pub(super) expanded_tokens: usize,
+    pub(super) expanded_bytes: usize,
+    pub(super) work_steps: usize,
+}
+
+impl LowerBudget {
+    #[inline]
+    pub(super) fn can_reuse(&self, cost: &ScopeCost) -> bool {
+        self.expansions.saturating_add(cost.expansions) <= MAX_EXPANSIONS
+            && self.expanded_tokens.saturating_add(cost.expanded_tokens) <= MAX_EXPANDED_TOKENS
+            && self.expanded_bytes.saturating_add(cost.expanded_bytes) <= MAX_EXPANDED_BYTES
+            && self.work_steps.saturating_add(cost.child_work_steps) <= MAX_LOWER_WORK
+    }
+
+    #[inline]
+    pub(super) fn apply(&mut self, cost: &ScopeCost) {
+        self.expansions = self.expansions.saturating_add(cost.expansions);
+        self.expanded_tokens = self.expanded_tokens.saturating_add(cost.expanded_tokens);
+        self.expanded_bytes = self.expanded_bytes.saturating_add(cost.expanded_bytes);
+        self.work_steps = self.work_steps.saturating_add(cost.child_work_steps);
+    }
+
+    #[inline]
+    pub(super) fn can_reuse_with_entry(&self, cost: &ScopeCost) -> bool {
+        self.work_steps < MAX_LOWER_WORK
+            && self
+                .work_steps
+                .saturating_add(1)
+                .saturating_add(cost.child_work_steps)
+                <= MAX_LOWER_WORK
+            && self.expansions.saturating_add(cost.expansions) <= MAX_EXPANSIONS
+            && self.expanded_tokens.saturating_add(cost.expanded_tokens) <= MAX_EXPANDED_TOKENS
+            && self.expanded_bytes.saturating_add(cost.expanded_bytes) <= MAX_EXPANDED_BYTES
+    }
+
+    #[inline]
+    pub(super) fn apply_with_entry(&mut self, cost: &ScopeCost) {
+        self.work_steps = self.work_steps.saturating_add(1);
+        self.apply(cost);
+    }
 }
 
 /// Entry point lowering a CST root into a position-independent [`SemanticNode`] tree.
@@ -63,17 +101,17 @@ pub fn lower_cst(
 }
 
 #[derive(Clone)]
-struct ScopeOut {
-    node: Arc<SemanticNode>,
-    read_set: MacroReadSet,
-    global_delta: MacroDelta,
-    issues: Arc<[ParseIssue]>,
-    max_rel_depth: usize,
-    expanded_weight: usize,
+pub(super) struct ScopeOut {
+    pub(super) node: Arc<SemanticNode>,
+    pub(super) read_set: MacroReadSet,
+    pub(super) global_delta: MacroDelta,
+    pub(super) issues: Arc<[ParseIssue]>,
+    pub(super) max_rel_depth: usize,
+    pub(super) cost: ScopeCost,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn lower_scope_cached(
+pub(super) fn lower_scope_cached(
     cst_node: &Arc<CstNode>,
     abs_offset: u32,
     mode: ScopeMode,
@@ -102,7 +140,7 @@ fn lower_scope_cached(
                 src_len: cst_node.text_len,
             }]),
             max_rel_depth: 0,
-            expanded_weight: 0,
+            cost: ScopeCost::default(),
         };
     }
 
@@ -124,7 +162,7 @@ fn lower_scope_cached(
                 src_len: cst_node.text_len,
             }]),
             max_rel_depth: 0,
-            expanded_weight: 0,
+            cost: ScopeCost::default(),
         };
     }
     budget.work_steps = budget.work_steps.saturating_add(1);
@@ -137,36 +175,14 @@ fn lower_scope_cached(
 
     if can_memoize
         && let Some(hit) = cache.probe(cst_node.hash128, mode, caller_env, depth, MAX_NESTING)
+        && budget.can_reuse(&hit.cost)
     {
-        if hit.expanded_weight > 0
-            && budget.expansions.saturating_add(hit.expanded_weight) > MAX_EXPANSIONS
-        {
-            counts.ir_rebuilt = counts.ir_rebuilt.saturating_add(1);
-            return ScopeOut {
-                node: Arc::new(SemanticNode::new(
-                    cst_node.text_len,
-                    SemanticKind::Malformed {
-                        label: "expansion budget exceeded".into(),
-                    },
-                )),
-                read_set: hit.read_set.clone(),
-                global_delta: MacroDelta::default(),
-                issues: Arc::from([ParseIssue {
-                    code: "macro-loop",
-                    reason: "macro/environment expansion limit exceeded".into(),
-                    utf8_offset: abs_offset,
-                    src_len: cst_node.text_len,
-                }]),
-                max_rel_depth: 0,
-                expanded_weight: hit.expanded_weight,
-            };
-        }
-        budget.expansions = budget.expansions.saturating_add(hit.expanded_weight);
+        budget.apply(&hit.cost);
         let hit_node = Arc::clone(&hit.node);
         let hit_reads = hit.read_set.clone();
         let hit_global = hit.global_delta.clone();
         let hit_rel_depth = hit.max_rel_depth;
-        let hit_exp_weight = hit.expanded_weight;
+        let hit_cost = hit.cost;
         let hit_issues: Vec<ParseIssue> = hit
             .issues
             .iter()
@@ -189,11 +205,14 @@ fn lower_scope_cached(
             global_delta: hit_global,
             issues: hit_issues.into(),
             max_rel_depth: hit_rel_depth,
-            expanded_weight: hit_exp_weight,
+            cost: hit_cost,
         };
     }
 
     let start_expansions = budget.expansions;
+    let start_expanded_tokens = budget.expanded_tokens;
+    let start_expanded_bytes = budget.expanded_bytes;
+    let start_work_steps = budget.work_steps;
     let mut scoped_env = caller_env.clone();
     let mut ctx = LowerCtx {
         env: &mut scoped_env,
@@ -324,7 +343,18 @@ fn lower_scope_cached(
     let global_delta = ctx.global_delta;
     let read_set = ctx.read_set;
     let max_rel_depth = ctx.max_abs_depth.saturating_sub(depth);
-    let expanded_weight = ctx.budget.expansions.saturating_sub(start_expansions);
+    let cost = ScopeCost {
+        expansions: ctx.budget.expansions.saturating_sub(start_expansions),
+        expanded_tokens: ctx
+            .budget
+            .expanded_tokens
+            .saturating_sub(start_expanded_tokens),
+        expanded_bytes: ctx
+            .budget
+            .expanded_bytes
+            .saturating_sub(start_expanded_bytes),
+        child_work_steps: ctx.budget.work_steps.saturating_sub(start_work_steps),
+    };
     let hit_resource_limit = rel_issues
         .iter()
         .any(|iss| matches!(iss.code, "max-depth" | "macro-loop" | "macro-buffer"));
@@ -343,7 +373,7 @@ fn lower_scope_cached(
                 global_delta: global_delta.clone(),
                 issues: Arc::clone(&rel_issues),
                 max_rel_depth,
-                expanded_weight,
+                cost,
             },
         );
     }
@@ -364,7 +394,7 @@ fn lower_scope_cached(
         global_delta,
         issues: abs_issues.into(),
         max_rel_depth,
-        expanded_weight,
+        cost,
     }
 }
 

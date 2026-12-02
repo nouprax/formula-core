@@ -3883,27 +3883,85 @@ pub(super) fn dispatch_math_command(
             }
             out
         };
-        let pre_sub = substitute_macro_params_bounded(
-            &pre_toks,
-            &args,
-            super::MAX_SUBST_TOKENS,
-            super::MAX_SUBST_BYTES,
-        )
-        .map_or_else(Vec::new, |(t, _)| t);
-        let body_sub = substitute_macro_params_bounded(
-            &tmpl_toks,
-            &args,
-            super::MAX_SUBST_TOKENS,
-            super::MAX_SUBST_BYTES,
-        )
-        .map_or_else(Vec::new, |(t, _)| subst_delimsize(t));
-        let post_sub = substitute_macro_params_bounded(
-            &post_toks,
-            &args,
-            super::MAX_SUBST_TOKENS,
-            super::MAX_SUBST_BYTES,
-        )
-        .map_or_else(Vec::new, |(t, _)| t);
+        let rem_toks = super::MAX_EXPANDED_TOKENS
+            .saturating_sub(ctx.budget.expanded_tokens)
+            .min(super::MAX_SUBST_TOKENS);
+        let rem_bytes = super::MAX_EXPANDED_BYTES
+            .saturating_sub(ctx.budget.expanded_bytes)
+            .min(super::MAX_SUBST_BYTES);
+        let Some((pre_sub, pre_b)) =
+            substitute_macro_params_bounded(&pre_toks, &args, rem_toks, rem_bytes)
+        else {
+            ctx.issue(
+                "macro-buffer",
+                "macro expansion buffer limit exceeded",
+                rel_start,
+                total_len,
+            );
+            return Some(make_malformed_cmd_item(
+                "\\DeclarePairedDelimiterXPP",
+                rel_start,
+                total_len,
+                ctx,
+            ));
+        };
+        let rem_toks2 = rem_toks.saturating_sub(pre_sub.len());
+        let rem_bytes2 = rem_bytes.saturating_sub(pre_b);
+        let Some((raw_body_sub, body_b)) =
+            substitute_macro_params_bounded(&tmpl_toks, &args, rem_toks2, rem_bytes2)
+        else {
+            ctx.issue(
+                "macro-buffer",
+                "macro expansion buffer limit exceeded",
+                rel_start,
+                total_len,
+            );
+            return Some(make_malformed_cmd_item(
+                "\\DeclarePairedDelimiterXPP",
+                rel_start,
+                total_len,
+                ctx,
+            ));
+        };
+        let body_sub = subst_delimsize(raw_body_sub);
+        let rem_toks3 = rem_toks2.saturating_sub(body_sub.len());
+        let rem_bytes3 = rem_bytes2.saturating_sub(body_b);
+        let Some((post_sub, post_b)) =
+            substitute_macro_params_bounded(&post_toks, &args, rem_toks3, rem_bytes3)
+        else {
+            ctx.issue(
+                "macro-buffer",
+                "macro expansion buffer limit exceeded",
+                rel_start,
+                total_len,
+            );
+            return Some(make_malformed_cmd_item(
+                "\\DeclarePairedDelimiterXPP",
+                rel_start,
+                total_len,
+                ctx,
+            ));
+        };
+        let added_toks = pre_sub.len() + body_sub.len() + post_sub.len();
+        let added_bytes = pre_b + body_b + post_b;
+        if ctx.budget.expanded_tokens.saturating_add(added_toks) > super::MAX_EXPANDED_TOKENS
+            || ctx.budget.expanded_bytes.saturating_add(added_bytes) > super::MAX_EXPANDED_BYTES
+        {
+            ctx.issue(
+                "macro-buffer",
+                "macro expansion buffer limit exceeded",
+                rel_start,
+                total_len,
+            );
+            return Some(make_malformed_cmd_item(
+                "\\DeclarePairedDelimiterXPP",
+                rel_start,
+                total_len,
+                ctx,
+            ));
+        }
+        ctx.budget.expanded_tokens = ctx.budget.expanded_tokens.saturating_add(added_toks);
+        ctx.budget.expanded_bytes = ctx.budget.expanded_bytes.saturating_add(added_bytes);
         let (before, after) = if starred {
             (
                 format!("\\mathopen{{}}\\mathclose{{\\left{open_str}"),

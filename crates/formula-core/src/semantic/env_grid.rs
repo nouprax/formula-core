@@ -929,39 +929,17 @@ fn lower_grid_env(
                             outer_len: src_len,
                             inner_1to1: span_is_1to1.then_some((0, src_len, 0)),
                         };
-                        let sub_out = if let Some(cached) = sep_memo.get(&src) {
-                            if cached.expanded_weight > 0
-                                && ctx.budget.expansions.saturating_add(cached.expanded_weight)
-                                    > super::MAX_EXPANSIONS
-                            {
-                                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
-                                super::ScopeOut {
-                                    node: Arc::new(SemanticNode::new(
-                                        src_len,
-                                        SemanticKind::Malformed {
-                                            label: "expansion budget exceeded".into(),
-                                        },
-                                    )),
-                                    read_set: cached.read_set.clone(),
-                                    global_delta: super::MacroDelta::default(),
-                                    issues: Arc::from([crate::ParseIssue {
-                                        code: "macro-loop",
-                                        reason: "macro/environment expansion limit exceeded".into(),
-                                        utf8_offset: 0,
-                                        src_len,
-                                    }]),
-                                    max_rel_depth: 0,
-                                    expanded_weight: cached.expanded_weight,
-                                }
-                            } else {
-                                ctx.budget.expansions =
-                                    ctx.budget.expansions.saturating_add(cached.expanded_weight);
-                                ctx.counts.ir_reused = ctx
-                                    .counts
-                                    .ir_reused
-                                    .saturating_add(super::count_semantic_nodes(&cached.node));
-                                cached.clone()
-                            }
+                        let sub_out = if let Some(cached) = sep_memo
+                            .get(&src)
+                            .filter(|c| ctx.budget.can_reuse_with_entry(&c.cost))
+                            .cloned()
+                        {
+                            ctx.budget.apply_with_entry(&cached.cost);
+                            ctx.counts.ir_reused = ctx
+                                .counts
+                                .ir_reused
+                                .saturating_add(super::count_semantic_nodes(&cached.node));
+                            cached
                         } else {
                             let (sep_cst, _) = parse_cst(&src);
                             let built = lower_scope_cached(

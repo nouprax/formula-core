@@ -3359,4 +3359,87 @@ fn systematic_self_review_preserved_options_units_envs_and_commands() {
     assert!(uni_bad_num.issues().iter().any(|i| i.code == "bad-unicode"));
     let raw_u_bad = compile_math(r"\U{892G}", MathMode::Inline);
     assert!(raw_u_bad.issues().iter().any(|i| i.code == "bad-unicode"));
+
+    // 78. `SemanticCache` & `sep_memo` cumulative `ScopeCost` accounting (`expanded_tokens`,
+    //     `expanded_bytes`, `expansions`, `work_steps`) — warm `Session` vs cold `compile_math`:
+    let def_a = format!("\\def\\a{{{}}}", "x".repeat(1_000));
+    let init_tok_tail = format!("{def_a}{{\\a}}");
+    let mut sess_tail = Session::with_text(&init_tok_tail, SessionOpts::default());
+    assert!(sess_tail.snapshot().issues().is_empty());
+    let ins_32_a = "\\a ".repeat(32);
+    let snap_tail = sess_tail
+        .edit(Edit {
+            delete: def_a.len()..def_a.len(),
+            insert: &ins_32_a,
+        })
+        .clone();
+    let cold_tail = compile_math(sess_tail.source(), MathMode::Disp);
+    assert!(
+        cold_tail.issues().iter().any(|i| i.code == "macro-buffer"),
+        "expected cold `macro-buffer`, got {:?}",
+        cold_tail.issues()
+    );
+    assert_eq!(snap_tail.issues(), cold_tail.issues());
+    assert_eq!(
+        snap_tail.emit_tape().as_slice(),
+        cold_tail.emit_tape().as_slice(),
+        "warm session with trailing cached `{{\\a}}` must match cold compile at token limit"
+    );
+
+    // Reverse order: cached `{\a}` BEFORE 32 inserted `\a`s must charge its 1,000 tokens on cache hit!
+    let mut sess_head = Session::with_text(&init_tok_tail, SessionOpts::default());
+    let end_off = init_tok_tail.len();
+    let snap_head = sess_head
+        .edit(Edit {
+            delete: end_off..end_off,
+            insert: &ins_32_a,
+        })
+        .clone();
+    let cold_head = compile_math(sess_head.source(), MathMode::Disp);
+    assert!(cold_head.issues().iter().any(|i| i.code == "macro-buffer"));
+    assert_eq!(snap_head.issues(), cold_head.issues());
+    assert_eq!(
+        snap_head.emit_tape().as_slice(),
+        cold_head.emit_tape().as_slice(),
+        "warm session reusing leading `{{\\a}}` must charge expanded_tokens so trailing `\\a` hits macro-buffer"
+    );
+
+    // Pure `expanded_bytes` limit (`990 * "\\textstyle"` = 990 tokens, 9,900 bytes -> 27 calls = 26,730 tokens < 32,768, 267,300 bytes > 262,144):
+    let def_b = format!("\\def\\b{{{}}}", "\\textstyle".repeat(990));
+    let init_bytes = format!("{def_b}{{\\b}}");
+    let mut sess_bytes = Session::with_text(&init_bytes, SessionOpts::default());
+    assert!(sess_bytes.snapshot().issues().is_empty());
+    let ins_26_b = "\\b ".repeat(26);
+    let snap_bytes = sess_bytes
+        .edit(Edit {
+            delete: init_bytes.len()..init_bytes.len(),
+            insert: &ins_26_b,
+        })
+        .clone();
+    let cold_bytes = compile_math(sess_bytes.source(), MathMode::Disp);
+    assert!(
+        cold_bytes.issues().iter().any(|i| i.code == "macro-buffer"),
+        "expected cold `macro-buffer` on expanded_bytes limit, got {:?}",
+        cold_bytes.issues()
+    );
+    assert_eq!(snap_bytes.issues(), cold_bytes.issues());
+    assert_eq!(
+        snap_bytes.emit_tape().as_slice(),
+        cold_bytes.emit_tape().as_slice(),
+        "warm session reusing `{{\\b}}` must charge expanded_bytes identically to cold compile"
+    );
+
+    // `sep_memo` in `array` `*{27}{c @{\b}}` must also enforce `expanded_bytes`:
+    let sep_overflow = compile_math(
+        &format!("{def_b}\\begin{{array}}{{*{{27}}{{c @{{\\b}}}}}} x \\end{{array}}"),
+        MathMode::Disp,
+    );
+    assert!(
+        sep_overflow
+            .issues()
+            .iter()
+            .any(|i| i.code == "macro-buffer"),
+        "expected `sep_memo` in `array` preamble to enforce `expanded_bytes`, got {:?}",
+        sep_overflow.issues()
+    );
 }
