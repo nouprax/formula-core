@@ -831,7 +831,10 @@ fn env_accepts_opt_bracket(env_name: &str) -> bool {
             | "aligned"
             | "alignedat"
             | "gathered"
+            | "lgathered"
+            | "rgathered"
             | "multlined"
+            | "empheq"
             | "matrix*"
             | "pmatrix*"
             | "bmatrix*"
@@ -839,6 +842,11 @@ fn env_accepts_opt_bracket(env_name: &str) -> bool {
             | "vmatrix*"
             | "Vmatrix*"
             | "smallmatrix*"
+            | "psmallmatrix*"
+            | "bsmallmatrix*"
+            | "Bsmallmatrix*"
+            | "vsmallmatrix*"
+            | "Vsmallmatrix*"
     )
 }
 
@@ -849,6 +857,9 @@ fn env_accepts_mand_brace(env_name: &str) -> bool {
         "array"
             | "darray"
             | "subarray"
+            | "crampedsubarray"
+            | "spreadlines"
+            | "empheq"
             | "alignat"
             | "alignat*"
             | "alignedat"
@@ -1204,6 +1215,16 @@ fn compute_env_header_end(env_name: &str, elems: &[CstElement], start: usize) ->
             && let Some(close_idx) = find_matching_bracket(elems, p)
         {
             pos = close_idx + 1;
+            // `mathtools` `multlined[pos][width]`: consume an immediately adjacent second `[...]`!
+            if env_name == "multlined"
+                && pos < elems.len()
+                && elems[pos]
+                    .as_token()
+                    .is_some_and(|t| t.kind() == TokenKind::OpenBracket)
+                && let Some(close_idx2) = find_matching_bracket(elems, pos)
+            {
+                pos = close_idx2 + 1;
+            }
         }
     }
 

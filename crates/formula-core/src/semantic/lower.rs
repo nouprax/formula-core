@@ -307,8 +307,9 @@ fn lower_scope_cached(
                         ink: PaintToken::Inherit,
                         surface: PaintToken::Semantic(ThemeSlot::ErrorSurface),
                         border_ink: PaintToken::Semantic(ThemeSlot::ErrorStroke),
-                        border_thickness: ONE_PT / 2,
+                        border_thickness: SemDim::fixed_em(ONE_PT / 2),
                         border_dashed: true,
+                        border_sides: 0x0F,
                         padding: SemDim::fixed_em(ONE_PT),
                         width_override: None,
                         placement: ColPlacement::Mid,
@@ -680,6 +681,8 @@ enum StopCond {
     None,
     RightDelim,
     OfKeyword,
+    OverKeyword,
+    EndToggle,
 }
 
 #[derive(Debug)]
@@ -696,6 +699,12 @@ enum StopReason {
         src_len: u32,
     },
     OfKeyword {
+        end_rel: u32,
+    },
+    OverKeyword {
+        end_rel: u32,
+    },
+    EndToggle {
         end_rel: u32,
     },
 }
@@ -1168,6 +1177,24 @@ fn lower_stream_until_inner(
                                 let _ = ctx.probe_macro(name);
                             }
                             stop_reason = StopReason::OfKeyword {
+                                end_rel: item_start.saturating_add(item_len),
+                            };
+                            break;
+                        }
+                        if active_stop == StopCond::OverKeyword && name == "over" {
+                            if !is_frozen_builtin {
+                                let _ = ctx.probe_macro(name);
+                            }
+                            stop_reason = StopReason::OverKeyword {
+                                end_rel: item_start.saturating_add(item_len),
+                            };
+                            break;
+                        }
+                        if active_stop == StopCond::EndToggle && name == "endtoggle" {
+                            if !is_frozen_builtin {
+                                let _ = ctx.probe_macro(name);
+                            }
+                            stop_reason = StopReason::EndToggle {
                                 end_rel: item_start.saturating_add(item_len),
                             };
                             break;

@@ -8,9 +8,9 @@ use super::commands::{
     substitute_macro_params_bounded,
 };
 use super::{
-    ColPlacement, FontChoice, LowerCtx, MathLevel, ONE_EM, ONE_PT, PaintToken, ScopeMode, SemDim,
-    SemanticItem, SemanticKind, SemanticNode, StreamItem, TokenStream, em_from_f32, em_ratio,
-    is_empty_brace_row, lower_scope_cached,
+    ColPlacement, FontChoice, LowerCtx, MacroDef, MathLevel, ONE_EM, ONE_PT, PaintToken, ScopeMode,
+    SemDim, SemanticItem, SemanticKind, SemanticNode, StreamItem, TokenStream, em_from_f32,
+    em_ratio, is_empty_brace_row, lower_scope_cached,
 };
 use crate::cst::{CstElement, CstNode, CstToken, NodeKind, TokenKind, lex_tokens, parse_cst};
 use crate::ir::EmUnit;
@@ -28,10 +28,10 @@ pub(super) fn lower_env_scope_node(
         return lower_user_env(cst_node, &env_name, &user_env, mode, ctx);
     }
 
-    // 2. Single-formula wrapper environments (`equation`, `equation*`, `displaymath`, `math`, `subequations`).
+    // 2. Single-formula wrapper environments (`equation`, `equation*`, `displaymath`, `math`, `subequations`, `spreadlines`).
     if matches!(
         env_name.as_str(),
-        "equation" | "equation*" | "displaymath" | "math" | "subequations"
+        "equation" | "equation*" | "displaymath" | "math" | "subequations" | "spreadlines"
     ) {
         return lower_wrapper_env(cst_node, &env_name, mode, ctx);
     }
@@ -293,26 +293,52 @@ fn lower_wrapper_env(
     ctx: &mut LowerCtx<'_, '_>,
 ) -> Arc<SemanticNode> {
     let mut seq = Vec::new();
-    let target_style = if env_name == "math" {
-        MathLevel::Inline
+    if env_name == "spreadlines" {
+        let first_row_idx = cst_node
+            .children
+            .iter()
+            .position(|c| c.as_node().is_some_and(|n| n.kind == NodeKind::EnvRow))
+            .unwrap_or(cst_node.children.len());
+        let (_, _, hdr_brace) = extract_header_args(&cst_node.children[..first_row_idx]);
+        if let Some((ref dim_str, dim_off)) = hdr_brace {
+            if let Some(d) = parse_dim_str(dim_str.trim()) {
+                let encoded = lex_tokens(&d.value.to_string());
+                ctx.install_macro(
+                    "@spread_jot".into(),
+                    MacroDef::simple(0, None, encoded.into()),
+                    false,
+                );
+            } else {
+                ctx.issue(
+                    "bad-dimen",
+                    format!("invalid dimension '{dim_str}' for \\begin{{spreadlines}}"),
+                    dim_off,
+                    dim_str.len() as u32,
+                );
+            }
+        }
     } else {
-        MathLevel::Disp
-    };
-    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
-    seq.push(SemanticItem {
-        rel_src_start: 0,
-        src_len: 0,
-        node: Arc::new(SemanticNode::new(
-            0,
-            SemanticKind::StyleChange {
-                style: Some(target_style),
-                cramped: Some(false),
-                scale_factor: None,
-                ink: None,
-                non_script: false,
-            },
-        )),
-    });
+        let target_style = if env_name == "math" {
+            MathLevel::Inline
+        } else {
+            MathLevel::Disp
+        };
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        seq.push(SemanticItem {
+            rel_src_start: 0,
+            src_len: 0,
+            node: Arc::new(SemanticNode::new(
+                0,
+                SemanticKind::StyleChange {
+                    style: Some(target_style),
+                    cramped: Some(false),
+                    scale_factor: None,
+                    ink: None,
+                    non_script: false,
+                },
+            )),
+        });
+    }
 
     let mut rel_off = 0u32;
     for el in cst_node.children.iter() {
@@ -357,9 +383,47 @@ fn lower_wrapper_env(
     ))
 }
 
+fn parse_empheq_delim(spec: &str) -> Option<char> {
+    let s = spec.trim();
+    match s {
+        r"\empheqlbrace" | r"\empheqbiglbrace" | r"\{" | "{" => Some('{'),
+        r"\empheqrbrace" | r"\empheqbigrbrace" | r"\}" | "}" => Some('}'),
+        r"\empheqlbrack" | r"\empheqbiglbrack" | "[" => Some('['),
+        r"\empheqrbrack" | r"\empheqbigrbrack" | "]" => Some(']'),
+        r"\empheqlparen" | r"\empheqbiglparen" | "(" => Some('('),
+        r"\empheqrparen" | r"\empheqbigrparen" | ")" => Some(')'),
+        r"\empheqlvert" | r"\empheqrvert" | r"\empheqbiglvert" | r"\empheqbigrvert" | "|"
+        | r"\vert" => Some('|'),
+        r"\empheqlVert" | r"\empheqrVert" | r"\empheqbiglVert" | r"\empheqbigrVert" | r"\|"
+        | r"\Vert" => Some('\u{2016}'),
+        r"\empheqlangle" | r"\empheqbiglangle" | r"\langle" => Some('\u{27E8}'),
+        r"\empheqrangle" | r"\empheqbigrangle" | r"\rangle" => Some('\u{27E9}'),
+        r"\empheqlceil" | r"\lceil" => Some('\u{2308}'),
+        r"\empheqrceil" | r"\rceil" => Some('\u{2309}'),
+        r"\empheqlfloor" | r"\lfloor" => Some('\u{230A}'),
+        r"\empheqrfloor" | r"\rfloor" => Some('\u{230B}'),
+        "." | "" => None,
+        _ => s.chars().last(),
+    }
+}
+
+fn parse_empheq_opts(opts: &str) -> (Option<char>, Option<char>) {
+    let (mut left, mut right) = (None, None);
+    for kv in opts.split(',') {
+        if let Some((k, v)) = kv.split_once('=') {
+            match k.trim() {
+                "left" => left = parse_empheq_delim(v),
+                "right" => right = parse_empheq_delim(v),
+                _ => {}
+            }
+        }
+    }
+    (left, right)
+}
+
 fn lower_grid_env(
     cst_node: &CstNode,
-    env_name: &str,
+    raw_env_name: &str,
     mode: ScopeMode,
     ctx: &mut LowerCtx<'_, '_>,
 ) -> Arc<SemanticNode> {
@@ -373,10 +437,28 @@ fn lower_grid_env(
     let (opt_bracket, opt_bracket2, hdr_brace) =
         extract_header_args(&cst_node.children[..first_row_idx]);
 
+    let mut effective_env_buf = String::new();
+    let mut empheq_delims: Option<(Option<char>, Option<char>)> = None;
+    let env_name: &str = if raw_env_name == "empheq" {
+        if let Some(ref opts) = opt_bracket {
+            empheq_delims = Some(parse_empheq_opts(opts));
+        }
+        if let Some((ref inner, _)) = hdr_brace {
+            let inner_name = inner.split('=').next().unwrap_or("align").trim();
+            effective_env_buf.push_str(inner_name);
+            effective_env_buf.as_str()
+        } else {
+            "align"
+        }
+    } else {
+        raw_env_name
+    };
+
     // Configure environment defaults matching TeX / `amsmath` / `mathtools`.
     let mut open_delim = None;
     let mut close_delim = None;
     let mut cell_style = Some(MathLevel::Inline);
+    let mut cell_cramped = false;
     let mut anchor = VertAnchor::Axis;
     let mut row_baseline_em = em_from_f32(1.2);
     let mut row_line_gap_em = em_from_f32(0.1);
@@ -390,6 +472,7 @@ fn lower_grid_env(
     let mut raw_array_slots: Option<Vec<RawPreambleSlot>> = None;
     let mut v_rules: Vec<StrokeKind> = Vec::new();
     let mut is_pair_alignment = false;
+    let mut uses_spread_jot = false;
 
     match env_name {
         "pmatrix" | "pmatrix*" => {
@@ -412,22 +495,50 @@ fn lower_grid_env(
             open_delim = Some('\u{2016}');
             close_delim = Some('\u{2016}');
         }
-        "smallmatrix" | "smallmatrix*" => {
+        "smallmatrix" | "smallmatrix*" | "psmallmatrix" | "psmallmatrix*" | "bsmallmatrix"
+        | "bsmallmatrix*" | "Bsmallmatrix" | "Bsmallmatrix*" | "vsmallmatrix" | "vsmallmatrix*"
+        | "Vsmallmatrix" | "Vsmallmatrix*" => {
             cell_style = Some(MathLevel::Script);
             row_baseline_em = em_from_f32(0.9);
             row_line_gap_em = em_from_f32(0.08);
             strut_ascent_em = em_from_f32(0.6);
             strut_descent_em = em_from_f32(0.25);
-            default_col_gap = SemDim::math_mu(em_ratio(ONE_EM, 6, 18)); // `\thickspace`
+            default_col_gap = SemDim::math_mu(em_ratio(ONE_EM, 5, 18));
+            match env_name.trim_end_matches('*') {
+                "psmallmatrix" => {
+                    open_delim = Some('(');
+                    close_delim = Some(')');
+                }
+                "bsmallmatrix" => {
+                    open_delim = Some('[');
+                    close_delim = Some(']');
+                }
+                "Bsmallmatrix" => {
+                    open_delim = Some('{');
+                    close_delim = Some('}');
+                }
+                "vsmallmatrix" => {
+                    open_delim = Some('|');
+                    close_delim = Some('|');
+                }
+                "Vsmallmatrix" => {
+                    open_delim = Some('\u{2016}');
+                    close_delim = Some('\u{2016}');
+                }
+                _ => {}
+            }
         }
         "cases" | "cases*" | "dcases" | "dcases*" | "numcases" | "subnumcases" => {
             open_delim = Some('{');
             close_delim = None;
-            cell_style = Some(if env_name.starts_with("dcases") {
-                MathLevel::Disp
-            } else {
-                MathLevel::Inline
-            });
+            cell_style = Some(
+                if env_name.starts_with("dcases") || matches!(env_name, "numcases" | "subnumcases")
+                {
+                    MathLevel::Disp
+                } else {
+                    MathLevel::Inline
+                },
+            );
             row_baseline_em = em_from_f32(1.44);
             cols.push(ColSpec {
                 align: ColPlacement::Start,
@@ -482,8 +593,9 @@ fn lower_grid_env(
                 v_rules = parsed_v;
             }
         }
-        "subarray" => {
+        "subarray" | "crampedsubarray" => {
             cell_style = Some(MathLevel::Script);
+            cell_cramped = env_name == "crampedsubarray";
             row_baseline_em = em_from_f32(0.85);
             row_line_gap_em = em_from_f32(0.08);
             strut_ascent_em = em_from_f32(0.58);
@@ -500,6 +612,7 @@ fn lower_grid_env(
         "align" | "align*" | "aligned" | "flalign" | "flalign*" | "split" => {
             cell_style = Some(MathLevel::Disp);
             is_pair_alignment = true;
+            uses_spread_jot = true;
             row_baseline_em = em_from_f32(1.5);
             row_line_gap_em = em_from_f32(0.4);
             if env_name == "aligned"
@@ -508,9 +621,11 @@ fn lower_grid_env(
                 anchor = parse_vert_anchor(pos);
             }
         }
-        "alignat" | "alignat*" | "alignedat" | "xalignat" | "xalignat*" | "xxalignat" => {
+        "alignat" | "alignat*" | "alignedat" | "xalignat" | "xalignat*" | "xxalignat"
+        | "eqalignno" | "leqalignno" => {
             cell_style = Some(MathLevel::Disp);
             is_pair_alignment = true;
+            uses_spread_jot = true;
             row_baseline_em = em_from_f32(1.5);
             row_line_gap_em = em_from_f32(0.4);
             default_col_gap = SemDim::ZERO;
@@ -520,15 +635,25 @@ fn lower_grid_env(
                 anchor = parse_vert_anchor(pos);
             }
         }
-        "gather" | "gather*" | "gathered" | "multline" | "multline*" | "multlined" => {
+        "gather" | "gather*" | "gathered" | "lgathered" | "rgathered" | "multline"
+        | "multline*" | "multlined" => {
             cell_style = Some(MathLevel::Disp);
+            uses_spread_jot = true;
             row_baseline_em = em_from_f32(1.5);
             row_line_gap_em = em_from_f32(0.4);
-            default_col_align = ColPlacement::Mid;
+            default_col_align = match env_name {
+                "lgathered" => ColPlacement::Start,
+                "rgathered" => ColPlacement::End,
+                _ => ColPlacement::Mid,
+            };
             if env_name == "gathered"
                 && let Some(ref pos) = opt_bracket
             {
                 anchor = parse_vert_anchor(pos);
+            } else if matches!(env_name, "lgathered" | "rgathered") {
+                anchor = opt_bracket
+                    .as_deref()
+                    .map_or(VertAnchor::Top, parse_vert_anchor);
             } else if env_name == "multlined"
                 && let Some(ref first_opt) = opt_bracket
             {
@@ -566,6 +691,19 @@ fn lower_grid_env(
         _ => {}
     }
 
+    if let Some((e_open, e_close)) = empheq_delims {
+        open_delim = e_open;
+        close_delim = e_close;
+    }
+
+    if uses_spread_jot && let Some(mac) = ctx.probe_macro("@spread_jot") {
+        let jot_str: String = mac.body.iter().map(CstToken::as_str).collect();
+        if let Ok(extra_em) = jot_str.trim().parse::<i32>() {
+            row_line_gap_em = (row_line_gap_em.saturating_add(extra_em)).max(0);
+            row_baseline_em = (row_baseline_em.saturating_add(extra_em)).max(0);
+        }
+    }
+
     // `*`-matrix optional `[l/c/r]` column alignment override
     if env_name.ends_with("matrix*")
         && let Some(ref al) = opt_bracket
@@ -575,6 +713,29 @@ fn lower_grid_env(
             "r" => ColPlacement::End,
             _ => ColPlacement::Mid,
         };
+    }
+
+    // Extract per-column preamble metadata (`p`/`m`/`b` text mode, `>{...}`, `<{...}`, `>{\columncolor...}`).
+    let mut col_meta: Vec<UserColMeta> = Vec::new();
+    let mut col_surfaces: Vec<PaintToken> = Vec::new();
+    if let Some(ref raw_slots) = raw_array_slots {
+        for s in raw_slots {
+            if let RawPreambleSlot::UserCol {
+                is_text_col,
+                pre_decl,
+                post_decl,
+                ..
+            } = s
+            {
+                let (clean_pre, col_bg) = extract_columncolor_from_decl(pre_decl, ctx);
+                col_surfaces.push(col_bg);
+                col_meta.push(UserColMeta {
+                    is_text_col: *is_text_col,
+                    pre_decl: clean_pre,
+                    post_decl: post_decl.clone(),
+                });
+            }
+        }
     }
 
     // Lower each `EnvRow` and `EnvCell` via `lower_scope_cached` so untouched cells hit `SemanticCache`!
@@ -614,8 +775,8 @@ fn lower_grid_env(
                 env_name,
                 "cases*" | "dcases*" | "rcases*" | "drcases*" | "numcases" | "subnumcases"
             );
-            let (mut cell_items, lead_rule, row_bg, trail_rule, row_shove) =
-                lower_table_row_cells(row_cst, elem_off, mode, second_col_is_text, ctx);
+            let (mut cell_items, cell_bgs, lead_rule, row_bg, trail_rule, row_shove) =
+                lower_table_row_cells(row_cst, elem_off, mode, second_col_is_text, &col_meta, ctx);
 
             if lead_rule != StrokeKind::None
                 && let Some(slot) = h_rules.last_mut()
@@ -655,6 +816,7 @@ fn lower_grid_env(
                     cells: cell_items.into(),
                     extra_space,
                     row_surface: row_bg,
+                    cell_surfaces: cell_bgs.into(),
                     col0_placement: if is_multline_env { row_shove } else { None },
                 });
                 h_rules.push(trail_rule);
@@ -693,6 +855,9 @@ fn lower_grid_env(
         while user_col_count < target_user_cols {
             raw_slots.push(RawPreambleSlot::UserCol {
                 align: default_col_align,
+                is_text_col: false,
+                pre_decl: String::new(),
+                post_decl: String::new(),
             });
             v_rules.push(StrokeKind::None);
             user_col_count += 1;
@@ -729,7 +894,7 @@ fn lower_grid_env(
         for (k, raw_slot) in raw_slots.into_iter().enumerate() {
             let (lpad, rpad) = pads[k];
             match raw_slot {
-                RawPreambleSlot::UserCol { align } => {
+                RawPreambleSlot::UserCol { align, .. } => {
                     let col_idx = seen_user_cols;
                     seen_user_cols += 1;
                     cols.push(ColSpec {
@@ -853,7 +1018,7 @@ fn lower_grid_env(
                 ColPlacement::Start
             };
             let gap = if c % 2 == 1 && c + 1 < max_cols {
-                if env_name.contains("alignat") {
+                if matches!(env_name, "alignat" | "alignat*" | "alignedat") {
                     SemDim::ZERO
                 } else {
                     SemDim::font_em(2 * ONE_EM) // `\qquad` between alignment pairs
@@ -895,6 +1060,7 @@ fn lower_grid_env(
         cols: cols.into(),
         array_slots,
         cell_style,
+        cell_cramped,
         anchor,
         open_delim,
         close_delim,
@@ -904,16 +1070,124 @@ fn lower_grid_env(
         strut_descent_em,
         edge_pad_em,
         min_width,
+        col_surfaces: col_surfaces.into(),
         h_rules: h_rules.into(),
         v_rules: v_rules.into(),
         is_pair_alignment,
     };
 
     ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
-    Arc::new(SemanticNode::new(
+    let table_node = Arc::new(SemanticNode::new(
         cst_node.text_len,
         SemanticKind::Table(Box::new(spec)),
-    ))
+    ));
+
+    // `cases` package `numcases` / `subnumcases`: prepend mandatory `{lhs}` before the `{` cases grid!
+    if matches!(raw_env_name, "numcases" | "subnumcases")
+        && let Some((ref lhs_src, lhs_off)) = hdr_brace
+        && !lhs_src.trim().is_empty()
+    {
+        let lhs_len = lhs_src.len() as u32;
+        let span_map = SynSpanMap {
+            outer_len: lhs_len,
+            inner_1to1: Some((0, lhs_len, 0)),
+        };
+        let (lhs_cst, _) = parse_cst(lhs_src);
+        let lhs_out = lower_scope_cached(
+            &lhs_cst,
+            0,
+            mode,
+            ctx.env,
+            ctx.cache,
+            ctx.counts,
+            ctx.budget,
+            ctx.depth + 1,
+            true,
+        );
+        merge_synthetic_scope_deps(ctx, &lhs_out, lhs_off, span_map);
+        let lhs_remapped = remap_synthetic_node(&lhs_out.node, 0, 0, lhs_len, span_map);
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(2);
+        let disp_switch = SemanticItem {
+            rel_src_start: 0,
+            src_len: 0,
+            node: Arc::new(SemanticNode::new(
+                0,
+                SemanticKind::StyleChange {
+                    style: Some(MathLevel::Disp),
+                    cramped: Some(false),
+                    scale_factor: None,
+                    ink: None,
+                    non_script: false,
+                },
+            )),
+        };
+        let lhs_item = SemanticItem {
+            rel_src_start: lhs_off,
+            src_len: lhs_len,
+            node: lhs_remapped,
+        };
+        let tbl_item = SemanticItem {
+            rel_src_start: 0,
+            src_len: cst_node.text_len,
+            node: table_node,
+        };
+        return Arc::new(SemanticNode::new(
+            cst_node.text_len,
+            SemanticKind::Row {
+                items: Arc::from([disp_switch, lhs_item, tbl_item]),
+                is_brace_scope: true,
+                edit_zone: true,
+            },
+        ));
+    }
+
+    table_node
+}
+
+#[derive(Clone, Debug, Default)]
+struct UserColMeta {
+    is_text_col: bool,
+    pre_decl: String,
+    post_decl: String,
+}
+
+fn extract_columncolor_from_decl(decl: &str, ctx: &mut LowerCtx<'_, '_>) -> (String, PaintToken) {
+    let trimmed = decl.trim();
+    let Some(rest) = trimmed.strip_prefix(r"\columncolor") else {
+        return (decl.to_owned(), PaintToken::Inherit);
+    };
+    if rest.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+        return (decl.to_owned(), PaintToken::Inherit);
+    }
+    let mut pos = 0usize;
+    let skip_ws = |s: &str, p: &mut usize| {
+        while *p < s.len() && s[*p..].starts_with(char::is_whitespace) {
+            *p += s[*p..].chars().next().map_or(1, char::len_utf8);
+        }
+    };
+    skip_ws(rest, &mut pos);
+    let mut model = String::new();
+    if rest[pos..].starts_with('[')
+        && let Some(end_b) = rest[pos + 1..].find(']')
+    {
+        model.push_str(&rest[pos + 1..pos + 1 + end_b]);
+        pos += 1 + end_b + 1;
+    }
+    skip_ws(rest, &mut pos);
+    let (color_str, _, _, _) = read_preamble_arg(rest, &mut pos, 0, 0);
+    // Skip up to two optional `[left_overhang][right_overhang]` brackets!
+    for _ in 0..2 {
+        skip_ws(rest, &mut pos);
+        if rest[pos..].starts_with('[')
+            && let Some(end_b) = rest[pos + 1..].find(']')
+        {
+            pos += 1 + end_b + 1;
+        } else {
+            break;
+        }
+    }
+    let paint = resolve_paint_spec(&model, &color_str, ctx, 0, 0);
+    (rest[pos..].to_owned(), paint)
 }
 
 fn lower_table_row_cells(
@@ -921,15 +1195,18 @@ fn lower_table_row_cells(
     row_rel_offset: u32,
     mode: ScopeMode,
     second_col_is_text: bool,
+    col_meta: &[UserColMeta],
     ctx: &mut LowerCtx<'_, '_>,
 ) -> (
     Vec<SemanticItem>,
+    Vec<PaintToken>,
     StrokeKind,
     PaintToken,
     StrokeKind,
     Option<ColPlacement>,
 ) {
     let mut cells = Vec::new();
+    let mut cell_bgs = Vec::new();
     let mut lead_rule = StrokeKind::None;
     let mut trail_rule = StrokeKind::None;
     let mut row_bg = PaintToken::Inherit;
@@ -940,7 +1217,10 @@ fn lower_table_row_cells(
         let c_len = child.text_len();
         if let Some(cell_cst) = child.as_node().filter(|n| n.kind == NodeKind::EnvCell) {
             let col_idx = cells.len();
-            let cell_mode = if second_col_is_text && col_idx == 1 {
+            let meta = col_meta.get(col_idx);
+            let is_text =
+                (second_col_is_text && col_idx == 1) || meta.is_some_and(|m| m.is_text_col);
+            let cell_mode = if is_text {
                 ScopeMode {
                     in_text: true,
                     font: FontChoice::Roman,
@@ -950,12 +1230,9 @@ fn lower_table_row_cells(
                 mode
             };
 
-            // Check for leading `\hline` / `\hdashline` / `\rowcolor{...}` / `\shoveleft` / `\shoveright` at cell 0!
-            let (strip_elems, rule_found, bg_found, shove_found) = if col_idx == 0 {
-                scan_row_directives(&cell_cst.children, ctx, cur_off)
-            } else {
-                (0, StrokeKind::None, PaintToken::Inherit, None)
-            };
+            // Check leading `\hline` / `\hdashline` / `\cline` / `\rowcolor` / `\shove*` (col 0) and `\cellcolor` (any col)!
+            let (strip_elems, rule_found, bg_found, cell_bg_found, shove_found) =
+                scan_cell_directives(&cell_cst.children, col_idx == 0, ctx, cur_off);
             if rule_found != StrokeKind::None {
                 lead_rule = rule_found;
             }
@@ -965,6 +1242,7 @@ fn lower_table_row_cells(
             if shove_found.is_some() {
                 row_shove = shove_found;
             }
+            cell_bgs.push(cell_bg_found);
 
             let is_ws_tok = |el: &CstElement| {
                 el.as_token()
@@ -982,7 +1260,52 @@ fn lower_table_row_cells(
                 }
             }
 
-            if start_el > 0 || end_el < cell_cst.children.len() {
+            let has_col_decl = meta
+                .is_some_and(|m| !m.pre_decl.trim().is_empty() || !m.post_decl.trim().is_empty());
+
+            if has_col_decl {
+                let m = meta.expect("checked Some");
+                let skip_bytes: u32 = cell_cst.children[..start_el]
+                    .iter()
+                    .map(CstElement::text_len)
+                    .sum();
+                let rem = &cell_cst.children[start_el..end_el];
+                let rem_bytes: u32 = rem.iter().map(CstElement::text_len).sum();
+                let mut cell_body = String::new();
+                for el in rem {
+                    match el {
+                        CstElement::Token(t) => cell_body.push_str(t.as_str()),
+                        CstElement::Node(n) => cell_body.push_str(&n.reconstruct_text()),
+                    }
+                }
+                let pre_len = m.pre_decl.len() as u32;
+                let syn_src = format!("{}{}{}", m.pre_decl, cell_body, m.post_decl);
+                let span_map = SynSpanMap {
+                    outer_len: rem_bytes,
+                    inner_1to1: Some((pre_len, rem_bytes, 0)),
+                };
+                let (syn_cst, _) = parse_cst(&syn_src);
+                let cell_out = lower_scope_cached(
+                    &syn_cst,
+                    0,
+                    cell_mode,
+                    ctx.env,
+                    ctx.cache,
+                    ctx.counts,
+                    ctx.budget,
+                    ctx.depth + 1,
+                    true,
+                );
+                let cell_rel_start = cur_off.saturating_add(skip_bytes);
+                merge_synthetic_scope_deps(ctx, &cell_out, cell_rel_start, span_map);
+                let remapped =
+                    remap_synthetic_node(&cell_out.node, 0, pre_len, rem_bytes, span_map);
+                cells.push(SemanticItem {
+                    rel_src_start: cell_rel_start,
+                    src_len: rem_bytes,
+                    node: remapped,
+                });
+            } else if start_el > 0 || end_el < cell_cst.children.len() {
                 let skip_bytes: u32 = cell_cst.children[..start_el]
                     .iter()
                     .map(CstElement::text_len)
@@ -1053,7 +1376,7 @@ fn lower_table_row_cells(
     }
 
     trail_rule = StrokeKind::None;
-    (cells, lead_rule, row_bg, trail_rule, row_shove)
+    (cells, cell_bgs, lead_rule, row_bg, trail_rule, row_shove)
 }
 
 fn is_empty_cell(node: &SemanticNode) -> bool {
@@ -1067,14 +1390,91 @@ fn is_empty_cell(node: &SemanticNode) -> bool {
     }
 }
 
-fn scan_row_directives(
+fn consume_table_color_args(
     elems: &[CstElement],
+    i: &mut usize,
     ctx: &mut LowerCtx<'_, '_>,
     rel_off: u32,
-) -> (usize, StrokeKind, PaintToken, Option<ColPlacement>) {
+) -> Option<PaintToken> {
+    let skip_ws = |i: &mut usize| {
+        while *i < elems.len()
+            && elems[*i]
+                .as_token()
+                .is_some_and(|t| matches!(t.kind(), TokenKind::Whitespace | TokenKind::Comment))
+        {
+            *i += 1;
+        }
+    };
+    let skip_bracket = |i: &mut usize| -> Option<String> {
+        if *i < elems.len()
+            && elems[*i]
+                .as_token()
+                .is_some_and(|t| t.kind() == TokenKind::OpenBracket)
+        {
+            *i += 1;
+            let mut s = String::new();
+            while *i < elems.len() {
+                if elems[*i]
+                    .as_token()
+                    .is_some_and(|t| t.kind() == TokenKind::CloseBracket)
+                {
+                    *i += 1;
+                    return Some(s);
+                }
+                if let Some(t) = elems[*i].as_token() {
+                    s.push_str(t.as_str());
+                } else if let Some(n) = elems[*i].as_node() {
+                    s.push_str(&n.reconstruct_text());
+                }
+                *i += 1;
+            }
+            return Some(s);
+        }
+        None
+    };
+
+    skip_ws(i);
+    let model = skip_bracket(i).unwrap_or_default();
+    skip_ws(i);
+    let b_node = elems
+        .get(*i)?
+        .as_node()
+        .filter(|n| n.kind == NodeKind::BraceScope)?;
+    let raw = b_node.reconstruct_text();
+    let inner = raw
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .unwrap_or(&raw);
+    let paint = resolve_paint_spec(&model, inner, ctx, rel_off, 0);
+    *i += 1;
+    // Strip optional `[left_overhang][right_overhang]` brackets!
+    for _ in 0..2 {
+        let saved = *i;
+        skip_ws(i);
+        if skip_bracket(i).is_none() {
+            *i = saved;
+            break;
+        }
+    }
+    Some(paint)
+}
+
+fn scan_cell_directives(
+    elems: &[CstElement],
+    is_col0: bool,
+    ctx: &mut LowerCtx<'_, '_>,
+    rel_off: u32,
+) -> (
+    usize,
+    StrokeKind,
+    PaintToken,
+    PaintToken,
+    Option<ColPlacement>,
+) {
     let mut i = 0usize;
     let mut rule = StrokeKind::None;
-    let mut bg = PaintToken::Inherit;
+    let mut row_bg = PaintToken::Inherit;
+    let mut cell_bg = PaintToken::Inherit;
     let mut shove = None;
 
     while i < elems.len() {
@@ -1085,25 +1485,18 @@ fn scan_row_directives(
             }
             if tok.kind() == TokenKind::ControlWord {
                 match tok.as_str() {
-                    "\\hline" => {
+                    "\\hline" if is_col0 => {
                         rule = StrokeKind::Solid;
                         i += 1;
                         continue;
                     }
-                    "\\hdashline" => {
+                    "\\hdashline" if is_col0 => {
                         rule = StrokeKind::Dashed;
                         i += 1;
                         continue;
                     }
-                    "\\shoveleft" => {
-                        shove = Some(ColPlacement::Start);
-                        break;
-                    }
-                    "\\shoveright" => {
-                        shove = Some(ColPlacement::End);
-                        break;
-                    }
-                    "\\rowcolor" => {
+                    "\\cline" if is_col0 => {
+                        rule = StrokeKind::Solid;
                         i += 1;
                         while i < elems.len()
                             && elems[i].as_token().is_some_and(|t| {
@@ -1112,49 +1505,42 @@ fn scan_row_directives(
                         {
                             i += 1;
                         }
-                        // Optional `[model]`
-                        let mut model = String::new();
                         if i < elems.len()
                             && elems[i]
-                                .as_token()
-                                .is_some_and(|t| t.kind() == TokenKind::OpenBracket)
-                        {
-                            i += 1;
-                            while i < elems.len() {
-                                if elems[i]
-                                    .as_token()
-                                    .is_some_and(|t| t.kind() == TokenKind::CloseBracket)
-                                {
-                                    i += 1;
-                                    break;
-                                }
-                                if let Some(t) = elems[i].as_token() {
-                                    model.push_str(t.as_str());
-                                }
-                                i += 1;
-                            }
-                        }
-                        while i < elems.len()
-                            && elems[i].as_token().is_some_and(|t| {
-                                matches!(t.kind(), TokenKind::Whitespace | TokenKind::Comment)
-                            })
-                        {
-                            i += 1;
-                        }
-                        if i < elems.len()
-                            && let Some(b_node) = elems[i]
                                 .as_node()
-                                .filter(|n| n.kind == NodeKind::BraceScope)
+                                .is_some_and(|n| n.kind == NodeKind::BraceScope)
                         {
-                            let raw = b_node.reconstruct_text();
-                            let inner = raw
-                                .strip_prefix('{')
-                                .and_then(|s| s.strip_suffix('}'))
-                                .unwrap_or(&raw);
-                            bg = resolve_paint_spec(&model, inner, ctx, rel_off, 0);
                             i += 1;
+                        }
+                        continue;
+                    }
+                    "\\shoveleft" if is_col0 => {
+                        shove = Some(ColPlacement::Start);
+                        break;
+                    }
+                    "\\shoveright" if is_col0 => {
+                        shove = Some(ColPlacement::End);
+                        break;
+                    }
+                    "\\rowcolor" if is_col0 => {
+                        let saved = i;
+                        i += 1;
+                        if let Some(p) = consume_table_color_args(elems, &mut i, ctx, rel_off) {
+                            row_bg = p;
                             continue;
                         }
+                        i = saved;
+                        break;
+                    }
+                    "\\cellcolor" => {
+                        let saved = i;
+                        i += 1;
+                        if let Some(p) = consume_table_color_args(elems, &mut i, ctx, rel_off) {
+                            cell_bg = p;
+                            continue;
+                        }
+                        i = saved;
+                        break;
                     }
                     _ => break,
                 }
@@ -1163,7 +1549,7 @@ fn scan_row_directives(
         break;
     }
 
-    (i, rule, bg, shove)
+    (i, rule, row_bg, cell_bg, shove)
 }
 
 fn extract_header_args(
@@ -1298,6 +1684,9 @@ const MAX_ARRAY_PREAMBLE_DEPTH: usize = 16;
 enum RawPreambleSlot {
     UserCol {
         align: ColPlacement,
+        is_text_col: bool,
+        pre_decl: String,
+        post_decl: String,
     },
     ExtraCol {
         src: String,
@@ -1340,12 +1729,14 @@ fn parse_array_preamble_bounded(
         return (slots, v_rules);
     }
     let mut pos = 0usize;
+    let mut pending_pre = String::new();
 
     while pos < preamble.len() {
         let ch = preamble[pos..].chars().next().expect("pos < len");
         match ch {
             'l' | 'c' | 'r' | 'p' | 'm' | 'b' | 'P' | 'M' | 'B' | 'w' | 'W' => {
                 pos += ch.len_utf8();
+                let is_text_col = matches!(ch, 'p' | 'm' | 'b');
                 let align = match ch {
                     'w' | 'W' => {
                         let (al_str, _, _, _) =
@@ -1370,7 +1761,13 @@ fn parse_array_preamble_bounded(
                     break;
                 }
                 *user_cols += 1;
-                slots.push(RawPreambleSlot::UserCol { align });
+                let pre_decl = std::mem::take(&mut pending_pre);
+                slots.push(RawPreambleSlot::UserCol {
+                    align,
+                    is_text_col,
+                    pre_decl,
+                    post_decl: String::new(),
+                });
                 v_rules.push(StrokeKind::None);
             }
             '|' => {
@@ -1463,13 +1860,23 @@ fn parse_array_preamble_bounded(
                             break 'rep_loop;
                         }
                         match s_slot {
-                            RawPreambleSlot::UserCol { align } => {
+                            RawPreambleSlot::UserCol {
+                                align,
+                                is_text_col,
+                                pre_decl,
+                                post_decl,
+                            } => {
                                 if *user_cols >= MAX_ARRAY_PREAMBLE_COLS {
                                     *exceeded = true;
                                     break 'rep_loop;
                                 }
                                 *user_cols += 1;
-                                slots.push(RawPreambleSlot::UserCol { align: *align });
+                                slots.push(RawPreambleSlot::UserCol {
+                                    align: *align,
+                                    is_text_col: *is_text_col,
+                                    pre_decl: pre_decl.clone(),
+                                    post_decl: post_decl.clone(),
+                                });
                             }
                             RawPreambleSlot::ExtraCol { src, unspaced, .. } => {
                                 slots.push(RawPreambleSlot::ExtraCol {
@@ -1512,9 +1919,21 @@ fn parse_array_preamble_bounded(
                     }
                 }
             }
-            '>' | '<' => {
+            '>' => {
                 pos += 1;
-                let _ = read_preamble_arg(preamble, &mut pos, pre_inner_off, depth);
+                let (decl, _, _, _) = read_preamble_arg(preamble, &mut pos, pre_inner_off, depth);
+                pending_pre.push_str(&decl);
+            }
+            '<' => {
+                pos += 1;
+                let (decl, _, _, _) = read_preamble_arg(preamble, &mut pos, pre_inner_off, depth);
+                if let Some(RawPreambleSlot::UserCol { post_decl, .. }) = slots
+                    .iter_mut()
+                    .rev()
+                    .find(|s| matches!(s, RawPreambleSlot::UserCol { .. }))
+                {
+                    post_decl.push_str(&decl);
+                }
             }
             _ => {
                 pos += ch.len_utf8();

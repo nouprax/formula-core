@@ -243,6 +243,25 @@ impl Composer<'_, '_> {
                 self.record_char(*raw_ch);
                 self.record_char(*styled_ch);
                 let scale = ctx.total_scale(&self.consts);
+                if matches!(*raw_ch, '\u{E408}'..='\u{E42E}') {
+                    let mh_frame = compose_mhchem_glyph(
+                        self.font,
+                        &self.consts,
+                        *raw_ch,
+                        scale,
+                        node.src_len,
+                        ctx.ink,
+                    );
+                    return ComposedBox {
+                        accent_attach: mh_frame.bounds.width / 2,
+                        frame: Arc::new(mh_frame),
+                        first_class: *class,
+                        last_class: *class,
+                        italic_corr: 0,
+                        is_one_char: false,
+                        slant_in_advance: false,
+                    };
+                }
                 let rc = resolve_char_metrics(
                     self.font, *raw_ch, *styled_ch, *fc, *bold_mode, *in_text, ctx.style, scale,
                 );
@@ -342,6 +361,8 @@ impl Composer<'_, '_> {
                 den,
                 rule_thickness,
                 forced_style,
+                size_factor,
+                frac_ink,
                 open_delim,
                 close_delim,
                 num_align,
@@ -359,7 +380,7 @@ impl Composer<'_, '_> {
                     num,
                     den,
                     *rule_thickness,
-                    *forced_style,
+                    (*forced_style, *size_factor, *frac_ink),
                     *open_delim,
                     *close_delim,
                     *num_align,
@@ -407,16 +428,24 @@ impl Composer<'_, '_> {
                 if let Some(ch) = *delim {
                     self.record_char(ch);
                 }
-                let scale = ctx.total_scale(&self.consts);
-                let target_h = em_mul(*target_total_em, scale);
-                let d_frame = build_vertical_delimiter(
+                // `\big`, `\Big`, `\bigg`, `\Bigg` scale with `ctx.user_scale` (not script style)
+                // and sit in a centered vbox strut of height `target_raw` around the math axis!
+                let d_scale = ctx.user_scale;
+                let target_raw = em_mul(*target_total_em, d_scale);
+                let target_h = em_ratio(target_raw, 901, 1000).max(em_sub(target_raw, 5 * ONE_PT));
+                let mut d_frame = build_vertical_delimiter(
                     self.font,
                     &self.consts,
                     *delim,
                     target_h,
-                    scale,
+                    d_scale,
                     ctx.ink,
                 );
+                let axis = em_mul(self.consts.axis_height, ctx.total_scale(&self.consts));
+                let strut_asc = em_add(axis, target_raw / 2).max(0);
+                let strut_desc = em_sub(target_raw / 2, axis).max(0);
+                d_frame.bounds.ascent = d_frame.bounds.ascent.max(strut_asc);
+                d_frame.bounds.descent = d_frame.bounds.descent.max(strut_desc);
                 // Rebind leaf spans to `0..node.src_len` so clicking/selecting fixed delims maps cleanly.
                 let rebound = rebind_frame_span(d_frame, node.src_len);
                 ComposedBox {
@@ -444,11 +473,20 @@ impl Composer<'_, '_> {
                 ch,
                 over,
                 is_square_bracket,
+                limits,
+                rule_thickness,
+                arm_len,
                 body,
-                ..
             } => {
                 self.record_char(*ch);
-                self.compose_horiz_brace(node.src_len, *ch, *over, *is_square_bracket, body, ctx)
+                self.compose_horiz_brace(
+                    node.src_len,
+                    *ch,
+                    *over,
+                    (*is_square_bracket, *limits, *rule_thickness, *arm_len),
+                    body,
+                    ctx,
+                )
             }
             SemanticKind::Stack {
                 base,
@@ -495,6 +533,7 @@ impl Composer<'_, '_> {
                 border_ink,
                 border_thickness,
                 border_dashed,
+                border_sides,
                 padding,
                 width_override,
                 placement,
@@ -505,27 +544,103 @@ impl Composer<'_, '_> {
                     inner_ctx.ink = *ink;
                 }
                 let inner = self.compose_cached(&body.node, inner_ctx);
-                let pad = self.resolve_dim(*padding, ctx);
-                let rule_th = *border_thickness;
-                let side_off = em_add(pad, rule_th);
+                let pad = self.resolve_dim(*padding, ctx).max(0);
+                let sides = *border_sides;
+                let raw_th = if sides != 0 {
+                    self.resolve_dim(*border_thickness, ctx).max(0)
+                } else {
+                    0
+                };
+                let full_four_sides = sides == 0x0F && raw_th > 0;
+                let has_top = (sides & 0x01) != 0 && raw_th > 0;
+                let has_right = (sides & 0x02) != 0 && raw_th > 0;
+                let has_bot = (sides & 0x04) != 0 && raw_th > 0;
+                let has_left = (sides & 0x08) != 0 && raw_th > 0;
+                let l_off = em_add(pad, if has_left { raw_th } else { 0 });
+                let r_off = em_add(pad, if has_right { raw_th } else { 0 });
+                let t_off = em_add(pad, if has_top { raw_th } else { 0 });
+                let b_off = em_add(pad, if has_bot { raw_th } else { 0 });
                 let content_w = width_override.map_or(inner.frame.bounds.width, |d| {
                     self.resolve_dim(d, ctx).max(0)
                 });
-                let w = em_add(content_w, em_add(side_off, side_off));
+                let w = em_add(content_w, em_add(l_off, r_off));
                 let slack = em_sub(content_w, inner.frame.bounds.width);
                 let align_du = match *placement {
                     ColPlacement::Start => 0,
                     ColPlacement::Mid => slack / 2,
                     ColPlacement::End => slack,
                 };
-                let asc = em_add(inner.frame.bounds.ascent, side_off);
-                let desc = em_add(inner.frame.bounds.descent, side_off);
-                let border = (rule_th > 0).then_some(BorderSpec {
-                    thickness: rule_th,
+                let asc = em_add(inner.frame.bounds.ascent, t_off);
+                let desc = em_add(inner.frame.bounds.descent, b_off);
+                let border = full_four_sides.then_some(BorderSpec {
+                    thickness: raw_th,
                     dashed: *border_dashed,
                     ink: *border_ink,
                 });
-                let role = if surface.is_explicit() || border.is_some() {
+                let mut children = Vec::with_capacity(5);
+                children.push(ChildItem {
+                    du: em_add(l_off, align_du),
+                    dv: 0,
+                    rel_src_start: body.rel_src_start,
+                    src_len: body.src_len,
+                    content: IrElement::SubFrame(inner.frame),
+                });
+                if raw_th > 0 && !full_four_sides {
+                    if has_top && w > 0 {
+                        children.push(ChildItem {
+                            du: 0,
+                            dv: em_sub(asc, raw_th),
+                            rel_src_start: 0,
+                            src_len: node.src_len,
+                            content: IrElement::RuleBar {
+                                width: w,
+                                thickness: raw_th,
+                                ink: *border_ink,
+                            },
+                        });
+                    }
+                    if has_bot && w > 0 {
+                        children.push(ChildItem {
+                            du: 0,
+                            dv: -desc,
+                            rel_src_start: 0,
+                            src_len: node.src_len,
+                            content: IrElement::RuleBar {
+                                width: w,
+                                thickness: raw_th,
+                                ink: *border_ink,
+                            },
+                        });
+                    }
+                    let tot_v = em_add(asc, desc);
+                    if has_left && tot_v > 0 {
+                        children.push(ChildItem {
+                            du: 0,
+                            dv: -desc,
+                            rel_src_start: 0,
+                            src_len: node.src_len,
+                            content: IrElement::RuleBar {
+                                width: raw_th,
+                                thickness: tot_v,
+                                ink: *border_ink,
+                            },
+                        });
+                    }
+                    if has_right && tot_v > 0 {
+                        children.push(ChildItem {
+                            du: em_sub(w, raw_th).max(0),
+                            dv: -desc,
+                            rel_src_start: 0,
+                            src_len: node.src_len,
+                            content: IrElement::RuleBar {
+                                width: raw_th,
+                                thickness: tot_v,
+                                ink: *border_ink,
+                            },
+                        });
+                    }
+                }
+                let role = if surface.is_explicit() || raw_th > 0 {
                     FrameRole::Boxed
                 } else {
                     FrameRole::GroupScope
@@ -537,13 +652,7 @@ impl Composer<'_, '_> {
                     surface: *surface,
                     border,
                     edit_zone: false,
-                    items: Arc::from([ChildItem {
-                        du: em_add(side_off, align_du),
-                        dv: 0,
-                        rel_src_start: body.rel_src_start,
-                        src_len: body.src_len,
-                        content: IrElement::SubFrame(inner.frame),
-                    }]),
+                    items: children.into(),
                 });
                 ComposedBox {
                     frame,
@@ -574,7 +683,22 @@ impl Composer<'_, '_> {
                         0
                     },
                 );
-                // Zero-draw frame preserving exact TeX phantom metrics!
+                // Zero-draw frame preserving exact TeX phantom metrics + interactive `CaretStop`!
+                let items: Arc<[ChildItem]> = if node.src_len > 0 {
+                    Arc::from([ChildItem {
+                        du: 0,
+                        dv: 0,
+                        rel_src_start: 0,
+                        src_len: node.src_len,
+                        content: IrElement::CaretStop {
+                            width: b.width,
+                            ascent: b.ascent,
+                            descent: b.descent,
+                        },
+                    }])
+                } else {
+                    Arc::from(&[][..])
+                };
                 ComposedBox {
                     frame: Arc::new(Frame {
                         role: FrameRole::GroupScope,
@@ -583,7 +707,7 @@ impl Composer<'_, '_> {
                         surface: PaintToken::Inherit,
                         border: None,
                         edit_zone: false,
-                        items: Arc::from(&[][..]),
+                        items,
                     }),
                     first_class: SemAtomClass::Ord,
                     last_class: SemAtomClass::Ord,
@@ -672,7 +796,7 @@ impl Composer<'_, '_> {
                 let inner = self.compose_cached(&body.node, ctx);
                 let shift_u = self.resolve_dim(*du, ctx);
                 let shift_v = self.resolve_dim(*dv, ctx);
-                let w = em_add(inner.frame.bounds.width, shift_u).max(0);
+                let w = inner.frame.bounds.width;
                 let asc = em_add(inner.frame.bounds.ascent, shift_v).max(0);
                 let desc = em_sub(inner.frame.bounds.descent, shift_v).max(0);
                 ComposedBox {
@@ -766,26 +890,113 @@ impl Composer<'_, '_> {
                     slant_in_advance: false,
                 }
             }
+            SemanticKind::XMathStrut {
+                up_scale,
+                down_scale,
+            } => {
+                let scale = ctx.total_scale(&self.consts);
+                let paren = resolve_char_metrics(
+                    self.font,
+                    '(',
+                    '(',
+                    FontChoice::Roman,
+                    false,
+                    false,
+                    ctx.style,
+                    scale,
+                );
+                let tot = em_add(paren.bounds.ascent, paren.bounds.descent);
+                let asc = em_add(paren.bounds.ascent, em_mul(*up_scale, tot)).max(0);
+                let desc = em_add(paren.bounds.descent, em_mul(*down_scale, tot)).max(0);
+                ComposedBox {
+                    frame: Arc::new(Frame {
+                        role: FrameRole::Row,
+                        bounds: Bounds::new(0, asc, desc),
+                        ink: PaintToken::Inherit,
+                        surface: PaintToken::Inherit,
+                        border: None,
+                        edit_zone: false,
+                        items: Arc::from(&[][..]),
+                    }),
+                    first_class: SemAtomClass::Ord,
+                    last_class: SemAtomClass::Ord,
+                    italic_corr: 0,
+                    accent_attach: 0,
+                    is_one_char: false,
+                    slant_in_advance: false,
+                }
+            }
+            SemanticKind::VBox { body, anchor } => {
+                let inner = self.compose_cached(&body.node, ctx);
+                let b = inner.frame.bounds;
+                let tot = em_add(b.ascent, b.descent);
+                let axis = em_mul(self.consts.axis_height, ctx.total_scale(&self.consts));
+                let (dv, asc, desc) = match *anchor {
+                    VertAnchor::Top => (0, b.ascent, b.descent),
+                    VertAnchor::Bot => (b.descent, tot, 0),
+                    VertAnchor::Axis => {
+                        let mid = (b.ascent - b.descent) / 2;
+                        let shift = em_sub(axis, mid);
+                        (
+                            shift,
+                            em_add(b.ascent, shift).max(0),
+                            em_sub(b.descent, shift).max(0),
+                        )
+                    }
+                };
+                ComposedBox {
+                    frame: Arc::new(Frame {
+                        role: FrameRole::GroupScope,
+                        bounds: Bounds::new(b.width, asc, desc),
+                        ink: ctx.ink,
+                        surface: PaintToken::Inherit,
+                        border: None,
+                        edit_zone: false,
+                        items: Arc::from([ChildItem {
+                            du: 0,
+                            dv,
+                            rel_src_start: body.rel_src_start,
+                            src_len: body.src_len,
+                            content: IrElement::SubFrame(inner.frame),
+                        }]),
+                    }),
+                    first_class: SemAtomClass::Ord,
+                    last_class: SemAtomClass::Ord,
+                    italic_corr: 0,
+                    accent_attach: b.width / 2,
+                    is_one_char: false,
+                    slant_in_advance: false,
+                }
+            }
             SemanticKind::Strike {
                 dir_mask,
                 body,
                 tip,
+                stroke_thickness,
+                stroke_ink,
+                surface,
+                padding,
+                class,
             } => {
                 let inner = self.compose_cached(&body.node, ctx);
-                let pad = em_ratio(ONE_PT, 3, 2);
+                let pad =
+                    padding.map_or(em_ratio(ONE_PT, 3, 2), |d| self.resolve_dim(d, ctx).max(0));
                 let strike_w = em_add(inner.frame.bounds.width, em_add(pad, pad));
                 let strike_asc = em_add(inner.frame.bounds.ascent, pad);
                 let strike_desc = em_add(inner.frame.bounds.descent, pad);
-                let th = em_ratio(ONE_PT, 2, 5);
-                let mut children = vec![
-                    ChildItem {
-                        du: pad,
-                        dv: 0,
-                        rel_src_start: body.rel_src_start,
-                        src_len: body.src_len,
-                        content: IrElement::SubFrame(inner.frame),
-                    },
-                    ChildItem {
+                let th = stroke_thickness
+                    .map_or(em_ratio(ONE_PT, 2, 5), |d| self.resolve_dim(d, ctx).max(0));
+                let mut children = Vec::with_capacity(5);
+                children.push(ChildItem {
+                    du: pad,
+                    dv: 0,
+                    rel_src_start: body.rel_src_start,
+                    src_len: body.src_len,
+                    content: IrElement::SubFrame(inner.frame),
+                });
+                let diag_mask = *dir_mask & 0x03;
+                if diag_mask != 0 && strike_w > 0 && th > 0 {
+                    children.push(ChildItem {
                         du: 0,
                         dv: 0,
                         rel_src_start: 0,
@@ -795,15 +1006,51 @@ impl Composer<'_, '_> {
                             ascent: strike_asc,
                             descent: strike_desc,
                             thickness: th,
-                            dir_mask: *dir_mask,
-                            ink: PaintToken::Inherit,
+                            dir_mask: diag_mask,
+                            ink: *stroke_ink,
                         },
-                    },
-                ];
+                    });
+                }
+                if (*dir_mask & 0x04) != 0 && strike_w > 0 && th > 0 {
+                    let axis = em_mul(self.consts.axis_height, ctx.total_scale(&self.consts));
+                    children.push(ChildItem {
+                        du: 0,
+                        dv: em_sub(axis, th / 2),
+                        rel_src_start: 0,
+                        src_len: node.src_len,
+                        content: IrElement::RuleBar {
+                            width: strike_w,
+                            thickness: th,
+                            ink: *stroke_ink,
+                        },
+                    });
+                }
+                if (*dir_mask & 0x08) != 0 && em_add(strike_asc, strike_desc) > 0 && th > 0 {
+                    children.push(ChildItem {
+                        du: em_sub(strike_w / 2, th / 2).max(0),
+                        dv: -strike_desc,
+                        rel_src_start: 0,
+                        src_len: node.src_len,
+                        content: IrElement::RuleBar {
+                            width: th,
+                            thickness: em_add(strike_asc, strike_desc),
+                            ink: *stroke_ink,
+                        },
+                    });
+                }
                 let mut tot_w = strike_w;
                 let mut tot_asc = strike_asc;
                 if let Some(t) = tip {
-                    let tip_box = self.compose_cached(&t.node, ctx.sup_ctx());
+                    let tip_ctx = if ctx.style == MathLevel::Disp {
+                        TypesetCtx {
+                            style: MathLevel::Inline,
+                            cramped: false,
+                            ..ctx
+                        }
+                    } else {
+                        ctx.sup_ctx()
+                    };
+                    let tip_box = self.compose_cached(&t.node, tip_ctx);
                     let tip_u = strike_w;
                     let tip_v = strike_asc;
                     tot_w = em_add(strike_w, tip_box.frame.bounds.width);
@@ -821,13 +1068,13 @@ impl Composer<'_, '_> {
                         role: FrameRole::Boxed,
                         bounds: Bounds::new(tot_w, tot_asc, strike_desc),
                         ink: ctx.ink,
-                        surface: PaintToken::Inherit,
+                        surface: *surface,
                         border: None,
                         edit_zone: false,
                         items: children.into(),
                     }),
-                    first_class: SemAtomClass::Ord,
-                    last_class: SemAtomClass::Ord,
+                    first_class: *class,
+                    last_class: *class,
                     italic_corr: 0,
                     accent_attach: tot_w / 2,
                     is_one_char: false,
@@ -1014,7 +1261,7 @@ impl Composer<'_, '_> {
             slice: &'a [SemanticItem],
             idx: usize,
             base_rel_start: u32,
-            restore_group: Option<TypesetCtx>,
+            restore_scale_ink: Option<(EmUnit, PaintToken)>,
         }
 
         let mut entries: Vec<PlacedEntry> = Vec::with_capacity(items.len());
@@ -1022,15 +1269,18 @@ impl Composer<'_, '_> {
             slice: items,
             idx: 0,
             base_rel_start: 0,
-            restore_group: None,
+            restore_scale_ink: None,
         }];
 
         while let Some(top) = stack.last_mut() {
             if top.idx >= top.slice.len() {
                 if let Some(finished) = stack.pop()
-                    && let Some(saved_ctx) = finished.restore_group
+                    && let Some((saved_scale, saved_ink)) = finished.restore_scale_ink
                 {
-                    active_ctx = saved_ctx;
+                    // Per TeX §731 / `layout.rs:4558-4584`, font size & color restore at the end
+                    // of a `\mathchoice` branch, whereas `\textstyle` / `\displaystyle` persist!
+                    active_ctx.user_scale = saved_scale;
+                    active_ctx.ink = saved_ink;
                 }
                 continue;
             }
@@ -1059,9 +1309,7 @@ impl Composer<'_, '_> {
                 if let Some(p) = ink {
                     active_ctx.ink = *p;
                 }
-                if *non_script {
-                    non_script_next = true;
-                }
+                non_script_next = *non_script;
                 continue;
             }
 
@@ -1075,7 +1323,7 @@ impl Composer<'_, '_> {
                     MathLevel::SubScript => 3,
                 };
                 let chosen = &choices[c_idx];
-                let restore = Some(active_ctx);
+                let restore = Some((active_ctx.user_scale, active_ctx.ink));
                 match &chosen.node.kind {
                     SemanticKind::Row {
                         items: branch_items,
@@ -1085,7 +1333,7 @@ impl Composer<'_, '_> {
                             slice: branch_items,
                             idx: 0,
                             base_rel_start: item_rel_start.saturating_add(chosen.rel_src_start),
-                            restore_group: restore,
+                            restore_scale_ink: restore,
                         });
                     }
                     _ => {
@@ -1093,7 +1341,7 @@ impl Composer<'_, '_> {
                             slice: std::slice::from_ref(chosen),
                             idx: 0,
                             base_rel_start: item_rel_start,
-                            restore_group: restore,
+                            restore_scale_ink: restore,
                         });
                     }
                 }
@@ -1513,7 +1761,12 @@ impl Composer<'_, '_> {
         let use_limits =
             !is_prescript && !force_side && should_place_limits_over_under(&base.node, ctx.style);
         let sup_box = sup.map(|s| (s, self.compose_cached(&s.node, ctx.sup_ctx())));
-        let sub_box = sub.map(|s| (s, self.compose_cached(&s.node, ctx.sub_ctx())));
+        let sub_ctx = if is_prescript {
+            ctx.sup_ctx()
+        } else {
+            ctx.sub_ctx()
+        };
+        let sub_box = sub.map(|s| (s, self.compose_cached(&s.node, sub_ctx)));
 
         if use_limits {
             let b_w = base_box.frame.bounds.width;
@@ -1795,10 +2048,16 @@ impl Composer<'_, '_> {
         ctx: TypesetCtx,
     ) -> ComposedBox {
         if r_sup.is_none() && r_sub.is_none() {
-            return self.compose_scripts_mode(src_len, op, l_sup, l_sub, true, true, ctx);
+            let mut out = self.compose_scripts_mode(src_len, op, l_sup, l_sub, true, true, ctx);
+            out.first_class = SemAtomClass::Op;
+            out.last_class = SemAtomClass::Op;
+            return out;
         }
         if l_sup.is_none() && l_sub.is_none() {
-            return self.compose_scripts_mode(src_len, op, r_sup, r_sub, false, true, ctx);
+            let mut out = self.compose_scripts_mode(src_len, op, r_sup, r_sub, false, true, ctx);
+            out.first_class = SemAtomClass::Op;
+            out.last_class = SemAtomClass::Op;
+            return out;
         }
 
         let op_box = self.compose_cached(&op.node, ctx);
@@ -1860,7 +2119,11 @@ impl Composer<'_, '_> {
         num: &SemanticItem,
         den: &SemanticItem,
         rule_thickness: Option<SemDim>,
-        forced_style: Option<MathLevel>,
+        (forced_style, size_factor, frac_ink): (
+            Option<MathLevel>,
+            Option<EmUnit>,
+            Option<PaintToken>,
+        ),
         open_delim: Option<char>,
         close_delim: Option<char>,
         num_align: ColPlacement,
@@ -1871,11 +2134,12 @@ impl Composer<'_, '_> {
         if let Some(fs) = forced_style {
             ctx.style = fs;
         }
-        let scale = ctx.total_scale(&self.consts);
+        let outer_ink = ctx.ink;
 
         if nice {
+            let scale = ctx.total_scale(&self.consts);
             let n_box = self.compose_cached(&num.node, ctx.sup_ctx());
-            let d_box = self.compose_cached(&den.node, ctx.sub_ctx());
+            let d_box = self.compose_cached(&den.node, ctx.sup_ctx());
             let slash = resolve_char_metrics(
                 self.font,
                 '/',
@@ -1886,7 +2150,16 @@ impl Composer<'_, '_> {
                 ctx.style,
                 scale,
             );
-            let n_v = em_sub(slash.bounds.ascent, n_box.frame.bounds.ascent).max(ONE_EM / 4);
+            let n_v = em_mul(
+                em_from_f32(
+                    if matches!(ctx.style, MathLevel::Disp | MathLevel::Inline) {
+                        0.205
+                    } else {
+                        0.137
+                    },
+                ),
+                ctx.user_scale,
+            );
             let kern_neg = -em_mul(em_ratio(ONE_EM, 2, 18), scale);
             let s_du = em_add(n_box.frame.bounds.width, kern_neg).max(0);
             let d_du = em_add(em_add(s_du, slash.bounds.width), kern_neg / 2).max(0);
@@ -1900,7 +2173,7 @@ impl Composer<'_, '_> {
                 frame: Arc::new(Frame {
                     role: FrameRole::Fraction,
                     bounds: Bounds::new(tot_w, asc, desc),
-                    ink: ctx.ink,
+                    ink: outer_ink,
                     surface: PaintToken::Inherit,
                     border: None,
                     edit_zone: false,
@@ -1943,9 +2216,23 @@ impl Composer<'_, '_> {
             };
         }
 
+        // Compose `num` starting in outer `ctx` so inline size/color switches take effect at their exact position,
+        // then hoist any trailing `size_factor` / `frac_ink` onto the fraction bar, `den`, and closing delimiter!
         let n_box = self.compose_cached(&num.node, ctx.num_ctx());
+        if let Some(sf) = size_factor {
+            ctx.user_scale = sf;
+        }
+        if let Some(fi) = frac_ink {
+            ctx.ink = fi;
+        }
+        let scale = ctx.total_scale(&self.consts);
         let d_box = self.compose_cached(&den.node, ctx.den_ctx());
         let is_disp = ctx.style == MathLevel::Disp;
+        let hoisted_ink = if frac_ink.is_some() {
+            ctx.ink
+        } else {
+            PaintToken::Inherit
+        };
 
         let th = match rule_thickness {
             Some(explicit) => self.resolve_dim(explicit, ctx).max(0),
@@ -2098,7 +2385,7 @@ impl Composer<'_, '_> {
                 content: IrElement::RuleBar {
                     width: inner_w,
                     thickness: th,
-                    ink: PaintToken::Inherit,
+                    ink: hoisted_ink,
                 },
             });
         }
@@ -2135,7 +2422,7 @@ impl Composer<'_, '_> {
                 close_delim,
                 delim_target,
                 scale,
-                PaintToken::Inherit,
+                hoisted_ink,
             );
             final_asc = final_asc.max(cd.bounds.ascent);
             final_desc = final_desc.max(cd.bounds.descent);
@@ -2162,7 +2449,7 @@ impl Composer<'_, '_> {
             frame: Arc::new(Frame {
                 role: FrameRole::Fraction,
                 bounds: Bounds::new(cur_u, final_asc, final_desc),
-                ink: ctx.ink,
+                ink: outer_ink,
                 surface: PaintToken::Inherit,
                 border: None,
                 edit_zone: false,
@@ -2644,27 +2931,47 @@ impl Composer<'_, '_> {
         src_len: u32,
         ch: char,
         over: bool,
-        is_square_bracket: bool,
+        (is_square_bracket, limits, rule_thickness, arm_len): (
+            bool,
+            bool,
+            Option<SemDim>,
+            Option<SemDim>,
+        ),
         body: &SemanticItem,
         ctx: TypesetCtx,
     ) -> ComposedBox {
         let scale = ctx.total_scale(&self.consts);
-        let disp_ctx = TypesetCtx {
-            style: MathLevel::Disp,
-            cramped: !over,
-            ..ctx
+        let body_ctx = if is_square_bracket {
+            TypesetCtx {
+                style: MathLevel::Disp,
+                cramped: over,
+                ..ctx
+            }
+        } else {
+            TypesetCtx {
+                cramped: ctx.cramped || over,
+                ..ctx
+            }
         };
-        let b_box = self.compose_cached(&body.node, disp_ctx);
+        let b_box = self.compose_cached(&body.node, body_ctx);
         let b_bounds = b_box.frame.bounds;
         let gap = em_mul(em_from_f32(0.15), scale);
 
         let brace_frame = if is_square_bracket {
-            let th = em_ratio(ONE_PT, 2, 5);
-            let leg_h = em_mul(em_from_f32(0.20), scale);
+            let th = match rule_thickness {
+                Some(d) => self.resolve_dim(d, ctx).max(0),
+                None => em_mul(em_from_f32(0.12), ctx.user_scale),
+            };
+            let arm_h = match arm_len {
+                Some(d) => self.resolve_dim(d, ctx).max(0),
+                None => em_mul(em_from_f32(0.7 * 0.430_555), ctx.user_scale),
+            };
+            let total_h = em_add(th, arm_h);
             let w = b_bounds.width.max(ONE_EM / 2);
+            let leg_w = th.min(w);
             Frame {
                 role: FrameRole::Accent,
-                bounds: Bounds::new(w, leg_h, 0),
+                bounds: Bounds::new(w, total_h, 0),
                 ink: PaintToken::Inherit,
                 surface: PaintToken::Inherit,
                 border: None,
@@ -2672,7 +2979,7 @@ impl Composer<'_, '_> {
                 items: Arc::from([
                     ChildItem {
                         du: 0,
-                        dv: if over { em_sub(leg_h, th) } else { 0 },
+                        dv: if over { arm_h } else { 0 },
                         rel_src_start: 0,
                         src_len,
                         content: IrElement::RuleBar {
@@ -2687,19 +2994,19 @@ impl Composer<'_, '_> {
                         rel_src_start: 0,
                         src_len: 0,
                         content: IrElement::RuleBar {
-                            width: th,
-                            thickness: leg_h,
+                            width: leg_w,
+                            thickness: total_h,
                             ink: PaintToken::Inherit,
                         },
                     },
                     ChildItem {
-                        du: em_sub(w, th).max(0),
+                        du: em_sub(w, leg_w).max(0),
                         dv: 0,
                         rel_src_start: 0,
                         src_len: 0,
                         content: IrElement::RuleBar {
-                            width: th,
-                            thickness: leg_h,
+                            width: leg_w,
+                            thickness: total_h,
                             ink: PaintToken::Inherit,
                         },
                     },
@@ -2719,6 +3026,11 @@ impl Composer<'_, '_> {
         } else {
             let dv = -em_add(em_add(b_bounds.descent, gap), brace_frame.bounds.ascent);
             (dv, b_bounds.ascent, em_sub(brace_frame.bounds.descent, dv))
+        };
+        let cls = if limits {
+            SemAtomClass::Op
+        } else {
+            SemAtomClass::Ord
         };
 
         ComposedBox {
@@ -2746,8 +3058,8 @@ impl Composer<'_, '_> {
                     },
                 ]),
             }),
-            first_class: SemAtomClass::Op,
-            last_class: SemAtomClass::Op,
+            first_class: cls,
+            last_class: cls,
             italic_corr: 0,
             accent_attach: tot_w / 2,
             is_one_char: false,
@@ -2857,8 +3169,11 @@ impl Composer<'_, '_> {
             .max(u_box.as_ref().map_or(0, |(_, b)| b.frame.bounds.width));
         let target_w = em_add(label_w, em_add(pad, pad)).max(em_mul(min_width_em, scale));
 
-        let arr_frame =
-            build_horizontal_stretchy(self.font, arrow_ch, target_w, scale, PaintToken::Inherit);
+        let arr_frame = if matches!(arrow_ch, '\u{E408}'..='\u{E42E}') {
+            compose_mhchem_stretched(self.font, &self.consts, arrow_ch, target_w, scale)
+        } else {
+            build_horizontal_stretchy(self.font, arrow_ch, target_w, scale, PaintToken::Inherit)
+        };
         let tot_w = arr_frame.bounds.width.max(target_w);
         let gap = em_mul(em_from_f32(0.10), scale);
 
@@ -2924,6 +3239,9 @@ impl Composer<'_, '_> {
         if let Some(cs) = spec.cell_style {
             cell_ctx.style = cs;
             cell_ctx.cramped = false;
+        }
+        if spec.cell_cramped {
+            cell_ctx.cramped = true;
         }
         let scale = cell_ctx.total_scale(&self.consts);
         let num_rows = spec.rows.len();
@@ -3134,7 +3452,7 @@ impl Composer<'_, '_> {
             grid_inner_w = em_add(cur_col_u, edge_pad);
         }
 
-        // Compute relative row baselines downward from row 0 (`rel_v[0] = 0`, `rel_v[r] <= 0`).
+        // Compute relative row baselines downward from row 0 (`rel_v[0] = 0`).
         let base_skip = em_mul(spec.row_baseline_em, cell_ctx.user_scale);
         let line_gap = em_mul(spec.row_line_gap_em, cell_ctx.user_scale);
         let rule_th = em_ratio(ONE_PT, 2, 5);
@@ -3155,9 +3473,15 @@ impl Composer<'_, '_> {
             rel_row_v[r] = em_sub(rel_row_v[r - 1], em_add(em_add(step, extra), h_rule_pad));
         }
 
-        let top_rel = row_ascents[0];
-        let bot_rel = em_sub(rel_row_v[num_rows - 1], row_descents[num_rows - 1]);
-        let total_grid_h = em_sub(top_rel, bot_rel);
+        let top_rel = (0..num_rows)
+            .map(|r| em_add(rel_row_v[r], row_ascents[r]))
+            .max()
+            .unwrap_or(0);
+        let bot_rel = (0..num_rows)
+            .map(|r| em_sub(rel_row_v[r], row_descents[r]))
+            .min()
+            .unwrap_or(0);
+        let total_grid_h = em_sub(top_rel, bot_rel).max(0);
         let axis = em_mul(self.consts.axis_height, ctx.total_scale(&self.consts));
 
         // Shift `rel_row_v` so the table's vertical anchor (`Top`, `Axis`, or `Bot`) sits at `v = 0`!
@@ -3220,7 +3544,8 @@ impl Composer<'_, '_> {
             grid_u_offset = em_add(ow, delim_pad);
         }
 
-        // Row background fills (`\rowcolor`), horizontal `\hline`s, and positioned `TableCell` `SubFrame`s!
+        // Column, row, & cell background fills (`\columncolor`, `\rowcolor`, `\cellcolor`),
+        // horizontal `\hline`s, and positioned `TableCell` `SubFrame`s!
         for (r, row_cells) in cell_grid.into_iter().enumerate() {
             let rv = em_add(rel_row_v[r], anchor_shift);
 
@@ -3241,6 +3566,45 @@ impl Composer<'_, '_> {
                     src_len: 0,
                     content: IrElement::SubFrame(Arc::new(bg_frame)),
                 });
+            }
+
+            // Per-cell / per-column background fills (`\cellcolor` overrides `\rowcolor` > `\columncolor`).
+            for (c, &c_start) in col_starts.iter().enumerate() {
+                let cell_surf = spec.rows[r]
+                    .cell_surfaces
+                    .get(c)
+                    .copied()
+                    .unwrap_or(PaintToken::Inherit);
+                let col_surf = spec
+                    .col_surfaces
+                    .get(c)
+                    .copied()
+                    .unwrap_or(PaintToken::Inherit);
+                let eff_surf = if cell_surf.is_explicit() {
+                    cell_surf
+                } else if !spec.rows[r].row_surface.is_explicit() && col_surf.is_explicit() {
+                    col_surf
+                } else {
+                    PaintToken::Inherit
+                };
+                if eff_surf.is_explicit() && col_widths[c] > 0 {
+                    let bg_frame = Frame {
+                        role: FrameRole::Boxed,
+                        bounds: Bounds::new(col_widths[c], row_ascents[r], row_descents[r]),
+                        ink: PaintToken::Inherit,
+                        surface: eff_surf,
+                        border: None,
+                        edit_zone: false,
+                        items: Arc::from(&[][..]),
+                    };
+                    children.push(ChildItem {
+                        du: em_add(grid_u_offset, c_start),
+                        dv: rv,
+                        rel_src_start: 0,
+                        src_len: 0,
+                        content: IrElement::SubFrame(Arc::new(bg_frame)),
+                    });
+                }
             }
 
             if let Some(&rk) = spec.h_rules.get(r)
@@ -3716,4 +4080,275 @@ fn advance_segment_ctx(node: &SemanticNode, init_ctx: TypesetCtx) -> TypesetCtx 
         }
     }
     active_ctx
+}
+
+// ============================================================================
+// `mhchem` Reaction Arrows & Bonds (`U+E408`..`U+E42E`)
+// ============================================================================
+
+fn compose_mhchem_bond(
+    font: &dyn MathFont,
+    consts: &FixedMathConsts,
+    lines: &[(f32, bool)],
+    scale: EmUnit,
+    src_len: u32,
+    ink: PaintToken,
+) -> Frame {
+    let (adv, left_u, right_u, th) = if let Some(m) = font.glyph('\u{2212}') {
+        (
+            em_mul(em_from_f32(m.advance), scale),
+            em_mul(em_from_f32(m.ink_left), scale),
+            em_mul(em_from_f32(m.ink_right), scale),
+            em_mul(em_from_f32((m.ink_top - m.ink_bottom).abs()), scale).max(ONE_PT / 3),
+        )
+    } else {
+        (
+            em_mul(em_from_f32(0.778), scale),
+            em_mul(em_from_f32(0.056), scale),
+            em_mul(em_from_f32(0.722), scale),
+            em_mul(em_from_f32(0.04), scale).max(ONE_PT / 3),
+        )
+    };
+    let axis = em_mul(consts.axis_height, scale);
+    let span_w = em_sub(right_u, left_u).max(ONE_PT);
+    let mut asc: EmUnit = 0;
+    let mut desc: EmUnit = 0;
+    let mut children = Vec::with_capacity(lines.len() * 3);
+    for &(dv_em, dashed) in lines {
+        let center_v = em_add(axis, em_mul(em_from_f32(dv_em), scale));
+        let bar_v = em_sub(center_v, th / 2);
+        asc = asc.max(em_add(bar_v, th));
+        desc = desc.max(-bar_v);
+        if dashed {
+            let gap = em_ratio(span_w, 2, 13).max(1);
+            let dash = em_ratio(gap, 3, 2).max(1);
+            for k in 0..3i64 {
+                let u = em_add(left_u, (k as i32) * (dash + gap));
+                children.push(ChildItem {
+                    du: u,
+                    dv: bar_v,
+                    rel_src_start: 0,
+                    src_len,
+                    content: IrElement::RuleBar {
+                        width: dash,
+                        thickness: th,
+                        ink: PaintToken::Inherit,
+                    },
+                });
+            }
+        } else {
+            children.push(ChildItem {
+                du: left_u,
+                dv: bar_v,
+                rel_src_start: 0,
+                src_len,
+                content: IrElement::RuleBar {
+                    width: span_w,
+                    thickness: th,
+                    ink: PaintToken::Inherit,
+                },
+            });
+        }
+    }
+    Frame {
+        role: FrameRole::Row,
+        bounds: Bounds::new(adv, asc, desc),
+        ink,
+        surface: PaintToken::Inherit,
+        border: None,
+        edit_zone: false,
+        items: children.into(),
+    }
+}
+
+fn compose_mhchem_harpoons(
+    font: &dyn MathFont,
+    long_upper: bool,
+    width: EmUnit,
+    scale: EmUnit,
+) -> Frame {
+    let (upper, lower, pair) = ('\u{21C0}', '\u{21BD}', '\u{21CC}');
+    let up = match (font.glyph(pair), font.glyph(upper)) {
+        (Some(p), Some(u)) => em_mul(em_from_f32(p.ink_top - u.ink_top), scale),
+        _ => em_mul(em_from_f32(0.10), scale),
+    };
+    let down = match (font.glyph(pair), font.glyph(lower)) {
+        (Some(p), Some(l)) => em_mul(em_from_f32(p.ink_bottom - l.ink_bottom), scale),
+        _ => -em_mul(em_from_f32(0.10), scale),
+    };
+    let ink_w = |c: char| -> EmUnit {
+        font.glyph(c).map_or(ONE_EM / 2, |m| {
+            em_mul(em_from_f32(m.ink_right - m.ink_left), scale)
+        })
+    };
+    let (wu, wl) = if long_upper {
+        (width, (width / 2).max(ink_w(lower)))
+    } else {
+        ((width / 2).max(ink_w(upper)), width)
+    };
+    let u_frame = build_horizontal_stretchy(font, upper, wu, scale, PaintToken::Inherit);
+    let l_frame = build_horizontal_stretchy(font, lower, wl, scale, PaintToken::Inherit);
+    let full_w = u_frame.bounds.width.max(l_frame.bounds.width);
+    let asc = em_add(u_frame.bounds.ascent, up)
+        .max(em_add(l_frame.bounds.ascent, down))
+        .max(0);
+    let desc = em_sub(u_frame.bounds.descent, up)
+        .max(em_sub(l_frame.bounds.descent, down))
+        .max(0);
+    let du_u = (full_w - u_frame.bounds.width) / 2;
+    let du_l = (full_w - l_frame.bounds.width) / 2;
+    Frame {
+        role: FrameRole::Row,
+        bounds: Bounds::new(full_w, asc, desc),
+        ink: PaintToken::Inherit,
+        surface: PaintToken::Inherit,
+        border: None,
+        edit_zone: false,
+        items: Arc::from([
+            ChildItem {
+                du: du_u,
+                dv: up,
+                rel_src_start: 0,
+                src_len: 0,
+                content: IrElement::SubFrame(Arc::new(u_frame)),
+            },
+            ChildItem {
+                du: du_l,
+                dv: down,
+                rel_src_start: 0,
+                src_len: 0,
+                content: IrElement::SubFrame(Arc::new(l_frame)),
+            },
+        ]),
+    }
+}
+
+fn compose_mhchem_stretched(
+    font: &dyn MathFont,
+    consts: &FixedMathConsts,
+    ch: char,
+    width: EmUnit,
+    scale: EmUnit,
+) -> Frame {
+    match ch {
+        '\u{E410}' => {
+            compose_mhchem_bond(font, consts, &[(0.0, true)], scale, 0, PaintToken::Inherit)
+        }
+        '\u{E411}' => compose_mhchem_bond(
+            font,
+            consts,
+            &[(-0.1, false), (0.1, true)],
+            scale,
+            0,
+            PaintToken::Inherit,
+        ),
+        '\u{E412}' => compose_mhchem_bond(
+            font,
+            consts,
+            &[(-0.2, false), (0.2, true), (0.0, false)],
+            scale,
+            0,
+            PaintToken::Inherit,
+        ),
+        '\u{E413}' => compose_mhchem_bond(
+            font,
+            consts,
+            &[(-0.2, false), (0.2, false), (0.0, true)],
+            scale,
+            0,
+            PaintToken::Inherit,
+        ),
+        '\u{E409}' => compose_mhchem_harpoons(font, true, width, scale),
+        '\u{E40A}' => compose_mhchem_harpoons(font, false, width, scale),
+        _ => {
+            let base_arrow = match ch {
+                '\u{E428}' | '\u{E42C}' => '\u{2190}',
+                '\u{E42A}' | '\u{E42E}' => '\u{2194}',
+                '\u{E42B}' => '\u{21C6}',
+                '\u{E408}' => '\u{21CC}',
+                _ => '\u{2192}',
+            };
+            build_horizontal_stretchy(font, base_arrow, width, scale, PaintToken::Inherit)
+        }
+    }
+}
+
+fn compose_mhchem_glyph(
+    font: &dyn MathFont,
+    consts: &FixedMathConsts,
+    ch: char,
+    scale: EmUnit,
+    src_len: u32,
+    ink: PaintToken,
+) -> Frame {
+    match ch {
+        '\u{E410}' => compose_mhchem_bond(font, consts, &[(0.0, true)], scale, src_len, ink),
+        '\u{E411}' => compose_mhchem_bond(
+            font,
+            consts,
+            &[(-0.1, false), (0.1, true)],
+            scale,
+            src_len,
+            ink,
+        ),
+        '\u{E412}' => compose_mhchem_bond(
+            font,
+            consts,
+            &[(-0.2, false), (0.2, true), (0.0, false)],
+            scale,
+            src_len,
+            ink,
+        ),
+        '\u{E413}' => compose_mhchem_bond(
+            font,
+            consts,
+            &[(-0.2, false), (0.2, false), (0.0, true)],
+            scale,
+            src_len,
+            ink,
+        ),
+        _ => {
+            let nat_ch = match ch {
+                '\u{E428}' => '\u{27F5}',
+                '\u{E42A}' => '\u{27F7}',
+                '\u{E42C}' => '\u{2190}',
+                '\u{E42D}' => '\u{2192}',
+                '\u{E42E}' => '\u{2194}',
+                _ => '\u{27F6}',
+            };
+            let target_w = font
+                .glyph(nat_ch)
+                .map_or(em_mul(em_from_f32(1.45), scale), |m| {
+                    em_mul(em_from_f32(m.ink_right - m.ink_left), scale)
+                });
+            let nat_adv = font
+                .glyph(nat_ch)
+                .map_or(target_w, |m| em_mul(em_from_f32(m.advance), scale));
+            let mut f = compose_mhchem_stretched(font, consts, ch, target_w, scale);
+            f.ink = ink;
+            let rebound = rebind_frame_span(f, src_len);
+            if nat_adv > rebound.bounds.width {
+                let du = (nat_adv - rebound.bounds.width) / 2;
+                let asc = rebound.bounds.ascent;
+                let desc = rebound.bounds.descent;
+                Frame {
+                    role: FrameRole::Row,
+                    bounds: Bounds::new(nat_adv, asc, desc),
+                    ink,
+                    surface: PaintToken::Inherit,
+                    border: None,
+                    edit_zone: false,
+                    items: Arc::from([ChildItem {
+                        du,
+                        dv: 0,
+                        rel_src_start: 0,
+                        src_len,
+                        content: IrElement::SubFrame(Arc::new(rebound)),
+                    }]),
+                }
+            } else {
+                rebound
+            }
+        }
+    }
 }

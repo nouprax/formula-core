@@ -922,7 +922,7 @@ impl Snapshot {
                         ascent,
                         descent,
                     } => {
-                        if cs >= sel_start && cs < sel_end && *width > 0 {
+                        if spans_overlap(cs, ce, sel_start, sel_end) && *width > 0 {
                             raw.push((
                                 cv,
                                 cu,
@@ -938,6 +938,7 @@ impl Snapshot {
 
         // Coalesce horizontally adjacent/overlapping boxes on the same baseline `v_base`
         // (within `0.6 em` horizontal gap for inter-atom spacing).
+        raw.sort_by_key(|&(vb, u0, _, _, _)| (vb, u0));
         let max_merge_gap: EmUnit = (ONE_EM * 3) / 5;
         let mut merged: Vec<(EmUnit, EmUnit, EmUnit, EmUnit, EmUnit)> =
             Vec::with_capacity(raw.len());

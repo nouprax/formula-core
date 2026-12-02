@@ -1700,7 +1700,7 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
     //     only outside nested brace scopes and `\left...\right` groups!
     let nested_braket = compile_math(r"\Braket{\frac{a|b}{c}|d}", MathMode::Disp);
     let explicit_braket = compile_math(
-        r"\left\langle\frac{a|b}{c}\middle|d\right\rangle",
+        r"\left\langle{\frac{a|b}{c}}\,\middle|\,{d}\right\rangle",
         MathMode::Disp,
     );
     assert!(
@@ -2460,4 +2460,388 @@ fn cps_is_x_or_aleph(ch: char, check_x: bool) -> bool {
     } else {
         ch == '\u{2135}'
     }
+}
+
+#[test]
+fn systematic_self_review_preserved_options_units_envs_and_commands() {
+    // 1. Open PR review threads:
+    //    - `\fcolorbox[model]{border}[bg_model]{bg}{body}` second optional `[bg_model]`
+    //    - `\overbracket[rule_thickness][arm_len]{body}` / `\underbracket` optional dimensions
+    let fcb = compile_math(r"\fcolorbox[rgb]{1,0,0}[rgb]{0,1,0}{hi}", MathMode::Inline);
+    assert!(fcb.issues().is_empty(), "issues: {:?}", fcb.issues());
+    let fcb_tape = fcb.emit_tape();
+    let bg_fill = fcb_tape
+        .as_slice()
+        .iter()
+        .find(|c| c.op == FlatOp::FillRect)
+        .expect("fcolorbox background FillRect");
+    let border_stroke = fcb_tape
+        .as_slice()
+        .iter()
+        .find(|c| c.op == FlatOp::StrokeRect)
+        .expect("fcolorbox border StrokeRect");
+    assert_eq!(bg_fill.ink, PaintToken::FixedSrgb(0, 255, 0, 255));
+    assert_eq!(border_stroke.ink, PaintToken::FixedSrgb(255, 0, 0, 255));
+
+    let ob_thick = compile_math(r"\overbracket[2pt][5pt]{x+w}", MathMode::Disp);
+    let ob_thin = compile_math(r"\overbracket[0.5pt][1pt]{x+w}", MathMode::Disp);
+    assert!(ob_thick.issues().is_empty());
+    assert!(ob_thin.issues().is_empty());
+    assert!(
+        ob_thick.bounds().ascent > ob_thin.bounds().ascent,
+        "`\\overbracket[2pt][5pt]` must produce taller bracket/arm geometry than `\\overbracket[0.5pt][1pt]`"
+    );
+
+    // 2. Preserved `[...]` options on `\nicefrac`, `\cancel`, `\enclose`, `\mathclap`,
+    //    `\llap` vs `\mathllap`, `\smash`, and `\sqrt` (`\uproot` / `\leftroot` / empty `[]`).
+    let nf_rm = compile_math(r"\nicefrac[\mathrm]{ab}{cd}", MathMode::Inline);
+    let nf_def = compile_math(r"\nicefrac{ab}{cd}", MathMode::Inline);
+    assert!(nf_rm.issues().is_empty());
+    let nf_rm_chars: Vec<_> = nf_rm
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .filter(|c| c.op == FlatOp::DrawChar)
+        .copied()
+        .collect();
+    let nf_def_chars: Vec<_> = nf_def
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .filter(|c| c.op == FlatOp::DrawChar)
+        .copied()
+        .collect();
+    assert_eq!(nf_rm_chars[0].slot, FontSlot::MainRegular);
+    assert_eq!(nf_def_chars[0].slot, FontSlot::MathItalic);
+
+    let can_red = compile_math(r"\cancel[color=red]{x}", MathMode::Inline);
+    assert!(can_red.issues().is_empty());
+    let slant_line = can_red
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.op == FlatOp::DrawLine)
+        .copied()
+        .expect("cancel diagonal line");
+    assert_eq!(slant_line.ink, PaintToken::Semantic(ThemeSlot::TokenRed));
+
+    let enc_partial = compile_math(
+        r"\enclose{top right}[mathcolor=blue, data-padding=4pt]{x}",
+        MathMode::Inline,
+    );
+    assert!(
+        enc_partial.issues().is_empty(),
+        "issues: {:?}",
+        enc_partial.issues()
+    );
+    let enc_tape = enc_partial.emit_tape();
+    assert_eq!(
+        enc_tape
+            .as_slice()
+            .iter()
+            .filter(|c| c.op == FlatOp::StrokeRect)
+            .count(),
+        0,
+        "partial 2-side enclose must emit individual RuleBars rather than a 4-side StrokeRect"
+    );
+    assert_eq!(
+        enc_tape
+            .as_slice()
+            .iter()
+            .filter(|c| c.op == FlatOp::FillRect)
+            .count(),
+        2,
+        "top + right enclose must emit exactly 2 RuleBar FillRects"
+    );
+
+    let mclap_disp = compile_math(r"\mathclap[\displaystyle]{\sum_n x_n}", MathMode::Inline);
+    let mclap_inline = compile_math(r"\mathclap{\sum_n x_n}", MathMode::Inline);
+    assert_eq!(mclap_disp.bounds().width, 0);
+    assert!(
+        mclap_disp.bounds().ascent > mclap_inline.bounds().ascent,
+        "`\\mathclap[\\displaystyle]` in inline mode must typeset `\\sum_n` with display limits"
+    );
+
+    let smash_bad = compile_math(r"\smash[z]{x}", MathMode::Inline);
+    assert!(
+        smash_bad.issues().iter().any(|i| i.code == "bad-opt"),
+        "invalid `\\smash[z]` option must report `bad-opt`: {:?}",
+        smash_bad.issues()
+    );
+
+    let sqrt_empty_idx = compile_math(r"\sqrt[]{x}", MathMode::Disp);
+    let sqrt_plain = compile_math(r"\sqrt{x}", MathMode::Disp);
+    assert_eq!(
+        sqrt_empty_idx.bounds(),
+        sqrt_plain.bounds(),
+        "`\\sqrt[]{{x}}` must match `\\sqrt{{x}}` without stray placeholder root index"
+    );
+    let sqrt_shifted = compile_math(r"\sqrt[\uproot{4}\leftroot{-3}3]{x}", MathMode::Disp);
+    let sqrt_unshifted = compile_math(r"\sqrt[3]{x}", MathMode::Disp);
+    assert!(sqrt_shifted.issues().is_empty());
+    let deg3_shifted = sqrt_shifted
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.op == FlatOp::DrawChar && c.codepoint == u32::from('3'))
+        .copied()
+        .unwrap();
+    let deg3_unshifted = sqrt_unshifted
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.op == FlatOp::DrawChar && c.codepoint == u32::from('3'))
+        .copied()
+        .unwrap();
+    assert!(
+        deg3_shifted.u > deg3_unshifted.u && deg3_shifted.v > deg3_unshifted.v,
+        "`\\uproot{{4}}\\leftroot{{-3}}` must shift root index `'3'` right and up"
+    );
+
+    // 3. Preserved `SemDim` unit domains (`pt` vs `em` under `\Large`) & glue skipping (`plus`/`minus`).
+    let bbox_norm_pt = compile_math(r"\bbox[border: 2pt solid red]{x}", MathMode::Disp);
+    let bbox_large_pt = compile_math(r"\Large\bbox[border: 2pt solid red]{x}", MathMode::Disp);
+    let b_th_norm = bbox_norm_pt
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.op == FlatOp::StrokeRect)
+        .unwrap()
+        .thickness;
+    let b_th_large = bbox_large_pt
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.op == FlatOp::StrokeRect)
+        .unwrap()
+        .thickness;
+    assert_eq!(
+        b_th_large, b_th_norm,
+        "physical `2pt` `\\bbox` border must not scale with `\\Large`"
+    );
+
+    let bbox_norm_em = compile_math(r"\bbox[border: 0.2em solid red]{x}", MathMode::Disp);
+    let bbox_large_em = compile_math(r"\Large\bbox[border: 0.2em solid red]{x}", MathMode::Disp);
+    let b_em_norm = bbox_norm_em
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.op == FlatOp::StrokeRect)
+        .unwrap()
+        .thickness;
+    let b_em_large = bbox_large_em
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| c.op == FlatOp::StrokeRect)
+        .unwrap()
+        .thickness;
+    assert!(
+        b_em_large > b_em_norm,
+        "font-relative `0.2em` `\\bbox` border must scale with `\\Large`"
+    );
+
+    let hskip_glue = compile_math(r"a\hskip 1em plus 2pt minus 1pt b", MathMode::Inline);
+    let hskip_plain = compile_math(r"a\hskip 1em b", MathMode::Inline);
+    assert!(hskip_glue.issues().is_empty());
+    assert_eq!(
+        hskip_glue.bounds().width,
+        hskip_plain.bounds().width,
+        "`plus ... minus ...` glue spec after `\\hskip` must be consumed rather than set as text"
+    );
+
+    // 4. Environments (`psmallmatrix`, `bsmallmatrix*[r]`, `crampedsubarray`, `lgathered`,
+    //    `spreadlines`, `empheq`, `multlined[t][10em]`, `numcases`, and `colortbl`).
+    let psm = compile_math(
+        r"\begin{psmallmatrix}a & b\\ c & d\end{psmallmatrix}",
+        MathMode::Inline,
+    );
+    assert!(psm.issues().is_empty(), "issues: {:?}", psm.issues());
+    let bsm_r = compile_math(
+        r"\begin{bsmallmatrix*}[r]1 & -2\\ 10 & 3\end{bsmallmatrix*}",
+        MathMode::Inline,
+    );
+    assert!(bsm_r.issues().is_empty(), "issues: {:?}", bsm_r.issues());
+
+    let spread_tall = compile_math(
+        r"\begin{spreadlines}{2em}\begin{gathered}a\\b\end{gathered}\end{spreadlines}",
+        MathMode::Disp,
+    );
+    let spread_norm = compile_math(r"\begin{gathered}a\\b\end{gathered}", MathMode::Disp);
+    assert!(spread_tall.issues().is_empty());
+    assert!(
+        spread_tall.bounds().ascent + spread_tall.bounds().descent
+            > spread_norm.bounds().ascent + spread_norm.bounds().descent + ONE_EM,
+        "`spreadlines{{2em}}` must increase inter-row spacing"
+    );
+
+    let empheq_snap = compile_math(
+        r"\begin{empheq}[left=\empheqlbrace]{align}a&=1\\b&=2\end{empheq}",
+        MathMode::Disp,
+    );
+    assert!(
+        empheq_snap.issues().is_empty(),
+        "issues: {:?}",
+        empheq_snap.issues()
+    );
+
+    let mlined_wide = compile_math(
+        r"\begin{multlined}[t][10em]a\\b\end{multlined}",
+        MathMode::Disp,
+    );
+    assert!(mlined_wide.issues().is_empty());
+    assert!(mlined_wide.bounds().width >= 10 * ONE_EM);
+
+    let colortbl_snap = compile_math(
+        r"\begin{array}{>{\columncolor{blue}}c >{\color{red}}l<{!}} x & w \\ \cellcolor{green} z & q \end{array}",
+        MathMode::Disp,
+    );
+    assert!(
+        colortbl_snap.issues().is_empty(),
+        "issues: {:?}",
+        colortbl_snap.issues()
+    );
+    let ct_tape = colortbl_snap.emit_tape();
+    assert!(
+        ct_tape.as_slice().iter().any(
+            |c| c.op == FlatOp::FillRect && c.ink == PaintToken::Semantic(ThemeSlot::TokenBlue)
+        ),
+        "`\\columncolor{{blue}}` must emit a blue cell background FillRect"
+    );
+    assert!(
+        ct_tape
+            .as_slice()
+            .iter()
+            .any(|c| c.op == FlatOp::FillRect
+                && c.ink == PaintToken::Semantic(ThemeSlot::TokenGreen)),
+        "`\\cellcolor{{green}}` must override cell background with green FillRect"
+    );
+    assert!(
+        ct_tape
+            .as_slice()
+            .iter()
+            .any(|c| c.op == FlatOp::DrawChar && c.codepoint == u32::from('!')),
+        "`<{{!}}` column trailer must inject `!` into column 2 cells"
+    );
+
+    // 5. Conflated & newly added commands (`\boxed` display style, `\centernot` Rel spacing,
+    //    `\dots` lookahead, `\coloneqq`, `\ce` reaction arrows, `\style` class preservation,
+    //    `\phantom` selection_rects, and `{\color{red} a \choose b}` delimiter ink).
+    let boxed_frac = compile_math(r"\boxed{\frac{1}{2}}", MathMode::Inline);
+    let fbox_frac = compile_math(r"\fbox{$\frac{1}{2}$}", MathMode::Inline);
+    assert!(
+        boxed_frac.bounds().ascent > fbox_frac.bounds().ascent,
+        "`\\boxed` must typeset its math argument in `\\displaystyle` even in inline mode"
+    );
+
+    let cnot_rel = compile_math(r"a\centernot{\implies}b", MathMode::Disp);
+    let ord_cnot = compile_math(r"a{\centernot{\implies}}b", MathMode::Disp);
+    assert!(
+        cnot_rel.bounds().width > ord_cnot.bounds().width,
+        "`\\centernot{{\\implies}}` must preserve `Rel` thick spacing"
+    );
+
+    let dots_comma = compile_math(r"1,\dots,n", MathMode::Inline);
+    let dots_plus = compile_math(r"1+\dots+n", MathMode::Inline);
+    let comma_dot_cp = dots_comma
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| matches!(c.codepoint, 0x2026 | 0x22EF))
+        .unwrap()
+        .codepoint;
+    let plus_dot_cp = dots_plus
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .find(|c| matches!(c.codepoint, 0x2026 | 0x22EF))
+        .unwrap()
+        .codepoint;
+    assert_eq!(
+        comma_dot_cp, 0x2026,
+        "`1,\\dots,n` must select `\\ldots` (U+2026)"
+    );
+    assert_eq!(
+        plus_dot_cp, 0x22EF,
+        "`1+\\dots+n` must select `\\cdots` (U+22EF)"
+    );
+
+    let coloneqq_snap = compile_math(r"a \coloneqq b \dblcolon c", MathMode::Disp);
+    assert!(
+        coloneqq_snap.issues().is_empty(),
+        "issues: {:?}",
+        coloneqq_snap.issues()
+    );
+
+    let ce_rxn = compile_math(
+        r"\ce{2H2 + O2 <=> 2H2O ->[H+][\Delta] H3O+}",
+        MathMode::Disp,
+    );
+    assert!(
+        ce_rxn.issues().is_empty(),
+        "`\\ce` reaction arrows must lower and compose cleanly: {:?}",
+        ce_rxn.issues()
+    );
+    assert!(
+        ce_rxn
+            .emit_tape()
+            .as_slice()
+            .iter()
+            .all(|c| !(0xE408..=0xE42E).contains(&c.codepoint)),
+        "PUA `mhchem` arrow codepoints (`U+E408`..`U+E42E`) must be lowered to real glyphs/RuleBars"
+    );
+
+    let style_rel = compile_math(r"a\style{color: red}{=}b", MathMode::Disp);
+    let plain_rel = compile_math(r"a=b", MathMode::Disp);
+    assert_eq!(
+        style_rel.bounds().width,
+        plain_rel.bounds().width,
+        "`\\style{{color: red}}{{=}}` must preserve `Rel` spacing"
+    );
+
+    let ph_src = r"x+\phantom{abc}+w";
+    let ph_snap = compile_math(ph_src, MathMode::Inline);
+    let ph_start = ph_src.find(r"\phantom").unwrap();
+    let ph_rects = ph_snap.selection_rects(ph_start..ph_start + r"\phantom{abc}".len());
+    assert!(
+        !ph_rects.is_empty(),
+        "`selection_rects` over `\\phantom{{abc}}` must highlight the phantom box via CaretStop"
+    );
+
+    let choose_color = compile_math(r"{\color{red} a \choose b}", MathMode::Disp);
+    let cc_chars: Vec<_> = choose_color
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .filter(|c| c.op == FlatOp::DrawChar)
+        .copied()
+        .collect();
+    assert_eq!(
+        cc_chars.first().unwrap().ink,
+        PaintToken::Inherit,
+        "opening `(` before `\\color{{red}}` in `{{a \\choose b}}` keeps enclosing ink"
+    );
+    assert_eq!(
+        cc_chars.last().unwrap().ink,
+        PaintToken::Semantic(ThemeSlot::TokenRed),
+        "closing `)` after `\\color{{red}}` in `{{a \\choose b}}` inherits red ink"
+    );
+
+    // 6. Incremental `Session::edit` equivalence across newly added features!
+    let mut sess = Session::with_text(
+        r"\fcolorbox[rgb]{1,0,0}[rgb]{0,1,0}{a} + \ce{A <=> B} + \overbracket[1pt][3pt]{x+1}",
+        SessionOpts {
+            mode: MathMode::Disp,
+            ..SessionOpts::default()
+        },
+    );
+    let pos_x = sess.source().find("x+1").unwrap();
+    let edited_tape = sess
+        .edit(Edit {
+            delete: pos_x..pos_x + 3,
+            insert: "z^2+w",
+        })
+        .emit_tape();
+    let cold_snap = compile_math(sess.source(), MathMode::Disp);
+    assert_eq!(edited_tape.as_slice(), cold_snap.emit_tape().as_slice());
 }

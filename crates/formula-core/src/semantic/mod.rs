@@ -248,6 +248,21 @@ impl MacroDef {
         }
         h.finish()
     }
+
+    pub(crate) fn simple(
+        num_params: u8,
+        opt_default: Option<Arc<[CstToken]>>,
+        body: Arc<[CstToken]>,
+    ) -> Self {
+        let def_hash128 = Self::compute_hash(num_params, &opt_default, &None, &body);
+        Self {
+            num_params,
+            opt_default,
+            pattern: None,
+            body,
+            def_hash128,
+        }
+    }
 }
 
 /// User-defined environment (`\newenvironment{name}[n][opt]{begin_toks}{end_toks}`).
@@ -455,6 +470,7 @@ pub(crate) struct TableRow {
     pub(crate) cells: Arc<[SemanticItem]>,
     pub(crate) extra_space: SemDim,
     pub(crate) row_surface: PaintToken,
+    pub(crate) cell_surfaces: Arc<[PaintToken]>,
     pub(crate) col0_placement: Option<ColPlacement>,
 }
 
@@ -503,6 +519,7 @@ pub(crate) struct TableSpec {
     pub(crate) cols: Arc<[ColSpec]>,
     pub(crate) array_slots: Option<Arc<[TableSlot]>>,
     pub(crate) cell_style: Option<MathLevel>,
+    pub(crate) cell_cramped: bool,
     pub(crate) anchor: VertAnchor,
     pub(crate) open_delim: Option<char>,
     pub(crate) close_delim: Option<char>,
@@ -512,6 +529,8 @@ pub(crate) struct TableSpec {
     pub(crate) strut_descent_em: EmUnit,
     pub(crate) edge_pad_em: EmUnit,
     pub(crate) min_width: Option<SemDim>,
+    /// Per-column background fills from `>{\columncolor...}`.
+    pub(crate) col_surfaces: Arc<[PaintToken]>,
     /// Horizontal rules before row `r` (`0..=rows.len()`).
     pub(crate) h_rules: Arc<[StrokeKind]>,
     /// Vertical rules before col/slot `c` (`0..=cols_or_slots.len()`).
@@ -567,6 +586,8 @@ pub(crate) enum SemanticKind {
         den: SemanticItem,
         rule_thickness: Option<SemDim>,
         forced_style: Option<MathLevel>,
+        size_factor: Option<EmUnit>,
+        frac_ink: Option<PaintToken>,
         open_delim: Option<char>,
         close_delim: Option<char>,
         num_align: ColPlacement,
@@ -608,6 +629,8 @@ pub(crate) enum SemanticKind {
         over: bool,
         is_square_bracket: bool,
         limits: bool,
+        rule_thickness: Option<SemDim>,
+        arm_len: Option<SemDim>,
         body: SemanticItem,
     },
     /// `\overset`, `\underset`, `\stackrel`
@@ -632,14 +655,16 @@ pub(crate) enum SemanticKind {
         ink: Option<PaintToken>,
         non_script: bool,
     },
-    /// Scoped color / box / border wrapper (`\textcolor`, `\colorbox`, `\fcolorbox`, `\boxed`, `\fbox`, `\framebox`, `\makebox`, `\bbox`).
+    /// Scoped color / box / border wrapper (`\textcolor`, `\colorbox`, `\fcolorbox`, `\boxed`, `\fbox`, `\framebox`, `\makebox`, `\bbox`, `\enclose`).
     Boxed {
         body: SemanticItem,
         ink: PaintToken,
         surface: PaintToken,
         border_ink: PaintToken,
-        border_thickness: EmUnit,
+        border_thickness: SemDim,
         border_dashed: bool,
+        /// Bitmask of active border sides (`0x0F` = all 4: `1`=top, `2`=right, `4`=bottom, `8`=left).
+        border_sides: u8,
         padding: SemDim,
         width_override: Option<SemDim>,
         placement: ColPlacement,
@@ -678,11 +703,26 @@ pub(crate) enum SemanticKind {
         raise: SemDim,
         visible: bool,
     },
-    /// `\cancel`, `\bcancel`, `\xcancel`, `\cancelto`
+    /// `mathtools` `\xmathstrut[down]{up}` scaled relative to `(` in the active math style.
+    XMathStrut {
+        up_scale: EmUnit,
+        down_scale: EmUnit,
+    },
+    /// `\vbox`, `\vtop`, `\vcenter`
+    VBox {
+        body: SemanticItem,
+        anchor: VertAnchor,
+    },
+    /// `\cancel`, `\bcancel`, `\xcancel`, `\cancelto`, `\enclose` strikes
     Strike {
         dir_mask: u8,
         body: SemanticItem,
         tip: Option<SemanticItem>,
+        stroke_thickness: Option<SemDim>,
+        stroke_ink: PaintToken,
+        surface: PaintToken,
+        padding: Option<SemDim>,
+        class: SemAtomClass,
     },
     /// Explicit atom class wrapper (`\mathbin{...}`, `\mathrel{...}`, `\mathord{...}`, ...).
     ClassOverride {
@@ -807,6 +847,7 @@ fn drain_semantic_children(kind: &mut SemanticKind, out: &mut Vec<Arc<SemanticNo
         | SemanticKind::Smash { body, .. }
         | SemanticKind::Lap { body, .. }
         | SemanticKind::Shift { body, .. }
+        | SemanticKind::VBox { body, .. }
         | SemanticKind::ClassOverride { body, .. } => take_item(body, out),
         SemanticKind::Stack {
             base, over, under, ..
@@ -996,6 +1037,8 @@ fn compute_semantic_hash(src_len: u32, kind: &SemanticKind) -> u128 {
             den,
             rule_thickness,
             forced_style,
+            size_factor,
+            frac_ink,
             open_delim,
             close_delim,
             num_align,
@@ -1007,12 +1050,18 @@ fn compute_semantic_hash(src_len: u32, kind: &SemanticKind) -> u128 {
             hash_item(&mut h, den);
             if let Some(rt) = rule_thickness {
                 h.write_u8(1);
-                h.write_i32(rt.value);
-                h.write_u8(rt.unit as u8);
+                hash_dim(&mut h, *rt);
             } else {
                 h.write_u8(0);
             }
             h.write_u8(forced_style.map_or(255, |s| s as u8));
+            h.write_i32(size_factor.unwrap_or(-1));
+            if let Some(p) = frac_ink {
+                h.write_u8(1);
+                hash_paint(&mut h, *p);
+            } else {
+                h.write_u8(0);
+            }
             h.write_u32(open_delim.map_or(0, u32::from));
             h.write_u32(close_delim.map_or(0, u32::from));
             h.write_u8(*num_align as u8);
@@ -1085,6 +1134,8 @@ fn compute_semantic_hash(src_len: u32, kind: &SemanticKind) -> u128 {
             over,
             is_square_bracket,
             limits,
+            rule_thickness,
+            arm_len,
             body,
         } => {
             h.write_u8(12);
@@ -1092,6 +1143,20 @@ fn compute_semantic_hash(src_len: u32, kind: &SemanticKind) -> u128 {
             h.write_u8(u8::from(*over));
             h.write_u8(u8::from(*is_square_bracket));
             h.write_u8(u8::from(*limits));
+            if let Some(rt) = rule_thickness {
+                h.write_u8(1);
+                h.write_i32(rt.value);
+                h.write_u8(rt.unit as u8);
+            } else {
+                h.write_u8(0);
+            }
+            if let Some(al) = arm_len {
+                h.write_u8(1);
+                h.write_i32(al.value);
+                h.write_u8(al.unit as u8);
+            } else {
+                h.write_u8(0);
+            }
             hash_item(&mut h, body);
         }
         SemanticKind::Stack {
@@ -1164,6 +1229,7 @@ fn compute_semantic_hash(src_len: u32, kind: &SemanticKind) -> u128 {
             border_ink,
             border_thickness,
             border_dashed,
+            border_sides,
             padding,
             width_override,
             placement,
@@ -1174,8 +1240,9 @@ fn compute_semantic_hash(src_len: u32, kind: &SemanticKind) -> u128 {
             hash_paint(&mut h, *ink);
             hash_paint(&mut h, *surface);
             hash_paint(&mut h, *border_ink);
-            h.write_i32(*border_thickness);
+            hash_dim(&mut h, *border_thickness);
             h.write_u8(u8::from(*border_dashed));
+            h.write_u8(*border_sides);
             hash_dim(&mut h, *padding);
             if let Some(w) = width_override {
                 h.write_u8(1);
@@ -1235,10 +1302,28 @@ fn compute_semantic_hash(src_len: u32, kind: &SemanticKind) -> u128 {
             hash_dim(&mut h, *raise);
             h.write_u8(u8::from(*visible));
         }
+        SemanticKind::XMathStrut {
+            up_scale,
+            down_scale,
+        } => {
+            h.write_u8(30);
+            h.write_i32(*up_scale);
+            h.write_i32(*down_scale);
+        }
+        SemanticKind::VBox { body, anchor } => {
+            h.write_u8(31);
+            h.write_u8(*anchor as u8);
+            hash_item(&mut h, body);
+        }
         SemanticKind::Strike {
             dir_mask,
             body,
             tip,
+            stroke_thickness,
+            stroke_ink,
+            surface,
+            padding,
+            class,
         } => {
             h.write_u8(23);
             h.write_u8(*dir_mask);
@@ -1249,6 +1334,21 @@ fn compute_semantic_hash(src_len: u32, kind: &SemanticKind) -> u128 {
             } else {
                 h.write_u8(0);
             }
+            if let Some(st) = stroke_thickness {
+                h.write_u8(1);
+                hash_dim(&mut h, *st);
+            } else {
+                h.write_u8(0);
+            }
+            hash_paint(&mut h, *stroke_ink);
+            hash_paint(&mut h, *surface);
+            if let Some(pad) = padding {
+                h.write_u8(1);
+                hash_dim(&mut h, *pad);
+            } else {
+                h.write_u8(0);
+            }
+            h.write_u8(*class as u8);
         }
         SemanticKind::ClassOverride { class, body } => {
             h.write_u8(24);
@@ -1271,6 +1371,7 @@ fn compute_semantic_hash(src_len: u32, kind: &SemanticKind) -> u128 {
             h.write_u8(27);
             h.write_bytes(spec.env_name.as_bytes());
             h.write_u8(spec.cell_style.map_or(255, |s| s as u8));
+            h.write_u8(u8::from(spec.cell_cramped));
             h.write_u8(spec.anchor as u8);
             h.write_u32(spec.open_delim.map_or(0, u32::from));
             h.write_u32(spec.close_delim.map_or(0, u32::from));
@@ -1286,6 +1387,10 @@ fn compute_semantic_hash(src_len: u32, kind: &SemanticKind) -> u128 {
                 h.write_u8(0);
             }
             h.write_u8(u8::from(spec.is_pair_alignment));
+            h.write_u64(spec.col_surfaces.len() as u64);
+            for p in spec.col_surfaces.iter() {
+                hash_paint(&mut h, *p);
+            }
             h.write_u64(spec.cols.len() as u64);
             for c in spec.cols.iter() {
                 h.write_u8(c.align as u8);
@@ -1342,6 +1447,10 @@ fn compute_semantic_hash(src_len: u32, kind: &SemanticKind) -> u128 {
             for row in spec.rows.iter() {
                 hash_dim(&mut h, row.extra_space);
                 hash_paint(&mut h, row.row_surface);
+                h.write_u64(row.cell_surfaces.len() as u64);
+                for p in row.cell_surfaces.iter() {
+                    hash_paint(&mut h, *p);
+                }
                 h.write_u8(row.col0_placement.map_or(255, |p| p as u8));
                 h.write_u64(row.cells.len() as u64);
                 for cell in row.cells.iter() {
@@ -1482,6 +1591,7 @@ pub(crate) fn count_semantic_nodes(root: &Arc<SemanticNode>) -> u32 {
             | SemanticKind::Smash { body, .. }
             | SemanticKind::Lap { body, .. }
             | SemanticKind::Shift { body, .. }
+            | SemanticKind::VBox { body, .. }
             | SemanticKind::ClassOverride { body, .. } => stack.push(&body.node),
             SemanticKind::Stack {
                 base, over, under, ..
