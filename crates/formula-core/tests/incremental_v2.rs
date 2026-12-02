@@ -3442,4 +3442,44 @@ fn systematic_self_review_preserved_options_units_envs_and_commands() {
         "expected `sep_memo` in `array` preamble to enforce `expanded_bytes`, got {:?}",
         sep_overflow.issues()
     );
+
+    // 79. Natural-width `\vbox` baseline preservation & O(N) math paragraph line-breaking:
+    let g_plain = formula_core::compile_with_font("g", MathMode::Inline, &stub);
+    let g_vbox = formula_core::compile_with_font(r"\vbox{g}", MathMode::Inline, &stub);
+    let g_vtop = formula_core::compile_with_font(r"\vtop{g}", MathMode::Inline, &stub);
+    let g_vbox_hsize =
+        formula_core::compile_with_font(r"\vbox{\hsize=10em g}", MathMode::Inline, &stub);
+    assert_eq!(g_vbox.bounds().ascent, g_plain.bounds().ascent);
+    assert_eq!(g_vbox.bounds().descent, g_plain.bounds().descent);
+    assert_eq!(g_vtop.bounds().descent, g_plain.bounds().descent);
+    assert_eq!(g_vbox_hsize.bounds().descent, g_plain.bounds().descent);
+    assert_eq!(
+        g_vbox.emit_tape().as_slice()[0].v,
+        0,
+        "natural-width `\\vbox{{g}}` must preserve baseline v = 0"
+    );
+    let frac_plain = formula_core::compile_with_font(r"\frac{a}{b}", MathMode::Disp, &stub);
+    let frac_vbox = formula_core::compile_with_font(r"\vbox{\frac{a}{b}}", MathMode::Disp, &stub);
+    assert_eq!(frac_vbox.bounds(), frac_plain.bounds());
+
+    // 2,000-atom unbreakable AND breakable `\vbox{\hsize=1em ...}` must complete in O(N) (< 150ms even in debug):
+    let unbreakable_2k = format!(r"\vbox{{\hsize=1em {}}}", "a".repeat(2_000));
+    let t0 = Instant::now();
+    let snap_2k = formula_core::compile_with_font(&unbreakable_2k, MathMode::Inline, &stub);
+    let dt_unbreakable = t0.elapsed();
+    assert_eq!(snap_2k.emit_tape().as_slice().len(), 2_000);
+    assert!(
+        dt_unbreakable.as_millis() < 150,
+        "unbreakable 2,000-char math vbox took {dt_unbreakable:?} (expected O(N) < 150ms)"
+    );
+
+    let breakable_1k = format!(r"\vbox{{\hsize=2em {}a}}", "a+".repeat(999));
+    let t1 = Instant::now();
+    let snap_brk = formula_core::compile_with_font(&breakable_1k, MathMode::Inline, &stub);
+    let dt_breakable = t1.elapsed();
+    assert_eq!(snap_brk.emit_tape().as_slice().len(), 1_999);
+    assert!(
+        dt_breakable.as_millis() < 150,
+        "breakable 1,999-atom math vbox took {dt_breakable:?} (expected O(N) < 150ms)"
+    );
 }

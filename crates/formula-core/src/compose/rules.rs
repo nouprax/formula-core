@@ -3948,11 +3948,9 @@ impl Composer<'_, '_> {
         if width.is_none() && !vbox_has_linebreak(&body.node, is_text_par) {
             let inner = self.compose_cached(&body.node, ctx);
             let b = inner.frame.bounds;
-            let tot = em_add(b.ascent, b.descent);
             let axis = em_mul(self.consts.axis_height, ctx.total_scale(&self.consts));
             let (dv, asc, desc) = match anchor {
-                VertAnchor::Top => (0, b.ascent, b.descent),
-                VertAnchor::Bot => (b.descent, tot, 0),
+                VertAnchor::Top | VertAnchor::Bot => (0, b.ascent, b.descent),
                 VertAnchor::Axis => {
                     let mid = (b.ascent - b.descent) / 2;
                     let shift = em_sub(axis, mid);
@@ -4263,8 +4261,12 @@ impl Composer<'_, '_> {
 
         let mut stacked: Vec<StackedLine> = Vec::new();
         for (mut piece, fallback_rel) in pieces {
-            while piece.first().is_some_and(|i| !matches!(i, ParItem::Box(_))) {
-                piece.remove(0);
+            let lead_non_box = piece
+                .iter()
+                .take_while(|i| !matches!(i, ParItem::Box(_)))
+                .count();
+            if lead_non_box > 0 {
+                piece.drain(..lead_non_box);
             }
             while piece.last().is_some_and(|i| !matches!(i, ParItem::Box(_))) {
                 piece.pop();
@@ -4315,75 +4317,14 @@ impl Composer<'_, '_> {
 
         let mut out_lines: Vec<StackedLine> = Vec::new();
         for (slice, fb_rel) in chunks {
-            if slice.is_empty() {
-                out_lines.push(make_empty_stacked_line(fb_rel));
-                continue;
-            }
-            let Some(tw) = target_w else {
-                out_lines.push(
-                    self.compose_math_slice_as_line(slice, base_rel, fb_rel, init_ctx, false),
-                );
-                continue;
-            };
-
-            // Measure full chunk first; if it fits within `tw`, keep as one line.
-            let full_line =
-                self.compose_math_slice_as_line(slice, base_rel, fb_rel, init_ctx, false);
-            if full_line.bounds.width <= tw || slice.len() == 1 {
-                out_lines.push(full_line);
-                continue;
-            }
-
-            // Greedy TeX-style math line wrapping at `Bin` / `Rel` / `Punct` boundaries.
-            let mut seg_start = 0usize;
-            while seg_start < slice.len() {
-                let mut best_end: Option<usize> = None;
-                let mut probe_end = seg_start + 1;
-                while probe_end <= slice.len() {
-                    let cand = self.compose_math_slice_as_line(
-                        &slice[seg_start..probe_end],
-                        base_rel,
-                        fb_rel,
-                        init_ctx,
-                        probe_end < slice.len(),
-                    );
-                    if probe_end == slice.len() && cand.bounds.width <= tw {
-                        best_end = Some(probe_end);
-                        break;
-                    }
-                    if cand.bounds.width > tw && best_end.is_some() {
-                        break;
-                    }
-                    let last_kind = &slice[probe_end - 1].node.kind;
-                    let break_after = matches!(
-                        node_atom_class(last_kind),
-                        Some(SemAtomClass::Bin | SemAtomClass::Rel | SemAtomClass::Punct)
-                    );
-                    if break_after && cand.bounds.width <= tw {
-                        best_end = Some(probe_end);
-                    }
-                    probe_end += 1;
-                }
-                let chosen_end = best_end.unwrap_or_else(|| {
-                    // Find first break opportunity even if slightly overfull, else remainder.
-                    (seg_start + 1..slice.len())
-                        .find(|&e| {
-                            matches!(
-                                node_atom_class(&slice[e - 1].node.kind),
-                                Some(SemAtomClass::Bin | SemAtomClass::Rel | SemAtomClass::Punct)
-                            )
-                        })
-                        .unwrap_or(slice.len())
-                });
-                out_lines.push(self.compose_math_slice_as_line(
-                    &slice[seg_start..chosen_end],
-                    base_rel,
-                    fb_rel,
-                    init_ctx,
-                    chosen_end < slice.len(),
-                ));
-                seg_start = chosen_end;
-            }
+            self.compose_math_chunk_lines(
+                slice,
+                base_rel,
+                fb_rel,
+                target_w,
+                init_ctx,
+                &mut out_lines,
+            );
         }
         if out_lines.is_empty() {
             out_lines.push(make_empty_stacked_line(base_rel));
@@ -4391,49 +4332,358 @@ impl Composer<'_, '_> {
         out_lines
     }
 
-    fn compose_math_slice_as_line(
+    /// Single-pass `O(N)` math chunk composer and line cutter:
+    /// composes each atom once, resolves TeX Appendix G Rule 5/6 & Rule 20 spacing once,
+    /// and cuts lines at `Bin` / `Rel` / `Punct` break candidates in `O(1)` per candidate
+    /// via cumulative baseline offsets.
+    fn compose_math_chunk_lines(
         &mut self,
         slice: &[SemanticItem],
         base_rel: u32,
         fallback_rel: u32,
-        ctx: TypesetCtx,
-        trailing_virtual_ord: bool,
-    ) -> StackedLine {
-        let mut min_rel = u32::MAX;
-        let mut max_end = 0u32;
-        for it in slice {
-            let s = base_rel.saturating_add(it.rel_src_start);
-            let e = s.saturating_add(it.src_len);
-            min_rel = min_rel.min(s);
-            max_end = max_end.max(e);
+        target_w: Option<EmUnit>,
+        init_ctx: TypesetCtx,
+        out_lines: &mut Vec<StackedLine>,
+    ) {
+        struct MathParEntry {
+            abs_rel_start: u32,
+            src_len: u32,
+            cbox: ComposedBox,
+            is_glue: bool,
+            style_at_entry: MathLevel,
+            scale_at_entry: EmUnit,
         }
-        if min_rel == u32::MAX {
-            return make_empty_stacked_line(fallback_rel);
+
+        struct MathSeqFrame<'a> {
+            slice: &'a [SemanticItem],
+            idx: usize,
+            base_rel_start: u32,
+            restore_scale_ink: Option<(EmUnit, PaintToken)>,
         }
-        let rebased: Vec<SemanticItem> = slice
+
+        if slice.is_empty() {
+            out_lines.push(make_empty_stacked_line(fallback_rel));
+            return;
+        }
+
+        let mut active_ctx = init_ctx;
+        let mut non_script_next = false;
+        let mut entries: Vec<MathParEntry> = Vec::with_capacity(slice.len());
+        let mut stack: Vec<MathSeqFrame<'_>> = vec![MathSeqFrame {
+            slice,
+            idx: 0,
+            base_rel_start: base_rel,
+            restore_scale_ink: None,
+        }];
+
+        while let Some(top) = stack.last_mut() {
+            if top.idx >= top.slice.len() {
+                if let Some(finished) = stack.pop()
+                    && let Some((saved_scale, saved_ink)) = finished.restore_scale_ink
+                {
+                    active_ctx.user_scale = saved_scale;
+                    active_ctx.ink = saved_ink;
+                }
+                continue;
+            }
+            let item = &top.slice[top.idx];
+            top.idx += 1;
+            let item_rel_start = top.base_rel_start.saturating_add(item.rel_src_start);
+
+            if let SemanticKind::StyleChange {
+                style,
+                cramped,
+                scale_factor,
+                ink,
+                non_script,
+            } = &item.node.kind
+            {
+                if let Some(s) = style {
+                    active_ctx.style = *s;
+                }
+                if let Some(c) = cramped {
+                    active_ctx.cramped = *c;
+                }
+                if let Some(sc) = scale_factor {
+                    active_ctx.user_scale = *sc;
+                }
+                if let Some(paint) = ink {
+                    active_ctx.ink = *paint;
+                }
+                if *non_script {
+                    non_script_next = true;
+                }
+                continue;
+            }
+
+            if let SemanticKind::MathChoice { choices } = &item.node.kind {
+                let c_idx = match active_ctx.style {
+                    MathLevel::Disp => 0,
+                    MathLevel::Inline => 1,
+                    MathLevel::Script => 2,
+                    MathLevel::SubScript => 3,
+                };
+                let chosen = &choices[c_idx];
+                let restore = Some((active_ctx.user_scale, active_ctx.ink));
+                match &chosen.node.kind {
+                    SemanticKind::Row {
+                        items: branch_items,
+                        ..
+                    } => {
+                        stack.push(MathSeqFrame {
+                            slice: branch_items,
+                            idx: 0,
+                            base_rel_start: item_rel_start.saturating_add(chosen.rel_src_start),
+                            restore_scale_ink: restore,
+                        });
+                    }
+                    _ => {
+                        stack.push(MathSeqFrame {
+                            slice: std::slice::from_ref(chosen),
+                            idx: 0,
+                            base_rel_start: item_rel_start,
+                            restore_scale_ink: restore,
+                        });
+                    }
+                }
+                continue;
+            }
+
+            let is_glue = matches!(
+                item.node.kind,
+                SemanticKind::Kern(_) | SemanticKind::WordSpace { .. } | SemanticKind::LineBreak
+            );
+            let drop_in_script = non_script_next
+                && is_glue
+                && matches!(active_ctx.style, MathLevel::Script | MathLevel::SubScript);
+            non_script_next = false;
+            if drop_in_script {
+                continue;
+            }
+
+            let cbox = self.compose_cached(&item.node, active_ctx);
+            entries.push(MathParEntry {
+                abs_rel_start: item_rel_start,
+                src_len: item.src_len,
+                cbox,
+                is_glue,
+                style_at_entry: active_ctx.style,
+                scale_at_entry: active_ctx.total_scale(&self.consts),
+            });
+        }
+
+        if entries.is_empty() {
+            out_lines.push(make_empty_stacked_line(fallback_rel));
+            return;
+        }
+
+        // Resolve TeX Rule 5 & 6 (`Bin -> Ord`) once across the full math chunk!
+        let atom_indices: Vec<usize> = entries
             .iter()
-            .map(|it| SemanticItem {
-                rel_src_start: base_rel
-                    .saturating_add(it.rel_src_start)
-                    .saturating_sub(min_rel),
-                src_len: it.src_len,
-                node: Arc::clone(&it.node),
-            })
+            .enumerate()
+            .filter(|(_, e)| !e.is_glue)
+            .map(|(i, _)| i)
             .collect();
-        let cbox = self.compose_row_sequence_ext(
-            &rebased,
-            FrameRole::Row,
-            true,
-            false,
-            ctx,
-            false,
-            trailing_virtual_ord,
-        );
-        StackedLine {
-            bounds: cbox.frame.bounds,
-            rel_src_start: min_rel,
-            src_len: max_end.saturating_sub(min_rel),
-            frame: cbox.frame,
+
+        let mut eff_first: Vec<SemAtomClass> = entries.iter().map(|e| e.cbox.first_class).collect();
+        let mut eff_last: Vec<SemAtomClass> = entries.iter().map(|e| e.cbox.last_class).collect();
+
+        for (pos, &e_idx) in atom_indices.iter().enumerate() {
+            if eff_first[e_idx] == SemAtomClass::Bin {
+                let prev_cls = (pos > 0).then(|| eff_last[atom_indices[pos - 1]]);
+                let next_cls = atom_indices.get(pos + 1).map(|&ni| eff_first[ni]);
+
+                let preceded_by_non_operand = match prev_cls {
+                    None => true,
+                    Some(
+                        SemAtomClass::Bin
+                        | SemAtomClass::Op
+                        | SemAtomClass::Rel
+                        | SemAtomClass::Open
+                        | SemAtomClass::Punct,
+                    ) => true,
+                    Some(SemAtomClass::Ord | SemAtomClass::Close | SemAtomClass::Inner) => false,
+                };
+                let followed_by_closer = matches!(
+                    next_cls,
+                    None | Some(SemAtomClass::Rel | SemAtomClass::Close | SemAtomClass::Punct)
+                );
+
+                if preceded_by_non_operand || followed_by_closer {
+                    eff_first[e_idx] = SemAtomClass::Ord;
+                    if entries[e_idx].cbox.last_class == SemAtomClass::Bin {
+                        eff_last[e_idx] = SemAtomClass::Ord;
+                    }
+                }
+            }
+        }
+
+        // Compute cumulative unbroken `u_pos[idx]` in O(N) using TeX Rule 20 spacing!
+        let mut u_pos: Vec<EmUnit> = Vec::with_capacity(entries.len());
+        let mut cur_u: EmUnit = 0;
+        let mut prev_atom_class: Option<SemAtomClass> = None;
+        for (idx, entry) in entries.iter().enumerate() {
+            if !entry.is_glue {
+                if let Some(left_cls) = prev_atom_class {
+                    let right_cls = eff_first[idx];
+                    let space_mu = inter_atom_mu(left_cls, right_cls, entry.style_at_entry);
+                    if space_mu > 0 {
+                        let space_em = em_mul(em_ratio(ONE_EM, space_mu, 18), entry.scale_at_entry);
+                        cur_u = em_add(cur_u, space_em);
+                    }
+                }
+                prev_atom_class = Some(eff_last[idx]);
+            }
+            u_pos.push(cur_u);
+            cur_u = em_add(cur_u, entry.cbox.frame.bounds.width);
+        }
+        let total_unbroken_w = cur_u;
+
+        // Collect allowed top-level break points (`Bin`, `Rel` not before `Rel`, `Punct`).
+        let mut break_atoms: Vec<usize> = Vec::new();
+        for (pos, &e_idx) in atom_indices.iter().enumerate() {
+            if pos + 1 >= atom_indices.len() {
+                break;
+            }
+            let cls = eff_last[e_idx];
+            let next_cls = eff_first[atom_indices[pos + 1]];
+            let allowed = matches!(cls, SemAtomClass::Bin | SemAtomClass::Punct)
+                || (cls == SemAtomClass::Rel && next_cls != SemAtomClass::Rel);
+            if allowed {
+                break_atoms.push(e_idx);
+            }
+        }
+
+        let build_line_range =
+            |start_idx: usize, end_excl: usize, u_origin: EmUnit, end_u: EmUnit| -> StackedLine {
+                let mut min_rel = u32::MAX;
+                let mut max_end = 0u32;
+                let mut max_asc: EmUnit = 0;
+                let mut max_desc: EmUnit = 0;
+                let mut atom_count = 0usize;
+
+                for e in &entries[start_idx..end_excl] {
+                    let s = e.abs_rel_start;
+                    min_rel = min_rel.min(s);
+                    max_end = max_end.max(s.saturating_add(e.src_len));
+                    let fb = e.cbox.frame.bounds;
+                    max_asc = max_asc.max(fb.ascent);
+                    max_desc = max_desc.max(fb.descent);
+                    if !e.is_glue {
+                        atom_count += 1;
+                    }
+                }
+                if min_rel == u32::MAX {
+                    return make_empty_stacked_line(fallback_rel);
+                }
+
+                let mut children = Vec::with_capacity(atom_count);
+                for idx in start_idx..end_excl {
+                    let e = &entries[idx];
+                    if !e.is_glue {
+                        children.push(ChildItem {
+                            du: em_sub(u_pos[idx], u_origin),
+                            dv: 0,
+                            rel_src_start: e.abs_rel_start.saturating_sub(min_rel),
+                            src_len: e.src_len,
+                            content: IrElement::SubFrame(Arc::clone(&e.cbox.frame)),
+                        });
+                    }
+                }
+
+                let line_w = em_sub(end_u, u_origin).max(0);
+                let bounds = Bounds::new(line_w, max_asc, max_desc);
+                StackedLine {
+                    frame: Arc::new(Frame {
+                        role: FrameRole::Row,
+                        bounds,
+                        ink: PaintToken::Inherit,
+                        surface: PaintToken::Inherit,
+                        border: None,
+                        edit_zone: true,
+                        items: children.into(),
+                    }),
+                    bounds,
+                    rel_src_start: min_rel,
+                    src_len: max_end.saturating_sub(min_rel),
+                }
+            };
+
+        let Some(tw) = target_w else {
+            out_lines.push(build_line_range(0, entries.len(), 0, total_unbroken_w));
+            return;
+        };
+        if total_unbroken_w <= tw || break_atoms.is_empty() {
+            out_lines.push(build_line_range(0, entries.len(), 0, total_unbroken_w));
+            return;
+        }
+
+        // Strict O(N) two-pointer greedy cut over `break_atoms` (`b_cursor` only advances!).
+        let mut line_start = 0usize;
+        let mut is_first_line = true;
+        let mut b_cursor = 0usize;
+
+        while line_start < entries.len() {
+            let u_origin = if is_first_line { 0 } else { u_pos[line_start] };
+            let rem_w = em_sub(total_unbroken_w, u_origin);
+            if rem_w <= tw {
+                out_lines.push(build_line_range(
+                    line_start,
+                    entries.len(),
+                    u_origin,
+                    total_unbroken_w,
+                ));
+                break;
+            }
+
+            while b_cursor < break_atoms.len() && break_atoms[b_cursor] < line_start {
+                b_cursor += 1;
+            }
+            if b_cursor >= break_atoms.len() {
+                out_lines.push(build_line_range(
+                    line_start,
+                    entries.len(),
+                    u_origin,
+                    total_unbroken_w,
+                ));
+                break;
+            }
+
+            let mut best_brk: Option<usize> = None;
+            while b_cursor < break_atoms.len() {
+                let brk = break_atoms[b_cursor];
+                let end_u = em_add(u_pos[brk], entries[brk].cbox.frame.bounds.width);
+                if em_sub(end_u, u_origin) <= tw {
+                    best_brk = Some(brk);
+                    b_cursor += 1;
+                } else {
+                    break;
+                }
+            }
+
+            let chosen_brk = best_brk.unwrap_or_else(|| {
+                let brk = break_atoms[b_cursor];
+                b_cursor += 1;
+                brk
+            });
+            let end_u = em_add(
+                u_pos[chosen_brk],
+                entries[chosen_brk].cbox.frame.bounds.width,
+            );
+            out_lines.push(build_line_range(
+                line_start,
+                chosen_brk + 1,
+                u_origin,
+                end_u,
+            ));
+
+            // Discard glue immediately following the break (`tex.web §879`).
+            let mut next_start = chosen_brk + 1;
+            while next_start < entries.len() && entries[next_start].is_glue {
+                next_start += 1;
+            }
+            line_start = next_start;
+            is_first_line = false;
         }
     }
 }
@@ -4510,14 +4760,6 @@ fn vbox_has_linebreak(node: &SemanticNode, is_text_par: bool) -> bool {
             .iter()
             .any(|it| vbox_has_linebreak(&it.node, is_text_par)),
         _ => false,
-    }
-}
-
-fn node_atom_class(kind: &SemanticKind) -> Option<SemAtomClass> {
-    match kind {
-        SemanticKind::Sym { class, .. } | SemanticKind::ClassOverride { class, .. } => Some(*class),
-        SemanticKind::OpAtom { .. } => Some(SemAtomClass::Op),
-        _ => None,
     }
 }
 
@@ -4627,6 +4869,10 @@ fn justify_par_piece(items: Vec<ParItem>, width: EmUnit, fallback_rel: u32) -> V
         pref_w[i + 1] = pref_w[i] + iw;
         pref_st[i + 1] = pref_st[i] + ist;
         pref_sh[i + 1] = pref_sh[i] + ish;
+    }
+
+    if pref_w[n] <= i64::from(width) {
+        return vec![assemble_par_line(&items, 0.0, fallback_rel)];
     }
 
     let line_start = |a: usize| -> usize {

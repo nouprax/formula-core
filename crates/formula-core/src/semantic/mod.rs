@@ -290,11 +290,6 @@ impl MacroEnv {
     }
 
     #[inline]
-    pub(crate) fn is_empty_macros(&self) -> bool {
-        self.macros.is_empty()
-    }
-
-    #[inline]
     pub(crate) fn lookup_macro(&self, name: &str) -> Option<&MacroDef> {
         self.macros.get(name)
     }

@@ -6682,9 +6682,7 @@ fn try_lower_box_adjustment(
                     StreamItem::Cst {
                         elem: CstElement::Node(n),
                         ..
-                    } if n.kind == NodeKind::BraceScope
-                        && (n.reconstruct_text().contains("\\hsize")
-                            || !ctx.env.is_empty_macros())
+                    } if n.kind == NodeKind::BraceScope && cst_brace_may_set_hsize(n, ctx.env)
                 )
             });
             let (body, inner_hsize) = if braced_has_hsize {
@@ -9780,6 +9778,27 @@ fn wrap_as_ord_box(
             },
         )),
     }
+}
+
+fn cst_brace_may_set_hsize(node: &crate::cst::CstNode, env: &crate::semantic::MacroEnv) -> bool {
+    let mut stack: Vec<&crate::cst::CstNode> = vec![node];
+    while let Some(cur) = stack.pop() {
+        for el in cur.children.iter() {
+            match el {
+                CstElement::Token(t) if t.kind() == TokenKind::ControlWord => {
+                    let (cs, frozen) = split_control_word_name(t.as_str());
+                    if cs == "hsize" || (!frozen && env.lookup_macro(cs).is_some()) {
+                        return true;
+                    }
+                }
+                CstElement::Node(sub) if sub.kind != NodeKind::EnvScope => {
+                    stack.push(sub);
+                }
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 fn decode_hsize_macro(mac: &MacroDef) -> Option<SemDim> {
