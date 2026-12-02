@@ -588,7 +588,7 @@ impl TokenStream {
         }
     }
 
-    fn from_elements(elems: &[CstElement], base_rel: u32) -> Self {
+    pub(super) fn from_elements(elems: &[CstElement], base_rel: u32) -> Self {
         let mut rev_queue = Vec::with_capacity(elems.len() + 8);
         let mut offsets = Vec::with_capacity(elems.len());
         let mut cur = base_rel;

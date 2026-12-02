@@ -966,44 +966,45 @@ impl Composer<'_, '_> {
                     slant_in_advance: false,
                 }
             }
-            SemanticKind::VBox { body, anchor } => {
-                let inner = self.compose_cached(&body.node, ctx);
-                let b = inner.frame.bounds;
-                let tot = em_add(b.ascent, b.descent);
-                let axis = em_mul(self.consts.axis_height, ctx.total_scale(&self.consts));
-                let (dv, asc, desc) = match *anchor {
-                    VertAnchor::Top => (0, b.ascent, b.descent),
-                    VertAnchor::Bot => (b.descent, tot, 0),
-                    VertAnchor::Axis => {
-                        let mid = (b.ascent - b.descent) / 2;
-                        let shift = em_sub(axis, mid);
-                        (
-                            shift,
-                            em_add(b.ascent, shift).max(0),
-                            em_sub(b.descent, shift).max(0),
-                        )
-                    }
-                };
+            SemanticKind::VBox {
+                body,
+                anchor,
+                width,
+                is_text_par,
+            } => self.compose_vbox(body, *anchor, *width, *is_text_par, ctx),
+            SemanticKind::LineBreak => ComposedBox {
+                frame: Arc::new(Frame {
+                    role: FrameRole::Row,
+                    bounds: Bounds::ZERO,
+                    ink: PaintToken::Inherit,
+                    surface: PaintToken::Inherit,
+                    border: None,
+                    edit_zone: false,
+                    items: Arc::from(&[][..]),
+                }),
+                first_class: SemAtomClass::Ord,
+                last_class: SemAtomClass::Ord,
+                italic_corr: 0,
+                accent_attach: 0,
+                is_one_char: false,
+                slant_in_advance: false,
+            },
+            SemanticKind::WordSpace { .. } => {
+                let w = self.resolve_dim(SemDim::font_em(ONE_EM / 4), ctx);
                 ComposedBox {
                     frame: Arc::new(Frame {
-                        role: FrameRole::GroupScope,
-                        bounds: Bounds::new(b.width, asc, desc),
-                        ink: ctx.ink,
+                        role: FrameRole::Row,
+                        bounds: Bounds::new(w, 0, 0),
+                        ink: PaintToken::Inherit,
                         surface: PaintToken::Inherit,
                         border: None,
                         edit_zone: false,
-                        items: Arc::from([ChildItem {
-                            du: 0,
-                            dv,
-                            rel_src_start: body.rel_src_start,
-                            src_len: body.src_len,
-                            content: IrElement::SubFrame(inner.frame),
-                        }]),
+                        items: Arc::from(&[][..]),
                     }),
                     first_class: SemAtomClass::Ord,
                     last_class: SemAtomClass::Ord,
                     italic_corr: 0,
-                    accent_attach: b.width / 2,
+                    accent_attach: 0,
                     is_one_char: false,
                     slant_in_advance: false,
                 }
@@ -1309,6 +1310,28 @@ impl Composer<'_, '_> {
         init_ctx: TypesetCtx,
         leading_virtual_ord: bool,
     ) -> ComposedBox {
+        self.compose_row_sequence_ext(
+            items,
+            role,
+            edit_zone,
+            treat_as_ord_box,
+            init_ctx,
+            leading_virtual_ord,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compose_row_sequence_ext(
+        &mut self,
+        items: &[SemanticItem],
+        role: FrameRole,
+        edit_zone: bool,
+        treat_as_ord_box: bool,
+        init_ctx: TypesetCtx,
+        leading_virtual_ord: bool,
+        trailing_virtual_ord: bool,
+    ) -> ComposedBox {
         let mut active_ctx = init_ctx;
         let mut non_script_next = false;
 
@@ -1413,7 +1436,10 @@ impl Composer<'_, '_> {
                 continue;
             }
 
-            let is_glue = matches!(item.node.kind, SemanticKind::Kern(_));
+            let is_glue = matches!(
+                item.node.kind,
+                SemanticKind::Kern(_) | SemanticKind::WordSpace { .. } | SemanticKind::LineBreak
+            );
             let drop_in_script = non_script_next
                 && is_glue
                 && matches!(active_ctx.style, MathLevel::Script | MathLevel::SubScript);
@@ -1462,7 +1488,11 @@ impl Composer<'_, '_> {
                 } else {
                     Some(eff_last[atom_indices[pos - 1]])
                 };
-                let next_cls = atom_indices.get(pos + 1).map(|&ni| eff_first[ni]);
+                let next_cls = if pos + 1 < atom_indices.len() {
+                    Some(eff_first[atom_indices[pos + 1]])
+                } else {
+                    trailing_virtual_ord.then_some(SemAtomClass::Ord)
+                };
 
                 let preceded_by_non_operand = match prev_cls {
                     None => true,
@@ -3902,6 +3932,831 @@ impl Composer<'_, '_> {
             slant_in_advance: false,
         }
     }
+
+    // ========================================================================
+    // Paragraph & Multi-Line VBox Layout (`\parbox`, `p/m/b`, `\vbox{\hsize=...}`)
+    // ========================================================================
+
+    fn compose_vbox(
+        &mut self,
+        body: &SemanticItem,
+        anchor: VertAnchor,
+        width: Option<SemDim>,
+        is_text_par: bool,
+        ctx: TypesetCtx,
+    ) -> ComposedBox {
+        if width.is_none() && !vbox_has_linebreak(&body.node, is_text_par) {
+            let inner = self.compose_cached(&body.node, ctx);
+            let b = inner.frame.bounds;
+            let tot = em_add(b.ascent, b.descent);
+            let axis = em_mul(self.consts.axis_height, ctx.total_scale(&self.consts));
+            let (dv, asc, desc) = match anchor {
+                VertAnchor::Top => (0, b.ascent, b.descent),
+                VertAnchor::Bot => (b.descent, tot, 0),
+                VertAnchor::Axis => {
+                    let mid = (b.ascent - b.descent) / 2;
+                    let shift = em_sub(axis, mid);
+                    (
+                        shift,
+                        em_add(b.ascent, shift).max(0),
+                        em_sub(b.descent, shift).max(0),
+                    )
+                }
+            };
+            return ComposedBox {
+                frame: Arc::new(Frame {
+                    role: FrameRole::GroupScope,
+                    bounds: Bounds::new(b.width, asc, desc),
+                    ink: ctx.ink,
+                    surface: PaintToken::Inherit,
+                    border: None,
+                    edit_zone: false,
+                    items: Arc::from([ChildItem {
+                        du: 0,
+                        dv,
+                        rel_src_start: body.rel_src_start,
+                        src_len: body.src_len,
+                        content: IrElement::SubFrame(inner.frame),
+                    }]),
+                }),
+                first_class: SemAtomClass::Ord,
+                last_class: SemAtomClass::Ord,
+                italic_corr: 0,
+                accent_attach: b.width / 2,
+                is_one_char: false,
+                slant_in_advance: false,
+            };
+        }
+
+        let target_w = width.map(|d| self.resolve_dim(d, ctx).max(0));
+        let lines = if is_text_par {
+            self.compose_text_par_lines(body, target_w, ctx)
+        } else {
+            self.compose_math_par_lines(body, target_w, ctx)
+        };
+
+        let scale = ctx.total_scale(&self.consts);
+        let baselineskip = em_mul(em_from_f32(1.2), scale);
+        let lineskip = em_mul(em_from_f32(0.1), scale);
+
+        let mut line_vs: Vec<EmUnit> = Vec::with_capacity(lines.len());
+        let mut max_line_w: EmUnit = 0;
+        let mut max_top: EmUnit = 0;
+        let mut min_bot: EmUnit = 0;
+        let mut cur_v: EmUnit = 0;
+        let mut prev_desc: Option<EmUnit> = None;
+
+        for ln in &lines {
+            if let Some(d) = prev_desc {
+                let sep = em_add(d, ln.bounds.ascent);
+                let step = if baselineskip >= sep {
+                    baselineskip
+                } else {
+                    em_add(sep, lineskip)
+                };
+                cur_v = em_sub(cur_v, step);
+            } else {
+                max_top = ln.bounds.ascent;
+                min_bot = -ln.bounds.descent;
+            }
+            prev_desc = Some(ln.bounds.descent);
+            max_line_w = max_line_w.max(ln.bounds.width);
+            max_top = max_top.max(em_add(cur_v, ln.bounds.ascent));
+            min_bot = min_bot.min(em_sub(cur_v, ln.bounds.descent));
+            line_vs.push(cur_v);
+        }
+
+        let last_v = cur_v;
+        let axis = em_mul(self.consts.axis_height, scale);
+        let shift_v = match anchor {
+            VertAnchor::Top => 0,
+            VertAnchor::Bot => -last_v,
+            VertAnchor::Axis => {
+                let mid_v = em_add(max_top, min_bot) / 2;
+                em_sub(axis, mid_v)
+            }
+        };
+
+        let asc = em_add(max_top, shift_v).max(0);
+        let desc = (-em_add(min_bot, shift_v)).max(0);
+        let box_w = target_w.unwrap_or(max_line_w);
+
+        let mut child_lines = Vec::with_capacity(lines.len());
+        for (ln, base_v) in lines.into_iter().zip(line_vs) {
+            child_lines.push(ChildItem {
+                du: 0,
+                dv: em_add(base_v, shift_v),
+                rel_src_start: ln.rel_src_start,
+                src_len: ln.src_len,
+                content: IrElement::SubFrame(ln.frame),
+            });
+        }
+
+        ComposedBox {
+            frame: Arc::new(Frame {
+                role: FrameRole::GroupScope,
+                bounds: Bounds::new(box_w, asc, desc),
+                ink: ctx.ink,
+                surface: PaintToken::Inherit,
+                border: None,
+                edit_zone: true,
+                items: child_lines.into(),
+            }),
+            first_class: SemAtomClass::Ord,
+            last_class: SemAtomClass::Ord,
+            italic_corr: 0,
+            accent_attach: box_w / 2,
+            is_one_char: false,
+            slant_in_advance: false,
+        }
+    }
+
+    fn compose_text_par_lines(
+        &mut self,
+        body: &SemanticItem,
+        target_w: Option<EmUnit>,
+        init_ctx: TypesetCtx,
+    ) -> Vec<StackedLine> {
+        struct FlatSeqFrame<'a> {
+            slice: &'a [SemanticItem],
+            idx: usize,
+            base_rel_start: u32,
+            restore_scale_ink: Option<(EmUnit, PaintToken)>,
+        }
+
+        let mut active_ctx = init_ctx;
+        let mut stack: Vec<FlatSeqFrame<'_>> = Vec::new();
+        match &body.node.kind {
+            SemanticKind::Row { items, .. } if !is_inline_math_row(&body.node) => {
+                stack.push(FlatSeqFrame {
+                    slice: items,
+                    idx: 0,
+                    base_rel_start: body.rel_src_start,
+                    restore_scale_ink: None,
+                });
+            }
+            _ => {
+                stack.push(FlatSeqFrame {
+                    slice: std::slice::from_ref(body),
+                    idx: 0,
+                    base_rel_start: 0,
+                    restore_scale_ink: None,
+                });
+            }
+        }
+
+        let mut raw_items: Vec<ParItem> = Vec::new();
+        let mut cur_word_parts: Vec<WordPart> = Vec::new();
+        let mut pending_space: Option<(EmUnit, bool)> = None;
+
+        let flush_word = |parts: &mut Vec<WordPart>,
+                          pending: &mut Option<(EmUnit, bool)>,
+                          out: &mut Vec<ParItem>| {
+            if parts.is_empty() {
+                return;
+            }
+            if let Some((sp_w, breakable)) = pending.take()
+                && !out.is_empty()
+                && !matches!(out.last(), Some(ParItem::ForcedBreak(_)))
+            {
+                out.push(ParItem::Glue {
+                    width: sp_w,
+                    stretch: sp_w / 2,
+                    shrink: sp_w / 3,
+                    breakable,
+                });
+            }
+            let mut w: EmUnit = 0;
+            let mut asc: EmUnit = 0;
+            let mut desc: EmUnit = 0;
+            for p in parts.iter() {
+                asc = asc.max(p.bounds.ascent);
+                desc = desc.max(p.bounds.descent);
+                w = em_add(w, p.bounds.width);
+            }
+            out.push(ParItem::Box(WordBox {
+                width: w,
+                ascent: asc,
+                descent: desc,
+                parts: std::mem::take(parts),
+            }));
+        };
+
+        while let Some(top) = stack.last_mut() {
+            if top.idx >= top.slice.len() {
+                if let Some(finished) = stack.pop()
+                    && let Some((saved_scale, saved_ink)) = finished.restore_scale_ink
+                {
+                    active_ctx.user_scale = saved_scale;
+                    active_ctx.ink = saved_ink;
+                }
+                continue;
+            }
+            let item = &top.slice[top.idx];
+            top.idx += 1;
+            let item_rel_start = top.base_rel_start.saturating_add(item.rel_src_start);
+
+            match &item.node.kind {
+                SemanticKind::StyleChange {
+                    style,
+                    cramped,
+                    scale_factor,
+                    ink,
+                    ..
+                } => {
+                    if let Some(st) = style {
+                        active_ctx.style = *st;
+                    }
+                    if let Some(cr) = cramped {
+                        active_ctx.cramped = *cr;
+                    }
+                    if let Some(sc) = scale_factor {
+                        active_ctx.user_scale = *sc;
+                    }
+                    if let Some(paint) = ink {
+                        active_ctx.ink = *paint;
+                    }
+                }
+                SemanticKind::MathChoice { choices } => {
+                    let c_idx = match active_ctx.style {
+                        MathLevel::Disp => 0,
+                        MathLevel::Inline => 1,
+                        MathLevel::Script => 2,
+                        MathLevel::SubScript => 3,
+                    };
+                    let chosen = &choices[c_idx];
+                    let restore = Some((active_ctx.user_scale, active_ctx.ink));
+                    match &chosen.node.kind {
+                        SemanticKind::Row {
+                            items: branch_items,
+                            ..
+                        } if !is_inline_math_row(&chosen.node) => {
+                            stack.push(FlatSeqFrame {
+                                slice: branch_items,
+                                idx: 0,
+                                base_rel_start: item_rel_start.saturating_add(chosen.rel_src_start),
+                                restore_scale_ink: restore,
+                            });
+                        }
+                        _ => {
+                            stack.push(FlatSeqFrame {
+                                slice: std::slice::from_ref(chosen),
+                                idx: 0,
+                                base_rel_start: item_rel_start,
+                                restore_scale_ink: restore,
+                            });
+                        }
+                    }
+                }
+                SemanticKind::Row {
+                    items: sub_items,
+                    is_brace_scope,
+                    ..
+                } if !is_inline_math_row(&item.node) => {
+                    let restore =
+                        (*is_brace_scope).then_some((active_ctx.user_scale, active_ctx.ink));
+                    stack.push(FlatSeqFrame {
+                        slice: sub_items,
+                        idx: 0,
+                        base_rel_start: item_rel_start,
+                        restore_scale_ink: restore,
+                    });
+                }
+                SemanticKind::LineBreak => {
+                    flush_word(&mut cur_word_parts, &mut pending_space, &mut raw_items);
+                    pending_space = None;
+                    raw_items.push(ParItem::ForcedBreak(item_rel_start));
+                }
+                SemanticKind::WordSpace { breakable } => {
+                    flush_word(&mut cur_word_parts, &mut pending_space, &mut raw_items);
+                    let sp_w = self.resolve_dim(SemDim::font_em(ONE_EM / 4), active_ctx);
+                    let can_break = *breakable && pending_space.is_none_or(|(_, b)| b);
+                    pending_space = Some((sp_w, can_break));
+                }
+                _ => {
+                    let cbox = self.compose_cached(&item.node, active_ctx);
+                    cur_word_parts.push(WordPart {
+                        rel_src_start: item_rel_start,
+                        src_len: item.src_len,
+                        bounds: cbox.frame.bounds,
+                        frame: cbox.frame,
+                    });
+                }
+            }
+        }
+        flush_word(&mut cur_word_parts, &mut pending_space, &mut raw_items);
+
+        // Split on `ParItem::ForcedBreak` (`\\`, `\newline`, `\break`, `\cr`).
+        let mut pieces: Vec<(Vec<ParItem>, u32)> = Vec::new();
+        let mut cur_piece: Vec<ParItem> = Vec::new();
+        let mut chunk_fallback_rel = body.rel_src_start;
+        for it in raw_items {
+            match it {
+                ParItem::ForcedBreak(br_rel) => {
+                    pieces.push((std::mem::take(&mut cur_piece), chunk_fallback_rel));
+                    chunk_fallback_rel = br_rel;
+                }
+                other => cur_piece.push(other),
+            }
+        }
+        pieces.push((cur_piece, chunk_fallback_rel));
+
+        let mut stacked: Vec<StackedLine> = Vec::new();
+        for (mut piece, fallback_rel) in pieces {
+            while piece.first().is_some_and(|i| !matches!(i, ParItem::Box(_))) {
+                piece.remove(0);
+            }
+            while piece.last().is_some_and(|i| !matches!(i, ParItem::Box(_))) {
+                piece.pop();
+            }
+            if piece.is_empty() {
+                stacked.push(make_empty_stacked_line(fallback_rel));
+                continue;
+            }
+            if let Some(tw) = target_w {
+                stacked.extend(justify_par_piece(piece, tw, fallback_rel));
+            } else {
+                stacked.push(assemble_par_line(&piece, 0.0, fallback_rel));
+            }
+        }
+        if stacked.is_empty() {
+            stacked.push(make_empty_stacked_line(body.rel_src_start));
+        }
+        stacked
+    }
+
+    fn compose_math_par_lines(
+        &mut self,
+        body: &SemanticItem,
+        target_w: Option<EmUnit>,
+        init_ctx: TypesetCtx,
+    ) -> Vec<StackedLine> {
+        let top_items: &[SemanticItem] = match &body.node.kind {
+            SemanticKind::Row { items, .. } => items,
+            _ => std::slice::from_ref(body),
+        };
+        let base_rel = match &body.node.kind {
+            SemanticKind::Row { .. } => body.rel_src_start,
+            _ => 0,
+        };
+
+        // Split top-level items on `LineBreak`.
+        let mut chunks: Vec<(&[SemanticItem], u32)> = Vec::new();
+        let mut start = 0usize;
+        let mut fallback_rel = base_rel;
+        for (i, it) in top_items.iter().enumerate() {
+            if matches!(it.node.kind, SemanticKind::LineBreak) {
+                chunks.push((&top_items[start..i], fallback_rel));
+                fallback_rel = base_rel.saturating_add(it.rel_src_start);
+                start = i + 1;
+            }
+        }
+        chunks.push((&top_items[start..], fallback_rel));
+
+        let mut out_lines: Vec<StackedLine> = Vec::new();
+        for (slice, fb_rel) in chunks {
+            if slice.is_empty() {
+                out_lines.push(make_empty_stacked_line(fb_rel));
+                continue;
+            }
+            let Some(tw) = target_w else {
+                out_lines.push(
+                    self.compose_math_slice_as_line(slice, base_rel, fb_rel, init_ctx, false),
+                );
+                continue;
+            };
+
+            // Measure full chunk first; if it fits within `tw`, keep as one line.
+            let full_line =
+                self.compose_math_slice_as_line(slice, base_rel, fb_rel, init_ctx, false);
+            if full_line.bounds.width <= tw || slice.len() == 1 {
+                out_lines.push(full_line);
+                continue;
+            }
+
+            // Greedy TeX-style math line wrapping at `Bin` / `Rel` / `Punct` boundaries.
+            let mut seg_start = 0usize;
+            while seg_start < slice.len() {
+                let mut best_end: Option<usize> = None;
+                let mut probe_end = seg_start + 1;
+                while probe_end <= slice.len() {
+                    let cand = self.compose_math_slice_as_line(
+                        &slice[seg_start..probe_end],
+                        base_rel,
+                        fb_rel,
+                        init_ctx,
+                        probe_end < slice.len(),
+                    );
+                    if probe_end == slice.len() && cand.bounds.width <= tw {
+                        best_end = Some(probe_end);
+                        break;
+                    }
+                    if cand.bounds.width > tw && best_end.is_some() {
+                        break;
+                    }
+                    let last_kind = &slice[probe_end - 1].node.kind;
+                    let break_after = matches!(
+                        node_atom_class(last_kind),
+                        Some(SemAtomClass::Bin | SemAtomClass::Rel | SemAtomClass::Punct)
+                    );
+                    if break_after && cand.bounds.width <= tw {
+                        best_end = Some(probe_end);
+                    }
+                    probe_end += 1;
+                }
+                let chosen_end = best_end.unwrap_or_else(|| {
+                    // Find first break opportunity even if slightly overfull, else remainder.
+                    (seg_start + 1..slice.len())
+                        .find(|&e| {
+                            matches!(
+                                node_atom_class(&slice[e - 1].node.kind),
+                                Some(SemAtomClass::Bin | SemAtomClass::Rel | SemAtomClass::Punct)
+                            )
+                        })
+                        .unwrap_or(slice.len())
+                });
+                out_lines.push(self.compose_math_slice_as_line(
+                    &slice[seg_start..chosen_end],
+                    base_rel,
+                    fb_rel,
+                    init_ctx,
+                    chosen_end < slice.len(),
+                ));
+                seg_start = chosen_end;
+            }
+        }
+        if out_lines.is_empty() {
+            out_lines.push(make_empty_stacked_line(base_rel));
+        }
+        out_lines
+    }
+
+    fn compose_math_slice_as_line(
+        &mut self,
+        slice: &[SemanticItem],
+        base_rel: u32,
+        fallback_rel: u32,
+        ctx: TypesetCtx,
+        trailing_virtual_ord: bool,
+    ) -> StackedLine {
+        let mut min_rel = u32::MAX;
+        let mut max_end = 0u32;
+        for it in slice {
+            let s = base_rel.saturating_add(it.rel_src_start);
+            let e = s.saturating_add(it.src_len);
+            min_rel = min_rel.min(s);
+            max_end = max_end.max(e);
+        }
+        if min_rel == u32::MAX {
+            return make_empty_stacked_line(fallback_rel);
+        }
+        let rebased: Vec<SemanticItem> = slice
+            .iter()
+            .map(|it| SemanticItem {
+                rel_src_start: base_rel
+                    .saturating_add(it.rel_src_start)
+                    .saturating_sub(min_rel),
+                src_len: it.src_len,
+                node: Arc::clone(&it.node),
+            })
+            .collect();
+        let cbox = self.compose_row_sequence_ext(
+            &rebased,
+            FrameRole::Row,
+            true,
+            false,
+            ctx,
+            false,
+            trailing_virtual_ord,
+        );
+        StackedLine {
+            bounds: cbox.frame.bounds,
+            rel_src_start: min_rel,
+            src_len: max_end.saturating_sub(min_rel),
+            frame: cbox.frame,
+        }
+    }
+}
+
+struct StackedLine {
+    frame: Arc<Frame>,
+    bounds: Bounds,
+    rel_src_start: u32,
+    src_len: u32,
+}
+
+struct WordPart {
+    rel_src_start: u32,
+    src_len: u32,
+    bounds: Bounds,
+    frame: Arc<Frame>,
+}
+
+struct WordBox {
+    width: EmUnit,
+    ascent: EmUnit,
+    descent: EmUnit,
+    parts: Vec<WordPart>,
+}
+
+enum ParItem {
+    Box(WordBox),
+    Glue {
+        width: EmUnit,
+        stretch: EmUnit,
+        shrink: EmUnit,
+        breakable: bool,
+    },
+    ForcedBreak(u32),
+}
+
+fn is_inline_math_row(node: &SemanticNode) -> bool {
+    let SemanticKind::Row {
+        items,
+        is_brace_scope: true,
+        ..
+    } = &node.kind
+    else {
+        return false;
+    };
+    let Some(first) = items.first() else {
+        return false;
+    };
+    first.src_len == 0
+        && matches!(
+            first.node.kind,
+            SemanticKind::StyleChange {
+                style: Some(_),
+                cramped: Some(false),
+                scale_factor: None,
+                ink: None,
+                non_script: false,
+            }
+        )
+}
+
+fn vbox_has_linebreak(node: &SemanticNode, is_text_par: bool) -> bool {
+    match &node.kind {
+        SemanticKind::LineBreak => true,
+        SemanticKind::Row { items, .. } => {
+            if is_text_par && is_inline_math_row(node) {
+                return false;
+            }
+            items
+                .iter()
+                .any(|it| vbox_has_linebreak(&it.node, is_text_par))
+        }
+        SemanticKind::MathChoice { choices } => choices
+            .iter()
+            .any(|it| vbox_has_linebreak(&it.node, is_text_par)),
+        _ => false,
+    }
+}
+
+fn node_atom_class(kind: &SemanticKind) -> Option<SemAtomClass> {
+    match kind {
+        SemanticKind::Sym { class, .. } | SemanticKind::ClassOverride { class, .. } => Some(*class),
+        SemanticKind::OpAtom { .. } => Some(SemAtomClass::Op),
+        _ => None,
+    }
+}
+
+fn make_empty_stacked_line(rel_src_start: u32) -> StackedLine {
+    StackedLine {
+        frame: Arc::new(Frame::blank(FrameRole::Row, true)),
+        bounds: Bounds::ZERO,
+        rel_src_start,
+        src_len: 0,
+    }
+}
+
+fn assemble_par_line(slice: &[ParItem], ratio: f64, fallback_rel: u32) -> StackedLine {
+    let mut cur_u: EmUnit = 0;
+    let mut max_asc: EmUnit = 0;
+    let mut max_desc: EmUnit = 0;
+    let mut min_rel = u32::MAX;
+    let mut max_end = 0u32;
+    let mut placed_parts: Vec<(EmUnit, &WordPart)> = Vec::new();
+
+    for item in slice {
+        match item {
+            ParItem::Box(wb) => {
+                max_asc = max_asc.max(wb.ascent);
+                max_desc = max_desc.max(wb.descent);
+                for p in &wb.parts {
+                    min_rel = min_rel.min(p.rel_src_start);
+                    max_end = max_end.max(p.rel_src_start.saturating_add(p.src_len));
+                    placed_parts.push((cur_u, p));
+                    cur_u = em_add(cur_u, p.bounds.width);
+                }
+            }
+            ParItem::Glue {
+                width,
+                stretch,
+                shrink,
+                ..
+            } => {
+                let adj = if ratio >= 0.0 {
+                    (ratio * f64::from(*stretch)).round() as EmUnit
+                } else {
+                    (ratio * f64::from(*shrink)).round() as EmUnit
+                };
+                cur_u = em_add(cur_u, em_add(*width, adj).max(0));
+            }
+            ParItem::ForcedBreak(_) => {}
+        }
+    }
+
+    if min_rel == u32::MAX {
+        return make_empty_stacked_line(fallback_rel);
+    }
+
+    let children: Vec<ChildItem> = placed_parts
+        .into_iter()
+        .map(|(du, p)| ChildItem {
+            du,
+            dv: 0,
+            rel_src_start: p.rel_src_start.saturating_sub(min_rel),
+            src_len: p.src_len,
+            content: IrElement::SubFrame(Arc::clone(&p.frame)),
+        })
+        .collect();
+
+    let bounds = Bounds::new(cur_u, max_asc, max_desc);
+    StackedLine {
+        frame: Arc::new(Frame {
+            role: FrameRole::Row,
+            bounds,
+            ink: PaintToken::Inherit,
+            surface: PaintToken::Inherit,
+            border: None,
+            edit_zone: true,
+            items: children.into(),
+        }),
+        bounds,
+        rel_src_start: min_rel,
+        src_len: max_end.saturating_sub(min_rel),
+    }
+}
+
+/// Knuth-Plass paragraph line-breaking (`paragraph.rs:331-544`) in deterministic fixed-point `EmUnit`.
+fn justify_par_piece(items: Vec<ParItem>, width: EmUnit, fallback_rel: u32) -> Vec<StackedLine> {
+    const TOLERANCE: f64 = 200.0;
+    const LINE_PENALTY: f64 = 10.0;
+    const INF_BAD: f64 = 10_000.0;
+
+    let n = items.len();
+    if n == 0 {
+        return Vec::new();
+    }
+
+    let mut pref_w = vec![0i64; n + 1];
+    let mut pref_st = vec![0i64; n + 1];
+    let mut pref_sh = vec![0i64; n + 1];
+    for (i, it) in items.iter().enumerate() {
+        let (iw, ist, ish) = match it {
+            ParItem::Box(wb) => (i64::from(wb.width), 0, 0),
+            ParItem::Glue {
+                width: gw,
+                stretch,
+                shrink,
+                ..
+            } => (i64::from(*gw), i64::from(*stretch), i64::from(*shrink)),
+            ParItem::ForcedBreak(_) => (0, 0, 0),
+        };
+        pref_w[i + 1] = pref_w[i] + iw;
+        pref_st[i + 1] = pref_st[i] + ist;
+        pref_sh[i + 1] = pref_sh[i] + ish;
+    }
+
+    let line_start = |a: usize| -> usize {
+        let mut i = a;
+        while i < n && !matches!(items[i], ParItem::Box(_)) {
+            i += 1;
+        }
+        i
+    };
+
+    let mut breaks: Vec<usize> = vec![0];
+    for (i, it) in items.iter().enumerate() {
+        if matches!(
+            it,
+            ParItem::Glue {
+                breakable: true,
+                ..
+            }
+        ) && i > 0
+            && matches!(items[i - 1], ParItem::Box(_))
+        {
+            breaks.push(i);
+        }
+    }
+    breaks.push(n);
+    let m = breaks.len();
+    let starts: Vec<usize> = breaks
+        .iter()
+        .enumerate()
+        .map(|(k, &i)| if k == 0 { 0 } else { line_start(i) })
+        .collect();
+
+    let w_target = i64::from(width);
+    let line_from = |a: usize, b: usize| starts[a].min(breaks[b]);
+
+    let fit = |a: usize, b: usize| -> (f64, f64) {
+        let start = line_from(a, b);
+        let end = breaks[b];
+        let is_last = b + 1 == m;
+        if start >= end {
+            return if is_last {
+                (0.0, 0.0)
+            } else {
+                (f64::INFINITY, INF_BAD)
+            };
+        }
+        let nat = pref_w[end] - pref_w[start];
+        let st = pref_st[end] - pref_st[start];
+        let sh = pref_sh[end] - pref_sh[start];
+        if nat <= w_target {
+            if is_last || nat == w_target {
+                return (0.0, 0.0);
+            }
+            if st <= 0 {
+                return (f64::INFINITY, INF_BAD);
+            }
+            let r = (w_target - nat) as f64 / st as f64;
+            (r, (100.0 * r.powi(3)).min(INF_BAD))
+        } else {
+            if sh <= 0 {
+                return (f64::NEG_INFINITY, f64::INFINITY);
+            }
+            let r = (w_target - nat) as f64 / sh as f64;
+            if r < -1.0 {
+                return (r, f64::INFINITY);
+            }
+            (r, (100.0 * (-r).powi(3)).min(INF_BAD))
+        }
+    };
+
+    let search = |tol: f64, allow_overfull: bool| -> Option<Vec<usize>> {
+        let mut best: Vec<(f64, usize)> = vec![(f64::INFINITY, 0); m];
+        best[0] = (0.0, 0);
+        for a in 0..m - 1 {
+            if !best[a].0.is_finite() {
+                continue;
+            }
+            for b in a + 1..m {
+                let (_, badness) = fit(a, b);
+                let overfull = badness.is_infinite();
+                if overfull && !allow_overfull {
+                    break;
+                }
+                if !overfull && badness > tol {
+                    continue;
+                }
+                let mut d = (LINE_PENALTY + badness.min(INF_BAD)).powi(2);
+                if overfull {
+                    let start = line_from(a, b);
+                    let end = breaks[b];
+                    let excess =
+                        (pref_w[end] - pref_w[start]) - (pref_sh[end] - pref_sh[start]) - w_target;
+                    d += 1e9 * (excess.max(0) as f64 / f64::from(ONE_EM));
+                }
+                if best[a].0 + d < best[b].0 {
+                    best[b] = (best[a].0 + d, a);
+                }
+                if overfull {
+                    break;
+                }
+            }
+        }
+        if !best[m - 1].0.is_finite() {
+            return None;
+        }
+        let mut cuts = vec![m - 1];
+        let mut cur = m - 1;
+        while cur > 0 {
+            cur = best[cur].1;
+            cuts.push(cur);
+        }
+        cuts.reverse();
+        Some(cuts)
+    };
+
+    let cuts = search(TOLERANCE, false)
+        .or_else(|| search(INF_BAD, false))
+        .or_else(|| search(INF_BAD, true))
+        .unwrap_or_else(|| (0..m).collect());
+
+    let mut out = Vec::with_capacity(cuts.len().saturating_sub(1));
+    for pair in cuts.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let (r, _) = fit(a, b);
+        let ratio = if r.is_finite() { r.max(-1.0) } else { 0.0 };
+        let start = line_from(a, b);
+        let end = breaks[b];
+        out.push(assemble_par_line(&items[start..end], ratio, fallback_rel));
+    }
+    out
 }
 
 // ============================================================================

@@ -389,13 +389,14 @@ pub(super) fn lower_text_token(
             });
         }
         TokenKind::Whitespace | TokenKind::TildeSpace => {
+            let breakable = tok.kind() == TokenKind::Whitespace;
             ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
             items.push(SemanticItem {
                 rel_src_start: rel_start,
                 src_len,
                 node: Arc::new(SemanticNode::new(
                     src_len,
-                    SemanticKind::Kern(SemDim::font_em(ONE_EM / 4)),
+                    SemanticKind::WordSpace { breakable },
                 )),
             });
         }
@@ -537,6 +538,13 @@ pub(super) fn lower_text_token(
                             edit_zone: true,
                         },
                     )),
+                });
+            } else if s == "\\" {
+                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                items.push(SemanticItem {
+                    rel_src_start: rel_start,
+                    src_len,
+                    node: Arc::new(SemanticNode::new(src_len, SemanticKind::LineBreak)),
                 });
             } else if let Some(sp) = space_command(s) {
                 let dim = conv_ast_length(sp);
@@ -720,6 +728,21 @@ pub(super) fn lower_text_token(
                     if let Some(arg) = read_math_arg(stream, sub_mode, ctx, rel_start + src_len) {
                         items.push(arg);
                     }
+                }
+                "newline" | "break" | "cr" => {
+                    if stream
+                        .peek()
+                        .and_then(StreamItem::as_token)
+                        .is_some_and(|t| t.kind() == TokenKind::Whitespace)
+                    {
+                        stream.next();
+                    }
+                    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                    items.push(SemanticItem {
+                        rel_src_start: rel_start,
+                        src_len,
+                        node: Arc::new(SemanticNode::new(src_len, SemanticKind::LineBreak)),
+                    });
                 }
                 "textcolor" | "color" | "colorbox" | "fcolorbox" | "fbox" | "framebox"
                 | "makebox" | "mbox" | "hbox" | "hspace" | "kern" | "hskip" | "phantom"
@@ -1513,6 +1536,20 @@ fn read_math_arg_inner(
                             &mut tmp,
                         );
                         return tmp.into_iter().next();
+                    }
+                    if s == "\\" {
+                        consume_optional_star(stream);
+                        let mut end_rel = rel_start.saturating_add(src_len);
+                        if let Some((_, b_end)) = read_optional_bracket_str(stream) {
+                            end_rel = end_rel.max(b_end);
+                        }
+                        let total_len = end_rel.saturating_sub(rel_start);
+                        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                        return Some(SemanticItem {
+                            rel_src_start: rel_start,
+                            src_len: total_len,
+                            node: Arc::new(SemanticNode::new(total_len, SemanticKind::LineBreak)),
+                        });
                     }
                     if let Some(sp) = space_command(s) {
                         let dim = conv_ast_length(sp);
@@ -3736,12 +3773,18 @@ pub(super) fn dispatch_math_command(
             | "goodbreak"
             | "badbreak"
             | "nobreak"
-            | "break"
-            | "newline"
             | "notag"
             | "nonumber"
     ) {
         return None;
+    }
+    if matches!(name, "break" | "newline" | "cr") {
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        return Some(SemanticItem {
+            rel_src_start: rel_start,
+            src_len,
+            node: Arc::new(SemanticNode::new(src_len, SemanticKind::LineBreak)),
+        });
     }
     if matches!(name, "tag" | "label") {
         consume_optional_star(stream);
@@ -3757,7 +3800,13 @@ pub(super) fn dispatch_math_command(
         {
             stream.next();
         }
-        let _ = read_inline_dimen_spanned(stream, ctx, cmd_end);
+        let (dim, _) = read_inline_dimen_spanned(stream, ctx, cmd_end);
+        let encoded = format!("{}:{}", dim.value, dim.unit as u8);
+        ctx.install_macro(
+            "@hsize".into(),
+            MacroDef::simple(0, None, lex_tokens(&encoded).into()),
+            false,
+        );
         return None;
     }
 
@@ -6568,7 +6617,89 @@ fn try_lower_box_adjustment(
                 "vcenter" => VertAnchor::Axis,
                 _ => VertAnchor::Bot,
             };
-            let body = read_field_arg(stream, mode, ctx, cmd_end);
+            stream.skip_ws_and_comments();
+            let braced_has_hsize = stream.peek().is_some_and(|it| {
+                matches!(
+                    it,
+                    StreamItem::Cst {
+                        elem: CstElement::Node(n),
+                        ..
+                    } if n.kind == NodeKind::BraceScope
+                        && (n.reconstruct_text().contains("\\hsize")
+                            || !ctx.env.is_empty_macros())
+                )
+            });
+            let (body, inner_hsize) = if braced_has_hsize {
+                let StreamItem::Cst {
+                    elem: CstElement::Node(cst_sub),
+                    rel_start: b_start,
+                    src_len: b_len,
+                } = stream.next().unwrap()
+                else {
+                    unreachable!()
+                };
+                let start_i = usize::from(
+                    cst_sub
+                        .children
+                        .first()
+                        .and_then(CstElement::as_token)
+                        .is_some_and(|t| t.kind() == TokenKind::OpenBrace),
+                );
+                let end_i = cst_sub.children.len().saturating_sub(usize::from(
+                    cst_sub
+                        .children
+                        .last()
+                        .and_then(CstElement::as_token)
+                        .is_some_and(|t| t.kind() == TokenKind::CloseBrace),
+                ));
+                let inner_slice = if start_i <= end_i {
+                    &cst_sub.children[start_i..end_i]
+                } else {
+                    &[][..]
+                };
+                let mut inner_stream = TokenStream::from_elements(inner_slice, start_i as u32);
+                let saved_abs = ctx.scope_abs_base;
+                let issue_mark = ctx.rel_issues.len();
+                ctx.scope_abs_base = saved_abs.saturating_add(b_start);
+                ctx.depth += 1;
+                ctx.max_abs_depth = ctx.max_abs_depth.max(ctx.depth);
+                let (inner_items, hsize_opt) = ctx.with_local_group(|ctx| {
+                    let (items, _) =
+                        lower_stream_until(&mut inner_stream, mode, ctx, StopCond::None);
+                    let hs = ctx
+                        .probe_macro("@hsize")
+                        .and_then(|m| decode_hsize_macro(&m));
+                    (items, hs)
+                });
+                ctx.depth -= 1;
+                ctx.scope_abs_base = saved_abs;
+                for iss in &mut ctx.rel_issues[issue_mark..] {
+                    iss.utf8_offset = iss.utf8_offset.saturating_add(b_start);
+                }
+                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                let row_node = Arc::new(SemanticNode::new(
+                    b_len,
+                    SemanticKind::Row {
+                        items: inner_items.into(),
+                        is_brace_scope: true,
+                        edit_zone: true,
+                    },
+                ));
+                (
+                    SemanticItem {
+                        rel_src_start: b_start,
+                        src_len: b_len,
+                        node: row_node,
+                    },
+                    hsize_opt,
+                )
+            } else {
+                let outer_hs = ctx
+                    .probe_macro("@hsize")
+                    .and_then(|m| decode_hsize_macro(&m));
+                let b = read_field_arg(stream, mode, ctx, cmd_end);
+                (b, outer_hs)
+            };
             let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);
             ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
@@ -6584,32 +6715,40 @@ fn try_lower_box_adjustment(
                             node: body.node,
                         },
                         anchor,
+                        width: inner_hsize,
+                        is_text_par: mode.in_text,
                     },
                 )),
             })
         }
-        "hsize" => {
-            stream.skip_ws_and_comments();
-            if stream
-                .peek()
-                .and_then(StreamItem::as_token)
-                .is_some_and(|t| t.as_str() == "=")
-            {
-                stream.next();
-            }
-            let _ = read_inline_dimen_spanned(stream, ctx, cmd_end);
-            None
-        }
         "parbox" => {
-            let _ = read_optional_bracket_str(stream);
-            let (width, after_w) = read_braced_dimen(stream, ctx, cmd_end);
+            let mut anchor = VertAnchor::Axis;
+            let mut after_opt = cmd_end;
+            if let Some((pos_raw, opt_end)) = read_optional_bracket_str(stream) {
+                after_opt = after_opt.max(opt_end);
+                let compact: String = pos_raw.chars().filter(|c| !c.is_whitespace()).collect();
+                match compact.as_str() {
+                    "" | "c" | "m" => anchor = VertAnchor::Axis,
+                    "t" => anchor = VertAnchor::Top,
+                    "b" => anchor = VertAnchor::Bot,
+                    _ => {
+                        ctx.issue(
+                            "bad-opt",
+                            format!("Invalid alignment character in \\parbox: {pos_raw}"),
+                            rel_start,
+                            after_opt.saturating_sub(rel_start),
+                        );
+                    }
+                }
+            }
+            let (width, after_w) = read_braced_dimen(stream, ctx, after_opt);
             let text_mode = ScopeMode {
                 in_text: true,
                 font: FontChoice::Roman,
                 bold_mode: false,
             };
-            let body = read_field_arg(stream, text_mode, ctx, after_w.max(cmd_end));
-            let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
+            let body = read_field_arg(stream, text_mode, ctx, after_w.max(after_opt));
+            let end_rel = body.rel_src_start.saturating_add(body.src_len).max(after_w);
             let total_len = end_rel.saturating_sub(rel_start);
             ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
             Some(SemanticItem {
@@ -6617,22 +6756,15 @@ fn try_lower_box_adjustment(
                 src_len: total_len,
                 node: Arc::new(SemanticNode::new(
                     total_len,
-                    SemanticKind::Boxed {
+                    SemanticKind::VBox {
                         body: SemanticItem {
                             rel_src_start: body.rel_src_start.saturating_sub(rel_start),
                             src_len: body.src_len,
                             node: body.node,
                         },
-                        ink: PaintToken::Inherit,
-                        surface: PaintToken::Inherit,
-                        border_ink: PaintToken::Inherit,
-                        border_thickness: SemDim::ZERO,
-                        border_dashed: false,
-                        border_sides: 0,
-                        padding: SemDim::ZERO,
-                        width_override: Some(width),
-                        placement: ColPlacement::Start,
-                        class: SemAtomClass::Ord,
+                        anchor,
+                        width: Some(width),
+                        is_text_par: true,
                     },
                 )),
             })
@@ -6978,28 +7110,6 @@ fn peek_dots_centered(stream: &TokenStream) -> bool {
         }
     }
     false
-}
-
-fn parse_codepoint_str(raw: &str) -> Option<char> {
-    let s = raw.trim();
-    let cp = if let Some(hex) = s
-        .strip_prefix("0x")
-        .or_else(|| s.strip_prefix("0X"))
-        .or_else(|| s.strip_prefix('x'))
-        .or_else(|| s.strip_prefix('X'))
-        .or_else(|| s.strip_prefix('"'))
-    {
-        u32::from_str_radix(hex.trim(), 16).ok()?
-    } else if let Some(oct) = s.strip_prefix('\'') {
-        u32::from_str_radix(oct.trim(), 8).ok()?
-    } else if let Some(ch_lit) = s.strip_prefix('`') {
-        ch_lit.trim_start_matches('\\').chars().next()? as u32
-    } else {
-        s.parse::<u32>()
-            .ok()
-            .or_else(|| u32::from_str_radix(s, 16).ok())?
-    };
-    char::from_u32(cp)
 }
 
 fn try_lower_special_command(
@@ -8890,52 +9000,9 @@ fn try_lower_special_command(
                 )),
             })
         }
-        "unicode" | "U" | "char" => {
-            if name == "unicode" {
-                let _ = read_optional_bracket_str(stream);
-                let _ = read_optional_bracket_str(stream);
-            }
-            let (cp_raw, end_rel) = if name == "char" {
-                stream.skip_ws_and_comments();
-                let mut buf = String::new();
-                let mut e = cmd_end;
-                while let Some(it) = stream.peek() {
-                    let Some(t) = it.as_token() else {
-                        break;
-                    };
-                    if t.kind() == TokenKind::CharTok && t.as_str().len() == 1 {
-                        let c = t.as_str().chars().next().unwrap();
-                        if c.is_ascii_hexdigit() || matches!(c, '\'' | '"' | '`' | 'x' | 'X') {
-                            buf.push(c);
-                            let consumed = stream.next().unwrap();
-                            e = e.max(consumed.rel_start() + consumed.src_len());
-                            continue;
-                        }
-                    }
-                    break;
-                }
-                if buf.is_empty() {
-                    read_braced_str(stream).unwrap_or_default()
-                } else {
-                    (buf, e)
-                }
-            } else {
-                let raw = read_braced_str(stream).unwrap_or_default();
-                let cp_s = if name == "U" {
-                    format!("0x{}", raw.0.trim())
-                } else {
-                    raw.0
-                };
-                (cp_s, raw.1)
-            };
-            let total_len = end_rel.max(cmd_end).saturating_sub(rel_start);
-            let ch = parse_codepoint_str(&cp_raw).unwrap_or('\u{FFFD}');
-            if mode.in_text {
-                Some(make_text_char_item(ch, rel_start, total_len, mode, ctx))
-            } else {
-                Some(make_math_char_item(ch, rel_start, total_len, mode, ctx))
-            }
-        }
+        "unicode" => lower_unicode_command(rel_start, cmd_end, stream, mode, ctx),
+        "U" => lower_raw_unicode_command(rel_start, cmd_end, stream, mode, ctx),
+        "char" => lower_char_command(rel_start, cmd_end, stream, mode, ctx),
         _ => None,
     }
 }
@@ -9313,9 +9380,20 @@ fn remap_synthetic_node_memo(
             dv: *dv,
             body: r(body),
         },
-        SemanticKind::VBox { body, anchor } => SemanticKind::VBox {
+        SemanticKind::VBox {
+            body,
+            anchor,
+            width,
+            is_text_par,
+        } => SemanticKind::VBox {
             body: r(body),
             anchor: *anchor,
+            width: *width,
+            is_text_par: *is_text_par,
+        },
+        SemanticKind::LineBreak => SemanticKind::LineBreak,
+        SemanticKind::WordSpace { breakable } => SemanticKind::WordSpace {
+            breakable: *breakable,
         },
         SemanticKind::Strike {
             dir_mask,
@@ -9643,5 +9721,360 @@ fn wrap_as_ord_box(
                 edit_zone: false,
             },
         )),
+    }
+}
+
+fn decode_hsize_macro(mac: &MacroDef) -> Option<SemDim> {
+    let s: String = mac.body.iter().map(CstToken::as_str).collect();
+    let (val_s, unit_s) = s.trim().split_once(':')?;
+    let value = val_s.trim().parse::<i32>().ok()?;
+    let unit = match unit_s.trim() {
+        "0" => DimUnit::FontEm,
+        "1" => DimUnit::MathMu,
+        "2" => DimUnit::FixedEm,
+        _ => return None,
+    };
+    Some(SemDim { value, unit })
+}
+
+fn is_nonneg_dec_num(s: &str) -> bool {
+    if let Some(frac) = s.strip_prefix('.') {
+        !frac.is_empty() && frac.bytes().all(|b| b.is_ascii_digit())
+    } else {
+        let (int_p, frac_p) = s.split_once('.').unwrap_or((s, ""));
+        !int_p.is_empty()
+            && int_p.bytes().all(|b| b.is_ascii_digit())
+            && !frac_p.contains('.')
+            && frac_p.bytes().all(|b| b.is_ascii_digit())
+    }
+}
+
+fn is_unicode_hd_spec(compact: &str) -> bool {
+    let Some((a, b)) = compact.split_once(',') else {
+        return false;
+    };
+    !b.contains(',') && is_nonneg_dec_num(a) && is_nonneg_dec_num(b)
+}
+
+fn make_malformed_cmd_item(
+    label: &str,
+    rel_start: u32,
+    total_len: u32,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> SemanticItem {
+    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+    SemanticItem {
+        rel_src_start: rel_start,
+        src_len: total_len,
+        node: Arc::new(SemanticNode::new(
+            total_len,
+            SemanticKind::Malformed {
+                label: label.to_owned(),
+            },
+        )),
+    }
+}
+
+fn lower_unicode_command(
+    rel_start: u32,
+    cmd_end: u32,
+    stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> Option<SemanticItem> {
+    let mut font = String::new();
+    let mut opt_end = cmd_end;
+    if let Some((hd, e1)) = read_optional_bracket_str(stream) {
+        opt_end = opt_end.max(e1);
+        let compact: String = hd.chars().filter(|&c| c != ' ').collect();
+        if is_unicode_hd_spec(&compact) {
+            if let Some((f2, e2)) = read_optional_bracket_str(stream) {
+                font = f2;
+                opt_end = opt_end.max(e2);
+            }
+        } else {
+            font = hd;
+        }
+    }
+    if font.contains(';') {
+        let total_len = opt_end.saturating_sub(rel_start);
+        ctx.issue(
+            "bad-font",
+            "Font name for \\unicode can't contain semicolons",
+            rel_start,
+            total_len,
+        );
+        return Some(make_malformed_cmd_item(
+            "\\unicode",
+            rel_start,
+            total_len,
+            ctx,
+        ));
+    }
+    let Some((raw_arg, end_rel)) = read_braced_str(stream) else {
+        let total_len = opt_end.saturating_sub(rel_start);
+        ctx.issue(
+            "missing-arg",
+            "Missing argument for \\unicode",
+            rel_start,
+            total_len,
+        );
+        return Some(make_malformed_cmd_item(
+            "\\unicode",
+            rel_start,
+            total_len,
+            ctx,
+        ));
+    };
+    let total_len = end_rel.max(opt_end).saturating_sub(rel_start);
+    let arg = raw_arg.trim();
+    let code = if let Some(hex) = arg.strip_prefix("0x").or_else(|| arg.strip_prefix('x')) {
+        (!hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| u32::from_str_radix(hex, 16).ok())
+            .flatten()
+    } else if !arg.is_empty() && arg.bytes().all(|b| b.is_ascii_digit()) {
+        arg.parse::<u32>().ok()
+    } else {
+        None
+    };
+    let Some(c) = code else {
+        ctx.issue(
+            "bad-unicode",
+            "Argument to \\unicode must be a number",
+            rel_start,
+            total_len,
+        );
+        return Some(make_malformed_cmd_item(
+            "\\unicode",
+            rel_start,
+            total_len,
+            ctx,
+        ));
+    };
+    let ch = char::from_u32(c).unwrap_or('\u{FFFD}');
+    let text_mode = ScopeMode {
+        in_text: true,
+        font: if mode.font == FontChoice::DefaultMath {
+            FontChoice::Roman
+        } else {
+            mode.font
+        },
+        bold_mode: mode.bold_mode,
+    };
+    Some(make_text_char_item(
+        ch, rel_start, total_len, text_mode, ctx,
+    ))
+}
+
+fn lower_raw_unicode_command(
+    rel_start: u32,
+    cmd_end: u32,
+    stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> Option<SemanticItem> {
+    let Some((raw_arg, end_rel)) = read_braced_str(stream) else {
+        let total_len = cmd_end.saturating_sub(rel_start);
+        ctx.issue(
+            "missing-arg",
+            "Missing argument for \\U",
+            rel_start,
+            total_len,
+        );
+        return Some(make_malformed_cmd_item("\\U", rel_start, total_len, ctx));
+    };
+    let total_len = end_rel.max(cmd_end).saturating_sub(rel_start);
+    let hex = raw_arg.trim();
+    if !(1..=6).contains(&hex.len()) || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'A'..=b'F'))
+    {
+        ctx.issue(
+            "bad-unicode",
+            "Argument to \\U must a hexadecimal number with 1 to 6 digits",
+            rel_start,
+            total_len,
+        );
+        return Some(make_malformed_cmd_item("\\U", rel_start, total_len, ctx));
+    }
+    let ch = u32::from_str_radix(hex, 16)
+        .ok()
+        .and_then(char::from_u32)
+        .unwrap_or('\u{FFFD}');
+    if mode.in_text {
+        Some(make_text_char_item(ch, rel_start, total_len, mode, ctx))
+    } else {
+        Some(make_math_char_item(ch, rel_start, total_len, mode, ctx))
+    }
+}
+
+fn lower_char_command(
+    rel_start: u32,
+    cmd_end: u32,
+    stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> Option<SemanticItem> {
+    stream.skip_ws_and_comments();
+    let mut end_rel = cmd_end;
+
+    let consume_opt_space = |s: &mut TokenStream, e: &mut u32| {
+        if s.peek()
+            .and_then(StreamItem::as_token)
+            .is_some_and(|t| t.kind() == TokenKind::Whitespace)
+        {
+            let sp = s.next().unwrap();
+            *e = (*e).max(sp.rel_start().saturating_add(sp.src_len()));
+        }
+    };
+
+    let scan_digits =
+        |s: &mut TokenStream, e: &mut u32, max_len: usize, pred: fn(u8) -> bool| -> String {
+            let mut buf = String::new();
+            while buf.len() < max_len {
+                let is_valid = s.peek().and_then(StreamItem::as_token).is_some_and(|t| {
+                    t.kind() == TokenKind::CharTok
+                        && t.as_str().len() == 1
+                        && pred(t.as_str().as_bytes()[0])
+                });
+                if !is_valid {
+                    break;
+                }
+                let consumed = s.next().unwrap();
+                buf.push_str(consumed.as_token().unwrap().as_str());
+                *e = (*e).max(consumed.rel_start().saturating_add(consumed.src_len()));
+            }
+            buf
+        };
+
+    let first_tok = stream.peek().and_then(StreamItem::as_token).cloned();
+    let decoded: Option<char> = match first_tok {
+        Some(ref t)
+            if (t.kind() == TokenKind::PrimeMark || t.kind() == TokenKind::CharTok)
+                && t.as_str().starts_with('\'') =>
+        {
+            if t.as_str() != "'" {
+                // Multiple consecutive primes `''`: 0 octal digits immediately follow `'`.
+                None
+            } else {
+                let lead = stream.next().unwrap();
+                end_rel = end_rel.max(lead.rel_start().saturating_add(lead.src_len()));
+                let digits = scan_digits(stream, &mut end_rel, 7, |b| matches!(b, b'0'..=b'7'));
+                if digits.is_empty() {
+                    None
+                } else {
+                    consume_opt_space(stream, &mut end_rel);
+                    u32::from_str_radix(&digits, 8)
+                        .ok()
+                        .and_then(char::from_u32)
+                }
+            }
+        }
+        Some(ref t) if t.kind() == TokenKind::CharTok && t.as_str() == "\"" => {
+            let lead = stream.next().unwrap();
+            end_rel = end_rel.max(lead.rel_start().saturating_add(lead.src_len()));
+            let digits = scan_digits(
+                stream,
+                &mut end_rel,
+                6,
+                |b| matches!(b, b'0'..=b'9' | b'A'..=b'F'),
+            );
+            if digits.is_empty() {
+                None
+            } else {
+                consume_opt_space(stream, &mut end_rel);
+                u32::from_str_radix(&digits, 16)
+                    .ok()
+                    .and_then(char::from_u32)
+            }
+        }
+        Some(ref t) if t.kind() == TokenKind::CharTok && t.as_str() == "`" => {
+            let lead = stream.next().unwrap();
+            end_rel = end_rel.max(lead.rel_start().saturating_add(lead.src_len()));
+            match stream.peek() {
+                None
+                | Some(StreamItem::Cst {
+                    elem: CstElement::Node(_),
+                    ..
+                }) => None,
+                Some(_) => {
+                    let next_it = stream.next().unwrap();
+                    let next_tok = next_it.as_token().unwrap().clone();
+                    end_rel = end_rel.max(next_it.rel_start().saturating_add(next_it.src_len()));
+                    match next_tok.kind() {
+                        TokenKind::ControlWord | TokenKind::ControlChar => {
+                            let cs_name = next_tok
+                                .as_str()
+                                .strip_prefix('\\')
+                                .unwrap_or(next_tok.as_str())
+                                .trim_end();
+                            let mut chars = cs_name.chars();
+                            let first = chars.next();
+                            if first.is_none() || chars.next().is_some() {
+                                let total_len = end_rel.saturating_sub(rel_start);
+                                ctx.issue(
+                                    "bad-alpha",
+                                    "Invalid alphanumeric constant for \\char",
+                                    rel_start,
+                                    total_len,
+                                );
+                                return Some(make_malformed_cmd_item(
+                                    "\\char", rel_start, total_len, ctx,
+                                ));
+                            }
+                            first
+                        }
+                        TokenKind::PrimeMark if next_tok.as_str().len() > 1 => {
+                            let rem = &next_tok.as_str()[1..];
+                            let rem_toks = lex_tokens(rem);
+                            stream.push_expanded_tokens(
+                                &rem_toks,
+                                next_it.rel_start().saturating_add(1),
+                                next_it.src_len().saturating_sub(1),
+                            );
+                            end_rel = cmd_end.max(next_it.rel_start().saturating_add(1));
+                            Some('\'')
+                        }
+                        TokenKind::Whitespace => {
+                            if next_tok.as_str().starts_with(['\n', '\r']) {
+                                None
+                            } else {
+                                Some(' ')
+                            }
+                        }
+                        _ => next_tok.as_str().chars().next(),
+                    }
+                }
+            }
+        }
+        Some(ref t)
+            if t.kind() == TokenKind::CharTok
+                && t.as_str().len() == 1
+                && t.as_str().as_bytes()[0].is_ascii_digit() =>
+        {
+            let digits = scan_digits(stream, &mut end_rel, 7, |b| b.is_ascii_digit());
+            if digits.is_empty() {
+                None
+            } else {
+                consume_opt_space(stream, &mut end_rel);
+                digits.parse::<u32>().ok().and_then(char::from_u32)
+            }
+        }
+        _ => None,
+    };
+
+    let total_len = end_rel.max(cmd_end).saturating_sub(rel_start);
+    let Some(ch) = decoded else {
+        ctx.issue(
+            "missing-num",
+            "Missing numeric constant for \\char",
+            rel_start,
+            total_len,
+        );
+        return Some(make_malformed_cmd_item("\\char", rel_start, total_len, ctx));
+    };
+
+    if mode.in_text {
+        Some(make_text_char_item(ch, rel_start, total_len, mode, ctx))
+    } else {
+        Some(make_math_char_item(ch, rel_start, total_len, mode, ctx))
     }
 }

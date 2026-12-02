@@ -290,6 +290,11 @@ impl MacroEnv {
     }
 
     #[inline]
+    pub(crate) fn is_empty_macros(&self) -> bool {
+        self.macros.is_empty()
+    }
+
+    #[inline]
     pub(crate) fn lookup_macro(&self, name: &str) -> Option<&MacroDef> {
         self.macros.get(name)
     }
@@ -708,11 +713,17 @@ pub(crate) enum SemanticKind {
         up_scale: EmUnit,
         down_scale: EmUnit,
     },
-    /// `\vbox`, `\vtop`, `\vcenter`
+    /// `\vbox`, `\vtop`, `\vcenter`, `\parbox`, and `p{w}`/`m{w}`/`b{w}` paragraph boxes
     VBox {
         body: SemanticItem,
         anchor: VertAnchor,
+        width: Option<SemDim>,
+        is_text_par: bool,
     },
+    /// Explicit line break (`\\`, `\newline`, `\break`) inside paragraph / vbox containers
+    LineBreak,
+    /// Interword text space (` ` breakable vs `~` non-breakable tie)
+    WordSpace { breakable: bool },
     /// `\cancel`, `\bcancel`, `\xcancel`, `\cancelto`, `\enclose` strikes
     Strike {
         dir_mask: u8,
@@ -1310,10 +1321,29 @@ fn compute_semantic_hash(src_len: u32, kind: &SemanticKind) -> u128 {
             h.write_i32(*up_scale);
             h.write_i32(*down_scale);
         }
-        SemanticKind::VBox { body, anchor } => {
+        SemanticKind::VBox {
+            body,
+            anchor,
+            width,
+            is_text_par,
+        } => {
             h.write_u8(31);
             h.write_u8(*anchor as u8);
+            h.write_u8(u8::from(*is_text_par));
+            if let Some(w) = width {
+                h.write_u8(1);
+                hash_dim(&mut h, *w);
+            } else {
+                h.write_u8(0);
+            }
             hash_item(&mut h, body);
+        }
+        SemanticKind::LineBreak => {
+            h.write_u8(33);
+        }
+        SemanticKind::WordSpace { breakable } => {
+            h.write_u8(34);
+            h.write_u8(u8::from(*breakable));
         }
         SemanticKind::Strike {
             dir_mask,

@@ -3118,4 +3118,245 @@ fn systematic_self_review_preserved_options_units_envs_and_commands() {
     );
     assert!(tog.issues().is_empty(), "issues: {:?}", tog.issues());
     assert_eq!(tog.emit_tape().as_slice().len(), 1);
+
+    // 76. Width-constrained `\parbox`, `\\` / `\newline` forced breaks, `p/m/b/w` array columns,
+    //     and `\vbox{\hsize=...}` line wrapping:
+    let pb_wrap = formula_core::compile_with_font(r"\parbox{1em}{ab cd}", MathMode::Inline, &stub);
+    assert!(
+        pb_wrap.issues().is_empty(),
+        "issues: {:?}",
+        pb_wrap.issues()
+    );
+    assert_eq!(pb_wrap.bounds().width, ONE_EM);
+    let pb_chars: Vec<_> = pb_wrap
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .copied()
+        .filter(|c| c.op == FlatOp::DrawChar)
+        .collect();
+    assert_eq!(pb_chars.len(), 4, "pb_chars: {pb_chars:?}");
+    for ch_cmd in &pb_chars {
+        assert!(
+            ch_cmd.u >= 0 && ch_cmd.u + ch_cmd.width <= ONE_EM,
+            "parbox glyph {:?} overflowed 1em width: u={}, w={}",
+            char::from_u32(ch_cmd.codepoint),
+            ch_cmd.u,
+            ch_cmd.width
+        );
+    }
+    assert_eq!(pb_chars[0].v, pb_chars[1].v, "`a` and `b` share line 1");
+    assert_eq!(pb_chars[2].v, pb_chars[3].v, "`c` and `d` share line 2");
+    assert!(
+        pb_chars[0].v > pb_chars[2].v,
+        "line 1 (`ab`) must sit above line 2 (`cd`): v1={}, v2={}",
+        pb_chars[0].v,
+        pb_chars[2].v
+    );
+    assert_eq!(pb_chars[0].u, 0);
+    assert_eq!(
+        pb_chars[2].u, 0,
+        "line 2 (`cd`) starts flush left after discarded space"
+    );
+
+    let pb_top =
+        formula_core::compile_with_font(r"\parbox[t]{1em}{ab\\cd}", MathMode::Inline, &stub);
+    let pb_bot =
+        formula_core::compile_with_font(r"\parbox[b]{1em}{ab\\cd}", MathMode::Inline, &stub);
+    let pb_nl =
+        formula_core::compile_with_font(r"\parbox{2em}{ab\newline cd}", MathMode::Inline, &stub);
+    for snap in [&pb_top, &pb_bot, &pb_nl] {
+        assert!(snap.issues().is_empty(), "issues: {:?}", snap.issues());
+        let cps: Vec<u32> = snap
+            .emit_tape()
+            .as_slice()
+            .iter()
+            .filter(|c| c.op == FlatOp::DrawChar)
+            .map(|c| c.codepoint)
+            .collect();
+        assert_eq!(
+            cps,
+            vec![
+                u32::from('a'),
+                u32::from('b'),
+                u32::from('c'),
+                u32::from('d')
+            ],
+            "`\\\\` and `\\newline` must start a new line without emitting backslash glyphs"
+        );
+    }
+    let top_chars: Vec<_> = pb_top
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .copied()
+        .filter(|c| c.op == FlatOp::DrawChar)
+        .collect();
+    let bot_chars: Vec<_> = pb_bot
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .copied()
+        .filter(|c| c.op == FlatOp::DrawChar)
+        .collect();
+    assert_eq!(
+        top_chars[0].v, 0,
+        "`\\parbox[t]` anchors first baseline at v = 0"
+    );
+    assert_eq!(
+        bot_chars[2].v, 0,
+        "`\\parbox[b]` anchors last baseline at v = 0"
+    );
+
+    let arr_par = formula_core::compile_with_font(
+        r"\begin{array}{p{1em}w{r}{2em}} ab cd & x \\ \end{array}",
+        MathMode::Disp,
+        &stub,
+    );
+    assert!(
+        arr_par.issues().is_empty(),
+        "issues: {:?}",
+        arr_par.issues()
+    );
+    let arr_chars: Vec<_> = arr_par
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .copied()
+        .filter(|c| c.op == FlatOp::DrawChar)
+        .collect();
+    assert_eq!(arr_chars.len(), 5, "arr_chars: {arr_chars:?}");
+    assert!(
+        arr_chars[0].v > arr_chars[2].v,
+        "`p{{1em}}` array column must wrap `ab cd` onto two lines"
+    );
+
+    let vb_hsize =
+        formula_core::compile_with_font(r"\vbox{\hsize=1.5em a + b}", MathMode::Inline, &stub);
+    assert!(
+        vb_hsize.issues().is_empty(),
+        "issues: {:?}",
+        vb_hsize.issues()
+    );
+    assert_eq!(vb_hsize.bounds().width, ONE_EM + ONE_EM / 2);
+    let vb_chars: Vec<_> = vb_hsize
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .copied()
+        .filter(|c| c.op == FlatOp::DrawChar)
+        .collect();
+    assert_eq!(vb_chars.len(), 3);
+    assert_eq!(vb_chars[0].v, vb_chars[1].v, "`a +` stays on line 1");
+    assert!(
+        vb_chars[1].u > vb_chars[0].u + vb_chars[0].width,
+        "`+` at line break retains binary operator spacing before `+`"
+    );
+    assert!(vb_chars[0].v > vb_chars[2].v, "`b` wraps onto line 2");
+
+    // 77. Radix-specific `\char` scanning and strict `\U` / `\unicode` validation:
+    let ch_dec = compile_math(r"\text{\char65abc}", MathMode::Inline);
+    assert!(ch_dec.issues().is_empty(), "issues: {:?}", ch_dec.issues());
+    let ch_dec_cps: Vec<u32> = ch_dec
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .filter(|c| c.op == FlatOp::DrawChar)
+        .map(|c| c.codepoint)
+        .collect();
+    assert_eq!(
+        ch_dec_cps,
+        vec![
+            u32::from('A'),
+            u32::from('a'),
+            u32::from('b'),
+            u32::from('c')
+        ],
+        "`\\char65abc` must consume decimal `65` only and leave `abc` intact"
+    );
+
+    let ch_hex = compile_math(r#"{\text{\char"41xyz}}"#, MathMode::Inline);
+    assert!(ch_hex.issues().is_empty(), "issues: {:?}", ch_hex.issues());
+    let ch_hex_cps: Vec<u32> = ch_hex
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .filter(|c| c.op == FlatOp::DrawChar)
+        .map(|c| c.codepoint)
+        .collect();
+    assert_eq!(
+        ch_hex_cps,
+        vec![
+            u32::from('A'),
+            u32::from('x'),
+            u32::from('y'),
+            u32::from('z')
+        ],
+        "`\\char\"41xyz` must consume uppercase hex `41` only and leave `xyz` intact"
+    );
+
+    let ch_oct = compile_math(r"\text{\char'101z}", MathMode::Inline);
+    assert!(ch_oct.issues().is_empty(), "issues: {:?}", ch_oct.issues());
+    let ch_oct_cps: Vec<u32> = ch_oct
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .filter(|c| c.op == FlatOp::DrawChar)
+        .map(|c| c.codepoint)
+        .collect();
+    assert_eq!(
+        ch_oct_cps,
+        vec![u32::from('A'), u32::from('z')],
+        "`\\char'101z` must recognize PrimeMark apostrophe as octal prefix"
+    );
+
+    let ch_alpha = compile_math(r"\text{\char`A\char`\3}", MathMode::Inline);
+    assert!(
+        ch_alpha.issues().is_empty(),
+        "issues: {:?}",
+        ch_alpha.issues()
+    );
+    let ch_alpha_cps: Vec<u32> = ch_alpha
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .filter(|c| c.op == FlatOp::DrawChar)
+        .map(|c| c.codepoint)
+        .collect();
+    assert_eq!(ch_alpha_cps, vec![u32::from('A'), u32::from('3')]);
+
+    let ch_bad_alpha = compile_math(r"\char`\nix", MathMode::Inline);
+    assert!(
+        ch_bad_alpha.issues().iter().any(|i| i.code == "bad-alpha"),
+        "expected `bad-alpha` for `\\char`\\nix`, got {:?}",
+        ch_bad_alpha.issues()
+    );
+    let ch_missing = compile_math(r"\char {40}", MathMode::Inline);
+    assert!(
+        ch_missing.issues().iter().any(|i| i.code == "missing-num"),
+        "expected `missing-num` for `\\char {{40}}`, got {:?}",
+        ch_missing.issues()
+    );
+
+    let uni_ok = compile_math(
+        r"\unicode[.55,0.05][Garamond]{x41}\unicode[Garamond]{65}[x]\U{0041}",
+        MathMode::Inline,
+    );
+    assert!(uni_ok.issues().is_empty(), "issues: {:?}", uni_ok.issues());
+    let uni_cps: Vec<u32> = uni_ok
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .filter(|c| c.op == FlatOp::DrawChar)
+        .map(|c| c.codepoint)
+        .collect();
+    // `'A'`, `'A'`, `'['`, `'x'` (`0x1D465`), `']'`, `'A'` (`0x1D434`)
+    assert_eq!(uni_cps.len(), 6, "uni_cps: {uni_cps:?}");
+
+    let uni_bad_font = compile_math(r"\unicode[arial;]{8922}", MathMode::Inline);
+    assert!(uni_bad_font.issues().iter().any(|i| i.code == "bad-font"));
+    let uni_bad_num = compile_math(r"\unicode{4A}", MathMode::Inline);
+    assert!(uni_bad_num.issues().iter().any(|i| i.code == "bad-unicode"));
+    let raw_u_bad = compile_math(r"\U{892G}", MathMode::Inline);
+    assert!(raw_u_bad.issues().iter().any(|i| i.code == "bad-unicode"));
 }

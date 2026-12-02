@@ -9,8 +9,8 @@ use super::commands::{
 };
 use super::{
     ColPlacement, FontChoice, LowerCtx, MacroDef, MathLevel, ONE_EM, ONE_PT, PaintToken, ScopeMode,
-    SemDim, SemanticItem, SemanticKind, SemanticNode, StreamItem, TokenStream, em_from_f32,
-    em_ratio, is_empty_brace_row, lower_scope_cached,
+    SemAtomClass, SemDim, SemanticItem, SemanticKind, SemanticNode, StreamItem, TokenStream,
+    em_from_f32, em_ratio, is_empty_brace_row, lower_scope_cached,
 };
 use crate::cst::{CstElement, CstNode, CstToken, NodeKind, TokenKind, lex_tokens, parse_cst};
 use crate::ir::EmUnit;
@@ -722,6 +722,8 @@ fn lower_grid_env(
         for s in raw_slots {
             if let RawPreambleSlot::UserCol {
                 is_text_col,
+                par_spec,
+                fixed_box,
                 pre_decl,
                 post_decl,
                 ..
@@ -731,6 +733,8 @@ fn lower_grid_env(
                 col_surfaces.push(col_bg);
                 col_meta.push(UserColMeta {
                     is_text_col: *is_text_col,
+                    par_spec: *par_spec,
+                    fixed_box: *fixed_box,
                     pre_decl: clean_pre,
                     post_decl: post_decl.clone(),
                 });
@@ -856,6 +860,8 @@ fn lower_grid_env(
             raw_slots.push(RawPreambleSlot::UserCol {
                 align: default_col_align,
                 is_text_col: false,
+                par_spec: None,
+                fixed_box: None,
                 pre_decl: String::new(),
                 post_decl: String::new(),
             });
@@ -1147,6 +1153,8 @@ fn lower_grid_env(
 #[derive(Clone, Debug, Default)]
 struct UserColMeta {
     is_text_col: bool,
+    par_spec: Option<(SemDim, VertAnchor)>,
+    fixed_box: Option<(SemDim, ColPlacement)>,
     pre_decl: String,
     post_decl: String,
 }
@@ -1508,6 +1516,52 @@ fn lower_table_row_cells(
                     node: cell_out.node,
                 });
             }
+            if let Some(m) = meta
+                && let Some(last_cell) = cells.last_mut()
+            {
+                if let Some((w, anc)) = m.par_spec {
+                    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                    let inner_node = Arc::clone(&last_cell.node);
+                    let span_len = last_cell.src_len;
+                    last_cell.node = Arc::new(SemanticNode::new(
+                        span_len,
+                        SemanticKind::VBox {
+                            body: SemanticItem {
+                                rel_src_start: 0,
+                                src_len: span_len,
+                                node: inner_node,
+                            },
+                            anchor: anc,
+                            width: Some(w),
+                            is_text_par: m.is_text_col,
+                        },
+                    ));
+                } else if let Some((w, al)) = m.fixed_box {
+                    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                    let inner_node = Arc::clone(&last_cell.node);
+                    let span_len = last_cell.src_len;
+                    last_cell.node = Arc::new(SemanticNode::new(
+                        span_len,
+                        SemanticKind::Boxed {
+                            body: SemanticItem {
+                                rel_src_start: 0,
+                                src_len: span_len,
+                                node: inner_node,
+                            },
+                            ink: PaintToken::Inherit,
+                            surface: PaintToken::Inherit,
+                            border_ink: PaintToken::Inherit,
+                            border_thickness: SemDim::ZERO,
+                            border_dashed: false,
+                            border_sides: 0,
+                            padding: SemDim::ZERO,
+                            width_override: Some(w),
+                            placement: al,
+                            class: SemAtomClass::Ord,
+                        },
+                    ));
+                }
+            }
         }
         cur_off = cur_off.saturating_add(c_len);
     }
@@ -1521,6 +1575,9 @@ fn is_empty_cell(node: &SemanticNode) -> bool {
         SemanticKind::Row { items, .. } => {
             items.is_empty()
                 || (items.len() == 1 && matches!(items[0].node.kind, SemanticKind::Placeholder))
+        }
+        SemanticKind::VBox { body, .. } | SemanticKind::Boxed { body, .. } => {
+            is_empty_cell(&body.node)
         }
         SemanticKind::Placeholder => true,
         _ => false,
@@ -1822,6 +1879,8 @@ enum RawPreambleSlot {
     UserCol {
         align: ColPlacement,
         is_text_col: bool,
+        par_spec: Option<(SemDim, VertAnchor)>,
+        fixed_box: Option<(SemDim, ColPlacement)>,
         pre_decl: String,
         post_decl: String,
     },
@@ -1874,19 +1933,35 @@ fn parse_array_preamble_bounded(
             'l' | 'c' | 'r' | 'p' | 'm' | 'b' | 'P' | 'M' | 'B' | 'w' | 'W' => {
                 pos += ch.len_utf8();
                 let is_text_col = matches!(ch, 'p' | 'm' | 'b');
+                let mut par_spec = None;
+                let mut fixed_box = None;
                 let align = match ch {
                     'w' | 'W' => {
                         let (al_str, _, _, _) =
                             read_preamble_arg(preamble, &mut pos, pre_inner_off, depth);
-                        let _ = read_preamble_arg(preamble, &mut pos, pre_inner_off, depth);
-                        match al_str.trim().to_ascii_lowercase().as_str() {
+                        let (w_str, _, _, _) =
+                            read_preamble_arg(preamble, &mut pos, pre_inner_off, depth);
+                        let al = match al_str.trim().to_ascii_lowercase().as_str() {
                             "l" => ColPlacement::Start,
                             "r" => ColPlacement::End,
                             _ => ColPlacement::Mid,
+                        };
+                        if let Some(dim) = parse_dim_str(w_str.trim()) {
+                            fixed_box = Some((dim, al));
                         }
+                        al
                     }
                     'p' | 'm' | 'b' | 'P' | 'M' | 'B' => {
-                        let _ = read_preamble_arg(preamble, &mut pos, pre_inner_off, depth);
+                        let (w_str, _, _, _) =
+                            read_preamble_arg(preamble, &mut pos, pre_inner_off, depth);
+                        let anc = match ch {
+                            'p' | 'P' => VertAnchor::Top,
+                            'm' | 'M' => VertAnchor::Axis,
+                            _ => VertAnchor::Bot,
+                        };
+                        if let Some(dim) = parse_dim_str(w_str.trim()) {
+                            par_spec = Some((dim, anc));
+                        }
                         ColPlacement::Start
                     }
                     'l' => ColPlacement::Start,
@@ -1902,6 +1977,8 @@ fn parse_array_preamble_bounded(
                 slots.push(RawPreambleSlot::UserCol {
                     align,
                     is_text_col,
+                    par_spec,
+                    fixed_box,
                     pre_decl,
                     post_decl: String::new(),
                 });
@@ -2000,6 +2077,8 @@ fn parse_array_preamble_bounded(
                             RawPreambleSlot::UserCol {
                                 align,
                                 is_text_col,
+                                par_spec,
+                                fixed_box,
                                 pre_decl,
                                 post_decl,
                             } => {
@@ -2011,6 +2090,8 @@ fn parse_array_preamble_bounded(
                                 slots.push(RawPreambleSlot::UserCol {
                                     align: *align,
                                     is_text_col: *is_text_col,
+                                    par_spec: *par_spec,
+                                    fixed_box: *fixed_box,
                                     pre_decl: pre_decl.clone(),
                                     post_decl: post_decl.clone(),
                                 });
