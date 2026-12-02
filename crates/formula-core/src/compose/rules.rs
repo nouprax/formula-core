@@ -1014,7 +1014,7 @@ impl Composer<'_, '_> {
             slice: &'a [SemanticItem],
             idx: usize,
             base_rel_start: u32,
-            restore_group: Option<(EmUnit, PaintToken)>,
+            restore_group: Option<TypesetCtx>,
         }
 
         let mut entries: Vec<PlacedEntry> = Vec::with_capacity(items.len());
@@ -1028,10 +1028,9 @@ impl Composer<'_, '_> {
         while let Some(top) = stack.last_mut() {
             if top.idx >= top.slice.len() {
                 if let Some(finished) = stack.pop()
-                    && let Some((saved_scale, saved_ink)) = finished.restore_group
+                    && let Some(saved_ctx) = finished.restore_group
                 {
-                    active_ctx.user_scale = saved_scale;
-                    active_ctx.ink = saved_ink;
+                    active_ctx = saved_ctx;
                 }
                 continue;
             }
@@ -1076,7 +1075,7 @@ impl Composer<'_, '_> {
                     MathLevel::SubScript => 3,
                 };
                 let chosen = &choices[c_idx];
-                let restore = Some((active_ctx.user_scale, active_ctx.ink));
+                let restore = Some(active_ctx);
                 match &chosen.node.kind {
                     SemanticKind::Row {
                         items: branch_items,
@@ -2320,11 +2319,17 @@ impl Composer<'_, '_> {
         let axis = em_mul(self.consts.axis_height, scale);
 
         let mut seg_boxes = Vec::with_capacity(segments.len());
+        let mut middle_ctxs = Vec::with_capacity(middles.len());
         let mut max_above_axis = 0;
         let mut max_below_axis = 0;
+        let mut cur_ctx = ctx;
 
-        for seg in segments {
-            let sb = self.compose_cached(&seg.node, ctx);
+        for (i, seg) in segments.iter().enumerate() {
+            if i > 0 {
+                middle_ctxs.push(cur_ctx);
+            }
+            let sb = self.compose_cached(&seg.node, cur_ctx);
+            cur_ctx = advance_segment_ctx(&seg.node, cur_ctx);
             max_above_axis = max_above_axis.max(em_sub(sb.frame.bounds.ascent, axis));
             max_below_axis = max_below_axis.max(em_add(sb.frame.bounds.descent, axis));
             seg_boxes.push(sb);
@@ -2350,14 +2355,20 @@ impl Composer<'_, '_> {
             ),
             open_span.1,
         );
+        let close_scale = cur_ctx.total_scale(&self.consts);
+        let close_ink = if cur_ctx.ink == ctx.ink {
+            PaintToken::Inherit
+        } else {
+            cur_ctx.ink
+        };
         let close_f = rebind_frame_span(
             build_vertical_delimiter(
                 self.font,
                 &self.consts,
                 close_delim,
                 delim_h,
-                scale,
-                PaintToken::Inherit,
+                close_scale,
+                close_ink,
             ),
             close_span.1,
         );
@@ -2377,11 +2388,18 @@ impl Composer<'_, '_> {
         });
         cur_u = em_add(cur_u, ow);
 
-        let mid_gap = em_mul(em_ratio(ONE_EM, 4, 18), scale);
         for (i, sb) in seg_boxes.into_iter().enumerate() {
             if i > 0
                 && let Some(&(mid_ch, m_start, m_len)) = middles.get(i - 1)
             {
+                let at_ctx = middle_ctxs.get(i - 1).copied().unwrap_or(ctx);
+                let mid_scale = at_ctx.total_scale(&self.consts);
+                let mid_ink = if at_ctx.ink == ctx.ink {
+                    PaintToken::Inherit
+                } else {
+                    at_ctx.ink
+                };
+                let mid_gap = em_mul(em_ratio(ONE_EM, 4, 18), mid_scale);
                 cur_u = em_add(cur_u, mid_gap);
                 let mf = rebind_frame_span(
                     build_vertical_delimiter(
@@ -2389,8 +2407,8 @@ impl Composer<'_, '_> {
                         &self.consts,
                         mid_ch,
                         delim_h,
-                        scale,
-                        PaintToken::Inherit,
+                        mid_scale,
+                        mid_ink,
                     ),
                     m_len,
                 );
@@ -3645,4 +3663,40 @@ fn emit_styled_rule_segments(
         push_seg(off, dash);
     }
     push_seg(along_len - half_dash, half_dash);
+}
+
+fn advance_segment_ctx(node: &SemanticNode, init_ctx: TypesetCtx) -> TypesetCtx {
+    let SemanticKind::Row {
+        items,
+        is_brace_scope: false,
+        ..
+    } = &node.kind
+    else {
+        return init_ctx;
+    };
+    let mut active_ctx = init_ctx;
+    for item in items.iter() {
+        if let SemanticKind::StyleChange {
+            style,
+            cramped,
+            scale_factor,
+            ink,
+            ..
+        } = &item.node.kind
+        {
+            if let Some(s) = style {
+                active_ctx.style = *s;
+            }
+            if let Some(c) = cramped {
+                active_ctx.cramped = *c;
+            }
+            if let Some(sc) = scale_factor {
+                active_ctx.user_scale = *sc;
+            }
+            if let Some(p) = ink {
+                active_ctx.ink = *p;
+            }
+        }
+    }
+    active_ctx
 }

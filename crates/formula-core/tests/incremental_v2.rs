@@ -2229,6 +2229,137 @@ fn review_regressions_script_text_font_decls_starred_op_and_user_env() {
     );
     assert_eq!(mat_switched_stats.cells_reused, 0);
     assert_eq!(mat_wide.bounds.width - mat_narrow.bounds.width, ONE_EM);
+
+    // 57. Declarations inside `\left...\middle...\right` (`\scriptstyle`, `\large`, `\color`, `\bf`)
+    //     persist across `\middle` segments and onto `\middle` / `\right`, while restoring after `\right`
+    //     (and braced `{\scriptstyle a}` before `\middle` stays local to its brace group)!
+    let mid_decl = compile_math(
+        r"\left(\scriptstyle\color{red}\bf a\middle|b\right)c",
+        MathMode::Disp,
+    );
+    let mid_tape = mid_decl.emit_tape();
+    let mid_chars: Vec<_> = mid_tape
+        .as_slice()
+        .iter()
+        .filter(|cmd| cmd.op == FlatOp::DrawChar)
+        .collect();
+    // `[ '(', 'a' (bold), '|', 'b' (bold), ')', 'c' (italic) ]`
+    assert_eq!(mid_chars.len(), 6);
+    assert_eq!(mid_chars[0].scale, ONE_EM);
+    assert_eq!(mid_chars[0].ink, PaintToken::Inherit);
+    assert_eq!(mid_chars[1].scale, mid_chars[3].scale);
+    assert!(
+        mid_chars[3].scale < ONE_EM,
+        "`b` after `\\middle|` must keep `\\scriptstyle` sizing"
+    );
+    assert_eq!(
+        mid_chars[1].slot,
+        FontSlot::MainBold,
+        "`a` gets `\\bf` declaration"
+    );
+    assert_eq!(
+        mid_chars[3].slot,
+        FontSlot::MainBold,
+        "`b` after `\\middle|` must keep `\\bf` declaration"
+    );
+    assert_eq!(
+        mid_chars[2].ink,
+        PaintToken::Semantic(ThemeSlot::TokenRed),
+        "`\\middle|` inherits active `\\color{{red}}`"
+    );
+    assert_eq!(
+        mid_chars[3].ink,
+        PaintToken::Semantic(ThemeSlot::TokenRed),
+        "`b` after `\\middle|` inherits active `\\color{{red}}`"
+    );
+    assert_eq!(
+        mid_chars[4].ink,
+        PaintToken::Semantic(ThemeSlot::TokenRed),
+        "`\\right)` inherits active `\\color{{red}}`"
+    );
+    assert_eq!(
+        mid_chars[5].scale, ONE_EM,
+        "`c` after `\\right)` restores enclosing display/text scale"
+    );
+    assert_eq!(
+        mid_chars[5].slot,
+        FontSlot::MathItalic,
+        "`c` after `\\right)` restores enclosing math italic font"
+    );
+    assert_eq!(
+        mid_chars[5].ink,
+        PaintToken::Inherit,
+        "`c` after `\\right)` restores enclosing ink"
+    );
+
+    let mid_braced = compile_math(r"\left({\scriptstyle a}\middle|b\right)", MathMode::Disp);
+    let mid_braced_chars: Vec<_> = mid_braced
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .filter(|cmd| cmd.op == FlatOp::DrawChar)
+        .copied()
+        .collect();
+    assert_eq!(
+        mid_braced_chars[3].scale, ONE_EM,
+        "braced `{{\\scriptstyle a}}` must not leak across `\\middle|`"
+    );
+
+    // 58. Lowercase `braket` commands (`\bra`, `\ket`, `\braket`, `\set`, `\ketbra`) keep ordinary
+    //     natural-size delimiters on tall arguments, whereas uppercase `\Bra`, `\Ket`, `\Braket`,
+    //     `\Set`, and `\Ketbra` stretch via `\left...\right`!
+    let bra_lc = compile_math(r"\bra{\frac{a}{b}}", MathMode::Disp);
+    let bra_uc = compile_math(r"\Bra{\frac{a}{b}}", MathMode::Disp);
+    let bra_lc_open = bra_lc.emit_tape().as_slice()[0];
+    let bra_uc_open = bra_uc.emit_tape().as_slice()[0];
+    assert_eq!(bra_lc_open.slot, FontSlot::MainRegular);
+    assert!(
+        bra_uc.bounds().ascent + bra_uc.bounds().descent
+            > bra_lc.bounds().ascent + bra_lc.bounds().descent
+            || bra_uc_open.slot != bra_lc_open.slot,
+        "uppercase `\\Bra` stretches delimiter while lowercase `\\bra` stays natural size"
+    );
+    assert_eq!(
+        compile_math(r"x\bra{a}", MathMode::Inline).bounds().width,
+        compile_math(r"x\mathinner{\langle{a}|}", MathMode::Inline)
+            .bounds()
+            .width,
+        "`\\bra` must space as `\\mathinner`"
+    );
+
+    let ket_lc = compile_math(r"\ket{\frac{a}{b}}", MathMode::Disp);
+    let ket_uc = compile_math(r"\Ket{\frac{a}{b}}", MathMode::Disp);
+    let ket_lc_close = *ket_lc.emit_tape().as_slice().last().unwrap();
+    let ket_uc_close = *ket_uc.emit_tape().as_slice().last().unwrap();
+    assert_eq!(ket_lc_close.slot, FontSlot::MainRegular);
+    assert_ne!(ket_uc_close.slot, FontSlot::MainRegular);
+
+    let braket_lc = compile_math(r"\braket{\frac{a}{b}|\frac{c}{d}}", MathMode::Disp);
+    let braket_uc = compile_math(r"\Braket{\frac{a}{b}|\frac{c}{d}}", MathMode::Disp);
+    assert_eq!(
+        braket_lc.emit_tape().as_slice()[0].slot,
+        FontSlot::MainRegular
+    );
+    assert_ne!(
+        braket_uc.emit_tape().as_slice()[0].slot,
+        FontSlot::MainRegular
+    );
+
+    let set_lc = compile_math(r"\set{x|\frac{a}{b}>0}", MathMode::Disp);
+    let set_uc = compile_math(r"\Set{x|\frac{a}{b}>0}", MathMode::Disp);
+    assert_eq!(set_lc.emit_tape().as_slice()[0].slot, FontSlot::MainRegular);
+    assert_ne!(set_uc.emit_tape().as_slice()[0].slot, FontSlot::MainRegular);
+
+    let ketbra_lc = compile_math(r"\ketbra{\frac{a}{b}}{c}", MathMode::Disp);
+    let ketbra_uc = compile_math(r"\Ketbra{\frac{a}{b}}{c}", MathMode::Disp);
+    assert_eq!(
+        ketbra_lc.emit_tape().as_slice()[0].slot,
+        FontSlot::MainRegular
+    );
+    assert_ne!(
+        ketbra_uc.emit_tape().as_slice()[0].slot,
+        FontSlot::MainRegular
+    );
 }
 
 fn cps_is_x_or_aleph(ch: char, check_x: bool) -> bool {

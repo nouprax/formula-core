@@ -3384,9 +3384,12 @@ pub(super) fn dispatch_math_command(
         let mut saved_local = ctx.local_delta.clone();
         let saved_global = std::mem::take(&mut ctx.global_delta);
 
+        let mut seg_mode = mode;
+
         loop {
-            let (mut seg_items, reason) =
-                lower_stream_until(stream, mode, ctx, StopCond::RightDelim);
+            let (mut seg_items, reason, end_mode) =
+                super::lower_stream_until_mode(stream, seg_mode, ctx, StopCond::RightDelim);
+            seg_mode = end_mode;
             let seg_s = seg_items
                 .first()
                 .map_or(seg_hint_start, |f| f.rel_src_start);
@@ -5281,7 +5284,7 @@ fn try_lower_special_command(
             mode,
             ctx,
         )),
-        "bra" | "ket" | "Bra" | "Ket" => {
+        "bra" | "ket" | "braket" => {
             let body = read_field_arg(stream, mode, ctx, cmd_end);
             let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);
@@ -5291,9 +5294,69 @@ fn try_lower_special_command(
             } else {
                 (0, total_len)
             };
-            let (od, cd) = match name {
-                "bra" | "Bra" => (Some('\u{27E8}'), Some('|')),
-                _ => (Some('|'), Some('\u{27E9}')),
+            let ((od_ch, od_cls), (cd_ch, cd_cls)) = match name {
+                "bra" => (('\u{27E8}', SemAtomClass::Open), ('|', SemAtomClass::Ord)),
+                "ket" => (('|', SemAtomClass::Ord), ('\u{27E9}', SemAtomClass::Close)),
+                _ => (
+                    ('\u{27E8}', SemAtomClass::Open),
+                    ('\u{27E9}', SemAtomClass::Close),
+                ),
+            };
+            let open_sym = make_symbol_item(od_ch, od_cls, SymKind::Fixed, 0, cmd_len, mode, ctx);
+            let body_box = wrap_as_ord_box(
+                body.node,
+                body.rel_src_start.saturating_sub(rel_start),
+                body.src_len,
+                ctx,
+            );
+            let close_sym = make_symbol_item(
+                cd_ch,
+                cd_cls,
+                SymKind::Fixed,
+                close_span.0,
+                close_span.1,
+                mode,
+                ctx,
+            );
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(2);
+            let inner_row = Arc::new(SemanticNode::new(
+                total_len,
+                SemanticKind::Row {
+                    items: Arc::from([open_sym, body_box, close_sym]),
+                    is_brace_scope: true,
+                    edit_zone: false,
+                },
+            ));
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::ClassOverride {
+                        class: SemAtomClass::Inner,
+                        body: SemanticItem {
+                            rel_src_start: 0,
+                            src_len: total_len,
+                            node: inner_row,
+                        },
+                    },
+                )),
+            })
+        }
+        "Bra" | "Ket" => {
+            let body = read_field_arg(stream, mode, ctx, cmd_end);
+            let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
+            let total_len = end_rel.saturating_sub(rel_start);
+            let cmd_len = cmd_end.saturating_sub(rel_start).min(total_len);
+            let close_span = if total_len > cmd_len {
+                (total_len - 1, 1)
+            } else {
+                (0, total_len)
+            };
+            let (od, cd) = if name == "Bra" {
+                (Some('\u{27E8}'), Some('|'))
+            } else {
+                (Some('|'), Some('\u{27E9}'))
             };
             ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
             Some(SemanticItem {
@@ -5316,7 +5379,85 @@ fn try_lower_special_command(
                 )),
             })
         }
-        "ketbra" | "Ketbra" => {
+        "ketbra" => {
+            let first = read_field_arg(stream, mode, ctx, cmd_end);
+            let after_first = first
+                .rel_src_start
+                .saturating_add(first.src_len)
+                .max(cmd_end);
+            let second = read_field_arg(stream, mode, ctx, after_first);
+            let end_rel = second
+                .rel_src_start
+                .saturating_add(second.src_len)
+                .max(after_first);
+            let total_len = end_rel.saturating_sub(rel_start);
+            let f_rel = first.rel_src_start.saturating_sub(rel_start);
+            let f_tot = f_rel.saturating_add(first.src_len);
+            let s_rel = second.rel_src_start.saturating_sub(rel_start);
+            let s_tot = total_len.saturating_sub(s_rel);
+            let close1_span = if f_tot > f_rel && f_tot > 0 {
+                (f_tot - 1, 1)
+            } else {
+                (0, f_tot)
+            };
+            let close2_span = if total_len > 0 {
+                (total_len - 1, 1)
+            } else {
+                (0, 0)
+            };
+            let open1 = make_symbol_item(
+                '|',
+                SemAtomClass::Ord,
+                SymKind::Fixed,
+                0,
+                cmd_end.saturating_sub(rel_start).min(f_tot),
+                mode,
+                ctx,
+            );
+            let first_box = wrap_as_ord_box(first.node, f_rel, first.src_len, ctx);
+            let close1 = make_symbol_item(
+                '\u{27E9}',
+                SemAtomClass::Close,
+                SymKind::Fixed,
+                close1_span.0,
+                close1_span.1,
+                mode,
+                ctx,
+            );
+            let open2 = make_symbol_item(
+                '\u{27E8}',
+                SemAtomClass::Open,
+                SymKind::Fixed,
+                s_rel,
+                u32::from(s_tot > 0),
+                mode,
+                ctx,
+            );
+            let second_box = wrap_as_ord_box(second.node, s_rel, second.src_len, ctx);
+            let close2 = make_symbol_item(
+                '|',
+                SemAtomClass::Ord,
+                SymKind::Fixed,
+                close2_span.0,
+                close2_span.1,
+                mode,
+                ctx,
+            );
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::Row {
+                        items: Arc::from([open1, first_box, close1, open2, second_box, close2]),
+                        is_brace_scope: true,
+                        edit_zone: false,
+                    },
+                )),
+            })
+        }
+        "Ketbra" => {
             let first = read_field_arg(stream, mode, ctx, cmd_end);
             let after_first = first
                 .rel_src_start
@@ -5388,7 +5529,7 @@ fn try_lower_special_command(
                 )),
             })
         }
-        "braket" | "Braket" | "set" | "Set" => {
+        "Braket" | "set" | "Set" => {
             let (raw, end_rel, inner_start_opt) =
                 read_braced_str_with_inner_start(stream).unwrap_or_default();
             let total_len = end_rel.max(cmd_end).saturating_sub(rel_start);
@@ -5407,6 +5548,7 @@ fn try_lower_special_command(
             } else {
                 ('\u{27E8}', '\u{27E9}')
             };
+            let is_lowercase_set = name == "set";
             let allow_double = matches!(name, "Braket" | "Set");
             let (p_cst, _) = parse_cst(&raw);
             let (raw_segs, raw_mids) = split_braket_cst_elements(&p_cst.children, allow_double);
@@ -5462,7 +5604,7 @@ fn try_lower_special_command(
                     part_len,
                     SemanticKind::Row {
                         items: p_items.into(),
-                        is_brace_scope: false,
+                        is_brace_scope: is_lowercase_set,
                         edit_zone: inner_rel_opt.is_some(),
                     },
                 ));
@@ -5486,22 +5628,99 @@ fn try_lower_special_command(
                     node: seg_node,
                 });
             }
-            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
-            Some(SemanticItem {
-                rel_src_start: rel_start,
-                src_len: total_len,
-                node: Arc::new(SemanticNode::new(
+
+            if is_lowercase_set {
+                // `braket.sty`: `\mathinner{\lbrace\,{seg_0}\mid{seg_1}\,\rbrace}` (natural-size!).
+                let thin_dim = conv_ast_length(space_command(",").unwrap());
+                let mut row_items = Vec::with_capacity(segs.len() + mids.len() + 4);
+                row_items.push(make_symbol_item(
+                    '{',
+                    SemAtomClass::Open,
+                    SymKind::Fixed,
+                    open_span.0,
+                    open_span.1,
+                    mode,
+                    ctx,
+                ));
+                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                row_items.push(SemanticItem {
+                    rel_src_start: open_span.0.saturating_add(open_span.1),
+                    src_len: 0,
+                    node: Arc::new(SemanticNode::new(0, SemanticKind::Kern(thin_dim))),
+                });
+                for (idx, seg_it) in segs.into_iter().enumerate() {
+                    if idx > 0
+                        && let Some(&(_, m_rel, m_len)) = mids.get(idx - 1)
+                    {
+                        row_items.push(make_symbol_item(
+                            '\u{2223}',
+                            SemAtomClass::Rel,
+                            SymKind::Fixed,
+                            m_rel,
+                            m_len,
+                            mode,
+                            ctx,
+                        ));
+                    }
+                    row_items.push(seg_it);
+                }
+                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                row_items.push(SemanticItem {
+                    rel_src_start: close_span.0,
+                    src_len: 0,
+                    node: Arc::new(SemanticNode::new(0, SemanticKind::Kern(thin_dim))),
+                });
+                row_items.push(make_symbol_item(
+                    '}',
+                    SemAtomClass::Close,
+                    SymKind::Fixed,
+                    close_span.0,
+                    close_span.1,
+                    mode,
+                    ctx,
+                ));
+                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(2);
+                let inner_row = Arc::new(SemanticNode::new(
                     total_len,
-                    SemanticKind::DelimGroup {
-                        open_delim: Some(od),
-                        open_span,
-                        segments: segs.into(),
-                        middles: mids.into(),
-                        close_delim: Some(cd),
-                        close_span,
+                    SemanticKind::Row {
+                        items: row_items.into(),
+                        is_brace_scope: true,
+                        edit_zone: false,
                     },
-                )),
-            })
+                ));
+                Some(SemanticItem {
+                    rel_src_start: rel_start,
+                    src_len: total_len,
+                    node: Arc::new(SemanticNode::new(
+                        total_len,
+                        SemanticKind::ClassOverride {
+                            class: SemAtomClass::Inner,
+                            body: SemanticItem {
+                                rel_src_start: 0,
+                                src_len: total_len,
+                                node: inner_row,
+                            },
+                        },
+                    )),
+                })
+            } else {
+                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                Some(SemanticItem {
+                    rel_src_start: rel_start,
+                    src_len: total_len,
+                    node: Arc::new(SemanticNode::new(
+                        total_len,
+                        SemanticKind::DelimGroup {
+                            open_delim: Some(od),
+                            open_span,
+                            segments: segs.into(),
+                            middles: mids.into(),
+                            close_delim: Some(cd),
+                            close_span,
+                        },
+                    )),
+                })
+            }
         }
         "mhchemtextchoice" => {
             let body = read_field_arg(stream, mode, ctx, cmd_end);
@@ -6212,4 +6431,42 @@ fn split_braket_cst_elements(
         cur_byte.saturating_sub(seg_start_byte),
     ));
     (segs, mids)
+}
+
+fn wrap_as_ord_box(
+    node: Arc<SemanticNode>,
+    rel_src_start: u32,
+    src_len: u32,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> SemanticItem {
+    if matches!(
+        &node.kind,
+        SemanticKind::Row {
+            is_brace_scope: true,
+            ..
+        }
+    ) {
+        return SemanticItem {
+            rel_src_start,
+            src_len,
+            node,
+        };
+    }
+    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+    SemanticItem {
+        rel_src_start,
+        src_len,
+        node: Arc::new(SemanticNode::new(
+            src_len,
+            SemanticKind::Row {
+                items: Arc::from([SemanticItem {
+                    rel_src_start: 0,
+                    src_len,
+                    node,
+                }]),
+                is_brace_scope: true,
+                edit_zone: false,
+            },
+        )),
+    }
 }

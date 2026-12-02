@@ -706,6 +706,16 @@ fn lower_stream_until(
     ctx: &mut LowerCtx<'_, '_>,
     stop: StopCond,
 ) -> (Vec<SemanticItem>, StopReason) {
+    let (items, reason, _) = lower_stream_until_mode(stream, mode, ctx, stop);
+    (items, reason)
+}
+
+fn lower_stream_until_mode(
+    stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+    stop: StopCond,
+) -> (Vec<SemanticItem>, StopReason, ScopeMode) {
     if ctx.depth > MAX_NESTING {
         ctx.max_abs_depth = ctx.max_abs_depth.max(ctx.depth);
         ctx.issue("max-depth", "maximum TeX nesting depth exceeded", 0, 0);
@@ -722,6 +732,7 @@ fn lower_stream_until(
                 )),
             }],
             StopReason::Eof,
+            mode,
         );
     }
     ctx.depth += 1;
@@ -749,7 +760,7 @@ fn lower_stream_until_inner(
     mut mode: ScopeMode,
     ctx: &mut LowerCtx<'_, '_>,
     stop: StopCond,
-) -> (Vec<SemanticItem>, StopReason) {
+) -> (Vec<SemanticItem>, StopReason, ScopeMode) {
     let mut items: Vec<SemanticItem> = Vec::new();
     let mut infix: Option<(Vec<SemanticItem>, PendingInfix)> = None;
     let mut stop_reason = StopReason::Eof;
@@ -1292,10 +1303,10 @@ fn lower_stream_until_inner(
     if let Some((num_items, inf)) = infix {
         let den_items = items;
         let frac_item = build_infix_frac_item(num_items, den_items, inf, ctx);
-        return (vec![frac_item], stop_reason);
+        return (vec![frac_item], stop_reason, mode);
     }
 
-    (items, stop_reason)
+    (items, stop_reason, mode)
 }
 
 fn record_child_issues(ctx: &mut LowerCtx<'_, '_>, abs_child_issues: &[ParseIssue]) {
