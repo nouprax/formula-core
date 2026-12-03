@@ -1,4 +1,4 @@
-// Writes each package's token maps as Rust (src/tex/<package>/mappings.rs)
+// Writes each package's token maps as Rust (src/semantic/mjx/<package>/mappings.rs)
 // from the JSON dump.mjs makes.
 import * as fs from 'fs';
 const [dumpFile, outDir, ...only] = process.argv.slice(2);
@@ -15,21 +15,21 @@ const rustStr = (s) => '"' + [...s].map(c => {
     return '\\u{' + n.toString(16) + '}';
   return c;
 }).join('') + '"';
-// A MathJax function's Rust path: "base/BaseMethods.Open" -> crate::tex::base::methods::open.
+// A MathJax function's Rust path: "base/BaseMethods.Open" -> crate::semantic::packages::mjx::base::methods::open.
 const modOf = (file) => {
   const parts = file.split('/');
   const last = parts.pop();
   const rustFile = last === 'ParseMethods' ? 'parse_methods'
     : last.endsWith('Methods') ? 'methods' : last.endsWith('Configuration') ? 'configuration'
     : last.endsWith('Util') ? 'util' : snake(last);
-  return ['crate::tex', ...parts.map(p => p.toLowerCase()), rustFile].join('::');
+  return ['crate::semantic::packages::mjx', ...parts.map(p => p.toLowerCase()), rustFile].join('::');
 };
 const packageDir = (name) => name.replace(/^text-/, 'textmacros/text_').replace(/-/g, '_');
 // A function a module does not export is its package's configuration's.
 let currentPackage = '';
 const fnPath = (owner) => {
   if (!owner) return null;
-  if (owner.startsWith('?')) return `crate::tex::${packageDir(currentPackage).replace(/\//g, '::')}::configuration::${snake(owner.slice(1))}`;
+  if (owner.startsWith('?')) return `crate::semantic::packages::mjx::${packageDir(currentPackage).replace(/\//g, '::')}::configuration::${snake(owner.slice(1))}`;
   const m = owner.match(/^([^.#]*)[.#](?:[A-Za-z]+\.)?([A-Za-z0-9_]+)$/);
   if (!m) return 'UNKNOWN_' + owner;
   // MathJax names two methods \`Rule\` and \`rule\`.
@@ -92,10 +92,10 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::tex::map_handler::MapHandler;
-use crate::tex::token::{Macro, Token};
-use crate::tex::token_map::*;
-use crate::tex::types::Arg;
+use crate::semantic::packages::mjx::map_handler::MapHandler;
+use crate::semantic::packages::mjx::token::{Macro, Token};
+use crate::semantic::packages::mjx::token_map::*;
+use crate::semantic::packages::mjx::types::Arg;
 
 ${statics.join('\n\n')}
 

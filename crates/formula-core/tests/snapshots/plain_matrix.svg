@@ -11,12 +11,12 @@
 <path id="g6635" d="M0.4620 -0.1000L0.4620 -0.4000C0.4620 -0.7480 0.2800 -1.1430 0.0800 -1.2930C0.0780 -1.2950 0.0740 -1.2960 0.0710 -1.2960C0.0620 -1.2960 0.0550 -1.2890 0.0550 -1.2800C0.0550 -1.2750 0.0570 -1.2700 0.0610 -1.2670C0.2510 -1.1250 0.3840 -0.7320 0.3840 -0.4000L0.3840 -0.1000C0.3840 0.2320 0.2510 0.6250 0.0610 0.7670C0.0570 0.7700 0.0550 0.7750 0.0550 0.7800C0.0550 0.7890 0.0620 0.7960 0.0710 0.7960C0.0740 0.7960 0.0780 0.7950 0.0800 0.7930C0.2800 0.6430 0.4620 0.2480 0.4620 -0.1000Z"/>
 </defs>
 <g transform="translate(4.80 69.50)">
-<use href="#g6634" transform="translate(0.00 -0.00) scale(48.000)"/>
+<use href="#g6634" transform="translate(0.00 0.00) scale(48.000)"/>
 <use href="#g3550" transform="translate(39.82 -28.80) scale(48.000)"/>
 <use href="#g3551" transform="translate(115.64 -28.80) scale(48.000)"/>
 <use href="#g3552" transform="translate(41.53 28.80) scale(48.000)"/>
 <use href="#g3553" transform="translate(113.22 28.80) scale(48.000)"/>
-<use href="#g6635" transform="translate(147.33 -0.00) scale(48.000)"/>
+<use href="#g6635" transform="translate(147.33 0.00) scale(48.000)"/>
 <use href="#g30" transform="translate(192.49 0.00) scale(48.000)"/>
 <use href="#g18" transform="translate(251.16 -28.80) scale(48.000)"/>
 <use href="#g17" transform="translate(323.16 -28.80) scale(48.000)"/>

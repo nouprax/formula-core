@@ -1,17 +1,20 @@
 # formula-core
 
 A platform-independent formula engine written in Rust, for math, physics and
-(planned) chemistry notation. It parses LaTeX, lays it out with TeX rules driven by an OpenType `MATH` font, and emits a flat
-**display list IR** (positioned glyph ids and rules). Each platform only paints
-that list with its native graphics stack, so layout is identical everywhere and
-nothing runs in JavaScript.
+chemistry notation. It parses LaTeX (both one-shot MathJax-compatible documents
+and live incremental `Session` edits), lays it out in fixed-point `EmUnit`
+(`Q16.16` em) with TeX rules driven by an OpenType `MATH` font, and emits an
+immutable **Composition IR** (`Frame` / `Snapshot` / `RenderTape` + `FCTP` &
+`FCGO` wire buffers). Each platform only paints that tape with its native
+graphics stack, so layout is bit-identical everywhere and nothing runs in
+JavaScript.
 
 ```
-LaTeX ──► parser ──► AST ──► layout ──► DisplayList (IR) ──► platform renderer
-                               ▲                              ├─ iOS/macOS  CoreText + CoreGraphics
-                     OpenType MATH font                       ├─ Android    Canvas / Skia
-                     (parsed in the core)                     ├─ Windows    DirectWrite + Direct2D
-                                                              └─ Web        WASM + Canvas2D / SVG
+LaTeX ──► CST ──► Semantic IR ──► Frame / Snapshot ──► RenderTape (IR) ──► platform renderer
+                                        ▲                                    ├─ iOS/macOS  CoreText + CoreGraphics
+                              OpenType MATH font                             ├─ Android    Canvas / Skia
+                              (parsed in the core)                           ├─ Windows    DirectWrite + Direct2D
+                                                                             └─ Web        WASM + Canvas2D / SVG
 ```
 
 ## Crates

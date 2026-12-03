@@ -1,5 +1,6 @@
 // A formula as a XAML element: its glyphs drawn by id from the bundled
-// math font (Glyphs), its rules (Rectangle) and its fills (Path).
+// math font (Glyphs), its rules and stroked borders (Rectangle) and its
+// fills (Path).
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -38,7 +39,7 @@ public sealed class Box : Canvas
         // pixels: the text around it is not rounded either.
         UseLayoutRounding = false;
         AutomationProperties.SetName(this, formula.Alt);
-        Draw(Children, formula, size, ink, formula.Ascent * size);
+        Draw(Children, formula.Parts, size, ink, formula.Ascent * size);
     }
 
     /// <summary>The formula it draws.</summary>
@@ -54,7 +55,23 @@ public sealed class Box : Canvas
     /// Adds the formula's parts to <paramref name="children"/> of a Canvas,
     /// its baseline origin at (0, <paramref name="baseline"/>).
     /// </summary>
-    public static void Draw(UIElementCollection children, Formula formula, double size, Brush ink, double baseline)
+    public static void Draw(UIElementCollection children, Formula formula, double size, Brush ink, double baseline) =>
+        Draw(children, formula.Parts, size, ink, baseline);
+
+    /// <summary>
+    /// Adds the current <paramref name="session"/> snapshot's parts to
+    /// <paramref name="children"/> of a Canvas, its baseline origin at
+    /// (0, <paramref name="baseline"/>).
+    /// </summary>
+    public static void Draw(UIElementCollection children, Session session, double size, Brush ink, double baseline) =>
+        Draw(children, session.Parts(), size, ink, baseline);
+
+    /// <summary>
+    /// Adds batched <paramref name="parts"/> to <paramref name="children"/> of a
+    /// Canvas, with baseline origin at (0, <paramref name="baseline"/>).
+    /// </summary>
+    public static void Draw(UIElementCollection children, IReadOnlyList<Part> parts, double size, Brush ink,
+                            double baseline)
     {
         var brushes = new Dictionary<Color, Brush>();
         Brush Paint(Color? c)
@@ -70,13 +87,13 @@ public sealed class Box : Canvas
             }
             return b;
         }
-        foreach (Part part in formula.Parts)
+        foreach (Part part in parts)
         {
             switch (part)
             {
                 case Run r:
                     // One Glyphs per glyph, at its baseline origin: a glyph
-                    // drawn by id, as DirectWrite's glyph runs draw them.
+                    // drawn by shape_id, as DirectWrite's glyph runs draw them.
                     for (int i = 0; i < r.Ids.Length; i++)
                     {
                         children.Add(new Glyphs
@@ -95,6 +112,22 @@ public sealed class Box : Canvas
                     SetLeft(rect, r.X * size);
                     SetTop(rect, baseline + r.Y * size);
                     children.Add(rect);
+                    break;
+                case StrokeRule sr:
+                    var border = new Rectangle
+                    {
+                        Width = sr.Width * size,
+                        Height = sr.Height * size,
+                        Stroke = Paint(sr.Color),
+                        StrokeThickness = sr.Thickness * size,
+                    };
+                    if (sr.Dashed)
+                    {
+                        border.StrokeDashArray = [3, 2];
+                    }
+                    SetLeft(border, sr.X * size);
+                    SetTop(border, baseline + sr.Y * size);
+                    children.Add(border);
                     break;
                 case Fill f:
                     children.Add(new Microsoft.UI.Xaml.Shapes.Path

@@ -191,4 +191,17 @@ class GeometryTest {
             assertTrue(f.alt, abs(b.right - b.left - (f.width * b.size).toInt()) <= 1.01f)
         }
     }
+
+    // Incremental Session caret and selection rects align with y-down Canvas coordinates.
+    @Test
+    fun sessionCaretAndSelectionGeometry() {
+        val session = Renderer().session("\\frac{a+b}{c+d}", display = true)
+        val caret = session.caret(6, upstream = false)
+        val rect = caret.rect(20f, 60f, size)
+        assertTrue(rect.height() > 0f)
+        val hit = session.hit(rect.centerX(), rect.centerY(), 20f, 60f, size)
+        assertEquals(6L, hit.offset)
+        session.edit(6, 7, "x_1")
+        assertTrue(session.selection(6, 9).isNotEmpty())
+    }
 }

@@ -1,10 +1,80 @@
 //! Character and control-sequence tables.
 
-use crate::ast::AtomClass::{self, *};
-use crate::ast::{Length, Limits};
 pub(crate) use crate::symbol_table::Kind;
 use crate::symbol_table::{LARGE_OPERATORS, NOT_REMAP, OPERATOR_NAMES, SYMBOLS};
 use crate::variants::Variant;
+
+/// TeX math atom class used by [`crate::symbol_table`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AtomClass {
+    Ord,
+    Op,
+    Bin,
+    Rel,
+    Open,
+    Close,
+    Punct,
+    Inner,
+}
+
+/// Operator script placement policy used by [`crate::symbol_table`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limits {
+    Display,
+    Always,
+    Never,
+}
+
+/// Unit domain of a [`Length`] returned by [`space_command`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LengthUnit {
+    #[default]
+    Font,
+    Math,
+    Absolute,
+}
+
+/// Explicit spacing dimension returned by [`space_command`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Length {
+    pub em: f32,
+    pub unit: LengthUnit,
+}
+
+impl Length {
+    pub const fn font(em: f32) -> Self {
+        Self {
+            em,
+            unit: LengthUnit::Font,
+        }
+    }
+
+    pub const fn math(em: f32) -> Self {
+        Self {
+            em,
+            unit: LengthUnit::Math,
+        }
+    }
+
+    pub const fn absolute(em: f32) -> Self {
+        Self {
+            em,
+            unit: LengthUnit::Absolute,
+        }
+    }
+}
+
+impl std::ops::Neg for Length {
+    type Output = Length;
+    fn neg(self) -> Length {
+        Length {
+            em: -self.em,
+            unit: self.unit,
+        }
+    }
+}
+
+use AtomClass::*;
 
 /// The ASCII letter of a math italic one (used by the test font).
 pub(crate) fn upright(c: char) -> char {
@@ -113,14 +183,14 @@ pub(crate) fn operator_name(name: &str) -> Option<(&'static str, Limits)> {
     Some((text, limits))
 }
 
-/// The negated form of a relation, for `\\not`.
+/// The negated form of a relation, for `\not`.
 pub(crate) fn negated(c: char) -> Option<char> {
     let i = NOT_REMAP.binary_search_by(|(k, _)| k.cmp(&c)).ok()?;
     Some(NOT_REMAP[i].1)
 }
 
 /// Accent commands: the combining accent character, and whether it stretches
-/// to the width of its body (`\\widehat`) or keeps its size (`\\hat`).
+/// to the width of its body (`\widehat`) or keeps its size (`\hat`).
 pub(crate) fn accent_command(name: &str) -> Option<(char, bool)> {
     Some(match name {
         "hat" => ('\u{0302}', false),
@@ -150,7 +220,6 @@ pub(crate) fn accent_command(name: &str) -> Option<(char, bool)> {
 mod tests {
     use super::*;
     use crate::font::MathFont;
-    use crate::parse;
 
     #[test]
     fn tables_are_sorted_for_binary_search() {
@@ -160,24 +229,30 @@ mod tests {
         assert!(NOT_REMAP.windows(2).all(|w| w[0].0 < w[1].0));
     }
 
+    #[cfg(feature = "bundled-font")]
     #[test]
-    fn every_command_parses_and_has_a_glyph() {
+    fn every_command_compiles_and_has_a_glyph() {
         let font = &crate::bundled_font();
-        // The bundled font covers every symbol MathJax defines.
         let mut missing = Vec::new();
         for (name, ch, ..) in SYMBOLS {
-            parse(&format!("\\{name}")).unwrap_or_else(|e| panic!("\\{name}: {e}"));
+            let snap =
+                crate::compile_with_font(&format!("\\{name}"), crate::MathMode::Inline, font);
+            assert!(snap.issues().is_empty(), "\\{name}: {:?}", snap.issues());
             let ch = styled(*ch, symbol_command(name).unwrap().2, None, false);
             if font.glyph(ch).is_none() {
                 missing.push(*name);
             }
         }
         for (name, ch, _) in LARGE_OPERATORS {
-            parse(&format!("\\{name}")).unwrap();
+            let snap =
+                crate::compile_with_font(&format!("\\{name}"), crate::MathMode::Inline, font);
+            assert!(snap.issues().is_empty(), "\\{name}: {:?}", snap.issues());
             assert!(font.glyph(*ch).is_some(), "\\{name}");
         }
         for (name, ..) in OPERATOR_NAMES {
-            parse(&format!("\\{name}")).unwrap();
+            let snap =
+                crate::compile_with_font(&format!("\\{name}"), crate::MathMode::Inline, font);
+            assert!(snap.issues().is_empty(), "\\{name}: {:?}", snap.issues());
         }
         for (_, negated) in NOT_REMAP {
             assert!(font.glyph(*negated).is_some(), "{negated}");
@@ -187,8 +262,6 @@ mod tests {
 
     #[test]
     fn classes_follow_tex() {
-        // A few whose class TeX defines differently from the look of the
-        // character.
         let class = |n: &str| symbol_command(n).unwrap().1;
         assert_eq!(class("surd"), Ord, "\\def\\surd{{\\mathchar\"1270}}");
         assert_eq!(class("ldots"), Inner, "\\mathinner");

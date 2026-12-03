@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.RectF
 import android.os.Build
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -13,6 +14,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 
@@ -28,7 +30,7 @@ class FormulaTest {
         assertTrue(f.width > 0f && f.ascent > 0f && f.descent >= 0f)
         assertTrue(f.start <= f.end)
         assertEquals("x^2", f.alt)
-        assertTrue(!f.colored)
+        assertFalse(f.colored)
         assertTrue(math.formula("{\\color{red} y}").colored)
     }
 
@@ -39,7 +41,9 @@ class FormulaTest {
         val recovered = Renderer(Options(packages = listOf("noerrors"))).recover("\\frac{a}")
         assertNotNull(recovered.formula)
         assertNotNull(recovered.error)
+        assertTrue(recovered.formula!!.colored)
         assertThrows(MathException.Options::class.java) { Renderer(Options(packages = listOf("nope"))).formula("x") }
+        assertThrows(MathException.Tape::class.java) { Tape(byteArrayOf(0, 1, 2, 3)) }
     }
 
     @Test
@@ -121,19 +125,80 @@ class FormulaTest {
     }
 
     @Test
-    fun colors() {
+    fun colorsAndThemeOverrides() {
         val f = math.formula("{\\color{red} x}")
         val b = Bitmap.createBitmap(60, 60, Bitmap.Config.ARGB_8888)
         f.draw(Canvas(b), 10f, 40f, 40f, Color.BLUE)
         var red = 0
         for (y in 0 until b.height) for (x in 0 until b.width) if (b.getPixel(x, y) == Color.RED) red++
         assertTrue("red pixels: $red", red > 20)
+
+        val themed = Bitmap.createBitmap(60, 60, Bitmap.Config.ARGB_8888)
+        f.draw(Canvas(themed), 10f, 40f, 40f, Color.BLUE, mapOf(ThemeSlot.TokenRed to Color.GREEN))
+        var green = 0
+        for (y in 0 until themed.height) for (x in 0 until themed.width) if (themed.getPixel(x, y) == Color.GREEN) green++
+        assertTrue("green pixels: $green", green > 20)
+    }
+
+    @Test
+    fun tapePrimitives() {
+        val r = Renderer(Options(packages = listOf("cancel", "enclose")))
+        val f = r.formula("\\boxed{\\xcancel{x}} + \\enclose{circle}{y}", display = true)
+        val b = Bitmap.createBitmap(240, 120, Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        c.drawColor(Color.WHITE)
+        f.draw(c, 12f, 12f + f.ascent * 32f, 32f, Color.BLACK)
+        var ink = 0
+        for (y in 0 until b.height) for (x in 0 until b.width) if (b.getPixel(x, y) != Color.WHITE) ink++
+        assertTrue("tape primitives draw: $ink", ink > 100)
+        val bounds = RectF()
+        @Suppress("DEPRECATION")
+        f.path(20f).computeBounds(bounds, true)
+        assertTrue(bounds.width() > 0f)
+    }
+
+    @Test
+    fun session() {
+        val session = math.session("\\frac{a+b}{c+d}", display = true)
+        assertTrue(session.bounds().width > 0)
+        assertTrue(session.bounds().ascent > 0)
+
+        session.edit(6, 7, "x_1")
+        assertTrue(session.stats().frameHits >= 2)
+
+        val caret = session.caret(6, upstream = false)
+        assertTrue(caret.scale > 0)
+        val caretRect = caret.rect(10f, 50f, 24f)
+        assertTrue(caretRect.height() > 0f)
+
+        val hit = session.hit(caret.u + 1000, caret.vBase + 4000)
+        assertTrue(hit.offset <= 20L)
+
+        val sel = session.selection(6, 9)
+        assertTrue(sel.isNotEmpty())
+        assertTrue(sel[0].rect(10f, 50f, 24f).width() > 0f)
+
+        val bmp = Bitmap.createBitmap(200, 120, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.WHITE)
+        session.draw(canvas, 10f, 60f, 28f, Color.BLACK)
+        var ink = 0
+        for (y in 0 until bmp.height) for (x in 0 until bmp.width) if (bmp.getPixel(x, y) != Color.WHITE) ink++
+        assertTrue("session draws ink: $ink", ink > 50)
+
+        val pathBounds = RectF()
+        @Suppress("DEPRECATION")
+        session.path(24f).computeBounds(pathBounds, true)
+        assertTrue(pathBounds.width() > 0f)
+
+        session.reset("x + y")
+        assertTrue(session.bounds().widthEm > 0f)
     }
 
     @Test
     fun drawable() {
         val f = math.formula("x")
         val d = f.drawable(20f, Color.BLACK)
-        assertEquals(kotlin.math.ceil(f.width * 20f).toInt(), d.intrinsicWidth)
+        assertEquals(ceil(f.width * 20f).toInt(), d.intrinsicWidth)
     }
 }

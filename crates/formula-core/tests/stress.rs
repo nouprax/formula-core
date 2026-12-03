@@ -737,14 +737,15 @@ fn huge_dimensions_are_tex_s_largest() {
         format!(r"\begin{{array}}{{c}}x\\[{big}pt]y\end{{array}}"),
         format!(r"\genfrac{{(}}{{)}}{{{big}pt}}{{0}}{{x}}{{y}}"),
     ] {
-        let list = render_latex(&latex, &bundled_font(), &RenderOptions::default())
+        let snap = render_latex(&latex, &bundled_font(), &RenderOptions::default())
             .unwrap_or_else(|e| panic!("{latex}: {e}"));
+        let b = snap.bounds();
         for (what, v) in [
-            ("width", list.width),
-            ("ascent", list.ascent),
-            ("descent", list.descent),
-            ("ink_left", list.ink_left),
-            ("ink_right", list.ink_right),
+            ("width", formula_core::em_to_f32(b.width)),
+            ("ascent", formula_core::em_to_f32(b.ascent)),
+            ("descent", formula_core::em_to_f32(b.descent)),
+            ("ink_left", formula_core::em_to_f32(snap.ink_start())),
+            ("ink_right", formula_core::em_to_f32(snap.ink_end())),
         ] {
             assert!(
                 v.is_finite() && v.abs() < 20.0 * max_dimen,

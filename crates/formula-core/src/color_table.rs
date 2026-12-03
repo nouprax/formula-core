@@ -2,7 +2,7 @@
 //! (`ColorConstants.ts`, as in LaTeX's `dvipsnames`), and the CSS named
 //! colors, which MathJax passes through to the browser (CSS Color Module 4).
 
-use crate::display::Color;
+use crate::color::Color;
 
 /// MathJax's `COLORS` (dvipsnames), sorted by name.
 pub(crate) const DVIPS: &[(&str, Color)] = &[

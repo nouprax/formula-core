@@ -1,4 +1,4 @@
-// The renderer: options in, formulas out, over the C ABI.
+// The renderer: options in, formulas out, over the C ABI (`FcFormula`).
 using System.Runtime.InteropServices;
 using FormulaCore.Interop;
 
@@ -115,6 +115,9 @@ public sealed unsafe class Renderer(Options? options = null)
     /// <summary>The family name of the math font (Computer Modern), as the bundled data names it.</summary>
     public const string Family = "NewComputerModern Math";
 
+    /// <summary>The unified Composition IR format version (<c>1</c>).</summary>
+    public static uint Version => Native.fc_ir_version();
+
     /// <summary>The bundled math font (OpenType): the glyph ids of a <see cref="Run"/> are its.</summary>
     public static ReadOnlySpan<byte> Font
     {
@@ -146,12 +149,12 @@ public sealed unsafe class Renderer(Options? options = null)
     {
         using var call = new Call(Options, display, width);
         byte[] source = Text.Write(latex);
-        FcDisplayList* list;
+        FcFormula* formula;
         fixed (byte* s = source)
         {
-            Check(Native.fc_render_latex(s, call.Options, &list));
+            Check(Native.fc_render_latex(s, call.Options, &formula));
         }
-        return Own(list);
+        return Own(formula);
     }
 
     /// <summary>
@@ -162,19 +165,19 @@ public sealed unsafe class Renderer(Options? options = null)
     {
         using var call = new Call(Options, display, width);
         byte[] source = Text.Write(latex);
-        FcDisplayList* list;
+        FcFormula* formula;
         FcStatus s;
         fixed (byte* p = source)
         {
-            s = Native.fc_render_latex_recover(p, call.Options, &list);
+            s = Native.fc_render_latex_recover(p, call.Options, &formula);
         }
         if (s == FcStatus.Recovered)
         {
             string error = Text.Read(Native.fc_last_error_message()) ?? "";
-            return new Outcome(Own(list), error);
+            return new Outcome(Own(formula), error);
         }
         Check(s);
-        return new Outcome(Own(list), null);
+        return new Outcome(Own(formula), null);
     }
 
     /// <summary>An in-line formula cut where TeX allows a line break, for the text layout to wrap.</summary>
@@ -191,8 +194,8 @@ public sealed unsafe class Renderer(Options? options = null)
         var out_ = new Piece[(int)Native.fc_segments_count(segments)];
         for (int i = 0; i < out_.Length; i++)
         {
-            FcDisplayList* mark = Native.fc_segments_pre_break(segments, (nuint)i);
-            out_[i] = new Piece(new Formula(owner, Native.fc_segments_list(segments, (nuint)i)),
+            FcFormula* mark = Native.fc_segments_pre_break(segments, (nuint)i);
+            out_[i] = new Piece(new Formula(owner, Native.fc_segments_formula(segments, (nuint)i)),
                                 Native.fc_segments_penalty(segments, (nuint)i),
                                 Native.fc_segments_glue_after(segments, (nuint)i),
                                 mark == null ? null : new Formula(owner, mark));
@@ -230,8 +233,8 @@ public sealed unsafe class Renderer(Options? options = null)
             var out_ = new Outcome[formulas.Count];
             for (int i = 0; i < out_.Length; i++)
             {
-                FcDisplayList* list = Native.fc_document_list(doc, (nuint)i);
-                out_[i] = new Outcome(list == null ? null : new Formula(owner, list),
+                FcFormula* f = Native.fc_document_formula(doc, (nuint)i);
+                out_[i] = new Outcome(f == null ? null : new Formula(owner, f),
                                       Text.Read(Native.fc_document_error(doc, (nuint)i)));
             }
             GC.KeepAlive(owner);
@@ -269,15 +272,15 @@ public sealed unsafe class Renderer(Options? options = null)
         return out_;
     }
 
-    private static Formula Own(FcDisplayList* list) => new(new Owner(list, &FreeList), list);
+    private static Formula Own(FcFormula* formula) => new(new Owner(formula, &FreeFormula), formula);
 
-    private static void FreeList(void* p) => Native.fc_display_list_free((FcDisplayList*)p);
+    private static void FreeFormula(void* p) => Native.fc_formula_free((FcFormula*)p);
 
     private static void FreeSegments(void* p) => Native.fc_segments_free((FcSegments*)p);
 
     private static void FreeDocument(void* p) => Native.fc_document_free((FcDocument*)p);
 
-    private static void Check(FcStatus s)
+    internal static void Check(FcStatus s)
     {
         if (s == FcStatus.Ok)
         {

@@ -29,12 +29,17 @@ The header, namespace `fc`:
   `recover`, `pieces`, `document`, `extend` and `Renderer::labels`, as in
   the other wrappers; `face()` is the math font's `IDWriteFontFace`, and
   `collection()` a font collection of it, to set text in it.
-- A `fc::Formula` has `width()`, `ascent()` and `descent()` in em, the
-  ink's `start()` and `end()`, `alt()`, `tags()` and `links()`. It draws
-  with `draw(target, origin, size, brush)` (`DrawGlyphRun`, one
-  `DWRITE_GLYPH_RUN` per run of the core) or gives its outline with
-  `path(factory, size)` (`GetGlyphRunOutline`, rules and fills). Copies
-  share one display list.
+- `fc::Formula` has `width()`, `ascent()` and `descent()` in em, the
+  ink's `start()` and `end()`, `bounds()` (`EmUnit`), `alt()`, `tags()`,
+  `links()`, `tape()`, `steps()`, and `tape_bytes()` (`FCTP`). It draws
+  with `draw(target, origin, size, brush)` (batching consecutive `DrawChar`
+  commands into `DrawGlyphRun` calls) or gives its outline with
+  `path(factory, size)` (`GetGlyphRunOutline`, rects, slants and contours).
+  Copies share one `FcFormula`.
+- `fc::Session` (`fc::Session::source(latex, display)`) provides incremental
+  sub-millisecond editing (`reset`, `edit`) over `FcSession`, exposing
+  `bounds()`, `stats()`, `tape()`, `steps()`, `hit(u, v)`,
+  `caret(offset, upstream)`, `selection(start, end)`, and Direct2D `draw`.
 - `fragment(latex, size)` and `display(latex, size, width)` give a
   `fc::Fragment`: text to insert into the host's text (`text()`), and
   `apply(layout, position, target, brush)`, which sets one

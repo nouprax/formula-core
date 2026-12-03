@@ -1,7 +1,7 @@
 //! `render_document_recover` on formulas that share a document's state
 //! (`\newcommand`, `\label`, setoptions' `\setOptions`, equation numbers),
 //! the formulas separated by NUL bytes, with noerrors loaded: no panic, no
-//! hang, no stack overflow, a result for each formula, and display lists
+//! hang, no stack overflow, a result for each formula, and [`Snapshot`]s
 //! that keep the IR's promises.
 #![no_main]
 
@@ -16,8 +16,6 @@ fuzz_target!(|data: &[u8]| {
     if !options.packages.iter().any(|p| p == "noerrors") {
         options.packages.push("noerrors".into());
     }
-    // Each formula's style alternates, so that both display and in-line
-    // formulas share the state.
     let formulas: Vec<(&str, Style)> = text
         .split('\0')
         .enumerate()
@@ -35,6 +33,6 @@ fuzz_target!(|data: &[u8]| {
     let results = render_document_recover(&formulas, &bundled_font(), &options);
     assert_eq!(results.len(), formulas.len());
     for rendered in results.iter().flatten() {
-        check(&rendered.list);
+        check(&rendered.snapshot);
     }
 });

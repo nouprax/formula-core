@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>formula-core Session Editor (Canvas2D)</title>
+        <script type="importmap">
+            { "imports": { "formula-core": "/platforms/web/dist/index.js" } }
+        </script>
+        <style>
+            :root {
+                color-scheme: light dark;
+                --text: #1b1b1f;
+                --muted: #686876;
+                --page: #ffffff;
+                --panel: #f5f5f8;
+                --rule: #d8d8de;
+            }
+            @media (prefers-color-scheme: dark) {
+                :root {
+                    --text: #e6e6ea;
+                    --muted: #9c9caa;
+                    --page: #16161a;
+                    --panel: #202026;
+                    --rule: #3a3a42;
+                }
+            }
+            body {
+                margin: 0;
+                background: var(--page);
+                color: var(--text);
+                font:
+                    16px/1.5 system-ui,
+                    sans-serif;
+            }
+            main {
+                max-width: 48em;
+                margin: 0 auto;
+                padding: 24px 16px;
+            }
+            textarea {
+                width: 100%;
+                box-sizing: border-box;
+                padding: 10px 12px;
+                border: 1px solid var(--rule);
+                border-radius: 6px;
+                background: var(--panel);
+                color: var(--text);
+                font:
+                    15px/1.4 ui-monospace,
+                    monospace;
+                resize: vertical;
+            }
+            canvas {
+                display: block;
+                width: 100%;
+                margin-top: 16px;
+                border: 1px solid var(--rule);
+                border-radius: 6px;
+                background: var(--panel);
+                cursor: text;
+            }
+            #stats {
+                margin-top: 8px;
+                color: var(--muted);
+                font:
+                    13px/1.4 ui-monospace,
+                    monospace;
+            }
+        </style>
+    </head>
+    <body>
+        <main>
+            <h1>Incremental Session (Canvas2D + Path2D)</h1>
+            <textarea id="source" rows="3">\frac{-b \pm \sqrt{b^2 - 4ac}}{2a} + \sum_{k=1}^{n} \frac{1}{k^2}</textarea>
+            <canvas id="stage" width="736" height="180"></canvas>
+            <div id="stats"></div>
+        </main>
+        <script type="module">
+            import { Session, canvasToEm, drawCaret, drawSelection, drawTape, init } from "formula-core";
+
+            await init();
+            const input = document.getElementById("source");
+            const canvas = document.getElementById("stage");
+            const statsEl = document.getElementById("stats");
+            const ctx = canvas.getContext("2d");
+
+            const encoder = new TextEncoder();
+            const utf8Index = (str, utf16Idx) => encoder.encode(str.slice(0, utf16Idx)).byteLength;
+            const utf16Index = (str, utf8Target) => {
+                let bytes = 0;
+                for (let i = 0; i < str.length; i++) {
+                    const cp = str.codePointAt(i);
+                    const step = cp > 0xffff ? 2 : 1;
+                    const len = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+                    if (bytes + len > utf8Target) return i;
+                    bytes += len;
+                    if (step === 2) i++;
+                }
+                return str.length;
+            };
+
+            let prev = input.value;
+            const session = Session.source(prev, true);
+            const originX = 32;
+            const baselineY = 104;
+            const fontSize = 34;
+
+            function repaint() {
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = getComputedStyle(canvas).color;
+
+                const selStart = utf8Index(prev, input.selectionStart ?? 0);
+                const selEnd = utf8Index(prev, input.selectionEnd ?? 0);
+                if (selEnd > selStart) {
+                    drawSelection(ctx, session.selection(selStart, selEnd), originX, baselineY, fontSize);
+                }
+
+                const tape = session.tape();
+                const outlines = session.outlines();
+                drawTape(ctx, tape, outlines, originX, baselineY, fontSize);
+                drawCaret(ctx, session.caret(selEnd, false), originX, baselineY, fontSize);
+
+                const st = session.stats();
+                statsEl.textContent =
+                    `cmds=${tape.cmdCount} | cst reused=${st.cstReused}/${st.cstRebuilt + st.cstReused} ` +
+                    `| frame hits=${st.frameHits} misses=${st.frameMisses}`;
+            }
+
+            input.addEventListener("input", () => {
+                const next = input.value;
+                let prefix = 0;
+                while (prefix < prev.length && prefix < next.length && prev[prefix] === next[prefix]) prefix++;
+                let prevEnd = prev.length;
+                let nextEnd = next.length;
+                while (prevEnd > prefix && nextEnd > prefix && prev[prevEnd - 1] === next[nextEnd - 1]) {
+                    prevEnd--;
+                    nextEnd--;
+                }
+                session.edit(utf8Index(prev, prefix), utf8Index(prev, prevEnd), next.slice(prefix, nextEnd));
+                prev = next;
+                repaint();
+            });
+
+            document.addEventListener("selectionchange", () => {
+                if (document.activeElement === input) repaint();
+            });
+
+            canvas.addEventListener("pointerdown", (ev) => {
+                const rect = canvas.getBoundingClientRect();
+                const x = ((ev.clientX - rect.left) * canvas.width) / rect.width;
+                const y = ((ev.clientY - rect.top) * canvas.height) / rect.height;
+                const [u, v] = canvasToEm(x, y, originX, baselineY, fontSize);
+                const hit = session.hit(u, v);
+                const pos = utf16Index(prev, hit.offset);
+                input.focus();
+                input.setSelectionRange(pos, pos);
+                repaint();
+            });
+
+            repaint();
+        </script>
+    </body>
+</html>

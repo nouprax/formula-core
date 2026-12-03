@@ -377,17 +377,100 @@ pub(crate) fn vector(a: Point, b: Point, width: f32, pt: f32) -> Vec<PathCmd> {
     out
 }
 
+/// Converts `y`-down `f32` [`PathCmd`] contours into `y`-up [`EmUnit`]
+/// [`PathStep`](crate::ir::PathStep) contours (`u = em_from_f32(x)`,
+/// `v = em_from_f32(-y)`).
+#[allow(dead_code)]
+pub(crate) fn path_cmds_to_steps(cmds: &[PathCmd]) -> std::sync::Arc<[crate::ir::PathStep]> {
+    use crate::ir::{PathStep, PathVerb, em_from_f32};
+    let mut steps = Vec::with_capacity(cmds.len());
+    for &cmd in cmds {
+        let step = match cmd {
+            PathCmd::MoveTo(x, y) => PathStep {
+                verb: PathVerb::MoveTo,
+                reserved: [0; 3],
+                u1: 0,
+                v1: 0,
+                u2: 0,
+                v2: 0,
+                u: em_from_f32(x),
+                v: em_from_f32(-y),
+            },
+            PathCmd::LineTo(x, y) => PathStep {
+                verb: PathVerb::LineTo,
+                reserved: [0; 3],
+                u1: 0,
+                v1: 0,
+                u2: 0,
+                v2: 0,
+                u: em_from_f32(x),
+                v: em_from_f32(-y),
+            },
+            PathCmd::QuadTo(x1, y1, x, y) => PathStep {
+                verb: PathVerb::QuadTo,
+                reserved: [0; 3],
+                u1: em_from_f32(x1),
+                v1: em_from_f32(-y1),
+                u2: 0,
+                v2: 0,
+                u: em_from_f32(x),
+                v: em_from_f32(-y),
+            },
+            PathCmd::CubicTo(x1, y1, x2, y2, x, y) => PathStep {
+                verb: PathVerb::CubicTo,
+                reserved: [0; 3],
+                u1: em_from_f32(x1),
+                v1: em_from_f32(-y1),
+                u2: em_from_f32(x2),
+                v2: em_from_f32(-y2),
+                u: em_from_f32(x),
+                v: em_from_f32(-y),
+            },
+            PathCmd::Close => PathStep {
+                verb: PathVerb::Close,
+                reserved: [0; 3],
+                u1: 0,
+                v1: 0,
+                u2: 0,
+                v2: 0,
+                u: 0,
+                v: 0,
+            },
+        };
+        steps.push(step);
+    }
+    steps.into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::display::Path;
 
     fn bounds(commands: &[PathCmd]) -> Option<(f32, f32, f32, f32)> {
-        let path = Path {
-            commands: commands.to_vec(),
-            color: None,
+        let mut out: Option<(f32, f32, f32, f32)> = None;
+        let mut add = |x: f32, y: f32| {
+            let b = out.get_or_insert((x, x, y, y));
+            b.0 = b.0.min(x);
+            b.1 = b.1.max(x);
+            b.2 = b.2.min(y);
+            b.3 = b.3.max(y);
         };
-        path.bounds().map(|(l, t, r, b)| (l, r, t, b))
+        for &cmd in commands {
+            match cmd {
+                PathCmd::MoveTo(x, y) | PathCmd::LineTo(x, y) => add(x, y),
+                PathCmd::QuadTo(x1, y1, x, y) => {
+                    add(x1, y1);
+                    add(x, y);
+                }
+                PathCmd::CubicTo(x1, y1, x2, y2, x, y) => {
+                    add(x1, y1);
+                    add(x2, y2);
+                    add(x, y);
+                }
+                PathCmd::Close => {}
+            }
+        }
+        out
     }
 
     #[test]
@@ -398,6 +481,11 @@ mod tests {
         // y up in, y down out.
         let up = line((0.0, 0.0), (0.0, 1.0), 0.2);
         assert_eq!(bounds(&up), Some((-0.1, 0.1, -1.0, 0.0)));
+        // path_cmds_to_steps flips y-down back to y-up EmUnit.
+        let steps = path_cmds_to_steps(&[PathCmd::MoveTo(1.0, -0.5), PathCmd::Close]);
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].u, crate::ir::ONE_EM);
+        assert_eq!(steps[0].v, crate::ir::HALF_EM);
     }
 
     #[test]

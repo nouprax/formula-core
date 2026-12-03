@@ -1,5 +1,5 @@
 // formula-core for Windows: C++17 over the C ABI (formula_core.h), with
-// DirectWrite and Direct2D.
+// DirectWrite and Direct2D over the unified Composition IR (`IR_VERSION = 1`).
 //
 //   fc::Renderer math{factory};                      // the math font, loaded from memory
 //   fc::Fragment f = math.fragment(latex, size);     // an in-line formula, `size` DIPs to the em
@@ -36,6 +36,12 @@ namespace fc {
 
 using Microsoft::WRL::ComPtr;
 
+/// One em in 16.16 fixed-point `EmUnit` (`65536`).
+inline constexpr int32_t one_em = 65536;
+
+/// Optional host theme overrides indexed by semantic `theme_slot` (`0..=13`).
+using Theme = std::map<uint8_t, FcColor>;
+
 /// Why a formula could not be laid out, or a DirectWrite call failed.
 class Error : public std::runtime_error {
   public:
@@ -54,6 +60,21 @@ constexpr wchar_t nbsp = 0x00A0;      // U+00A0 NO-BREAK SPACE
 constexpr wchar_t separator = 0x2028; // U+2028 LINE SEPARATOR: a forced break within the paragraph
 constexpr wchar_t embed = 0x202A;     // U+202A LEFT-TO-RIGHT EMBEDDING
 constexpr wchar_t pop = 0x202C;       // U+202C POP DIRECTIONAL FORMATTING
+
+constexpr float inv_em = 1.0f / 65536.0f;
+
+constexpr uint8_t op_fill_rect = 0;
+constexpr uint8_t op_stroke_rect = 1;
+constexpr uint8_t op_draw_char = 2;
+constexpr uint8_t op_draw_line = 3;
+constexpr uint8_t op_fill_contour = 4;
+
+constexpr uint8_t slant_up = 1;
+constexpr uint8_t slant_down = 2;
+
+constexpr uint8_t paint_inherit = 0;
+constexpr uint8_t paint_semantic = 1;
+constexpr uint8_t paint_fixed_srgb = 2;
 
 inline void check(HRESULT hr, const char *what) {
     if (FAILED(hr)) {
@@ -100,12 +121,12 @@ class Face {
         check(loader_->CreateInMemoryFontFileReference(factory_.Get(), data, static_cast<UINT32>(size), &owner, &file_),
               "CreateInMemoryFontFileReference");
         BOOL supported = FALSE;
-        DWRITE_FONT_FILE_TYPE file = DWRITE_FONT_FILE_TYPE_UNKNOWN;
-        DWRITE_FONT_FACE_TYPE type = DWRITE_FONT_FACE_TYPE_UNKNOWN;
+        DWRITE_FONT_FILE_TYPE file_type = DWRITE_FONT_FILE_TYPE_UNKNOWN;
+        DWRITE_FONT_FACE_TYPE face_type = DWRITE_FONT_FACE_TYPE_UNKNOWN;
         UINT32 faces = 0;
-        check(file_->Analyze(&supported, &file, &type, &faces), "IDWriteFontFile::Analyze");
+        check(file_->Analyze(&supported, &file_type, &face_type, &faces), "IDWriteFontFile::Analyze");
         IDWriteFontFile *files[] = {file_.Get()};
-        check(factory_->CreateFontFace(type, 1, files, 0, DWRITE_FONT_SIMULATIONS_NONE, &face_), "CreateFontFace");
+        check(factory_->CreateFontFace(face_type, 1, files, 0, DWRITE_FONT_SIMULATIONS_NONE, &face_), "CreateFontFace");
     }
     Face(const Face &) = delete;
     Face &operator=(const Face &) = delete;
@@ -141,69 +162,88 @@ inline D2D1_COLOR_F color(FcColor c) { return D2D1::ColorF(c.r / 255.0f, c.g / 2
 
 inline uint32_t key(FcColor c) { return (uint32_t(c.r) << 24) | (uint32_t(c.g) << 16) | (uint32_t(c.b) << 8) | c.a; }
 
-/// A formula at one size, ready for Direct2D: its glyph runs as
-/// DWRITE_GLYPH_RUNs (zero advances; each glyph placed by its offset from
-/// the baseline origin), its rules and its fills, in painting order.
+inline FcColor unpack_color(uint32_t c) {
+    return FcColor{static_cast<uint8_t>((c >> 24) & 0xFFu), static_cast<uint8_t>((c >> 16) & 0xFFu),
+                   static_cast<uint8_t>((c >> 8) & 0xFFu), static_cast<uint8_t>(c & 0xFFu)};
+}
+
+inline bool resolve_paint(uint8_t paint_kind, uint8_t theme_slot, uint32_t fixed_color, const Theme *theme,
+                          FcColor &out) {
+    if (paint_kind == paint_inherit) {
+        return false;
+    }
+    if (paint_kind == paint_semantic) {
+        if (theme) {
+            auto it = theme->find(theme_slot);
+            if (it != theme->end()) {
+                out = it->second;
+                return true;
+            }
+        }
+        if (theme_slot == 0) {
+            return false;
+        }
+        out = unpack_color(fixed_color);
+        return true;
+    }
+    if (paint_kind == paint_fixed_srgb) {
+        out = unpack_color(fixed_color);
+        return true;
+    }
+    return false;
+}
+
+inline void add_rect_figure(ID2D1GeometrySink *sink, float x, float y, float w, float h) {
+    if (w <= 0.0f || h <= 0.0f) {
+        return;
+    }
+    sink->BeginFigure({x, y}, D2D1_FIGURE_BEGIN_FILLED);
+    D2D1_POINT_2F corners[] = {{x + w, y}, {x + w, y + h}, {x, y + h}};
+    sink->AddLines(corners, 3);
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+}
+
+inline void add_slant_figure(ID2D1GeometrySink *sink, float ax, float ay, float bx, float by, float thickness) {
+    float dx = bx - ax;
+    float dy = by - ay;
+    float len = std::hypot(dx, dy);
+    float half = thickness * 0.5f;
+    if (len <= 0.0f || half <= 0.0f) {
+        return;
+    }
+    float nx = (-dy / len) * half;
+    float ny = (dx / len) * half;
+    sink->BeginFigure({ax + nx, ay + ny}, D2D1_FIGURE_BEGIN_FILLED);
+    D2D1_POINT_2F corners[] = {{bx + nx, by + ny}, {bx - nx, by - ny}, {ax - nx, ay - ny}};
+    sink->AddLines(corners, 3);
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+}
+
+/// A flat command tape (`FcFlatCmd` + `FcPathStep`) prepared at one DIP size for Direct2D:
+/// consecutive `DrawChar` commands sharing `(scale, resolvedColor)` are batched into
+/// `DWRITE_GLYPH_RUN`s, while `FillRect`, `StrokeRect`, `DrawLine`, and `FillContour`
+/// are converted from `(u right, v up)` `EmUnit` to Direct2D `y`-down DIPs.
 class Paint {
   public:
     Paint(const Paint &) = delete;
     Paint &operator=(const Paint &) = delete;
     Paint(Paint &&) = default;
-    Paint(const FcDisplayList *list, IDWriteFontFace *face, float size) {
-        size_t count = 0;
-        const uint8_t *ops = fc_display_list_ops(list, &count);
-        ops_.assign(ops, ops + count);
-        runs_.resize(fc_display_list_run_count(list));
-        for (size_t i = 0; i < runs_.size(); i++) {
-            FcGlyphRun r{};
-            fc_display_list_run(list, i, &r);
-            Run &run = runs_[i];
-            run.colored = r.has_color;
-            run.color = r.color;
-            run.ids.assign(r.glyph_ids, r.glyph_ids + r.count);
-            run.advances.assign(r.count, 0.0f);
-            run.offsets.resize(r.count);
-            for (size_t g = 0; g < r.count; g++) {
-                // Glyph offsets are y up.
-                run.offsets[g] = {r.positions[2 * g] * size, -r.positions[2 * g + 1] * size};
-            }
-            run.run = DWRITE_GLYPH_RUN{face,
-                                       r.scale * size,
-                                       static_cast<UINT32>(r.count),
-                                       run.ids.data(),
-                                       run.advances.data(),
-                                       run.offsets.data(),
-                                       FALSE,
-                                       0};
-        }
-        rules_.resize(fc_display_list_rule_count(list));
-        for (size_t i = 0; i < rules_.size(); i++) {
-            FcRule r{};
-            fc_display_list_rule(list, i, &r);
-            rules_[i] = r;
-            rules_[i].x *= size;
-            rules_[i].y *= size;
-            rules_[i].width *= size;
-            rules_[i].height *= size;
-        }
-        fills_.resize(fc_display_list_fill_count(list));
-        for (size_t i = 0; i < fills_.size(); i++) {
-            FcFill f{};
-            fc_display_list_fill(list, i, &f);
-            Fill &fill = fills_[i];
-            fill.colored = f.has_color;
-            fill.color = f.color;
-            fill.verbs.assign(f.verbs, f.verbs + f.verb_count);
-            fill.coords.resize(f.coord_count);
-            for (size_t k = 0; k < f.coord_count; k++) {
-                fill.coords[k] = f.coords[k] * size;
-            }
-        }
+
+    Paint(const FcFormula *formula, IDWriteFontFace *face, float size, const Theme *theme = nullptr) {
+        size_t cmd_count = 0;
+        const FcFlatCmd *cmds = fc_formula_tape(formula, &cmd_count);
+        size_t step_count = 0;
+        const FcPathStep *steps = fc_formula_steps(formula, &step_count);
+        build(cmds, cmd_count, steps, step_count, face, size, theme);
     }
 
-    /// Draws it with its baseline origin at `origin`. Parts without a color
-    /// of their own take `brush`; the others take a solid brush of theirs
-    /// from `brushes`, made with `target` on first use.
+    Paint(const FcFlatCmd *cmds, size_t cmd_count, const FcPathStep *steps, size_t step_count, IDWriteFontFace *face,
+          float size, const Theme *theme = nullptr) {
+        build(cmds, cmd_count, steps, step_count, face, size, theme);
+    }
+
+    /// Draws it with its baseline origin at `origin`. Parts without an explicit color
+    /// take `brush`; colored parts take a cached solid brush from `brushes`.
     void draw(ID2D1RenderTarget *target, D2D1_POINT_2F origin, ID2D1Brush *brush,
               std::map<uint32_t, ComPtr<ID2D1SolidColorBrush>> &brushes) {
         auto pick = [&](bool colored, FcColor c) -> ID2D1Brush * {
@@ -216,52 +256,127 @@ class Paint {
             }
             return b.Get();
         };
-        size_t run = 0, rule = 0, fill = 0;
-        for (uint8_t op : ops_) {
-            if (op == FC_OP_RUN) {
-                Run &r = runs_[run++];
+        auto dash_style = [&](ID2D1StrokeStyle **out_style) {
+            if (!dashed_stroke_) {
+                ComPtr<ID2D1Factory> factory;
+                target->GetFactory(&factory);
+                const FLOAT dashes[] = {3.0f, 2.0f};
+                D2D1_STROKE_STYLE_PROPERTIES props =
+                    D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT,
+                                                D2D1_LINE_JOIN_MITER, 10.0f, D2D1_DASH_STYLE_CUSTOM, 0.0f);
+                check(factory->CreateStrokeStyle(props, dashes, 2, &dashed_stroke_), "CreateStrokeStyle");
+            }
+            *out_style = dashed_stroke_.Get();
+        };
+
+        size_t run_idx = 0, rect_idx = 0, line_idx = 0, contour_idx = 0;
+        for (Kind kind : kinds_) {
+            switch (kind) {
+            case Kind::run: {
+                Run &r = runs_[run_idx++];
                 target->DrawGlyphRun(origin, &r.run, pick(r.colored, r.color), DWRITE_MEASURING_MODE_NATURAL);
-            } else if (op == FC_OP_RULE) {
-                const FcRule &r = rules_[rule++];
+                break;
+            }
+            case Kind::fill_rect: {
+                const RectCmd &r = rects_[rect_idx++];
                 D2D1_RECT_F box{origin.x + r.x, origin.y + r.y, origin.x + r.x + r.width, origin.y + r.y + r.height};
-                target->FillRectangle(box, pick(r.has_color, r.color));
-            } else if (op == FC_OP_FILL) {
-                Fill &f = fills_[fill++];
+                target->FillRectangle(box, pick(r.colored, r.color));
+                break;
+            }
+            case Kind::stroke_rect: {
+                const RectCmd &r = rects_[rect_idx++];
+                float half = r.thickness * 0.5f;
+                float sw = std::max(0.0f, r.width - r.thickness);
+                float sh = std::max(0.0f, r.height - r.thickness);
+                D2D1_RECT_F box{origin.x + r.x + half, origin.y + r.y + half, origin.x + r.x + half + sw,
+                                origin.y + r.y + half + sh};
+                ID2D1StrokeStyle *style = nullptr;
+                if (r.dashed) {
+                    dash_style(&style);
+                }
+                target->DrawRectangle(box, pick(r.colored, r.color), r.thickness, style);
+                break;
+            }
+            case Kind::draw_line: {
+                const LineCmd &ln = lines_[line_idx++];
+                ID2D1StrokeStyle *style = nullptr;
+                if (ln.dashed) {
+                    dash_style(&style);
+                }
+                ID2D1Brush *ink = pick(ln.colored, ln.color);
+                if (ln.dir_mask & slant_up) {
+                    target->DrawLine({origin.x + ln.x0, origin.y + ln.y_bot}, {origin.x + ln.x1, origin.y + ln.y_top},
+                                     ink, ln.thickness, style);
+                }
+                if (ln.dir_mask & slant_down) {
+                    target->DrawLine({origin.x + ln.x0, origin.y + ln.y_top}, {origin.x + ln.x1, origin.y + ln.y_bot},
+                                     ink, ln.thickness, style);
+                }
+                break;
+            }
+            case Kind::contour: {
+                ContourCmd &f = contours_[contour_idx++];
                 ID2D1Geometry *shape = f.shape(target);
                 D2D1_MATRIX_3X2_F m;
                 target->GetTransform(&m);
                 target->SetTransform(D2D1::Matrix3x2F::Translation(origin.x, origin.y) * m);
                 target->FillGeometry(shape, pick(f.colored, f.color));
                 target->SetTransform(m);
+                break;
+            }
             }
         }
     }
 
-    /// Its outline as figures of `sink` (glyphs, rules and fills), with
-    /// its baseline origin at (0, 0), y down.
+    /// Its outline as figures of `sink` (glyphs, rules, borders, slants and contours),
+    /// with baseline origin at `(0, 0)`, `y` down.
     void outline(ID2D1GeometrySink *sink) const {
-        size_t run = 0, rule = 0, fill = 0;
-        for (uint8_t op : ops_) {
-            if (op == FC_OP_RUN) {
-                const Run &r = runs_[run++];
+        size_t run_idx = 0, rect_idx = 0, line_idx = 0, contour_idx = 0;
+        for (Kind kind : kinds_) {
+            switch (kind) {
+            case Kind::run: {
+                const Run &r = runs_[run_idx++];
                 check(r.run.fontFace->GetGlyphRunOutline(r.run.fontEmSize, r.run.glyphIndices, r.run.glyphAdvances,
                                                          r.run.glyphOffsets, r.run.glyphCount, FALSE, FALSE, sink),
                       "GetGlyphRunOutline");
-            } else if (op == FC_OP_RULE) {
-                const FcRule &r = rules_[rule++];
-                sink->BeginFigure({r.x, r.y}, D2D1_FIGURE_BEGIN_FILLED);
-                D2D1_POINT_2F corners[] = {
-                    {r.x + r.width, r.y}, {r.x + r.width, r.y + r.height}, {r.x, r.y + r.height}};
-                sink->AddLines(corners, 3);
-                sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-            } else if (op == FC_OP_FILL) {
-                fills_[fill++].trace(sink);
+                break;
+            }
+            case Kind::fill_rect: {
+                const RectCmd &r = rects_[rect_idx++];
+                add_rect_figure(sink, r.x, r.y, r.width, r.height);
+                break;
+            }
+            case Kind::stroke_rect: {
+                const RectCmd &r = rects_[rect_idx++];
+                float th = std::min(r.thickness, std::min(r.width * 0.5f, r.height * 0.5f));
+                add_rect_figure(sink, r.x, r.y, r.width, th);
+                add_rect_figure(sink, r.x, r.y + r.height - th, r.width, th);
+                add_rect_figure(sink, r.x, r.y + th, th, std::max(0.0f, r.height - 2.0f * th));
+                add_rect_figure(sink, r.x + r.width - th, r.y + th, th, std::max(0.0f, r.height - 2.0f * th));
+                break;
+            }
+            case Kind::draw_line: {
+                const LineCmd &ln = lines_[line_idx++];
+                if (ln.dir_mask & slant_up) {
+                    add_slant_figure(sink, ln.x0, ln.y_bot, ln.x1, ln.y_top, ln.thickness);
+                }
+                if (ln.dir_mask & slant_down) {
+                    add_slant_figure(sink, ln.x0, ln.y_top, ln.x1, ln.y_bot, ln.thickness);
+                }
+                break;
+            }
+            case Kind::contour:
+                contours_[contour_idx++].trace(sink);
+                break;
             }
         }
     }
 
   private:
+    enum class Kind : uint8_t { run, fill_rect, stroke_rect, draw_line, contour };
+
     struct Run {
+        int32_t scale_em = 0;
         bool colored = false;
         FcColor color{};
         std::vector<UINT16> ids;
@@ -270,14 +385,36 @@ class Paint {
         DWRITE_GLYPH_RUN run{};
     };
 
-    struct Fill {
+    struct RectCmd {
+        float x = 0.0f;
+        float y = 0.0f;
+        float width = 0.0f;
+        float height = 0.0f;
+        float thickness = 0.0f;
+        bool dashed = false;
+        bool colored = false;
+        FcColor color{};
+    };
+
+    struct LineCmd {
+        float x0 = 0.0f;
+        float y_top = 0.0f;
+        float x1 = 0.0f;
+        float y_bot = 0.0f;
+        float thickness = 0.0f;
+        uint8_t dir_mask = 0;
+        bool dashed = false;
+        bool colored = false;
+        FcColor color{};
+    };
+
+    struct ContourCmd {
         bool colored = false;
         FcColor color{};
         std::vector<uint8_t> verbs;
         std::vector<float> coords;
         ComPtr<ID2D1PathGeometry> geometry;
 
-        /// Its figures, at the baseline origin.
         void trace(ID2D1GeometrySink *sink) const {
             size_t c = 0;
             bool open = false;
@@ -337,10 +474,128 @@ class Paint {
         }
     };
 
-    std::vector<uint8_t> ops_;
+    void build(const FcFlatCmd *cmds, size_t cmd_count, const FcPathStep *steps, size_t step_count,
+               IDWriteFontFace *face, float size, const Theme *theme) {
+        const float px_per_unit = size * inv_em;
+        for (size_t i = 0; i < cmd_count; i++) {
+            const FcFlatCmd &cmd = cmds[i];
+            FcColor col{};
+            bool colored = resolve_paint(cmd.paint_kind, cmd.theme_slot, cmd.fixed_color, theme, col);
+
+            if (cmd.op == op_draw_char) {
+                UINT16 gid = cmd.shape_id;
+                if (gid == 0 && cmd.codepoint != 0 && face) {
+                    UINT32 cp = cmd.codepoint;
+                    face->GetGlyphIndices(&cp, 1, &gid);
+                }
+                if (gid == 0 || !face) {
+                    continue;
+                }
+                if (kinds_.empty() || kinds_.back() != Kind::run || runs_.back().scale_em != cmd.scale ||
+                    runs_.back().colored != colored || (colored && key(runs_.back().color) != key(col))) {
+                    kinds_.push_back(Kind::run);
+                    Run r;
+                    r.scale_em = cmd.scale;
+                    r.colored = colored;
+                    r.color = col;
+                    runs_.push_back(std::move(r));
+                }
+                Run &active = runs_.back();
+                active.ids.push_back(gid);
+                active.advances.push_back(0.0f);
+                // DWRITE_GLYPH_OFFSET::ascenderOffset is positive upward, matching `cmd.v` (`v` up)!
+                active.offsets.push_back(
+                    {static_cast<float>(cmd.u) * px_per_unit, static_cast<float>(cmd.v) * px_per_unit});
+            } else if (cmd.op == op_fill_rect) {
+                float rx = static_cast<float>(cmd.u) * px_per_unit;
+                float ry = -static_cast<float>(int64_t(cmd.v) + int64_t(cmd.ascent)) * px_per_unit;
+                float rw = static_cast<float>(cmd.width) * px_per_unit;
+                float rh = static_cast<float>(int64_t(cmd.ascent) + int64_t(cmd.descent)) * px_per_unit;
+                kinds_.push_back(Kind::fill_rect);
+                rects_.push_back(RectCmd{rx, ry, rw, rh, 0.0f, false, colored, col});
+            } else if (cmd.op == op_stroke_rect) {
+                float th = static_cast<float>(cmd.thickness) * px_per_unit;
+                if (th <= 0.0f) {
+                    continue;
+                }
+                float rx = static_cast<float>(cmd.u) * px_per_unit;
+                float ry = -static_cast<float>(int64_t(cmd.v) + int64_t(cmd.ascent)) * px_per_unit;
+                float rw = static_cast<float>(cmd.width) * px_per_unit;
+                float rh = static_cast<float>(int64_t(cmd.ascent) + int64_t(cmd.descent)) * px_per_unit;
+                kinds_.push_back(Kind::stroke_rect);
+                rects_.push_back(RectCmd{rx, ry, rw, rh, th, cmd.dashed != 0, colored, col});
+            } else if (cmd.op == op_draw_line) {
+                float th = static_cast<float>(cmd.thickness) * px_per_unit;
+                if (cmd.dir_mask == 0 || th <= 0.0f) {
+                    continue;
+                }
+                float x0 = static_cast<float>(cmd.u) * px_per_unit;
+                float x1 = static_cast<float>(int64_t(cmd.u) + int64_t(cmd.width)) * px_per_unit;
+                float y_top = -static_cast<float>(int64_t(cmd.v) + int64_t(cmd.ascent)) * px_per_unit;
+                float y_bot = -static_cast<float>(int64_t(cmd.v) - int64_t(cmd.descent)) * px_per_unit;
+                kinds_.push_back(Kind::draw_line);
+                lines_.push_back(LineCmd{x0, y_top, x1, y_bot, th, cmd.dir_mask, cmd.dashed != 0, colored, col});
+            } else if (cmd.op == op_fill_contour) {
+                size_t start = static_cast<size_t>(cmd.step_start);
+                size_t count = static_cast<size_t>(cmd.step_count);
+                if (count == 0 || !steps || start + count > step_count) {
+                    continue;
+                }
+                ContourCmd contour;
+                contour.colored = colored;
+                contour.color = col;
+                contour.verbs.reserve(count);
+                contour.coords.reserve(count * 2);
+                for (size_t k = 0; k < count; k++) {
+                    const FcPathStep &st = steps[start + k];
+                    contour.verbs.push_back(st.verb);
+                    switch (st.verb) {
+                    case FC_PATH_MOVE_TO:
+                    case FC_PATH_LINE_TO:
+                        contour.coords.push_back(static_cast<float>(st.u) * px_per_unit);
+                        contour.coords.push_back(-static_cast<float>(st.v) * px_per_unit);
+                        break;
+                    case FC_PATH_QUAD_TO:
+                        contour.coords.push_back(static_cast<float>(st.u1) * px_per_unit);
+                        contour.coords.push_back(-static_cast<float>(st.v1) * px_per_unit);
+                        contour.coords.push_back(static_cast<float>(st.u) * px_per_unit);
+                        contour.coords.push_back(-static_cast<float>(st.v) * px_per_unit);
+                        break;
+                    case FC_PATH_CUBIC_TO:
+                        contour.coords.push_back(static_cast<float>(st.u1) * px_per_unit);
+                        contour.coords.push_back(-static_cast<float>(st.v1) * px_per_unit);
+                        contour.coords.push_back(static_cast<float>(st.u2) * px_per_unit);
+                        contour.coords.push_back(-static_cast<float>(st.v2) * px_per_unit);
+                        contour.coords.push_back(static_cast<float>(st.u) * px_per_unit);
+                        contour.coords.push_back(-static_cast<float>(st.v) * px_per_unit);
+                        break;
+                    default:
+                        break;
+                    }
+                }
+                kinds_.push_back(Kind::contour);
+                contours_.push_back(std::move(contour));
+            }
+        }
+
+        for (Run &r : runs_) {
+            r.run = DWRITE_GLYPH_RUN{face,
+                                     static_cast<float>(r.scale_em) * px_per_unit,
+                                     static_cast<UINT32>(r.ids.size()),
+                                     r.ids.data(),
+                                     r.advances.data(),
+                                     r.offsets.data(),
+                                     FALSE,
+                                     0};
+        }
+    }
+
+    std::vector<Kind> kinds_;
     std::vector<Run> runs_;
-    std::vector<FcRule> rules_;
-    std::vector<Fill> fills_;
+    std::vector<RectCmd> rects_;
+    std::vector<LineCmd> lines_;
+    std::vector<ContourCmd> contours_;
+    ComPtr<ID2D1StrokeStyle> dashed_stroke_;
 };
 
 } // namespace detail
@@ -404,8 +659,8 @@ struct Link {
     float x, y, width, height;
 };
 
-/// A laid-out formula. Lengths are in em of the text it sits in: multiply
-/// by the font size. Copies share the same list.
+/// A laid-out formula over `FcFormula`. Lengths are in em of the text it sits
+/// in: multiply by the font size. Copies share the same underlying formula.
 class Formula {
   public:
     float width() const { return metrics_.width; }     ///< the advance
@@ -413,20 +668,44 @@ class Formula {
     float descent() const { return metrics_.descent; } ///< below the baseline
     float start() const { return metrics_.ink_left; }  ///< the ink's left end (<= 0)
     float end() const { return metrics_.ink_right; }   ///< the ink's right end (>= width)
+    /// Exact 16.16 fixed-point `EmUnit` bounds.
+    FcBounds bounds() const { return fc_formula_bounds(formula_); }
     /// A description for accessibility (UI Automation's Name): the
     /// source, white space collapsed. UTF-8.
     const std::string &alt() const { return alt_; }
     const std::vector<Tag> &tags() const { return tags_; }
     const std::vector<Link> &links() const { return links_; }
-    /// The display list, for the C ABI's own accessors.
-    const FcDisplayList *list() const { return list_; }
+    /// The underlying C ABI `FcFormula` handle.
+    const FcFormula *raw() const { return formula_; }
     IDWriteFontFace *face() const { return face_->face(); }
 
+    /// Contiguous flat `FcFlatCmd` slice (`(ptr, count)`).
+    std::pair<const FcFlatCmd *, size_t> tape() const {
+        size_t count = 0;
+        const FcFlatCmd *ptr = fc_formula_tape(formula_, &count);
+        return {ptr, count};
+    }
+
+    /// Contiguous `FcPathStep` slice (`(ptr, count)`) referenced by `FillContour` commands.
+    std::pair<const FcPathStep *, size_t> steps() const {
+        size_t count = 0;
+        const FcPathStep *ptr = fc_formula_steps(formula_, &count);
+        return {ptr, count};
+    }
+
+    /// Encoded `FCTP` binary tape bytes (`(ptr, len)`).
+    std::pair<const uint8_t *, size_t> tape_bytes() const {
+        size_t len = 0;
+        const uint8_t *ptr = fc_formula_tape_bytes(formula_, &len);
+        return {ptr, len};
+    }
+
     /// Draws it with its baseline origin at `origin`, `size` DIPs to the
-    /// em. Glyphs are drawn by id (DrawGlyphRun); parts without a color of
-    /// their own take `brush`.
-    void draw(ID2D1RenderTarget *target, D2D1_POINT_2F origin, float size, ID2D1Brush *brush) const {
-        detail::Paint paint(list_, face(), size);
+    /// em. Glyphs are batched into `DrawGlyphRun`; parts without an explicit
+    /// color take `brush`.
+    void draw(ID2D1RenderTarget *target, D2D1_POINT_2F origin, float size, ID2D1Brush *brush,
+              const Theme *theme = nullptr) const {
+        detail::Paint paint(formula_, face(), size, theme);
         std::map<uint32_t, ComPtr<ID2D1SolidColorBrush>> brushes;
         paint.draw(target, origin, brush, brushes);
     }
@@ -440,21 +719,23 @@ class Formula {
         ComPtr<ID2D1GeometrySink> sink;
         detail::check(out->Open(&sink), "ID2D1PathGeometry::Open");
         sink->SetFillMode(D2D1_FILL_MODE_WINDING);
-        detail::Paint(list_, face(), size).outline(sink.Get());
+        detail::Paint(formula_, face(), size).outline(sink.Get());
         detail::check(sink->Close(), "ID2D1GeometrySink::Close");
         return out;
     }
 
   private:
     friend class Renderer;
-    Formula(std::shared_ptr<const void> owner, const FcDisplayList *list, std::shared_ptr<detail::Face> face)
-        : owner_(std::move(owner)), list_(list), face_(std::move(face)), metrics_(fc_display_list_metrics(list)) {
-        const char *alt = fc_display_list_alt_text(list);
-        alt_ = alt ? alt : "";
-        for (size_t i = 0, n = fc_display_list_tag_count(list); i < n; i++) {
+    Formula(std::shared_ptr<const void> owner, const FcFormula *formula, std::shared_ptr<detail::Face> face_holder)
+        : owner_(std::move(owner)), formula_(formula), face_(std::move(face_holder)),
+          metrics_(fc_formula_metrics(formula)) {
+        const char *alt_str = fc_formula_alt_text(formula);
+        alt_ = alt_str ? alt_str : "";
+        for (size_t i = 0, n = fc_formula_tag_count(formula); i < n; i++) {
             FcTag t{};
-            fc_display_list_tag(list, i, &t);
-            Tag tag{t.text, t.reference, std::nullopt, std::nullopt, t.x, t.y, t.width};
+            fc_formula_tag(formula, i, &t);
+            Tag tag{
+                t.text ? t.text : "", t.reference ? t.reference : "", std::nullopt, std::nullopt, t.x, t.y, t.width};
             if (t.label) {
                 tag.label = t.label;
             }
@@ -463,20 +744,129 @@ class Formula {
             }
             tags_.push_back(std::move(tag));
         }
-        for (size_t i = 0, n = fc_display_list_link_count(list); i < n; i++) {
+        for (size_t i = 0, n = fc_formula_link_count(formula); i < n; i++) {
             FcLink l{};
-            fc_display_list_link(list, i, &l);
-            links_.push_back(Link{l.label, l.defined, l.x, l.y, l.width, l.height});
+            fc_formula_link(formula, i, &l);
+            links_.push_back(Link{l.label ? l.label : "", l.defined, l.x, l.y, l.width, l.height});
         }
     }
 
     std::shared_ptr<const void> owner_;
-    const FcDisplayList *list_;
+    const FcFormula *formula_;
     std::shared_ptr<detail::Face> face_;
     FcMetrics metrics_;
     std::string alt_;
     std::vector<Tag> tags_;
     std::vector<Link> links_;
+};
+
+/// Stateful sub-millisecond incremental TeX editing session (`FcSession`)
+/// exposing `FcFlatCmd` tapes, `FcPathStep` contours, Direct2D rendering,
+/// and spatial hit-test / caret / selection queries.
+class Session {
+  public:
+    explicit Session(bool display = true)
+        : session_(fc_session_create(display ? FC_MATH_MODE_DISP : FC_MATH_MODE_INLINE)) {
+        if (!session_) {
+            detail::raise(FC_STATUS_INVALID_ARGUMENT);
+        }
+    }
+
+    /// Creates an incremental `Session` initialized with UTF-8 `latex`.
+    static Session source(std::string_view latex, bool display = true) {
+        std::string src(latex);
+        FcSession *raw_sess = fc_session_source(src.c_str(), display ? FC_MATH_MODE_DISP : FC_MATH_MODE_INLINE);
+        if (!raw_sess) {
+            detail::raise(FC_STATUS_INVALID_ARGUMENT);
+        }
+        return Session(raw_sess);
+    }
+
+    Session(const Session &) = delete;
+    Session &operator=(const Session &) = delete;
+
+    Session(Session &&other) noexcept : session_(std::exchange(other.session_, nullptr)) {}
+    Session &operator=(Session &&other) noexcept {
+        if (this != &other) {
+            fc_session_free(session_);
+            session_ = std::exchange(other.session_, nullptr);
+        }
+        return *this;
+    }
+
+    ~Session() { fc_session_free(session_); }
+
+    /// Replaces the entire UTF-8 TeX source buffer.
+    void reset(std::string_view latex) {
+        std::string src(latex);
+        FcStatus s = fc_session_reset(session_, src.c_str());
+        if (s != FC_STATUS_OK) {
+            detail::raise(s);
+        }
+    }
+
+    /// Applies an incremental UTF-8 byte edit `[start, end)` -> `text`.
+    void edit(size_t start, size_t end, std::string_view text) {
+        std::string ins(text);
+        FcStatus s = fc_session_edit(session_, start, end, ins.c_str());
+        if (s != FC_STATUS_OK) {
+            detail::raise(s);
+        }
+    }
+
+    /// Root box and ink bounds in 16.16 `EmUnit` (`1 em == 65536`).
+    FcBounds bounds() const { return fc_session_bounds(session_); }
+
+    /// Incremental CST/IR/frame/table reuse statistics from the last step.
+    FcStepStats stats() const { return fc_session_stats(session_); }
+
+    /// Contiguous flat `FcFlatCmd` slice (`(ptr, count)`).
+    std::pair<const FcFlatCmd *, size_t> tape() const {
+        size_t count = 0;
+        const FcFlatCmd *ptr = fc_session_tape(session_, &count);
+        return {ptr, count};
+    }
+
+    /// Contiguous `FcPathStep` slice (`(ptr, count)`).
+    std::pair<const FcPathStep *, size_t> steps() const {
+        size_t count = 0;
+        const FcPathStep *ptr = fc_session_steps(session_, &count);
+        return {ptr, count};
+    }
+
+    /// Spatial hit-test at `(u, v)` (`u` right, `v` up in `EmUnit`).
+    FcHitOutcome hit(int32_t u, int32_t v) const { return fc_session_hit(session_, u, v); }
+
+    /// Scaled caret geometry at `utf8_offset` (`upstream = true` -> side `0`, else `1`).
+    FcCaretBox caret(size_t utf8_offset, bool upstream = false) const {
+        return fc_session_caret(session_, utf8_offset, upstream ? uint8_t(0) : uint8_t(1));
+    }
+
+    /// Highlight boxes in `(u, v)` `EmUnit` for UTF-8 span `[start_utf8, end_utf8)`.
+    std::vector<FcRectBox> selection(size_t start_utf8, size_t end_utf8) const {
+        size_t count = 0;
+        const FcRectBox *ptr = fc_session_selection(session_, start_utf8, end_utf8, &count);
+        if (!ptr || count == 0) {
+            return {};
+        }
+        return std::vector<FcRectBox>(ptr, ptr + count);
+    }
+
+    /// Draws the current session snapshot on `target` at baseline `origin` and `size` DIPs/em.
+    void draw(ID2D1RenderTarget *target, IDWriteFontFace *face, D2D1_POINT_2F origin, float size, ID2D1Brush *brush,
+              const Theme *theme = nullptr) const {
+        auto [cmds, cmd_count] = tape();
+        auto [step_ptr, step_count] = steps();
+        detail::Paint paint(cmds, cmd_count, step_ptr, step_count, face, size, theme);
+        std::map<uint32_t, ComPtr<ID2D1SolidColorBrush>> brushes;
+        paint.draw(target, origin, brush, brushes);
+    }
+
+    FcSession *raw() const { return session_; }
+
+  private:
+    explicit Session(FcSession *raw_sess) : session_(raw_sess) {}
+    FcSession *session_ = nullptr;
 };
 
 /// A piece of an in-line formula, cut where TeX allows a line break
@@ -574,18 +964,19 @@ class Box final : public IDWriteInlineObject {
         }
         // A brush set as the range's drawing effect colors it, as it colors
         // text; else the text's brush.
-        ComPtr<ID2D1Brush> brush;
-        if (!effect || FAILED(effect->QueryInterface(IID_PPV_ARGS(&brush)))) {
-            brush = brush_;
+        ComPtr<ID2D1Brush> active_brush;
+        if (!effect || FAILED(effect->QueryInterface(IID_PPV_ARGS(&active_brush)))) {
+            active_brush = brush_;
         }
         try {
             D2D1_POINT_2F origin{x + inset_, y + formula_.ascent() * size_};
-            paint_.draw(target_.Get(), origin, brush.Get(), brushes_);
+            paint_.draw(target_.Get(), origin, active_brush.Get(), brushes_);
             if (mark_ && broken()) {
                 if (!marked_) {
-                    marked_.emplace(mark_->list(), mark_->face(), size_);
+                    marked_.emplace(mark_->raw(), mark_->face(), size_);
                 }
-                marked_->draw(target_.Get(), {origin.x + formula_.width() * size_, origin.y}, brush.Get(), brushes_);
+                marked_->draw(target_.Get(), {origin.x + formula_.width() * size_, origin.y}, active_brush.Get(),
+                              brushes_);
             }
         } catch (const Error &) {
             return E_FAIL;
@@ -612,11 +1003,11 @@ class Box final : public IDWriteInlineObject {
 
   private:
     friend class Fragment;
-    Box(Formula formula, float size, std::optional<Formula> mark, std::string alt, float advance, float inset,
-        IDWriteTextLayout *layout, UINT32 position, ID2D1RenderTarget *target, ID2D1Brush *brush)
-        : formula_(std::move(formula)), size_(size), mark_(std::move(mark)), alt_(std::move(alt)), advance_(advance),
-          inset_(inset), layout_(layout), position_(position), target_(target), brush_(brush),
-          paint_(formula_.list(), formula_.face(), size) {}
+    Box(Formula formula, float dip_size, std::optional<Formula> mark_opt, std::string alt_str, float adv, float ins,
+        IDWriteTextLayout *layout, UINT32 pos, ID2D1RenderTarget *target, ID2D1Brush *brush)
+        : formula_(std::move(formula)), size_(dip_size), mark_(std::move(mark_opt)), alt_(std::move(alt_str)),
+          advance_(adv), inset_(ins), layout_(layout), position_(pos), target_(target), brush_(brush),
+          paint_(formula_.raw(), formula_.face(), dip_size) {}
 
     ULONG count_ = 1;
     Formula formula_;
@@ -744,12 +1135,12 @@ class Renderer {
     Formula formula(std::string_view latex, bool display = false, float width = 0) const {
         Native n(options_, display, width);
         std::string source(latex);
-        FcDisplayList *list = nullptr;
-        FcStatus s = fc_render_latex(source.c_str(), &n.options, &list);
+        FcFormula *out = nullptr;
+        FcStatus s = fc_render_latex(source.c_str(), &n.options, &out);
         if (s != FC_STATUS_OK) {
             detail::raise(s);
         }
-        return own(list);
+        return own(out);
     }
 
     /// `formula`, and with the noerrors package a formula with an error is
@@ -757,14 +1148,14 @@ class Renderer {
     Outcome recover(std::string_view latex, bool display = false, float width = 0) const {
         Native n(options_, display, width);
         std::string source(latex);
-        FcDisplayList *list = nullptr;
-        FcStatus s = fc_render_latex_recover(source.c_str(), &n.options, &list);
+        FcFormula *out = nullptr;
+        FcStatus s = fc_render_latex_recover(source.c_str(), &n.options, &out);
         if (s == FC_STATUS_OK) {
-            return Outcome{own(list), std::nullopt};
+            return Outcome{own(out), std::nullopt};
         }
         if (s == FC_STATUS_RECOVERED) {
             std::string error = detail::message();
-            return Outcome{own(list), std::move(error)};
+            return Outcome{own(out), std::move(error)};
         }
         detail::raise(s);
     }
@@ -782,9 +1173,9 @@ class Renderer {
         std::shared_ptr<const void> owner(segments, [](const void *p) { fc_segments_free((FcSegments *)p); });
         std::vector<Piece> out;
         for (size_t i = 0, count = fc_segments_count(segments); i < count; i++) {
-            Piece p{Formula(owner, fc_segments_list(segments, i), face_), fc_segments_penalty(segments, i),
+            Piece p{Formula(owner, fc_segments_formula(segments, i), face_), fc_segments_penalty(segments, i),
                     fc_segments_glue_after(segments, i), std::nullopt};
-            if (const FcDisplayList *mark = fc_segments_pre_break(segments, i)) {
+            if (const FcFormula *mark = fc_segments_pre_break(segments, i)) {
                 p.discretionary = Formula(owner, mark, face_);
             }
             out.push_back(std::move(p));
@@ -812,8 +1203,8 @@ class Renderer {
         std::vector<Outcome> out;
         for (size_t i = 0; i < formulas.size(); i++) {
             Outcome o;
-            if (const FcDisplayList *list = fc_document_list(doc, i)) {
-                o.formula = Formula(owner, list, face_);
+            if (const FcFormula *f = fc_document_formula(doc, i)) {
+                o.formula = Formula(owner, f, face_);
             }
             if (const char *error = fc_document_error(doc, i)) {
                 o.error = error;
@@ -840,11 +1231,11 @@ class Renderer {
     }
 
     /// An in-line formula as a Fragment for text `size` DIPs to the em: one
-    /// inline object per piece. With `formula`, a formula already laid out
+    /// inline object per piece. With `prelaid`, a formula already laid out
     /// (by `document` or `recover`), it is one object.
-    Fragment fragment(std::string_view latex, float size, const Formula *formula = nullptr) const {
-        std::vector<Piece> pieces =
-            formula ? std::vector<Piece>{Piece{*formula, 10000, 0, std::nullopt}} : this->pieces(latex);
+    Fragment fragment(std::string_view latex, float size, const Formula *prelaid = nullptr) const {
+        std::vector<Piece> pcs =
+            prelaid ? std::vector<Piece>{Piece{*prelaid, 10000, 0, std::nullopt}} : this->pieces(latex);
         Fragment out;
         out.size_ = size;
         // U+202A LEFT-TO-RIGHT EMBEDDING and U+202C POP DIRECTIONAL
@@ -852,8 +1243,8 @@ class Renderer {
         // U+2069). The word joiner after it keeps the first piece to the
         // embedding (it is a combining mark), not the break before it.
         out.text_ = {detail::embed, detail::joiner};
-        out.alt_ = pieces.empty() ? std::string(latex) : pieces.front().formula.alt();
-        for (const Piece &p : pieces) {
+        out.alt_ = pcs.empty() ? std::string(latex) : pcs.front().formula.alt();
+        for (const Piece &p : pcs) {
             out.offsets_.push_back(static_cast<UINT32>(out.text_.size()));
             out.text_ += detail::object;
             // A character's advance stays >= 0, so negative glue
@@ -886,8 +1277,8 @@ class Renderer {
     /// A displayed formula as a Fragment of one inline object `width` DIPs
     /// wide (the layout's width): the formula centered in it, or, numbered,
     /// as wide as `width` from its start. Put it on a line of its own.
-    Fragment display(std::string_view latex, float size, float width, const Formula *formula = nullptr) const {
-        Formula f = formula ? *formula : this->formula(latex, true, width / size);
+    Fragment display(std::string_view latex, float size, float width, const Formula *prelaid = nullptr) const {
+        Formula f = prelaid ? *prelaid : this->formula(latex, true, width / size);
         float inset = f.tags().empty() ? std::max(0.0f, (width - f.width() * size) / 2) : 0;
         Fragment out;
         out.size_ = size;
@@ -901,7 +1292,7 @@ class Renderer {
   private:
     /// The C options for one call.
     struct Native {
-        Native(const Options &o, bool display, float width) {
+        Native(const Options &o, bool is_display, float max_w) {
             for (const auto &[k, v] : o.labels) {
                 labels.push_back({k.c_str(), v.c_str()});
             }
@@ -913,8 +1304,8 @@ class Renderer {
                     config.push_back({package.c_str(), k.c_str(), v.c_str()});
                 }
             }
-            options.style = display ? FC_STYLE_DISPLAY : FC_STYLE_TEXT;
-            options.max_width = width;
+            options.style = is_display ? FC_STYLE_DISPLAY : FC_STYLE_TEXT;
+            options.max_width = max_w;
             options.overflow = o.overflow == Overflow::scale      ? FC_OVERFLOW_SCALE
                                : o.overflow == Overflow::overflow ? FC_OVERFLOW_OVERFLOW
                                                                   : FC_OVERFLOW_LINEBREAK;
@@ -936,9 +1327,9 @@ class Renderer {
         FcRenderOptions options{};
     };
 
-    Formula own(FcDisplayList *list) const {
-        std::shared_ptr<const void> owner(list, [](const void *p) { fc_display_list_free((FcDisplayList *)p); });
-        return Formula(owner, list, face_);
+    Formula own(FcFormula *f) const {
+        std::shared_ptr<const void> owner(f, [](const void *p) { fc_formula_free((FcFormula *)p); });
+        return Formula(owner, f, face_);
     }
 
     Options options_;

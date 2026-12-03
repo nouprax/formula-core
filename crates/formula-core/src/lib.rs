@@ -1,64 +1,78 @@
-//! `formula-core`: a platform-independent math formula layout engine.
+//! `formula-core`: a platform-independent math formula layout & incremental editing engine.
 //!
-//! Pipeline ([`render_latex`], in `render.rs`; the parser's set-up in
-//! `parse.rs`): LaTeX → the TeX parser (`tex`, a translation of MathJax's
-//! TeX input) → [`ast::Node`] → [`layout`] → [`DisplayList`].
-//!
-//! The [`DisplayList`] is the platform-independent IR: positioned glyph ids
-//! and rules in em units. Platform renderers (CoreText, Android Canvas,
-//! DirectWrite, Canvas2D/WebGPU) only draw it; they never measure text.
+//! Pipeline:
+//! - Batch rendering ([`render_latex`], [`render_document`]): LaTeX -> CST -> Semantic IR ->
+//!   memoized fixed-point [`Frame`] composition -> [`Snapshot`] / [`RenderTape`].
+//! - Sub-millisecond incremental editing ([`Session`]): [`Edit`] -> [`reparse_cst`] ->
+//!   [`semantic::lower_cst`] -> [`compose_root`] -> [`Snapshot`].
 //!
 //! ```
 //! let font = &formula_core::bundled_font();
-//! let dl = formula_core::render_latex(r"\frac{a+b}{2}", font, &Default::default()).unwrap();
-//! assert!(dl.width > 0.0);
+//! let snap = formula_core::render_latex(r"\frac{a+b}{2}", font, &Default::default()).unwrap();
+//! assert!(snap.bounds().width > 0);
 //! ```
 
-pub mod ast;
-mod color;
+pub(crate) mod color;
 #[rustfmt::skip]
-mod color_table;
-pub mod display;
+pub(crate) mod color_table;
+pub mod compose;
+pub mod cst;
+pub(crate) mod enclose_util;
 pub mod equations;
 pub mod error;
 pub mod font;
-pub mod layout;
+pub mod ir;
 pub mod linebreak;
+pub(crate) mod mhchem;
 pub mod opentype;
-pub mod packed;
-mod paragraph;
-mod parse;
-mod render;
+#[allow(unused_macros, unused_imports)]
+pub(crate) mod options;
+pub(crate) mod regexp;
+pub mod render;
+pub mod semantic;
+pub mod session;
+#[allow(dead_code, unreachable_pub)]
 mod shapes;
 mod stack;
 pub mod svg;
-pub(crate) mod tex;
 #[rustfmt::skip]
+#[allow(dead_code, unreachable_pub)]
 mod symbol_table;
+#[allow(dead_code, unreachable_pub)]
 mod symbols;
+pub mod tape;
+pub(crate) mod unit_util;
 pub mod variants;
 
-pub use ast::{
-    Array, ColumnAlign, GenFrac, Interline, Length, LengthUnit, Limits, LineStyle, Operator,
-    PairSpacing, Position, Span, Style,
-};
-pub use display::{
-    Color, DisplayList, FontId, Glyph, IR_VERSION, Item, Link, Path, Rule, Tag, parse_path_data,
-    path_data,
+pub use color::Color;
+pub use compose::{ComposeCache, ComposeStepCounts, ComposedBox, MemoSlot, compose_root};
+pub use cst::{
+    CstElement, CstNode, CstStepCounts, CstToken, Edit, NodeKind, ScopeBalance, ScopeMark,
+    TokenKind, lex_tokens, parse_cst, reparse_cst, token_slice_balance,
 };
 pub use equations::{TagMode, TagSide};
 pub use error::Error;
 pub use font::{
     Corner, GlyphAssembly, GlyphMetrics, GlyphPart, MathConstants, MathFont, PathCmd, StubFont,
 };
-pub use linebreak::{Overflow, Segment};
+pub use ir::{
+    BorderSpec, Bounds, ChildItem, EmUnit, FontSlot, Frame, FrameRole, HALF_EM, IR_VERSION,
+    IrElement, MAX_DIMEN, ONE_EM, ONE_PT, PaintToken, PathStep, PathVerb, SLANT_CROSS, SLANT_DOWN,
+    SLANT_UP, ThemeSlot, em_add, em_clamp, em_div, em_from_f32, em_from_font_units, em_mul,
+    em_ratio, em_sub, em_to_f32,
+};
+pub use linebreak::{
+    BINOP_PENALTY, FORCE_BREAK, HYPHEN_PENALTY, NO_BREAK, Overflow, REL_PENALTY, Segment,
+};
 #[cfg(feature = "bundled-font")]
 pub use opentype::{BUNDLED_FONT_DATA, bundled_font};
 pub use opentype::{FontError, FontMetrics, OpenTypeMathFont};
-pub use packed::{GlyphOutlines, PackedList, Paths, alt_text};
-#[cfg(test)]
-pub(crate) use parse::parse_default as parse;
 pub use render::{
-    RenderOptions, Rendered, render_document, render_document_recover, render_latex,
+    RenderOptions, Rendered, Style, render_document, render_document_recover, render_latex,
     render_latex_recover, render_latex_segments,
+};
+pub use session::{MathMode, Session, SessionOpts, StepStats, compile_math, compile_with_font};
+pub use tape::{
+    CaretBox, CaretSide, EqMark, FlatCmd, FlatOp, HitOutcome, LinkArea, ParseIssue, RectBox,
+    RenderTape, ShapeOutlines, Snapshot, TapeDiff, alt_text,
 };

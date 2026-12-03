@@ -185,7 +185,7 @@ fn deep_formulas_allocate_in_step_with_what_they_draw() {
             let latex = make(n);
             let mut items = 0;
             let bytes = allocated(|| {
-                items = render_latex(&latex, &font, &options).map_or(0, |d| d.items.len());
+                items = render_latex(&latex, &font, &options).map_or(0, |s| s.emit_tape().count());
             });
             assert!(items > 0, "{open}: does not render");
             bytes.saturating_sub(base) as f64 / items as f64

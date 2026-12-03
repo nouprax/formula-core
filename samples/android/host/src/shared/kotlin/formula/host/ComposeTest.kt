@@ -2,6 +2,7 @@ package formula.host
 
 import android.graphics.Paint
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.text.TextLayoutResult
@@ -72,6 +73,26 @@ class ComposeTest {
         val math = Renderer()
         val formula = math.content(" ", 18.sp, Color.Black)
         rule.setContent { BasicText(formula.text, inlineContent = formula.inline) }
+        rule.waitForIdle()
+    }
+
+    @Test
+    fun sessionFormulaComposable() {
+        val session = Renderer().session("\\frac{a}{b}", display = true)
+        val revision = mutableIntStateOf(0)
+        rule.setContent {
+            formula.compose.SessionFormula(
+                session = session,
+                revision = revision.intValue,
+                size = 18.sp,
+                color = Color.Black,
+            )
+        }
+        rule.waitForIdle()
+        rule.runOnIdle {
+            session.edit(6, 7, "x+y")
+            revision.intValue = 1
+        }
         rule.waitForIdle()
     }
 }

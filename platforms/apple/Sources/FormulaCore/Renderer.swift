@@ -11,8 +11,8 @@ public enum MathError: Error, CustomStringConvertible, Equatable {
     case duplicate(label: String)
     /// A package that does not exist, or an option it does not take.
     case options(reason: String)
-    /// A packed buffer this version cannot read (a mismatched library).
-    case packed
+    /// A binary tape or outline buffer this version cannot read (a mismatched library).
+    case tape
 
     init(_ e: FormulaCoreBindings.MathError) {
         switch e {
@@ -27,7 +27,7 @@ public enum MathError: Error, CustomStringConvertible, Equatable {
         case let .parse(reason, offset): return "parse error at byte \(offset): \(reason)"
         case let .duplicate(label): return "label '\(label)' multiply defined"
         case let .options(reason): return "render options: \(reason)"
-        case .packed: return "unsupported packed buffer"
+        case .tape: return "unsupported tape buffer"
         }
     }
 }
@@ -106,8 +106,7 @@ public struct Options: Sendable {
     }
 }
 
-/// A piece of an in-line formula, cut where TeX allows a line break
-/// (docs/ir.md, "Line breaking").
+/// A piece of an in-line formula, cut where TeX allows a line break.
 public struct Piece {
     public var formula: Formula
     /// 10000: never break after it; -10000: always.
@@ -156,6 +155,14 @@ public final class Renderer {
     /// face (Computer Modern), as LaTeX does.
     public func font(size: CGFloat) -> CTFont {
         face.font(size)
+    }
+
+    /// Creates an incremental `Session` sharing this renderer's loaded math font.
+    public func session(_ latex: String? = nil, display: Bool = false) -> Session {
+        let mode: FormulaCoreBindings.Mode = display ? .display : .text
+        let s = latex.map { FormulaCoreBindings.Session.source(latex: $0, mode: mode) }
+            ?? FormulaCoreBindings.Session(mode: mode)
+        return Session(s, face: face)
     }
 
     /// Lays `latex` out, in-line or displayed; a display wider than

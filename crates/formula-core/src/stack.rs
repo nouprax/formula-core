@@ -19,11 +19,12 @@
 //! (a node the caller made, the caller's arguments): the caller waits,
 //! pinned in its place under the callee, until the callee has returned.
 //!
-//! The parser's [`MAX_DEPTH`](crate::tex::parse_options::MAX_DEPTH) still
-//! bounds nesting: a formula too deep is the same error everywhere, and
-//! the memory it takes stays bounded. Walks over a tree that are not
-//! parsing or layout keep their own stack of nodes in a loop, and dropping
-//! an AST does not recurse at all (`Node`'s `Drop`).
+//! Explicit nesting limits (`MAX_NESTING`, `MAX_COMPOSE_DEPTH`) still bound
+//! recursion depth: a formula too deep fails cleanly everywhere, and memory
+//! stays bounded. Tree walks outside lowering and composition maintain their
+//! own explicit worklists, and dropping [`CstNode`](crate::CstNode),
+//! [`SemanticNode`](crate::SemanticNode), or [`Frame`](crate::Frame) is
+//! iterative and never recurses on the machine stack.
 
 use std::alloc::Layout;
 use std::cell::{Cell, RefCell};
