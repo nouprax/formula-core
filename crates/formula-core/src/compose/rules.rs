@@ -3069,8 +3069,17 @@ impl Composer<'_, '_> {
             let mut max_asc = 0;
             let mut max_desc = 0;
             for ch in text.chars() {
-                if ch == ' ' || ch == '\u{2009}' {
+                if ch == '\u{2009}' {
                     cur_u = em_add(cur_u, em_mul(em_ratio(ONE_EM, 3, 18), scale));
+                    continue;
+                }
+                if ch == ' ' {
+                    self.record_char(' ');
+                    let sp = self
+                        .font
+                        .glyph(' ')
+                        .map_or(ONE_EM / 4, |m| em_from_f32(m.advance));
+                    cur_u = em_add(cur_u, em_mul(sp, scale));
                     continue;
                 }
                 let rc =

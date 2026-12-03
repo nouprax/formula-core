@@ -9956,6 +9956,26 @@ async fn dispatch_math_command_inner(
         } else {
             SemLimits::Side
         };
+        if !mode.bold_mode
+            && let Some((word_label, arg_end)) = try_consume_plain_opname(stream)
+        {
+            let total_len = arg_end.max(cmd_end).saturating_sub(rel_start);
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            return Some(SemanticItem {
+                rel_src_start: rel_start,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::OpAtom {
+                        large_ch: None,
+                        small_ch: None,
+                        label: Some(word_label),
+                        body: None,
+                        limits: lims,
+                    },
+                )),
+            });
+        }
         let op_mode = ScopeMode {
             in_text: false,
             font: FontChoice::Roman,
@@ -19019,6 +19039,127 @@ pub(super) fn read_optional_bracket_checked(
         );
     }
     res
+}
+
+fn collect_plain_opname_node(node: &crate::cst::CstNode, out: &mut String) -> bool {
+    if node.kind != NodeKind::BraceScope
+        || node.children.len() < 2
+        || !matches!(
+            node.children.last(),
+            Some(CstElement::Token(t)) if t.kind() == TokenKind::CloseBrace
+        )
+    {
+        return false;
+    }
+    for c in &node.children[1..node.children.len() - 1] {
+        match c {
+            CstElement::Node(sub) => {
+                if !collect_plain_opname_node(sub, out) {
+                    return false;
+                }
+            }
+            CstElement::Token(t) => match t.kind() {
+                TokenKind::Comment => {}
+                TokenKind::Whitespace => out.push(' '),
+                TokenKind::CharTok => out.push_str(t.as_str()),
+                _ => return false,
+            },
+        }
+    }
+    true
+}
+
+fn try_consume_plain_opname(stream: &mut TokenStream) -> Option<(String, u32)> {
+    let q_len = stream.rev_queue.len();
+    let mut consumed = 0usize;
+    while consumed < q_len && stream.rev_queue[q_len - 1 - consumed].is_ws_or_comment() {
+        consumed += 1;
+    }
+    if consumed >= q_len {
+        return None;
+    }
+
+    let mut raw = String::new();
+    let first = &stream.rev_queue[q_len - 1 - consumed];
+    let mut end_rel = first.rel_start().saturating_add(first.src_len());
+
+    match first {
+        StreamItem::Cst {
+            elem: CstElement::Node(n),
+            ..
+        } => {
+            if !collect_plain_opname_node(n, &mut raw) {
+                return None;
+            }
+            consumed += 1;
+        }
+        other => {
+            let tok = other.as_token()?;
+            match tok.kind() {
+                TokenKind::OpenBrace => {
+                    consumed += 1;
+                    let mut depth = 1usize;
+                    while depth > 0 {
+                        if consumed >= q_len {
+                            return None;
+                        }
+                        let sub = &stream.rev_queue[q_len - 1 - consumed];
+                        end_rel = end_rel.max(sub.rel_start().saturating_add(sub.src_len()));
+                        consumed += 1;
+                        match sub {
+                            StreamItem::Cst {
+                                elem: CstElement::Node(n),
+                                ..
+                            } => {
+                                if !collect_plain_opname_node(n, &mut raw) {
+                                    return None;
+                                }
+                            }
+                            _ => {
+                                let t = sub.as_token()?;
+                                match t.kind() {
+                                    TokenKind::OpenBrace => depth += 1,
+                                    TokenKind::CloseBrace => depth -= 1,
+                                    TokenKind::Comment => {}
+                                    TokenKind::Whitespace => raw.push(' '),
+                                    TokenKind::CharTok => raw.push_str(t.as_str()),
+                                    _ => return None,
+                                }
+                            }
+                        }
+                    }
+                }
+                TokenKind::CharTok => {
+                    raw.push_str(tok.as_str());
+                    consumed += 1;
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    let trimmed = crate::unit_util::trim_spaces(&raw);
+    if !trimmed.contains(' ')
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '*' | ' '))
+    {
+        return None;
+    }
+
+    let mapped: String = trimmed
+        .chars()
+        .map(|c| match c {
+            '-' => '\u{2212}',
+            '*' => '\u{2217}',
+            other => other,
+        })
+        .collect();
+
+    for _ in 0..consumed {
+        let _ = stream.next();
+    }
+    Some((mapped, end_rel))
 }
 
 pub(super) fn read_raw_arg_text(

@@ -786,6 +786,11 @@ impl Snapshot {
         let mut buf =
             Vec::with_capacity(44 + est_cmds * 60 + self.marks.len() * 48 + self.links.len() * 36);
         write_tape_header(&mut buf, self.bounds, self.ink_start, self.ink_end, 0);
+        if let Some(cmd_n) = try_encode_shallow_frame(&self.root_frame, &mut buf) {
+            buf[28..32].copy_from_slice(&cmd_n.to_le_bytes());
+            write_tape_trailer(&mut buf, &[], &self.marks, &self.links);
+            return buf;
+        }
         let mut steps: Vec<PathStep> = Vec::new();
         let cmd_n = encode_frame_commands(&self.root_frame, self.source_len, &mut buf, &mut steps);
         buf[28..32].copy_from_slice(&cmd_n.to_le_bytes());
@@ -1601,6 +1606,61 @@ impl EncodedInk {
 
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
+unsafe fn write_record_ptr(
+    p: *mut u8,
+    op: FlatOp,
+    slot: FontSlot,
+    dir_mask: u8,
+    dashed: u8,
+    enc_ink: EncodedInk,
+    shape_id: u16,
+    u: EmUnit,
+    v: EmUnit,
+    width: EmUnit,
+    ascent: EmUnit,
+    descent: EmUnit,
+    thickness: EmUnit,
+    scale: EmUnit,
+    codepoint: u32,
+    step_start: u32,
+    step_count: u32,
+    src_start: u32,
+    src_end: u32,
+) {
+    let sh = shape_id.to_le_bytes();
+    let w0 = u64::from_le_bytes([
+        op as u8,
+        slot as u8,
+        dir_mask,
+        dashed,
+        enc_ink.kind,
+        enc_ink.slot,
+        sh[0],
+        sh[1],
+    ]);
+    let color_u32 = u32::from_le_bytes(enc_ink.color_le);
+    // SAFETY: Caller guarantees `p..p.add(60)` is valid writable memory within the allocation,
+    // and every byte in `0..60` (`8 + 13 * 4 == 60`) is written here using `write_unaligned`.
+    unsafe {
+        p.cast::<u64>().write_unaligned(w0.to_le());
+        p.add(8).cast::<u32>().write_unaligned(color_u32.to_le());
+        p.add(12).cast::<i32>().write_unaligned(u.to_le());
+        p.add(16).cast::<i32>().write_unaligned(v.to_le());
+        p.add(20).cast::<i32>().write_unaligned(width.to_le());
+        p.add(24).cast::<i32>().write_unaligned(ascent.to_le());
+        p.add(28).cast::<i32>().write_unaligned(descent.to_le());
+        p.add(32).cast::<i32>().write_unaligned(thickness.to_le());
+        p.add(36).cast::<i32>().write_unaligned(scale.to_le());
+        p.add(40).cast::<u32>().write_unaligned(codepoint.to_le());
+        p.add(44).cast::<u32>().write_unaligned(step_start.to_le());
+        p.add(48).cast::<u32>().write_unaligned(step_count.to_le());
+        p.add(52).cast::<u32>().write_unaligned(src_start.to_le());
+        p.add(56).cast::<u32>().write_unaligned(src_end.to_le());
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
 fn push_encoded_cmd(
     buf: &mut Vec<u8>,
     op: FlatOp,
@@ -1622,90 +1682,181 @@ fn push_encoded_cmd(
     src_start: u32,
     src_end: u32,
 ) {
-    let sh = shape_id.to_le_bytes();
-    let c = enc_ink.color_le;
-    let ub = u.to_le_bytes();
-    let vb = v.to_le_bytes();
-    let wb = width.to_le_bytes();
-    let ab = ascent.to_le_bytes();
-    let db = descent.to_le_bytes();
-    let tb = thickness.to_le_bytes();
-    let sb = scale.to_le_bytes();
-    let cpb = codepoint.to_le_bytes();
-    let ssb = step_start.to_le_bytes();
-    let scb = step_count.to_le_bytes();
-    let b0 = src_start.to_le_bytes();
-    let b1 = src_end.to_le_bytes();
-    buf.extend_from_slice(&[
-        op as u8,
-        slot as u8,
-        dir_mask,
-        dashed,
-        enc_ink.kind,
-        enc_ink.slot,
-        sh[0],
-        sh[1],
-        c[0],
-        c[1],
-        c[2],
-        c[3],
-        ub[0],
-        ub[1],
-        ub[2],
-        ub[3],
-        vb[0],
-        vb[1],
-        vb[2],
-        vb[3],
-        wb[0],
-        wb[1],
-        wb[2],
-        wb[3],
-        ab[0],
-        ab[1],
-        ab[2],
-        ab[3],
-        db[0],
-        db[1],
-        db[2],
-        db[3],
-        tb[0],
-        tb[1],
-        tb[2],
-        tb[3],
-        sb[0],
-        sb[1],
-        sb[2],
-        sb[3],
-        cpb[0],
-        cpb[1],
-        cpb[2],
-        cpb[3],
-        ssb[0],
-        ssb[1],
-        ssb[2],
-        ssb[3],
-        scb[0],
-        scb[1],
-        scb[2],
-        scb[3],
-        b0[0],
-        b0[1],
-        b0[2],
-        b0[3],
-        b1[0],
-        b1[1],
-        b1[2],
-        b1[3],
-    ]);
+    let len = buf.len();
+    if buf.capacity() - len < 60 {
+        buf.reserve(60 * 64);
+    }
+    // SAFETY: `buf.capacity() - len >= 60` holds after `reserve`, and `write_record_ptr`
+    // initializes all 60 bytes at `buf.as_mut_ptr().add(len)` before `set_len(len + 60)`.
+    unsafe {
+        write_record_ptr(
+            buf.as_mut_ptr().add(len),
+            op,
+            slot,
+            dir_mask,
+            dashed,
+            enc_ink,
+            shape_id,
+            u,
+            v,
+            width,
+            ascent,
+            descent,
+            thickness,
+            scale,
+            codepoint,
+            step_start,
+            step_count,
+            src_start,
+            src_end,
+        );
+        buf.set_len(len + 60);
+    }
 }
 
 #[inline(always)]
 fn add_coord(base: EmUnit, delta: EmUnit) -> EmUnit {
-    if base == 0 {
-        delta
+    const SAFE_HALF: u32 = 0x3fff_0000;
+    if base.unsigned_abs() < SAFE_HALF && delta.unsigned_abs() < SAFE_HALF {
+        base + delta
     } else {
         em_add(base, delta)
+    }
+}
+
+/// Fast register-resident encoder for flat/1-level frames (e.g. inline formulas and
+/// subscripted sums) containing only `CharAtom`, `CaretStop`, and unpainted 1-level `SubFrame`s.
+/// Returns `None` (resetting `buf` to the 32-byte header) if deeper nesting or vector/rule
+/// primitives are encountered, allowing `encode_frame_commands` to handle the general case.
+fn try_encode_shallow_frame(root: &Frame, buf: &mut Vec<u8>) -> Option<u32> {
+    if root.surface.is_explicit() || root.border.is_some() {
+        return None;
+    }
+    let header_len = buf.len();
+    let root_ink = EncodedInk::INHERIT.resolve(root.ink);
+    // SAFETY: `header_len == buf.len() <= buf.capacity()`, so `p` and `cap_end` lie within
+    // `buf`'s allocated block. Whenever `cap_end.offset_from(p) < needed`, `buf.set_len`
+    // commits initialized bytes up to `p`, `buf.reserve` grows the allocation, and `p`/`cap_end`
+    // are refreshed from the new `buf.as_mut_ptr()`.
+    unsafe {
+        let mut p = buf.as_mut_ptr().add(header_len);
+        let mut cap_end = buf.as_mut_ptr().add(buf.capacity());
+
+        for child in root.items.iter() {
+            match &child.content {
+                IrElement::CharAtom {
+                    slot,
+                    shape_id,
+                    scale,
+                    codepoint,
+                    ink,
+                    bounds,
+                    ..
+                } => {
+                    if (cap_end.offset_from(p) as usize) < 60 {
+                        let cur_len = p.offset_from(buf.as_ptr()) as usize;
+                        buf.set_len(cur_len);
+                        buf.reserve(60 * 64);
+                        p = buf.as_mut_ptr().add(cur_len);
+                        cap_end = buf.as_mut_ptr().add(buf.capacity());
+                    }
+                    let src_start = child.rel_src_start;
+                    write_record_ptr(
+                        p,
+                        FlatOp::DrawChar,
+                        *slot,
+                        0,
+                        0,
+                        root_ink.resolve(*ink),
+                        *shape_id,
+                        child.du,
+                        child.dv,
+                        bounds.width,
+                        bounds.ascent,
+                        bounds.descent,
+                        0,
+                        *scale,
+                        *codepoint,
+                        0,
+                        0,
+                        src_start,
+                        src_start.wrapping_add(child.src_len),
+                    );
+                    p = p.add(60);
+                }
+                IrElement::SubFrame(sub) => {
+                    if sub.surface.is_explicit() || sub.border.is_some() {
+                        buf.set_len(header_len);
+                        return None;
+                    }
+                    let needed = sub.items.len() * 60;
+                    if (cap_end.offset_from(p) as usize) < needed {
+                        let cur_len = p.offset_from(buf.as_ptr()) as usize;
+                        buf.set_len(cur_len);
+                        buf.reserve(needed.max(60 * 64));
+                        p = buf.as_mut_ptr().add(cur_len);
+                        cap_end = buf.as_mut_ptr().add(buf.capacity());
+                    }
+                    let sub_ink = root_ink.resolve(sub.ink);
+                    let u = child.du;
+                    let v = child.dv;
+                    let src_start = child.rel_src_start;
+                    for leaf in sub.items.iter() {
+                        match &leaf.content {
+                            IrElement::CharAtom {
+                                slot,
+                                shape_id,
+                                scale,
+                                codepoint,
+                                ink,
+                                bounds,
+                                ..
+                            } => {
+                                let lu = add_coord(u, leaf.du);
+                                let lv = add_coord(v, leaf.dv);
+                                let ls = src_start.wrapping_add(leaf.rel_src_start);
+                                write_record_ptr(
+                                    p,
+                                    FlatOp::DrawChar,
+                                    *slot,
+                                    0,
+                                    0,
+                                    sub_ink.resolve(*ink),
+                                    *shape_id,
+                                    lu,
+                                    lv,
+                                    bounds.width,
+                                    bounds.ascent,
+                                    bounds.descent,
+                                    0,
+                                    *scale,
+                                    *codepoint,
+                                    0,
+                                    0,
+                                    ls,
+                                    ls.wrapping_add(leaf.src_len),
+                                );
+                                p = p.add(60);
+                            }
+                            IrElement::CaretStop { .. } => {}
+                            _ => {
+                                buf.set_len(header_len);
+                                return None;
+                            }
+                        }
+                    }
+                }
+                IrElement::CaretStop { .. } => {}
+                _ => {
+                    buf.set_len(header_len);
+                    return None;
+                }
+            }
+        }
+
+        let final_len = p.offset_from(buf.as_ptr()) as usize;
+        buf.set_len(final_len);
+        Some(((final_len - header_len) / 60) as u32)
     }
 }
 
@@ -1868,42 +2019,55 @@ fn encode_frame_commands(
                             )
                         })
                     {
-                        buf.reserve(sub.items.len() * 60);
-                        for leaf in sub.items.iter() {
-                            if let IrElement::CharAtom {
-                                slot,
-                                shape_id,
-                                scale,
-                                codepoint,
-                                bounds,
-                                ..
-                            } = &leaf.content
-                            {
-                                let lu = add_coord(u, leaf.du);
-                                let lv = add_coord(v, leaf.dv);
-                                let ls = src_start.wrapping_add(leaf.rel_src_start);
-                                push_encoded_cmd(
-                                    buf,
-                                    FlatOp::DrawChar,
-                                    *slot,
-                                    0,
-                                    0,
-                                    sub_ink,
-                                    *shape_id,
-                                    lu,
-                                    lv,
-                                    bounds.width,
-                                    bounds.ascent,
-                                    bounds.descent,
-                                    0,
-                                    *scale,
-                                    *codepoint,
-                                    0,
-                                    0,
-                                    ls,
-                                    ls.wrapping_add(leaf.src_len),
-                                );
+                        let count = sub.items.len();
+                        let base_len = buf.len();
+                        let needed = count * 60;
+                        if buf.capacity() - base_len < needed {
+                            buf.reserve(needed.max(60 * 64));
+                        }
+                        // SAFETY: `buf.capacity() - base_len >= count * 60` holds after `reserve`.
+                        // Every `sub.items` element matched `IrElement::CharAtom`, so the loop
+                        // initializes `count` contiguous 60-byte records starting at `base_ptr`.
+                        unsafe {
+                            let mut p = buf.as_mut_ptr().add(base_len);
+                            for leaf in sub.items.iter() {
+                                if let IrElement::CharAtom {
+                                    slot,
+                                    shape_id,
+                                    scale,
+                                    codepoint,
+                                    bounds,
+                                    ..
+                                } = &leaf.content
+                                {
+                                    let lu = add_coord(u, leaf.du);
+                                    let lv = add_coord(v, leaf.dv);
+                                    let ls = src_start.wrapping_add(leaf.rel_src_start);
+                                    write_record_ptr(
+                                        p,
+                                        FlatOp::DrawChar,
+                                        *slot,
+                                        0,
+                                        0,
+                                        sub_ink,
+                                        *shape_id,
+                                        lu,
+                                        lv,
+                                        bounds.width,
+                                        bounds.ascent,
+                                        bounds.descent,
+                                        0,
+                                        *scale,
+                                        *codepoint,
+                                        0,
+                                        0,
+                                        ls,
+                                        ls.wrapping_add(leaf.src_len),
+                                    );
+                                    p = p.add(60);
+                                }
                             }
+                            buf.set_len(base_len + needed);
                         }
                     } else {
                         if inline_len < inline_stack.len() {
@@ -1912,7 +2076,6 @@ fn encode_frame_commands(
                         } else {
                             overflow.push(cur);
                         }
-                        buf.reserve(sub.items.len() * 60);
                         cur = EncCursor {
                             iter: sub.items.iter(),
                             frame: sub,

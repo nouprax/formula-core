@@ -2092,6 +2092,18 @@ fn declared_operators() {
         at(r"\DeclareMathOperator\sgn{sgn} \sgn x").items,
         at(r"\operatorname{sgn} x").items
     );
+    let spaced = at(r"\operatorname{arg max} x");
+    let unspaced = at(r"\operatorname{argmax} x");
+    assert!(
+        spaced.width > unspaced.width + 0.15,
+        "plain multiword operatorname must preserve space: {} vs {}",
+        spaced.width,
+        unspaced.width
+    );
+    assert_eq!(
+        at(r"\DeclareMathOperator*{\argmaxw}{arg max} \argmaxw_x f").items,
+        at(r"\operatorname*{arg max}_x f").items
+    );
     assert!(render_latex(r"\DeclareMathOperator{\a1}{x}", font, &display).is_err());
     // In a document, a definition holds for the formulas after it.
     let results = render_document(
