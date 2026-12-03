@@ -312,7 +312,7 @@ function sampleTape() {
     assert.equal(resolvePaint(PAINT_FIXED_SRGB, 0, 0x10203080), "rgba(16, 32, 48, 0.502)");
 
     const svg = tapeSvgContent(tape, outlines);
-    assert.ok(svg.includes("<rect fill=\"currentColor\""));
+    assert.ok(svg.includes('<rect fill="currentColor"'));
     assert.ok(svg.includes("stroke-dasharray="));
     assert.ok(svg.includes("rgba(16, 32, 48, 0.502)"));
     assert.ok(svg.includes("rgb(0, 0, 255)"));
@@ -329,14 +329,29 @@ function sampleTape() {
     const tape = readTape(sampleTape());
     const outlines = readOutlines(sampleOutlines());
     const calls = [];
+    const stateStack = [];
     const mockCtx = {
         fillStyle: "#111111",
         strokeStyle: "#111111",
         lineWidth: 1,
         lineCap: "butt",
         font: "",
-        save() {},
-        restore() {},
+        textAlign: "center",
+        textBaseline: "top",
+        save() {
+            stateStack.push({
+                fillStyle: this.fillStyle,
+                strokeStyle: this.strokeStyle,
+                lineWidth: this.lineWidth,
+                lineCap: this.lineCap,
+                font: this.font,
+                textAlign: this.textAlign,
+                textBaseline: this.textBaseline
+            });
+        },
+        restore() {
+            Object.assign(this, stateStack.pop());
+        },
         setLineDash(d) {
             calls.push(["dash", d.slice()]);
         },
@@ -345,6 +360,9 @@ function sampleTape() {
         },
         strokeRect(x, y, w, h) {
             calls.push(["strokeRect", x, y, w, h, this.lineWidth, this.strokeStyle]);
+        },
+        fillText(text, x, y) {
+            calls.push(["fillText", text, x, y, this.textAlign, this.textBaseline]);
         },
         beginPath() {
             calls.push(["beginPath"]);
@@ -385,12 +403,33 @@ function sampleTape() {
     const contourMoves = calls.filter((c) => c[0] === "moveTo");
     assert.ok(contourMoves.some((m) => m[1] === 20 && m[2] === 68));
 
+    // Fallback glyph path (no outline entry for shapeId): forces left/alphabetic and restores host state
+    const emptyOutlines = readOutlines(
+        new Uint8Array([
+            0x46, 0x43, 0x47, 0x4f, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0
+        ])
+    );
+    drawTape(mockCtx, tape, emptyOutlines, originX, baselineY, fontSize);
+    const fillTextCall = calls.find((c) => c[0] === "fillText");
+    assert.ok(fillTextCall);
+    assert.equal(fillTextCall[4], "left");
+    assert.equal(fillTextCall[5], "alphabetic");
+    assert.equal(mockCtx.textAlign, "center");
+    assert.equal(mockCtx.textBaseline, "top");
+
     // Caret & Selection & canvasToEm round-trip
     const [emU, emV] = canvasToEm(52, 68, originX, baselineY, fontSize);
     assert.equal(emU, ONE_EM);
     assert.equal(emV, ONE_EM);
 
-    drawSelection(mockCtx, [{ u: ONE_EM, v: -ONE_EM / 4, width: 2 * ONE_EM, extentV: ONE_EM }], originX, baselineY, fontSize);
+    drawSelection(
+        mockCtx,
+        [{ u: ONE_EM, v: -ONE_EM / 4, width: 2 * ONE_EM, extentV: ONE_EM }],
+        originX,
+        baselineY,
+        fontSize
+    );
     drawCaret(
         mockCtx,
         { u: ONE_EM, vBase: 0, ascent: (3 * ONE_EM) / 4, descent: ONE_EM / 4, scale: ONE_EM, role: 0 },

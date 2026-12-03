@@ -250,6 +250,8 @@ export function drawTape(
                 if (cp !== 0) {
                     ctx.save();
                     ctx.font = `${scalePx}px serif`;
+                    ctx.textAlign = "left";
+                    ctx.textBaseline = "alphabetic";
                     ctx.fillText(String.fromCodePoint(cp), gx, gy);
                     ctx.restore();
                 }
