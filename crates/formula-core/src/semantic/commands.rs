@@ -1595,79 +1595,44 @@ pub(super) fn make_text_char_item(
 // Post-Atom Script & Limit Attachment (`^`, `_`, `'`, `\limits`, `\nolimits`)
 // ============================================================================
 
-/// Unwraps a transparent `\style` `Boxed` wrapper around `Scripts` (`\style{color:red}{x_i}^2`)
-/// by distributing the `Boxed` styling onto `base`, `sup`, and `sub` individually so outer scripts
-/// merge onto the same `Scripts` node with exact glyph script coordinates!
+/// Unwraps transparent `\style` [`SemanticKind::Boxed`] and `\class`/`\cssId`/`\href`/`\data`
+/// single-item non-brace [`SemanticKind::Row`] wrappers around [`SemanticKind::Scripts`]
+/// (`\style{color:red}{x_i}^2`, `\class{foo}{x_i}^2`) while preserving each part's source span
+/// so outer scripts merge onto the same `Scripts` node and detect double scripts in strict mode.
 fn distribute_unframed_boxed_scripts(
     item: &SemanticItem,
     ctx: &mut LowerCtx<'_, '_>,
 ) -> Option<(SemanticItem, Option<SemanticItem>, Option<SemanticItem>)> {
-    let SemanticKind::Boxed {
-        body,
-        ink,
-        surface,
-        border_ink,
-        border_thickness,
-        border_dashed,
-        border_sides,
-        padding,
-        width_override: None,
-        placement,
-        class,
-    } = &item.node.kind
-    else {
-        return None;
-    };
-    if border_thickness.value != 0 || padding.value != 0 {
-        return None;
-    }
-    // Check inside single-item non-brace Row if needed.
-    let scripts_node = match &body.node.kind {
-        SemanticKind::Scripts {
-            is_prescript: false,
-            ..
-        } => &body.node,
-        SemanticKind::Row {
-            items,
-            is_brace_scope: false,
-            ..
-        } if items.len() == 1
-            && matches!(
-                items[0].node.kind,
-                SemanticKind::Scripts {
-                    is_prescript: false,
-                    ..
-                }
-            ) =>
-        {
-            &items[0].node
-        }
-        _ => return None,
-    };
-    let SemanticKind::Scripts {
-        base: inner_b,
-        sup: inner_sup,
-        sub: inner_sub,
-        is_prescript: false,
-    } = &scripts_node.kind
-    else {
-        return None;
-    };
+    let mut cur = &item.node;
+    let mut acc_rel = 0u32;
+    let mut peeled_row = false;
+    let mut boxed_spec: Option<BoxedWrapSpec> = None;
 
-    let mut wrap_part = |part: &SemanticItem| -> SemanticItem {
-        let remapped = remap_synthetic_node(&part.node, 0);
-        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
-        SemanticItem {
-            rel_src_start: item.rel_src_start,
-            src_len: 0,
-            node: Arc::new(SemanticNode::new(
-                0,
-                SemanticKind::Boxed {
-                    body: SemanticItem {
-                        rel_src_start: 0,
-                        src_len: 0,
-                        node: remapped,
-                    },
+    loop {
+        match &cur.kind {
+            SemanticKind::Row {
+                items,
+                is_brace_scope: false,
+                ..
+            } if items.len() == 1 => {
+                peeled_row = true;
+                acc_rel = acc_rel.saturating_add(items[0].rel_src_start);
+                cur = &items[0].node;
+            }
+            SemanticKind::Boxed {
+                body,
+                ink,
+                surface,
+                border_ink,
+                border_thickness,
+                border_dashed,
+                border_sides,
+                padding,
+                width_override: None,
+                placement,
+                class,
+            } if boxed_spec.is_none() && border_thickness.value == 0 && padding.value == 0 => {
+                boxed_spec = Some(BoxedWrapSpec {
                     ink: *ink,
                     surface: *surface,
                     border_ink: *border_ink,
@@ -1678,17 +1643,94 @@ fn distribute_unframed_boxed_scripts(
                     width_override: None,
                     placement: *placement,
                     class: *class,
+                });
+                acc_rel = acc_rel.saturating_add(body.rel_src_start);
+                cur = &body.node;
+            }
+            _ => break,
+        }
+    }
+
+    if !peeled_row && boxed_spec.is_none() {
+        return None;
+    }
+
+    let SemanticKind::Scripts {
+        base: inner_b,
+        sup: inner_sup,
+        sub: inner_sub,
+        is_prescript: false,
+    } = &cur.kind
+    else {
+        return None;
+    };
+
+    let base_rel_in_item = acc_rel
+        .saturating_add(inner_b.rel_src_start)
+        .min(item.src_len);
+    let base_len_in_item = inner_b
+        .src_len
+        .min(item.src_len.saturating_sub(base_rel_in_item));
+    let rebased_inner_b =
+        super::rebase_item_span(inner_b.clone(), base_rel_in_item, base_len_in_item);
+
+    let wrapped_b = if let Some(spec) = boxed_spec {
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        SemanticItem {
+            rel_src_start: item.rel_src_start,
+            src_len: item.src_len,
+            node: Arc::new(SemanticNode::new(
+                item.src_len,
+                SemanticKind::Boxed {
+                    body: rebased_inner_b,
+                    ink: spec.ink,
+                    surface: spec.surface,
+                    border_ink: spec.border_ink,
+                    border_thickness: spec.border_thickness,
+                    border_dashed: spec.border_dashed,
+                    border_sides: spec.border_sides,
+                    padding: spec.padding,
+                    width_override: None,
+                    placement: spec.placement,
+                    class: spec.class,
+                },
+            )),
+        }
+    } else {
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        SemanticItem {
+            rel_src_start: item.rel_src_start,
+            src_len: item.src_len,
+            node: Arc::new(SemanticNode::new(
+                item.src_len,
+                SemanticKind::Row {
+                    items: Arc::from([rebased_inner_b]),
+                    is_brace_scope: false,
+                    edit_zone: false,
                 },
             )),
         }
     };
 
-    let mut wrapped_b = wrap_part(inner_b);
-    wrapped_b.rel_src_start = item.rel_src_start;
-    wrapped_b.src_len = item.src_len;
-    wrapped_b.node = remap_synthetic_node(&wrapped_b.node, item.src_len);
-    let wrapped_sup = inner_sup.as_ref().map(&mut wrap_part);
-    let wrapped_sub = inner_sub.as_ref().map(&mut wrap_part);
+    let mut wrap_script_part = |part: &SemanticItem| -> SemanticItem {
+        let part_rel = item
+            .rel_src_start
+            .saturating_add(acc_rel)
+            .saturating_add(part.rel_src_start);
+        let raw_part = SemanticItem {
+            rel_src_start: part_rel,
+            src_len: part.src_len,
+            node: Arc::clone(&part.node),
+        };
+        if let Some(spec) = boxed_spec {
+            spec.apply_item(raw_part, ctx)
+        } else {
+            raw_part
+        }
+    };
+
+    let wrapped_sup = inner_sup.as_ref().map(&mut wrap_script_part);
+    let wrapped_sub = inner_sub.as_ref().map(&mut wrap_script_part);
     Some((wrapped_b, wrapped_sup, wrapped_sub))
 }
 
@@ -12748,13 +12790,9 @@ async fn try_lower_color_or_box(
             }
             let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);
-            let unwrapped_body = unwrap_single_parsed_arg(body);
-            let remapped = remap_synthetic_node(&unwrapped_body.node, total_len);
-            Some(Some(SemanticItem {
-                rel_src_start: rel_start,
-                src_len: total_len,
-                node: remapped,
-            }))
+            Some(Some(wrap_preserved_arg_item(
+                body, rel_start, total_len, ctx,
+            )))
         }
         "style" => {
             let (css_raw, after_css) = if ctx.is_strict() {
@@ -12789,6 +12827,7 @@ async fn try_lower_color_or_box(
             });
             let total_len = end_rel.saturating_sub(rel_start);
             let cls = infer_semantic_class(&body.node);
+            let rebased_body = rebase_arg_within_cmd(body, rel_start, total_len);
             ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
             Some(Some(SemanticItem {
                 rel_src_start: rel_start,
@@ -12796,11 +12835,7 @@ async fn try_lower_color_or_box(
                 node: Arc::new(SemanticNode::new(
                     total_len,
                     SemanticKind::Boxed {
-                        body: SemanticItem {
-                            rel_src_start: body.rel_src_start.saturating_sub(rel_start),
-                            src_len: body.src_len,
-                            node: body.node,
-                        },
+                        body: rebased_body,
                         ink,
                         surface,
                         border_ink,
@@ -13974,6 +14009,35 @@ fn unwrap_single_parsed_arg(item: SemanticItem) -> SemanticItem {
         };
     }
     item
+}
+
+fn rebase_arg_within_cmd(body: SemanticItem, rel_start: u32, total_len: u32) -> SemanticItem {
+    let rel_in_cmd = body.rel_src_start.saturating_sub(rel_start).min(total_len);
+    let max_len = total_len.saturating_sub(rel_in_cmd);
+    let clamped_len = body.src_len.min(max_len);
+    super::rebase_item_span(body, rel_in_cmd, clamped_len)
+}
+
+fn wrap_preserved_arg_item(
+    body: SemanticItem,
+    rel_start: u32,
+    total_len: u32,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> SemanticItem {
+    let child = rebase_arg_within_cmd(unwrap_single_parsed_arg(body), rel_start, total_len);
+    ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+    SemanticItem {
+        rel_src_start: rel_start,
+        src_len: total_len,
+        node: Arc::new(SemanticNode::new(
+            total_len,
+            SemanticKind::Row {
+                items: Arc::from([child]),
+                is_brace_scope: false,
+                edit_zone: false,
+            },
+        )),
+    }
 }
 
 fn token_triggers_dots(
@@ -17074,13 +17138,9 @@ async fn try_lower_special_command(
                 .saturating_add(tip.src_len)
                 .max(after_b)
                 .saturating_sub(rel_start);
-            let unwrapped_body = unwrap_single_parsed_arg(body);
-            let remapped = remap_synthetic_node(&unwrapped_body.node, total_len);
-            Some(Some(SemanticItem {
-                rel_src_start: rel_start,
-                src_len: total_len,
-                node: remapped,
-            }))
+            Some(Some(wrap_preserved_arg_item(
+                body, rel_start, total_len, ctx,
+            )))
         }
         "toggle" => {
             let mut first_state: Option<SemanticItem> = None;

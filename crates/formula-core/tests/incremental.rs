@@ -3562,3 +3562,106 @@ fn physics_grid_generators_expand_into_enclosing_grid_in_session() {
         );
     }
 }
+
+#[test]
+fn html_and_action_wrapper_commands_preserve_descendant_source_spans() {
+    let cases = [
+        (r"\class{foo}{xy}", 12u32, 13u32),
+        (r"\cssId{myid}{xy}", 13, 14),
+        (r"\href{https://example.com}{xy}", 27, 28),
+        (r"\data{k=v}{xy}", 11, 12),
+        (r"\style{color:red}{xy}", 18, 19),
+        (r"\mathtip{xy}{tip}", 9, 10),
+        (r"\texttip{xy}{a tip}", 9, 10),
+    ];
+
+    for (src, x_off, y_off) in cases {
+        let snap = compile_math(src, MathMode::Inline);
+        let chars: Vec<_> = snap
+            .emit_tape()
+            .as_slice()
+            .iter()
+            .copied()
+            .filter(|c| c.op == FlatOp::DrawChar)
+            .collect();
+        assert_eq!(chars.len(), 2, "expected 2 glyphs for {src}, got {chars:?}");
+        assert_eq!(
+            (chars[0].src_start, chars[0].src_end),
+            (x_off, x_off + 1),
+            "x span mismatch in {src}"
+        );
+        assert_eq!(
+            (chars[1].src_start, chars[1].src_end),
+            (y_off, y_off + 1),
+            "y span mismatch in {src}"
+        );
+
+        let hit_x = snap.hit_test(
+            chars[0].u + chars[0].width / 4,
+            chars[0].v + chars[0].ascent / 2,
+        );
+        let hit_y = snap.hit_test(
+            chars[1].u + chars[1].width / 4,
+            chars[1].v + chars[1].ascent / 2,
+        );
+        assert_eq!(
+            (hit_x.src_start, hit_x.src_len),
+            (x_off, 1),
+            "hit_test x in {src}"
+        );
+        assert_eq!(
+            (hit_y.src_start, hit_y.src_len),
+            (y_off, 1),
+            "hit_test y in {src}"
+        );
+
+        let rx = snap.selection_rects((x_off as usize)..(x_off as usize + 1));
+        let ry = snap.selection_rects((y_off as usize)..(y_off as usize + 1));
+        assert_eq!(rx.len(), 1, "selection_rects x in {src}");
+        assert_eq!(ry.len(), 1, "selection_rects y in {src}");
+        assert_eq!(rx[0].u, chars[0].u, "selection x u in {src}");
+        assert_eq!(ry[0].u, chars[1].u, "selection y u in {src}");
+        assert!(
+            rx[0].u + rx[0].width <= ry[0].u,
+            "non-overlapping x/y rects in {src}"
+        );
+
+        let mut sess = Session::with_text(src, SessionOpts::default());
+        sess.edit(Edit {
+            delete: (y_off as usize)..(y_off as usize + 1),
+            insert: "z",
+        });
+        let cold = compile_math(sess.source(), MathMode::Disp);
+        assert_eq!(
+            sess.snapshot(),
+            &cold,
+            "incremental mismatch after edit in {src}"
+        );
+    }
+
+    // Scripted and single-char `\mathop` wrappers also preserve exact character spans.
+    let scripted = compile_math(r"\class{foo}{x_i}^2", MathMode::Inline);
+    let sc_spans: Vec<(u32, u32)> = scripted
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .filter(|c| c.op == FlatOp::DrawChar)
+        .map(|c| (c.src_start, c.src_end))
+        .collect();
+    assert_eq!(sc_spans, vec![(12, 13), (17, 18), (14, 15)]);
+
+    let mathop = compile_math(r"\mathop{\class{foo}{g}}_i^n", MathMode::Disp);
+    let op_spans: Vec<(u32, u32)> = mathop
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .filter(|c| c.op == FlatOp::DrawChar)
+        .map(|c| (c.src_start, c.src_end))
+        .collect();
+    assert!(
+        op_spans.contains(&(20, 21))
+            && op_spans.contains(&(24, 25))
+            && op_spans.contains(&(26, 27)),
+        "expected exact spans for g, i, n in \\mathop{{\\class{{foo}}{{g}}}}_i^n, got {op_spans:?}"
+    );
+}

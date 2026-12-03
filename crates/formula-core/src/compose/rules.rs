@@ -3133,7 +3133,7 @@ impl Composer<'_, '_> {
             // `\mathop{...}` is unwrapped and treated as a large operator!
             if let Some(sym) = peel_single_math_sym(&b_item.node, ctx, false) {
                 let sym_op = self.compose_large_op_sym(
-                    b_item.src_len,
+                    sym.src_len,
                     sym.raw_ch,
                     sym.styled_ch,
                     sym.fc,
@@ -3152,8 +3152,8 @@ impl Composer<'_, '_> {
                         items: Arc::from([ChildItem {
                             du: 0,
                             dv: 0,
-                            rel_src_start: b_item.rel_src_start,
-                            src_len: b_item.src_len,
+                            rel_src_start: b_item.rel_src_start.saturating_add(sym.rel_offset),
+                            src_len: sym.src_len,
                             content: IrElement::SubFrame(sym_op.frame),
                         }]),
                     }),
@@ -3599,7 +3599,7 @@ impl Composer<'_, '_> {
                 self.record_char(acc_ch);
             }
             let bare_box = self.compose_sym(
-                base.src_len,
+                sym.src_len,
                 sym.raw_ch,
                 sym.styled_ch,
                 sym.fc,
@@ -3621,8 +3621,8 @@ impl Composer<'_, '_> {
                 None => None,
             };
             let mut scripted = self.attach_side_script_boxes(
-                base.rel_src_start,
-                base.src_len,
+                base.rel_src_start.saturating_add(sym.rel_offset),
+                sym.src_len,
                 bare_box,
                 true,
                 false,
@@ -3673,21 +3673,30 @@ impl Composer<'_, '_> {
         // 4. Standard TeX Rule 18 side scripts!
         // When `base` is a single math `Sym` (or `{Sym}` with `class == Ord`), compose it WITHOUT
         // folding `italic_corr` into `bounds.width` (Rule 18 vs Rule 17)!
-        let base_box = if let Some(sym) = peel_single_math_sym(&base.node, ctx, false) {
-            self.compose_sym(
-                base.src_len,
-                sym.raw_ch,
-                sym.styled_ch,
-                sym.fc,
-                sym.bold_mode,
-                false,
-                sym.class,
-                sym.ctx,
-                false,
-            )
-        } else {
-            self.compose_cached(&base.node, ctx).await
-        };
+        let (base_rel_start, base_src_len, base_box) =
+            if let Some(sym) = peel_single_math_sym(&base.node, ctx, false) {
+                (
+                    base.rel_src_start.saturating_add(sym.rel_offset),
+                    sym.src_len,
+                    self.compose_sym(
+                        sym.src_len,
+                        sym.raw_ch,
+                        sym.styled_ch,
+                        sym.fc,
+                        sym.bold_mode,
+                        false,
+                        sym.class,
+                        sym.ctx,
+                        false,
+                    ),
+                )
+            } else {
+                (
+                    base.rel_src_start,
+                    base.src_len,
+                    self.compose_cached(&base.node, ctx).await,
+                )
+            };
 
         let sup_box = match sup {
             Some(s) => Some((s, self.compose_cached(&s.node, ctx.sup_ctx()).await)),
@@ -3700,8 +3709,8 @@ impl Composer<'_, '_> {
         let char_base = base_box.is_one_char;
         let large_op = base_box.slant_in_advance;
         self.attach_side_script_boxes(
-            base.rel_src_start,
-            base.src_len,
+            base_rel_start,
+            base_src_len,
             base_box,
             char_base,
             large_op,
@@ -8995,6 +9004,8 @@ struct PeeledSym {
     bold_mode: bool,
     class: SemAtomClass,
     ctx: TypesetCtx,
+    rel_offset: u32,
+    src_len: u32,
 }
 
 /// Peels single-item [`SemanticKind::Row`]s and unpadded/unbordered color [`SemanticKind::Boxed`]
@@ -9005,6 +9016,7 @@ fn peel_single_math_sym(
     allow_any_class_in_brace: bool,
 ) -> Option<PeeledSym> {
     let mut cur = node;
+    let mut rel_offset = 0u32;
     let mut inside_brace_scope = false;
     loop {
         match &cur.kind {
@@ -9016,6 +9028,7 @@ fn peel_single_math_sym(
                 if *is_brace_scope {
                     inside_brace_scope = true;
                 }
+                rel_offset = rel_offset.saturating_add(items[0].rel_src_start);
                 cur = &items[0].node;
             }
             SemanticKind::Boxed {
@@ -9034,6 +9047,7 @@ fn peel_single_math_sym(
                 if ink.is_explicit() {
                     ctx.ink = *ink;
                 }
+                rel_offset = rel_offset.saturating_add(body.rel_src_start);
                 cur = &body.node;
             }
             SemanticKind::Sym {
@@ -9054,6 +9068,8 @@ fn peel_single_math_sym(
                     bold_mode: *bold_mode,
                     class: *class,
                     ctx,
+                    rel_offset,
+                    src_len: cur.src_len,
                 });
             }
             _ => return None,
@@ -9068,9 +9084,11 @@ type AccentedSymResult = Option<(Vec<(char, bool, TypesetCtx)>, PeeledSym)>;
 fn peel_accented_single_sym(node: &SemanticNode, mut ctx: TypesetCtx) -> AccentedSymResult {
     let mut accents = Vec::new();
     let mut cur = node;
+    let mut rel_offset = 0u32;
     loop {
         match &cur.kind {
             SemanticKind::Row { items, .. } if items.len() == 1 => {
+                rel_offset = rel_offset.saturating_add(items[0].rel_src_start);
                 cur = &items[0].node;
             }
             SemanticKind::Boxed {
@@ -9089,6 +9107,7 @@ fn peel_accented_single_sym(node: &SemanticNode, mut ctx: TypesetCtx) -> Accente
                 if ink.is_explicit() {
                     ctx.ink = *ink;
                 }
+                rel_offset = rel_offset.saturating_add(body.rel_src_start);
                 cur = &body.node;
             }
             SemanticKind::Accent {
@@ -9098,6 +9117,7 @@ fn peel_accented_single_sym(node: &SemanticNode, mut ctx: TypesetCtx) -> Accente
             } => {
                 accents.push((*accent_ch, *wide, ctx));
                 ctx = ctx.cramped_ctx();
+                rel_offset = rel_offset.saturating_add(body.rel_src_start);
                 cur = &body.node;
             }
             _ => break,
@@ -9106,7 +9126,8 @@ fn peel_accented_single_sym(node: &SemanticNode, mut ctx: TypesetCtx) -> Accente
     if accents.is_empty() {
         return None;
     }
-    let sym = peel_single_math_sym(cur, ctx, false)?;
+    let mut sym = peel_single_math_sym(cur, ctx, false)?;
+    sym.rel_offset = rel_offset.saturating_add(sym.rel_offset);
     Some((accents, sym))
 }
 

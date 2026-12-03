@@ -6361,3 +6361,44 @@ fn sized_group_script_drop_and_single_word_operatorname_parity() {
     let builtin_log = render_latex(r"\log_2", &stub, &opts).expect("log_2");
     assert_eq!(op_log, builtin_log);
 }
+
+#[test]
+fn html_wrappers_preserve_operator_and_script_semantics() {
+    let stub = formula_core::font::StubFont::default();
+    let disp = RenderOptions {
+        style: Style::Display,
+        ..Default::default()
+    };
+    let text = RenderOptions {
+        style: Style::Text,
+        ..Default::default()
+    };
+
+    for (wrapped, plain, opts) in [
+        (r"\class{foo}{\sum}_{i=1}^n", r"\sum_{i=1}^n", &disp),
+        (
+            r"\href{https://example.com}{\sum}\nolimits_{i=1}^n",
+            r"\sum\nolimits_{i=1}^n",
+            &disp,
+        ),
+        (r"\cssId{id}{\int}\limits_a^b", r"\int\limits_a^b", &disp),
+        (r"\data{k=v}{x_i}^2", r"x_i^2", &text),
+        (r"\mathop{\class{foo}{g}}_i^n", r"\mathop{g}_i^n", &disp),
+        (r"\not\class{foo}{=}", r"\not=", &text),
+    ] {
+        assert_eq!(
+            render_latex(wrapped, &stub, opts).unwrap(),
+            render_latex(plain, &stub, opts).unwrap(),
+            "layout mismatch for {wrapped}"
+        );
+    }
+
+    let err_sup = render_latex(r"\class{foo}{x^2}^3", &stub, &text)
+        .unwrap_err()
+        .to_string();
+    assert!(err_sup.contains("Double exponent"), "{err_sup}");
+    let err_sub = render_latex(r"\href{https://example.com}{x_2}_3", &stub, &text)
+        .unwrap_err()
+        .to_string();
+    assert!(err_sub.contains("Double subscripts"), "{err_sub}");
+}
