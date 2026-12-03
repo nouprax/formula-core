@@ -6594,3 +6594,68 @@ fn scoped_rows_preserve_negative_advances_and_valid_svg() {
         );
     }
 }
+
+#[test]
+fn macro_expanded_vboxes_and_groups_scope_local_settings() {
+    let stub = formula_core::font::StubFont::default();
+    let opts = RenderOptions::default();
+
+    // 1. Macro-expanded `\vtop`, `\vbox`, `\vcenter` capture inner `\hsize` without leaking it.
+    let direct = render_latex(r"\vtop{\hsize=2em a+b}", &stub, &opts).unwrap();
+    let expanded = render_latex(r"\def\A{\vtop{\hsize=2em a+b}}\A", &stub, &opts).unwrap();
+    assert!(
+        (expanded.width - 2.0).abs() < 1e-4 && (expanded.width - direct.width).abs() < 1e-4,
+        "macro-expanded \\vtop{{\\hsize=2em a+b}} width mismatch: got {}, direct {}",
+        expanded.width,
+        direct.width
+    );
+    assert!(
+        (expanded.descent - direct.descent).abs() < 1e-4,
+        "macro-expanded \\vtop{{\\hsize=2em a+b}} must wrap onto second line: {} vs {}",
+        expanded.descent,
+        direct.descent
+    );
+
+    let unbraced_arg = render_latex(r"\def\B{\hsize=2em a+b}\vtop\B", &stub, &opts).unwrap();
+    assert!(
+        (unbraced_arg.width - direct.width).abs() < 1e-4
+            && (unbraced_arg.descent - direct.descent).abs() < 1e-4,
+        "unbraced macro arg \\vtop\\B mismatch: {} vs {}",
+        unbraced_arg.width,
+        direct.width
+    );
+
+    // 2. Expanded brace groups restore `\hsize` and `local_size_scale` (`\Huge`) while preserving `\def` in strict mode.
+    let nat_vtop = render_latex(r"\vtop{a+b}", &stub, &opts).unwrap();
+    let no_leak_hsize = render_latex(r"\def\A{{\hsize=5em}}\A\vtop{a+b}", &stub, &opts).unwrap();
+    assert!(
+        (no_leak_hsize.width - nat_vtop.width).abs() < 1e-4,
+        "expanded group \\hsize must not leak: got {}, expected {}",
+        no_leak_hsize.width,
+        nat_vtop.width
+    );
+
+    let no_leak_size =
+        render_latex(r"\def\A{{\Huge x}}\A\hsize=1em\vtop{a}", &stub, &opts).unwrap();
+    let direct_size = render_latex(r"{\Huge x}\hsize=1em\vtop{a}", &stub, &opts).unwrap();
+    assert!(
+        (no_leak_size.width - direct_size.width).abs() < 1e-4,
+        "expanded group \\Huge must not scale subsequent \\hsize=1em: got {}, expected {}",
+        no_leak_size.width,
+        direct_size.width
+    );
+
+    let text_grp = render_latex(r"\def\A{{\Huge x}}\text{\A y}", &stub, &opts).unwrap();
+    let text_direct = render_latex(r"\text{{\Huge x} y}", &stub, &opts).unwrap();
+    assert!(
+        (text_grp.width - text_direct.width).abs() < 1e-4,
+        "expanded text brace group must restore size: {} vs {}",
+        text_grp.width,
+        text_direct.width
+    );
+
+    // User macro definitions inside `{...}` intentionally persist in strict MathJax mode.
+    let persist_def = render_latex(r"\def\A{{\def\K{z}}}\A\K", &stub, &opts).unwrap();
+    let z_only = render_latex("z", &stub, &opts).unwrap();
+    assert!((persist_def.width - z_only.width).abs() < 1e-4);
+}

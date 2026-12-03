@@ -307,21 +307,19 @@ pub(super) async fn lower_text_token(
         TokenKind::OpenBrace => {
             let mut sub_stream =
                 collect_expanded_brace_substream(stream, src_len, item_abs_end, ctx.scope_abs_base);
-            let sub_env = ctx.env.clone();
-            let mut saved_local = ctx.local_delta.clone();
-            let saved_global = std::mem::take(&mut ctx.global_delta);
+            let saved_grp = ctx.enter_local_group();
+            let saved_strict = ctx
+                .strict
+                .as_ref()
+                .map(|s| (s.current_size_scale, s.operator_letters, s.is_inner));
             let (sub_items, _) =
                 lower_stream_until(&mut sub_stream, *mode, ctx, StopCond::None).await;
-            if !ctx.is_strict() {
-                let inner_global = std::mem::replace(&mut ctx.global_delta, saved_global);
-                *ctx.env = sub_env;
-                if inner_global.has_entries() {
-                    ctx.env.merge_from(&inner_global);
-                    ctx.global_delta.merge_from(&inner_global);
-                    saved_local.merge_from(&inner_global);
-                }
-                ctx.local_delta = saved_local;
+            if let (Some((sz, op_l, is_in)), Some(s)) = (saved_strict, ctx.strict.as_deref_mut()) {
+                s.current_size_scale = sz;
+                s.operator_letters = op_l;
+                s.is_inner = is_in;
             }
+            ctx.exit_local_group(saved_grp);
             ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
             items.push(SemanticItem {
                 rel_src_start: rel_start,
@@ -2406,10 +2404,33 @@ pub(super) async fn read_field_arg_named(
     ctx: &mut LowerCtx<'_, '_>,
     fallback_rel: u32,
 ) -> SemanticItem {
-    if let Some(arg) =
-        read_math_arg_scoped(Some(cs_display), stream, mode, ctx, fallback_rel, true).await
+    read_field_arg_capturing_hsize(cs_display, stream, mode, ctx, fallback_rel)
+        .await
+        .0
+}
+
+async fn read_field_arg_capturing_hsize(
+    cs_display: &str,
+    stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+    fallback_rel: u32,
+) -> (SemanticItem, Option<SemDim>) {
+    let mut captured_hsize = ctx
+        .probe_macro("@hsize")
+        .and_then(|m| decode_hsize_macro(&m));
+    if let Some(arg) = read_math_arg_capturing_hsize(
+        Some(cs_display),
+        stream,
+        mode,
+        ctx,
+        fallback_rel,
+        true,
+        Some(&mut captured_hsize),
+    )
+    .await
     {
-        arg
+        (arg, captured_hsize)
     } else {
         if ctx.is_strict() && !ctx.has_strict_err() {
             ctx.strict_err_at(
@@ -2421,11 +2442,14 @@ pub(super) async fn read_field_arg_named(
             ctx.issue("missing-arg", "missing command argument", fallback_rel, 0);
         }
         ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
-        SemanticItem {
-            rel_src_start: fallback_rel,
-            src_len: 0,
-            node: Arc::new(SemanticNode::new(0, SemanticKind::Placeholder)),
-        }
+        (
+            SemanticItem {
+                rel_src_start: fallback_rel,
+                src_len: 0,
+                node: Arc::new(SemanticNode::new(0, SemanticKind::Placeholder)),
+            },
+            captured_hsize,
+        )
     }
 }
 
@@ -2447,6 +2471,27 @@ async fn read_math_arg_scoped(
     fallback_rel: u32,
     expand_in_arg_scope: bool,
 ) -> Option<SemanticItem> {
+    read_math_arg_capturing_hsize(
+        caller_cs,
+        stream,
+        mode,
+        ctx,
+        fallback_rel,
+        expand_in_arg_scope,
+        None,
+    )
+    .await
+}
+
+async fn read_math_arg_capturing_hsize(
+    caller_cs: Option<&str>,
+    stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+    fallback_rel: u32,
+    expand_in_arg_scope: bool,
+    capture_hsize: Option<&mut Option<SemDim>>,
+) -> Option<SemanticItem> {
     #[allow(clippy::too_many_arguments)]
     fn frame<'f, 'a, 'b>(
         calls: &crate::stack::Calls,
@@ -2456,6 +2501,7 @@ async fn read_math_arg_scoped(
         ctx: &'f mut LowerCtx<'a, 'b>,
         fallback_rel: u32,
         expand_in_arg_scope: bool,
+        capture_hsize: Option<&'f mut Option<SemDim>>,
         out: crate::stack::Out<Option<SemanticItem>>,
     ) -> crate::stack::Frame<'f> {
         calls.frame(|| async move {
@@ -2467,6 +2513,7 @@ async fn read_math_arg_scoped(
                     ctx,
                     fallback_rel,
                     expand_in_arg_scope,
+                    capture_hsize,
                 )
                 .await,
             )
@@ -2483,12 +2530,14 @@ async fn read_math_arg_scoped(
                 ctx,
                 fallback_rel,
                 expand_in_arg_scope,
+                capture_hsize,
                 out,
             )
         })
         .await
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline(always)]
 async fn lower_unbraced_macro_arg(
     tok: CstToken,
@@ -2498,6 +2547,7 @@ async fn lower_unbraced_macro_arg(
     abs_end: u32,
     mode: ScopeMode,
     ctx: &mut LowerCtx<'_, '_>,
+    capture_hsize: Option<&mut Option<SemDim>>,
 ) -> SemanticItem {
     let mut sub_stream = TokenStream::from_expanded_tokens_with_origin(
         std::slice::from_ref(&tok),
@@ -2506,24 +2556,19 @@ async fn lower_unbraced_macro_arg(
         abs_start,
         abs_end,
     );
-    let saved_env = ctx.env.clone();
-    let mut saved_local = ctx.local_delta.clone();
-    let saved_global = std::mem::take(&mut ctx.global_delta);
+    sub_stream.scope_abs_base = ctx.scope_abs_base;
+    let saved_grp = ctx.enter_local_group();
     let saved_scale = ctx.strict.as_ref().map_or(1.0, |s| s.current_size_scale);
     let (mut sub_items, _) = lower_stream_until(&mut sub_stream, mode, ctx, StopCond::None).await;
+    if let Some(slot) = capture_hsize {
+        *slot = ctx
+            .probe_macro("@hsize")
+            .and_then(|m| decode_hsize_macro(&m));
+    }
     if let Some(s) = ctx.strict.as_mut() {
         s.current_size_scale = saved_scale;
     }
-    if !ctx.is_strict() {
-        let inner_global = std::mem::replace(&mut ctx.global_delta, saved_global);
-        *ctx.env = saved_env;
-        if inner_global.has_entries() {
-            ctx.env.merge_from(&inner_global);
-            ctx.global_delta.merge_from(&inner_global);
-            saved_local.merge_from(&inner_global);
-        }
-        ctx.local_delta = saved_local;
-    }
+    ctx.exit_local_group(saved_grp);
 
     if sub_items.len() == 1 {
         return sub_items.pop().unwrap();
@@ -2553,6 +2598,7 @@ async fn read_math_arg_inner(
     ctx: &mut LowerCtx<'_, '_>,
     fallback_rel: u32,
     expand_in_arg_scope: bool,
+    mut capture_hsize: Option<&mut Option<SemDim>>,
 ) -> Option<SemanticItem> {
     loop {
         stream.skip_ws_and_comments();
@@ -2584,6 +2630,7 @@ async fn read_math_arg_inner(
                         let open_len = cst_sub.children[0].text_len();
                         let close_off = ctx.scope_abs_base + rel_start + src_len;
                         let saved_abs = ctx.scope_abs_base;
+                        let saved_grp = ctx.enter_local_group();
                         let saved_scale = ctx.strict.as_ref().map_or(1.0, |s| s.current_size_scale);
                         let saved_boundary = ctx
                             .strict
@@ -2595,9 +2642,10 @@ async fn read_math_arg_inner(
                             s.enclosing_boundary =
                                 super::EnclosingBoundary::CloseBrace { end_off: close_off };
                         }
-                        let mut inner_s = TokenStream::from_elements(
+                        let mut inner_s = TokenStream::from_elements_with_abs(
                             &cst_sub.children[1..cst_sub.children.len() - 1],
                             0,
+                            ctx.scope_abs_base,
                         );
                         inner_s.last_abs_end = ctx.scope_abs_base;
                         let (mut sub_items, _, _) = super::lower_stream_until_scoped(
@@ -2608,6 +2656,12 @@ async fn read_math_arg_inner(
                             false,
                         )
                         .await;
+                        if let Some(slot) = capture_hsize.as_deref_mut() {
+                            *slot = ctx
+                                .probe_macro("@hsize")
+                                .and_then(|m| decode_hsize_macro(&m));
+                        }
+                        ctx.exit_local_group(saved_grp);
                         ctx.scope_abs_base = saved_abs;
                         if let Some(s) = ctx.strict.as_mut() {
                             s.current_size_scale = saved_scale;
@@ -2773,12 +2827,20 @@ async fn read_math_arg_inner(
                             item_abs_start,
                             stream.last_abs_end,
                         );
+                        sub_stream.scope_abs_base = ctx.scope_abs_base;
+                        let saved_grp = ctx.enter_local_group();
                         let saved_scale = ctx.strict.as_ref().map_or(1.0, |s| s.current_size_scale);
                         let (sub_items, _) =
                             lower_stream_until(&mut sub_stream, mode, ctx, StopCond::None).await;
+                        if let Some(slot) = capture_hsize.as_deref_mut() {
+                            *slot = ctx
+                                .probe_macro("@hsize")
+                                .and_then(|m| decode_hsize_macro(&m));
+                        }
                         if let Some(s) = ctx.strict.as_mut() {
                             s.current_size_scale = saved_scale;
                         }
+                        ctx.exit_local_group(saved_grp);
                         ctx.depth -= 1;
                         if ctx.has_strict_err() {
                             return None;
@@ -2803,19 +2865,15 @@ async fn read_math_arg_inner(
                         item_abs_end,
                         ctx.scope_abs_base,
                     );
-                    let saved_env = ctx.env.clone();
-                    let mut saved_local = ctx.local_delta.clone();
-                    let saved_global = std::mem::take(&mut ctx.global_delta);
+                    let saved_grp = ctx.enter_local_group();
                     let (sub_items, _) =
                         lower_stream_until(&mut sub_stream, mode, ctx, StopCond::None).await;
-                    let inner_global = std::mem::replace(&mut ctx.global_delta, saved_global);
-                    *ctx.env = saved_env;
-                    if inner_global.has_entries() {
-                        ctx.env.merge_from(&inner_global);
-                        ctx.global_delta.merge_from(&inner_global);
-                        saved_local.merge_from(&inner_global);
+                    if let Some(slot) = capture_hsize.as_deref_mut() {
+                        *slot = ctx
+                            .probe_macro("@hsize")
+                            .and_then(|m| decode_hsize_macro(&m));
                     }
-                    ctx.local_delta = saved_local;
+                    ctx.exit_local_group(saved_grp);
 
                     ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
                     return Some(SemanticItem {
@@ -2921,6 +2979,7 @@ async fn read_math_arg_inner(
                                             item_abs_end,
                                             mode,
                                             ctx,
+                                            capture_hsize,
                                         )
                                         .await,
                                     );
@@ -2985,6 +3044,7 @@ async fn read_math_arg_inner(
                                     item_abs_end,
                                     mode,
                                     ctx,
+                                    capture_hsize,
                                 )
                                 .await,
                             );
@@ -3189,6 +3249,7 @@ async fn read_math_arg_inner(
                                             item_abs_end,
                                             mode,
                                             ctx,
+                                            capture_hsize,
                                         )
                                         .await,
                                     );
@@ -3245,6 +3306,7 @@ async fn read_math_arg_inner(
                                     item_abs_end,
                                     mode,
                                     ctx,
+                                    capture_hsize,
                                 )
                                 .await,
                             );
@@ -3380,6 +3442,7 @@ async fn read_math_arg_inner(
                                         item_abs_end,
                                         mode,
                                         ctx,
+                                        capture_hsize,
                                     )
                                     .await,
                                 );
@@ -7728,6 +7791,8 @@ async fn dispatch_math_command_inner(
                     .map(|s| s.defined_cols.clone())
                     .unwrap_or_default();
                 let saved_scale = ctx.strict.as_ref().map_or(1.0, |s| s.current_size_scale);
+                let saved_local_sz = std::mem::take(&mut ctx.local_size_scale);
+                let saved_local = ctx.local_delta.clone();
                 let saved_boundary = ctx
                     .strict
                     .as_ref()
@@ -7741,6 +7806,8 @@ async fn dispatch_math_command_inner(
                 }
                 let lowered_opt =
                     lower_strict_text_piece(&trimmed, FontChoice::Roman, after_arg, ctx).await;
+                ctx.local_size_scale = saved_local_sz;
+                ctx.local_delta = saved_local;
                 if let Some(s) = ctx.strict.as_mut() {
                     s.defined_cols = saved_cols;
                     s.current_size_scale = saved_scale;
@@ -13576,14 +13643,12 @@ async fn try_lower_box_adjustment(
                     hsize_opt,
                 )
             } else {
-                let outer_hs = ctx
-                    .probe_macro("@hsize")
-                    .and_then(|m| decode_hsize_macro(&m));
-                let b = read_field_arg_named(cs_display, stream, mode, ctx, cmd_end).await;
+                let (b, captured_hs) =
+                    read_field_arg_capturing_hsize(cs_display, stream, mode, ctx, cmd_end).await;
                 if ctx.has_strict_err() {
                     return Some(None);
                 }
-                (b, outer_hs)
+                (b, captured_hs)
             };
             let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);

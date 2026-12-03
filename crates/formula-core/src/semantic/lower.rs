@@ -1672,10 +1672,12 @@ struct ExpandedGroupFrame {
     parent_mode: ScopeMode,
     parent_size_scale: f32,
     parent_op_letters: bool,
+    parent_is_inner: bool,
     parent_eqn_flags: (bool, bool, bool),
     saved_env: MacroEnv,
     saved_local: MacroDelta,
     saved_global: MacroDelta,
+    saved_local_sz: Option<EmUnit>,
     group_rel_start: u32,
     group_src_len: u32,
     in_text: bool,
@@ -1768,11 +1770,14 @@ async fn lower_stream_until_inner(
             if let Some(outer) = frame.outer_stream {
                 *stream = outer;
             }
+            ctx.local_size_scale = frame.saved_local_sz;
             if ctx.is_strict() {
+                ctx.local_delta = frame.saved_local;
                 ctx.sync_env_from_engine();
                 if let Some(s) = ctx.strict.as_deref_mut() {
                     s.current_size_scale = frame.parent_size_scale;
                     s.operator_letters = frame.parent_op_letters;
+                    s.is_inner = frame.parent_is_inner;
                     s.tag_scope.eqn_nest_start = frame.parent_eqn_flags.0;
                     s.tag_scope.eqn_nestable_parent = frame.parent_eqn_flags.1;
                     s.tag_scope.eqn_at_root_start = frame.parent_eqn_flags.2;
@@ -1939,10 +1944,14 @@ async fn lower_stream_until_inner(
                             );
                             break;
                         }
-                        let (parent_size_scale, parent_op_letters, parent_eqn_flags) = ctx
-                            .strict
-                            .as_deref_mut()
-                            .map_or((1.0, false, (false, false, false)), |s| {
+                        let (
+                            parent_size_scale,
+                            parent_op_letters,
+                            parent_is_inner,
+                            parent_eqn_flags,
+                        ) = ctx.strict.as_deref_mut().map_or(
+                            (1.0, false, false, (false, false, false)),
+                            |s| {
                                 if !items.is_empty()
                                     && let Some(al) = s.align_stack.last_mut()
                                 {
@@ -1952,13 +1961,20 @@ async fn lower_stream_until_inner(
                                     env_kind: "{".into(),
                                     ..AlignmentCtx::default()
                                 });
+                                let pin = std::mem::replace(&mut s.is_inner, true);
                                 let pns = std::mem::replace(&mut s.tag_scope.eqn_nest_start, false);
                                 let pnp =
                                     std::mem::replace(&mut s.tag_scope.eqn_nestable_parent, false);
                                 let prs =
                                     std::mem::replace(&mut s.tag_scope.eqn_at_root_start, false);
-                                (s.current_size_scale, s.operator_letters, (pns, pnp, prs))
-                            });
+                                (
+                                    s.current_size_scale,
+                                    s.operator_letters,
+                                    pin,
+                                    (pns, pnp, prs),
+                                )
+                            },
+                        );
                         ctx.depth += 1;
                         ctx.max_abs_depth = ctx.max_abs_depth.max(ctx.depth);
                         group_stack.push(ExpandedGroupFrame {
@@ -1969,10 +1985,12 @@ async fn lower_stream_until_inner(
                             parent_mode: mode,
                             parent_size_scale,
                             parent_op_letters,
+                            parent_is_inner,
                             parent_eqn_flags,
                             saved_env: MacroEnv::new(),
-                            saved_local: MacroDelta::default(),
+                            saved_local: ctx.local_delta.clone(),
                             saved_global: MacroDelta::default(),
+                            saved_local_sz: ctx.local_size_scale,
                             group_rel_start: rel_start,
                             group_src_len: src_len,
                             in_text: mode.in_text,
@@ -2002,11 +2020,14 @@ async fn lower_stream_until_inner(
                             items.push(build_infix_frac_item(num_items, den_items, inf, ctx));
                         }
                         let mut sub_items = std::mem::take(&mut items);
+                        ctx.local_delta = frame.saved_local;
+                        ctx.local_size_scale = frame.saved_local_sz;
                         ctx.sync_env_from_engine();
                         if let Some(s) = ctx.strict.as_deref_mut() {
                             let _ = s.align_stack.pop();
                             s.current_size_scale = frame.parent_size_scale;
                             s.operator_letters = frame.parent_op_letters;
+                            s.is_inner = frame.parent_is_inner;
                             s.tag_scope.eqn_nest_start = frame.parent_eqn_flags.0;
                             s.tag_scope.eqn_nestable_parent = frame.parent_eqn_flags.1;
                             s.tag_scope.eqn_at_root_start = frame.parent_eqn_flags.2;
@@ -2118,10 +2139,12 @@ async fn lower_stream_until_inner(
                             parent_mode: mode,
                             parent_size_scale: 1.0,
                             parent_op_letters: false,
+                            parent_is_inner: false,
                             parent_eqn_flags: (false, false, false),
                             saved_env: ctx.env.clone(),
                             saved_local: ctx.local_delta.clone(),
                             saved_global: std::mem::take(&mut ctx.global_delta),
+                            saved_local_sz: ctx.local_size_scale,
                             group_rel_start: rel_start,
                             group_src_len: span_len,
                             in_text: mode.in_text,
@@ -4139,11 +4162,14 @@ async fn finish_strict_end_env(
         items.push(build_infix_frac_item(num_items, den_items, inf, ctx));
     }
     let mut sub_items = std::mem::take(items);
+    ctx.local_delta = frame.saved_local;
+    ctx.local_size_scale = frame.saved_local_sz;
     ctx.sync_env_from_engine();
     if let Some(s) = ctx.strict.as_deref_mut() {
         let _ = s.align_stack.pop();
         s.current_size_scale = frame.parent_size_scale;
         s.operator_letters = frame.parent_op_letters;
+        s.is_inner = frame.parent_is_inner;
         s.tag_scope.eqn_nest_start = frame.parent_eqn_flags.0;
         s.tag_scope.eqn_nestable_parent = frame.parent_eqn_flags.1;
         s.tag_scope.eqn_at_root_start = frame.parent_eqn_flags.2;
@@ -4260,10 +4286,10 @@ fn lower_strict_user_env_call(
         return;
     }
 
-    let (parent_size_scale, parent_op_letters, parent_eqn_flags) = ctx
+    let (parent_size_scale, parent_op_letters, parent_is_inner, parent_eqn_flags) = ctx
         .strict
         .as_deref_mut()
-        .map_or((1.0, false, (false, false, false)), |s| {
+        .map_or((1.0, false, false, (false, false, false)), |s| {
             s.user_env_open_count = s.user_env_open_count.saturating_add(1);
             if !items.is_empty()
                 && let Some(al) = s.align_stack.last_mut()
@@ -4274,10 +4300,16 @@ fn lower_strict_user_env_call(
                 env_kind: "beginEnv".into(),
                 ..AlignmentCtx::default()
             });
+            let pin = std::mem::replace(&mut s.is_inner, true);
             let pns = std::mem::replace(&mut s.tag_scope.eqn_nest_start, false);
             let pnp = std::mem::replace(&mut s.tag_scope.eqn_nestable_parent, false);
             let prs = std::mem::replace(&mut s.tag_scope.eqn_at_root_start, false);
-            (s.current_size_scale, s.operator_letters, (pns, pnp, prs))
+            (
+                s.current_size_scale,
+                s.operator_letters,
+                pin,
+                (pns, pnp, prs),
+            )
         });
 
     let call_len = cur_end_rel.saturating_sub(begin_rel_start).max(1);
@@ -4291,10 +4323,12 @@ fn lower_strict_user_env_call(
         parent_mode: mode,
         parent_size_scale,
         parent_op_letters,
+        parent_is_inner,
         parent_eqn_flags,
         saved_env: MacroEnv::new(),
-        saved_local: MacroDelta::default(),
+        saved_local: ctx.local_delta.clone(),
         saved_global: MacroDelta::default(),
+        saved_local_sz: ctx.local_size_scale,
         group_rel_start: begin_rel_start,
         group_src_len: call_len,
         in_text: mode.in_text,

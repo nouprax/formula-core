@@ -3735,3 +3735,26 @@ fn session_scoped_negative_advances_preserve_geometry_and_reuse() {
     let cold = compile_math(sess.source(), MathMode::Disp);
     assert_eq!(warm, &cold);
 }
+
+#[test]
+fn session_macro_expanded_vbox_hsize_and_group_scoping() {
+    let stub = formula_core::font::StubFont::default();
+    let direct = formula_core::compile_with_font(r"\vtop{\hsize=2em a+b}", MathMode::Disp, &stub);
+    let expanded =
+        formula_core::compile_with_font(r"\def\A{\vtop{\hsize=2em a+b}}\A", MathMode::Disp, &stub);
+    assert_eq!(expanded.bounds(), direct.bounds());
+
+    let nat = formula_core::compile_with_font(r"\vtop{a+b}", MathMode::Disp, &stub);
+    let no_leak =
+        formula_core::compile_with_font(r"\def\A{{\hsize=5em}}\A\vtop{a+b}", MathMode::Disp, &stub);
+    assert_eq!(no_leak.bounds(), nat.bounds());
+
+    let no_leak_sz = formula_core::compile_with_font(
+        r"\def\A{{\Huge x}}\A\hsize=1em\vtop{a}",
+        MathMode::Disp,
+        &stub,
+    );
+    let direct_sz =
+        formula_core::compile_with_font(r"{\Huge x}\hsize=1em\vtop{a}", MathMode::Disp, &stub);
+    assert_eq!(no_leak_sz.bounds(), direct_sz.bounds());
+}
