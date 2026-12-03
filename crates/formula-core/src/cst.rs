@@ -2087,7 +2087,17 @@ fn reparse_sequence_with_reuse(
     allow_grid_seps: bool,
     counts: &mut CstStepCounts,
 ) -> Option<Vec<CstElement>> {
-    let old_total_len: usize = old_children.iter().map(|c| c.text_len() as usize).sum();
+    let mut old_total_len = 0usize;
+    let mut prefix_safe = Vec::with_capacity(old_children.len() + 1);
+    prefix_safe.push(true);
+    let mut last_sig_safe = true;
+    for el in old_children {
+        old_total_len += el.text_len() as usize;
+        if !is_ws_or_comment(el) {
+            last_sig_safe = element_is_safe_last_sig(el);
+        }
+        prefix_safe.push(last_sig_safe && element_ends_cleanly(el));
+    }
     let next_total_len = next_interior.len();
 
     // 1. Find largest safe prefix `old_children[..prefix_count]` ending strictly before `rel_del.start`.
@@ -2100,7 +2110,7 @@ fn reparse_sequence_with_reuse(
             break;
         }
         acc_bytes = next_acc;
-        if is_safe_prefix_slice(&old_children[..=i]) {
+        if prefix_safe[i + 1] {
             prefix_count = i + 1;
             prefix_bytes = acc_bytes;
         }
@@ -2118,7 +2128,7 @@ fn reparse_sequence_with_reuse(
             break;
         }
         tail_acc = cand_tail;
-        if is_safe_suffix_boundary(old_children, i) {
+        if is_safe_suffix_boundary_at(&prefix_safe, old_children, i) {
             suffix_start = i;
             suffix_bytes = tail_acc;
         }
@@ -2128,6 +2138,7 @@ fn reparse_sequence_with_reuse(
     //    if a greedy token at the end of `mid_tokens` (`\f` + `rac`, whitespace, `$` + `$`)
     //    merges into the first byte of the suffix!
     if prefix_count > 0 || suffix_start < old_children.len() {
+        let mut seam_advances = 0usize;
         while prefix_count > 0 || suffix_start < old_children.len() {
             let mid_end = next_total_len - suffix_bytes;
             if prefix_bytes > mid_end
@@ -2142,6 +2153,10 @@ fn reparse_sequence_with_reuse(
             if suffix_start < old_children.len()
                 && seam_merges_into_suffix(&mid_tokens, &old_children[suffix_start..])
             {
+                if seam_advances >= 8 {
+                    break;
+                }
+                seam_advances += 1;
                 // Advance `suffix_start` past the merging token(s) to the next safe suffix boundary.
                 let mut advanced = false;
                 let mut cur_idx = suffix_start;
@@ -2150,7 +2165,7 @@ fn reparse_sequence_with_reuse(
                     cur_bytes -= old_children[cur_idx].text_len() as usize;
                     cur_idx += 1;
                     if cur_idx == old_children.len()
-                        || is_safe_suffix_boundary(old_children, cur_idx)
+                        || is_safe_suffix_boundary_at(&prefix_safe, old_children, cur_idx)
                     {
                         suffix_start = cur_idx;
                         suffix_bytes = cur_bytes;
@@ -2246,23 +2261,11 @@ fn is_dangling_env_keyword(el: &CstElement) -> bool {
     }
 }
 
-fn is_safe_prefix_slice(prefix: &[CstElement]) -> bool {
-    let Some(last) = prefix.last() else {
-        return true;
-    };
-    if let Some(node) = last.as_node()
-        && node.kind == NodeKind::MalformedScope
-    {
+fn element_is_safe_last_sig(el: &CstElement) -> bool {
+    if is_dangling_env_keyword(el) {
         return false;
     }
-    // Ensure last non-whitespace/comment element is not `\begin`, `\end`, `\\`, `\cr`, `\verb`, or solitary `\`.
-    let Some(last_sig) = prefix.iter().rev().find(|e| !is_ws_or_comment(e)) else {
-        return true;
-    };
-    if is_dangling_env_keyword(last_sig) {
-        return false;
-    }
-    if let Some(tok) = last_sig.as_token() {
+    if let Some(tok) = el.as_token() {
         match tok.kind() {
             TokenKind::ControlWord
                 if matches!(tok.as_str(), "\\" | "\\begin" | "\\end" | "\\cr" | "\\verb") =>
@@ -2274,6 +2277,15 @@ fn is_safe_prefix_slice(prefix: &[CstElement]) -> bool {
             _ => {}
         }
     }
+    true
+}
+
+fn element_ends_cleanly(last: &CstElement) -> bool {
+    if let Some(node) = last.as_node()
+        && node.kind == NodeKind::MalformedScope
+    {
+        return false;
+    }
     if let Some(tok) = last.as_token()
         && tok.kind() == TokenKind::Comment
         && !tok.as_str().ends_with('\n')
@@ -2283,11 +2295,11 @@ fn is_safe_prefix_slice(prefix: &[CstElement]) -> bool {
     true
 }
 
-fn is_safe_suffix_boundary(children: &[CstElement], idx: usize) -> bool {
+fn is_safe_suffix_boundary_at(prefix_safe: &[bool], children: &[CstElement], idx: usize) -> bool {
     if idx == 0 {
         return true;
     }
-    if !is_safe_prefix_slice(&children[..idx]) {
+    if !prefix_safe[idx] {
         return false;
     }
     if let Some(node) = children[idx].as_node()
@@ -2655,5 +2667,35 @@ mod tests {
             assert_eq!(inc_cst.hash128, full_cst.hash128, "next={next:?}");
             assert_eq!(inc_cst, full_cst, "next={next:?}");
         }
+    }
+
+    #[test]
+    fn reparse_after_long_comment_runs_is_linear_and_exact() {
+        let prev = "%x\n".repeat(40_000);
+        let (prev_cst, _) = parse_cst(&prev);
+
+        // 1. Appending after 40,000 comment lines reuses the prefix in O(N) without quadratic rescans.
+        let mut next_tail = prev.clone();
+        next_tail.push('x');
+        let edit_tail = Edit {
+            delete: prev.len()..prev.len(),
+            insert: "x",
+        };
+        let (inc_tail, _) = reparse_cst(&prev_cst, &prev, &next_tail, &edit_tail);
+        let (full_tail, _) = parse_cst(&next_tail);
+        assert_eq!(inc_tail.hash128, full_tail.hash128);
+
+        // 2. Inserting an unclosed `\verb|` before 40,000 comment lines bails out of seam stepping in O(1)
+        //    steps and falls back to linear lexing cleanly.
+        let mut next_head = String::with_capacity(prev.len() + 6);
+        next_head.push_str(r"\verb|");
+        next_head.push_str(&prev);
+        let edit_head = Edit {
+            delete: 0..0,
+            insert: r"\verb|",
+        };
+        let (inc_head, _) = reparse_cst(&prev_cst, &prev, &next_head, &edit_head);
+        let (full_head, _) = parse_cst(&next_head);
+        assert_eq!(inc_head.hash128, full_head.hash128);
     }
 }
