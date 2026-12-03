@@ -3400,9 +3400,17 @@ fn current_strict_tag_form(ctx: &mut LowerCtx<'_, '_>) -> TagFormSpec {
 }
 
 fn flatten_strict_env_interior(elems: &[CstElement], base_rel: u32, out: &mut Vec<StreamItem>) {
-    let mut cur = base_rel;
-    for el in elems {
+    let mut stack: Vec<(&[CstElement], usize, u32)> = vec![(elems, 0, base_rel)];
+    while let Some((slice, idx, cur)) = stack.last_mut() {
+        if *idx >= slice.len() {
+            stack.pop();
+            continue;
+        }
+        let el = &slice[*idx];
+        let start = *cur;
         let len = el.text_len();
+        *cur = start.saturating_add(len);
+        *idx += 1;
         match el {
             CstElement::Node(n)
                 if matches!(
@@ -3413,15 +3421,14 @@ fn flatten_strict_env_interior(elems: &[CstElement], base_rel: u32, out: &mut Ve
                         | NodeKind::MalformedScope
                 ) =>
             {
-                flatten_strict_env_interior(&n.children, cur, out);
+                stack.push((&n.children, 0, start));
             }
             _ => out.push(StreamItem::Cst {
                 elem: el.clone(),
-                rel_start: cur,
+                rel_start: start,
                 src_len: len,
             }),
         }
-        cur = cur.saturating_add(len);
     }
 }
 

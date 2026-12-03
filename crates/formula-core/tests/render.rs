@@ -6312,3 +6312,24 @@ fn strict_matrix_uses_text_style_and_physics_generators_expand_into_grid() {
         }
     }
 }
+
+#[test]
+fn deep_unclosed_braces_in_strict_render_are_stack_safe() {
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            let stub = formula_core::font::StubFont::default();
+            let opts = RenderOptions::default();
+
+            let unclosed = "{".repeat(30_000);
+            assert!(formula_core::render_latex(&unclosed, &stub, &opts).is_err());
+            let _ = formula_core::render_latex_recover(&unclosed, &stub, &opts);
+
+            let env_unclosed = format!(r"\begin{{matrix}}{}\end{{matrix}}", "{".repeat(30_000));
+            assert!(formula_core::render_latex(&env_unclosed, &stub, &opts).is_err());
+            let _ = formula_core::render_latex_recover(&env_unclosed, &stub, &opts);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

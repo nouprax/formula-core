@@ -3089,19 +3089,22 @@ pub(crate) async fn lower_prooftree_env_body(
 
     let mut body_elems: Vec<CstElement> = Vec::new();
     if first_row <= last_row && last_row < cst_node.children.len() {
-        fn collect_row_cell_elems(elems: &[CstElement], out: &mut Vec<CstElement>) {
-            for el in elems {
-                match el {
-                    CstElement::Node(n)
-                        if matches!(n.kind, NodeKind::EnvRow | NodeKind::EnvCell) =>
-                    {
-                        collect_row_cell_elems(&n.children, out);
-                    }
-                    other => out.push(other.clone()),
+        let mut stack: Vec<(&[CstElement], usize)> =
+            vec![(&cst_node.children[first_row..=last_row], 0)];
+        while let Some((slice, idx)) = stack.last_mut() {
+            if *idx >= slice.len() {
+                stack.pop();
+                continue;
+            }
+            let el = &slice[*idx];
+            *idx += 1;
+            match el {
+                CstElement::Node(n) if matches!(n.kind, NodeKind::EnvRow | NodeKind::EnvCell) => {
+                    stack.push((&n.children, 0));
                 }
+                other => body_elems.push(other.clone()),
             }
         }
-        collect_row_cell_elems(&cst_node.children[first_row..=last_row], &mut body_elems);
     }
 
     let mut stream = TokenStream::from_elements(&body_elems, 0);

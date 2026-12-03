@@ -795,24 +795,31 @@ pub(super) fn flatten_cst_for_strict(
     base_rel: u32,
     out: &mut Vec<StreamItem>,
 ) {
-    let mut cur = base_rel;
-    for el in elems {
+    let mut stack: Vec<(&[CstElement], usize, u32)> = vec![(elems, 0, base_rel)];
+    while let Some((slice, idx, cur)) = stack.last_mut() {
+        if *idx >= slice.len() {
+            stack.pop();
+            continue;
+        }
+        let el = &slice[*idx];
+        let start = *cur;
         let len = el.text_len();
+        *cur = start.saturating_add(len);
+        *idx += 1;
         match el {
             CstElement::Node(n)
                 if matches!(n.kind, NodeKind::CmdScope | NodeKind::MalformedScope) =>
             {
-                flatten_cst_for_strict(&n.children, cur, out);
+                stack.push((&n.children, 0, start));
             }
             _ => {
                 out.push(StreamItem::Cst {
                     elem: el.clone(),
-                    rel_start: cur,
+                    rel_start: start,
                     src_len: len,
                 });
             }
         }
-        cur = cur.saturating_add(len);
     }
 }
 
@@ -3720,27 +3727,42 @@ async fn lower_strict_cst_node(
 }
 
 fn flatten_cst_all_tokens(elems: &[CstElement], base_rel: u32, out: &mut Vec<StreamItem>) {
-    let mut cur = base_rel;
-    for el in elems {
+    let mut stack: Vec<(&[CstElement], usize, u32)> = vec![(elems, 0, base_rel)];
+    while let Some((slice, idx, cur)) = stack.last_mut() {
+        if *idx >= slice.len() {
+            stack.pop();
+            continue;
+        }
+        let el = &slice[*idx];
+        let start = *cur;
         let len = el.text_len();
+        *cur = start.saturating_add(len);
+        *idx += 1;
         match el {
             CstElement::Token(_) => out.push(StreamItem::Cst {
                 elem: el.clone(),
-                rel_start: cur,
+                rel_start: start,
                 src_len: len,
             }),
-            CstElement::Node(n) => flatten_cst_all_tokens(&n.children, cur, out),
+            CstElement::Node(n) => stack.push((&n.children, 0, start)),
         }
-        cur = cur.saturating_add(len);
     }
 }
 
 /// Flattens a CST `EnvScope` (including `EnvRow` and `EnvCell` wrappers) back into top-level
 /// `StreamItem`s while preserving nested `BraceScope` and inner `EnvScope` nodes!
 fn flatten_cst_env_to_stream(elems: &[CstElement], base_rel: u32, out: &mut Vec<StreamItem>) {
-    let mut cur = base_rel;
-    for el in elems {
+    let mut stack: Vec<(&[CstElement], usize, u32)> = vec![(elems, 0, base_rel)];
+    while let Some((slice, idx, cur)) = stack.last_mut() {
+        if *idx >= slice.len() {
+            stack.pop();
+            continue;
+        }
+        let el = &slice[*idx];
+        let start = *cur;
         let len = el.text_len();
+        *cur = start.saturating_add(len);
+        *idx += 1;
         match el {
             CstElement::Node(n)
                 if matches!(
@@ -3751,15 +3773,14 @@ fn flatten_cst_env_to_stream(elems: &[CstElement], base_rel: u32, out: &mut Vec<
                         | NodeKind::MalformedScope
                 ) =>
             {
-                flatten_cst_env_to_stream(&n.children, cur, out);
+                stack.push((&n.children, 0, start));
             }
             _ => out.push(StreamItem::Cst {
                 elem: el.clone(),
-                rel_start: cur,
+                rel_start: start,
                 src_len: len,
             }),
         }
-        cur = cur.saturating_add(len);
     }
 }
 

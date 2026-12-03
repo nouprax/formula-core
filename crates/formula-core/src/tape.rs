@@ -194,25 +194,34 @@ impl RenderTape {
 }
 
 fn collect_distinct_shape_ids(cmds: &[FlatCmd]) -> Vec<u16> {
+    let mut table = [0u16; 128];
     let mut distinct: Vec<u16> = Vec::with_capacity(32);
-    let mut overflow: Vec<u16> = Vec::new();
+    let mut last_id = 0u16;
     for cmd in cmds {
-        if cmd.op == FlatOp::DrawChar && cmd.shape_id != 0 {
-            let id = cmd.shape_id;
-            if let Err(pos) = distinct.binary_search(&id) {
-                if distinct.len() < 128 {
-                    distinct.insert(pos, id);
-                } else {
-                    overflow.push(id);
+        let id = cmd.shape_id;
+        if cmd.op == FlatOp::DrawChar && id != 0 && id != last_id {
+            last_id = id;
+            if distinct.len() < 64 {
+                let mut slot = (usize::from(id).wrapping_mul(0x9E37)) & 127;
+                loop {
+                    let entry = table[slot];
+                    if entry == id {
+                        break;
+                    }
+                    if entry == 0 {
+                        table[slot] = id;
+                        distinct.push(id);
+                        break;
+                    }
+                    slot = (slot + 1) & 127;
                 }
+            } else {
+                distinct.push(id);
             }
         }
     }
-    if !overflow.is_empty() {
-        distinct.extend(overflow);
-        distinct.sort_unstable();
-        distinct.dedup();
-    }
+    distinct.sort_unstable();
+    distinct.dedup();
     distinct
 }
 
@@ -329,8 +338,8 @@ impl ShapeOutlines {
         let mut ids = Vec::with_capacity(distinct.len());
         let mut verb_start = Vec::with_capacity(distinct.len() + 1);
         let mut coord_start = Vec::with_capacity(distinct.len() + 1);
-        let mut verbs = Vec::new();
-        let mut coords = Vec::new();
+        let mut verbs = Vec::with_capacity(distinct.len().saturating_mul(28));
+        let mut coords = Vec::with_capacity(distinct.len().saturating_mul(96));
         let mut em_steps = Vec::with_capacity(if keep_em_steps { distinct.len() } else { 0 });
 
         for &id in distinct {
@@ -508,6 +517,14 @@ fn write_u8_slice(buf: &mut Vec<u8>, slice: &[u8]) {
 
 fn write_u16_slice(buf: &mut Vec<u8>, slice: &[u16]) {
     write_u32(buf, slice.len() as u32);
+    #[cfg(target_endian = "little")]
+    if !slice.is_empty() {
+        // SAFETY: `u16` has no padding and is in native little-endian byte order.
+        let bytes =
+            unsafe { std::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), slice.len() * 2) };
+        buf.extend_from_slice(bytes);
+    }
+    #[cfg(not(target_endian = "little"))]
     for &v in slice {
         buf.extend_from_slice(&v.to_le_bytes());
     }
@@ -516,6 +533,14 @@ fn write_u16_slice(buf: &mut Vec<u8>, slice: &[u16]) {
 
 fn write_u32_slice(buf: &mut Vec<u8>, slice: &[u32]) {
     write_u32(buf, slice.len() as u32);
+    #[cfg(target_endian = "little")]
+    if !slice.is_empty() {
+        // SAFETY: `u32` has no padding and is in native little-endian byte order.
+        let bytes =
+            unsafe { std::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), slice.len() * 4) };
+        buf.extend_from_slice(bytes);
+    }
+    #[cfg(not(target_endian = "little"))]
     for &v in slice {
         write_u32(buf, v);
     }
@@ -523,6 +548,14 @@ fn write_u32_slice(buf: &mut Vec<u8>, slice: &[u32]) {
 
 fn write_f32_slice(buf: &mut Vec<u8>, slice: &[f32]) {
     write_u32(buf, slice.len() as u32);
+    #[cfg(target_endian = "little")]
+    if !slice.is_empty() {
+        // SAFETY: `f32` is 4-byte IEEE-754 in native little-endian byte order.
+        let bytes =
+            unsafe { std::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), slice.len() * 4) };
+        buf.extend_from_slice(bytes);
+    }
+    #[cfg(not(target_endian = "little"))]
     for &v in slice {
         buf.extend_from_slice(&v.to_le_bytes());
     }
@@ -800,26 +833,49 @@ impl Snapshot {
 
     /// Encodes distinct OpenType glyph outlines (`FCGO`) used by this snapshot.
     pub fn encode_outlines(&self, font: &dyn MathFont) -> Vec<u8> {
+        let mut table = [0u16; 128];
         let mut distinct: Vec<u16> = Vec::with_capacity(32);
-        let mut overflow: Vec<u16> = Vec::new();
-        let mut steps = Vec::new();
-        walk_frame_commands(&self.root_frame, self.source_len, &mut steps, |cmd| {
-            if cmd.op == FlatOp::DrawChar && cmd.shape_id != 0 {
-                let id = cmd.shape_id;
-                if let Err(pos) = distinct.binary_search(&id) {
-                    if distinct.len() < 128 {
-                        distinct.insert(pos, id);
-                    } else {
-                        overflow.push(id);
+        let mut last_id = 0u16;
+        let mut stack: Vec<(&[ChildItem], usize)> = vec![(&self.root_frame.items, 0)];
+        while let Some((items, idx)) = stack.last_mut() {
+            if *idx >= items.len() {
+                stack.pop();
+                continue;
+            }
+            let item = &items[*idx];
+            *idx += 1;
+            match &item.content {
+                IrElement::CharAtom { shape_id, .. } => {
+                    let id = *shape_id;
+                    if id != 0 && id != last_id {
+                        last_id = id;
+                        if distinct.len() < 64 {
+                            let mut slot = (usize::from(id).wrapping_mul(0x9E37)) & 127;
+                            loop {
+                                let entry = table[slot];
+                                if entry == id {
+                                    break;
+                                }
+                                if entry == 0 {
+                                    table[slot] = id;
+                                    distinct.push(id);
+                                    break;
+                                }
+                                slot = (slot + 1) & 127;
+                            }
+                        } else {
+                            distinct.push(id);
+                        }
                     }
                 }
+                IrElement::SubFrame(sub) if !sub.items.is_empty() => {
+                    stack.push((&sub.items, 0));
+                }
+                _ => {}
             }
-        });
-        if !overflow.is_empty() {
-            distinct.extend(overflow);
-            distinct.sort_unstable();
-            distinct.dedup();
         }
+        distinct.sort_unstable();
+        distinct.dedup();
         encode_outlines_for_ids(&distinct, font)
     }
 

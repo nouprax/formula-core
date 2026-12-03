@@ -19049,21 +19049,32 @@ pub(super) fn read_optional_bracket_checked(
 }
 
 fn collect_plain_opname_node(node: &crate::cst::CstNode, out: &mut String) -> bool {
-    if node.kind != NodeKind::BraceScope
-        || node.children.len() < 2
-        || !matches!(
-            node.children.last(),
-            Some(CstElement::Token(t)) if t.kind() == TokenKind::CloseBrace
-        )
-    {
+    let check_brace = |n: &crate::cst::CstNode| {
+        n.kind == NodeKind::BraceScope
+            && n.children.len() >= 2
+            && matches!(
+                n.children.last(),
+                Some(CstElement::Token(t)) if t.kind() == TokenKind::CloseBrace
+            )
+    };
+    if !check_brace(node) {
         return false;
     }
-    for c in &node.children[1..node.children.len() - 1] {
+    let mut stack: Vec<(&[CstElement], usize)> =
+        vec![(&node.children[1..node.children.len() - 1], 0)];
+    while let Some((slice, idx)) = stack.last_mut() {
+        if *idx >= slice.len() {
+            stack.pop();
+            continue;
+        }
+        let c = &slice[*idx];
+        *idx += 1;
         match c {
             CstElement::Node(sub) => {
-                if !collect_plain_opname_node(sub, out) {
+                if stack.len() >= MAX_NESTING || !check_brace(sub) {
                     return false;
                 }
+                stack.push((&sub.children[1..sub.children.len() - 1], 0));
             }
             CstElement::Token(t) => match t.kind() {
                 TokenKind::Comment => {}
