@@ -3700,3 +3700,38 @@ fn cached_scope_expanded_group_diagnostics_are_shift_invariant() {
         );
     }
 }
+
+#[test]
+fn session_scoped_negative_advances_preserve_geometry_and_reuse() {
+    let stub = formula_core::font::StubFont::default();
+    let ungrouped = formula_core::compile_with_font(r"a\kern-0.2em b", MathMode::Disp, &stub);
+    for src in [
+        r"a{\kern-0.2em}b",
+        r"a\hbox{\kern-0.2em}b",
+        r"a\mathord{\kern-0.2em}b",
+        r"a\hphantom{\kern-0.2em}b",
+    ] {
+        let grouped = formula_core::compile_with_font(src, MathMode::Disp, &stub);
+        assert_eq!(
+            grouped.bounds().width,
+            ungrouped.bounds().width,
+            "scoped negative advance mismatch for {src}"
+        );
+    }
+
+    let neg = formula_core::compile_with_font(r"{\kern-0.2em}", MathMode::Disp, &stub);
+    assert!(
+        neg.bounds().width < 0,
+        "expected negative Bounds::width for {{\\kern-0.2em}}, got {}",
+        neg.bounds().width
+    );
+
+    let mut sess = Session::with_text(r"x + a{\kern-0.2em}b", SessionOpts::default());
+    sess.edit(Edit {
+        delete: 0..1,
+        insert: "z",
+    });
+    let warm = sess.snapshot();
+    let cold = compile_math(sess.source(), MathMode::Disp);
+    assert_eq!(warm, &cold);
+}

@@ -148,7 +148,7 @@ fn join_pieces_frame(pieces: &[LinePiece], start_u: EmUnit) -> (Arc<Frame>, u32)
         cur_u = em_add(cur_u, fb.width);
     }
 
-    let bounds = Bounds::new(cur_u.max(0), max_asc, max_desc);
+    let bounds = Bounds::new(cur_u, max_asc, max_desc);
     (
         Arc::new(Frame {
             role: FrameRole::Row,

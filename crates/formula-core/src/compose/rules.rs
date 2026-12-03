@@ -1370,9 +1370,8 @@ impl Composer<'_, '_> {
                 } else {
                     0
                 };
-                let content_w = width_override.map_or(inner.frame.bounds.width, |d| {
-                    self.resolve_dim(d, ctx).max(0)
-                });
+                let content_w =
+                    width_override.map_or(inner.frame.bounds.width, |d| self.resolve_dim(d, ctx));
                 let w = em_add(content_w, em_add(l_off, r_off));
                 let slack = em_sub(content_w, inner.frame.bounds.width);
                 let align_du = match *placement {
@@ -2825,7 +2824,7 @@ impl Composer<'_, '_> {
             cur_u = em_add(cur_u, fb.width);
         }
 
-        let total_w = cur_u.max(0);
+        let total_w = cur_u;
         let first_cls = if treat_as_ord_box {
             SemAtomClass::Ord
         } else {
@@ -8163,7 +8162,7 @@ fn build_math_par_line(
         })
         .collect();
 
-    let bounds = Bounds::new(cur_u.max(0), max_asc, max_desc);
+    let bounds = Bounds::new(cur_u, max_asc, max_desc);
     StackedLine {
         frame: Arc::new(Frame {
             role: FrameRole::Row,
@@ -10335,11 +10334,7 @@ pub(crate) fn scale_snapshot(snap: Snapshot, factor: f32) -> Snapshot {
     let f64_k = f64::from(factor);
     let sc = |v: EmUnit| -> EmUnit { em_clamp((f64::from(v) * f64_k).round() as i64) };
     let sc_bounds = |b: Bounds| -> Bounds {
-        Bounds::new(
-            sc(b.width).max(0),
-            sc(b.ascent).max(0),
-            sc(b.descent).max(0),
-        )
+        Bounds::new(sc(b.width), sc(b.ascent).max(0), sc(b.descent).max(0))
     };
 
     // Iterative post-order DAG traversal preserving `Arc<Frame>` sharing without deep recursion.

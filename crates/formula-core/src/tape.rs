@@ -1479,9 +1479,13 @@ fn compute_frame_ink_extent(root: &Frame) -> (EmUnit, EmUnit, EmUnit, EmUnit) {
     stack.push((root, 0, 0));
 
     while let Some((frame, u, v)) = stack.pop() {
-        if (frame.surface.is_explicit() || frame.border.is_some())
-            && (frame.bounds.width > 0 || frame.bounds.extent_v() > 0)
-        {
+        let draws_surface =
+            frame.surface.is_explicit() && frame.bounds.width > 0 && frame.bounds.extent_v() > 0;
+        let draws_border = frame.border.is_some_and(|b| b.thickness > 0)
+            && frame.bounds.width >= 0
+            && frame.bounds.extent_v() >= 0
+            && (frame.bounds.width > 0 || frame.bounds.extent_v() > 0);
+        if draws_surface || draws_border {
             min_u = min_u.min(u);
             max_u = max_u.max(em_add(u, frame.bounds.width));
             max_v = max_v.max(em_add(v, frame.bounds.ascent));
@@ -1935,7 +1939,7 @@ fn encode_frame_commands(
 
     let start_bytes = buf.len();
     let root_ink = EncodedInk::INHERIT.resolve(root.ink);
-    if root.surface.is_explicit() && (root.bounds.width > 0 || root.bounds.extent_v() > 0) {
+    if root.surface.is_explicit() && root.bounds.width > 0 && root.bounds.extent_v() > 0 {
         push_encoded_cmd(
             buf,
             FlatOp::FillRect,
@@ -2014,7 +2018,8 @@ fn encode_frame_commands(
                     let sub_ink = cur.enc_ink.resolve(sub.ink);
                     let sub_end = src_start.saturating_add(child.src_len);
                     if sub.surface.is_explicit()
-                        && (sub.bounds.width > 0 || sub.bounds.extent_v() > 0)
+                        && sub.bounds.width > 0
+                        && sub.bounds.extent_v() > 0
                     {
                         push_encoded_cmd(
                             buf,
@@ -2041,6 +2046,9 @@ fn encode_frame_commands(
                     if sub.items.is_empty() {
                         if let Some(border) = sub.border
                             && border.thickness > 0
+                            && sub.bounds.width >= 0
+                            && sub.bounds.extent_v() >= 0
+                            && (sub.bounds.width > 0 || sub.bounds.extent_v() > 0)
                         {
                             push_encoded_cmd(
                                 buf,
@@ -2242,6 +2250,9 @@ fn encode_frame_commands(
 
         if let Some(border) = cur.frame.border
             && border.thickness > 0
+            && cur.frame.bounds.width >= 0
+            && cur.frame.bounds.extent_v() >= 0
+            && (cur.frame.bounds.width > 0 || cur.frame.bounds.extent_v() > 0)
         {
             push_encoded_cmd(
                 buf,
@@ -2297,7 +2308,7 @@ pub(crate) fn walk_frame_commands(
     }
 
     let root_ink = root.ink.resolve(PaintToken::Inherit);
-    if root.surface.is_explicit() && (root.bounds.width > 0 || root.bounds.extent_v() > 0) {
+    if root.surface.is_explicit() && root.bounds.width > 0 && root.bounds.extent_v() > 0 {
         emit(FlatCmd {
             op: FlatOp::FillRect,
             slot: FontSlot::MainRegular,
@@ -2347,7 +2358,8 @@ pub(crate) fn walk_frame_commands(
                     let sub_ink = sub.ink.resolve(active_ink);
                     let sub_end = src_start.saturating_add(child.src_len);
                     if sub.surface.is_explicit()
-                        && (sub.bounds.width > 0 || sub.bounds.extent_v() > 0)
+                        && sub.bounds.width > 0
+                        && sub.bounds.extent_v() > 0
                     {
                         emit(FlatCmd {
                             op: FlatOp::FillRect,
@@ -2374,6 +2386,9 @@ pub(crate) fn walk_frame_commands(
                     if sub.items.is_empty() {
                         if let Some(border) = sub.border
                             && border.thickness > 0
+                            && sub.bounds.width >= 0
+                            && sub.bounds.extent_v() >= 0
+                            && (sub.bounds.width > 0 || sub.bounds.extent_v() > 0)
                         {
                             emit(FlatCmd {
                                 op: FlatOp::StrokeRect,
@@ -2544,6 +2559,9 @@ pub(crate) fn walk_frame_commands(
 
         if let Some(border) = cur.frame.border
             && border.thickness > 0
+            && cur.frame.bounds.width >= 0
+            && cur.frame.bounds.extent_v() >= 0
+            && (cur.frame.bounds.width > 0 || cur.frame.bounds.extent_v() > 0)
         {
             emit(FlatCmd {
                 op: FlatOp::StrokeRect,

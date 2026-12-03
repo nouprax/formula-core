@@ -6527,3 +6527,70 @@ fn strict_text_size_declarations_match_latex_and_session_factors() {
         );
     }
 }
+
+#[test]
+fn scoped_rows_preserve_negative_advances_and_valid_svg() {
+    let stub = formula_core::font::StubFont::default();
+    let opts = RenderOptions::default();
+
+    let baseline = render_latex(r"a\kern-0.2em b", &stub, &opts).unwrap();
+    assert!(
+        (baseline.width - 0.88).abs() < 1e-3,
+        "expected ~0.88em for a\\kern-0.2em b with StubFont, got {}",
+        baseline.width
+    );
+    let b_x_of = |dl: &DisplayList| {
+        dl.items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Glyph(g) => Some(g.x),
+                _ => None,
+            })
+            .nth(1)
+            .expect("second glyph")
+    };
+    let expected_b_x = b_x_of(&baseline);
+
+    for src in [
+        r"a{\kern-0.2em}b",
+        r"a\hbox{\kern-0.2em}b",
+        r"a\mbox{\kern-0.2em}b",
+        r"a\text{\kern-0.2em}b",
+        r"a\mathord{\kern-0.2em}b",
+        r"a\hphantom{\kern-0.2em}b",
+        r"a\smash{\kern-0.2em}b",
+        r"a\makebox[-0.2em]{}b",
+    ] {
+        let dl = render_latex(src, &stub, &opts).unwrap();
+        assert!(
+            (dl.width - baseline.width).abs() < 1e-4,
+            "width mismatch for {src}: got {}, expected {}",
+            dl.width,
+            baseline.width
+        );
+        let bx = b_x_of(&dl);
+        assert!(
+            (bx - expected_b_x).abs() < 1e-4,
+            "glyph b position mismatch for {src}: got {bx}, expected {expected_b_x}"
+        );
+    }
+
+    for neg_only in [r"\kern-0.2em", r"{\kern-0.2em}"] {
+        let dl = render_latex(neg_only, &stub, &opts).unwrap();
+        assert!(
+            (dl.width - (-0.2)).abs() < 1e-4,
+            "expected -0.2em signed advance for {neg_only}, got {}",
+            dl.width
+        );
+        assert!(dl.ink_right >= dl.ink_left);
+    }
+
+    for boxed_neg in [r"\colorbox{red}{\kern-1em}", r"\fbox{\kern-1em}"] {
+        let dl = render_latex(boxed_neg, &stub, &opts).unwrap();
+        let svg_out = svg::to_svg(&dl.snapshot, &stub, 48.0);
+        assert!(
+            !svg_out.contains(r#"width="-"#),
+            "SVG must never contain negative rect/svg width for {boxed_neg}: {svg_out}"
+        );
+    }
+}
