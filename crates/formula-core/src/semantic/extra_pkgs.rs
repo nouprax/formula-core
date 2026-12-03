@@ -4139,6 +4139,7 @@ pub(crate) async fn lower_cd_env_body(
                                         over: ov,
                                         under: un,
                                         min_width_em: minw_dim.value,
+                                        custom_kerns_mu: None,
                                     },
                                 )),
                             };

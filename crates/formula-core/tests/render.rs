@@ -6402,3 +6402,83 @@ fn html_wrappers_preserve_operator_and_script_semantics() {
         .to_string();
     assert!(err_sub.contains("Double subscripts"), "{err_sub}");
 }
+
+#[test]
+fn newextarrow_spacing_and_ams_pmb_geometry_parity() {
+    let stub = formula_core::font::StubFont::default();
+    let opts = RenderOptions::default();
+
+    // 1. `\Newextarrow` preserves requested left/right mu spacing and asymmetry.
+    let wide = render_latex(r"\Newextarrow{\xa}{30,30}{8594}\xa{abcdefgh}", &stub, &opts).unwrap();
+    let tight = render_latex(r"\Newextarrow{\xa}{0,0}{8594}\xa{abcdefgh}", &stub, &opts).unwrap();
+    assert!(
+        (wide.width - 5.357).abs() < 0.05,
+        "expected ~5.357 em width for {{30,30}}, got {}",
+        wide.width
+    );
+    assert!(
+        wide.width - tight.width > 2.2,
+        "expected >2.2 em width difference between {{30,30}} and {{0,0}}, got {} vs {}",
+        wide.width,
+        tight.width
+    );
+
+    let asym_l = render_latex(r"\Newextarrow{\xa}{40,0}{8594}\xa{abcdefgh}", &stub, &opts).unwrap();
+    let asym_r = render_latex(r"\Newextarrow{\xa}{0,40}{8594}\xa{abcdefgh}", &stub, &opts).unwrap();
+    let first_a_x = |dl: &DisplayList| {
+        dl.items
+            .iter()
+            .find_map(|it| match it {
+                Item::Glyph(g) if g.codepoint == '𝑎' || g.codepoint == 'a' => Some(g.x),
+                _ => None,
+            })
+            .expect("label glyph a")
+    };
+    assert!(
+        first_a_x(&asym_l) > first_a_x(&asym_r) + 1.4,
+        "asymmetric left vs right padding must shift label x: {} vs {}",
+        first_a_x(&asym_l),
+        first_a_x(&asym_r)
+    );
+
+    // 2. AMS `\pmb` retains 3-copy overlapping offsets, unchanged advance, raised ascent, and Rel/Bin class.
+    let plain_x = render_latex("x", &stub, &opts).unwrap();
+    let pmb_x = render_latex(r"\pmb{x}", &stub, &opts).unwrap();
+    assert!(
+        (pmb_x.width - plain_x.width).abs() < 1e-4,
+        "\\pmb{{x}} must not widen advance: {} vs {}",
+        pmb_x.width,
+        plain_x.width
+    );
+    assert!(
+        pmb_x.ascent > plain_x.ascent,
+        "\\pmb{{x}} must raise ascent by 0.5mu: {} vs {}",
+        pmb_x.ascent,
+        plain_x.ascent
+    );
+    assert_eq!(
+        pmb_x
+            .items
+            .iter()
+            .filter(|it| matches!(it, Item::Glyph(_)))
+            .count(),
+        3
+    );
+
+    let rel_plain = render_latex("a=b", &stub, &opts).unwrap();
+    let rel_pmb = render_latex(r"a\pmb{=}b", &stub, &opts).unwrap();
+    assert!(
+        (rel_pmb.width - rel_plain.width).abs() < 1e-4,
+        "a\\pmb{{=}}b must retain relation spacing: {} vs {}",
+        rel_pmb.width,
+        rel_plain.width
+    );
+    let bin_plain = render_latex("a+b", &stub, &opts).unwrap();
+    let bin_pmb = render_latex(r"a\pmb{+}b", &stub, &opts).unwrap();
+    assert!(
+        (bin_pmb.width - bin_plain.width).abs() < 1e-4,
+        "a\\pmb{{+}}b must retain binary spacing: {} vs {}",
+        bin_pmb.width,
+        bin_plain.width
+    );
+}

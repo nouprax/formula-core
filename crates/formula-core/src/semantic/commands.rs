@@ -5730,8 +5730,8 @@ async fn handle_macro_def_command(
                         && b.bytes().all(|x| x.is_ascii_digit()))
                     .then(|| {
                         (
-                            a.parse::<f32>().unwrap_or(0.0),
-                            b.parse::<f32>().unwrap_or(0.0),
+                            a.parse::<f32>().unwrap_or(0.0) as u16,
+                            b.parse::<f32>().unwrap_or(0.0) as u16,
                         )
                     })
                 });
@@ -5778,14 +5778,13 @@ async fn handle_macro_def_command(
                     return;
                 }
                 let ch = char::from_u32(code).unwrap_or('\u{2192}');
-                let min_w = em_from_f32((l_mu + r_mu) / 18.0).max(ONE_EM);
                 let mut body = Vec::new();
                 body.push(CstToken::new(
                     TokenKind::ControlWord,
                     &format!("\\@builtin@__extarrow\x1F{cs_name}"),
                 ));
                 body.push(CstToken::new(TokenKind::OpenBrace, "{"));
-                body.extend(lex_tokens(&format!("{ch}:{min_w}")));
+                body.extend(lex_tokens(&format!("{ch}@{l_mu},{r_mu}")));
                 body.push(CstToken::new(TokenKind::CloseBrace, "}"));
                 let hash = MacroDef::compute_hash(0, &None, &None, &body);
                 ctx.install_macro(
@@ -5804,7 +5803,16 @@ async fn handle_macro_def_command(
             let Some(cs_name) = read_control_sequence_name(stream) else {
                 return;
             };
-            let _ = read_braced_str(stream); // `{l,r}` or `{l,r,u}`
+            let (space_str, _) = read_braced_str(stream).unwrap_or_default();
+            let mut sp_parts = space_str.split(',');
+            let l_mu = sp_parts
+                .next()
+                .and_then(|s| s.trim().parse::<f32>().ok())
+                .unwrap_or(0.0) as u16;
+            let r_mu = sp_parts
+                .next()
+                .and_then(|s| s.trim().parse::<f32>().ok())
+                .unwrap_or(0.0) as u16;
             let (code_str, _) = read_braced_str(stream).unwrap_or_default();
             let trimmed = code_str.trim();
             let code_u32 = if let Some(hex) = trimmed
@@ -5820,7 +5828,7 @@ async fn handle_macro_def_command(
             let mut body = Vec::new();
             body.push(CstToken::new(TokenKind::ControlWord, "\\__extarrow"));
             body.push(CstToken::new(TokenKind::OpenBrace, "{"));
-            body.extend(lex_tokens(&ch.to_string()));
+            body.extend(lex_tokens(&format!("{ch}@{l_mu},{r_mu}")));
             body.push(CstToken::new(TokenKind::CloseBrace, "}"));
             let hash = MacroDef::compute_hash(0, &None, &None, &body);
             ctx.install_macro(
@@ -8365,26 +8373,26 @@ async fn dispatch_math_command_inner(
     // 2. Paired delimiter & custom extensible arrow helpers (`\DeclarePairedDelimiter*`, `\Newextarrow`).
     if name == "__extarrow" {
         let (ch_str, _) = read_braced_str(stream).unwrap_or_default();
-        let min_w_opt = if stream
-            .peek()
-            .and_then(StreamItem::as_token)
-            .is_some_and(|t| t.kind() == TokenKind::OpenBracket)
-        {
-            // Optional `[min_w_em]` encoded by `\Newextarrow` when `l + r > 0`
-            None
-        } else {
-            None
-        };
-        let (arrow_ch, min_w) = if let Some((ch_part, mw_part)) = ch_str.split_once(':') {
-            let c = ch_part.chars().next().unwrap_or('\u{2192}');
-            let mw = mw_part.parse::<i32>().unwrap_or(ONE_EM);
-            (c, mw)
-        } else {
-            (
-                ch_str.chars().next().unwrap_or('\u{2192}'),
-                min_w_opt.unwrap_or(ONE_EM),
-            )
-        };
+        let (arrow_ch, min_w, custom_kerns_mu) =
+            if let Some((ch_part, lr_part)) = ch_str.split_once('@') {
+                let c = ch_part.chars().next().unwrap_or('\u{2192}');
+                let (l, r) = lr_part
+                    .split_once(',')
+                    .map(|(ls, rs)| {
+                        (
+                            ls.parse::<u16>().unwrap_or(0),
+                            rs.parse::<u16>().unwrap_or(0),
+                        )
+                    })
+                    .unwrap_or((0, 0));
+                (c, 0, Some((l, r)))
+            } else if let Some((ch_part, mw_part)) = ch_str.split_once(':') {
+                let c = ch_part.chars().next().unwrap_or('\u{2192}');
+                let mw = mw_part.parse::<i32>().unwrap_or(ONE_EM);
+                (c, mw, None)
+            } else {
+                (ch_str.chars().next().unwrap_or('\u{2192}'), ONE_EM, None)
+            };
         let under = read_optional_bracket_math_arg(stream, *mode, ctx).await;
         let over = read_field_arg_named(cs_display, stream, *mode, ctx, cmd_end).await;
         if ctx.has_strict_err() {
@@ -8412,6 +8420,7 @@ async fn dispatch_math_command_inner(
                         node: u.node,
                     }),
                     min_width_em: min_w,
+                    custom_kerns_mu,
                 },
             )),
         });
@@ -9920,6 +9929,7 @@ async fn dispatch_math_command_inner(
                         node: u.node,
                     }),
                     min_width_em: min_w,
+                    custom_kerns_mu: None,
                 },
             )),
         });
@@ -16146,8 +16156,15 @@ async fn try_lower_special_command(
         )),
         "pmb" => {
             let body = read_field_arg_named(cs_display, stream, mode, ctx, cmd_end).await;
+            if ctx.has_strict_err() {
+                return Some(None);
+            }
             let end_rel = body.rel_src_start.saturating_add(body.src_len).max(cmd_end);
             let total_len = end_rel.saturating_sub(rel_start);
+            let class = match crate::enclose_util::centered_class(&body.node) {
+                c @ (SemAtomClass::Rel | SemAtomClass::Bin) => c,
+                _ => SemAtomClass::Ord,
+            };
             let shadow_node = remap_synthetic_node_with_map(
                 &ctx.calls,
                 &body.node,
@@ -16159,8 +16176,8 @@ async fn try_lower_special_command(
                     inner_1to1: None,
                 },
             );
-            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(3);
-            let shadow_lap = SemanticItem {
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(5);
+            let make_lap = |node: Arc<SemanticNode>| SemanticItem {
                 rel_src_start: 0,
                 src_len: 0,
                 node: Arc::new(SemanticNode::new(
@@ -16170,36 +16187,70 @@ async fn try_lower_special_command(
                         body: SemanticItem {
                             rel_src_start: 0,
                             src_len: 0,
-                            node: shadow_node,
+                            node,
                         },
                     },
                 )),
             };
-            let px_kern = SemanticItem {
+            let copy1 = SemanticItem {
                 rel_src_start: 0,
                 src_len: 0,
                 node: Arc::new(SemanticNode::new(
                     0,
-                    SemanticKind::Kern(parse_dim_str("1px").unwrap_or(SemDim::fixed_em(ONE_PT))),
+                    SemanticKind::Shift {
+                        du: SemDim::math_mu(em_from_f32(-0.8 / 18.0)),
+                        dv: SemDim::ZERO,
+                        body: make_lap(Arc::clone(&shadow_node)),
+                    },
                 )),
             };
+            let copy2 = SemanticItem {
+                rel_src_start: 0,
+                src_len: 0,
+                node: Arc::new(SemanticNode::new(
+                    0,
+                    SemanticKind::Shift {
+                        du: SemDim::math_mu(em_from_f32(-0.4 / 18.0)),
+                        dv: SemDim::math_mu(em_from_f32(0.5 / 18.0)),
+                        body: make_lap(shadow_node),
+                    },
+                )),
+            };
+            let rebased_body = rebase_arg_within_cmd(body, rel_start, total_len);
             let real_body = wrap_as_ord_box(
-                body.node,
-                body.rel_src_start.saturating_sub(rel_start),
-                body.src_len,
+                rebased_body.node,
+                rebased_body.rel_src_start,
+                rebased_body.src_len,
                 ctx,
             );
+            let row_node = Arc::new(SemanticNode::new(
+                total_len,
+                SemanticKind::Row {
+                    items: Arc::from([copy1, copy2, real_body]),
+                    is_brace_scope: true,
+                    edit_zone: true,
+                },
+            ));
+            let final_node = if class == SemAtomClass::Ord {
+                row_node
+            } else {
+                ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+                Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::ClassOverride {
+                        class,
+                        body: SemanticItem {
+                            rel_src_start: 0,
+                            src_len: total_len,
+                            node: row_node,
+                        },
+                    },
+                ))
+            };
             Some(Some(SemanticItem {
                 rel_src_start: rel_start,
                 src_len: total_len,
-                node: Arc::new(SemanticNode::new(
-                    total_len,
-                    SemanticKind::Row {
-                        items: Arc::from([shadow_lap, px_kern, real_body]),
-                        is_brace_scope: true,
-                        edit_zone: true,
-                    },
-                )),
+                node: final_node,
             }))
         }
         "skew" => {
@@ -17885,11 +17936,13 @@ fn remap_synthetic_node_memo(
             over,
             under,
             min_width_em,
+            custom_kerns_mu,
         } => SemanticKind::ExtArrow {
             arrow_ch: *arrow_ch,
             over: ro(over),
             under: ro(under),
             min_width_em: *min_width_em,
+            custom_kerns_mu: *custom_kerns_mu,
         },
         SemanticKind::Boxed {
             body,

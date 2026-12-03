@@ -2976,8 +2976,8 @@ fn systematic_self_review_preserved_options_units_envs_and_commands() {
             .iter()
             .filter(|c| c.op == FlatOp::DrawChar)
             .count(),
-        2,
-        "`\\pmb{{\\infty}}` must draw an overlapped copy plus the real glyph"
+        3,
+        "`\\pmb{{\\infty}}` must draw the two AMS overlapped copies plus the real glyph"
     );
     assert!(!pmb_snap.selection_rects(5..11).is_empty());
 

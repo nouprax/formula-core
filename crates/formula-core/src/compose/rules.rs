@@ -1291,6 +1291,7 @@ impl Composer<'_, '_> {
                 over,
                 under,
                 min_width_em,
+                custom_kerns_mu,
             } => {
                 self.record_char(*arrow_ch);
                 for mc in [
@@ -1301,11 +1302,11 @@ impl Composer<'_, '_> {
                     self.record_char(mc);
                 }
                 self.compose_ext_arrow(
-                    node.src_len,
                     *arrow_ch,
                     over.as_ref(),
                     under.as_ref(),
                     *min_width_em,
+                    *custom_kerns_mu,
                     ctx,
                 )
                 .await
@@ -5017,15 +5018,26 @@ impl Composer<'_, '_> {
 
     async fn compose_ext_arrow(
         &self,
-        _src_len: u32,
         arrow_ch: char,
         over: Option<&SemanticItem>,
         under: Option<&SemanticItem>,
         min_width_em: EmUnit,
+        custom_kerns_mu: Option<(u16, u16)>,
         ctx: TypesetCtx,
     ) -> ComposedBox {
         let scale = ctx.total_scale(&self.consts);
-        let (kerns, under_kerns, natural_ch, pad) = ext_arrow_spec(arrow_ch, min_width_em);
+        let (kerns, under_kerns, natural_ch, pad) = match custom_kerns_mu {
+            Some((l, r)) => {
+                let (l64, r64) = (i64::from(l), i64::from(r));
+                (
+                    [l64, r64, l64, r64],
+                    [l64, r64, l64, r64],
+                    arrow_ch,
+                    (false, false),
+                )
+            }
+            None => ext_arrow_spec(arrow_ch, min_width_em),
+        };
         self.record_char(natural_ch);
 
         let o_res = self

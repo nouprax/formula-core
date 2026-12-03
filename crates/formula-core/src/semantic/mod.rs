@@ -819,12 +819,13 @@ pub(crate) enum SemanticKind {
         under: Option<SemanticItem>,
         class: SemAtomClass,
     },
-    /// Extensible arrow (`\xrightarrow[under]{over}`, `\xleftarrow`, `\xLeftrightarrow`, ...).
+    /// Extensible arrow (`\xrightarrow[under]{over}`, `\xleftarrow`, `\xLeftrightarrow`, `\Newextarrow`).
     ExtArrow {
         arrow_ch: char,
         over: Option<SemanticItem>,
         under: Option<SemanticItem>,
         min_width_em: EmUnit,
+        custom_kerns_mu: Option<(u16, u16)>,
     },
     /// Explicit inline style/size/color switch affecting subsequent siblings in the enclosing `Row`!
     StyleChange {
@@ -1288,16 +1289,19 @@ fn semantic_kind_shallow_eq<'a>(
                 over: oa,
                 under: ua,
                 min_width_em: wa,
+                custom_kerns_mu: ka,
             },
             SemanticKind::ExtArrow {
                 arrow_ch: cb,
                 over: ob,
                 under: ub,
                 min_width_em: wb,
+                custom_kerns_mu: kb,
             },
         ) => {
             ca == cb
                 && wa == wb
+                && ka == kb
                 && push_opt_item_pair(oa, ob, stack)
                 && push_opt_item_pair(ua, ub, stack)
         }
@@ -2239,10 +2243,17 @@ fn compute_semantic_hash(src_len: u32, kind: &SemanticKind) -> u128 {
             over,
             under,
             min_width_em,
+            custom_kerns_mu,
         } => {
             h.write_u8(14);
             h.write_u32(u32::from(*arrow_ch));
             h.write_i32(*min_width_em);
+            if let Some((l, r)) = custom_kerns_mu {
+                h.write_u8(1);
+                h.write_u32((u32::from(*l) << 16) | u32::from(*r));
+            } else {
+                h.write_u8(0);
+            }
             if let Some(o) = over {
                 h.write_u8(1);
                 hash_item(&mut h, o);
