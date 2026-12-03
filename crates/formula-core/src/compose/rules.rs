@@ -853,17 +853,19 @@ impl Composer<'_, '_> {
                 raise,
                 visible,
             } => {
-                let w = self.resolve_dim(*width, ctx).max(0);
-                let asc = self.resolve_dim(*ascent, ctx).max(0);
-                let desc = self.resolve_dim(*descent, ctx).max(0);
+                let w = self.resolve_dim(*width, ctx);
+                let asc = self.resolve_dim(*ascent, ctx);
+                let desc = self.resolve_dim(*descent, ctx);
                 let r = self.resolve_dim(*raise, ctx);
-                let th = em_add(asc, desc);
-                let final_asc = em_add(asc, r).max(0);
-                let final_desc = em_sub(desc, r).max(0);
+                let h = em_add(asc, r);
+                let d = em_sub(desc, r);
+                let th = em_add(h, d);
+                let final_asc = h.max(0);
+                let final_desc = d.max(0);
                 let items: Arc<[ChildItem]> = if *visible && w > 0 && th > 0 {
                     Arc::from([ChildItem {
                         du: 0,
-                        dv: em_sub(r, desc),
+                        dv: -d,
                         rel_src_start: 0,
                         src_len: node.src_len,
                         content: IrElement::RuleBar {

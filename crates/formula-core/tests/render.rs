@@ -6560,6 +6560,9 @@ fn scoped_rows_preserve_negative_advances_and_valid_svg() {
         r"a\hphantom{\kern-0.2em}b",
         r"a\smash{\kern-0.2em}b",
         r"a\makebox[-0.2em]{}b",
+        r"a\rule{-0.2em}{0pt}b",
+        r"a\Rule{-0.2em}{0pt}{0pt}b",
+        r"a\Space{-0.2em}{0pt}{0pt}b",
     ] {
         let dl = render_latex(src, &stub, &opts).unwrap();
         assert!(
@@ -6573,9 +6576,13 @@ fn scoped_rows_preserve_negative_advances_and_valid_svg() {
             (bx - expected_b_x).abs() < 1e-4,
             "glyph b position mismatch for {src}: got {bx}, expected {expected_b_x}"
         );
+        assert!(
+            !dl.items.iter().any(|it| matches!(it, Item::Rule(_))),
+            "nonpositive-width rule must not emit painted Rule items in {src}"
+        );
     }
 
-    for neg_only in [r"\kern-0.2em", r"{\kern-0.2em}"] {
+    for neg_only in [r"\kern-0.2em", r"{\kern-0.2em}", r"\rule{-0.2em}{1em}"] {
         let dl = render_latex(neg_only, &stub, &opts).unwrap();
         assert!(
             (dl.width - (-0.2)).abs() < 1e-4,

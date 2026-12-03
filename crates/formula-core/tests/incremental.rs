@@ -3710,6 +3710,9 @@ fn session_scoped_negative_advances_preserve_geometry_and_reuse() {
         r"a\hbox{\kern-0.2em}b",
         r"a\mathord{\kern-0.2em}b",
         r"a\hphantom{\kern-0.2em}b",
+        r"a\rule{-0.2em}{0pt}b",
+        r"a\Rule{-0.2em}{0pt}{0pt}b",
+        r"a\Space{-0.2em}{0pt}{0pt}b",
     ] {
         let grouped = formula_core::compile_with_font(src, MathMode::Disp, &stub);
         assert_eq!(
