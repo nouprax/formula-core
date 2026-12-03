@@ -655,15 +655,11 @@ pub fn lex_tokens(src: &str) -> Vec<CstToken> {
                     if word == "\\verb" {
                         let mut v_end = end;
                         if v_end < len && !matches!(bytes[v_end], b' ' | b'\t' | b'\r' | b'\n') {
-                            if bytes[v_end] == b'*' {
-                                let line_rest =
-                                    src[v_end + 1..].split(['\n', '\r']).next().unwrap_or("");
-                                if !line_rest.contains('*')
-                                    && v_end + 1 < len
-                                    && !matches!(bytes[v_end + 1], b' ' | b'\t' | b'\r' | b'\n')
-                                {
-                                    v_end += 1;
-                                }
+                            if bytes[v_end] == b'*'
+                                && v_end + 1 < len
+                                && !matches!(bytes[v_end + 1], b' ' | b'\t' | b'\r' | b'\n')
+                            {
+                                v_end += 1;
                             }
                             let delim_ch = src[v_end..].chars().next().unwrap_or('|');
                             v_end += delim_ch.len_utf8();
@@ -2050,7 +2046,9 @@ fn ends_with_boundary_escape(interior: &str) -> bool {
     };
     match last.kind() {
         TokenKind::Comment => !last.as_str().ends_with('\n'),
-        TokenKind::ControlWord => matches!(last.as_str(), "\\" | "\\begin" | "\\end"),
+        TokenKind::ControlWord => {
+            matches!(last.as_str(), "\\" | "\\begin" | "\\end" | "\\verb")
+        }
         TokenKind::VerbSpan => !verb_span_is_closed(last.as_str()),
         _ => false,
     }
@@ -2059,8 +2057,10 @@ fn ends_with_boundary_escape(interior: &str) -> bool {
 fn verb_span_is_closed(span: &str) -> bool {
     let mut rest = span.strip_prefix("\\verb").unwrap_or("");
     if let Some(after_star) = rest.strip_prefix('*')
-        && !after_star.is_empty()
-        && !after_star.ends_with('*')
+        && after_star
+            .as_bytes()
+            .first()
+            .is_some_and(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
     {
         rest = after_star;
     }
@@ -2530,7 +2530,11 @@ mod tests {
             "\\",
             r"\{",
             r"\}",
+            r"\verb",
+            r"\verb*",
             r"\verb|{x}|",
+            r"\verb*|{x}|",
+            "*",
             "α",
             "中",
             "^2",
@@ -2621,5 +2625,35 @@ mod tests {
             })
             .unwrap();
         thread.join().unwrap();
+    }
+
+    #[test]
+    fn reparse_escalates_bare_verb_at_scope_boundary() {
+        let cases = [
+            ("{}a}b}", 1..1, r"\verb", r"{\verb}a}b}"),
+            ("{}a}b}", 1..1, r"\verb*", r"{\verb*}a}b}"),
+            ("{}*", 1..1, r"\verb*|a|", r"{\verb*|a|}*"),
+            (
+                r"\begingroup\endgroup+x\endgroup",
+                11..11,
+                r"\verb",
+                r"\begingroup\verb\endgroup+x\endgroup",
+            ),
+            (
+                r"\begin{matrix} & a \end{matrix}",
+                15..15,
+                r"\verb",
+                r"\begin{matrix} \verb& a \end{matrix}",
+            ),
+        ];
+
+        for (prev, delete, insert, next) in cases {
+            let (prev_cst, _) = parse_cst(prev);
+            let (inc_cst, _) = reparse_cst(&prev_cst, prev, next, &Edit { delete, insert });
+            let (full_cst, _) = parse_cst(next);
+            assert_eq!(inc_cst.reconstruct_text(), next);
+            assert_eq!(inc_cst.hash128, full_cst.hash128, "next={next:?}");
+            assert_eq!(inc_cst, full_cst, "next={next:?}");
+        }
     }
 }

@@ -144,8 +144,10 @@ fn extract_verb_body_and_prefix(span: &str) -> (&str, u32, bool) {
     let mut base_len = 5u32;
     let mut starred = false;
     if let Some(after_star) = after_verb.strip_prefix('*')
-        && !after_star.is_empty()
-        && !after_star.ends_with('*')
+        && after_star
+            .as_bytes()
+            .first()
+            .is_some_and(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
     {
         after_verb = after_star;
         base_len = 6;

@@ -3512,3 +3512,33 @@ fn deep_nesting_700_and_max_depth_on_small_stack() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn session_escalates_bare_verb_at_scope_boundaries() {
+    // Inserting bare `\verb` right before a scope's closing delimiter must escalate out of
+    // the inner scope so `\verb` consumes the delimiter identically to cold `compile_math`.
+    let cases = [
+        ("{}a}b}", 1..1, r"\verb"),
+        ("{}a}b}", 1..1, r"\verb*"),
+        ("{}*", 1..1, r"\verb*|a|"),
+        (r"\begingroup\endgroup+x\endgroup", 11..11, r"\verb"),
+        (r"\begin{matrix} & a \end{matrix}", 15..15, r"\verb"),
+    ];
+
+    for (initial, delete, insert) in cases {
+        let mut sess = Session::with_text(initial, SessionOpts::default());
+        sess.edit(Edit { delete, insert });
+        let src = sess.source();
+        let inc = sess.snapshot();
+        let cold = compile_math(src, MathMode::Disp);
+        assert_eq!(
+            inc, &cold,
+            "incremental vs cold mismatch for source {src:?}"
+        );
+        assert_eq!(
+            inc.issues(),
+            cold.issues(),
+            "issues mismatch for source {src:?}"
+        );
+    }
+}

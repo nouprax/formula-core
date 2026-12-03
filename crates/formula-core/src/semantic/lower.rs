@@ -3376,7 +3376,15 @@ fn handle_strict_verb_span(
     }
 
     // Check if closed on the same line or across subsequent stream tokens (multiline `\verb`).
-    let rest = raw.strip_prefix("\\verb").unwrap_or("");
+    let mut rest = raw.strip_prefix("\\verb").unwrap_or("");
+    if let Some(after_star) = rest.strip_prefix('*')
+        && after_star
+            .as_bytes()
+            .first()
+            .is_some_and(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+    {
+        rest = after_star;
+    }
     let mut chars = rest.chars();
     let Some(delim) = chars.next() else {
         ctx.strict_err_at(
