@@ -19157,7 +19157,7 @@ fn try_consume_plain_opname(stream: &mut TokenStream) -> Option<(String, u32)> {
     }
 
     let trimmed = crate::unit_util::trim_spaces(&raw);
-    if !trimmed.contains(' ')
+    if trimmed.is_empty()
         || !trimmed
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '*' | ' '))

@@ -2560,6 +2560,7 @@ impl Composer<'_, '_> {
         }
 
         let mut entries: Vec<PlacedEntry> = Vec::with_capacity(items.len());
+        let mut saw_list_decl = false;
         let mut stack: Vec<SeqFrame<'_>> = vec![SeqFrame {
             slice: items,
             idx: 0,
@@ -2592,6 +2593,9 @@ impl Composer<'_, '_> {
                 non_script,
             } = &item.node.kind
             {
+                if style.is_some() || cramped.is_some() || scale_factor.is_some() {
+                    saw_list_decl = true;
+                }
                 if let Some(s) = style {
                     active_ctx.style = *s;
                 }
@@ -2836,8 +2840,9 @@ impl Composer<'_, '_> {
                 .map_or(SemAtomClass::Ord, |&i| eff_last[i])
         };
         // TeX `tex.web §1186` / `node_factory.rs::ord_atom`: a `{...}` brace group containing a
-        // single `Ord` atom acts as that atom (`is_one_char`, `accent_attach`), whereas `{=}` is a box.
-        let single_ord = entries.len() == 1
+        // single `Ord` atom (without size/style list items) acts as that atom, whereas `{=}` or `{\Huge T}` is a box.
+        let single_ord = !saw_list_decl
+            && entries.len() == 1
             && !entries[0].is_glue
             && (!treat_as_ord_box || entries[0].cbox.first_class == SemAtomClass::Ord);
         let single = single_ord && entries[0].cbox.is_one_char;

@@ -6333,3 +6333,31 @@ fn deep_unclosed_braces_in_strict_render_are_stack_safe() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn sized_group_script_drop_and_single_word_operatorname_parity() {
+    let stub = formula_core::font::StubFont::default();
+    let opts = RenderOptions::default();
+
+    // 1. `{\Huge T}^2` retains box script-placement semantics so the exponent sits above enlarged `T`.
+    let huge_sup = render_latex(r"{\Huge T}^2", &stub, &opts).expect("Huge T^2");
+    let sup_glyph = huge_sup
+        .items
+        .iter()
+        .find_map(|it| match it {
+            Item::Glyph(g) if g.codepoint == '2' => Some(g),
+            _ => None,
+        })
+        .expect("superscript 2 glyph");
+    // In y-down `DisplayList`, `y` is negative above baseline (`-1.517` em vs `-0.363` em).
+    assert!(
+        -sup_glyph.y > 1.4,
+        "expected superscript above enlarged T, got y={}",
+        sup_glyph.y
+    );
+
+    // 2. Single-word `\operatorname{log}_2` matches `\log_2` in advance and subscript baseline.
+    let op_log = render_latex(r"\operatorname{log}_2", &stub, &opts).expect("operatorname log_2");
+    let builtin_log = render_latex(r"\log_2", &stub, &opts).expect("log_2");
+    assert_eq!(op_log, builtin_log);
+}
