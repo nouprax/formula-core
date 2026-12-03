@@ -8,7 +8,7 @@
 // is a RangeError and may leave the module unusable, so the first one ends
 // the run.
 import { readFileSync } from "node:fs";
-import { Renderer, init } from "../dist/index.js";
+import { Renderer, Session, init } from "../dist/index.js";
 
 await init(readFileSync(new URL("../pkg/formula_core_wasm_bg.wasm", import.meta.url)));
 const math = new Renderer({ packages: ["bussproofs", "html"] });
@@ -69,12 +69,20 @@ for (const [name, make] of Object.entries(cases)) {
         if (ok < 100) fail(`${where}: only ${ok} levels render`);
     }
 }
-// Long but shallow: a call per item would overflow too.
+// Long but shallow: 40,001-atom row and long chemical formula must not overflow either.
 for (const [name, latex] of [
     ["a long row", "x+".repeat(20_000) + "x"],
     ["a long chemical formula", "\\ce{" + "H2O + ".repeat(2_000) + "H2O}"]
 ]) {
     const outcome = render(latex, true);
     if (outcome !== "ok") fail(`${name}: ${outcome}`);
+}
+// Incremental Session over both deeply nested and 40,001-atom shallow expressions.
+{
+    const s = Session.source(nested("\\frac{", "}{y}", 120), true);
+    if (s.tape().cmdCount < 100) fail("session deep formula: unexpected empty tape");
+    s.reset("x+".repeat(20_000) + "x");
+    if (s.tape().cmdCount < 40_001) fail("session 40,001-atom formula: unexpected command count");
+    s.free();
 }
 console.log("The deepest formulas render on this stack.");

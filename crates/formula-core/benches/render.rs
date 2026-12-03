@@ -1,7 +1,8 @@
 //! How much work the public entry points do, counted in instructions by
 //! Callgrind (gungraun): common formulas, long ones (and how the count
 //! grows with the length), mhchem, a document, line breaking, segments,
-//! the debug SVG and the packed form bindings hand over. An instruction count is the same from run to run,
+//! incremental live editing, the debug SVG, and the binary tape & outlines
+//! bindings hand over. An instruction count is the same from run to run,
 //! unlike a time, so a small regression shows. CI counts them on a pull
 //! request and on its base and fails where one grew by more than 1%.
 //!
@@ -23,8 +24,8 @@
 
 use formula_core::svg::to_svg;
 use formula_core::{
-    BUNDLED_FONT_DATA, DisplayList, GlyphOutlines, OpenTypeMathFont, Overflow, PackedList,
-    RenderOptions, Segment, Style, bundled_font, render_document, render_latex,
+    BUNDLED_FONT_DATA, Edit, MathMode, OpenTypeMathFont, Overflow, RenderOptions, RenderTape,
+    Segment, Session, SessionOpts, Snapshot, Style, bundled_font, render_document, render_latex,
     render_latex_segments,
 };
 use gungraun::{library_benchmark, library_benchmark_group, main};
@@ -58,13 +59,13 @@ fn rendered(latex: String, options: RenderOptions) -> (String, RenderOptions) {
     (latex, options)
 }
 
-fn render(input: (String, RenderOptions)) -> DisplayList {
+fn render(input: (String, RenderOptions)) -> Snapshot {
     let (latex, options) = input;
     black_box(render_latex(black_box(&latex), &bundled_font(), &options).unwrap())
 }
 
 // What every formula pays: parsing the font (`bundled_font`, once per
-// call) and setting up the TeX parser and its packages (`empty`).
+// call) and setting up the engine and its packages (`empty`).
 #[library_benchmark]
 fn font() -> OpenTypeMathFont<'static> {
     black_box(OpenTypeMathFont::from_bytes(black_box(BUNDLED_FONT_DATA)).unwrap())
@@ -84,7 +85,7 @@ fn font() -> OpenTypeMathFont<'static> {
     ),
     setup = rendered
 )]
-fn setup(input: (String, RenderOptions)) -> DisplayList {
+fn setup(input: (String, RenderOptions)) -> Snapshot {
     render(input)
 }
 
@@ -142,7 +143,7 @@ fn setup(input: (String, RenderOptions)) -> DisplayList {
     ),
     setup = rendered
 )]
-fn common(input: (String, RenderOptions)) -> DisplayList {
+fn common(input: (String, RenderOptions)) -> Snapshot {
     render(input)
 }
 
@@ -213,7 +214,7 @@ fn continued_fraction_input(n: usize) -> (String, RenderOptions) {
 #[benches::align(args = [10, 100, 300], setup = align_input)]
 // Bounded by the nesting limit.
 #[benches::continued_fraction(args = [10, 50, 200], setup = continued_fraction_input)]
-fn long(input: (String, RenderOptions)) -> DisplayList {
+fn long(input: (String, RenderOptions)) -> Snapshot {
     render(input)
 }
 
@@ -236,7 +237,7 @@ fn long(input: (String, RenderOptions)) -> DisplayList {
     args = (r"C_p[\ce{H2O(l)}] = \pu{75.3 J // mol K}".into(), mhchem()),
     setup = rendered
 )]
-fn chemistry(input: (String, RenderOptions)) -> DisplayList {
+fn chemistry(input: (String, RenderOptions)) -> Snapshot {
     render(input)
 }
 
@@ -247,7 +248,7 @@ fn reaction_input(n: usize) -> (String, RenderOptions) {
 // A reaction of 10, 30 and 100 steps.
 #[library_benchmark]
 #[benches::steps(args = [10, 30, 100], setup = reaction_input)]
-fn reaction_steps(input: (String, RenderOptions)) -> DisplayList {
+fn reaction_steps(input: (String, RenderOptions)) -> Snapshot {
     render(input)
 }
 
@@ -312,7 +313,7 @@ fn output_input(overflow: Overflow) -> (String, RenderOptions) {
 #[library_benchmark]
 #[bench::linebreak(args = (Overflow::Linebreak), setup = output_input)]
 #[bench::scale(args = (Overflow::Scale), setup = output_input)]
-fn output(input: (String, RenderOptions)) -> DisplayList {
+fn output(input: (String, RenderOptions)) -> Snapshot {
     render(input)
 }
 
@@ -328,37 +329,82 @@ fn segments(latex: String) -> Vec<Segment> {
     black_box(render_latex_segments(black_box(&latex), &bundled_font(), &text()).unwrap())
 }
 
-fn svg_input() -> DisplayList {
-    let list = render_latex(&sum(200), &bundled_font(), &text()).unwrap();
-    to_svg(&list, &bundled_font(), 16.0);
-    list
+fn svg_input() -> Snapshot {
+    let snap = render_latex(&sum(200), &bundled_font(), &text()).unwrap();
+    to_svg(&snap, &bundled_font(), 16.0);
+    snap
 }
 
 #[library_benchmark]
 #[bench::sum(setup = svg_input)]
-fn svg(list: DisplayList) -> String {
-    black_box(to_svg(black_box(&list), &bundled_font(), 16.0))
+fn svg(snap: Snapshot) -> String {
+    black_box(to_svg(black_box(&snap), &bundled_font(), 16.0))
 }
 
-// The packed form a binding hands over: the list as runs and arrays,
-// then as one buffer.
+// The binary render tape (`FCTP`) a binding hands over.
 #[library_benchmark]
 #[bench::sum(setup = svg_input)]
-fn packed(list: DisplayList) -> Vec<u8> {
-    black_box(PackedList::new(black_box(&list)).to_bytes())
+fn packed(snap: Snapshot) -> Vec<u8> {
+    black_box(black_box(&snap).encode_tape())
 }
 
-fn outlines_input() -> PackedList {
-    let packed = PackedList::new(&svg_input());
-    GlyphOutlines::new(&packed, &bundled_font());
-    packed
+fn outlines_input() -> RenderTape {
+    let tape = svg_input().emit_tape();
+    let _ = tape.encode_outlines(&bundled_font());
+    tape
 }
 
-// The outlines of a list's distinct glyphs, packed.
+// The outlines (`FCGO`) of a tape's distinct shapes, packed.
 #[library_benchmark]
 #[bench::sum(setup = outlines_input)]
-fn outlines(packed: PackedList) -> Vec<u8> {
-    black_box(GlyphOutlines::new(black_box(&packed), &bundled_font()).to_bytes())
+fn outlines(tape: RenderTape) -> Vec<u8> {
+    black_box(black_box(&tape).encode_outlines(&bundled_font()))
+}
+
+fn incremental_input() -> (Session, usize) {
+    let expr = (0..100)
+        .map(|i| format!(r"\frac{{x_{{{i}}} + 1}}{{2 + {i}}}"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    let mid = expr.len() / 2;
+    let pos = mid + expr[mid..].find("+ 1}").expect("numerator brace") + 3;
+    let session = Session::with_text(
+        &expr,
+        SessionOpts {
+            mode: MathMode::Disp,
+            cache_limit: 4096,
+        },
+    );
+    (session, pos)
+}
+
+fn cold_compile_input() -> String {
+    let expr = (0..100)
+        .map(|i| format!(r"\frac{{x_{{{i}}} + 1}}{{2 + {i}}}"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    let _ = formula_core::compile_math(&expr, MathMode::Disp);
+    expr
+}
+
+#[library_benchmark]
+#[bench::edit_100_fractions(setup = incremental_input)]
+fn incremental((mut session, pos): (Session, usize)) -> usize {
+    let _ = session.edit(black_box(Edit {
+        delete: pos..pos,
+        insert: " + 1",
+    }));
+    black_box(session.snapshot().emit_tape().count())
+}
+
+#[library_benchmark]
+#[bench::compile_100_fractions(setup = cold_compile_input)]
+fn session_cold(expr: String) -> usize {
+    black_box(
+        formula_core::compile_math(black_box(&expr), MathMode::Disp)
+            .emit_tape()
+            .count(),
+    )
 }
 
 library_benchmark_group!(
@@ -375,7 +421,9 @@ library_benchmark_group!(
         segments,
         svg,
         packed,
-        outlines
+        outlines,
+        incremental,
+        session_cold
     ]
 );
 

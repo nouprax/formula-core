@@ -1,14 +1,15 @@
 package formula.core
 
-import formula.core.bindings.Mode
-import formula.core.bindings.Outcome as CoreOutcome
-import formula.core.bindings.Source as CoreSource
 import formula.core.bindings.MathException as CoreException
+import formula.core.bindings.Mode
 import formula.core.bindings.Numbers as CoreNumbers
 import formula.core.bindings.Options as CoreOptions
+import formula.core.bindings.Outcome as CoreOutcome
 import formula.core.bindings.Overflow as CoreOverflow
 import formula.core.bindings.Renderer as CoreRenderer
+import formula.core.bindings.Session as CoreSession
 import formula.core.bindings.Side as CoreSide
+import formula.core.bindings.Source as CoreSource
 
 /** Why a formula could not be laid out. */
 sealed class MathException(message: String) : Exception(message) {
@@ -21,8 +22,8 @@ sealed class MathException(message: String) : Exception(message) {
     /** A package that does not exist, or an option it does not take. */
     class Options(val reason: String) : MathException("render options: $reason")
 
-    /** A packed buffer this version cannot read (a mismatched library). */
-    class Packed : MathException("unsupported packed buffer")
+    /** A binary tape or outline buffer this version cannot read (a mismatched library). */
+    class Tape : MathException("unsupported tape buffer")
 
     internal companion object {
         fun of(e: CoreException): MathException = when (e) {
@@ -86,8 +87,7 @@ data class Options(
 }
 
 /**
- * A piece of an in-line formula, cut where TeX allows a line break
- * (docs/ir.md, "Line breaking").
+ * A piece of an in-line formula, cut where TeX allows a line break.
  */
 class Piece(
     val formula: Formula,
@@ -131,6 +131,14 @@ class Renderer private constructor(val options: Options, internal val math: Face
      * (Computer Modern), as LaTeX does.
      */
     val face: android.graphics.Typeface get() = math.typeface
+
+    /** Creates an incremental [Session] sharing this renderer's loaded math font. */
+    @JvmOverloads
+    fun session(latex: String? = null, display: Boolean = false): Session {
+        val m = mode(display)
+        val s = if (latex != null) CoreSession.source(latex, m) else CoreSession(m)
+        return Session(s, math)
+    }
 
     /**
      * Lays [latex] out, in-line or displayed; a display wider than [width]

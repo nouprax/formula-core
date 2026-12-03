@@ -1,7 +1,10 @@
 //! Stage 2: Stream-scoped `MacroEnv`, `MacroReadSet` (with positive & negative
 //! probe tracking), and Semantic IR lowering (**INV-3**).
 
+pub(crate) mod font_pkgs;
 mod lower;
+pub(crate) mod packages;
+pub(crate) mod pkg_catalog;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -10,6 +13,7 @@ use crate::cst::{CstElement, CstNode, CstToken, Hasher128};
 use crate::ir::{EmUnit, PaintToken};
 use crate::tape::ParseIssue;
 
+pub(crate) use lower::compile_cst_strict;
 pub use lower::lower_cst;
 
 /// Stage-2 instrumentation counters.
@@ -263,6 +267,26 @@ impl MacroDef {
             def_hash128,
         }
     }
+
+    pub(crate) fn undefined_tombstone() -> Self {
+        Self::simple(
+            0,
+            None,
+            Arc::from([CstToken::new(
+                crate::cst::TokenKind::ControlWord,
+                "\\@undefined@",
+            )]),
+        )
+    }
+
+    #[inline]
+    pub(crate) fn is_undefined_tombstone(&self) -> bool {
+        self.num_params == 0
+            && self.opt_default.is_none()
+            && self.pattern.is_none()
+            && self.body.len() == 1
+            && self.body[0].as_str() == "\\@undefined@"
+    }
 }
 
 /// User-defined environment (`\newenvironment{name}[n][opt]{begin_toks}{end_toks}`).
@@ -280,7 +304,7 @@ pub(crate) struct UserEnvDef {
 pub struct MacroEnv {
     macros: Arc<BTreeMap<String, MacroDef>>,
     envs: Arc<BTreeMap<String, UserEnvDef>>,
-    colors: Arc<BTreeMap<String, (PaintToken, u128)>>,
+    pub(crate) colors: Arc<BTreeMap<String, (PaintToken, u128)>>,
 }
 
 impl MacroEnv {
@@ -347,6 +371,26 @@ impl MacroEnv {
                 map.insert(k.clone(), *v);
             }
         }
+    }
+
+    pub(crate) fn env_hash128(&self) -> u128 {
+        let mut h = Hasher128::new(0x4D41_4352_4F5F_454E);
+        h.write_u64(self.macros.len() as u64);
+        for (k, v) in self.macros.iter() {
+            h.write_bytes(k.as_bytes());
+            h.write_u128(v.def_hash128);
+        }
+        h.write_u64(self.envs.len() as u64);
+        for (k, v) in self.envs.iter() {
+            h.write_bytes(k.as_bytes());
+            h.write_u128(v.def_hash128);
+        }
+        h.write_u64(self.colors.len() as u64);
+        for (k, (_, ch)) in self.colors.iter() {
+            h.write_bytes(k.as_bytes());
+            h.write_u128(*ch);
+        }
+        h.finish()
     }
 }
 
@@ -533,10 +577,145 @@ pub(crate) struct TableSpec {
     pub(crate) col_surfaces: Arc<[PaintToken]>,
     /// Horizontal rules before row `r` (`0..=rows.len()`).
     pub(crate) h_rules: Arc<[StrokeKind]>,
+    /// Optional multi-rule runs (`\hline\hline`) per row boundary (`0..=rows.len()`).
+    pub(crate) h_rule_runs: Option<Arc<[Arc<[StrokeKind]>]>>,
     /// Vertical rules before col/slot `c` (`0..=cols_or_slots.len()`).
     pub(crate) v_rules: Arc<[StrokeKind]>,
     /// Alternating right/left alignment pairs (`align`, `aligned`, `alignat`, `split`).
     pub(crate) is_pair_alignment: bool,
+    /// Plain TeX `\matrix`: `\mathstrut` height/depth on first and last row.
+    pub(crate) mathstrut: bool,
+    /// Rows created by `\intertext` / `\shortintertext` (`true` at row index `r`).
+    pub(crate) intertexts: Arc<[bool]>,
+    /// `empheq` `left`/`right` or `numcases` `[lhs, brace]` placed before and after the grid.
+    pub(crate) sides: Option<Box<[SemanticItem; 2]>>,
+}
+
+/// Semantic `\enclose{notations}[attributes]{body}` specification.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EncloseSpec {
+    pub(crate) notations: Arc<[crate::enclose_util::Notation]>,
+    pub(crate) body: SemanticItem,
+    pub(crate) padding: Option<SemDim>,
+    pub(crate) thickness: Option<SemDim>,
+    pub(crate) arrowhead: [EmUnit; 3],
+    pub(crate) stroke_ink: PaintToken,
+    pub(crate) surface: PaintToken,
+    pub(crate) class: SemAtomClass,
+}
+
+/// Inference line style in `bussproofs` proof trees.
+#[repr(u8)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum ProofLineSpec {
+    None = 0,
+    #[default]
+    Solid = 1,
+    Dashed = 2,
+    Dotted = 3,
+    Double = 4,
+}
+
+/// Semantic inference step in a `bussproofs` proof tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct InferenceSpec {
+    pub(crate) premises: Arc<[SemanticItem]>,
+    pub(crate) conclusion: SemanticItem,
+    pub(crate) left: Option<SemanticItem>,
+    pub(crate) right: Option<SemanticItem>,
+    pub(crate) line: ProofLineSpec,
+    pub(crate) root_at_top: bool,
+}
+
+/// Semantic tag form (`\newtagform{name}[format]{left}{right}` or `tagformat` template).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TagFormSpec {
+    pub(crate) left_source: String,
+    pub(crate) left: SemanticItem,
+    pub(crate) right_source: String,
+    pub(crate) right: SemanticItem,
+    pub(crate) format: String,
+}
+
+impl TagFormSpec {
+    #[inline]
+    pub(crate) fn apply_plain(&self, tag: &str) -> String {
+        format!("{}{tag}{}", self.left_source, self.right_source)
+    }
+}
+
+/// Per-row / per-equation tag metadata collected during Stage-2 lowering.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RowTagSpec {
+    /// Explicit `\tag{...}` (`false`) or `\tag*{...}` (`true`), storing `(plain_source, lowered_item, starred)`.
+    pub(crate) explicit_tag: Option<(String, SemanticItem, bool)>,
+    pub(crate) no_tag: bool,
+    pub(crate) label: Option<String>,
+    pub(crate) raise: Option<SemDim>,
+}
+
+/// Horizontal column-pair distribution mode for display alignments (`amsmath`).
+#[repr(u8)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum PairSpacingSpec {
+    #[default]
+    Natural = 0,
+    Fixed = 1,
+    Spread = 2,
+    Flush = 3,
+}
+
+/// Kind of display equation environment for equation numbering & tag placement.
+#[repr(u8)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum EquationKindSpec {
+    #[default]
+    Display = 0,
+    Equation = 1,
+    Align = 2,
+    Gather = 3,
+    Multline = 4,
+}
+
+/// Top-level equation environment metadata produced by strict/document lowering.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EquationEnvSpec {
+    pub(crate) kind: EquationKindSpec,
+    pub(crate) numbered: bool,
+    pub(crate) sub_numbered: bool,
+    pub(crate) tags_left: bool,
+    pub(crate) spacing: PairSpacingSpec,
+    /// `Some(table)` for `Align`, `Gather`, `Multline`; `None` when `root` holds the body directly (`Display`, `Equation`).
+    pub(crate) table: Option<Box<TableSpec>>,
+    pub(crate) tags: Vec<RowTagSpec>,
+    pub(crate) tag_forms: Vec<TagFormSpec>,
+    pub(crate) shoves: Vec<Option<ColPlacement>>,
+}
+
+/// Post-parse tag configuration (`\usetagform`, `tagformat`, `\setOptions{tagSide=...}`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TaggingSpec {
+    pub(crate) form: TagFormSpec,
+    pub(crate) number_template: Option<String>,
+    /// `Some(true)` = left, `Some(false)` = right, `None` = follow `RenderOptions::tag_side`.
+    pub(crate) side_left: Option<bool>,
+}
+
+/// Output of `RenderEngine::compile_strict` for single-formula and document rendering.
+#[derive(Clone, Debug)]
+pub(crate) struct LoweredFormula {
+    pub(crate) root: Arc<SemanticNode>,
+    pub(crate) equation: Option<EquationEnvSpec>,
+    pub(crate) tagging: TaggingSpec,
+    pub(crate) env_after: MacroEnv,
+}
+
+/// Strict TeX parse error carrying MathJax error ID, message, and UTF-8 byte offset.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StrictParseError {
+    pub(crate) id: &'static str,
+    pub(crate) message: String,
+    pub(crate) offset: usize,
 }
 
 /// Semantic math construct lowered from CST after scoped macro expansion.
@@ -745,6 +924,40 @@ pub(crate) enum SemanticKind {
     },
     /// `amsmath` / LaTeX tabular grid (`matrix`, `pmatrix`, `cases`, `array`, `align`, `gather`, ...).
     Table(Box<TableSpec>),
+    /// Explicit line-break penalty (`\allowbreak` = 0, `\nobreak` = 10000, `\break` / top-level `\\` = -10000).
+    Penalty(i32),
+    /// Discretionary break (`\*` -> `\times` at end of broken line, zero width otherwise).
+    Discretionary(SemanticItem),
+    /// MathJax `indentalign` environment controlling broken display line alignment and shift.
+    IndentAlign {
+        body: SemanticItem,
+        aligns: [ColPlacement; 3],
+        shifts: [SemDim; 3],
+    },
+    /// `\ref{label}` (`eq_form: None`) or `\eqref{label}` (`eq_form: Some(...)`).
+    Ref {
+        label: String,
+        eq_form: Option<Box<TagFormSpec>>,
+        env_snapshot: MacroEnv,
+    },
+    /// `amsmath` `\hdotsfor[spread]{columns}` spanning `columns` cells in an array/matrix row.
+    DotsFor { columns: u32, spread_em: EmUnit },
+    /// `empheq` (`\empheqlbrace`, ...) and `numcases` display-height side delimiter.
+    DisplayDelimiter {
+        delim: Option<char>,
+        open: bool,
+        numcases: bool,
+    },
+    /// `bussproofs` `prooftree` / `\DisplayProof`.
+    ProofTree { proofs: Arc<[SemanticItem]> },
+    /// `bussproofs` inference step (`\UnaryInfC`, `\BinaryInfC`, ...).
+    Inference(Box<InferenceSpec>),
+    /// `bussproofs` sequent (`\Axiom$left \fCenter right$`).
+    Sequent { parts: Box<[SemanticItem; 3]> },
+    /// `mathtools` `\MTAboxedhalf{box}`: half the width of `box`, zero height/depth, nothing drawn.
+    HalfPhantom(SemanticItem),
+    /// MathJax `\enclose{notations}[attributes]{body}`.
+    Enclose(Box<EncloseSpec>),
     /// Empty placeholder (`{}` in `\frac{}{x}`, `x^{}`, etc.) carrying an interactive `CaretStop`.
     Placeholder,
     /// Recoverable malformed TeX construct rendered as a visible `ErrorBox` without poisoning siblings.
@@ -752,11 +965,777 @@ pub(crate) enum SemanticKind {
 }
 
 /// Origin-independent, hash-consed Stage-2 semantic node (**INV-3** & **INV-5**).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq)]
 pub struct SemanticNode {
     pub src_len: u32,
     pub ir_hash128: u128,
     pub(crate) kind: SemanticKind,
+}
+
+impl PartialEq for SemanticNode {
+    fn eq(&self, other: &Self) -> bool {
+        if self.ir_hash128 != other.ir_hash128 || self.src_len != other.src_len {
+            return false;
+        }
+        let mut stack: Vec<(&SemanticNode, &SemanticNode)> = vec![(self, other)];
+        while let Some((a, b)) = stack.pop() {
+            if std::ptr::eq(a, b) {
+                continue;
+            }
+            if a.ir_hash128 != b.ir_hash128 || a.src_len != b.src_len {
+                return false;
+            }
+            if !semantic_kind_shallow_eq(&a.kind, &b.kind, &mut stack) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+fn push_item_pair<'a>(
+    a: &'a SemanticItem,
+    b: &'a SemanticItem,
+    stack: &mut Vec<(&'a SemanticNode, &'a SemanticNode)>,
+) -> bool {
+    if a.rel_src_start != b.rel_src_start || a.src_len != b.src_len {
+        return false;
+    }
+    if !Arc::ptr_eq(&a.node, &b.node) {
+        if a.node.ir_hash128 != b.node.ir_hash128 || a.node.src_len != b.node.src_len {
+            return false;
+        }
+        stack.push((&a.node, &b.node));
+    }
+    true
+}
+
+fn push_opt_item_pair<'a>(
+    a: &'a Option<SemanticItem>,
+    b: &'a Option<SemanticItem>,
+    stack: &mut Vec<(&'a SemanticNode, &'a SemanticNode)>,
+) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(ia), Some(ib)) => push_item_pair(ia, ib, stack),
+        _ => false,
+    }
+}
+
+fn semantic_kind_shallow_eq<'a>(
+    ka: &'a SemanticKind,
+    kb: &'a SemanticKind,
+    stack: &mut Vec<(&'a SemanticNode, &'a SemanticNode)>,
+) -> bool {
+    match (ka, kb) {
+        (
+            SemanticKind::Row {
+                items: ia,
+                is_brace_scope: ba,
+                edit_zone: ea,
+            },
+            SemanticKind::Row {
+                items: ib,
+                is_brace_scope: bb,
+                edit_zone: eb,
+            },
+        ) => {
+            if ba != bb || ea != eb || ia.len() != ib.len() {
+                return false;
+            }
+            if !Arc::ptr_eq(ia, ib) {
+                for (x, z) in ia.iter().zip(ib.iter()) {
+                    if !push_item_pair(x, z, stack) {
+                        return false;
+                    }
+                }
+            }
+            true
+        }
+        (
+            SemanticKind::Sym {
+                raw_ch: ra,
+                styled_ch: sa,
+                font: fa,
+                bold_mode: ba,
+                in_text: ta,
+                class: ca,
+            },
+            SemanticKind::Sym {
+                raw_ch: rb,
+                styled_ch: sb,
+                font: fb,
+                bold_mode: bb,
+                in_text: tb,
+                class: cb,
+            },
+        ) => ra == rb && sa == sb && fa == fb && ba == bb && ta == tb && ca == cb,
+        (
+            SemanticKind::OpAtom {
+                large_ch: la,
+                small_ch: sa,
+                label: lba,
+                body: ba,
+                limits: lma,
+            },
+            SemanticKind::OpAtom {
+                large_ch: lb,
+                small_ch: sb,
+                label: lbb,
+                body: bb,
+                limits: lmb,
+            },
+        ) => la == lb && sa == sb && lba == lbb && lma == lmb && push_opt_item_pair(ba, bb, stack),
+        (
+            SemanticKind::Scripts {
+                base: ba,
+                sup: spa,
+                sub: sba,
+                is_prescript: pa,
+            },
+            SemanticKind::Scripts {
+                base: bb,
+                sup: spb,
+                sub: sbb,
+                is_prescript: pb,
+            },
+        ) => {
+            pa == pb
+                && push_item_pair(ba, bb, stack)
+                && push_opt_item_pair(spa, spb, stack)
+                && push_opt_item_pair(sba, sbb, stack)
+        }
+        (
+            SemanticKind::SideSet {
+                left_sup: lspa,
+                left_sub: lsba,
+                right_sup: rspa,
+                right_sub: rsba,
+                op: oa,
+            },
+            SemanticKind::SideSet {
+                left_sup: lspb,
+                left_sub: lsbb,
+                right_sup: rspb,
+                right_sub: rsbb,
+                op: ob,
+            },
+        ) => {
+            push_opt_item_pair(lspa, lspb, stack)
+                && push_opt_item_pair(lsba, lsbb, stack)
+                && push_opt_item_pair(rspa, rspb, stack)
+                && push_opt_item_pair(rsba, rsbb, stack)
+                && push_item_pair(oa, ob, stack)
+        }
+        (
+            SemanticKind::Frac {
+                num: na,
+                den: da,
+                rule_thickness: rta,
+                forced_style: fsa,
+                size_factor: sfa,
+                frac_ink: fia,
+                open_delim: oda,
+                close_delim: cda,
+                num_align: naa,
+                den_align: daa,
+                nice: nca,
+            },
+            SemanticKind::Frac {
+                num: nb,
+                den: db,
+                rule_thickness: rtb,
+                forced_style: fsb,
+                size_factor: sfb,
+                frac_ink: fib,
+                open_delim: odb,
+                close_delim: cdb,
+                num_align: nab,
+                den_align: dab,
+                nice: ncb,
+            },
+        ) => {
+            rta == rtb
+                && fsa == fsb
+                && sfa == sfb
+                && fia == fib
+                && oda == odb
+                && cda == cdb
+                && naa == nab
+                && daa == dab
+                && nca == ncb
+                && push_item_pair(na, nb, stack)
+                && push_item_pair(da, db, stack)
+        }
+        (
+            SemanticKind::Radical { deg: da, body: ba },
+            SemanticKind::Radical { deg: db, body: bb },
+        ) => push_opt_item_pair(da, db, stack) && push_item_pair(ba, bb, stack),
+        (
+            SemanticKind::DelimGroup {
+                open_delim: oda,
+                open_span: osa,
+                segments: sa,
+                middles: ma,
+                close_delim: cda,
+                close_span: csa,
+            },
+            SemanticKind::DelimGroup {
+                open_delim: odb,
+                open_span: osb,
+                segments: sb,
+                middles: mb,
+                close_delim: cdb,
+                close_span: csb,
+            },
+        ) => {
+            if oda != odb
+                || osa != osb
+                || cda != cdb
+                || csa != csb
+                || ma != mb
+                || sa.len() != sb.len()
+            {
+                return false;
+            }
+            if !Arc::ptr_eq(sa, sb) {
+                for (x, z) in sa.iter().zip(sb.iter()) {
+                    if !push_item_pair(x, z, stack) {
+                        return false;
+                    }
+                }
+            }
+            true
+        }
+        (
+            SemanticKind::FixedDelim {
+                delim: da,
+                target_total_em: ta,
+                class: ca,
+            },
+            SemanticKind::FixedDelim {
+                delim: db,
+                target_total_em: tb,
+                class: cb,
+            },
+        ) => da == db && ta == tb && ca == cb,
+        (
+            SemanticKind::Accent {
+                accent_ch: ca,
+                wide: wa,
+                body: ba,
+            },
+            SemanticKind::Accent {
+                accent_ch: cb,
+                wide: wb,
+                body: bb,
+            },
+        ) => ca == cb && wa == wb && push_item_pair(ba, bb, stack),
+        (
+            SemanticKind::BarLine { over: oa, body: ba },
+            SemanticKind::BarLine { over: ob, body: bb },
+        ) => oa == ob && push_item_pair(ba, bb, stack),
+        (
+            SemanticKind::HorizBrace {
+                ch: ca,
+                over: oa,
+                is_square_bracket: sa,
+                limits: la,
+                rule_thickness: rta,
+                arm_len: ala,
+                body: ba,
+            },
+            SemanticKind::HorizBrace {
+                ch: cb,
+                over: ob,
+                is_square_bracket: sb,
+                limits: lb,
+                rule_thickness: rtb,
+                arm_len: alb,
+                body: bb,
+            },
+        ) => {
+            ca == cb
+                && oa == ob
+                && sa == sb
+                && la == lb
+                && rta == rtb
+                && ala == alb
+                && push_item_pair(ba, bb, stack)
+        }
+        (
+            SemanticKind::Stack {
+                base: ba,
+                over: oa,
+                under: ua,
+                class: ca,
+            },
+            SemanticKind::Stack {
+                base: bb,
+                over: ob,
+                under: ub,
+                class: cb,
+            },
+        ) => {
+            ca == cb
+                && push_item_pair(ba, bb, stack)
+                && push_opt_item_pair(oa, ob, stack)
+                && push_opt_item_pair(ua, ub, stack)
+        }
+        (
+            SemanticKind::ExtArrow {
+                arrow_ch: ca,
+                over: oa,
+                under: ua,
+                min_width_em: wa,
+            },
+            SemanticKind::ExtArrow {
+                arrow_ch: cb,
+                over: ob,
+                under: ub,
+                min_width_em: wb,
+            },
+        ) => {
+            ca == cb
+                && wa == wb
+                && push_opt_item_pair(oa, ob, stack)
+                && push_opt_item_pair(ua, ub, stack)
+        }
+        (
+            SemanticKind::StyleChange {
+                style: sa,
+                cramped: ca,
+                scale_factor: sfa,
+                ink: ia,
+                non_script: nsa,
+            },
+            SemanticKind::StyleChange {
+                style: sb,
+                cramped: cb,
+                scale_factor: sfb,
+                ink: ib,
+                non_script: nsb,
+            },
+        ) => sa == sb && ca == cb && sfa == sfb && ia == ib && nsa == nsb,
+        (
+            SemanticKind::Boxed {
+                body: ba,
+                ink: ia,
+                surface: sfa,
+                border_ink: bia,
+                border_thickness: bta,
+                border_dashed: bda,
+                border_sides: bsa,
+                padding: pa,
+                width_override: woa,
+                placement: pla,
+                class: ca,
+            },
+            SemanticKind::Boxed {
+                body: bb,
+                ink: ib,
+                surface: sfb,
+                border_ink: bib,
+                border_thickness: btb,
+                border_dashed: bdb,
+                border_sides: bsb,
+                padding: pb,
+                width_override: wob,
+                placement: plb,
+                class: cb,
+            },
+        ) => {
+            ia == ib
+                && sfa == sfb
+                && bia == bib
+                && bta == btb
+                && bda == bdb
+                && bsa == bsb
+                && pa == pb
+                && woa == wob
+                && pla == plb
+                && ca == cb
+                && push_item_pair(ba, bb, stack)
+        }
+        (
+            SemanticKind::Phantom {
+                body: ba,
+                keep_w: kwa,
+                keep_v: kva,
+            },
+            SemanticKind::Phantom {
+                body: bb,
+                keep_w: kwb,
+                keep_v: kvb,
+            },
+        ) => kwa == kwb && kva == kvb && push_item_pair(ba, bb, stack),
+        (
+            SemanticKind::Smash {
+                body: ba,
+                zero_ascent: zaa,
+                zero_descent: zda,
+            },
+            SemanticKind::Smash {
+                body: bb,
+                zero_ascent: zab,
+                zero_descent: zdb,
+            },
+        ) => zaa == zab && zda == zdb && push_item_pair(ba, bb, stack),
+        (
+            SemanticKind::Lap {
+                align: aa,
+                body: ba,
+            },
+            SemanticKind::Lap {
+                align: ab,
+                body: bb,
+            },
+        ) => aa == ab && push_item_pair(ba, bb, stack),
+        (
+            SemanticKind::Shift {
+                du: dua,
+                dv: dva,
+                body: ba,
+            },
+            SemanticKind::Shift {
+                du: dub,
+                dv: dvb,
+                body: bb,
+            },
+        ) => dua == dub && dva == dvb && push_item_pair(ba, bb, stack),
+        (SemanticKind::Kern(da), SemanticKind::Kern(db)) => da == db,
+        (
+            SemanticKind::Rule {
+                width: wa,
+                ascent: aa,
+                descent: da,
+                raise: ra,
+                visible: va,
+            },
+            SemanticKind::Rule {
+                width: wb,
+                ascent: ab,
+                descent: db,
+                raise: rb,
+                visible: vb,
+            },
+        ) => wa == wb && aa == ab && da == db && ra == rb && va == vb,
+        (
+            SemanticKind::XMathStrut {
+                up_scale: ua,
+                down_scale: da,
+            },
+            SemanticKind::XMathStrut {
+                up_scale: ub,
+                down_scale: db,
+            },
+        ) => ua == ub && da == db,
+        (
+            SemanticKind::VBox {
+                body: ba,
+                anchor: aa,
+                width: wa,
+                is_text_par: ta,
+            },
+            SemanticKind::VBox {
+                body: bb,
+                anchor: ab,
+                width: wb,
+                is_text_par: tb,
+            },
+        ) => aa == ab && wa == wb && ta == tb && push_item_pair(ba, bb, stack),
+        (SemanticKind::LineBreak, SemanticKind::LineBreak) => true,
+        (SemanticKind::WordSpace { breakable: ba }, SemanticKind::WordSpace { breakable: bb }) => {
+            ba == bb
+        }
+        (
+            SemanticKind::Strike {
+                dir_mask: dma,
+                body: ba,
+                tip: ta,
+                stroke_thickness: sta,
+                stroke_ink: sia,
+                surface: sfa,
+                padding: pa,
+                class: ca,
+            },
+            SemanticKind::Strike {
+                dir_mask: dmb,
+                body: bb,
+                tip: tb,
+                stroke_thickness: stb,
+                stroke_ink: sib,
+                surface: sfb,
+                padding: pb,
+                class: cb,
+            },
+        ) => {
+            dma == dmb
+                && sta == stb
+                && sia == sib
+                && sfa == sfb
+                && pa == pb
+                && ca == cb
+                && push_item_pair(ba, bb, stack)
+                && push_opt_item_pair(ta, tb, stack)
+        }
+        (
+            SemanticKind::ClassOverride {
+                class: ca,
+                body: ba,
+            },
+            SemanticKind::ClassOverride {
+                class: cb,
+                body: bb,
+            },
+        ) => ca == cb && push_item_pair(ba, bb, stack),
+        (SemanticKind::MathChoice { choices: ca }, SemanticKind::MathChoice { choices: cb }) => {
+            for (x, z) in ca.iter().zip(cb.iter()) {
+                if !push_item_pair(x, z, stack) {
+                    return false;
+                }
+            }
+            true
+        }
+        (
+            SemanticKind::CenterOver {
+                base: ba,
+                over: oa,
+                class: ca,
+            },
+            SemanticKind::CenterOver {
+                base: bb,
+                over: ob,
+                class: cb,
+            },
+        ) => ca == cb && push_item_pair(ba, bb, stack) && push_item_pair(oa, ob, stack),
+        (SemanticKind::Table(sa), SemanticKind::Table(sb)) => {
+            if sa.env_name != sb.env_name
+                || sa.cols != sb.cols
+                || sa.cell_style != sb.cell_style
+                || sa.cell_cramped != sb.cell_cramped
+                || sa.anchor != sb.anchor
+                || sa.open_delim != sb.open_delim
+                || sa.close_delim != sb.close_delim
+                || sa.row_baseline_em != sb.row_baseline_em
+                || sa.row_line_gap_em != sb.row_line_gap_em
+                || sa.strut_ascent_em != sb.strut_ascent_em
+                || sa.strut_descent_em != sb.strut_descent_em
+                || sa.edge_pad_em != sb.edge_pad_em
+                || sa.min_width != sb.min_width
+                || sa.col_surfaces != sb.col_surfaces
+                || sa.h_rules != sb.h_rules
+                || sa.h_rule_runs != sb.h_rule_runs
+                || sa.v_rules != sb.v_rules
+                || sa.is_pair_alignment != sb.is_pair_alignment
+                || sa.mathstrut != sb.mathstrut
+                || sa.intertexts != sb.intertexts
+                || sa.rows.len() != sb.rows.len()
+            {
+                return false;
+            }
+            match (&sa.sides, &sb.sides) {
+                (None, None) => {}
+                (Some(sda), Some(sdb)) => {
+                    if !push_item_pair(&sda[0], &sdb[0], stack)
+                        || !push_item_pair(&sda[1], &sdb[1], stack)
+                    {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+            for (ra, rb) in sa.rows.iter().zip(sb.rows.iter()) {
+                if ra.extra_space != rb.extra_space
+                    || ra.row_surface != rb.row_surface
+                    || ra.cell_surfaces != rb.cell_surfaces
+                    || ra.col0_placement != rb.col0_placement
+                    || ra.cells.len() != rb.cells.len()
+                {
+                    return false;
+                }
+                if !Arc::ptr_eq(&ra.cells, &rb.cells) {
+                    for (ca, cb) in ra.cells.iter().zip(rb.cells.iter()) {
+                        if !push_item_pair(ca, cb, stack) {
+                            return false;
+                        }
+                    }
+                }
+            }
+            match (&sa.array_slots, &sb.array_slots) {
+                (None, None) => true,
+                (Some(sla), Some(slb)) => {
+                    if sla.len() != slb.len() {
+                        return false;
+                    }
+                    for (xa, xb) in sla.iter().zip(slb.iter()) {
+                        match (xa, xb) {
+                            (
+                                TableSlot::UserCol {
+                                    col_idx: ia,
+                                    align: aa,
+                                    left_pad_em: la,
+                                    right_pad_em: ra,
+                                },
+                                TableSlot::UserCol {
+                                    col_idx: ib,
+                                    align: ab,
+                                    left_pad_em: lb,
+                                    right_pad_em: rb,
+                                },
+                            ) => {
+                                if ia != ib || aa != ab || la != lb || ra != rb {
+                                    return false;
+                                }
+                            }
+                            (
+                                TableSlot::ExtraCol {
+                                    min_user_cols: ma,
+                                    item: ita,
+                                    left_pad_em: la,
+                                    right_pad_em: ra,
+                                },
+                                TableSlot::ExtraCol {
+                                    min_user_cols: mb,
+                                    item: itb,
+                                    left_pad_em: lb,
+                                    right_pad_em: rb,
+                                },
+                            ) => {
+                                if ma != mb
+                                    || la != lb
+                                    || ra != rb
+                                    || !push_opt_item_pair(ita, itb, stack)
+                                {
+                                    return false;
+                                }
+                            }
+                            _ => return false,
+                        }
+                    }
+                    true
+                }
+                _ => false,
+            }
+        }
+        (SemanticKind::Penalty(pa), SemanticKind::Penalty(pb)) => pa == pb,
+        (SemanticKind::Discretionary(da), SemanticKind::Discretionary(db)) => {
+            push_item_pair(da, db, stack)
+        }
+        (
+            SemanticKind::IndentAlign {
+                body: ba,
+                aligns: aa,
+                shifts: sa,
+            },
+            SemanticKind::IndentAlign {
+                body: bb,
+                aligns: ab,
+                shifts: sb,
+            },
+        ) => aa == ab && sa == sb && push_item_pair(ba, bb, stack),
+        (
+            SemanticKind::Ref {
+                label: la,
+                eq_form: fa,
+                env_snapshot: ea,
+            },
+            SemanticKind::Ref {
+                label: lb,
+                eq_form: fb,
+                env_snapshot: eb,
+            },
+        ) => {
+            if la != lb || ea != eb {
+                return false;
+            }
+            match (fa, fb) {
+                (None, None) => true,
+                (Some(tfa), Some(tfb)) => {
+                    tfa.left_source == tfb.left_source
+                        && tfa.right_source == tfb.right_source
+                        && tfa.format == tfb.format
+                        && push_item_pair(&tfa.left, &tfb.left, stack)
+                        && push_item_pair(&tfa.right, &tfb.right, stack)
+                }
+                _ => false,
+            }
+        }
+        (
+            SemanticKind::DotsFor {
+                columns: ca,
+                spread_em: sa,
+            },
+            SemanticKind::DotsFor {
+                columns: cb,
+                spread_em: sb,
+            },
+        ) => ca == cb && sa == sb,
+        (
+            SemanticKind::DisplayDelimiter {
+                delim: da,
+                open: oa,
+                numcases: na,
+            },
+            SemanticKind::DisplayDelimiter {
+                delim: db,
+                open: ob,
+                numcases: nb,
+            },
+        ) => da == db && oa == ob && na == nb,
+        (SemanticKind::ProofTree { proofs: pa }, SemanticKind::ProofTree { proofs: pb }) => {
+            if pa.len() != pb.len() {
+                return false;
+            }
+            if !Arc::ptr_eq(pa, pb) {
+                for (x, z) in pa.iter().zip(pb.iter()) {
+                    if !push_item_pair(x, z, stack) {
+                        return false;
+                    }
+                }
+            }
+            true
+        }
+        (SemanticKind::Inference(ia), SemanticKind::Inference(ib)) => {
+            if ia.line != ib.line
+                || ia.root_at_top != ib.root_at_top
+                || ia.premises.len() != ib.premises.len()
+            {
+                return false;
+            }
+            if !Arc::ptr_eq(&ia.premises, &ib.premises) {
+                for (x, z) in ia.premises.iter().zip(ib.premises.iter()) {
+                    if !push_item_pair(x, z, stack) {
+                        return false;
+                    }
+                }
+            }
+            push_item_pair(&ia.conclusion, &ib.conclusion, stack)
+                && push_opt_item_pair(&ia.left, &ib.left, stack)
+                && push_opt_item_pair(&ia.right, &ib.right, stack)
+        }
+        (SemanticKind::Sequent { parts: pa }, SemanticKind::Sequent { parts: pb }) => {
+            push_item_pair(&pa[0], &pb[0], stack)
+                && push_item_pair(&pa[1], &pb[1], stack)
+                && push_item_pair(&pa[2], &pb[2], stack)
+        }
+        (SemanticKind::HalfPhantom(ba), SemanticKind::HalfPhantom(bb)) => {
+            push_item_pair(ba, bb, stack)
+        }
+        (SemanticKind::Enclose(ea), SemanticKind::Enclose(eb)) => {
+            ea.notations == eb.notations
+                && ea.padding == eb.padding
+                && ea.thickness == eb.thickness
+                && ea.arrowhead == eb.arrowhead
+                && ea.stroke_ink == eb.stroke_ink
+                && ea.surface == eb.surface
+                && ea.class == eb.class
+                && push_item_pair(&ea.body, &eb.body, stack)
+        }
+        (SemanticKind::Placeholder, SemanticKind::Placeholder) => true,
+        (SemanticKind::Malformed { label: la }, SemanticKind::Malformed { label: lb }) => la == lb,
+        _ => false,
+    }
 }
 
 impl SemanticNode {
@@ -770,29 +1749,57 @@ impl SemanticNode {
     }
 }
 
-impl Drop for SemanticNode {
-    /// Iterative drop for deeply nested semantic trees.
-    fn drop(&mut self) {
-        let mut stack: Vec<Arc<SemanticNode>> = Vec::new();
-        drain_semantic_children(&mut self.kind, &mut stack);
-        while let Some(arc_node) = stack.pop() {
-            if let Ok(mut owned) = Arc::try_unwrap(arc_node) {
-                drain_semantic_children(&mut owned.kind, &mut stack);
+#[inline]
+fn has_semantic_children(kind: &SemanticKind) -> bool {
+    !matches!(
+        kind,
+        SemanticKind::Sym { .. }
+            | SemanticKind::FixedDelim { .. }
+            | SemanticKind::Placeholder
+            | SemanticKind::Malformed { .. }
+            | SemanticKind::Rule { .. }
+            | SemanticKind::XMathStrut { .. }
+            | SemanticKind::Kern(_)
+            | SemanticKind::WordSpace { .. }
+            | SemanticKind::StyleChange { .. }
+            | SemanticKind::LineBreak
+            | SemanticKind::Penalty(_)
+            | SemanticKind::DotsFor { .. }
+            | SemanticKind::DisplayDelimiter { .. }
+            | SemanticKind::OpAtom { body: None, .. }
+            | SemanticKind::ExtArrow {
+                over: None,
+                under: None,
+                ..
             }
+            | SemanticKind::Ref { eq_form: None, .. }
+    )
+}
+
+impl Drop for SemanticNode {
+    /// Iterative drop for deeply nested semantic trees without dummy heap allocations.
+    fn drop(&mut self) {
+        if !has_semantic_children(&self.kind) {
+            return;
+        }
+        let mut stack: Vec<SemanticKind> = Vec::new();
+        drain_semantic_children(&mut self.kind, &mut stack);
+        while let Some(mut child_kind) = stack.pop() {
+            drain_semantic_children(&mut child_kind, &mut stack);
         }
     }
 }
 
-fn drain_semantic_children(kind: &mut SemanticKind, out: &mut Vec<Arc<SemanticNode>>) {
-    let dummy_node = || {
-        Arc::new(SemanticNode {
-            src_len: 0,
-            ir_hash128: 0,
-            kind: SemanticKind::Placeholder,
-        })
-    };
-    let take_item = |item: &mut SemanticItem, out: &mut Vec<Arc<SemanticNode>>| {
-        out.push(std::mem::replace(&mut item.node, dummy_node()));
+fn drain_semantic_children(kind: &mut SemanticKind, out: &mut Vec<SemanticKind>) {
+    let take_item = |item: &mut SemanticItem, out: &mut Vec<SemanticKind>| {
+        if let Some(owned) = Arc::get_mut(&mut item.node)
+            && has_semantic_children(&owned.kind)
+        {
+            out.push(std::mem::replace(
+                &mut owned.kind,
+                SemanticKind::Placeholder,
+            ));
+        }
     };
 
     match kind {
@@ -850,11 +1857,15 @@ fn drain_semantic_children(kind: &mut SemanticKind, out: &mut Vec<Arc<SemanticNo
         | SemanticKind::HorizBrace { body, .. }
         | SemanticKind::Boxed { body, .. }
         | SemanticKind::Phantom { body, .. }
+        | SemanticKind::HalfPhantom(body)
         | SemanticKind::Smash { body, .. }
         | SemanticKind::Lap { body, .. }
         | SemanticKind::Shift { body, .. }
         | SemanticKind::VBox { body, .. }
-        | SemanticKind::ClassOverride { body, .. } => take_item(body, out),
+        | SemanticKind::ClassOverride { body, .. }
+        | SemanticKind::Discretionary(body)
+        | SemanticKind::IndentAlign { body, .. } => take_item(body, out),
+        SemanticKind::Enclose(enc) => take_item(&mut enc.body, out),
         SemanticKind::Stack {
             base, over, under, ..
         } => {
@@ -889,7 +1900,43 @@ fn drain_semantic_children(kind: &mut SemanticKind, out: &mut Vec<Arc<SemanticNo
             take_item(base, out);
             take_item(over, out);
         }
+        SemanticKind::Ref {
+            eq_form: Some(tf), ..
+        } => {
+            take_item(&mut tf.left, out);
+            take_item(&mut tf.right, out);
+        }
+        SemanticKind::ProofTree { proofs } => {
+            if let Some(slice) = Arc::get_mut(proofs) {
+                for p in slice.iter_mut() {
+                    take_item(p, out);
+                }
+            }
+        }
+        SemanticKind::Inference(inf) => {
+            if let Some(slice) = Arc::get_mut(&mut inf.premises) {
+                for p in slice.iter_mut() {
+                    take_item(p, out);
+                }
+            }
+            take_item(&mut inf.conclusion, out);
+            if let Some(l) = &mut inf.left {
+                take_item(l, out);
+            }
+            if let Some(r) = &mut inf.right {
+                take_item(r, out);
+            }
+        }
+        SemanticKind::Sequent { parts } => {
+            for p in parts.iter_mut() {
+                take_item(p, out);
+            }
+        }
         SemanticKind::Table(spec) => {
+            if let Some(sides) = &mut spec.sides {
+                take_item(&mut sides[0], out);
+                take_item(&mut sides[1], out);
+            }
             if let Some(slots_arc) = &mut spec.array_slots
                 && let Some(slots) = Arc::get_mut(slots_arc)
             {
@@ -1412,6 +2459,18 @@ fn compute_semantic_hash(src_len: u32, kind: &SemanticKind) -> u128 {
                 h.write_u8(0);
             }
             h.write_u8(u8::from(spec.is_pair_alignment));
+            h.write_u8(u8::from(spec.mathstrut));
+            h.write_u64(spec.intertexts.len() as u64);
+            for b in spec.intertexts.iter() {
+                h.write_u8(u8::from(*b));
+            }
+            if let Some(sides) = &spec.sides {
+                h.write_u8(1);
+                hash_item(&mut h, &sides[0]);
+                hash_item(&mut h, &sides[1]);
+            } else {
+                h.write_u8(0);
+            }
             h.write_u64(spec.col_surfaces.len() as u64);
             for p in spec.col_surfaces.iter() {
                 hash_paint(&mut h, *p);
@@ -1464,6 +2523,18 @@ fn compute_semantic_hash(src_len: u32, kind: &SemanticKind) -> u128 {
             for r in spec.h_rules.iter() {
                 h.write_u8(*r as u8);
             }
+            if let Some(runs) = &spec.h_rule_runs {
+                h.write_u8(1);
+                h.write_u64(runs.len() as u64);
+                for run in runs.iter() {
+                    h.write_u64(run.len() as u64);
+                    for rk in run.iter() {
+                        h.write_u8(*rk as u8);
+                    }
+                }
+            } else {
+                h.write_u8(0);
+            }
             h.write_u64(spec.v_rules.len() as u64);
             for r in spec.v_rules.iter() {
                 h.write_u8(*r as u8);
@@ -1482,6 +2553,127 @@ fn compute_semantic_hash(src_len: u32, kind: &SemanticKind) -> u128 {
                     hash_item(&mut h, cell);
                 }
             }
+        }
+        SemanticKind::Penalty(p) => {
+            h.write_u8(35);
+            h.write_i32(*p);
+        }
+        SemanticKind::Discretionary(body) => {
+            h.write_u8(36);
+            hash_item(&mut h, body);
+        }
+        SemanticKind::IndentAlign {
+            body,
+            aligns,
+            shifts,
+        } => {
+            h.write_u8(37);
+            hash_item(&mut h, body);
+            for a in aligns {
+                h.write_u8(*a as u8);
+            }
+            for s in shifts {
+                hash_dim(&mut h, *s);
+            }
+        }
+        SemanticKind::Ref {
+            label,
+            eq_form,
+            env_snapshot,
+        } => {
+            h.write_u8(38);
+            h.write_bytes(label.as_bytes());
+            if let Some(tf) = eq_form {
+                h.write_u8(1);
+                h.write_bytes(tf.left_source.as_bytes());
+                hash_item(&mut h, &tf.left);
+                h.write_bytes(tf.right_source.as_bytes());
+                hash_item(&mut h, &tf.right);
+                h.write_bytes(tf.format.as_bytes());
+            } else {
+                h.write_u8(0);
+            }
+            h.write_u128(env_snapshot.env_hash128());
+        }
+        SemanticKind::DotsFor { columns, spread_em } => {
+            h.write_u8(39);
+            h.write_u32(*columns);
+            h.write_i32(*spread_em);
+        }
+        SemanticKind::DisplayDelimiter {
+            delim,
+            open,
+            numcases,
+        } => {
+            h.write_u8(40);
+            h.write_u32(delim.map_or(0, u32::from));
+            h.write_u8(u8::from(*open));
+            h.write_u8(u8::from(*numcases));
+        }
+        SemanticKind::ProofTree { proofs } => {
+            h.write_u8(41);
+            h.write_u64(proofs.len() as u64);
+            for p in proofs.iter() {
+                hash_item(&mut h, p);
+            }
+        }
+        SemanticKind::Inference(inf) => {
+            h.write_u8(42);
+            h.write_u8(inf.line as u8);
+            h.write_u8(u8::from(inf.root_at_top));
+            h.write_u64(inf.premises.len() as u64);
+            for p in inf.premises.iter() {
+                hash_item(&mut h, p);
+            }
+            hash_item(&mut h, &inf.conclusion);
+            if let Some(l) = &inf.left {
+                h.write_u8(1);
+                hash_item(&mut h, l);
+            } else {
+                h.write_u8(0);
+            }
+            if let Some(r) = &inf.right {
+                h.write_u8(1);
+                hash_item(&mut h, r);
+            } else {
+                h.write_u8(0);
+            }
+        }
+        SemanticKind::Sequent { parts } => {
+            h.write_u8(43);
+            for p in parts.iter() {
+                hash_item(&mut h, p);
+            }
+        }
+        SemanticKind::HalfPhantom(body) => {
+            h.write_u8(44);
+            hash_item(&mut h, body);
+        }
+        SemanticKind::Enclose(enc) => {
+            h.write_u8(45);
+            h.write_u64(enc.notations.len() as u64);
+            for &nt in enc.notations.iter() {
+                h.write_u8(nt as u8);
+            }
+            hash_item(&mut h, &enc.body);
+            if let Some(p) = enc.padding {
+                h.write_u8(1);
+                hash_dim(&mut h, p);
+            } else {
+                h.write_u8(0);
+            }
+            if let Some(th) = enc.thickness {
+                h.write_u8(1);
+                hash_dim(&mut h, th);
+            } else {
+                h.write_u8(0);
+            }
+            for &a in &enc.arrowhead {
+                h.write_i32(a);
+            }
+            hash_paint(&mut h, enc.stroke_ink);
+            hash_paint(&mut h, enc.surface);
+            h.write_u8(enc.class as u8);
         }
         SemanticKind::Placeholder => h.write_u8(28),
         SemanticKind::Malformed { label } => {
@@ -1506,6 +2698,7 @@ pub(crate) struct ScopeCost {
 
 #[derive(Clone, Debug)]
 pub(crate) struct CachedScopeIr {
+    pub(crate) cst_node: Arc<CstNode>,
     pub(crate) node: Arc<SemanticNode>,
     pub(crate) read_set: MacroReadSet,
     pub(crate) global_delta: MacroDelta,
@@ -1534,22 +2727,27 @@ impl SemanticCache {
 
     pub(crate) fn probe(
         &self,
-        cst_hash: u128,
+        cst_node: &Arc<CstNode>,
         mode: ScopeMode,
         env: &MacroEnv,
         depth: usize,
         max_nesting: usize,
     ) -> Option<&CachedScopeIr> {
-        let bucket = self.entries.get(&(cst_hash, mode))?;
+        let bucket = self.entries.get(&(cst_node.hash128, mode))?;
         bucket.iter().find(|entry| {
-            depth.saturating_add(entry.max_rel_depth) <= max_nesting
+            (Arc::ptr_eq(&entry.cst_node, cst_node) || entry.cst_node.as_ref() == cst_node.as_ref())
+                && depth.saturating_add(entry.max_rel_depth) <= max_nesting
                 && entry.read_set.matches_env(env)
         })
     }
 
     pub(crate) fn insert(&mut self, cst_hash: u128, mode: ScopeMode, entry: CachedScopeIr) {
         let bucket = self.entries.entry((cst_hash, mode)).or_default();
-        if let Some(existing) = bucket.iter_mut().find(|e| e.read_set == entry.read_set) {
+        if let Some(existing) = bucket.iter_mut().find(|e| {
+            (Arc::ptr_eq(&e.cst_node, &entry.cst_node)
+                || e.cst_node.as_ref() == entry.cst_node.as_ref())
+                && e.read_set == entry.read_set
+        }) {
             *existing = entry;
         } else {
             if bucket.len() >= 4 {
@@ -1621,11 +2819,15 @@ pub(crate) fn count_semantic_nodes(root: &Arc<SemanticNode>) -> u32 {
             | SemanticKind::HorizBrace { body, .. }
             | SemanticKind::Boxed { body, .. }
             | SemanticKind::Phantom { body, .. }
+            | SemanticKind::HalfPhantom(body)
             | SemanticKind::Smash { body, .. }
             | SemanticKind::Lap { body, .. }
             | SemanticKind::Shift { body, .. }
             | SemanticKind::VBox { body, .. }
-            | SemanticKind::ClassOverride { body, .. } => stack.push(&body.node),
+            | SemanticKind::ClassOverride { body, .. }
+            | SemanticKind::Discretionary(body)
+            | SemanticKind::IndentAlign { body, .. } => stack.push(&body.node),
+            SemanticKind::Enclose(enc) => stack.push(&enc.body.node),
             SemanticKind::Stack {
                 base, over, under, ..
             } => {
@@ -1660,7 +2862,39 @@ pub(crate) fn count_semantic_nodes(root: &Arc<SemanticNode>) -> u32 {
                 stack.push(&base.node);
                 stack.push(&over.node);
             }
+            SemanticKind::Ref {
+                eq_form: Some(tf), ..
+            } => {
+                stack.push(&tf.left.node);
+                stack.push(&tf.right.node);
+            }
+            SemanticKind::ProofTree { proofs } => {
+                for p in proofs.iter() {
+                    stack.push(&p.node);
+                }
+            }
+            SemanticKind::Inference(inf) => {
+                for p in inf.premises.iter() {
+                    stack.push(&p.node);
+                }
+                stack.push(&inf.conclusion.node);
+                if let Some(l) = &inf.left {
+                    stack.push(&l.node);
+                }
+                if let Some(r) = &inf.right {
+                    stack.push(&r.node);
+                }
+            }
+            SemanticKind::Sequent { parts } => {
+                for p in parts.iter() {
+                    stack.push(&p.node);
+                }
+            }
             SemanticKind::Table(spec) => {
+                if let Some(sides) = &spec.sides {
+                    stack.push(&sides[0].node);
+                    stack.push(&sides[1].node);
+                }
                 if let Some(slots) = &spec.array_slots {
                     for slot in slots.iter() {
                         if let TableSlot::ExtraCol {

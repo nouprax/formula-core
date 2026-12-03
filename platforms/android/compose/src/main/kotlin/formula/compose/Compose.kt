@@ -21,11 +21,14 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import formula.core.Piece
 import formula.core.Renderer
+import formula.core.Session
+import formula.core.ThemeSlot
 import kotlin.math.max
 
 /**
@@ -53,9 +56,11 @@ fun Renderer.content(
     face: Typeface = Typeface.DEFAULT,
     formula: formula.core.Formula? = null,
     key: String = "formula:$latex",
+    theme: Map<ThemeSlot, Color> = emptyMap(),
 ): Content {
     val pieces = formula?.let { listOf(Piece(it, 10000, 0f, null)) } ?: pieces(latex)
     val center = center(face)
+    val argbTheme = if (theme.isEmpty()) emptyMap() else theme.mapValues { it.value.toArgb() }
     val inline = mutableMapOf<String, InlineTextContent>()
     val text = buildAnnotatedString {
         append("\u2066\u2060")
@@ -66,7 +71,7 @@ fun Renderer.content(
             // The alternate text is what accessibility reads and what copying
             // gives; Compose takes none empty (an empty formula's is).
             appendInlineContent(id, if (i == 0) p.formula.alt.ifEmpty { "\uFFFC" } else "\uFFFC")
-            inline[id] = piece(p.formula, glue, center, size, face, color)
+            inline[id] = piece(p.formula, glue, center, size, face, color, argbTheme)
             when {
                 // A new paragraph ends the isolate: close it and open it again.
                 p.penalty <= -10000 -> append(if (last) "\u2069\n" else "\u2069\n\u2066")
@@ -99,7 +104,13 @@ private fun center(face: Typeface): Float {
  * this offset" alignment. Its width takes the glue after it.
  */
 private fun piece(
-    f: formula.core.Formula, glue: Float, center: Float, text: TextUnit, face: Typeface, color: Color,
+    f: formula.core.Formula,
+    glue: Float,
+    center: Float,
+    text: TextUnit,
+    face: Typeface,
+    color: Color,
+    theme: Map<ThemeSlot, Int>,
 ): InlineTextContent {
     val half = max(f.ascent + center, f.descent - center)
     val height = 2 * half
@@ -116,7 +127,7 @@ private fun piece(
             val m = paint.fontMetricsInt
             val px = this.size.height.toInt()
             val baseline = -((m.ascent + m.descent - px) / 2).toFloat()
-            drawIntoCanvas { f.draw(it.nativeCanvas, 0f, baseline, size, color.toArgb()) }
+            drawIntoCanvas { f.draw(it.nativeCanvas, 0f, baseline, size, color.toArgb(), theme) }
         }
     }
 }
@@ -133,12 +144,48 @@ fun Formula(
     size: TextUnit = 16.sp,
     color: Color = Color.Black,
     display: Boolean = false,
+    theme: Map<ThemeSlot, Color> = emptyMap(),
 ) {
     val f = remember(latex, renderer, display) { renderer.formula(latex, display) }
+    val argbTheme = remember(theme) { if (theme.isEmpty()) emptyMap() else theme.mapValues { it.value.toArgb() } }
     val density = LocalDensity.current
     val px = with(density) { size.toPx() }
-    val box = with(density) { androidx.compose.ui.unit.DpSize((f.width * px).toDp(), ((f.ascent + f.descent) * px).toDp()) }
+    val box = with(density) { DpSize((f.width * px).toDp(), ((f.ascent + f.descent) * px).toDp()) }
     Canvas(modifier.size(box).semantics { contentDescription = f.alt }) {
-        drawIntoCanvas { f.draw(it.nativeCanvas, 0f, f.ascent * px, px, color.toArgb()) }
+        drawIntoCanvas { f.draw(it.nativeCanvas, 0f, f.ascent * px, px, color.toArgb(), argbTheme) }
+    }
+}
+
+/**
+ * Renders the current snapshot of an incremental [Session] at [size] to the em.
+ * Pass an incrementing [revision] whenever [Session.edit] or [Session.reset] is called
+ * so Compose recomposes and redraws.
+ */
+@Composable
+fun SessionFormula(
+    session: Session,
+    revision: Int = 0,
+    modifier: Modifier = Modifier,
+    size: TextUnit = 16.sp,
+    color: Color = Color.Black,
+    theme: Map<ThemeSlot, Color> = emptyMap(),
+) {
+    val bounds = remember(session, revision) { session.bounds() }
+    val argbTheme = remember(theme) { if (theme.isEmpty()) emptyMap() else theme.mapValues { it.value.toArgb() } }
+    val density = LocalDensity.current
+    val px = with(density) { size.toPx() }
+    val box = with(density) {
+        DpSize(
+            (max(0f, bounds.widthEm) * px).toDp(),
+            (max(0f, bounds.ascentEm + bounds.descentEm) * px).toDp(),
+        )
+    }
+    Canvas(modifier.size(box)) {
+        // Reference revision inside draw scope so edits trigger canvas invalidation too.
+        if (revision >= 0) {
+            drawIntoCanvas {
+                session.draw(it.nativeCanvas, 0f, bounds.ascentEm * px, px, color.toArgb(), argbTheme)
+            }
+        }
     }
 }

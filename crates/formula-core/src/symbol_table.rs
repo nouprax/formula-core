@@ -5,8 +5,8 @@
 //! Atom classes: LaTeX `fontdef.dtx`, `amsfonts` / `amssymb` and plain TeX
 //! where they define the command, else MathJax's operator dictionary.
 
-use crate::ast::AtomClass::{self, *};
-use crate::ast::Limits::{self, *};
+use crate::symbols::AtomClass::{self, *};
+use crate::symbols::Limits::{self, *};
 
 /// How a symbol takes the current math font (`\mathbf`, ...).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

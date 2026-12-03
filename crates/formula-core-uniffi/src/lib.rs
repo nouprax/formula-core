@@ -1,10 +1,10 @@
 //! UniFFI bindings: generates Swift and Kotlin APIs over `formula-core`.
 //!
-//! A [`Renderer`] holds the options and lays out [`Formula`]s, which
-//! wrappers read through their metrics and their packed form (`docs/ir.md`,
-//! "Packed form"). Public names are single words where one says it, since
-//! UniFFI turns Rust's snake_case into the camelCase that Swift and Kotlin
-//! show. Generate the bindings with `scripts/gen-bindings.sh`.
+//! A [`Renderer`] holds options and lays out immutable [`Formula`] snapshots,
+//! while [`Session`] drives sub-millisecond incremental TeX editing and
+//! interactive spatial queries (`hit`, `caret`, `selection`). Hosts read
+//! binary command tapes (`FCTP`) and deduplicated glyph outlines (`FCGO`)
+//! documented in `docs/ir.md`. Generate bindings with `scripts/gen-bindings.sh`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -18,7 +18,7 @@ pub enum Mode {
 }
 
 /// An equation number or `\tag`, already drawn by the formula; `(x, y)` is
-/// the left end of its baseline.
+/// the left end of its baseline (`y` grows downwards).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct Tag {
     /// As shown, e.g. `(3)`.
@@ -33,8 +33,8 @@ pub struct Tag {
     pub width: f32,
 }
 
-/// A `\ref` or `\eqref` area; `(x, y)` is its top-left corner. `defined` is
-/// false for an unknown label, shown as `???`.
+/// A `\ref` or `\eqref` area; `(x, y)` is its top-left corner (`y` downwards).
+/// `defined` is false for an unknown label, shown as `???`.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct Link {
     pub label: String,
@@ -58,14 +58,14 @@ pub enum MathError {
     Options { reason: String },
 }
 
-/// The version of the display list and of its packed form.
+/// Format version of the Composition IR and its binary `FCTP` / `FCGO` buffers.
 #[uniffi::export]
 pub fn version() -> u32 {
     formula_core::IR_VERSION
 }
 
 /// The bundled math font (OpenType). Load it (CTFontManager / Typeface) to
-/// draw the glyph ids of a formula's packed form.
+/// draw the `shape_id`s in a formula's command tape.
 #[uniffi::export]
 pub fn font() -> Vec<u8> {
     formula_core::BUNDLED_FONT_DATA.to_vec()
@@ -164,6 +164,13 @@ fn mode(mode: Mode) -> formula_core::Style {
     }
 }
 
+fn session_mode(m: Mode) -> formula_core::MathMode {
+    match m {
+        Mode::Text => formula_core::MathMode::Inline,
+        Mode::Display => formula_core::MathMode::Disp,
+    }
+}
+
 fn core_options(options: &Options) -> formula_core::RenderOptions {
     formula_core::RenderOptions {
         style: formula_core::Style::Text,
@@ -213,53 +220,52 @@ fn error(e: formula_core::Error) -> MathError {
     }
 }
 
-fn tag(t: formula_core::Tag) -> Tag {
+fn tag_from_mark(m: &formula_core::EqMark) -> Tag {
     Tag {
-        text: t.text,
-        number: t.number,
-        reference: t.reference,
-        label: t.label,
-        x: t.x,
-        y: t.y,
-        width: t.width,
+        text: m.text.clone(),
+        number: m.number,
+        reference: m.reference.clone(),
+        label: m.label.clone(),
+        x: formula_core::em_to_f32(m.u),
+        y: -formula_core::em_to_f32(m.v),
+        width: formula_core::em_to_f32(m.width),
     }
 }
 
-fn link(l: formula_core::Link) -> Link {
+fn link_from_area(l: &formula_core::LinkArea) -> Link {
     Link {
-        label: l.label,
+        label: l.label.clone(),
         defined: l.defined,
-        x: l.x,
-        y: l.y,
-        width: l.width,
-        height: l.height,
+        x: formula_core::em_to_f32(l.u),
+        y: -formula_core::em_to_f32(formula_core::em_add(l.v, l.ascent)),
+        width: formula_core::em_to_f32(l.width),
+        height: formula_core::em_to_f32(formula_core::em_add(l.ascent, l.descent)),
     }
 }
 
-/// A laid-out formula, held on the Rust side: wrappers read its metrics
-/// and its packed form (one byte buffer) instead of copying it item by
-/// item.
+/// A laid-out formula held on the Rust side: wrappers read its metrics and its
+/// binary command tape (`FCTP`) in one buffer rather than copying item by item.
 #[derive(Debug, uniffi::Object)]
 pub struct Formula {
-    list: formula_core::DisplayList,
-    packed: formula_core::PackedList,
+    snapshot: formula_core::Snapshot,
+    tape: formula_core::RenderTape,
     alt: String,
 }
 
 impl Formula {
-    fn new(list: formula_core::DisplayList, latex: &str) -> Arc<Formula> {
-        let packed = formula_core::PackedList::new(&list);
+    fn new(snapshot: formula_core::Snapshot, latex: &str) -> Arc<Formula> {
+        let tape = snapshot.emit_tape();
         Arc::new(Formula {
-            list,
-            packed,
+            snapshot,
+            tape,
             alt: formula_core::alt_text(latex),
         })
     }
 }
 
-/// Lengths in em; origin at the left end of the baseline; y grows downwards.
+/// Lengths in em; origin at the left end of the baseline.
 /// `width` is the advance; the ink spans `[start, end]` horizontally, from
-/// left to right (italic glyphs can overhang the advance), so size views
+/// left to right (italic shapes can overhang the advance), so size views
 /// from those.
 #[derive(Debug, Clone, Copy, uniffi::Record)]
 pub struct Metrics {
@@ -273,41 +279,41 @@ pub struct Metrics {
 #[uniffi::export]
 impl Formula {
     pub fn metrics(&self) -> Metrics {
+        let b = self.snapshot.bounds();
         Metrics {
-            width: self.list.width,
-            ascent: self.list.ascent,
-            descent: self.list.descent,
-            start: self.list.ink_left,
-            end: self.list.ink_right,
+            width: formula_core::em_to_f32(b.width),
+            ascent: formula_core::em_to_f32(b.ascent),
+            descent: formula_core::em_to_f32(b.descent),
+            start: formula_core::em_to_f32(self.snapshot.ink_start()),
+            end: formula_core::em_to_f32(self.snapshot.ink_end()),
         }
     }
 
-    /// The packed form (`docs/ir.md`, "Packed form"): glyph runs, rules
-    /// and paths as little-endian arrays in one buffer.
-    pub fn packed(&self) -> Vec<u8> {
-        self.packed.to_bytes()
+    /// Binary command tape (`FCTP`, `docs/ir.md`): flat commands, contour steps,
+    /// equation marks, and link areas in one 4-byte-aligned little-endian buffer.
+    pub fn tape(&self) -> Vec<u8> {
+        self.tape.encode_tape()
     }
 
-    /// The outlines of the formula's distinct glyphs, packed likewise, for
-    /// renderers that cannot draw a glyph by id (Android before API 31).
+    /// Deduplicated vector outlines (`FCGO`, `docs/ir.md`) of the formula's
+    /// distinct `shape_id`s, for renderers that draw paths rather than glyph indices.
     pub fn outlines(&self) -> Vec<u8> {
-        formula_core::GlyphOutlines::new(&self.packed, &formula_core::bundled_font()).to_bytes()
+        self.tape.encode_outlines(&formula_core::bundled_font())
     }
 
-    /// Its description for accessibility and copying (the source, white
-    /// space collapsed; the whole formula's, for a piece).
+    /// Accessibility / copy description (source with whitespace collapsed).
     pub fn alt(&self) -> String {
         self.alt.clone()
     }
 
-    /// Equation numbers and tags; their glyphs are drawn by the formula.
+    /// Equation numbers and tags; their characters are drawn by the tape.
     pub fn tags(&self) -> Vec<Tag> {
-        self.list.tags.iter().cloned().map(tag).collect()
+        self.snapshot.marks().iter().map(tag_from_mark).collect()
     }
 
-    /// `\ref` / `\eqref` areas, for the host to make clickable.
+    /// `\ref` / `\eqref` hit areas for interactive navigation.
     pub fn links(&self) -> Vec<Link> {
-        self.list.links.iter().cloned().map(link).collect()
+        self.snapshot.links().iter().map(link_from_area).collect()
     }
 }
 
@@ -375,10 +381,10 @@ impl Renderer {
     /// Parses and lays out `latex`; wider than `options.width` it is
     /// broken into lines or scaled, per `options.overflow`.
     pub fn formula(&self, latex: String, mode: Mode) -> Result<Arc<Formula>, MathError> {
-        let list =
+        let snap =
             formula_core::render_latex(&latex, &formula_core::bundled_font(), &self.with(mode))
                 .map_err(error)?;
-        Ok(Formula::new(list, &latex))
+        Ok(Formula::new(snap, &latex))
     }
 
     /// [`Renderer::formula`], and with the `noerrors` package loaded
@@ -392,7 +398,7 @@ impl Renderer {
         )
         .map_err(error)?;
         Ok(Recovered {
-            formula: Formula::new(rendered.list, &latex),
+            formula: Formula::new(rendered.snapshot, &latex),
             error: rendered.error.map(error),
         })
     }
@@ -409,7 +415,7 @@ impl Renderer {
         Ok(segments
             .into_iter()
             .map(|s| Piece {
-                formula: Formula::new(s.list, &latex),
+                formula: Formula::new(s.snapshot, &latex),
                 penalty: s.penalty,
                 glue: s.glue_after,
                 discretionary: s.pre_break.map(|p| Formula::new(p, &latex)),
@@ -432,14 +438,17 @@ impl Renderer {
         .into_iter()
         .zip(&sources)
         .map(|(r, &(latex, _))| match r {
-            Ok(formula_core::Rendered { list, error: None }) => Outcome::Rendered {
-                formula: Formula::new(list, latex),
+            Ok(formula_core::Rendered {
+                snapshot,
+                error: None,
+            }) => Outcome::Rendered {
+                formula: Formula::new(snapshot, latex),
             },
             Ok(formula_core::Rendered {
-                list,
+                snapshot,
                 error: Some(e),
             }) => Outcome::Recovered {
-                formula: Formula::new(list, latex),
+                formula: Formula::new(snapshot, latex),
                 error: e.to_string(),
             },
             Err(e) => Outcome::Failed {
@@ -460,24 +469,29 @@ impl Renderer {
 }
 
 // ============================================================================
-// Composition IR v2 & Incremental LiveSession (Swift / Kotlin UniFFI)
+// Incremental Session & Spatial Queries (Swift / Kotlin UniFFI)
 // ============================================================================
 
+/// Fixed-point 16.16 `EmUnit` bounds (`1 em == 65536`, `u` right, `v` up).
 #[derive(Debug, Clone, Copy, uniffi::Record)]
-pub struct BoundsItem {
+pub struct Bounds {
     pub width: i32,
     pub ascent: i32,
     pub descent: i32,
+    pub ink_start: i32,
+    pub ink_end: i32,
 }
 
+/// Decoded flat tape command in 16.16 `EmUnit` (`u` right, `v` up).
 #[derive(Debug, Clone, Copy, uniffi::Record)]
-pub struct FlatCmdItem {
+pub struct Command {
     pub op: u8,
     pub slot: u8,
     pub dir_mask: u8,
     pub dashed: u8,
     pub paint_kind: u8,
     pub theme_slot: u8,
+    pub shape_id: u16,
     pub fixed_color: u32,
     pub u: i32,
     pub v: i32,
@@ -487,12 +501,15 @@ pub struct FlatCmdItem {
     pub thickness: i32,
     pub scale: i32,
     pub codepoint: u32,
+    pub step_start: u32,
+    pub step_count: u32,
     pub src_start: u32,
     pub src_end: u32,
 }
 
+/// Incremental pipeline reuse counters from the most recent compile or `edit`.
 #[derive(Debug, Clone, Copy, uniffi::Record)]
-pub struct StepStatsItem {
+pub struct Stats {
     pub cst_rebuilt: u32,
     pub cst_reused: u32,
     pub ir_rebuilt: u32,
@@ -503,8 +520,9 @@ pub struct StepStatsItem {
     pub cells_reused: u32,
 }
 
+/// Result of `Session::hit` (`u` right, `v` up in `EmUnit`).
 #[derive(Debug, Clone, Copy, uniffi::Record)]
-pub struct HitOutcomeItem {
+pub struct Hit {
     pub utf8_offset: u64,
     pub side: u8,
     pub role: u8,
@@ -513,8 +531,9 @@ pub struct HitOutcomeItem {
     pub distance: i32,
 }
 
+/// Scaled caret geometry returned by `Session::caret` (`u` right, `v` up in `EmUnit`).
 #[derive(Debug, Clone, Copy, uniffi::Record)]
-pub struct CaretBoxItem {
+pub struct Caret {
     pub u: i32,
     pub v_base: i32,
     pub ascent: i32,
@@ -523,81 +542,77 @@ pub struct CaretBoxItem {
     pub role: u8,
 }
 
+/// Highlight box returned by `Session::selection` (`[u, u + width] × [v, v + extent_v]`).
 #[derive(Debug, Clone, Copy, uniffi::Record)]
-pub struct RectBoxItem {
+pub struct Rect {
     pub u: i32,
     pub v: i32,
     pub width: i32,
     pub extent_v: i32,
 }
 
-/// Thread-safe incremental Composition IR v2 session for Swift & Kotlin hosts.
+/// Thread-safe incremental Composition IR session for Swift & Kotlin hosts.
 #[derive(Debug, uniffi::Object)]
-pub struct LiveSession {
+pub struct Session {
     inner: std::sync::Mutex<formula_core::Session>,
 }
 
 #[uniffi::export]
-impl LiveSession {
+impl Session {
     #[uniffi::constructor]
-    pub fn new(disp_mode: bool) -> Arc<LiveSession> {
+    pub fn new(mode: Mode) -> Arc<Session> {
         let opts = formula_core::SessionOpts {
-            mode: if disp_mode {
-                formula_core::MathMode::Disp
-            } else {
-                formula_core::MathMode::Inline
-            },
+            mode: session_mode(mode),
             ..Default::default()
         };
-        Arc::new(LiveSession {
+        Arc::new(Session {
             inner: std::sync::Mutex::new(formula_core::Session::new(opts)),
         })
     }
 
     #[uniffi::constructor]
-    pub fn with_source(src: String, disp_mode: bool) -> Arc<LiveSession> {
+    pub fn source(latex: String, mode: Mode) -> Arc<Session> {
         let opts = formula_core::SessionOpts {
-            mode: if disp_mode {
-                formula_core::MathMode::Disp
-            } else {
-                formula_core::MathMode::Inline
-            },
+            mode: session_mode(mode),
             ..Default::default()
         };
-        Arc::new(LiveSession {
-            inner: std::sync::Mutex::new(formula_core::Session::with_text(&src, opts)),
+        Arc::new(Session {
+            inner: std::sync::Mutex::new(formula_core::Session::with_text(&latex, opts)),
         })
     }
 
-    pub fn set_source(&self, src: String) {
+    pub fn reset(&self, latex: String) {
         if let Ok(mut s) = self.inner.lock() {
-            s.set_source(&src);
+            s.set_source(&latex);
         }
     }
 
-    pub fn edit(&self, del_start: u64, del_end: u64, insert_text: String) {
+    pub fn edit(&self, start: u64, end: u64, text: String) {
         if let Ok(mut s) = self.inner.lock() {
             s.edit(formula_core::Edit {
-                delete: (del_start as usize)..(del_end as usize),
-                insert: &insert_text,
+                delete: (start as usize)..(end as usize),
+                insert: &text,
             });
         }
     }
 
-    pub fn bounds(&self) -> BoundsItem {
+    pub fn bounds(&self) -> Bounds {
         let s = self.inner.lock().expect("session lock");
-        let b = s.snapshot().bounds();
-        BoundsItem {
+        let snap = s.snapshot();
+        let b = snap.bounds();
+        Bounds {
             width: b.width,
             ascent: b.ascent,
             descent: b.descent,
+            ink_start: snap.ink_start(),
+            ink_end: snap.ink_end(),
         }
     }
 
-    pub fn stats(&self) -> StepStatsItem {
+    pub fn stats(&self) -> Stats {
         let s = self.inner.lock().expect("session lock");
         let st = s.last_stats();
-        StepStatsItem {
+        Stats {
             cst_rebuilt: st.cst_rebuilt,
             cst_reused: st.cst_reused,
             ir_rebuilt: st.ir_rebuilt,
@@ -609,7 +624,17 @@ impl LiveSession {
         }
     }
 
-    pub fn tape(&self) -> Vec<FlatCmdItem> {
+    pub fn tape(&self) -> Vec<u8> {
+        let s = self.inner.lock().expect("session lock");
+        s.snapshot().encode_tape()
+    }
+
+    pub fn outlines(&self) -> Vec<u8> {
+        let s = self.inner.lock().expect("session lock");
+        s.snapshot().encode_outlines(s.font())
+    }
+
+    pub fn commands(&self) -> Vec<Command> {
         let s = self.inner.lock().expect("session lock");
         let t = s.snapshot().emit_tape();
         t.as_slice()
@@ -617,18 +642,22 @@ impl LiveSession {
             .map(|cmd| {
                 let (paint_kind, theme_slot, fixed_color) = match cmd.ink {
                     formula_core::PaintToken::Inherit => (0u8, 0u8, 0u32),
-                    formula_core::PaintToken::Semantic(slot) => (1u8, slot as u8, 0u32),
-                    formula_core::PaintToken::FixedSrgb(r, ch_2, b, a) => {
-                        (2u8, 0u8, u32::from_be_bytes([r, ch_2, b, a]))
+                    formula_core::PaintToken::Semantic(slot) => {
+                        let (r, c2, b, a) = slot.default_channels();
+                        (1u8, slot as u8, u32::from_be_bytes([r, c2, b, a]))
+                    }
+                    formula_core::PaintToken::FixedSrgb(r, c2, b, a) => {
+                        (2u8, 0u8, u32::from_be_bytes([r, c2, b, a]))
                     }
                 };
-                FlatCmdItem {
+                Command {
                     op: cmd.op as u8,
                     slot: cmd.slot as u8,
                     dir_mask: cmd.dir_mask,
                     dashed: cmd.dashed,
                     paint_kind,
                     theme_slot,
+                    shape_id: cmd.shape_id,
                     fixed_color,
                     u: cmd.u,
                     v: cmd.v,
@@ -638,6 +667,8 @@ impl LiveSession {
                     thickness: cmd.thickness,
                     scale: cmd.scale,
                     codepoint: cmd.codepoint,
+                    step_start: cmd.step_start,
+                    step_count: cmd.step_count,
                     src_start: cmd.src_start,
                     src_end: cmd.src_end,
                 }
@@ -645,10 +676,10 @@ impl LiveSession {
             .collect()
     }
 
-    pub fn hit_test(&self, u: i32, v: i32) -> HitOutcomeItem {
+    pub fn hit(&self, u: i32, v: i32) -> Hit {
         let s = self.inner.lock().expect("session lock");
         let h = s.snapshot().hit_test(u, v);
-        HitOutcomeItem {
+        Hit {
             utf8_offset: h.utf8_offset as u64,
             side: h.side as u8,
             role: h.role as u8,
@@ -658,15 +689,15 @@ impl LiveSession {
         }
     }
 
-    pub fn caret_rect(&self, utf8_offset: u64, upstream: bool) -> CaretBoxItem {
+    pub fn caret(&self, offset: u64, upstream: bool) -> Caret {
         let s = self.inner.lock().expect("session lock");
         let side = if upstream {
             formula_core::CaretSide::Upstream
         } else {
             formula_core::CaretSide::Downstream
         };
-        let c = s.snapshot().caret_rect(utf8_offset as usize, side);
-        CaretBoxItem {
+        let c = s.snapshot().caret_rect(offset as usize, side);
+        Caret {
             u: c.u,
             v_base: c.v_base,
             ascent: c.ascent,
@@ -676,12 +707,12 @@ impl LiveSession {
         }
     }
 
-    pub fn selection_rects(&self, start_utf8: u64, end_utf8: u64) -> Vec<RectBoxItem> {
+    pub fn selection(&self, start: u64, end: u64) -> Vec<Rect> {
         let s = self.inner.lock().expect("session lock");
         s.snapshot()
-            .selection_rects((start_utf8 as usize)..(end_utf8 as usize))
+            .selection_rects((start as usize)..(end as usize))
             .into_iter()
-            .map(|r| RectBoxItem {
+            .map(|r| Rect {
                 u: r.u,
                 v: r.v,
                 width: r.width,
@@ -696,17 +727,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn live_session_uniffi_round_trip() {
-        let ls = LiveSession::with_source(r"\frac{a+b}{c+d}".into(), true);
-        assert!(ls.bounds().width > 0);
-        assert!(ls.tape().len() >= 5);
-        ls.edit(6, 7, "x_1".into());
-        assert!(ls.stats().frame_hits >= 2);
-        let c = ls.caret_rect(6, false);
+    fn session_uniffi_round_trip() {
+        let s = Session::source(r"\frac{a+b}{c+d}".into(), Mode::Display);
+        let b = s.bounds();
+        assert!(b.width > 0 && b.ink_end >= b.width);
+        assert_eq!(&s.tape()[..4], b"FCTP");
+        assert_eq!(&s.outlines()[..4], b"FCGO");
+        assert!(s.commands().len() >= 5);
+        s.edit(6, 7, "x_1".into());
+        assert!(s.stats().frame_hits >= 2);
+        let c = s.caret(6, false);
         assert!(c.scale > 0);
-        let h = ls.hit_test(c.u + 1000, c.v_base + 4000);
+        let h = s.hit(c.u + 1000, c.v_base + 4000);
         assert!(h.utf8_offset <= 20);
-        assert!(!ls.selection_rects(6, 9).is_empty());
+        assert!(!s.selection(6, 9).is_empty());
     }
 
     fn renderer() -> Arc<Renderer> {
@@ -723,14 +757,14 @@ mod tests {
     }
 
     #[test]
-    fn formulas_carry_metrics_packed_form_and_alt_text() {
+    fn formulas_carry_metrics_tape_outlines_and_alt_text() {
         let f = renderer()
             .formula(r"\frac{a}{b}".into(), Mode::Display)
             .unwrap();
         let m = f.metrics();
         assert!(m.width > 0.0 && m.ascent > 0.0);
         assert!(m.end > m.start);
-        assert_eq!(&f.packed()[..4], b"FCPL");
+        assert_eq!(&f.tape()[..4], b"FCTP");
         assert_eq!(&f.outlines()[..4], b"FCGO");
         assert_eq!(f.alt(), r"\frac{a}{b}");
         assert!(metrics().axis > 0.0);

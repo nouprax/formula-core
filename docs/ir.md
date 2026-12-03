@@ -1,301 +1,392 @@
-# Display list IR (version 1)
+# Composition IR (`IR_VERSION = 1`)
 
-The display list is the contract between `formula-core` and platform renderers.
-Rust definition: `crates/formula-core/src/display.rs`. Any breaking change bumps
-`IR_VERSION`.
+The **Composition IR** is the sole platform-independent layout, painting, and interactive editing contract between `formula-core` and host SDKs (Apple Swift/CoreText/CoreGraphics, Android Kotlin/Canvas, Web TypeScript/WASM/Canvas2D/SVG, and Windows C++/C# DirectWrite/Direct2D/WinUI 3).
 
-## Coordinates
+Rust definitions live in `crates/formula-core/src/ir.rs` (hierarchical `Frame` tree, `EmUnit`, `FontSlot`, `PaintToken`, `IrElement`) and `crates/formula-core/src/tape.rs` (`Snapshot`, flat `#[repr(C)]` `RenderTape`, `ShapeOutlines`, binary `FCTP`/`FCGO` wire codecs, and spatial queries). Any breaking change increments `IR_VERSION` (`1`).
 
-* Units are **em of the base font size**; multiply by the font size in
-  points or pixels.
-* The origin is the **left end of the baseline**. `x` grows right, `y` grows
-  **down**, so content above the baseline has negative `y`.
-* `width` is the **advance**: where text following the formula starts.
-* Everything drawn lies within `x ∈ [ink_left, ink_right]`,
-  `y ∈ [-ascent, descent]`, where `ink_left <= 0` and `ink_right >= width`.
-  Italic glyphs can overhang their advance (italic *V* in New Computer Modern
-  Math advances 0.583 em but its ink reaches 0.769 em), so **size views, images
-  and clip rects from the ink bounds**, not from `width`.
+Host renderers never parse TeX, never read OpenType `MATH` tables, and never invoke platform text shapers on math glyphs.
 
-To place a formula inline with text, align its baseline with the text
-baseline, advance by `width`, and reserve `ascent` above and `descent` below.
-Allow the ink to overflow the advance box rather than clipping it.
+---
 
-## Items
+## 1. Coordinate System & Deterministic `EmUnit` (`Q16.16`)
 
-Items are painted in order.
+### Fixed-Point `EmUnit`
 
-| Item | Fields | Meaning |
-|---|---|---|
-| `Glyph` | `font`, `glyph_id`, `codepoint`, `x`, `y`, `scale`, `color` | Draw glyph `glyph_id` of font `font` with its baseline origin at `(x, y)` and size `scale × font size`. |
-| `Rule` | `x`, `y`, `width`, `height`, `color` | Fill the rectangle whose top-left corner is `(x, y)`. |
-| `Path` | `commands` (JSON `d`), `color` | Fill the outline: move, line, quadratic and cubic curve commands in the list's coordinates, closed contours filled with the **nonzero** rule. |
+All coordinates, box dimensions, rule thicknesses, and scale factors are represented in deterministic signed 32-bit `Q16.16` fixed-point em units (`pub type EmUnit = i32`), eliminating floating-point associativity drift across architectures and incremental edits:
 
-The IR is a fill-only subset of SVG: a glyph is a `<use>` of the glyph's
-outline, a rule a `<rect>`, a path a `<path d>` with `fill-rule="nonzero"`.
-Lines that are drawn stroked (`\cancel`'s slash, `\enclose`'s circle and
-arrows, ...) arrive as their outlines, computed by the core, so a renderer
-never strokes. Contours of one path may overlap; the nonzero rule unites
-those turning the same way, and one turning the other way is a hole (a
-ring).
+| Constant | Value (`EmUnit`) | Meaning |
+|---|---:|---|
+| `IR_VERSION` | `1` | Wire and structural version of Composition IR, `FCTP`, and `FCGO`. |
+| `ONE_EM` | `65_536` | `1.0 em` (`2^16`) of the surrounding base font size. |
+| `HALF_EM` | `32_768` | `0.5 em` (`2^15`). |
+| `ONE_PT` | `6_554` | One TeX point (`0.1 em` at a nominal `10 pt` design size). |
+| `MAX_DIMEN` | `107_374_182` | TeX `\maxdimen` (`16383.99999 pt` ≈ `1638.4 em`). Intermediates clamp safely to `±20 * MAX_DIMEN` via `em_clamp`. |
 
-`color` is optional: absent (`None`), draw the item in the host's text
-color; present, in that sRGB color with alpha (`\color`, `\textcolor`,
-`\colorbox`, `\cellcolor`, `\bbox`, ...). Backgrounds are rules painted
-before what they are behind. In the C ABI, `fc_display_list_item_color`
-returns an item's color (false if it has none), so `FcItem` is unchanged.
-A path's `FcItem` gives its bounding box in `x`, `y`, `width`, `height`;
-`fc_display_list_item_path_count` and `fc_display_list_item_path_command`
-give its commands (`FcPathCommand`: a verb, control points `x1, y1`,
-`x2, y2` and the end `x, y`).
+Exact 64-bit symmetric integer arithmetic helpers (`em_add`, `em_sub`, `em_mul`, `em_div`, `em_ratio`, `em_from_font_units`) guarantee bit-identical layout on x86_64, ARM64, and `wasm32`. At host rasterization boundaries, `em_to_f32(val)` converts to floating-point em via `val as f32 / 65536.0` (multiply by host font size in points, pixels, or DIPs).
 
-Renderers must draw by **glyph id**: `codepoint` is informational (debugging,
-accessibility, copy and paste) and must not be re-shaped. Consecutive glyphs
-with the same font and scale can be batched into one native glyph-run call.
+### Baseline-Relative `u`-Right, `v`-Up Axes
 
-Font `0` is the bundled math font (New Computer Modern Math), whose bytes every
-binding exposes (C: `fc_bundled_font_data`; Swift, Kotlin and WASM:
-`font()`). Glyph ids are real ids in that font,
-including size variants (e.g. taller radicals) that have no codepoint of
-their own; for those, `codepoint` is the base character.
+* **Origin `(0, 0)`**: The intersection of the left reference edge and the formula's mathematical **baseline**.
+* **Horizontal `u` (`du`)**: Grows **rightward** (`+u` right, `-u` left).
+* **Vertical `v` (`dv`)**: Grows **upward** from the baseline (`+v` above baseline, `-v` below baseline).
+* **Host `y`-down conversion**: Renderers whose native canvas uses `y`-down coordinates (Android `Canvas`, HTML5 Canvas2D, SVG, Direct2D, UIKit) negate `v`:
+  ```text
+  y = -v
+  screen_x = origin_x + (u / 65536.0) * font_size
+  screen_y = baseline_y - (v / 65536.0) * font_size
+  ```
+  An axis-aligned box spanning `[u, u + width] × [v - descent, v + ascent]` maps in `y`-down screen space to top-left `(u, -(v + ascent))` with width `width` and height `ascent + descent`. Unflipped Core Graphics contexts (`CGContext` on macOS) use `v`-up directly (`y = +v`).
 
-Letters are emitted as Unicode Mathematical Italic (e.g. *x* is U+1D465), as
-in `unicode-math`.
+### Advance vs. Ink Bounds (`Bounds`, `ink_start`, `ink_end`)
 
-## Tags and links
-
-Besides `items`, a display list describes what some of its glyphs are. Both
-lists are empty for most formulas; renderers that only paint can ignore
-them.
-
-| Entry | Fields | Meaning |
-|---|---|---|
-| `tags` | `text`, `number`, `reference`, `label`, `x`, `y`, `width` | An equation number or `\tag`, already drawn by `items`. `(x, y)` is the left end of its baseline. `text` is what is shown (`(3)`), `reference` what `\ref` shows (`3`), `number` the automatic number (none for a `\tag`), `label` the equation's `\label`. |
-| `links` | `label`, `defined`, `x`, `y`, `width`, `height` | A `\ref` or `\eqref`, whose area has its top-left corner at `(x, y)`. Make it a link to the equation labelled `label`. `defined` is false for an unknown label, shown as `???`. |
-
-## JSON form
-
-The WASM build gives the IR as JSON (`Formula.json()`):
-
-```json
-{
-  "version": 1, "width": 0.74, "ascent": 1.127, "descent": 0.686,
-  "ink_left": 0.0, "ink_right": 0.74,
-  "items": [
-    { "kind": "rule",  "x": 0.12, "y": -0.27, "width": 0.5, "height": 0.04 },
-    { "kind": "glyph", "font": 0, "glyph_id": 97, "codepoint": "a",
-      "x": 0.12, "y": -0.677, "scale": 1.0, "color": "#ff0000" },
-    { "kind": "path", "d": "M0.1 0.2L0.6 -0.8L0.56 -0.82L0.06 0.18Z" }
-  ],
-  "tags": [], "links": []
+```rust
+#[repr(C)]
+pub struct Bounds {
+    pub width: EmUnit,
+    pub ascent: EmUnit,
+    pub descent: EmUnit,
 }
 ```
 
-## Packed form
+* `width` is the **typographic advance**: where inline text following the formula begins.
+* `ascent` (`>= 0`) extends upward above `(0, 0)` to `+ascent`; `descent` (`>= 0`) extends downward below `(0, 0)` to `-descent`. Total vertical span is `Bounds::extent_v() = em_add(ascent, descent)`.
+* All painted ink lies horizontally within `u ∈ [ink_start, ink_end]` (`ink_start <= 0`, `ink_end >= bounds.width`) and vertically within `v ∈ [-descent, +ascent]`. Italic glyphs frequently overhang their advance box (for example, italic *V* in New Computer Modern Math advances `0.583 em` while its ink reaches `0.769 em`).
+* **Sizing rule**: Inline text attachments report `width`, `ascent`, and `descent` to the host text engine, while views, offscreen bitmaps, and SVG `viewBox`es size their visual bounds from `[ink_start, ink_end] × [-descent, +ascent]` without clipping overhang.
 
-The same list in the shapes platforms draw with
-(`crates/formula-core/src/packed.rs`). It is derived from the items and
-adds nothing to them, so it is not a new IR.
+---
 
-- **Glyph runs.** Consecutive glyphs with the same font, scale and color
-  form a run: an array of glyph ids and one of baseline origins (x, y
-  pairs), as `CTFontDrawGlyphs`, `DWRITE_GLYPH_RUN` and
-  `Canvas.drawGlyphs` take them. A rule or path between glyphs ends the
-  run, so painting order is kept: `ops` lists, in order, `0` (the next
-  run), `1` (the next rule) or `2` (the next path).
-- **Rules** are `x, y, width, height` quadruples; **paths** are verbs
-  (`0` move, `1` line, `2` quad, `3` cubic, `4` close, the values of the C
-  ABI's `FcPathVerb`) with their points in one coordinate array, and
-  per-path start offsets into both.
-- **Colors** are indices: `0` is the host's text color, `n` the n-th
-  entry of `palette`.
-- **Glyph outlines** (`GlyphOutlines`) are the outlines of the distinct
-  glyphs of a list, sorted by glyph id, as paths in em, y down, from the
-  glyph's baseline origin, for renderers that cannot draw a glyph by id
-  (the web, Android before API 31): scale one by its run's scale and
-  move it to each position.
+## 2. Dual Font Addressing (`FontSlot` + `shape_id: u16`)
 
-The bindings give the packed form without per-item calls:
+Every character or extensible glyph piece (`IrElement::CharAtom` and `FlatOp::DrawChar`) carries **both** font-addressing representations simultaneously:
 
-| Binding | Runs, rules, paths | Glyph outlines | Alt text |
-|---|---|---|---|
-| C | `fc_display_list_ops`, `fc_display_list_run` / `_rule` / `_fill` (pointers into the list) | `fc_glyph_outlines` | `fc_display_list_alt_text` |
-| Swift / Kotlin | `Renderer` → `Formula.packed()` | `Formula.outlines()` | `Formula.alt()` |
-| WASM | `Renderer` → `Formula.packed()` (`Uint8Array`) | `Formula.outlines()` | `Formula.alt` |
+1. **Semantic Split-Font Slot (`slot: FontSlot`) + Unicode Codepoint (`codepoint: u32`)**
+   * `FontSlot` (`#[repr(u8)]`, `0..=20`, 21 semantic slots) identifies the typographic alphabet/size family for split-font hosts, diagnostics, accessibility, and copy/paste:
 
-`packed()` and `outlines()` are one little-endian buffer each, so a
-binding copies once:
+     | Discriminant | `FontSlot` Variant | Role |
+     |---:|---|---|
+     | `0` | `MainRegular` | Upright Roman digits, punctuation, operators (`\mathrm`) |
+     | `1` | `MainBold` | Bold upright (`\mathbf`) |
+     | `2` | `MainItalic` | Text/math italic (`\mathit`) |
+     | `3` | `MainBoldItalic` | Bold text italic |
+     | `4` | `MathItalic` | Default mathematical italic variables (*x* = `U+1D465`) |
+     | `5` | `MathBoldItalic` | Bold mathematical italic (`\boldsymbol`) |
+     | `6` | `Size1Regular` | Fixed/stepped delimiter & operator size 1 (`\big`) |
+     | `7` | `Size2Regular` | Fixed/stepped delimiter & operator size 2 (`\Big`) |
+     | `8` | `Size3Regular` | Fixed/stepped delimiter & operator size 3 (`\bigg`) |
+     | `9` | `Size4Regular` | Fixed/stepped delimiter & operator size 4 (`\Bigg`) |
+     | `10` | `AmsRegular` | AMS symbols and double-struck (`\mathbb`, `amssymb`) |
+     | `11` | `CalRegular` | Calligraphic (`\mathcal`) |
+     | `12` | `CalBold` | Bold calligraphic |
+     | `13` | `FrakRegular` | Fraktur (`\mathfrak`) |
+     | `14` | `FrakBold` | Bold Fraktur |
+     | `15` | `SansRegular` | Sans-serif upright (`\mathsf`) |
+     | `16` | `SansBold` | Sans-serif bold |
+     | `17` | `SansItalic` | Sans-serif italic |
+     | `18` | `MonoRegular` | Monospace (`\mathtt`, `\verb`) |
+     | `19` | `ScriptRegular` | Formal script (`\mathscr`) |
+     | `20` | `TextFallback` | Host Unicode text fallback (non-math scripts / CJK in `\text`) |
 
-| Offset | Content |
-|---|---|
-| 0 | magic `u32`: `FCPL` (packed list) or `FCGO` (glyph outlines), as bytes |
-| 4 | `IR_VERSION` (`u32`) |
-| 8 | packed list only: `width`, `ascent`, `descent`, `ink_left`, `ink_right` (`f32`) |
-| then | arrays, each a `u32` count and its elements, zero-padded to a multiple of 4 bytes |
+2. **Exact OpenType Glyph ID (`shape_id: u16`)**
+   * Exact glyph index in the active `MathFont` (bundled **New Computer Modern Math**, exposed as static OpenType bytes via `BUNDLED_FONT_DATA` / `fc_bundled_font_data` / `font()`).
+   * Includes OpenType `MATH` vertical/horizontal size variants (`vert`/`horiz` glyph variants), stretchy glyph assembly pieces (radical extenders, curly brace tips/middle/bars, extensible arrow shafts that have no standalone Unicode scalar — `codepoint` holds the base character), and stylistic alternates.
+   * Native glyph renderers (`CTFontDrawGlyphs`, DirectWrite `DrawGlyphRun`, XAML `Glyphs`, Android API 31+ `Canvas.drawGlyphs`) draw directly by `shape_id` at `scale` (`scale / 65536.0 × font_size`). Path-based renderers (Web Canvas2D `Path2D`, SVG, Android `Canvas.drawPath`) look up the pre-extracted vector outline for `shape_id` in `ShapeOutlines` (`FCGO`). When `shape_id == 0` (e.g., unmapped `TextFallback` characters), the host falls back to rendering `codepoint` in `slot`.
 
-The arrays of a packed list, in order: `ops` (`u8`), `palette` (`u32`,
-`0xRRGGBBAA`), `run_start` (`u32`, run i is glyphs `run_start[i]` to
-`run_start[i + 1]`), `run_font` (`u16`), `run_scale` (`f32`),
-`run_color` (`u32`), `glyph_ids` (`u16`), `codepoints` (`u32`),
-`glyph_positions` (`f32`, x, y per glyph), `rules` (`f32`, four per rule),
-`rule_color` (`u32`), `path_verb_start` (`u32`), `path_coord_start`
-(`u32`), `path_verbs` (`u8`), `path_coords` (`f32`), `path_color`
-(`u32`). Glyph outlines: `ids` (`u16`), then the four path arrays. Every
-array starts 4-byte aligned, so it can be viewed in place
-(`Float32Array`, `ByteBuffer.asFloatBuffer()`).
+---
 
-`Renderer` holds only the options it was made with; each call renders on
-its own (`formula`, `recover`, `segments`, `document`), as the functions
-above do. A formula's metrics are `width`, `ascent`, `descent` and the
-ink's `start` and `end` (`ink_left`, `ink_right` above). The alt text is
-the formula's source with white space collapsed (a segment carries the
-whole formula's); `metrics()` (C: `fc_bundled_font_metrics`) gives the
-font's `ascender`, `descender`, line `gap`, x-height (`ex`), `cap` height
-and `axis` height in em.
+## 3. Design-Token Color Model (`PaintToken` & `ThemeSlot`)
 
-Public names in Swift, Kotlin and JavaScript are single words where one
-says it (`outlines`, not `glyphOutlines`), and avoid the letters g, y and
-j where a plain word does (`pieces`, not `segments`; `start` and `end`, not
-`left` and `right`), except for terms (`glue`, `penalty`, `tags`) and
-abbreviations (`svg`, `json`); Rust and C keep their snake_case names.
+Colors on ink, background surfaces, and borders are represented by `PaintToken`:
 
-## Line breaking
+```rust
+#[repr(C)]
+pub enum PaintToken {
+    Inherit,
+    Semantic(ThemeSlot),
+    FixedSrgb(u8, u8, u8, u8),
+}
+```
 
-Line breaking follows The TeXbook; the feature set follows MathJax 4.
+* **`PaintToken::Inherit`** (`paint_kind = 0`): Zero-overhead default. Inherits enclosing `Frame::ink` and resolves at the root to the host's ambient text foreground color (`currentColor`, `.foregroundColor`, `Paint.color`, `ID2D1Brush`). On `Frame::surface`, `Inherit` means transparent (no background fill).
+* **`PaintToken::Semantic(ThemeSlot)`** (`paint_kind = 1`): Design-token slot (`#[repr(u8)]`, `0..=11`) resolved **at paint time** by the host to platform UI colors or CSS custom properties, enabling **zero-relayout dark/light theme switching**:
 
-**Displayed formulas** (`RenderOptions::max_width`, in em, with
-`overflow`):
+  | Discriminant | `ThemeSlot` Variant | Default sRGB `(r, g, b, a)` (`default_channels()`) | Typical Usage |
+  |---:|---|---|---|
+  | `0` | `InkPrimary` | `(0, 0, 0, 255)` | Explicit primary foreground reset |
+  | `1` | `InkMuted` | `(128, 128, 128, 160)` | Muted placeholders / secondary chrome |
+  | `2` | `ErrorStroke` | `(255, 0, 0, 255)` | Malformed syntax / `noerrors` border & text |
+  | `3` | `ErrorSurface` | `(255, 255, 0, 255)` | Malformed syntax / `noerrors` fill surface |
+  | `4` | `TokenRed` | `(255, 0, 0, 255)` | Semantic red (`\color{red}` token mapping) |
+  | `5` | `TokenBlue` | `(0, 0, 255, 255)` | Semantic blue |
+  | `6` | `TokenGreen` | `(0, 128, 0, 255)` | Semantic green |
+  | `7` | `TokenOrange` | `(255, 165, 0, 255)` | Semantic orange |
+  | `8` | `TokenPurple` | `(128, 0, 128, 255)` | Semantic purple |
+  | `9` | `TokenCyan` | `(0, 255, 255, 255)` | Semantic cyan |
+  | `10` | `TokenYellow` | `(255, 255, 0, 255)` | Semantic yellow |
+  | `11` | `TokenNeutral` | `(0, 0, 0, 255)` | Semantic neutral / monochrome |
 
-- `Linebreak` (default) breaks a formula wider than `max_width` into lines
-  of one display list, following TeXbook chapter 19:
-  - Breaks fall *before* a top-level relation (`\relpenalty` 500) or binary
-    operator (`\binoppenalty` 700), plus 500 per level of unclosed
-    parentheses.
-  - A continued line starting with a relation aligns under the first
-    relation. One starting with a binary operator is indented a `\qquad`
-    further.
-  - Breaks are chosen with TeX's paragraph algorithm, ragged right.
-  - Lines are `\baselineskip` (or `\lineskip`) apart plus `\jot`.
-- `Scale` shrinks the formula to `max_width` instead of breaking it.
-- `Overflow` leaves the formula as is; the host may scroll it.
+* **`PaintToken::FixedSrgb(r, g, b, a)`** (`paint_kind = 2`): Explicit sRGB channels (`a = 255` opaque) produced by hex literals (`#rgb`, `#rrggbb`, `#rrggbbaa`), numeric color models (`rgb`, `RGB`, `gray`), `\definecolor` custom colors, the 68 case-sensitive `dvipsnames`, and 148 case-insensitive CSS named shades.
 
-A top-level `\\` (or `\break`) always breaks, aligning the relations of
-the lines as `aligned` would. `\allowbreak`, `\nobreak`, `\goodbreak`
-and `\badbreak` adjust or add break points. `\*` is plain
-TeX's discretionary times: a break point (`\hyphenpenalty`, 50) that shows
-a thin space and `×` at the end of a line broken there, and nothing
-otherwise; TeX's `\doublehyphendemerits` and `\finalhyphendemerits`
-apply. MathJax's `indentalign` environment
-(`\begin{indentalign}[first][shift][last]{lcr}`) replaces the indentation
-of a broken display: its first, middle and last lines are aligned left,
-center or right in the width and shifted right by the given amounts.
+---
 
-`\vbox`, `\vtop` and `\vcenter` with MathJax's `\hsize=<dimen>` are boxes
-that wide whose content is broken like a paragraph of in-line math (the
-in-line break points below, lines flush left and ragged right,
-`\normalbaselines` apart); the box stands on its first line's baseline
-(`\vtop`), its last's (`\vbox`), or is centered on the math axis.
+## 4. Hierarchical `Frame` Tree & `IrElement`
 
-**In-line formulas** are wrapped by the host's text engine together with
-the surrounding text. `render_latex_segments` (C: `fc_render_latex_segments`;
-Swift, Kotlin and WASM: `Renderer.pieces`) cuts a formula where TeX
-allows a break:
+Stage 3 of `formula-core` composes formulas into an immutable, `Arc`-shared tree of **origin-relative (`(0, 0)`), span-relative (`0..src_len`)** `Frame` containers:
 
-- after a top-level relation (penalty 500) or binary operator (700),
-- unless the next item is another relation or an explicit penalty.
+```rust
+pub struct Frame {
+    pub role: FrameRole,
+    pub bounds: Bounds,
+    pub ink: PaintToken,
+    pub surface: PaintToken,
+    pub border: Option<BorderSpec>,
+    pub edit_zone: bool,
+    pub items: Arc<[ChildItem]>,
+}
 
-Each segment is its own display list. All segments share the formula's
-baseline. A segment carries the penalty for breaking after it (10000 never;
--10000 always), `glue_after` (Swift, Kotlin and WASM: `glue`), the space in
-em between it and the next segment, and `pre_break` (`discretionary`: TeX's pre-break material), a
-display list to draw at the end of the line, on the same baseline, if the
-line breaks after this segment (the `×` of `\*`; usually none). The space
-at a break is not part of either display list. The last segment's penalty
-and space are what comes between the formula and the text after it: 10000
-and 0, unless the formula ends with an explicit break (`a\\`,
-`a\allowbreak\quad`, `a\*`), which stays, as TeX keeps a penalty that ends
-a math list.
+pub struct ChildItem {
+    pub du: EmUnit,          // Parent-relative horizontal offset (+ right)
+    pub dv: EmUnit,          // Parent-relative vertical baseline offset (+ up)
+    pub rel_src_start: u32,  // Parent-relative UTF-8 byte start
+    pub src_len: u32,        // UTF-8 byte span length of this item
+    pub content: IrElement,
+}
 
-Place the segments as consecutive inline objects, aligned on their
-baselines, with a breakable space of `glue_after` em between each and the
-next. Keep it when both stay on one line; drop it at a line end, as TeX
-discards glue at a break. Text engines already do this for a space
-character, so a space whose width is adjusted to `glue_after` (letter
-spacing, kerning or `word-spacing`) works.
+#[repr(C)]
+pub struct BorderSpec {
+    pub thickness: EmUnit,
+    pub dashed: bool,
+    pub ink: PaintToken,
+}
+```
 
-## Equation numbers
+Because neither `Frame` nor `ChildItem` stores absolute coordinates or absolute document byte offsets, inserting characters before an expression or shifting a matrix column horizontally reuses existing `Arc<Frame>` subtrees in `O(1)` without rebuilding their interiors. `Frame` implements an explicit iterative heap-stack `Drop` so deeply nested trees (2,000+ levels) never overflow small native or WebAssembly stacks.
 
-The commands and options follow MathJax 4; placement follows TeX's
-`\eqno` and `\leqno` (tex.web §1199–1205).
+### `FrameRole` (`#[repr(u8)]`)
 
-- `RenderOptions::tags` chooses which displays are numbered, as MathJax's
-  `tags`:
-  - `None` (default): only `\tag`.
-  - `Ams`: the unstarred `equation`, `align`, `alignat`, `xalignat`,
-    `flalign`, `eqnarray`, `gather` and `multline`.
-  - `All`: also every display without an environment.
-- `\tag{…}` sets a tag shown in parentheses, and `\tag*{…}` one shown as is.
-  `$…$` in a tag is math. `\notag` and `\nonumber` drop the number;
-  `\label{…}` names the equation for `\ref` and `\eqref`.
-- `align`, its relatives and `gather` number each row; `equation` and
-  `multline` number the whole display. `\eqalignno`'s third column is the
-  row's number, shown as is (on the left for `\leqalignno`). In-line
-  formulas have no numbers.
-- `tag_side` puts the numbers in the right (default) or left margin.
+| Discriminant | Variant | Meaning |
+|---:|---|---|
+| `0` | `Row` | Horizontal math list (root formula, numerator/denominator sequence, script body) |
+| `1` | `GroupScope` | Explicit `{ ... }` or `\begingroup ... \endgroup` scope |
+| `2` | `Fraction` | Generalized fraction or binomial (`\frac`, `\dfrac`, `\cfrac`, `\binom`, `\genfrac`) |
+| `3` | `Radical` | Square or *n*-th root (`\sqrt{x}`, `\sqrt[n]{x}`) |
+| `4` | `Scripts` | Base atom with superscript, subscript, prescript, or `\sideset` |
+| `5` | `Delimited` | Auto-sized `\left ... \middle ... \right` group |
+| `6` | `Accent` | Math accent, `\overline`/`\underline`, or horizontal brace (`\overbrace`) |
+| `7` | `Table` | `amsmath` / `array` grid (`matrix`, `pmatrix`, `align`, `cases`, `array`, ...) |
+| `8` | `TableCell` | Individual cell inside a `Table` (memoized independently in Tier 1) |
+| `9` | `Boxed` | Styled/framed container (`\boxed`, `\fbox`, `\colorbox`, `\fcolorbox`, `\bbox`, `\enclose`) |
+| `10` | `TextRun` | Text-mode run (`\text`, `\mbox`, `textmacros`) |
+| `11` | `ErrorBox` | Recoverable malformed TeX construct rendered inline |
 
-A numbered display takes the whole `max_width`, so the host places it at
-the start of the line rather than centering it:
+### `IrElement` Primitives
 
-- The number sits flush with the margin, on the equation's baseline. For an
-  `align` or `gather` row it is on that row; for `multline`, on the last line
-  (the first, on the left); for a broken equation, on its first line, as
-  MathJax's default `tagAlign`.
-- The equation fits beside the number if a quad is left between them; line
-  breaking leaves that room. It is then centered. If that leaves less than
-  the number's width between them, it is centered in the space the number
-  leaves instead, which, as in TeX, can bring it as close as half a quad.
-- If the equation still does not fit beside the number, the number goes on a
-  line of its own: below the equation on the right, above it on the left.
-- Numbers count in the height and depth of their row, so tall ones (with
-  `$…$` math) push neighbouring rows apart.
-- With `max_width`, the column pairs of `align` and `xalignat` share the
-  room left over with the margins, at least `\minalignsep` (1 em) apart;
-  `flalign` and `xxalignat` reach both margins; `alignat` keeps its pairs
-  together, centered. As in amsmath (`\measure@`, `\calc@shift@align`),
-  the pairs move closer to leave a number at least `\mintagsep` (half an
-  em) of room, and a number that still does not fit goes on a line of its
-  own. `eqnarray` and `\eqalignno` are centered as a whole.
-- Without `max_width`, the line is just wide enough for the equation, a quad
-  and the number, the equation at its start (after the number, on the
-  left).
+| Variant | Fields | Semantics |
+|---|---|---|
+| `SubFrame(Arc<Frame>)` | child `Frame` | Nested container translated by `(du, dv)` and byte offset `rel_src_start`. |
+| `CharAtom` | `slot: FontSlot`, `shape_id: u16`, `scale: EmUnit`, `codepoint: u32`, `ink_start: EmUnit`, `ink_end: EmUnit`, `ink: PaintToken`, `bounds: Bounds` | Glyph or extensible piece placed at baseline `(du, dv)`. |
+| `RuleBar` | `width: EmUnit`, `thickness: EmUnit`, `ink: PaintToken` | Filled horizontal/vertical rule (`[du, du + width] × [dv, dv + thickness]`) for fraction bars, radical vincula, `\overline`, `\underline`, and table rules. |
+| `SlantStroke` | `width: EmUnit`, `ascent: EmUnit`, `descent: EmUnit`, `thickness: EmUnit`, `dir_mask: u8`, `ink: PaintToken` | Diagonal strike across `[du, du + width] × [dv - descent, dv + ascent]`. `dir_mask` bits: `SLANT_UP = 0b01` (`\cancel`, bottom-left to top-right), `SLANT_DOWN = 0b10` (`\bcancel`, top-left to bottom-right), `SLANT_CROSS = 0b11` (`\xcancel`). |
+| `Contour` | `bounds: Bounds`, `steps: Arc<[PathStep]>`, `ink: PaintToken` | Closed vector contour(s) filled with the **nonzero** winding rule (`\enclose` circles, rounded boxes, actuarial/phasor angles, `\cancelto` arrows). |
+| `CaretStop` | `width: EmUnit`, `ascent: EmUnit`, `descent: EmUnit` | Zero-draw interactive anchor for empty `{}` placeholders (e.g., `\frac{}{x}`, `x^{}`) so hit-testing and carets land accurately inside empty slots. |
 
-Numbering continues across formulas:
+---
 
-- `equation_counter` is the number of equations before a formula; the first
-  automatic number is one more.
-- `labels` maps labels defined elsewhere to their `reference`, for `\ref`
-  and `\eqref`.
-- The `tags` of each result give the numbers used and the labels defined.
+## 5. Flat `RenderTape` (`FlatCmd` & `PathStep`) & Binary Wire Formats (`FCTP` & `FCGO`)
 
-`render_document` (C: `fc_render_document`, WASM: `renderDocumentJson`) does
-this for a page of formulas, as MathJax does. It renders them in order,
-continues the numbering and collects the labels. Formulas that refer to a
-later label are laid out again once all labels are known. A label defined
-twice is an error for the formula that repeats it.
+Host renderers do not walk the `Frame` tree across FFI. `Snapshot::emit_tape()` (and zero-allocation reusable `Snapshot::emit_tape_into(&mut RenderTape)`) flattens the `Frame` hierarchy iteratively into a contiguous `RenderTape` in exact **painting order**:
 
-## Formulas with errors
+1. Frame background `surface` (`FlatOp::FillRect`), if `surface` is explicit.
+2. Child items in sequence order (translating relative `(du, dv)` and `(rel_src_start, src_len)` to root-relative `(u, v)` and `(src_start, src_end)`, resolving `PaintToken::Inherit` against enclosing ink; `CaretStop` emits zero commands).
+3. Frame `border` (`FlatOp::StrokeRect`), painted over children.
 
-With MathJax's `noerrors` package loaded (`packages: ["noerrors"]`),
-`render_latex_recover` (C: `fc_render_latex_recover`; Swift, Kotlin and
-WASM: `Renderer.recover`) lays a formula with an
-error out as its source, as MathJax's noerrors shows it: the source as
-text (line breaks as spaces), its glyphs colored red (`#ff0000`), on a
-yellow (`#ffff00`) `Rule` as wide and tall as the text, drawn first. It is
-not numbered. The error comes with the list (C: status
-`FC_STATUS_RECOVERED` and `fc_last_error_message`; Swift, Kotlin and WASM:
-a formula and its error). `render_document` does the same for each formula
-(a label defined twice too), and `render_document_recover` (C:
-`fc_document_status` is `FC_STATUS_RECOVERED`, with both
-`fc_document_list` and `fc_document_error`; Swift/Kotlin:
-`Outcome.recovered`; WASM: an `Outcome` with both `formula` and `error`)
-gives each one's error. `render_latex` still returns the error alone.
+Between incremental edits, `Snapshot::diff()` returns `TapeDiff { shared_prefix, shared_suffix, prev_len, next_len }`, giving exact unchanged prefix/suffix `FlatCmd` counts.
+
+### `FlatOp` & `FlatCmd` (`#[repr(C)]`)
+
+| `FlatOp` | Value | Geometry in Root `(u, v)` (`u` right, `v` up) |
+|---|---:|---|
+| `FillRect` | `0` | Filled axis-aligned rectangle `[u, u + width] × [v - descent, v + ascent]`. |
+| `StrokeRect` | `1` | Stroked border around `[u, u + width] × [v - descent, v + ascent]` with `thickness` and `dashed` (`0` = solid, `1` = dashed). |
+| `DrawChar` | `2` | Glyph `shape_id` (and `slot` + `codepoint`) with baseline origin at `(u, v)` scaled by `scale` (`ONE_EM = 1.0×`). |
+| `DrawLine` | `3` | Diagonal line(s) across `[u, u + width] × [v - descent, v + ascent]` with `thickness` per `dir_mask` (`0x01` up-right, `0x02` down-right, `0x03` cross). |
+| `FillContour` | `4` | Filled vector path `steps[step_start .. step_start + step_count]` using the **nonzero** winding rule. |
+
+```rust
+#[repr(C)]
+pub struct FlatCmd {
+    pub op: FlatOp,          // u8  (0..=4)
+    pub slot: FontSlot,      // u8  (0..=20)
+    pub dir_mask: u8,        // SLANT_UP (0x01) | SLANT_DOWN (0x02)
+    pub dashed: u8,          // 0 = solid, 1 = dashed
+    pub shape_id: u16,       // OpenType glyph ID in active MathFont (0 if unmapped)
+    pub reserved: u16,       // 0 (alignment padding)
+    pub u: EmUnit,           // i32 baseline / reference horizontal coordinate (+ right)
+    pub v: EmUnit,           // i32 baseline / reference vertical coordinate (+ up)
+    pub width: EmUnit,       // i32 advance or box width
+    pub ascent: EmUnit,      // i32 height above v
+    pub descent: EmUnit,     // i32 depth below v
+    pub thickness: EmUnit,   // i32 stroke thickness (StrokeRect / DrawLine / RuleBar)
+    pub scale: EmUnit,       // i32 Q16.16 scale factor (ONE_EM = 65_536)
+    pub codepoint: u32,      // Unicode scalar value or extensible piece base char
+    pub step_start: u32,     // Start index into RenderTape::steps() (FillContour)
+    pub step_count: u32,     // Step count in RenderTape::steps() (FillContour)
+    pub ink: PaintToken,     // Resolved PaintToken
+    pub src_start: u32,      // Root-relative UTF-8 start byte
+    pub src_end: u32,        // Root-relative UTF-8 end byte
+}
+```
+
+### `PathVerb` & `PathStep` (`#[repr(C)]`, 28 bytes)
+
+```rust
+#[repr(u8)]
+pub enum PathVerb {
+    MoveTo = 0,   // Endpoint (u, v)
+    LineTo = 1,   // Endpoint (u, v)
+    QuadTo = 2,   // Control (u1, v1), endpoint (u, v)
+    CubicTo = 3,  // Controls (u1, v1), (u2, v2), endpoint (u, v)
+    Close = 4,    // Close current sub-contour
+}
+
+#[repr(C)]
+pub struct PathStep {
+    pub verb: PathVerb,      // Byte 0
+    pub reserved: [u8; 3],   // Bytes 1..4 (zeroed)
+    pub u1: EmUnit,          // Bytes 4..8
+    pub v1: EmUnit,          // Bytes 8..12
+    pub u2: EmUnit,          // Bytes 12..16
+    pub v2: EmUnit,          // Bytes 16..20
+    pub u: EmUnit,           // Bytes 20..24
+    pub v: EmUnit,           // Bytes 24..28
+}
+```
+
+In `FillContour`, `RenderTape::steps()` already translates every `PathStep` control point and endpoint into root-relative `(u, v)` `EmUnit`s (`u` right, `v` up). Overlapping contours turning the same direction unite under the **nonzero** winding rule; opposite-winding interior contours form holes (e.g., hollow rings).
+
+### `FCTP` Little-Endian Binary Tape Format
+
+`RenderTape::encode_tape()` / `Snapshot::encode_tape()` serializes an entire laid-out formula (`bounds`, ink bounds, `cmds`, `steps`, `marks`, and `links`) into a single 4-byte-aligned little-endian byte buffer (`magic = "FCTP"`, `version = 1`):
+
+| Section | Byte Layout (Little-Endian) | Size |
+|---|---|---|
+| **Header** | `magic`: `b"FCTP"` (`0x50544346` `u32`)<br>`version`: `IR_VERSION` (`1u32`)<br>`width`, `ascent`, `descent`, `ink_start`, `ink_end` (`5 × i32` `EmUnit`) | `28` bytes |
+| **Commands** | `cmd_count: u32`, followed by `cmd_count` packed **60-byte** command records:<br>• `+0`: `op: u8`, `+1`: `slot: u8`, `+2`: `dir_mask: u8`, `+3`: `dashed: u8`, `+4`: `paint_kind: u8` (`0`=Inherit, `1`=Semantic, `2`=FixedSrgb), `+5`: `theme_slot: u8`<br>• `+6..8`: `shape_id: u16`<br>• `+8..12`: `fixed_color: u32` (`0xRRGGBBAA`; carries `ThemeSlot::default_channels()` when `paint_kind == 1`, `0` when `Inherit`)<br>• `+12..40`: `u`, `v`, `width`, `ascent`, `descent`, `thickness`, `scale` (`7 × i32` `EmUnit`)<br>• `+40..60`: `codepoint`, `step_start`, `step_count`, `src_start`, `src_end` (`5 × u32`) | `4 + 60 × cmd_count` bytes |
+| **Contour Steps** | `step_count: u32`, followed by `step_count` packed **28-byte** `PathStep` records (`[verb, 0, 0, 0]`, `u1`, `v1`, `u2`, `v2`, `u`, `v` as `i32` `EmUnit`) | `4 + 28 × step_count` bytes |
+| **Equation Marks** | `mark_count: u32`, followed by `mark_count` `EqMark` records:<br>• `text`, `reference`, `label` (each `u32` byte length + UTF-8 bytes + `0..3` zero pad bytes to 4-byte boundary)<br>• `has_label: u32`, `has_number: u32`, `number: u32`<br>• `u: i32`, `v: i32`, `width: i32` (`EmUnit`) | variable (4-byte aligned) |
+| **Link Areas** | `link_count: u32`, followed by `link_count` `LinkArea` records:<br>• `label` (`u32` byte length + UTF-8 bytes + 4-byte zero padding)<br>• `defined: u32`<br>• `u: i32`, `v: i32`, `width: i32`, `ascent: i32`, `descent: i32` (`EmUnit`) | variable (4-byte aligned) |
+
+### `ShapeOutlines` & `FCGO` Little-Endian Glyph Outline Format
+
+Hosts that draw vector paths instead of font glyph indices (Web Canvas2D `Path2D`, SVG, and Android `Canvas.drawPath` on API `< 31` or unified path pipelines) extract deduplicated glyph outlines via `ShapeOutlines::from_tape(&tape, font)` or `RenderTape::encode_outlines(font)`:
+
+* **Deduplicated & Sorted**: Collects all distinct non-zero `shape_id`s from `FlatOp::DrawChar` commands in ascending `shape_id` order (`ShapeOutlines::find(shape_id)` binary-searches in `O(log N)`).
+* **In-Process `EmUnit` API**: `ShapeOutlines::item(index) -> Option<(u16, &[PathStep])>` returns `(shape_id, steps)` as 28-byte `PathStep` records in `u`-right, `v`-up `EmUnit`s relative to the glyph's `(0, 0)` baseline origin.
+* **`FCGO` Binary Buffer** (`ShapeOutlines::encode()`): Single 4-byte-aligned little-endian buffer (`magic = b"FCGO"` / `0x4F474346`, `version = 1`), followed by 5 length-prefixed (`u32` count + elements, 4-byte zero-padded) arrays:
+  1. `ids` (`u16`, `N` sorted `shape_id`s)
+  2. `verb_start` (`u32`, `N + 1` offsets; glyph `i` uses `verbs[verb_start[i] .. verb_start[i + 1]]`)
+  3. `coord_start` (`u32`, `N + 1` offsets; glyph `i` uses `coords[coord_start[i] .. coord_start[i + 1]]`)
+  4. `verbs` (`u8` `PathVerb`: `MoveTo=0`, `LineTo=1`, `QuadTo=2`, `CubicTo=3`, `Close=4`)
+  5. `coords` (`f32` em glyph coordinates from `(0, 0)` baseline origin, `y`-down: `2` floats for `MoveTo`/`LineTo`, `4` for `QuadTo`, `6` for `CubicTo`, `0` for `Close`). To paint `DrawChar` on a `y`-down canvas (Android `Path`, Canvas2D `Path2D`, SVG), build one unit-em path per `shape_id`, scale by `(cmd.scale / 65536.0) * font_size`, and translate to `(origin_x + (cmd.u / 65536.0) * font_size, baseline_y - (cmd.v / 65536.0) * font_size)`.
+
+---
+
+## 6. Spatial Queries & Interactive Editing (`Snapshot`)
+
+Every `Snapshot` provides built-in, zero-shaper interactive editing queries in `(u, v)` `EmUnit` coordinates (`u` right from root left edge, `v` up from root baseline):
+
+### Hit-Testing: `Snapshot::hit_test(u: EmUnit, v: EmUnit) -> HitOutcome`
+
+```rust
+#[repr(u8)]
+pub enum CaretSide {
+    Upstream = 0,    // Attached to preceding item (left of boundary)
+    Downstream = 1,  // Attached to following item (right of boundary)
+}
+
+#[repr(C)]
+pub struct HitOutcome {
+    pub utf8_offset: usize,
+    pub side: CaretSide,
+    pub role: FrameRole,
+    pub src_start: u32,
+    pub src_len: u32,
+    pub distance: EmUnit,
+}
+```
+
+* Resolves numerator vs. denominator (`FrameRole::Fraction`), base vs. superscript/subscript (`FrameRole::Scripts`), empty `{}` placeholders (`IrElement::CaretStop`), and matrix cells (`FrameRole::TableCell`).
+* Feeding the geometric center of any `CharAtom` or `CaretStop` guarantees an exact round-trip to its UTF-8 source span. Outside atom boxes, vertical-weighted proximity (`4 * dv_box + du_box`) keeps pointer hits within the intended fraction, script, or row band.
+
+### Caret Geometry: `Snapshot::caret_rect(utf8_offset: usize, side: CaretSide) -> CaretBox`
+
+```rust
+#[repr(C)]
+pub struct CaretBox {
+    pub u: EmUnit,
+    pub v_base: EmUnit,
+    pub ascent: EmUnit,
+    pub descent: EmUnit,
+    pub scale: EmUnit,
+    pub role: FrameRole,
+}
+```
+
+* Returns the visual caret bar `[u] × [v_base - descent, v_base + ascent]` and local `scale` (e.g., `~0.70 em` in `\scriptstyle`, `~0.50 em` in `\scriptscriptstyle`), with nominal caret height `0.75 em × scale` above `v_base` and `0.25 em × scale` below `v_base`, expanded to cover taller leaf atoms.
+
+### Selection Highlights: `Snapshot::selection_rects(utf8_span: Range<usize>) -> Vec<RectBox>`
+
+```rust
+#[repr(C)]
+pub struct RectBox {
+    pub u: EmUnit,
+    pub v: EmUnit,
+    pub width: EmUnit,
+    pub extent_v: EmUnit,
+}
+```
+
+* Computes tight axis-aligned highlight rectangles `[u, u + width] × [v, v + extent_v]` covering `utf8_span`.
+* Horizontally adjacent or overlapping boxes sharing the same baseline `v_base` (within a `0.6 em` inter-atom spacing gap) are automatically coalesced into clean continuous selection bands, while fully selected composite subframes (`Fraction`, `Radical`, `Scripts`, `Delimited`) highlight as unified boxes.
+
+---
+
+## 7. Equation Marks (`EqMark`), Reference Links (`LinkArea`), & Line Breaking
+
+### Annotations (`EqMark` & `LinkArea`)
+
+Displayed formulas with equation numbers or cross-references attach metadata to `Snapshot` (`Snapshot::marks()`, `Snapshot::links()`) and encode them at the tail of `FCTP`:
+
+| Type | Fields | Meaning |
+|---|---|---|
+| `EqMark` | `text: String`, `number: Option<u32>`, `reference: String`, `label: Option<String>`, `u: EmUnit`, `v: EmUnit`, `width: EmUnit` | Equation number or `\tag` (glyphs already emitted in `RenderTape`). `(u, v)` is the left end of the mark's baseline (`u` right, `v` up). `text` is the rendered form (e.g. `(3)`), `reference` what `\ref` expands to (`3`), `number` the automatic counter (`None` for manual `\tag`), and `label` any `\label{...}`. |
+| `LinkArea` | `label: String`, `defined: bool`, `u: EmUnit`, `v: EmUnit`, `width: EmUnit`, `ascent: EmUnit`, `descent: EmUnit` | Interactive `\ref` or `\eqref` hit target spanning `[u, u + width] × [v - descent, v + ascent]`. `defined` is `false` for unknown labels (rendered as `???`). |
+
+### Line Breaking
+
+Line breaking follows *The TeXbook*; configurable overflow and environment rules follow MathJax 4:
+
+* **Displayed formulas** (`RenderOptions::max_width` with `Overflow`):
+  * `Overflow::Linebreak` (default) breaks displays wider than `max_width` following *The TeXbook* chapter 19: breaks fall *before* top-level relations (`\relpenalty = 500`) or binary operators (`\binoppenalty = 700`), plus `500` per level of unclosed parentheses. Continued lines starting with a relation align under the first relation; those starting with a binary operator indent by an additional `\qquad`. Lines are separated by `\baselineskip` (or `\lineskip`) plus `\jot`.
+  * `Overflow::Scale` scales the formula down to fit `max_width`.
+  * `Overflow::Overflow` preserves natural width so the host container can scroll.
+  * Top-level `\\` / `\break` forces a break; `\allowbreak`, `\nobreak`, `\goodbreak`, `\badbreak` adjust penalties; `\*` inserts plain TeX's discretionary multiplication sign (`\hyphenpenalty = 50`, thin space + `×` if broken). MathJax's `indentalign` environment overrides per-line alignment and indentation, and `\vbox` / `\vtop` / `\vcenter` with `\hsize=<dimen>` break internal paragraphs on first, last, or math-axis baselines.
+* **In-line formulas** (`Renderer::pieces` / segments):
+  * Cuts inline math *after* top-level relations (`500`) and binary operators (`700`) unless followed by another relation or explicit penalty, so the host's native text engine wraps math seamlessly alongside prose.
+  * Each piece shares the formula baseline and carries `penalty` (`10000` never, `-10000` forced), `glue` (inter-piece breakable space in em, discarded at a line break just as TeX drops glue), and optional `discretionary` pre-break material (the `×` of `\*`, drawn only when the host text engine wraps immediately after that piece).
+
+### Equation Numbering
+
+* `TagMode` (`None`, `Ams`, `All`) and `TagSide` (`Right` = `\eqno`, `Left` = `\leqno`) follow MathJax 4 and `tex.web` §1199–1205.
+* `\tag{...}`, `\tag*{...}`, `\notag`, `\nonumber`, `\label{...}`, `\ref{...}`, and `\eqref{...}` work across `equation`, `align`, `alignat`, `xalignat`, `flalign`, `eqnarray`, `gather`, `multline`, `numcases`, `subnumcases`, and `\eqalignno`/`\leqalignno`.
+* Document-level rendering (`Renderer::document`) numbers equations sequentially from `equation_counter`, collects all `\label`s, and automatically re-lays out formulas containing forward `\ref`/`\eqref` references once all labels are known.
+
+---
+
+## 8. Error Recovery & Diagnostics (`ParseIssue` & `ErrorBox`)
+
+`formula-core` supports two complementary error-handling modes without panicking or poisoning surrounding structure:
+
+1. **Incremental Live Editing (`Session` / `Snapshot::issues()`)**:
+   * Unclosed braces, incomplete commands during typing (e.g., `\frac{a}`), or malformed scopes recover locally to the innermost lexical scope, emitting an inline `FrameRole::ErrorBox` (`ThemeSlot::ErrorStroke` border/ink over `ThemeSlot::ErrorSurface`) while recording structured `ParseIssue { code, reason, utf8_offset, src_len }` diagnostics on `Snapshot::issues()`. Surrounding subtrees remain intact and cached.
+2. **Whole-Formula `noerrors` Recovery (`Renderer::recover` / `Renderer::document`)**:
+   * With MathJax's `noerrors` package enabled (`packages: ["noerrors"]`), a formula with a TeX error lays out its source text (`ThemeSlot::ErrorStroke` / red ink over a `ThemeSlot::ErrorSurface` / yellow background rule) and returns both the laid-out formula and the structured error diagnostic.

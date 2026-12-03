@@ -1,5 +1,5 @@
 //! Incremental editing [`Session`], [`StepStats`] instrumentation, and one-shot
-//! Composition IR v2 compilation entry points.
+//! Composition IR compilation entry points.
 
 use std::sync::Arc;
 
@@ -9,6 +9,23 @@ use crate::font::MathFont;
 use crate::ir::Frame;
 use crate::semantic::{MathLevel, SemanticCache, SemanticNode, lower_cst};
 use crate::tape::{FlatCmd, Snapshot, TapeDiff};
+
+#[cfg(feature = "bundled-font")]
+type OwnedDefaultFont = crate::opentype::OpenTypeMathFont<'static>;
+#[cfg(not(feature = "bundled-font"))]
+type OwnedDefaultFont = crate::font::StubFont;
+
+#[inline]
+fn make_default_font() -> OwnedDefaultFont {
+    #[cfg(feature = "bundled-font")]
+    {
+        crate::bundled_font()
+    }
+    #[cfg(not(feature = "bundled-font"))]
+    {
+        crate::font::StubFont::default()
+    }
+}
 
 /// Root formula math style mode (`Disp` for block `$$...$$`, `Inline` for `$...$`).
 #[repr(u8)]
@@ -75,6 +92,7 @@ pub struct StepStats {
 #[derive(Debug)]
 pub struct Session {
     opts: SessionOpts,
+    font: OwnedDefaultFont,
     src: String,
     cst_root: Arc<CstNode>,
     sem_root: Arc<SemanticNode>,
@@ -100,12 +118,12 @@ impl Session {
     /// Creates an incremental session initialized with `initial_src`.
     pub fn with_text(initial_src: &str, opts: SessionOpts) -> Self {
         let mut sem_cache = SemanticCache::new();
-        let mut comp_cache = ComposeCache::new();
+        let mut comp_cache = ComposeCache::with_trusted_font();
+        let font = make_default_font();
         let (cst_root, cst_counts) = parse_cst(initial_src);
         let (sem_root, issues, sem_counts) = lower_cst(&cst_root, &mut sem_cache);
-        let font = default_math_font();
         let (root_frame, root_scale, comp_counts) =
-            compose_root(&sem_root, font, opts.mode.to_level(), &mut comp_cache);
+            compose_root(&sem_root, &font, opts.mode.to_level(), &mut comp_cache);
 
         let initial_snap = Snapshot::new(
             root_frame,
@@ -137,6 +155,7 @@ impl Session {
 
         Self {
             opts,
+            font,
             src: initial_src.to_owned(),
             cst_root,
             sem_root,
@@ -146,6 +165,12 @@ impl Session {
             sem_cache,
             comp_cache,
         }
+    }
+
+    /// Reference to the [`MathFont`] owned by this session.
+    #[inline]
+    pub fn font(&self) -> &dyn MathFont {
+        &self.font
     }
 
     /// Current UTF-8 TeX source buffer.
@@ -235,10 +260,9 @@ impl Session {
         let (next_cst, cst_counts) =
             reparse_cst(&self.cst_root, &self.src, &next_src, &clamped_edit);
         let (next_sem, issues, sem_counts) = lower_cst(&next_cst, &mut self.sem_cache);
-        let font = default_math_font();
         let (root_frame, root_scale, comp_counts) = compose_root(
             &next_sem,
-            font,
+            &self.font,
             self.opts.mode.to_level(),
             &mut self.comp_cache,
         );
@@ -287,16 +311,30 @@ impl Session {
     }
 }
 
-/// One-shot cold compilation of `src` into a Composition IR v2 [`Snapshot`]
+/// One-shot cold compilation of `src` into a Composition IR [`Snapshot`]
 /// (zero prior session state — serves as the exactness oracle for differential tests).
 pub fn compile_math(src: &str, mode: MathMode) -> Snapshot {
-    compile_with_font(src, mode, default_math_font())
+    let font = make_default_font();
+    compile_with_font_inner(src, mode, &font, true)
 }
 
 /// One-shot cold compilation of `src` using a caller-supplied [`MathFont`].
 pub fn compile_with_font(src: &str, mode: MathMode, font: &dyn MathFont) -> Snapshot {
+    compile_with_font_inner(src, mode, font, false)
+}
+
+fn compile_with_font_inner(
+    src: &str,
+    mode: MathMode,
+    font: &dyn MathFont,
+    trusted_font: bool,
+) -> Snapshot {
     let mut sem_cache = SemanticCache::new();
-    let mut comp_cache = ComposeCache::new();
+    let mut comp_cache = if trusted_font {
+        ComposeCache::with_trusted_font()
+    } else {
+        ComposeCache::new()
+    };
     let (cst_root, _) = parse_cst(src);
     let (sem_root, issues, _) = lower_cst(&cst_root, &mut sem_cache);
     let (root_frame, root_scale, _) =
@@ -317,24 +355,4 @@ pub fn compile_with_font(src: &str, mode: MathMode, font: &dyn MathFont) -> Snap
         temp.issues().into(),
         diff,
     )
-}
-
-pub(crate) fn is_default_math_font(font: &dyn MathFont) -> bool {
-    let def = default_math_font();
-    size_of_val(font) > 0 && size_of_val(font) == size_of_val(def) && std::ptr::addr_eq(font, def)
-}
-
-fn default_math_font() -> &'static dyn MathFont {
-    #[cfg(feature = "bundled-font")]
-    {
-        // Re-use process-wide `OnceLock<OpenTypeMathFont>`.
-        static BUNDLED: std::sync::OnceLock<crate::opentype::OpenTypeMathFont> =
-            std::sync::OnceLock::new();
-        BUNDLED.get_or_init(crate::bundled_font)
-    }
-    #[cfg(not(feature = "bundled-font"))]
-    {
-        static STUB: crate::font::StubFont = crate::font::StubFont;
-        &STUB
-    }
 }

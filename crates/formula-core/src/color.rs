@@ -1,16 +1,86 @@
 //! Colors as MathJax's `color` package reads them (`ColorUtil.ts`): a name,
-//! or a value in the `rgb`, `RGB` or `gray` model.
+//! or a value in the `rgb`, `RGB` or `gray` model, plus the `#[repr(C)]`
+//! [`Color`] pod type.
 //!
 //! A name is one defined with `\definecolor`, one of the 68 dvips names of
 //! MathJax's color package (case sensitive, as in LaTeX), a CSS name (which
 //! MathJax hands to the browser, case insensitive there), or a CSS hex
 //! value (`#f80`, `#ff8800`). Errors are MathJax's.
 
+#![allow(dead_code, unreachable_pub)]
+
 use std::collections::BTreeMap;
 
 use crate::color_table::{CSS, DVIPS};
-use crate::display::Color;
-use crate::tex::regexp::{is_js_space, re};
+use crate::regexp::{is_js_space, re};
+
+/// A color in sRGB, with alpha (`255` is opaque). In JSON, `"#rrggbb"`, or
+/// `"#rrggbbaa"` when not opaque.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Color {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+impl Color {
+    /// An opaque color.
+    #[inline]
+    pub const fn rgb(r: u8, g: u8, b: u8) -> Color {
+        Color { r, g, b, a: 255 }
+    }
+
+    /// A color with explicit alpha (`255` is opaque).
+    #[inline]
+    pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
+        Color { r, g, b, a }
+    }
+
+    /// `#rrggbb`, or `#rrggbbaa` when not opaque.
+    pub fn to_hex(self) -> String {
+        if self.a == 255 {
+            format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
+        } else {
+            format!("#{:02x}{:02x}{:02x}{:02x}", self.r, self.g, self.b, self.a)
+        }
+    }
+
+    /// Parses `#rgb`, `#rrggbb` or `#rrggbbaa`.
+    pub fn from_hex(text: &str) -> Option<Color> {
+        let hex = text.strip_prefix('#')?;
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+        match hex.len() {
+            3 => {
+                let digit = |i: usize| u8::from_str_radix(&hex[i..i + 1], 16).ok().map(|d| d * 17);
+                Some(Color::rgb(digit(0)?, digit(1)?, digit(2)?))
+            }
+            6 => Some(Color::rgb(byte(0)?, byte(2)?, byte(4)?)),
+            8 => Some(Color::rgba(byte(0)?, byte(2)?, byte(4)?, byte(6)?)),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for Color {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.to_hex())
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Color {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Color, D::Error> {
+        let text = String::deserialize(d)?;
+        Color::from_hex(&text)
+            .ok_or_else(|| serde::de::Error::custom(format!("invalid color '{text}'")))
+    }
+}
 
 /// The color `spec` in `model` (empty or `named` for a name), with the
 /// colors defined so far.
@@ -132,6 +202,8 @@ mod tests {
         assert_eq!(c("named", "orange"), Ok(Color::rgb(255, 165, 0)));
         assert_eq!(c("", "#f80"), Ok(Color::rgb(0xff, 0x88, 0x00)));
         assert_eq!(c("", "#12345678").map(|c| c.a), Ok(0x78));
+        assert_eq!(Color::rgb(0xff, 0x88, 0x00).to_hex(), "#ff8800");
+        assert_eq!(Color::rgba(1, 2, 3, 4).to_hex(), "#01020304");
         // MathJax's models: floor(n * 255).
         assert_eq!(c("rgb", "1, .5,0"), Ok(Color::rgb(255, 127, 0)));
         assert_eq!(c("RGB", "255,128,0"), Ok(Color::rgb(255, 128, 0)));

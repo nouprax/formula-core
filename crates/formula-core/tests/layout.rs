@@ -17,7 +17,9 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use formula_core::{DisplayList, Item, RenderOptions, Style, bundled_font, render_latex};
+use formula_core::{
+    FlatOp, RenderOptions, Snapshot, Style, bundled_font, em_add, em_to_f32, render_latex,
+};
 
 /// How far (in em) a position or size may be from TeX's and still match:
 /// TeX computes in scaled points (2^-16 pt, about 5e-7 em at 10pt), the
@@ -82,18 +84,61 @@ fn tex_layouts() -> BTreeMap<String, Layout> {
     out
 }
 
-fn our_layout(dl: &DisplayList) -> Layout {
+fn our_layout(snap: &Snapshot) -> Layout {
+    let tape = snap.emit_tape();
     let mut l = Layout {
-        bbox: [dl.width, dl.ascent, dl.descent],
+        bbox: [
+            em_to_f32(tape.bounds.width),
+            em_to_f32(tape.bounds.ascent),
+            em_to_f32(tape.bounds.descent),
+        ],
         ..Default::default()
     };
-    for item in &dl.items {
-        match item {
-            Item::Glyph(g) => l
-                .glyphs
-                .push((Some(g.glyph_id), g.codepoint, g.scale, g.x, g.y)),
-            Item::Rule(r) => l.rules.push([r.x, r.y, r.width, r.height]),
-            Item::Path(_) => {}
+    for cmd in tape.as_slice() {
+        match cmd.op {
+            FlatOp::DrawChar => {
+                let raw_c = char::from_u32(cmd.codepoint).unwrap_or('?');
+                let c = if cmd.slot == formula_core::FontSlot::MathItalic {
+                    formula_core::variants::styled(raw_c, formula_core::variants::Variant::Italic)
+                } else {
+                    raw_c
+                };
+                l.glyphs.push((
+                    (cmd.shape_id != 0).then_some(cmd.shape_id),
+                    c,
+                    em_to_f32(cmd.scale),
+                    em_to_f32(cmd.u),
+                    -em_to_f32(cmd.v),
+                ));
+            }
+            FlatOp::FillRect => {
+                let w = em_to_f32(cmd.width);
+                let h = em_to_f32(em_add(cmd.ascent, cmd.descent));
+                if w > 0.0 && h > 0.0 {
+                    l.rules.push([
+                        em_to_f32(cmd.u),
+                        -em_to_f32(em_add(cmd.v, cmd.ascent)),
+                        w,
+                        h,
+                    ]);
+                }
+            }
+            FlatOp::StrokeRect => {
+                let x = em_to_f32(cmd.u);
+                let y = -em_to_f32(em_add(cmd.v, cmd.ascent));
+                let w = em_to_f32(cmd.width);
+                let h = em_to_f32(em_add(cmd.ascent, cmd.descent));
+                let th = em_to_f32(cmd.thickness);
+                if w > 0.0 && th > 0.0 {
+                    l.rules.push([x, y, w, th]);
+                    l.rules.push([x, y + h - th, w, th]);
+                }
+                if h > 0.0 && th > 0.0 {
+                    l.rules.push([x, y, th, h]);
+                    l.rules.push([x + w - th, y, th, h]);
+                }
+            }
+            _ => {}
         }
     }
     l

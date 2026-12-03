@@ -1,23 +1,22 @@
 package formula.core
 
+import android.annotation.TargetApi
 import android.graphics.Canvas
 import android.graphics.ColorFilter
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.os.Build
-import android.annotation.TargetApi
 import formula.core.bindings.Formula as CoreFormula
 import java.io.File
 import java.nio.ByteBuffer
 import kotlin.math.ceil
 
 /**
- * The bundled math font, made from its bytes for one [Renderer] (not a
- * process-wide cache). Glyphs are drawn by id on API 31 and later, and
+ * The bundled math font, made from its bytes for one [Renderer] or [Session]
+ * (not a process-wide cache). Glyphs are drawn by id on API 31 and later, and
  * from their outlines before.
  */
 internal class Face {
@@ -90,20 +89,21 @@ data class Link(
  * the text size in pixels.
  */
 class Formula internal constructor(private val core: CoreFormula, private val face: Face) {
-    private val packed = Packed(core.packed())
+    internal val tape = Tape(core.tape())
+    private val metrics = core.metrics()
 
     /** The advance. */
-    val width get() = packed.width
+    val width: Float get() = metrics.width
 
     /** Above the baseline. */
-    val ascent get() = packed.ascent
+    val ascent: Float get() = metrics.ascent
 
     /** Below the baseline. */
-    val descent get() = packed.descent
+    val descent: Float get() = metrics.descent
 
     /** The ink's horizontal extent: italic letters can overhang the advance. */
-    val start get() = packed.start
-    val end get() = packed.end
+    val start: Float get() = metrics.start
+    val end: Float get() = metrics.end
 
     /** A description for accessibility: the source, white space collapsed. */
     val alt: String = core.alt()
@@ -114,150 +114,85 @@ class Formula internal constructor(private val core: CoreFormula, private val fa
 
     val links: List<Link> = core.links().map { Link(it.label, it.defined, it.x, it.y, it.width, it.height) }
 
-    /** Whether any part has its own color (`\color`); the rest takes the text's. */
-    val colored get() = packed.palette.isNotEmpty()
+    /** Whether any part has an explicit or semantic color (`\color`, `noerrors`); the rest takes the text's. */
+    val colored: Boolean get() = tape.colored
 
     /** Draw glyphs by id; false draws their outlines (tests compare the two). */
     internal var glyphs = face.glyphs
 
-    // Made once per formula, when first drawn: the outlines (before API
-    // 31), the filled paths in em, and the glyph positions in pixels.
-    private val outlines by lazy { Outlines(core.outlines()) }
-    private val shapes by lazy { Array(packed.paths.count) { packed.paths.path(it) } }
-    private val points by lazy { FloatArray(packed.positions.size) }
-    // Unhinted glyphs at fractional positions, as the outlines are drawn
-    // (by default Android hints glyphs and rounds their positions).
+    internal val outlines by lazy { Outlines(core.outlines()) }
+    private val glyphIds by lazy { IntArray(tape.maxRunLen) }
+    private val glyphPos by lazy { FloatArray(2 * tape.maxRunLen) }
+
+    // Unhinted glyphs at fractional positions, matching vector outline placement.
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG).apply {
         hinting = Paint.HINTING_OFF
     }
 
     /**
      * Draws it with its baseline origin at ([x], [y]), [size] pixels to the
-     * em. Parts without a color of their own take [color] (ARGB).
+     * em. Parts without a color of their own take [color] (ARGB), and semantic
+     * design tokens may be overridden in [theme].
      */
-    fun draw(canvas: Canvas, x: Float, y: Float, size: Float, color: Int) {
-        val p = packed
-        var run = 0
-        var rule = 0
-        var path = 0
-        paint.style = Paint.Style.FILL
-        for (op in p.ops) {
-            when (op.toInt()) {
-                Op.RUN -> {
-                    paint.color = fill(p.runColor[run], color)
-                    run(canvas, run, x, y, size)
-                    run++
-                }
-                Op.RULE -> {
-                    paint.color = fill(p.ruleColor[rule], color)
-                    val r = p.rules
-                    val left = x + r[4 * rule] * size
-                    val top = y + r[4 * rule + 1] * size
-                    canvas.drawRect(left, top, left + r[4 * rule + 2] * size, top + r[4 * rule + 3] * size, paint)
-                    rule++
-                }
-                Op.PATH -> {
-                    paint.color = fill(p.pathColor[path], color)
-                    canvas.save()
-                    canvas.translate(x, y)
-                    canvas.scale(size, size)
-                    canvas.drawPath(shapes[path], paint)
-                    canvas.restore()
-                    path++
-                }
-            }
-        }
-    }
-
-    private fun run(canvas: Canvas, run: Int, x: Float, y: Float, size: Float) {
-        val p = packed
-        val a = p.runStart[run]
-        val b = p.runStart[run + 1]
-        val scale = size * p.runScale[run]
-        if (glyphs && Build.VERSION.SDK_INT >= 31) {
-            val at = points
-            for (i in 2 * a until 2 * b step 2) {
-                at[i] = x + p.positions[i] * size
-                at[i + 1] = y + p.positions[i + 1] * size
-            }
-            paint.textSize = scale
-            canvas.drawGlyphs(p.ids, a, at, 2 * a, b - a, face.font, paint)
-        } else {
-            for (g in a until b) {
-                val shape = outlines.path(p.ids[g]) ?: continue
-                canvas.save()
-                canvas.translate(x + p.positions[2 * g] * size, y + p.positions[2 * g + 1] * size)
-                canvas.scale(scale, scale)
-                canvas.drawPath(shape, paint)
-                canvas.restore()
-            }
-        }
+    @JvmOverloads
+    fun draw(
+        canvas: Canvas,
+        x: Float,
+        y: Float,
+        size: Float,
+        color: Int,
+        theme: Map<ThemeSlot, Int> = emptyMap(),
+    ) {
+        val useGlyphs = glyphs && Build.VERSION.SDK_INT >= 31
+        tape.draw(
+            canvas = canvas,
+            originX = x,
+            baselineY = y,
+            size = size,
+            color = color,
+            theme = theme,
+            face = face,
+            useGlyphs = useGlyphs,
+            outlines = { outlines },
+            paint = paint,
+            glyphIds = if (useGlyphs) glyphIds else EMPTY_INTS,
+            glyphPos = if (useGlyphs) glyphPos else EMPTY_FLOATS,
+        )
     }
 
     /**
      * Its outline as one path, [size] pixels to the em, y down from the
      * baseline origin; for drawing without glyphs (a mask, an export).
      */
-    fun path(size: Float): Path {
-        val out = Path()
-        val p = packed
-        val m = Matrix()
-        var run = 0
-        var rule = 0
-        var path = 0
-        for (op in p.ops) {
-            when (op.toInt()) {
-                Op.RUN -> {
-                    val scale = size * p.runScale[run]
-                    for (g in p.runStart[run] until p.runStart[run + 1]) {
-                        val shape = outlines.path(p.ids[g]) ?: continue
-                        m.setScale(scale, scale)
-                        m.postTranslate(p.positions[2 * g] * size, p.positions[2 * g + 1] * size)
-                        out.addPath(shape, m)
-                    }
-                    run++
-                }
-                Op.RULE -> {
-                    val r = p.rules
-                    val left = r[4 * rule] * size
-                    val top = r[4 * rule + 1] * size
-                    out.addRect(left, top, left + r[4 * rule + 2] * size, top + r[4 * rule + 3] * size, Path.Direction.CW)
-                    rule++
-                }
-                Op.PATH -> {
-                    m.setScale(size, size)
-                    out.addPath(shapes[path], m)
-                    path++
-                }
-            }
-        }
-        return out
-    }
+    fun path(size: Float): Path = tape.path(size, outlines)
 
     /**
      * A drawable of it, [size] pixels to the em, as large as its box (the
      * ink may overhang): e.g. for an ImageView or a compound drawable.
      */
-    fun drawable(size: Float, color: Int): Drawable = Picture(this, size, color)
+    @JvmOverloads
+    fun drawable(size: Float, color: Int, theme: Map<ThemeSlot, Int> = emptyMap()): Drawable =
+        Picture(this, size, color, theme)
 
-    /** Color index → its color (ARGB), or null for the text's. */
-    internal fun palette(index: Int): Int? {
-        if (index <= 0 || index > packed.palette.size) return null
-        val c = packed.palette[index - 1]
-        return (c ushr 8) or (c shl 24)
+    private companion object {
+        val EMPTY_INTS = IntArray(0)
+        val EMPTY_FLOATS = FloatArray(0)
     }
-
-    private fun fill(index: Int, text: Int) = palette(index) ?: text
 }
 
-private class Picture(val formula: Formula, val size: Float, val color: Int) : Drawable() {
+private class Picture(
+    val formula: Formula,
+    val size: Float,
+    val color: Int,
+    val theme: Map<ThemeSlot, Int>,
+) : Drawable() {
     private var alpha = 255
 
     override fun draw(canvas: Canvas) {
         val b = bounds
         // The alpha applies to every part, colored ones too.
         val layer = if (alpha < 255) canvas.saveLayerAlpha(null, alpha) else -1
-        formula.draw(canvas, b.left.toFloat(), b.top + formula.ascent * size, size, color)
+        formula.draw(canvas, b.left.toFloat(), b.top + formula.ascent * size, size, color, theme)
         if (layer >= 0) canvas.restoreToCount(layer)
     }
 

@@ -74,4 +74,18 @@ class ComposeTest {
         rule.setContent { BasicText(formula.text, inlineContent = formula.inline) }
         rule.waitForIdle()
     }
+
+    @Test
+    fun sessionFormulaComposable() {
+        val session = Renderer().session("\\frac{a}{b}", display = true)
+        rule.setContent {
+            formula.compose.SessionFormula(session = session, revision = 0, size = 18.sp, color = Color.Black)
+        }
+        rule.waitForIdle()
+        session.edit(6, 7, "x+y")
+        rule.setContent {
+            formula.compose.SessionFormula(session = session, revision = 1, size = 18.sp, color = Color.Black)
+        }
+        rule.waitForIdle()
+    }
 }

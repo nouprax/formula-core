@@ -1,34 +1,112 @@
 // formula-core for the web: formulas as building blocks for a host's rich
-// text (docs/platform-api.md). Layout runs in WASM; this module turns its
-// packed output into DOM, HTML strings or Canvas2D drawing. Glyphs are drawn
-// from their outlines, as a page cannot draw a font's glyph by id.
+// text (docs/platform-api.md), plus incremental interactive editing via
+// `Session`. Layout runs in WASM; this module decodes `FCTP` binary tapes
+// (`tape()`) and `FCGO` glyph outlines (`outlines()`) into DOM, HTML strings,
+// SVG, or Canvas2D (`Path2D`) drawing.
 //
-// Every length is in em of the surrounding text, so formulas follow the
-// host's font-size, sit on its baseline (vertical-align) and take its color
-// (currentColor) without measuring anything in JavaScript.
+// Every length on `Formula` is in em of the surrounding text, so formulas
+// follow the host's font-size, sit on its baseline (vertical-align) and take
+// its color (currentColor) without measuring anything in JavaScript.
 
 import initWasm, {
     Renderer as Core,
+    Session as WasmSession,
     type Formula as Laid,
     type InitInput,
     font as bundled,
     metrics as measure,
     version as ir
 } from "../pkg/formula_core_wasm.js";
+import { type CaretGeometry, type SelectionRect, canvasToEm, drawCaret, drawSelection, drawTape } from "./canvas.js";
 import {
-    OP_PATH,
-    OP_RULE,
-    OP_RUN,
-    type GlyphOutlines,
-    type PackedList,
-    cssColor,
+    CaretSide,
+    FontSlot,
+    FrameRole,
+    IR_VERSION,
+    ONE_EM,
+    OP_DRAW_CHAR,
+    OP_DRAW_LINE,
+    OP_FILL_CONTOUR,
+    OP_FILL_RECT,
+    OP_STROKE_RECT,
+    PAINT_FIXED_SRGB,
+    PAINT_INHERIT,
+    PAINT_SEMANTIC,
+    SLANT_CROSS,
+    SLANT_DOWN,
+    SLANT_UP,
+    ThemeSlot,
+    VERB_CLOSE,
+    VERB_CUBIC,
+    VERB_LINE,
+    VERB_MOVE,
+    VERB_QUAD,
+    type FlatCmd,
+    type OutlinePaths,
+    type PathStep,
+    type ShapeOutlines,
+    type Tape,
+    type TapeBoundsEm,
+    type TapeLink,
+    type TapeMark,
+    type ThemePalette,
     findOutline,
-    pathData,
-    readGlyphOutlines,
-    readPackedList
-} from "./packed.js";
+    readCmd,
+    readOutlines,
+    readStep,
+    readTape,
+    resolvePaint,
+    tapeSvgContent
+} from "./ir.js";
 
-export type { GlyphOutlines, PackedList } from "./packed.js";
+export {
+    CaretSide,
+    FontSlot,
+    FrameRole,
+    IR_VERSION,
+    ONE_EM,
+    OP_DRAW_CHAR,
+    OP_DRAW_LINE,
+    OP_FILL_CONTOUR,
+    OP_FILL_RECT,
+    OP_STROKE_RECT,
+    PAINT_FIXED_SRGB,
+    PAINT_INHERIT,
+    PAINT_SEMANTIC,
+    SLANT_CROSS,
+    SLANT_DOWN,
+    SLANT_UP,
+    ThemeSlot,
+    VERB_CLOSE,
+    VERB_CUBIC,
+    VERB_LINE,
+    VERB_MOVE,
+    VERB_QUAD,
+    canvasToEm,
+    drawCaret,
+    drawSelection,
+    drawTape,
+    findOutline,
+    readCmd,
+    readOutlines,
+    readStep,
+    readTape,
+    resolvePaint,
+    tapeSvgContent
+};
+export type {
+    CaretGeometry,
+    FlatCmd,
+    OutlinePaths,
+    PathStep,
+    SelectionRect,
+    ShapeOutlines,
+    Tape,
+    TapeBoundsEm,
+    TapeLink,
+    TapeMark,
+    ThemePalette
+};
 
 /** Loads the WASM module; call once before rendering. */
 export async function init(module?: InitInput | Promise<InitInput>): Promise<void> {
@@ -62,7 +140,7 @@ export function metrics(): FontMetrics {
     return JSON.parse(measure()) as FontMetrics;
 }
 
-/** The version of the display list and of its packed form (docs/ir.md). */
+/** The Composition IR version (`1`). */
 export function version(): number {
     return ir();
 }
@@ -106,9 +184,107 @@ export interface Link {
     height: number;
 }
 
+interface RawTagJson {
+    text: string;
+    number?: number | null;
+    reference: string;
+    label?: string | null;
+    x?: number;
+    y?: number;
+    u?: number;
+    v?: number;
+    width: number;
+}
+
+interface RawLinkJson {
+    label: string;
+    defined: boolean;
+    x?: number;
+    y?: number;
+    width: number;
+    height?: number;
+    u?: number;
+    v?: number;
+    ascent?: number;
+    descent?: number;
+}
+
+function normalizeTags(json: string, fallback: readonly TapeMark[]): Tag[] {
+    const raw = JSON.parse(json) as RawTagJson[];
+    if (raw.length === 0 && fallback.length > 0) {
+        return fallback.map((m) => ({
+            text: m.text,
+            number: m.number,
+            reference: m.reference,
+            label: m.label,
+            x: m.u / ONE_EM,
+            y: -m.v / ONE_EM,
+            width: m.width / ONE_EM
+        }));
+    }
+    return raw.map((t) => {
+        if (typeof t.x === "number" && typeof t.y === "number") {
+            return {
+                text: t.text,
+                number: t.number ?? undefined,
+                reference: t.reference,
+                label: t.label ?? undefined,
+                x: t.x,
+                y: t.y,
+                width: t.width
+            };
+        }
+        return {
+            text: t.text,
+            number: t.number ?? undefined,
+            reference: t.reference,
+            label: t.label ?? undefined,
+            x: (t.u ?? 0) / ONE_EM,
+            y: -(t.v ?? 0) / ONE_EM,
+            width: t.width / ONE_EM
+        };
+    });
+}
+
+function normalizeLinks(json: string, fallback: readonly TapeLink[]): Link[] {
+    const raw = JSON.parse(json) as RawLinkJson[];
+    if (raw.length === 0 && fallback.length > 0) {
+        return fallback.map((l) => ({
+            label: l.label,
+            defined: l.defined,
+            x: l.u / ONE_EM,
+            y: -(l.v + l.ascent) / ONE_EM,
+            width: l.width / ONE_EM,
+            height: (l.ascent + l.descent) / ONE_EM
+        }));
+    }
+    return raw.map((l) => {
+        if (typeof l.x === "number" && typeof l.y === "number" && typeof l.height === "number") {
+            return {
+                label: l.label,
+                defined: Boolean(l.defined),
+                x: l.x,
+                y: l.y,
+                width: l.width,
+                height: l.height
+            };
+        }
+        const asc = l.ascent ?? 0;
+        const desc = l.descent ?? 0;
+        return {
+            label: l.label,
+            defined: Boolean(l.defined),
+            x: (l.u ?? 0) / ONE_EM,
+            y: -((l.v ?? 0) + asc) / ONE_EM,
+            width: l.width / ONE_EM,
+            height: (asc + desc) / ONE_EM
+        };
+    });
+}
+
 /**
- * A laid-out formula: its metrics in em and what draws it. Hosts that lay
- * text out themselves use it directly (`draw`, `svg`).
+ * A laid-out formula: its metrics in em and its `FCTP` tape + `FCGO` outlines.
+ * Hosts that lay text out themselves use it directly (`draw`, `svg`).
  */
 export class Formula {
     /** The advance: where text after the formula starts. */
@@ -120,70 +296,31 @@ export class Formula {
     readonly end: number;
     /** A description for accessibility (its source, white space collapsed). */
     readonly alt: string;
-    readonly list: PackedList;
-    readonly outlines: GlyphOutlines;
+    /** Decoded `FCTP` flat command tape (`IR_VERSION = 1`). */
+    readonly tape: Tape;
+    /** Decoded `FCGO` distinct glyph outlines (`IR_VERSION = 1`). */
+    readonly outlines: ShapeOutlines;
     readonly tags: Tag[];
     readonly links: Link[];
 
     /** @internal */
     constructor(formula: Laid) {
-        this.list = readPackedList(formula.packed());
-        this.outlines = readGlyphOutlines(formula.outlines());
-        this.width = this.list.width;
-        this.ascent = this.list.ascent;
-        this.descent = this.list.descent;
-        this.start = this.list.start;
-        this.end = this.list.end;
+        this.tape = readTape(formula.tape());
+        this.outlines = readOutlines(formula.outlines());
+        this.width = formula.width;
+        this.ascent = formula.ascent;
+        this.descent = formula.descent;
+        this.start = formula.start;
+        this.end = formula.end;
         this.alt = formula.alt;
-        this.tags = JSON.parse(formula.tags()) as Tag[];
-        this.links = JSON.parse(formula.links()) as Link[];
+        this.tags = normalizeTags(formula.tags(), this.tape.marks);
+        this.links = normalizeLinks(formula.links(), this.tape.links);
         formula.free();
     }
 
     /** The SVG elements that draw it, in em, origin at the left end of the baseline. */
-    content(): string {
-        const l = this.list;
-        let out = "";
-        this.paint({
-            run: (d, color) => (out += `<path fill="${cssColor(l, color)}" d="${d}"/>`),
-            rule: (x, y, w, h, color) =>
-                (out += `<rect fill="${cssColor(l, color)}" x="${x}" y="${y}" width="${w}" height="${h}"/>`),
-            path: (d, color) => (out += `<path fill="${cssColor(l, color)}" d="${d}"/>`)
-        });
-        return out;
-    }
-
-    /** Walks the ops in painting order, a glyph run as the path data of its outlines. */
-    private paint(to: {
-        run(d: string, color: number): void;
-        rule(x: number, y: number, w: number, h: number, color: number): void;
-        path(d: string, color: number): void;
-    }): void {
-        const { runs, glyphs, rules, paths } = this.list;
-        let run = 0;
-        let rule = 0;
-        let path = 0;
-        for (const op of this.list.ops) {
-            if (op === OP_RUN) {
-                let d = "";
-                for (let g = runs.start[run]; g < runs.start[run + 1]; g++) {
-                    const i = findOutline(this.outlines, glyphs.ids[g]);
-                    if (i >= 0) {
-                        const [x, y] = [glyphs.positions[2 * g], glyphs.positions[2 * g + 1]];
-                        d += pathData(this.outlines.paths, i, runs.scale[run], x, y);
-                    }
-                }
-                to.run(d, runs.color[run]);
-                run++;
-            } else if (op === OP_RULE) {
-                const b = rules.boxes;
-                to.rule(b[4 * rule], b[4 * rule + 1], b[4 * rule + 2], b[4 * rule + 3], rules.color[rule]);
-                rule++;
-            } else if (op === OP_PATH) {
-                to.path(pathData(paths, path), paths.color[path]);
-                path++;
-            }
-        }
+    content(theme?: ThemePalette): string {
+        return tapeSvgContent(this.tape, this.outlines, theme);
     }
 
     /**
@@ -191,46 +328,189 @@ export class Formula {
      * its left edge `start` em from the formula's origin and its top
      * `ascent` em above the baseline.
      */
-    svg(): string {
+    svg(theme?: ThemePalette): string {
         const w = this.end - this.start;
         const h = this.ascent + this.descent;
         return (
             `<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false" ` +
             `viewBox="${this.start} ${-this.ascent} ${w} ${h}" ` +
             `style="position:absolute;left:${this.start}em;top:0;width:${w}em;height:${h}em;overflow:visible">` +
-            `${this.content()}</svg>`
+            `${this.content(theme)}</svg>`
         );
     }
 
     /**
-     * Draws it on a canvas with its baseline origin at (x, y), `size`
-     * pixels to the em; items without a color take `ctx.fillStyle`.
+     * Draws it on a Canvas2D (`y`-down) with its baseline origin at `(x, y)`
+     * and `size` pixels to the em; inherited items take `ctx.fillStyle`.
      */
-    draw(ctx: CanvasRenderingContext2D, x: number, y: number, size: number): void {
-        const l = this.list;
-        const text = ctx.fillStyle;
-        const fill = (color: number): void => {
-            ctx.fillStyle = color === 0 ? text : cssColor(l, color);
+    draw(ctx: CanvasRenderingContext2D, x: number, y: number, size: number, theme?: ThemePalette): void {
+        drawTape(ctx, this.tape, this.outlines, x, y, size, theme);
+    }
+}
+
+/** Incremental step reuse counters returned by `Session.stats()`. */
+export interface StepStats {
+    cstRebuilt: number;
+    cstReused: number;
+    irRebuilt: number;
+    irReused: number;
+    frameHits: number;
+    frameMisses: number;
+    cellsComputed: number;
+    cellsReused: number;
+}
+
+/** Spatial hit-test result returned by `Session.hit(u, v)`. */
+export interface HitResult {
+    offset: number;
+    side: number;
+    role: number;
+    start: number;
+    len: number;
+    distance: number;
+}
+
+/**
+ * Stateful incremental TeX editing session backed by the unified Composition IR
+ * (`FCTP` tape + `FCGO` outlines) and built-in hit-test, caret, and selection queries.
+ */
+export class Session {
+    private core: WasmSession | null;
+
+    constructor(display = true) {
+        this.core = new WasmSession(display);
+    }
+
+    private static wrap(core: WasmSession): Session {
+        const s = Object.create(Session.prototype) as Session;
+        s.core = core;
+        return s;
+    }
+
+    /** Creates an incremental `Session` initialized with `latex`. */
+    static source(latex: string, display = true): Session {
+        return Session.wrap(WasmSession.source(latex, display));
+    }
+
+    private handle(): WasmSession {
+        if (!this.core) {
+            throw new Error("formula-core: Session has already been freed");
+        }
+        return this.core;
+    }
+
+    /** Replaces the entire TeX source buffer. */
+    reset(latex: string): void {
+        this.handle().reset(latex);
+    }
+
+    /** Applies an incremental UTF-8 byte edit `[start, end)` -> `text`. */
+    edit(start: number, end: number, text: string): void {
+        this.handle().edit(start, end, text);
+    }
+
+    /** Root box and ink bounds `[width, ascent, descent, inkStart, inkEnd]` in `EmUnit`. */
+    bounds(): TapeBoundsEm {
+        const b = this.handle().bounds();
+        return {
+            width: b[0] ?? 0,
+            ascent: b[1] ?? 0,
+            descent: b[2] ?? 0,
+            inkStart: b[3] ?? 0,
+            inkEnd: b[4] ?? 0
         };
-        ctx.save();
-        ctx.translate(x, y);
-        ctx.scale(size, size);
-        this.paint({
-            run: (d, color) => {
-                fill(color);
-                ctx.fill(new Path2D(d));
-            },
-            rule: (rx, ry, w, h, color) => {
-                fill(color);
-                ctx.fillRect(rx, ry, w, h);
-            },
-            path: (d, color) => {
-                fill(color);
-                ctx.fill(new Path2D(d));
-            }
-        });
-        ctx.restore();
-        ctx.fillStyle = text;
+    }
+
+    /** Incremental CST/IR/frame/table reuse counters from the last step. */
+    stats(): StepStats {
+        const s = this.handle().stats();
+        return {
+            cstRebuilt: s[0] ?? 0,
+            cstReused: s[1] ?? 0,
+            irRebuilt: s[2] ?? 0,
+            irReused: s[3] ?? 0,
+            frameHits: s[4] ?? 0,
+            frameMisses: s[5] ?? 0,
+            cellsComputed: s[6] ?? 0,
+            cellsReused: s[7] ?? 0
+        };
+    }
+
+    /** Current `FCTP` flat command tape. */
+    tape(): Tape {
+        return readTape(this.handle().tape());
+    }
+
+    /** Current `FCGO` distinct glyph outlines. */
+    outlines(): ShapeOutlines {
+        return readOutlines(this.handle().outlines());
+    }
+
+    /** Spatial hit-test at `(u, v)` (`u` right, `v` up in `EmUnit`). */
+    hit(u: number, v: number): HitResult {
+        const h = this.handle().hit(u, v);
+        return {
+            offset: h[0] ?? 0,
+            side: h[1] ?? 0,
+            role: h[2] ?? 0,
+            start: h[3] ?? 0,
+            len: h[4] ?? 0,
+            distance: h[5] ?? 0
+        };
+    }
+
+    /** Scaled caret geometry at `offset` (UTF-8 byte index). */
+    caret(offset: number, upstream = false): CaretGeometry {
+        const c = this.handle().caret(offset, upstream);
+        return {
+            u: c[0] ?? 0,
+            vBase: c[1] ?? 0,
+            ascent: c[2] ?? 0,
+            descent: c[3] ?? 0,
+            scale: c[4] ?? ONE_EM,
+            role: c[5] ?? 0
+        };
+    }
+
+    /** Highlight rectangles `[u, v, width, extentV]` in `EmUnit` for UTF-8 span `[start, end)`. */
+    selection(start: number, end: number): SelectionRect[] {
+        const raw = this.handle().selection(start, end);
+        const out: SelectionRect[] = [];
+        for (let i = 0; i + 3 < raw.length; i += 4) {
+            out.push({
+                u: raw[i],
+                v: raw[i + 1],
+                width: raw[i + 2],
+                extentV: raw[i + 3]
+            });
+        }
+        return out;
+    }
+
+    /** Draws the current snapshot onto a Canvas2D at baseline `(x, y)` and `size` px/em. */
+    draw(ctx: CanvasRenderingContext2D, x: number, y: number, size: number, theme?: ThemePalette): void {
+        drawTape(ctx, this.tape(), this.outlines(), x, y, size, theme);
+    }
+
+    /** Renders the current snapshot as a standalone `<svg>` in em units. */
+    svg(theme?: ThemePalette): string {
+        const t = this.tape();
+        const o = this.outlines();
+        const w = Math.max(0, t.end - t.start);
+        const h = Math.max(0, t.ascent + t.descent);
+        return (
+            `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${t.start} ${-t.ascent} ${w} ${h}" ` +
+            `style="width:${w}em;height:${h}em;overflow:visible">` +
+            `${tapeSvgContent(t, o, theme)}</svg>`
+        );
+    }
+
+    /** Releases the underlying WASM session handle. */
+    free(): void {
+        if (this.core) {
+            this.core.free();
+            this.core = null;
+        }
     }
 }
 

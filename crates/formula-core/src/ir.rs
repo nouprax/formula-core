@@ -1,4 +1,4 @@
-//! Platform-independent Composition IR v2.
+//! Platform-independent Composition IR.
 //!
 //! All coordinates and dimensions use deterministic 16.16 fixed-point em units
 //! ([`EmUnit`], where [`ONE_EM`] = `65_536`), eliminating floating-point
@@ -11,6 +11,9 @@
 //! - Vertical `v` (`dv`) increases upward from the baseline.
 
 use std::sync::Arc;
+
+/// Format version of the Composition IR and binary tape/outline encodings.
+pub const IR_VERSION: u32 = 1;
 
 /// Deterministic 16.16 fixed-point em unit (`1 em == 65_536`).
 pub type EmUnit = i32;
@@ -263,6 +266,24 @@ impl ThemeSlot {
             _ => return None,
         })
     }
+    /// Canonical default sRGB `(r, ch2, b, a)` fallback for hosts without a custom theme map.
+    #[inline]
+    pub const fn default_channels(self) -> (u8, u8, u8, u8) {
+        match self {
+            Self::InkPrimary => (0, 0, 0, 255),
+            Self::InkMuted => (128, 128, 128, 160),
+            Self::ErrorStroke => (255, 0, 0, 255),
+            Self::ErrorSurface => (255, 255, 0, 255),
+            Self::TokenRed => (255, 0, 0, 255),
+            Self::TokenBlue => (0, 0, 255, 255),
+            Self::TokenGreen => (0, 128, 0, 255),
+            Self::TokenOrange => (255, 165, 0, 255),
+            Self::TokenPurple => (128, 0, 128, 255),
+            Self::TokenCyan => (0, 255, 255, 255),
+            Self::TokenYellow => (255, 255, 0, 255),
+            Self::TokenNeutral => (0, 0, 0, 255),
+        }
+    }
 }
 
 /// Theme-adaptive paint specification for formula ink, surfaces, and borders.
@@ -294,6 +315,17 @@ impl PaintToken {
     pub const fn is_explicit(self) -> bool {
         !matches!(self, PaintToken::Inherit)
     }
+
+    /// Resolves explicit paint to canonical sRGB `(r, ch2, b, a)`, or `None` when inherited.
+    #[inline]
+    pub const fn default_channels(self) -> Option<(u8, u8, u8, u8)> {
+        match self {
+            Self::Inherit => None,
+            Self::Semantic(ThemeSlot::InkPrimary) => None,
+            Self::Semantic(slot) => Some(slot.default_channels()),
+            Self::FixedSrgb(r, ch2, b, a) => Some((r, ch2, b, a)),
+        }
+    }
 }
 
 /// Border stroke specification for `\boxed`, `\fbox`, `\fcolorbox`, `\bbox`, and error boxes.
@@ -306,7 +338,7 @@ pub struct BorderSpec {
     pub ink: PaintToken,
 }
 
-/// Semantic role of a [`Frame`] in the Composition IR v2 tree.
+/// Semantic role of a [`Frame`] in the Composition IR tree.
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -348,7 +380,7 @@ impl FrameRole {
 }
 
 /// Origin-relative (`(0, 0)`), span-relative (`0..src_len`), immutable layout container.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq)]
 pub struct Frame {
     pub role: FrameRole,
     pub bounds: Bounds,
@@ -361,6 +393,53 @@ pub struct Frame {
     /// `true` if an interactive caret can land inside this frame's sequence.
     pub edit_zone: bool,
     pub items: Arc<[ChildItem]>,
+}
+
+impl PartialEq for Frame {
+    fn eq(&self, other: &Self) -> bool {
+        let mut stack: Vec<(&Frame, &Frame)> = vec![(self, other)];
+        while let Some((a, b)) = stack.pop() {
+            if std::ptr::eq(a, b) {
+                continue;
+            }
+            if a.role != b.role
+                || a.bounds != b.bounds
+                || a.ink != b.ink
+                || a.surface != b.surface
+                || a.border != b.border
+                || a.edit_zone != b.edit_zone
+                || a.items.len() != b.items.len()
+            {
+                return false;
+            }
+            if Arc::ptr_eq(&a.items, &b.items) {
+                continue;
+            }
+            for (ca, cb) in a.items.iter().zip(b.items.iter()) {
+                if ca.du != cb.du
+                    || ca.dv != cb.dv
+                    || ca.rel_src_start != cb.rel_src_start
+                    || ca.src_len != cb.src_len
+                {
+                    return false;
+                }
+                match (&ca.content, &cb.content) {
+                    (IrElement::SubFrame(fa), IrElement::SubFrame(fb)) => {
+                        if !Arc::ptr_eq(fa, fb) {
+                            stack.push((fa, fb));
+                        }
+                    }
+                    (IrElement::SubFrame(_), _) | (_, IrElement::SubFrame(_)) => return false,
+                    (ea, eb) => {
+                        if ea != eb {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
 }
 
 impl Frame {
@@ -380,21 +459,43 @@ impl Frame {
 
 impl Drop for Frame {
     /// Iterative drop so deeply nested `Arc<Frame>` trees (up to 800+ levels)
-    /// never overflow small thread stacks.
+    /// never overflow small thread stacks, without allocating or issuing atomic
+    /// refcount operations on leaf/shallow frames.
     fn drop(&mut self) {
+        if !self.items.iter().any(|c| {
+            matches!(
+                c.content,
+                IrElement::SubFrame(ref sub)
+                    if sub.items.iter().any(|g| matches!(g.content, IrElement::SubFrame(_)))
+            )
+        }) {
+            return;
+        }
         let Some(root_slice) = Arc::get_mut(&mut self.items) else {
             return;
         };
         let mut stack: Vec<Arc<Frame>> = Vec::new();
         for child in root_slice.iter_mut() {
-            if let IrElement::SubFrame(sub_arc) = std::mem::replace(
-                &mut child.content,
-                IrElement::CaretStop {
-                    width: 0,
-                    ascent: 0,
-                    descent: 0,
-                },
-            ) {
+            let has_nested = match &child.content {
+                IrElement::SubFrame(sub) => {
+                    Arc::strong_count(sub) == 1
+                        && sub
+                            .items
+                            .iter()
+                            .any(|g| matches!(g.content, IrElement::SubFrame(_)))
+                }
+                _ => false,
+            };
+            if has_nested
+                && let IrElement::SubFrame(sub_arc) = std::mem::replace(
+                    &mut child.content,
+                    IrElement::CaretStop {
+                        width: 0,
+                        ascent: 0,
+                        descent: 0,
+                    },
+                )
+            {
                 stack.push(sub_arc);
             }
         }
@@ -403,14 +504,26 @@ impl Drop for Frame {
                 && let Some(inner_slice) = Arc::get_mut(&mut sub_frame.items)
             {
                 for child in inner_slice.iter_mut() {
-                    if let IrElement::SubFrame(next_arc) = std::mem::replace(
-                        &mut child.content,
-                        IrElement::CaretStop {
-                            width: 0,
-                            ascent: 0,
-                            descent: 0,
-                        },
-                    ) {
+                    let has_nested = match &child.content {
+                        IrElement::SubFrame(sub) => {
+                            Arc::strong_count(sub) == 1
+                                && sub
+                                    .items
+                                    .iter()
+                                    .any(|g| matches!(g.content, IrElement::SubFrame(_)))
+                        }
+                        _ => false,
+                    };
+                    if has_nested
+                        && let IrElement::SubFrame(next_arc) = std::mem::replace(
+                            &mut child.content,
+                            IrElement::CaretStop {
+                                width: 0,
+                                ascent: 0,
+                                descent: 0,
+                            },
+                        )
+                    {
                         stack.push(next_arc);
                     }
                 }
@@ -433,16 +546,63 @@ pub struct ChildItem {
     pub content: IrElement,
 }
 
+/// Vector outline command verb in [`PathStep`] (`(u, v)` in [`EmUnit`], `u` right, `v` up).
+#[repr(u8)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum PathVerb {
+    #[default]
+    MoveTo = 0,
+    LineTo = 1,
+    QuadTo = 2,
+    CubicTo = 3,
+    Close = 4,
+}
+
+impl PathVerb {
+    pub const fn from_u8(raw: u8) -> Option<Self> {
+        Some(match raw {
+            0 => Self::MoveTo,
+            1 => Self::LineTo,
+            2 => Self::QuadTo,
+            3 => Self::CubicTo,
+            4 => Self::Close,
+            _ => return None,
+        })
+    }
+}
+
+/// Deterministic `#[repr(C)]` vector outline command in [`EmUnit`] (`u` right, `v` up).
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct PathStep {
+    pub verb: PathVerb,
+    pub reserved: [u8; 3],
+    pub u1: EmUnit,
+    pub v1: EmUnit,
+    pub u2: EmUnit,
+    pub v2: EmUnit,
+    pub u: EmUnit,
+    pub v: EmUnit,
+}
+
 /// Minimal orthogonal visual/interactive IR primitives.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IrElement {
     SubFrame(Arc<Frame>),
     CharAtom {
         slot: FontSlot,
+        /// OpenType glyph/shape index in the active math font (`0` when unmapped/fallback).
+        shape_id: u16,
         /// 16.16 scale factor (`ONE_EM` at text/display size, ~70% in script, etc.).
         scale: EmUnit,
         /// Font-slot mapped codepoint or extensible piece codepoint.
         codepoint: u32,
+        /// Left ink extent relative to `(0, 0)` (`<= 0` when overhanging left).
+        ink_start: EmUnit,
+        /// Right ink extent relative to `(0, 0)` (`>= bounds.width` when overhanging right).
+        ink_end: EmUnit,
         ink: PaintToken,
         bounds: Bounds,
     },
@@ -460,6 +620,13 @@ pub enum IrElement {
         thickness: EmUnit,
         /// Bit 0: bottom-left to top-right; Bit 1: top-left to bottom-right.
         dir_mask: u8,
+        ink: PaintToken,
+    },
+    /// Filled vector contour (nonzero winding rule) for `\enclose` circles, rounded boxes,
+    /// arrows, `\cancelto` vectors, and diagonal strike outlines.
+    Contour {
+        bounds: Bounds,
+        steps: Arc<[PathStep]>,
         ink: PaintToken,
     },
     /// Zero-draw interactive anchor for empty boxes `{}` and cursor seams.

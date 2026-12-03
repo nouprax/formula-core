@@ -15,9 +15,379 @@
 use std::path::PathBuf;
 
 use formula_core::{
-    DisplayList, Item, MathFont, Overflow, RenderOptions, Style, TagMode, TagSide, bundled_font,
-    render_document, render_latex, render_latex_segments, svg,
+    Color, Error, FlatOp, IR_VERSION, MathFont, Overflow, PaintToken, PathCmd, PathVerb,
+    RenderOptions, Snapshot, Style, TagMode, TagSide, bundled_font, em_add, em_to_f32, svg,
 };
+
+#[derive(Debug, Clone, PartialEq)]
+struct Glyph {
+    glyph_id: u16,
+    codepoint: char,
+    x: f32,
+    y: f32,
+    scale: f32,
+    color: Option<Color>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Rule {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    color: Option<Color>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Path {
+    commands: Vec<PathCmd>,
+    color: Option<Color>,
+}
+
+impl Path {
+    fn bounds(&self) -> Option<(f32, f32, f32, f32)> {
+        let mut out: Option<(f32, f32, f32, f32)> = None;
+        let mut add = |x: f32, y: f32| {
+            let b = out.get_or_insert((x, y, x, y));
+            *b = (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y));
+        };
+        for c in &self.commands {
+            match *c {
+                PathCmd::MoveTo(x, y) | PathCmd::LineTo(x, y) => add(x, y),
+                PathCmd::QuadTo(a, b, x, y) => {
+                    add(a, b);
+                    add(x, y);
+                }
+                PathCmd::CubicTo(a, b, c, d, x, y) => {
+                    add(a, b);
+                    add(c, d);
+                    add(x, y);
+                }
+                PathCmd::Close => {}
+            }
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Item {
+    Glyph(Glyph),
+    Rule(Rule),
+    Path(Path),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Tag {
+    text: String,
+    number: Option<u32>,
+    reference: String,
+    label: Option<String>,
+    x: f32,
+    y: f32,
+    width: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Link {
+    label: String,
+    defined: bool,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
+#[derive(Debug, Clone)]
+struct DisplayList {
+    snapshot: Snapshot,
+    width: f32,
+    ascent: f32,
+    descent: f32,
+    ink_left: f32,
+    ink_right: f32,
+    items: Vec<Item>,
+    tags: Vec<Tag>,
+    links: Vec<Link>,
+}
+
+impl PartialEq for DisplayList {
+    fn eq(&self, other: &Self) -> bool {
+        self.width == other.width
+            && self.ascent == other.ascent
+            && self.descent == other.descent
+            && self.ink_left == other.ink_left
+            && self.ink_right == other.ink_right
+            && self.items == other.items
+            && self.tags == other.tags
+            && self.links == other.links
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Rendered {
+    list: DisplayList,
+    error: Option<Error>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Segment {
+    list: DisplayList,
+    penalty: i32,
+    glue_after: f32,
+    pre_break: Option<DisplayList>,
+}
+
+fn paint_to_color(ink: PaintToken) -> Option<Color> {
+    match ink {
+        PaintToken::Inherit => None,
+        PaintToken::Semantic(slot) => {
+            let (r, g, b, a) = slot.default_channels();
+            Some(Color { r, g, b, a })
+        }
+        PaintToken::FixedSrgb(r, g, b, a) => Some(Color { r, g, b, a }),
+    }
+}
+
+fn slot_styled_char(codepoint: u32, slot: formula_core::FontSlot) -> char {
+    use formula_core::{
+        FontSlot,
+        variants::{Variant, styled},
+    };
+    let raw = char::from_u32(codepoint).unwrap_or('\0');
+    match slot {
+        FontSlot::MainRegular
+        | FontSlot::Size1Regular
+        | FontSlot::Size2Regular
+        | FontSlot::Size3Regular
+        | FontSlot::Size4Regular
+        | FontSlot::TextFallback => raw,
+        FontSlot::MainBold => styled(raw, Variant::Bold),
+        FontSlot::MainItalic | FontSlot::MathItalic => styled(raw, Variant::Italic),
+        FontSlot::MainBoldItalic | FontSlot::MathBoldItalic => styled(raw, Variant::BoldItalic),
+        FontSlot::AmsRegular => styled(raw, Variant::DoubleStruck),
+        FontSlot::CalRegular | FontSlot::ScriptRegular => styled(raw, Variant::Script),
+        FontSlot::CalBold => styled(raw, Variant::BoldScript),
+        FontSlot::FrakRegular => styled(raw, Variant::Fraktur),
+        FontSlot::FrakBold => styled(raw, Variant::BoldFraktur),
+        FontSlot::SansRegular => styled(raw, Variant::SansSerif),
+        FontSlot::SansBold => styled(raw, Variant::SansSerifBold),
+        FontSlot::SansItalic => styled(raw, Variant::SansSerifItalic),
+        FontSlot::MonoRegular => styled(raw, Variant::Monospace),
+    }
+}
+
+fn project_snapshot(snapshot: Snapshot) -> DisplayList {
+    let tape = snapshot.emit_tape();
+    let steps = tape.steps();
+    let mut items = Vec::with_capacity(tape.count());
+    for cmd in tape.as_slice() {
+        let color = paint_to_color(cmd.ink);
+        match cmd.op {
+            FlatOp::DrawChar => items.push(Item::Glyph(Glyph {
+                glyph_id: cmd.shape_id,
+                codepoint: slot_styled_char(cmd.codepoint, cmd.slot),
+                x: em_to_f32(cmd.u),
+                y: -em_to_f32(cmd.v),
+                scale: em_to_f32(cmd.scale),
+                color,
+            })),
+            FlatOp::FillRect => {
+                let width = em_to_f32(cmd.width);
+                let height = em_to_f32(em_add(cmd.ascent, cmd.descent));
+                if width > 0.0 && height > 0.0 {
+                    items.push(Item::Rule(Rule {
+                        x: em_to_f32(cmd.u),
+                        y: -em_to_f32(em_add(cmd.v, cmd.ascent)),
+                        width,
+                        height,
+                        color,
+                    }));
+                }
+            }
+            FlatOp::StrokeRect => {
+                let x = em_to_f32(cmd.u);
+                let y = -em_to_f32(em_add(cmd.v, cmd.ascent));
+                let w = em_to_f32(cmd.width);
+                let h = em_to_f32(em_add(cmd.ascent, cmd.descent));
+                let th = em_to_f32(cmd.thickness);
+                let sides = if cmd.dir_mask == 0 {
+                    0x0F
+                } else {
+                    cmd.dir_mask
+                };
+                if th > 0.0 {
+                    if (sides & 0x01) != 0 && w > 0.0 {
+                        items.push(Item::Rule(Rule {
+                            x,
+                            y,
+                            width: w,
+                            height: th,
+                            color,
+                        }));
+                    }
+                    if (sides & 0x04) != 0 && w > 0.0 {
+                        items.push(Item::Rule(Rule {
+                            x,
+                            y: y + h - th,
+                            width: w,
+                            height: th,
+                            color,
+                        }));
+                    }
+                    if (sides & 0x08) != 0 && h > 0.0 {
+                        items.push(Item::Rule(Rule {
+                            x,
+                            y,
+                            width: th,
+                            height: h,
+                            color,
+                        }));
+                    }
+                    if (sides & 0x02) != 0 && h > 0.0 {
+                        items.push(Item::Rule(Rule {
+                            x: x + w - th,
+                            y,
+                            width: th,
+                            height: h,
+                            color,
+                        }));
+                    }
+                }
+            }
+            FlatOp::FillContour => {
+                let start = cmd.step_start as usize;
+                let end = start
+                    .saturating_add(cmd.step_count as usize)
+                    .min(steps.len());
+                if start < end {
+                    let mut commands = Vec::with_capacity(end - start);
+                    for st in &steps[start..end] {
+                        let px = |u: i32| em_to_f32(u);
+                        let py = |v: i32| -em_to_f32(v);
+                        commands.push(match st.verb {
+                            PathVerb::MoveTo => PathCmd::MoveTo(px(st.u), py(st.v)),
+                            PathVerb::LineTo => PathCmd::LineTo(px(st.u), py(st.v)),
+                            PathVerb::QuadTo => {
+                                PathCmd::QuadTo(px(st.u1), py(st.v1), px(st.u), py(st.v))
+                            }
+                            PathVerb::CubicTo => PathCmd::CubicTo(
+                                px(st.u1),
+                                py(st.v1),
+                                px(st.u2),
+                                py(st.v2),
+                                px(st.u),
+                                py(st.v),
+                            ),
+                            PathVerb::Close => PathCmd::Close,
+                        });
+                    }
+                    items.push(Item::Path(Path { commands, color }));
+                }
+            }
+            _ => {}
+        }
+    }
+    let tags = tape
+        .marks()
+        .iter()
+        .map(|m| Tag {
+            text: m.text.clone(),
+            number: m.number,
+            reference: m.reference.clone(),
+            label: m.label.clone(),
+            x: em_to_f32(m.u),
+            y: -em_to_f32(m.v),
+            width: em_to_f32(m.width),
+        })
+        .collect();
+    let links = tape
+        .links()
+        .iter()
+        .map(|l| Link {
+            label: l.label.clone(),
+            defined: l.defined,
+            x: em_to_f32(l.u),
+            y: -em_to_f32(em_add(l.v, l.ascent)),
+            width: em_to_f32(l.width),
+            height: em_to_f32(em_add(l.ascent, l.descent)),
+        })
+        .collect();
+    DisplayList {
+        width: em_to_f32(tape.bounds.width),
+        ascent: em_to_f32(tape.bounds.ascent),
+        descent: em_to_f32(tape.bounds.descent),
+        ink_left: em_to_f32(tape.ink_start),
+        ink_right: em_to_f32(tape.ink_end),
+        snapshot,
+        items,
+        tags,
+        links,
+    }
+}
+
+fn render_latex(
+    latex: &str,
+    font: &dyn MathFont,
+    options: &RenderOptions,
+) -> Result<DisplayList, Error> {
+    formula_core::render_latex(latex, font, options).map(project_snapshot)
+}
+
+fn render_latex_recover(
+    latex: &str,
+    font: &dyn MathFont,
+    options: &RenderOptions,
+) -> Result<Rendered, Error> {
+    formula_core::render_latex_recover(latex, font, options).map(|r| Rendered {
+        list: project_snapshot(r.snapshot),
+        error: r.error,
+    })
+}
+
+fn render_document(
+    formulas: &[(&str, Style)],
+    font: &dyn MathFont,
+    options: &RenderOptions,
+) -> Vec<Result<DisplayList, Error>> {
+    formula_core::render_document(formulas, font, options)
+        .into_iter()
+        .map(|r| r.map(project_snapshot))
+        .collect()
+}
+
+fn render_document_recover(
+    formulas: &[(&str, Style)],
+    font: &dyn MathFont,
+    options: &RenderOptions,
+) -> Vec<Result<Rendered, Error>> {
+    formula_core::render_document_recover(formulas, font, options)
+        .into_iter()
+        .map(|r| {
+            r.map(|r| Rendered {
+                list: project_snapshot(r.snapshot),
+                error: r.error,
+            })
+        })
+        .collect()
+}
+
+fn render_latex_segments(
+    latex: &str,
+    font: &dyn MathFont,
+    options: &RenderOptions,
+) -> Result<Vec<Segment>, Error> {
+    formula_core::render_latex_segments(latex, font, options).map(|segs| {
+        segs.into_iter()
+            .map(|s| Segment {
+                list: project_snapshot(s.snapshot),
+                penalty: s.penalty,
+                glue_after: s.glue_after,
+                pre_break: s.pre_break.map(project_snapshot),
+            })
+            .collect()
+    })
+}
 
 /// Renders `latex` and checks the SVG against `tests/snapshots/<name>.svg`.
 fn check(name: &str, latex: &str, style: Style) -> DisplayList {
@@ -35,10 +405,10 @@ fn check(name: &str, latex: &str, style: Style) -> DisplayList {
 fn check_with(name: &str, latex: &str, options: &RenderOptions) -> DisplayList {
     // 1. Pick a font. The bundled one is what every platform binding uses.
     let font = &bundled_font();
-    // 2. Parse and lay out. The result is the platform-independent display list.
+    // 2. Parse and lay out into a Composition IR snapshot.
     let dl = render_latex(latex, font, options).expect("valid LaTeX");
-    // 3. Render it. Platforms draw `dl.items` natively; tests use SVG.
-    let actual = svg::to_svg(&dl, font, 48.0);
+    // 3. Render it. Platforms draw `dl.snapshot.emit_tape()` natively; tests use SVG.
+    let actual = svg::to_svg(&dl.snapshot, font, 48.0);
 
     let file: PathBuf = [
         env!("CARGO_MANIFEST_DIR"),
@@ -177,7 +547,12 @@ fn tall_delimiters() {
         r"\left( \frac{\frac{\frac{\frac{a}{b}}{c}}{d}}{e} \right.",
         Style::Display,
     );
-    assert!(count(&dl, '(') > 1, "assembled from several parts");
+    let paren_parts = dl
+        .items
+        .iter()
+        .filter(|i| matches!(i, Item::Glyph(g) if matches!(g.codepoint, '(' | '⎛' | '⎜' | '⎝')))
+        .count();
+    assert!(paren_parts > 1, "assembled from several parts");
 }
 
 #[test]
@@ -807,10 +1182,7 @@ fn references_across_a_document() {
         &numbered(10.0),
     );
     assert!(twice[0].is_ok());
-    assert_eq!(
-        twice[1],
-        Err(formula_core::Error::DuplicateLabel("s".into()))
-    );
+    assert_eq!(twice[1], Err(Error::DuplicateLabel("s".into())));
 }
 
 #[test]
@@ -944,7 +1316,7 @@ fn parse_error() {
     let err = render_latex(r"\frac{a}", &bundled_font(), &RenderOptions::default()).unwrap_err();
     assert_eq!(
         err,
-        formula_core::Error::Parse {
+        Error::Parse {
             message: "Missing argument for \\frac".into(),
             offset: 8
         }
@@ -1199,7 +1571,7 @@ fn glyph_xs(dl: &DisplayList, ch: char) -> Vec<f32> {
 }
 
 /// The rules of a display list.
-fn rules(dl: &DisplayList) -> Vec<formula_core::Rule> {
+fn rules(dl: &DisplayList) -> Vec<Rule> {
     dl.items
         .iter()
         .filter_map(|i| match i {
@@ -1653,10 +2025,9 @@ fn font_sizes() {
     let script = font.constants().script_percent_scale_down;
     let x = glyph_scales(&at(r"\large x^a"), '𝑎')[0];
     assert!((x - 1.2 * script).abs() < 1e-4, "{x}");
-    assert_eq!(
-        glyph_scales(&at(r"\large\begin{matrix} a \end{matrix}"), '𝑎'),
-        [1.2]
-    );
+    let mat_scales = glyph_scales(&at(r"\large\begin{matrix} a \end{matrix}"), '𝑎');
+    assert_eq!(mat_scales.len(), 1);
+    assert!((mat_scales[0] - 1.2).abs() < 1e-4, "{mat_scales:?}");
 }
 
 #[test]
@@ -2007,7 +2378,9 @@ fn sizes_reach_styled_fractions_grids_and_text() {
     // A size set in the chosen branch of \mathchoice ends with it.
     let choice = at(r"\mathchoice{\large a}{\large a}{a}{a}e");
     assert_eq!(glyph_scales(&choice, '𝑒'), [1.0]);
-    assert_eq!(glyph_scales(&choice, '𝑎'), [1.2]);
+    let a_scales = glyph_scales(&choice, '𝑎');
+    assert_eq!(a_scales.len(), 1);
+    assert!((a_scales[0] - 1.2).abs() < 1e-4, "{a_scales:?}");
     // Declared operators work in math inside text.
     assert_eq!(
         at(r"\DeclareMathOperator{\Tr}{Tr}\text{trace $\Tr A$}").items,
@@ -2241,7 +2614,7 @@ fn spaces_in_scripts() {
 }
 
 /// The colors of the items drawn, in painting order.
-fn colors(dl: &DisplayList) -> Vec<Option<formula_core::Color>> {
+fn colors(dl: &DisplayList) -> Vec<Option<Color>> {
     dl.items
         .iter()
         .map(|i| match i {
@@ -2254,7 +2627,6 @@ fn colors(dl: &DisplayList) -> Vec<Option<formula_core::Color>> {
 
 #[test]
 fn colors_and_color_boxes() {
-    use formula_core::Color;
     // MathJax's color package: \color to the end of its group (the fraction
     // bar too), \textcolor, \definecolor, \colorbox and \fcolorbox; a
     // \color inside \left...\right colors the \right delimiter, as in TeX.
@@ -2391,7 +2763,6 @@ fn colors_and_color_boxes() {
 
 #[test]
 fn table_colors_and_bbox() {
-    use formula_core::Color;
     // colortbl, as MathJax has it: \rowcolor before \columncolor (in the
     // preamble or the top row), \cellcolor before both; each fills its cell
     // between the column boundaries and over the row, under the rules.
@@ -2467,7 +2838,7 @@ fn table_colors_and_bbox() {
 }
 
 /// The paths drawn, in painting order.
-fn paths(dl: &DisplayList) -> Vec<&formula_core::Path> {
+fn paths(dl: &DisplayList) -> Vec<&Path> {
     dl.items
         .iter()
         .filter_map(|i| match i {
@@ -2517,7 +2888,7 @@ fn cancel() {
         .bounds()
         .unwrap();
     assert!(wide.2 - wide.0 > line.2 - line.0 + 0.1);
-    let red = Some(formula_core::Color::rgb(255, 0, 0));
+    let red = Some(Color::rgb(255, 0, 0));
     assert!(
         colors(&at(r"\cancel[mathcolor=red]{x}"))
             .iter()
@@ -2858,7 +3229,7 @@ fn mathtools_options_and_aboxed_commands() {
     };
     let render = |src: &str| render_latex(src, font, &display).unwrap();
     let error = |src: &str| match render_latex(src, font, &display) {
-        Err(formula_core::Error::Parse { message, .. }) => message,
+        Err(Error::Parse { message, .. }) => message,
         other => panic!("{src}: {other:?}"),
     };
     // Each option where mathtools (or MathJax) reads it:
@@ -3132,7 +3503,7 @@ fn physics_package() {
     assert!(render_latex(r"\abs{x}", font, &display).is_err());
     // MathJax's errors for a package name, and a package it may not load.
     let error = |src: &str| match render_latex(src, font, &display) {
-        Err(formula_core::Error::Parse { message, .. }) => message,
+        Err(Error::Parse { message, .. }) => message,
         other => panic!("{src}: {other:?}"),
     };
     assert_eq!(
@@ -3183,7 +3554,7 @@ fn physics_package() {
     // A package not known, an option it does not have, or a value it may
     // not take, is an error in the options.
     let options_error = |options: &RenderOptions| match render_latex("x", font, options) {
-        Err(formula_core::Error::Options(message)) => message,
+        Err(Error::Options(message)) => message,
         other => panic!("{other:?}"),
     };
     assert_eq!(
@@ -3588,7 +3959,7 @@ fn a_column_type_can_be_redefined() {
     );
     assert!(matches!(
         render(r"\newcolumntype{c}{>{x}c}\begin{array}{c}a\end{array}"),
-        Err(formula_core::Error::Parse { message, .. })
+        Err(Error::Parse { message, .. })
             if message == "Too many column specifiers (perhaps looping column definitions?)"
     ));
 }
@@ -3676,7 +4047,7 @@ fn newextarrow_checks_a_name_beginning_with_any_character() {
     let render = |latex: &str| render_latex(latex, font, &RenderOptions::default());
     assert!(matches!(
         render(r"\Newextarrow{é}{5,5}{8594}"),
-        Err(formula_core::Error::Parse { message, .. })
+        Err(Error::Parse { message, .. })
             if message == r"First argument to \Newextarrow must be a control sequence name"
     ));
     assert!(render(r"\Newextarrow{\é}{5,5}{8594}\é{a}").is_ok());
@@ -3788,7 +4159,7 @@ fn physics_derivatives_dirac_notation_and_matrices() {
     // A matrix's size is checked as MathJax checks it.
     for src in [r"\imat{a}", r"\xmat{a}{2.0}{2}", r"\xmat{a}{2}{+2}"] {
         assert!(
-            matches!(render_latex(src, font, &physics), Err(formula_core::Error::Parse { message, .. }) if message == "Invalid number"),
+            matches!(render_latex(src, font, &physics), Err(Error::Parse { message, .. }) if message == "Invalid number"),
             "{src}"
         );
     }
@@ -3951,7 +4322,7 @@ fn amsmath_spaces_accents_dots_and_breaks() {
         ),
     ] {
         assert!(
-            matches!(render_latex(src, font, &options), Err(formula_core::Error::Parse { message: m, .. }) if m == message),
+            matches!(render_latex(src, font, &options), Err(Error::Parse { message: m, .. }) if m == message),
             "{src}"
         );
     }
@@ -4062,7 +4433,7 @@ fn hdotsfor_fills_columns_with_dots() {
         ),
     ] {
         assert!(
-            matches!(render_latex(src, font, &RenderOptions::default()), Err(formula_core::Error::Parse { message: m, .. }) if m == message),
+            matches!(render_latex(src, font, &RenderOptions::default()), Err(Error::Parse { message: m, .. }) if m == message),
             "{src}"
         );
     }
@@ -4122,7 +4493,7 @@ fn intertext_keeps_the_alignment() {
         r"\begin{align}a&={\intertext{x}}\end{align}",
     ] {
         assert!(
-            matches!(render_latex(src, font, &numbered(24.0)), Err(formula_core::Error::Parse { message, .. }) if message == r"Invalid use of \intertext"),
+            matches!(render_latex(src, font, &numbered(24.0)), Err(Error::Parse { message, .. }) if message == r"Invalid use of \intertext"),
             "{src}"
         );
     }
@@ -4354,9 +4725,10 @@ fn font_and_unit_packages() {
     // script), the slash at the style's size; no font by default.
     let frac = positions(&render(r"M\nicefrac{1}{2}", &units));
     assert_eq!(frac[1].0, '1');
-    assert!((frac[1].1 + 0.205).abs() < 1e-3 && frac[1].2 == 0.7);
+    assert!((frac[1].1 + 0.205).abs() < 1e-3 && (frac[1].2 - 0.7).abs() < 1e-4);
     assert_eq!((frac[2].0, frac[2].1, frac[2].2), ('/', 0.0, 1.0));
-    assert_eq!((frac[3].0, frac[3].1, frac[3].2), ('2', 0.0, 0.7));
+    assert_eq!((frac[3].0, frac[3].1), ('2', 0.0));
+    assert!((frac[3].2 - 0.7).abs() < 1e-4);
     let script = positions(&render(r"x^{\nicefrac12}", &units));
     assert!((script[1].1 - script[2].1 + 0.137).abs() < 1e-3 && script[1].2 == 0.5);
     assert_eq!(glyphs(&render(r"\nicefrac{a}{b}", &units)), "𝑎/𝑏");
@@ -4374,7 +4746,7 @@ fn font_and_unit_packages() {
         render(r"\small x \LARGE y", &v3),
         render(r"\small x \LARGE y", &Default::default())
     );
-    assert_eq!(positions(&render(r"\Tiny x", &v3))[0].2, 0.6);
+    assert!((positions(&render(r"\Tiny x", &v3))[0].2 - 0.6).abs() < 1e-4);
 }
 
 #[test]
@@ -4551,10 +4923,7 @@ fn tagformat_formats_numbers_tags_and_references() {
             ..options.clone()
         };
         assert!(
-            matches!(
-                render_latex("x", font, &options),
-                Err(formula_core::Error::Options(_))
-            ),
+            matches!(render_latex("x", font, &options), Err(Error::Options(_))),
             "{bad:?}"
         );
     }
@@ -4571,7 +4940,7 @@ fn tagformat_formats_numbers_tags_and_references() {
 /// The message of the parse error `latex` gives.
 fn parse_error_of(latex: &str, options: &RenderOptions) -> String {
     match render_latex(latex, &bundled_font(), options) {
-        Err(formula_core::Error::Parse { message, .. }) => message,
+        Err(Error::Parse { message, .. }) => message,
         other => panic!("{latex}: {other:?}"),
     }
 }
@@ -4744,14 +5113,13 @@ fn setoptions_sets_options_from_the_formula() {
     ] {
         assert!(matches!(
             render_latex("x", font, &bad),
-            Err(formula_core::Error::Options(_))
+            Err(Error::Options(_))
         ));
     }
 }
 
 #[test]
 fn noerrors_shows_the_source_of_a_formula_with_an_error() {
-    use formula_core::{Color, Error, Rendered, render_document_recover, render_latex_recover};
     let font = &bundled_font();
     let options = RenderOptions {
         style: Style::Display,
@@ -4833,7 +5201,7 @@ fn noerrors_shows_the_source_of_a_formula_with_an_error() {
 /// Checks `dl`'s SVG against `tests/snapshots/<name>.svg`.
 fn check_snapshot(name: &str, dl: &DisplayList) {
     let font = &bundled_font();
-    let actual = svg::to_svg(dl, font, 48.0);
+    let actual = svg::to_svg(&dl.snapshot, font, 48.0);
     let file: PathBuf = [
         env!("CARGO_MANIFEST_DIR"),
         "tests",
@@ -5600,7 +5968,7 @@ fn texhtml_keeps_allow_tex_html_off() {
     // allowTexHTML would put the HTML in the formula for a browser to lay
     // out: it cannot be set.
     match render_latex("x", font, &with_option("true")) {
-        Err(formula_core::Error::Options(message)) => {
+        Err(Error::Options(message)) => {
             assert!(message.contains("allowTexHTML"), "{message}")
         }
         other => panic!("{other:?}"),
@@ -5617,7 +5985,7 @@ fn texhtml_keeps_allow_tex_html_off() {
     );
     assert!(matches!(
         render_latex("x", font, &unloaded("true")),
-        Err(formula_core::Error::Options(m)) if m.contains("allowTexHTML")
+        Err(Error::Options(m)) if m.contains("allowTexHTML")
     ));
     // \require does not load it, as MathJax's require does not.
     let err = render_latex(r"\require{texhtml}", font, &RenderOptions::default())
@@ -5847,5 +6215,34 @@ fn a_control_sequence_at_the_end_reads_nothing_past_it() {
     assert_eq!(
         parse_error_of(r"\def\ \x{a}\", &RenderOptions::default()),
         r"Use of \  doesn't match its definition"
+    );
+}
+
+#[test]
+fn composition_ir_tape_and_outlines_encoding() {
+    assert_eq!(IR_VERSION, 1);
+    let font = &bundled_font();
+    let snap = formula_core::render_latex(
+        r"\frac{x^2 + 1}{\cancel{2}}\tag{1}\label{eq1}",
+        font,
+        &RenderOptions {
+            style: Style::Display,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let tape = snap.emit_tape();
+    let encoded_tape = tape.encode_tape();
+    assert_eq!(&encoded_tape[0..4], b"FCTP");
+    assert_eq!(
+        u32::from_le_bytes(encoded_tape[4..8].try_into().unwrap()),
+        1
+    );
+
+    let encoded_outlines = tape.encode_outlines(font);
+    assert_eq!(&encoded_outlines[0..4], b"FCGO");
+    assert_eq!(
+        u32::from_le_bytes(encoded_outlines[4..8].try_into().unwrap()),
+        1
     );
 }

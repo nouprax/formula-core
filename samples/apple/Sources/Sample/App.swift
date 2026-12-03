@@ -1,6 +1,7 @@
 // The sample app (macOS): samples/document.md through the Markdown-like
-// host in a TextKit 2 text view, SwiftUI `Text` with a formula, and Core
-// Graphics drawing. `swift run Sample` from samples/apple.
+// host in a TextKit 2 text view, SwiftUI `Text` with a formula, Core
+// Graphics drawing, and an incremental `Session` preview.
+// `swift run Sample` from samples/apple.
 
 #if os(macOS)
     import AppKit
@@ -72,6 +73,36 @@
         func updateNSView(_ view: Drawing, context: Context) {}
     }
 
+    /// Interactive incremental `Session` view with click-to-place caret.
+    final class SessionPreview: NSView {
+        let session = math.session("\\frac{a + b}{c + d} = x_1", display: true)
+        var caretOffset: Int = 6
+
+        override var isFlipped: Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            let pt = convert(event.locationInWindow, from: nil)
+            let hit = session.hit(at: pt, origin: CGPoint(x: 16, y: 48), size: 24)
+            caretOffset = hit.offset
+            needsDisplay = true
+        }
+
+        override func draw(_ dirtyRect: NSRect) {
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+            let origin = CGPoint(x: 16, y: 48)
+            let size: CGFloat = 24
+            try? session.draw(in: ctx, at: origin, size: size, color: NSColor.labelColor.cgColor)
+            let caret = session.caret(offset: caretOffset)
+            ctx.setFillColor(NSColor.controlAccentColor.cgColor)
+            ctx.fill(caret.rect(at: origin, size: size))
+        }
+    }
+
+    struct InteractiveSession: NSViewRepresentable {
+        func makeNSView(context: Context) -> SessionPreview { SessionPreview() }
+        func updateNSView(_ view: SessionPreview, context: Context) {}
+    }
+
     @main
     struct Sample: App {
         let markdown = (try? String(contentsOf: Sample.document, encoding: .utf8)) ?? ""
@@ -89,9 +120,10 @@
                     Text("SwiftUI: the area is ") + (try! math.text("\\pi r^2", size: 17)) + Text(".")
                     // end
                     Canvas().frame(height: 100)
+                    InteractiveSession().frame(height: 76)
                 }
                 .padding(.bottom)
-                .frame(minWidth: 480, minHeight: 640)
+                .frame(minWidth: 480, minHeight: 720)
             }
         }
     }

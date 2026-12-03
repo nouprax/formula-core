@@ -2,8 +2,10 @@ package formula.sample
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Paint
 import android.os.Bundle
 import android.util.TypedValue
+import android.view.MotionEvent
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -23,7 +25,8 @@ import formula.host.render
 
 /**
  * samples/document.md in a TextView, as the host renders it; a Compose
- * Text with an in-line formula; and a formula drawn on a Canvas.
+ * Text with an in-line formula; a formula drawn on a Canvas; and an
+ * interactive incremental Session preview.
  */
 class MainActivity : ComponentActivity() {
     override fun onCreate(state: Bundle?) {
@@ -75,6 +78,7 @@ class MainActivity : ComponentActivity() {
         )
 
         column.addView(Drawing(this, math), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, px(96f).toInt()))
+        column.addView(SessionView(this, math), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, px(80f).toInt()))
         setContentView(ScrollView(this).apply { addView(column) })
     }
 
@@ -90,5 +94,32 @@ private class Drawing(context: Context, math: Renderer) : View(context) {
         // tutorial:draw
         formula.draw(canvas, 0f, formula.ascent * size, size, 0xFF000000.toInt())
         // end
+    }
+}
+
+/** Interactive incremental Session preview with tap-to-place caret. */
+private class SessionView(context: Context, math: Renderer) : View(context) {
+    private val session = math.session("\\frac{a + b}{c + d} = x_1", display = true)
+    private var caretOffset = 6L
+    private val caretPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF1976D2.toInt() }
+
+    private fun sizePx() = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 22f, resources.displayMetrics)
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.action == MotionEvent.ACTION_DOWN) {
+            val size = sizePx()
+            val baselineY = session.bounds().ascentEm * size + size * 0.25f
+            caretOffset = session.hit(event.x, event.y, 0f, baselineY, size).offset
+            invalidate()
+            return true
+        }
+        return super.onTouchEvent(event)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val size = sizePx()
+        val baselineY = session.bounds().ascentEm * size + size * 0.25f
+        session.draw(canvas, 0f, baselineY, size, 0xFF000000.toInt())
+        canvas.drawRect(session.caret(caretOffset).rect(0f, baselineY, size), caretPaint)
     }
 }

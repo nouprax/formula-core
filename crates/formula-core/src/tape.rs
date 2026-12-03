@@ -4,10 +4,19 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::font::{MathFont, PathCmd};
 use crate::ir::{
-    Bounds, EmUnit, FontSlot, Frame, FrameRole, IrElement, ONE_EM, PaintToken, em_add, em_clamp,
-    em_mul, em_ratio, em_sub,
+    Bounds, ChildItem, EmUnit, FontSlot, Frame, FrameRole, IR_VERSION, IrElement, ONE_EM,
+    PaintToken, PathStep, PathVerb, em_add, em_clamp, em_from_f32, em_mul, em_ratio, em_sub,
 };
+
+const TAPE_MAGIC: u32 = u32::from_le_bytes(*b"FCTP");
+const OUTLINES_MAGIC: u32 = u32::from_le_bytes(*b"FCGO");
+
+/// Normalizes TeX source into accessibility / copy description (collapsing whitespace).
+pub fn alt_text(src: &str) -> String {
+    src.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 
 /// Flat drawing operation discriminant for [`FlatCmd`].
 #[repr(u8)]
@@ -19,10 +28,12 @@ pub enum FlatOp {
     FillRect = 0,
     /// Stroked rectangle border around `[u, u + width] × [v - descent, v + ascent]`.
     StrokeRect = 1,
-    /// Positioned character/piece at baseline origin `(u, v)` in `slot` at `scale`.
+    /// Positioned character/piece at baseline origin `(u, v)` in `slot` / `shape_id` at `scale`.
     DrawChar = 2,
     /// Diagonal stroke(s) across `[u, u + width] × [v - descent, v + ascent]` per `dir_mask`.
     DrawLine = 3,
+    /// Filled vector contour `steps[step_start..step_start + step_count]` (nonzero winding).
+    FillContour = 4,
 }
 
 impl FlatOp {
@@ -33,6 +44,7 @@ impl FlatOp {
             1 => Self::StrokeRect,
             2 => Self::DrawChar,
             3 => Self::DrawLine,
+            4 => Self::FillContour,
             _ => return None,
         })
     }
@@ -40,14 +52,15 @@ impl FlatOp {
 
 /// Contiguous `#[repr(C)]` pod command in a [`RenderTape`].
 ///
-/// Hosts (Swift, Kotlin, C/C++, WASM) iterate `&[FlatCmd]` linearly in painting
+/// Hosts (Swift, Kotlin, C/C++, C#, WASM) iterate `&[FlatCmd]` linearly in painting
 /// order with zero pointer-chasing across FFI.
 ///
 /// Coordinate convention (`u` right, `v` up):
-/// - `DrawChar`: baseline origin at `(u, v)`, box `[u, u + width] × [v - descent, v + ascent]`.
+/// - `DrawChar`: baseline origin at `(u, v)`, OpenType glyph `shape_id` (and split-font `slot` + `codepoint`).
 /// - `FillRect`: filled box `[u, u + width] × [v - descent, v + ascent]`.
 /// - `StrokeRect`: border around `[u, u + width] × [v - descent, v + ascent]` with `thickness`.
 /// - `DrawLine`: diagonal(s) across `[u, u + width] × [v - descent, v + ascent]` per `dir_mask`.
+/// - `FillContour`: filled contour `steps[step_start..step_start + step_count]` (nonzero winding).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -56,6 +69,8 @@ pub struct FlatCmd {
     pub slot: FontSlot,
     pub dir_mask: u8,
     pub dashed: u8,
+    pub shape_id: u16,
+    pub reserved: u16,
     pub u: EmUnit,
     pub v: EmUnit,
     pub width: EmUnit,
@@ -64,6 +79,8 @@ pub struct FlatCmd {
     pub thickness: EmUnit,
     pub scale: EmUnit,
     pub codepoint: u32,
+    pub step_start: u32,
+    pub step_count: u32,
     pub ink: PaintToken,
     pub src_start: u32,
     pub src_end: u32,
@@ -74,7 +91,14 @@ pub struct FlatCmd {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RenderTape {
     pub bounds: Bounds,
+    /// Horizontal ink start (`<= 0` when italic shapes overhang left of `(0, 0)`).
+    pub ink_start: EmUnit,
+    /// Horizontal ink end (`>= bounds.width` when italic shapes overhang right of `bounds.width`).
+    pub ink_end: EmUnit,
     cmds: Vec<FlatCmd>,
+    steps: Vec<PathStep>,
+    marks: Vec<EqMark>,
+    links: Vec<LinkArea>,
 }
 
 impl RenderTape {
@@ -82,7 +106,12 @@ impl RenderTape {
     pub fn reserved(cap: usize) -> Self {
         Self {
             bounds: Bounds::ZERO,
+            ink_start: 0,
+            ink_end: 0,
             cmds: Vec::with_capacity(cap),
+            steps: Vec::new(),
+            marks: Vec::new(),
+            links: Vec::new(),
         }
     }
 
@@ -90,7 +119,12 @@ impl RenderTape {
     #[inline]
     pub fn clear(&mut self) {
         self.bounds = Bounds::ZERO;
+        self.ink_start = 0;
+        self.ink_end = 0;
         self.cmds.clear();
+        self.steps.clear();
+        self.marks.clear();
+        self.links.clear();
     }
 
     /// Contiguous pod slice of commands in painting order.
@@ -105,11 +139,421 @@ impl RenderTape {
         &self.cmds
     }
 
+    /// Contiguous pod slice of [`PathStep`]s referenced by [`FlatOp::FillContour`] commands.
+    #[inline]
+    pub fn steps(&self) -> &[PathStep] {
+        &self.steps
+    }
+
+    /// Equation marks (`\tag` and automatic equation numbers) attached to this tape.
+    #[inline]
+    pub fn marks(&self) -> &[EqMark] {
+        &self.marks
+    }
+
+    /// Interactive `\ref` / `\eqref` hit areas attached to this tape.
+    #[inline]
+    pub fn links(&self) -> &[LinkArea] {
+        &self.links
+    }
+
     /// Number of commands in the tape.
     #[inline]
     pub fn count(&self) -> usize {
         self.cmds.len()
     }
+
+    /// Encodes the entire tape (`bounds`, `ink_start`, `ink_end`, `cmds`, `steps`, `marks`, `links`)
+    /// into a single 4-byte-aligned little-endian buffer (`FCTP`, [`IR_VERSION`]) for zero-overhead
+    /// UniFFI / WASM views.
+    pub fn encode_tape(&self) -> Vec<u8> {
+        let cmd_n = self.cmds.len();
+        let step_n = self.steps.len();
+        let mut buf = Vec::with_capacity(
+            44 + cmd_n * 60 + step_n * 28 + self.marks.len() * 48 + self.links.len() * 36,
+        );
+        write_tape_header(
+            &mut buf,
+            self.bounds,
+            self.ink_start,
+            self.ink_end,
+            cmd_n as u32,
+        );
+        for cmd in &self.cmds {
+            write_flat_cmd_bytes(&mut buf, cmd);
+        }
+        write_tape_trailer(&mut buf, &self.steps, &self.marks, &self.links);
+        buf
+    }
+
+    /// Encodes distinct OpenType glyph outlines (`FCGO`, [`IR_VERSION`]) for renderers that draw paths.
+    pub fn encode_outlines(&self, font: &dyn MathFont) -> Vec<u8> {
+        let distinct = collect_distinct_shape_ids(&self.cmds);
+        encode_outlines_for_ids(&distinct, font)
+    }
+}
+
+fn collect_distinct_shape_ids(cmds: &[FlatCmd]) -> Vec<u16> {
+    let mut distinct: Vec<u16> = Vec::with_capacity(32);
+    let mut overflow: Vec<u16> = Vec::new();
+    for cmd in cmds {
+        if cmd.op == FlatOp::DrawChar && cmd.shape_id != 0 {
+            let id = cmd.shape_id;
+            if let Err(pos) = distinct.binary_search(&id) {
+                if distinct.len() < 128 {
+                    distinct.insert(pos, id);
+                } else {
+                    overflow.push(id);
+                }
+            }
+        }
+    }
+    if !overflow.is_empty() {
+        distinct.extend(overflow);
+        distinct.sort_unstable();
+        distinct.dedup();
+    }
+    distinct
+}
+
+fn encode_outlines_for_ids(distinct: &[u16], font: &dyn MathFont) -> Vec<u8> {
+    ShapeOutlines::collect_from_distinct(distinct, font, false).encode()
+}
+
+#[inline]
+fn write_tape_header(
+    buf: &mut Vec<u8>,
+    bounds: Bounds,
+    ink_start: EmUnit,
+    ink_end: EmUnit,
+    cmd_n: u32,
+) {
+    let mut hdr = [0u8; 32];
+    hdr[0..4].copy_from_slice(&TAPE_MAGIC.to_le_bytes());
+    hdr[4..8].copy_from_slice(&IR_VERSION.to_le_bytes());
+    hdr[8..12].copy_from_slice(&bounds.width.to_le_bytes());
+    hdr[12..16].copy_from_slice(&bounds.ascent.to_le_bytes());
+    hdr[16..20].copy_from_slice(&bounds.descent.to_le_bytes());
+    hdr[20..24].copy_from_slice(&ink_start.to_le_bytes());
+    hdr[24..28].copy_from_slice(&ink_end.to_le_bytes());
+    hdr[28..32].copy_from_slice(&cmd_n.to_le_bytes());
+    buf.extend_from_slice(&hdr);
+}
+
+#[inline]
+fn write_flat_cmd_bytes(buf: &mut Vec<u8>, cmd: &FlatCmd) {
+    let (paint_kind, theme_slot, fixed_color) = encode_paint_token(cmd.ink);
+    let mut rec = [0u8; 60];
+    rec[0] = cmd.op as u8;
+    rec[1] = cmd.slot as u8;
+    rec[2] = cmd.dir_mask;
+    rec[3] = cmd.dashed;
+    rec[4] = paint_kind;
+    rec[5] = theme_slot;
+    rec[6..8].copy_from_slice(&cmd.shape_id.to_le_bytes());
+    rec[8..12].copy_from_slice(&fixed_color.to_le_bytes());
+    rec[12..16].copy_from_slice(&cmd.u.to_le_bytes());
+    rec[16..20].copy_from_slice(&cmd.v.to_le_bytes());
+    rec[20..24].copy_from_slice(&cmd.width.to_le_bytes());
+    rec[24..28].copy_from_slice(&cmd.ascent.to_le_bytes());
+    rec[28..32].copy_from_slice(&cmd.descent.to_le_bytes());
+    rec[32..36].copy_from_slice(&cmd.thickness.to_le_bytes());
+    rec[36..40].copy_from_slice(&cmd.scale.to_le_bytes());
+    rec[40..44].copy_from_slice(&cmd.codepoint.to_le_bytes());
+    rec[44..48].copy_from_slice(&cmd.step_start.to_le_bytes());
+    rec[48..52].copy_from_slice(&cmd.step_count.to_le_bytes());
+    rec[52..56].copy_from_slice(&cmd.src_start.to_le_bytes());
+    rec[56..60].copy_from_slice(&cmd.src_end.to_le_bytes());
+    buf.extend_from_slice(&rec);
+}
+
+fn write_tape_trailer(buf: &mut Vec<u8>, steps: &[PathStep], marks: &[EqMark], links: &[LinkArea]) {
+    write_u32(buf, steps.len() as u32);
+    for st in steps {
+        let mut srec = [0u8; 28];
+        srec[0] = st.verb as u8;
+        srec[4..8].copy_from_slice(&st.u1.to_le_bytes());
+        srec[8..12].copy_from_slice(&st.v1.to_le_bytes());
+        srec[12..16].copy_from_slice(&st.u2.to_le_bytes());
+        srec[16..20].copy_from_slice(&st.v2.to_le_bytes());
+        srec[20..24].copy_from_slice(&st.u.to_le_bytes());
+        srec[24..28].copy_from_slice(&st.v.to_le_bytes());
+        buf.extend_from_slice(&srec);
+    }
+
+    write_u32(buf, marks.len() as u32);
+    for m in marks {
+        write_u8_slice(buf, m.text.as_bytes());
+        write_u8_slice(buf, m.reference.as_bytes());
+        write_u8_slice(buf, m.label.as_deref().unwrap_or("").as_bytes());
+        write_u32(buf, u32::from(m.label.is_some()));
+        write_u32(buf, u32::from(m.number.is_some()));
+        write_u32(buf, m.number.unwrap_or(0));
+        write_i32(buf, m.u);
+        write_i32(buf, m.v);
+        write_i32(buf, m.width);
+    }
+
+    write_u32(buf, links.len() as u32);
+    for l in links {
+        write_u8_slice(buf, l.label.as_bytes());
+        write_u32(buf, u32::from(l.defined));
+        write_i32(buf, l.u);
+        write_i32(buf, l.v);
+        write_i32(buf, l.width);
+        write_i32(buf, l.ascent);
+        write_i32(buf, l.descent);
+    }
+}
+
+/// Deduplicated vector outlines for the distinct `shape_id`s in a [`RenderTape`],
+/// sorted by `shape_id`, for hosts that draw paths rather than font glyph indices.
+#[derive(Clone, Debug, Default)]
+pub struct ShapeOutlines {
+    ids: Vec<u16>,
+    verb_start: Vec<u32>,
+    coord_start: Vec<u32>,
+    verbs: Vec<u8>,
+    coords: Vec<f32>,
+    em_steps: Vec<Vec<PathStep>>,
+}
+
+impl ShapeOutlines {
+    /// Collects the outlines of all distinct non-zero `shape_id`s in `tape`.
+    pub fn from_tape(tape: &RenderTape, font: &dyn MathFont) -> Self {
+        let distinct = collect_distinct_shape_ids(&tape.cmds);
+        Self::collect_from_distinct(&distinct, font, true)
+    }
+
+    fn collect_from_distinct(distinct: &[u16], font: &dyn MathFont, keep_em_steps: bool) -> Self {
+        let mut ids = Vec::with_capacity(distinct.len());
+        let mut verb_start = Vec::with_capacity(distinct.len() + 1);
+        let mut coord_start = Vec::with_capacity(distinct.len() + 1);
+        let mut verbs = Vec::new();
+        let mut coords = Vec::new();
+        let mut em_steps = Vec::with_capacity(if keep_em_steps { distinct.len() } else { 0 });
+
+        for &id in distinct {
+            let Some(outline) = font.glyph_outline(id) else {
+                continue;
+            };
+            ids.push(id);
+            verb_start.push(verbs.len() as u32);
+            coord_start.push(coords.len() as u32);
+            let mut steps = Vec::with_capacity(if keep_em_steps { outline.len() } else { 0 });
+            for c in outline {
+                match c {
+                    PathCmd::MoveTo(x, y) => {
+                        verbs.push(PathVerb::MoveTo as u8);
+                        coords.extend_from_slice(&[x, y]);
+                        if keep_em_steps {
+                            steps.push(PathStep {
+                                verb: PathVerb::MoveTo,
+                                reserved: [0; 3],
+                                u1: 0,
+                                v1: 0,
+                                u2: 0,
+                                v2: 0,
+                                u: em_from_f32(x),
+                                v: em_from_f32(-y),
+                            });
+                        }
+                    }
+                    PathCmd::LineTo(x, y) => {
+                        verbs.push(PathVerb::LineTo as u8);
+                        coords.extend_from_slice(&[x, y]);
+                        if keep_em_steps {
+                            steps.push(PathStep {
+                                verb: PathVerb::LineTo,
+                                reserved: [0; 3],
+                                u1: 0,
+                                v1: 0,
+                                u2: 0,
+                                v2: 0,
+                                u: em_from_f32(x),
+                                v: em_from_f32(-y),
+                            });
+                        }
+                    }
+                    PathCmd::QuadTo(x1, y1, x, y) => {
+                        verbs.push(PathVerb::QuadTo as u8);
+                        coords.extend_from_slice(&[x1, y1, x, y]);
+                        if keep_em_steps {
+                            steps.push(PathStep {
+                                verb: PathVerb::QuadTo,
+                                reserved: [0; 3],
+                                u1: em_from_f32(x1),
+                                v1: em_from_f32(-y1),
+                                u2: 0,
+                                v2: 0,
+                                u: em_from_f32(x),
+                                v: em_from_f32(-y),
+                            });
+                        }
+                    }
+                    PathCmd::CubicTo(x1, y1, x2, y2, x, y) => {
+                        verbs.push(PathVerb::CubicTo as u8);
+                        coords.extend_from_slice(&[x1, y1, x2, y2, x, y]);
+                        if keep_em_steps {
+                            steps.push(PathStep {
+                                verb: PathVerb::CubicTo,
+                                reserved: [0; 3],
+                                u1: em_from_f32(x1),
+                                v1: em_from_f32(-y1),
+                                u2: em_from_f32(x2),
+                                v2: em_from_f32(-y2),
+                                u: em_from_f32(x),
+                                v: em_from_f32(-y),
+                            });
+                        }
+                    }
+                    PathCmd::Close => {
+                        verbs.push(PathVerb::Close as u8);
+                        if keep_em_steps {
+                            steps.push(PathStep {
+                                verb: PathVerb::Close,
+                                reserved: [0; 3],
+                                u1: 0,
+                                v1: 0,
+                                u2: 0,
+                                v2: 0,
+                                u: 0,
+                                v: 0,
+                            });
+                        }
+                    }
+                }
+            }
+            if keep_em_steps {
+                em_steps.push(steps);
+            }
+        }
+        verb_start.push(verbs.len() as u32);
+        coord_start.push(coords.len() as u32);
+
+        Self {
+            ids,
+            verb_start,
+            coord_start,
+            verbs,
+            coords,
+            em_steps,
+        }
+    }
+
+    #[inline]
+    pub fn count(&self) -> usize {
+        self.ids.len()
+    }
+
+    #[inline]
+    pub fn find(&self, shape_id: u16) -> Option<usize> {
+        self.ids.binary_search(&shape_id).ok()
+    }
+
+    #[inline]
+    pub fn item(&self, index: usize) -> Option<(u16, &[PathStep])> {
+        let id = *self.ids.get(index)?;
+        Some((id, self.em_steps.get(index)?.as_slice()))
+    }
+
+    /// Encodes outlines into a 4-byte-aligned little-endian `FCGO` buffer.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut buf =
+            Vec::with_capacity(32 + self.ids.len() * 10 + self.verbs.len() + self.coords.len() * 4);
+        write_u32(&mut buf, OUTLINES_MAGIC);
+        write_u32(&mut buf, IR_VERSION);
+        write_u16_slice(&mut buf, &self.ids);
+        write_u32_slice(&mut buf, &self.verb_start);
+        write_u32_slice(&mut buf, &self.coord_start);
+        write_u8_slice(&mut buf, &self.verbs);
+        write_f32_slice(&mut buf, &self.coords);
+        buf
+    }
+}
+
+#[inline]
+fn encode_paint_token(ink: PaintToken) -> (u8, u8, u32) {
+    match ink {
+        PaintToken::Inherit => (0, 0, 0),
+        PaintToken::Semantic(slot) => {
+            let (r, ch2, b, a) = slot.default_channels();
+            (1, slot as u8, u32::from_be_bytes([r, ch2, b, a]))
+        }
+        PaintToken::FixedSrgb(r, ch2, b, a) => (2, 0, u32::from_be_bytes([r, ch2, b, a])),
+    }
+}
+
+#[inline]
+fn write_u32(buf: &mut Vec<u8>, v: u32) {
+    buf.extend_from_slice(&v.to_le_bytes());
+}
+
+#[inline]
+fn write_i32(buf: &mut Vec<u8>, v: i32) {
+    buf.extend_from_slice(&v.to_le_bytes());
+}
+
+fn pad4(buf: &mut Vec<u8>) {
+    while (buf.len() & 3) != 0 {
+        buf.push(0);
+    }
+}
+
+fn write_u8_slice(buf: &mut Vec<u8>, slice: &[u8]) {
+    write_u32(buf, slice.len() as u32);
+    buf.extend_from_slice(slice);
+    pad4(buf);
+}
+
+fn write_u16_slice(buf: &mut Vec<u8>, slice: &[u16]) {
+    write_u32(buf, slice.len() as u32);
+    for &v in slice {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    pad4(buf);
+}
+
+fn write_u32_slice(buf: &mut Vec<u8>, slice: &[u32]) {
+    write_u32(buf, slice.len() as u32);
+    for &v in slice {
+        write_u32(buf, v);
+    }
+}
+
+fn write_f32_slice(buf: &mut Vec<u8>, slice: &[f32]) {
+    write_u32(buf, slice.len() as u32);
+    for &v in slice {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+}
+
+/// Equation number or `\tag` metadata attached to a displayed [`Snapshot`]
+/// (`(u, v)` is the left end of the tag's baseline in [`EmUnit`], `u` right, `v` up).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct EqMark {
+    pub text: String,
+    pub number: Option<u32>,
+    pub reference: String,
+    pub label: Option<String>,
+    pub u: EmUnit,
+    pub v: EmUnit,
+    pub width: EmUnit,
+}
+
+/// Interactive `\ref` / `\eqref` hit area attached to a [`Snapshot`]
+/// (`[u, u + width] × [v - descent, v + ascent]` in [`EmUnit`], `u` right, `v` up).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct LinkArea {
+    pub label: String,
+    pub defined: bool,
+    pub u: EmUnit,
+    pub v: EmUnit,
+    pub width: EmUnit,
+    pub ascent: EmUnit,
+    pub descent: EmUnit,
 }
 
 /// Non-fatal or recoverable TeX diagnostic recorded during parsing/lowering.
@@ -221,13 +665,32 @@ pub struct RectBox {
 
 /// Immutable laid-out formula snapshot supporting zero-allocation tape emission
 /// and interactive spatial/source queries.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq)]
 pub struct Snapshot {
     root_frame: Arc<Frame>,
+    bounds: Bounds,
     source_len: u32,
     root_scale: EmUnit,
+    ink_start: EmUnit,
+    ink_end: EmUnit,
     issues: Arc<[ParseIssue]>,
+    marks: Arc<[EqMark]>,
+    links: Arc<[LinkArea]>,
     diff: TapeDiff,
+}
+
+impl PartialEq for Snapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.bounds == other.bounds
+            && self.source_len == other.source_len
+            && self.root_scale == other.root_scale
+            && self.ink_start == other.ink_start
+            && self.ink_end == other.ink_end
+            && self.issues == other.issues
+            && self.marks == other.marks
+            && self.links == other.links
+            && self.root_frame == other.root_frame
+    }
 }
 
 /// Default caret ascent at `1.0 em` (`0.75 em`).
@@ -244,13 +707,31 @@ impl Snapshot {
         issues: Arc<[ParseIssue]>,
         diff: TapeDiff,
     ) -> Self {
+        let (ink_start, ink_end, ink_ascent, ink_descent) = compute_frame_ink_extent(&root_frame);
+        let bounds = Bounds::new(
+            root_frame.bounds.width,
+            root_frame.bounds.ascent.max(ink_ascent),
+            root_frame.bounds.descent.max(ink_descent),
+        );
         Self {
             root_frame,
+            bounds,
             source_len,
             root_scale: if root_scale > 0 { root_scale } else { ONE_EM },
+            ink_start,
+            ink_end,
             issues,
+            marks: Arc::from(&[][..]),
+            links: Arc::from(&[][..]),
             diff,
         }
+    }
+
+    /// Attaches equation marks (`\tag` / automatic numbers) and `\ref`/`\eqref` link hit areas.
+    pub fn with_annotations(mut self, marks: Arc<[EqMark]>, links: Arc<[LinkArea]>) -> Self {
+        self.marks = marks;
+        self.links = links;
+        self
     }
 
     #[inline]
@@ -260,7 +741,17 @@ impl Snapshot {
 
     #[inline]
     pub fn bounds(&self) -> Bounds {
-        self.root_frame.bounds
+        self.bounds
+    }
+
+    #[inline]
+    pub fn ink_start(&self) -> EmUnit {
+        self.ink_start
+    }
+
+    #[inline]
+    pub fn ink_end(&self) -> EmUnit {
+        self.ink_end
     }
 
     #[inline]
@@ -274,13 +765,62 @@ impl Snapshot {
     }
 
     #[inline]
+    pub fn marks(&self) -> &[EqMark] {
+        &self.marks
+    }
+
+    #[inline]
+    pub fn links(&self) -> &[LinkArea] {
+        &self.links
+    }
+
+    #[inline]
     pub fn diff(&self) -> TapeDiff {
         self.diff
     }
 
+    /// Encodes the snapshot's tape (`FCTP`) directly into a little-endian byte buffer
+    /// in a single forward pass without allocating an intermediate `Vec<FlatCmd>`.
+    pub fn encode_tape(&self) -> Vec<u8> {
+        let est_cmds = self.root_frame.items.len().saturating_mul(2).max(8);
+        let mut buf =
+            Vec::with_capacity(44 + est_cmds * 60 + self.marks.len() * 48 + self.links.len() * 36);
+        write_tape_header(&mut buf, self.bounds, self.ink_start, self.ink_end, 0);
+        let mut steps: Vec<PathStep> = Vec::new();
+        let cmd_n = encode_frame_commands(&self.root_frame, self.source_len, &mut buf, &mut steps);
+        buf[28..32].copy_from_slice(&cmd_n.to_le_bytes());
+        write_tape_trailer(&mut buf, &steps, &self.marks, &self.links);
+        buf
+    }
+
+    /// Encodes distinct OpenType glyph outlines (`FCGO`) used by this snapshot.
+    pub fn encode_outlines(&self, font: &dyn MathFont) -> Vec<u8> {
+        let mut distinct: Vec<u16> = Vec::with_capacity(32);
+        let mut overflow: Vec<u16> = Vec::new();
+        let mut steps = Vec::new();
+        walk_frame_commands(&self.root_frame, self.source_len, &mut steps, |cmd| {
+            if cmd.op == FlatOp::DrawChar && cmd.shape_id != 0 {
+                let id = cmd.shape_id;
+                if let Err(pos) = distinct.binary_search(&id) {
+                    if distinct.len() < 128 {
+                        distinct.insert(pos, id);
+                    } else {
+                        overflow.push(id);
+                    }
+                }
+            }
+        });
+        if !overflow.is_empty() {
+            distinct.extend(overflow);
+            distinct.sort_unstable();
+            distinct.dedup();
+        }
+        encode_outlines_for_ids(&distinct, font)
+    }
+
     /// Emits a fresh [`RenderTape`] in painting order.
     pub fn emit_tape(&self) -> RenderTape {
-        let mut tape = RenderTape::reserved(self.root_frame.items.len().max(8));
+        let mut tape = RenderTape::reserved(self.root_frame.items.len().saturating_mul(2).max(8));
         self.emit_tape_into(&mut tape);
         tape
     }
@@ -288,136 +828,15 @@ impl Snapshot {
     /// Flattens `root_frame` into `out`, reusing `out`'s existing buffer capacity.
     pub fn emit_tape_into(&self, out: &mut RenderTape) {
         out.clear();
-        out.bounds = self.root_frame.bounds;
+        out.bounds = self.bounds;
+        out.ink_start = self.ink_start;
+        out.ink_end = self.ink_end;
+        out.marks.extend_from_slice(&self.marks);
+        out.links.extend_from_slice(&self.links);
 
-        enum Task<'a> {
-            Enter {
-                frame: &'a Frame,
-                u: EmUnit,
-                v: EmUnit,
-                src_start: u32,
-                src_len: u32,
-                inherited_ink: PaintToken,
-            },
-            EmitBorder(FlatCmd),
-        }
-
-        let mut stack: Vec<Task<'_>> = Vec::with_capacity(32);
-        stack.push(Task::Enter {
-            frame: &self.root_frame,
-            u: 0,
-            v: 0,
-            src_start: 0,
-            src_len: self.source_len,
-            inherited_ink: PaintToken::Inherit,
+        walk_frame_commands(&self.root_frame, self.source_len, &mut out.steps, |cmd| {
+            out.cmds.push(cmd);
         });
-
-        while let Some(task) = stack.pop() {
-            match task {
-                Task::EmitBorder(cmd) => out.cmds.push(cmd),
-                Task::Enter {
-                    frame,
-                    u,
-                    v,
-                    src_start,
-                    src_len,
-                    inherited_ink,
-                } => {
-                    let active_ink = frame.ink.resolve(inherited_ink);
-                    let src_end = src_start.saturating_add(src_len);
-
-                    // 1. Background surface behind child items.
-                    if frame.surface.is_explicit()
-                        && (frame.bounds.width > 0 || frame.bounds.extent_v() > 0)
-                    {
-                        out.cmds.push(FlatCmd {
-                            op: FlatOp::FillRect,
-                            slot: FontSlot::MainRegular,
-                            dir_mask: 0,
-                            dashed: 0,
-                            u,
-                            v,
-                            width: frame.bounds.width,
-                            ascent: frame.bounds.ascent,
-                            descent: frame.bounds.descent,
-                            thickness: 0,
-                            scale: ONE_EM,
-                            codepoint: 0,
-                            ink: frame.surface,
-                            src_start,
-                            src_end,
-                        });
-                    }
-
-                    // 2. Border stroke painted after child items (pushed first onto LIFO stack).
-                    if let Some(border) = frame.border
-                        && border.thickness > 0
-                    {
-                        stack.push(Task::EmitBorder(FlatCmd {
-                            op: FlatOp::StrokeRect,
-                            slot: FontSlot::MainRegular,
-                            dir_mask: 0,
-                            dashed: u8::from(border.dashed),
-                            u,
-                            v,
-                            width: frame.bounds.width,
-                            ascent: frame.bounds.ascent,
-                            descent: frame.bounds.descent,
-                            thickness: border.thickness,
-                            scale: ONE_EM,
-                            codepoint: 0,
-                            ink: border.ink.resolve(active_ink),
-                            src_start,
-                            src_end,
-                        }));
-                    }
-
-                    // 3. Children in painting order: push onto LIFO stack in reverse,
-                    //    or emit leaf items inline when there are no pending subframes ahead.
-                    //    Using an explicit index cursor on the stack preserves exact order
-                    //    for arbitrary mixes of leaves and subframes.
-                    let items = &frame.items;
-                    if items.is_empty() {
-                        continue;
-                    }
-                    // Fast path when frame has no SubFrames at all.
-                    if !items
-                        .iter()
-                        .any(|c| matches!(c.content, IrElement::SubFrame(_)))
-                    {
-                        for child in items.iter() {
-                            emit_leaf_item(&mut out.cmds, child, u, v, src_start, active_ink);
-                        }
-                        continue;
-                    }
-                    // General path: split into runs/tasks pushed in reverse so painting order is exact.
-                    for child in items.iter().rev() {
-                        let cu = em_add(u, child.du);
-                        let cv = em_add(v, child.dv);
-                        let cs = src_start.saturating_add(child.rel_src_start);
-                        match &child.content {
-                            IrElement::SubFrame(sub) => {
-                                stack.push(Task::Enter {
-                                    frame: sub,
-                                    u: cu,
-                                    v: cv,
-                                    src_start: cs,
-                                    src_len: child.src_len,
-                                    inherited_ink: active_ink,
-                                });
-                            }
-                            _ => {
-                                if let Some(cmd) =
-                                    leaf_to_cmd(child, cu, cv, cs, child.src_len, active_ink)
-                                {
-                                    stack.push(Task::EmitBorder(cmd));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 
     /// Spatial hit-test at `(u, v)` (`u` rightward from left edge, `v` upward from root baseline).
@@ -480,9 +899,9 @@ impl Snapshot {
                         ascent,
                         descent,
                     } => (Bounds::new(*width, *ascent, *descent), true),
-                    IrElement::RuleBar { .. } | IrElement::SlantStroke { .. } => {
-                        (Bounds::ZERO, false)
-                    }
+                    IrElement::RuleBar { .. }
+                    | IrElement::SlantStroke { .. }
+                    | IrElement::Contour { .. } => (Bounds::ZERO, false),
                 };
                 if !is_target {
                     continue;
@@ -761,7 +1180,9 @@ impl Snapshot {
                             });
                         }
                     }
-                    IrElement::RuleBar { .. } | IrElement::SlantStroke { .. } => {}
+                    IrElement::RuleBar { .. }
+                    | IrElement::SlantStroke { .. }
+                    | IrElement::Contour { .. } => {}
                 }
             }
         }
@@ -917,6 +1338,22 @@ impl Snapshot {
                             ));
                         }
                     }
+                    IrElement::Contour { bounds, .. } => {
+                        if child.src_len > 0
+                            && cs >= sel_start
+                            && ce <= sel_end
+                            && bounds.width > 0
+                            && bounds.extent_v() > 0
+                        {
+                            raw.push((
+                                cv,
+                                cu,
+                                em_add(cu, bounds.width),
+                                em_sub(cv, bounds.descent),
+                                em_add(cv, bounds.ascent),
+                            ));
+                        }
+                    }
                     IrElement::CaretStop {
                         width,
                         ascent,
@@ -972,6 +1409,100 @@ impl Snapshot {
     }
 }
 
+fn compute_frame_ink_extent(root: &Frame) -> (EmUnit, EmUnit, EmUnit, EmUnit) {
+    let mut min_u: EmUnit = 0;
+    let mut max_u: EmUnit = root.bounds.width.max(0);
+    let mut max_v: EmUnit = root.bounds.ascent;
+    let mut min_v: EmUnit = -root.bounds.descent;
+    let mut stack: Vec<(&Frame, EmUnit, EmUnit)> = Vec::with_capacity(32);
+    stack.push((root, 0, 0));
+
+    while let Some((frame, u, v)) = stack.pop() {
+        if (frame.surface.is_explicit() || frame.border.is_some())
+            && (frame.bounds.width > 0 || frame.bounds.extent_v() > 0)
+        {
+            min_u = min_u.min(u);
+            max_u = max_u.max(em_add(u, frame.bounds.width));
+            max_v = max_v.max(em_add(v, frame.bounds.ascent));
+            min_v = min_v.min(em_sub(v, frame.bounds.descent));
+        }
+        for child in frame.items.iter() {
+            let cu = em_add(u, child.du);
+            let cv = em_add(v, child.dv);
+            match &child.content {
+                IrElement::SubFrame(sub) => stack.push((sub, cu, cv)),
+                IrElement::CharAtom {
+                    ink_start,
+                    ink_end,
+                    bounds,
+                    ..
+                } => {
+                    let s = em_add(cu, *ink_start);
+                    let e = em_add(cu, (*ink_end).max(bounds.width));
+                    min_u = min_u.min(s);
+                    max_u = max_u.max(e);
+                    max_v = max_v.max(em_add(cv, bounds.ascent));
+                    min_v = min_v.min(em_sub(cv, bounds.descent));
+                }
+                IrElement::RuleBar {
+                    width, thickness, ..
+                } => {
+                    if *width > 0 && *thickness > 0 {
+                        min_u = min_u.min(cu);
+                        max_u = max_u.max(em_add(cu, *width));
+                        max_v = max_v.max(em_add(cv, *thickness));
+                        min_v = min_v.min(cv);
+                    }
+                }
+                IrElement::SlantStroke {
+                    width,
+                    ascent,
+                    descent,
+                    thickness,
+                    dir_mask,
+                    ..
+                } => {
+                    if *dir_mask != 0 && *thickness > 0 {
+                        if *width > 0 {
+                            min_u = min_u.min(cu);
+                            max_u = max_u.max(em_add(cu, *width));
+                        }
+                        max_v = max_v.max(em_add(cv, *ascent));
+                        min_v = min_v.min(em_sub(cv, *descent));
+                    }
+                }
+                IrElement::Contour { bounds, steps, .. } => {
+                    if bounds.width > 0 {
+                        min_u = min_u.min(cu);
+                        max_u = max_u.max(em_add(cu, bounds.width));
+                    }
+                    if bounds.extent_v() > 0 {
+                        max_v = max_v.max(em_add(cv, bounds.ascent));
+                        min_v = min_v.min(em_sub(cv, bounds.descent));
+                    }
+                    for st in steps.iter() {
+                        if st.verb != PathVerb::Close {
+                            let su = em_add(cu, st.u);
+                            let sv = em_add(cv, st.v);
+                            min_u = min_u.min(su);
+                            max_u = max_u.max(su);
+                            max_v = max_v.max(sv);
+                            min_v = min_v.min(sv);
+                        }
+                    }
+                }
+                IrElement::CaretStop { .. } => {}
+            }
+        }
+    }
+    (
+        min_u.min(0),
+        max_u.max(root.bounds.width.max(0)),
+        max_v,
+        em_sub(0, min_v),
+    )
+}
+
 #[inline]
 fn spans_overlap(a_start: u32, a_end: u32, b_start: u32, b_end: u32) -> bool {
     if a_start == a_end {
@@ -998,109 +1529,841 @@ fn infer_frame_scale(frame: &Frame, fallback: EmUnit) -> EmUnit {
 }
 
 #[inline]
-fn emit_leaf_item(
-    out: &mut Vec<FlatCmd>,
-    child: &crate::ir::ChildItem,
-    parent_u: EmUnit,
-    parent_v: EmUnit,
-    parent_src_start: u32,
-    active_ink: PaintToken,
-) {
-    let cu = em_add(parent_u, child.du);
-    let cv = em_add(parent_v, child.dv);
-    let cs = parent_src_start.saturating_add(child.rel_src_start);
-    if let Some(cmd) = leaf_to_cmd(child, cu, cv, cs, child.src_len, active_ink) {
-        out.push(cmd);
+fn translate_step(st: PathStep, du: EmUnit, dv: EmUnit) -> PathStep {
+    match st.verb {
+        PathVerb::MoveTo | PathVerb::LineTo => PathStep {
+            verb: st.verb,
+            reserved: [0; 3],
+            u1: 0,
+            v1: 0,
+            u2: 0,
+            v2: 0,
+            u: em_add(du, st.u),
+            v: em_add(dv, st.v),
+        },
+        PathVerb::QuadTo => PathStep {
+            verb: PathVerb::QuadTo,
+            reserved: [0; 3],
+            u1: em_add(du, st.u1),
+            v1: em_add(dv, st.v1),
+            u2: 0,
+            v2: 0,
+            u: em_add(du, st.u),
+            v: em_add(dv, st.v),
+        },
+        PathVerb::CubicTo => PathStep {
+            verb: PathVerb::CubicTo,
+            reserved: [0; 3],
+            u1: em_add(du, st.u1),
+            v1: em_add(dv, st.v1),
+            u2: em_add(du, st.u2),
+            v2: em_add(dv, st.v2),
+            u: em_add(du, st.u),
+            v: em_add(dv, st.v),
+        },
+        PathVerb::Close => st,
     }
 }
 
-#[inline]
-fn leaf_to_cmd(
-    child: &crate::ir::ChildItem,
+#[derive(Copy, Clone)]
+struct EncodedInk {
+    kind: u8,
+    slot: u8,
+    color_le: [u8; 4],
+}
+
+impl EncodedInk {
+    const INHERIT: Self = Self {
+        kind: 0,
+        slot: 0,
+        color_le: [0; 4],
+    };
+
+    #[inline(always)]
+    fn from_token(ink: PaintToken) -> Self {
+        let (kind, slot, fixed_color) = encode_paint_token(ink);
+        Self {
+            kind,
+            slot,
+            color_le: fixed_color.to_le_bytes(),
+        }
+    }
+
+    #[inline(always)]
+    fn resolve(self, child_ink: PaintToken) -> Self {
+        if child_ink == PaintToken::Inherit {
+            self
+        } else {
+            Self::from_token(child_ink)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn push_encoded_cmd(
+    buf: &mut Vec<u8>,
+    op: FlatOp,
+    slot: FontSlot,
+    dir_mask: u8,
+    dashed: u8,
+    enc_ink: EncodedInk,
+    shape_id: u16,
     u: EmUnit,
     v: EmUnit,
+    width: EmUnit,
+    ascent: EmUnit,
+    descent: EmUnit,
+    thickness: EmUnit,
+    scale: EmUnit,
+    codepoint: u32,
+    step_start: u32,
+    step_count: u32,
     src_start: u32,
-    src_len: u32,
-    active_ink: PaintToken,
-) -> Option<FlatCmd> {
-    let src_end = src_start.saturating_add(src_len);
-    match &child.content {
-        IrElement::SubFrame(_) | IrElement::CaretStop { .. } => None,
-        IrElement::CharAtom {
-            slot,
-            scale,
-            codepoint,
-            ink,
-            bounds,
-        } => Some(FlatCmd {
-            op: FlatOp::DrawChar,
-            slot: *slot,
-            dir_mask: 0,
-            dashed: 0,
-            u,
-            v,
-            width: bounds.width,
-            ascent: bounds.ascent,
-            descent: bounds.descent,
-            thickness: 0,
-            scale: *scale,
-            codepoint: *codepoint,
-            ink: ink.resolve(active_ink),
-            src_start,
-            src_end,
-        }),
-        IrElement::RuleBar {
-            width,
-            thickness,
-            ink,
-        } => (*width > 0 && *thickness > 0).then_some(FlatCmd {
+    src_end: u32,
+) {
+    let sh = shape_id.to_le_bytes();
+    let c = enc_ink.color_le;
+    let ub = u.to_le_bytes();
+    let vb = v.to_le_bytes();
+    let wb = width.to_le_bytes();
+    let ab = ascent.to_le_bytes();
+    let db = descent.to_le_bytes();
+    let tb = thickness.to_le_bytes();
+    let sb = scale.to_le_bytes();
+    let cpb = codepoint.to_le_bytes();
+    let ssb = step_start.to_le_bytes();
+    let scb = step_count.to_le_bytes();
+    let b0 = src_start.to_le_bytes();
+    let b1 = src_end.to_le_bytes();
+    buf.extend_from_slice(&[
+        op as u8,
+        slot as u8,
+        dir_mask,
+        dashed,
+        enc_ink.kind,
+        enc_ink.slot,
+        sh[0],
+        sh[1],
+        c[0],
+        c[1],
+        c[2],
+        c[3],
+        ub[0],
+        ub[1],
+        ub[2],
+        ub[3],
+        vb[0],
+        vb[1],
+        vb[2],
+        vb[3],
+        wb[0],
+        wb[1],
+        wb[2],
+        wb[3],
+        ab[0],
+        ab[1],
+        ab[2],
+        ab[3],
+        db[0],
+        db[1],
+        db[2],
+        db[3],
+        tb[0],
+        tb[1],
+        tb[2],
+        tb[3],
+        sb[0],
+        sb[1],
+        sb[2],
+        sb[3],
+        cpb[0],
+        cpb[1],
+        cpb[2],
+        cpb[3],
+        ssb[0],
+        ssb[1],
+        ssb[2],
+        ssb[3],
+        scb[0],
+        scb[1],
+        scb[2],
+        scb[3],
+        b0[0],
+        b0[1],
+        b0[2],
+        b0[3],
+        b1[0],
+        b1[1],
+        b1[2],
+        b1[3],
+    ]);
+}
+
+#[inline(always)]
+fn add_coord(base: EmUnit, delta: EmUnit) -> EmUnit {
+    if base == 0 {
+        delta
+    } else {
+        em_add(base, delta)
+    }
+}
+
+fn encode_frame_commands(
+    root: &Frame,
+    source_len: u32,
+    buf: &mut Vec<u8>,
+    steps_out: &mut Vec<PathStep>,
+) -> u32 {
+    #[derive(Clone)]
+    struct EncCursor<'a> {
+        iter: std::slice::Iter<'a, ChildItem>,
+        frame: &'a Frame,
+        u: EmUnit,
+        v: EmUnit,
+        src_start: u32,
+        src_end: u32,
+        enc_ink: EncodedInk,
+    }
+
+    let start_bytes = buf.len();
+    let root_ink = EncodedInk::INHERIT.resolve(root.ink);
+    if root.surface.is_explicit() && (root.bounds.width > 0 || root.bounds.extent_v() > 0) {
+        push_encoded_cmd(
+            buf,
+            FlatOp::FillRect,
+            FontSlot::MainRegular,
+            0,
+            0,
+            EncodedInk::from_token(root.surface),
+            0,
+            0,
+            0,
+            root.bounds.width,
+            root.bounds.ascent,
+            root.bounds.descent,
+            0,
+            ONE_EM,
+            0,
+            0,
+            0,
+            0,
+            source_len,
+        );
+    }
+
+    let mut cur = EncCursor {
+        iter: root.items.iter(),
+        frame: root,
+        u: 0,
+        v: 0,
+        src_start: 0,
+        src_end: source_len,
+        enc_ink: root_ink,
+    };
+    let mut inline_stack: [Option<EncCursor<'_>>; 16] = [const { None }; 16];
+    let mut inline_len: usize = 0;
+    let mut overflow: Vec<EncCursor<'_>> = Vec::new();
+
+    loop {
+        if let Some(child) = cur.iter.next() {
+            let u = add_coord(cur.u, child.du);
+            let v = add_coord(cur.v, child.dv);
+            let src_start = cur.src_start.wrapping_add(child.rel_src_start);
+
+            match &child.content {
+                IrElement::CharAtom {
+                    slot,
+                    shape_id,
+                    scale,
+                    codepoint,
+                    ink,
+                    bounds,
+                    ..
+                } => {
+                    push_encoded_cmd(
+                        buf,
+                        FlatOp::DrawChar,
+                        *slot,
+                        0,
+                        0,
+                        cur.enc_ink.resolve(*ink),
+                        *shape_id,
+                        u,
+                        v,
+                        bounds.width,
+                        bounds.ascent,
+                        bounds.descent,
+                        0,
+                        *scale,
+                        *codepoint,
+                        0,
+                        0,
+                        src_start,
+                        src_start.wrapping_add(child.src_len),
+                    );
+                }
+                IrElement::SubFrame(sub) => {
+                    let sub_ink = cur.enc_ink.resolve(sub.ink);
+                    let sub_end = src_start.saturating_add(child.src_len);
+                    if sub.surface.is_explicit()
+                        && (sub.bounds.width > 0 || sub.bounds.extent_v() > 0)
+                    {
+                        push_encoded_cmd(
+                            buf,
+                            FlatOp::FillRect,
+                            FontSlot::MainRegular,
+                            0,
+                            0,
+                            EncodedInk::from_token(sub.surface),
+                            0,
+                            u,
+                            v,
+                            sub.bounds.width,
+                            sub.bounds.ascent,
+                            sub.bounds.descent,
+                            0,
+                            ONE_EM,
+                            0,
+                            0,
+                            0,
+                            src_start,
+                            sub_end,
+                        );
+                    }
+                    if sub.items.is_empty() {
+                        if let Some(border) = sub.border
+                            && border.thickness > 0
+                        {
+                            push_encoded_cmd(
+                                buf,
+                                FlatOp::StrokeRect,
+                                FontSlot::MainRegular,
+                                0,
+                                u8::from(border.dashed),
+                                sub_ink.resolve(border.ink),
+                                0,
+                                u,
+                                v,
+                                sub.bounds.width,
+                                sub.bounds.ascent,
+                                sub.bounds.descent,
+                                border.thickness,
+                                ONE_EM,
+                                0,
+                                0,
+                                0,
+                                src_start,
+                                sub_end,
+                            );
+                        }
+                    } else if sub.border.is_none()
+                        && sub.items.iter().all(|g| {
+                            matches!(
+                                g.content,
+                                IrElement::CharAtom {
+                                    ink: PaintToken::Inherit,
+                                    ..
+                                }
+                            )
+                        })
+                    {
+                        buf.reserve(sub.items.len() * 60);
+                        for leaf in sub.items.iter() {
+                            if let IrElement::CharAtom {
+                                slot,
+                                shape_id,
+                                scale,
+                                codepoint,
+                                bounds,
+                                ..
+                            } = &leaf.content
+                            {
+                                let lu = add_coord(u, leaf.du);
+                                let lv = add_coord(v, leaf.dv);
+                                let ls = src_start.wrapping_add(leaf.rel_src_start);
+                                push_encoded_cmd(
+                                    buf,
+                                    FlatOp::DrawChar,
+                                    *slot,
+                                    0,
+                                    0,
+                                    sub_ink,
+                                    *shape_id,
+                                    lu,
+                                    lv,
+                                    bounds.width,
+                                    bounds.ascent,
+                                    bounds.descent,
+                                    0,
+                                    *scale,
+                                    *codepoint,
+                                    0,
+                                    0,
+                                    ls,
+                                    ls.wrapping_add(leaf.src_len),
+                                );
+                            }
+                        }
+                    } else {
+                        if inline_len < inline_stack.len() {
+                            inline_stack[inline_len] = Some(cur);
+                            inline_len += 1;
+                        } else {
+                            overflow.push(cur);
+                        }
+                        buf.reserve(sub.items.len() * 60);
+                        cur = EncCursor {
+                            iter: sub.items.iter(),
+                            frame: sub,
+                            u,
+                            v,
+                            src_start,
+                            src_end: sub_end,
+                            enc_ink: sub_ink,
+                        };
+                    }
+                }
+                IrElement::CaretStop { .. } => {}
+                IrElement::RuleBar {
+                    width,
+                    thickness,
+                    ink,
+                } => {
+                    if *width > 0 && *thickness > 0 {
+                        push_encoded_cmd(
+                            buf,
+                            FlatOp::FillRect,
+                            FontSlot::MainRegular,
+                            0,
+                            0,
+                            cur.enc_ink.resolve(*ink),
+                            0,
+                            u,
+                            v,
+                            *width,
+                            *thickness,
+                            0,
+                            *thickness,
+                            ONE_EM,
+                            0,
+                            0,
+                            0,
+                            src_start,
+                            src_start.saturating_add(child.src_len),
+                        );
+                    }
+                }
+                IrElement::SlantStroke {
+                    width,
+                    ascent,
+                    descent,
+                    thickness,
+                    dir_mask,
+                    ink,
+                } => {
+                    if *dir_mask != 0 && *thickness > 0 {
+                        push_encoded_cmd(
+                            buf,
+                            FlatOp::DrawLine,
+                            FontSlot::MainRegular,
+                            *dir_mask,
+                            0,
+                            cur.enc_ink.resolve(*ink),
+                            0,
+                            u,
+                            v,
+                            *width,
+                            *ascent,
+                            *descent,
+                            *thickness,
+                            ONE_EM,
+                            0,
+                            0,
+                            0,
+                            src_start,
+                            src_start.saturating_add(child.src_len),
+                        );
+                    }
+                }
+                IrElement::Contour { bounds, steps, ink } => {
+                    if !steps.is_empty() {
+                        let step_start = steps_out.len() as u32;
+                        let step_count = steps.len() as u32;
+                        steps_out.reserve(steps.len());
+                        for &st in steps.iter() {
+                            steps_out.push(translate_step(st, u, v));
+                        }
+                        push_encoded_cmd(
+                            buf,
+                            FlatOp::FillContour,
+                            FontSlot::MainRegular,
+                            0,
+                            0,
+                            cur.enc_ink.resolve(*ink),
+                            0,
+                            u,
+                            v,
+                            bounds.width,
+                            bounds.ascent,
+                            bounds.descent,
+                            0,
+                            ONE_EM,
+                            0,
+                            step_start,
+                            step_count,
+                            src_start,
+                            src_start.saturating_add(child.src_len),
+                        );
+                    }
+                }
+            }
+            continue;
+        }
+
+        if let Some(border) = cur.frame.border
+            && border.thickness > 0
+        {
+            push_encoded_cmd(
+                buf,
+                FlatOp::StrokeRect,
+                FontSlot::MainRegular,
+                0,
+                u8::from(border.dashed),
+                cur.enc_ink.resolve(border.ink),
+                0,
+                cur.u,
+                cur.v,
+                cur.frame.bounds.width,
+                cur.frame.bounds.ascent,
+                cur.frame.bounds.descent,
+                border.thickness,
+                ONE_EM,
+                0,
+                0,
+                0,
+                cur.src_start,
+                cur.src_end,
+            );
+        }
+
+        if let Some(prev) = overflow.pop() {
+            cur = prev;
+        } else if inline_len > 0 {
+            inline_len -= 1;
+            cur = inline_stack[inline_len].take().unwrap();
+        } else {
+            break;
+        }
+    }
+
+    ((buf.len() - start_bytes) / 60) as u32
+}
+
+pub(crate) fn walk_frame_commands(
+    root: &Frame,
+    source_len: u32,
+    steps_out: &mut Vec<PathStep>,
+    mut emit: impl FnMut(FlatCmd),
+) {
+    #[derive(Clone)]
+    struct Cursor<'a> {
+        iter: std::slice::Iter<'a, ChildItem>,
+        frame: &'a Frame,
+        u: EmUnit,
+        v: EmUnit,
+        src_start: u32,
+        src_end: u32,
+        active_ink: PaintToken,
+    }
+
+    let root_ink = root.ink.resolve(PaintToken::Inherit);
+    if root.surface.is_explicit() && (root.bounds.width > 0 || root.bounds.extent_v() > 0) {
+        emit(FlatCmd {
             op: FlatOp::FillRect,
             slot: FontSlot::MainRegular,
             dir_mask: 0,
             dashed: 0,
-            u,
-            v,
-            width: *width,
-            ascent: *thickness,
-            descent: 0,
-            thickness: *thickness,
+            shape_id: 0,
+            reserved: 0,
+            u: 0,
+            v: 0,
+            width: root.bounds.width,
+            ascent: root.bounds.ascent,
+            descent: root.bounds.descent,
+            thickness: 0,
             scale: ONE_EM,
             codepoint: 0,
-            ink: ink.resolve(active_ink),
-            src_start,
-            src_end,
-        }),
-        IrElement::SlantStroke {
-            width,
-            ascent,
-            descent,
-            thickness,
-            dir_mask,
-            ink,
-        } => (*dir_mask != 0 && *thickness > 0).then_some(FlatCmd {
-            op: FlatOp::DrawLine,
-            slot: FontSlot::MainRegular,
-            dir_mask: *dir_mask,
-            dashed: 0,
-            u,
-            v,
-            width: *width,
-            ascent: *ascent,
-            descent: *descent,
-            thickness: *thickness,
-            scale: ONE_EM,
-            codepoint: 0,
-            ink: ink.resolve(active_ink),
-            src_start,
-            src_end,
-        }),
+            step_start: 0,
+            step_count: 0,
+            ink: root.surface,
+            src_start: 0,
+            src_end: source_len,
+        });
+    }
+
+    let mut cur = Cursor {
+        iter: root.items.iter(),
+        frame: root,
+        u: 0,
+        v: 0,
+        src_start: 0,
+        src_end: source_len,
+        active_ink: root_ink,
+    };
+    let mut inline_stack: [Option<Cursor<'_>>; 16] = [const { None }; 16];
+    let mut inline_len: usize = 0;
+    let mut overflow: Vec<Cursor<'_>> = Vec::new();
+
+    loop {
+        if let Some(child) = cur.iter.next() {
+            let u = add_coord(cur.u, child.du);
+            let v = add_coord(cur.v, child.dv);
+            let src_start = cur.src_start.saturating_add(child.rel_src_start);
+            let active_ink = cur.active_ink;
+
+            match &child.content {
+                IrElement::CaretStop { .. } => {}
+                IrElement::SubFrame(sub) => {
+                    let sub_ink = sub.ink.resolve(active_ink);
+                    let sub_end = src_start.saturating_add(child.src_len);
+                    if sub.surface.is_explicit()
+                        && (sub.bounds.width > 0 || sub.bounds.extent_v() > 0)
+                    {
+                        emit(FlatCmd {
+                            op: FlatOp::FillRect,
+                            slot: FontSlot::MainRegular,
+                            dir_mask: 0,
+                            dashed: 0,
+                            shape_id: 0,
+                            reserved: 0,
+                            u,
+                            v,
+                            width: sub.bounds.width,
+                            ascent: sub.bounds.ascent,
+                            descent: sub.bounds.descent,
+                            thickness: 0,
+                            scale: ONE_EM,
+                            codepoint: 0,
+                            step_start: 0,
+                            step_count: 0,
+                            ink: sub.surface,
+                            src_start,
+                            src_end: sub_end,
+                        });
+                    }
+                    if sub.items.is_empty() {
+                        if let Some(border) = sub.border
+                            && border.thickness > 0
+                        {
+                            emit(FlatCmd {
+                                op: FlatOp::StrokeRect,
+                                slot: FontSlot::MainRegular,
+                                dir_mask: 0,
+                                dashed: u8::from(border.dashed),
+                                shape_id: 0,
+                                reserved: 0,
+                                u,
+                                v,
+                                width: sub.bounds.width,
+                                ascent: sub.bounds.ascent,
+                                descent: sub.bounds.descent,
+                                thickness: border.thickness,
+                                scale: ONE_EM,
+                                codepoint: 0,
+                                step_start: 0,
+                                step_count: 0,
+                                ink: border.ink.resolve(sub_ink),
+                                src_start,
+                                src_end: sub_end,
+                            });
+                        }
+                    } else {
+                        if inline_len < inline_stack.len() {
+                            inline_stack[inline_len] = Some(cur);
+                            inline_len += 1;
+                        } else {
+                            overflow.push(cur);
+                        }
+                        cur = Cursor {
+                            iter: sub.items.iter(),
+                            frame: sub,
+                            u,
+                            v,
+                            src_start,
+                            src_end: sub_end,
+                            active_ink: sub_ink,
+                        };
+                    }
+                }
+                IrElement::CharAtom {
+                    slot,
+                    shape_id,
+                    scale,
+                    codepoint,
+                    ink,
+                    bounds,
+                    ..
+                } => {
+                    emit(FlatCmd {
+                        op: FlatOp::DrawChar,
+                        slot: *slot,
+                        dir_mask: 0,
+                        dashed: 0,
+                        shape_id: *shape_id,
+                        reserved: 0,
+                        u,
+                        v,
+                        width: bounds.width,
+                        ascent: bounds.ascent,
+                        descent: bounds.descent,
+                        thickness: 0,
+                        scale: *scale,
+                        codepoint: *codepoint,
+                        step_start: 0,
+                        step_count: 0,
+                        ink: ink.resolve(active_ink),
+                        src_start,
+                        src_end: src_start.saturating_add(child.src_len),
+                    });
+                }
+                IrElement::RuleBar {
+                    width,
+                    thickness,
+                    ink,
+                } => {
+                    if *width > 0 && *thickness > 0 {
+                        emit(FlatCmd {
+                            op: FlatOp::FillRect,
+                            slot: FontSlot::MainRegular,
+                            dir_mask: 0,
+                            dashed: 0,
+                            shape_id: 0,
+                            reserved: 0,
+                            u,
+                            v,
+                            width: *width,
+                            ascent: *thickness,
+                            descent: 0,
+                            thickness: *thickness,
+                            scale: ONE_EM,
+                            codepoint: 0,
+                            step_start: 0,
+                            step_count: 0,
+                            ink: ink.resolve(active_ink),
+                            src_start,
+                            src_end: src_start.saturating_add(child.src_len),
+                        });
+                    }
+                }
+                IrElement::SlantStroke {
+                    width,
+                    ascent,
+                    descent,
+                    thickness,
+                    dir_mask,
+                    ink,
+                } => {
+                    if *dir_mask != 0 && *thickness > 0 {
+                        emit(FlatCmd {
+                            op: FlatOp::DrawLine,
+                            slot: FontSlot::MainRegular,
+                            dir_mask: *dir_mask,
+                            dashed: 0,
+                            shape_id: 0,
+                            reserved: 0,
+                            u,
+                            v,
+                            width: *width,
+                            ascent: *ascent,
+                            descent: *descent,
+                            thickness: *thickness,
+                            scale: ONE_EM,
+                            codepoint: 0,
+                            step_start: 0,
+                            step_count: 0,
+                            ink: ink.resolve(active_ink),
+                            src_start,
+                            src_end: src_start.saturating_add(child.src_len),
+                        });
+                    }
+                }
+                IrElement::Contour { bounds, steps, ink } => {
+                    if !steps.is_empty() {
+                        let step_start = steps_out.len() as u32;
+                        let step_count = steps.len() as u32;
+                        steps_out.reserve(steps.len());
+                        for &st in steps.iter() {
+                            steps_out.push(translate_step(st, u, v));
+                        }
+                        emit(FlatCmd {
+                            op: FlatOp::FillContour,
+                            slot: FontSlot::MainRegular,
+                            dir_mask: 0,
+                            dashed: 0,
+                            shape_id: 0,
+                            reserved: 0,
+                            u,
+                            v,
+                            width: bounds.width,
+                            ascent: bounds.ascent,
+                            descent: bounds.descent,
+                            thickness: 0,
+                            scale: ONE_EM,
+                            codepoint: 0,
+                            step_start,
+                            step_count,
+                            ink: ink.resolve(active_ink),
+                            src_start,
+                            src_end: src_start.saturating_add(child.src_len),
+                        });
+                    }
+                }
+            }
+            continue;
+        }
+
+        if let Some(border) = cur.frame.border
+            && border.thickness > 0
+        {
+            emit(FlatCmd {
+                op: FlatOp::StrokeRect,
+                slot: FontSlot::MainRegular,
+                dir_mask: 0,
+                dashed: u8::from(border.dashed),
+                shape_id: 0,
+                reserved: 0,
+                u: cur.u,
+                v: cur.v,
+                width: cur.frame.bounds.width,
+                ascent: cur.frame.bounds.ascent,
+                descent: cur.frame.bounds.descent,
+                thickness: border.thickness,
+                scale: ONE_EM,
+                codepoint: 0,
+                step_start: 0,
+                step_count: 0,
+                ink: border.ink.resolve(cur.active_ink),
+                src_start: cur.src_start,
+                src_end: cur.src_end,
+            });
+        }
+
+        if let Some(prev) = overflow.pop() {
+            cur = prev;
+        } else if inline_len > 0 {
+            inline_len -= 1;
+            cur = inline_stack[inline_len].take().unwrap();
+        } else {
+            break;
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{BorderSpec, ChildItem, HALF_EM, ThemeSlot};
+    use crate::ir::{BorderSpec, HALF_EM, ThemeSlot};
 
     fn sample_fraction_snapshot() -> Snapshot {
         // Simulates `\frac{}{x}` (10 bytes: `\frac` 0..5, `{}` 5..7 interior 6, `{x}` 7..10 `x` at 8..9)
@@ -1138,8 +2401,11 @@ mod tests {
                 src_len: 1,
                 content: IrElement::CharAtom {
                     slot: FontSlot::MathItalic,
+                    shape_id: 120,
                     scale: script_scale,
                     codepoint: u32::from('x'),
+                    ink_start: 0,
+                    ink_end: HALF_EM,
                     ink: PaintToken::Inherit,
                     bounds: Bounds::new(HALF_EM, 28_000, 2_000),
                 },

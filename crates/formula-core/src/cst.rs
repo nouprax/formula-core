@@ -268,12 +268,57 @@ impl CstElement {
 ///
 /// Contains *only* `kind`, `text_len`, `hash128`, and `Arc`-shared `children` —
 /// zero absolute offsets, line/column numbers, or parent pointers.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq)]
 pub struct CstNode {
     pub kind: NodeKind,
     pub text_len: u32,
     pub hash128: u128,
     pub children: Arc<[CstElement]>,
+}
+
+impl PartialEq for CstNode {
+    fn eq(&self, other: &Self) -> bool {
+        if self.hash128 != other.hash128
+            || self.kind != other.kind
+            || self.text_len != other.text_len
+            || self.children.len() != other.children.len()
+        {
+            return false;
+        }
+        if Arc::ptr_eq(&self.children, &other.children) {
+            return true;
+        }
+        let mut stack: Vec<(&[CstElement], &[CstElement])> =
+            vec![(&self.children, &other.children)];
+        while let Some((a_slice, b_slice)) = stack.pop() {
+            for (a, b) in a_slice.iter().zip(b_slice.iter()) {
+                match (a, b) {
+                    (CstElement::Token(ta), CstElement::Token(tb)) => {
+                        if ta != tb {
+                            return false;
+                        }
+                    }
+                    (CstElement::Node(na), CstElement::Node(nb)) => {
+                        if Arc::ptr_eq(na, nb) {
+                            continue;
+                        }
+                        if na.hash128 != nb.hash128
+                            || na.kind != nb.kind
+                            || na.text_len != nb.text_len
+                            || na.children.len() != nb.children.len()
+                        {
+                            return false;
+                        }
+                        if !Arc::ptr_eq(&na.children, &nb.children) && !na.children.is_empty() {
+                            stack.push((&na.children, &nb.children));
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+        }
+        true
+    }
 }
 
 impl CstNode {
@@ -333,7 +378,7 @@ impl CstNode {
 
 impl Drop for CstNode {
     /// Iterative drop so deeply nested `Arc<CstNode>` trees (2,000+ levels)
-    /// never overflow small thread stacks.
+    /// never overflow small thread stacks, without allocating for flat/shallow scopes.
     fn drop(&mut self) {
         let Some(root_slice) = Arc::get_mut(&mut self.children) else {
             return;
@@ -341,7 +386,19 @@ impl Drop for CstNode {
         let mut stack: Vec<Arc<CstNode>> = Vec::new();
         let placeholder = CstElement::Token(CstToken::new(TokenKind::Whitespace, ""));
         for elem in root_slice.iter_mut() {
-            if let CstElement::Node(sub_arc) = std::mem::replace(elem, placeholder.clone()) {
+            let has_nested = match elem {
+                CstElement::Node(sub) => {
+                    Arc::strong_count(sub) == 1
+                        && sub
+                            .children
+                            .iter()
+                            .any(|g| matches!(g, CstElement::Node(_)))
+                }
+                CstElement::Token(_) => false,
+            };
+            if has_nested
+                && let CstElement::Node(sub_arc) = std::mem::replace(elem, placeholder.clone())
+            {
                 stack.push(sub_arc);
             }
         }
@@ -350,7 +407,19 @@ impl Drop for CstNode {
                 && let Some(inner_slice) = Arc::get_mut(&mut sub_node.children)
             {
                 for elem in inner_slice.iter_mut() {
-                    if let CstElement::Node(next_arc) = std::mem::replace(elem, placeholder.clone())
+                    let has_nested = match elem {
+                        CstElement::Node(sub) => {
+                            Arc::strong_count(sub) == 1
+                                && sub
+                                    .children
+                                    .iter()
+                                    .any(|g| matches!(g, CstElement::Node(_)))
+                        }
+                        CstElement::Token(_) => false,
+                    };
+                    if has_nested
+                        && let CstElement::Node(next_arc) =
+                            std::mem::replace(elem, placeholder.clone())
                     {
                         stack.push(next_arc);
                     }
@@ -585,10 +654,17 @@ pub fn lex_tokens(src: &str) -> Vec<CstToken> {
                     let word = &src[i..end];
                     if word == "\\verb" {
                         let mut v_end = end;
-                        if v_end < len && bytes[v_end] == b'*' {
-                            v_end += 1;
-                        }
                         if v_end < len && !matches!(bytes[v_end], b' ' | b'\t' | b'\r' | b'\n') {
+                            if bytes[v_end] == b'*' {
+                                let line_rest =
+                                    src[v_end + 1..].split(['\n', '\r']).next().unwrap_or("");
+                                if !line_rest.contains('*')
+                                    && v_end + 1 < len
+                                    && !matches!(bytes[v_end + 1], b' ' | b'\t' | b'\r' | b'\n')
+                                {
+                                    v_end += 1;
+                                }
+                            }
                             let delim_ch = src[v_end..].chars().next().unwrap_or('|');
                             v_end += delim_ch.len_utf8();
                             while v_end < len {
@@ -674,6 +750,10 @@ pub fn lex_tokens(src: &str) -> Vec<CstToken> {
             b'\'' => {
                 out.push(CstToken::new(TokenKind::PrimeMark, "'"));
                 i += 1;
+            }
+            0xE2 if i + 2 < len && bytes[i + 1] == 0x80 && bytes[i + 2] == 0x99 => {
+                out.push(CstToken::new(TokenKind::PrimeMark, &src[i..i + 3]));
+                i += 3;
             }
             b' ' | b'\t' | b'\r' | b'\n' => {
                 let mut end = i + 1;
@@ -835,6 +915,7 @@ fn env_accepts_opt_bracket(env_name: &str) -> bool {
             | "rgathered"
             | "multlined"
             | "empheq"
+            | "indentalign"
             | "matrix*"
             | "pmatrix*"
             | "bmatrix*"
@@ -860,6 +941,7 @@ fn env_accepts_mand_brace(env_name: &str) -> bool {
             | "crampedsubarray"
             | "spreadlines"
             | "empheq"
+            | "indentalign"
             | "alignat"
             | "alignat*"
             | "alignedat"
@@ -1224,6 +1306,23 @@ fn compute_env_header_end(env_name: &str, elems: &[CstElement], start: usize) ->
                 && let Some(close_idx2) = find_matching_bracket(elems, pos)
             {
                 pos = close_idx2 + 1;
+            } else if env_name == "indentalign" {
+                for _ in 0..2 {
+                    let mut q = pos;
+                    while q < elems.len() && is_ws_or_comment(&elems[q]) {
+                        q += 1;
+                    }
+                    if q < elems.len()
+                        && elems[q]
+                            .as_token()
+                            .is_some_and(|t| t.kind() == TokenKind::OpenBracket)
+                        && let Some(close_idx_next) = find_matching_bracket(elems, q)
+                    {
+                        pos = close_idx_next + 1;
+                    } else {
+                        break;
+                    }
+                }
             }
         }
     }
@@ -1606,9 +1705,8 @@ fn collect_enclosing_scopes(
 
 #[derive(Clone, Debug)]
 struct EnvMeta {
-    has_opt_bracket: bool,
+    can_take_opt_bracket: bool,
     has_mand_brace: bool,
-    accepts_opt_bracket: bool,
     accepts_mand_brace: bool,
     header_elem_count: usize,
 }
@@ -1635,21 +1733,41 @@ fn env_interior_bounds(env_node: &CstNode) -> Option<(usize, usize, EnvMeta)> {
 
     let (env_name, base_hdr) = extract_env_name_from_elements(&env_node.children)?;
     let extra_hdr = &env_node.children[base_hdr..first_row_idx];
-    let has_opt_bracket = extra_hdr.iter().any(|c| {
-        c.as_token()
-            .is_some_and(|t| t.kind() == TokenKind::OpenBracket)
-    });
+    let mut opt_bracket_count = 0usize;
+    let mut bracket_depth = 0usize;
+    for c in extra_hdr {
+        if let Some(tok) = c.as_token() {
+            match tok.kind() {
+                TokenKind::OpenBracket => {
+                    if bracket_depth == 0 {
+                        opt_bracket_count += 1;
+                    }
+                    bracket_depth += 1;
+                }
+                TokenKind::CloseBracket => {
+                    bracket_depth = bracket_depth.saturating_sub(1);
+                }
+                _ => {}
+            }
+        }
+    }
     let has_mand_brace = extra_hdr
         .iter()
         .any(|c| c.as_node().is_some_and(|n| n.kind == NodeKind::BraceScope));
+    let max_opt_brackets = match env_name.as_str() {
+        "indentalign" => 3,
+        "multlined" => 2,
+        _ if env_accepts_opt_bracket(&env_name) => 1,
+        _ => 0,
+    };
+    let can_take_opt_bracket = !has_mand_brace && opt_bracket_count < max_opt_brackets;
 
     Some((
         header_bytes,
         trailer_bytes,
         EnvMeta {
-            has_opt_bracket,
+            can_take_opt_bracket,
             has_mand_brace,
-            accepts_opt_bracket: env_accepts_opt_bracket(&env_name),
             accepts_mand_brace: env_accepts_mand_brace(&env_name),
             header_elem_count: first_row_idx,
         },
@@ -1664,9 +1782,7 @@ fn build_row_start_context(
     if row_child_idx == meta.header_elem_count {
         return EnvCellContext {
             is_first_cell_after_header: true,
-            env_takes_opt_bracket: meta.accepts_opt_bracket
-                && !meta.has_opt_bracket
-                && !meta.has_mand_brace,
+            env_takes_opt_bracket: meta.can_take_opt_bracket,
             env_takes_mand_brace: meta.accepts_mand_brace && !meta.has_mand_brace,
             after_backslash_break_without_bracket: false,
             after_cr_word: false,
@@ -1871,11 +1987,7 @@ fn try_reparse_scope(
                 .iter()
                 .find(|t| !matches!(t.kind(), TokenKind::Whitespace | TokenKind::Comment))
             {
-                if meta.accepts_opt_bracket
-                    && !meta.has_opt_bracket
-                    && !meta.has_mand_brace
-                    && first_tok.kind() == TokenKind::OpenBracket
-                {
+                if meta.can_take_opt_bracket && first_tok.kind() == TokenKind::OpenBracket {
                     return None;
                 }
                 if meta.accepts_mand_brace
@@ -1945,8 +2057,13 @@ fn ends_with_boundary_escape(interior: &str) -> bool {
 }
 
 fn verb_span_is_closed(span: &str) -> bool {
-    let rest = span.strip_prefix("\\verb").unwrap_or("");
-    let rest = rest.strip_prefix('*').unwrap_or(rest);
+    let mut rest = span.strip_prefix("\\verb").unwrap_or("");
+    if let Some(after_star) = rest.strip_prefix('*')
+        && !after_star.is_empty()
+        && !after_star.ends_with('*')
+    {
+        rest = after_star;
+    }
     let mut chars = rest.chars();
     let Some(delim) = chars.next() else {
         return false;

@@ -208,3 +208,29 @@ TEST(glyphs_match_outlines) {
     CHECK(solid > 0, "glyphs drew nothing");
     CHECK(stray == 0, std::to_string(stray) + " pixels are more than a pixel away");
 }
+
+TEST(session_incremental_and_queries) {
+    fc::Renderer math(test::graphics().write.Get());
+    fc::Session session = fc::Session::source("\\frac{a + b}{c + d}", true);
+    FcBounds b0 = session.bounds();
+    CHECK(b0.width > 0 && b0.ascent > 0 && b0.descent > 0, "session bounds");
+    auto [cmds0, count0] = session.tape();
+    CHECK(cmds0 != nullptr && count0 >= 5, "session tape");
+
+    session.edit(6, 7, "x_1");
+    FcStepStats st = session.stats();
+    CHECK(st.frame_hits >= 1, "incremental frame reuse");
+
+    FcCaretBox caret = session.caret(6, false);
+    CHECK(caret.scale > 0, "caret scale");
+    FcHitOutcome hit = session.hit(caret.u + 1000, caret.v_base + 4000);
+    CHECK(hit.utf8_offset <= 22, "hit test offset");
+    std::vector<FcRectBox> sel = session.selection(6, 9);
+    CHECK(!sel.empty(), "selection rects");
+
+    test::Canvas canvas(160, 80);
+    auto ink = canvas.brush(0, 0, 0);
+    canvas.target->BeginDraw();
+    session.draw(canvas.target.Get(), math.face(), {12, 44}, 24, ink.Get());
+    CHECK(SUCCEEDED(canvas.target->EndDraw()), "session draw");
+}

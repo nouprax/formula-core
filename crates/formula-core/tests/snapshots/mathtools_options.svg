@@ -16,23 +16,20 @@
 <path id="g5997" d="M0.5530 -0.0000L0.5530 -0.0560L0.3990 -0.0560L0.3990 -0.6210C0.3990 -0.6560 0.3920 -0.6560 0.3500 -0.6560C0.2880 -0.6060 0.2060 -0.5920 0.1260 -0.5920L0.1020 -0.5920L0.1020 -0.5360L0.1260 -0.5360C0.1660 -0.5360 0.2270 -0.5430 0.2690 -0.5570L0.2690 -0.0560L0.1110 -0.0560L0.1110 -0.0000C0.1600 -0.0040 0.2800 -0.0040 0.3340 -0.0040L0.4420 -0.0030C0.4720 -0.0030 0.5240 -0.0020 0.5530 -0.0000Z"/>
 </defs>
 <g transform="translate(4.80 99.11)">
-<rect x="0.00" y="-94.31" width="275.96" height="1.92"/>
-<rect x="0.00" y="-15.78" width="275.96" height="1.92"/>
-<rect x="0.00" y="-94.31" width="1.92" height="80.45"/>
-<rect x="274.04" y="-94.31" width="1.92" height="80.45"/>
 <use href="#g3555" transform="translate(16.32 -42.08) scale(48.000)"/>
 <use href="#g9" transform="translate(44.16 -42.08) scale(48.000)"/>
 <use href="#g3572" transform="translate(62.83 -42.08) scale(48.000)"/>
 <use href="#g10" transform="translate(90.29 -42.08) scale(48.000)"/>
-<use href="#g30" transform="translate(122.29 -42.08) scale(48.000)"/>
+<use href="#g30" transform="translate(122.30 -42.08) scale(48.000)"/>
 <use href="#g3550" transform="translate(172.97 -42.08) scale(48.000)"/>
 <use href="#g27" transform="translate(211.70 -43.74) scale(48.000)"/>
 <use href="#g3551" transform="translate(238.37 -42.08) scale(48.000)"/>
-<use href="#g3556" transform="translate(84.86 53.03) scale(48.000)"/>
-<use href="#g1059" transform="translate(122.29 53.03) scale(48.000)"/>
-<use href="#g5997" transform="translate(179.11 27.59) scale(33.600)"/>
-<use href="#g5979" transform="translate(200.85 27.59) scale(33.600)"/>
-<use href="#g5521" transform="translate(203.47 64.88) scale(33.600)"/>
+<rect x="0.00" y="-94.31" width="275.96" height="80.45" fill="none" stroke="currentColor" stroke-width="1.92"/>
+<use href="#g3556" transform="translate(84.87 53.03) scale(48.000)"/>
+<use href="#g1059" transform="translate(122.30 53.03) scale(48.000)"/>
+<use href="#g5997" transform="translate(179.12 27.59) scale(33.600)"/>
+<use href="#g5979" transform="translate(200.86 27.59) scale(33.600)"/>
+<use href="#g5521" transform="translate(203.48 64.88) scale(33.600)"/>
 <use href="#g3526" transform="translate(225.28 53.03) scale(48.000)"/>
 </g>
 </svg>

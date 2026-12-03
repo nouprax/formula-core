@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="516.37" height="133.24" viewBox="0 0 516.37 133.24">
+<svg xmlns="http://www.w3.org/2000/svg" width="516.38" height="133.24" viewBox="0 0 516.38 133.24">
 <defs>
 <path id="g9" d="M0.3320 0.2380C0.3320 0.2350 0.3300 0.2320 0.3280 0.2300C0.2240 0.1520 0.1550 -0.0480 0.1550 -0.2080L0.1550 -0.2920C0.1550 -0.4520 0.2240 -0.6520 0.3280 -0.7300C0.3300 -0.7320 0.3320 -0.7350 0.3320 -0.7380C0.3320 -0.7430 0.3270 -0.7480 0.3220 -0.7480C0.3200 -0.7480 0.3180 -0.7470 0.3160 -0.7460C0.2060 -0.6630 0.1010 -0.4630 0.1010 -0.2920L0.1010 -0.2080C0.1010 -0.0370 0.2060 0.1630 0.3160 0.2460C0.3180 0.2470 0.3200 0.2480 0.3220 0.2480C0.3270 0.2480 0.3320 0.2430 0.3320 0.2380Z"/>
 <path id="g10" d="M0.2880 -0.2080L0.2880 -0.2920C0.2880 -0.4630 0.1830 -0.6630 0.0730 -0.7460C0.0710 -0.7470 0.0690 -0.7480 0.0670 -0.7480C0.0620 -0.7480 0.0570 -0.7430 0.0570 -0.7380C0.0570 -0.7350 0.0590 -0.7320 0.0610 -0.7300C0.1650 -0.6520 0.2340 -0.4520 0.2340 -0.2920L0.2340 -0.2080C0.2340 -0.0480 0.1650 0.1520 0.0610 0.2300C0.0590 0.2320 0.0570 0.2350 0.0570 0.2380C0.0570 0.2430 0.0620 0.2480 0.0670 0.2480C0.0690 0.2480 0.0710 0.2470 0.0730 0.2460C0.1830 0.1630 0.2880 -0.0370 0.2880 -0.2080Z"/>
@@ -18,14 +18,14 @@
 <use href="#g10" transform="translate(124.01 0.00) scale(48.000)"/>
 <use href="#g5533" transform="translate(142.68 -17.42) scale(33.600)"/>
 <use href="#g30" transform="translate(177.82 0.00) scale(48.000)"/>
-<use href="#g3550" transform="translate(228.49 0.00) scale(48.000)"/>
+<use href="#g3550" transform="translate(228.50 0.00) scale(48.000)"/>
 <use href="#g5533" transform="translate(253.89 -17.42) scale(33.600)"/>
 <use href="#g12" transform="translate(286.36 0.00) scale(48.000)"/>
 <use href="#g19" transform="translate(334.37 0.00) scale(48.000)"/>
 <use href="#g3550" transform="translate(358.37 0.00) scale(48.000)"/>
 <use href="#g3551" transform="translate(383.76 0.00) scale(48.000)"/>
-<use href="#g12" transform="translate(415.69 0.00) scale(48.000)"/>
-<use href="#g3551" transform="translate(463.70 0.00) scale(48.000)"/>
+<use href="#g12" transform="translate(415.70 0.00) scale(48.000)"/>
+<use href="#g3551" transform="translate(463.71 0.00) scale(48.000)"/>
 <use href="#g5533" transform="translate(484.97 -17.42) scale(33.600)"/>
 <use href="#g9" transform="translate(0.00 72.00) scale(48.000)"/>
 <use href="#g3550" transform="translate(18.67 72.00) scale(48.000)"/>
@@ -34,14 +34,14 @@
 <use href="#g10" transform="translate(124.01 72.00) scale(48.000)"/>
 <use href="#g5533" transform="translate(142.68 54.58) scale(33.600)"/>
 <use href="#g30" transform="translate(177.82 72.00) scale(48.000)"/>
-<use href="#g3550" transform="translate(228.49 72.00) scale(48.000)"/>
+<use href="#g3550" transform="translate(228.50 72.00) scale(48.000)"/>
 <use href="#g5533" transform="translate(253.89 54.58) scale(33.600)"/>
 <use href="#g993" transform="translate(286.36 72.00) scale(48.000)"/>
 <use href="#g19" transform="translate(334.37 72.00) scale(48.000)"/>
 <use href="#g3550" transform="translate(358.37 72.00) scale(48.000)"/>
 <use href="#g3551" transform="translate(383.76 72.00) scale(48.000)"/>
-<use href="#g12" transform="translate(415.69 72.00) scale(48.000)"/>
-<use href="#g3551" transform="translate(463.70 72.00) scale(48.000)"/>
+<use href="#g12" transform="translate(415.70 72.00) scale(48.000)"/>
+<use href="#g3551" transform="translate(463.71 72.00) scale(48.000)"/>
 <use href="#g5533" transform="translate(484.97 54.58) scale(33.600)"/>
 </g>
 </svg>

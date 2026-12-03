@@ -14,7 +14,7 @@ import re
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TSV = ROOT / "crates/formula-core/testdata/regexp/mathjax.tsv"
-SOURCES = ROOT / "crates/formula-core/src/tex/regexp/sources.rs"
+SOURCES = ROOT / "crates/formula-core/src/regexp/sources.rs"
 LIST = pathlib.Path(__file__).resolve().parent / "regexps.txt"
 
 

@@ -1,27 +1,30 @@
-//! Equation numbers and tags.
+//! Equation numbers, `\tag` / `\tag*`, `\label`, `\ref` / `\eqref`, and display
+//! alignment placement (`equation`, `align`, `gather`, `multline`) on Composition IR.
 //!
-//! The commands and environments are those MathJax 4 offers (`tags` option,
-//! `\tag`, `\tag*`, `\notag`, `\nonumber`, `\label`, `\ref`, `\eqref`,
-//! `equation`, `align`, `gather`, `multline`). Placement follows TeX's
-//! `\eqno` / `\leqno` (tex.web §1199–1205): the tag sits at the margin on
-//! the equation's baseline. The equation fits beside it if a \quad is left
-//! between them; it is then centered, or, if that leaves less than the tag's
-//! width between them, centered in the space the tag leaves (which can bring
-//! it as close as half a quad). An equation that does not fit beside its tag
-//! gets the tag on a line of its own, below (above for tags on the left).
-//! Tags are part of their row's height and depth.
+//! Placement follows TeX's `\eqno` / `\leqno` (`tex.web §1199–1205`) and `amsmath`'s
+//! `\measure@` / `\calc@shift@align`.
 
-use crate::ast::Span;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use crate::RenderOptions;
-use crate::ast::{
-    Array, ColumnAlign, EquationKind, Equations, Node, PairSpacing, Style, TagForm, TagSpec, Text,
+use crate::compose::{
+    ComposeCache, LabelRefs, TableOverrides, compose_node_snapshot, compose_shove_left_fix,
+    compose_table_cells, compose_table_sides_at_extent, compose_table_sides_width,
+    compose_table_with_overrides, compose_tag_snapshot, font_axis_em, scale_snapshot,
 };
-use crate::display::{DisplayList, IR_VERSION, Tag};
 use crate::font::MathFont;
-use crate::layout::{Ctx, Ms, finish};
-use crate::linebreak::{Overflow, baseline_distance, display_lines, scale};
+use crate::ir::{
+    Bounds, ChildItem, EmUnit, Frame, FrameRole, IrElement, ONE_EM, PaintToken, em_add,
+    em_from_f32, em_sub, em_to_f32,
+};
+use crate::linebreak::{Overflow, baseline_distance, display_lines};
+use crate::render::{RenderOptions, Style};
+use crate::semantic::packages::format_tag_number;
+use crate::semantic::{
+    ColPlacement, DimUnit, EquationEnvSpec, EquationKindSpec, LoweredFormula, MathLevel,
+    PairSpacingSpec, RowTagSpec, SemanticNode, TableSpec, TagFormSpec,
+};
+use crate::tape::{EqMark, LinkArea, Snapshot, TapeDiff};
 
 /// Which displays get automatic equation numbers (MathJax's `tags`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -30,8 +33,7 @@ pub enum TagMode {
     /// Only explicit `\tag`s.
     #[default]
     None,
-    /// The unstarred amsmath environments (`equation`, `align`, `gather`,
-    /// `multline`), as LaTeX numbers them.
+    /// The unstarred `amsmath` environments (`equation`, `align`, `gather`, `multline`).
     Ams,
     /// Also every display without an environment.
     All,
@@ -48,269 +50,314 @@ pub enum TagSide {
     Left,
 }
 
-/// TeX's space between an equation and its number: a quad of the text font.
 const QUAD: f32 = 1.0;
-/// The margin of `multline`'s first and last lines (amsmath's
-/// \multlinegap, MathJax's `multlineIndent`).
 const MULTLINE_GAP: f32 = 1.0;
+const MIN_TAG_SEP: f32 = 0.5;
+const MIN_ALIGN_SEP: f32 = 1.0;
+const EPS: f32 = 1e-4;
 
-/// The tag one equation gets.
 struct Assigned {
-    /// What is shown, e.g. `(3)`.
     text: String,
-    /// The tag form it is shown in (none for `\tag*`, shown as given).
-    form: Option<TagForm>,
-    /// The tag: its number, or the text of its `\tag`.
-    tag: Text,
-    /// What `\ref` shows, e.g. `3`.
+    form: Option<TagFormSpec>,
+    plain_tag: String,
+    explicit_node: Option<Arc<SemanticNode>>,
     reference: String,
     number: Option<u32>,
     label: Option<String>,
-    /// amsmath's `\raisetag`: how far up the tag moves on a line of its
-    /// own (em).
     raise: f32,
 }
 
-/// How a formula's equations are tagged, as its parse left it: the tag
-/// form in effect after it (for a display numbered by `tags: all` without
-/// an environment), tagformat's `number` template, and the margin the tags
-/// go in (`RenderOptions::tag_side`, or what setoptions'
-/// `\setOptions{tagSide=...}` made it).
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Tagging {
-    pub form: TagForm,
-    pub number: Option<String>,
-    pub side: TagSide,
+fn sub_letter(n: u8) -> char {
+    char::from_u32(0x60 + u32::from(n)).unwrap_or('?')
 }
 
-/// Numbers the equations of `eq`, counting on from `counter`, each number
-/// in the `number` template (tagformat's `formatNumber`).
 fn assign(
-    eq: &Equations,
+    eq: &EquationEnvSpec,
+    default_form: &TagFormSpec,
     mode: TagMode,
     counter: &mut u32,
-    number: Option<&str>,
+    number_template: Option<&str>,
 ) -> Vec<Option<Assigned>> {
     let auto = match mode {
         TagMode::None => false,
         TagMode::Ams => eq.numbered,
-        TagMode::All => eq.numbered || eq.kind == EquationKind::Display,
+        TagMode::All => eq.numbered || eq.kind == EquationKindSpec::Display,
     };
-    // `subnumcases`: one number for its rows, taken at the first row
-    // numbered automatically, and a letter for each such row.
     let mut letter = 0u8;
     eq.tags
         .iter()
         .enumerate()
-        .map(|(i, spec): (usize, &TagSpec)| {
-            let form = eq.tag_forms.get(i).cloned().unwrap_or_default();
+        .map(|(i, spec): (usize, &RowTagSpec)| {
+            let form = eq
+                .tag_forms
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| default_form.clone());
             if spec.no_tag {
                 return None;
             }
-            let (text, tag, number) = match &spec.tag {
-                Some((tag, true)) => (tag.source.clone(), tag.clone(), None),
-                Some((tag, false)) => (form.apply(&tag.source), tag.clone(), None),
+            let (text, plain_tag, explicit_node, used_form, number) = match &spec.explicit_tag {
+                Some((src, item, true)) => (
+                    src.clone(),
+                    src.clone(),
+                    Some(Arc::clone(&item.node)),
+                    None,
+                    None,
+                ),
+                Some((src, item, false)) => (
+                    form.apply_plain(src),
+                    src.clone(),
+                    Some(Arc::clone(&item.node)),
+                    Some(form),
+                    None,
+                ),
                 None if auto && eq.sub_numbered => {
                     if letter == 0 {
                         *counter += 1;
                     }
                     letter = letter.saturating_add(1);
                     let n = *counter;
-                    // cases.sty's `\theequation`: the parent's number, as
-                    // tagformat's `number` writes it, then the letter.
-                    let parent = crate::tex::tagformat::configuration::format_number(number, n);
-                    let tag = Text::plain(&format!("{parent}{}", sub_letter(letter)));
-                    (form.apply(&tag.source), tag, Some(n))
+                    let parent = format_tag_number(number_template, n);
+                    let plain = format!("{parent}{}", sub_letter(letter));
+                    (form.apply_plain(&plain), plain, None, Some(form), Some(n))
                 }
                 None if auto => {
                     *counter += 1;
                     let n = *counter;
-                    let tag = Text::plain(&crate::tex::tagformat::configuration::format_number(
-                        number, n,
-                    ));
-                    (form.apply(&tag.source), tag, Some(n))
+                    let plain = format_tag_number(number_template, n);
+                    (form.apply_plain(&plain), plain, None, Some(form), Some(n))
                 }
-                // As in LaTeX, a label without a tag defines nothing.
                 None => return None,
             };
-            let form = match &spec.tag {
-                Some((_, true)) => None,
-                _ => Some(form),
-            };
-            let reference = tag.source.clone();
+            let raise = spec.raise.map_or(0.0, |d| match d.unit {
+                DimUnit::FixedEm | DimUnit::FontEm | DimUnit::MathMu => em_to_f32(d.value),
+            });
+            let reference = plain_tag.clone();
             Some(Assigned {
                 text,
-                form,
-                tag,
+                form: used_form,
+                plain_tag,
+                explicit_node,
                 reference,
                 number,
                 label: spec.label.clone(),
-                raise: spec.raise.map_or(0.0, |l| l.em),
+                raise,
             })
         })
         .collect()
 }
 
-/// LaTeX's `\alph`: the `n`th letter (from 1), as `subequations` letters
-/// its equations; past `z`, what MathJax's `String.fromCharCode(0x60 + n)`
-/// gives.
-fn sub_letter(n: u8) -> char {
-    char::from_u32(0x60 + u32::from(n)).unwrap_or('?')
-}
-
-/// Lays out a displayed formula with its equation numbers and tags, and
-/// returns the labels it refers to that are not known.
-/// `tagging` is how the parse left the tags (see [`Tagging`]).
+/// Lays out a displayed [`LoweredFormula`] with equation numbers, `\tag`s, and `\ref` links,
+/// returning `(snapshot, missing_labels)`.
 pub(crate) fn display(
-    node: &Node,
+    lowered: &LoweredFormula,
     font: &dyn MathFont,
     options: &RenderOptions,
-    labels: &BTreeMap<String, String>,
-    tagging: &Tagging,
-) -> (DisplayList, BTreeSet<String>) {
-    // With `tags: all`, a plain display is numbered as an equation.
-    let all;
-    let eq = match node {
-        Node::Equations(eq, _) => eq.as_ref(),
-        other if options.tags == TagMode::All => {
-            all = Equations {
-                kind: EquationKind::Display,
+    host_labels: &BTreeMap<String, String>,
+) -> (Snapshot, BTreeSet<String>) {
+    let synth_all;
+    let eq = match &lowered.equation {
+        Some(eq) => eq,
+        None if options.tags == TagMode::All => {
+            synth_all = EquationEnvSpec {
+                kind: EquationKindSpec::Display,
                 numbered: false,
-                body: vec![other.clone()],
-                tags: vec![TagSpec::default()],
-                spacing: PairSpacing::Natural,
-                tags_left: false,
-                shoves: Vec::new(),
-                tag_forms: vec![tagging.form.clone()],
                 sub_numbered: false,
+                tags_left: false,
+                spacing: PairSpacingSpec::Natural,
+                table: None,
+                tags: vec![RowTagSpec::default()],
+                tag_forms: vec![lowered.tagging.form.clone()],
+                shoves: Vec::new(),
             };
-            &all
+            &synth_all
         }
-        other => {
-            let ctx = Ctx::with_labels(font, labels);
-            let (list, _) = ctx.run(display_lines(
-                &ctx,
-                other,
+        None => {
+            let (snap, _, missing) = display_lines(
+                &lowered.root,
+                font,
                 Style::Display,
                 options.max_width,
                 options.overflow,
-            ));
-            return (list, ctx.take_missing());
+                LabelRefs {
+                    own: None,
+                    host: Some(host_labels),
+                },
+            );
+            return (snap, missing);
         }
     };
 
     let mut counter = options.equation_counter;
-    let tags = assign(eq, options.tags, &mut counter, tagging.number.as_deref());
-    // `\ref` sees the host's labels and this formula's own.
+    let tags = assign(
+        eq,
+        &lowered.tagging.form,
+        options.tags,
+        &mut counter,
+        lowered.tagging.number_template.as_deref(),
+    );
     let own: BTreeMap<String, String> = tags
         .iter()
         .flatten()
         .filter_map(|t| Some((t.label.clone()?, t.reference.clone())))
         .collect();
-    let ctx = Ctx::with_own_labels(font, labels, &own);
-    let list = ctx.run(async {
-        let mut tag_lists: Vec<Option<(DisplayList, &Assigned)>> = Vec::with_capacity(tags.len());
-        for t in &tags {
-            tag_lists.push(match t {
-                Some(t) => {
-                    let style = Ms::new(Style::Text);
-                    let tag = match &t.form {
-                        Some(form) => ctx.tag_text(form, &t.tag, style).await,
-                        None => ctx.text(&t.tag, None, style).await,
-                    };
-                    Some((finish(tag), t))
-                }
-                None => None,
+    let labels = LabelRefs {
+        own: Some(&own),
+        host: Some(host_labels),
+    };
+
+    let mut missing = BTreeSet::new();
+    let mut cache = ComposeCache::oneshot();
+    let mut tag_snaps: Vec<Option<(Snapshot, &Assigned)>> = Vec::with_capacity(tags.len());
+    for t in &tags {
+        tag_snaps.push(match t {
+            Some(assigned) => {
+                let (snap, miss) = compose_tag_snapshot(
+                    assigned.form.as_ref(),
+                    &assigned.plain_tag,
+                    assigned.explicit_node.as_ref(),
+                    &lowered.env_after,
+                    font,
+                    labels,
+                    &mut cache,
+                );
+                missing.extend(miss);
+                Some((snap, assigned))
+            }
+            None => None,
+        });
+    }
+
+    let side_left = lowered
+        .tagging
+        .side_left
+        .unwrap_or(options.tag_side == TagSide::Left);
+    let mut placement = Placement {
+        font,
+        options,
+        labels,
+        left: side_left || eq.tags_left,
+        source_len: lowered.root.src_len,
+        cache: &mut cache,
+        missing: &mut missing,
+    };
+
+    let snap = match (eq.kind, eq.table.as_deref()) {
+        (EquationKindSpec::Align, Some(table))
+            if options.max_width.is_some() && eq.spacing != PairSpacingSpec::Natural =>
+        {
+            placement.align_rows(table, eq.spacing, tag_snaps)
+        }
+        (EquationKindSpec::Align | EquationKindSpec::Gather, Some(table)) => {
+            placement.rows(table, tag_snaps)
+        }
+        (EquationKindSpec::Multline, Some(table)) => {
+            placement.multline(table, &eq.shoves, tag_snaps.into_iter().next().flatten())
+        }
+        _ => placement.single(&lowered.root, tag_snaps.into_iter().next().flatten()),
+    };
+
+    (snap, missing)
+}
+
+struct Canvas {
+    width: EmUnit,
+    ascent: EmUnit,
+    descent: EmUnit,
+    source_len: u32,
+    children: Vec<ChildItem>,
+    marks: Vec<EqMark>,
+    links: Vec<LinkArea>,
+}
+
+impl Canvas {
+    fn new(width_em: f32, source_len: u32) -> Self {
+        Self {
+            width: em_from_f32(width_em).max(0),
+            ascent: 0,
+            descent: 0,
+            source_len,
+            children: Vec::new(),
+            marks: Vec::new(),
+            links: Vec::new(),
+        }
+    }
+
+    /// Places `part` at `(dx, dy)` where `dx` is rightward in em and `dy` is downward in em.
+    fn put(&mut self, part: Snapshot, dx: f32, dy: f32) {
+        let du = em_from_f32(dx);
+        let dv = em_from_f32(-dy);
+        let pb = part.bounds();
+        self.ascent = self.ascent.max(em_add(pb.ascent, dv));
+        self.descent = self.descent.max(em_sub(pb.descent, dv));
+        for m in part.marks() {
+            self.marks.push(EqMark {
+                text: m.text.clone(),
+                number: m.number,
+                reference: m.reference.clone(),
+                label: m.label.clone(),
+                u: em_add(m.u, du),
+                v: em_add(m.v, dv),
+                width: m.width,
             });
         }
-        let layout = Placement {
-            ctx: &ctx,
-            options,
-            left: tagging.side == TagSide::Left || eq.tags_left,
-        };
-        match (eq.kind, eq.body.as_slice()) {
-            (EquationKind::Align, [Node::Array(array, _)])
-                if options.max_width.is_some() && eq.spacing != PairSpacing::Natural =>
-            {
-                layout.align_rows(array, eq.spacing, tag_lists).await
-            }
-            (EquationKind::Align | EquationKind::Gather, [Node::Array(array, _)]) => {
-                layout.rows(array, tag_lists).await
-            }
-            (EquationKind::Multline, [Node::Array(array, _)]) => {
-                layout
-                    .multline(array, &eq.shoves, tag_lists.into_iter().next().flatten())
-                    .await
-            }
-            (_, body) => {
-                let row = match body {
-                    [one] => one.clone(),
-                    many => Node::Row(many.to_vec(), Span::NONE),
-                };
-                layout
-                    .single(&row, tag_lists.into_iter().next().flatten())
-                    .await
-            }
+        for l in part.links() {
+            self.links.push(LinkArea {
+                label: l.label.clone(),
+                defined: l.defined,
+                u: em_add(l.u, du),
+                v: em_add(l.v, dv),
+                width: l.width,
+                ascent: l.ascent,
+                descent: l.descent,
+            });
         }
-    });
-    (list, ctx.take_missing())
-}
+        let rf = part.root_frame();
+        if !rf.items.is_empty() || rf.surface.is_explicit() || rf.border.is_some() {
+            self.children.push(ChildItem {
+                du,
+                dv,
+                rel_src_start: 0,
+                src_len: part.source_len() as u32,
+                content: IrElement::SubFrame(Arc::clone(rf)),
+            });
+        }
+    }
 
-struct Placement<'a> {
-    ctx: &'a Ctx<'a>,
-    options: &'a RenderOptions,
-    left: bool,
-}
+    fn put_tag(&mut self, (tag_snap, assigned): (Snapshot, &Assigned), x: f32, y: f32) {
+        self.marks.push(EqMark {
+            text: assigned.text.clone(),
+            number: assigned.number,
+            reference: assigned.reference.clone(),
+            label: assigned.label.clone(),
+            u: em_from_f32(x),
+            v: em_from_f32(-y),
+            width: tag_snap.bounds().width,
+        });
+        self.put(tag_snap, x, y);
+    }
 
-/// An empty list `width` wide.
-fn empty(width: f32) -> DisplayList {
-    DisplayList {
-        version: IR_VERSION,
-        width,
-        ascent: 0.0,
-        descent: 0.0,
-        ink_left: 0.0,
-        ink_right: width,
-        items: Vec::new(),
-        tags: Vec::new(),
-        links: Vec::new(),
+    fn finish(self) -> Snapshot {
+        let root_frame = Arc::new(Frame {
+            role: FrameRole::Row,
+            bounds: Bounds::new(self.width.max(0), self.ascent.max(0), self.descent.max(0)),
+            ink: PaintToken::Inherit,
+            surface: PaintToken::Inherit,
+            border: None,
+            edit_zone: true,
+            items: self.children.into(),
+        });
+        Snapshot::new(
+            root_frame,
+            self.source_len,
+            ONE_EM,
+            Arc::from(&[][..]),
+            TapeDiff::default(),
+        )
+        .with_annotations(self.marks.into(), self.links.into())
     }
 }
 
-/// Draws `part` into `out` with its origin at `(dx, dy)`.
-fn put(out: &mut DisplayList, mut part: DisplayList, dx: f32, dy: f32) {
-    for item in &mut part.items {
-        item.translate(dx, dy);
-    }
-    for link in &mut part.links {
-        link.x += dx;
-        link.y += dy;
-    }
-    out.ascent = out.ascent.max(part.ascent - dy);
-    out.descent = out.descent.max(part.descent + dy);
-    out.ink_left = out.ink_left.min(part.ink_left + dx);
-    out.ink_right = out.ink_right.max(part.ink_right + dx);
-    out.items.append(&mut part.items);
-    out.links.append(&mut part.links);
-}
-
-/// Draws a tag at `(x, y)` and records it.
-fn put_tag(out: &mut DisplayList, (list, t): (DisplayList, &Assigned), x: f32, y: f32) {
-    out.tags.push(Tag {
-        text: t.text.clone(),
-        number: t.number,
-        reference: t.reference.clone(),
-        label: t.label.clone(),
-        x,
-        y,
-        width: list.width,
-    });
-    put(out, list, x, y);
-}
-
-/// TeX's displacement of an equation `w` wide in a line `z` wide next to a
-/// tag `e` wide (tex.web §1202): centered, unless that leaves less than `e`
-/// between them; then centered in the space the tag leaves.
 fn displacement(z: f32, w: f32, e: f32) -> f32 {
     let d = (z - w) / 2.0;
     let d = if e > 0.0 && d < 2.0 * e {
@@ -321,14 +368,17 @@ fn displacement(z: f32, w: f32, e: f32) -> f32 {
     d.max(0.0)
 }
 
-/// Rounding slack when comparing widths.
-const EPS: f32 = 1e-4;
+struct Placement<'a> {
+    font: &'a dyn MathFont,
+    options: &'a RenderOptions,
+    labels: LabelRefs<'a>,
+    left: bool,
+    source_len: u32,
+    cache: &'a mut ComposeCache,
+    missing: &'a mut BTreeSet<String>,
+}
 
 impl Placement<'_> {
-    /// Where an equation `w` wide starts in a line `z` wide next to a tag
-    /// `e` wide (0 when the tag has its own line). TeX's displacement, which
-    /// `\leqno` mirrors. Without a width there is nothing to center in: the
-    /// line is the equation, a quad and the tag.
     fn start(&self, z: f32, w: f32, e: f32) -> f32 {
         if self.options.max_width.is_none() {
             return if self.left && e > 0.0 { e + QUAD } else { 0.0 };
@@ -341,62 +391,6 @@ impl Placement<'_> {
         }
     }
 
-    /// `equation`, or a display with `\tag`: one tag on the first line's
-    /// baseline. Line breaking leaves room for the tag; if the equation
-    /// still does not fit beside it, the tag gets a line of its own.
-    async fn single(&self, body: &Node, tag: Option<(DisplayList, &Assigned)>) -> DisplayList {
-        let o = self.options;
-        let lines = |width| display_lines(self.ctx, body, Style::Display, width, o.overflow);
-        let Some(tag) = tag else {
-            return lines(o.max_width).await.0;
-        };
-        let e = tag.0.width;
-        let q = e + QUAD;
-        // No room at all beside the tag: it goes on its own line at once,
-        // rather than breaking or scaling to a width of zero or less.
-        let beside = o.max_width.map(|z| z - q);
-        let (mut content, mut baselines, mut own_line) = match beside {
-            Some(w) if w <= EPS => (empty(0.0), Vec::new(), true),
-            _ => {
-                let (c, b) = lines(beside).await;
-                let own = o.max_width.is_some_and(|z| c.width + q > z + EPS);
-                (c, b, own)
-            }
-        };
-        if own_line {
-            (content, baselines) = lines(o.max_width).await;
-        }
-        own_line = own_line && o.max_width.is_some();
-        let w = content.width;
-        let z = o.max_width.unwrap_or(w + q);
-        let (tag_ascent, tag_descent) = (tag.0.ascent, tag.0.descent);
-        let mut out = empty(z);
-        let x = self.start(z, w, if own_line { 0.0 } else { e });
-        let (first_ascent, last, last_depth) = {
-            let last = baselines.last().copied().unwrap_or(0.0);
-            (content.ascent, last, content.descent - last)
-        };
-        put(&mut out, content, x, 0.0);
-        let (tag_x, tag_y) = match (self.left, own_line) {
-            (false, false) => (z - e, 0.0),
-            (true, false) => (0.0, 0.0),
-            // On a line of its own: below the last line, flush right, or
-            // above the first, flush left; `\raisetag` moves it up.
-            (false, true) => (
-                z - e,
-                last + baseline_distance(last_depth, tag_ascent) - tag.1.raise,
-            ),
-            (true, true) => (
-                0.0,
-                -baseline_distance(tag_descent, first_ascent) - tag.1.raise,
-            ),
-        };
-        put_tag(&mut out, tag, tag_x, tag_y);
-        out
-    }
-
-    /// The factor to scale content `natural` wide by to fit `avail`, with
-    /// `Overflow::Scale` and a width; 1 otherwise.
     fn fit(&self, natural: f32, avail: f32) -> f32 {
         let scaling = self.options.overflow == Overflow::Scale && self.options.max_width.is_some();
         if scaling && natural > avail && avail > EPS {
@@ -406,48 +400,118 @@ impl Placement<'_> {
         }
     }
 
-    /// `align` and its relatives with a display width: the column pairs
-    /// placed as amsmath places them (see [`align_shift`]), a tag per row
-    /// at the margin, or on a line of its own if the row leaves no room.
-    async fn align_rows(
-        &self,
-        array: &Array,
-        spacing: PairSpacing,
-        tags: Vec<Option<(DisplayList, &Assigned)>>,
-    ) -> DisplayList {
+    fn single(&mut self, body: &Arc<SemanticNode>, tag: Option<(Snapshot, &Assigned)>) -> Snapshot {
+        let o = self.options;
+        let Some(tag) = tag else {
+            let (snap, _, miss) = display_lines(
+                body,
+                self.font,
+                Style::Display,
+                o.max_width,
+                o.overflow,
+                self.labels,
+            );
+            self.missing.extend(miss);
+            return snap;
+        };
+
+        let e = em_to_f32(tag.0.bounds().width);
+        let q = e + QUAD;
+        let beside = o.max_width.map(|z| z - q);
+        let (mut content, mut baselines, mut own_line) = match beside {
+            Some(w) if w <= EPS => (Canvas::new(0.0, self.source_len).finish(), Vec::new(), true),
+            _ => {
+                let (c, b, miss) = display_lines(
+                    body,
+                    self.font,
+                    Style::Display,
+                    beside,
+                    o.overflow,
+                    self.labels,
+                );
+                self.missing.extend(miss);
+                let cw = em_to_f32(c.bounds().width);
+                let own = o.max_width.is_some_and(|z| cw + q > z + EPS);
+                (c, b, own)
+            }
+        };
+        if own_line {
+            let (c, b, miss) = display_lines(
+                body,
+                self.font,
+                Style::Display,
+                o.max_width,
+                o.overflow,
+                self.labels,
+            );
+            self.missing.extend(miss);
+            content = c;
+            baselines = b;
+        }
+        own_line = own_line && o.max_width.is_some();
+
+        let cb = content.bounds();
+        let w = em_to_f32(cb.width);
+        let z = o.max_width.unwrap_or(w + q);
+        let tb = tag.0.bounds();
+        let (tag_ascent, tag_descent) = (em_to_f32(tb.ascent), em_to_f32(tb.descent));
+
+        let mut out = Canvas::new(z, self.source_len);
+        let x = self.start(z, w, if own_line { 0.0 } else { e });
+        let last = baselines.last().copied().unwrap_or(0.0);
+        let first_ascent = em_to_f32(cb.ascent);
+        let last_depth = em_to_f32(cb.descent) - last;
+
+        out.put(content, x, 0.0);
+        let (tag_x, tag_y) = match (self.left, own_line) {
+            (false, false) => (z - e, 0.0),
+            (true, false) => (0.0, 0.0),
+            (false, true) => (
+                z - e,
+                last + baseline_distance(last_depth, tag_ascent) - tag.1.raise,
+            ),
+            (true, true) => (
+                0.0,
+                -baseline_distance(tag_descent, first_ascent) - tag.1.raise,
+            ),
+        };
+        out.put_tag(tag, tag_x, tag_y);
+        out.finish()
+    }
+
+    fn align_rows(
+        &mut self,
+        table: &TableSpec,
+        spacing: PairSpacingSpec,
+        tags: Vec<Option<(Snapshot, &Assigned)>>,
+    ) -> Snapshot {
         let o = self.options;
         let z = o.max_width.unwrap_or_default();
-        let ms = Ms::new(Style::Display);
-        let (cells, widths) = self.ctx.array_cells(array, ms).await;
-        // empheq sets its tags beside the whole display, sides included
-        // (one `\tag*` of its tag box, `\EQ_place_tag:N`, in an `equation*`
-        // around `left`, the display and `right`): with sides, every row
-        // takes the grid's whole width for its tag's room.
-        let fields: Vec<Vec<f32>> = if array.sides.is_some() {
+        let (cells, widths, miss_cells) =
+            compose_table_cells(table, self.font, MathLevel::Disp, self.labels, self.cache);
+        self.missing.extend(miss_cells);
+
+        let fields: Vec<Vec<f32>> = if table.sides.is_some() {
             vec![widths.clone(); cells.len()]
         } else {
             cells
-                .iter()
-                .map(|row| row.iter().map(|c| c.width).collect())
-                .collect()
         };
         let pairs = widths.len().div_ceil(2);
         let total: f32 = widths.iter().sum();
-        let min_sep = if matches!(spacing, PairSpacing::Natural | PairSpacing::Fixed) {
+        let min_sep = if matches!(spacing, PairSpacingSpec::Natural | PairSpacingSpec::Fixed) {
             0.0
         } else {
             MIN_ALIGN_SEP
         };
-        // With Overflow::Scale, the content shrinks to fit at its tightest
-        // beside the widest tag. Tags are not scaled.
         let e = tags
             .iter()
             .flatten()
-            .map(|(l, _)| l.width)
+            .map(|(s, _)| em_to_f32(s.bounds().width))
             .fold(0.0, f32::max);
-        // empheq's sides take their width from the display's (its
-        // `\EQ_modify_linewidth`): the alignment is placed in what is left.
-        let sides = self.ctx.sides_width(array, ms).await;
+        let (sides, miss_sides) =
+            compose_table_sides_width(table, self.font, MathLevel::Disp, self.labels, self.cache);
+        self.missing.extend(miss_sides);
+
         let tightest = total + sides + pairs.saturating_sub(1) as f32 * min_sep;
         let k = if e > 0.0 {
             self.fit(tightest, z - e - 2.0 * MIN_TAG_SEP)
@@ -456,7 +520,7 @@ impl Placement<'_> {
         };
         let tag_widths: Vec<Option<f32>> = tags
             .iter()
-            .map(|t| t.as_ref().map(|(l, _)| l.width / k))
+            .map(|t| t.as_ref().map(|(s, _)| em_to_f32(s.bounds().width) / k))
             .collect();
         let placed = align_shift(
             spacing,
@@ -467,90 +531,101 @@ impl Placement<'_> {
             self.left,
         );
 
-        let mut spaced = array.clone();
-        spaced.column_gaps = (0..widths.len().saturating_sub(1).max(1))
+        let col_gaps: Vec<f32> = (0..widths.len().saturating_sub(1).max(1))
             .map(|j| if j % 2 == 0 { 0.0 } else { placed.sep })
             .collect();
-        let (_, rows) = self.ctx.array_rows(&spaced, ms).await;
-        // Room between the rows for tags on lines of their own, or taller
-        // or deeper than their rows.
+        let mut overrides = TableOverrides {
+            column_gaps_em: Some(col_gaps),
+            add_extra_gaps_em: Vec::new(),
+            row_mins_em: Vec::new(),
+        };
+        let (_, rows, miss_first) = compose_table_with_overrides(
+            self.source_len,
+            table,
+            &overrides,
+            self.font,
+            MathLevel::Disp,
+            self.labels,
+            self.cache,
+        );
+        self.missing.extend(miss_first);
+
         let n = rows.len();
-        spaced.extra_gaps.resize(n, 0.0);
-        let mut mins = vec![(0.0, 0.0); n];
+        overrides.add_extra_gaps_em = vec![0.0; n];
+        overrides.row_mins_em = vec![(0.0, 0.0); n];
         let mut offsets = vec![0.0; n];
+
         for (i, row) in rows.iter().enumerate() {
-            let Some((t, assigned)) = &tags[i] else {
+            let Some((t_snap, assigned)) = tags.get(i).and_then(Option::as_ref) else {
                 continue;
             };
-            let (ta, td) = (t.ascent, t.descent);
+            let tb = t_snap.bounds();
+            let (ta, td) = (em_to_f32(tb.ascent), em_to_f32(tb.descent));
             let (ra, rd) = (row.ascent * k, row.descent * k);
-            // On a line of its own, `\raisetag` moves it up.
             if placed.own_line[i] && self.left {
                 let skip = baseline_distance(td, ra);
                 offsets[i] = -skip - assigned.raise;
                 if i > 0 {
-                    spaced.extra_gaps[i - 1] += (skip - ra + ta) / k;
+                    overrides.add_extra_gaps_em[i - 1] += (skip - ra + ta) / k;
                 }
             } else if placed.own_line[i] {
                 let skip = baseline_distance(rd, ta);
                 offsets[i] = skip - assigned.raise;
-                spaced.extra_gaps[i] += (skip - rd + td) / k;
+                overrides.add_extra_gaps_em[i] += (skip - rd + td) / k;
             } else {
-                // Beside its row, the tag is part of it.
-                mins[i] = (ta / k, td / k);
+                overrides.row_mins_em[i] = (ta / k, td / k);
             }
         }
-        let (b, rows) = self.ctx.array_rows_with(&spaced, ms, &mins).await;
-        let content = scale(finish(b), k);
-        let mut out = empty(z.max(content.width + placed.shift * k));
-        put(&mut out, content, placed.shift * k, 0.0);
+
+        let (raw_snap, rows, miss_second) = compose_table_with_overrides(
+            self.source_len,
+            table,
+            &overrides,
+            self.font,
+            MathLevel::Disp,
+            self.labels,
+            self.cache,
+        );
+        self.missing.extend(miss_second);
+
+        let content = scale_snapshot(raw_snap, k);
+        let cw = em_to_f32(content.bounds().width);
+        let mut out = Canvas::new(z.max(cw + placed.shift * k), self.source_len);
+        out.put(content, placed.shift * k, 0.0);
         for ((row, offset), tag) in rows.iter().zip(offsets).zip(tags) {
             let Some(tag) = tag else { continue };
-            let tag_x = if self.left { 0.0 } else { z - tag.0.width };
-            put_tag(&mut out, tag, tag_x, row.baseline * k + offset);
+            let tw = em_to_f32(tag.0.bounds().width);
+            let tag_x = if self.left { 0.0 } else { z - tw };
+            out.put_tag(tag, tag_x, row.baseline_down * k + offset);
         }
-        out
+        out.finish()
     }
 
-    /// Where amsmath's `\shoveleft` starts a `multline` line, `{}#1`,
-    /// relative to the margin: half the space the `{}` adds to the left
-    /// (\hskip.5\wd\@ne \hskip-.5\wdz@).
-    async fn shove_left_fix(&self, line: &Node) -> f32 {
-        let ms = Ms::new(Style::Display);
-        let plain = match line {
-            Node::Row(items, _) => match items.split_first() {
-                Some((Node::Row(empty, _), rest)) if empty.is_empty() => {
-                    Node::Row(rest.to_vec(), Span::NONE)
-                }
-                _ => return 0.0,
-            },
-            _ => return 0.0,
-        };
-        (self.ctx.node(&plain, ms).await.width - self.ctx.node(line, ms).await.width) / 2.0
-    }
-
-    /// `align` and `gather`: a tag per row, on its baseline.
-    async fn rows(
-        &self,
-        array: &Array,
-        tags: Vec<Option<(DisplayList, &Assigned)>>,
-    ) -> DisplayList {
+    fn rows(&mut self, table: &TableSpec, tags: Vec<Option<(Snapshot, &Assigned)>>) -> Snapshot {
         let o = self.options;
-        let ms = Ms::new(Style::Display);
-        let (b, rows) = self.ctx.array_rows(array, ms).await;
-        let natural = b.width;
+        let (raw_snap, rows, miss_first) = compose_table_with_overrides(
+            self.source_len,
+            table,
+            &TableOverrides::default(),
+            self.font,
+            MathLevel::Disp,
+            self.labels,
+            self.cache,
+        );
+        self.missing.extend(miss_first);
+
+        let natural = em_to_f32(raw_snap.bounds().width);
         if tags.iter().all(Option::is_none) {
             let k = o.max_width.map_or(1.0, |z| self.fit(natural, z));
-            return scale(finish(b), k);
+            return scale_snapshot(raw_snap, k);
         }
+
         let e = tags
             .iter()
             .flatten()
-            .map(|(l, _)| l.width)
+            .map(|(s, _)| em_to_f32(s.bounds().width))
             .fold(0.0, f32::max);
         let q = e + QUAD;
-        // Scaling makes the equation fit beside its tags, unless they leave
-        // no room at all.
         let own_line = o.max_width.is_some_and(|z| {
             if o.overflow == Overflow::Scale {
                 z - q <= EPS
@@ -561,108 +636,137 @@ impl Placement<'_> {
         let k = o
             .max_width
             .map_or(1.0, |z| self.fit(natural, if own_line { z } else { z - q }));
-        let extent = |i: usize| {
-            tags[i]
-                .as_ref()
-                .map_or((0.0, 0.0), |(t, _)| (t.ascent, t.descent))
-        };
-        // Room between the rows for the tags, which are not scaled: on lines
-        // of their own, or beside rows they are taller or deeper than.
+
         let n = rows.len();
-        let mut spaced = array.clone();
-        spaced.extra_gaps.resize(n, 0.0);
+        let mut add_extra_gaps = vec![0.0; n];
         let mut mins = vec![(0.0, 0.0); n];
         let mut offsets = vec![0.0; n];
+
         for (i, row) in rows.iter().enumerate() {
-            let Some((_, assigned)) = &tags[i] else {
+            let Some((t_snap, assigned)) = tags.get(i).and_then(Option::as_ref) else {
                 continue;
             };
-            let (ta, td) = extent(i);
+            let tb = t_snap.bounds();
+            let (ta, td) = (em_to_f32(tb.ascent), em_to_f32(tb.descent));
             let (ra, rd) = (row.ascent * k, row.descent * k);
-            // On a line of its own, `\raisetag` moves it up.
             if own_line && self.left {
                 let skip = baseline_distance(td, ra);
                 offsets[i] = -skip - assigned.raise;
                 if i > 0 {
-                    spaced.extra_gaps[i - 1] += (skip - ra + ta) / k;
+                    add_extra_gaps[i - 1] += (skip - ra + ta) / k;
                 }
             } else if own_line {
                 let skip = baseline_distance(rd, ta);
                 offsets[i] = skip - assigned.raise;
-                spaced.extra_gaps[i] += (skip - rd + td) / k;
+                add_extra_gaps[i] += (skip - rd + td) / k;
             } else {
-                // Beside its row, the tag is part of it.
                 mins[i] = (ta / k, td / k);
             }
         }
-        let moved = spaced
-            .extra_gaps
-            .iter()
-            .zip(array.extra_gaps.iter().chain(std::iter::repeat(&0.0)))
-            .any(|(a, b)| a != b)
-            || mins.iter().any(|m| *m != (0.0, 0.0));
-        let (b, rows) = if moved {
-            self.ctx.array_rows_with(&spaced, ms, &mins).await
+
+        let moved =
+            add_extra_gaps.iter().any(|&g| g != 0.0) || mins.iter().any(|&m| m != (0.0, 0.0));
+        let (raw_snap, rows) = if moved {
+            let overrides = TableOverrides {
+                column_gaps_em: None,
+                add_extra_gaps_em: add_extra_gaps,
+                row_mins_em: mins,
+            };
+            let (s2, r2, miss2) = compose_table_with_overrides(
+                self.source_len,
+                table,
+                &overrides,
+                self.font,
+                MathLevel::Disp,
+                self.labels,
+                self.cache,
+            );
+            self.missing.extend(miss2);
+            (s2, r2)
         } else {
-            (b, rows)
+            (raw_snap, rows)
         };
-        let content = scale(finish(b), k);
-        let w = content.width;
+
+        let content = scale_snapshot(raw_snap, k);
+        let w = em_to_f32(content.bounds().width);
         let z = o.max_width.unwrap_or(w + q);
         let x = self.start(z, w, if own_line { 0.0 } else { e });
-        let mut out = empty(z);
-        put(&mut out, content, x, 0.0);
+        let mut out = Canvas::new(z, self.source_len);
+        out.put(content, x, 0.0);
         for ((row, offset), tag) in rows.iter().zip(offsets).zip(tags) {
             let Some(tag) = tag else { continue };
-            let tag_x = if self.left { 0.0 } else { z - tag.0.width };
-            put_tag(&mut out, tag, tag_x, row.baseline * k + offset);
+            let tw = em_to_f32(tag.0.bounds().width);
+            let tag_x = if self.left { 0.0 } else { z - tw };
+            out.put_tag(tag, tag_x, row.baseline_down * k + offset);
         }
-        out
+        out.finish()
     }
 
-    /// `multline`: the first line flush left, the last flush right (a
-    /// \multlinegap from the margins), the others centered; the tag on the
-    /// last line (the first for tags on the left).
-    async fn multline(
-        &self,
-        array: &Array,
-        shoves: &[Option<ColumnAlign>],
-        tag: Option<(DisplayList, &Assigned)>,
-    ) -> DisplayList {
+    fn multline(
+        &mut self,
+        table: &TableSpec,
+        shoves: &[Option<ColPlacement>],
+        tag: Option<(Snapshot, &Assigned)>,
+    ) -> Snapshot {
         let o = self.options;
-        let ms = Ms::new(Style::Display);
-        let mut lines: Vec<DisplayList> = Vec::with_capacity(array.rows.len());
-        for row in &array.rows {
-            lines.push(finish(self.ctx.node(&row[0], ms).await));
+        let mut lines: Vec<Snapshot> = Vec::with_capacity(table.rows.len());
+        for row in table.rows.iter() {
+            if let Some(cell) = row.cells.first() {
+                let (snap, miss) = compose_node_snapshot(
+                    &cell.node,
+                    self.font,
+                    MathLevel::Disp,
+                    self.labels,
+                    self.cache,
+                );
+                self.missing.extend(miss);
+                lines.push(snap);
+            } else {
+                lines.push(Canvas::new(0.0, 0).finish());
+            }
         }
         let n = lines.len();
-        // empheq's sides: beside the lines, on the baseline of their block
-        // centered on the axis (a \parbox[c] of the display), from the
-        // lines' margins.
-        let sides = match &array.sides {
-            Some(sides) => {
-                let (_, rows) = self.ctx.array_rows(array, ms).await;
-                let top = rows.first().map_or(0.0, |r| r.baseline - r.ascent);
-                let bottom = rows.last().map_or(0.0, |r| r.baseline + r.descent);
-                let y = (top + bottom) / 2.0 + self.ctx.axis(ms);
-                let (left, right) = self.ctx.sides(sides, (y - top, bottom - y), ms).await;
-                Some((finish(left), finish(right), y))
+
+        let sides = match &table.sides {
+            Some(sides_pair) => {
+                let (_, rows, miss_r) = compose_table_with_overrides(
+                    self.source_len,
+                    table,
+                    &TableOverrides::default(),
+                    self.font,
+                    MathLevel::Disp,
+                    self.labels,
+                    self.cache,
+                );
+                self.missing.extend(miss_r);
+                let top = rows.first().map_or(0.0, |r| r.baseline_down - r.ascent);
+                let bottom = rows.last().map_or(0.0, |r| r.baseline_down + r.descent);
+                let y = (top + bottom) / 2.0 + font_axis_em(self.font, MathLevel::Disp);
+                let (left_s, right_s, miss_s) = compose_table_sides_at_extent(
+                    sides_pair,
+                    (y - top, bottom - y),
+                    self.font,
+                    MathLevel::Disp,
+                    self.labels,
+                    self.cache,
+                );
+                self.missing.extend(miss_s);
+                Some((left_s, right_s, y))
             }
             None => None,
         };
-        let (lw, rw) = sides
+
+        let (lw, rw) = sides.as_ref().map_or((0.0, 0.0), |(l, r, _)| {
+            (em_to_f32(l.bounds().width), em_to_f32(r.bounds().width))
+        });
+        let e = tag
             .as_ref()
-            .map_or((0.0, 0.0), |(l, r, _)| (l.width, r.width));
-        let e = tag.as_ref().map_or(0.0, |(l, _)| l.width);
+            .map_or(0.0, |(s, _)| em_to_f32(s.bounds().width));
         let q = e + QUAD;
         let has_tag = tag.is_some();
-        // The \multlinegap, but at most a quarter of a narrow line, so the
-        // lines always keep some room.
         let gap = o
             .max_width
             .map_or(MULTLINE_GAP, |z| MULTLINE_GAP.min(z / 4.0));
-        // Space before the first line and after the last, empheq's sides
-        // aside (they are scaled with the lines).
         let lead = if has_tag && self.left {
             q.max(gap)
         } else {
@@ -673,26 +777,22 @@ impl Placement<'_> {
         } else {
             gap
         };
-        // A line's fixed margins: the first starts at `lead`, the last ends
-        // at `trail`; a shoved line takes theirs on its side, as amsmath's
-        // \shoveleft and \shoveright reserve the number's room too. Every
-        // line is also set between empheq's sides, `lw + rw` more.
+
         let margins = |i: usize, lead: f32, trail: f32| {
             let shove = shoves.get(i).copied().flatten();
-            let left = if i == 0 || shove == Some(ColumnAlign::Left) {
+            let left_m = if i == 0 || shove == Some(ColPlacement::Start) {
                 lead
             } else {
                 gap
             };
-            let right = if i + 1 == n || shove == Some(ColumnAlign::Right) {
+            let right_m = if i + 1 == n || shove == Some(ColPlacement::End) {
                 trail
             } else {
                 gap
             };
-            left + right
+            left_m + right_m
         };
-        // The tagged line, if it does not fit beside the tag (scaling makes
-        // it and the sides fit, unless the tag leaves no room at all).
+
         let tagged = if self.left { 0 } else { n.saturating_sub(1) };
         let own_line = has_tag
             && o.max_width.is_some_and(|z| {
@@ -702,135 +802,142 @@ impl Placement<'_> {
                 } else {
                     lines
                         .get(tagged)
-                        .is_some_and(|l| l.width + lw + rw > room + EPS)
+                        .is_some_and(|l| em_to_f32(l.bounds().width) + lw + rw > room + EPS)
                 }
             });
         let (lead, trail) = if own_line { (gap, gap) } else { (lead, trail) };
-        // With Overflow::Scale, every line and the sides shrink by the same
-        // factor until the widest line fits between its margins and the
-        // sides.
+
         let k = o.max_width.map_or(1.0, |z| {
             (0..n)
-                .map(|i| self.fit(lines[i].width + lw + rw, z - margins(i, lead, trail)))
+                .map(|i| {
+                    self.fit(
+                        em_to_f32(lines[i].bounds().width) + lw + rw,
+                        z - margins(i, lead, trail),
+                    )
+                })
                 .fold(1.0, f32::min)
         });
         if k < 1.0 {
-            lines = lines.into_iter().map(|l| scale(l, k)).collect();
+            lines = lines.into_iter().map(|l| scale_snapshot(l, k)).collect();
         }
         let (lw, rw) = (lw * k, rw * k);
         let need = lines
             .iter()
             .enumerate()
-            .map(|(i, l)| l.width + margins(i, lead, trail) + lw + rw)
+            .map(|(i, l)| em_to_f32(l.bounds().width) + margins(i, lead, trail) + lw + rw)
             .fold(0.0, f32::max);
         let (lead, trail) = (lead + lw, trail + rw);
-        // A tag beside its line is part of it, as in `align`.
+
         let mut mins = vec![(0.0, 0.0); n];
-        if let (Some((t, _)), false, Some(min)) = (&tag, own_line, mins.get_mut(tagged)) {
-            *min = (t.ascent / k, t.descent / k);
+        if let (Some((t_snap, _)), false, Some(min)) = (&tag, own_line, mins.get_mut(tagged)) {
+            let tb = t_snap.bounds();
+            *min = (em_to_f32(tb.ascent) / k, em_to_f32(tb.descent) / k);
         }
-        let (_, rows) = self.ctx.array_rows_with(array, ms, &mins).await;
+        let (_, rows, miss_rows) = compose_table_with_overrides(
+            self.source_len,
+            table,
+            &TableOverrides {
+                column_gaps_em: None,
+                add_extra_gaps_em: Vec::new(),
+                row_mins_em: mins,
+            },
+            self.font,
+            MathLevel::Disp,
+            self.labels,
+            self.cache,
+        );
+        self.missing.extend(miss_rows);
+
         let z = o.max_width.unwrap_or(need);
-        let mut out = empty(z);
+        let mut out = Canvas::new(z, self.source_len);
         for (i, (line, row)) in lines.into_iter().zip(&rows).enumerate() {
-            let w = line.width;
+            let w = em_to_f32(line.bounds().width);
             let x = match (shoves.get(i).copied().flatten(), i) {
-                // amsmath's \shoveleft sets the line as `{}#1` would be
-                // set, half the difference to the left: \hskip.5\wd\@ne
-                // \hskip-.5\wdz@.
-                (Some(ColumnAlign::Left), _) => {
-                    lead + self.shove_left_fix(&array.rows[i][0]).await * k
+                (Some(ColPlacement::Start), _) => {
+                    let fix = table
+                        .rows
+                        .get(i)
+                        .and_then(|r| r.cells.first())
+                        .map_or(0.0, |c| {
+                            let (f, miss) =
+                                compose_shove_left_fix(&c.node, self.font, self.labels, self.cache);
+                            self.missing.extend(miss);
+                            f
+                        });
+                    lead + fix * k
                 }
-                (Some(ColumnAlign::Right), _) => z - trail - w,
+                (Some(ColPlacement::End), _) => z - trail - w,
                 (_, 0) => lead,
-                (_, i) if i + 1 == n => z - trail - w,
+                (_, idx) if idx + 1 == n => z - trail - w,
                 _ => lw + (z - lw - rw - w) / 2.0,
             };
-            put(&mut out, line, x.max(0.0), row.baseline * k);
+            out.put(line, x.max(0.0), row.baseline_down * k);
         }
-        // Scaled with the lines (their delimiters as tall as the scaled
-        // lines), next to them.
-        if let Some((left, right, y)) = sides {
-            let (left, right) = if k < 1.0 {
-                (scale(left, k), scale(right, k))
+
+        if let Some((left_s, right_s, y)) = sides {
+            let (left_s, right_s) = if k < 1.0 {
+                (scale_snapshot(left_s, k), scale_snapshot(right_s, k))
             } else {
-                (left, right)
+                (left_s, right_s)
             };
-            let x = lead - left.width;
-            put(&mut out, left, x, y * k);
-            put(&mut out, right, z - trail, y * k);
+            let x = lead - em_to_f32(left_s.bounds().width);
+            out.put(left_s, x, y * k);
+            out.put(right_s, z - trail, y * k);
         }
+
         if let (Some(tag), Some(&row)) = (tag, rows.get(tagged)) {
-            let (baseline, ascent, descent) = (row.baseline * k, row.ascent * k, row.descent * k);
+            let (baseline, ascent, descent) =
+                (row.baseline_down * k, row.ascent * k, row.descent * k);
+            let tb = tag.0.bounds();
+            let (ta, td) = (em_to_f32(tb.ascent), em_to_f32(tb.descent));
             let (x, y) = match (self.left, own_line) {
                 (false, false) => (z - e, baseline),
                 (true, false) => (0.0, baseline),
-                // On a line of its own, `\raisetag` moves it up.
                 (false, true) => (
                     z - e,
-                    baseline + baseline_distance(descent, tag.0.ascent) - tag.1.raise,
+                    baseline + baseline_distance(descent, ta) - tag.1.raise,
                 ),
-                (true, true) => (
-                    0.0,
-                    baseline - baseline_distance(tag.0.descent, ascent) - tag.1.raise,
-                ),
+                (true, true) => (0.0, baseline - baseline_distance(td, ascent) - tag.1.raise),
             };
-            put_tag(&mut out, tag, x, y);
+            out.put_tag(tag, x, y);
         }
-        out
+
+        out.finish()
     }
 }
 
-/// amsmath's \mintagsep: the least space between an equation and its tag
-/// in an alignment, half a quad.
-const MIN_TAG_SEP: f32 = 0.5;
-/// amsmath's \minalignsep (10pt).
-const MIN_ALIGN_SEP: f32 = 1.0;
-
-/// Where amsmath puts an alignment in a display `z` wide.
 struct AlignShift {
-    /// Space before the first column (\eqnshift@).
     shift: f32,
-    /// Space between column pairs (\alignsep@).
     sep: f32,
-    /// For each row, whether its tag goes on a line of its own.
     own_line: Vec<bool>,
 }
 
-/// amsmath's \measure@ and \calc@shift@align for a display `z` wide:
-/// `widths` are the columns' widths, `fields` the widths of each row's
-/// cells, `tags` the width of each row's tag.
 fn align_shift(
-    spacing: PairSpacing,
+    spacing: PairSpacingSpec,
     z: f32,
     widths: &[f32],
     fields: &[Vec<f32>],
     tags: &[Option<f32>],
     left: bool,
 ) -> AlignShift {
-    // \maxfields@, rounded up to whole pairs; flalign with one pair is
-    // alignat (\xatlevel@ 0).
     let max_fields = widths.len().div_ceil(2) * 2;
     let spacing = match spacing {
-        PairSpacing::Flush if max_fields < 3 => PairSpacing::Fixed,
+        PairSpacingSpec::Flush if max_fields < 3 => PairSpacingSpec::Fixed,
         other => other,
     };
-    let flush = spacing == PairSpacing::Flush;
-    // At least one pair: an alignment with no cells (`\begin{align}
-    // \end{align}`) is placed as one of empty ones.
+    let flush = spacing == PairSpacingSpec::Flush;
     let pairs = (max_fields / 2).max(1);
     let total: f32 = widths.iter().sum();
     let room = z - total;
-    // \@tempcnta and \@tempcntb: the shares of the spare room, and the
-    // gaps between pairs.
+
     let (min_sep, gaps, shares, mut shift, mut sep) = match spacing {
-        PairSpacing::Natural | PairSpacing::Fixed => (0.0, 0, 2, room / 2.0, 0.0),
-        PairSpacing::Spread => {
+        PairSpacingSpec::Natural | PairSpacingSpec::Fixed => (0.0, 0, 2, room / 2.0, 0.0),
+        PairSpacingSpec::Spread => {
             let shares = pairs + 1;
             let s = room / shares as f32;
             (MIN_ALIGN_SEP, pairs - 1, shares, s, s)
         }
-        PairSpacing::Flush => (
+        PairSpacingSpec::Flush => (
             MIN_ALIGN_SEP,
             pairs - 1,
             pairs - 1,
@@ -853,27 +960,24 @@ fn align_shift(
         };
         let row = &fields[r];
         let (mut shares, mut gaps) = (shares as i64, gaps as i64);
-        let divide = |d: f32, shares: i64| if shares > 0 { d / shares as f32 } else { 0.0 };
-        // The least room the tag needs: \mintagsep, twice except for flalign.
+        let divide = |d: f32, sh: i64| if sh > 0 { d / sh as f32 } else { 0.0 };
         let extra_sep = if flush {
             MIN_TAG_SEP
         } else {
             2.0 * MIN_TAG_SEP
         };
         if left {
-            // \x@lcalc@width: the empty space before the first field, and
-            // the gaps before it.
             let mut indent = 0.0;
             let mut before = 0;
             for (k, &f) in row.iter().enumerate() {
                 if f > 0.0 {
                     if k % 2 == 0 {
-                        indent += widths[k] - f;
+                        indent += widths.get(k).copied().unwrap_or(0.0) - f;
                     }
                     before = (k as i64) / 2;
                     break;
                 }
-                indent += widths[k];
+                indent += widths.get(k).copied().unwrap_or(0.0);
             }
             shares -= before;
             gaps -= before;
@@ -901,20 +1005,20 @@ fn align_shift(
                 }
             }
         } else {
-            // \x@rcalc@width: the width up to the end of the last field.
             let (mut width, mut pending) = (0.0, 0.0);
             for (k, &f) in row.iter().enumerate() {
+                let wk = widths.get(k).copied().unwrap_or(0.0);
                 if f > 0.0 {
                     width += pending;
                     if k % 2 == 0 {
-                        width += widths[k];
+                        width += wk;
                         pending = 0.0;
                     } else {
                         width += f;
-                        pending = widths[k] - f;
+                        pending = wk - f;
                     }
                 } else {
-                    pending += widths[k];
+                    pending += wk;
                 }
             }
             let used = (row.len().max(1) as i64 - 1) / 2;
@@ -950,10 +1054,317 @@ fn align_shift(
     }
 }
 
-/// The labels a laid-out formula defines, and what `\ref` shows for them.
-pub(crate) fn defined_labels(list: &DisplayList) -> BTreeMap<String, String> {
-    list.tags
+/// Returns the `\label -> reference` map defined by `snap`'s [`EqMark`]s.
+pub(crate) fn defined_labels(snap: &Snapshot) -> BTreeMap<String, String> {
+    snap.marks()
         .iter()
-        .filter_map(|t| t.label.clone().map(|l| (l, t.reference.clone())))
+        .filter_map(|m| m.label.clone().map(|l| (l, m.reference.clone())))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::font::StubFont;
+    use crate::semantic::packages::default_tag_form_spec;
+    use crate::semantic::{
+        ColSpec, FontChoice, InferenceSpec, MacroEnv, ProofLineSpec, SemAtomClass, SemDim,
+        SemanticItem, SemanticKind, StrokeKind, TableRow, TaggingSpec, VertAnchor,
+    };
+
+    fn sym_item(ch: char) -> SemanticItem {
+        SemanticItem {
+            rel_src_start: 0,
+            src_len: 1,
+            node: Arc::new(SemanticNode::new(
+                1,
+                SemanticKind::Sym {
+                    raw_ch: ch,
+                    styled_ch: ch,
+                    font: FontChoice::Italic,
+                    bold_mode: false,
+                    in_text: false,
+                    class: SemAtomClass::Ord,
+                },
+            )),
+        }
+    }
+
+    #[test]
+    fn display_all_tags_and_own_line_placement() {
+        let font = StubFont::default();
+        let lowered = LoweredFormula {
+            root: sym_item('x').node,
+            equation: None,
+            tagging: TaggingSpec {
+                form: default_tag_form_spec(),
+                number_template: None,
+                side_left: None,
+            },
+            env_after: MacroEnv::new(),
+        };
+        let opts = RenderOptions {
+            style: Style::Display,
+            tags: TagMode::All,
+            max_width: Some(12.0),
+            equation_counter: 4,
+            ..RenderOptions::default()
+        };
+        let (snap, missing) = display(&lowered, &font, &opts, &BTreeMap::new());
+        assert!(missing.is_empty());
+        assert_eq!(snap.marks().len(), 1);
+        assert_eq!(snap.marks()[0].text, "(5)");
+        assert_eq!(snap.marks()[0].number, Some(5));
+        assert_eq!(snap.marks()[0].v, 0);
+
+        // Narrow `max_width` pushes tag onto its own line below (`v < 0`).
+        let narrow_opts = RenderOptions {
+            max_width: Some(1.2),
+            ..opts
+        };
+        let (narrow_snap, _) = display(&lowered, &font, &narrow_opts, &BTreeMap::new());
+        assert_eq!(narrow_snap.marks().len(), 1);
+        assert!(narrow_snap.marks()[0].v < 0);
+    }
+
+    #[test]
+    fn ref_links_bussproofs_display_delim_and_dotsfor_compose_cleanly() {
+        let font = StubFont::default();
+        let env = MacroEnv::new();
+
+        // `\eqref{eq:one}` + `\ref{missing}` inside a row.
+        let ref_known = SemanticItem {
+            rel_src_start: 0,
+            src_len: 14,
+            node: Arc::new(SemanticNode::new(
+                14,
+                SemanticKind::Ref {
+                    label: "eq:one".to_string(),
+                    eq_form: Some(Box::new(default_tag_form_spec())),
+                    env_snapshot: env.clone(),
+                },
+            )),
+        };
+        let ref_unknown = SemanticItem {
+            rel_src_start: 14,
+            src_len: 13,
+            node: Arc::new(SemanticNode::new(
+                13,
+                SemanticKind::Ref {
+                    label: "missing".to_string(),
+                    eq_form: None,
+                    env_snapshot: env.clone(),
+                },
+            )),
+        };
+        let row = Arc::new(SemanticNode::new(
+            27,
+            SemanticKind::Row {
+                items: Arc::from([ref_known, ref_unknown]),
+                is_brace_scope: false,
+                edit_zone: true,
+            },
+        ));
+        let mut host = BTreeMap::new();
+        host.insert("eq:one".to_string(), "1".to_string());
+        let mut cache = ComposeCache::new();
+        let (snap, missing) = compose_node_snapshot(
+            &row,
+            &font,
+            MathLevel::Disp,
+            LabelRefs {
+                own: None,
+                host: Some(&host),
+            },
+            &mut cache,
+        );
+        assert!(missing.contains("missing"));
+        assert!(!missing.contains("eq:one"));
+        assert_eq!(snap.links().len(), 2);
+        assert!(snap.links()[0].defined);
+        assert!(!snap.links()[1].defined);
+        assert!(snap.links()[1].u > snap.links()[0].u);
+
+        // `bussproofs` (`ProofTree`, `Inference` across all `ProofLineSpec`s, `Sequent`).
+        let seq = SemanticItem {
+            rel_src_start: 0,
+            src_len: 3,
+            node: Arc::new(SemanticNode::new(
+                3,
+                SemanticKind::Sequent {
+                    parts: Box::new([sym_item('A'), sym_item('='), sym_item('B')]),
+                },
+            )),
+        };
+        for line_style in [
+            ProofLineSpec::None,
+            ProofLineSpec::Solid,
+            ProofLineSpec::Dashed,
+            ProofLineSpec::Dotted,
+            ProofLineSpec::Double,
+        ] {
+            let inf = SemanticItem {
+                rel_src_start: 0,
+                src_len: 5,
+                node: Arc::new(SemanticNode::new(
+                    5,
+                    SemanticKind::Inference(Box::new(InferenceSpec {
+                        premises: Arc::from([seq.clone(), sym_item('C')]),
+                        conclusion: sym_item('D'),
+                        left: Some(sym_item('L')),
+                        right: Some(sym_item('R')),
+                        line: line_style,
+                        root_at_top: false,
+                    })),
+                )),
+            };
+            let tree = Arc::new(SemanticNode::new(
+                5,
+                SemanticKind::ProofTree {
+                    proofs: Arc::from([inf]),
+                },
+            ));
+            let (pt_snap, _) = compose_node_snapshot(
+                &tree,
+                &font,
+                MathLevel::Disp,
+                LabelRefs::default(),
+                &mut cache,
+            );
+            assert!(pt_snap.bounds().width > 0);
+        }
+
+        // `TableSpec` with `sides` (`DisplayDelimiter`), `DotsFor`, `mathstrut`, and `Align` equation.
+        let dots_cell = SemanticItem {
+            rel_src_start: 0,
+            src_len: 12,
+            node: Arc::new(SemanticNode::new(
+                12,
+                SemanticKind::DotsFor {
+                    columns: 2,
+                    spread_em: ONE_EM,
+                },
+            )),
+        };
+        let left_delim = SemanticItem {
+            rel_src_start: 0,
+            src_len: 1,
+            node: Arc::new(SemanticNode::new(
+                1,
+                SemanticKind::DisplayDelimiter {
+                    delim: Some('{'),
+                    open: true,
+                    numcases: false,
+                },
+            )),
+        };
+        let right_delim = SemanticItem {
+            rel_src_start: 0,
+            src_len: 1,
+            node: Arc::new(SemanticNode::new(
+                1,
+                SemanticKind::DisplayDelimiter {
+                    delim: Some('}'),
+                    open: false,
+                    numcases: false,
+                },
+            )),
+        };
+        let table = TableSpec {
+            env_name: "align".to_string(),
+            rows: Arc::from([
+                TableRow {
+                    cells: Arc::from([sym_item('a'), sym_item('b')]),
+                    extra_space: SemDim::fixed_em(0),
+                    col0_placement: None,
+                    row_surface: PaintToken::Inherit,
+                    cell_surfaces: Arc::from(&[][..]),
+                },
+                TableRow {
+                    cells: Arc::from([dots_cell]),
+                    extra_space: SemDim::fixed_em(0),
+                    col0_placement: None,
+                    row_surface: PaintToken::Inherit,
+                    cell_surfaces: Arc::from(&[][..]),
+                },
+            ]),
+            cols: Arc::from([
+                ColSpec {
+                    align: ColPlacement::End,
+                    gap_after: SemDim::fixed_em(0),
+                },
+                ColSpec {
+                    align: ColPlacement::Start,
+                    gap_after: SemDim::fixed_em(ONE_EM),
+                },
+            ]),
+            array_slots: None,
+            cell_style: Some(MathLevel::Disp),
+            cell_cramped: false,
+            anchor: VertAnchor::Axis,
+            open_delim: None,
+            close_delim: None,
+            row_baseline_em: em_from_f32(1.2),
+            row_line_gap_em: em_from_f32(0.1),
+            strut_ascent_em: em_from_f32(0.84),
+            strut_descent_em: em_from_f32(0.36),
+            edge_pad_em: 0,
+            min_width: None,
+            col_surfaces: Arc::from(&[][..]),
+            h_rules: Arc::from([StrokeKind::None, StrokeKind::None, StrokeKind::None]),
+            h_rule_runs: None,
+            v_rules: Arc::from([StrokeKind::Solid, StrokeKind::Solid, StrokeKind::Solid]),
+            is_pair_alignment: true,
+            mathstrut: true,
+            intertexts: Arc::from([false, false]),
+            sides: Some(Box::new([left_delim, right_delim])),
+        };
+        let align_lowered = LoweredFormula {
+            root: Arc::new(SemanticNode::new(
+                10,
+                SemanticKind::Table(Box::new(table.clone())),
+            )),
+            equation: Some(EquationEnvSpec {
+                kind: EquationKindSpec::Align,
+                numbered: true,
+                sub_numbered: false,
+                tags_left: false,
+                spacing: PairSpacingSpec::Spread,
+                table: Some(Box::new(table)),
+                tags: vec![
+                    RowTagSpec {
+                        explicit_tag: None,
+                        no_tag: false,
+                        label: Some("row1".to_string()),
+                        raise: None,
+                    },
+                    RowTagSpec {
+                        explicit_tag: None,
+                        no_tag: true,
+                        label: None,
+                        raise: None,
+                    },
+                ],
+                tag_forms: Vec::new(),
+                shoves: Vec::new(),
+            }),
+            tagging: TaggingSpec {
+                form: default_tag_form_spec(),
+                number_template: None,
+                side_left: None,
+            },
+            env_after: env,
+        };
+        let align_opts = RenderOptions {
+            style: Style::Display,
+            tags: TagMode::Ams,
+            max_width: Some(20.0),
+            ..RenderOptions::default()
+        };
+        let (align_snap, _) = display(&align_lowered, &font, &align_opts, &BTreeMap::new());
+        assert_eq!(
+            defined_labels(&align_snap).get("row1").map(String::as_str),
+            Some("1")
+        );
+    }
 }

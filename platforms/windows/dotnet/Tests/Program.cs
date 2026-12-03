@@ -1,5 +1,6 @@
-// The wrapper against the core: metrics, parts, pieces, documents and
-// errors, as the other platforms' wrapper tests check them.
+// The wrapper against the core: Composition IR (`IR_VERSION = 1`) tape,
+// metrics, parts, outlines, pieces, documents, errors, and incremental Session.
+using System.Buffers.Binary;
 using FormulaCore;
 
 int failures = 0;
@@ -12,14 +13,28 @@ void Check(bool condition, string what)
     }
 }
 
+Check(Renderer.Version == 1, $"IR version {Renderer.Version}");
+
 var math = new Renderer();
 
-// A formula's box and ink.
+// A formula's box, EmUnit bounds, FCTP tape, batched parts, and outlines.
 {
     Formula f = math.Formula(@"\frac{a}{b} + f", display: true);
     Check(f.Width > 0 && f.Ascent > 0 && f.Descent > 0, $"metrics {f.Width} {f.Ascent} {f.Descent}");
     Check(f.Start <= 0 && f.End >= f.Width, $"ink {f.Start} {f.End}");
+    Check(f.Bounds.Width > 0 && f.Bounds.Ascent > 0 && f.Bounds.Descent > 0, $"bounds {f.Bounds}");
+    Check(f.Bounds.InkStart <= 0 && f.Bounds.InkEnd >= f.Bounds.Width, $"bounds ink {f.Bounds}");
     Check(f.Alt == @"\frac{a}{b} + f", $"alt '{f.Alt}'");
+
+    IReadOnlyList<FlatCmd> tape = f.Tape();
+    Check(tape.Count >= 5 && tape.Any(c => c.Op == FlatOp.DrawChar) && tape.Any(c => c.Op == FlatOp.FillRect),
+          $"tape count {tape.Count}");
+
+    byte[] fctp = f.TapeBytes();
+    Check(fctp.Length >= 32, $"FCTP length {fctp.Length}");
+    Check(BinaryPrimitives.ReadUInt32LittleEndian(fctp.AsSpan(0, 4)) == 0x50544346u, "FCTP magic");
+    Check(BinaryPrimitives.ReadUInt32LittleEndian(fctp.AsSpan(4, 4)) == 1u, "FCTP version 1");
+
     Check(f.Parts.OfType<Run>().Any() && f.Parts.OfType<Rule>().Count() == 1, "a run and the fraction's rule");
     foreach (Run r in f.Parts.OfType<Run>())
     {
@@ -41,11 +56,15 @@ var math = new Renderer();
     }
 }
 
-// Colors.
+// Colors & stroked borders (\boxed).
 {
     Formula f = math.Formula(@"{\color{red} x} y");
     Check(f.Parts.OfType<Run>().Any(r => r.Color == new Color(255, 0, 0, 255)), "a red run");
     Check(f.Parts.OfType<Run>().Any(r => r.Color is null), "a run in the text's color");
+
+    Formula boxed = math.Formula(@"\boxed{x + y}");
+    Check(boxed.Parts.Any(p => p is StrokeRule or Rule), "boxed emits border");
+    Check(boxed.Outline().Count >= 4, "boxed outline");
 }
 
 // Pieces: breaks after relations and binary operators, with glue.
@@ -122,10 +141,36 @@ var math = new Renderer();
     }
 }
 
+// Incremental Session: tape, edit reuse stats, hit-test, caret, and selection.
+{
+    using var session = Session.Source(@"\frac{a+b}{c+d}", display: true);
+    EmBounds b0 = session.Bounds;
+    Check(b0.Width > 0 && b0.Ascent > 0 && b0.Descent > 0, $"session bounds {b0}");
+    Check(session.Tape().Count >= 5, $"session tape {session.Tape().Count}");
+    Check(session.Parts().OfType<Run>().Any() && session.Parts().OfType<Rule>().Any(), "session parts");
+    Check(session.Outline().Count >= 5, $"session outlines {session.Outline().Count}");
+
+    session.Edit(6, 7, "x_1");
+    StepStats st = session.Stats;
+    Check(st.FrameHits >= 1, $"session frame reuse {st.FrameHits}");
+
+    CaretGeometry caret = session.Caret(6, upstream: false);
+    Check(caret.Scale > 0 && caret.Ascent > 0, $"session caret {caret}");
+
+    HitResult hit = session.Hit(caret.U + 1000, caret.VBase + 4000);
+    Check(hit.Offset >= 0 && hit.Offset <= 20, $"session hit {hit.Offset}");
+
+    IReadOnlyList<SelectionRect> sel = session.Selection(6, 9);
+    Check(sel.Count >= 1 && sel[0].Width > 0 && sel[0].ExtentV > 0, $"session selection {sel.Count}");
+
+    session.Reset(@"\cancel{z}");
+    Check(session.Steps().Count > 0 || session.Tape().Any(c => c.Op == FlatOp.DrawLine), "session reset contour/line");
+}
+
 // The font.
 Check(Renderer.Font.Length > 100000 && Renderer.Font[0] == (byte)'O', "the bundled font");
 
-// Formulas outlive the renderer and each other; the lists are freed after.
+// Formulas outlive the renderer and each other; native handles are freed after.
 {
     var kept = new List<Formula>();
     for (int i = 0; i < 200; i++)

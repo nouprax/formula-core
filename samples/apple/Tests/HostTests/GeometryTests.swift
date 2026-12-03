@@ -130,4 +130,17 @@ final class GeometryTests: XCTestCase {
             XCTAssertEqual(engine.init(text, width: 500).lines(), 2, "\(engine)")
         }
     }
+
+    // Incremental Session caret and selection rects align with y-down screen geometry.
+    func testSessionCaretAndSelectionGeometry() throws {
+        let session = Renderer().session("\\frac{a+b}{c+d}", display: true)
+        let origin = CGPoint(x: 20, y: 60)
+        let caret = session.caret(offset: 6, upstream: false)
+        let caretRect = caret.rect(at: origin, size: size)
+        XCTAssertGreaterThan(caretRect.height, 0)
+        let hit = session.hit(at: CGPoint(x: caretRect.midX, y: caretRect.midY), origin: origin, size: size)
+        XCTAssertEqual(hit.offset, 6)
+        session.edit(start: 6, end: 7, text: "x_1")
+        XCTAssertFalse(session.selection(start: 6, end: 9).isEmpty)
+    }
 }
