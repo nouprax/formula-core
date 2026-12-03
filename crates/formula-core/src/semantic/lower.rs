@@ -1496,7 +1496,7 @@ async fn lower_element_slice(
     mode: ScopeMode,
     ctx: &mut LowerCtx<'_, '_>,
 ) -> Vec<SemanticItem> {
-    let mut stream = TokenStream::from_elements(elems, base_rel);
+    let mut stream = TokenStream::from_elements_with_abs(elems, base_rel, ctx.scope_abs_base);
     lower_stream_until_scoped(&mut stream, mode, ctx, StopCond::None, false)
         .await
         .0
@@ -1600,6 +1600,12 @@ async fn lower_stream_until_body(
     stop: StopCond,
     bump_depth: bool,
 ) -> (Vec<SemanticItem>, StopReason, ScopeMode) {
+    if stream.scope_abs_base == 0 && ctx.scope_abs_base > 0 {
+        stream.scope_abs_base = ctx.scope_abs_base;
+        if stream.last_abs_end == 0 {
+            stream.last_abs_end = ctx.scope_abs_base;
+        }
+    }
     if bump_depth {
         if ctx.depth >= MAX_NESTING {
             ctx.max_abs_depth = ctx.max_abs_depth.max(ctx.depth + 1);
@@ -2061,15 +2067,25 @@ async fn lower_stream_until_inner(
                     if tok.kind() == TokenKind::OpenBrace || is_cmd_group_open {
                         // Expanded `{ ... }` or `\begingroup ... \endgroup` from a macro body!
                         // Lower iteratively on `group_stack` using zero C call-stack frames.
-                        let (group_toks, group_end) = if is_cmd_group_open {
-                            collect_expanded_cmd_group(stream, rel_start.saturating_add(src_len))
+                        let (sub_stream, span_len) = if is_cmd_group_open {
+                            collect_expanded_cmd_substream(
+                                stream,
+                                rel_start,
+                                src_len,
+                                item_abs_end,
+                                ctx.scope_abs_base,
+                            )
                         } else {
                             (
-                                collect_expanded_brace_group(stream),
-                                rel_start.saturating_add(src_len),
+                                collect_expanded_brace_substream(
+                                    stream,
+                                    src_len,
+                                    item_abs_end,
+                                    ctx.scope_abs_base,
+                                ),
+                                src_len,
                             )
                         };
-                        let span_len = group_end.saturating_sub(rel_start).max(src_len);
                         if ctx.depth >= MAX_NESTING {
                             ctx.max_abs_depth = ctx.max_abs_depth.max(ctx.depth + 1);
                             ctx.issue(
@@ -2091,8 +2107,6 @@ async fn lower_stream_until_inner(
                             });
                             continue;
                         }
-                        let sub_stream =
-                            TokenStream::from_expanded_tokens(&group_toks, 0, span_len);
                         let outer_stream = std::mem::replace(stream, sub_stream);
                         ctx.depth += 1;
                         ctx.max_abs_depth = ctx.max_abs_depth.max(ctx.depth);
@@ -4726,7 +4740,15 @@ async fn lower_session_expanded_user_env(
     all_toks.extend(crate::cst::lex_tokens(&body_str));
     all_toks.extend(close_toks);
     let span_len = total_end_rel.saturating_sub(begin_rel_start).max(1);
-    let mut sub_stream = TokenStream::from_expanded_tokens(&all_toks, 0, span_len);
+    let abs_s = ctx.scope_abs_base.saturating_add(begin_rel_start);
+    let mut sub_stream = TokenStream::from_expanded_tokens_with_origin(
+        &all_toks,
+        0,
+        span_len,
+        abs_s,
+        abs_s.saturating_add(span_len),
+    );
+    sub_stream.scope_abs_base = ctx.scope_abs_base;
     let saved = ctx.enter_local_group();
     let sub_items = lower_stream_until_scoped(&mut sub_stream, mode, ctx, StopCond::None, true)
         .await
@@ -4873,12 +4895,90 @@ fn collect_expanded_brace_group(stream: &mut TokenStream) -> Vec<CstToken> {
     out
 }
 
-fn collect_expanded_cmd_group(stream: &mut TokenStream, initial_end: u32) -> (Vec<CstToken>, u32) {
-    let mut out = Vec::new();
+fn collect_expanded_brace_substream(
+    stream: &mut TokenStream,
+    span_len: u32,
+    open_abs_end: u32,
+    scope_abs_base: u32,
+) -> TokenStream {
+    let mut items = Vec::new();
     let mut depth = 1usize;
-    let mut max_end = initial_end;
+    while let Some(item) = stream.next() {
+        let it_abs_s = item.abs_start(scope_abs_base);
+        let it_abs_e = item.abs_end(scope_abs_base);
+        match item {
+            StreamItem::Cst { elem, .. } => match elem {
+                CstElement::Token(t) => {
+                    match t.kind() {
+                        TokenKind::OpenBrace => depth += 1,
+                        TokenKind::CloseBrace => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    items.push(StreamItem::Expanded {
+                        tok: t,
+                        rel_start: 0,
+                        src_len: span_len,
+                        origin_start: it_abs_s,
+                        origin_end: it_abs_e,
+                    });
+                }
+                CstElement::Node(n) => {
+                    for t in crate::cst::lex_tokens(&n.reconstruct_text()) {
+                        items.push(StreamItem::Expanded {
+                            tok: t,
+                            rel_start: 0,
+                            src_len: span_len,
+                            origin_start: it_abs_s,
+                            origin_end: it_abs_e,
+                        });
+                    }
+                }
+            },
+            StreamItem::Expanded { tok, .. } => {
+                match tok.kind() {
+                    TokenKind::OpenBrace => depth += 1,
+                    TokenKind::CloseBrace => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                items.push(StreamItem::Expanded {
+                    tok,
+                    rel_start: 0,
+                    src_len: span_len,
+                    origin_start: it_abs_s,
+                    origin_end: it_abs_e,
+                });
+            }
+        }
+    }
+    let mut ts = TokenStream::from_items_with_end(items, open_abs_end);
+    ts.scope_abs_base = scope_abs_base;
+    ts
+}
+
+fn collect_expanded_cmd_substream(
+    stream: &mut TokenStream,
+    rel_start: u32,
+    src_len: u32,
+    open_abs_end: u32,
+    scope_abs_base: u32,
+) -> (TokenStream, u32) {
+    let mut raw: Vec<(CstToken, u32, u32)> = Vec::new();
+    let mut depth = 1usize;
+    let mut max_end = rel_start.saturating_add(src_len);
     while let Some(item) = stream.next() {
         max_end = max_end.max(item.rel_start().saturating_add(item.src_len()));
+        let it_abs_s = item.abs_start(scope_abs_base);
+        let it_abs_e = item.abs_end(scope_abs_base);
         match item {
             StreamItem::Cst { elem, .. } => match elem {
                 CstElement::Token(t) => {
@@ -4894,9 +4994,13 @@ fn collect_expanded_cmd_group(stream: &mut TokenStream, initial_end: u32) -> (Ve
                             _ => {}
                         }
                     }
-                    out.push(t);
+                    raw.push((t, it_abs_s, it_abs_e));
                 }
-                CstElement::Node(n) => out.extend(crate::cst::lex_tokens(&n.reconstruct_text())),
+                CstElement::Node(n) => {
+                    for t in crate::cst::lex_tokens(&n.reconstruct_text()) {
+                        raw.push((t, it_abs_s, it_abs_e));
+                    }
+                }
             },
             StreamItem::Expanded { tok, .. } => {
                 if tok.kind() == TokenKind::ControlWord {
@@ -4911,11 +5015,24 @@ fn collect_expanded_cmd_group(stream: &mut TokenStream, initial_end: u32) -> (Ve
                         _ => {}
                     }
                 }
-                out.push(tok);
+                raw.push((tok, it_abs_s, it_abs_e));
             }
         }
     }
-    (out, max_end)
+    let span_len = max_end.saturating_sub(rel_start).max(src_len);
+    let items: Vec<StreamItem> = raw
+        .into_iter()
+        .map(|(tok, origin_start, origin_end)| StreamItem::Expanded {
+            tok,
+            rel_start: 0,
+            src_len: span_len,
+            origin_start,
+            origin_end,
+        })
+        .collect();
+    let mut ts = TokenStream::from_items_with_end(items, open_abs_end);
+    ts.scope_abs_base = scope_abs_base;
+    (ts, span_len)
 }
 
 // Include helper sub-implementations in modular companion files.

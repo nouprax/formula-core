@@ -276,7 +276,14 @@ async fn lower_user_env(
     }
 
     let body_toks = lex_tokens(&body_src);
-    let mut body_stream = TokenStream::from_expanded_tokens(&body_toks, 0, cst_node.text_len);
+    let mut body_stream = TokenStream::from_expanded_tokens_with_origin(
+        &body_toks,
+        0,
+        cst_node.text_len,
+        ctx.scope_abs_base,
+        ctx.scope_abs_base.saturating_add(cst_node.text_len),
+    );
+    body_stream.scope_abs_base = ctx.scope_abs_base;
 
     // Consume declared `[default]` and `{arg1}..{argN}` parameters from the start of the body.
     let mut args: [Vec<CstToken>; 9] = Default::default();

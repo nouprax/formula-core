@@ -3665,3 +3665,38 @@ fn html_and_action_wrapper_commands_preserve_descendant_source_spans() {
         "expected exact spans for g, i, n in \\mathop{{\\class{{foo}}{{g}}}}_i^n, got {op_spans:?}"
     );
 }
+
+#[test]
+fn cached_scope_expanded_group_diagnostics_are_shift_invariant() {
+    let cases = [
+        ("xxxxxx{{t\\begingroup}}", 0..6, ""),
+        ("{{t\\begingroup}}", 0..0, "xxxxxx"),
+        ("abcdef{\\frac{1}{\\begingroup}}", 0..6, ""),
+        ("abcdef{\\text{{x\\begingroup}}}", 0..6, ""),
+        ("abcdef{\\def\\bad{{\\begingroup x}}\\bad}", 0..6, ""),
+    ];
+
+    for (initial, delete, insert) in cases {
+        let mut sess = Session::with_text(initial, SessionOpts::default());
+        let cold_initial = compile_math(initial, MathMode::Disp);
+        assert_eq!(
+            sess.snapshot().issues(),
+            cold_initial.issues(),
+            "initial issues mismatch for {initial:?}"
+        );
+
+        sess.edit(Edit { delete, insert });
+        let final_src = sess.source();
+        let warm = sess.snapshot();
+        let cold = compile_math(final_src, MathMode::Disp);
+        assert_eq!(
+            warm.issues(),
+            cold.issues(),
+            "warm vs cold issues mismatch for {final_src:?} (from {initial:?})"
+        );
+        assert_eq!(
+            warm, &cold,
+            "warm vs cold snapshot mismatch for {final_src:?} (from {initial:?})"
+        );
+    }
+}

@@ -10,9 +10,9 @@ use super::{
     SLANT_UP, ScopeMode, ScopeOut, SemAtomClass, SemDim, SemLimits, SemanticItem, SemanticKind,
     SemanticNode, StopCond, StopReason, StreamItem, SymKind, ThemeSlot, TokenStream, UserEnvDef,
     Variant, accent_command, classify_char, collect_expanded_brace_group,
-    collect_expanded_cmd_group, em_from_f32, em_ratio, is_empty_brace_row, large_operator,
-    lower_scope_cached, lower_stream_until, negated, operator_name, space_command, style_char,
-    symbol_command,
+    collect_expanded_brace_substream, collect_expanded_cmd_substream, em_from_f32, em_ratio,
+    is_empty_brace_row, large_operator, lower_scope_cached, lower_stream_until, negated,
+    operator_name, space_command, style_char, symbol_command,
 };
 use crate::cst::{
     CstElement, CstToken, NodeKind, TokenKind, lex_tokens, parse_cst, parse_cst_tokens,
@@ -327,8 +327,8 @@ pub(super) async fn lower_text_token(
     match tok.kind() {
         TokenKind::Comment => {}
         TokenKind::OpenBrace => {
-            let group_toks = collect_expanded_brace_group(stream);
-            let mut sub_stream = TokenStream::from_expanded_tokens(&group_toks, 0, src_len);
+            let mut sub_stream =
+                collect_expanded_brace_substream(stream, src_len, item_abs_end, ctx.scope_abs_base);
             let sub_env = ctx.env.clone();
             let mut saved_local = ctx.local_delta.clone();
             let saved_global = std::mem::take(&mut ctx.global_delta);
@@ -2824,8 +2824,12 @@ async fn read_math_arg_inner(
                             )),
                         });
                     }
-                    let group_toks = collect_expanded_brace_group(stream);
-                    let mut sub_stream = TokenStream::from_expanded_tokens(&group_toks, 0, src_len);
+                    let mut sub_stream = collect_expanded_brace_substream(
+                        stream,
+                        src_len,
+                        item_abs_end,
+                        ctx.scope_abs_base,
+                    );
                     let saved_env = ctx.env.clone();
                     let mut saved_local = ctx.local_delta.clone();
                     let saved_global = std::mem::take(&mut ctx.global_delta);
@@ -3036,11 +3040,13 @@ async fn read_math_arg_inner(
                         continue;
                     }
                     if name == "begingroup" && !ctx.is_strict() {
-                        let (group_toks, group_end) =
-                            collect_expanded_cmd_group(stream, rel_start.saturating_add(src_len));
-                        let span_len = group_end.saturating_sub(rel_start).max(src_len);
-                        let mut sub_stream =
-                            TokenStream::from_expanded_tokens(&group_toks, 0, span_len);
+                        let (mut sub_stream, span_len) = collect_expanded_cmd_substream(
+                            stream,
+                            rel_start,
+                            src_len,
+                            item_abs_end,
+                            ctx.scope_abs_base,
+                        );
                         let saved_env = ctx.env.clone();
                         let mut saved_local = ctx.local_delta.clone();
                         let saved_global = std::mem::take(&mut ctx.global_delta);
@@ -8649,7 +8655,15 @@ async fn dispatch_math_command_inner(
         full_toks.extend(body_sub);
         full_toks.extend(lex_tokens(&after));
         full_toks.extend(post_sub);
-        let mut sub_s = TokenStream::from_expanded_tokens(&full_toks, 0, total_len);
+        let abs_s = ctx.scope_abs_base.saturating_add(rel_start);
+        let mut sub_s = TokenStream::from_expanded_tokens_with_origin(
+            &full_toks,
+            0,
+            total_len,
+            abs_s,
+            abs_s.saturating_add(total_len),
+        );
+        sub_s.scope_abs_base = ctx.scope_abs_base;
         let (seq, _) = lower_stream_until(&mut sub_s, *mode, ctx, StopCond::None).await;
         ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
         return Some(SemanticItem {
@@ -8750,19 +8764,32 @@ async fn dispatch_math_command_inner(
         let body = read_field_arg(stream, *mode, ctx, cmd_end).await;
         let end_rel = body.rel_src_start.saturating_add(body.src_len);
         let total_len = end_rel.saturating_sub(rel_start);
+        let abs_s = ctx.scope_abs_base.saturating_add(rel_start);
         if starred {
             let od = if open_str.trim().is_empty() {
                 None
             } else {
-                let mut o_stream =
-                    TokenStream::from_expanded_tokens(&lex_tokens(&open_str), rel_start, 0);
+                let mut o_stream = TokenStream::from_expanded_tokens_with_origin(
+                    &lex_tokens(&open_str),
+                    rel_start,
+                    0,
+                    abs_s,
+                    abs_s,
+                );
+                o_stream.scope_abs_base = ctx.scope_abs_base;
                 read_optional_delimiter_token(&mut o_stream, ctx, cmd_end).0
             };
             let cd = if close_str.trim().is_empty() {
                 None
             } else {
-                let mut c_stream =
-                    TokenStream::from_expanded_tokens(&lex_tokens(&close_str), rel_start, 0);
+                let mut c_stream = TokenStream::from_expanded_tokens_with_origin(
+                    &lex_tokens(&close_str),
+                    rel_start,
+                    0,
+                    abs_s,
+                    abs_s,
+                );
+                c_stream.scope_abs_base = ctx.scope_abs_base;
                 read_optional_delimiter_token(&mut c_stream, ctx, cmd_end).0
             };
             let body_rel = body.rel_src_start.saturating_sub(rel_start);
@@ -8818,14 +8845,29 @@ async fn dispatch_math_command_inner(
             };
             (o, c)
         };
-        let mut open_stream = TokenStream::from_expanded_tokens(&lex_tokens(&open_tex), 0, 0);
+        let mut open_stream = TokenStream::from_expanded_tokens_with_origin(
+            &lex_tokens(&open_tex),
+            0,
+            0,
+            abs_s,
+            abs_s,
+        );
+        open_stream.scope_abs_base = ctx.scope_abs_base;
         let (mut seq, _) = lower_stream_until(&mut open_stream, *mode, ctx, StopCond::None).await;
         seq.push(SemanticItem {
             rel_src_start: body.rel_src_start.saturating_sub(rel_start),
             src_len: body.src_len,
             node: body.node,
         });
-        let mut close_stream = TokenStream::from_expanded_tokens(&lex_tokens(&close_tex), 0, 0);
+        let abs_e = abs_s.saturating_add(total_len);
+        let mut close_stream = TokenStream::from_expanded_tokens_with_origin(
+            &lex_tokens(&close_tex),
+            0,
+            0,
+            abs_e,
+            abs_e,
+        );
+        close_stream.scope_abs_base = ctx.scope_abs_base;
         let (close_seq, _) =
             lower_stream_until(&mut close_stream, *mode, ctx, StopCond::None).await;
         seq.extend(close_seq);
@@ -15912,8 +15954,15 @@ async fn try_lower_special_command(
                     ctx.budget.mhchem_tex_written =
                         ctx.budget.mhchem_tex_written.saturating_add(parsed.len());
                     let replaced = crate::mhchem::replace(&parsed);
-                    let mut sub_s =
-                        TokenStream::from_expanded_tokens(&lex_tokens(&replaced), 0, total_len);
+                    let abs_s = ctx.scope_abs_base.saturating_add(rel_start);
+                    let mut sub_s = TokenStream::from_expanded_tokens_with_origin(
+                        &lex_tokens(&replaced),
+                        0,
+                        total_len,
+                        abs_s,
+                        abs_s.saturating_add(total_len),
+                    );
+                    sub_s.scope_abs_base = ctx.scope_abs_base;
                     let saved_grp = ctx.enter_local_group();
                     let (items, _) =
                         lower_stream_until(&mut sub_s, chem_mode, ctx, StopCond::None).await;
