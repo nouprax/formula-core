@@ -11687,19 +11687,31 @@ async fn lower_fraction_command(
             n_seq.push(tsw.clone());
             d_seq.push(tsw);
         }
-        n_seq.push(SemanticItem {
-            rel_src_start: 0,
-            src_len: num.src_len,
-            node: num.node,
-        });
+        let splice_arg_into = |seq: &mut Vec<SemanticItem>, arg: &SemanticItem| match &arg.node.kind
+        {
+            SemanticKind::Row {
+                items,
+                is_brace_scope: true,
+                ..
+            } => {
+                if !(items.len() == 1
+                    && items[0].src_len == 0
+                    && matches!(items[0].node.kind, SemanticKind::Placeholder))
+                {
+                    seq.extend(items.iter().cloned());
+                }
+            }
+            _ => seq.push(SemanticItem {
+                rel_src_start: 0,
+                src_len: arg.src_len,
+                node: Arc::clone(&arg.node),
+            }),
+        };
+        splice_arg_into(&mut n_seq, &num);
         n_seq.push(quad.clone());
         d_seq.push(quad);
         d_seq.push(mstrut);
-        d_seq.push(SemanticItem {
-            rel_src_start: 0,
-            src_len: den.src_len,
-            node: den.node,
-        });
+        splice_arg_into(&mut d_seq, &den);
         ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(4);
         num.node = Arc::new(SemanticNode::new(
             num.src_len,

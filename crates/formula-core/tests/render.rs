@@ -6659,3 +6659,34 @@ fn macro_expanded_vboxes_and_groups_scope_local_settings() {
     let z_only = render_latex("z", &stub, &opts).unwrap();
     assert!((persist_def.width - z_only.width).abs() < 1e-4);
 }
+
+#[test]
+fn splitfrac_and_splitdfrac_preserve_continuation_binary_spacing() {
+    let stub = formula_core::font::StubFont::default();
+    let opts = RenderOptions::default();
+
+    let sf = render_latex(r"\splitfrac{a}{+b}", &stub, &opts).unwrap();
+    let sf_explicit = render_latex(r"\splitfrac{a}{{}+b}", &stub, &opts).unwrap();
+    let sf_braced = render_latex(r"\splitfrac{a}{{+b}}", &stub, &opts).unwrap();
+    assert!(
+        (sf.width - 3.014).abs() < 5e-3 && (sf.width - sf_explicit.width).abs() < 1e-4,
+        "expected ~3.014em binary continuation spacing for \\splitfrac{{a}}{{+b}}, got {} (explicit {})",
+        sf.width,
+        sf_explicit.width
+    );
+    assert!(
+        sf.width > sf_braced.width + 0.4,
+        "double-braced \\splitfrac{{a}}{{{{+b}}}} must remain unary ({}) vs continuation ({})",
+        sf_braced.width,
+        sf.width
+    );
+
+    let sdf = render_latex(r"\splitdfrac{a}{+b}", &stub, &opts).unwrap();
+    let sdf_explicit = render_latex(r"\splitdfrac{a}{{}+b}", &stub, &opts).unwrap();
+    assert!(
+        (sdf.width - sdf_explicit.width).abs() < 1e-4,
+        "\\splitdfrac{{a}}{{+b}} width {} vs explicit {}",
+        sdf.width,
+        sdf_explicit.width
+    );
+}

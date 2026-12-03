@@ -3757,4 +3757,16 @@ fn session_macro_expanded_vbox_hsize_and_group_scoping() {
     let direct_sz =
         formula_core::compile_with_font(r"{\Huge x}\hsize=1em\vtop{a}", MathMode::Disp, &stub);
     assert_eq!(no_leak_sz.bounds(), direct_sz.bounds());
+
+    let sf = formula_core::compile_with_font(r"\splitfrac{a}{+b}", MathMode::Disp, &stub);
+    let sf_exp = formula_core::compile_with_font(r"\splitfrac{a}{{}+b}", MathMode::Disp, &stub);
+    assert_eq!(sf.bounds().width, sf_exp.bounds().width);
+    let spans: Vec<(u32, u32)> = sf
+        .emit_tape()
+        .as_slice()
+        .iter()
+        .filter(|c| c.op == FlatOp::DrawChar)
+        .map(|c| (c.src_start, c.src_end))
+        .collect();
+    assert_eq!(spans, vec![(11, 12), (14, 15), (15, 16)]);
 }
