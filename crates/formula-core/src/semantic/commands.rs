@@ -8156,14 +8156,16 @@ async fn dispatch_math_command_inner(
     }
 
     // 1b. Priority dispatch for `physics` when `physics` owns `name` (`\div`, `\curl`, `\Re`, `\Im`, `\op`, `\bra`, `\ket`, `\braket`, `\ketbra`, ...).
-    if owner_pkg == "physics" {
-        if let Some(ext) = extra_pkgs::try_lower_extra_command(
+    if owner_pkg == "physics"
+        && let Some(ext) = extra_pkgs::try_lower_extra_command(
             name, rel_start, src_len, cmd_end, stream, *mode, ctx,
         )
         .await
-        {
-            return Some(ext);
-        }
+    {
+        return match ext {
+            extra_pkgs::ExtraCmdOut::Item(item) => Some(item),
+            extra_pkgs::ExtraCmdOut::Expanded => None,
+        };
     }
 
     // 1c. Font packages (`bbm`, `dsfont`, `bboldx`, `fontsizev3`).
@@ -10308,7 +10310,10 @@ async fn dispatch_math_command_inner(
         if ctx.has_strict_err() {
             return None;
         }
-        return Some(ext);
+        return match ext {
+            extra_pkgs::ExtraCmdOut::Item(item) => Some(item),
+            extra_pkgs::ExtraCmdOut::Expanded => None,
+        };
     }
 
     // 17. Symbol lookup (`\alpha`, `\beta`, `\leq`, `\infty`, `\cdots`, `\partial`, ...).

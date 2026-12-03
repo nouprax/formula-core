@@ -322,6 +322,7 @@ pub(crate) fn compile_cst_strict(
                 max_abs_depth: 0,
                 scope_abs_base: 0,
                 local_size_scale: None,
+                at_table_cell_top: false,
                 engine: Some(engine),
                 strict: Some(&mut strict_state),
             };
@@ -581,6 +582,7 @@ async fn lower_scope_cached_inner(
         max_abs_depth: depth,
         scope_abs_base: abs_offset,
         local_size_scale: None,
+        at_table_cell_top: false,
         engine: None,
         strict: None,
     };
@@ -857,6 +859,7 @@ pub(super) struct LowerCtx<'a, 'b> {
     pub(super) max_abs_depth: usize,
     pub(super) scope_abs_base: u32,
     pub(super) local_size_scale: Option<EmUnit>,
+    pub(super) at_table_cell_top: bool,
     pub(super) engine: Option<&'b mut pkg_catalog::EngineState>,
     pub(super) strict: Option<&'b mut StrictState>,
 }
@@ -2847,7 +2850,11 @@ async fn lower_stream_until_inner(
                         }
 
                         // 3. Dispatch built-in TeX / MathJax / `amsmath` control sequence!
-                        if let Some(built_item) = dispatch_math_command(
+                        let prev_cell_top = std::mem::replace(
+                            &mut ctx.at_table_cell_top,
+                            active_stop == StopCond::TableCell,
+                        );
+                        let dispatched = dispatch_math_command(
                             name,
                             is_frozen_builtin,
                             rel_start,
@@ -2859,8 +2866,9 @@ async fn lower_stream_until_inner(
                             ctx,
                             &mut items,
                         )
-                        .await
-                        {
+                        .await;
+                        ctx.at_table_cell_top = prev_cell_top;
+                        if let Some(built_item) = dispatched {
                             let can_script = !matches!(
                                 built_item.node.kind,
                                 SemanticKind::StyleChange { .. }

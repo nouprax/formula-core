@@ -1031,6 +1031,23 @@ async fn lower_grid_env(
 
     let mut elem_off = 0u32;
     let mut idx = 0usize;
+    if cst_has_physics_grid_macro(&cst_node.children[first_row_idx..]) {
+        stream_non_strict_physics_grid_rows(
+            cst_node,
+            first_row_idx,
+            row_jot_extra_em,
+            is_eqnarray_env,
+            mode,
+            ctx,
+            &mut rows_out,
+            &mut row_intertexts,
+            &mut h_rules,
+            &mut h_runs,
+            &mut max_cols,
+        )
+        .await;
+        idx = cst_node.children.len();
+    }
     while idx < cst_node.children.len() {
         let el = &cst_node.children[idx];
         let el_len = el.text_len();
@@ -1794,6 +1811,214 @@ fn extract_columncolor_from_decl(decl: &str, ctx: &mut LowerCtx<'_, '_>) -> (Str
     }
     let paint = resolve_paint_spec(&model, &color_str, ctx, 0, 0);
     (rest[pos..].to_owned(), paint)
+}
+
+fn cst_has_physics_grid_macro(elems: &[CstElement]) -> bool {
+    let mut stack: Vec<&[CstElement]> = vec![elems];
+    while let Some(slice) = stack.pop() {
+        for el in slice {
+            match el {
+                CstElement::Token(t) if t.kind() == TokenKind::ControlWord => {
+                    let name = t.as_str().trim_start_matches('\\').trim();
+                    if matches!(
+                        name,
+                        "imat"
+                            | "identitymatrix"
+                            | "xmat"
+                            | "xmatrix"
+                            | "zmat"
+                            | "zeromatrix"
+                            | "pmat"
+                            | "paulimatrix"
+                            | "dmat"
+                            | "diagonalmatrix"
+                            | "admat"
+                            | "antidiagonalmatrix"
+                    ) {
+                        return true;
+                    }
+                }
+                CstElement::Node(n) if matches!(n.kind, NodeKind::EnvRow | NodeKind::EnvCell) => {
+                    stack.push(&n.children);
+                }
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn stream_non_strict_physics_grid_rows(
+    cst_node: &CstNode,
+    first_row_idx: usize,
+    row_jot_extra_em: EmUnit,
+    is_eqnarray_env: bool,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+    rows_out: &mut Vec<TableRow>,
+    row_intertexts: &mut Vec<bool>,
+    h_rules: &mut Vec<StrokeKind>,
+    h_runs: &mut Vec<Vec<StrokeKind>>,
+    max_cols: &mut usize,
+) {
+    let Some(last_row_idx) = cst_node
+        .children
+        .iter()
+        .rposition(|c| c.as_node().is_some_and(|n| n.kind == NodeKind::EnvRow))
+    else {
+        return;
+    };
+    if first_row_idx > last_row_idx {
+        return;
+    }
+    let total_len = cst_node.text_len;
+    let hdr_bytes: u32 = cst_node.children[..first_row_idx]
+        .iter()
+        .map(CstElement::text_len)
+        .sum();
+    let mut interior = Vec::new();
+    flatten_strict_env_interior(
+        &cst_node.children[first_row_idx..=last_row_idx],
+        hdr_bytes,
+        &mut interior,
+    );
+    let mut body_stream =
+        TokenStream::from_items_with_end(interior, ctx.scope_abs_base.saturating_add(hdr_bytes));
+    body_stream.scope_abs_base = ctx.scope_abs_base;
+
+    let mut row_cells: Vec<SemanticItem> = Vec::new();
+    let build_cell = |mut items: Vec<SemanticItem>,
+                      col_idx: usize,
+                      ctx: &mut LowerCtx<'_, '_>|
+     -> (SemanticItem, bool) {
+        let was_empty = items.is_empty();
+        for it in &mut items {
+            *it = clamp_item_span(it.clone(), total_len);
+        }
+        let (cell_rel, cell_len) = match (items.first(), items.last()) {
+            (Some(f), Some(l)) => {
+                let start = f.rel_src_start;
+                let end = l
+                    .rel_src_start
+                    .saturating_add(l.src_len)
+                    .max(start)
+                    .min(total_len);
+                (start, end.saturating_sub(start))
+            }
+            _ => (0, 0),
+        };
+        for it in &mut items {
+            let rel_in_cell = it.rel_src_start.saturating_sub(cell_rel);
+            let clamped_len = it.src_len.min(cell_len.saturating_sub(rel_in_cell));
+            *it = super::rebase_item_span(it.clone(), rel_in_cell, clamped_len);
+        }
+        if was_empty {
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            items.push(SemanticItem {
+                rel_src_start: 0,
+                src_len: 0,
+                node: Arc::new(SemanticNode::new(0, SemanticKind::Placeholder)),
+            });
+        } else if is_eqnarray_env && col_idx == 1 {
+            ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+            items.insert(
+                0,
+                SemanticItem {
+                    rel_src_start: 0,
+                    src_len: 0,
+                    node: Arc::new(SemanticNode::new(
+                        0,
+                        SemanticKind::StyleChange {
+                            style: Some(MathLevel::Inline),
+                            cramped: Some(false),
+                            scale_factor: None,
+                            ink: None,
+                            non_script: false,
+                        },
+                    )),
+                },
+            );
+        }
+        ctx.counts.ir_rebuilt = ctx.counts.ir_rebuilt.saturating_add(1);
+        let node = Arc::new(SemanticNode::new(
+            cell_len,
+            SemanticKind::Row {
+                items: items.into(),
+                is_brace_scope: false,
+                edit_zone: true,
+            },
+        ));
+        (
+            SemanticItem {
+                rel_src_start: cell_rel,
+                src_len: cell_len,
+                node,
+            },
+            was_empty,
+        )
+    };
+
+    loop {
+        let col_idx = row_cells.len();
+        let (cell_items, stop, _) =
+            lower_stream_until_scoped(&mut body_stream, mode, ctx, StopCond::TableCell, true).await;
+        match stop {
+            StopReason::HLine { kind, .. } if row_cells.is_empty() && cell_items.is_empty() => {
+                if let Some(slot) = h_rules.last_mut() {
+                    *slot = kind;
+                }
+                if let Some(run_slot) = h_runs.last_mut() {
+                    run_slot.push(kind);
+                }
+            }
+            StopReason::HLine { .. } => {}
+            StopReason::CellSep { .. } => {
+                let (built, _) = build_cell(cell_items, col_idx, ctx);
+                row_cells.push(built);
+            }
+            StopReason::RowBreak { extra_space, .. } => {
+                let (built, _) = build_cell(cell_items, col_idx, ctx);
+                row_cells.push(built);
+                let mut ex = extra_space.unwrap_or(SemDim::ZERO);
+                if row_jot_extra_em != 0 {
+                    ex.value = ex.value.saturating_add(row_jot_extra_em);
+                }
+                *max_cols = (*max_cols).max(row_cells.len());
+                let bgs = vec![PaintToken::Inherit; row_cells.len()];
+                row_intertexts.push(false);
+                rows_out.push(TableRow {
+                    cells: std::mem::take(&mut row_cells).into(),
+                    extra_space: ex,
+                    row_surface: PaintToken::Inherit,
+                    cell_surfaces: bgs.into(),
+                    col0_placement: None,
+                });
+                h_rules.push(StrokeKind::None);
+                h_runs.push(Vec::new());
+            }
+            _ => {
+                let (built, was_empty) = build_cell(cell_items, col_idx, ctx);
+                let is_trailing_empty = !rows_out.is_empty() && row_cells.is_empty() && was_empty;
+                if !is_trailing_empty {
+                    row_cells.push(built);
+                    *max_cols = (*max_cols).max(row_cells.len());
+                    let bgs = vec![PaintToken::Inherit; row_cells.len()];
+                    row_intertexts.push(false);
+                    rows_out.push(TableRow {
+                        cells: std::mem::take(&mut row_cells).into(),
+                        extra_space: SemDim::ZERO,
+                        row_surface: PaintToken::Inherit,
+                        cell_surfaces: bgs.into(),
+                        col0_placement: None,
+                    });
+                    h_rules.push(StrokeKind::None);
+                    h_runs.push(Vec::new());
+                }
+                break;
+            }
+        }
+    }
 }
 
 async fn lower_table_row_cells(
@@ -5002,7 +5227,7 @@ async fn lower_strict_grid_env(
     let mut is_smallmatrix = false;
     let mut is_plain_matrix = false;
     let mut mathstrut = false;
-    let mut cell_style = None;
+    let mut cell_style = Some(MathLevel::Inline);
     let mut cell_cramped = false;
     let mut anchor = VertAnchor::Axis;
     let mut row_baseline_em = em_from_f32(1.2);
@@ -5060,6 +5285,7 @@ async fn lower_strict_grid_env(
         "plainmatrix" | "plainpmatrix" => {
             is_plain_matrix = true;
             is_array_ctx = true;
+            cell_style = Some(MathLevel::Inline);
             mathstrut = true;
             row_baseline_em = em_from_f32(1.2);
             row_line_gap_em = em_from_f32(0.1);
@@ -5068,6 +5294,7 @@ async fn lower_strict_grid_env(
         }
         "matrix" | "pmatrix" | "bmatrix" | "Bmatrix" | "vmatrix" | "Vmatrix" => {
             is_array_ctx = true;
+            cell_style = Some(MathLevel::Inline);
             match env_name {
                 "pmatrix" => {
                     open_delim = Some('(');
@@ -5094,6 +5321,7 @@ async fn lower_strict_grid_env(
         }
         "matrix*" | "pmatrix*" | "bmatrix*" | "Bmatrix*" | "vmatrix*" | "Vmatrix*" => {
             is_array_ctx = true;
+            cell_style = Some(MathLevel::Inline);
             let opt =
                 super::commands::read_optional_bracket_checked(&mut body_stream, cur_end, ctx);
             if ctx.has_strict_err() {

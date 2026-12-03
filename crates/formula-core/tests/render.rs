@@ -6258,3 +6258,57 @@ fn composition_ir_tape_and_outlines_encoding() {
         1
     );
 }
+
+#[test]
+fn strict_matrix_uses_text_style_and_physics_generators_expand_into_grid() {
+    let stub = formula_core::font::StubFont::default();
+    let disp_opts = RenderOptions {
+        style: Style::Display,
+        ..Default::default()
+    };
+
+    // 1. Ordinary and starred matrices force text style even in display mode.
+    let mat_frac = render_latex(r"\begin{matrix}\frac{a}{b}\end{matrix}", &stub, &disp_opts)
+        .expect("matrix frac");
+    let mat_text_frac = render_latex(
+        r"\begin{matrix}\textstyle\frac{a}{b}\end{matrix}",
+        &stub,
+        &disp_opts,
+    )
+    .expect("matrix textstyle frac");
+    let mat_star_frac = render_latex(
+        r"\begin{matrix*}[c]\frac{a}{b}\end{matrix*}",
+        &stub,
+        &disp_opts,
+    )
+    .expect("matrix* frac");
+    assert_eq!(mat_frac, mat_text_frac);
+    assert_eq!(mat_star_frac, mat_text_frac);
+
+    // 2. `physics` matrix generators (`\imat`, `\xmat`, `\zmat`, `\pmat`, `\dmat`) expand into the enclosing grid.
+    let mut physics = disp_opts.clone();
+    physics.packages.push("physics".into());
+
+    for (generated, explicit) in [
+        (r"\mqty{\imat{2}\\x&y}", r"\mqty{1&0\\0&1\\x&y}"),
+        (r"\smqty{\imat{3}}", r"\smqty{1&0&0\\0&1&0\\0&0&1}"),
+        (r"\mqty{\xmat{a}{2}{2}\\b&c}", r"\mqty{a&a\\a&a\\b&c}"),
+        (r"\mqty{\zmat{2}{2}\\b&c}", r"\mqty{0&0\\0&0\\b&c}"),
+        (r"\mqty{\pmat{1}\\b&c}", r"\mqty{0&1\\1&0\\b&c}"),
+        (r"\smqty{\zmat{2}{3}}", r"\smqty{0&0&0\\0&0&0}"),
+    ] {
+        let g = render_latex(generated, &stub, &physics).expect(generated);
+        let e = render_latex(explicit, &stub, &physics).expect(explicit);
+        assert_eq!(g, e, "display list mismatch for {generated} vs {explicit}");
+        let g_tape = g.snapshot.emit_tape();
+        let e_tape = e.snapshot.emit_tape();
+        assert_eq!(g_tape.count(), e_tape.count(), "{generated}");
+        for (gc, ec) in g_tape.as_slice().iter().zip(e_tape.as_slice().iter()) {
+            assert_eq!(
+                (gc.op, gc.shape_id, gc.u, gc.v, gc.scale),
+                (ec.op, ec.shape_id, ec.u, ec.v, ec.scale),
+                "command geometry mismatch for {generated}"
+            );
+        }
+    }
+}

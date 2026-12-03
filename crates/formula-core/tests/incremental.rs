@@ -3542,3 +3542,23 @@ fn session_escalates_bare_verb_at_scope_boundaries() {
         );
     }
 }
+
+#[test]
+fn physics_grid_generators_expand_into_enclosing_grid_in_session() {
+    for (generated, explicit) in [
+        (r"\mqty{\imat{2}\\x&y}", r"\mqty{1&0\\0&1\\x&y}"),
+        (r"\smqty{\imat{3}}", r"\smqty{1&0&0\\0&1&0\\0&0&1}"),
+        (
+            r"\begin{pmatrix}\pmat{1}\\b&c\end{pmatrix}",
+            r"\begin{pmatrix}0&1\\1&0\\b&c\end{pmatrix}",
+        ),
+    ] {
+        let g = compile_math(generated, MathMode::Disp);
+        let e = compile_math(explicit, MathMode::Disp);
+        assert_eq!(
+            g.bounds(),
+            e.bounds(),
+            "session metrics mismatch for {generated} vs {explicit}"
+        );
+    }
+}

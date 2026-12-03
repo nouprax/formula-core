@@ -837,7 +837,43 @@ fn replace_mml_unicode(text: &str) -> String {
 // Main Extra Command Dispatcher
 // ============================================================================
 
+pub(crate) enum ExtraCmdOut {
+    Item(SemanticItem),
+    Expanded,
+}
+
 pub(crate) async fn try_lower_extra_command(
+    name: &str,
+    rel_start: u32,
+    src_len: u32,
+    cmd_end: u32,
+    stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> Option<ExtraCmdOut> {
+    if matches!(
+        name,
+        "imat"
+            | "identitymatrix"
+            | "xmat"
+            | "xmatrix"
+            | "zmat"
+            | "zeromatrix"
+            | "pmat"
+            | "paulimatrix"
+            | "dmat"
+            | "diagonalmatrix"
+            | "admat"
+            | "antidiagonalmatrix"
+    ) {
+        return lower_physics_grid_generator(name, rel_start, cmd_end, stream, mode, ctx).await;
+    }
+    try_lower_extra_command_item(name, rel_start, src_len, cmd_end, stream, mode, ctx)
+        .await
+        .map(ExtraCmdOut::Item)
+}
+
+async fn try_lower_extra_command_item(
     name: &str,
     rel_start: u32,
     src_len: u32,
@@ -2194,23 +2230,140 @@ pub(crate) async fn try_lower_extra_command(
             let tex = format!(r"\left{open}\begin{{{env_n}}}{body}\end{{{env_n}}}\right{close}");
             Some(lower_inline_macro_tex(&tex, rel_start, total_len, mode, ctx).await)
         }
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn splice_or_wrap_physics_grid(
+    name: &str,
+    prefix: &str,
+    grid_cells: &str,
+    suffix: &str,
+    has_grid_seps: bool,
+    rel_start: u32,
+    total_len: u32,
+    stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> Option<ExtraCmdOut> {
+    if ctx.budget.expansions >= MAX_EXPANSIONS {
+        if ctx.is_strict() {
+            ctx.strict_err_at(
+                "MaxMacroSub1",
+                "MathJax maximum macro substitution count exceeded; is here a recursive macro call?",
+                stream.err_offset(ctx),
+            );
+            return Some(ExtraCmdOut::Expanded);
+        }
+        ctx.issue(
+            "macro-loop",
+            "macro expansion limit exceeded",
+            rel_start,
+            total_len,
+        );
+        return Some(ExtraCmdOut::Item(make_malformed_extra(
+            name, rel_start, total_len, ctx,
+        )));
+    }
+    ctx.budget.expansions = ctx.budget.expansions.saturating_add(1);
+
+    let splice_into_stream = ctx.is_strict() || ctx.at_table_cell_top || !has_grid_seps;
+    let expanded = if splice_into_stream {
+        format!("{prefix}{grid_cells}{suffix}")
+    } else {
+        format!(r"{prefix}\begin{{matrix}}{grid_cells}\end{{matrix}}{suffix}")
+    };
+
+    if ctx.is_strict() && expanded.len() > ctx.max_buffer() {
+        ctx.strict_err(
+            "MaxBufferSize",
+            "MathJax internal buffer size exceeded; is there a recursive macro call?",
+            rel_start,
+            total_len,
+        );
+        return Some(ExtraCmdOut::Expanded);
+    }
+    if !ctx.is_strict()
+        && ctx.budget.expanded_bytes.saturating_add(expanded.len())
+            > crate::semantic::lower::MAX_EXPANDED_BYTES
+    {
+        ctx.issue(
+            "macro-buffer",
+            "macro expansion buffer limit exceeded",
+            rel_start,
+            total_len,
+        );
+        return Some(ExtraCmdOut::Item(make_malformed_extra(
+            name, rel_start, total_len, ctx,
+        )));
+    }
+    ctx.budget.expanded_bytes = ctx.budget.expanded_bytes.saturating_add(expanded.len());
+
+    if splice_into_stream {
+        let toks = lex_tokens(&expanded);
+        if !ctx.is_strict()
+            && ctx.budget.expanded_tokens.saturating_add(toks.len())
+                > crate::semantic::lower::MAX_EXPANDED_TOKENS
+        {
+            ctx.issue(
+                "macro-buffer",
+                "macro expansion buffer limit exceeded",
+                rel_start,
+                total_len,
+            );
+            return Some(ExtraCmdOut::Item(make_malformed_extra(
+                name, rel_start, total_len, ctx,
+            )));
+        }
+        ctx.budget.expanded_tokens = ctx.budget.expanded_tokens.saturating_add(toks.len());
+        let abs_origin = ctx.scope_abs_base.saturating_add(rel_start);
+        stream.push_expanded_tokens_with_origin(
+            &toks,
+            rel_start,
+            total_len,
+            abs_origin,
+            abs_origin.saturating_add(total_len),
+        );
+        Some(ExtraCmdOut::Expanded)
+    } else {
+        Some(ExtraCmdOut::Item(
+            lower_inline_macro_tex(&expanded, rel_start, total_len, mode, ctx).await,
+        ))
+    }
+}
+
+async fn lower_physics_grid_generator(
+    name: &str,
+    rel_start: u32,
+    cmd_end: u32,
+    stream: &mut TokenStream,
+    mode: ScopeMode,
+    ctx: &mut LowerCtx<'_, '_>,
+) -> Option<ExtraCmdOut> {
+    match name {
         "imat" | "identitymatrix" => {
             let mut end_rel = cmd_end;
             let Some(n_s) = read_mandatory_arg(name, rel_start, &mut end_rel, stream, ctx) else {
-                return Some(make_malformed_extra(
+                return Some(ExtraCmdOut::Item(make_malformed_extra(
                     name,
                     rel_start,
                     end_rel.saturating_sub(rel_start),
                     ctx,
-                ));
+                )));
             };
             let total_len = end_rel.saturating_sub(rel_start);
             let Some(n_val) = parse_physics_matrix_size(&n_s, false) else {
                 ctx.strict_err("InvalidNumber", "Invalid number", rel_start, total_len);
-                return Some(make_malformed_extra(name, rel_start, total_len, ctx));
+                return Some(ExtraCmdOut::Item(make_malformed_extra(
+                    name, rel_start, total_len, ctx,
+                )));
             };
             if n_val <= 1 {
-                return Some(lower_inline_macro_tex("1", rel_start, total_len, mode, ctx).await);
+                return splice_or_wrap_physics_grid(
+                    name, "", "1", "", false, rel_start, total_len, stream, mode, ctx,
+                )
+                .await;
             }
             let n = n_val as usize;
             if physics_grid_len(n, n, n.saturating_mul(n)) > ctx.max_buffer() {
@@ -2220,7 +2373,9 @@ pub(crate) async fn try_lower_extra_command(
                     rel_start,
                     total_len,
                 );
-                return Some(make_malformed_extra(name, rel_start, total_len, ctx));
+                return Some(ExtraCmdOut::Item(make_malformed_extra(
+                    name, rel_start, total_len, ctx,
+                )));
             }
             let mut rows = Vec::with_capacity(n);
             for r in 0..n {
@@ -2228,35 +2383,37 @@ pub(crate) async fn try_lower_extra_command(
                 rows.push(cols.join("&"));
             }
             let joined = rows.join(r"\\");
-            let tex = format!(r"\begin{{matrix}}{joined}\end{{matrix}}");
-            Some(lower_inline_macro_tex(&tex, rel_start, total_len, mode, ctx).await)
+            splice_or_wrap_physics_grid(
+                name, "", &joined, "", true, rel_start, total_len, stream, mode, ctx,
+            )
+            .await
         }
         "xmat" | "xmatrix" => {
             let star = consume_optional_star(stream);
             let mut end_rel = cmd_end;
             let Some(entry) = read_mandatory_arg(name, rel_start, &mut end_rel, stream, ctx) else {
-                return Some(make_malformed_extra(
+                return Some(ExtraCmdOut::Item(make_malformed_extra(
                     name,
                     rel_start,
                     end_rel.saturating_sub(rel_start),
                     ctx,
-                ));
+                )));
             };
             let Some(r_s) = read_mandatory_arg(name, rel_start, &mut end_rel, stream, ctx) else {
-                return Some(make_malformed_extra(
+                return Some(ExtraCmdOut::Item(make_malformed_extra(
                     name,
                     rel_start,
                     end_rel.saturating_sub(rel_start),
                     ctx,
-                ));
+                )));
             };
             let Some(c_s) = read_mandatory_arg(name, rel_start, &mut end_rel, stream, ctx) else {
-                return Some(make_malformed_extra(
+                return Some(ExtraCmdOut::Item(make_malformed_extra(
                     name,
                     rel_start,
                     end_rel.saturating_sub(rel_start),
                     ctx,
-                ));
+                )));
             };
             let total_len = end_rel.saturating_sub(rel_start);
             let (Some(r_val), Some(c_val)) = (
@@ -2264,7 +2421,9 @@ pub(crate) async fn try_lower_extra_command(
                 parse_physics_matrix_size(&c_s, true),
             ) else {
                 ctx.strict_err("InvalidNumber", "Invalid number", rel_start, total_len);
-                return Some(make_malformed_extra(name, rel_start, total_len, ctx));
+                return Some(ExtraCmdOut::Item(make_malformed_extra(
+                    name, rel_start, total_len, ctx,
+                )));
             };
             let nr = r_val.max(1) as usize;
             let nc = c_val.max(1) as usize;
@@ -2275,20 +2434,34 @@ pub(crate) async fn try_lower_extra_command(
                     rel_start,
                     total_len,
                 );
-                return Some(make_malformed_extra(name, rel_start, total_len, ctx));
+                return Some(ExtraCmdOut::Item(make_malformed_extra(
+                    name, rel_start, total_len, ctx,
+                )));
             }
-            let tex = build_xmat_tex(star, &entry, nr, nc);
-            Some(lower_inline_macro_tex(&tex, rel_start, total_len, mode, ctx).await)
+            let cells = build_xmat_cells(star, &entry, nr, nc);
+            splice_or_wrap_physics_grid(
+                name,
+                "",
+                &cells,
+                "",
+                nr > 1 || nc > 1,
+                rel_start,
+                total_len,
+                stream,
+                mode,
+                ctx,
+            )
+            .await
         }
         "zmat" | "zeromatrix" => {
             let mut end_rel = cmd_end;
             let Some(r_s) = read_mandatory_arg(name, rel_start, &mut end_rel, stream, ctx) else {
-                return Some(make_malformed_extra(
+                return Some(ExtraCmdOut::Item(make_malformed_extra(
                     name,
                     rel_start,
                     end_rel.saturating_sub(rel_start),
                     ctx,
-                ));
+                )));
             };
             let c_opt = xp_group(stream, &mut end_rel);
             let total_len = end_rel.saturating_sub(rel_start);
@@ -2298,7 +2471,9 @@ pub(crate) async fn try_lower_extra_command(
                 parse_physics_matrix_size(c_s, true),
             ) else {
                 ctx.strict_err("InvalidNumber", "Invalid number", rel_start, total_len);
-                return Some(make_malformed_extra(name, rel_start, total_len, ctx));
+                return Some(ExtraCmdOut::Item(make_malformed_extra(
+                    name, rel_start, total_len, ctx,
+                )));
             };
             let nr = r_val.max(1) as usize;
             let nc = c_val.max(1) as usize;
@@ -2309,20 +2484,34 @@ pub(crate) async fn try_lower_extra_command(
                     rel_start,
                     total_len,
                 );
-                return Some(make_malformed_extra(name, rel_start, total_len, ctx));
+                return Some(ExtraCmdOut::Item(make_malformed_extra(
+                    name, rel_start, total_len, ctx,
+                )));
             }
-            let tex = build_xmat_tex(false, "0", nr, nc);
-            Some(lower_inline_macro_tex(&tex, rel_start, total_len, mode, ctx).await)
+            let cells = build_xmat_cells(false, "0", nr, nc);
+            splice_or_wrap_physics_grid(
+                name,
+                "",
+                &cells,
+                "",
+                nr > 1 || nc > 1,
+                rel_start,
+                total_len,
+                stream,
+                mode,
+                ctx,
+            )
+            .await
         }
         "pmat" | "paulimatrix" => {
             let mut end_rel = cmd_end;
             let Some(arg) = read_mandatory_arg(name, rel_start, &mut end_rel, stream, ctx) else {
-                return Some(make_malformed_extra(
+                return Some(ExtraCmdOut::Item(make_malformed_extra(
                     name,
                     rel_start,
                     end_rel.saturating_sub(rel_start),
                     ctx,
-                ));
+                )));
             };
             let total_len = end_rel.saturating_sub(rel_start);
             let first = match arg.strip_prefix('\\') {
@@ -2344,31 +2533,40 @@ pub(crate) async fn try_lower_extra_command(
                 _ => None,
             };
             let rest = &arg[first..];
-            let tex = match mat_opt {
-                Some(m) => format!(r"{rest}\begin{{matrix}}{m}\end{{matrix}}"),
-                None => rest.to_string(),
-            };
-            Some(lower_inline_macro_tex(&tex, rel_start, total_len, mode, ctx).await)
+            match mat_opt {
+                Some(m) => {
+                    splice_or_wrap_physics_grid(
+                        name, rest, m, "", true, rel_start, total_len, stream, mode, ctx,
+                    )
+                    .await
+                }
+                None => {
+                    splice_or_wrap_physics_grid(
+                        name, rest, "", "", false, rel_start, total_len, stream, mode, ctx,
+                    )
+                    .await
+                }
+            }
         }
         "dmat" | "diagonalmatrix" | "admat" | "antidiagonalmatrix" => {
             let anti = name.starts_with('a');
             let mut end_rel = cmd_end;
             let Some(fill_opt) = xp_brackets(name, rel_start, stream, &mut end_rel, ctx) else {
-                return Some(make_malformed_extra(
+                return Some(ExtraCmdOut::Item(make_malformed_extra(
                     name,
                     rel_start,
                     end_rel.saturating_sub(rel_start),
                     ctx,
-                ));
+                )));
             };
             let Some(list_s) = read_mandatory_arg(name, rel_start, &mut end_rel, stream, ctx)
             else {
-                return Some(make_malformed_extra(
+                return Some(ExtraCmdOut::Item(make_malformed_extra(
                     name,
                     rel_start,
                     end_rel.saturating_sub(rel_start),
                     ctx,
-                ));
+                )));
             };
             let total_len = end_rel.saturating_sub(rel_start);
             let filler = fill_opt.unwrap_or_default();
@@ -2382,28 +2580,37 @@ pub(crate) async fn try_lower_extra_command(
                 }
             }
             let n = items.len();
-            let tex = if n == 0 {
-                after
-            } else if n == 1 {
-                format!("{}{after}", items[0])
-            } else {
-                let mut rows = Vec::with_capacity(n);
-                for (r, item) in items.iter().enumerate().take(n) {
-                    let target_c = if anti { n - 1 - r } else { r };
-                    let cols: Vec<String> = (0..n)
-                        .map(|c| {
-                            if c == target_c {
-                                format!(r"\begin{{matrix}}{item}\end{{matrix}}")
-                            } else {
-                                filler.clone()
-                            }
-                        })
-                        .collect();
-                    rows.push(cols.join("&"));
-                }
-                format!(r"\begin{{matrix}}{}\end{{matrix}}{after}", rows.join(r"\\"))
-            };
-            Some(lower_inline_macro_tex(&tex, rel_start, total_len, mode, ctx).await)
+            if n == 0 {
+                return splice_or_wrap_physics_grid(
+                    name, "", "", &after, false, rel_start, total_len, stream, mode, ctx,
+                )
+                .await;
+            }
+            if n == 1 {
+                return splice_or_wrap_physics_grid(
+                    name, "", items[0], &after, false, rel_start, total_len, stream, mode, ctx,
+                )
+                .await;
+            }
+            let mut rows = Vec::with_capacity(n);
+            for (r, item) in items.iter().enumerate().take(n) {
+                let target_c = if anti { n - 1 - r } else { r };
+                let cols: Vec<String> = (0..n)
+                    .map(|c| {
+                        if c == target_c {
+                            format!(r"\mqty{{{item}}}")
+                        } else {
+                            filler.clone()
+                        }
+                    })
+                    .collect();
+                rows.push(cols.join("&"));
+            }
+            let joined = rows.join(r"\\");
+            splice_or_wrap_physics_grid(
+                name, "", &joined, &after, true, rel_start, total_len, stream, mode, ctx,
+            )
+            .await
         }
         _ => None,
     }
@@ -2814,7 +3021,7 @@ fn check_xmat_buffer_exceeded(
     physics_grid_len(rows, cols, len) > max_buf
 }
 
-fn build_xmat_tex(star: bool, entry: &str, rows: usize, cols: usize) -> String {
+fn build_xmat_cells(star: bool, entry: &str, rows: usize, cols: usize) -> String {
     let mut out_rows = Vec::with_capacity(rows);
     for i in 1..=rows {
         let mut row_cells = Vec::with_capacity(cols);
@@ -2834,7 +3041,7 @@ fn build_xmat_tex(star: bool, entry: &str, rows: usize, cols: usize) -> String {
         }
         out_rows.push(row_cells.join("&"));
     }
-    format!(r"\begin{{matrix}}{}\end{{matrix}}", out_rows.join(r"\\"))
+    out_rows.join(r"\\")
 }
 
 fn split_top_level_commas(list: &str) -> Vec<&str> {
