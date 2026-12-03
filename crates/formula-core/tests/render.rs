@@ -6482,3 +6482,48 @@ fn newextarrow_spacing_and_ams_pmb_geometry_parity() {
         bin_plain.width
     );
 }
+
+#[test]
+fn strict_text_size_declarations_match_latex_and_session_factors() {
+    let stub = formula_core::font::StubFont::default();
+    let opts = RenderOptions::default();
+
+    let scale_of = |src: &str| {
+        let dl = render_latex(src, &stub, &opts).unwrap();
+        dl.items
+            .iter()
+            .find_map(|it| match it {
+                Item::Glyph(g) => Some(g.scale),
+                _ => None,
+            })
+            .expect("glyph")
+    };
+
+    for (cmd, expected) in [
+        (r"\tiny", 0.5f32),
+        (r"\scriptsize", 0.7),
+        (r"\footnotesize", 0.8),
+        (r"\small", 0.9),
+        (r"\normalsize", 1.0),
+        (r"\large", 1.2),
+        (r"\Large", 1.44),
+        (r"\LARGE", 1.728),
+        (r"\huge", 2.074),
+        (r"\Huge", 2.488),
+        (r"\HUGE", 2.49),
+    ] {
+        let in_text = format!(r"\text{{{cmd} x}}");
+        let got = scale_of(&in_text);
+        assert!(
+            (got - expected).abs() < 1e-3,
+            "expected scale {expected} for {in_text}, got {got}"
+        );
+        let snap = formula_core::compile_with_font(&in_text, formula_core::MathMode::Disp, &stub);
+        let inc_w = (snap.bounds().width as f32) / (formula_core::ONE_EM as f32);
+        let batch_w = render_latex(&in_text, &stub, &opts).unwrap().width;
+        assert!(
+            (inc_w - batch_w).abs() < 1e-4,
+            "batch vs session width mismatch for {in_text}: {batch_w} vs {inc_w}"
+        );
+    }
+}

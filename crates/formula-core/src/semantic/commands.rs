@@ -289,28 +289,6 @@ fn textmacros_accent_char(cmd: &str) -> Option<char> {
     })
 }
 
-fn textmacros_size_scale(name: &str, fsv3: bool) -> Option<EmUnit> {
-    if fsv3 {
-        return super::font_pkgs::lookup_size_scale(name, true);
-    }
-    let factor = match name {
-        "Tiny" => 0.5,
-        "tiny" => 0.6,
-        "scriptsize" | "SMALL" => 0.7,
-        "Small" | "footnotesize" => 0.8,
-        "small" => 0.9,
-        "normalsize" => 1.0,
-        "large" => 1.095,
-        "Large" => 1.2,
-        "LARGE" => 1.44,
-        "huge" => 1.73,
-        "Huge" => 2.07,
-        "HUGE" => 2.49,
-        _ => return None,
-    };
-    Some(em_from_f32(factor))
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn lower_text_token(
     tok: CstToken,
@@ -1198,12 +1176,7 @@ pub(super) async fn lower_text_token(
                 .engine
                 .as_ref()
                 .is_some_and(|e| e.is_pkg_active("fontsizev3"));
-            let sz_opt = if ctx.is_strict() {
-                textmacros_size_scale(name, fsv3)
-            } else {
-                super::font_pkgs::lookup_size_scale(name, fsv3)
-            };
-            if let Some(scale) = sz_opt {
+            if let Some(scale) = super::font_pkgs::lookup_size_scale(name, fsv3) {
                 ctx.local_size_scale = Some(scale);
                 if let Some(s) = ctx.strict.as_mut() {
                     s.current_size_scale = (scale as f32) / (ONE_EM as f32);
