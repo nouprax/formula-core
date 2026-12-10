@@ -28,12 +28,61 @@ impl NamespaceId {
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct SymbolId(pub(crate) u32);
 
-/// CoW-friendly instance-owned string interner for TeX control sequences, environment names,
-/// labels, colors, tag forms, counters, and package names.
+/// Interner-independent symbol key `(hash64, Arc<str>)` used across snapshots in `ParseCache`
+/// (`CompactReadSet`, `ChunkEnvDelta`, `RelSymbolDelta`), eliminating cross-clone `RwLock` sharing
+/// (`Claude #4874302324`, `INV-9`).
+#[derive(Clone, Debug)]
+pub(crate) struct SymKey {
+    pub(crate) hash64: u64,
+    pub(crate) name: Arc<str>,
+}
+
+impl SymKey {
+    #[inline]
+    pub(crate) fn compute_hash64(text: &str) -> u64 {
+        let mut h = ParseHasher128::new(0x5359_4D5F_4B45_5931);
+        h.write_bytes(text.as_bytes());
+        h.finish() as u64
+    }
+
+    #[inline]
+    pub(crate) fn from_str(text: &str) -> Self {
+        Self {
+            hash64: Self::compute_hash64(text),
+            name: Arc::from(text),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn from_arc(name: Arc<str>) -> Self {
+        let hash64 = Self::compute_hash64(&name);
+        Self { hash64, name }
+    }
+}
+
+impl PartialEq for SymKey {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.hash64 == other.hash64
+            && (Arc::ptr_eq(&self.name, &other.name) || *self.name == *other.name)
+    }
+}
+
+impl Eq for SymKey {}
+
+impl std::hash::Hash for SymKey {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(self.hash64);
+    }
+}
+
+/// Lock-free CoW value-type string interner for TeX control sequences, environment names,
+/// labels, colors, tag forms, counters, and package names (`Claude #4874302324`, `INV-9`).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SymbolInterner {
-    to_id: HashMap<Arc<str>, SymbolId>,
-    strings: Vec<Arc<str>>,
+    to_id: Arc<HashMap<Arc<str>, SymbolId>>,
+    entries: Arc<Vec<SymKey>>,
 }
 
 impl SymbolInterner {
@@ -46,10 +95,22 @@ impl SymbolInterner {
         if let Some(&id) = self.to_id.get(text) {
             return id;
         }
-        let id = SymbolId(self.strings.len() as u32);
-        let arc: Arc<str> = Arc::from(text);
-        self.strings.push(Arc::clone(&arc));
-        self.to_id.insert(arc, id);
+        let id = SymbolId(self.entries.len() as u32);
+        let key = SymKey::from_str(text);
+        let arc = Arc::clone(&key.name);
+        Arc::make_mut(&mut self.entries).push(key);
+        Arc::make_mut(&mut self.to_id).insert(arc, id);
+        id
+    }
+
+    pub(crate) fn intern_sym_key(&mut self, key: &SymKey) -> SymbolId {
+        if let Some(&id) = self.to_id.get(key.name.as_ref()) {
+            return id;
+        }
+        let id = SymbolId(self.entries.len() as u32);
+        let arc = Arc::clone(&key.name);
+        Arc::make_mut(&mut self.entries).push(key.clone());
+        Arc::make_mut(&mut self.to_id).insert(arc, id);
         id
     }
 
@@ -60,20 +121,30 @@ impl SymbolInterner {
 
     #[inline]
     pub(crate) fn resolve(&self, id: SymbolId) -> &str {
-        self.strings.get(id.0 as usize).map_or("", |s| s.as_ref())
+        self.entries
+            .get(id.0 as usize)
+            .map_or("", |k| k.name.as_ref())
     }
 
     #[inline]
     pub(crate) fn resolve_arc(&self, id: SymbolId) -> Arc<str> {
-        self.strings
+        self.entries
             .get(id.0 as usize)
-            .cloned()
+            .map(|k| Arc::clone(&k.name))
             .unwrap_or_else(|| Arc::from(""))
     }
 
     #[inline]
+    pub(crate) fn sym_key(&self, id: SymbolId) -> SymKey {
+        self.entries
+            .get(id.0 as usize)
+            .cloned()
+            .unwrap_or_else(|| SymKey::from_str(""))
+    }
+
+    #[inline]
     pub(crate) fn len(&self) -> usize {
-        self.strings.len()
+        self.entries.len()
     }
 }
 
@@ -204,36 +275,84 @@ pub(crate) struct ExpansionRecord {
 }
 
 /// Target definition reference inside a chunk-relative [`RelSymbolDelta`].
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RelDefTarget {
     None,
     /// Targets the `k`-th `DefRecord` emitted inside the same cached chunk (`0..defs.len()`).
     ChunkLocal(u32),
-    /// Resolves against the active `BindingEnv` (`(ns, sym)`) at cache-replay entry time so shifted
-    /// `DefId`s from earlier chunks never go stale!
-    EnvLookup(NamespaceId, SymbolId),
+    /// Resolves against the active `BindingEnv` (`(ns, sym_key)`) at cache-replay entry time so shifted
+    /// `DefId`s and compacted interners never go stale (`Claude #4874302324`)!
+    EnvLookup(NamespaceId, SymKey),
     /// Invariant external `DefId` inherited from `env_in`.
     External(DefId),
+}
+
+/// Chunk-relative lexical scope reference inside [`RelSymbolDelta`] (`Claude #4874302301`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RelScope {
+    Root,
+    EnclosingCurrent,
+    EnclosingParent,
+    /// `k`-th lexical scope opened within the cached leaf chunk (`0..chunk.summary.scopes_opened`).
+    ChunkLocal(u32),
+}
+
+impl RelScope {
+    pub(crate) fn encode(
+        sid: ScopeId,
+        leaf_scope_id0: u32,
+        enclosing_cur: ScopeId,
+        enclosing_parent: Option<ScopeId>,
+    ) -> Self {
+        if sid == ScopeId(0) {
+            Self::Root
+        } else if sid.0 >= leaf_scope_id0 {
+            Self::ChunkLocal(sid.0 - leaf_scope_id0)
+        } else if sid == enclosing_cur {
+            Self::EnclosingCurrent
+        } else if Some(sid) == enclosing_parent {
+            Self::EnclosingParent
+        } else {
+            Self::Root
+        }
+    }
+
+    pub(crate) fn decode(
+        self,
+        replay_scope_id0: u32,
+        enclosing_cur: ScopeId,
+        enclosing_parent: Option<ScopeId>,
+    ) -> ScopeId {
+        match self {
+            Self::Root => ScopeId(0),
+            Self::EnclosingCurrent => enclosing_cur,
+            Self::EnclosingParent => enclosing_parent.unwrap_or(ScopeId(0)),
+            Self::ChunkLocal(off) => ScopeId(replay_scope_id0.saturating_add(off)),
+        }
+    }
 }
 
 /// Chunk-relative symbol definition record inside [`RelSymbolDelta`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RelDefEntry {
     pub(crate) namespace: NamespaceId,
-    pub(crate) symbol: SymbolId,
+    pub(crate) symbol: SymKey,
     pub(crate) name_span: RelSpan,
     pub(crate) decl_span: RelSpan,
+    pub(crate) rel_scope: RelScope,
+    pub(crate) rel_parent_scope: Option<RelScope>,
     pub(crate) is_global: bool,
     pub(crate) preview: Arc<str>,
     pub(crate) survives_at_exit: bool,
 }
 
 /// Chunk-relative symbol reference record inside [`RelSymbolDelta`].
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RelRefEntry {
     pub(crate) namespace: NamespaceId,
-    pub(crate) symbol: SymbolId,
+    pub(crate) symbol: SymKey,
     pub(crate) span: RelSpan,
+    pub(crate) rel_scope: RelScope,
     pub(crate) target: RelDefTarget,
 }
 
@@ -280,16 +399,21 @@ impl SymbolTable {
         self.defs.is_empty() && self.refs.is_empty() && self.expansions.is_empty()
     }
 
-    /// Merges retained left (`< left_byte_len`), newly parsed `mid` (already at absolute offsets),
-    /// and shifted right (`>= prev_right_start`, shifted by `byte_delta`) symbol records while
-    /// remapping in-formula `DefId`s and `RefId`s (`Codex #4872117233`).
+    /// Merges retained left (`< left_byte_len`), newly parsed `mid` (already at absolute offsets and
+    /// starting at `1 + left_scopes`), and shifted right (`>= prev_right_start`, shifted by `byte_delta`
+    /// and `right_scope_delta`) symbol records while remapping `DefId`s and `RefId`s (`Codex #4872117233`,
+    /// `Claude #4874302301`).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn splice_window(
         prev: &Self,
+        prev_env: &super::core::BindingEnv,
         mid: &Self,
+        next_env: &mut super::core::BindingEnv,
         left_byte_len: u32,
         prev_right_start: u32,
         has_right: bool,
         byte_delta: i64,
+        right_scope_delta: i64,
     ) -> Self {
         let mut out = Self::new();
         let prev_def_count = prev.defs.len();
@@ -298,6 +422,13 @@ impl SymbolTable {
 
         let shift_span = |sp: TextSpan| -> TextSpan {
             TextSpan::new(((sp.start as i64) + byte_delta).max(0) as u32, sp.len)
+        };
+        let shift_right_scope = |sid: ScopeId| -> ScopeId {
+            if sid == ScopeId(0) {
+                ScopeId(0)
+            } else {
+                ScopeId(((sid.0 as i64) + right_scope_delta).max(1) as u32)
+            }
         };
 
         // 1. Definitions: left + mid + shifted right
@@ -308,6 +439,7 @@ impl SymbolTable {
                     prev_def_remap.insert(d.id, new_id);
                     let mut c = d.clone();
                     c.id = new_id;
+                    c.symbol = next_env.intern_sym_key(&prev_env.sym_key(d.symbol));
                     out.defs.push(c);
                 }
             }
@@ -326,8 +458,11 @@ impl SymbolTable {
                     prev_def_remap.insert(d.id, new_id);
                     let mut c = d.clone();
                     c.id = new_id;
+                    c.symbol = next_env.intern_sym_key(&prev_env.sym_key(d.symbol));
                     c.name_span = shift_span(c.name_span);
                     c.decl_span = shift_span(c.decl_span);
+                    c.scope = shift_right_scope(c.scope);
+                    c.parent_scope = c.parent_scope.map(shift_right_scope);
                     out.defs.push(c);
                 }
             }
@@ -360,8 +495,10 @@ impl SymbolTable {
             for r in &prev.refs {
                 if r.span.end() <= left_byte_len {
                     let new_id = RefId(out.refs.len() as u32);
+                    let mapped_sym = next_env.intern_sym_key(&prev_env.sym_key(r.symbol));
                     out.refs.push(RefRecord {
                         id: new_id,
+                        symbol: mapped_sym,
                         target_def: remap_prev_target(r.target_def),
                         ..*r
                     });
@@ -380,9 +517,12 @@ impl SymbolTable {
             for r in &prev.refs {
                 if r.span.start >= prev_right_start {
                     let new_id = RefId(out.refs.len() as u32);
+                    let mapped_sym = next_env.intern_sym_key(&prev_env.sym_key(r.symbol));
                     out.refs.push(RefRecord {
                         id: new_id,
+                        symbol: mapped_sym,
                         span: shift_span(r.span),
+                        scope: shift_right_scope(r.scope),
                         target_def: remap_prev_target(r.target_def),
                         ..*r
                     });

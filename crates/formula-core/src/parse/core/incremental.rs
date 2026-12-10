@@ -484,6 +484,7 @@ fn splice_root_window(
 
     let calls = Calls::new();
     let mut working_env = env_in.clone();
+    working_env.compact_interner_if_needed();
     let entry_style = ScopeStyle::for_math_level(math_level);
     let win_start = win.next_abs_bytes.start;
     let win_end = win.next_abs_bytes.end;
@@ -495,9 +496,19 @@ fn splice_root_window(
         LexMode::Math,
         Some(dirty_atoms),
     );
+    let left_scopes = win
+        .left_tree
+        .as_ref()
+        .map_or(0, |lt| lt.summary.scopes_opened);
+    let replaced_scopes: u32 = win
+        .replaced_leaves
+        .iter()
+        .map(|c| c.summary.scopes_opened)
+        .sum();
     let mut mid_builder = FullBuilder::new();
+    mid_builder.set_initial_next_scope_id(1u32.saturating_add(left_scopes));
 
-    let (mut mid_items, ir_rebuilt, exit_style) = calls.run(async {
+    let (mut mid_items, ir_rebuilt, exit_style, reached_left) = calls.run(async {
         let mut host = Host::new(
             calls.clone(),
             next_rope,
@@ -511,6 +522,10 @@ fn splice_root_window(
         let root_m = host.open_isolating_node(ElementId::ROOT, RoleTag::ROOT, LexMode::Math);
         let _ = host.run_sequence_loop(StopCond::Eof).await;
         let ex_st = host.active_style();
+        let reached_left = host
+            .groups
+            .last()
+            .is_some_and(|g| g.reached_before_empty_start);
         let built_items = host
             .groups
             .pop()
@@ -519,14 +534,17 @@ fn splice_root_window(
         if let Sink::Full(fb) = &mut host.sink {
             let _ = fb.close_node(root_m, None, &built_items, false);
         }
-        (built_items, host.ir_rebuilt, ex_st)
+        (built_items, host.ir_rebuilt, ex_st, reached_left)
     });
 
     let mid_root = mid_builder.take_root();
     if mid_root.flags.intersects(NodeFlags::IMPURE_SHAPE)
+        || (win.left_tree.is_some() && reached_left)
         || (win.right_tree.is_some()
             && (exit_style != entry_style
-                || mid_root.flags.contains(NodeFlags::HAS_STYLE_WRITE)
+                || mid_root
+                    .flags
+                    .intersects(NodeFlags::HAS_STYLE_WRITE.union(NodeFlags::RECOVERED_AT_END))
                 || !mid_root.chunks.summary.dyck.is_neutral()))
     {
         return rewalk_root_with_chunk_cache(next_rope, win, registry, env_in, cache, math_level);
@@ -591,16 +609,21 @@ fn splice_root_window(
     let mut merged_notices: Vec<Notice> = mid_builder.notices;
     resequence_strict_notices(&mut merged_notices);
 
+    let mid_scopes = mid_root.chunks.summary.scopes_opened;
+    let right_scope_delta = (mid_scopes as i64) - (replaced_scopes as i64);
     let symbols = if prev.symbols.is_empty() && mid_builder.symbols.is_empty() {
         Arc::new(mid_builder.symbols)
     } else {
         Arc::new(SymbolTable::splice_window(
             &prev.symbols,
+            &prev.env_after_recovered,
             &mid_builder.symbols,
+            &mut working_env,
             win.left_byte_len,
             prev_right_start,
             win.right_tree.is_some(),
             byte_delta,
+            right_scope_delta,
         ))
     };
 
@@ -709,6 +732,7 @@ fn rewalk_root_with_chunk_cache(
 
     let calls = Calls::new();
     let mut working_env = env_in.clone();
+    working_env.compact_interner_if_needed();
     let entry_style = ScopeStyle::for_math_level(math_level);
     let total_len = next_rope.byte_len();
     let cursor = CoreCursor::new(next_rope, 0, total_len, LexMode::Math, None);

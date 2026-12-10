@@ -1412,6 +1412,7 @@ fn parse_mock_def(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
 
     host.skip_trivia();
     let Some(name_peek) = host.peek_atom(0) else {
+        host.mark_node_flags(NodeFlags::RECOVERED_AT_END);
         host.emit_strict_error(
             ErrorId::MISSING_ARG_FOR,
             "Missing control sequence after \\def",
@@ -1547,6 +1548,11 @@ fn parse_mock_def(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
                 alias_sym: alias,
             }));
         }
+        if depth > 0 {
+            host.mark_node_flags(NodeFlags::RECOVERED_AT_END);
+        }
+    } else {
+        host.mark_node_flags(NodeFlags::RECOVERED_AT_END);
     }
 
     let sym = host.intern_symbol(&target_cs);
@@ -1574,11 +1580,11 @@ fn parse_mock_def(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
     let body_arc: Arc<[MacroBodyPiece]> = body_pieces.into();
     let delims_opt = has_delimited_params.then(|| Arc::<[Arc<str>]>::from(delimiters));
     let mut h = ParseHasher128::new(0x4D4F_434B_4445_4631);
-    h.write_u32(sym.0);
+    h.write_bytes(target_cs.as_bytes());
     h.write_u8(arity);
     h.write_u8(u8::from(has_delimited_params));
-    let witness_hash128 =
-        h.finish() ^ UserControlSeqDef::compute_witness(sym, false, None, arity, false, &body_arc);
+    let witness_hash128 = h.finish()
+        ^ UserControlSeqDef::compute_witness(&target_cs, false, None, arity, false, &body_arc);
 
     let def = UserControlSeqDef {
         name_sym: sym,
@@ -1610,6 +1616,7 @@ fn parse_mock_let(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<Semanti
     let cmd_sp = host.eat_atom(RoleTag::CMD, SemTokClass::BuiltinCommand);
     host.skip_trivia();
     let Some(lhs_p) = host.peek_atom(0) else {
+        host.mark_node_flags(NodeFlags::RECOVERED_AT_END);
         host.close_node(m, None);
         return None;
     };
@@ -1626,6 +1633,7 @@ fn parse_mock_let(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<Semanti
     }
     host.skip_trivia();
     let Some(rhs_p) = host.peek_atom(0) else {
+        host.mark_node_flags(NodeFlags::RECOVERED_AT_END);
         host.close_node(m, None);
         return None;
     };
@@ -1643,7 +1651,7 @@ fn parse_mock_let(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<Semanti
     } else if let Some(spec) = host.resolve_builtin_control_seq(rhs_cs) {
         let body: Arc<[MacroBodyPiece]> = Arc::from([]);
         let witness =
-            UserControlSeqDef::compute_witness(lhs_sym, false, Some(spec.id), 0, false, &body);
+            UserControlSeqDef::compute_witness(&lhs_cs, false, Some(spec.id), 0, false, &body);
         UserControlSeqDef {
             name_sym: lhs_sym,
             def_id: None,
@@ -1658,7 +1666,7 @@ fn parse_mock_let(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<Semanti
         }
     } else {
         let body: Arc<[MacroBodyPiece]> = Arc::from([]);
-        let witness = UserControlSeqDef::compute_witness(lhs_sym, true, None, 0, false, &body);
+        let witness = UserControlSeqDef::compute_witness(&lhs_cs, true, None, 0, false, &body);
         UserControlSeqDef {
             name_sym: lhs_sym,
             def_id: None,
@@ -2152,6 +2160,7 @@ static ELEM_DEF: ElementSpec = ElementSpec {
     role: ElementRole::Atom,
     algebra: ElementAlgebra {
         mutates_env: true,
+        raw_arg_rule: Some(crate::parse::element::RawArgScanRule::HeadParamsAndBracedBody),
         ..PURE_ALG
     },
     slots: &[],
@@ -2170,6 +2179,7 @@ static ELEM_LET: ElementSpec = ElementSpec {
     role: ElementRole::Atom,
     algebra: ElementAlgebra {
         mutates_env: true,
+        raw_arg_rule: Some(crate::parse::element::RawArgScanRule::AliasAssignment),
         ..PURE_ALG
     },
     slots: &[],
@@ -2855,7 +2865,7 @@ fn assert_edit_matches_cold(
         assert_eq!(na.source, nb.source, "notice source mismatch on `{model}`");
     }
 
-    // 3. `SymbolTable` (`defs`, `refs`, `expansions`) equivalence (`Codex #4872117233`):
+    // 3. `SymbolTable` (`defs`, `refs`, `expansions`) equivalence (`Codex #4872117233`, `Claude #4874302301`):
     let norm_defs = |f: &crate::parse::ParsedFormula| -> Vec<_> {
         f.symbols
             .defs
@@ -2864,9 +2874,11 @@ fn assert_edit_matches_cold(
                 (
                     d.id,
                     d.namespace,
-                    d.symbol,
+                    f.env_after_recovered.resolve_symbol_arc(d.symbol),
                     d.name_span,
                     d.decl_span,
+                    d.scope,
+                    d.parent_scope,
                     d.is_global,
                     d.preview.as_ref().to_owned(),
                 )
@@ -2877,7 +2889,16 @@ fn assert_edit_matches_cold(
         f.symbols
             .refs
             .iter()
-            .map(|r| (r.id, r.namespace, r.symbol, r.span, r.target_def))
+            .map(|r| {
+                (
+                    r.id,
+                    r.namespace,
+                    f.env_after_recovered.resolve_symbol_arc(r.symbol),
+                    r.span,
+                    r.scope,
+                    r.target_def,
+                )
+            })
             .collect()
     };
     assert_eq!(
@@ -3805,7 +3826,7 @@ fn claude_round1_o1_global_gen_gdef_and_const_indexed_registry() {
             frozen_elem: None,
             alias_sym: None,
         })]);
-        let witness = UserControlSeqDef::compute_witness(sym_x, false, None, 0, false, &body);
+        let witness = UserControlSeqDef::compute_witness("x", false, None, 0, false, &body);
         BindingValue::ControlSeq(Arc::new(UserControlSeqDef {
             name_sym: sym_x,
             def_id: None,
@@ -4169,4 +4190,388 @@ fn randomized_differential_incremental_fuzz_single_and_chained_edits() {
             cur = assert_edit_matches_cold(&cur, &mut src, del, ins, &env, &mut traj_cache);
         }
     }
+}
+
+#[test]
+fn codex_round2_gdef_def_replay_frozen_let_stop_multi_token_delim_and_linear_seed() {
+    let env = mock_env();
+    let mut cache = ParseCache::new(950);
+
+    // 1. Codex #4874206871: `\gdef\a{x}\def\a{y}` inside one cached leaf must replay the trailing
+    //    local override `\a = y` on `ParseCache` hit (AND preserve global `\a = x` across `\begingroup`..`\endgroup`!).
+    let mut bg_cache = ParseCache::new(951);
+    let f_open_bg = parse_full(
+        r"\begingroup",
+        &MOCK_REGISTRY,
+        &env,
+        &mut bg_cache,
+        MathLevel::Disp,
+    );
+    let env_in_bg = f_open_bg.env_after_recovered;
+
+    let tail: String = (0..45)
+        .map(|i| format!("t_{{{i}}}"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    let mut gdef_def_src = format!(r"\gdef\a{{x}}\def\a{{y}} + \a + {tail} + z_0");
+    let step0 = parse_full(
+        &gdef_def_src,
+        &MOCK_REGISTRY,
+        &env_in_bg,
+        &mut bg_cache,
+        MathLevel::Disp,
+    );
+    assert!(step0.notices.is_empty());
+    // Step 1 memoizes the front leaf `\gdef\a{x}\def\a{y} + ...` via `rewalk_root_with_chunk_cache`:
+    let z0_pos = gdef_def_src.rfind("z_0").unwrap();
+    let step1 = assert_edit_matches_cold(
+        &step0,
+        &mut gdef_def_src,
+        z0_pos..(z0_pos + 3),
+        "z_1",
+        &env_in_bg,
+        &mut bg_cache,
+    );
+    // Step 2 hits `ParseCache` on the front leaf containing `\gdef\a{x}\def\a{y}`!
+    let z1_pos = gdef_def_src.rfind("z_1").unwrap();
+    let step2 = assert_edit_matches_cold(
+        &step1,
+        &mut gdef_def_src,
+        z1_pos..(z1_pos + 3),
+        "z_2",
+        &env_in_bg,
+        &mut bg_cache,
+    );
+    assert!(
+        step2.stats.ir_reused >= 20,
+        "expected ParseCache hit on front leaf containing \\gdef\\a{{x}}\\def\\a{{y}}, got {:?}",
+        step2.stats
+    );
+    // Closing `\endgroup` in the next formula must restore the `\gdef\a{x}` global binding (not `y`)!
+    let after_endgroup = parse_full(
+        r"\endgroup \a",
+        &MOCK_REGISTRY,
+        &step2.env_after_recovered,
+        &mut bg_cache,
+        MathLevel::Disp,
+    );
+    let expected_x = parse_full("x", &MOCK_REGISTRY, &env, &mut cache, MathLevel::Disp);
+    if let (SemanticKind::Row { items: got_end, .. }, SemanticKind::Row { items: exp_end, .. }) = (
+        &after_endgroup.program.root.kind,
+        &expected_x.program.root.kind,
+    ) {
+        assert_eq!(got_end.len(), 1);
+        assert_eq!(got_end[0].node.kind, exp_end[0].node.kind);
+    } else {
+        panic!("expected root Row");
+    }
+
+    // Also verify the reverse order `\def\a{y}\gdef\a{x}` inside `{...}` and at root level:
+    let mut rev_src = format!(r"\def\a{{y}}\gdef\a{{x}} + \a + {tail} + w_0");
+    let r0 = parse_full(&rev_src, &MOCK_REGISTRY, &env, &mut cache, MathLevel::Disp);
+    let w0 = rev_src.rfind("w_0").unwrap();
+    let r1 = assert_edit_matches_cold(&r0, &mut rev_src, w0..(w0 + 3), "w_1", &env, &mut cache);
+    let w1 = rev_src.rfind("w_1").unwrap();
+    let r2 = assert_edit_matches_cold(&r1, &mut rev_src, w1..(w1 + 3), "w_2", &env, &mut cache);
+    assert!(r2.stats.ir_reused >= 20);
+
+    // 2. Codex #4874206893: `\let` frozen delimiter & barrier aliases (`\let\r=\right`, `\let\m=\middle`,
+    //    `\let\e=\end`) must match stop conditions and record symbol references!
+    let mut let_src = format!(
+        r"\let\r=\right \let\m=\middle \let\e=\end \left( u \m| v \r) + \begin{{matrix}} a & b \\ c & d \e{{matrix}} + {tail}"
+    );
+    let parsed_let = parse_full(&let_src, &MOCK_REGISTRY, &env, &mut cache, MathLevel::Disp);
+    assert!(
+        parsed_let.notices.is_empty(),
+        "frozen \\let delimiter/barrier aliases should close cleanly without notices: {:?}",
+        parsed_let.notices
+    );
+    assert!(
+        parsed_let.symbols.refs.len() >= 6,
+        "expected symbol refs for \\let RHS and frozen stop/barrier alias invocations, got {:?}",
+        parsed_let.symbols.refs
+    );
+    let tail_pos = let_src.rfind("t_{44}").unwrap();
+    let _ = assert_edit_matches_cold(
+        &parsed_let,
+        &mut let_src,
+        tail_pos..(tail_pos + 6),
+        "t_{99}",
+        &env,
+        &mut cache,
+    );
+
+    // 3. Codex #4874206908: Multi-token parameter delimiters (`\def\f#1ab{#1}\f{x}ab`, `\def\h#1->#2{#1+#2}\h u->v`):
+    let mut delim_src =
+        format!(r"\def\f#1ab{{#1}} \def\h#1->#2{{#1+#2}} \f{{x}}ab + \h u->v + {tail}");
+    let parsed_delim = parse_full(
+        &delim_src,
+        &MOCK_REGISTRY,
+        &env,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    assert!(
+        parsed_delim.notices.is_empty(),
+        "multi-token delimited macro arguments must match cleanly: {:?}",
+        parsed_delim.notices
+    );
+    let expected_delim = parse_full(
+        &format!("x + u+v + {tail}"),
+        &MOCK_REGISTRY,
+        &env,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    // Check lowered items match `x + u + v + ...` semantically (`Sym('x')` followed by `+`, `u`, `+`, `v`):
+    if let (
+        SemanticKind::Row {
+            items: got_items, ..
+        },
+        SemanticKind::Row {
+            items: exp_items, ..
+        },
+    ) = (
+        &parsed_delim.program.root.kind,
+        &expected_delim.program.root.kind,
+    ) {
+        assert_eq!(got_items.len(), exp_items.len());
+        for (ga, ea) in got_items.iter().zip(exp_items.iter()) {
+            assert_eq!(ga.node.kind, ea.node.kind);
+        }
+    } else {
+        panic!("expected root Row");
+    }
+    let delim_tail = delim_src.rfind("t_{44}").unwrap();
+    let _ = assert_edit_matches_cold(
+        &parsed_delim,
+        &mut delim_src,
+        delim_tail..(delim_tail + 6),
+        "ab",
+        &env,
+        &mut cache,
+    );
+
+    // 4. Codex #4874206918: `seed_cache_with_pure_root_leaves` linear $O(N)$ scaling on a large
+    //    multi-hundred-leaf plain formula (4,000 terms -> ~500 leaves, 8,000 items):
+    let mut big_cache = ParseCache::new(952);
+    let big_plain: String = (0..4000)
+        .map(|i| format!("x_{{{i}}}"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    let parsed_big = parse_full(
+        &big_plain,
+        &MOCK_REGISTRY,
+        &env,
+        &mut big_cache,
+        MathLevel::Disp,
+    );
+    assert!(parsed_big.notices.is_empty());
+    assert!(
+        big_cache.len() >= 200,
+        "expected linear root leaf cache seeding across hundreds of leaves, got {}",
+        big_cache.len()
+    );
+}
+
+#[test]
+fn claude_round2_reproducers_and_differential_fuzz() {
+    let env = mock_env();
+    let mut cache = ParseCache::new(977);
+    let filler: String = (0..40)
+        .map(|i| format!("a_{{{i}}}"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+
+    // Case 1 (`Claude #4874302301`): `{\def\k{z} } + filler` -> delete `7..11` (`"{z} "`):
+    let mut src1 = format!(r"{{\def\k{{z}} }} + {filler}");
+    let p1 = parse_full(&src1, &MOCK_REGISTRY, &env, &mut cache, MathLevel::Disp);
+    let _ = assert_edit_matches_cold(&p1, &mut src1, 7..11, "", &env, &mut cache);
+
+    // Case 2 (`Claude #4874302301`): `{a}' + filler + +\sum` -> replace `53..56` (`"+ a"`) with `\let\q=\alpha `:
+    let mut src2 = format!(r"{{a}}' + {filler} + +\sum");
+    let p2 = parse_full(&src2, &MOCK_REGISTRY, &env, &mut cache, MathLevel::Disp);
+    let _ = assert_edit_matches_cold(&p2, &mut src2, 53..56, r"\let\q=\alpha ", &env, &mut cache);
+
+    // Case 3 (`Claude #4874302301`): Claude's generator with 40/60 `a_{i}` filler sandwiched between
+    // random tokens (`\def\k{z}`, `\gdef\k{w}`, `\k`, `\let\q=\alpha `, `\q`, `\limits`, `^`, `_`, `'`,
+    // `\Ax{p}`, `\verb|{|`, `\undefined `) and random 0..=5 byte deletions + 1 random token insertion:
+    struct SplitMix64(u64);
+    impl SplitMix64 {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+        fn pick<'a>(&mut self, slice: &'a [&'a str]) -> &'a str {
+            slice[(self.next() as usize) % slice.len()]
+        }
+        fn range(&mut self, upper: usize) -> usize {
+            if upper == 0 {
+                0
+            } else {
+                (self.next() as usize) % upper
+            }
+        }
+    }
+
+    const CLAUDE_TOKS: &[&str] = &[
+        r"\def\k{z}",
+        r"\gdef\k{w}",
+        r"\k",
+        r"\let\q=\alpha ",
+        r"\q",
+        r"\limits",
+        "^",
+        "_",
+        "'",
+        r"\Ax{p}",
+        r"\verb|{|",
+        r"\undefined ",
+        "{",
+        "}",
+        " ",
+    ];
+    let filler60: String = (0..60)
+        .map(|i| format!("a_{{{i}}}"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+
+    let mut rng = SplitMix64(0xC1A0_DE74_2026_0002);
+    let mut shared_cache = ParseCache::new(7777);
+    for traj in 0..300usize {
+        let mut local_cache = ParseCache::new(3000 + traj as u64);
+        let active_cache: &mut ParseCache = if traj % 2 == 0 {
+            &mut shared_cache
+        } else {
+            &mut local_cache
+        };
+        let mid_fill = if traj % 2 == 0 { &filler } else { &filler60 };
+        let mut model = String::with_capacity(640);
+        for _ in 0..(1 + rng.range(5)) {
+            model.push_str(rng.pick(CLAUDE_TOKS));
+        }
+        model.push_str(" + ");
+        model.push_str(mid_fill);
+        model.push_str(" + ");
+        for _ in 0..(1 + rng.range(5)) {
+            model.push_str(rng.pick(CLAUDE_TOKS));
+        }
+
+        let mut cur = parse_full(&model, &MOCK_REGISTRY, &env, active_cache, MathLevel::Disp);
+        for _step in 0..20usize {
+            let mut s = rng.range(model.len() + 1);
+            while s > 0 && !model.is_char_boundary(s) {
+                s -= 1;
+            }
+            let max_del = rng.range(6);
+            let mut e = (s + max_del).min(model.len());
+            while e < model.len() && !model.is_char_boundary(e) {
+                e += 1;
+            }
+            let ins = rng.pick(CLAUDE_TOKS);
+            cur = assert_edit_matches_cold(&cur, &mut model, s..e, ins, &env, active_cache);
+        }
+    }
+
+    // Mandatory math-field macro expansion (`tex.web` §1125 `scan_math`): `\def\k{z} a_\k` -> `a_z`
+    // and `\def\k{{x+y}} a_\k` -> `a_{x+y}`:
+    let f_sub_mac = parse_full(
+        r"\def\k{z} a_\k",
+        &MOCK_REGISTRY,
+        &env,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    let f_sub_exp = parse_full("a_z", &MOCK_REGISTRY, &env, &mut cache, MathLevel::Disp);
+    if let (SemanticKind::Row { items: got_sm, .. }, SemanticKind::Row { items: exp_sm, .. }) =
+        (&f_sub_mac.program.root.kind, &f_sub_exp.program.root.kind)
+    {
+        assert_eq!(got_sm.len(), 1);
+        assert!(matches!(got_sm[0].node.kind, SemanticKind::Scripts { .. }));
+        assert_eq!(
+            matches!(
+                got_sm[0].node.kind,
+                SemanticKind::Scripts { sub: Some(_), .. }
+            ),
+            matches!(
+                exp_sm[0].node.kind,
+                SemanticKind::Scripts { sub: Some(_), .. }
+            )
+        );
+    }
+
+    // `Claude #4874302324`:
+    // 1. Value-type snapshot isolation (`INV-9`): `env_at_first_error` and cloned `BindingEnv`
+    //    share zero mutable interner/epoch state with subsequent parses or edits!
+    let err_parsed = parse_full(
+        r"\def\snap{1} \unknownFirst \def\afterErr{2}",
+        &MOCK_REGISTRY,
+        &env,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    let frozen_snap = err_parsed
+        .env_at_first_error
+        .clone()
+        .expect("expected env_at_first_error snapshot");
+    let frozen_interner_len = frozen_snap.interner_len();
+    let frozen_witness = frozen_snap.state_witness128();
+
+    // 2. Bounded interner memory across a 1,000-step long-lived editing session typing transient
+    //    intermediate names (`\t_0`, `\t_1`, ..., `\begin{half_i}`) while keeping `\gdef\keep{x}` live
+    //    and reusing a single `ParseCache`:
+    let mut session_cache = ParseCache::new(8888);
+    let init_keep = parse_full(
+        &format!(r"\gdef\keep{{x}} + {filler}"),
+        &MOCK_REGISTRY,
+        &frozen_snap,
+        &mut session_cache,
+        MathLevel::Disp,
+    );
+    let mut session_env = init_keep.env_after_recovered;
+    for i in 0..1000usize {
+        let transient_formula = format!(r"\transientCmd{i} + \keep + {filler}");
+        let step_parsed = parse_full(
+            &transient_formula,
+            &MOCK_REGISTRY,
+            &session_env,
+            &mut session_cache,
+            MathLevel::Disp,
+        );
+        session_env = step_parsed.env_after_recovered;
+    }
+    // `frozen_snap` was NEVER mutated through interior mutability:
+    assert_eq!(frozen_snap.interner_len(), frozen_interner_len);
+    assert_eq!(frozen_snap.state_witness128(), frozen_witness);
+    assert!(frozen_snap.lookup_symbol("transientCmd0").is_none());
+
+    // `session_env` compacted dead `\transientCmd*` symbols, staying strictly bounded!
+    assert!(
+        session_env.interner_len() <= 80,
+        "expected compact_interner_if_needed to bound interner size (<= 80), got {}",
+        session_env.interner_len()
+    );
+    // Live `\keep` binding and `ParseCache` reuse still work seamlessly after multiple compactions:
+    let mut post_compact_src = format!(r"\keep + {filler} + q_0");
+    let pc0 = parse_full(
+        &post_compact_src,
+        &MOCK_REGISTRY,
+        &session_env,
+        &mut session_cache,
+        MathLevel::Disp,
+    );
+    assert!(pc0.notices.is_empty());
+    let q0_pos = post_compact_src.rfind("q_0").unwrap();
+    let pc1 = assert_edit_matches_cold(
+        &pc0,
+        &mut post_compact_src,
+        q0_pos..(q0_pos + 3),
+        "q_1",
+        &session_env,
+        &mut session_cache,
+    );
+    assert!(pc1.stats.ir_reused >= 30);
 }

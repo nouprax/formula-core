@@ -304,6 +304,13 @@ fn apply_element_algebra(
     if alg.peek_lookahead {
         out.flags = out.flags.union(NodeFlags::PEEKED_AHEAD);
     }
+    if let Some(raw_rule) = alg.raw_arg_rule {
+        if !advance_raw_arg_rule(rope, slice_base, atoms, idx, raw_rule, out) {
+            out.dyck = DyckSummary::crossed();
+            *idx = atoms.len();
+            return;
+        }
+    }
     if *rel_brace_depth == 0 && role == crate::parse::element::ElementRole::ScopeSwitch {
         out.flags = out.flags.union(NodeFlags::HAS_STYLE_WRITE);
     }
@@ -473,4 +480,90 @@ fn scan_braced_name(
     }
     *idx = scan;
     env.intern_symbol(name.trim())
+}
+
+fn advance_raw_arg_rule(
+    rope: &TextRope,
+    slice_base: u32,
+    atoms: &[LexAtom],
+    idx: &mut usize,
+    rule: crate::parse::element::RawArgScanRule,
+    out: &mut DirtyAlgebraSummary,
+) -> bool {
+    let mut record_tok = |a: LexAtom| {
+        if !a.kind.is_trivia() {
+            let abs_s = slice_base + a.rel_start;
+            let cow = rope.slice_to_cow(abs_s..abs_s + a.len);
+            out.token_bloom |= MacroShapeSummary::token_bloom_bit(&cow);
+        }
+    };
+
+    let mut scan = *idx;
+    while scan < atoms.len() && atoms[scan].kind.is_trivia() {
+        scan += 1;
+    }
+    if scan >= atoms.len() {
+        *idx = scan;
+        return false;
+    }
+    // 1. Target LHS token:
+    record_tok(atoms[scan]);
+    scan += 1;
+
+    match rule {
+        crate::parse::element::RawArgScanRule::HeadParamsAndBracedBody => {
+            // 2. Raw parameter template tokens up to `{`:
+            while scan < atoms.len() && atoms[scan].kind != LexAtomKind::OpenBrace {
+                record_tok(atoms[scan]);
+                scan += 1;
+            }
+            if scan >= atoms.len() {
+                *idx = scan;
+                return false;
+            }
+            // 3. Balanced `{ ... }` body:
+            record_tok(atoms[scan]);
+            scan += 1;
+            let mut depth = 1u32;
+            while scan < atoms.len() {
+                let a = atoms[scan];
+                record_tok(a);
+                scan += 1;
+                if a.kind == LexAtomKind::OpenBrace {
+                    depth += 1;
+                } else if a.kind == LexAtomKind::CloseBrace {
+                    depth -= 1;
+                    if depth == 0 {
+                        *idx = scan;
+                        return true;
+                    }
+                }
+            }
+            *idx = scan;
+            false
+        }
+        crate::parse::element::RawArgScanRule::AliasAssignment => {
+            while scan < atoms.len() && atoms[scan].kind.is_trivia() {
+                scan += 1;
+            }
+            if scan < atoms.len() {
+                let abs_s = slice_base + atoms[scan].rel_start;
+                if rope.slice_to_cow(abs_s..abs_s + atoms[scan].len).as_ref() == "=" {
+                    record_tok(atoms[scan]);
+                    scan += 1;
+                    while scan < atoms.len() && atoms[scan].kind.is_trivia() {
+                        scan += 1;
+                    }
+                }
+            }
+            if scan >= atoms.len() {
+                *idx = scan;
+                return false;
+            }
+            // RHS token (even if `{` or `}`!):
+            record_tok(atoms[scan]);
+            *idx = scan + 1;
+            true
+        }
+    }
 }

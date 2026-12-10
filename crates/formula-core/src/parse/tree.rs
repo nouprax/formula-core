@@ -424,6 +424,14 @@ impl SyntaxChild {
             Self::Node(n) => n.flags,
         }
     }
+
+    #[inline]
+    pub(crate) fn scopes_opened(&self) -> u32 {
+        match self {
+            Self::Token(_) => 0,
+            Self::Node(n) => n.chunks.summary.scopes_opened,
+        }
+    }
 }
 
 /// Aggregated structural, algebraic, and Stage-3 boundary summary on every [`SyntaxChunk`].
@@ -431,6 +439,7 @@ impl SyntaxChild {
 pub(crate) struct ChunkSummary {
     pub(crate) byte_len: u32,
     pub(crate) child_count: u32,
+    pub(crate) scopes_opened: u32,
     pub(crate) flags: NodeFlags,
     pub(crate) dyck: DyckSummary,
     pub(crate) barriers_depth0: BarrierMask,
@@ -443,6 +452,7 @@ impl ChunkSummary {
         Self {
             byte_len: self.byte_len.saturating_add(rhs.byte_len),
             child_count: self.child_count.saturating_add(rhs.child_count),
+            scopes_opened: self.scopes_opened.saturating_add(rhs.scopes_opened),
             flags: self.flags.union(rhs.flags),
             dyck: self.dyck.combine(&rhs.dyck),
             barriers_depth0: self.barriers_depth0.union(rhs.barriers_depth0),
@@ -496,18 +506,41 @@ impl SyntaxChunk {
         row_boundary: RowBoundarySummary,
         extra_flags: NodeFlags,
     ) -> Arc<Self> {
+        Self::from_leaf_children_with_scopes(
+            children,
+            dyck,
+            barriers_depth0,
+            delimiter_bloom,
+            row_boundary,
+            extra_flags,
+            0,
+        )
+    }
+
+    pub(crate) fn from_leaf_children_with_scopes(
+        children: Vec<SyntaxChild>,
+        dyck: DyckSummary,
+        barriers_depth0: BarrierMask,
+        delimiter_bloom: u64,
+        row_boundary: RowBoundarySummary,
+        extra_flags: NodeFlags,
+        direct_scopes_opened: u32,
+    ) -> Arc<Self> {
         let mut h = ParseHasher128::new(0x4348_554E_4B5F_4C46);
         let mut byte_len = 0u32;
+        let mut scopes_opened = direct_scopes_opened;
         let mut flags = extra_flags;
         h.write_u32(children.len() as u32);
         for c in &children {
             byte_len = byte_len.saturating_add(c.byte_len());
+            scopes_opened = scopes_opened.saturating_add(c.scopes_opened());
             flags = flags.union(c.flags());
             h.write_u128(c.hash128());
         }
         let summary = ChunkSummary {
             byte_len,
             child_count: children.len() as u32,
+            scopes_opened,
             flags,
             dyck,
             barriers_depth0,

@@ -239,6 +239,19 @@ pub(crate) enum BodyStructure {
     },
 }
 
+/// Syntax-agnostic raw-token argument scan rule declared on [`ElementAlgebra`] (`§5.2`),
+/// advancing `evaluate_dirty_algebra` past raw tokens that could swallow `{` or `}` delimiters
+/// while preserving `DyckSummary::neutral()` on well-formed definitions for `ParseCache` reuse.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum RawArgScanRule {
+    /// Consumes `1` target token, raw parameter tokens up to `{`, and one balanced `{...}` body;
+    /// marks `DyckSummary::crossed()` if `slice_end` is reached before the body closes.
+    HeadParamsAndBracedBody,
+    /// Consumes `1` target token, optional `'='`, and `1` raw RHS token;
+    /// marks `DyckSummary::crossed()` if `slice_end` is reached before the RHS token is consumed.
+    AliasAssignment,
+}
+
 /// Static algebraic properties of an [`ElementSpec`] read by `dyck.rs` and `incremental.rs`.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct ElementAlgebra {
@@ -249,6 +262,7 @@ pub(crate) struct ElementAlgebra {
     pub(crate) mutates_container_state: bool,
     pub(crate) opaque_lex: bool,
     pub(crate) opaque_rule: Option<OpaqueScanRule>,
+    pub(crate) raw_arg_rule: Option<RawArgScanRule>,
     pub(crate) peek_lookahead: bool,
 }
 
@@ -261,6 +275,7 @@ impl ElementAlgebra {
         mutates_container_state: false,
         opaque_lex: false,
         opaque_rule: None,
+        raw_arg_rule: None,
         peek_lookahead: false,
     };
 }

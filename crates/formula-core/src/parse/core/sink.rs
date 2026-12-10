@@ -46,6 +46,7 @@ struct OpenSyntaxFrame {
     cur_leaf_barriers: BarrierMask,
     cur_leaf_bloom: u64,
     cur_leaf_flags: NodeFlags,
+    cur_leaf_direct_scopes_opened: u32,
 }
 
 impl OpenSyntaxFrame {
@@ -61,11 +62,12 @@ impl OpenSyntaxFrame {
             cur_leaf_barriers: BarrierMask::NONE,
             cur_leaf_bloom: 0,
             cur_leaf_flags: NodeFlags::NONE,
+            cur_leaf_direct_scopes_opened: 0,
         }
     }
 
     fn flush_current_leaf(&mut self, sem_slice_for_boundary: &[SemanticItem]) {
-        if self.cur_leaf_children.is_empty() {
+        if self.cur_leaf_children.is_empty() && self.cur_leaf_direct_scopes_opened == 0 {
             return;
         }
         let boundary = if sem_slice_for_boundary.is_empty() {
@@ -73,13 +75,14 @@ impl OpenSyntaxFrame {
         } else {
             RowBoundarySummary::from_semantic_items(sem_slice_for_boundary)
         };
-        let leaf = SyntaxChunk::from_leaf_children(
+        let leaf = SyntaxChunk::from_leaf_children_with_scopes(
             std::mem::take(&mut self.cur_leaf_children),
             std::mem::take(&mut self.cur_leaf_dyck),
             std::mem::replace(&mut self.cur_leaf_barriers, BarrierMask::NONE),
             std::mem::replace(&mut self.cur_leaf_bloom, 0),
             boundary,
             std::mem::replace(&mut self.cur_leaf_flags, NodeFlags::NONE),
+            std::mem::replace(&mut self.cur_leaf_direct_scopes_opened, 0),
         );
         self.finished_leaves.push(leaf);
     }
@@ -163,14 +166,32 @@ impl FullBuilder {
     }
 
     #[inline]
+    pub(crate) fn set_initial_next_scope_id(&mut self, next_id: u32) {
+        self.next_scope_id = next_id.max(1);
+    }
+
+    #[inline]
+    pub(crate) fn next_scope_id(&self) -> u32 {
+        self.next_scope_id
+    }
+
+    #[inline]
     pub(crate) fn current_scope_id(&self) -> ScopeId {
         self.scope_stack.last().copied().unwrap_or(ScopeId(0))
+    }
+
+    #[inline]
+    pub(crate) fn parent_scope_id(&self) -> Option<ScopeId> {
+        (self.scope_stack.len() >= 2).then(|| self.scope_stack[self.scope_stack.len() - 2])
     }
 
     pub(crate) fn push_lexical_scope(&mut self) -> ScopeId {
         let id = ScopeId(self.next_scope_id);
         self.next_scope_id += 1;
         self.scope_stack.push(id);
+        if let Some(top) = self.open_frames.last_mut() {
+            top.cur_leaf_direct_scopes_opened = top.cur_leaf_direct_scopes_opened.saturating_add(1);
+        }
         id
     }
 
@@ -242,6 +263,9 @@ impl FullBuilder {
         self.cst_reused = self
             .cst_reused
             .saturating_add(chunk.summary.child_count.max(1));
+        self.next_scope_id = self
+            .next_scope_id
+            .saturating_add(chunk.summary.scopes_opened);
         if let Some(top) = self.open_frames.last_mut() {
             top.append_prebuilt_chunk(chunk);
         }
@@ -345,14 +369,37 @@ impl FullBuilder {
         is_global: bool,
         preview: Arc<str>,
     ) -> DefId {
-        let id = DefId(self.symbols.defs.len() as u32);
         let cur_scope = if is_global {
             ScopeId(0)
         } else {
             self.current_scope_id()
         };
-        let parent_scope =
-            (self.scope_stack.len() >= 2).then(|| self.scope_stack[self.scope_stack.len() - 2]);
+        let parent_scope = self.parent_scope_id();
+        self.record_symbol_def_with_scope(
+            ns,
+            symbol,
+            name_span,
+            decl_span,
+            cur_scope,
+            parent_scope,
+            is_global,
+            preview,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_symbol_def_with_scope(
+        &mut self,
+        ns: NamespaceId,
+        symbol: SymbolId,
+        name_span: TextSpan,
+        decl_span: TextSpan,
+        cur_scope: ScopeId,
+        parent_scope: Option<ScopeId>,
+        is_global: bool,
+        preview: Arc<str>,
+    ) -> DefId {
+        let id = DefId(self.symbols.defs.len() as u32);
         self.symbols.defs.push(DefRecord {
             id,
             namespace: ns,
@@ -374,8 +421,19 @@ impl FullBuilder {
         span: TextSpan,
         target_def: Option<DefId>,
     ) -> RefId {
-        let id = RefId(self.symbols.refs.len() as u32);
         let scope = self.current_scope_id();
+        self.record_symbol_ref_with_scope(ns, symbol, span, scope, target_def)
+    }
+
+    pub(crate) fn record_symbol_ref_with_scope(
+        &mut self,
+        ns: NamespaceId,
+        symbol: SymbolId,
+        span: TextSpan,
+        scope: ScopeId,
+        target_def: Option<DefId>,
+    ) -> RefId {
+        let id = RefId(self.symbols.refs.len() as u32);
         self.symbols.refs.push(RefRecord {
             id,
             namespace: ns,

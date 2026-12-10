@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::ir::{EmUnit, ONE_EM, PaintToken};
-use crate::parse::core::env::{BindingEnv, ChunkEnvDelta, CompactReadSet, EnvEpoch};
+use crate::parse::core::env::{BindingEnv, ChunkEnvDelta, CompactReadSet};
 use crate::parse::element::{LexMode, StyleMutation};
 use crate::parse::notice::Notice;
 use crate::parse::symbol::RelSymbolDelta;
@@ -167,11 +167,10 @@ pub(crate) struct ParseCacheEntry {
     pub(crate) rel_notices: Arc<[Notice]>,
     pub(crate) rel_symbols: Option<Arc<RelSymbolDelta>>,
     pub(crate) verified_owner_id: u64,
-    pub(crate) verified_lineage_id: usize,
-    pub(crate) verified_epoch: EnvEpoch,
+    pub(crate) verified_witness128: u128,
 }
 
-/// Instance-owned collision-verified `ParseCache` (`&mut Session` / `&mut Document`, `0` `Cell`s).
+/// Instance-owned collision-verified `ParseCache` (`&mut Session` / `&mut Document`, `0` interior mutability).
 #[derive(Clone, Debug)]
 pub(crate) struct ParseCache {
     owner_id: u64,
@@ -215,7 +214,7 @@ impl ParseCache {
     /// 1. `!(HAS_CONTAINER_STATE | HAS_NOTICE)` exclusion (`Codex #4870608962`, `Claude #4872751323`),
     /// 2. Full structural green collision verification (`Arc::ptr_eq` or iterative `PartialEq`),
     /// 3. `BudgetLedger` & `MAX_NESTING` bounds,
-    /// 4. $O(1)$ `(owner_id, lineage_id, EnvEpoch)` witness or `CompactReadSet::matches_exact` promotion!
+    /// 4. $O(1)$ `(owner_id, state_witness128)` witness or `CompactReadSet::matches_exact` promotion!
     pub(crate) fn probe(
         &mut self,
         candidate: &Arc<SyntaxChunk>,
@@ -234,7 +233,7 @@ impl ParseCache {
             entry_style,
         };
         let list = self.buckets.get_mut(&key)?;
-        let cur_lineage = env.lineage_id();
+        let cur_witness = env.state_witness128();
         for entry in list.iter_mut() {
             if logical_depth.saturating_add(entry.max_rel_depth) > budget.max_nesting {
                 continue;
@@ -246,19 +245,16 @@ impl ParseCache {
             if !Arc::ptr_eq(&entry.green, candidate) && entry.green != *candidate {
                 continue;
             }
-            // O(1) `(owner_id, lineage_id, EnvEpoch)` witness check, falling back to `CompactReadSet::matches_exact`:
-            let env_ok = if entry.verified_owner_id == env.owner_id
-                && entry.verified_lineage_id == cur_lineage
-                && entry.verified_epoch == env.epoch
+            // O(1) `(owner_id, state_witness128)` witness check, falling back to `CompactReadSet::matches_exact`:
+            let env_ok = if entry.verified_owner_id != 0
+                && entry.verified_owner_id == env.owner_id
+                && entry.verified_witness128 == cur_witness
             {
                 true
             } else if entry.read_set.matches_exact(env) {
-                // Only promote `verified_epoch` when this chunk itself does NOT mutate `env`
-                // (if it mutates `env`, `replay_chunk_delta` will bump `env.epoch`).
                 if entry.env_delta.is_none() {
                     entry.verified_owner_id = env.owner_id;
-                    entry.verified_lineage_id = cur_lineage;
-                    entry.verified_epoch = env.epoch;
+                    entry.verified_witness128 = cur_witness;
                 }
                 true
             } else {
@@ -280,6 +276,7 @@ impl ParseCache {
     ) {
         if entry.green.flags().intersects(NodeFlags::UNCACHEABLE_FLAGS)
             || !entry.rel_notices.is_empty()
+            || !entry.green.summary.dyck.is_neutral()
         {
             return;
         }

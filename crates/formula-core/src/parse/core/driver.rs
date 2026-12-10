@@ -20,7 +20,7 @@ use crate::parse::core::dyck::DyckSummary;
 use crate::parse::core::env::{
     BindingEnv, BindingValue, ChunkEnvDelta, CompactReadSet, MacroBodyPiece, UserControlSeqDef,
 };
-use crate::parse::core::lexer::{LexAtom, LexAtomKind, OpaqueScanRule};
+use crate::parse::core::lexer::{AtomScanner, LexAtom, LexAtomKind, OpaqueScanRule};
 use crate::parse::core::rope::TextRope;
 use crate::parse::core::sink::{BatchSink, FullBuilder, NodeMarker, Sink};
 use crate::parse::element::{
@@ -35,7 +35,7 @@ use crate::parse::host::{
 use crate::parse::notice::{ErrorId, Fix, Notice, NoticeLevel, RelSpan, TextSpan};
 use crate::parse::symbol::{
     DefId, GroupOpenTag, MacroShapeSummary, NamespaceId, RelDefEntry, RelDefTarget,
-    RelExpansionEntry, RelRefEntry, RelSymbolDelta, SymbolId, SymbolTable,
+    RelExpansionEntry, RelRefEntry, RelScope, RelSymbolDelta, ScopeId, SymbolId, SymbolTable,
 };
 use crate::parse::tree::{
     ChunkPayload, LoweredProgram, MAX_CHUNK_FANOUT, NodeFlags, NodeSemanticIndex, ParsedFormula,
@@ -93,6 +93,8 @@ pub(in crate::parse::core) struct GroupFrame {
     /// Active `parse_and_memoize_slice` entry watermark guarding against cross-leaf mutations (`Claude #4872751299`).
     pub(in crate::parse::core) slice_watermark: usize,
     pub(in crate::parse::core) mutated_before_watermark: bool,
+    /// True if a `NucleusModifier` popped with zero preceding atoms in `entries` (`Claude #4874302301`).
+    pub(in crate::parse::core) reached_before_empty_start: bool,
 }
 
 impl GroupFrame {
@@ -110,6 +112,7 @@ impl GroupFrame {
             used_container_state: false,
             slice_watermark: 0,
             mutated_before_watermark: false,
+            reached_before_empty_start: false,
         }
     }
 
@@ -229,15 +232,11 @@ impl<'a, 's> Host<'a, 's> {
         if let Some((mut parent_reads, mut parent_delta)) = self.env_scope_stack.pop() {
             let child_reads = std::mem::take(&mut self.active_read_set);
             let child_delta = std::mem::take(&mut self.active_env_delta);
-            parent_reads.merge_from_child(&child_reads, &parent_delta.local_delta);
+            parent_reads.merge_from_child(&child_reads, &parent_delta);
             // Local bindings in `child_delta.local_delta` were just undone by `self.env.pop_group()`;
-            // only `child_delta.global_delta` survives into the enclosing scope!
-            parent_delta
-                .global_delta
-                .merge_from(&child_delta.global_delta);
-            parent_delta
-                .local_delta
-                .merge_from(&child_delta.global_delta);
+            // only `child_delta.global_delta` survives into the enclosing scope (clearing any prior
+            // local write to the same symbol in `parent_delta`, `Codex #4874206871`)!
+            parent_delta.merge_global_from_closed_child(&child_delta.global_delta);
             self.active_read_set = parent_reads;
             self.active_env_delta = parent_delta;
         }
@@ -566,11 +565,22 @@ impl<'a, 's> Host<'a, 's> {
     /// Pops the preceding `AtomEntry` in the current segment (looking past non-atom `StyleSwitch`
     /// markers while leaving trailing `StyleSwitch` markers in place).
     pub(crate) fn pop_preceding_atom(&mut self) -> Option<AtomEntry> {
+        let is_outermost_grp = self.groups.len() == 1;
         let grp = self.groups.last_mut()?;
-        let pos = grp
+        let Some(pos) = grp
             .entries
             .iter()
-            .rposition(|e| matches!(e, ListEntry::Atom(_)))?;
+            .rposition(|e| matches!(e, ListEntry::Atom(_)))
+        else {
+            grp.reached_before_empty_start = true;
+            if grp.slice_watermark > 0 {
+                grp.mutated_before_watermark = true;
+            }
+            if is_outermost_grp {
+                self.mark_node_flags(NodeFlags::HAS_CONTAINER_STATE);
+            }
+            return None;
+        };
         if pos < grp.slice_watermark {
             grp.mutated_before_watermark = true;
         }
@@ -828,12 +838,7 @@ impl<'a, 's> Host<'a, 's> {
     ) -> SymbolLookup {
         let val = self
             .env
-            .probe(
-                ns,
-                sym,
-                &mut self.active_read_set,
-                &self.active_env_delta.local_delta,
-            )
+            .probe(ns, sym, &mut self.active_read_set, &self.active_env_delta)
             .cloned();
         let def_id = val.as_ref().and_then(|v| match v {
             BindingValue::ControlSeq(c) => c.def_id,
@@ -995,7 +1000,48 @@ impl<'a, 's> Host<'a, 's> {
         caller_cs: &str,
         child_style: Option<ScopeStyle>,
     ) -> SemanticItem {
-        self.skip_trivia();
+        loop {
+            self.skip_trivia();
+            let Some(peek) = self.peek_atom(0) else {
+                break;
+            };
+            if matches!(
+                peek.kind,
+                LexAtomKind::ControlWord | LexAtomKind::ControlChar
+            ) && peek.frozen_elem.is_none()
+            {
+                let raw_cs = peek.text.strip_prefix('\\').unwrap_or(peek.text).to_owned();
+                let span = peek.span;
+                let sym = self.env.intern_symbol(&raw_cs);
+                if let Some(BindingValue::ControlSeq(user_def)) = self
+                    .env
+                    .probe(
+                        NamespaceId::CONTROL_SEQ,
+                        sym,
+                        &mut self.active_read_set,
+                        &self.active_env_delta,
+                    )
+                    .cloned()
+                    && !user_def.is_undefined_tombstone
+                    && user_def.frozen_element.is_none()
+                {
+                    if let Sink::Full(fb) = &mut self.sink {
+                        fb.record_symbol_ref(
+                            NamespaceId::CONTROL_SEQ,
+                            sym,
+                            span.to_abs(self.cursor.scope_base()),
+                            user_def.def_id,
+                        );
+                    }
+                    if !self.expand_user_macro_call(&raw_cs, &user_def).await {
+                        return (self.registry.hooks.empty_placeholder)(span.rel_start);
+                    }
+                    continue;
+                }
+            }
+            break;
+        }
+
         let fallback_off = self.cursor.last_rel_end();
         let Some(peek) = self.peek_atom(0) else {
             self.mark_node_flags(NodeFlags::RECOVERED_AT_END);
@@ -1323,23 +1369,28 @@ impl<'a, 's> Host<'a, 's> {
             let cs_raw = peek_text.strip_prefix('\\').unwrap_or(peek_text);
             let cs_owned: Arc<str> = Arc::from(cs_raw);
 
-            // Check if shadowed by a user macro (unless frozen by `\let`):
-            if frozen_elem.is_none()
-                && let Some(sym) = self.env.lookup_symbol(&cs_owned)
-                && let Some(BindingValue::ControlSeq(user_def)) = self.env.probe(
+            // Check user `BindingEnv` for macro shadowing OR `\let` frozen delimiter/barrier aliases (`Codex #4874206893`)!
+            let mut effective_frozen = frozen_elem;
+            let mut alias_ref: Option<(SymbolId, Option<DefId>)> = None;
+            if effective_frozen.is_none() {
+                let sym = self.env.intern_symbol(&cs_owned);
+                if let Some(BindingValue::ControlSeq(user_def)) = self.env.probe(
                     NamespaceId::CONTROL_SEQ,
                     sym,
                     &mut self.active_read_set,
-                    &self.active_env_delta.local_delta,
-                )
-                && user_def.frozen_element.is_none()
-            {
-                return None;
+                    &self.active_env_delta,
+                ) {
+                    let fid = user_def.frozen_element?;
+                    effective_frozen = Some(fid);
+                    alias_ref = Some((sym, user_def.def_id));
+                }
             }
 
-            let resolved_spec = if let Some(fid) = frozen_elem {
+            let resolved_spec = if let Some(fid) = effective_frozen {
                 self.registry.element_by_id(fid)
             } else {
+                self.active_read_set
+                    .record_pkg_requirement(self.env.active_pkgs(), PkgMask::EMPTY);
                 self.registry
                     .resolve_control_seq(
                         &cs_owned,
@@ -1355,6 +1406,14 @@ impl<'a, 's> Host<'a, 's> {
                     (DyckContribution::CloseCustom(k), Some((GroupOpenTag::Custom(ek), _)))
                         if k == ek =>
                     {
+                        if let (Sink::Full(fb), Some((sym, def_id))) = (&mut self.sink, alias_ref) {
+                            fb.record_symbol_ref(
+                                NamespaceId::CONTROL_SEQ,
+                                sym,
+                                span.to_abs(self.cursor.scope_base()),
+                                def_id,
+                            );
+                        }
                         let sp = self.eat_atom_with_dyck(
                             RoleTag::CLOSE,
                             SemTokClass::BuiltinCommand,
@@ -1366,6 +1425,14 @@ impl<'a, 's> Host<'a, 's> {
                         DyckContribution::CloseNamed(k),
                         Some((GroupOpenTag::Named(ek, expected_sym), diag)),
                     ) if k == ek => {
+                        if let (Sink::Full(fb), Some((sym, def_id))) = (&mut self.sink, alias_ref) {
+                            fb.record_symbol_ref(
+                                NamespaceId::CONTROL_SEQ,
+                                sym,
+                                span.to_abs(self.cursor.scope_base()),
+                                def_id,
+                            );
+                        }
                         return Some(self.consume_and_check_close_named(k, expected_sym, diag));
                     }
                     _ => {}
@@ -1373,6 +1440,14 @@ impl<'a, 's> Host<'a, 's> {
 
                 let matched_bar = spec.algebra.barrier.0 & barrier_mask.0;
                 if matched_bar != 0 {
+                    if let (Sink::Full(fb), Some((sym, def_id))) = (&mut self.sink, alias_ref) {
+                        fb.record_symbol_ref(
+                            NamespaceId::CONTROL_SEQ,
+                            sym,
+                            span.to_abs(self.cursor.scope_base()),
+                            def_id,
+                        );
+                    }
                     let sp = self.eat_atom(RoleTag::SEP, SemTokClass::BuiltinCommand);
                     if let Sink::Full(fb) = &mut self.sink {
                         fb.record_barrier_on_active(BarrierMask(matched_bar));
@@ -1676,7 +1751,7 @@ impl<'a, 's> Host<'a, 's> {
                 NamespaceId::CONTROL_SEQ,
                 sym,
                 &mut self.active_read_set,
-                &self.active_env_delta.local_delta,
+                &self.active_env_delta,
             )
             .cloned()
         {
@@ -1990,27 +2065,78 @@ impl<'a, 's> Host<'a, 's> {
         delim_str: &str,
         call_sp: RelSpan,
     ) -> Option<(Vec<VirtualAtom>, RelSpan)> {
+        let delim_atoms: Vec<LexAtom> = AtomScanner::scan_str(delim_str, self.cursor.lex_mode())
+            .into_iter()
+            .filter(|a| a.kind != LexAtomKind::Comment)
+            .collect();
         let mut out: Vec<VirtualAtom> = Vec::new();
         let mut total_sp = call_sp;
         let mut brace_depth = 0u32;
-        while let Some(p) = self.peek_raw_atom(0) {
-            if brace_depth == 0 && p.text == delim_str {
-                let dsp = self.eat_raw_atom(RoleTag::SEP, SemTokClass::Delimiter);
-                total_sp = total_sp.cover(dsp);
-                if out.len() >= 2
-                    && out
-                        .first()
-                        .is_some_and(|f| f.kind == LexAtomKind::OpenBrace)
-                    && out
-                        .last()
-                        .is_some_and(|l| l.kind == LexAtomKind::CloseBrace)
-                    && is_single_outer_brace_pair(&out)
-                {
-                    out.pop();
-                    out.remove(0);
+        while self.peek_raw_atom(0).is_some() {
+            if brace_depth == 0 && !delim_atoms.is_empty() {
+                let mut raw_k = 0usize;
+                let mut d_idx = 0usize;
+                let mut matched = true;
+                while d_idx < delim_atoms.len() {
+                    let Some(cand) = self.peek_raw_atom(raw_k) else {
+                        matched = false;
+                        break;
+                    };
+                    if cand.kind == LexAtomKind::Comment {
+                        // Skip comments only once at least one delimiter atom has matched;
+                        // leading comments before the delimiter belong to the argument stream.
+                        if d_idx == 0 {
+                            matched = false;
+                            break;
+                        }
+                        raw_k += 1;
+                        continue;
+                    }
+                    let da = delim_atoms[d_idx];
+                    let da_txt =
+                        &delim_str[da.rel_start as usize..(da.rel_start + da.len) as usize];
+                    let atom_ok = if da.kind == LexAtomKind::Whitespace {
+                        cand.kind == LexAtomKind::Whitespace
+                    } else {
+                        cand.kind == da.kind && cand.text == da_txt
+                    };
+                    if !atom_ok {
+                        matched = false;
+                        break;
+                    }
+                    raw_k += 1;
+                    d_idx += 1;
                 }
-                return Some((out, total_sp));
+                if matched {
+                    for _ in 0..raw_k {
+                        let is_comment = self
+                            .peek_raw_atom(0)
+                            .is_some_and(|p| p.kind == LexAtomKind::Comment);
+                        let dsp = if is_comment {
+                            self.eat_raw_atom(RoleTag::TRIVIA, SemTokClass::Comment)
+                        } else {
+                            self.eat_raw_atom(RoleTag::SEP, SemTokClass::Delimiter)
+                        };
+                        total_sp = total_sp.cover(dsp);
+                    }
+                    if out.len() >= 2
+                        && out
+                            .first()
+                            .is_some_and(|f| f.kind == LexAtomKind::OpenBrace)
+                        && out
+                            .last()
+                            .is_some_and(|l| l.kind == LexAtomKind::CloseBrace)
+                        && is_single_outer_brace_pair(&out)
+                    {
+                        out.pop();
+                        out.remove(0);
+                    }
+                    return Some((out, total_sp));
+                }
             }
+            let Some(p) = self.peek_raw_atom(0) else {
+                break;
+            };
             let kind = p.kind;
             let txt = p.text.to_owned();
             let frozen = p.frozen_elem;
@@ -2153,6 +2279,9 @@ impl<'a, 's> Host<'a, 's> {
 
             let mut surviving_rebinds: Vec<(NamespaceId, SymbolId, DefId)> = Vec::new();
             if let Sink::Full(fb) = &mut self.sink {
+                let replay_scope_id0 = fb.next_scope_id();
+                let enc_cur_scope = fb.current_scope_id();
+                let enc_par_scope = fb.parent_scope_id();
                 fb.append_reused_chunk(Arc::clone(&entry.green));
                 for (node_arc, sem_arc) in entry.sem_nodes.iter() {
                     fb.sem_index.record(node_arc, Arc::clone(sem_arc));
@@ -2160,41 +2289,55 @@ impl<'a, 's> Host<'a, 's> {
                 if let Some(rel_sym) = &entry.rel_symbols {
                     let mut local_def_ids = Vec::with_capacity(rel_sym.defs.len());
                     for d in &rel_sym.defs {
-                        let new_def_id = fb.record_symbol_def(
+                        let d_sym = self.env.intern_sym_key(&d.symbol);
+                        let cur_scope =
+                            d.rel_scope
+                                .decode(replay_scope_id0, enc_cur_scope, enc_par_scope);
+                        let parent_scope = d
+                            .rel_parent_scope
+                            .map(|ps| ps.decode(replay_scope_id0, enc_cur_scope, enc_par_scope));
+                        let new_def_id = fb.record_symbol_def_with_scope(
                             d.namespace,
-                            d.symbol,
+                            d_sym,
                             d.name_span.to_abs(chunk_abs_start),
                             d.decl_span.to_abs(chunk_abs_start),
+                            cur_scope,
+                            parent_scope,
                             d.is_global,
                             Arc::clone(&d.preview),
                         );
                         if d.survives_at_exit {
-                            surviving_rebinds.push((d.namespace, d.symbol, new_def_id));
+                            surviving_rebinds.push((d.namespace, d_sym, new_def_id));
                         }
                         local_def_ids.push(new_def_id);
                     }
-                    let resolve_target = |t: RelDefTarget, env: &BindingEnv| -> Option<DefId> {
+                    let resolve_target = |t: &RelDefTarget, env: &BindingEnv| -> Option<DefId> {
                         match t {
                             RelDefTarget::None => None,
                             RelDefTarget::ChunkLocal(idx) => {
-                                local_def_ids.get(idx as usize).copied()
+                                local_def_ids.get(*idx as usize).copied()
                             }
-                            RelDefTarget::EnvLookup(ns, sym) => env.current_def_id(ns, sym),
-                            RelDefTarget::External(did) => Some(did),
+                            RelDefTarget::EnvLookup(ns, key) => env.current_def_id_by_key(*ns, key),
+                            RelDefTarget::External(did) => Some(*did),
                         }
                     };
                     for r in &rel_sym.refs {
-                        fb.record_symbol_ref(
+                        let r_sym = self.env.intern_sym_key(&r.symbol);
+                        let ref_scope =
+                            r.rel_scope
+                                .decode(replay_scope_id0, enc_cur_scope, enc_par_scope);
+                        fb.record_symbol_ref_with_scope(
                             r.namespace,
-                            r.symbol,
+                            r_sym,
                             r.span.to_abs(chunk_abs_start),
-                            resolve_target(r.target, self.env),
+                            ref_scope,
+                            resolve_target(&r.target, self.env),
                         );
                     }
                     for ex in &rel_sym.expansions {
                         fb.record_expansion(
                             ex.call_span.to_abs(chunk_abs_start),
-                            resolve_target(ex.target, self.env),
+                            resolve_target(&ex.target, self.env),
                             ex.depth,
                             Arc::clone(&ex.one_step),
                         );
@@ -2204,12 +2347,7 @@ impl<'a, 's> Host<'a, 's> {
 
             if let Some(delta) = &entry.env_delta {
                 self.env.replay_chunk_delta(delta);
-                self.active_env_delta
-                    .local_delta
-                    .merge_from(&delta.local_delta);
-                self.active_env_delta
-                    .global_delta
-                    .merge_from(&delta.global_delta);
+                self.active_env_delta.merge_sequential(delta);
             }
             for (ns, sym, new_def_id) in surviving_rebinds {
                 self.env.rebind_def_id(ns, sym, new_def_id);
@@ -2260,19 +2398,16 @@ impl<'a, 's> Host<'a, 's> {
             (g.slice_watermark, g.mutated_before_watermark)
         });
 
-        let sub_cursor = CoreCursor::new(
-            self.rope,
-            slice_abs_start,
-            slice_abs_start.saturating_add(slice_len),
-            mode,
-            None,
-        );
+        let slice_abs_end = slice_abs_start.saturating_add(slice_len);
+        let has_right_wall = slice_abs_end < self.rope.byte_len();
+        let slice_entries_base = self.groups.last().map_or(0, |g| g.entries.len());
+
+        let sub_cursor = CoreCursor::new(self.rope, slice_abs_start, slice_abs_end, mode, None);
         let parent_cursor = std::mem::replace(&mut self.cursor, sub_cursor);
         let parent_base = parent_cursor.scope_base();
 
         let mut acc_reads = CompactReadSet::new();
         let mut acc_delta = ChunkEnvDelta::default();
-        let mut all_slice_items: Vec<SemanticItem> = Vec::new();
         let mut leaf_rel_start: u32 = 0;
         let mut max_depth_across_slice = self.logical_depth;
 
@@ -2283,21 +2418,31 @@ impl<'a, 's> Host<'a, 's> {
 
             let leaf_entry_style = self.active_style();
             let leaf_owner = self.env.owner_id;
-            let leaf_lineage = self.env.lineage_id();
-            let leaf_epoch = self.env.epoch;
+            let leaf_witness = self.env.state_witness128();
             self.active_read_set = CompactReadSet::new();
             self.active_env_delta = ChunkEnvDelta::default();
             let leaf_exp0 = self.budget.used_expansions;
             let leaf_steps0 = self.budget.work_steps;
             self.max_observed_depth = self.logical_depth;
 
-            let (notice_idx0, def_idx0, ref_idx0, exp_idx0) = match &self.sink {
-                Sink::Batch(_) => (0, 0, 0, 0),
+            let (
+                notice_idx0,
+                def_idx0,
+                ref_idx0,
+                exp_idx0,
+                leaf_scope_id0,
+                enc_cur_scope,
+                enc_par_scope,
+            ) = match &self.sink {
+                Sink::Batch(_) => (0, 0, 0, 0, 1, ScopeId(0), None),
                 Sink::Full(fb) => (
                     fb.notices.len(),
                     fb.symbols.defs.len(),
                     fb.symbols.refs.len(),
                     fb.symbols.expansions.len(),
+                    fb.next_scope_id(),
+                    fb.current_scope_id(),
+                    fb.parent_scope_id(),
                 ),
             };
             let entries_idx0 = self.groups.last().map_or(0, |g| g.entries.len());
@@ -2333,6 +2478,7 @@ impl<'a, 's> Host<'a, 's> {
             });
             if cross_leaf_mutation {
                 if let Some(grp) = self.groups.last_mut() {
+                    grp.entries.truncate(slice_entries_base);
                     grp.slice_watermark = prev_watermark;
                     grp.mutated_before_watermark = prev_mutated;
                 }
@@ -2344,11 +2490,13 @@ impl<'a, 's> Host<'a, 's> {
                 return None;
             }
 
+            // Clone leaf items for `ParseCache` WITHOUT draining `grp.entries` so subsequent leaves
+            // in the slice still observe preceding nuclei across invisible `\let`/`\def`/`\rm` items!
             let registry = self.registry;
-            let leaf_slice_items: Vec<SemanticItem> = if let Some(grp) = self.groups.last_mut() {
-                grp.entries
-                    .drain(entries_idx0..)
-                    .map(|e| e.into_semantic_item(registry))
+            let leaf_slice_items: Vec<SemanticItem> = if let Some(grp) = self.groups.last() {
+                grp.entries[entries_idx0..]
+                    .iter()
+                    .map(|e| e.clone().into_semantic_item(registry))
                     .collect()
             } else {
                 Vec::new()
@@ -2357,9 +2505,8 @@ impl<'a, 's> Host<'a, 's> {
             let leaf_exit_style = self.active_style();
             let leaf_reads = std::mem::take(&mut self.active_read_set);
             let leaf_delta = std::mem::take(&mut self.active_env_delta);
-            acc_reads.merge_from_child(&leaf_reads, &acc_delta.local_delta);
-            acc_delta.local_delta.merge_from(&leaf_delta.local_delta);
-            acc_delta.global_delta.merge_from(&leaf_delta.global_delta);
+            acc_reads.merge_from_child(&leaf_reads, &acc_delta);
+            acc_delta.merge_sequential(&leaf_delta);
 
             let leaf_rel_depth = self.max_observed_depth.saturating_sub(self.logical_depth);
             max_depth_across_slice = max_depth_across_slice.max(self.max_observed_depth);
@@ -2375,77 +2522,101 @@ impl<'a, 's> Host<'a, 's> {
 
             let leaf_abs_start = slice_abs_start.saturating_add(leaf_rel_start);
             let mut flushed_len = 0u32;
+            let mut hit_slice_wall_recovery = false;
 
             if let Sink::Full(fb) = &mut self.sink
                 && let Some(green_leaf) = fb.flush_chunk_boundary(&leaf_zero_items)
             {
                 flushed_len = green_leaf.summary.byte_len;
-                let emitted_notices = fb.notices.len() > notice_idx0;
-                if !emitted_notices
-                    && !green_leaf.flags().intersects(NodeFlags::UNCACHEABLE_FLAGS)
-                    && let Some(cache) = self.cache.as_deref_mut()
-                {
-                    let cost = BudgetCost {
-                        expansions: self.budget.used_expansions.saturating_sub(leaf_exp0),
-                        peak_buffer_bytes: flushed_len,
-                        work_steps: self.budget.work_steps.saturating_sub(leaf_steps0),
-                    };
-                    let rel_symbols = build_rel_symbol_delta(
-                        &fb.symbols,
-                        self.env,
-                        def_idx0,
-                        ref_idx0,
-                        exp_idx0,
-                        leaf_abs_start,
-                    );
-                    let sem_nodes = fb.sem_index.collect_for_chunk(&green_leaf);
-                    let env_delta_opt = (!leaf_delta.is_empty()).then(|| Arc::new(leaf_delta));
-                    cache.insert(
-                        mode,
-                        leaf_entry_style,
-                        ParseCacheEntry {
-                            green: green_leaf,
-                            sem_items: leaf_zero_items.into(),
-                            sem_nodes: sem_nodes.into(),
-                            exit_style: leaf_exit_style,
-                            max_rel_depth: leaf_rel_depth,
-                            cost,
-                            read_set: leaf_reads,
-                            env_delta: env_delta_opt,
-                            rel_notices: Arc::from(&[][..]),
-                            rel_symbols: (!rel_symbols.is_empty()).then(|| Arc::new(rel_symbols)),
-                            verified_owner_id: leaf_owner,
-                            verified_lineage_id: leaf_lineage,
-                            verified_epoch: leaf_epoch,
-                        },
-                    );
+                if has_right_wall && green_leaf.flags().contains(NodeFlags::RECOVERED_AT_END) {
+                    hit_slice_wall_recovery = true;
+                } else {
+                    let emitted_notices = fb.notices.len() > notice_idx0;
+                    if !emitted_notices
+                        && !green_leaf.flags().intersects(NodeFlags::UNCACHEABLE_FLAGS)
+                        && green_leaf.summary.dyck.is_neutral()
+                        && let Some(cache) = self.cache.as_deref_mut()
+                    {
+                        let cost = BudgetCost {
+                            expansions: self.budget.used_expansions.saturating_sub(leaf_exp0),
+                            peak_buffer_bytes: flushed_len,
+                            work_steps: self.budget.work_steps.saturating_sub(leaf_steps0),
+                        };
+                        let rel_symbols = build_rel_symbol_delta(
+                            &fb.symbols,
+                            self.env,
+                            def_idx0,
+                            ref_idx0,
+                            exp_idx0,
+                            leaf_abs_start,
+                            leaf_scope_id0,
+                            enc_cur_scope,
+                            enc_par_scope,
+                        );
+                        let sem_nodes = fb.sem_index.collect_for_chunk(&green_leaf);
+                        let env_delta_opt = (!leaf_delta.is_empty()).then(|| Arc::new(leaf_delta));
+                        cache.insert(
+                            mode,
+                            leaf_entry_style,
+                            ParseCacheEntry {
+                                green: green_leaf,
+                                sem_items: leaf_zero_items.into(),
+                                sem_nodes: sem_nodes.into(),
+                                exit_style: leaf_exit_style,
+                                max_rel_depth: leaf_rel_depth,
+                                cost,
+                                read_set: leaf_reads,
+                                env_delta: env_delta_opt,
+                                rel_notices: Arc::from(&[][..]),
+                                rel_symbols: (!rel_symbols.is_empty())
+                                    .then(|| Arc::new(rel_symbols)),
+                                verified_owner_id: leaf_owner,
+                                verified_witness128: leaf_witness,
+                            },
+                        );
+                    }
                 }
             }
 
+            if hit_slice_wall_recovery {
+                if let Some(grp) = self.groups.last_mut() {
+                    grp.entries.truncate(slice_entries_base);
+                    grp.slice_watermark = prev_watermark;
+                    grp.mutated_before_watermark = prev_mutated;
+                }
+                self.cursor = parent_cursor;
+                self.memoized_slice_frame_depth = prev_memo_depth;
+                self.active_read_set = outer_saved_reads;
+                self.active_env_delta = outer_saved_delta;
+                self.max_observed_depth = outer_saved_max_depth;
+                return None;
+            }
+
             leaf_rel_start = leaf_rel_start.saturating_add(flushed_len);
-            all_slice_items.extend(leaf_slice_items);
 
             if flushed_len == 0 && self.peek_atom(0).is_some() {
                 break;
             }
         }
 
-        if let Some(grp) = self.groups.last_mut() {
+        let registry = self.registry;
+        let mut all_slice_items: Vec<SemanticItem> = if let Some(grp) = self.groups.last_mut() {
             grp.slice_watermark = prev_watermark;
             grp.mutated_before_watermark = prev_mutated;
-        }
+            grp.entries
+                .drain(slice_entries_base..)
+                .map(|e| e.into_semantic_item(registry))
+                .collect()
+        } else {
+            Vec::new()
+        };
         self.cursor = parent_cursor;
         self.memoized_slice_frame_depth = prev_memo_depth;
         self.active_read_set = outer_saved_reads;
         self.active_env_delta = outer_saved_delta;
         self.active_read_set
-            .merge_from_child(&acc_reads, &self.active_env_delta.local_delta);
-        self.active_env_delta
-            .local_delta
-            .merge_from(&acc_delta.local_delta);
-        self.active_env_delta
-            .global_delta
-            .merge_from(&acc_delta.global_delta);
+            .merge_from_child(&acc_reads, &self.active_env_delta);
+        self.active_env_delta.merge_sequential(&acc_delta);
         self.max_observed_depth = outer_saved_max_depth.max(max_depth_across_slice);
 
         let rel_shift = slice_abs_start.saturating_sub(parent_base);
@@ -2456,6 +2627,7 @@ impl<'a, 's> Host<'a, 's> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_rel_symbol_delta(
     symbols: &SymbolTable,
     exit_env: &BindingEnv,
@@ -2463,15 +2635,22 @@ fn build_rel_symbol_delta(
     ref_idx0: usize,
     exp_idx0: usize,
     leaf_abs_start: u32,
+    leaf_scope_id0: u32,
+    enc_cur_scope: ScopeId,
+    enc_par_scope: Option<ScopeId>,
 ) -> RelSymbolDelta {
     let to_rel = |sp: TextSpan| RelSpan::new(sp.start.saturating_sub(leaf_abs_start), sp.len);
     let defs: Vec<RelDefEntry> = symbols.defs[def_idx0..]
         .iter()
         .map(|d| RelDefEntry {
             namespace: d.namespace,
-            symbol: d.symbol,
+            symbol: exit_env.sym_key(d.symbol),
             name_span: to_rel(d.name_span),
             decl_span: to_rel(d.decl_span),
+            rel_scope: RelScope::encode(d.scope, leaf_scope_id0, enc_cur_scope, enc_par_scope),
+            rel_parent_scope: d
+                .parent_scope
+                .map(|ps| RelScope::encode(ps, leaf_scope_id0, enc_cur_scope, enc_par_scope)),
             is_global: d.is_global,
             preview: Arc::clone(&d.preview),
             survives_at_exit: exit_env.current_def_id(d.namespace, d.symbol) == Some(d.id),
@@ -2481,6 +2660,7 @@ fn build_rel_symbol_delta(
     let refs: Vec<RelRefEntry> = symbols.refs[ref_idx0..]
         .iter()
         .map(|r| {
+            let r_key = exit_env.sym_key(r.symbol);
             let target = match r.target_def {
                 None => RelDefTarget::None,
                 Some(did) => {
@@ -2493,14 +2673,15 @@ fn build_rel_symbol_delta(
                     {
                         RelDefTarget::ChunkLocal((idx - def_idx0) as u32)
                     } else {
-                        RelDefTarget::EnvLookup(r.namespace, r.symbol)
+                        RelDefTarget::EnvLookup(r.namespace, r_key.clone())
                     }
                 }
             };
             RelRefEntry {
                 namespace: r.namespace,
-                symbol: r.symbol,
+                symbol: r_key,
                 span: to_rel(r.span),
+                rel_scope: RelScope::encode(r.scope, leaf_scope_id0, enc_cur_scope, enc_par_scope),
                 target,
             }
         })
@@ -2525,14 +2706,17 @@ fn build_rel_symbol_delta(
                         {
                             RelDefTarget::ChunkLocal((idx - def_idx0) as u32)
                         } else {
-                            RelDefTarget::EnvLookup(matching_ref.namespace, matching_ref.symbol)
+                            RelDefTarget::EnvLookup(
+                                matching_ref.namespace,
+                                exit_env.sym_key(matching_ref.symbol),
+                            )
                         }
                     } else {
                         let idx = did.0 as usize;
                         if idx >= def_idx0 && idx < symbols.defs.len() {
                             RelDefTarget::ChunkLocal((idx - def_idx0) as u32)
                         } else if let Some(d) = symbols.defs.get(idx) {
-                            RelDefTarget::EnvLookup(d.namespace, d.symbol)
+                            RelDefTarget::EnvLookup(d.namespace, exit_env.sym_key(d.symbol))
                         } else {
                             RelDefTarget::External(did)
                         }
@@ -2582,6 +2766,7 @@ pub(crate) fn drive_batch(
     math_level: MathLevel,
     pre_scanned: Option<Vec<LexAtom>>,
 ) -> Result<LoweredProgram, (ErrorId, String, u32)> {
+    env.compact_interner_if_needed();
     let calls = Calls::new();
     let entry_style = ScopeStyle::for_math_level(math_level);
     let cursor = CoreCursor::new(rope, 0, rope.byte_len(), LexMode::Math, pre_scanned);
@@ -2623,6 +2808,7 @@ pub(crate) fn drive_full(
 ) -> ParsedFormula {
     let calls = Calls::new();
     let mut working_env = env_in.clone();
+    working_env.compact_interner_if_needed();
     let entry_style = ScopeStyle::for_math_level(math_level);
     let total_len = rope.byte_len();
 
@@ -2716,18 +2902,39 @@ fn seed_cache_with_pure_root_leaves(
         return;
     }
 
-    let env_unchanged = env_out.epoch == env_in.epoch;
-    let lineage = env_in.lineage_id();
+    let witness_in = env_in.state_witness128();
+    let env_unchanged = env_out.state_witness128() == witness_in;
     let disallow = NodeFlags::IMPURE_SHAPE
         .union(NodeFlags::HAS_STYLE_WRITE)
         .union(NodeFlags::HAS_NOTICE)
         .union(NodeFlags::RECOVERED_AT_END)
         .union(NodeFlags::PEEKED_AHEAD);
 
+    let sym_ranges: Vec<(u32, u32)> = if symbols.is_empty() {
+        Vec::new()
+    } else {
+        let mut v =
+            Vec::with_capacity(symbols.defs.len() + symbols.refs.len() + symbols.expansions.len());
+        for d in &symbols.defs {
+            v.push((d.decl_span.start, d.decl_span.end()));
+        }
+        for r in &symbols.refs {
+            v.push((r.span.start, r.span.end()));
+        }
+        for ex in &symbols.expansions {
+            v.push((ex.call_span.start, ex.call_span.end()));
+        }
+        v.sort_unstable_by_key(|&(s, _)| s);
+        v
+    };
+
     let mut leaves = Vec::new();
     collect_all_leaf_chunks(&syntax_root.chunks, &mut leaves);
     let mut cur_byte = 0u32;
     let mut style_still_entry = true;
+    let mut sym_idx = 0usize;
+    let mut max_sym_end = 0u32;
+    let mut item_idx = 0usize;
 
     for leaf in leaves {
         let clen = leaf.summary.byte_len;
@@ -2748,18 +2955,17 @@ fn seed_cache_with_pure_root_leaves(
             break;
         }
 
-        let has_symbols = symbols
-            .defs
-            .iter()
-            .any(|d| d.decl_span.start < cend && d.decl_span.end() > cur_byte)
-            || symbols
-                .refs
-                .iter()
-                .any(|r| r.span.start < cend && r.span.end() > cur_byte)
-            || symbols
-                .expansions
-                .iter()
-                .any(|ex| ex.call_span.start < cend && ex.call_span.end() > cur_byte);
+        // O(1) amortized symbol-overlap check via sorted interval sweep:
+        while sym_idx < sym_ranges.len() && sym_ranges[sym_idx].0 < cend {
+            max_sym_end = max_sym_end.max(sym_ranges[sym_idx].1);
+            sym_idx += 1;
+        }
+        let has_symbols = max_sym_end > cur_byte;
+
+        // Advance shared `item_idx` past items strictly before `cur_byte` (`O(N)` total across all leaves!):
+        while item_idx < all_items.len() && all_items[item_idx].rel_src_start < cur_byte {
+            item_idx += 1;
+        }
 
         if !has_symbols
             && !leaf.flags().intersects(disallow)
@@ -2773,18 +2979,24 @@ fn seed_cache_with_pure_root_leaves(
                 registry,
             )
         {
-            let sub_items: Vec<SemanticItem> = all_items
-                .iter()
-                .filter(|it| {
-                    let e = it.rel_src_start + it.src_len;
-                    it.rel_src_start >= cur_byte && e <= cend && (clen > 0 || e == cur_byte)
-                })
-                .map(|it| SemanticItem {
-                    rel_src_start: it.rel_src_start.saturating_sub(cur_byte),
-                    src_len: it.src_len,
-                    node: Arc::clone(&it.node),
-                })
-                .collect();
+            let mut sub_items = Vec::new();
+            let mut scan = item_idx;
+            while scan < all_items.len() {
+                let it = &all_items[scan];
+                if it.rel_src_start > cend || (clen > 0 && it.rel_src_start == cend) {
+                    break;
+                }
+                let e = it.rel_src_start + it.src_len;
+                if e <= cend && (clen > 0 || e == cur_byte) {
+                    sub_items.push(SemanticItem {
+                        rel_src_start: it.rel_src_start.saturating_sub(cur_byte),
+                        src_len: it.src_len,
+                        node: Arc::clone(&it.node),
+                    });
+                }
+                scan += 1;
+            }
+            item_idx = scan;
             let mut rs = CompactReadSet::new();
             rs.record_pkg_requirement(env_in.active_pkgs(), PkgMask::EMPTY);
             let sem_nodes = sem_index.collect_for_chunk(&leaf);
@@ -2803,8 +3015,7 @@ fn seed_cache_with_pure_root_leaves(
                     rel_notices: Arc::from(&[][..]),
                     rel_symbols: None,
                     verified_owner_id: if env_unchanged { env_in.owner_id } else { 0 },
-                    verified_lineage_id: if env_unchanged { lineage } else { 0 },
-                    verified_epoch: env_in.epoch,
+                    verified_witness128: witness_in,
                 },
             );
         }

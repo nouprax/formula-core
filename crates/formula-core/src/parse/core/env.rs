@@ -1,20 +1,21 @@
-//! CoW 7-namespace `BindingEnv`, monotonic `(owner_id, EnvEpoch)`, `PrioritizedPkgOrder`,
-//! `CompactReadSet` (positive & negative probe tracking), and `ChunkEnvDelta` replay (`§3.3, §5.3`).
-//!
-//! Zero process-global state (`INV-8`): `owner_id` and `EnvEpoch` are issued by the
-//! owning `ParseCache` / `Session` / `Document` instance.
+//! Pure CoW value-type 7-namespace `BindingEnv` (`INV-3`, `INV-8`, `INV-9`: zero process-global
+//! state, zero `RwLock`/`Mutex`/`Atomic*` interior mutability), $O(1)$ incremental 128-bit state
+//! witness, `SymKey`-keyed `CompactReadSet` & `ChunkEnvDelta` replay, and bounded interner compaction
+//! (`§3.3, §5.3`, `Claude #4874302324`).
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::ir::PaintToken;
 use crate::parse::core::cursor::VirtualAtom;
 use crate::parse::element::{ElementId, PkgId, PkgMask};
 use crate::parse::notice::ParseHasher128;
-use crate::parse::symbol::{DefId, MacroShapeSummary, NamespaceId, SymbolId, SymbolInterner};
+use crate::parse::symbol::{
+    DefId, MacroShapeSummary, NamespaceId, SymKey, SymbolId, SymbolInterner,
+};
 
-/// Monotonic environment mutation epoch within a `Session`, `Document`, or `ParseCache`.
+/// Monotonic per-snapshot environment mutation counter (`INV-9`: pure value field).
 #[repr(transparent)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct EnvEpoch(pub(crate) u64);
@@ -46,8 +47,9 @@ pub(crate) struct UserControlSeqDef {
 }
 
 impl UserControlSeqDef {
+    /// Computes an interner-independent 128-bit witness hash from `name_str` and body tokens.
     pub(crate) fn compute_witness(
-        name_sym: SymbolId,
+        name_str: &str,
         tombstone: bool,
         frozen: Option<ElementId>,
         arity: u8,
@@ -55,7 +57,7 @@ impl UserControlSeqDef {
         body: &[MacroBodyPiece],
     ) -> u128 {
         let mut h = ParseHasher128::new(0x5553_4552_4353_4446);
-        h.write_u32(name_sym.0);
+        h.write_bytes(name_str.as_bytes());
         h.write_u8(u8::from(tombstone));
         h.write_u16(frozen.map_or(u16::MAX, |e| e.0));
         h.write_u8(arity);
@@ -118,6 +120,20 @@ pub(crate) struct LabelBinding {
     pub(crate) tag_text: Arc<str>,
     pub(crate) def_id: Option<DefId>,
     pub(crate) witness_hash128: u128,
+}
+
+struct ParseStdHasher<'a>(&'a mut ParseHasher128);
+
+impl Hasher for ParseStdHasher<'_> {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0.finish() as u64
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.write_bytes(bytes);
+    }
 }
 
 /// Typed value stored in [`BindingEnv`] across all 7 TeX namespaces.
@@ -189,6 +205,184 @@ impl BindingValue {
         }
     }
 
+    /// Rebinds the primary `SymbolId` of this `BindingValue` when replaying a `SymKey`-keyed
+    /// `ChunkEnvDelta` into an environment whose interner assigned a different `SymbolId`.
+    pub(crate) fn with_primary_sym(&self, sym: SymbolId) -> Self {
+        match self {
+            Self::ControlSeq(c) => {
+                if c.name_sym == sym {
+                    return Self::ControlSeq(Arc::clone(c));
+                }
+                let mut cloned = (**c).clone();
+                cloned.name_sym = sym;
+                Self::ControlSeq(Arc::new(cloned))
+            }
+            Self::Environment(e) => {
+                if e.name_sym == sym {
+                    return Self::Environment(Arc::clone(e));
+                }
+                let mut cloned = (**e).clone();
+                cloned.name_sym = sym;
+                Self::Environment(Arc::new(cloned))
+            }
+            Self::Label(l) => {
+                if l.sym == sym {
+                    return Self::Label(Arc::clone(l));
+                }
+                let mut cloned = (**l).clone();
+                cloned.sym = sym;
+                Self::Label(Arc::new(cloned))
+            }
+            Self::Color(c) => {
+                let mut copy = *c;
+                copy.sym = sym;
+                Self::Color(copy)
+            }
+            Self::TagForm(t) => {
+                if t.sym == sym {
+                    return Self::TagForm(Arc::clone(t));
+                }
+                let mut cloned = (**t).clone();
+                cloned.sym = sym;
+                Self::TagForm(Arc::new(cloned))
+            }
+            Self::Counter(v) => Self::Counter(*v),
+            Self::PackageActive(p) => Self::PackageActive(*p),
+        }
+    }
+
+    /// Remaps all embedded `SymbolId`s (including `VirtualAtom::alias_sym`) during interner compaction.
+    fn remap_all_symbols(
+        &self,
+        old_interner: &SymbolInterner,
+        new_interner: &mut SymbolInterner,
+    ) -> Self {
+        let mut remap_sym =
+            |s: SymbolId| -> SymbolId { new_interner.intern_sym_key(&old_interner.sym_key(s)) };
+        let remap_va_slice = |slice: &[VirtualAtom],
+                              old_int: &SymbolInterner,
+                              new_int: &mut SymbolInterner|
+         -> Option<Arc<[VirtualAtom]>> {
+            if slice.iter().all(|va| va.alias_sym.is_none()) {
+                return None;
+            }
+            let mapped: Vec<VirtualAtom> = slice
+                .iter()
+                .map(|va| VirtualAtom {
+                    alias_sym: va
+                        .alias_sym
+                        .map(|s| new_int.intern_sym_key(&old_int.sym_key(s))),
+                    ..va.clone()
+                })
+                .collect();
+            Some(mapped.into())
+        };
+        let remap_pieces = |pieces: &[MacroBodyPiece],
+                            old_int: &SymbolInterner,
+                            new_int: &mut SymbolInterner|
+         -> Option<Arc<[MacroBodyPiece]>> {
+            let has_alias = pieces.iter().any(|p| match p {
+                MacroBodyPiece::Atom(va) => va.alias_sym.is_some(),
+                MacroBodyPiece::Param(_) => false,
+            });
+            if !has_alias {
+                return None;
+            }
+            let mapped: Vec<MacroBodyPiece> = pieces
+                .iter()
+                .map(|p| match p {
+                    MacroBodyPiece::Atom(va) => MacroBodyPiece::Atom(VirtualAtom {
+                        alias_sym: va
+                            .alias_sym
+                            .map(|s| new_int.intern_sym_key(&old_int.sym_key(s))),
+                        ..va.clone()
+                    }),
+                    MacroBodyPiece::Param(idx) => MacroBodyPiece::Param(*idx),
+                })
+                .collect();
+            Some(mapped.into())
+        };
+
+        match self {
+            Self::ControlSeq(c) => {
+                let next_sym = remap_sym(c.name_sym);
+                let next_opt = c
+                    .opt_default
+                    .as_ref()
+                    .and_then(|s| remap_va_slice(s, old_interner, new_interner));
+                let next_body = remap_pieces(&c.body, old_interner, new_interner);
+                if next_sym == c.name_sym && next_opt.is_none() && next_body.is_none() {
+                    return Self::ControlSeq(Arc::clone(c));
+                }
+                let mut cloned = (**c).clone();
+                cloned.name_sym = next_sym;
+                if let Some(o) = next_opt {
+                    cloned.opt_default = Some(o);
+                }
+                if let Some(b) = next_body {
+                    cloned.body = b;
+                }
+                Self::ControlSeq(Arc::new(cloned))
+            }
+            Self::Environment(e) => {
+                let next_sym = remap_sym(e.name_sym);
+                let next_opt = e
+                    .opt_default
+                    .as_ref()
+                    .and_then(|s| remap_va_slice(s, old_interner, new_interner));
+                let next_begin = remap_pieces(&e.begin_body, old_interner, new_interner);
+                let next_end = remap_va_slice(&e.end_body, old_interner, new_interner);
+                if next_sym == e.name_sym
+                    && next_opt.is_none()
+                    && next_begin.is_none()
+                    && next_end.is_none()
+                {
+                    return Self::Environment(Arc::clone(e));
+                }
+                let mut cloned = (**e).clone();
+                cloned.name_sym = next_sym;
+                if let Some(o) = next_opt {
+                    cloned.opt_default = Some(o);
+                }
+                if let Some(b) = next_begin {
+                    cloned.begin_body = b;
+                }
+                if let Some(en) = next_end {
+                    cloned.end_body = en;
+                }
+                Self::Environment(Arc::new(cloned))
+            }
+            Self::Label(l) => {
+                let next_sym = remap_sym(l.sym);
+                if next_sym == l.sym {
+                    Self::Label(Arc::clone(l))
+                } else {
+                    let mut cloned = (**l).clone();
+                    cloned.sym = next_sym;
+                    Self::Label(Arc::new(cloned))
+                }
+            }
+            Self::Color(c) => {
+                let mut copy = *c;
+                copy.sym = remap_sym(c.sym);
+                Self::Color(copy)
+            }
+            Self::TagForm(t) => {
+                let next_sym = remap_sym(t.sym);
+                if next_sym == t.sym {
+                    Self::TagForm(Arc::clone(t))
+                } else {
+                    let mut cloned = (**t).clone();
+                    cloned.sym = next_sym;
+                    Self::TagForm(Arc::new(cloned))
+                }
+            }
+            Self::Counter(v) => Self::Counter(*v),
+            Self::PackageActive(p) => Self::PackageActive(*p),
+        }
+    }
+
+    /// Interner-independent 128-bit payload witness hash.
     #[inline]
     pub(crate) fn witness_hash128(&self) -> u128 {
         match self {
@@ -197,8 +391,7 @@ impl BindingValue {
             Self::Label(l) => l.witness_hash128,
             Self::Color(c) => {
                 let mut h = ParseHasher128::new(0x434F_4C4F_525F_5754);
-                h.write_u32(c.sym.0);
-                h.write_bytes(format!("{:?}", c.paint).as_bytes());
+                c.paint.hash(&mut ParseStdHasher(&mut h));
                 h.finish()
             }
             Self::TagForm(t) => t.witness_hash128,
@@ -214,6 +407,26 @@ impl BindingValue {
             }
         }
     }
+}
+
+#[inline]
+fn slot_zobrist128(ns: NamespaceId, key: &SymKey, val: &BindingValue) -> u128 {
+    let mut h = ParseHasher128::new(0x454E_565F_534C_4F54);
+    h.write_u8(ns.0);
+    h.write_u64(key.hash64);
+    h.write_bytes(key.name.as_bytes());
+    h.write_u128(val.witness_hash128());
+    h.finish()
+}
+
+#[inline]
+fn compute_pkg_order_hash128(order: &[PkgId]) -> u128 {
+    let mut h = ParseHasher128::new(0x504B_475F_4F52_4452);
+    h.write_u32(order.len() as u32);
+    for p in order {
+        h.write_u8(p.0);
+    }
+    h.finish()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -234,12 +447,12 @@ struct LocalUndoEntry {
     saved_global_gen: u64,
 }
 
-/// Environment mutations recorded during a cached chunk/subtree parse (`§5.3` `EnvDelta` replay!).
+/// Interner-independent environment mutations recorded during a cached chunk/subtree parse (`§5.3`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct EnvDeltaMap {
-    pub(crate) entries: Vec<(NamespaceId, SymbolId, Option<BindingValue>)>,
+    pub(crate) entries: Vec<(NamespaceId, SymKey, Option<BindingValue>)>,
     pub(crate) activated_pkgs: Vec<PkgId>,
-    pub(crate) active_tag_form: Option<Option<SymbolId>>,
+    pub(crate) active_tag_form: Option<Option<SymKey>>,
 }
 
 impl EnvDeltaMap {
@@ -249,46 +462,61 @@ impl EnvDeltaMap {
     }
 
     #[inline]
-    pub(crate) fn contains(&self, ns: NamespaceId, sym: SymbolId) -> bool {
-        self.entries.iter().any(|(n, s, _)| *n == ns && *s == sym)
+    pub(crate) fn contains(&self, ns: NamespaceId, key: &SymKey) -> bool {
+        self.entries.iter().any(|(n, k, _)| *n == ns && k == key)
     }
 
     pub(crate) fn record_binding(
         &mut self,
         ns: NamespaceId,
-        sym: SymbolId,
+        key: SymKey,
         val: Option<BindingValue>,
     ) {
         if let Some(slot) = self
             .entries
             .iter_mut()
-            .find(|(n, s, _)| *n == ns && *s == sym)
+            .find(|(n, k, _)| *n == ns && *k == key)
         {
             slot.2 = val;
         } else {
-            self.entries.push((ns, sym, val));
+            self.entries.push((ns, key, val));
+        }
+    }
+
+    pub(crate) fn remove_binding(&mut self, ns: NamespaceId, key: &SymKey) {
+        if let Some(pos) = self
+            .entries
+            .iter()
+            .position(|(n, k, _)| *n == ns && k == key)
+        {
+            self.entries.remove(pos);
         }
     }
 
     pub(crate) fn merge_from(&mut self, other: &Self) {
-        for (ns, sym, val) in &other.entries {
-            self.record_binding(*ns, *sym, val.clone());
+        for (ns, key, val) in &other.entries {
+            self.record_binding(*ns, key.clone(), val.clone());
         }
         for &pkg in &other.activated_pkgs {
             if !self.activated_pkgs.contains(&pkg) {
                 self.activated_pkgs.push(pkg);
             }
         }
-        if let Some(tf) = other.active_tag_form {
-            self.active_tag_form = Some(tf);
+        if let Some(ref tf) = other.active_tag_form {
+            self.active_tag_form = Some(tf.clone());
         }
     }
 }
 
 /// Combined local-group and global environment delta attached to a `ParseCache` entry (§5.3).
+///
+/// Invariant (`Codex #4874206871`): `local_delta` holds ONLY local assignments that were NOT
+/// subsequently superseded by a global assignment in the same chunk; if `\gdef\a{x}\def\a{y}`
+/// runs in one chunk, `global_delta` records `\a = x` AND `local_delta` records the trailing
+/// local override `\a = y`, replayed in that exact order!
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ChunkEnvDelta {
-    /// Local assignments (`\def`, `\newcommand`, `\let`) surviving into downstream siblings of the same group.
+    /// Trailing local assignments (`\def`, `\newcommand`, `\let`) surviving into downstream siblings of the same group.
     pub(crate) local_delta: EnvDeltaMap,
     /// Global assignments (`\gdef`, `\xdef`, `\global\def`, `\definecolor`, `\require`, `autoload`).
     pub(crate) global_delta: EnvDeltaMap,
@@ -299,9 +527,49 @@ impl ChunkEnvDelta {
     pub(crate) fn is_empty(&self) -> bool {
         self.local_delta.is_empty() && self.global_delta.is_empty()
     }
+
+    #[inline]
+    pub(crate) fn contains_binding(&self, ns: NamespaceId, key: &SymKey) -> bool {
+        self.local_delta.contains(ns, key) || self.global_delta.contains(ns, key)
+    }
+
+    /// Merges a sequential sibling delta (`self` followed by `next` in the same group scope).
+    pub(crate) fn merge_sequential(&mut self, next: &Self) {
+        for (ns, key, val) in &next.global_delta.entries {
+            self.global_delta
+                .record_binding(*ns, key.clone(), val.clone());
+            self.local_delta.remove_binding(*ns, key);
+        }
+        for &pkg in &next.global_delta.activated_pkgs {
+            if !self.global_delta.activated_pkgs.contains(&pkg) {
+                self.global_delta.activated_pkgs.push(pkg);
+            }
+        }
+        if let Some(ref tf) = next.global_delta.active_tag_form {
+            self.global_delta.active_tag_form = Some(tf.clone());
+        }
+        self.local_delta.merge_from(&next.local_delta);
+    }
+
+    /// Merges a closed nested group's surviving global delta into its enclosing parent scope.
+    pub(crate) fn merge_global_from_closed_child(&mut self, child_global: &EnvDeltaMap) {
+        for (ns, key, val) in &child_global.entries {
+            self.global_delta
+                .record_binding(*ns, key.clone(), val.clone());
+            self.local_delta.remove_binding(*ns, key);
+        }
+        for &pkg in &child_global.activated_pkgs {
+            if !self.global_delta.activated_pkgs.contains(&pkg) {
+                self.global_delta.activated_pkgs.push(pkg);
+            }
+        }
+        if let Some(ref tf) = child_global.active_tag_form {
+            self.global_delta.active_tag_form = Some(tf.clone());
+        }
+    }
 }
 
-/// Witness of a single `(NamespaceId, SymbolId)` probe in [`CompactReadSet`].
+/// Witness of a single `(NamespaceId, SymKey)` probe in [`CompactReadSet`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ProbeWitness {
     /// Symbol was unbound (`None`) when probed (negative probe!).
@@ -310,10 +578,10 @@ pub(crate) enum ProbeWitness {
     Present(BindingValue),
 }
 
-/// Positive + negative dependency read-set validating `ParseCache` hits when `EnvEpoch` advanced (§5.3).
+/// Positive + negative dependency read-set validating `ParseCache` hits across snapshots (§5.3).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CompactReadSet {
-    probes: Vec<(NamespaceId, SymbolId, ProbeWitness)>,
+    probes: Vec<(NamespaceId, SymKey, ProbeWitness)>,
     required_active_pkgs: PkgMask,
     forbid_active_pkgs: PkgMask,
 }
@@ -324,21 +592,21 @@ impl CompactReadSet {
         Self::default()
     }
 
-    /// Records the *initial* environment state observed before any chunk-local write to `(ns, sym)`.
+    /// Records the *initial* environment state observed before any chunk-local write to `(ns, key)`.
     pub(crate) fn record_probe(
         &mut self,
         ns: NamespaceId,
-        sym: SymbolId,
+        key: SymKey,
         val: Option<&BindingValue>,
     ) {
-        if self.probes.iter().any(|(n, s, _)| *n == ns && *s == sym) {
+        if self.probes.iter().any(|(n, k, _)| *n == ns && *k == key) {
             return;
         }
         let witness = match val {
             None => ProbeWitness::Absent,
             Some(v) => ProbeWitness::Present(v.clone()),
         };
-        self.probes.push((ns, sym, witness));
+        self.probes.push((ns, key, witness));
     }
 
     #[inline]
@@ -351,22 +619,20 @@ impl CompactReadSet {
         self.forbid_active_pkgs = self.forbid_active_pkgs.union(autoload_checked_inactive);
     }
 
-    pub(crate) fn merge_from_child(&mut self, child: &Self, local_writes: &EnvDeltaMap) {
+    pub(crate) fn merge_from_child(&mut self, child: &Self, prior_writes: &ChunkEnvDelta) {
         self.required_active_pkgs = self.required_active_pkgs.union(child.required_active_pkgs);
         self.forbid_active_pkgs = self.forbid_active_pkgs.union(child.forbid_active_pkgs);
-        for (ns, sym, wit) in &child.probes {
+        for (ns, key, wit) in &child.probes {
             // Do not hoist probes of symbols already written earlier inside this chunk!
-            let written_earlier = local_writes
-                .entries
-                .iter()
-                .any(|(wn, ws, _)| wn == ns && ws == sym);
-            if !written_earlier && !self.probes.iter().any(|(n, s, _)| n == ns && s == sym) {
-                self.probes.push((*ns, *sym, wit.clone()));
+            if !prior_writes.contains_binding(*ns, key)
+                && !self.probes.iter().any(|(n, k, _)| n == ns && k == key)
+            {
+                self.probes.push((*ns, key.clone(), wit.clone()));
             }
         }
     }
 
-    /// Verifies exact equality of every probed binding against `env` using `Arc::ptr_eq` fast paths!
+    /// Verifies exact equality of every probed binding against `env` using `SymKey` + `Arc::ptr_eq`!
     pub(crate) fn matches_exact(&self, env: &BindingEnv) -> bool {
         if (env.active_pkgs.0 & self.required_active_pkgs.0) != self.required_active_pkgs.0 {
             return false;
@@ -374,8 +640,10 @@ impl CompactReadSet {
         if (env.active_pkgs.0 & self.forbid_active_pkgs.0) != 0 {
             return false;
         }
-        for (ns, sym, expected) in &self.probes {
-            let current = env.get_raw(*ns, *sym);
+        for (ns, key, expected) in &self.probes {
+            let current = env
+                .lookup_symbol(&key.name)
+                .and_then(|sym| env.get_raw(*ns, sym));
             match (expected, current) {
                 (ProbeWitness::Absent, None) => {}
                 (ProbeWitness::Present(exp), Some(cur)) => {
@@ -390,10 +658,10 @@ impl CompactReadSet {
     }
 
     #[inline]
-    pub(crate) fn intersects_changed_symbols(&self, changed: &[(NamespaceId, SymbolId)]) -> bool {
+    pub(crate) fn intersects_changed_symbols(&self, changed: &[(NamespaceId, SymKey)]) -> bool {
         self.probes
             .iter()
-            .any(|(ns, sym, _)| changed.contains(&(*ns, *sym)))
+            .any(|(ns, key, _)| changed.iter().any(|(cn, ck)| cn == ns && ck == key))
     }
 }
 
@@ -401,7 +669,7 @@ fn virtual_atom_sem_eq(a: &VirtualAtom, b: &VirtualAtom) -> bool {
     a.kind == b.kind
         && a.text == b.text
         && a.frozen_elem == b.frozen_elem
-        && a.alias_sym == b.alias_sym
+        && a.alias_sym.is_some() == b.alias_sym.is_some()
 }
 
 fn virtual_atom_slice_sem_eq(a: &[VirtualAtom], b: &[VirtualAtom]) -> bool {
@@ -436,7 +704,6 @@ fn binding_values_fast_eq(a: &BindingValue, b: &BindingValue) -> bool {
         (BindingValue::ControlSeq(ca), BindingValue::ControlSeq(cb)) => {
             Arc::ptr_eq(ca, cb)
                 || (ca.witness_hash128 == cb.witness_hash128
-                    && ca.name_sym == cb.name_sym
                     && ca.is_undefined_tombstone == cb.is_undefined_tombstone
                     && ca.frozen_element == cb.frozen_element
                     && ca.arity == cb.arity
@@ -448,7 +715,6 @@ fn binding_values_fast_eq(a: &BindingValue, b: &BindingValue) -> bool {
         (BindingValue::Environment(ea), BindingValue::Environment(eb)) => {
             Arc::ptr_eq(ea, eb)
                 || (ea.witness_hash128 == eb.witness_hash128
-                    && ea.name_sym == eb.name_sym
                     && ea.arity == eb.arity
                     && opt_virtual_atoms_sem_eq(&ea.opt_default, &eb.opt_default)
                     && (Arc::ptr_eq(&ea.begin_body, &eb.begin_body)
@@ -459,17 +725,12 @@ fn binding_values_fast_eq(a: &BindingValue, b: &BindingValue) -> bool {
         }
         (BindingValue::Label(la), BindingValue::Label(lb)) => {
             Arc::ptr_eq(la, lb)
-                || (la.witness_hash128 == lb.witness_hash128
-                    && la.sym == lb.sym
-                    && la.tag_text == lb.tag_text)
+                || (la.witness_hash128 == lb.witness_hash128 && la.tag_text == lb.tag_text)
         }
-        (BindingValue::Color(ca), BindingValue::Color(cb)) => {
-            ca.sym == cb.sym && ca.paint == cb.paint
-        }
+        (BindingValue::Color(ca), BindingValue::Color(cb)) => ca.paint == cb.paint,
         (BindingValue::TagForm(ta), BindingValue::TagForm(tb)) => {
             Arc::ptr_eq(ta, tb)
                 || (ta.witness_hash128 == tb.witness_hash128
-                    && ta.sym == tb.sym
                     && ta.open == tb.open
                     && ta.close == tb.close
                     && ta.inner_cmd == tb.inner_cmd)
@@ -482,19 +743,17 @@ fn binding_values_fast_eq(a: &BindingValue, b: &BindingValue) -> bool {
 
 type NamespaceMaps = [Arc<HashMap<SymbolId, NsSlot>>; NamespaceId::COUNT];
 
-/// Unified CoW 7-namespace TeX / MathJax binding environment (`INV-3`, `INV-8`).
+/// Pure CoW value-type 7-namespace TeX / MathJax binding environment (`INV-3`, `INV-8`, `INV-9`:
+/// zero `RwLock`, zero `Atomic*`, zero interior mutability on `Send + Sync` snapshots).
 #[derive(Clone, Debug)]
 pub(crate) struct BindingEnv {
     pub(crate) owner_id: u64,
     pub(crate) epoch: EnvEpoch,
-    /// Shared monotonic epoch allocator across all `.clone()` snapshots of this environment
-    /// lineage (`Codex #4872117209`, zero process-global atomics `INV-8`).
-    epoch_alloc: Arc<AtomicU64>,
     next_global_gen: u64,
-    /// Shared across `.clone()` snapshots of this environment lineage so `SymbolId`s stored in
-    /// `ParseCache` (`CompactReadSet`, `ChunkEnvDelta`, `RelSymbolDelta`) never alias across edits!
-    interner: Arc<std::sync::RwLock<SymbolInterner>>,
+    interner: SymbolInterner,
     namespaces: NamespaceMaps,
+    /// Incremental $O(1)$ Zobrist sum over active `(NamespaceId, SymKey, witness_hash128)` bindings.
+    ns_hash128: u128,
     active_pkgs: PkgMask,
     autoload_pkgs: PkgMask,
     /// Priority-ordered package list: host-added extra packages (`ADDED_PRIORITY = -1`) precede
@@ -504,12 +763,13 @@ pub(crate) struct BindingEnv {
     /// $O(1)$ priority rank table (`0..64` when active, `u16::MAX` when inactive) so multi-package
     /// trigger overrides resolve in $O(1)$ without linear scanning `pkg_order` (`Claude #4872751346`).
     pkg_ranks: [u16; 64],
+    pkg_hash128: u128,
     active_tag_form: Option<SymbolId>,
     /// Formula-local TeX group save-stack (`{...}`, `\left..\middle..\right`, `\begin..\end`).
     undo_frames: Vec<usize>,
     undo_log: Vec<LocalUndoEntry>,
-    /// Persistent MathJax `begingroup` snapshots surviving across formulas (`Claude #4872751335`).
-    begingroup_stack: Vec<NamespaceMaps>,
+    /// Persistent MathJax `begingroup` snapshots `(namespaces, ns_hash128)` surviving across formulas.
+    begingroup_stack: Vec<(NamespaceMaps, u128)>,
     begingroup_sandbox_base: usize,
     global_since_begingroup: Vec<(NamespaceId, SymbolId, Option<NsSlot>)>,
 }
@@ -524,17 +784,20 @@ impl BindingEnv {
     pub(crate) fn new(owner_id: u64) -> Self {
         let mut pkg_ranks = [u16::MAX; 64];
         pkg_ranks[PkgId::BASE.0 as usize] = 0;
+        let base_order = vec![PkgId::BASE];
+        let pkg_hash128 = compute_pkg_order_hash128(&base_order);
         Self {
             owner_id,
             epoch: EnvEpoch(1),
-            epoch_alloc: Arc::new(AtomicU64::new(2)),
             next_global_gen: 0,
-            interner: Arc::new(std::sync::RwLock::new(SymbolInterner::new())),
+            interner: SymbolInterner::new(),
             namespaces: std::array::from_fn(|_| Arc::new(HashMap::new())),
+            ns_hash128: 0,
             active_pkgs: PkgMask::BASE_ONLY,
             autoload_pkgs: PkgMask::EMPTY,
-            pkg_order: Arc::new(vec![PkgId::BASE]),
+            pkg_order: Arc::new(base_order),
             pkg_ranks,
+            pkg_hash128,
             active_tag_form: None,
             undo_frames: Vec::new(),
             undo_log: Vec::new(),
@@ -573,6 +836,7 @@ impl BindingEnv {
                 ranks[pkg.0 as usize] = idx as u16;
             }
         }
+        env.pkg_hash128 = compute_pkg_order_hash128(&ordered);
         env.active_pkgs = active;
         env.pkg_order = Arc::new(ordered);
         env.pkg_ranks = ranks;
@@ -580,13 +844,28 @@ impl BindingEnv {
     }
 
     #[inline]
-    pub(crate) fn lineage_id(&self) -> usize {
-        Arc::as_ptr(&self.epoch_alloc) as usize
+    fn bump_epoch(&mut self) {
+        self.epoch = EnvEpoch(self.epoch.0.wrapping_add(1));
     }
 
+    /// $O(1)$ interner-independent 128-bit state witness distinguishing diverged clones without
+    /// shared `AtomicU64` allocators (`Codex #4872117209`, `Claude #4874302324`).
     #[inline]
-    fn bump_epoch(&mut self) {
-        self.epoch = EnvEpoch(self.epoch_alloc.fetch_add(1, Ordering::Relaxed));
+    pub(crate) fn state_witness128(&self) -> u128 {
+        let mut h = ParseHasher128::new(0x454E_565F_5749_544E);
+        h.write_u64(self.owner_id);
+        h.write_u128(self.ns_hash128);
+        h.write_u128(self.pkg_hash128);
+        h.write_u64(self.active_pkgs.0);
+        h.write_u64(self.autoload_pkgs.0);
+        match self.active_tag_form {
+            Some(tf) => {
+                h.write_u8(1);
+                h.write_u64(self.interner.sym_key(tf).hash64);
+            }
+            None => h.write_u8(0),
+        }
+        h.finish()
     }
 
     #[inline]
@@ -614,15 +893,91 @@ impl BindingEnv {
         self.active_tag_form
     }
 
+    #[inline]
+    pub(crate) fn interner_len(&self) -> usize {
+        self.interner.len()
+    }
+
+    /// Compacts dead intermediate symbol names (`\a`, `\al`, `\alp`, half-typed environment/color
+    /// names) out of `self.interner` whenever dead entries exceed $2 \cdot K_{\text{live}} + 64$,
+    /// bounding session memory strictly by live bindings (`Claude #4874302324`)!
+    pub(crate) fn compact_interner_if_needed(&mut self) {
+        if !self.undo_frames.is_empty() {
+            return;
+        }
+        let active_slots: usize = self.namespaces.iter().map(|m| m.len()).sum();
+        let bg_slots: usize = self
+            .begingroup_stack
+            .iter()
+            .map(|(ms, _)| ms.iter().map(|m| m.len()).sum::<usize>())
+            .sum();
+        let live_upper = active_slots
+            .saturating_add(bg_slots)
+            .saturating_add(self.global_since_begingroup.len())
+            .saturating_add(usize::from(self.active_tag_form.is_some()));
+
+        if self.interner.len() <= live_upper.saturating_mul(2).saturating_add(64) {
+            return;
+        }
+
+        let old_interner = self.interner.clone();
+        let mut new_interner = SymbolInterner::new();
+
+        let remap_maps = |maps: &NamespaceMaps,
+                          old_int: &SymbolInterner,
+                          new_int: &mut SymbolInterner|
+         -> NamespaceMaps {
+            std::array::from_fn(|ns_idx| {
+                let src = &maps[ns_idx];
+                if src.is_empty() {
+                    return Arc::new(HashMap::new());
+                }
+                let mut dst = HashMap::with_capacity(src.len());
+                for (&old_sym, slot) in src.iter() {
+                    let new_sym = new_int.intern_sym_key(&old_int.sym_key(old_sym));
+                    let new_val = slot.val.remap_all_symbols(old_int, new_int);
+                    dst.insert(
+                        new_sym,
+                        NsSlot {
+                            val: new_val,
+                            global_gen: slot.global_gen,
+                        },
+                    );
+                }
+                Arc::new(dst)
+            })
+        };
+
+        self.namespaces = remap_maps(&self.namespaces, &old_interner, &mut new_interner);
+        for (bg_maps, _) in &mut self.begingroup_stack {
+            *bg_maps = remap_maps(bg_maps, &old_interner, &mut new_interner);
+        }
+        for (_, sym, slot_opt) in &mut self.global_since_begingroup {
+            *sym = new_interner.intern_sym_key(&old_interner.sym_key(*sym));
+            if let Some(slot) = slot_opt {
+                slot.val = slot.val.remap_all_symbols(&old_interner, &mut new_interner);
+            }
+        }
+        if let Some(tf) = self.active_tag_form {
+            self.active_tag_form = Some(new_interner.intern_sym_key(&old_interner.sym_key(tf)));
+        }
+        self.undo_log.clear();
+        self.interner = new_interner;
+    }
+
     /// Structural semantic comparison of persistent environment state for differential testing.
     #[cfg(test)]
     pub(crate) fn semantically_eq(&self, other: &Self) -> bool {
         if self.active_pkgs != other.active_pkgs
             || self.pkg_order != other.pkg_order
-            || self.active_tag_form != other.active_tag_form
             || self.begingroup_stack.len() != other.begingroup_stack.len()
             || self.begingroup_sandbox_base != other.begingroup_sandbox_base
         {
+            return false;
+        }
+        let tf_a = self.active_tag_form.map(|s| self.resolve_symbol_arc(s));
+        let tf_b = other.active_tag_form.map(|s| other.resolve_symbol_arc(s));
+        if tf_a != tf_b {
             return false;
         }
         for ns_idx in 0..NamespaceId::COUNT {
@@ -647,35 +1002,29 @@ impl BindingEnv {
         true
     }
 
-    pub(crate) fn intern_symbol(&self, text: &str) -> SymbolId {
-        if let Some(id) = self
-            .interner
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .lookup(text)
-        {
-            return id;
-        }
-        self.interner
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .intern(text)
+    #[inline]
+    pub(crate) fn intern_symbol(&mut self, text: &str) -> SymbolId {
+        self.interner.intern(text)
+    }
+
+    #[inline]
+    pub(crate) fn intern_sym_key(&mut self, key: &SymKey) -> SymbolId {
+        self.interner.intern_sym_key(key)
     }
 
     #[inline]
     pub(crate) fn lookup_symbol(&self, text: &str) -> Option<SymbolId> {
-        self.interner
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .lookup(text)
+        self.interner.lookup(text)
     }
 
     #[inline]
     pub(crate) fn resolve_symbol_arc(&self, id: SymbolId) -> Arc<str> {
-        self.interner
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .resolve_arc(id)
+        self.interner.resolve_arc(id)
+    }
+
+    #[inline]
+    pub(crate) fn sym_key(&self, id: SymbolId) -> SymKey {
+        self.interner.sym_key(id)
     }
 
     #[inline]
@@ -691,6 +1040,12 @@ impl BindingEnv {
         self.get_raw(ns, sym).and_then(BindingValue::def_id)
     }
 
+    #[inline]
+    pub(crate) fn current_def_id_by_key(&self, ns: NamespaceId, key: &SymKey) -> Option<DefId> {
+        self.lookup_symbol(&key.name)
+            .and_then(|sym| self.current_def_id(ns, sym))
+    }
+
     pub(crate) fn rebind_def_id(&mut self, ns: NamespaceId, sym: SymbolId, new_def_id: DefId) {
         if let Some(cur_slot) = self.namespaces[ns.0 as usize].get(&sym) {
             if cur_slot.val.def_id() == Some(new_def_id) {
@@ -700,6 +1055,7 @@ impl BindingEnv {
                 val: cur_slot.val.with_def_id(Some(new_def_id)),
                 global_gen: cur_slot.global_gen,
             };
+            // `with_def_id` preserves `witness_hash128`, so `ns_hash128` is invariant!
             Arc::make_mut(&mut self.namespaces[ns.0 as usize]).insert(sym, next_slot);
         }
     }
@@ -724,19 +1080,46 @@ impl BindingEnv {
     }
 
     /// Probes `(ns, sym)` and records BOTH positive and negative hits into `read_set` (`INV-3`),
-    /// skipping symbols already written locally earlier in the active scope!
+    /// skipping symbols already written earlier in the active scope!
     pub(crate) fn probe(
         &self,
         ns: NamespaceId,
         sym: SymbolId,
         read_set: &mut CompactReadSet,
-        local_writes: &EnvDeltaMap,
+        prior_writes: &ChunkEnvDelta,
     ) -> Option<&BindingValue> {
         let val = self.get_raw(ns, sym);
-        if !local_writes.contains(ns, sym) {
-            read_set.record_probe(ns, sym, val);
+        let key = self.interner.sym_key(sym);
+        if !prior_writes.contains_binding(ns, &key) {
+            read_set.record_probe(ns, key, val);
         }
         val
+    }
+
+    /// Single Zobrist-maintaining primitive for mutating `self.namespaces[ns]` in $O(1)$.
+    fn raw_put_slot(
+        &mut self,
+        ns: NamespaceId,
+        sym: SymbolId,
+        new_slot: Option<NsSlot>,
+    ) -> Option<NsSlot> {
+        let key = self.interner.sym_key(sym);
+        let map = Arc::make_mut(&mut self.namespaces[ns.0 as usize]);
+        let old_slot = match new_slot {
+            Some(ref next) => {
+                self.ns_hash128 = self
+                    .ns_hash128
+                    .wrapping_add(slot_zobrist128(ns, &key, &next.val));
+                map.insert(sym, next.clone())
+            }
+            None => map.remove(&sym),
+        };
+        if let Some(ref old) = old_slot {
+            self.ns_hash128 = self
+                .ns_hash128
+                .wrapping_sub(slot_zobrist128(ns, &key, &old.val));
+        }
+        old_slot
     }
 
     /// Enters a new formula-local TeX save-stack frame (`{...}`, `\left`, `\middle` `push_math`).
@@ -764,15 +1147,7 @@ impl BindingEnv {
                 continue;
             }
             mutated = true;
-            let map = Arc::make_mut(&mut self.namespaces[entry.ns.0 as usize]);
-            match entry.prev {
-                Some(slot) => {
-                    map.insert(entry.sym, slot);
-                }
-                None => {
-                    map.remove(&entry.sym);
-                }
-            }
+            let _ = self.raw_put_slot(entry.ns, entry.sym, entry.prev);
         }
         if mutated {
             self.bump_epoch();
@@ -782,7 +1157,8 @@ impl BindingEnv {
     /// Pushes a persistent MathJax `\begingroup` snapshot (`suite.tsv:1120-1154`, `Claude #4872751335`).
     /// Unclosed `\begingroup` frames persist across formulas without error.
     pub(crate) fn push_begingroup(&mut self) {
-        self.begingroup_stack.push(self.namespaces.clone());
+        self.begingroup_stack
+            .push((self.namespaces.clone(), self.ns_hash128));
         self.bump_epoch();
     }
 
@@ -792,9 +1168,10 @@ impl BindingEnv {
         if self.begingroup_stack.len() <= self.begingroup_sandbox_base {
             return false;
         }
-        let mut restored = self.begingroup_stack.pop().unwrap();
-        self.apply_global_overrides_onto(&mut restored);
+        let (mut restored, mut restored_hash) = self.begingroup_stack.pop().unwrap();
+        self.apply_global_overrides_onto(&mut restored, &mut restored_hash);
         self.namespaces = restored;
+        self.ns_hash128 = restored_hash;
         if self.begingroup_stack.is_empty() {
             self.global_since_begingroup.clear();
         }
@@ -807,10 +1184,12 @@ impl BindingEnv {
         if self.begingroup_stack.len() <= self.begingroup_sandbox_base {
             return;
         }
-        let mut restored = self.begingroup_stack[self.begingroup_sandbox_base].clone();
+        let (mut restored, mut restored_hash) =
+            self.begingroup_stack[self.begingroup_sandbox_base].clone();
         self.begingroup_stack.truncate(self.begingroup_sandbox_base);
-        self.apply_global_overrides_onto(&mut restored);
+        self.apply_global_overrides_onto(&mut restored, &mut restored_hash);
         self.namespaces = restored;
+        self.ns_hash128 = restored_hash;
         if self.begingroup_stack.is_empty() {
             self.global_since_begingroup.clear();
         }
@@ -820,27 +1199,39 @@ impl BindingEnv {
     /// Implements MathJax `\begingroupSandbox` (`pkg_catalog.rs:4400`).
     pub(crate) fn begingroup_sandbox(&mut self) {
         if !self.begingroup_stack.is_empty() {
-            let mut base = self.begingroup_stack[0].clone();
-            self.apply_global_overrides_onto(&mut base);
+            let (mut base, mut base_hash) = self.begingroup_stack[0].clone();
+            self.apply_global_overrides_onto(&mut base, &mut base_hash);
             self.namespaces = base;
+            self.ns_hash128 = base_hash;
             self.begingroup_stack.clear();
             self.global_since_begingroup.clear();
         }
-        self.begingroup_stack.push(self.namespaces.clone());
+        self.begingroup_stack
+            .push((self.namespaces.clone(), self.ns_hash128));
         self.begingroup_sandbox_base = self.begingroup_stack.len();
         self.bump_epoch();
     }
 
-    fn apply_global_overrides_onto(&self, target: &mut NamespaceMaps) {
+    fn apply_global_overrides_onto(&self, target: &mut NamespaceMaps, target_hash: &mut u128) {
         for (ns, sym, slot_opt) in &self.global_since_begingroup {
-            let map = &target[ns.0 as usize];
-            let saved_gen = map.get(sym).map_or(0, |s| s.global_gen);
+            let key = self.interner.sym_key(*sym);
+            let saved_gen = target[ns.0 as usize].get(sym).map_or(0, |s| s.global_gen);
             match slot_opt {
                 Some(g_slot) if g_slot.global_gen > saved_gen => {
-                    Arc::make_mut(&mut target[ns.0 as usize]).insert(*sym, g_slot.clone());
+                    *target_hash =
+                        target_hash.wrapping_add(slot_zobrist128(*ns, &key, &g_slot.val));
+                    if let Some(old) =
+                        Arc::make_mut(&mut target[ns.0 as usize]).insert(*sym, g_slot.clone())
+                    {
+                        *target_hash =
+                            target_hash.wrapping_sub(slot_zobrist128(*ns, &key, &old.val));
+                    }
                 }
                 None => {
-                    Arc::make_mut(&mut target[ns.0 as usize]).remove(sym);
+                    if let Some(old) = Arc::make_mut(&mut target[ns.0 as usize]).remove(sym) {
+                        *target_hash =
+                            target_hash.wrapping_sub(slot_zobrist128(*ns, &key, &old.val));
+                    }
                 }
                 _ => {}
             }
@@ -856,6 +1247,7 @@ impl BindingEnv {
         is_global: bool,
         delta: &mut ChunkEnvDelta,
     ) {
+        let key = self.interner.sym_key(sym);
         if is_global {
             self.next_global_gen += 1;
             let g = self.next_global_gen;
@@ -863,23 +1255,26 @@ impl BindingEnv {
                 val: val.clone(),
                 global_gen: g,
             };
-            Arc::make_mut(&mut self.namespaces[ns.0 as usize]).insert(sym, new_slot.clone());
+            let _ = self.raw_put_slot(ns, sym, Some(new_slot.clone()));
             if !self.begingroup_stack.is_empty() {
                 self.global_since_begingroup.push((ns, sym, Some(new_slot)));
             }
             delta
                 .global_delta
-                .record_binding(ns, sym, Some(val.clone()));
-            delta.local_delta.record_binding(ns, sym, Some(val));
+                .record_binding(ns, key.clone(), Some(val));
+            // Global assignment supersedes any prior local assignment to `(ns, key)` (`Codex #4874206871`)!
+            delta.local_delta.remove_binding(ns, &key);
         } else {
-            let map = Arc::make_mut(&mut self.namespaces[ns.0 as usize]);
-            let saved_gen = map.get(&sym).map_or(0, |s| s.global_gen);
-            let prev = map.insert(
+            let saved_gen = self.namespaces[ns.0 as usize]
+                .get(&sym)
+                .map_or(0, |s| s.global_gen);
+            let prev = self.raw_put_slot(
+                ns,
                 sym,
-                NsSlot {
+                Some(NsSlot {
                     val: val.clone(),
                     global_gen: saved_gen,
-                },
+                }),
             );
             if !self.undo_frames.is_empty() {
                 self.undo_log.push(LocalUndoEntry {
@@ -889,7 +1284,7 @@ impl BindingEnv {
                     saved_global_gen: saved_gen,
                 });
             }
-            delta.local_delta.record_binding(ns, sym, Some(val));
+            delta.local_delta.record_binding(ns, key, Some(val));
         }
         self.bump_epoch();
     }
@@ -907,6 +1302,7 @@ impl BindingEnv {
             if (pkg.0 as usize) < 64 {
                 self.pkg_ranks[pkg.0 as usize] = rank;
             }
+            self.pkg_hash128 = compute_pkg_order_hash128(&self.pkg_order);
         }
         if !delta.global_delta.activated_pkgs.contains(&pkg) {
             delta.global_delta.activated_pkgs.push(pkg);
@@ -914,30 +1310,31 @@ impl BindingEnv {
         self.bump_epoch();
     }
 
-    /// Replays a cached [`ChunkEnvDelta`] on a `ParseCache` hit (`Codex #4870410590`) in $O(|\Delta|)$!
+    /// Replays a cached [`ChunkEnvDelta`] on a `ParseCache` hit (`Codex #4870410590`, `#4874206871`,
+    /// `Claude #4874302324`) in $O(|\Delta|)$!
     pub(crate) fn replay_chunk_delta(&mut self, delta: &ChunkEnvDelta) {
         if delta.is_empty() {
             return;
         }
-        for &(ns, sym, ref val_opt) in &delta.global_delta.entries {
+        for (ns, key, val_opt) in &delta.global_delta.entries {
+            let sym = self.intern_sym_key(key);
             self.next_global_gen += 1;
             let g = self.next_global_gen;
-            let map = Arc::make_mut(&mut self.namespaces[ns.0 as usize]);
             match val_opt {
                 Some(v) => {
                     let slot = NsSlot {
-                        val: v.clone(),
+                        val: v.with_primary_sym(sym),
                         global_gen: g,
                     };
-                    map.insert(sym, slot.clone());
+                    let _ = self.raw_put_slot(*ns, sym, Some(slot.clone()));
                     if !self.begingroup_stack.is_empty() {
-                        self.global_since_begingroup.push((ns, sym, Some(slot)));
+                        self.global_since_begingroup.push((*ns, sym, Some(slot)));
                     }
                 }
                 None => {
-                    map.remove(&sym);
+                    let _ = self.raw_put_slot(*ns, sym, None);
                     if !self.begingroup_stack.is_empty() {
-                        self.global_since_begingroup.push((ns, sym, None));
+                        self.global_since_begingroup.push((*ns, sym, None));
                     }
                 }
             }
@@ -951,36 +1348,28 @@ impl BindingEnv {
                     if (pkg.0 as usize) < 64 {
                         self.pkg_ranks[pkg.0 as usize] = rank;
                     }
+                    self.pkg_hash128 = compute_pkg_order_hash128(&self.pkg_order);
                 }
             }
         }
-        if let Some(tf) = delta.global_delta.active_tag_form {
-            self.active_tag_form = tf;
+        if let Some(ref tf_opt) = delta.global_delta.active_tag_form {
+            self.active_tag_form = tf_opt.as_ref().map(|k| self.intern_sym_key(k));
         }
-        for &(ns, sym, ref val_opt) in &delta.local_delta.entries {
-            let is_also_global = delta
-                .global_delta
-                .entries
-                .iter()
-                .any(|(gn, gs, _)| *gn == ns && *gs == sym);
-            if is_also_global {
-                continue;
-            }
-            let map = Arc::make_mut(&mut self.namespaces[ns.0 as usize]);
-            let saved_gen = map.get(&sym).map_or(0, |s| s.global_gen);
-            let prev = match val_opt {
-                Some(v) => map.insert(
-                    sym,
-                    NsSlot {
-                        val: v.clone(),
-                        global_gen: saved_gen,
-                    },
-                ),
-                None => map.remove(&sym),
-            };
+        // Replay trailing local overrides (including `\def\a{y}` after `\gdef\a{x}` in the same leaf!),
+        // preserving `prev = Some(NsSlot { val: x, global_gen: g })` on `undo_log` if inside a group!
+        for (ns, key, val_opt) in &delta.local_delta.entries {
+            let sym = self.intern_sym_key(key);
+            let saved_gen = self.namespaces[ns.0 as usize]
+                .get(&sym)
+                .map_or(0, |s| s.global_gen);
+            let next_slot = val_opt.as_ref().map(|v| NsSlot {
+                val: v.with_primary_sym(sym),
+                global_gen: saved_gen,
+            });
+            let prev = self.raw_put_slot(*ns, sym, next_slot);
             if !self.undo_frames.is_empty() {
                 self.undo_log.push(LocalUndoEntry {
-                    ns,
+                    ns: *ns,
                     sym,
                     prev,
                     saved_global_gen: saved_gen,
