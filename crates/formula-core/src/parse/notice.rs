@@ -359,6 +359,7 @@ impl ErrorId {
     pub(crate) const MAX_MACRO_SUB_2: Self = Self("MaxMacroSub2");
     pub(crate) const BUFFER_EXCEEDED: Self = Self("MaxBufferSize");
     pub(crate) const MISSING_BEGINGROUP: Self = Self("MissingBegingroup");
+    pub(crate) const MISSING_CLOSE_BRACKET: Self = Self("MissingCloseBracket");
 }
 
 /// Single UTF-8 text replacement edit attached to a [`Fix`] or formatter pass.

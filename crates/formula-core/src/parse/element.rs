@@ -666,6 +666,8 @@ pub(crate) struct GrammarHooks {
     pub(crate) on_delimited_arg_mismatch: fn(&mut Host<'_, '_>, &str, &str, RelSpan, u32),
     pub(crate) on_missing_macro_arg: fn(&mut Host<'_, '_>, &str, RelSpan, u32),
     pub(crate) on_runaway_macro_arg: fn(&mut Host<'_, '_>, RelSpan, u32),
+    pub(crate) on_unclosed_opt_macro_arg: fn(&mut Host<'_, '_>, &str, RelSpan, u32),
+    pub(crate) on_extra_close_in_opt_arg: fn(&mut Host<'_, '_>, RelSpan),
 }
 
 impl fmt::Debug for GrammarHooks {
@@ -704,6 +706,8 @@ impl GrammarHooks {
         on_delimited_arg_mismatch: tex_on_delimited_arg_mismatch,
         on_missing_macro_arg: tex_on_missing_macro_arg,
         on_runaway_macro_arg: tex_on_runaway_macro_arg,
+        on_unclosed_opt_macro_arg: tex_on_unclosed_opt_macro_arg,
+        on_extra_close_in_opt_arg: tex_on_extra_close_in_opt_arg,
     };
 }
 
@@ -1279,6 +1283,29 @@ fn tex_on_runaway_macro_arg(host: &mut Host<'_, '_>, span: RelSpan, strict_off: 
         "Runaway argument? Missing close brace",
         span,
         strict_off,
+    );
+}
+
+fn tex_on_unclosed_opt_macro_arg(
+    host: &mut Host<'_, '_>,
+    cs_name: &str,
+    span: RelSpan,
+    strict_off: u32,
+) {
+    host.emit_strict_error(
+        ErrorId::MISSING_CLOSE_BRACKET,
+        format!("Could not find closing ']' for argument to \\{cs_name}"),
+        span,
+        strict_off,
+    );
+}
+
+fn tex_on_extra_close_in_opt_arg(host: &mut Host<'_, '_>, span: RelSpan) {
+    host.emit_strict_error(
+        ErrorId::EXTRA_CLOSE_LOOKING,
+        "Extra close brace while looking for ']'",
+        span,
+        span.end(),
     );
 }
 

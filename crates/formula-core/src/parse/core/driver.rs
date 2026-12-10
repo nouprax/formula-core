@@ -96,6 +96,8 @@ pub(in crate::parse::core) struct GroupFrame {
     pub(in crate::parse::core) mutated_before_watermark: bool,
     /// True if a `NucleusModifier` popped with zero preceding atoms in `entries` (`Claude #4874302301`).
     pub(in crate::parse::core) reached_before_empty_start: bool,
+    pub(in crate::parse::core) charged_depth: u16,
+    pub(in crate::parse::core) exceeded_depth_budget: bool,
 }
 
 impl GroupFrame {
@@ -114,6 +116,8 @@ impl GroupFrame {
             slice_watermark: 0,
             mutated_before_watermark: false,
             reached_before_empty_start: false,
+            charged_depth: 0,
+            exceeded_depth_budget: false,
         }
     }
 
@@ -824,7 +828,7 @@ impl<'a, 's> Host<'a, 's> {
         cs_name: &str,
     ) -> Option<&'static ElementSpec> {
         self.active_read_set.record_pkg_requirement(
-            self.env.pkg_hash128(),
+            self.env.non_binding_config_hash128(),
             self.env.active_pkgs(),
             PkgMask::EMPTY,
         );
@@ -1092,9 +1096,12 @@ impl<'a, 's> Host<'a, 's> {
             return (self.registry.hooks.empty_placeholder)(peek_span.rel_start);
         }
 
-        // Braced `{ ... }` field:
+        // Braced `{ ... }` field (`parse_scoped_group` charges the single TeX group level so
+        // `MAX_NESTING = 800` counts 1 level per TeX group uniformly — `Claude #4876707506`):
         if peek_kind == LexAtomKind::OpenBrace {
-            if !self.check_and_enter_depth(2, peek_span) {
+            if self.logical_depth.saturating_add(1) > self.budget.max_nesting {
+                let cb = self.registry.hooks.on_nesting_budget_exceeded;
+                cb(self, peek_span);
                 let _ = self.eat_atom(role, SemTokClass::Delimiter);
                 return (self.registry.hooks.empty_placeholder)(peek_span.rel_start);
             }
@@ -1113,7 +1120,6 @@ impl<'a, 's> Host<'a, 's> {
                     false,
                 )
                 .await;
-            self.logical_depth = self.logical_depth.saturating_sub(2);
             let end_rel = match outcome {
                 StopOutcome::Closed(close_sp) => close_sp.end(),
                 _ => {
@@ -1177,9 +1183,19 @@ impl<'a, 's> Host<'a, 's> {
             return None;
         }
         let open_sp = self.eat_atom(slot.role, SemTokClass::Delimiter);
+        if !self.check_and_enter_depth(1, open_sp) {
+            self.mark_node_flags(NodeFlags::RECOVERED_AT_END);
+            return Some(BracketSlice {
+                full_span: open_sp,
+                inner_span: RelSpan::new(open_sp.end(), 0),
+                items: Vec::new(),
+                closed: false,
+            });
+        }
         let entry_st = self.active_style();
         let (items, end_rel, inner_end, closed) =
             self.parse_bracket_interior(entry_st, open_sp.end()).await;
+        self.logical_depth = self.logical_depth.saturating_sub(1);
         Some(BracketSlice {
             full_span: RelSpan::new(open_sp.rel_start, end_rel.saturating_sub(open_sp.rel_start)),
             inner_span: RelSpan::new(open_sp.end(), inner_end.saturating_sub(open_sp.end())),
@@ -1194,7 +1210,6 @@ impl<'a, 's> Host<'a, 's> {
         inner_start: u32,
     ) -> (Vec<SemanticItem>, u32, u32, bool) {
         self.groups.push(GroupFrame::new(entry_st, false));
-        let mut bracket_depth = 0u32;
         let mut closed_sp: Option<RelSpan> = None;
         loop {
             self.budget.work_steps = self.budget.work_steps.saturating_add(1);
@@ -1206,38 +1221,14 @@ impl<'a, 's> Host<'a, 's> {
                 self.mark_node_flags(NodeFlags::RECOVERED_AT_END);
                 break;
             };
-            // Each `step_one_item(true)` consumes an entire balanced `{...}` group (or delimiter/command
-            // construct) atomically, so every iteration boundary here is already at relative brace depth 0
-            // (`Codex #4876272169`)!
+            // Each `step_one_item(true)` consumes an entire balanced `{...}` group atomically, and
+            // TeX / MathJax `GetBrackets` stops at the first brace-depth-0 `]` without nesting `[`
+            // (`Codex #4876272169`, `Claude #4876675870`)!
             match peek.kind {
                 LexAtomKind::CloseBracket => {
-                    if bracket_depth == 0 {
-                        let sp = self.eat_atom(RoleTag::CLOSE, SemTokClass::Delimiter);
-                        closed_sp = Some(sp);
-                        break;
-                    }
-                    bracket_depth -= 1;
-                }
-                LexAtomKind::OpenBracket => {
-                    let opens_custom_group = self
-                        .registry
-                        .resolve_char(
-                            '[',
-                            self.cursor.lex_mode(),
-                            self.env.pkg_ranks(),
-                            self.env.active_pkgs(),
-                        )
-                        .is_some_and(|(spec, _)| {
-                            matches!(
-                                spec.algebra.dyck,
-                                DyckContribution::OpenBrace
-                                    | DyckContribution::OpenCustom(_)
-                                    | DyckContribution::OpenNamed(_)
-                            )
-                        });
-                    if !opens_custom_group {
-                        bracket_depth += 1;
-                    }
+                    let sp = self.eat_atom(RoleTag::CLOSE, SemTokClass::Delimiter);
+                    closed_sp = Some(sp);
+                    break;
                 }
                 LexAtomKind::CloseBrace => {
                     self.mark_node_flags(NodeFlags::RECOVERED_AT_END);
@@ -1277,6 +1268,8 @@ impl<'a, 's> Host<'a, 's> {
     ) -> LexMode {
         let prev_mode = self.cursor.lex_mode();
         self.cursor.set_lex_mode(mode);
+        let at_span = RelSpan::new(self.cursor.last_rel_end(), 0);
+        let within_budget = self.check_and_enter_depth(1, at_span);
         if isolate_env_group {
             self.env.push_group();
             self.push_env_delta_scope();
@@ -1284,7 +1277,13 @@ impl<'a, 's> Host<'a, 's> {
                 fb.push_lexical_scope();
             }
         }
-        self.groups.push(GroupFrame::new(entry_style, is_grid_row));
+        let mut frame = GroupFrame::new(entry_style, is_grid_row);
+        if within_budget {
+            frame.charged_depth = 1;
+        } else {
+            frame.exceeded_depth_budget = true;
+        }
+        self.groups.push(frame);
         prev_mode
     }
 
@@ -1308,6 +1307,7 @@ impl<'a, 's> Host<'a, 's> {
         isolate_env_group: bool,
     ) -> Vec<SemanticItem> {
         let mut grp = self.groups.pop().unwrap();
+        self.logical_depth = self.logical_depth.saturating_sub(grp.charged_depth);
         let items = grp.finalize_items(self.registry);
         if isolate_env_group {
             self.env.pop_group();
@@ -1350,6 +1350,10 @@ impl<'a, 's> Host<'a, 's> {
         &mut self,
         stop: StopCond,
     ) -> StopOutcome {
+        if self.groups.last().is_some_and(|g| g.exceeded_depth_budget) {
+            self.mark_node_flags(NodeFlags::RECOVERED_AT_END);
+            return StopOutcome::Eof;
+        }
         let (expected_close, barrier_mask) = match stop {
             StopCond::Eof => (None, BarrierMask::NONE),
             StopCond::ClosingTag { tag, diag } => (Some((tag, diag)), BarrierMask::NONE),
@@ -1460,7 +1464,7 @@ impl<'a, 's> Host<'a, 's> {
                 self.registry.element_by_id(fid)
             } else {
                 self.active_read_set.record_pkg_requirement(
-                    self.env.pkg_hash128(),
+                    self.env.non_binding_config_hash128(),
                     self.env.active_pkgs(),
                     PkgMask::EMPTY,
                 );
@@ -1862,7 +1866,7 @@ impl<'a, 's> Host<'a, 's> {
         // Tier 3: Active package $O(1)$ priority lookup:
         let mode = self.cursor.lex_mode();
         self.active_read_set.record_pkg_requirement(
-            self.env.pkg_hash128(),
+            self.env.non_binding_config_hash128(),
             self.env.active_pkgs(),
             PkgMask::EMPTY,
         );
@@ -1890,6 +1894,7 @@ impl<'a, 's> Host<'a, 's> {
             self.env.autoload_pkgs(),
             self.env.active_pkgs(),
         ) {
+            self.active_read_set.record_autoload_used(auto_pkg);
             self.mark_node_flags(NodeFlags::HAS_ENV_WRITE);
             self.env
                 .activate_package_dynamic(auto_pkg, &mut self.active_env_delta);
@@ -1964,7 +1969,13 @@ impl<'a, 's> Host<'a, 's> {
                     .peek_atom(0)
                     .is_some_and(|p| p.kind == LexAtomKind::OpenBracket)
                 {
-                    let (arg_toks, sp) = self.read_bracket_macro_arg().await;
+                    let Some((arg_toks, sp)) = self.read_bracket_macro_arg(cs_name, total_sp)
+                    else {
+                        if let Some(m) = marker {
+                            self.close_node(m, None);
+                        }
+                        return false;
+                    };
                     total_sp = total_sp.cover(sp);
                     args.push(arg_toks);
                 } else {
@@ -2029,28 +2040,38 @@ impl<'a, 's> Host<'a, 's> {
         self.push_splice(frame, Some(&preview))
     }
 
-    async fn read_bracket_macro_arg(&mut self) -> (Vec<VirtualAtom>, RelSpan) {
+    fn read_bracket_macro_arg(
+        &mut self,
+        cs_name: &str,
+        call_sp: RelSpan,
+    ) -> Option<(Vec<VirtualAtom>, RelSpan)> {
         let open_sp = self.eat_atom(RoleTag::OPT_0, SemTokClass::Delimiter);
-        let mut end_sp = open_sp;
+        let mut total_sp = call_sp.cover(open_sp);
         let mut out = Vec::new();
         let mut depth = 0u32;
         while let Some(p) = self.peek_raw_atom(0) {
             let kind = p.kind;
+            let sp_peek = p.span;
             let text = p.text.to_owned();
             let frozen = p.frozen_elem;
             let alias = p.alias_sym;
             if depth == 0 && kind == LexAtomKind::CloseBracket {
                 let close_sp = self.eat_raw_atom(RoleTag::CLOSE, SemTokClass::Delimiter);
-                end_sp = end_sp.cover(close_sp);
-                break;
+                total_sp = total_sp.cover(close_sp);
+                return Some((out, total_sp));
             }
             if kind == LexAtomKind::OpenBrace {
                 depth += 1;
             } else if kind == LexAtomKind::CloseBrace {
-                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    let cb = self.registry.hooks.on_extra_close_in_opt_arg;
+                    cb(self, sp_peek);
+                    return None;
+                }
+                depth -= 1;
             }
             let sp = self.eat_raw_atom(RoleTag::ARG_0, SemTokClass::Parameter);
-            end_sp = end_sp.cover(sp);
+            total_sp = total_sp.cover(sp);
             out.push(VirtualAtom {
                 kind,
                 text: CompactAtomText::from_str_slice(&text),
@@ -2059,7 +2080,11 @@ impl<'a, 's> Host<'a, 's> {
                 alias_sym: alias,
             });
         }
-        (out, end_sp)
+        self.mark_node_flags(NodeFlags::RECOVERED_AT_END);
+        let strict_off = self.cursor.last_rel_end();
+        let cb = self.registry.hooks.on_unclosed_opt_macro_arg;
+        cb(self, cs_name, total_sp, strict_off);
+        None
     }
 
     fn read_undelimited_macro_arg(
@@ -2500,10 +2525,10 @@ impl<'a, 's> Host<'a, 's> {
             let leaf_entry_style = self.active_style();
             let leaf_owner = self.env.owner_id;
             let leaf_witness = self.env.state_witness128();
-            let leaf_pkg_hash128 = self.env.pkg_hash128();
+            let leaf_config_hash128 = self.env.non_binding_config_hash128();
             self.active_read_set = CompactReadSet::new();
             self.active_read_set.record_pkg_requirement(
-                leaf_pkg_hash128,
+                leaf_config_hash128,
                 self.env.active_pkgs(),
                 PkgMask::EMPTY,
             );
@@ -2652,7 +2677,7 @@ impl<'a, 's> Host<'a, 's> {
                                 green: green_leaf,
                                 sem_items: leaf_zero_items.into(),
                                 sem_nodes: sem_nodes.into(),
-                                entry_pkg_hash128: leaf_pkg_hash128,
+                                entry_config_hash128: leaf_config_hash128,
                                 exit_style: leaf_exit_style,
                                 max_rel_depth: leaf_rel_depth,
                                 cost,
@@ -2996,6 +3021,7 @@ fn seed_cache_with_pure_root_leaves(
     }
 
     let witness_in = env_in.state_witness128();
+    let config_hash_in = env_in.non_binding_config_hash128();
     let env_unchanged = env_out.state_witness128() == witness_in;
     let disallow = NodeFlags::IMPURE_SHAPE
         .union(NodeFlags::HAS_STYLE_WRITE)
@@ -3092,7 +3118,7 @@ fn seed_cache_with_pure_root_leaves(
             }
             item_idx = scan;
             let mut rs = CompactReadSet::new();
-            rs.record_pkg_requirement(env_in.pkg_hash128(), env_in.active_pkgs(), PkgMask::EMPTY);
+            rs.record_pkg_requirement(config_hash_in, env_in.active_pkgs(), PkgMask::EMPTY);
             let sem_nodes = sem_index.collect_for_chunk(&leaf);
             cache.insert(
                 syntax_root.entry_mode,
@@ -3101,7 +3127,7 @@ fn seed_cache_with_pure_root_leaves(
                     green: leaf,
                     sem_items: sub_items.into(),
                     sem_nodes: sem_nodes.into(),
-                    entry_pkg_hash128: env_in.pkg_hash128(),
+                    entry_config_hash128: config_hash_in,
                     exit_style: entry_style,
                     max_rel_depth: 4,
                     cost: BudgetCost::default(),

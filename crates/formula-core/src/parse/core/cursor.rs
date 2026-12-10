@@ -638,14 +638,14 @@ impl<'a> CoreCursor<'a> {
                 let (open_va, open_def) = self.pop_front_virtual_atom().unwrap();
                 let open_sp = open_va.origin_span;
                 self.scan_until_unescaped_byte_from_splice(
-                    b'}', open_va, 1, open_def, open_sp, rel_cursor,
+                    b'}', true, open_va, 1, open_def, open_sp, rel_cursor,
                 )
             }
             OpaqueScanRule::UntilUnescapedByte(target) => {
                 let (first_va, first_def) = self.pop_front_virtual_atom().unwrap();
                 let init_sp = first_va.origin_span;
                 self.scan_until_unescaped_byte_from_splice(
-                    target, first_va, 0, first_def, init_sp, rel_cursor,
+                    target, false, first_va, 0, first_def, init_sp, rel_cursor,
                 )
             }
             OpaqueScanRule::VerbDelimiter { allow_star } => {
@@ -654,9 +654,11 @@ impl<'a> CoreCursor<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn scan_until_unescaped_byte_from_splice(
         &mut self,
         target: u8,
+        balance_braces: bool,
         first_va: VirtualAtom,
         first_off: usize,
         first_def: Option<DefId>,
@@ -667,6 +669,7 @@ impl<'a> CoreCursor<'a> {
         let mut total_span = initial_total_span;
         let mut body_span: Option<RelSpan> = None;
         let mut escaped = false;
+        let mut brace_depth = 1u32;
         let mut cur_opt = Some((first_va, first_off, first_def));
 
         while let Some((va, start_off, def_id)) = cur_opt.take() {
@@ -687,7 +690,22 @@ impl<'a> CoreCursor<'a> {
                     i += 1;
                     continue;
                 }
-                if bytes[i] == target {
+                if balance_braces && bytes[i] == b'{' {
+                    brace_depth += 1;
+                    i += 1;
+                    continue;
+                }
+                let hit_end = if balance_braces {
+                    if bytes[i] == b'}' {
+                        brace_depth -= 1;
+                        brace_depth == 0
+                    } else {
+                        false
+                    }
+                } else {
+                    bytes[i] == target
+                };
+                if hit_end {
                     if i > start_off {
                         let piece_sp = self.append_virtual_slice_to_prov(
                             &mut prov,
@@ -742,7 +760,22 @@ impl<'a> CoreCursor<'a> {
                 j += 1;
                 continue;
             }
-            if tail_bytes[j] == target {
+            if balance_braces && tail_bytes[j] == b'{' {
+                brace_depth += 1;
+                j += 1;
+                continue;
+            }
+            let hit_end = if balance_braces {
+                if tail_bytes[j] == b'}' {
+                    brace_depth -= 1;
+                    brace_depth == 0
+                } else {
+                    false
+                }
+            } else {
+                tail_bytes[j] == target
+            };
+            if hit_end {
                 if j > 0 {
                     prov.push_verbatim(&src_tail_owned[..j], rel_cursor);
                     let src_sp = RelSpan::new(rel_cursor, j as u32);

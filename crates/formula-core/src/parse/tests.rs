@@ -3150,11 +3150,10 @@ fn deep_nested_braces_run_in_constant_machine_stack_and_enforce_nesting_budget()
         .name("parse-nesting-2mib".to_owned())
         .stack_size(2 << 20)
         .spawn(|| {
-            // 350 nested `\begingroup ... \endgroup` or `{...}` via `ELEM_BEGINGROUP` / `parse_math_field`:
-            // Notice: `\frac{\frac{...}{1}}{1}` nests `2` levels per `\frac`, so 300 nested `{...}` via `\frac`
-            // (`logical_depth <= 800 = MAX_NESTING`) runs in O(1) machine stack on 2 MiB thread!
+            // `MAX_NESTING = 800` counts 1 level per TeX group/argument (`Claude #4876707506`),
+            // so 800 nested `\frac{...}{1}` succeeds in O(1) machine stack on a 2 MiB thread!
             let mut ok_nested = "x".to_owned();
-            for _ in 0..300 {
+            for _ in 0..800 {
                 ok_nested = format!(r"\frac{{{ok_nested}}}{{1}}");
             }
             let mut cache = ParseCache::new(64);
@@ -3167,15 +3166,12 @@ fn deep_nested_braces_run_in_constant_machine_stack_and_enforce_nesting_budget()
             );
             assert!(
                 parsed_ok.notices.is_empty(),
-                "expected 300-deep \\frac to succeed on 2 MiB stack, got {:?}",
+                "expected 800-deep \\frac to succeed on 2 MiB stack, got {:?}",
                 parsed_ok.notices
             );
 
-            // 500 nested `\frac{...}{1}` (`logical_depth = 1000 > 800 = MAX_NESTING`) triggers `FormulaNestedTooDeep`:
-            let mut too_deep = "x".to_owned();
-            for _ in 0..500 {
-                too_deep = format!(r"\frac{{{too_deep}}}{{1}}");
-            }
+            // 801 nested `\frac{...}{1}` (`logical_depth = 801 > 800 = MAX_NESTING`) triggers `FormulaNestedTooDeep`:
+            let too_deep = format!(r"\frac{{{ok_nested}}}{{1}}");
             let parsed_deep = parse_full(
                 &too_deep,
                 &MOCK_REGISTRY,
@@ -3515,10 +3511,16 @@ fn claude_round1_color_opaque_frac_and_stray_close_brace() {
     let init = parse_full(&src, &MOCK_REGISTRY, &env, &mut cache, MathLevel::Disp);
     assert!(init.notices.is_empty());
 
+    // With brace-balanced `BracedRawArg` (`Claude #4876675890`), `{re\frac{a}{b}}` is balanced (`OK`),
+    // whereas adding an extra `}` (`\color{re\frac{a}{b}}}\alpha`) triggers `EXTRA_CLOSE_LOOKING`:
     let after = assert_edit_matches_cold(&init, &mut src, 9..10, r"\frac{a}{b}", &env, &mut cache);
     assert_eq!(src, r"\color{re\frac{a}{b}}\alpha");
+    assert!(after.notices.is_empty());
+
+    let after_stray = assert_edit_matches_cold(&after, &mut src, 21..21, "}", &env, &mut cache);
+    assert_eq!(src, r"\color{re\frac{a}{b}}}\alpha");
     assert_eq!(
-        after.first_strict_error().map(|(n, _)| n.code),
+        after_stray.first_strict_error().map(|(n, _)| n.code),
         Some(ErrorId::EXTRA_CLOSE_LOOKING.0)
     );
 
@@ -5444,7 +5446,9 @@ fn codex_round5_opt_bracket_braced_group_macro_raw_arg_and_linear_env_delta() {
             r"\sqrt[{{3 + 1}}]{x}",
             r"\sqrt[{a]b}]{x}",
             r"\sqrt[{a[b}]{x}",
-            r"\sqrt[a[b]]{x}",
+            r"\sqrt[a[b]{x}",
+            r"\sqrt[[0,1)]{x}",
+            r"\sqrt[[a]]{x}",
             r"\sqrt[\left[ a \right]]{x}",
             r"\sqrt[\frac{1}{2}]{x + 1}",
             r"\def\deg{{3}}\sqrt[\deg]{x}",
@@ -5741,5 +5745,383 @@ fn codex_round5_opt_bracket_braced_group_macro_raw_arg_and_linear_env_delta() {
                 cur = assert_edit_matches_cold(&cur, &mut src, a..b, ins, &base_env, &mut cache);
             }
         }
+    }
+}
+
+#[test]
+fn round6_claude_and_codex_reproducers() {
+    let base_env = mock_env();
+    let filler = (0..40)
+        .map(|i| format!("a_{{{i}}}"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+
+    // 1. Claude #4876675870: `GetBrackets` stops at the first brace-depth-0 `]` without nesting `[`:
+    //    - `\sqrt[[a]]{x}` -> degree is `[a`, radicand is `]`, followed by separate group `{x}`.
+    //    - `\sqrt[a[b]{x}` -> degree is `a[b`, radicand is `x` (`OK`).
+    {
+        let mut cache = ParseCache::new(10601);
+        let f_double_br = parse_full(
+            r"\sqrt[[a]]{x}",
+            &MOCK_REGISTRY,
+            &base_env,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(f_double_br.notices.is_empty());
+        let SemanticKind::Row {
+            items: top_items, ..
+        } = &f_double_br.program.root.kind
+        else {
+            panic!("expected root Row");
+        };
+        assert_eq!(
+            top_items.len(),
+            2,
+            "expected Radical(\\sqrt[[a]]) followed by separate BraceGroup({{x}}), got {top_items:?}"
+        );
+        match &top_items[0].node.kind {
+            SemanticKind::Radical {
+                deg: Some(deg),
+                body,
+            } => {
+                assert!(matches!(
+                    body.node.kind,
+                    SemanticKind::Sym { raw_ch: ']', .. }
+                ));
+                if let SemanticKind::Row {
+                    items: deg_items, ..
+                } = &deg.node.kind
+                {
+                    assert_eq!(deg_items.len(), 2);
+                    assert!(matches!(
+                        deg_items[0].node.kind,
+                        SemanticKind::Sym { raw_ch: '[', .. }
+                    ));
+                    assert!(matches!(
+                        deg_items[1].node.kind,
+                        SemanticKind::Sym { raw_ch: 'a', .. }
+                    ));
+                } else {
+                    panic!("expected degree Row");
+                }
+            }
+            other => panic!("expected Radical, got {other:?}"),
+        }
+
+        let mut b_env = base_env.clone();
+        let b_open_br = parse_batch(
+            r"\sqrt[a[b]{x}",
+            &MOCK_REGISTRY,
+            &mut b_env,
+            MathLevel::Disp,
+        )
+        .expect("\\sqrt[a[b]{x} must succeed matching MathJax 4.1.3");
+        let f_open_br = parse_full(
+            r"\sqrt[a[b]{x}",
+            &MOCK_REGISTRY,
+            &base_env,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(f_open_br.notices.is_empty());
+        assert_eq!(b_open_br.root, f_open_br.program.root);
+    }
+
+    // 2. Claude #4876675890: `BracedRawArg` balances nested `{...}` in both direct source and macro splices:
+    {
+        let mut cache = ParseCache::new(10602);
+        for ok_raw in [
+            r"\color{r{e}d}x",
+            r"\color{r{{e}}d}x",
+            r"\def\m{\color{r{e}d}}\m x",
+            r"\def\p#1{\color{#1}}\p{r{e}d}x",
+        ] {
+            let mut e = base_env.clone();
+            let b = parse_batch(ok_raw, &MOCK_REGISTRY, &mut e, MathLevel::Disp)
+                .unwrap_or_else(|err| panic!("expected `{ok_raw}` to succeed, got {err:?}"));
+            let f = parse_full(
+                ok_raw,
+                &MOCK_REGISTRY,
+                &base_env,
+                &mut cache,
+                MathLevel::Disp,
+            );
+            assert!(
+                f.notices.is_empty(),
+                "unexpected notices on `{ok_raw}`: {:?}",
+                f.notices
+            );
+            assert_eq!(b.root, f.program.root);
+        }
+
+        let mut unbal_env = base_env.clone();
+        let unbal_err = parse_batch(
+            r"\color{r{ed}x",
+            &MOCK_REGISTRY,
+            &mut unbal_env,
+            MathLevel::Disp,
+        )
+        .expect_err("unbalanced `{` inside BracedRawArg must fail");
+        assert_eq!(unbal_err.0, ErrorId::EXTRA_OPEN_MISSING_CLOSE);
+    }
+
+    // 3. Codex #4876682094 & Claude #4876688346: Disabling `autoload_pkgs` invalidates cached chunks
+    //    that depended on Tier-4 autoload (`\extbeta`), matching cold `UndefinedControlSequence`:
+    {
+        let env_with_autoload = mock_env(); // owner_id = 1, active = BASE, autoload = EXT
+        let env_no_autoload = BindingEnv::with_packages(
+            env_with_autoload.owner_id,
+            &[(PKG_BASE, 5)],
+            &[],
+            crate::parse::element::PkgMask::EMPTY,
+        );
+        assert_eq!(
+            env_with_autoload.active_pkgs(),
+            env_no_autoload.active_pkgs()
+        );
+        assert_ne!(
+            env_with_autoload.non_binding_config_hash128(),
+            env_no_autoload.non_binding_config_hash128()
+        );
+
+        for initial_src in [
+            format!(r"\extbeta + {filler} + z_0"),
+            format!(r"{filler} + \extbeta + {filler} + z_0"),
+        ] {
+            let mut cache = ParseCache::new(10603);
+            let mut src = initial_src;
+            let f0 = parse_full(
+                &src,
+                &MOCK_REGISTRY,
+                &env_with_autoload,
+                &mut cache,
+                MathLevel::Disp,
+            );
+            assert!(f0.notices.is_empty());
+
+            // Warm `ParseCache` under `env_with_autoload`:
+            let z0 = src.rfind("z_0").unwrap();
+            let f1 = assert_edit_matches_cold(
+                &f0,
+                &mut src,
+                z0..(z0 + 3),
+                "z_1",
+                &env_with_autoload,
+                &mut cache,
+            );
+            assert!(f1.notices.is_empty());
+
+            // Now edit under `env_no_autoload` reusing the SAME warm `cache`:
+            let z1 = src.rfind("z_1").unwrap();
+            let f2 = assert_edit_matches_cold(
+                &f1,
+                &mut src,
+                z1..(z1 + 3),
+                r"\def\z{q} + b",
+                &env_no_autoload,
+                &mut cache,
+            );
+            assert_eq!(
+                f2.first_strict_error().map(|(n, _)| n.code),
+                Some(ErrorId::UNDEFINED_CONTROL_SEQ.0),
+                "warm incremental parse with autoload disabled must report UndefinedControlSequence"
+            );
+        }
+    }
+
+    // 4. Codex #4876682115 & Claude #4876707506: Uniform 1-level-per-group `MAX_NESTING = 800`
+    //    across optional `[...]`, mandatory `{...}`, pure `{{{...}}}`, and `\left(...\right)`:
+    {
+        let handle = std::thread::Builder::new()
+            .name("round6-uniform-800-nesting".to_owned())
+            .stack_size(2 << 20)
+            .spawn(|| {
+                let build_nested = |depth: usize, kind: u8| -> String {
+                    let mut s = "x".to_owned();
+                    for _ in 0..depth {
+                        s = match kind {
+                            0 => format!(r"\sqrt[{s}]{{1}}"),
+                            1 => format!(r"\sqrt{{{s}}}"),
+                            2 => format!("{{{s}}}"),
+                            _ => format!(r"\left({s}\right)"),
+                        };
+                    }
+                    s
+                };
+
+                let env = mock_env();
+                for kind in 0..4u8 {
+                    let ok_800 = build_nested(800, kind);
+                    let mut e_ok = env.clone();
+                    assert!(
+                        parse_batch(&ok_800, &MOCK_REGISTRY, &mut e_ok, MathLevel::Disp).is_ok(),
+                        "depth=800 must succeed for kind={kind}"
+                    );
+                    let mut c_ok = ParseCache::new(10604);
+                    let f_ok =
+                        parse_full(&ok_800, &MOCK_REGISTRY, &env, &mut c_ok, MathLevel::Disp);
+                    assert!(
+                        f_ok.notices.is_empty(),
+                        "depth=800 full notices must be empty for kind={kind}"
+                    );
+
+                    let err_801 = build_nested(801, kind);
+                    let mut e_err = env.clone();
+                    let b_err = parse_batch(&err_801, &MOCK_REGISTRY, &mut e_err, MathLevel::Disp)
+                        .expect_err("depth=801 must trigger FormulaNestedTooDeep");
+                    assert_eq!(b_err.0, ErrorId::NESTING_TOO_DEEP, "kind={kind}");
+                    let f_err =
+                        parse_full(&err_801, &MOCK_REGISTRY, &env, &mut c_ok, MathLevel::Disp);
+                    assert_eq!(f_err.syntax_root.byte_len, err_801.len() as u32);
+                    assert_eq!(
+                        f_err.first_strict_error().map(|(n, _)| n.code),
+                        Some(ErrorId::NESTING_TOO_DEEP.0),
+                        "kind={kind}"
+                    );
+                }
+            })
+            .expect("spawn 2 MiB thread");
+        handle.join().expect("uniform 800 nesting passed");
+    }
+
+    // 5. Codex #4876682124 & Claude #4876707233: Reject unterminated optional macro arguments
+    //    (`\opt[a`, `\opt[a}`) and propagate `RECOVERED_AT_END` across incremental slice walls:
+    {
+        let mut env_opt = mock_env();
+        let sym_opt = env_opt.intern_symbol("opt");
+        let default_d: Arc<[VirtualAtom]> = Arc::from([VirtualAtom::plain(
+            LexAtomKind::CharTok,
+            "d",
+            RelSpan::new(0, 0),
+        )]);
+        let body_p0: Arc<[MacroBodyPiece]> = Arc::from([MacroBodyPiece::Param(0)]);
+        let shape_opt = MacroShapeSummary {
+            has_opt_arg: true,
+            ..MacroShapeSummary::default()
+        };
+        let witness = UserControlSeqDef::compute_witness(
+            "opt",
+            false,
+            None,
+            1,
+            Some(&default_d),
+            None,
+            &body_p0,
+        );
+        let mut dummy_delta = crate::parse::ChunkEnvDelta::default();
+        env_opt.set_binding(
+            NamespaceId::CONTROL_SEQ,
+            sym_opt,
+            BindingValue::ControlSeq(Arc::new(UserControlSeqDef {
+                name_sym: sym_opt,
+                def_id: None,
+                is_undefined_tombstone: false,
+                frozen_element: None,
+                arity: 1,
+                opt_default: Some(default_d),
+                param_delimiters: None,
+                body: body_p0,
+                shape: shape_opt,
+                witness_hash128: witness,
+            })),
+            true,
+            &mut dummy_delta,
+        );
+
+        // Well-formed `\opt` -> `d`, `\opt[a]` -> `a`, `\opt[{a]b}]` -> `a]b`:
+        let mut cache = ParseCache::new(10605);
+        for ok_opt in [r"\opt", r"\opt[a]", r"\opt[{a]b}]"] {
+            let mut eb = env_opt.clone();
+            let b = parse_batch(ok_opt, &MOCK_REGISTRY, &mut eb, MathLevel::Disp)
+                .unwrap_or_else(|e| panic!("expected `{ok_opt}` to succeed, got {e:?}"));
+            let f = parse_full(
+                ok_opt,
+                &MOCK_REGISTRY,
+                &env_opt,
+                &mut cache,
+                MathLevel::Disp,
+            );
+            assert!(f.notices.is_empty());
+            assert_eq!(b.root, f.program.root);
+        }
+
+        // Unterminated `\opt[a` and `\opt[a b c` -> `MissingCloseBracket` + `RECOVERED_AT_END`:
+        for bad_eof in [r"\opt[a", r"\opt[a b c"] {
+            let mut eb = env_opt.clone();
+            let b_err = parse_batch(bad_eof, &MOCK_REGISTRY, &mut eb, MathLevel::Disp)
+                .expect_err("unterminated optional macro argument must fail");
+            assert_eq!(b_err.0, ErrorId::MISSING_CLOSE_BRACKET);
+            let f_err = parse_full(
+                bad_eof,
+                &MOCK_REGISTRY,
+                &env_opt,
+                &mut cache,
+                MathLevel::Disp,
+            );
+            assert!(
+                f_err
+                    .syntax_root
+                    .flags
+                    .contains(NodeFlags::RECOVERED_AT_END),
+                "expected RECOVERED_AT_END on `{bad_eof}`"
+            );
+            let (first_n, strict_off) = f_err.first_strict_error().expect("expected strict error");
+            assert_eq!(first_n.code, ErrorId::MISSING_CLOSE_BRACKET.0);
+            assert_eq!(strict_off, b_err.2);
+        }
+
+        // Stray `}` inside `\opt[a}` -> `ExtraCloseLooking`:
+        for bad_brace in [r"\opt[a}", r"{\opt[a}"] {
+            let mut eb = env_opt.clone();
+            let b_err = parse_batch(bad_brace, &MOCK_REGISTRY, &mut eb, MathLevel::Disp)
+                .expect_err("stray `}` in optional macro argument must fail");
+            assert_eq!(b_err.0, ErrorId::EXTRA_CLOSE_LOOKING);
+            let f_err = parse_full(
+                bad_brace,
+                &MOCK_REGISTRY,
+                &env_opt,
+                &mut cache,
+                MathLevel::Disp,
+            );
+            let (first_n, strict_off) = f_err.first_strict_error().expect("expected strict error");
+            assert_eq!(first_n.code, ErrorId::EXTRA_CLOSE_LOOKING.0);
+            assert_eq!(strict_off, b_err.2);
+        }
+
+        // Multi-chunk incremental edit spanning `\opt[ ... ]` across chunk boundaries:
+        let mut slice_src = format!(r"\gdef\k{{1}} + \opt[a + {filler}] + z");
+        let mut cur = parse_full(
+            &slice_src,
+            &MOCK_REGISTRY,
+            &env_opt,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(cur.notices.is_empty());
+        // Delete `]` so `\opt[a + ...` becomes unterminated, then re-insert `]`:
+        let close_br = slice_src.rfind(']').unwrap();
+        cur = assert_edit_matches_cold(
+            &cur,
+            &mut slice_src,
+            close_br..(close_br + 1),
+            "",
+            &env_opt,
+            &mut cache,
+        );
+        assert_eq!(
+            cur.first_strict_error().map(|(n, _)| n.code),
+            Some(ErrorId::MISSING_CLOSE_BRACKET.0)
+        );
+        let z_tail = slice_src.rfind(" + z").unwrap();
+        cur = assert_edit_matches_cold(
+            &cur,
+            &mut slice_src,
+            z_tail..z_tail,
+            "]",
+            &env_opt,
+            &mut cache,
+        );
+        assert!(cur.notices.is_empty());
     }
 }

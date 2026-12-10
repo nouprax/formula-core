@@ -669,16 +669,20 @@ pub(crate) enum ProbeWitness {
 pub(crate) struct CompactReadSet {
     probes: Vec<(NamespaceId, SymKey, ProbeWitness)>,
     probe_index: HashMap<(NamespaceId, SymKey), usize>,
-    expected_pkg_hash128: Option<u128>,
+    /// Exact 128-bit digest of all non-binding entry state (`pkg_order`, `active_pkgs`,
+    /// `autoload_pkgs`, `active_tag_form`) observed on entry (`Codex #4876682094`, `Claude #4876688346`).
+    expected_config_hash128: Option<u128>,
     required_active_pkgs: PkgMask,
     forbid_active_pkgs: PkgMask,
+    required_autoload_pkgs: PkgMask,
 }
 
 impl PartialEq for CompactReadSet {
     fn eq(&self, other: &Self) -> bool {
-        self.expected_pkg_hash128 == other.expected_pkg_hash128
+        self.expected_config_hash128 == other.expected_config_hash128
             && self.required_active_pkgs == other.required_active_pkgs
             && self.forbid_active_pkgs == other.forbid_active_pkgs
+            && self.required_autoload_pkgs == other.required_autoload_pkgs
             && self.probes == other.probes
     }
 }
@@ -714,26 +718,35 @@ impl CompactReadSet {
     #[inline]
     pub(crate) fn record_pkg_requirement(
         &mut self,
-        pkg_hash128: u128,
+        config_hash128: u128,
         active: PkgMask,
         autoload_checked_inactive: PkgMask,
     ) {
-        if self.expected_pkg_hash128.is_none() {
-            self.expected_pkg_hash128 = Some(pkg_hash128);
+        if self.expected_config_hash128.is_none() {
+            self.expected_config_hash128 = Some(config_hash128);
         }
         self.required_active_pkgs = self.required_active_pkgs.union(active);
         self.forbid_active_pkgs = self.forbid_active_pkgs.union(autoload_checked_inactive);
     }
 
+    #[inline]
+    pub(crate) fn record_autoload_used(&mut self, pkg: PkgId) {
+        self.required_autoload_pkgs.insert(pkg);
+    }
+
     pub(crate) fn merge_from_child(&mut self, child: &Self, prior_writes: &ChunkEnvDelta) {
-        if self.expected_pkg_hash128.is_none()
-            && prior_writes.global_delta.activated_pkgs.is_empty()
-            && prior_writes.local_delta.activated_pkgs.is_empty()
-        {
-            self.expected_pkg_hash128 = child.expected_pkg_hash128;
+        let prior_mutated_config = !prior_writes.global_delta.activated_pkgs.is_empty()
+            || !prior_writes.local_delta.activated_pkgs.is_empty()
+            || prior_writes.global_delta.active_tag_form.is_some()
+            || prior_writes.local_delta.active_tag_form.is_some();
+        if self.expected_config_hash128.is_none() && !prior_mutated_config {
+            self.expected_config_hash128 = child.expected_config_hash128;
         }
         self.required_active_pkgs = self.required_active_pkgs.union(child.required_active_pkgs);
         self.forbid_active_pkgs = self.forbid_active_pkgs.union(child.forbid_active_pkgs);
+        self.required_autoload_pkgs = self
+            .required_autoload_pkgs
+            .union(child.required_autoload_pkgs);
         for (ns, key, wit) in &child.probes {
             // Do not hoist probes of symbols already written earlier inside this chunk!
             let lookup_key = (*ns, key.clone());
@@ -747,11 +760,12 @@ impl CompactReadSet {
         }
     }
 
-    /// Verifies exact equality of package resolution precedence (`pkg_hash128`), active/forbidden
-    /// package masks, and every probed binding against `env` (`Codex #4876095636`)!
+    /// Verifies exact equality of non-binding environment configuration (`pkg_order`, `active_pkgs`,
+    /// `autoload_pkgs`, `active_tag_form`), autoload permissions, and every probed binding against `env`
+    /// (`Codex #4876095636`, `Codex #4876682094`, `Claude #4876688346`)!
     pub(crate) fn matches_exact(&self, env: &BindingEnv) -> bool {
-        if let Some(exp_pkg_hash) = self.expected_pkg_hash128
-            && env.pkg_hash128 != exp_pkg_hash
+        if let Some(exp_cfg) = self.expected_config_hash128
+            && env.non_binding_config_hash128() != exp_cfg
         {
             return false;
         }
@@ -759,6 +773,9 @@ impl CompactReadSet {
             return false;
         }
         if (env.active_pkgs.0 & self.forbid_active_pkgs.0) != 0 {
+            return false;
+        }
+        if (env.autoload_pkgs.0 & self.required_autoload_pkgs.0) != self.required_autoload_pkgs.0 {
             return false;
         }
         for (ns, key, expected) in &self.probes {
@@ -969,6 +986,26 @@ impl BindingEnv {
         self.epoch = EnvEpoch(self.epoch.0.wrapping_add(1));
     }
 
+    /// 128-bit digest of all non-binding configuration (`pkg_order`, `active_pkgs`,
+    /// `autoload_pkgs`, `active_tag_form`) (`Codex #4876682094`, `Claude #4876688346`).
+    #[inline]
+    pub(crate) fn non_binding_config_hash128(&self) -> u128 {
+        let mut h = ParseHasher128::new(0x454E_565F_4346_4731);
+        h.write_u128(self.pkg_hash128);
+        h.write_u64(self.active_pkgs.0);
+        h.write_u64(self.autoload_pkgs.0);
+        match self.active_tag_form {
+            Some(tf) => {
+                let key = self.interner.sym_key(tf);
+                h.write_u8(1);
+                h.write_u64(key.hash64);
+                h.write_bytes(key.name.as_bytes());
+            }
+            None => h.write_u8(0),
+        }
+        h.finish()
+    }
+
     /// $O(1)$ interner-independent 128-bit state witness distinguishing diverged clones without
     /// shared `AtomicU64` allocators (`Codex #4872117209`, `Claude #4874302324`).
     #[inline]
@@ -976,16 +1013,9 @@ impl BindingEnv {
         let mut h = ParseHasher128::new(0x454E_565F_5749_544E);
         h.write_u64(self.owner_id);
         h.write_u128(self.ns_hash128);
-        h.write_u128(self.pkg_hash128);
-        h.write_u64(self.active_pkgs.0);
-        h.write_u64(self.autoload_pkgs.0);
-        match self.active_tag_form {
-            Some(tf) => {
-                h.write_u8(1);
-                h.write_u64(self.interner.sym_key(tf).hash64);
-            }
-            None => h.write_u8(0),
-        }
+        h.write_u128(self.non_binding_config_hash128());
+        h.write_u64(self.begingroup_stack.len() as u64);
+        h.write_u64(self.begingroup_sandbox_base as u64);
         h.finish()
     }
 

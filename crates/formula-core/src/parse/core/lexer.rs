@@ -85,7 +85,7 @@ pub(crate) enum OpaqueScanRule {
     VerbDelimiter { allow_star: bool },
     /// Raw text up to the next unescaped byte `terminator`.
     UntilUnescapedByte(u8),
-    /// Optional leading whitespace/`%`-comments followed by `{...}` scanned raw up to the first unescaped `}`.
+    /// Optional leading whitespace/`%`-comments followed by a brace-balanced `{...}` raw argument.
     BracedRawArg,
 }
 
@@ -490,19 +490,29 @@ impl AtomScanner {
                     });
                 }
                 let open_idx = i;
+                let mut depth = 1u32;
                 i += 1;
                 while i < bytes.len() {
                     if bytes[i] == b'\\' {
-                        i = (i + 2).min(bytes.len());
+                        if i + 1 >= bytes.len() {
+                            break;
+                        }
+                        let step = utf8_char_len(bytes[i + 1]);
+                        i = (i + 1 + step).min(bytes.len());
                         continue;
                     }
-                    if bytes[i] == b'}' {
-                        let body = RelSpan::new(
-                            rel_base + (open_idx as u32) + 1,
-                            (i - open_idx - 1) as u32,
-                        );
-                        let total = RelSpan::new(rel_base, (i + 1) as u32);
-                        return Ok((total, body));
+                    if bytes[i] == b'{' {
+                        depth += 1;
+                    } else if bytes[i] == b'}' {
+                        depth -= 1;
+                        if depth == 0 {
+                            let body = RelSpan::new(
+                                rel_base + (open_idx as u32) + 1,
+                                (i - open_idx - 1) as u32,
+                            );
+                            let total = RelSpan::new(rel_base, (i + 1) as u32);
+                            return Ok((total, body));
+                        }
                     }
                     i += 1;
                 }
