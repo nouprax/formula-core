@@ -292,28 +292,64 @@ pub(crate) enum RelDefTarget {
 pub(crate) enum RelScope {
     Root,
     EnclosingCurrent,
-    EnclosingParent,
     /// `k`-th lexical scope opened within the cached leaf chunk (`0..chunk.summary.scopes_opened`).
     ChunkLocal(u32),
 }
 
 impl RelScope {
-    pub(crate) fn encode(
+    pub(crate) fn encode_def(
         sid: ScopeId,
+        is_global: bool,
         leaf_scope_id0: u32,
         enclosing_cur: ScopeId,
-        enclosing_parent: Option<ScopeId>,
     ) -> Self {
-        if sid == ScopeId(0) {
+        if is_global {
             Self::Root
-        } else if sid.0 >= leaf_scope_id0 {
+        } else {
+            Self::encode_ref(sid, leaf_scope_id0, enclosing_cur)
+        }
+    }
+
+    pub(crate) fn encode_ref(sid: ScopeId, leaf_scope_id0: u32, enclosing_cur: ScopeId) -> Self {
+        if sid.0 >= leaf_scope_id0 {
             Self::ChunkLocal(sid.0 - leaf_scope_id0)
         } else if sid == enclosing_cur {
             Self::EnclosingCurrent
-        } else if Some(sid) == enclosing_parent {
-            Self::EnclosingParent
         } else {
             Self::Root
+        }
+    }
+
+    pub(crate) fn decode(self, replay_scope_id0: u32, enclosing_cur: ScopeId) -> ScopeId {
+        match self {
+            Self::Root => ScopeId(0),
+            Self::EnclosingCurrent => enclosing_cur,
+            Self::ChunkLocal(off) => ScopeId(replay_scope_id0.saturating_add(off)),
+        }
+    }
+}
+
+/// Chunk-relative parent lexical scope reference on [`RelDefEntry`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RelParentScope {
+    /// Definition recorded at chunk depth 0 (`parent_scope == enclosing_parent`).
+    EnclosingParent,
+    /// Definition recorded at chunk depth 1 (`parent_scope == Some(enclosing_cur)`).
+    EnclosingCurrent,
+    /// Definition recorded at chunk depth >= 2 (`parent_scope == Some(ScopeId(replay_scope_id0 + off))`).
+    ChunkLocal(u32),
+}
+
+impl RelParentScope {
+    pub(crate) fn encode(
+        parent_scope: Option<ScopeId>,
+        leaf_scope_id0: u32,
+        enclosing_cur: ScopeId,
+    ) -> Self {
+        match parent_scope {
+            Some(sid) if sid.0 >= leaf_scope_id0 => Self::ChunkLocal(sid.0 - leaf_scope_id0),
+            Some(sid) if sid == enclosing_cur => Self::EnclosingCurrent,
+            _ => Self::EnclosingParent,
         }
     }
 
@@ -322,12 +358,11 @@ impl RelScope {
         replay_scope_id0: u32,
         enclosing_cur: ScopeId,
         enclosing_parent: Option<ScopeId>,
-    ) -> ScopeId {
+    ) -> Option<ScopeId> {
         match self {
-            Self::Root => ScopeId(0),
-            Self::EnclosingCurrent => enclosing_cur,
-            Self::EnclosingParent => enclosing_parent.unwrap_or(ScopeId(0)),
-            Self::ChunkLocal(off) => ScopeId(replay_scope_id0.saturating_add(off)),
+            Self::EnclosingParent => enclosing_parent,
+            Self::EnclosingCurrent => Some(enclosing_cur),
+            Self::ChunkLocal(off) => Some(ScopeId(replay_scope_id0.saturating_add(off))),
         }
     }
 }
@@ -340,7 +375,7 @@ pub(crate) struct RelDefEntry {
     pub(crate) name_span: RelSpan,
     pub(crate) decl_span: RelSpan,
     pub(crate) rel_scope: RelScope,
-    pub(crate) rel_parent_scope: Option<RelScope>,
+    pub(crate) rel_parent_scope: RelParentScope,
     pub(crate) is_global: bool,
     pub(crate) preview: Arc<str>,
     pub(crate) survives_at_exit: bool,
@@ -560,11 +595,21 @@ impl SymbolTable {
     }
 
     /// Finds the definition or reference covering `byte_offset` and resolves its target [`DefRecord`].
+    ///
+    /// Prefers strict half-open containment `[start, end)` before inclusive right-edge fallback
+    /// `[start, end]` so adjacent tokens (`\let\a=\alpha\a\a`) resolve cleanly at token boundaries!
     pub(crate) fn definition_at(&self, byte_offset: u32) -> Option<&DefRecord> {
+        let strict = |sp: TextSpan| byte_offset >= sp.start && byte_offset < sp.end();
+        if let Some(r) = self.refs.iter().find(|r| strict(r.span)) {
+            return r.target_def.and_then(|d| self.defs.get(d.0 as usize));
+        }
+        if let Some(d) = self.defs.iter().find(|d| strict(d.name_span)) {
+            return Some(d);
+        }
         if let Some(r) = self
             .refs
             .iter()
-            .find(|r| r.span.contains_offset(byte_offset))
+            .find(|r| r.target_def.is_some() && r.span.contains_offset(byte_offset))
         {
             return r.target_def.and_then(|d| self.defs.get(d.0 as usize));
         }

@@ -4027,8 +4027,15 @@ fn randomized_differential_incremental_fuzz_single_and_chained_edits() {
         r"\def\f#1{#1^2}",
         r"\def\myexp{^2}",
         r"\def\myov{\over}",
-        r"\let\ alias=\alpha ",
+        r"\let\alias=\alpha ",
+        r"\let\myl=\limits ",
         r"\let\dead=\undefined ",
+        r"\alias ",
+        r"\sum\myl_0^n ",
+        r"\opt ",
+        r"\opt[q]",
+        r"\optpair{z}",
+        r"\optpair[q]{z}",
         r"\m ",
         r"\g ",
         r"\f{z}",
@@ -4059,6 +4066,7 @@ fn randomized_differential_incremental_fuzz_single_and_chained_edits() {
         "{",
         "}",
         "{z}",
+        "[w]",
         "&",
         r"\\",
         r"\rm ",
@@ -4068,6 +4076,11 @@ fn randomized_differential_incremental_fuzz_single_and_chained_edits() {
         r"\alpha ",
         r"\beta ",
         r"\m ",
+        r"\opt ",
+        r"\opt[q]",
+        r"\optpair{z}",
+        r"\let\alias=\alpha ",
+        r"\alias ",
         r"\gdef\g{9}",
         r"\def\m{x_1}",
         r"\left(",
@@ -4112,7 +4125,90 @@ fn randomized_differential_incremental_fuzz_single_and_chained_edits() {
     }
 
     let mut rng = SplitMix64(0x2026_0740_F00D_CAFE);
-    let env = mock_env();
+    let mut env = mock_env();
+    {
+        let mut init_delta = crate::parse::ChunkEnvDelta::default();
+        let sym_opt = env.intern_symbol("opt");
+        let def_d: Arc<[VirtualAtom]> = Arc::from([VirtualAtom::plain(
+            LexAtomKind::CharTok,
+            "d",
+            RelSpan::new(0, 1),
+        )]);
+        let body_opt: Arc<[MacroBodyPiece]> = Arc::from([MacroBodyPiece::Param(0)]);
+        let w_opt = UserControlSeqDef::compute_witness(
+            "opt",
+            false,
+            None,
+            1,
+            Some(&def_d),
+            None,
+            &body_opt,
+        );
+        env.set_binding(
+            NamespaceId::CONTROL_SEQ,
+            sym_opt,
+            BindingValue::ControlSeq(Arc::new(UserControlSeqDef {
+                name_sym: sym_opt,
+                def_id: None,
+                is_undefined_tombstone: false,
+                frozen_element: None,
+                arity: 1,
+                opt_default: Some(def_d.clone()),
+                param_delimiters: None,
+                body: body_opt,
+                shape: MacroShapeSummary {
+                    arity: 1,
+                    has_opt_arg: true,
+                    ..MacroShapeSummary::default()
+                },
+                witness_hash128: w_opt,
+            })),
+            true,
+            &mut init_delta,
+        );
+
+        let sym_pair = env.intern_symbol("optpair");
+        let body_pair: Arc<[MacroBodyPiece]> = Arc::from([
+            MacroBodyPiece::Param(0),
+            MacroBodyPiece::Atom(VirtualAtom::plain(
+                LexAtomKind::CharTok,
+                "+",
+                RelSpan::new(0, 1),
+            )),
+            MacroBodyPiece::Param(1),
+        ]);
+        let w_pair = UserControlSeqDef::compute_witness(
+            "optpair",
+            false,
+            None,
+            2,
+            Some(&def_d),
+            None,
+            &body_pair,
+        );
+        env.set_binding(
+            NamespaceId::CONTROL_SEQ,
+            sym_pair,
+            BindingValue::ControlSeq(Arc::new(UserControlSeqDef {
+                name_sym: sym_pair,
+                def_id: None,
+                is_undefined_tombstone: false,
+                frozen_element: None,
+                arity: 2,
+                opt_default: Some(def_d),
+                param_delimiters: None,
+                body: body_pair,
+                shape: MacroShapeSummary {
+                    arity: 2,
+                    has_opt_arg: true,
+                    ..MacroShapeSummary::default()
+                },
+                witness_hash128: w_pair,
+            })),
+            true,
+            &mut init_delta,
+        );
+    }
 
     // Part A: 4,000 single-step random edits (alternating short formulas and multi-chunk B=32 formulas):
     let mut shared_cache = ParseCache::new(901);
@@ -6120,6 +6216,343 @@ fn round6_claude_and_codex_reproducers() {
             z_tail..z_tail,
             "]",
             &env_opt,
+            &mut cache,
+        );
+        assert!(cur.notices.is_empty());
+    }
+}
+
+#[test]
+fn codex_round7_opt_default_span_rebase_and_frozen_alias_symbol_refs() {
+    // 1. Codex #4877025721 & Claude #4877059346: Synthesized optional default tokens must rebase
+    //    their `origin_span` to the macro invocation span while preserving explicit argument spans,
+    //    and `splice_root_window` edits on later `\opt` calls must match cold parses bit-for-bit:
+    {
+        let mut env_opt = mock_env();
+        let mut dummy_delta = crate::parse::ChunkEnvDelta::default();
+        let sym_opt = env_opt.intern_symbol("opt");
+        let default_d: Arc<[VirtualAtom]> = Arc::from([VirtualAtom::plain(
+            LexAtomKind::CharTok,
+            "d",
+            RelSpan::new(0, 1),
+        )]);
+        let body_p0: Arc<[MacroBodyPiece]> = Arc::from([MacroBodyPiece::Param(0)]);
+        let w_opt = UserControlSeqDef::compute_witness(
+            "opt",
+            false,
+            None,
+            1,
+            Some(&default_d),
+            None,
+            &body_p0,
+        );
+        env_opt.set_binding(
+            NamespaceId::CONTROL_SEQ,
+            sym_opt,
+            BindingValue::ControlSeq(Arc::new(UserControlSeqDef {
+                name_sym: sym_opt,
+                def_id: None,
+                is_undefined_tombstone: false,
+                frozen_element: None,
+                arity: 1,
+                opt_default: Some(default_d.clone()),
+                param_delimiters: None,
+                body: body_p0,
+                shape: MacroShapeSummary {
+                    arity: 1,
+                    has_opt_arg: true,
+                    ..MacroShapeSummary::default()
+                },
+                witness_hash128: w_opt,
+            })),
+            true,
+            &mut dummy_delta,
+        );
+
+        let sym_pair = env_opt.intern_symbol("optpair");
+        let body_pair: Arc<[MacroBodyPiece]> = Arc::from([
+            MacroBodyPiece::Param(0),
+            MacroBodyPiece::Atom(VirtualAtom::plain(
+                LexAtomKind::CharTok,
+                "+",
+                RelSpan::new(0, 1),
+            )),
+            MacroBodyPiece::Param(1),
+        ]);
+        let w_pair = UserControlSeqDef::compute_witness(
+            "optpair",
+            false,
+            None,
+            2,
+            Some(&default_d),
+            None,
+            &body_pair,
+        );
+        env_opt.set_binding(
+            NamespaceId::CONTROL_SEQ,
+            sym_pair,
+            BindingValue::ControlSeq(Arc::new(UserControlSeqDef {
+                name_sym: sym_pair,
+                def_id: None,
+                is_undefined_tombstone: false,
+                frozen_element: None,
+                arity: 2,
+                opt_default: Some(default_d),
+                param_delimiters: None,
+                body: body_pair,
+                shape: MacroShapeSummary {
+                    arity: 2,
+                    has_opt_arg: true,
+                    ..MacroShapeSummary::default()
+                },
+                witness_hash128: w_pair,
+            })),
+            true,
+            &mut dummy_delta,
+        );
+
+        let mut cache = ParseCache::new(10701);
+
+        // `x+\opt`: omitted default `d` is placed at `(2, 4)` (`\opt`), NEVER at offset 0!
+        let f_omitted = parse_full(
+            r"x+\opt",
+            &MOCK_REGISTRY,
+            &env_opt,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let SemanticKind::Row { items, .. } = &f_omitted.program.root.kind else {
+            panic!("expected root Row");
+        };
+        let spans_omitted: Vec<(u32, u32)> = items
+            .iter()
+            .map(|it| (it.rel_src_start, it.src_len))
+            .collect();
+        assert_eq!(spans_omitted, vec![(0, 1), (1, 1), (2, 4)]);
+
+        // `x+\opt[y]`: explicit argument `y` preserves its actual source span `(7, 1)`!
+        let f_explicit = parse_full(
+            r"x+\opt[y]",
+            &MOCK_REGISTRY,
+            &env_opt,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let SemanticKind::Row { items, .. } = &f_explicit.program.root.kind else {
+            panic!("expected root Row");
+        };
+        let spans_explicit: Vec<(u32, u32)> = items
+            .iter()
+            .map(|it| (it.rel_src_start, it.src_len))
+            .collect();
+        assert_eq!(spans_explicit, vec![(0, 1), (1, 1), (7, 1)]);
+
+        // `x+\optpair{z}`: synthesized `#1` (`d`) & literal `+` rebase to `\optpair{z}` `(2, 11)`,
+        // while mandatory `#2` (`z`) preserves its exact source span `(11, 1)`!
+        let f_pair = parse_full(
+            r"x+\optpair{z}",
+            &MOCK_REGISTRY,
+            &env_opt,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let SemanticKind::Row { items, .. } = &f_pair.program.root.kind else {
+            panic!("expected root Row");
+        };
+        let spans_pair: Vec<(u32, u32)> = items
+            .iter()
+            .map(|it| (it.rel_src_start, it.src_len))
+            .collect();
+        assert_eq!(spans_pair, vec![(0, 1), (1, 1), (2, 11), (2, 11), (11, 1)]);
+
+        // Claude #4877059346 multi-chunk incremental `splice_root_window` reproducers:
+        let filler: String = (0..60)
+            .map(|i| format!("a_{{{i}}}"))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let base_src = format!(r"x + {filler} + \opt + y");
+        let base_parsed = parse_full(
+            &base_src,
+            &MOCK_REGISTRY,
+            &env_opt,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(base_parsed.notices.is_empty());
+
+        // Case A: Replace `\opt` with `\opt[q]`:
+        {
+            let mut s = base_src.clone();
+            let pos = s.rfind(r"\opt").unwrap();
+            let inc = assert_edit_matches_cold(
+                &base_parsed,
+                &mut s,
+                pos..(pos + 4),
+                r"\opt[q]",
+                &env_opt,
+                &mut cache,
+            );
+            assert!(inc.stats.ir_reused >= 30);
+        }
+        // Case B: Insert `' '` immediately after `\opt`:
+        {
+            let mut s = base_src.clone();
+            let after = s.rfind(r"\opt").unwrap() + 4;
+            let inc = assert_edit_matches_cold(
+                &base_parsed,
+                &mut s,
+                after..after,
+                " ",
+                &env_opt,
+                &mut cache,
+            );
+            assert!(inc.stats.ir_reused >= 30);
+        }
+        // Case C: Insert `z+` immediately before `\opt`:
+        {
+            let mut s = base_src.clone();
+            let before = s.rfind(r"\opt").unwrap();
+            let inc = assert_edit_matches_cold(
+                &base_parsed,
+                &mut s,
+                before..before,
+                "z+",
+                &env_opt,
+                &mut cache,
+            );
+            assert!(inc.stats.ir_reused >= 30);
+        }
+        // Case D: Insert `[w]` immediately after `\opt`, then delete `[w]` back to `\opt`:
+        {
+            let mut s = base_src.clone();
+            let after = s.rfind(r"\opt").unwrap() + 4;
+            let step1 = assert_edit_matches_cold(
+                &base_parsed,
+                &mut s,
+                after..after,
+                "[w]",
+                &env_opt,
+                &mut cache,
+            );
+            assert!(step1.stats.ir_reused >= 30);
+            let step2 = assert_edit_matches_cold(
+                &step1,
+                &mut s,
+                after..(after + 3),
+                "",
+                &env_opt,
+                &mut cache,
+            );
+            assert!(step2.stats.ir_reused >= 30);
+        }
+    }
+
+    // 2. Codex #4877025743 & Claude #4877059692: Record symbol references before dispatching
+    //    frozen builtin aliases (`\let\a=\alpha`, `\let\myl=\limits`, stop-condition & barrier aliases):
+    {
+        use crate::parse::symbol::DefId;
+        let env = mock_env();
+        let mut cache = ParseCache::new(10702);
+
+        // `\let\a=\alpha\a\a`:
+        let src_let = r"\let\a=\alpha\a\a";
+        let f_let = parse_full(src_let, &MOCK_REGISTRY, &env, &mut cache, MathLevel::Disp);
+        assert!(f_let.notices.is_empty());
+        assert_eq!(f_let.symbols.defs.len(), 1);
+        let def_a = &f_let.symbols.defs[0];
+        assert_eq!(def_a.id, DefId(0));
+        assert_eq!(
+            f_let
+                .symbols
+                .definition_at(13)
+                .map(|d| (d.id, d.name_span.start, d.name_span.len)),
+            Some((DefId(0), 4, 2))
+        );
+        assert_eq!(
+            f_let
+                .symbols
+                .definition_at(15)
+                .map(|d| (d.id, d.name_span.start, d.name_span.len)),
+            Some((DefId(0), 4, 2))
+        );
+        let ref_spans: Vec<(u32, u32)> = f_let
+            .symbols
+            .references_to(DefId(0))
+            .map(|r| (r.span.start, r.span.len))
+            .collect();
+        assert_eq!(ref_spans, vec![(13, 2), (15, 2)]);
+
+        // Frozen trailing `NucleusModifier` alias `\let\myl=\limits \sum\myl_0^n + \sum\myl_1^m`:
+        let src_lim = r"\let\myl=\limits \sum\myl_0^n + \sum\myl_1^m";
+        let f_lim = parse_full(src_lim, &MOCK_REGISTRY, &env, &mut cache, MathLevel::Disp);
+        assert!(f_lim.notices.is_empty());
+        assert_eq!(f_lim.symbols.defs.len(), 1);
+        let first_myl = src_lim.find(r"\myl_0").unwrap() as u32;
+        let second_myl = src_lim.find(r"\myl_1").unwrap() as u32;
+        assert_eq!(
+            f_lim.symbols.definition_at(first_myl).map(|d| d.id),
+            Some(DefId(0))
+        );
+        assert_eq!(
+            f_lim.symbols.definition_at(second_myl).map(|d| d.id),
+            Some(DefId(0))
+        );
+        let lim_ref_spans: Vec<(u32, u32)> = f_lim
+            .symbols
+            .references_to(DefId(0))
+            .map(|r| (r.span.start, r.span.len))
+            .collect();
+        assert_eq!(lim_ref_spans, vec![(first_myl, 4), (second_myl, 4)]);
+
+        // Frozen delimiter / barrier / split aliases (`\right`, `\middle`, `\\`, `\end`, `\over`):
+        let src_barriers = r"\let\myr=\right \let\mym=\middle \let\myrow=\\ \let\myend=\end \let\myov=\over \left( a \mym| b \myr) + \begin{matrix} c \myrow d \myend{matrix} + {u \myov v}";
+        let f_bar = parse_full(
+            src_barriers,
+            &MOCK_REGISTRY,
+            &env,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(f_bar.notices.is_empty());
+        assert_eq!(f_bar.symbols.defs.len(), 5);
+        for idx in 0..5u32 {
+            let refs_for_def: Vec<_> = f_bar.symbols.references_to(DefId(idx)).collect();
+            assert_eq!(
+                refs_for_def.len(),
+                1,
+                "expected 1 recorded reference for frozen alias DefId({idx})"
+            );
+        }
+
+        // Multi-chunk incremental edits & cache invalidation when shadowing builtin `\limits` or editing `\let\a=\alpha`:
+        let filler: String = (0..50)
+            .map(|i| format!("u_{{{i}}}"))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let mut inc_src = format!(r"\let\a=\alpha + {filler} + \a + \sum\limits_0^n + z");
+        let mut cur = parse_full(&inc_src, &MOCK_REGISTRY, &env, &mut cache, MathLevel::Disp);
+        assert_eq!(cur.symbols.references_to(DefId(0)).count(), 1);
+
+        // Append another ` + \a` at the tail (root-window splice preserves `DefId(0)` and adds new ref):
+        let z_pos = inc_src.rfind("z").unwrap();
+        cur = assert_edit_matches_cold(
+            &cur,
+            &mut inc_src,
+            z_pos..(z_pos + 1),
+            r"z + \a",
+            &env,
+            &mut cache,
+        );
+        assert_eq!(cur.symbols.references_to(DefId(0)).count(), 2);
+
+        // Prepend `\gdef\limits{X} + ` at offset 0 so the cached tail chunk containing `\sum\limits_0^n`
+        // must invalidate via its negative `active_read_set` probe on `"limits"`!
+        let cur = assert_edit_matches_cold(
+            &cur,
+            &mut inc_src,
+            0..0,
+            r"\gdef\limits{X} + ",
+            &env,
             &mut cache,
         );
         assert!(cur.notices.is_empty());

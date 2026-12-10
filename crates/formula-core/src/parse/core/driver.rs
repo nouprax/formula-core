@@ -36,7 +36,8 @@ use crate::parse::host::{
 use crate::parse::notice::{ErrorId, Fix, Notice, NoticeLevel, RelSpan, TextSpan};
 use crate::parse::symbol::{
     DefId, GroupOpenTag, MacroShapeSummary, NamespaceId, RelDefEntry, RelDefTarget,
-    RelExpansionEntry, RelRefEntry, RelScope, RelSymbolDelta, ScopeId, SymbolId, SymbolTable,
+    RelExpansionEntry, RelParentScope, RelRefEntry, RelScope, RelSymbolDelta, ScopeId, SymbolId,
+    SymbolTable,
 };
 use crate::parse::tree::{
     ChunkPayload, LoweredProgram, MAX_CHUNK_FANOUT, NodeFlags, NodeSemanticIndex, ParsedFormula,
@@ -1738,6 +1739,8 @@ impl<'a, 's> Host<'a, 's> {
             };
             let peek_text = text_buf.as_str();
 
+            let mut alias_ref: Option<(SymbolId, Option<DefId>)> = None;
+            let mut effective_alias_sym = alias_sym;
             let mod_spec: Option<(&'static ElementSpec, u16, bool)> = match kind {
                 LexAtomKind::ControlWord | LexAtomKind::ControlChar => {
                     let cs = peek_text.strip_prefix('\\').unwrap_or(peek_text);
@@ -1746,23 +1749,52 @@ impl<'a, 's> Host<'a, 's> {
                             .element_by_id(fid)
                             .filter(|s| s.role == ElementRole::NucleusModifier)
                             .map(|s| (s, 0, true))
-                    } else if self
-                        .env
-                        .lookup_symbol(cs)
-                        .and_then(|sym| self.env.get_raw(NamespaceId::CONTROL_SEQ, sym))
-                        .is_some()
+                    } else if let Some(user_def) = self.env.peek_control_seq_unrecorded(cs).cloned()
                     {
-                        None
+                        if let Some(fid) = user_def.frozen_element
+                            && let Some(spec) = self
+                                .registry
+                                .element_by_id(fid)
+                                .filter(|s| s.role == ElementRole::NucleusModifier)
+                        {
+                            let sym = self.env.intern_symbol(cs);
+                            let _ = self.env.probe(
+                                NamespaceId::CONTROL_SEQ,
+                                sym,
+                                &mut self.active_read_set,
+                                &self.active_env_delta,
+                            );
+                            alias_ref = Some((sym, user_def.def_id));
+                            effective_alias_sym = Some(sym);
+                            Some((spec, 0, true))
+                        } else {
+                            None
+                        }
+                    } else if let Some((spec, idx)) = self
+                        .registry
+                        .resolve_control_seq(
+                            cs,
+                            self.cursor.lex_mode(),
+                            self.env.pkg_ranks(),
+                            self.env.active_pkgs(),
+                        )
+                        .filter(|(s, _)| s.role == ElementRole::NucleusModifier)
+                    {
+                        let sym = self.env.intern_symbol(cs);
+                        let _ = self.env.probe(
+                            NamespaceId::CONTROL_SEQ,
+                            sym,
+                            &mut self.active_read_set,
+                            &self.active_env_delta,
+                        );
+                        self.active_read_set.record_pkg_requirement(
+                            self.env.non_binding_config_hash128(),
+                            self.env.active_pkgs(),
+                            PkgMask::EMPTY,
+                        );
+                        Some((spec, idx, false))
                     } else {
-                        self.registry
-                            .resolve_control_seq(
-                                cs,
-                                self.cursor.lex_mode(),
-                                self.env.pkg_ranks(),
-                                self.env.active_pkgs(),
-                            )
-                            .filter(|(s, _)| s.role == ElementRole::NucleusModifier)
-                            .map(|(s, idx)| (s, idx, false))
+                        None
                     }
                 }
                 _ => {
@@ -1782,12 +1814,20 @@ impl<'a, 's> Host<'a, 's> {
             let Some((spec, trig_idx, is_frozen)) = mod_spec else {
                 break;
             };
+            if let (Sink::Full(fb), Some((sym, def_id))) = (&mut self.sink, alias_ref) {
+                fb.record_symbol_ref(
+                    NamespaceId::CONTROL_SEQ,
+                    sym,
+                    span.to_abs(self.cursor.scope_base()),
+                    def_id,
+                );
+            }
             let site = TriggerSite {
                 elem_id: spec.id,
                 trigger_idx: trig_idx,
                 span,
                 frozen_builtin: is_frozen,
-                alias_sym,
+                alias_sym: effective_alias_sym,
             };
             self.dispatch_element(spec, site).await;
         }
@@ -1832,6 +1872,14 @@ impl<'a, 's> Host<'a, 's> {
             )
             .cloned()
         {
+            if let Sink::Full(fb) = &mut self.sink {
+                fb.record_symbol_ref(
+                    NamespaceId::CONTROL_SEQ,
+                    sym,
+                    span.to_abs(self.cursor.scope_base()),
+                    user_def.def_id,
+                );
+            }
             if user_def.is_undefined_tombstone {
                 let sp = self.eat_atom(RoleTag::CMD, SemTokClass::MacroCall);
                 let cb = self.registry.hooks.on_undefined_control_seq;
@@ -1851,14 +1899,6 @@ impl<'a, 's> Host<'a, 's> {
                 };
                 self.dispatch_element(spec, site).await;
                 return true;
-            }
-            if let Sink::Full(fb) = &mut self.sink {
-                fb.record_symbol_ref(
-                    NamespaceId::CONTROL_SEQ,
-                    sym,
-                    span.to_abs(self.cursor.scope_base()),
-                    user_def.def_id,
-                );
             }
             return self.expand_user_macro_call(cs_name, &user_def).await;
         }
@@ -1959,6 +1999,7 @@ impl<'a, 's> Host<'a, 's> {
         let cmd_sp = self.eat_atom(RoleTag::CMD, SemTokClass::MacroCall);
         let mut total_sp = cmd_sp;
         let mut args: Vec<Vec<VirtualAtom>> = Vec::with_capacity(def.arity as usize);
+        let mut opt_arg0_used_default = false;
 
         for p_idx in 0..def.arity {
             if p_idx == 0
@@ -1979,6 +2020,7 @@ impl<'a, 's> Host<'a, 's> {
                     total_sp = total_sp.cover(sp);
                     args.push(arg_toks);
                 } else {
+                    opt_arg0_used_default = true;
                     args.push(default_toks.to_vec());
                 }
                 continue;
@@ -2028,9 +2070,17 @@ impl<'a, 's> Host<'a, 's> {
                 }
                 MacroBodyPiece::Param(idx) => {
                     if let Some(arg) = args.get(*idx as usize) {
+                        let rebase_default = *idx == 0 && opt_arg0_used_default;
                         for a in arg {
                             preview.push_str(a.text.as_str());
-                            expanded.push(a.clone());
+                            if rebase_default {
+                                expanded.push(VirtualAtom {
+                                    origin_span: total_sp,
+                                    ..a.clone()
+                                });
+                            } else {
+                                expanded.push(a.clone());
+                            }
                         }
                     }
                 }
@@ -2396,12 +2446,12 @@ impl<'a, 's> Host<'a, 's> {
                     let mut local_def_ids = Vec::with_capacity(rel_sym.defs.len());
                     for d in &rel_sym.defs {
                         let d_sym = self.env.intern_sym_key(&d.symbol);
-                        let cur_scope =
-                            d.rel_scope
-                                .decode(replay_scope_id0, enc_cur_scope, enc_par_scope);
-                        let parent_scope = d
-                            .rel_parent_scope
-                            .map(|ps| ps.decode(replay_scope_id0, enc_cur_scope, enc_par_scope));
+                        let cur_scope = d.rel_scope.decode(replay_scope_id0, enc_cur_scope);
+                        let parent_scope = d.rel_parent_scope.decode(
+                            replay_scope_id0,
+                            enc_cur_scope,
+                            enc_par_scope,
+                        );
                         let new_def_id = fb.record_symbol_def_with_scope(
                             d.namespace,
                             d_sym,
@@ -2429,9 +2479,7 @@ impl<'a, 's> Host<'a, 's> {
                     };
                     for r in &rel_sym.refs {
                         let r_sym = self.env.intern_sym_key(&r.symbol);
-                        let ref_scope =
-                            r.rel_scope
-                                .decode(replay_scope_id0, enc_cur_scope, enc_par_scope);
+                        let ref_scope = r.rel_scope.decode(replay_scope_id0, enc_cur_scope);
                         fb.record_symbol_ref_with_scope(
                             r.namespace,
                             r_sym,
@@ -2537,26 +2585,18 @@ impl<'a, 's> Host<'a, 's> {
             let leaf_steps0 = self.budget.work_steps;
             self.max_observed_depth = self.logical_depth;
 
-            let (
-                notice_idx0,
-                def_idx0,
-                ref_idx0,
-                exp_idx0,
-                leaf_scope_id0,
-                enc_cur_scope,
-                enc_par_scope,
-            ) = match &self.sink {
-                Sink::Batch(_) => (0, 0, 0, 0, 1, ScopeId(0), None),
-                Sink::Full(fb) => (
-                    fb.notices.len(),
-                    fb.symbols.defs.len(),
-                    fb.symbols.refs.len(),
-                    fb.symbols.expansions.len(),
-                    fb.next_scope_id(),
-                    fb.current_scope_id(),
-                    fb.parent_scope_id(),
-                ),
-            };
+            let (notice_idx0, def_idx0, ref_idx0, exp_idx0, leaf_scope_id0, enc_cur_scope) =
+                match &self.sink {
+                    Sink::Batch(_) => (0, 0, 0, 0, 1, ScopeId(0)),
+                    Sink::Full(fb) => (
+                        fb.notices.len(),
+                        fb.symbols.defs.len(),
+                        fb.symbols.refs.len(),
+                        fb.symbols.expansions.len(),
+                        fb.next_scope_id(),
+                        fb.current_scope_id(),
+                    ),
+                };
             let entries_idx0 = self.groups.last().map_or(0, |g| g.entries.len());
             if let Some(grp) = self.groups.last_mut() {
                 grp.slice_watermark = entries_idx0;
@@ -2666,7 +2706,6 @@ impl<'a, 's> Host<'a, 's> {
                             leaf_abs_start,
                             leaf_scope_id0,
                             enc_cur_scope,
-                            enc_par_scope,
                         );
                         let sem_nodes = fb.sem_index.collect_for_chunk(&green_leaf);
                         let env_delta_opt = (!leaf_delta.is_empty()).then(|| Arc::new(leaf_delta));
@@ -2753,7 +2792,6 @@ fn build_rel_symbol_delta(
     leaf_abs_start: u32,
     leaf_scope_id0: u32,
     enc_cur_scope: ScopeId,
-    enc_par_scope: Option<ScopeId>,
 ) -> RelSymbolDelta {
     let to_rel = |sp: TextSpan| RelSpan::new(sp.start.saturating_sub(leaf_abs_start), sp.len);
     let defs: Vec<RelDefEntry> = symbols.defs[def_idx0..]
@@ -2763,10 +2801,8 @@ fn build_rel_symbol_delta(
             symbol: exit_env.sym_key(d.symbol),
             name_span: to_rel(d.name_span),
             decl_span: to_rel(d.decl_span),
-            rel_scope: RelScope::encode(d.scope, leaf_scope_id0, enc_cur_scope, enc_par_scope),
-            rel_parent_scope: d
-                .parent_scope
-                .map(|ps| RelScope::encode(ps, leaf_scope_id0, enc_cur_scope, enc_par_scope)),
+            rel_scope: RelScope::encode_def(d.scope, d.is_global, leaf_scope_id0, enc_cur_scope),
+            rel_parent_scope: RelParentScope::encode(d.parent_scope, leaf_scope_id0, enc_cur_scope),
             is_global: d.is_global,
             preview: Arc::clone(&d.preview),
             survives_at_exit: exit_env.current_def_id(d.namespace, d.symbol) == Some(d.id),
@@ -2797,7 +2833,7 @@ fn build_rel_symbol_delta(
                 namespace: r.namespace,
                 symbol: r_key,
                 span: to_rel(r.span),
-                rel_scope: RelScope::encode(r.scope, leaf_scope_id0, enc_cur_scope, enc_par_scope),
+                rel_scope: RelScope::encode_ref(r.scope, leaf_scope_id0, enc_cur_scope),
                 target,
             }
         })
