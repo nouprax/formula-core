@@ -238,11 +238,11 @@ pub enum ElementRole {
     /// `StyleSwitch` markers so `x\rm^2` / `x'\rm^2` attach to `x` / `x'`), or synthesizes an empty
     /// nucleus if none exists in the current segment: `^`, `_`, `'`, `\limits`, `\nolimits`, `\displaylimits`.
     NucleusModifier,
-    /// Mutates active style state in Two-Tier TeX scoping (`tests/render.rs:2329-2351, 2731-2774`):
+    /// Mutates active style state in Two-Tier TeX / e-TeX scoping (`tex.web`, `etex.ch` `[48.1191]`):
     /// (a) math-list `style_node`s (`\displaystyle`..`\scriptscriptstyle`) append `ListEntry::StyleSwitch`
-    /// to the active `mlist` (reset at `GroupSplit` `\over`, preserved across `\middle` in one `left_right` `mlist`);
-    /// (b) group-scoped declarations (`\color`, `\large`/size, `\rm`/`\bf` `\fam`, `\hsize`) update
-    /// `GroupFrame::group_style` (+ inline `StyleChange` marker) and restore only at group exit (`}`, `\right`, `\end`).
+    /// to the active `mlist` (reset at `GroupSplit` `\over`, preserved across `\middle` on the spliced `mlist` `q`);
+    /// (b) group-local declarations (`\color`, `\large`/size, `\rm`/`\bf` `\fam`, `\hsize`) bind to the active
+    /// TeX group — persisting across `GroupSplit` `\over` until `}`, while popping at `\middle`'s `unsave` + `push_math`!
     ScopeSwitch,
     /// Partitions the enclosing `GroupFrame` `mlist` at the split point (`tex.web` `math_fraction`; at most
     /// one per group, else `AmbiguousUseOf`), keeping `mlist` `style_node`s (`\displaystyle`) inside the
@@ -285,6 +285,7 @@ pub struct ElementAlgebra {
     pub barrier: BarrierMask,           // CELL_AMP | ROW_BRK (active at relative brace depth 0!) | MIDDLE | OF
     pub body: BodyStructure,            // Inline | Sequence | Grid { cell_sep, row_sep }
     pub mutates_env: bool,              // `\def`, `\newcommand`, `\let`, `\definecolor`, `\require`, `\setOptions`
+    pub mutates_container_state: bool,  // `bussproofs` `\AxiomC`..`\DisplayProof`, `\cellcolor`, `\tag` (`HAS_CONTAINER_STATE`)
     pub opaque_lex: bool,               // `\verb` and raw-scanned payloads (`NodeFlags::OPAQUE_LEX`)
 }
 ```
@@ -321,17 +322,19 @@ impl<'a, 's> Host<'a, 's> {
     pub async fn parse_group_until(&mut self, stop: StopCond, mode: LexMode) -> (Vec<SemanticItem>, StopOutcome) { /* ... */ }
 
     // ── 3. List-Segment Style Switches, Whole-Group Splits & Container State Slots ──
-    /// Appends a `ListEntry::StyleSwitch` marker (`\color{red}`, `\bf`, `\displaystyle`, `\large`, `\hsize`)
-    /// to the active segment of the current `GroupFrame` and updates the derived segment style.
+    /// Applies a math-list `style_node` (`\displaystyle`..`\scriptscriptstyle`) or group-local declaration
+    /// (`\color{red}`, `\bf`, `\large`, `\hsize`) to the active `mlist` / `GroupFrame`.
     pub fn push_style_switch(&mut self, switch: StyleMutation, span: RelSpan);
 
-    /// Closes the current style segment into the numerator list, records the `GroupSplit` (`\over`,
-    /// `\choose`, `\above`), and resets the active segment style back to `group.entry_style`!
-    /// Emits `DiagOrigin::Strict` `ErrorId::AmbiguousUseOf` if a split already exists in this group.
+    /// Closes the current `mlist` into the numerator, records the `GroupSplit` (`\over`, `\choose`, `\above`),
+    /// and opens a fresh denominator `mlist` (resetting `mlist` `MathLevel` while keeping `GroupFrame`
+    /// `\color`/size/`\fam`). Emits `DiagOrigin::Strict` `ErrorId::AmbiguousUseOf` on a second split.
     pub fn record_group_split(&mut self, spec: GroupSplitRecord) -> Result<(), Notice>;
 
     /// Accesses Core-owned per-group or per-row accumulator state keyed by `T: GroupExtState`
-    /// (`bussproofs` proof stack, `align` `RowTagSpec`, `colortbl` `\rowcolor`/`\cellcolor`, `\shoveleft`).
+    /// (`bussproofs` proof stack, `align` `RowTagSpec`, `colortbl` `\rowcolor`/`\cellcolor`, `\shoveleft`),
+    /// automatically flagging the active `SyntaxChunk` with `NodeFlags::HAS_CONTAINER_STATE` (cleared once
+    /// the owning `GroupFrame` / `RowFrame` closes).
     pub fn group_state_mut<T: GroupExtState>(&mut self) -> &mut T;
     pub fn row_state_mut<T: RowExtState>(&mut self) -> Option<&mut T>;
 
@@ -407,13 +410,14 @@ fn parse_color_switch(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<Sem
     None
 }
 ```
-Preserving `main`'s exact TeX / e-TeX / `color.sty` semantics (`tests/render.rs:2329-2351, 2731-2774`, `tests/incremental.rs:2216-2276`; documented in `docs/mathjax-architecture.md` §Departures vs. MathJax's `StyleItem`/`ColorItem` stop-at-`\over`/`\middle`):
-1. **Segment Reset vs. Group Persistence**:
-   * At `ELEM_OVER` (`ElementRole::GroupSplit`), `host.record_group_split(...)` closes the numerator `mlist` and opens a fresh denominator `mlist`: math-list `style_node`s (`\displaystyle`..`\scriptscriptstyle`) stay confined to the numerator (`{\displaystyle a \over b}` sets `a` in display style and `b` in denominator style, `tests/render.rs:2350`), whereas group-scoped `\color`, `\large`/size, and `\rm`/`\bf` (`\fam`) persist across `\over` until the enclosing `}` (`{\large a \over b}` == `{\large{a \over b}}`, `{a \large b \over c}` scales `b`, the rule, and `c`; `{\color{red} x \over y}` and `{a \color{red} x \over y}` color `x`, the rule, and `y` red while leaving `a` uncolored, `tests/render.rs:2335-2349, 2734-2738`).
-   * Inside `\left .. \middle .. \right` (`etex.web` `left_right`, a single TeX group and single `mlist`), `\scriptstyle`, `\color`, `\large`, and `\rm`/`\bf` all persist across `\middle` onto subsequent segments until `\right` (`tests/render.rs:2769`, `tests/incremental.rs:2216-2276`, removing the legacy `is_strict` `\rm` reset split in `lower.rs:2719-2722`).
-2. **Delimiter & Rule Styling (`\middle`/`\right` vs. `\choose`/`\*withdelims`)**:
-   * **`\left .. \middle .. \right`**: `\left(` uses `group.entry_style`, while **`\middle` and `\right` delimiters take the active style/ink/scale immediately before their cut point** (`\left(\color{red} a \middle| b \right)` and `\left(\color{red} a \right)` draw `|` and `)` in `red`, `compose/rules.rs:4423-4466`).
-   * **`GroupSplit` (`\over`, `\choose`, `\atopwithdelims`, `\abovewithdelims`)**: TeX `fin_mlist` sizes both outer delimiters at end-of-group (`{\large a \choose b}`), whereas `\color{red}` pushes its color whatsit inside the numerator *after* group entry — so the **opening delimiter** (`(` in `{\color{red} a \choose b}` / `{\color{red} x \atopwithdelims() y}`) keeps **`group.entry_style` ink** (`None`), while the fraction rule, denominator, and **closing delimiter** (`)`) inherit the active group ink (`red`, `tests/render.rs:2739-2740`, `compose/rules.rs:4126-4199`).
+Following verbatim TeX (`tex.web` `math_fraction` / `fin_mlist`), e-TeX (`texk/web2c/etexdir/etex.ch` `[48.1191]` `l.2612-2621`), and LaTeX `color.sty`:
+1. **`GroupSplit` (`\over`, `\choose`, `\*withdelims`) — `mlist` Split Within One Group** (live on `main` in `tests/render.rs:2329-2351, 2731-2740` and recorded in `docs/mathjax-architecture.md:276-277`):
+   * `host.record_group_split(...)` closes the numerator `mlist` and opens a fresh denominator `mlist` without ending the TeX group: math-list `style_node`s (`\displaystyle`..`\scriptscriptstyle`) stay confined to the numerator (`{\displaystyle a \over b}` sets `a` in display style and `b` in denominator style), whereas group-local `\color`, `\large`/size, and `\rm`/`\bf` (`\fam`) persist across `\over` until `}` (`{\large a \over b}` == `{\large{a \over b}}`, `{a \large b \over c}` scales `b`, the rule, and `c`; `{\color{red} x \over y}` and `{a \color{red} x \over y}` color `x`, the rule, and `y` red while leaving `a` uncolored).
+   * **Outer delimiters**: `fin_mlist` sizes both delimiters at end-of-group (`{\large a \choose b}`), whereas `\color{red}` pushes its color whatsit inside the numerator *after* group entry — so the **opening delimiter** (`(` in `{\color{red} a \choose b}` / `{\color{red} x \atopwithdelims() y}`) keeps **`group.entry_style` ink** (`None`), while the rule, denominator, and **closing delimiter** (`)`) take `red`.
+2. **`\left .. \middle .. \right` — `unsave` + `push_math(math_left_group)` Spliced Onto One `mlist`** (`etex.ch` `[48.1191]`):
+   * At each `\middle`, e-TeX runs `q := fin_mlist(p); unsave; {end of |math_left_group|}` and then `push_math(math_left_group); link(head) := q; tail := p; delim_ptr := p;`:
+     * **Continuous `mlist` `style_node`s (`\displaystyle`..`\scriptscriptstyle`)**: remain on `q` and **persist across `\middle`** (`\left(\scriptstyle a \middle| b \right)` keeps `b` in `\scriptstyle`; added to `docs/mathjax-architecture.md` §Departures in Phase 2 alongside `ELEM_LEFT_RIGHT`).
+     * **Group-local state (`\rm`/`\bf` `\fam`, `\large`/size, `\color`'s `\aftergroup\reset@color`, local `\def`/`\let`)**: **`unsave` restores all local state at `\middle`** back to `\left`'s enclosing entry state! Because `\middle`'s delimiter noad `p` is linked into `q` *before* `unsave`, **`\middle` (and `\right` at the end of the final segment) renders its delimiter with the style/ink/scale active immediately before the cut point**, while content *after* `\middle` restores the outer color, font, size, and bindings (`\left(\color{red} a \middle| b \right)` colors `a` and `|` red while `b` and `)` are uncolored; `\left(\rm a \middle| b \right)` restores `b` to italic; `\left(\large a \middle| b \right)` restores `b`'s size; `\left(\color{red} a \right)` colors `)` red — unifying `main`'s legacy `lower.rs:2719-2722` vs. `tests/incremental.rs:2216-2276` #57 & `tests/render.rs:2769` split in Phase 2).
 3. `ELEM_OVER.lsp.on_actions` offers *"Convert `{num \over den}` to `\frac{num}{den}`"*.
 
 #### 4. Brace-Depth-Exact Grid Environments (`\begin{array}{c} {a \\ b} \end{array}`)
@@ -422,7 +426,7 @@ Preserving `main`'s exact TeX / e-TeX / `color.sty` semantics (`tests/render.rs:
 * **Inside `{...}` (`brace_depth_in_cell > 0`)**: Matching MathJax 4.1.3, `\\` is **not** a grid row separator — it is a valid in-brace newline (`SemanticKind::LineBreak`), so `\begin{array}{c} {a \\ b} \end{array}` produces **1 row, 1 cell** containing `a`, newline, `b`! Conversely, `&` at `brace_depth_in_cell > 0` immediately emits `DiagOrigin::Strict` `ErrorId::Misplaced` (`"Misplaced &"`).
 
 #### 5. Cross-Sibling Container State (`bussproofs` & Standalone `\fCenter`)
-* `\AxiomC`, `\LeftLabel`, `\RightLabel`, `\dashedLine`, `\BinaryInfC`..`\QuinaryInfC`, and `\DisplayProof` store their proof stack in Core's enclosing `GroupFrame` via `host.group_state_mut::<ProofGroupState>()`, drained into `SemanticKind::ProofTree` on `\DisplayProof` or `prooftree` exit.
+* `\AxiomC`, `\LeftLabel`, `\RightLabel`, `\dashedLine`, `\BinaryInfC`..`\QuinaryInfC`, and `\DisplayProof` (`algebra.mutates_container_state = true`) store their proof stack in Core's enclosing `GroupFrame` via `host.group_state_mut::<ProofGroupState>()`, drained into `SemanticKind::ProofTree` on `\DisplayProof` or `prooftree` exit. `NodeFlags::HAS_CONTAINER_STATE` excludes unbraced proof chunks from partial chunk-level `ParseCache` reuse while clearing at the closed `prooftree` / `{...}` boundary (§5.2–§5.3).
 * `ELEM_FCENTER` is a standalone no-op `ElementRole::Atom` (`empty Row`, matching `BussproofsMethods.FCenter`), while `\Axiom$...\fCenter...$` and `\*Inf$...\fCenter...$` split their `$...$` token slice on the first top-level `\fCenter` token.
 
 #### 6. Opaque Raw-Scan (`\verb`) & Provenance-Preserving `mhchem` (`\ce`, `\pu`)
@@ -523,28 +527,31 @@ pub(crate) fn reparse_incremental(
 
     match plan_recombination(&zipper.container, &win, &algebra) {
         // Regime 1 — Pure Balanced Window (`!IMPURE_SHAPE` & neutral Dyck & no depth-0 barrier):
+        //   (`IMPURE_SHAPE` = `HAS_ENV_WRITE | DELIMITED_ARGS | HAS_GROUP_SPLIT | HAS_CONTAINER_STATE`)
         Recomb::BalancedWindow => { /* parse `dirty_atoms`, join B-trees in O(log N) */ }
 
         // Regime 2 — Right-Biased Unclosed-Opener Horizon (Suffix Live Typing Fix!):
-        //   Requires `!IMPURE_SHAPE` (no `\over` GroupSplit or impure/delimited macro),
-        //   `algebra.dyck.closes.is_empty()`, `algebra.dyck.opens` non-empty, and `win.right.is_empty()`.
+        //   Requires `!IMPURE_SHAPE`, `algebra.dyck.closes.is_empty()`,
+        //   `algebra.dyck.opens` non-empty, and `win.right.is_empty()`.
         Recomb::UnclosedTailHorizon => { /* parse tail horizon, join onto `win.left` in O(log N) */ }
 
         // Regime 3 — Row-Granular `BodyStructure::Grid` Slice (`!IMPURE_SHAPE`, neutral `{..}`/`\begin..\end`,
         //   splitting rows strictly at brace-depth-0 `\\` / `\cr` separators!):
         Recomb::GridRowSlice => { /* split grid row B-tree, reparse affected row(s) in O(log M) */ }
 
-        // Regime 4 — Impure/Delimited Macro, `GroupSplit` `\over`, or Crossed Container Delimiter:
+        // Regime 4 — Impure/Delimited Macro, `GroupSplit` `\over`, `HAS_CONTAINER_STATE` (`bussproofs`
+        //   `\AxiomC`..`\DisplayProof`, `\cellcolor`, `\tag`), or Crossed Container Delimiter:
         Recomb::AscendContainer => { /* pop 1 zipper frame and retry at parent container */ }
     }
 }
 ```
 
-### 5.3 Entry-Style `ParseCache`, `EnvDelta` Replay, Collision Verification & Exact `EnvEpoch`
+### 5.3 Entry-Style `ParseCache`, `EnvDelta` Replay, Container-State Guard & Exact `EnvEpoch`
 
 * **Keyed on Chunk Entry `ScopeStyle` + Structural Collision Verification + `EnvDelta` Replay**: `ParseCache` keys on `(chunk.hash128, LexMode, chunk_entry_style)` as a hash bucket and **always** confirms `Arc::ptr_eq(&entry.green, candidate) || entry.green == candidate` (iterative `PartialEq`) plus `budget.can_reuse(&entry.cost) && depth + entry.max_rel_depth <= MAX_NESTING` (`lower.rs:531-534`) before accepting a hit. On a hit, `Host` replays:
   1. `entry.sem_items: Arc<[SemanticItem]>`, `entry.exit_style: ScopeStyle`, `entry.cost`, and parent-relative `Notice` / `SymbolTable` records; and
   2. **`entry.env_delta: Option<Arc<ChunkEnvDelta>>`** (`None` $O(1)$ fast path for declaration-free chunks), merging both `local_delta` (unbraced chunk-level `\def`/`\newcommand`/`\let` visible to subsequent chunks in the same group) and `global_delta` (`\gdef`, `\xdef`, `\global\def`, `\global\let`, `\definecolor`, `\require`, `autoload`, `\setOptions`, `\mathtoolsset`, `\newtagform`/`\usetagform`, matching `lower.rs:537-552`) into `Host.env` (bumping `EnvEpoch` when non-empty) so downstream chunks observe identical bindings!
+* **Container-State Exclusion at Chunk Level, Full Reuse at Closed Containers (`NodeFlags::HAS_CONTAINER_STATE`)**: Unbraced `SyntaxChunk`s flagged with `HAS_CONTAINER_STATE` (`bussproofs` `\AxiomC`..`\DisplayProof`, `colortbl` `\cellcolor`/`\rowcolor`, `\tag`/`\raisetag`) **bypass chunk-level `ParseCache` lookup and insertion**, always executing against and mutating the live `GroupFrame` / `RowFrame` accumulator when their owning container reparses (while pure-math sibling chunks `!HAS_CONTAINER_STATE` in the same group still hit `ParseCache` in $O(1)$!). `HAS_CONTAINER_STATE` clears when the owning `GroupFrame` / `RowFrame` closes, so complete `\begin{prooftree}...\end{prooftree}`, `{ \AxiomC{A}...\DisplayProof }`, and grid-row `SyntaxNode`s remain 100% cacheable.
 * **Exact `(session_id, EnvEpoch)` + CoW `Arc::ptr_eq` Witness**: `ParseCache` lives in `&mut Session` / `&mut Document` (keeping `Snapshot: Send + Sync` with zero `Cell`). Matching `(env.session_id, env.epoch) == (entry.verified_session_id, entry.verified_epoch)` validates `BindingEnv` in **$O(1)$ (zero collision risk)**; otherwise `CompactReadSet::matches_exact(env)` checks `(NamespaceId, SymbolId)` probes via `Arc::ptr_eq` / exact payload equality.
 
 ### 5.4 Parse-Stage vs. End-to-End Keystroke Complexity & Boundary-Exact `ChunkedRow`
@@ -599,8 +606,8 @@ Each `FormulaSlot` in `Document` tracks **three independent channels** (committi
 | Phase | Deliverables & Switch Point | CI Gate on Merge (`main` stays 100% operational) |
 |---|---|---|
 | **Phase 1: Parallel `parse::core` Kernel** | Land `src/parse/{element, host, tree, symbol, notice}.rs` and `src/parse/core/{rope, lexer, cursor, dyck, incremental, env, cache, sink, driver}.rs` alongside existing `cst.rs` + `semantic/`. | Unit tests + 200,000-level `2 MiB`-stack iterative `Drop`/`Eq` tests; existing APIs untouched (`0%` Callgrind / WASM size delta). |
-| **Phase 2: Core TeX & `amsmath` Elements + Differential Harness** | Land `groups`, `modifiers`, `fractions`, `radicals_accents`, `symbols_switches`, `boxes`, `text` (`\verb`), `defs`, `refs_tags`, and `grids` under `src/parse/elements/`. | Differential test asserts `Sink::Batch == Sink::Full.strict_projection() == main` across base + `ams` records of `suite.tsv` and `layout/formulas.tsv`. |
-| **Phase 3: Extension Elements, Atomic Cutover & Legacy Deletion** | Land `mathtools`, `physics`, `mhchem` (`ProvenanceBuf` splice), `bussproofs`, `amscd`, `pkg_control`, and `Document`. **Atomically switch** `render_latex*`, `render_document*`, `render_latex_segments`, `compile_math`, and `Session` to `src/parse/`, **and delete `src/cst.rs` (2,702 lines) and `src/semantic/` (45,250 lines) in the same PR**. | Full `suite.tsv`, `layout/formulas.tsv`, `mhchem/cases.tsv`, `100` SVG snapshots, all 5 platform SDKs, `.wasm` release binary size check, and Callgrind `--callgrind-limits='ir=1%'` vs. `main`. |
+| **Phase 2: Core TeX & `amsmath` Elements + Differential Harness** | Land `groups` (`etex.ch` `[48.1191]` `\middle`), `modifiers`, `fractions`, `radicals_accents`, `symbols_switches`, `boxes`, `text` (`\verb`), `defs`, `refs_tags`, and `grids` under `src/parse/elements/`, and add `\left(\scriptstyle a\middle|b\right)` to `docs/mathjax-architecture.md` §Departures. | Differential test asserts `Sink::Batch == Sink::Full.strict_projection() == main` across base + `ams` records of `suite.tsv` and `layout/formulas.tsv`, plus `etex.ch` `[48.1191]` `\middle` scoping tests. |
+| **Phase 3: Extension Elements, Atomic Cutover & Legacy Deletion** | Land `mathtools`, `physics`, `mhchem` (`ProvenanceBuf` splice), `bussproofs`, `amscd`, `pkg_control`, and `Document`. **Atomically switch** `render_latex*`, `render_document*`, `render_latex_segments`, `compile_math`, and `Session` to `src/parse/` (aligning `tests/incremental.rs` #57 & `tests/render.rs:2769` to `etex.ch` `[48.1191]`), **and delete `src/cst.rs` (2,702 lines) and `src/semantic/` (45,250 lines) in the same PR**. | Full `suite.tsv`, `layout/formulas.tsv`, `mhchem/cases.tsv`, `100` SVG snapshots, all 5 platform SDKs, `.wasm` release binary size check, and Callgrind `--callgrind-limits='ir=1%'` vs. `main`. |
 | **Phase 4: Generic `src/lsp/` Methods & Host Bindings** | Expose `complete`, `help`, `hover` (+ inline SVG), `definition`, `references`, `rename`, `tokens*`, `outline`, `actions`, `format`, `folds`, `expand`, `occurrences`, `paired`, `swatches`, `hints` on `Session` & `Document` across Rust, C ABI, UniFFI, C#, and WASM. | Binding smoke tests (`tests/c/smoke.c`, Swift, Kotlin, .NET, Playwright Web editor) + `zero_g_j_y_public_identifier_audit`. |
 | **Phase 5: `crates/formula-lsp` Binary & Keystroke Fuzz Target** | Ship `crates/formula-lsp` stdio server binary and `fuzz/fuzz_targets/parse_incremental_lsp.rs` fuzzing arbitrary local edits + all 16 LSP queries at every keystroke. | `cargo-fuzz` corpus seed sweep. |
 
@@ -608,7 +615,7 @@ Each `FormulaSlot` in `Document` tracks **three independent channels** (committi
 
 1. **MathJax 4.1.3 Testsuite Parity & Departures Governance**:
    * On all **`2,910` of `2,949` inputs** in `crates/formula-core/testdata/mathjax-suite/suite.tsv`, `Sink::Batch` and `Sink::Full::first_strict_error()` match MathJax 4.1.3 identically except for the **`45` recorded departures** in `crates/formula-core/testdata/mathjax-suite/differences.tsv`.
-   * **Departures Rule**: `differences.tsv` may only stay unchanged or shrink; any intentional behavioral departure from MathJax 4.1.3 (including `main`'s TeX / e-TeX / `color.sty` scoping across `\over`, `\*withdelims`/`\choose`, and `\middle` alongside `x'\rm^2` at `docs/mathjax-architecture.md:192`) must be justified by primary TeX / LaTeX sources (*The TeXbook*, `tex.web`, `etex.web`, `.dtx` / `.sty`) and recorded in `docs/mathjax-architecture.md` §Departures in the same PR.
+   * **Departures Rule**: `differences.tsv` may only stay unchanged or shrink; any intentional behavioral departure from MathJax 4.1.3 (with `main`'s `\over` and `\*withdelims`/`\choose` scoping now recorded at `docs/mathjax-architecture.md:276-277` alongside `x'\rm^2` at `:192`, and `\left(\scriptstyle a\middle|b\right)` added in Phase 2) must be justified by primary TeX / LaTeX sources (*The TeXbook*, `tex.web`, `etex.ch`, `.dtx` / `.sty`) and recorded in `docs/mathjax-architecture.md` §Departures in the same PR.
 2. **XeTeX Layout, `mhchem` & Gallery Snapshot Parity**:
    * All **`189` formulas** in `crates/formula-core/testdata/layout/formulas.tsv` match XeTeX except the recorded entries in `testdata/layout/differences.tsv`.
    * All **`3,073` cases** in `crates/formula-core/testdata/mhchem/cases.tsv` (and `165,144` generated `scripts/mhchem/cases.mjs` inputs) and all **`100` SVG snapshots** in `crates/formula-core/tests/snapshots/` pass unchanged.
@@ -618,10 +625,10 @@ Each `FormulaSlot` in `Document` tracks **three independent channels** (committi
    * Incremental benchmarks verify sublinear scaling at size $N$ vs. $4N$ across prefix, flat-middle, unclosed-tail (`\frac{\sqrt{x + `), grid-row (`50 × 4` `align`), and 300-formula `Document` edits.
 4. **50,000-Step Differential Equivalence Corpus & Fuzz Gate**:
    * Incremental `Session` / `Document` outputs must match cold compilation bit-for-bit on `RenderTape` (`FCTP`), `Notice`s, `SymbolTable`, and `TokenSpan`s across traces covering:
-     * Style-switch + `GroupSplit` / `\middle` delimiter & segment cases: `{\displaystyle a \over b}`, `{\large a \over b}`, `{a \large b \over c}`, `{\color{red} a \over b}`, `{a \color{red} x \over y}`, `{\color{red} a \choose b}`, `{\color{red} x \atopwithdelims() y}`, `\left(\color{red} a \middle| b\right)`, `\left(\color{red} a \right)`, `\left(\rm a \middle| b\right)`;
+     * Style-switch + `GroupSplit` / `\middle` delimiter & segment cases: `{\displaystyle a \over b}`, `{\large a \over b}`, `{a \large b \over c}`, `{\color{red} a \over b}`, `{a \color{red} x \over y}`, `{\color{red} a \choose b}`, `{\color{red} x \atopwithdelims() y}`, `\left(\color{red} a \middle| b\right)`, `\left(\color{red} a \right)`, `\left(\rm a \middle| b\right)`, `\left(\large a \middle| b\right)`, `\left(\scriptstyle a \middle| b\right)`;
      * Prime, script & `ScopeSwitch` interaction: `x'^2`, `x'\rm^2` (`DoubleExponent`), `x''_1^2` (`DoubleExponent`), `x^2'` and `x'_1'` (`DoubleExponentPrime`), `a\limits_0` (`MisplacedLimits`);
      * In-brace vs. depth-0 grid breaks: `\begin{array}{c} {a \\ b} \end{array}`, `\begin{array}{c} {a \\ b \end{array} c}`, `\begin{array}{c} {a \\ \undefinedcs \end{array}`, `\begin{array}{cc} {a & b} \end{array}`;
-     * Long-range delimited `\def`, multi-arg macros & cached `EnvDelta` replay: inserting/deleting `\stop` in `\def\x#1\stop{[#1]} \x a b c \stop d`, editing across 9-arg `\newcommand\f[9]`, `ParseCache` `EnvDelta` replay across `{\gdef\x{1}} + a_1 + \cdots + a_n + \x` and `\def\x{1} + a_1 + \cdots + a_n + \x`, and optional-lookahead seams (`\newcommand\opt[1][d]`, `\sqrt`, `\DeclarePairedDelimiter`, `physics` `\sin(x)`);
+     * Long-range delimited `\def`, multi-arg macros, cached `EnvDelta` replay & `HAS_CONTAINER_STATE` proofs: inserting/deleting `\stop` in `\def\x#1\stop{[#1]} \x a b c \stop d`, editing across 9-arg `\newcommand\f[9]`, `ParseCache` `EnvDelta` replay across `{\gdef\x{1}} + a_1 + \cdots + a_n + \x` and `\def\x{1} + a_1 + \cdots + a_n + \x`, multi-chunk unbraced `bussproofs` edits (`\AxiomC{A} + a_1 + \cdots + a_n + \UnaryInfC{B}\DisplayProof`), and optional-lookahead seams (`\newcommand\opt[1][d]`, `\sqrt`, `\DeclarePairedDelimiter`, `physics` `\sin(x)`);
      * Macro/let delimiter & barrier aliases: `\newcommand{\lp}{\left(}`, `\let\lb=\left`, `\def\a{\over}`, `\newcommand\amp{&}`, `\def\b{\begin{array}{c}}`, `autoload`, `\verb|{|`, and `\ce{$\longrightleftharpoons$}`.
 
 ---
