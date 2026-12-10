@@ -2563,6 +2563,7 @@ impl Composer<'_, '_> {
 
         let mut entries: Vec<PlacedEntry> = Vec::with_capacity(items.len());
         let mut saw_list_decl = false;
+        let mut saw_ink_reset_to_inherit = false;
         let mut stack: Vec<SeqFrame<'_>> = vec![SeqFrame {
             slice: items,
             idx: 0,
@@ -2608,6 +2609,9 @@ impl Composer<'_, '_> {
                     active_ctx.user_scale = *sc;
                 }
                 if let Some(p) = ink {
+                    if *p == PaintToken::Inherit && init_ctx.ink != PaintToken::Inherit {
+                        saw_ink_reset_to_inherit = true;
+                    }
                     active_ctx.ink = *p;
                 }
                 non_script_next = *non_script;
@@ -2864,7 +2868,11 @@ impl Composer<'_, '_> {
             frame: Arc::new(Frame {
                 role,
                 bounds: Bounds::new(total_w, max_asc, max_desc),
-                ink: init_ctx.ink,
+                ink: if saw_ink_reset_to_inherit {
+                    PaintToken::Inherit
+                } else {
+                    init_ctx.ink
+                },
                 surface: PaintToken::Inherit,
                 border: None,
                 edit_zone,

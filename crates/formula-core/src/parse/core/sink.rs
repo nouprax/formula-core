@@ -1,0 +1,450 @@
+//! Single-codegen `Sink<'s>` (`Sink::Batch` vs. `Sink::Full(&mut FullBuilder)`).
+//!
+//! Architectural guarantee (`§2.3`, `INV-2`, `INV-9`):
+//! - Every `Element` hook is compiled **once** (`1x` WASM binary size).
+//! - In `Sink::Batch`, green `SyntaxToken` / `SyntaxNode` / `SymbolTable` / `Fix` /
+//!   `NodeSemanticIndex` builders compile to branch-predicted no-ops (`0` extra allocations).
+//! - In `Sink::Full`, `FullBuilder` assembles $B = 32$ `SyntaxChunk` B-trees, `SymbolTable`,
+//!   `NodeSemanticIndex`, and multi-error `Notice`s while freezing `env_at_first_error` at the
+//!   exact instant `strict_seq == 0` fires!
+
+use std::sync::Arc;
+
+use crate::parse::core::dyck::DyckSummary;
+use crate::parse::core::env::BindingEnv;
+use crate::parse::core::lexer::LexAtomKind;
+use crate::parse::element::{BarrierMask, ElementId, LexMode, RoleTag, SemTokClass};
+use crate::parse::notice::{
+    ErrorId, Fix, Notice, NoticeLevel, NoticeSource, RelatedSpan, TextSpan,
+};
+use crate::parse::symbol::{
+    DefId, DefRecord, ExpansionRecord, NamespaceId, RefId, RefRecord, ScopeId, SymbolId,
+    SymbolTable,
+};
+use crate::parse::tree::{
+    MAX_CHUNK_FANOUT, NodeFlags, NodeSemanticIndex, RowBoundarySummary, SyntaxChild, SyntaxChunk,
+    SyntaxNode, SyntaxToken,
+};
+use crate::semantic::{SemanticItem, SemanticNode};
+
+/// Minimal zero-allocation strict error capture for `Sink::Batch` (`render_latex`).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct BatchSink {
+    pub(crate) first_error: Option<(ErrorId, String, u32)>,
+}
+
+/// Active open node frame inside [`FullBuilder`].
+#[derive(Debug)]
+struct OpenSyntaxFrame {
+    elem_id: ElementId,
+    role: RoleTag,
+    entry_mode: LexMode,
+    flags: NodeFlags,
+    finished_leaves: Vec<Arc<SyntaxChunk>>,
+    cur_leaf_children: Vec<SyntaxChild>,
+    cur_leaf_dyck: DyckSummary,
+    cur_leaf_barriers: BarrierMask,
+    cur_leaf_bloom: u64,
+    cur_leaf_flags: NodeFlags,
+}
+
+impl OpenSyntaxFrame {
+    fn new(elem_id: ElementId, role: RoleTag, entry_mode: LexMode, flags: NodeFlags) -> Self {
+        Self {
+            elem_id,
+            role,
+            entry_mode,
+            flags,
+            finished_leaves: Vec::new(),
+            cur_leaf_children: Vec::new(),
+            cur_leaf_dyck: DyckSummary::neutral(),
+            cur_leaf_barriers: BarrierMask::NONE,
+            cur_leaf_bloom: 0,
+            cur_leaf_flags: NodeFlags::NONE,
+        }
+    }
+
+    fn flush_current_leaf(&mut self, sem_slice_for_boundary: &[SemanticItem]) {
+        if self.cur_leaf_children.is_empty() {
+            return;
+        }
+        let boundary = if sem_slice_for_boundary.is_empty() {
+            RowBoundarySummary::IDENTITY
+        } else {
+            RowBoundarySummary::from_semantic_items(sem_slice_for_boundary)
+        };
+        let leaf = SyntaxChunk::from_leaf_children(
+            std::mem::take(&mut self.cur_leaf_children),
+            std::mem::take(&mut self.cur_leaf_dyck),
+            std::mem::replace(&mut self.cur_leaf_barriers, BarrierMask::NONE),
+            std::mem::replace(&mut self.cur_leaf_bloom, 0),
+            boundary,
+            std::mem::replace(&mut self.cur_leaf_flags, NodeFlags::NONE),
+        );
+        self.finished_leaves.push(leaf);
+    }
+
+    fn push_child(
+        &mut self,
+        child: SyntaxChild,
+        dyck: &DyckSummary,
+        barriers: BarrierMask,
+        bloom: u64,
+        flags: NodeFlags,
+    ) {
+        // Hard safety cap for huge raw/trivia runs inside a single item; normal math-list items
+        // flush cleanly at `MAX_CHUNK_FANOUT` (32) via `maybe_flush_item_boundary` AFTER all
+        // trailing `NucleusModifier`s (`'`, `^`, `_`, `\limits`) have attached!
+        if self.cur_leaf_children.len() >= MAX_CHUNK_FANOUT * 4 {
+            self.flush_current_leaf(&[]);
+        }
+        self.cur_leaf_dyck = self.cur_leaf_dyck.combine(dyck);
+        self.cur_leaf_barriers = self.cur_leaf_barriers.union(barriers);
+        self.cur_leaf_bloom |= bloom;
+        self.cur_leaf_flags = self.cur_leaf_flags.union(flags);
+        self.cur_leaf_children.push(child);
+    }
+
+    fn append_prebuilt_chunk(&mut self, chunk: Arc<SyntaxChunk>) {
+        self.flush_current_leaf(&[]);
+        self.finished_leaves.push(chunk);
+    }
+
+    fn finish(mut self, sem_items_for_tail: &[SemanticItem]) -> Arc<SyntaxNode> {
+        self.flush_current_leaf(sem_items_for_tail);
+        let chunks = SyntaxChunk::build_tree(self.finished_leaves);
+        SyntaxNode::new(self.elem_id, self.role, self.entry_mode, self.flags, chunks)
+    }
+}
+
+/// Opaque marker handle returned by `host.open_node(...)` and consumed by `host.close_node(...)`.
+#[repr(transparent)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NodeMarker(pub(in crate::parse::core) u32);
+
+/// Full green-tree, symbol-table, semantic-index, and multi-error builder for `Session`,
+/// `Document`, and LSP (`Sink::Full`).
+#[derive(Debug)]
+pub(crate) struct FullBuilder {
+    open_frames: Vec<OpenSyntaxFrame>,
+    completed_root: Option<Arc<SyntaxNode>>,
+    pub(crate) symbols: SymbolTable,
+    scope_stack: Vec<ScopeId>,
+    next_scope_id: u32,
+    pub(crate) sem_index: NodeSemanticIndex,
+    pub(crate) notices: Vec<Notice>,
+    strict_seq: u32,
+    pub(crate) env_at_first_error: Option<BindingEnv>,
+    pub(crate) cst_rebuilt: u32,
+    pub(crate) cst_reused: u32,
+}
+
+impl Default for FullBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FullBuilder {
+    pub(crate) fn new() -> Self {
+        Self {
+            open_frames: Vec::with_capacity(32),
+            completed_root: None,
+            symbols: SymbolTable::new(),
+            scope_stack: vec![ScopeId(0)],
+            next_scope_id: 1,
+            sem_index: NodeSemanticIndex::default(),
+            notices: Vec::new(),
+            strict_seq: 0,
+            env_at_first_error: None,
+            cst_rebuilt: 0,
+            cst_reused: 0,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn current_scope_id(&self) -> ScopeId {
+        self.scope_stack.last().copied().unwrap_or(ScopeId(0))
+    }
+
+    pub(crate) fn push_lexical_scope(&mut self) -> ScopeId {
+        let id = ScopeId(self.next_scope_id);
+        self.next_scope_id += 1;
+        self.scope_stack.push(id);
+        id
+    }
+
+    pub(crate) fn pop_lexical_scope(&mut self) {
+        if self.scope_stack.len() > 1 {
+            self.scope_stack.pop();
+        }
+    }
+
+    pub(crate) fn open_node(
+        &mut self,
+        elem_id: ElementId,
+        role: RoleTag,
+        entry_mode: LexMode,
+        flags: NodeFlags,
+    ) -> NodeMarker {
+        let depth = self.open_frames.len() as u32;
+        self.open_frames
+            .push(OpenSyntaxFrame::new(elem_id, role, entry_mode, flags));
+        NodeMarker(depth)
+    }
+
+    pub(crate) fn add_flags_to_active(&mut self, flags: NodeFlags) {
+        if let Some(top) = self.open_frames.last_mut() {
+            top.flags = top.flags.union(flags);
+            top.cur_leaf_flags = top.cur_leaf_flags.union(flags);
+        }
+    }
+
+    pub(crate) fn record_dyck_on_active(&mut self, dyck: &DyckSummary) {
+        if let Some(top) = self.open_frames.last_mut() {
+            top.cur_leaf_dyck = top.cur_leaf_dyck.combine(dyck);
+        }
+    }
+
+    pub(crate) fn record_barrier_on_active(&mut self, barrier: BarrierMask) {
+        if let Some(top) = self.open_frames.last_mut() {
+            top.cur_leaf_barriers = top.cur_leaf_barriers.union(barrier);
+        }
+    }
+
+    /// Clears `HAS_CONTAINER_STATE` on the closing container frame once its owned `GroupExtState`
+    /// has been drained (`Codex #4870608962`), so closed `prooftree` / `{..\DisplayProof}` nodes
+    /// remain 100% cacheable while unbraced inner chunks stay flagged!
+    pub(crate) fn clear_container_state_on_closing_frame(&mut self, marker: NodeMarker) {
+        if let Some(frame) = self.open_frames.get_mut(marker.0 as usize) {
+            frame.flags = frame.flags.without(NodeFlags::HAS_CONTAINER_STATE);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn push_token(
+        &mut self,
+        kind: LexAtomKind,
+        role: RoleTag,
+        sem_class: SemTokClass,
+        text: &str,
+        dyck: &DyckSummary,
+        barriers: BarrierMask,
+        bloom: u64,
+        flags: NodeFlags,
+    ) {
+        if let Some(top) = self.open_frames.last_mut() {
+            let tok = SyntaxToken::new(kind, role, sem_class, text);
+            top.push_child(SyntaxChild::Token(tok), dyck, barriers, bloom, flags);
+        }
+    }
+
+    pub(crate) fn append_reused_chunk(&mut self, chunk: Arc<SyntaxChunk>) {
+        self.cst_reused = self
+            .cst_reused
+            .saturating_add(chunk.summary.child_count.max(1));
+        if let Some(top) = self.open_frames.last_mut() {
+            top.append_prebuilt_chunk(chunk);
+        }
+    }
+
+    /// Flushes the active leaf chunk if it has reached `MAX_CHUNK_FANOUT` (32 children), called
+    /// ONLY at complete math/text item boundaries (after trailing `NucleusModifier`s and outside
+    /// macro splices) so `SyntaxChunk` seams always align 1:1 with `SemanticItem` seams!
+    pub(crate) fn maybe_flush_item_boundary(&mut self) {
+        if let Some(top) = self.open_frames.last_mut()
+            && top.cur_leaf_children.len() >= MAX_CHUNK_FANOUT
+        {
+            top.flush_current_leaf(&[]);
+        }
+    }
+
+    pub(crate) fn flush_chunk_boundary(
+        &mut self,
+        sem_slice: &[SemanticItem],
+    ) -> Option<Arc<SyntaxChunk>> {
+        let top = self.open_frames.last_mut()?;
+        top.flush_current_leaf(sem_slice);
+        top.finished_leaves.last().cloned()
+    }
+
+    pub(crate) fn close_node(
+        &mut self,
+        marker: NodeMarker,
+        sem_node: Option<&Arc<SemanticNode>>,
+        tail_sem_items: &[SemanticItem],
+        clears_container_state: bool,
+    ) -> Option<Arc<SyntaxNode>> {
+        if self.open_frames.len() != (marker.0 as usize) + 1 {
+            return None;
+        }
+        let frame = self.open_frames.pop()?;
+        let mut built = frame.finish(tail_sem_items);
+        if clears_container_state && built.flags.contains(NodeFlags::HAS_CONTAINER_STATE) {
+            built = SyntaxNode::with_cleared_container_state(&built);
+        }
+        self.cst_rebuilt = self.cst_rebuilt.saturating_add(1);
+        if let Some(sem) = sem_node {
+            self.sem_index.record(&built, Arc::clone(sem));
+        }
+        if let Some(parent) = self.open_frames.last_mut() {
+            let is_isolating = built.flags.contains(NodeFlags::ISOLATING_CONTAINER);
+            let child_flags = built.flags.without(NodeFlags::ISOLATING_CONTAINER);
+            let child_barriers = if is_isolating {
+                BarrierMask::NONE
+            } else {
+                built.chunks.summary.barriers_depth0
+            };
+            parent.push_child(
+                SyntaxChild::Node(Arc::clone(&built)),
+                &built.chunks.summary.dyck,
+                child_barriers,
+                built.chunks.summary.delimiter_bloom,
+                child_flags,
+            );
+        } else {
+            self.completed_root = Some(Arc::clone(&built));
+        }
+        Some(built)
+    }
+
+    #[inline]
+    pub(crate) fn take_root(&mut self) -> Arc<SyntaxNode> {
+        self.completed_root.take().unwrap_or_else(|| {
+            SyntaxNode::new(
+                ElementId::ROOT,
+                RoleTag::ROOT,
+                LexMode::Math,
+                NodeFlags::ISOLATING_CONTAINER,
+                SyntaxChunk::empty(),
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_symbol_def(
+        &mut self,
+        ns: NamespaceId,
+        symbol: SymbolId,
+        name_span: TextSpan,
+        decl_span: TextSpan,
+        is_global: bool,
+        preview: Arc<str>,
+    ) -> DefId {
+        let id = DefId(self.symbols.defs.len() as u32);
+        let cur_scope = if is_global {
+            ScopeId(0)
+        } else {
+            self.current_scope_id()
+        };
+        let parent_scope =
+            (self.scope_stack.len() >= 2).then(|| self.scope_stack[self.scope_stack.len() - 2]);
+        self.symbols.defs.push(DefRecord {
+            id,
+            namespace: ns,
+            symbol,
+            name_span,
+            decl_span,
+            scope: cur_scope,
+            parent_scope,
+            is_global,
+            preview,
+        });
+        id
+    }
+
+    pub(crate) fn record_symbol_ref(
+        &mut self,
+        ns: NamespaceId,
+        symbol: SymbolId,
+        span: TextSpan,
+        target_def: Option<DefId>,
+    ) -> RefId {
+        let id = RefId(self.symbols.refs.len() as u32);
+        let scope = self.current_scope_id();
+        self.symbols.refs.push(RefRecord {
+            id,
+            namespace: ns,
+            symbol,
+            span,
+            scope,
+            target_def,
+        });
+        id
+    }
+
+    pub(crate) fn record_expansion(
+        &mut self,
+        call_span: TextSpan,
+        def_id: Option<DefId>,
+        depth: u16,
+        one_step: Arc<str>,
+    ) {
+        self.symbols.expansions.push(ExpansionRecord {
+            call_span,
+            def_id,
+            depth,
+            one_step,
+        });
+    }
+
+    pub(crate) fn emit_strict(
+        &mut self,
+        id: ErrorId,
+        reason: String,
+        span: TextSpan,
+        strict_offset: u32,
+        env_snapshot_fn: impl FnOnce() -> BindingEnv,
+    ) {
+        let seq = self.strict_seq;
+        self.strict_seq += 1;
+        if seq == 0 && self.env_at_first_error.is_none() {
+            self.env_at_first_error = Some(env_snapshot_fn());
+        }
+        self.add_flags_to_active(NodeFlags::HAS_NOTICE);
+        self.notices.push(Notice {
+            code: id.0,
+            level: NoticeLevel::Error,
+            reason,
+            span,
+            source: NoticeSource::Strict { seq, strict_offset },
+            related: None,
+            fixes: None,
+        });
+    }
+
+    pub(crate) fn emit_recovery(
+        &mut self,
+        id: ErrorId,
+        level: NoticeLevel,
+        reason: String,
+        span: TextSpan,
+        related: Option<Arc<[RelatedSpan]>>,
+        fixes: Option<Arc<[Fix]>>,
+    ) {
+        self.add_flags_to_active(NodeFlags::HAS_NOTICE);
+        self.notices.push(Notice {
+            code: id.0,
+            level,
+            reason,
+            span,
+            source: NoticeSource::Recover,
+            related,
+            fixes,
+        });
+    }
+}
+
+/// Single-codegen sink enum carried inside [`crate::parse::host::Host`].
+#[derive(Debug)]
+pub(in crate::parse::core) enum Sink<'s> {
+    Batch(&'s mut BatchSink),
+    Full(&'s mut FullBuilder),
+}
+
+impl Sink<'_> {
+    #[inline]
+    pub(in crate::parse::core) fn is_full(&self) -> bool {
+        matches!(self, Self::Full(_))
+    }
+}

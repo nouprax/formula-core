@@ -27,6 +27,8 @@ pub(crate) mod mhchem;
 pub mod opentype;
 #[allow(unused_macros, unused_imports)]
 pub(crate) mod options;
+#[allow(dead_code)]
+pub(crate) mod parse;
 pub(crate) mod regexp;
 pub mod render;
 pub mod semantic;
