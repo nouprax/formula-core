@@ -14,7 +14,8 @@ use crate::parse::core::cache::{
     BudgetCost, BudgetLedger, ParseCache, ParseCacheEntry, ScopeStyle,
 };
 use crate::parse::core::cursor::{
-    CompactAtomText, ConsumedAtom, CoreCursor, LexAtomView, SpliceFrame, VirtualAtom,
+    CompactAtomText, ConsumedAtom, CoreCursor, LexAtomView, OpaqueScanMatch, SpliceFrame,
+    VirtualAtom,
 };
 use crate::parse::core::dyck::DyckSummary;
 use crate::parse::core::env::{
@@ -422,30 +423,32 @@ impl<'a, 's> Host<'a, 's> {
         self.cursor.source_text(rel_span)
     }
 
-    /// Scans an opaque raw payload directly from the underlying `TextRope` without leaking
-    /// grammar rules into `AtomScanner` (`§3.4 #6`).
+    /// Scans an opaque raw payload across active virtual splices and/or the underlying `TextRope`
+    /// without leaking grammar rules into `AtomScanner` (`§3.4 #6`, `Codex #4876272197`).
     pub(crate) fn scan_opaque_until(
         &mut self,
         rule: OpaqueScanRule,
         role: RoleTag,
-    ) -> Result<(RelSpan, RelSpan), Notice> {
+    ) -> Result<OpaqueScanMatch, Notice> {
         match self.cursor.scan_opaque_source(rule) {
-            Ok((total_rel, body_rel)) => {
+            Ok(matched) => {
                 if let Sink::Full(fb) = &mut self.sink {
-                    let raw_txt = self.cursor.source_text(total_rel);
-                    fb.push_token(
-                        LexAtomKind::OpaqueRaw,
-                        role,
-                        SemTokClass::Verbatim,
-                        raw_txt,
-                        &DyckSummary::neutral(),
-                        BarrierMask::NONE,
-                        0,
-                        NodeFlags::OPAQUE_LEX,
-                    );
-                    fb.add_flags_to_active(NodeFlags::OPAQUE_LEX);
+                    let raw_txt = self.cursor.source_text(matched.consumed_source_span);
+                    if !raw_txt.is_empty() {
+                        fb.push_token(
+                            LexAtomKind::OpaqueRaw,
+                            role,
+                            SemTokClass::Verbatim,
+                            raw_txt,
+                            &DyckSummary::neutral(),
+                            BarrierMask::NONE,
+                            0,
+                            NodeFlags::OPAQUE_LEX,
+                        );
+                        fb.add_flags_to_active(NodeFlags::OPAQUE_LEX);
+                    }
                 }
-                Ok((total_rel, body_rel))
+                Ok(matched)
             }
             Err((consumed_span, fail)) => {
                 let (err_id, reason, rel_span, rel_strict_off, notice) =
@@ -463,10 +466,12 @@ impl<'a, 's> Host<'a, 's> {
                             0,
                             NodeFlags::OPAQUE_LEX.union(NodeFlags::RECOVERED_AT_END),
                         );
+                        fb.add_flags_to_active(
+                            NodeFlags::OPAQUE_LEX.union(NodeFlags::RECOVERED_AT_END),
+                        );
+                    } else {
+                        fb.add_flags_to_active(NodeFlags::RECOVERED_AT_END);
                     }
-                    fb.add_flags_to_active(
-                        NodeFlags::OPAQUE_LEX.union(NodeFlags::RECOVERED_AT_END),
-                    );
                 }
                 self.emit_strict_error(err_id, reason, rel_span, rel_strict_off);
                 Err(notice)
@@ -1173,12 +1178,13 @@ impl<'a, 's> Host<'a, 's> {
         }
         let open_sp = self.eat_atom(slot.role, SemTokClass::Delimiter);
         let entry_st = self.active_style();
-        let (items, end_rel, inner_end) =
+        let (items, end_rel, inner_end, closed) =
             self.parse_bracket_interior(entry_st, open_sp.end()).await;
         Some(BracketSlice {
             full_span: RelSpan::new(open_sp.rel_start, end_rel.saturating_sub(open_sp.rel_start)),
             inner_span: RelSpan::new(open_sp.end(), inner_end.saturating_sub(open_sp.end())),
             items,
+            closed,
         })
     }
 
@@ -1186,31 +1192,67 @@ impl<'a, 's> Host<'a, 's> {
         &mut self,
         entry_st: ScopeStyle,
         inner_start: u32,
-    ) -> (Vec<SemanticItem>, u32, u32) {
+    ) -> (Vec<SemanticItem>, u32, u32, bool) {
         self.groups.push(GroupFrame::new(entry_st, false));
-        let mut brace_depth = 0u32;
+        let mut bracket_depth = 0u32;
         let mut closed_sp: Option<RelSpan> = None;
         loop {
+            self.budget.work_steps = self.budget.work_steps.saturating_add(1);
+            if self.strict_errored && !self.sink.is_full() {
+                break;
+            }
             self.skip_trivia();
             let Some(peek) = self.peek_atom(0) else {
                 self.mark_node_flags(NodeFlags::RECOVERED_AT_END);
                 break;
             };
-            if brace_depth == 0 && peek.kind == LexAtomKind::CloseBracket {
-                let sp = self.eat_atom(RoleTag::CLOSE, SemTokClass::Delimiter);
-                closed_sp = Some(sp);
-                break;
-            }
-            if peek.kind == LexAtomKind::OpenBrace {
-                brace_depth += 1;
-            } else if peek.kind == LexAtomKind::CloseBrace {
-                if brace_depth == 0 {
+            // Each `step_one_item(true)` consumes an entire balanced `{...}` group (or delimiter/command
+            // construct) atomically, so every iteration boundary here is already at relative brace depth 0
+            // (`Codex #4876272169`)!
+            match peek.kind {
+                LexAtomKind::CloseBracket => {
+                    if bracket_depth == 0 {
+                        let sp = self.eat_atom(RoleTag::CLOSE, SemTokClass::Delimiter);
+                        closed_sp = Some(sp);
+                        break;
+                    }
+                    bracket_depth -= 1;
+                }
+                LexAtomKind::OpenBracket => {
+                    let opens_custom_group = self
+                        .registry
+                        .resolve_char(
+                            '[',
+                            self.cursor.lex_mode(),
+                            self.env.pkg_ranks(),
+                            self.env.active_pkgs(),
+                        )
+                        .is_some_and(|(spec, _)| {
+                            matches!(
+                                spec.algebra.dyck,
+                                DyckContribution::OpenBrace
+                                    | DyckContribution::OpenCustom(_)
+                                    | DyckContribution::OpenNamed(_)
+                            )
+                        });
+                    if !opens_custom_group {
+                        bracket_depth += 1;
+                    }
+                }
+                LexAtomKind::CloseBrace => {
+                    self.mark_node_flags(NodeFlags::RECOVERED_AT_END);
                     break;
                 }
-                brace_depth -= 1;
+                _ => {}
             }
+            let stamp_before = self.cursor.progress_stamp();
             if !self.step_one_item(true).await {
-                break;
+                if self.strict_errored && !self.sink.is_full() {
+                    break;
+                }
+                if self.cursor.progress_stamp() == stamp_before {
+                    break;
+                }
             }
         }
         let mut grp = self.groups.pop().unwrap();
@@ -1219,8 +1261,8 @@ impl<'a, 's> Host<'a, 's> {
             .last()
             .map_or(inner_start, |l| l.rel_src_start + l.src_len);
         match closed_sp {
-            Some(sp) => (items, sp.end(), sp.rel_start),
-            None => (items, last_end, last_end),
+            Some(sp) => (items, sp.end(), sp.rel_start, true),
+            None => (items, last_end, last_end, false),
         }
     }
 

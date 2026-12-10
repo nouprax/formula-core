@@ -1025,19 +1025,16 @@ fn parse_mock_style_switch(host: &mut Host<'_, '_>, site: TriggerSite) -> Option
 fn parse_mock_color_switch(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<SemanticItem> {
     let m = host.open_node(ID_COLOR_SWITCH, RoleTag::ROOT, LexMode::Math);
     let cmd_sp = host.eat_atom(RoleTag::CMD, SemTokClass::BuiltinCommand);
-    let Ok((total_opaque, body_rel)) =
-        host.scan_opaque_until(HostOpaqueRule::BracedRawArg, RoleTag::ARG_0)
-    else {
+    let Ok(opaque) = host.scan_opaque_until(HostOpaqueRule::BracedRawArg, RoleTag::ARG_0) else {
         host.close_node(m, None);
         return None;
     };
-    let raw_name = host.slice_rel_str(body_rel);
-    let paint = match raw_name.trim() {
+    let paint = match opaque.as_str(host).trim() {
         "red" => RED_PAINT,
         "blue" => BLUE_PAINT,
         _ => PaintToken::Inherit,
     };
-    host.push_style_switch(StyleMutation::Ink(paint), cmd_sp.cover(total_opaque));
+    host.push_style_switch(StyleMutation::Ink(paint), cmd_sp.cover(opaque.total_span));
     host.close_node(m, None);
     None
 }
@@ -1359,24 +1356,25 @@ fn parse_mock_limits(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Seman
 fn parse_mock_verb(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<SemanticItem> {
     let m = host.open_node(ID_VERB, RoleTag::ROOT, LexMode::Math);
     let cmd_sp = host.eat_atom(RoleTag::CMD, SemTokClass::BuiltinCommand);
-    let Ok((total_opaque, body_rel)) = host.scan_opaque_until(
+    let Ok(opaque) = host.scan_opaque_until(
         HostOpaqueRule::VerbDelimiter { allow_star: true },
         RoleTag::BODY,
     ) else {
         host.close_node(m, None);
         return None;
     };
-    let raw_body = host.slice_rel_str(body_rel).to_owned();
-    let total = cmd_sp.cover(total_opaque);
+    let raw_body = opaque.as_str(host).to_owned();
+    let total = cmd_sp.cover(opaque.total_span);
     let mut items = Vec::with_capacity(raw_body.len());
-    let mut off = body_rel.rel_start.saturating_sub(total.rel_start);
+    let mut byte_off = 0u32;
     for ch in raw_body.chars() {
         let len = ch.len_utf8() as u32;
+        let ch_sp = opaque.map_body_subspan(byte_off, len);
         items.push(SemanticItem {
-            rel_src_start: off,
-            src_len: len,
+            rel_src_start: ch_sp.rel_start.saturating_sub(total.rel_start),
+            src_len: ch_sp.len,
             node: Arc::new(SemanticNode::new(
-                len,
+                ch_sp.len,
                 SemanticKind::Sym {
                     raw_ch: ch,
                     styled_ch: ch,
@@ -1387,7 +1385,7 @@ fn parse_mock_verb(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<Semant
                 },
             )),
         });
-        off += len;
+        byte_off += len;
     }
     let node = Arc::new(SemanticNode::new(
         total.len,
@@ -5427,6 +5425,321 @@ fn codex_round4_incoming_env_splice_opt_delim_witness_and_pkg_precedence_cache()
             );
         } else {
             panic!("expected root Row");
+        }
+    }
+}
+
+#[test]
+fn codex_round5_opt_bracket_braced_group_macro_raw_arg_and_linear_env_delta() {
+    let base_env = mock_env();
+    let filler = (0..40)
+        .map(|i| format!("a_{{{i}}}"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+
+    // 1. Codex #4876272169: `\sqrt[{3}]{x}` and nested braced/bracketed/macro constructs inside `[...]`:
+    {
+        let bracket_cases = [
+            r"\sqrt[{3}]{x}",
+            r"\sqrt[{{3 + 1}}]{x}",
+            r"\sqrt[{a]b}]{x}",
+            r"\sqrt[{a[b}]{x}",
+            r"\sqrt[a[b]]{x}",
+            r"\sqrt[\left[ a \right]]{x}",
+            r"\sqrt[\frac{1}{2}]{x + 1}",
+            r"\def\deg{{3}}\sqrt[\deg]{x}",
+        ];
+        for src in bracket_cases {
+            let mut b_env = base_env.clone();
+            let batch = parse_batch(src, &MOCK_REGISTRY, &mut b_env, MathLevel::Disp)
+                .unwrap_or_else(|e| {
+                    panic!("expected `{src}` to succeed in parse_batch, got {e:?}")
+                });
+            let mut cache = ParseCache::new(10501);
+            let full = parse_full(src, &MOCK_REGISTRY, &base_env, &mut cache, MathLevel::Disp);
+            assert!(
+                full.notices.is_empty(),
+                "expected zero notices on `{src}`, got {:?}",
+                full.notices
+            );
+            assert_eq!(full.syntax_root.byte_len, src.len() as u32);
+            assert_eq!(
+                batch.root, full.program.root,
+                "batch vs full mismatch on `{src}`"
+            );
+        }
+
+        // Incremental edits inside and around `\sqrt[{3}]{x}`:
+        let mut cache = ParseCache::new(10502);
+        let mut src = format!(r"\sqrt[{{3}}]{{x}} + {filler}");
+        let mut cur = parse_full(&src, &MOCK_REGISTRY, &base_env, &mut cache, MathLevel::Disp);
+        assert!(cur.notices.is_empty());
+        let deg_pos = src.find("{3}").unwrap();
+        cur = assert_edit_matches_cold(
+            &cur,
+            &mut src,
+            deg_pos..(deg_pos + 3),
+            "{n]m}",
+            &base_env,
+            &mut cache,
+        );
+        assert!(cur.notices.is_empty());
+        let tail_pos = src.rfind("a_{39}").unwrap();
+        let _ = assert_edit_matches_cold(
+            &cur,
+            &mut src,
+            tail_pos..(tail_pos + 6),
+            "b_{39}",
+            &base_env,
+            &mut cache,
+        );
+    }
+
+    // 2. Codex #4876272197: `BracedRawArg` (and `VerbDelimiter`) inside macro expansions:
+    {
+        fn collect_leaf_summary(node: &SemanticNode, out: &mut Vec<String>) {
+            match &node.kind {
+                SemanticKind::Row { items, .. } => {
+                    for it in items.iter() {
+                        collect_leaf_summary(&it.node, out);
+                    }
+                }
+                other => out.push(format!("{other:?}")),
+            }
+        }
+
+        // Direct Codex reproducer: `\def\red{\color{red}}\red x` vs `\color{red}x`
+        let mut env_lit = base_env.clone();
+        let lit_prog = parse_batch(
+            r"\color{red}x",
+            &MOCK_REGISTRY,
+            &mut env_lit,
+            MathLevel::Disp,
+        )
+        .expect("literal \\color{red}x must succeed");
+
+        let macro_color_src = r"\def\red{\color{red}}\red x";
+        let mut env_mac = base_env.clone();
+        let mac_prog = parse_batch(
+            macro_color_src,
+            &MOCK_REGISTRY,
+            &mut env_mac,
+            MathLevel::Disp,
+        )
+        .expect("\\def\\red{\\color{red}}\\red x must succeed without MissingArgFor");
+
+        let mut cache = ParseCache::new(10503);
+        let mac_full = parse_full(
+            macro_color_src,
+            &MOCK_REGISTRY,
+            &base_env,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(mac_full.notices.is_empty());
+        assert_eq!(mac_full.syntax_root.byte_len, macro_color_src.len() as u32);
+        assert_eq!(mac_prog.root, mac_full.program.root);
+
+        let mut s_mac = Vec::new();
+        let mut s_lit = Vec::new();
+        collect_leaf_summary(&mac_prog.root, &mut s_mac);
+        collect_leaf_summary(&lit_prog.root, &mut s_lit);
+        assert_eq!(s_mac, s_lit);
+
+        // Parameterized `\def\paint#1{\color{#1}}\paint{blue}x`, trailing trivia `\def\col{\color }\col{red}x`,
+        // escaped `\}`, and macro-expanded `\verb|a+b|`:
+        let extra_macro_raw_cases = [
+            (r"\def\paint#1{\color{#1}}\paint{blue}x", r"\color{blue}x"),
+            (r"\def\col{\color }\col{red}x", r"\color{red}x"),
+            (r"\def\esc{\color{re\}d}}\esc x", r"\color{re\}d}x"),
+            (r"\def\vb{\verb|a+b|}\vb", r"\verb|a+b|"),
+            (r"\def\vbs{\verb*|a b|}\vbs", r"\verb*|a b|"),
+        ];
+        for (m_src, ref_src) in extra_macro_raw_cases {
+            let mut e1 = base_env.clone();
+            let mut e2 = base_env.clone();
+            let p1 = parse_batch(m_src, &MOCK_REGISTRY, &mut e1, MathLevel::Disp)
+                .unwrap_or_else(|e| panic!("expected `{m_src}` to succeed, got {e:?}"));
+            let p2 = parse_batch(ref_src, &MOCK_REGISTRY, &mut e2, MathLevel::Disp)
+                .unwrap_or_else(|e| panic!("expected `{ref_src}` to succeed, got {e:?}"));
+            let f1 = parse_full(
+                m_src,
+                &MOCK_REGISTRY,
+                &base_env,
+                &mut cache,
+                MathLevel::Disp,
+            );
+            assert!(
+                f1.notices.is_empty(),
+                "unexpected notices on `{m_src}`: {:?}",
+                f1.notices
+            );
+            assert_eq!(f1.syntax_root.byte_len, m_src.len() as u32);
+            assert_eq!(p1.root, f1.program.root);
+            let mut leaves1 = Vec::new();
+            let mut leaves2 = Vec::new();
+            collect_leaf_summary(&p1.root, &mut leaves1);
+            collect_leaf_summary(&p2.root, &mut leaves2);
+            assert_eq!(
+                leaves1, leaves2,
+                "semantic mismatch between `{m_src}` and `{ref_src}`"
+            );
+        }
+
+        // Missing delimiter inside macro (`\def\bad{\color red}\bad x`) still reports `MissingArgFor`
+        // identically across `parse_batch` and `parse_full` (`INV-2`):
+        let bad_src = r"\def\bad{\color red}\bad x";
+        let mut bad_env = base_env.clone();
+        let bad_batch = parse_batch(bad_src, &MOCK_REGISTRY, &mut bad_env, MathLevel::Disp)
+            .expect_err("expected MissingArgFor on `\\def\\bad{\\color red}\\bad x`");
+        assert_eq!(bad_batch.0, ErrorId::MISSING_ARG_FOR);
+        let bad_full = parse_full(
+            bad_src,
+            &MOCK_REGISTRY,
+            &base_env,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert_eq!(bad_full.syntax_root.byte_len, bad_src.len() as u32);
+        let (first_n, strict_off) = bad_full
+            .first_strict_error()
+            .expect("expected strict notice");
+        assert_eq!(first_n.code, bad_batch.0.0);
+        assert_eq!(strict_off, bad_batch.2);
+
+        // Multi-chunk incremental invalidation when `\gdef\red{\color{red}}` changes to `\gdef\red{\color{blue}}`:
+        let mut inc_src = format!(r"\gdef\red{{\color{{red}}}} + {filler} + \red x");
+        let inc0 = parse_full(
+            &inc_src,
+            &MOCK_REGISTRY,
+            &base_env,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(inc0.notices.is_empty());
+        let red_lit = inc_src.find("{red}").unwrap();
+        let inc1 = assert_edit_matches_cold(
+            &inc0,
+            &mut inc_src,
+            red_lit..(red_lit + 5),
+            "{blue}",
+            &base_env,
+            &mut cache,
+        );
+        assert!(inc1.notices.is_empty());
+    }
+
+    // 3. Codex #4876272210: $O(1)$ indexed `EnvDeltaMap` & `CompactReadSet` across many top-level
+    //    definitions, local-to-global tombstone compaction, and probes:
+    {
+        // Verify tombstone compaction (`> 64` local `\def` superseded by `\gdef`) preserves exact
+        // `EnvDeltaMap` equality, deterministic `iter_entries()`, and cache replay parity:
+        let mut tomb_parts = Vec::new();
+        for i in 0..80 {
+            tomb_parts.push(format!(r"\def\t{i}{{a}}\gdef\t{i}{{{i}}}"));
+        }
+        let mut tomb_src = format!("{} + {filler} + \\t0 + \\t79", tomb_parts.join(" "));
+        let mut cache = ParseCache::new(10504);
+        let tomb_init = parse_full(
+            &tomb_src,
+            &MOCK_REGISTRY,
+            &base_env,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(tomb_init.notices.is_empty());
+        let tail_t = tomb_src.rfind(r"\t79").unwrap();
+        let _ = assert_edit_matches_cold(
+            &tomb_init,
+            &mut tomb_src,
+            tail_t..(tail_t + 4),
+            r"\t42",
+            &base_env,
+            &mut cache,
+        );
+
+        // Large-N top-level definitions (`N = 2,500` distinct `\gdef\d_k{k}`, well beyond `max_macros = 512`
+        // since definitions are not bounded by expansion budget!):
+        let mut many_defs = String::with_capacity(2500 * 18);
+        for i in 0..2500 {
+            if i > 0 {
+                many_defs.push(' ');
+            }
+            many_defs.push_str(&format!(r"\gdef\d{i}{{x}}"));
+        }
+        many_defs.push_str(r" \d0 + \d1250 + \d2499");
+
+        let mut batch_env = base_env.clone();
+        let batch_many = parse_batch(&many_defs, &MOCK_REGISTRY, &mut batch_env, MathLevel::Disp)
+            .expect("2,500 top-level definitions must parse cleanly in O(N)");
+        let mut many_cache = ParseCache::new(10505);
+        let full_many = parse_full(
+            &many_defs,
+            &MOCK_REGISTRY,
+            &base_env,
+            &mut many_cache,
+            MathLevel::Disp,
+        );
+        assert!(full_many.notices.is_empty());
+        assert_eq!(batch_many.root, full_many.program.root);
+        assert!(batch_env.semantically_eq(&full_many.env_after_recovered));
+
+        let end_pos = many_defs.rfind(r"\d2499").unwrap();
+        let _ = assert_edit_matches_cold(
+            &full_many,
+            &mut many_defs,
+            end_pos..(end_pos + 6),
+            r"\d1999",
+            &base_env,
+            &mut many_cache,
+        );
+    }
+
+    // 4. Differential fuzz with `[{3}]` optional brackets and macro-wrapped `\color{...}` tokens:
+    {
+        const VOCAB: &[&str] = &[
+            "x",
+            " + ",
+            "{",
+            "}",
+            r"\sqrt[{3}]{x}",
+            r"\sqrt[{a]b}]{y}",
+            r"\sqrt[a[b]]{z}",
+            r"\def\red{\color{red}}",
+            r"\gdef\blue{\color{blue}}",
+            r"\red ",
+            r"\blue ",
+            r"\color{red}",
+            r"\def\vb{\verb|{|}",
+            r"\vb ",
+            r"\frac{1}{2}",
+        ];
+        let mut rng = 0x5EED_C0DE_2026_0005u64;
+        let next_u64 = |s: &mut u64| -> u64 {
+            *s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            *s
+        };
+        let mut cache = ParseCache::new(10506);
+        for _chain in 0..150 {
+            let mut src = String::new();
+            let init_toks = 6 + (next_u64(&mut rng) % 14) as usize;
+            for _ in 0..init_toks {
+                src.push_str(VOCAB[(next_u64(&mut rng) as usize) % VOCAB.len()]);
+            }
+            let mut cur = parse_full(&src, &MOCK_REGISTRY, &base_env, &mut cache, MathLevel::Disp);
+            for _step in 0..15 {
+                let len = src.len();
+                let a = if len == 0 {
+                    0
+                } else {
+                    (next_u64(&mut rng) as usize) % (len + 1)
+                };
+                let b = (a + ((next_u64(&mut rng) as usize) % 6)).min(len);
+                let ins = VOCAB[(next_u64(&mut rng) as usize) % VOCAB.len()];
+                cur = assert_edit_matches_cold(&cur, &mut src, a..b, ins, &base_env, &mut cache);
+            }
         }
     }
 }

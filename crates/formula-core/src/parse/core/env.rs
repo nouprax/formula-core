@@ -506,22 +506,45 @@ struct LocalUndoEntry {
 }
 
 /// Interner-independent environment mutations recorded during a cached chunk/subtree parse (`§5.3`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+///
+/// Maintains an $O(1)$ `(NamespaceId, SymKey)` index alongside ordered tombstone-compacted entries
+/// so formulas with thousands of distinct top-level definitions never incur $O(n^2)$ scans
+/// (`Codex #4876272210`).
+#[derive(Clone, Debug, Default)]
 pub(crate) struct EnvDeltaMap {
-    pub(crate) entries: Vec<(NamespaceId, SymKey, Option<BindingValue>)>,
+    entries: Vec<Option<(NamespaceId, SymKey, Option<BindingValue>)>>,
+    index: HashMap<(NamespaceId, SymKey), usize>,
     pub(crate) activated_pkgs: Vec<PkgId>,
     pub(crate) active_tag_form: Option<Option<SymKey>>,
 }
 
+impl PartialEq for EnvDeltaMap {
+    fn eq(&self, other: &Self) -> bool {
+        self.index.len() == other.index.len()
+            && self.activated_pkgs == other.activated_pkgs
+            && self.active_tag_form == other.active_tag_form
+            && self.iter_entries().eq(other.iter_entries())
+    }
+}
+
+impl Eq for EnvDeltaMap {}
+
 impl EnvDeltaMap {
     #[inline]
     pub(crate) fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.activated_pkgs.is_empty() && self.active_tag_form.is_none()
+        self.index.is_empty() && self.activated_pkgs.is_empty() && self.active_tag_form.is_none()
     }
 
     #[inline]
     pub(crate) fn contains(&self, ns: NamespaceId, key: &SymKey) -> bool {
-        self.entries.iter().any(|(n, k, _)| *n == ns && k == key)
+        self.index.contains_key(&(ns, key.clone()))
+    }
+
+    #[inline]
+    pub(crate) fn iter_entries(
+        &self,
+    ) -> impl Iterator<Item = &(NamespaceId, SymKey, Option<BindingValue>)> {
+        self.entries.iter().flatten()
     }
 
     pub(crate) fn record_binding(
@@ -530,29 +553,34 @@ impl EnvDeltaMap {
         key: SymKey,
         val: Option<BindingValue>,
     ) {
-        if let Some(slot) = self
-            .entries
-            .iter_mut()
-            .find(|(n, k, _)| *n == ns && *k == key)
-        {
-            slot.2 = val;
+        let lookup_key = (ns, key.clone());
+        if let Some(&pos) = self.index.get(&lookup_key) {
+            self.entries[pos] = Some((ns, key, val));
         } else {
-            self.entries.push((ns, key, val));
+            let pos = self.entries.len();
+            self.index.insert(lookup_key, pos);
+            self.entries.push(Some((ns, key, val)));
         }
     }
 
     pub(crate) fn remove_binding(&mut self, ns: NamespaceId, key: &SymKey) {
-        if let Some(pos) = self
-            .entries
-            .iter()
-            .position(|(n, k, _)| *n == ns && k == key)
-        {
-            self.entries.remove(pos);
+        if let Some(pos) = self.index.remove(&(ns, key.clone())) {
+            self.entries[pos] = None;
+            let dead = self.entries.len().saturating_sub(self.index.len());
+            if self.entries.len() >= 32 && dead.saturating_mul(2) > self.entries.len() {
+                self.entries.retain(Option::is_some);
+                self.index.clear();
+                for (idx, slot) in self.entries.iter().enumerate() {
+                    if let Some((n, k, _)) = slot {
+                        self.index.insert((*n, k.clone()), idx);
+                    }
+                }
+            }
         }
     }
 
     pub(crate) fn merge_from(&mut self, other: &Self) {
-        for (ns, key, val) in &other.entries {
+        for (ns, key, val) in other.iter_entries() {
             self.record_binding(*ns, key.clone(), val.clone());
         }
         for &pkg in &other.activated_pkgs {
@@ -593,7 +621,7 @@ impl ChunkEnvDelta {
 
     /// Merges a sequential sibling delta (`self` followed by `next` in the same group scope).
     pub(crate) fn merge_sequential(&mut self, next: &Self) {
-        for (ns, key, val) in &next.global_delta.entries {
+        for (ns, key, val) in next.global_delta.iter_entries() {
             self.global_delta
                 .record_binding(*ns, key.clone(), val.clone());
             self.local_delta.remove_binding(*ns, key);
@@ -611,7 +639,7 @@ impl ChunkEnvDelta {
 
     /// Merges a closed nested group's surviving global delta into its enclosing parent scope.
     pub(crate) fn merge_global_from_closed_child(&mut self, child_global: &EnvDeltaMap) {
-        for (ns, key, val) in &child_global.entries {
+        for (ns, key, val) in child_global.iter_entries() {
             self.global_delta
                 .record_binding(*ns, key.clone(), val.clone());
             self.local_delta.remove_binding(*ns, key);
@@ -637,13 +665,25 @@ pub(crate) enum ProbeWitness {
 }
 
 /// Positive + negative dependency read-set validating `ParseCache` hits across snapshots (§5.3).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct CompactReadSet {
     probes: Vec<(NamespaceId, SymKey, ProbeWitness)>,
+    probe_index: HashMap<(NamespaceId, SymKey), usize>,
     expected_pkg_hash128: Option<u128>,
     required_active_pkgs: PkgMask,
     forbid_active_pkgs: PkgMask,
 }
+
+impl PartialEq for CompactReadSet {
+    fn eq(&self, other: &Self) -> bool {
+        self.expected_pkg_hash128 == other.expected_pkg_hash128
+            && self.required_active_pkgs == other.required_active_pkgs
+            && self.forbid_active_pkgs == other.forbid_active_pkgs
+            && self.probes == other.probes
+    }
+}
+
+impl Eq for CompactReadSet {}
 
 impl CompactReadSet {
     #[inline]
@@ -658,9 +698,12 @@ impl CompactReadSet {
         key: SymKey,
         val: Option<&BindingValue>,
     ) {
-        if self.probes.iter().any(|(n, k, _)| *n == ns && *k == key) {
+        let lookup_key = (ns, key.clone());
+        if self.probe_index.contains_key(&lookup_key) {
             return;
         }
+        let idx = self.probes.len();
+        self.probe_index.insert(lookup_key, idx);
         let witness = match val {
             None => ProbeWitness::Absent,
             Some(v) => ProbeWitness::Present(v.clone()),
@@ -693,9 +736,12 @@ impl CompactReadSet {
         self.forbid_active_pkgs = self.forbid_active_pkgs.union(child.forbid_active_pkgs);
         for (ns, key, wit) in &child.probes {
             // Do not hoist probes of symbols already written earlier inside this chunk!
+            let lookup_key = (*ns, key.clone());
             if !prior_writes.contains_binding(*ns, key)
-                && !self.probes.iter().any(|(n, k, _)| n == ns && k == key)
+                && !self.probe_index.contains_key(&lookup_key)
             {
+                let idx = self.probes.len();
+                self.probe_index.insert(lookup_key, idx);
                 self.probes.push((*ns, key.clone(), wit.clone()));
             }
         }
@@ -734,9 +780,9 @@ impl CompactReadSet {
 
     #[inline]
     pub(crate) fn intersects_changed_symbols(&self, changed: &[(NamespaceId, SymKey)]) -> bool {
-        self.probes
+        changed
             .iter()
-            .any(|(ns, key, _)| changed.iter().any(|(cn, ck)| cn == ns && ck == key))
+            .any(|(cn, ck)| self.probe_index.contains_key(&(*cn, ck.clone())))
     }
 }
 
@@ -1396,7 +1442,7 @@ impl BindingEnv {
         if delta.is_empty() {
             return;
         }
-        for (ns, key, val_opt) in &delta.global_delta.entries {
+        for (ns, key, val_opt) in delta.global_delta.iter_entries() {
             let sym = self.intern_sym_key(key);
             self.next_global_gen += 1;
             let g = self.next_global_gen;
@@ -1437,7 +1483,7 @@ impl BindingEnv {
         }
         // Replay trailing local overrides (including `\def\a{y}` after `\gdef\a{x}` in the same leaf!),
         // preserving `prev = Some(NsSlot { val: x, global_gen: g })` on `undo_log` if inside a group!
-        for (ns, key, val_opt) in &delta.local_delta.entries {
+        for (ns, key, val_opt) in delta.local_delta.iter_entries() {
             let sym = self.intern_sym_key(key);
             let saved_gen = self.namespaces[ns.0 as usize]
                 .get(&sym)

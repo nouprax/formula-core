@@ -15,7 +15,9 @@ pub(in crate::parse::core) mod rope;
 pub(in crate::parse::core) mod sink;
 
 pub(crate) use cache::{ParseCache, ScopeStyle};
-pub(crate) use cursor::{CompactAtomText, LexAtomView, ProvenanceBuf, SpliceFrame, VirtualAtom};
+pub(crate) use cursor::{
+    CompactAtomText, LexAtomView, OpaqueScanMatch, ProvenanceBuf, SpliceFrame, VirtualAtom,
+};
 pub(crate) use driver::{Host, drive_batch, drive_full};
 pub(crate) use dyck::DyckSummary;
 pub(crate) use env::{

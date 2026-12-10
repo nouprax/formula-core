@@ -10,7 +10,8 @@ use std::any::Any;
 use std::sync::Arc;
 
 use super::core::{
-    BindingValue, LexAtomView, NodeMarker, OpaqueScanRule, ProvenanceBuf, SpliceFrame,
+    BindingValue, LexAtomView, NodeMarker, OpaqueScanMatch, OpaqueScanRule, ProvenanceBuf,
+    SpliceFrame,
 };
 use crate::parse::element::BarrierMask;
 use crate::parse::notice::{RelSpan, TextSpan};
@@ -103,6 +104,7 @@ pub(crate) struct BracketSlice {
     pub(crate) full_span: RelSpan,
     pub(crate) inner_span: RelSpan,
     pub(crate) items: Vec<SemanticItem>,
+    pub(crate) closed: bool,
 }
 
 /// Result of `host.resolve_symbol(ns, sym, span)` (`§3.2`).
@@ -126,6 +128,7 @@ pub(crate) struct BindingDecl {
 
 /// Re-exports of cursor & scan helpers usable by `parse::elements::*` without importing `parse::core::*`.
 pub(crate) type HostAtomView<'a> = LexAtomView<'a>;
+pub(crate) type HostOpaqueMatch = OpaqueScanMatch;
 pub(crate) type HostOpaqueRule = OpaqueScanRule;
 pub(crate) type HostNodeMarker = NodeMarker;
 pub(crate) type HostSpliceFrame = SpliceFrame;
