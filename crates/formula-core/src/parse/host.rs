@@ -48,16 +48,35 @@ impl AtomEntry {
     }
 }
 
+/// Element-supplied diagnostic callbacks for paired delimiter recovery (`§3.2`, zero syntax in `parse::core`).
+#[derive(Copy, Clone)]
+pub(crate) struct DelimiterDiagnostics {
+    pub(crate) on_missing_closer: fn(&mut Host<'_, '_>, GroupOpenTag, RelSpan),
+    pub(crate) on_stray_close_brace: fn(&mut Host<'_, '_>, GroupOpenTag, RelSpan),
+    pub(crate) on_named_mismatch: Option<fn(&mut Host<'_, '_>, SymbolId, &str, RelSpan)>,
+}
+
+impl std::fmt::Debug for DelimiterDiagnostics {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DelimiterDiagnostics")
+            .field("has_named_mismatch", &self.on_named_mismatch.is_some())
+            .finish()
+    }
+}
+
 /// Declarative stop condition passed by an `Element` callback to `host.parse_group_until(...)`.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug)]
 pub(crate) enum StopCond {
     /// Parse to end of formula / buffer (`Root`).
     Eof,
-    /// Parse until matching closing delimiter (`}`, `\endgroup`, `\right`, `\end{env}`).
-    ClosingTag(GroupOpenTag),
-    /// Parse until matching closing delimiter OR any depth-0 barrier in `barriers` (`\middle`, `&`, `\\`, `\of`).
+    /// Parse until matching closing delimiter.
+    ClosingTag {
+        tag: GroupOpenTag,
+        diag: DelimiterDiagnostics,
+    },
+    /// Parse until matching closing delimiter OR any depth-0 barrier in `barriers`.
     ClosingOrBarrier {
-        closing: Option<GroupOpenTag>,
+        closing: Option<(GroupOpenTag, DelimiterDiagnostics)>,
         barriers: BarrierMask,
     },
 }

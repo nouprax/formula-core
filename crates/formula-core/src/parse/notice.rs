@@ -356,6 +356,7 @@ impl ErrorId {
     pub(crate) const NESTING_TOO_DEEP: Self = Self("FormulaNestedTooDeep");
     pub(crate) const MAX_MACROS_EXCEEDED: Self = Self("MaxMacroSubtitutions");
     pub(crate) const BUFFER_EXCEEDED: Self = Self("MaxBufferSize");
+    pub(crate) const MISSING_BEGINGROUP: Self = Self("MissingBegingroup");
 }
 
 /// Single UTF-8 text replacement edit attached to a [`Fix`] or formatter pass.
@@ -440,8 +441,15 @@ pub(crate) struct Notice {
 
 impl Notice {
     /// Rebases all spans in this notice by adding `delta` (saturating).
+    #[inline]
     pub(crate) fn shift_offset(&self, delta: u32) -> Self {
-        let shift_span = |s: TextSpan| TextSpan::new(s.start.saturating_add(delta), s.len);
+        self.rebase_delta(i64::from(delta))
+    }
+
+    /// Rebases all spans in this notice by a signed byte `delta` (clamped to `>= 0`).
+    pub(crate) fn rebase_delta(&self, delta: i64) -> Self {
+        let shift_u32 = |v: u32| -> u32 { ((i64::from(v)) + delta).max(0) as u32 };
+        let shift_span = |s: TextSpan| TextSpan::new(shift_u32(s.start), s.len);
         let related = self.related.as_ref().map(|rel| {
             rel.iter()
                 .map(|r| RelatedSpan {
@@ -476,7 +484,7 @@ impl Notice {
             source: match self.source {
                 NoticeSource::Strict { seq, strict_offset } => NoticeSource::Strict {
                     seq,
-                    strict_offset: strict_offset.saturating_add(delta),
+                    strict_offset: shift_u32(strict_offset),
                 },
                 NoticeSource::Recover => NoticeSource::Recover,
             },

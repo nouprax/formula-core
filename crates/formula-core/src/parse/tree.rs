@@ -45,15 +45,29 @@ impl NodeFlags {
     pub(crate) const RECOVERED_AT_END: Self = Self(1 << 6);
     /// Emitted at least one diagnostic notice.
     pub(crate) const HAS_NOTICE: Self = Self(1 << 7);
-    /// True isolating container (`Root`, `{...}`, `\begingroup..\endgroup`, `\begin..\end`, row, cell).
+    /// True isolating container (`Root`, `{...}`, `\begin..\end`, row, cell).
     pub(crate) const ISOLATING_CONTAINER: Self = Self(1 << 8);
+    /// Mutates active `GroupFrame` `ScopeStyle` (`\rm`, `\bf`, `\color`, `\large`, `\displaystyle`, `\nonscript`).
+    pub(crate) const HAS_STYLE_WRITE: Self = Self(1 << 9);
+    /// Mutates persistent cross-group / cross-formula `BindingEnv` scope stack (`\begingroup`, `\endgroup`).
+    pub(crate) const HAS_PERSISTENT_SCOPE: Self = Self(1 << 10);
+
+    /// Flags scoped strictly to an enclosing group/container (`{...}`, `\frac`, `\left..\right`, `\begin..\end`),
+    /// cleared on the outer closed `SyntaxNode` once its `GroupFrame` has drained (`Claude #4872751275`).
+    pub(crate) const SCOPED_CONTAINER_FLAGS: Self =
+        Self(Self::HAS_CONTAINER_STATE.0 | Self::HAS_GROUP_SPLIT.0 | Self::HAS_STYLE_WRITE.0);
+
+    /// Flags that must execute live against `Host` / `BindingEnv` rather than replaying from `ParseCache`.
+    pub(crate) const UNCACHEABLE_FLAGS: Self =
+        Self(Self::HAS_CONTAINER_STATE.0 | Self::HAS_NOTICE.0 | Self::HAS_PERSISTENT_SCOPE.0);
 
     /// Union of flags that prohibit unascended local window recombination (`§5.2`).
     pub(crate) const IMPURE_SHAPE: Self = Self(
         Self::HAS_ENV_WRITE.0
             | Self::DELIMITED_ARGS.0
             | Self::HAS_GROUP_SPLIT.0
-            | Self::HAS_CONTAINER_STATE.0,
+            | Self::HAS_CONTAINER_STATE.0
+            | Self::HAS_PERSISTENT_SCOPE.0,
     );
 
     #[inline]
@@ -572,10 +586,10 @@ impl SyntaxChunk {
             &mut right_leaves,
         );
         (
-            (!left_leaves.is_empty()).then(|| Self::build_tree(left_leaves)),
+            left_leaves.into_iter().reduce(Self::join),
             left_bytes,
             mid_leaves,
-            (!right_leaves.is_empty()).then(|| Self::build_tree(right_leaves)),
+            right_leaves.into_iter().reduce(Self::join),
         )
     }
 
@@ -807,11 +821,6 @@ fn collect_split_chunks(
 ) {
     let end = base + node.summary.byte_len;
     // Keep strictly non-touching subtrees whole (`end < del_start` or `base > del_end`)!
-    if end < del_start && !mid_out.is_empty() {
-        left_out.push(Arc::clone(node));
-        *left_bytes += node.summary.byte_len;
-        return;
-    }
     if end < del_start {
         left_out.push(Arc::clone(node));
         *left_bytes += node.summary.byte_len;
@@ -879,12 +888,12 @@ impl SyntaxNode {
         })
     }
 
-    /// Returns a copy of this closed container node whose outer `SyntaxNode.flags` clears
-    /// `HAS_CONTAINER_STATE` (so the closed container remains cacheable inside its parent chunk)
-    /// while keeping `self.chunks` completely intact (so inner chunks retain `HAS_CONTAINER_STATE`
-    /// if an incremental edit descends inside this container).
-    pub(crate) fn with_cleared_container_state(node: &Self) -> Arc<Self> {
-        let flags = node.flags.without(NodeFlags::HAS_CONTAINER_STATE);
+    /// Returns a copy of this closed nested container node whose outer `SyntaxNode.flags` clears
+    /// `SCOPED_CONTAINER_FLAGS` (`HAS_CONTAINER_STATE | HAS_GROUP_SPLIT | HAS_STYLE_WRITE`, all of
+    /// which are confined to the container's own `GroupFrame`) while keeping `self.chunks` intact
+    /// if an incremental edit later descends inside this container.
+    pub(crate) fn with_cleared_scoped_flags(node: &Self) -> Arc<Self> {
+        let flags = node.flags.without(NodeFlags::SCOPED_CONTAINER_FLAGS);
         let mut h = ParseHasher128::new(0x5359_4E5F_4E4F_4445);
         h.write_u16(node.elem_id.0);
         h.write_u8(node.role.0);
@@ -1208,27 +1217,123 @@ impl SyntaxChild {
     }
 }
 
-/// Maps `Arc::as_ptr(&syntax_node) as usize` to its lowered `Arc<SemanticNode>` for instant
+/// Pointer-identity wrapper holding `Arc<SyntaxNode>` strongly so freed addresses can never
+/// suffer ABA reuse while indexed (`Claude #4872755585`), while keeping $O(1)$ pointer hashing/eq!
+#[derive(Clone, Debug)]
+struct SyntaxNodePtrKey(Arc<SyntaxNode>);
+
+impl PartialEq for SyntaxNodePtrKey {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SyntaxNodePtrKey {}
+
+impl std::hash::Hash for SyntaxNodePtrKey {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        (Arc::as_ptr(&self.0) as usize).hash(state);
+    }
+}
+
+/// Maps `Arc<SyntaxNode>` pointer identity to its lowered `Arc<SemanticNode>` for instant
 /// subtree SVG hover previews (`§6`).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct NodeSemanticIndex {
-    by_node_ptr: HashMap<usize, Arc<SemanticNode>>,
+    by_node_ptr: HashMap<SyntaxNodePtrKey, Arc<SemanticNode>>,
 }
 
 impl NodeSemanticIndex {
     #[inline]
     pub(crate) fn record(&mut self, syntax: &Arc<SyntaxNode>, sem: Arc<SemanticNode>) {
-        self.by_node_ptr.insert(Arc::as_ptr(syntax) as usize, sem);
+        self.by_node_ptr
+            .insert(SyntaxNodePtrKey(Arc::clone(syntax)), sem);
+    }
+
+    #[inline]
+    pub(crate) fn remove_node(&mut self, syntax: &Arc<SyntaxNode>) {
+        self.by_node_ptr
+            .remove(&SyntaxNodePtrKey(Arc::clone(syntax)));
     }
 
     #[inline]
     pub(crate) fn lookup(&self, syntax: &Arc<SyntaxNode>) -> Option<&Arc<SemanticNode>> {
-        self.by_node_ptr.get(&(Arc::as_ptr(syntax) as usize))
+        self.by_node_ptr.get(&SyntaxNodePtrKey(Arc::clone(syntax)))
     }
 
     #[inline]
     pub(crate) fn len(&self) -> usize {
         self.by_node_ptr.len()
+    }
+
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.by_node_ptr.is_empty()
+    }
+
+    pub(crate) fn extend_from(&mut self, other: Self) {
+        self.by_node_ptr.extend(other.by_node_ptr);
+    }
+
+    /// Collects all `(Arc<SyntaxNode>, Arc<SemanticNode>)` entries reachable
+    /// inside `chunk` using an explicit heap stack (`INV-1` zero recursion).
+    pub(crate) fn collect_for_chunk(
+        &self,
+        chunk: &Arc<SyntaxChunk>,
+    ) -> Vec<(Arc<SyntaxNode>, Arc<SemanticNode>)> {
+        if self.by_node_ptr.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut stack: Vec<&SyntaxChunk> = vec![chunk.as_ref()];
+        while let Some(cur) = stack.pop() {
+            match &cur.payload {
+                ChunkPayload::Internal { children, .. } => {
+                    for c in children.iter().rev() {
+                        stack.push(c.as_ref());
+                    }
+                }
+                ChunkPayload::Leaf(kids) => {
+                    for kid in kids {
+                        if let SyntaxChild::Node(n) = kid {
+                            if let Some(sem) = self.lookup(n) {
+                                out.push((Arc::clone(n), Arc::clone(sem)));
+                            }
+                            stack.push(n.chunks.as_ref());
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Purges all `SyntaxNode` pointers inside a replaced `chunk` subtree in $O(|\text{dirty}|)$
+    /// using an explicit heap stack (`INV-1`).
+    pub(crate) fn remove_chunk_subtree(&mut self, chunk: &Arc<SyntaxChunk>) {
+        if self.by_node_ptr.is_empty() {
+            return;
+        }
+        let mut stack: Vec<&SyntaxChunk> = vec![chunk.as_ref()];
+        while let Some(cur) = stack.pop() {
+            match &cur.payload {
+                ChunkPayload::Internal { children, .. } => {
+                    for c in children {
+                        stack.push(c.as_ref());
+                    }
+                }
+                ChunkPayload::Leaf(kids) => {
+                    for kid in kids {
+                        if let SyntaxChild::Node(n) = kid {
+                            self.remove_node(n);
+                            stack.push(n.chunks.as_ref());
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

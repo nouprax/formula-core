@@ -45,11 +45,19 @@ impl TextSummary {
         let mut utf16 = 0u32;
         let mut scalars = 0u32;
         let mut lines = 0u32;
-        for ch in s.chars() {
+        let mut chars = s.chars().peekable();
+        while let Some(ch) = chars.next() {
             utf16 += ch.len_utf16() as u32;
             scalars += 1;
             if ch == '\n' {
                 lines += 1;
+            } else if ch == '\r' {
+                lines += 1;
+                if chars.peek() == Some(&'\n') {
+                    let _ = chars.next();
+                    utf16 += 1;
+                    scalars += 1;
+                }
             }
         }
         Self {
@@ -307,8 +315,34 @@ impl TextRope {
         RopeChunks { start, end, stack }
     }
 
+    pub(crate) fn byte_at(&self, byte_idx: u32) -> Option<u8> {
+        if byte_idx >= self.byte_len() {
+            return None;
+        }
+        let mut cur = self.root.as_ref();
+        let mut rel = byte_idx;
+        loop {
+            match cur {
+                RopeNode::Leaf { text, .. } => return text.as_bytes().get(rel as usize).copied(),
+                RopeNode::Internal { children, .. } => {
+                    let mut acc = 0u32;
+                    for child in children {
+                        let c_len = child.summary().byte_len;
+                        if rel < acc + c_len {
+                            rel -= acc;
+                            cur = child.as_ref();
+                            break;
+                        }
+                        acc += c_len;
+                    }
+                }
+            }
+        }
+    }
+
     /// Returns a new persistent `TextRope` with byte range `delete` replaced by `insert`
-    /// in $O(\log N + |\text{insert}|)$ (`INV-7`).
+    /// in $O(\log N + |\text{insert}|)$ (`INV-7`), preserving the structural invariant that
+    /// no `\r\n` pair is ever split across two adjacent leaves.
     ///
     /// Panics if `delete.start` or `delete.end` is not on a valid UTF-8 character boundary.
     pub(crate) fn edit(&self, delete: Range<u32>, insert: &str) -> Self {
@@ -320,12 +354,37 @@ impl TextRope {
         if delete.start == delete.end && insert.is_empty() {
             return self.clone();
         }
-        let left = prefix_tree(&self.root, delete.start);
-        let right = suffix_tree(&self.root, delete.end);
-        let mid = if insert.is_empty() {
-            None
+        let pull_left_cr = delete.start > 0 && self.byte_at(delete.start - 1) == Some(b'\r');
+        let pull_right_lf = delete.end < total && self.byte_at(delete.end) == Some(b'\n');
+        let eff_start = if pull_left_cr {
+            delete.start - 1
         } else {
-            Some(build_balanced_from_nodes(split_str_into_leaves(insert)))
+            delete.start
+        };
+        let eff_end = if pull_right_lf {
+            delete.end + 1
+        } else {
+            delete.end
+        };
+
+        let left = prefix_tree(&self.root, eff_start);
+        let right = suffix_tree(&self.root, eff_end);
+        let mid = if !pull_left_cr && !pull_right_lf {
+            if insert.is_empty() {
+                None
+            } else {
+                Some(build_balanced_from_nodes(split_str_into_leaves(insert)))
+            }
+        } else {
+            let mut mid_buf = String::with_capacity(insert.len() + 2);
+            if pull_left_cr {
+                mid_buf.push('\r');
+            }
+            mid_buf.push_str(insert);
+            if pull_right_lf {
+                mid_buf.push('\n');
+            }
+            Some(build_balanced_from_nodes(split_str_into_leaves(&mid_buf)))
         };
         let joined = join_opt(join_opt(left, mid), right);
         Self {
@@ -334,12 +393,10 @@ impl TextRope {
     }
 
     /// Converts a UTF-8 `byte_offset` into 0-indexed `(line, column)` under `unit` (`Utf8`,
-    /// `Utf16`, or `Utf32`) in **$O(\log N)$** using 4-metric internal summaries.
+    /// `Utf16`, or `Utf32`) in **$O(\log N)$** using 4-metric internal summaries (LSP 3.17
+    /// line terminators: `\n`, `\r\n`, and standalone `\r`).
     pub(crate) fn byte_to_line_col(&self, byte_offset: u32, unit: CodeUnit) -> (u32, u32) {
         let target = byte_offset.min(self.byte_len());
-        // Step 1: Descend to `target`, accumulating `line` count and tracking the absolute byte
-        // offset of the leaf where `target` resides (and the last ancestor with `line_breaks > 0`
-        // before `target`!).
         let mut cur = self.root.as_ref();
         let mut cur_base = 0u32;
         let mut lines_before = 0u32;
@@ -350,11 +407,17 @@ impl TextRope {
                 RopeNode::Leaf { text, .. } => {
                     let rel = (target - cur_base) as usize;
                     let prefix = &text[..rel];
-                    if let Some(nl_pos) = prefix.rfind('\n') {
-                        lines_before +=
-                            prefix[..=nl_pos].bytes().filter(|&b| b == b'\n').count() as u32;
-                        let after_nl = &prefix[nl_pos + 1..];
-                        col_since_last_nl = MetricAcc::of_str(after_nl);
+                    let next_is_lf = text.as_bytes().get(rel) == Some(&b'\n');
+                    // If `target` sits right between `\r` and `\n` of `\r\n`, that `\r` has not yet
+                    // completed the `\r\n` terminator!
+                    let scan_slice = if next_is_lf && prefix.ends_with('\r') {
+                        &prefix[..prefix.len() - 1]
+                    } else {
+                        prefix
+                    };
+                    if let Some((breaks, last_end)) = count_line_breaks_and_last_end(scan_slice) {
+                        lines_before += breaks;
+                        col_since_last_nl = MetricAcc::of_str(&prefix[last_end..]);
                     } else {
                         col_since_last_nl = col_since_last_nl.add_str(prefix);
                     }
@@ -367,7 +430,6 @@ impl TextRope {
                         if cur_base + sum.byte_len < target {
                             lines_before += sum.line_breaks;
                             if sum.line_breaks > 0 {
-                                // Only the tail after the last '\n' inside `child` contributes to column!
                                 col_since_last_nl = tail_after_last_newline(child.as_ref());
                             } else {
                                 col_since_last_nl = col_since_last_nl.add_summary(sum);
@@ -388,9 +450,8 @@ impl TextRope {
     }
 
     /// Converts 0-indexed `(line, column)` in `unit` (`Utf8`, `Utf16`, `Utf32`) back to a
-    /// clamped UTF-8 byte offset in **$O(\log N)$**.
+    /// clamped UTF-8 byte offset in **$O(\log N)$** (LSP 3.17 `\n`, `\r\n`, `\r`).
     pub(crate) fn line_col_to_byte(&self, line: u32, col: u32, unit: CodeUnit) -> u32 {
-        // Step 1: Locate the exact UTF-8 byte offset of the start of `line` in O(log N).
         let line_start = if line == 0 {
             0
         } else {
@@ -402,9 +463,35 @@ impl TextRope {
         if col == 0 {
             return line_start;
         }
-        // Step 2: Advance from `line_start` by up to `col` units without crossing `\n` in O(log N)!
         advance_col_from_byte(self.root.as_ref(), line_start, col, unit)
     }
+}
+
+/// Counts LSP 3.17 line breaks (`\r\n`, `\n`, standalone `\r`) in `s`, returning
+/// `Some((break_count, byte_offset_after_last_break))` when `break_count > 0`.
+fn count_line_breaks_and_last_end(s: &str) -> Option<(u32, usize)> {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    let mut count = 0u32;
+    let mut last_end = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\n' {
+            count += 1;
+            i += 1;
+            last_end = i;
+        } else if bytes[i] == b'\r' {
+            count += 1;
+            if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            last_end = i;
+        } else {
+            i += 1;
+        }
+    }
+    (count > 0).then_some((count, last_end))
 }
 
 #[derive(Copy, Clone, Default)]
@@ -455,14 +542,14 @@ impl MetricAcc {
     }
 }
 
-/// Computes the metric width after the last `\n` in `node` (which has `line_breaks > 0`) in $O(\text{height})$.
+/// Computes the metric width after the last line break (`\r\n`, `\n`, `\r`) in `node` in $O(\text{height})$.
 fn tail_after_last_newline(mut node: &RopeNode) -> MetricAcc {
     let mut tail = MetricAcc::ZERO;
     loop {
         match node {
             RopeNode::Leaf { text, .. } => {
-                let after = match text.rfind('\n') {
-                    Some(pos) => &text[pos + 1..],
+                let after = match count_line_breaks_and_last_end(text) {
+                    Some((_, end_pos)) => &text[end_pos..],
                     None => text.as_ref(),
                 };
                 return MetricAcc::of_str(after).add_summary(TextSummary {
@@ -491,7 +578,7 @@ fn tail_after_last_newline(mut node: &RopeNode) -> MetricAcc {
     }
 }
 
-/// Finds the byte offset immediately after the `target_nth` (1-indexed) `\n` in `node` in $O(\log N)$.
+/// Finds the byte offset immediately after the `rem_newlines`-th (1-indexed) line break in `node` in $O(\log N)$.
 fn nth_newline_end_byte(mut node: &RopeNode, mut rem_newlines: u32) -> Option<u32> {
     if node.summary().line_breaks < rem_newlines {
         return None;
@@ -500,12 +587,27 @@ fn nth_newline_end_byte(mut node: &RopeNode, mut rem_newlines: u32) -> Option<u3
     loop {
         match node {
             RopeNode::Leaf { text, .. } => {
-                for (i, b) in text.bytes().enumerate() {
-                    if b == b'\n' {
+                let bytes = text.as_bytes();
+                let mut i = 0usize;
+                while i < bytes.len() {
+                    if bytes[i] == b'\n' {
                         rem_newlines -= 1;
+                        i += 1;
                         if rem_newlines == 0 {
-                            return Some(base + (i as u32) + 1);
+                            return Some(base + (i as u32));
                         }
+                    } else if bytes[i] == b'\r' {
+                        rem_newlines -= 1;
+                        if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                            i += 2;
+                        } else {
+                            i += 1;
+                        }
+                        if rem_newlines == 0 {
+                            return Some(base + (i as u32));
+                        }
+                    } else {
+                        i += 1;
                     }
                 }
                 return None;
@@ -526,8 +628,8 @@ fn nth_newline_end_byte(mut node: &RopeNode, mut rem_newlines: u32) -> Option<u3
     }
 }
 
-/// Advances up to `rem_col` units in `unit` starting at `start_byte`, stopping at `\n` or EOF,
-/// skipping whole subtrees in $O(\log N)$ whenever a subtree contains zero `\n` and fits within `rem_col`!
+/// Advances up to `rem_col` units in `unit` starting at `start_byte`, stopping at `\r`, `\n`, or EOF,
+/// skipping whole subtrees in $O(\log N)$ whenever a subtree contains zero line breaks and fits within `rem_col`!
 fn advance_col_from_byte(
     root: &RopeNode,
     start_byte: u32,
@@ -548,7 +650,7 @@ fn advance_col_from_byte(
         if node_end <= cur_byte {
             continue;
         }
-        // Subtree skip fast-path: starts at `cur_byte`, zero newlines, and total units <= `rem_col`!
+        // Subtree skip fast-path: starts at `cur_byte`, zero line breaks, and total units <= `rem_col`!
         if base == cur_byte && sum.line_breaks == 0 {
             let u = unit_len(sum);
             if u < rem_col {
@@ -564,7 +666,7 @@ fn advance_col_from_byte(
             RopeNode::Leaf { text, .. } => {
                 let rel = (cur_byte - base) as usize;
                 for (off, ch) in text[rel..].char_indices() {
-                    if ch == '\n' || rem_col == 0 {
+                    if ch == '\n' || ch == '\r' || rem_col == 0 {
                         return cur_byte + (off as u32);
                     }
                     let step = match unit {
@@ -651,13 +753,28 @@ fn split_str_into_leaves(mut src: &str) -> Vec<Arc<RopeNode>> {
             break;
         }
         // Prefer splitting right after a newline in `[MIN_LEAF_BYTES..=MAX_LEAF_BYTES]`, else
-        // floor to a valid UTF-8 char boundary at `MAX_LEAF_BYTES`.
+        // floor to a valid UTF-8 char boundary at `MAX_LEAF_BYTES`, and NEVER split `\r\n`!
         let mut cut = floor_char_boundary(src, MAX_LEAF_BYTES);
         let min_cut = floor_char_boundary(src, MIN_LEAF_BYTES);
         if min_cut < cut
-            && let Some(nl_rel) = src[min_cut..cut].rfind('\n')
+            && let Some(nl_rel) = src[min_cut..cut].rfind(['\n', '\r'])
         {
-            cut = min_cut + nl_rel + 1;
+            let cand = min_cut + nl_rel + 1;
+            cut = if cand < src.len()
+                && src.as_bytes()[cand - 1] == b'\r'
+                && src.as_bytes()[cand] == b'\n'
+            {
+                cand + 1
+            } else {
+                cand
+            };
+        }
+        if cut > 0
+            && cut < src.len()
+            && src.as_bytes()[cut - 1] == b'\r'
+            && src.as_bytes()[cut] == b'\n'
+        {
+            cut -= 1;
         }
         out.push(RopeNode::leaf(&src[..cut]));
         src = &src[cut..];

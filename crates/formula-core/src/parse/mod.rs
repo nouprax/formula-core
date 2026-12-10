@@ -25,8 +25,9 @@ pub(crate) use core::{
     BindingEnv, BindingValue, ChunkEnvDelta, ColorBinding, CompactAtomText, CompactReadSet,
     EnvDeltaMap, EnvEpoch, LabelBinding, LexAtomKind, MacroBodyPiece, ParseCache, RopeChunks,
     TagFormBinding, TextRope, TextSummary, UserControlSeqDef, UserEnvDef, VirtualAtom,
-    default_finalize_split,
 };
+#[allow(unused_imports)]
+pub(crate) use element::tex_fraction_split_finalizer;
 pub(crate) use tree::{LoweredProgram, ParsedFormula};
 
 /// One-shot batch parse (`Sink::Batch`: zero `SyntaxNode` / `SymbolTable` / `Fix` allocations).

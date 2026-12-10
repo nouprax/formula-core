@@ -64,19 +64,26 @@ impl SymbolInterner {
     }
 
     #[inline]
+    pub(crate) fn resolve_arc(&self, id: SymbolId) -> Arc<str> {
+        self.strings
+            .get(id.0 as usize)
+            .cloned()
+            .unwrap_or_else(|| Arc::from(""))
+    }
+
+    #[inline]
     pub(crate) fn len(&self) -> usize {
         self.strings.len()
     }
 }
 
-/// Typed delimiter opener classification used in [`MacroShapeSummary`] and `DyckSummary`.
+/// Syntax-agnostic typed delimiter opener classification used in [`MacroShapeSummary`] and `DyckSummary`.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum GroupOpenTag {
     #[default]
     Brace,
-    BeginGroup,
-    LeftRight,
-    Env(SymbolId),
+    Custom(u16),
+    Named(u16, SymbolId),
 }
 
 impl GroupOpenTag {
@@ -84,10 +91,13 @@ impl GroupOpenTag {
     pub(crate) fn write_hash(self, h: &mut ParseHasher128) {
         match self {
             Self::Brace => h.write_u8(1),
-            Self::BeginGroup => h.write_u8(2),
-            Self::LeftRight => h.write_u8(3),
-            Self::Env(sym) => {
-                h.write_u8(4);
+            Self::Custom(kind) => {
+                h.write_u8(2);
+                h.write_u16(kind);
+            }
+            Self::Named(kind, sym) => {
+                h.write_u8(3);
+                h.write_u16(kind);
                 h.write_u32(sym.0);
             }
         }
@@ -193,11 +203,62 @@ pub(crate) struct ExpansionRecord {
     pub(crate) one_step: Arc<str>,
 }
 
+/// Target definition reference inside a chunk-relative [`RelSymbolDelta`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RelDefTarget {
+    None,
+    /// Targets the `k`-th `DefRecord` emitted inside the same cached chunk (`0..defs.len()`).
+    ChunkLocal(u32),
+    /// Resolves against the active `BindingEnv` (`(ns, sym)`) at cache-replay entry time so shifted
+    /// `DefId`s from earlier chunks never go stale!
+    EnvLookup(NamespaceId, SymbolId),
+    /// Invariant external `DefId` inherited from `env_in`.
+    External(DefId),
+}
+
+/// Chunk-relative symbol definition record inside [`RelSymbolDelta`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RelDefEntry {
+    pub(crate) namespace: NamespaceId,
+    pub(crate) symbol: SymbolId,
+    pub(crate) name_span: RelSpan,
+    pub(crate) decl_span: RelSpan,
+    pub(crate) is_global: bool,
+    pub(crate) preview: Arc<str>,
+    pub(crate) survives_at_exit: bool,
+}
+
+/// Chunk-relative symbol reference record inside [`RelSymbolDelta`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RelRefEntry {
+    pub(crate) namespace: NamespaceId,
+    pub(crate) symbol: SymbolId,
+    pub(crate) span: RelSpan,
+    pub(crate) target: RelDefTarget,
+}
+
+/// Chunk-relative macro expansion record inside [`RelSymbolDelta`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RelExpansionEntry {
+    pub(crate) call_span: RelSpan,
+    pub(crate) target: RelDefTarget,
+    pub(crate) depth: u16,
+    pub(crate) one_step: Arc<str>,
+}
+
 /// Container-relative symbol table delta cached inside `ParseCache` entries.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RelSymbolDelta {
-    pub(crate) defs: Vec<(NamespaceId, SymbolId, RelSpan, RelSpan, bool, Arc<str>)>,
-    pub(crate) refs: Vec<(NamespaceId, SymbolId, RelSpan)>,
+    pub(crate) defs: Vec<RelDefEntry>,
+    pub(crate) refs: Vec<RelRefEntry>,
+    pub(crate) expansions: Vec<RelExpansionEntry>,
+}
+
+impl RelSymbolDelta {
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.defs.is_empty() && self.refs.is_empty() && self.expansions.is_empty()
+    }
 }
 
 /// Complete lexical symbol table attached to `ParsedFormula` (`Sink::Full`).
@@ -212,6 +273,150 @@ impl SymbolTable {
     #[inline]
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.defs.is_empty() && self.refs.is_empty() && self.expansions.is_empty()
+    }
+
+    /// Merges retained left (`< left_byte_len`), newly parsed `mid` (already at absolute offsets),
+    /// and shifted right (`>= prev_right_start`, shifted by `byte_delta`) symbol records while
+    /// remapping in-formula `DefId`s and `RefId`s (`Codex #4872117233`).
+    pub(crate) fn splice_window(
+        prev: &Self,
+        mid: &Self,
+        left_byte_len: u32,
+        prev_right_start: u32,
+        has_right: bool,
+        byte_delta: i64,
+    ) -> Self {
+        let mut out = Self::new();
+        let prev_def_count = prev.defs.len();
+        let mut prev_def_remap: HashMap<DefId, DefId> = HashMap::new();
+        let mut mid_def_remap: HashMap<DefId, DefId> = HashMap::new();
+
+        let shift_span = |sp: TextSpan| -> TextSpan {
+            TextSpan::new(((sp.start as i64) + byte_delta).max(0) as u32, sp.len)
+        };
+
+        // 1. Definitions: left + mid + shifted right
+        if left_byte_len > 0 {
+            for d in &prev.defs {
+                if d.decl_span.end() <= left_byte_len {
+                    let new_id = DefId(out.defs.len() as u32);
+                    prev_def_remap.insert(d.id, new_id);
+                    let mut c = d.clone();
+                    c.id = new_id;
+                    out.defs.push(c);
+                }
+            }
+        }
+        for d in &mid.defs {
+            let new_id = DefId(out.defs.len() as u32);
+            mid_def_remap.insert(d.id, new_id);
+            let mut c = d.clone();
+            c.id = new_id;
+            out.defs.push(c);
+        }
+        if has_right {
+            for d in &prev.defs {
+                if d.decl_span.start >= prev_right_start {
+                    let new_id = DefId(out.defs.len() as u32);
+                    prev_def_remap.insert(d.id, new_id);
+                    let mut c = d.clone();
+                    c.id = new_id;
+                    c.name_span = shift_span(c.name_span);
+                    c.decl_span = shift_span(c.decl_span);
+                    out.defs.push(c);
+                }
+            }
+        }
+
+        let remap_prev_target = |target: Option<DefId>| -> Option<DefId> {
+            let id = target?;
+            if let Some(&mapped) = prev_def_remap.get(&id) {
+                Some(mapped)
+            } else if (id.0 as usize) >= prev_def_count {
+                // External `DefId` inherited from `env_in` (not an index into `prev.defs`).
+                Some(id)
+            } else {
+                None
+            }
+        };
+        let remap_mid_target = |target: Option<DefId>| -> Option<DefId> {
+            let id = target?;
+            if let Some(&mapped) = mid_def_remap.get(&id) {
+                Some(mapped)
+            } else if (id.0 as usize) >= mid.defs.len() {
+                Some(id)
+            } else {
+                None
+            }
+        };
+
+        // 2. References: left + mid + shifted right
+        if left_byte_len > 0 {
+            for r in &prev.refs {
+                if r.span.end() <= left_byte_len {
+                    let new_id = RefId(out.refs.len() as u32);
+                    out.refs.push(RefRecord {
+                        id: new_id,
+                        target_def: remap_prev_target(r.target_def),
+                        ..*r
+                    });
+                }
+            }
+        }
+        for r in &mid.refs {
+            let new_id = RefId(out.refs.len() as u32);
+            out.refs.push(RefRecord {
+                id: new_id,
+                target_def: remap_mid_target(r.target_def),
+                ..*r
+            });
+        }
+        if has_right {
+            for r in &prev.refs {
+                if r.span.start >= prev_right_start {
+                    let new_id = RefId(out.refs.len() as u32);
+                    out.refs.push(RefRecord {
+                        id: new_id,
+                        span: shift_span(r.span),
+                        target_def: remap_prev_target(r.target_def),
+                        ..*r
+                    });
+                }
+            }
+        }
+
+        // 3. Expansions: left + mid + shifted right
+        if left_byte_len > 0 {
+            for ex in &prev.expansions {
+                if ex.call_span.end() <= left_byte_len {
+                    let mut c = ex.clone();
+                    c.def_id = remap_prev_target(c.def_id);
+                    out.expansions.push(c);
+                }
+            }
+        }
+        for ex in &mid.expansions {
+            let mut c = ex.clone();
+            c.def_id = remap_mid_target(c.def_id);
+            out.expansions.push(c);
+        }
+        if has_right {
+            for ex in &prev.expansions {
+                if ex.call_span.start >= prev_right_start {
+                    let mut c = ex.clone();
+                    c.call_span = shift_span(c.call_span);
+                    c.def_id = remap_prev_target(c.def_id);
+                    out.expansions.push(c);
+                }
+            }
+        }
+
+        out
     }
 
     /// Finds the definition or reference covering `byte_offset` and resolves its target [`DefRecord`].

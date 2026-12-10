@@ -1,11 +1,15 @@
 //! Syntax-agnostic core driver running on `src/stack.rs` `Calls`, owning `Host<'a, 's>`,
-//! Two-Tier TeX / `etex.ch` `[48.1191]` `GroupFrame` style lifecycle, 4-Tier symbol resolution,
-//! user-macro expansion, and `ParseCache` chunk reuse (`§3.2–§3.4, §5.3`).
+//! Two-Tier `GroupFrame` style lifecycle, 4-Tier symbol resolution, user-macro expansion,
+//! and `ParseCache` chunk reuse (`§3.2–§3.4, §5.3`).
+//!
+//! Structural invariant (`§3.1, §7.1`):
+//! - Zero references to `crate::symbols`, `crate::variants`, `SemanticKind`, or grammar-specific
+//!   command names / diagnostic messages. All leaf semantic builders and diagnostic formatting
+//!   are delegated through `ElementRegistry::hooks` (`GrammarHooks`) and `ElementSpec` callbacks.
 
 use std::any::{Any, TypeId};
 use std::sync::Arc;
 
-use crate::ir::{EmUnit, PaintToken};
 use crate::parse::core::cache::{
     BudgetCost, BudgetLedger, ParseCache, ParseCacheEntry, ScopeStyle,
 };
@@ -20,29 +24,30 @@ use crate::parse::core::lexer::{LexAtom, LexAtomKind, OpaqueScanRule};
 use crate::parse::core::rope::TextRope;
 use crate::parse::core::sink::{BatchSink, FullBuilder, NodeMarker, Sink};
 use crate::parse::element::{
-    BarrierMask, DyckContribution, ElementDispatch, ElementId, ElementRegistry, ElementRole,
-    ElementSpec, GroupSplitRecord, LexMode, RoleTag, SemTokClass, SlotSpec, StyleMutation,
-    TriggerSite,
+    BRACE_DELIMITER_DIAG, BarrierMask, DyckContribution, ElementDispatch, ElementId,
+    ElementRegistry, ElementRole, ElementSpec, GroupSplitRecord, LexMode, PkgMask, RoleTag,
+    SemTokClass, SlotKind, SlotSpec, StyleMutation, TriggerSite,
 };
 use crate::parse::host::{
-    AtomEntry, BindingDecl, BracketSlice, GroupExtState, RowExtState, StopCond, StopOutcome,
-    SymbolLookup,
+    AtomEntry, BindingDecl, BracketSlice, DelimiterDiagnostics, GroupExtState, RowExtState,
+    StopCond, StopOutcome, SymbolLookup,
 };
-use crate::parse::notice::{ErrorId, Fix, Notice, NoticeLevel, RelSpan};
-use crate::parse::symbol::{DefId, GroupOpenTag, MacroShapeSummary, NamespaceId, SymbolId};
-use crate::parse::tree::{LoweredProgram, NodeFlags, ParsedFormula, SyntaxChild, SyntaxChunk};
-use crate::semantic::{
-    FontChoice, MathLevel, SemAtomClass, SemanticItem, SemanticKind, SemanticNode, TagFormSpec,
-    TaggingSpec,
+use crate::parse::notice::{ErrorId, Fix, Notice, NoticeLevel, RelSpan, TextSpan};
+use crate::parse::symbol::{
+    DefId, GroupOpenTag, MacroShapeSummary, NamespaceId, RelDefEntry, RelDefTarget,
+    RelExpansionEntry, RelRefEntry, RelSymbolDelta, SymbolId, SymbolTable,
 };
+use crate::parse::tree::{
+    ChunkPayload, LoweredProgram, MAX_CHUNK_FANOUT, NodeFlags, NodeSemanticIndex, ParsedFormula,
+    SyntaxChild, SyntaxChunk, SyntaxNode,
+};
+use crate::semantic::{MathLevel, SemanticItem, SemanticNode};
 use crate::session::StepStats;
 use crate::stack::Calls;
-use crate::symbols::{AtomClass, Kind as SymKind, classify_char, styled as style_math_char};
-use crate::variants::Variant;
 
 /// Math/text list entry inside a [`GroupFrame`]: distinguishes atoms from inline `StyleSwitch`
-/// markers so `ElementRole::NucleusModifier` attaches `^`/`_`/`'`/`\limits` to the preceding
-/// atom (`x\rm^2`, `x'\rm^2` -> `DoubleExponent` per *The TeXbook* Appendix B!).
+/// markers so `ElementRole::NucleusModifier` attaches to the preceding atom across intervening
+/// non-atom style switches while closing open prime runs on style transitions.
 #[derive(Clone, Debug)]
 pub(in crate::parse::core) enum ListEntry {
     Atom(AtomEntry),
@@ -51,11 +56,14 @@ pub(in crate::parse::core) enum ListEntry {
 
 impl ListEntry {
     #[inline]
-    fn into_semantic_item(self) -> SemanticItem {
+    pub(in crate::parse::core) fn into_semantic_item(
+        self,
+        registry: &ElementRegistry,
+    ) -> SemanticItem {
         match self {
             Self::Atom(mut ae) => {
                 if let Some(p_sup) = ae.prime_sup_open.take() {
-                    attach_open_prime_to_atom(ae.item, p_sup)
+                    (registry.hooks.attach_open_prime)(ae.item, p_sup)
                 } else {
                     ae.item
                 }
@@ -65,44 +73,15 @@ impl ListEntry {
     }
 }
 
-fn attach_open_prime_to_atom(base: SemanticItem, prime_sup: SemanticItem) -> SemanticItem {
-    let start = base.rel_src_start.min(prime_sup.rel_src_start);
-    let end = (base.rel_src_start + base.src_len).max(prime_sup.rel_src_start + prime_sup.src_len);
-    let len = end.saturating_sub(start);
-    let rebased_base = SemanticItem {
-        rel_src_start: base.rel_src_start.saturating_sub(start),
-        src_len: base.src_len,
-        node: base.node,
-    };
-    let rebased_sup = SemanticItem {
-        rel_src_start: prime_sup.rel_src_start.saturating_sub(start),
-        src_len: prime_sup.src_len,
-        node: prime_sup.node,
-    };
-    SemanticItem {
-        rel_src_start: start,
-        src_len: len,
-        node: Arc::new(SemanticNode::new(
-            len,
-            SemanticKind::Scripts {
-                base: rebased_base,
-                sup: Some(rebased_sup),
-                sub: None,
-                is_prescript: false,
-            },
-        )),
-    }
-}
-
-/// Core-owned TeX group frame implementing Two-Tier TeX / e-TeX style scoping (`§3.1–§3.4`).
+/// Core-owned group frame implementing Two-Tier style scoping and slice-watermark tracking (`§3.1–§3.4`).
 #[derive(Debug)]
 pub(in crate::parse::core) struct GroupFrame {
     pub(in crate::parse::core) entry_style: ScopeStyle,
-    /// Group-local style (`\color`, `\large`/size, `\rm`/`\bf` `\fam`): persists across `GroupSplit`
-    /// `\over` until `}`, while popping at `\middle`'s `unsave` + `push_math` (`etex.ch` `[48.1191]`)!
+    /// Group-local style (ink, scale, font, bold): persists across `GroupSplit` until group close,
+    /// while resetting at `finish_middle_segment`'s `unsave` + `push_math` transition.
     pub(in crate::parse::core) group_style: ScopeStyle,
-    /// Active math-list `style_node` state (`\displaystyle`..`\scriptscriptstyle`, `\nonscript`):
-    /// resets at `GroupSplit` `\over`, while persisting across `\middle` on the spliced `mlist` `q`!
+    /// Active math-list `style_node` state: resets at `GroupSplit`, while persisting across
+    /// `finish_middle_segment` on the spliced math list.
     pub(in crate::parse::core) mlist_level: MathLevel,
     pub(in crate::parse::core) mlist_cramped: bool,
     pub(in crate::parse::core) non_script_pending: bool,
@@ -111,6 +90,9 @@ pub(in crate::parse::core) struct GroupFrame {
     pub(in crate::parse::core) ext_states: Vec<(TypeId, Box<dyn Any>)>,
     pub(in crate::parse::core) row_states: Option<Vec<(TypeId, Box<dyn Any>)>>,
     pub(in crate::parse::core) used_container_state: bool,
+    /// Active `parse_and_memoize_slice` entry watermark guarding against cross-leaf mutations (`Claude #4872751299`).
+    pub(in crate::parse::core) slice_watermark: usize,
+    pub(in crate::parse::core) mutated_before_watermark: bool,
 }
 
 impl GroupFrame {
@@ -126,6 +108,8 @@ impl GroupFrame {
             ext_states: Vec::new(),
             row_states: is_grid_row.then(Vec::new),
             used_container_state: false,
+            slice_watermark: 0,
+            mutated_before_watermark: false,
         }
     }
 
@@ -143,10 +127,10 @@ impl GroupFrame {
         }
     }
 
-    fn drain_current_segment(&mut self) -> Vec<SemanticItem> {
+    fn drain_current_segment(&mut self, registry: &ElementRegistry) -> Vec<SemanticItem> {
         self.entries
             .drain(..)
-            .map(ListEntry::into_semantic_item)
+            .map(|e| e.into_semantic_item(registry))
             .collect()
     }
 
@@ -154,24 +138,17 @@ impl GroupFrame {
         &mut self,
         registry: &ElementRegistry,
     ) -> Vec<SemanticItem> {
-        let cur_items = self.drain_current_segment();
+        let cur_items = self.drain_current_segment(registry);
         if let Some((num_items, split_rec)) = self.pending_split.take() {
             let size_override = (self.group_style.size_scale != self.entry_style.size_scale)
                 .then_some(self.group_style.size_scale);
             let ink_override =
                 (self.group_style.ink != self.entry_style.ink).then_some(self.group_style.ink);
-            if let Some(spec) = registry.element_by_id(split_rec.elem_id)
-                && let Some(finalizer) = spec.finalize_split
-            {
-                return vec![finalizer(
-                    num_items,
-                    cur_items,
-                    &split_rec,
-                    size_override,
-                    ink_override,
-                )];
-            }
-            return vec![default_finalize_split(
+            let finalizer = registry
+                .element_by_id(split_rec.elem_id)
+                .and_then(|spec| spec.finalize_split)
+                .unwrap_or(split_rec.finalize);
+            return vec![finalizer(
                 num_items,
                 cur_items,
                 &split_rec,
@@ -183,88 +160,9 @@ impl GroupFrame {
     }
 }
 
-pub(crate) fn default_finalize_split(
-    mut num_items: Vec<SemanticItem>,
-    mut den_items: Vec<SemanticItem>,
-    rec: &GroupSplitRecord,
-    size_factor: Option<EmUnit>,
-    frac_ink: Option<PaintToken>,
-) -> SemanticItem {
-    let start_rel = num_items.first().map_or(rec.span.rel_start, |f| {
-        f.rel_src_start.min(rec.span.rel_start)
-    });
-    let end_rel = den_items
-        .last()
-        .map(|l| l.rel_src_start.saturating_add(l.src_len))
-        .unwrap_or_else(|| rec.span.end());
-    let total_len = end_rel.saturating_sub(start_rel);
-
-    let num_start = num_items.first().map_or(start_rel, |f| f.rel_src_start);
-    let num_end = num_items
-        .last()
-        .map_or(rec.span.rel_start, |l| l.rel_src_start + l.src_len);
-    for it in &mut num_items {
-        it.rel_src_start = it.rel_src_start.saturating_sub(num_start);
-    }
-    let den_start = den_items
-        .first()
-        .map_or_else(|| rec.span.end(), |f| f.rel_src_start);
-    let den_end = den_items
-        .last()
-        .map_or(end_rel, |l| l.rel_src_start + l.src_len);
-    for it in &mut den_items {
-        it.rel_src_start = it.rel_src_start.saturating_sub(den_start);
-    }
-
-    let num_item = SemanticItem {
-        rel_src_start: num_start.saturating_sub(start_rel),
-        src_len: num_end.saturating_sub(num_start),
-        node: Arc::new(SemanticNode::new(
-            num_end.saturating_sub(num_start),
-            SemanticKind::Row {
-                items: num_items.into(),
-                is_brace_scope: false,
-                edit_zone: true,
-            },
-        )),
-    };
-    let den_item = SemanticItem {
-        rel_src_start: den_start.saturating_sub(start_rel),
-        src_len: den_end.saturating_sub(den_start),
-        node: Arc::new(SemanticNode::new(
-            den_end.saturating_sub(den_start),
-            SemanticKind::Row {
-                items: den_items.into(),
-                is_brace_scope: false,
-                edit_zone: true,
-            },
-        )),
-    };
-    SemanticItem {
-        rel_src_start: start_rel,
-        src_len: total_len,
-        node: Arc::new(SemanticNode::new(
-            total_len,
-            SemanticKind::Frac {
-                num: num_item,
-                den: den_item,
-                rule_thickness: rec.rule_thickness,
-                forced_style: None,
-                size_factor,
-                frac_ink,
-                open_delim: rec.open_delim,
-                close_delim: rec.close_delim,
-                num_align: crate::semantic::ColPlacement::Mid,
-                den_align: crate::semantic::ColPlacement::Mid,
-                nice: false,
-            },
-        )),
-    }
-}
-
 /// Concrete execution host passed to `Element` callbacks (`§3.2`).
 ///
-/// Every field is `pub(in crate::parse::core)` so `parse::elements::*` cannot bypass hook APIs!
+/// Every field is `pub(in crate::parse::core)` so external syntax elements cannot bypass hook APIs.
 #[derive(Debug)]
 pub(crate) struct Host<'a, 's> {
     pub(in crate::parse::core) calls: Calls,
@@ -280,6 +178,8 @@ pub(crate) struct Host<'a, 's> {
     pub(in crate::parse::core) strict_errored: bool,
     pub(in crate::parse::core) active_read_set: CompactReadSet,
     pub(in crate::parse::core) active_env_delta: ChunkEnvDelta,
+    pub(in crate::parse::core) env_scope_stack: Vec<(CompactReadSet, ChunkEnvDelta)>,
+    pub(in crate::parse::core) memoized_slice_frame_depth: Option<usize>,
     pub(in crate::parse::core) ir_rebuilt: u32,
     pub(in crate::parse::core) ir_reused: u32,
     pub(in crate::parse::core) sink: Sink<'s>,
@@ -311,9 +211,35 @@ impl<'a, 's> Host<'a, 's> {
             strict_errored: false,
             active_read_set: CompactReadSet::new(),
             active_env_delta: ChunkEnvDelta::default(),
+            env_scope_stack: Vec::new(),
+            memoized_slice_frame_depth: None,
             ir_rebuilt: 0,
             ir_reused: 0,
             sink,
+        }
+    }
+
+    fn push_env_delta_scope(&mut self) {
+        let saved_reads = std::mem::take(&mut self.active_read_set);
+        let saved_delta = std::mem::take(&mut self.active_env_delta);
+        self.env_scope_stack.push((saved_reads, saved_delta));
+    }
+
+    fn pop_env_delta_scope(&mut self) {
+        if let Some((mut parent_reads, mut parent_delta)) = self.env_scope_stack.pop() {
+            let child_reads = std::mem::take(&mut self.active_read_set);
+            let child_delta = std::mem::take(&mut self.active_env_delta);
+            parent_reads.merge_from_child(&child_reads, &parent_delta.local_delta);
+            // Local bindings in `child_delta.local_delta` were just undone by `self.env.pop_group()`;
+            // only `child_delta.global_delta` survives into the enclosing scope!
+            parent_delta
+                .global_delta
+                .merge_from(&child_delta.global_delta);
+            parent_delta
+                .local_delta
+                .merge_from(&child_delta.global_delta);
+            self.active_read_set = parent_reads;
+            self.active_env_delta = parent_delta;
         }
     }
 
@@ -357,12 +283,12 @@ impl<'a, 's> Host<'a, 's> {
         self.cursor.peek_nth(k, false)
     }
 
-    /// Peeks the immediate front atom including whitespace and `%` comments.
+    /// Peeks the immediate front atom including whitespace and line-comment trivia.
     pub(crate) fn peek_raw_atom(&mut self, k: usize) -> Option<LexAtomView<'_>> {
         self.cursor.peek_nth(k, true)
     }
 
-    /// Drains leading whitespace and `%` comment trivia, recording lossless green tokens in `Sink::Full`.
+    /// Drains leading whitespace and comment trivia, recording lossless green tokens in `Sink::Full`.
     pub(crate) fn skip_trivia(&mut self) {
         while let Some(front) = self.cursor.peek_nth(0, true) {
             if !front.kind.is_trivia() {
@@ -412,8 +338,7 @@ impl<'a, 's> Host<'a, 's> {
         self.eat_raw_atom(role, sem_class)
     }
 
-    /// Consumes the next non-trivia atom and records an explicit [`DyckSummary`] contribution
-    /// (`+LeftRight`, `-LeftRight`, `+BeginGroup`, `-BeginGroup`, `+Env`, `-Env`) in `Sink::Full`.
+    /// Consumes the next non-trivia atom and records an explicit [`DyckSummary`] contribution in `Sink::Full`.
     pub(crate) fn eat_atom_with_dyck(
         &mut self,
         role: RoleTag,
@@ -447,8 +372,7 @@ impl<'a, 's> Host<'a, 's> {
         }
     }
 
-    /// Records an explicit [`DyckSummary`] contribution on the active `Sink::Full` green frame
-    /// (e.g., `+Env(sym)` after consuming `\begin{name}`).
+    /// Records an explicit [`DyckSummary`] contribution on the active `Sink::Full` green frame.
     pub(crate) fn record_dyck(&mut self, dyck: DyckSummary) {
         if let Sink::Full(fb) = &mut self.sink {
             fb.record_dyck_on_active(&dyck);
@@ -499,15 +423,14 @@ impl<'a, 's> Host<'a, 's> {
         self.cursor.source_text(rel_span)
     }
 
-    /// Scans an opaque raw payload (`\verb|...|`, verbatim segment) directly from the underlying
-    /// `TextRope` without leaking command knowledge into `AtomScanner` (`§3.4 #6`).
+    /// Scans an opaque raw payload directly from the underlying `TextRope` without leaking
+    /// grammar rules into `AtomScanner` (`§3.4 #6`).
     pub(crate) fn scan_opaque_until(
         &mut self,
         rule: OpaqueScanRule,
         role: RoleTag,
     ) -> Result<(RelSpan, RelSpan), Notice> {
-        let res = self.cursor.scan_opaque_source(rule);
-        match res {
+        match self.cursor.scan_opaque_source(rule) {
             Ok((total_rel, body_rel)) => {
                 if let Sink::Full(fb) = &mut self.sink {
                     let raw_txt = self.cursor.source_text(total_rel);
@@ -525,12 +448,11 @@ impl<'a, 's> Host<'a, 's> {
                 }
                 Ok((total_rel, body_rel))
             }
-            Err(notice) => {
+            Err((consumed_span, fail)) => {
+                let (err_id, reason, rel_span, rel_strict_off, notice) =
+                    (self.registry.hooks.format_opaque_error)(fail, self.cursor.scope_base());
                 if let Sink::Full(fb) = &mut self.sink {
-                    let rel_end = notice.span.end().saturating_sub(self.cursor.scope_base());
-                    let rel_start = notice.span.start.saturating_sub(self.cursor.scope_base());
-                    let span = RelSpan::new(rel_start, rel_end.saturating_sub(rel_start));
-                    let raw_txt = self.cursor.source_text(span);
+                    let raw_txt = self.cursor.source_text(consumed_span);
                     if !raw_txt.is_empty() {
                         fb.push_token(
                             LexAtomKind::OpaqueRaw,
@@ -547,19 +469,7 @@ impl<'a, 's> Host<'a, 's> {
                         NodeFlags::OPAQUE_LEX.union(NodeFlags::RECOVERED_AT_END),
                     );
                 }
-                let strict_off = match notice.source {
-                    crate::parse::notice::NoticeSource::Strict { strict_offset, .. } => {
-                        strict_offset
-                    }
-                    crate::parse::notice::NoticeSource::Recover => notice.span.end(),
-                };
-                let rel_s = notice.span.start.saturating_sub(self.cursor.scope_base());
-                self.emit_strict_error(
-                    ErrorId(notice.code),
-                    notice.reason.clone(),
-                    RelSpan::new(rel_s, notice.span.len),
-                    strict_off.saturating_sub(self.cursor.scope_base()),
-                );
+                self.emit_strict_error(err_id, reason, rel_span, rel_strict_off);
                 Err(notice)
             }
         }
@@ -610,9 +520,8 @@ impl<'a, 's> Host<'a, 's> {
         self.close_node_inner(marker, sem_node, false);
     }
 
-    /// Closes a group-owning container node (`{...}`, `\begin{prooftree}..\end{prooftree}`, grid cell)
-    /// that drained its own `GroupExtState`, clearing outer `HAS_CONTAINER_STATE` on the closed node
-    /// while preserving `HAS_CONTAINER_STATE` on its inner chunks (`Codex #4870608962`).
+    /// Closes a group-owning nested container node that drained its own `GroupFrame`, clearing
+    /// `NodeFlags::SCOPED_CONTAINER_FLAGS` on the closed node while preserving inner chunk flags.
     pub(crate) fn close_container_node(
         &mut self,
         marker: NodeMarker,
@@ -625,14 +534,14 @@ impl<'a, 's> Host<'a, 's> {
         &mut self,
         marker: NodeMarker,
         sem_node: Option<&Arc<SemanticNode>>,
-        clears_container_state: bool,
+        clears_scoped_flags: bool,
     ) {
         let peeked = self.cursor.take_peeked_flag();
         if let Sink::Full(fb) = &mut self.sink {
             if peeked {
                 fb.add_flags_to_active(NodeFlags::PEEKED_AHEAD);
             }
-            let _ = fb.close_node(marker, sem_node, &[], clears_container_state);
+            let _ = fb.close_node(marker, sem_node, &[], clears_scoped_flags);
         }
     }
 
@@ -645,7 +554,7 @@ impl<'a, 's> Host<'a, 's> {
         }
     }
 
-    /// Pushes an [`AtomEntry`] (preserving `prime_sup_open` for `'` coalescing) onto the active [`GroupFrame`].
+    /// Pushes an [`AtomEntry`] (preserving `prime_sup_open` for prime coalescing) onto the active [`GroupFrame`].
     pub(crate) fn push_atom_entry(&mut self, entry: AtomEntry) {
         self.ir_rebuilt = self.ir_rebuilt.saturating_add(1);
         if let Some(grp) = self.groups.last_mut() {
@@ -655,42 +564,46 @@ impl<'a, 's> Host<'a, 's> {
     }
 
     /// Pops the preceding `AtomEntry` in the current segment (looking past non-atom `StyleSwitch`
-    /// markers so `x\rm^2` and `x'\rm^2` attach to `x` / `x'` per *The TeXbook* Appendix B!).
-    ///
-    /// Note: Any trailing `StyleSwitch` markers after that atom remain in place in `entries` so
-    /// `^2` in `x\rm^2` still observes `\rm` in `host.active_style()`!
+    /// markers while leaving trailing `StyleSwitch` markers in place).
     pub(crate) fn pop_preceding_atom(&mut self) -> Option<AtomEntry> {
         let grp = self.groups.last_mut()?;
         let pos = grp
             .entries
             .iter()
             .rposition(|e| matches!(e, ListEntry::Atom(_)))?;
+        if pos < grp.slice_watermark {
+            grp.mutated_before_watermark = true;
+        }
         match grp.entries.remove(pos) {
             ListEntry::Atom(ae) => Some(ae),
             ListEntry::StyleSwitch(_) => unreachable!(),
         }
     }
 
-    // ── 3. Two-Tier TeX / e-TeX Style Switches, `GroupSplit` & `etex.ch` `\middle` ──
+    // ── 3. Two-Tier Style Switches, `GroupSplit`, Middle-Segment & Persistent Scope Stack ──
 
-    /// Applies a math-list `style_node` (`\displaystyle`..`\scriptscriptstyle`, `\nonscript`) or
-    /// group-local declaration (`\color`, `\large`/size, `\rm`/`\bf` `\fam`) (`§3.1, §3.4 #3`).
+    /// Applies a math-list `style_node` or group-local style declaration (`§3.1, §3.4 #3`),
+    /// recording `NodeFlags::HAS_STYLE_WRITE` on the active green frame (`Claude #4872751275`).
     pub(crate) fn push_style_switch(&mut self, switch: StyleMutation, span: RelSpan) {
+        self.mark_node_flags(NodeFlags::HAS_STYLE_WRITE);
+        let hooks = self.registry.hooks;
         let Some(grp) = self.groups.last_mut() else {
             return;
         };
-        // Any intervening `ScopeSwitch` closes an open prime-coalescing run (`x'\rm^2` -> `DoubleExponent`!).
-        if let Some(ListEntry::Atom(ae)) = grp
+        // Any intervening `ScopeSwitch` closes an open prime-coalescing run.
+        if let Some(pos) = grp
             .entries
-            .iter_mut()
-            .rev()
-            .find(|e| matches!(e, ListEntry::Atom(_)))
+            .iter()
+            .rposition(|e| matches!(e, ListEntry::Atom(_)))
+            && let ListEntry::Atom(ae) = &mut grp.entries[pos]
             && let Some(p_sup) = ae.prime_sup_open.take()
         {
-            ae.item = attach_open_prime_to_atom(ae.item.clone(), p_sup);
+            if pos < grp.slice_watermark {
+                grp.mutated_before_watermark = true;
+            }
+            ae.item = (hooks.attach_open_prime)(ae.item.clone(), p_sup);
         }
 
-        let mut sem_change: Option<SemanticKind> = None;
         match switch {
             StyleMutation::MathStyle { level, cramped } => {
                 grp.mlist_level = level;
@@ -698,23 +611,9 @@ impl<'a, 's> Host<'a, 's> {
                     grp.mlist_cramped = c;
                 }
                 grp.non_script_pending = false;
-                sem_change = Some(SemanticKind::StyleChange {
-                    style: Some(level),
-                    cramped,
-                    scale_factor: None,
-                    ink: None,
-                    non_script: false,
-                });
             }
             StyleMutation::NonScript => {
                 grp.non_script_pending = true;
-                sem_change = Some(SemanticKind::StyleChange {
-                    style: None,
-                    cramped: None,
-                    scale_factor: None,
-                    ink: None,
-                    non_script: true,
-                });
             }
             StyleMutation::Font(fc) => {
                 grp.group_style.font = fc;
@@ -727,41 +626,20 @@ impl<'a, 's> Host<'a, 's> {
             StyleMutation::SizeScale(sc) => {
                 grp.group_style.size_scale = sc;
                 grp.non_script_pending = false;
-                sem_change = Some(SemanticKind::StyleChange {
-                    style: None,
-                    cramped: None,
-                    scale_factor: Some(sc),
-                    ink: None,
-                    non_script: false,
-                });
             }
             StyleMutation::Ink(paint) => {
                 grp.group_style.ink = paint;
                 grp.non_script_pending = false;
-                sem_change = Some(SemanticKind::StyleChange {
-                    style: None,
-                    cramped: None,
-                    scale_factor: None,
-                    ink: Some(paint),
-                    non_script: false,
-                });
             }
         }
 
-        if let Some(kind) = sem_change {
+        if let Some(item) = (hooks.build_style_item)(switch, span) {
             self.ir_rebuilt = self.ir_rebuilt.saturating_add(1);
-            grp.entries.push(ListEntry::StyleSwitch(SemanticItem {
-                rel_src_start: span.rel_start,
-                src_len: span.len,
-                node: Arc::new(SemanticNode::new(span.len, kind)),
-            }));
+            grp.entries.push(ListEntry::StyleSwitch(item));
         }
     }
 
-    /// Partitions the active `GroupFrame` `mlist` at `\over` / `\choose` / `\*withdelims` (`§3.4 #3`).
-    ///
-    /// Keeps `mlist` `style_node`s (`\displaystyle`) inside the numerator and resets `mlist`
-    /// `MathLevel` to `entry_style.math_level`, while preserving group-local `\color` / size / `\fam`!
+    /// Partitions the active `GroupFrame` list at an infix split point (`§3.4 #3`).
     pub(crate) fn record_group_split(&mut self, spec: GroupSplitRecord, cs_display: &str) -> bool {
         self.mark_node_flags(NodeFlags::HAS_GROUP_SPLIT);
         let already_split = self
@@ -769,71 +647,42 @@ impl<'a, 's> Host<'a, 's> {
             .last()
             .is_some_and(|g| g.pending_split.is_some());
         if already_split {
-            self.emit_strict_error(
-                ErrorId::AMBIGUOUS_USE_OF,
-                format!("Ambiguous use of {cs_display}"),
-                spec.span,
-                spec.span.end(),
-            );
+            let cb = self.registry.hooks.on_ambiguous_group_split;
+            cb(self, cs_display, spec.span);
             return false;
         }
+        let registry = self.registry;
         if let Some(grp) = self.groups.last_mut() {
-            let mut num_items = grp.drain_current_segment();
-            // Seed denominator with active group ink/scale if mutated in numerator (`{\color{red} x \over y}`),
-            // while `mlist_level` resets to `grp.entry_style.math_level` (`{\displaystyle a \over b}`)!
+            grp.mutated_before_watermark = true;
+            let mut num_items = grp.drain_current_segment(registry);
             grp.mlist_level = grp.entry_style.math_level;
             grp.mlist_cramped = grp.entry_style.cramped;
             grp.non_script_pending = false;
-            if num_items.is_empty()
-                && (grp.group_style.ink != grp.entry_style.ink
-                    || grp.group_style.size_scale != grp.entry_style.size_scale)
-            {
-                num_items.push(SemanticItem {
-                    rel_src_start: spec.span.rel_start,
-                    src_len: 0,
-                    node: Arc::new(SemanticNode::new(
-                        0,
-                        SemanticKind::StyleChange {
-                            style: None,
-                            cramped: None,
-                            scale_factor: (grp.group_style.size_scale
-                                != grp.entry_style.size_scale)
-                                .then_some(grp.group_style.size_scale),
-                            ink: (grp.group_style.ink != grp.entry_style.ink)
-                                .then_some(grp.group_style.ink),
-                            non_script: false,
-                        },
-                    )),
-                });
+            if num_items.is_empty() {
+                let scale_seed = (grp.group_style.size_scale != grp.entry_style.size_scale)
+                    .then_some(grp.group_style.size_scale);
+                let ink_seed =
+                    (grp.group_style.ink != grp.entry_style.ink).then_some(grp.group_style.ink);
+                if let Some(seed_item) =
+                    (registry.hooks.build_style_seed)(scale_seed, ink_seed, spec.span)
+                {
+                    num_items.push(seed_item);
+                }
             }
             grp.pending_split = Some((num_items, spec));
         }
         true
     }
 
-    /// Executes verbatim e-TeX `etex.ch` `[48.1185]` & `[48.1191]` `\middle` segment transition!
-    ///
-    /// `q := fin_mlist(p); unsave; {end of |math_left_group|} push_math(math_left_group); link(head) := q; tail := p;`
-    ///
-    /// Returns `(completed_segment_items, pre_cut_delimiter_style)` where:
-    /// - `pre_cut_delimiter_style` captures the active `(math_level, size_scale, ink)` **before** `unsave`
-    ///   (so `\middle|` in `\left(\color{red} a \middle| b \right)` renders in `red`!);
-    /// - `unsave` + `push_math` pops local `BindingEnv` definitions (`\def`/`\let`) and resets
-    ///   `group_style` (`\color`, `\large`/size, `\rm`/`\bf` `\fam`) back to `entry_style`;
-    /// - `mlist` `style_node`s (`mlist_level`, `mlist_cramped` from `\scriptstyle`) **persist**
-    ///   into the next segment!
+    /// Executes the Two-Tier middle-delimiter segment transition (`§3.4 #3`).
     pub(crate) fn finish_middle_segment(&mut self) -> (Vec<SemanticItem>, ScopeStyle) {
         let pre_cut_style = self.active_style();
+        let last_end = self.cursor.last_rel_end();
+        let registry = self.registry;
         let seg_items = if let Some(grp) = self.groups.last_mut() {
-            let items = grp.finalize_items(self.registry);
-            // `unsave` + `push_math`: restore group-local font/size/ink while keeping `mlist_level`!
+            let items = grp.finalize_items(registry);
             grp.group_style = grp.entry_style;
             grp.non_script_pending = false;
-            // Emit a 0-length leading `StyleChange` in the new segment's `Row` whenever `unsave`
-            // reset group-local ink/scale (`\left(\color{red} a \middle| b \right)`) or an earlier
-            // segment mutated `mlist_level` (`\left(\scriptstyle a \middle| b \right)`), so Stage-3
-            // `compose_delim_group` styles `\middle|` with `pre_cut_style` and then immediately
-            // resets ink/scale for `b` and `\right)` while keeping `mlist_level`!
             let scale_reset = (pre_cut_style.size_scale != grp.entry_style.size_scale)
                 .then_some(grp.entry_style.size_scale);
             let ink_reset =
@@ -842,46 +691,65 @@ impl<'a, 's> Host<'a, 's> {
                 (grp.mlist_level != grp.entry_style.math_level).then_some(grp.mlist_level);
             let cramped_persist =
                 (grp.mlist_cramped != grp.entry_style.cramped).then_some(grp.mlist_cramped);
-            if scale_reset.is_some()
-                || ink_reset.is_some()
-                || style_persist.is_some()
-                || cramped_persist.is_some()
-            {
-                grp.entries.push(ListEntry::StyleSwitch(SemanticItem {
-                    rel_src_start: self.cursor.last_rel_end(),
-                    src_len: 0,
-                    node: Arc::new(SemanticNode::new(
-                        0,
-                        SemanticKind::StyleChange {
-                            style: style_persist,
-                            cramped: cramped_persist,
-                            scale_factor: scale_reset,
-                            ink: ink_reset,
-                            non_script: false,
-                        },
-                    )),
-                }));
+            if let Some(trans_item) = (registry.hooks.build_middle_style_transition)(
+                style_persist,
+                cramped_persist,
+                scale_reset,
+                ink_reset,
+                last_end,
+            ) {
+                grp.entries.push(ListEntry::StyleSwitch(trans_item));
             }
             items
         } else {
             Vec::new()
         };
-        // `unsave` + `push_math` on `BindingEnv` (`save_stack` pop + push):
         self.env.pop_group();
+        self.pop_env_delta_scope();
         self.env.push_group();
-        if self.sink.is_full()
-            && let Sink::Full(fb) = &mut self.sink
-        {
+        self.push_env_delta_scope();
+        if let Sink::Full(fb) = &mut self.sink {
             fb.pop_lexical_scope();
             fb.push_lexical_scope();
         }
         (seg_items, pre_cut_style)
     }
 
-    // ── 4. Container Extension State (`ProofGroupState`, `RowTagSpec`, `colortbl`) ──
+    /// Pushes a persistent cross-formula scope frame onto `BindingEnv` (`Claude #4872751335`).
+    pub(crate) fn push_begingroup(&mut self) {
+        self.mark_node_flags(NodeFlags::HAS_ENV_WRITE.union(NodeFlags::HAS_PERSISTENT_SCOPE));
+        self.env.push_begingroup();
+        if let Sink::Full(fb) = &mut self.sink {
+            fb.push_lexical_scope();
+        }
+    }
+
+    /// Pops a persistent cross-formula scope frame from `BindingEnv`, returning `false` on underflow.
+    pub(crate) fn pop_endgroup(&mut self) -> bool {
+        self.mark_node_flags(NodeFlags::HAS_ENV_WRITE.union(NodeFlags::HAS_PERSISTENT_SCOPE));
+        let ok = self.env.pop_endgroup();
+        if ok && let Sink::Full(fb) = &mut self.sink {
+            fb.pop_lexical_scope();
+        }
+        ok
+    }
+
+    /// Resets all open persistent scope frames back to the current sandbox boundary.
+    pub(crate) fn begingroup_reset(&mut self) {
+        self.mark_node_flags(NodeFlags::HAS_ENV_WRITE.union(NodeFlags::HAS_PERSISTENT_SCOPE));
+        self.env.begingroup_reset();
+    }
+
+    /// Establishes a persistent scope sandbox floor at the current stack depth.
+    pub(crate) fn begingroup_sandbox(&mut self) {
+        self.mark_node_flags(NodeFlags::HAS_ENV_WRITE.union(NodeFlags::HAS_PERSISTENT_SCOPE));
+        self.env.begingroup_sandbox();
+    }
+
+    // ── 4. Container Extension State (`GroupExtState`, `RowExtState`) ──
 
     /// Accesses per-group extension state keyed by `T: GroupExtState`, automatically marking
-    /// the active `SyntaxChunk` with `NodeFlags::HAS_CONTAINER_STATE` (`Codex #4870608962`).
+    /// the active `SyntaxChunk` with `NodeFlags::HAS_CONTAINER_STATE`.
     pub(crate) fn group_state_mut<T: GroupExtState>(&mut self) -> &mut T {
         self.mark_node_flags(NodeFlags::HAS_CONTAINER_STATE);
         let grp = self
@@ -929,13 +797,44 @@ impl<'a, 's> Host<'a, 's> {
         self.env.intern_symbol(name)
     }
 
+    #[inline]
+    pub(crate) fn resolve_symbol_arc(&self, sym: SymbolId) -> Arc<str> {
+        self.env.resolve_symbol_arc(sym)
+    }
+
+    /// Resolves a built-in control sequence against active packages in $O(1)$ using `pkg_ranks()`.
+    #[inline]
+    pub(crate) fn resolve_builtin_control_seq(
+        &mut self,
+        cs_name: &str,
+    ) -> Option<&'static ElementSpec> {
+        self.active_read_set
+            .record_pkg_requirement(self.env.active_pkgs(), PkgMask::EMPTY);
+        self.registry
+            .resolve_control_seq(
+                cs_name,
+                self.cursor.lex_mode(),
+                self.env.pkg_ranks(),
+                self.env.active_pkgs(),
+            )
+            .map(|(s, _)| s)
+    }
+
     pub(crate) fn resolve_symbol(
         &mut self,
         ns: NamespaceId,
         sym: SymbolId,
         span: RelSpan,
     ) -> SymbolLookup {
-        let val = self.env.probe(ns, sym, &mut self.active_read_set).cloned();
+        let val = self
+            .env
+            .probe(
+                ns,
+                sym,
+                &mut self.active_read_set,
+                &self.active_env_delta.local_delta,
+            )
+            .cloned();
         let def_id = val.as_ref().and_then(|v| match v {
             BindingValue::ControlSeq(c) => c.def_id,
             BindingValue::Environment(e) => e.def_id,
@@ -964,7 +863,6 @@ impl<'a, 's> Host<'a, 's> {
                 Arc::clone(&decl.preview),
             ),
         };
-        // Attach `def_id` into the stored `BindingValue`:
         match &mut decl.value {
             BindingValue::ControlSeq(c) => Arc::make_mut(c).def_id = Some(def_id),
             BindingValue::Environment(e) => Arc::make_mut(e).def_id = Some(def_id),
@@ -985,12 +883,8 @@ impl<'a, 's> Host<'a, 's> {
 
     pub(crate) fn push_splice(&mut self, frame: SpliceFrame, preview: Option<&str>) -> bool {
         if self.budget.used_expansions >= self.budget.max_macros {
-            self.emit_strict_error(
-                ErrorId::MAX_MACROS_EXCEEDED,
-                "MathJax maximum macro substitution count exceeded; is there a recursive macro call?",
-                frame.call_span,
-                frame.call_span.end(),
-            );
+            let cb = self.registry.hooks.on_macro_budget_exceeded;
+            cb(self, frame.call_span);
             return false;
         }
         self.budget.used_expansions += 1;
@@ -998,12 +892,8 @@ impl<'a, 's> Host<'a, 's> {
             .byte_len
             .saturating_add(self.cursor.remaining_buffer_bytes());
         if total_buf > self.budget.max_buffer {
-            self.emit_strict_error(
-                ErrorId::BUFFER_EXCEEDED,
-                "MathJax internal buffer size exceeded; is there a recursive macro call?",
-                frame.call_span,
-                frame.call_span.end(),
-            );
+            let cb = self.registry.hooks.on_buffer_budget_exceeded;
+            cb(self, frame.call_span);
             return false;
         }
         if let (Sink::Full(fb), Some(prev_txt)) = (&mut self.sink, preview) {
@@ -1018,7 +908,7 @@ impl<'a, 's> Host<'a, 's> {
         true
     }
 
-    /// Emits a genuine strict TeX / MathJax 4.1.3 error (`INV-2`: freezes `env_at_first_error` on `seq == 0`).
+    /// Emits a strict error (`INV-2`: freezes `env_at_first_error` on `seq == 0`).
     pub(crate) fn emit_strict_error(
         &mut self,
         id: ErrorId,
@@ -1066,15 +956,8 @@ impl<'a, 's> Host<'a, 's> {
     fn check_and_enter_depth(&mut self, delta: u16, span: RelSpan) -> bool {
         let next = self.logical_depth.saturating_add(delta);
         if next > self.budget.max_nesting {
-            self.emit_strict_error(
-                ErrorId::NESTING_TOO_DEEP,
-                format!(
-                    "formula nested too deeply (more than {} levels)",
-                    self.budget.max_nesting
-                ),
-                span,
-                span.end(),
-            );
+            let cb = self.registry.hooks.on_nesting_budget_exceeded;
+            cb(self, span);
             return false;
         }
         self.logical_depth = next;
@@ -1082,8 +965,8 @@ impl<'a, 's> Host<'a, 's> {
         true
     }
 
-    /// Parses a single TeX math field (`{...}` braced group OR single non-trivia token/command)
-    /// on `src/stack.rs`'s heap `Calls` arena (`O(1)` machine stack!).
+    /// Parses a single mandatory field (`{...}` braced group OR single non-trivia token/command)
+    /// on `src/stack.rs`'s heap `Calls` arena (`O(1)` machine stack).
     pub(crate) async fn parse_math_field(
         &mut self,
         slot: &SlotSpec,
@@ -1116,33 +999,25 @@ impl<'a, 's> Host<'a, 's> {
         let fallback_off = self.cursor.last_rel_end();
         let Some(peek) = self.peek_atom(0) else {
             self.mark_node_flags(NodeFlags::RECOVERED_AT_END);
-            self.emit_strict_error(
-                ErrorId::MISSING_ARG_FOR,
-                format!("Missing argument for {caller_cs}"),
-                RelSpan::new(fallback_off, 0),
-                fallback_off,
-            );
-            return empty_placeholder_at(fallback_off);
+            let cb = self.registry.hooks.on_missing_brace_field;
+            cb(self, caller_cs, RelSpan::new(fallback_off, 0));
+            return (self.registry.hooks.empty_placeholder)(fallback_off);
         };
 
         let peek_kind = peek.kind;
         let peek_span = peek.span;
 
         if peek_kind == LexAtomKind::CloseBrace {
-            self.emit_strict_error(
-                ErrorId::EXTRA_CLOSE_LOOKING,
-                format!("Extra close brace while looking for argument of {caller_cs}"),
-                peek_span,
-                peek_span.end(),
-            );
-            return empty_placeholder_at(peek_span.rel_start);
+            let cb = self.registry.hooks.on_extra_close_for_arg;
+            cb(self, caller_cs, peek_span);
+            return (self.registry.hooks.empty_placeholder)(peek_span.rel_start);
         }
 
         // Braced `{ ... }` field:
         if peek_kind == LexAtomKind::OpenBrace {
             if !self.check_and_enter_depth(2, peek_span) {
                 let _ = self.eat_atom(role, SemTokClass::Delimiter);
-                return empty_placeholder_at(peek_span.rel_start);
+                return (self.registry.hooks.empty_placeholder)(peek_span.rel_start);
             }
             let marker = self.open_isolating_node(ElementId::ROOT, role, LexMode::Math);
             let open_span = self.eat_atom(RoleTag::OPEN, SemTokClass::Delimiter);
@@ -1151,7 +1026,10 @@ impl<'a, 's> Host<'a, 's> {
                 .parse_scoped_group(
                     entry_st,
                     LexMode::Math,
-                    StopCond::ClosingTag(GroupOpenTag::Brace),
+                    StopCond::ClosingTag {
+                        tag: GroupOpenTag::Brace,
+                        diag: BRACE_DELIMITER_DIAG,
+                    },
                     true,
                     false,
                 )
@@ -1173,18 +1051,13 @@ impl<'a, 's> Host<'a, 's> {
             for it in &mut items {
                 it.rel_src_start = it.rel_src_start.saturating_sub(total_span.rel_start);
             }
-            let row_node = Arc::new(SemanticNode::new(
-                total_span.len,
-                if items.is_empty() {
-                    SemanticKind::Placeholder
-                } else {
-                    SemanticKind::Row {
-                        items: items.into(),
-                        is_brace_scope: true,
-                        edit_zone: true,
-                    }
-                },
-            ));
+            let row_node = if items.is_empty() {
+                let mut ph = (self.registry.hooks.empty_placeholder)(0);
+                ph.src_len = total_span.len;
+                Arc::clone(&ph.node)
+            } else {
+                (self.registry.hooks.wrap_brace_group_row)(total_span.len, items)
+            };
             self.close_container_node(marker, Some(&row_node));
             return SemanticItem {
                 rel_src_start: total_span.rel_start,
@@ -1193,42 +1066,28 @@ impl<'a, 's> Host<'a, 's> {
             };
         }
 
-        // Unbraced single-token math field (expands macros first if the token is a user macro!):
+        // Unbraced single-token field: isolate math-list entries in an ephemeral `GroupFrame`
+        // (without pushing a `BindingEnv` group) so an unbraced `GroupSplit` token cannot drain
+        // the enclosing parent group (`Claude #4872751299`).
         if !self.check_and_enter_depth(1, peek_span) {
             let _ = self.eat_atom(role, SemTokClass::Plain);
-            return empty_placeholder_at(peek_span.rel_start);
+            return (self.registry.hooks.empty_placeholder)(peek_span.rel_start);
         }
-        let prev_style = self.active_style();
-        if let Some(st) = child_style
-            && let Some(grp) = self.groups.last_mut()
-        {
-            grp.mlist_level = st.math_level;
-            grp.mlist_cramped = st.cramped;
-        }
-        // Parse one single item in an ephemeral 1-item sub-frame without `^`/`_` attachment!
-        let saved_len = self.groups.last().map_or(0, |g| g.entries.len());
+        let field_style = child_style.unwrap_or_else(|| self.active_style());
+        self.groups.push(GroupFrame::new(field_style, false));
         let ok = self.step_one_item(false).await;
-        if let Some(grp) = self.groups.last_mut() {
-            grp.mlist_level = prev_style.math_level;
-            grp.mlist_cramped = prev_style.cramped;
-        }
+        let mut field_grp = self.groups.pop().expect("ephemeral field GroupFrame");
         self.logical_depth = self.logical_depth.saturating_sub(1);
 
-        if let Some(grp) = self.groups.last_mut()
-            && grp.entries.len() > saved_len
-        {
-            let tail = grp.entries.drain(saved_len..).next().unwrap();
-            return tail.into_semantic_item();
+        let mut field_items = field_grp.finalize_items(self.registry);
+        if let Some(first) = field_items.drain(..).next() {
+            return first;
         }
         if !ok && !self.strict_errored {
-            self.emit_strict_error(
-                ErrorId::MISSING_ARG_FOR,
-                format!("Missing argument for {caller_cs}"),
-                peek_span,
-                peek_span.end(),
-            );
+            let cb = self.registry.hooks.on_missing_brace_field;
+            cb(self, caller_cs, peek_span);
         }
-        empty_placeholder_at(peek_span.rel_start)
+        (self.registry.hooks.empty_placeholder)(peek_span.rel_start)
     }
 
     /// Parses an optional `[...]` bracket argument if the next non-trivia token is `[`.
@@ -1236,8 +1095,6 @@ impl<'a, 's> Host<'a, 's> {
         self.skip_trivia();
         let peek = self.peek_atom(0)?;
         if peek.kind != LexAtomKind::OpenBracket {
-            // Note: `peek_atom` already set `peeked_past_consumed = true`, so `close_node`
-            // automatically records `NodeFlags::PEEKED_AHEAD` (`\sqrt x` -> inserting `[3]`!).
             return None;
         }
         let open_sp = self.eat_atom(slot.role, SemTokClass::Delimiter);
@@ -1306,6 +1163,7 @@ impl<'a, 's> Host<'a, 's> {
         self.cursor.set_lex_mode(mode);
         if isolate_env_group {
             self.env.push_group();
+            self.push_env_delta_scope();
             if let Sink::Full(fb) = &mut self.sink {
                 fb.push_lexical_scope();
             }
@@ -1314,7 +1172,7 @@ impl<'a, 's> Host<'a, 's> {
         prev_mode
     }
 
-    /// Runs the active `GroupFrame` sequence loop until `stop` on `src/stack.rs` `Calls` (`O(1)` machine stack!).
+    /// Runs the active `GroupFrame` sequence loop until `stop` on `src/stack.rs` `Calls` (`O(1)` machine stack).
     pub(crate) async fn continue_group_until(&mut self, stop: StopCond) -> StopOutcome {
         let calls = self.calls.clone();
         calls
@@ -1337,6 +1195,7 @@ impl<'a, 's> Host<'a, 's> {
         let items = grp.finalize_items(self.registry);
         if isolate_env_group {
             self.env.pop_group();
+            self.pop_env_delta_scope();
             if let Sink::Full(fb) = &mut self.sink {
                 fb.pop_lexical_scope();
             }
@@ -1345,7 +1204,7 @@ impl<'a, 's> Host<'a, 's> {
         items
     }
 
-    /// Parses a single-segment group or container body until `stop` on `src/stack.rs` `Calls` (`O(1)` machine stack!).
+    /// Parses a single-segment group or container body until `stop` on `src/stack.rs` `Calls`.
     pub(crate) async fn parse_group_until(
         &mut self,
         stop: StopCond,
@@ -1371,10 +1230,13 @@ impl<'a, 's> Host<'a, 's> {
         (items, outcome)
     }
 
-    async fn run_sequence_loop(&mut self, stop: StopCond) -> StopOutcome {
+    pub(in crate::parse::core) async fn run_sequence_loop(
+        &mut self,
+        stop: StopCond,
+    ) -> StopOutcome {
         let (expected_close, barrier_mask) = match stop {
             StopCond::Eof => (None, BarrierMask::NONE),
-            StopCond::ClosingTag(tag) => (Some(tag), BarrierMask::NONE),
+            StopCond::ClosingTag { tag, diag } => (Some((tag, diag)), BarrierMask::NONE),
             StopCond::ClosingOrBarrier { closing, barriers } => (closing, barriers),
         };
 
@@ -1386,10 +1248,10 @@ impl<'a, 's> Host<'a, 's> {
 
             self.skip_trivia();
             if self.peek_atom(0).is_none() {
-                if let Some(exp) = expected_close {
+                if let Some((exp, diag)) = expected_close {
                     let at = self.cursor.last_rel_end();
                     self.mark_node_flags(NodeFlags::RECOVERED_AT_END);
-                    self.report_missing_closer(exp, RelSpan::new(at, 0));
+                    (diag.on_missing_closer)(self, exp, RelSpan::new(at, 0));
                     return StopOutcome::UnclosedRecovered {
                         expected: exp,
                         at_rel: at,
@@ -1399,7 +1261,7 @@ impl<'a, 's> Host<'a, 's> {
             }
 
             // 1. Check stop conditions (closing delimiter or depth-0 barrier) BEFORE macro fallback
-            //    when frozen or unshadowed (`\right`, `\middle`, `\end`, `}`, `&`, `\\`, `\of`)!
+            //    when frozen or unshadowed.
             if let Some(stop_out) = self.try_match_stop_condition(expected_close, barrier_mask) {
                 return stop_out;
             }
@@ -1413,7 +1275,7 @@ impl<'a, 's> Host<'a, 's> {
 
     fn try_match_stop_condition(
         &mut self,
-        expected_close: Option<GroupOpenTag>,
+        expected_close: Option<(GroupOpenTag, DelimiterDiagnostics)>,
         barrier_mask: BarrierMask,
     ) -> Option<StopOutcome> {
         let (kind, span, frozen_elem, text_buf) = {
@@ -1427,28 +1289,22 @@ impl<'a, 's> Host<'a, 's> {
         };
         let peek_text = text_buf.as_str();
 
-        // Literal `}`:
+        // Literal `}`: only intercepted here when inside a delimited group (`expected_close.is_some()`).
+        // At top-level (`expected_close.is_none()`), `step_one_item` handles `CloseBrace` directly so
+        // full parses, root-window splices, and memoized slices share ONE unified dispatch path!
         if kind == LexAtomKind::CloseBrace {
-            if expected_close == Some(GroupOpenTag::Brace) {
-                let sp = self.eat_atom(RoleTag::CLOSE, SemTokClass::Delimiter);
-                return Some(StopOutcome::Closed(sp));
-            }
-            // Mismatched `}`: if we're inside another group (`\left..` or `\begin..`), report strict error!
-            if let Some(exp) = expected_close {
-                self.report_mismatched_brace_in_group(exp, span);
+            if let Some((exp_tag, diag)) = expected_close {
+                if exp_tag == GroupOpenTag::Brace {
+                    let sp = self.eat_atom(RoleTag::CLOSE, SemTokClass::Delimiter);
+                    return Some(StopOutcome::Closed(sp));
+                }
+                (diag.on_stray_close_brace)(self, exp_tag, span);
                 let _ = self.eat_atom(RoleTag::CLOSE, SemTokClass::Delimiter);
                 return Some(StopOutcome::UnclosedRecovered {
-                    expected: exp,
+                    expected: exp_tag,
                     at_rel: span.end(),
                 });
             }
-            self.emit_strict_error(
-                ErrorId::EXTRA_CLOSE_LOOKING,
-                "Extra close brace or missing open brace",
-                span,
-                span.end(),
-            );
-            let _ = self.eat_atom(RoleTag::CLOSE, SemTokClass::Delimiter);
             return None;
         }
 
@@ -1462,17 +1318,20 @@ impl<'a, 's> Host<'a, 's> {
             });
         }
 
-        // Control sequence closers & barriers (`\endgroup`, `\right`, `\end`, `\middle`, `\\`, `\cr`, `\of`):
+        // Control-sequence closers & depth-0 barriers:
         if matches!(kind, LexAtomKind::ControlWord | LexAtomKind::ControlChar) {
             let cs_raw = peek_text.strip_prefix('\\').unwrap_or(peek_text);
             let cs_owned: Arc<str> = Arc::from(cs_raw);
 
-            // Check if shadowed by a user macro (unless frozen by `\let`!):
+            // Check if shadowed by a user macro (unless frozen by `\let`):
             if frozen_elem.is_none()
                 && let Some(sym) = self.env.lookup_symbol(&cs_owned)
-                && let Some(BindingValue::ControlSeq(user_def)) =
-                    self.env
-                        .probe(NamespaceId::CONTROL_SEQ, sym, &mut self.active_read_set)
+                && let Some(BindingValue::ControlSeq(user_def)) = self.env.probe(
+                    NamespaceId::CONTROL_SEQ,
+                    sym,
+                    &mut self.active_read_set,
+                    &self.active_env_delta.local_delta,
+                )
                 && user_def.frozen_element.is_none()
             {
                 return None;
@@ -1485,38 +1344,29 @@ impl<'a, 's> Host<'a, 's> {
                     .resolve_control_seq(
                         &cs_owned,
                         self.cursor.lex_mode(),
-                        self.env.pkg_order(),
+                        self.env.pkg_ranks(),
                         self.env.active_pkgs(),
                     )
                     .map(|(s, _)| s)
             };
 
             if let Some(spec) = resolved_spec {
-                match spec.algebra.dyck {
-                    DyckContribution::CloseEndGroup
-                        if expected_close == Some(GroupOpenTag::BeginGroup) =>
+                match (spec.algebra.dyck, expected_close) {
+                    (DyckContribution::CloseCustom(k), Some((GroupOpenTag::Custom(ek), _)))
+                        if k == ek =>
                     {
                         let sp = self.eat_atom_with_dyck(
                             RoleTag::CLOSE,
                             SemTokClass::BuiltinCommand,
-                            DyckSummary::close(GroupOpenTag::BeginGroup),
+                            DyckSummary::close(GroupOpenTag::Custom(k)),
                         );
                         return Some(StopOutcome::Closed(sp));
                     }
-                    DyckContribution::CloseRight
-                        if expected_close == Some(GroupOpenTag::LeftRight) =>
-                    {
-                        let sp = self.eat_atom_with_dyck(
-                            RoleTag::CLOSE,
-                            SemTokClass::BuiltinCommand,
-                            DyckSummary::close(GroupOpenTag::LeftRight),
-                        );
-                        return Some(StopOutcome::Closed(sp));
-                    }
-                    DyckContribution::CloseEnv => {
-                        if let Some(GroupOpenTag::Env(expected_env)) = expected_close {
-                            return Some(self.consume_and_check_close_env(expected_env));
-                        }
+                    (
+                        DyckContribution::CloseNamed(k),
+                        Some((GroupOpenTag::Named(ek, expected_sym), diag)),
+                    ) if k == ek => {
+                        return Some(self.consume_and_check_close_named(k, expected_sym, diag));
                     }
                     _ => {}
                 }
@@ -1538,7 +1388,12 @@ impl<'a, 's> Host<'a, 's> {
         None
     }
 
-    fn consume_and_check_close_env(&mut self, expected_env: SymbolId) -> StopOutcome {
+    fn consume_and_check_close_named(
+        &mut self,
+        kind: u16,
+        expected_sym: SymbolId,
+        diag: DelimiterDiagnostics,
+    ) -> StopOutcome {
         let end_cmd_sp = self.eat_atom(RoleTag::CLOSE, SemTokClass::BuiltinCommand);
         self.skip_trivia();
         let mut total_sp = end_cmd_sp;
@@ -1562,77 +1417,60 @@ impl<'a, 's> Host<'a, 's> {
         }
         let trimmed = actual_name.trim();
         let actual_sym = self.env.intern_symbol(trimmed);
-        self.record_dyck(DyckSummary::close(GroupOpenTag::Env(actual_sym)));
-        if actual_sym != expected_env {
-            let exp_str = self.env.resolve_symbol_str(expected_env).to_owned();
-            self.emit_strict_error(
-                ErrorId::ENV_BAD_END,
-                format!("\\begin{{{exp_str}}} ended with \\end{{{trimmed}}}"),
-                total_sp,
-                total_sp.end(),
-            );
+        self.record_dyck(DyckSummary::close(GroupOpenTag::Named(kind, actual_sym)));
+        if actual_sym != expected_sym
+            && let Some(on_mismatch) = diag.on_named_mismatch
+        {
+            on_mismatch(self, expected_sym, trimmed, total_sp);
         }
         StopOutcome::Closed(total_sp)
     }
 
-    fn report_missing_closer(&mut self, expected: GroupOpenTag, span: RelSpan) {
-        match expected {
-            GroupOpenTag::Brace => self.emit_strict_error(
-                ErrorId::EXTRA_OPEN_MISSING_CLOSE,
-                "Extra open brace or missing close brace",
-                span,
-                span.end(),
-            ),
-            GroupOpenTag::BeginGroup => self.emit_strict_error(
-                ErrorId::EXTRA_OPEN_MISSING_CLOSE,
-                "Missing \\endgroup",
-                span,
-                span.end(),
-            ),
-            GroupOpenTag::LeftRight => self.emit_strict_error(
-                ErrorId::EXTRA_LEFT_MISSING_RIGHT,
-                "Extra \\left or missing \\right",
-                span,
-                span.end(),
-            ),
-            GroupOpenTag::Env(sym) => {
-                let name = self.env.resolve_symbol_str(sym).to_owned();
-                self.emit_strict_error(
-                    ErrorId::ENV_MISSING_END,
-                    format!("Missing \\end{{{name}}}"),
-                    span,
-                    span.end(),
-                );
+    /// Returns `true` if the next non-trivia token could execute or expand to a `NucleusModifier`,
+    /// delaying $B = 32$ leaf-chunk flushes so nucleus + modifier never split across chunk seams!
+    fn next_token_could_modify_nucleus(&mut self) -> bool {
+        let mode = self.cursor.lex_mode();
+        if !mode.recognizes_math_specials() {
+            return false;
+        }
+        let (kind, frozen_elem, text_buf) = {
+            let Some(peek) = self.peek_atom(0) else {
+                return false;
+            };
+            (
+                peek.kind,
+                peek.frozen_elem,
+                CompactAtomText::from_str_slice(peek.text),
+            )
+        };
+        let peek_text = text_buf.as_str();
+        match kind {
+            LexAtomKind::ControlWord | LexAtomKind::ControlChar => {
+                if let Some(fid) = frozen_elem {
+                    return self
+                        .registry
+                        .element_by_id(fid)
+                        .is_some_and(|s| s.role == ElementRole::NucleusModifier);
+                }
+                let cs = peek_text.strip_prefix('\\').unwrap_or(peek_text);
+                if self.env.peek_control_seq_unrecorded(cs).is_some() {
+                    return true;
+                }
+                self.registry
+                    .resolve_control_seq(cs, mode, self.env.pkg_ranks(), self.env.active_pkgs())
+                    .is_some_and(|(s, _)| s.role == ElementRole::NucleusModifier)
+            }
+            _ => {
+                let ch = peek_text.chars().next().unwrap_or('\0');
+                self.registry
+                    .resolve_char(ch, mode, self.env.pkg_ranks(), self.env.active_pkgs())
+                    .is_some_and(|(s, _)| s.role == ElementRole::NucleusModifier)
             }
         }
     }
 
-    fn report_mismatched_brace_in_group(&mut self, expected: GroupOpenTag, span: RelSpan) {
-        match expected {
-            GroupOpenTag::LeftRight => self.emit_strict_error(
-                ErrorId::EXTRA_LEFT_MISSING_RIGHT,
-                "Extra \\left or missing \\right",
-                span,
-                span.end(),
-            ),
-            GroupOpenTag::BeginGroup => self.emit_strict_error(
-                ErrorId::EXTRA_CLOSE_LOOKING,
-                "Extra close brace or missing open brace",
-                span,
-                span.end(),
-            ),
-            GroupOpenTag::Env(_) => self.emit_strict_error(
-                ErrorId::MISSING_BEGIN_EXTRA_END,
-                "Extra close brace or missing open brace",
-                span,
-                span.end(),
-            ),
-            GroupOpenTag::Brace => {}
-        }
-    }
-
     /// Steps one grammatical construct on `CoreCursor` (and, if `allow_trailing_modifiers`,
-    /// loops through any immediately following `ElementRole::NucleusModifier` triggers!).
+    /// loops through any immediately following `ElementRole::NucleusModifier` triggers).
     pub(in crate::parse::core) async fn step_one_item(
         &mut self,
         allow_trailing_modifiers: bool,
@@ -1648,11 +1486,10 @@ impl<'a, 's> Host<'a, 's> {
 
         match kind {
             LexAtomKind::OpenBrace => {
-                // Check if `{` is registered as an Element (`ELEM_BRACE_GROUP`), else built-in group fallback:
                 if let Some((spec, trig_idx)) = self.registry.resolve_char(
                     '{',
                     self.cursor.lex_mode(),
-                    self.env.pkg_order(),
+                    self.env.pkg_ranks(),
                     self.env.active_pkgs(),
                 ) {
                     let site = TriggerSite {
@@ -1667,12 +1504,17 @@ impl<'a, 's> Host<'a, 's> {
                     let slot = SlotSpec {
                         role: RoleTag::BODY,
                         name: "group",
-                        kind: crate::parse::element::SlotKind::MandMath,
+                        kind: SlotKind::MandMath,
                         optional: false,
                     };
                     let item = self.parse_math_field(&slot, "{", None).await;
                     self.push_item(item);
                 }
+            }
+            LexAtomKind::CloseBrace => {
+                let sp = self.eat_atom(RoleTag::CLOSE, SemTokClass::Delimiter);
+                let cb = self.registry.hooks.on_stray_close_brace;
+                cb(self, sp);
             }
             LexAtomKind::ControlWord | LexAtomKind::ControlChar => {
                 let raw_cs = peek.text.strip_prefix('\\').unwrap_or(peek.text).to_owned();
@@ -1688,7 +1530,7 @@ impl<'a, 's> Host<'a, 's> {
                 if let Some((spec, trig_idx)) = self.registry.resolve_char(
                     first_ch,
                     self.cursor.lex_mode(),
-                    self.env.pkg_order(),
+                    self.env.pkg_ranks(),
                     self.env.active_pkgs(),
                 ) {
                     let site = TriggerSite {
@@ -1700,9 +1542,9 @@ impl<'a, 's> Host<'a, 's> {
                     };
                     self.dispatch_element(spec, site).await;
                 } else if kind == LexAtomKind::CellSep {
-                    // Unhandled `&` outside a grid cell at depth 0 (or inside `{a & b}`!):
                     let sp = self.eat_atom(RoleTag::SEP, SemTokClass::Operator);
-                    self.emit_strict_error(ErrorId::MISPLACED, "Misplaced &", sp, sp.end());
+                    let cb = self.registry.hooks.on_unhandled_cell_sep;
+                    cb(self, sp);
                 } else {
                     self.consume_default_char(first_ch);
                 }
@@ -1712,11 +1554,14 @@ impl<'a, 's> Host<'a, 's> {
         if allow_trailing_modifiers && self.cursor.lex_mode().recognizes_math_specials() {
             self.consume_trailing_modifiers().await;
         }
-        if allow_trailing_modifiers
-            && self.cursor.splice_depth() == 0
-            && let Sink::Full(fb) = &mut self.sink
-        {
-            fb.maybe_flush_item_boundary();
+        if allow_trailing_modifiers && self.cursor.splice_depth() == 0 {
+            let can_flush = !self.next_token_could_modify_nucleus();
+            if let Sink::Full(fb) = &mut self.sink
+                && self.memoized_slice_frame_depth != Some(fb.open_frame_depth())
+                && (can_flush || fb.active_leaf_child_count() >= MAX_CHUNK_FANOUT * 3)
+            {
+                fb.maybe_flush_item_boundary();
+            }
         }
         true
     }
@@ -1761,7 +1606,7 @@ impl<'a, 's> Host<'a, 's> {
                             .resolve_control_seq(
                                 cs,
                                 self.cursor.lex_mode(),
-                                self.env.pkg_order(),
+                                self.env.pkg_ranks(),
                                 self.env.active_pkgs(),
                             )
                             .filter(|(s, _)| s.role == ElementRole::NucleusModifier)
@@ -1774,7 +1619,7 @@ impl<'a, 's> Host<'a, 's> {
                         .resolve_char(
                             ch,
                             self.cursor.lex_mode(),
-                            self.env.pkg_order(),
+                            self.env.pkg_ranks(),
                             self.env.active_pkgs(),
                         )
                         .filter(|(s, _)| s.role == ElementRole::NucleusModifier)
@@ -1796,11 +1641,11 @@ impl<'a, 's> Host<'a, 's> {
         }
     }
 
-    /// 4-Tier `Host::resolve_control_seq` (`§3.3`):
-    /// 1. Frozen `@builtin@` token (`\let\alias=\prim`),
-    /// 2. User `BindingEnv` (`\def`, `\newcommand`, `\let`, `\let\x=\undefined` tombstone),
-    /// 3. Active `ElementRegistry` package priority (`ADDED_PRIORITY = -1` > `DEFAULT_PRIORITY = 5`),
-    /// 4. Dynamic `autoload` package activation!
+    /// 4-Tier control-sequence resolution (`§3.3`):
+    /// 1. Frozen `@builtin@` token,
+    /// 2. User `BindingEnv` (definitions, aliases, undefined tombstones),
+    /// 3. Active `ElementRegistry` $O(1)$ package-priority lookup,
+    /// 4. Dynamic `autoload` package activation.
     async fn dispatch_control_sequence(
         &mut self,
         cs_name: &str,
@@ -1808,7 +1653,7 @@ impl<'a, 's> Host<'a, 's> {
         frozen_elem: Option<ElementId>,
         alias_sym: Option<SymbolId>,
     ) -> bool {
-        // Tier 1: Frozen builtin primitive captured by `\let`:
+        // Tier 1: Frozen builtin primitive:
         if let Some(fid) = frozen_elem
             && let Some(spec) = self.registry.element_by_id(fid)
         {
@@ -1823,22 +1668,23 @@ impl<'a, 's> Host<'a, 's> {
             return true;
         }
 
-        // Tier 2: User `BindingEnv` lookup (records positive OR negative probe in `active_read_set`!):
+        // Tier 2: User `BindingEnv` lookup (records positive OR negative probe in `active_read_set`):
         let sym = self.env.intern_symbol(cs_name);
         if let Some(BindingValue::ControlSeq(user_def)) = self
             .env
-            .probe(NamespaceId::CONTROL_SEQ, sym, &mut self.active_read_set)
+            .probe(
+                NamespaceId::CONTROL_SEQ,
+                sym,
+                &mut self.active_read_set,
+                &self.active_env_delta.local_delta,
+            )
             .cloned()
         {
             if user_def.is_undefined_tombstone {
                 let sp = self.eat_atom(RoleTag::CMD, SemTokClass::MacroCall);
-                self.emit_strict_error(
-                    ErrorId::UNDEFINED_CONTROL_SEQ,
-                    format!("Undefined control sequence \\{cs_name}"),
-                    sp,
-                    sp.end(),
-                );
-                self.push_malformed_recovery(&format!("\\{cs_name}"), sp);
+                let cb = self.registry.hooks.on_undefined_control_seq;
+                cb(self, cs_name, sp);
+                self.push_malformed_recovery(cs_name, sp);
                 return true;
             }
             if let Some(fid) = user_def.frozen_element
@@ -1865,16 +1711,14 @@ impl<'a, 's> Host<'a, 's> {
             return self.expand_user_macro_call(cs_name, &user_def).await;
         }
 
-        // Tier 3: Active package priority lookup:
+        // Tier 3: Active package $O(1)$ priority lookup:
         let mode = self.cursor.lex_mode();
-        self.active_read_set.record_pkg_requirement(
-            self.env.active_pkgs(),
-            crate::parse::element::PkgMask::EMPTY,
-        );
+        self.active_read_set
+            .record_pkg_requirement(self.env.active_pkgs(), PkgMask::EMPTY);
         if let Some((spec, trig_idx)) = self.registry.resolve_control_seq(
             cs_name,
             mode,
-            self.env.pkg_order(),
+            self.env.pkg_ranks(),
             self.env.active_pkgs(),
         ) {
             let site = TriggerSite {
@@ -1888,7 +1732,7 @@ impl<'a, 's> Host<'a, 's> {
             return true;
         }
 
-        // Tier 4: Dynamic `autoload` trigger:
+        // Tier 4: Dynamic $O(1)$ `autoload` trigger:
         if let Some(auto_pkg) = self.registry.find_autoload_package(
             cs_name,
             mode,
@@ -1901,7 +1745,7 @@ impl<'a, 's> Host<'a, 's> {
             if let Some((spec, trig_idx)) = self.registry.resolve_control_seq(
                 cs_name,
                 mode,
-                self.env.pkg_order(),
+                self.env.pkg_ranks(),
                 self.env.active_pkgs(),
             ) {
                 let site = TriggerSite {
@@ -1918,19 +1762,14 @@ impl<'a, 's> Host<'a, 's> {
 
         // Undefined control sequence:
         let sp = self.eat_atom(RoleTag::CMD, SemTokClass::MacroCall);
-        self.emit_strict_error(
-            ErrorId::UNDEFINED_CONTROL_SEQ,
-            format!("Undefined control sequence \\{cs_name}"),
-            sp,
-            sp.end(),
-        );
-        self.push_malformed_recovery(&format!("\\{cs_name}"), sp);
+        let cb = self.registry.hooks.on_undefined_control_seq;
+        cb(self, cs_name, sp);
+        self.push_malformed_recovery(cs_name, sp);
         true
     }
 
-    /// Expands a user macro invocation (`0..=9` arguments, optional `#1` `[default]`, and
-    /// delimited `\def\x#1\stop` templates!), wrapping the entire consumed call + argument tokens
-    /// in a single non-isolating `ElementId::MACRO_CALL` `SyntaxNode` (`§5.2`).
+    /// Expands a user macro invocation (`0..=9` arguments, optional `[default]`, and delimited
+    /// templates), wrapping the entire consumed call + argument tokens in `ElementId::MACRO_CALL`.
     async fn expand_user_macro_call(
         &mut self,
         cs_name: &str,
@@ -2014,7 +1853,6 @@ impl<'a, 's> Host<'a, 's> {
             self.close_node(m, None);
         }
 
-        // Substitute `#1..#9` into `def.body`:
         let mut expanded: Vec<VirtualAtom> = Vec::with_capacity(def.body.len() + 8);
         let mut preview = String::new();
         for piece in def.body.iter() {
@@ -2081,22 +1919,15 @@ impl<'a, 's> Host<'a, 's> {
         self.skip_trivia();
         let Some(peek) = self.peek_atom(0) else {
             self.mark_node_flags(NodeFlags::RECOVERED_AT_END);
-            self.emit_strict_error(
-                ErrorId::MISSING_ARG_FOR,
-                format!("Missing argument for \\{cs_name}"),
-                call_sp,
-                self.cursor.last_rel_end(),
-            );
+            let strict_off = self.cursor.last_rel_end();
+            let cb = self.registry.hooks.on_missing_macro_arg;
+            cb(self, cs_name, call_sp, strict_off);
             return None;
         };
         if peek.kind == LexAtomKind::CloseBrace {
             let sp = peek.span;
-            self.emit_strict_error(
-                ErrorId::EXTRA_CLOSE_LOOKING,
-                format!("Extra close brace while looking for argument of \\{cs_name}"),
-                sp,
-                sp.end(),
-            );
+            let cb = self.registry.hooks.on_extra_close_for_arg;
+            cb(self, cs_name, sp);
             return None;
         }
         if peek.kind != LexAtomKind::OpenBrace {
@@ -2117,7 +1948,6 @@ impl<'a, 's> Host<'a, 's> {
             ));
         }
 
-        // Braced `{ ... }` macro argument (outer braces stripped per TeX rule!):
         let open_sp = self.eat_atom(RoleTag::OPEN, SemTokClass::Delimiter);
         let mut total_sp = open_sp;
         let mut out = Vec::new();
@@ -2148,12 +1978,9 @@ impl<'a, 's> Host<'a, 's> {
             });
         }
         self.mark_node_flags(NodeFlags::RECOVERED_AT_END);
-        self.emit_strict_error(
-            ErrorId::EXTRA_OPEN_MISSING_CLOSE,
-            "Runaway argument? Missing close brace",
-            total_sp,
-            self.cursor.last_rel_end(),
-        );
+        let strict_off = self.cursor.last_rel_end();
+        let cb = self.registry.hooks.on_runaway_macro_arg;
+        cb(self, total_sp, strict_off);
         None
     }
 
@@ -2170,7 +1997,6 @@ impl<'a, 's> Host<'a, 's> {
             if brace_depth == 0 && p.text == delim_str {
                 let dsp = self.eat_raw_atom(RoleTag::SEP, SemTokClass::Delimiter);
                 total_sp = total_sp.cover(dsp);
-                // Strip outer braces if the entire delimited argument was a single `{...}` group!
                 if out.len() >= 2
                     && out
                         .first()
@@ -2193,7 +2019,6 @@ impl<'a, 's> Host<'a, 's> {
                 brace_depth += 1;
             } else if kind == LexAtomKind::CloseBrace {
                 if brace_depth == 0 {
-                    // Hit enclosing `}` before finding `delim_str`!
                     break;
                 }
                 brace_depth -= 1;
@@ -2209,12 +2034,9 @@ impl<'a, 's> Host<'a, 's> {
             });
         }
         self.mark_node_flags(NodeFlags::RECOVERED_AT_END);
-        self.emit_strict_error(
-            ErrorId::MISSING_ARG_FOR,
-            format!("Use of \\{cs_name} doesn't match its definition (missing '{delim_str}')"),
-            total_sp,
-            self.cursor.last_rel_end(),
-        );
+        let strict_off = self.cursor.last_rel_end();
+        let cb = self.registry.hooks.on_delimited_arg_mismatch;
+        cb(self, cs_name, delim_str, total_sp, strict_off);
         None
     }
 
@@ -2228,7 +2050,13 @@ impl<'a, 's> Host<'a, 's> {
             } => {
                 let m = self.open_node(spec.id, RoleTag::ROOT, self.lex_mode());
                 let sp = self.eat_atom(RoleTag::CMD, SemTokClass::BuiltinCommand);
-                let item = self.build_styled_symbol_item(ch, class, sym_kind, sp);
+                let item = (self.registry.hooks.build_styled_symbol)(
+                    ch,
+                    class,
+                    sym_kind,
+                    self.active_style(),
+                    sp,
+                );
                 self.close_node(m, Some(&item.node));
                 self.push_item(item);
             }
@@ -2239,33 +2067,16 @@ impl<'a, 's> Host<'a, 's> {
             } => {
                 let m = self.open_node(spec.id, RoleTag::ROOT, self.lex_mode());
                 let sp = self.eat_atom(RoleTag::CMD, SemTokClass::Operator);
-                let node = Arc::new(SemanticNode::new(
-                    sp.len,
-                    SemanticKind::OpAtom {
-                        large_ch: large,
-                        small_ch: small,
-                        label: None,
-                        body: None,
-                        limits,
-                    },
-                ));
-                self.close_node(m, Some(&node));
-                self.push_item(SemanticItem {
-                    rel_src_start: sp.rel_start,
-                    src_len: sp.len,
-                    node,
-                });
+                let item = (self.registry.hooks.build_large_op)(large, small, limits, sp);
+                self.close_node(m, Some(&item.node));
+                self.push_item(item);
             }
             ElementDispatch::FastSpace { dim } => {
                 let m = self.open_node(spec.id, RoleTag::ROOT, self.lex_mode());
                 let sp = self.eat_atom(RoleTag::CMD, SemTokClass::BuiltinCommand);
-                let node = Arc::new(SemanticNode::new(sp.len, SemanticKind::Kern(dim)));
-                self.close_node(m, Some(&node));
-                self.push_item(SemanticItem {
-                    rel_src_start: sp.rel_start,
-                    src_len: sp.len,
-                    node,
-                });
+                let item = (self.registry.hooks.build_space)(dim, sp);
+                self.close_node(m, Some(&item.node));
+                self.push_item(item);
             }
             ElementDispatch::FastStyleSwitch(mutation) => {
                 let m = self.open_node(spec.id, RoleTag::ROOT, self.lex_mode());
@@ -2298,100 +2109,33 @@ impl<'a, 's> Host<'a, 's> {
                 SemTokClass::Plain
             },
         );
-        if mode == LexMode::Text {
-            let st = self.active_style();
-            let node = Arc::new(SemanticNode::new(
-                sp.len,
-                SemanticKind::Sym {
-                    raw_ch: ch,
-                    styled_ch: ch,
-                    font: if st.font == FontChoice::DefaultMath {
-                        FontChoice::Roman
-                    } else {
-                        st.font
-                    },
-                    bold_mode: st.bold_mode,
-                    in_text: true,
-                    class: SemAtomClass::Ord,
-                },
-            ));
-            self.push_item(SemanticItem {
-                rel_src_start: sp.rel_start,
-                src_len: sp.len,
-                node,
-            });
-            return;
-        }
-        let (mapped_ch, ac, sym_kind) = classify_char(ch);
-        let sem_cls = match ac {
-            AtomClass::Ord => SemAtomClass::Ord,
-            AtomClass::Op => SemAtomClass::Op,
-            AtomClass::Bin => SemAtomClass::Bin,
-            AtomClass::Rel => SemAtomClass::Rel,
-            AtomClass::Open => SemAtomClass::Open,
-            AtomClass::Close => SemAtomClass::Close,
-            AtomClass::Punct => SemAtomClass::Punct,
-            AtomClass::Inner => SemAtomClass::Inner,
-        };
-        let item = self.build_styled_symbol_item(mapped_ch, sem_cls, sym_kind, sp);
+        let item = (self.registry.hooks.build_default_char)(ch, mode, self.active_style(), sp);
         self.push_item(item);
-    }
-
-    pub(crate) fn build_styled_symbol_item(
-        &self,
-        ch: char,
-        class: SemAtomClass,
-        sym_kind: SymKind,
-        span: RelSpan,
-    ) -> SemanticItem {
-        let st = self.active_style();
-        let var = font_choice_to_variant(st.font);
-        let styled_ch = style_math_char(ch, sym_kind, var, st.bold_mode);
-        SemanticItem {
-            rel_src_start: span.rel_start,
-            src_len: span.len,
-            node: Arc::new(SemanticNode::new(
-                span.len,
-                SemanticKind::Sym {
-                    raw_ch: ch,
-                    styled_ch,
-                    font: st.font,
-                    bold_mode: st.bold_mode,
-                    in_text: st.in_text,
-                    class,
-                },
-            )),
-        }
     }
 
     fn push_malformed_recovery(&mut self, label: &str, span: RelSpan) {
         if !self.sink.is_full() {
             return;
         }
-        let node = Arc::new(SemanticNode::new(
-            span.len,
-            SemanticKind::Malformed {
-                label: label.to_owned(),
-            },
-        ));
-        self.push_item(SemanticItem {
-            rel_src_start: span.rel_start,
-            src_len: span.len,
-            node,
-        });
+        let item = (self.registry.hooks.malformed_recovery)(label, span);
+        self.push_item(item);
     }
 
     /// Replays or re-parses an existing leaf [`SyntaxChunk`] during container re-evaluation (`§5.3`).
+    ///
+    /// Returns `None` if re-parsing a dirty/uncached leaf triggered a cross-leaf mutation
+    /// (`mutated_before_watermark` or top-level `pending_split`), signaling the caller to fall back
+    /// cleanly to `drive_full` (`Claude #4872751299`).
     pub(in crate::parse::core) async fn eval_or_reuse_leaf_chunk(
         &mut self,
         chunk: &Arc<SyntaxChunk>,
         chunk_abs_start: u32,
         mode: LexMode,
-    ) -> Vec<SemanticItem> {
+    ) -> Option<Vec<SemanticItem>> {
         let chunk_len = chunk.summary.byte_len;
         let entry_style = self.active_style();
 
-        // 1. Probe `ParseCache` (automatically rejects `HAS_CONTAINER_STATE` chunks!):
+        // 1. Probe `ParseCache` (automatically rejects `HAS_CONTAINER_STATE | HAS_NOTICE` chunks):
         let hit = self.cache.as_deref_mut().and_then(|cache| {
             cache.probe(
                 chunk,
@@ -2406,7 +2150,58 @@ impl<'a, 's> Host<'a, 's> {
         if let Some(entry) = hit {
             self.budget.apply(&entry.cost);
             self.ir_reused = self.ir_reused.saturating_add(entry.sem_items.len() as u32);
-            // Replay `ChunkEnvDelta` (`local_delta` + `global_delta`) into `self.env` (`Codex #4870410590`)!
+
+            let mut surviving_rebinds: Vec<(NamespaceId, SymbolId, DefId)> = Vec::new();
+            if let Sink::Full(fb) = &mut self.sink {
+                fb.append_reused_chunk(Arc::clone(&entry.green));
+                for (node_arc, sem_arc) in entry.sem_nodes.iter() {
+                    fb.sem_index.record(node_arc, Arc::clone(sem_arc));
+                }
+                if let Some(rel_sym) = &entry.rel_symbols {
+                    let mut local_def_ids = Vec::with_capacity(rel_sym.defs.len());
+                    for d in &rel_sym.defs {
+                        let new_def_id = fb.record_symbol_def(
+                            d.namespace,
+                            d.symbol,
+                            d.name_span.to_abs(chunk_abs_start),
+                            d.decl_span.to_abs(chunk_abs_start),
+                            d.is_global,
+                            Arc::clone(&d.preview),
+                        );
+                        if d.survives_at_exit {
+                            surviving_rebinds.push((d.namespace, d.symbol, new_def_id));
+                        }
+                        local_def_ids.push(new_def_id);
+                    }
+                    let resolve_target = |t: RelDefTarget, env: &BindingEnv| -> Option<DefId> {
+                        match t {
+                            RelDefTarget::None => None,
+                            RelDefTarget::ChunkLocal(idx) => {
+                                local_def_ids.get(idx as usize).copied()
+                            }
+                            RelDefTarget::EnvLookup(ns, sym) => env.current_def_id(ns, sym),
+                            RelDefTarget::External(did) => Some(did),
+                        }
+                    };
+                    for r in &rel_sym.refs {
+                        fb.record_symbol_ref(
+                            r.namespace,
+                            r.symbol,
+                            r.span.to_abs(chunk_abs_start),
+                            resolve_target(r.target, self.env),
+                        );
+                    }
+                    for ex in &rel_sym.expansions {
+                        fb.record_expansion(
+                            ex.call_span.to_abs(chunk_abs_start),
+                            resolve_target(ex.target, self.env),
+                            ex.depth,
+                            Arc::clone(&ex.one_step),
+                        );
+                    }
+                }
+            }
+
             if let Some(delta) = &entry.env_delta {
                 self.env.replay_chunk_delta(delta);
                 self.active_env_delta
@@ -2416,61 +2211,54 @@ impl<'a, 's> Host<'a, 's> {
                     .global_delta
                     .merge_from(&delta.global_delta);
             }
-            // Restore `exit_style` onto active `GroupFrame`:
+            for (ns, sym, new_def_id) in surviving_rebinds {
+                self.env.rebind_def_id(ns, sym, new_def_id);
+            }
+
             if let Some(grp) = self.groups.last_mut() {
                 grp.mlist_level = entry.exit_style.math_level;
                 grp.mlist_cramped = entry.exit_style.cramped;
                 grp.non_script_pending = entry.exit_style.non_script_pending;
                 grp.group_style = entry.exit_style;
             }
-            if let Sink::Full(fb) = &mut self.sink {
-                fb.append_reused_chunk(Arc::clone(chunk));
-                for n in entry.rel_notices.iter() {
-                    let shifted = n.shift_offset(chunk_abs_start);
-                    if matches!(
-                        shifted.source,
-                        crate::parse::notice::NoticeSource::Strict { .. }
-                    ) {
-                        self.strict_errored = true;
-                        if fb.env_at_first_error.is_none() {
-                            fb.env_at_first_error = Some(self.env.clone());
-                        }
-                    }
-                    fb.notices.push(shifted);
-                }
-            }
             let rel_base = chunk_abs_start.saturating_sub(self.cursor.scope_base());
-            return entry
-                .sem_items
-                .iter()
-                .map(|it| SemanticItem {
-                    rel_src_start: it.rel_src_start.saturating_add(rel_base),
-                    src_len: it.src_len,
-                    node: Arc::clone(&it.node),
-                })
-                .collect();
+            return Some(
+                entry
+                    .sem_items
+                    .iter()
+                    .map(|it| SemanticItem {
+                        rel_src_start: it.rel_src_start.saturating_add(rel_base),
+                        src_len: it.src_len,
+                        node: Arc::clone(&it.node),
+                    })
+                    .collect(),
+            );
         }
 
-        // 2. Cache miss (or `HAS_CONTAINER_STATE` chunk): parse `rope[chunk_abs_start..chunk_abs_start + chunk_len]`!
         self.parse_and_memoize_slice(chunk_abs_start, chunk_len, mode)
             .await
     }
 
+    /// Parses `[slice_abs_start .. slice_abs_start + slice_len]` in `mode`, flushing and memoizing
+    /// each $B = 32$ leaf chunk individually (`Codex #4872117222`), and returning `None` (never
+    /// panicking!) if any item mutates preceding entries or splits the enclosing group (`Claude #4872751299`).
     pub(in crate::parse::core) async fn parse_and_memoize_slice(
         &mut self,
         slice_abs_start: u32,
         slice_len: u32,
         mode: LexMode,
-    ) -> Vec<SemanticItem> {
-        let entry_style = self.active_style();
-        let entry_owner = self.env.owner_id;
-        let entry_epoch = self.env.epoch;
-        let saved_reads = std::mem::take(&mut self.active_read_set);
-        let saved_delta = std::mem::take(&mut self.active_env_delta);
-        let saved_exp = self.budget.used_expansions;
-        let saved_steps = self.budget.work_steps;
-        let saved_max_depth = self.max_observed_depth;
-        self.max_observed_depth = self.logical_depth;
+    ) -> Option<Vec<SemanticItem>> {
+        let outer_saved_reads = std::mem::take(&mut self.active_read_set);
+        let outer_saved_delta = std::mem::take(&mut self.active_env_delta);
+        let outer_saved_max_depth = self.max_observed_depth;
+        let prev_memo_depth = self.memoized_slice_frame_depth;
+        self.memoized_slice_frame_depth = match &self.sink {
+            Sink::Full(fb) => Some(fb.open_frame_depth()),
+            Sink::Batch(_) => None,
+        };
+        let (prev_watermark, prev_mutated) = self.groups.last().map_or((0, false), |g| {
+            (g.slice_watermark, g.mutated_before_watermark)
+        });
 
         let sub_cursor = CoreCursor::new(
             self.rope,
@@ -2480,98 +2268,290 @@ impl<'a, 's> Host<'a, 's> {
             None,
         );
         let parent_cursor = std::mem::replace(&mut self.cursor, sub_cursor);
-        let notice_start_idx = match &self.sink {
-            Sink::Batch(_) => 0,
-            Sink::Full(fb) => fb.notices.len(),
-        };
-        let saved_entries_len = self.groups.last().map_or(0, |g| g.entries.len());
+        let parent_base = parent_cursor.scope_base();
 
-        while self.peek_atom(0).is_some() {
-            if !self.step_one_item(true).await {
+        let mut acc_reads = CompactReadSet::new();
+        let mut acc_delta = ChunkEnvDelta::default();
+        let mut all_slice_items: Vec<SemanticItem> = Vec::new();
+        let mut leaf_rel_start: u32 = 0;
+        let mut max_depth_across_slice = self.logical_depth;
+
+        loop {
+            if self.peek_atom(0).is_none() && self.peek_raw_atom(0).is_none() {
+                break;
+            }
+
+            let leaf_entry_style = self.active_style();
+            let leaf_owner = self.env.owner_id;
+            let leaf_lineage = self.env.lineage_id();
+            let leaf_epoch = self.env.epoch;
+            self.active_read_set = CompactReadSet::new();
+            self.active_env_delta = ChunkEnvDelta::default();
+            let leaf_exp0 = self.budget.used_expansions;
+            let leaf_steps0 = self.budget.work_steps;
+            self.max_observed_depth = self.logical_depth;
+
+            let (notice_idx0, def_idx0, ref_idx0, exp_idx0) = match &self.sink {
+                Sink::Batch(_) => (0, 0, 0, 0),
+                Sink::Full(fb) => (
+                    fb.notices.len(),
+                    fb.symbols.defs.len(),
+                    fb.symbols.refs.len(),
+                    fb.symbols.expansions.len(),
+                ),
+            };
+            let entries_idx0 = self.groups.last().map_or(0, |g| g.entries.len());
+            if let Some(grp) = self.groups.last_mut() {
+                grp.slice_watermark = entries_idx0;
+                grp.mutated_before_watermark = false;
+            }
+
+            while self.peek_atom(0).is_some() {
+                if !self.step_one_item(true).await {
+                    break;
+                }
+                if self.cursor.splice_depth() == 0 {
+                    let count = match &self.sink {
+                        Sink::Full(fb) => fb.active_leaf_child_count(),
+                        Sink::Batch(_) => 0,
+                    };
+                    if count >= MAX_CHUNK_FANOUT * 3
+                        || (count >= MAX_CHUNK_FANOUT && !self.next_token_could_modify_nucleus())
+                    {
+                        break;
+                    }
+                }
+            }
+            if self.peek_atom(0).is_none() {
+                self.skip_trivia();
+            }
+
+            let cross_leaf_mutation = self.groups.last().is_some_and(|grp| {
+                grp.mutated_before_watermark
+                    || grp.pending_split.is_some()
+                    || grp.entries.len() < entries_idx0
+            });
+            if cross_leaf_mutation {
+                if let Some(grp) = self.groups.last_mut() {
+                    grp.slice_watermark = prev_watermark;
+                    grp.mutated_before_watermark = prev_mutated;
+                }
+                self.cursor = parent_cursor;
+                self.memoized_slice_frame_depth = prev_memo_depth;
+                self.active_read_set = outer_saved_reads;
+                self.active_env_delta = outer_saved_delta;
+                self.max_observed_depth = outer_saved_max_depth;
+                return None;
+            }
+
+            let registry = self.registry;
+            let leaf_slice_items: Vec<SemanticItem> = if let Some(grp) = self.groups.last_mut() {
+                grp.entries
+                    .drain(entries_idx0..)
+                    .map(|e| e.into_semantic_item(registry))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+            let leaf_exit_style = self.active_style();
+            let leaf_reads = std::mem::take(&mut self.active_read_set);
+            let leaf_delta = std::mem::take(&mut self.active_env_delta);
+            acc_reads.merge_from_child(&leaf_reads, &acc_delta.local_delta);
+            acc_delta.local_delta.merge_from(&leaf_delta.local_delta);
+            acc_delta.global_delta.merge_from(&leaf_delta.global_delta);
+
+            let leaf_rel_depth = self.max_observed_depth.saturating_sub(self.logical_depth);
+            max_depth_across_slice = max_depth_across_slice.max(self.max_observed_depth);
+
+            let leaf_zero_items: Vec<SemanticItem> = leaf_slice_items
+                .iter()
+                .map(|it| SemanticItem {
+                    rel_src_start: it.rel_src_start.saturating_sub(leaf_rel_start),
+                    src_len: it.src_len,
+                    node: Arc::clone(&it.node),
+                })
+                .collect();
+
+            let leaf_abs_start = slice_abs_start.saturating_add(leaf_rel_start);
+            let mut flushed_len = 0u32;
+
+            if let Sink::Full(fb) = &mut self.sink
+                && let Some(green_leaf) = fb.flush_chunk_boundary(&leaf_zero_items)
+            {
+                flushed_len = green_leaf.summary.byte_len;
+                let emitted_notices = fb.notices.len() > notice_idx0;
+                if !emitted_notices
+                    && !green_leaf.flags().intersects(NodeFlags::UNCACHEABLE_FLAGS)
+                    && let Some(cache) = self.cache.as_deref_mut()
+                {
+                    let cost = BudgetCost {
+                        expansions: self.budget.used_expansions.saturating_sub(leaf_exp0),
+                        peak_buffer_bytes: flushed_len,
+                        work_steps: self.budget.work_steps.saturating_sub(leaf_steps0),
+                    };
+                    let rel_symbols = build_rel_symbol_delta(
+                        &fb.symbols,
+                        self.env,
+                        def_idx0,
+                        ref_idx0,
+                        exp_idx0,
+                        leaf_abs_start,
+                    );
+                    let sem_nodes = fb.sem_index.collect_for_chunk(&green_leaf);
+                    let env_delta_opt = (!leaf_delta.is_empty()).then(|| Arc::new(leaf_delta));
+                    cache.insert(
+                        mode,
+                        leaf_entry_style,
+                        ParseCacheEntry {
+                            green: green_leaf,
+                            sem_items: leaf_zero_items.into(),
+                            sem_nodes: sem_nodes.into(),
+                            exit_style: leaf_exit_style,
+                            max_rel_depth: leaf_rel_depth,
+                            cost,
+                            read_set: leaf_reads,
+                            env_delta: env_delta_opt,
+                            rel_notices: Arc::from(&[][..]),
+                            rel_symbols: (!rel_symbols.is_empty()).then(|| Arc::new(rel_symbols)),
+                            verified_owner_id: leaf_owner,
+                            verified_lineage_id: leaf_lineage,
+                            verified_epoch: leaf_epoch,
+                        },
+                    );
+                }
+            }
+
+            leaf_rel_start = leaf_rel_start.saturating_add(flushed_len);
+            all_slice_items.extend(leaf_slice_items);
+
+            if flushed_len == 0 && self.peek_atom(0).is_some() {
                 break;
             }
         }
-        self.skip_trivia();
 
-        let parent_base = parent_cursor.scope_base();
+        if let Some(grp) = self.groups.last_mut() {
+            grp.slice_watermark = prev_watermark;
+            grp.mutated_before_watermark = prev_mutated;
+        }
         self.cursor = parent_cursor;
-
-        let mut raw_items: Vec<SemanticItem> = if let Some(grp) = self.groups.last_mut() {
-            grp.entries
-                .drain(saved_entries_len..)
-                .map(ListEntry::into_semantic_item)
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        let exit_style = self.active_style();
-        let chunk_reads = std::mem::replace(&mut self.active_read_set, saved_reads);
-        let chunk_delta = std::mem::replace(&mut self.active_env_delta, saved_delta);
+        self.memoized_slice_frame_depth = prev_memo_depth;
+        self.active_read_set = outer_saved_reads;
+        self.active_env_delta = outer_saved_delta;
         self.active_read_set
-            .merge_from_child(&chunk_reads, &self.active_env_delta.local_delta);
+            .merge_from_child(&acc_reads, &self.active_env_delta.local_delta);
         self.active_env_delta
             .local_delta
-            .merge_from(&chunk_delta.local_delta);
+            .merge_from(&acc_delta.local_delta);
         self.active_env_delta
             .global_delta
-            .merge_from(&chunk_delta.global_delta);
-
-        let rel_depth = self.max_observed_depth.saturating_sub(self.logical_depth);
-        self.max_observed_depth = saved_max_depth.max(self.max_observed_depth);
-        let cost = BudgetCost {
-            expansions: self.budget.used_expansions.saturating_sub(saved_exp),
-            peak_buffer_bytes: slice_len,
-            work_steps: self.budget.work_steps.saturating_sub(saved_steps),
-        };
-
-        // Flush green leaf chunk & populate `ParseCache` if `!HAS_CONTAINER_STATE`:
-        if let Sink::Full(fb) = &mut self.sink
-            && let Some(green_leaf) = fb.flush_chunk_boundary(&raw_items)
-            && !green_leaf.flags().contains(NodeFlags::HAS_CONTAINER_STATE)
-            && let Some(cache) = self.cache.as_deref_mut()
-        {
-            let rel_notices: Vec<Notice> = fb.notices[notice_start_idx..]
-                .iter()
-                .map(|n| {
-                    let mut c = n.clone();
-                    c.span.start = c.span.start.saturating_sub(slice_abs_start);
-                    if let crate::parse::notice::NoticeSource::Strict { seq, strict_offset } =
-                        c.source
-                    {
-                        c.source = crate::parse::notice::NoticeSource::Strict {
-                            seq,
-                            strict_offset: strict_offset.saturating_sub(slice_abs_start),
-                        };
-                    }
-                    c
-                })
-                .collect();
-            let env_delta_opt = (!chunk_delta.is_empty()).then(|| Arc::new(chunk_delta));
-            cache.insert(
-                mode,
-                entry_style,
-                ParseCacheEntry {
-                    green: green_leaf,
-                    sem_items: raw_items.clone().into(),
-                    exit_style,
-                    max_rel_depth: rel_depth,
-                    cost,
-                    read_set: chunk_reads,
-                    env_delta: env_delta_opt,
-                    rel_notices: rel_notices.into(),
-                    rel_symbols: None,
-                    verified_owner_id: entry_owner,
-                    verified_epoch: entry_epoch,
-                },
-            );
-        }
+            .merge_from(&acc_delta.global_delta);
+        self.max_observed_depth = outer_saved_max_depth.max(max_depth_across_slice);
 
         let rel_shift = slice_abs_start.saturating_sub(parent_base);
-        for it in &mut raw_items {
+        for it in &mut all_slice_items {
             it.rel_src_start = it.rel_src_start.saturating_add(rel_shift);
         }
-        raw_items
+        Some(all_slice_items)
+    }
+}
+
+fn build_rel_symbol_delta(
+    symbols: &SymbolTable,
+    exit_env: &BindingEnv,
+    def_idx0: usize,
+    ref_idx0: usize,
+    exp_idx0: usize,
+    leaf_abs_start: u32,
+) -> RelSymbolDelta {
+    let to_rel = |sp: TextSpan| RelSpan::new(sp.start.saturating_sub(leaf_abs_start), sp.len);
+    let defs: Vec<RelDefEntry> = symbols.defs[def_idx0..]
+        .iter()
+        .map(|d| RelDefEntry {
+            namespace: d.namespace,
+            symbol: d.symbol,
+            name_span: to_rel(d.name_span),
+            decl_span: to_rel(d.decl_span),
+            is_global: d.is_global,
+            preview: Arc::clone(&d.preview),
+            survives_at_exit: exit_env.current_def_id(d.namespace, d.symbol) == Some(d.id),
+        })
+        .collect();
+
+    let refs: Vec<RelRefEntry> = symbols.refs[ref_idx0..]
+        .iter()
+        .map(|r| {
+            let target = match r.target_def {
+                None => RelDefTarget::None,
+                Some(did) => {
+                    let idx = did.0 as usize;
+                    if idx >= def_idx0
+                        && symbols
+                            .defs
+                            .get(idx)
+                            .is_some_and(|d| d.namespace == r.namespace && d.symbol == r.symbol)
+                    {
+                        RelDefTarget::ChunkLocal((idx - def_idx0) as u32)
+                    } else {
+                        RelDefTarget::EnvLookup(r.namespace, r.symbol)
+                    }
+                }
+            };
+            RelRefEntry {
+                namespace: r.namespace,
+                symbol: r.symbol,
+                span: to_rel(r.span),
+                target,
+            }
+        })
+        .collect();
+
+    let expansions: Vec<RelExpansionEntry> = symbols.expansions[exp_idx0..]
+        .iter()
+        .map(|ex| {
+            let target = match ex.def_id {
+                None => RelDefTarget::None,
+                Some(did) => {
+                    if let Some(matching_ref) = symbols.refs[ref_idx0..]
+                        .iter()
+                        .find(|r| r.target_def == Some(did))
+                    {
+                        let idx = did.0 as usize;
+                        if idx >= def_idx0
+                            && symbols.defs.get(idx).is_some_and(|d| {
+                                d.namespace == matching_ref.namespace
+                                    && d.symbol == matching_ref.symbol
+                            })
+                        {
+                            RelDefTarget::ChunkLocal((idx - def_idx0) as u32)
+                        } else {
+                            RelDefTarget::EnvLookup(matching_ref.namespace, matching_ref.symbol)
+                        }
+                    } else {
+                        let idx = did.0 as usize;
+                        if idx >= def_idx0 && idx < symbols.defs.len() {
+                            RelDefTarget::ChunkLocal((idx - def_idx0) as u32)
+                        } else if let Some(d) = symbols.defs.get(idx) {
+                            RelDefTarget::EnvLookup(d.namespace, d.symbol)
+                        } else {
+                            RelDefTarget::External(did)
+                        }
+                    }
+                }
+            };
+            RelExpansionEntry {
+                call_span: to_rel(ex.call_span),
+                target,
+                depth: ex.depth,
+                one_step: Arc::clone(&ex.one_step),
+            }
+        })
+        .collect();
+
+    RelSymbolDelta {
+        defs,
+        refs,
+        expansions,
     }
 }
 
@@ -2590,85 +2570,11 @@ fn is_single_outer_brace_pair(atoms: &[VirtualAtom]) -> bool {
     depth == 0
 }
 
-fn font_choice_to_variant(fc: FontChoice) -> Option<Variant> {
-    Some(match fc {
-        FontChoice::DefaultMath => return None,
-        FontChoice::Roman => Variant::Normal,
-        FontChoice::Bold => Variant::Bold,
-        FontChoice::Italic => Variant::Italic,
-        FontChoice::BoldItalic => Variant::BoldItalic,
-        FontChoice::Cal | FontChoice::ScriptFont => Variant::Script,
-        FontChoice::BoldCal => Variant::BoldScript,
-        FontChoice::Frak => Variant::Fraktur,
-        FontChoice::BoldFrak => Variant::BoldFraktur,
-        FontChoice::DoubleStruck => Variant::DoubleStruck,
-        FontChoice::Sans => Variant::SansSerif,
-        FontChoice::SansBold => Variant::SansSerifBold,
-        FontChoice::SansItalic => Variant::SansSerifItalic,
-        FontChoice::Mono => Variant::Monospace,
-    })
-}
-
-#[inline]
-fn empty_placeholder_at(rel_start: u32) -> SemanticItem {
-    SemanticItem {
-        rel_src_start: rel_start,
-        src_len: 0,
-        node: Arc::new(SemanticNode::new(0, SemanticKind::Placeholder)),
-    }
-}
-
-fn plain_tag_delim_item(ch: char) -> SemanticItem {
-    let len = ch.len_utf8() as u32;
-    let sym = SemanticItem {
-        rel_src_start: 0,
-        src_len: len,
-        node: Arc::new(SemanticNode::new(
-            len,
-            SemanticKind::Sym {
-                raw_ch: ch,
-                styled_ch: ch,
-                font: FontChoice::Roman,
-                bold_mode: false,
-                in_text: true,
-                class: SemAtomClass::Ord,
-            },
-        )),
-    };
-    let row = Arc::new(SemanticNode::new(
-        len,
-        SemanticKind::Row {
-            items: Arc::from([sym]),
-            is_brace_scope: false,
-            edit_zone: false,
-        },
-    ));
-    SemanticItem {
-        rel_src_start: 0,
-        src_len: len,
-        node: row,
-    }
-}
-
-pub(crate) fn default_tagging_spec() -> TaggingSpec {
-    TaggingSpec {
-        form: TagFormSpec {
-            left_source: "(".to_owned(),
-            left: plain_tag_delim_item('('),
-            right_source: ")".to_owned(),
-            right: plain_tag_delim_item(')'),
-            format: String::new(),
-        },
-        number_template: None,
-        side_left: None,
-    }
-}
-
 // ============================================================================
 // Top-Level Batch (`Sink::Batch`) & Full (`Sink::Full`) Driver Entry Points
 // ============================================================================
 
-/// Cold one-shot batch parse (`Sink::Batch`, zero green-tree / LSP allocations!).
+/// Cold one-shot batch parse (`Sink::Batch`, zero green-tree / LSP allocations).
 pub(crate) fn drive_batch(
     rope: &TextRope,
     registry: &ElementRegistry,
@@ -2702,24 +2608,12 @@ pub(crate) fn drive_batch(
         return Err(err);
     }
 
-    let root = Arc::new(SemanticNode::new(
-        rope.byte_len(),
-        SemanticKind::Row {
-            items: items.into(),
-            is_brace_scope: false,
-            edit_zone: true,
-        },
-    ));
-    Ok(LoweredProgram {
-        root,
-        equation: None,
-        tagging: default_tagging_spec(),
-        consumes_eq_counter: false,
-    })
+    let root = (registry.hooks.wrap_root_row)(rope.byte_len(), items);
+    Ok((registry.hooks.build_root_program)(root))
 }
 
 /// Cold full parse (`Sink::Full`, building $B = 32$ `SyntaxChunk` B-trees, `SymbolTable`,
-/// `NodeSemanticIndex`, `Notice`s, `env_at_first_error`, and populating `ParseCache`!).
+/// `NodeSemanticIndex`, `Notice`s, `env_at_first_error`, and populating `ParseCache`).
 pub(crate) fn drive_full(
     rope: &TextRope,
     registry: &ElementRegistry,
@@ -2732,11 +2626,10 @@ pub(crate) fn drive_full(
     let entry_style = ScopeStyle::for_math_level(math_level);
     let total_len = rope.byte_len();
 
-    // Segment root parse into ~32-child slices or drive directly and flush leaf chunks into `ParseCache`:
     let cursor = CoreCursor::new(rope, 0, total_len, LexMode::Math, None);
     let mut builder = FullBuilder::new();
 
-    let (items, ir_rebuilt, ir_reused) = calls.run(async {
+    let (items, root_sem, ir_rebuilt, ir_reused) = calls.run(async {
         let mut host = Host::new(
             calls.clone(),
             rope,
@@ -2753,39 +2646,30 @@ pub(crate) fn drive_full(
             .groups
             .pop()
             .map_or_else(Vec::new, |mut g| g.finalize_items(registry));
-        let root_sem = Arc::new(SemanticNode::new(
-            total_len,
-            SemanticKind::Row {
-                items: final_items.clone().into(),
-                is_brace_scope: false,
-                edit_zone: true,
-            },
-        ));
+        let root_sem = (registry.hooks.wrap_root_row)(total_len, final_items.clone());
+        // Pass `clears_scoped_flags: false` on `ElementId::ROOT` so root-level
+        // `HAS_STYLE_WRITE | HAS_GROUP_SPLIT | HAS_CONTAINER_STATE` remain recorded on `syntax_root`!
         if let Sink::Full(fb) = &mut host.sink {
-            let _ = fb.close_node(root_marker, Some(&root_sem), &final_items, true);
+            let _ = fb.close_node(root_marker, Some(&root_sem), &final_items, false);
         }
-        (final_items, host.ir_rebuilt, host.ir_reused)
+        (final_items, root_sem, host.ir_rebuilt, host.ir_reused)
     });
 
-    // Populate `ParseCache` with pure top-level leaf chunks when single-pass cold-parsed:
     let syntax_root = builder.take_root();
     seed_cache_with_pure_root_leaves(
+        rope,
         &syntax_root,
         &items,
         entry_style,
         env_in,
+        &working_env,
         &builder.notices,
+        &builder.sem_index,
+        &builder.symbols,
+        registry,
         cache,
     );
 
-    let root_sem = Arc::new(SemanticNode::new(
-        total_len,
-        SemanticKind::Row {
-            items: items.into(),
-            is_brace_scope: false,
-            edit_zone: true,
-        },
-    ));
     let stats = StepStats {
         cst_rebuilt: builder.cst_rebuilt,
         cst_reused: builder.cst_reused,
@@ -2799,12 +2683,7 @@ pub(crate) fn drive_full(
     ParsedFormula {
         rope: rope.clone(),
         syntax_root,
-        program: LoweredProgram {
-            root: root_sem,
-            equation: None,
-            tagging: default_tagging_spec(),
-            consumes_eq_counter: false,
-        },
+        program: (registry.hooks.build_root_program)(root_sem),
         sem_index: Arc::new(builder.sem_index),
         symbols: Arc::new(builder.symbols),
         env_at_first_error: builder.env_at_first_error,
@@ -2814,29 +2693,86 @@ pub(crate) fn drive_full(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn seed_cache_with_pure_root_leaves(
-    syntax_root: &Arc<crate::parse::tree::SyntaxNode>,
+    rope: &TextRope,
+    syntax_root: &Arc<SyntaxNode>,
     all_items: &[SemanticItem],
     entry_style: ScopeStyle,
     env_in: &BindingEnv,
+    env_out: &BindingEnv,
     notices: &[Notice],
+    sem_index: &NodeSemanticIndex,
+    symbols: &SymbolTable,
+    registry: &ElementRegistry,
     cache: &mut ParseCache,
 ) {
-    if syntax_root.flags.intersects(NodeFlags::IMPURE_SHAPE) || !notices.is_empty() {
+    if !notices.is_empty()
+        || env_out.active_pkgs() != env_in.active_pkgs()
+        || syntax_root
+            .flags
+            .intersects(NodeFlags::HAS_GROUP_SPLIT.union(NodeFlags::HAS_CONTAINER_STATE))
+    {
         return;
     }
-    // Only seed pure declaration-free, style-invariant leaf chunks (`exit_style == entry_style`)!
+
+    let env_unchanged = env_out.epoch == env_in.epoch;
+    let lineage = env_in.lineage_id();
+    let disallow = NodeFlags::IMPURE_SHAPE
+        .union(NodeFlags::HAS_STYLE_WRITE)
+        .union(NodeFlags::HAS_NOTICE)
+        .union(NodeFlags::RECOVERED_AT_END)
+        .union(NodeFlags::PEEKED_AHEAD);
+
     let mut leaves = Vec::new();
     collect_all_leaf_chunks(&syntax_root.chunks, &mut leaves);
     let mut cur_byte = 0u32;
+    let mut style_still_entry = true;
+
     for leaf in leaves {
         let clen = leaf.summary.byte_len;
         let cend = cur_byte + clen;
-        let has_style_switch = all_items.iter().any(|it| {
-            let s = it.rel_src_start;
-            s >= cur_byte && s < cend && matches!(it.node.kind, SemanticKind::StyleChange { .. })
-        });
-        if !has_style_switch && !leaf.flags().intersects(NodeFlags::IMPURE_SHAPE) {
+
+        if !leaf.summary.dyck.is_neutral()
+            || !leaf.summary.barriers_depth0.is_empty()
+            || leaf.flags().intersects(
+                NodeFlags::HAS_STYLE_WRITE
+                    .union(NodeFlags::HAS_GROUP_SPLIT)
+                    .union(NodeFlags::HAS_CONTAINER_STATE),
+            )
+        {
+            style_still_entry = false;
+        }
+
+        if !style_still_entry {
+            break;
+        }
+
+        let has_symbols = symbols
+            .defs
+            .iter()
+            .any(|d| d.decl_span.start < cend && d.decl_span.end() > cur_byte)
+            || symbols
+                .refs
+                .iter()
+                .any(|r| r.span.start < cend && r.span.end() > cur_byte)
+            || symbols
+                .expansions
+                .iter()
+                .any(|ex| ex.call_span.start < cend && ex.call_span.end() > cur_byte);
+
+        if !has_symbols
+            && !leaf.flags().intersects(disallow)
+            && !chunk_has_control_words(&leaf)
+            && !chunk_starts_with_char_modifier(
+                rope,
+                cur_byte,
+                &leaf,
+                syntax_root.entry_mode,
+                env_in,
+                registry,
+            )
+        {
             let sub_items: Vec<SemanticItem> = all_items
                 .iter()
                 .filter(|it| {
@@ -2850,28 +2786,27 @@ fn seed_cache_with_pure_root_leaves(
                 })
                 .collect();
             let mut rs = CompactReadSet::new();
-            rs.record_pkg_requirement(env_in.active_pkgs(), crate::parse::element::PkgMask::EMPTY);
-            // Only cache chunks free of user control-sequence calls (guaranteed zero untracked macro probes!):
-            let has_cs_call = chunk_has_control_words(&leaf);
-            if !has_cs_call {
-                cache.insert(
-                    syntax_root.entry_mode,
-                    entry_style,
-                    ParseCacheEntry {
-                        green: leaf,
-                        sem_items: sub_items.into(),
-                        exit_style: entry_style,
-                        max_rel_depth: 4,
-                        cost: BudgetCost::default(),
-                        read_set: rs,
-                        env_delta: None,
-                        rel_notices: Arc::from(&[][..]),
-                        rel_symbols: None,
-                        verified_owner_id: env_in.owner_id,
-                        verified_epoch: env_in.epoch,
-                    },
-                );
-            }
+            rs.record_pkg_requirement(env_in.active_pkgs(), PkgMask::EMPTY);
+            let sem_nodes = sem_index.collect_for_chunk(&leaf);
+            cache.insert(
+                syntax_root.entry_mode,
+                entry_style,
+                ParseCacheEntry {
+                    green: leaf,
+                    sem_items: sub_items.into(),
+                    sem_nodes: sem_nodes.into(),
+                    exit_style: entry_style,
+                    max_rel_depth: 4,
+                    cost: BudgetCost::default(),
+                    read_set: rs,
+                    env_delta: None,
+                    rel_notices: Arc::from(&[][..]),
+                    rel_symbols: None,
+                    verified_owner_id: if env_unchanged { env_in.owner_id } else { 0 },
+                    verified_lineage_id: if env_unchanged { lineage } else { 0 },
+                    verified_epoch: env_in.epoch,
+                },
+            );
         }
         cur_byte = cend;
     }
@@ -2884,8 +2819,8 @@ pub(in crate::parse::core) fn collect_all_leaf_chunks(
     let mut stack = vec![Arc::clone(chunk)];
     while let Some(cur) = stack.pop() {
         match &cur.payload {
-            crate::parse::tree::ChunkPayload::Leaf(_) => out.push(cur),
-            crate::parse::tree::ChunkPayload::Internal { children, .. } => {
+            ChunkPayload::Leaf(_) => out.push(cur),
+            ChunkPayload::Internal { children, .. } => {
                 for c in children.iter().rev() {
                     stack.push(Arc::clone(c));
                 }
@@ -2894,8 +2829,45 @@ pub(in crate::parse::core) fn collect_all_leaf_chunks(
     }
 }
 
+fn chunk_starts_with_char_modifier(
+    rope: &TextRope,
+    chunk_abs_start: u32,
+    chunk: &SyntaxChunk,
+    mode: LexMode,
+    env: &BindingEnv,
+    registry: &ElementRegistry,
+) -> bool {
+    if !mode.recognizes_math_specials() {
+        return false;
+    }
+    let ChunkPayload::Leaf(kids) = &chunk.payload else {
+        return true;
+    };
+    let mut cur_off = chunk_abs_start;
+    for kid in kids {
+        match kid {
+            SyntaxChild::Token(t) if t.kind.is_trivia() => {
+                cur_off += t.len;
+            }
+            SyntaxChild::Token(t) => {
+                let cow = rope.slice_to_cow(cur_off..cur_off + t.len);
+                let ch = cow.chars().next().unwrap_or('\0');
+                return registry
+                    .resolve_char(ch, mode, env.pkg_ranks(), env.active_pkgs())
+                    .is_some_and(|(s, _)| s.role == ElementRole::NucleusModifier);
+            }
+            SyntaxChild::Node(n) => {
+                return registry
+                    .element_by_id(n.elem_id)
+                    .is_some_and(|s| s.role == ElementRole::NucleusModifier);
+            }
+        }
+    }
+    false
+}
+
 fn chunk_has_control_words(chunk: &SyntaxChunk) -> bool {
-    let crate::parse::tree::ChunkPayload::Leaf(kids) = &chunk.payload else {
+    let ChunkPayload::Leaf(kids) = &chunk.payload else {
         return true;
     };
     let mut stack: Vec<&[SyntaxChild]> = vec![kids];
@@ -2911,7 +2883,7 @@ fn chunk_has_control_words(chunk: &SyntaxChunk) -> bool {
                     if n.elem_id == ElementId::MACRO_CALL {
                         return true;
                     }
-                    if let crate::parse::tree::ChunkPayload::Leaf(sub) = &n.chunks.payload {
+                    if let ChunkPayload::Leaf(sub) = &n.chunks.payload {
                         stack.push(sub);
                     } else {
                         return true;

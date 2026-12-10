@@ -466,30 +466,61 @@ impl<'a> CoreCursor<'a> {
     }
 
     /// Executes an element-requested opaque raw scan on the underlying source stream
-    /// (Advancing `base_atoms` past the opaque byte span!).
+    /// (advancing `base_atoms` past the opaque byte span and returning the exact consumed `RelSpan`
+    /// even on failure so the lossless green tree never drops skipped trivia bytes!).
     pub(in crate::parse::core) fn scan_opaque_source(
         &mut self,
         rule: crate::parse::core::lexer::OpaqueScanRule,
-    ) -> Result<(RelSpan, RelSpan), crate::parse::notice::Notice> {
+    ) -> Result<(RelSpan, RelSpan), (RelSpan, crate::parse::core::lexer::OpaqueScanFailure)> {
+        if matches!(
+            rule,
+            crate::parse::core::lexer::OpaqueScanRule::BracedRawArg
+        ) {
+            loop {
+                self.prune_exhausted_splices();
+                let Some(top) = self.splices.last_mut() else {
+                    break;
+                };
+                if top.atoms[top.idx].kind.is_trivia() {
+                    top.idx += 1;
+                } else {
+                    break;
+                }
+            }
+        }
         self.prune_exhausted_splices();
         let rel_cursor = self
             .base_atoms
             .get(self.base_idx)
             .map_or(self.scope_len(), |a| a.rel_start);
+        if self.in_splice() {
+            return Err((
+                RelSpan::new(rel_cursor, 0),
+                crate::parse::core::lexer::OpaqueScanFailure::MissingDelimiter {
+                    at_rel: rel_cursor,
+                },
+            ));
+        }
         let abs_cursor = self.scope_base.saturating_add(rel_cursor);
         let res =
             AtomScanner::scan_opaque(self.rope, self.scope_base, abs_cursor, self.scope_end, rule);
         let consumed_end = match &res {
-            Ok((tot, _)) => tot.end(),
-            Err(notice) => notice
-                .span
-                .end()
-                .saturating_sub(self.scope_base)
-                .min(self.scope_len()),
+            Ok((tot, _)) => tot.end().min(self.scope_len()),
+            Err(fail) => match *fail {
+                crate::parse::core::lexer::OpaqueScanFailure::MissingDelimiter { at_rel } => {
+                    at_rel.min(self.scope_len())
+                }
+                crate::parse::core::lexer::OpaqueScanFailure::WhitespaceDelimiter { span }
+                | crate::parse::core::lexer::OpaqueScanFailure::UnterminatedLine { span, .. }
+                | crate::parse::core::lexer::OpaqueScanFailure::UnterminatedByte { span, .. } => {
+                    span.end().min(self.scope_len())
+                }
+            },
         };
+        let consumed_span = RelSpan::new(rel_cursor, consumed_end.saturating_sub(rel_cursor));
         self.advance_base_to_rel_byte(consumed_end);
         self.last_rel_end = self.last_rel_end.max(consumed_end);
-        res
+        res.map_err(|fail| (consumed_span, fail))
     }
 
     fn advance_base_to_rel_byte(&mut self, target_rel: u32) {

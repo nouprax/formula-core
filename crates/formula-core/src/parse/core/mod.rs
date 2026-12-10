@@ -16,13 +16,13 @@ pub(in crate::parse::core) mod sink;
 
 pub(crate) use cache::{ParseCache, ScopeStyle};
 pub(crate) use cursor::{CompactAtomText, LexAtomView, ProvenanceBuf, SpliceFrame, VirtualAtom};
-pub(crate) use driver::{Host, default_finalize_split, drive_batch, drive_full};
+pub(crate) use driver::{Host, drive_batch, drive_full};
 pub(crate) use dyck::DyckSummary;
 pub(crate) use env::{
     BindingEnv, BindingValue, ChunkEnvDelta, ColorBinding, CompactReadSet, EnvDeltaMap, EnvEpoch,
     LabelBinding, MacroBodyPiece, TagFormBinding, UserControlSeqDef, UserEnvDef,
 };
 pub(crate) use incremental::reparse_incremental;
-pub(crate) use lexer::{LexAtomKind, OpaqueScanRule};
+pub(crate) use lexer::{LexAtomKind, OpaqueScanFailure, OpaqueScanRule};
 pub(crate) use rope::{RopeChunks, TextRope, TextSummary};
 pub(crate) use sink::NodeMarker;

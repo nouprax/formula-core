@@ -212,12 +212,11 @@ impl FullBuilder {
         }
     }
 
-    /// Clears `HAS_CONTAINER_STATE` on the closing container frame once its owned `GroupExtState`
-    /// has been drained (`Codex #4870608962`), so closed `prooftree` / `{..\DisplayProof}` nodes
-    /// remain 100% cacheable while unbraced inner chunks stay flagged!
+    /// Clears `SCOPED_CONTAINER_FLAGS` on the closing nested container frame once its owned
+    /// `GroupFrame` has been drained (`Codex #4870608962`, `Claude #4872751275`).
     pub(crate) fn clear_container_state_on_closing_frame(&mut self, marker: NodeMarker) {
         if let Some(frame) = self.open_frames.get_mut(marker.0 as usize) {
-            frame.flags = frame.flags.without(NodeFlags::HAS_CONTAINER_STATE);
+            frame.flags = frame.flags.without(NodeFlags::SCOPED_CONTAINER_FLAGS);
         }
     }
 
@@ -248,6 +247,18 @@ impl FullBuilder {
         }
     }
 
+    #[inline]
+    pub(crate) fn open_frame_depth(&self) -> usize {
+        self.open_frames.len()
+    }
+
+    #[inline]
+    pub(crate) fn active_leaf_child_count(&self) -> usize {
+        self.open_frames
+            .last()
+            .map_or(0, |top| top.cur_leaf_children.len())
+    }
+
     /// Flushes the active leaf chunk if it has reached `MAX_CHUNK_FANOUT` (32 children), called
     /// ONLY at complete math/text item boundaries (after trailing `NucleusModifier`s and outside
     /// macro splices) so `SyntaxChunk` seams always align 1:1 with `SemanticItem` seams!
@@ -264,6 +275,9 @@ impl FullBuilder {
         sem_slice: &[SemanticItem],
     ) -> Option<Arc<SyntaxChunk>> {
         let top = self.open_frames.last_mut()?;
+        if top.cur_leaf_children.is_empty() {
+            return None;
+        }
         top.flush_current_leaf(sem_slice);
         top.finished_leaves.last().cloned()
     }
@@ -273,15 +287,15 @@ impl FullBuilder {
         marker: NodeMarker,
         sem_node: Option<&Arc<SemanticNode>>,
         tail_sem_items: &[SemanticItem],
-        clears_container_state: bool,
+        clears_scoped_flags: bool,
     ) -> Option<Arc<SyntaxNode>> {
         if self.open_frames.len() != (marker.0 as usize) + 1 {
             return None;
         }
         let frame = self.open_frames.pop()?;
         let mut built = frame.finish(tail_sem_items);
-        if clears_container_state && built.flags.contains(NodeFlags::HAS_CONTAINER_STATE) {
-            built = SyntaxNode::with_cleared_container_state(&built);
+        if clears_scoped_flags && built.flags.intersects(NodeFlags::SCOPED_CONTAINER_FLAGS) {
+            built = SyntaxNode::with_cleared_scoped_flags(&built);
         }
         self.cst_rebuilt = self.cst_rebuilt.saturating_add(1);
         if let Some(sem) = sem_node {

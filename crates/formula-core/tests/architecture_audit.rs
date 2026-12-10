@@ -231,8 +231,20 @@ fn core_and_lsp_are_100_percent_syntax_free() {
         "thread_local",
         "reconstruct_text",
         "is_strict",
+        "SemanticKind",
+        "classify_char",
+        "style_math_char",
     ];
-    let forbidden_syntax_literals = [
+    let forbidden_module_paths = [
+        "crate::symbols",
+        "super::symbols",
+        "crate::variants",
+        "super::variants",
+        "parse::elements",
+        "super::elements",
+        "ErrorId::",
+    ];
+    let forbidden_literal_substrings = [
         r"\frac",
         r"\dfrac",
         r"\tfrac",
@@ -243,11 +255,29 @@ fn core_and_lsp_are_100_percent_syntax_free() {
         r"\atop",
         r"\sqrt",
         r"\verb",
+        r"\left",
+        r"\right",
+        r"\middle",
+        r"\begingroup",
+        r"\endgroup",
+        r"\begin",
+        r"\end",
         r"\ce",
         r"\pu",
         r"\AxiomC",
         r"\UnaryInfC",
         r"\DisplayProof",
+        "MathJax",
+        "Undefined control sequence",
+        "Extra close brace",
+        "Extra open brace",
+        "Missing argument",
+        "Ambiguous use",
+        "Runaway argument",
+        "Misplaced &",
+        "verbatim argument",
+    ];
+    let forbidden_exact_literals = [
         "align",
         "align*",
         "matrix",
@@ -276,18 +306,27 @@ fn core_and_lsp_are_100_percent_syntax_free() {
             "forbidden `static mut` found in {}",
             file.display()
         );
-        assert!(
-            !code.contains("parse::elements") && !code.contains("super::elements"),
-            "upward dependency from core/lsp into `parse::elements` found in {}",
-            file.display()
-        );
+        for mod_path in forbidden_module_paths {
+            assert!(
+                !code.contains(mod_path),
+                "forbidden upward or syntax dependency `{mod_path}` found in {}",
+                file.display()
+            );
+        }
 
         let literals = extract_string_literals(&code);
         for lit in &literals {
-            for forbidden in forbidden_syntax_literals {
+            for sub in forbidden_literal_substrings {
                 assert!(
-                    lit != forbidden,
-                    "hardcoded TeX syntax literal {forbidden:?} leaked into kernel file {}",
+                    !lit.contains(sub),
+                    "hardcoded TeX/MathJax literal substring {sub:?} inside {lit:?} leaked into kernel file {}",
+                    file.display()
+                );
+            }
+            for exact in forbidden_exact_literals {
+                assert!(
+                    lit != exact,
+                    "hardcoded TeX environment literal {exact:?} leaked into kernel file {}",
                     file.display()
                 );
             }

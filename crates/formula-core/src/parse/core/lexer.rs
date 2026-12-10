@@ -10,15 +10,15 @@ use std::ops::Range;
 
 use crate::parse::core::rope::TextRope;
 use crate::parse::element::LexMode;
-use crate::parse::notice::{ErrorId, Notice, NoticeLevel, NoticeSource, RelSpan, TextSpan};
+use crate::parse::notice::RelSpan;
 
 /// Syntax-agnostic lexical atom classification.
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum LexAtomKind {
-    /// Alphabetic control word (`\frac`, `\alpha`) or solitary trailing `\`.
+    /// Alphabetic control word or solitary trailing `\`.
     ControlWord = 0,
-    /// Single-character non-alphabetic control symbol (`\{`, `\}`, `\\`, `\,`, `\ `, `\$`).
+    /// Single-character non-alphabetic control symbol.
     ControlChar = 1,
     /// Unescaped `{`.
     OpenBrace = 2,
@@ -48,7 +48,7 @@ pub(crate) enum LexAtomKind {
     Whitespace = 14,
     /// `%` comment up to and including `\n` (or end of slice).
     Comment = 15,
-    /// Element-driven opaque payload (`\verb|...|`, raw verbatim body).
+    /// Element-driven opaque payload.
     OpaqueRaw = 16,
     /// Ordinary Unicode scalar (`x`, `1`, `+`, `α`, `中`).
     CharTok = 17,
@@ -79,13 +79,23 @@ impl LexAtom {
 
 /// Parameterized opaque raw-scan rule requested explicitly by an `Element` callback
 /// (`host.scan_opaque_until(rule, role)`).
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum OpaqueScanRule {
-    /// TeX / LaTeX `\verb[*]<delim>...<delim>`: optional `*`, then non-space delimiter char
-    /// (excluding `\n` / `\r`) scanned up to the matching delimiter on the same line.
+    /// Delimiter-matched single-line opaque payload (`[*]<delim>...<delim>`).
     VerbDelimiter { allow_star: bool },
-    /// Raw text up to the next unescaped byte `terminator` (e.g., `$` for `$...\fCenter...$`).
+    /// Raw text up to the next unescaped byte `terminator`.
     UntilUnescapedByte(u8),
+    /// Optional leading whitespace/`%`-comments followed by `{...}` scanned raw up to the first unescaped `}`.
+    BracedRawArg,
+}
+
+/// Syntax-agnostic opaque-scan termination failure converted to a diagnostic by grammar hooks.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum OpaqueScanFailure {
+    MissingDelimiter { at_rel: u32 },
+    WhitespaceDelimiter { span: RelSpan },
+    UnterminatedLine { delim: char, span: RelSpan },
+    UnterminatedByte { target: u8, span: RelSpan },
 }
 
 /// Stateless lossless `AtomScanner`.
@@ -93,6 +103,96 @@ pub(crate) enum OpaqueScanRule {
 pub(in crate::parse::core) struct AtomScanner;
 
 impl AtomScanner {
+    ///Losslessly scans forward from `abs_start` past arbitrary whitespace/comment trivia and
+    /// returns the first non-trivia `(atom_abs_start, LexAtom)` without allocating a full slice Vec.
+    pub(in crate::parse::core) fn first_non_trivia_atom(
+        rope: &TextRope,
+        abs_start: u32,
+        mode: LexMode,
+    ) -> Option<(u32, LexAtom)> {
+        #[inline]
+        fn snap_utf8_end(rope: &TextRope, mut idx: u32, total: u32) -> u32 {
+            while idx < total
+                && matches!(rope.byte_at(idx), Some(b) if (b & 0b1100_0000) == 0b1000_0000)
+            {
+                idx += 1;
+            }
+            idx
+        }
+
+        let total = rope.byte_len();
+        let mut cur = abs_start;
+        while cur < total {
+            let chunk_end = snap_utf8_end(rope, cur.saturating_add(256).min(total), total);
+            let cow = rope.slice_to_cow(cur..chunk_end);
+            let bytes = cow.as_bytes();
+            if bytes[0] == b'%' {
+                // Skip full comment line (\n, \r\n, or standalone \r) across arbitrary rope length:
+                let mut saw_cr_at_end = false;
+                if let Some(nl) = bytes.iter().position(|&b| b == b'\n' || b == b'\r') {
+                    if bytes[nl] == b'\r' {
+                        if nl + 1 < bytes.len() {
+                            cur += (nl as u32) + if bytes[nl + 1] == b'\n' { 2 } else { 1 };
+                            continue;
+                        }
+                        saw_cr_at_end = true;
+                        cur += (nl as u32) + 1;
+                    } else {
+                        cur += (nl as u32) + 1;
+                        continue;
+                    }
+                } else {
+                    cur = chunk_end;
+                }
+                if saw_cr_at_end {
+                    if rope.byte_at(cur) == Some(b'\n') {
+                        cur += 1;
+                    }
+                    continue;
+                }
+                while cur < total {
+                    let sub_end = snap_utf8_end(rope, cur.saturating_add(256).min(total), total);
+                    let sub = rope.slice_to_cow(cur..sub_end);
+                    let sb = sub.as_bytes();
+                    if let Some(nl) = sb.iter().position(|&b| b == b'\n' || b == b'\r') {
+                        cur += (nl as u32) + 1;
+                        if sb[nl] == b'\r' && rope.byte_at(cur) == Some(b'\n') {
+                            cur += 1;
+                        }
+                        break;
+                    }
+                    cur = sub_end;
+                }
+                continue;
+            }
+            if matches!(bytes[0], b' ' | b'\t' | b'\r' | b'\n') {
+                let ws = bytes
+                    .iter()
+                    .take_while(|&&b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+                    .count();
+                cur += ws as u32;
+                continue;
+            }
+            // Non-trivia start at `cur`: ensure a control word isn't truncated at `chunk_end`!
+            let is_word_cont =
+                |b: u8| b.is_ascii_alphabetic() || (mode == LexMode::InternalAtLetter && b == b'@');
+            let mut scan_end = chunk_end;
+            while scan_end < total {
+                if rope.byte_at(scan_end - 1).is_some_and(is_word_cont)
+                    && rope.byte_at(scan_end).is_some_and(is_word_cont)
+                {
+                    scan_end = snap_utf8_end(rope, scan_end.saturating_add(64).min(total), total);
+                } else {
+                    break;
+                }
+            }
+            let atoms = Self::scan_rope_slice(rope, cur..scan_end, mode);
+            let first = atoms.into_iter().find(|a| !a.kind.is_trivia())?;
+            return Some((cur + first.rel_start, first));
+        }
+        None
+    }
+
     /// Losslessly tokenizes `rope[range]` under `mode` with zero command-specific branches.
     pub(in crate::parse::core) fn scan_rope_slice(
         rope: &TextRope,
@@ -116,11 +216,18 @@ impl AtomScanner {
             match b {
                 b'%' => {
                     i += 1;
-                    while i < n && bytes[i] != b'\n' {
+                    while i < n && bytes[i] != b'\n' && bytes[i] != b'\r' {
                         i += 1;
                     }
-                    if i < n && bytes[i] == b'\n' {
-                        i += 1;
+                    if i < n {
+                        if bytes[i] == b'\r' {
+                            i += 1;
+                            if i < n && bytes[i] == b'\n' {
+                                i += 1;
+                            }
+                        } else if bytes[i] == b'\n' {
+                            i += 1;
+                        }
                     }
                     out.push(LexAtom {
                         kind: LexAtomKind::Comment,
@@ -284,16 +391,15 @@ impl AtomScanner {
         out
     }
 
-    /// Executes an element-requested opaque raw scan starting at `abs_cursor_byte` in `rope[limit_end]`.
-    /// Returns `(consumed_rel_span_from_scope_base, payload_rel_span)` or a strict [`Notice`] on
-    /// missing/unterminated delimiter.
+    /// Executes an element-requested opaque raw scan starting at `abs_cursor_byte` in `rope[..limit_end]`.
+    /// Returns `(consumed_rel_span_from_scope_base, payload_rel_span)` or a syntax-agnostic [`OpaqueScanFailure`].
     pub(in crate::parse::core) fn scan_opaque(
         rope: &TextRope,
         scope_base: u32,
         abs_cursor_byte: u32,
         limit_end: u32,
         rule: OpaqueScanRule,
-    ) -> Result<(RelSpan, RelSpan), Notice> {
+    ) -> Result<(RelSpan, RelSpan), OpaqueScanFailure> {
         let tail = rope.slice_to_cow(abs_cursor_byte..limit_end);
         let rel_base = abs_cursor_byte.saturating_sub(scope_base);
 
@@ -305,31 +411,13 @@ impl AtomScanner {
                 }
                 let rest = &tail[idx..];
                 let Some(delim) = rest.chars().next() else {
-                    return Err(Notice {
-                        code: ErrorId::MISSING_ARG_FOR.0,
-                        level: NoticeLevel::Error,
-                        reason: "Missing delimiter for verbatim argument".to_owned(),
-                        span: TextSpan::new(abs_cursor_byte, 0),
-                        source: NoticeSource::Strict {
-                            seq: 0,
-                            strict_offset: abs_cursor_byte,
-                        },
-                        related: None,
-                        fixes: None,
+                    return Err(OpaqueScanFailure::MissingDelimiter {
+                        at_rel: rel_base + (idx as u32),
                     });
                 };
                 if delim == ' ' || delim == '\n' || delim == '\r' || delim == '\t' {
-                    return Err(Notice {
-                        code: ErrorId::MISSING_ARG_FOR.0,
-                        level: NoticeLevel::Error,
-                        reason: "Invalid whitespace delimiter for verbatim argument".to_owned(),
-                        span: TextSpan::new(abs_cursor_byte, idx as u32 + delim.len_utf8() as u32),
-                        source: NoticeSource::Strict {
-                            seq: 0,
-                            strict_offset: abs_cursor_byte,
-                        },
-                        related: None,
-                        fixes: None,
+                    return Err(OpaqueScanFailure::WhitespaceDelimiter {
+                        span: RelSpan::new(rel_base, idx as u32 + delim.len_utf8() as u32),
                     });
                 }
                 let dlen = delim.len_utf8();
@@ -346,17 +434,9 @@ impl AtomScanner {
                     }
                 }
                 let consumed = tail.find(['\n', '\r']).unwrap_or(tail.len()) as u32;
-                Err(Notice {
-                    code: ErrorId::MISSING_ARG_FOR.0,
-                    level: NoticeLevel::Error,
-                    reason: format!("Couldn't find closing '{delim}' for verbatim argument"),
-                    span: TextSpan::new(abs_cursor_byte, consumed),
-                    source: NoticeSource::Strict {
-                        seq: 0,
-                        strict_offset: abs_cursor_byte.saturating_add(consumed),
-                    },
-                    related: None,
-                    fixes: None,
+                Err(OpaqueScanFailure::UnterminatedLine {
+                    delim,
+                    span: RelSpan::new(rel_base, consumed),
                 })
             }
             OpaqueScanRule::UntilUnescapedByte(target) => {
@@ -374,17 +454,64 @@ impl AtomScanner {
                     }
                     i += 1;
                 }
-                Err(Notice {
-                    code: ErrorId::EXTRA_OPEN_MISSING_CLOSE.0,
-                    level: NoticeLevel::Error,
-                    reason: format!("Missing closing '{}'", char::from(target)),
-                    span: TextSpan::new(abs_cursor_byte, bytes.len() as u32),
-                    source: NoticeSource::Strict {
-                        seq: 0,
-                        strict_offset: limit_end,
-                    },
-                    related: None,
-                    fixes: None,
+                Err(OpaqueScanFailure::UnterminatedByte {
+                    target,
+                    span: RelSpan::new(rel_base, bytes.len() as u32),
+                })
+            }
+            OpaqueScanRule::BracedRawArg => {
+                let bytes = tail.as_bytes();
+                let mut i = 0usize;
+                while i < bytes.len() {
+                    if bytes[i].is_ascii_whitespace() {
+                        i += 1;
+                    } else if bytes[i] == b'%' {
+                        i += 1;
+                        while i < bytes.len() {
+                            let c = bytes[i];
+                            i += 1;
+                            if c == b'\r' {
+                                if i < bytes.len() && bytes[i] == b'\n' {
+                                    i += 1;
+                                }
+                                break;
+                            }
+                            if c == b'\n' {
+                                break;
+                            }
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                if i >= bytes.len() || bytes[i] != b'{' {
+                    return Err(OpaqueScanFailure::MissingDelimiter {
+                        at_rel: rel_base + (i as u32),
+                    });
+                }
+                let open_idx = i;
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(bytes.len());
+                        continue;
+                    }
+                    if bytes[i] == b'}' {
+                        let body = RelSpan::new(
+                            rel_base + (open_idx as u32) + 1,
+                            (i - open_idx - 1) as u32,
+                        );
+                        let total = RelSpan::new(rel_base, (i + 1) as u32);
+                        return Ok((total, body));
+                    }
+                    i += 1;
+                }
+                Err(OpaqueScanFailure::UnterminatedByte {
+                    target: b'}',
+                    span: RelSpan::new(
+                        rel_base + (open_idx as u32),
+                        (bytes.len() - open_idx) as u32,
+                    ),
                 })
             }
         }

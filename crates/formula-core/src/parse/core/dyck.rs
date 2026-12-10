@@ -2,7 +2,7 @@
 //! and dirty-slice algebraic classifier (`evaluate_dirty_algebra`, `§5.2`).
 
 use crate::parse::core::env::BindingEnv;
-use crate::parse::core::lexer::{LexAtom, LexAtomKind};
+use crate::parse::core::lexer::{AtomScanner, LexAtom, LexAtomKind};
 use crate::parse::core::rope::TextRope;
 use crate::parse::element::{BarrierMask, DyckContribution, ElementRegistry, LexMode};
 use crate::parse::notice::InlineSlice;
@@ -12,7 +12,7 @@ use crate::parse::tree::NodeFlags;
 /// Associative non-commutative typed-Dyck monoid over [`GroupOpenTag`]s.
 ///
 /// Normal form:
-/// - `crossed == true`: absorbing $\bot$ element for mismatched pairs (`{ \right)` or `\begin{a} \end{b}`).
+/// - `crossed == true`: absorbing $\bot$ element for mismatched pairs.
 /// - `closes`: unmatched closing delimiters `[-c_1, ..., -c_m]` in source order.
 /// - `opens`: unmatched opening delimiters `[+o_1, ..., +o_n]` stack-ordered (last pushed = innermost open).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -102,7 +102,7 @@ impl DyckSummary {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in crate::parse::core) struct DirtyAlgebraSummary {
     pub(in crate::parse::core) dyck: DyckSummary,
-    /// Barriers (`&`, `\\`, `\cr`, `\middle`, `\of`, `\over`) occurring at relative brace depth `0`!
+    /// Barriers occurring at relative brace depth `0`!
     pub(in crate::parse::core) barriers_depth0: BarrierMask,
     pub(in crate::parse::core) flags: NodeFlags,
     /// 64-bit bloom filter of control-word / token texts present in the dirty slice,
@@ -118,26 +118,34 @@ impl DirtyAlgebraSummary {
     }
 }
 
-/// Classifies `atoms` (scanned from `rope[slice_base..]`) against BOTH `env` (user macros,
-/// `\let` aliases, `MacroShapeSummary`, `autoload` triggers) AND `registry` (`&ElementRegistry`).
+/// Classifies `atoms` (scanned from `rope[slice_base..]`) against BOTH `env` and `registry`.
 ///
-/// Crucially tracks `rel_brace_depth` so `\\` inside `{a \\ b}` (`rel_brace_depth > 0`) is NOT
-/// misclassified as a grid `ROW_BRK` (`\begin{array}{c} {a \\ b} \end{array}`)!
+/// Tracks `rel_brace_depth` so barriers inside `{...}` (`rel_brace_depth > 0`) are not
+/// misclassified as depth-0 barriers, and skips opaque payloads (`OpaqueScanRule`) so raw
+/// characters inside opaque arguments are never miscounted as `{` or `}` (`Claude #4872751310`)!
 pub(in crate::parse::core) fn evaluate_dirty_algebra(
     rope: &TextRope,
     slice_base: u32,
-    atoms: &[LexAtom],
+    slice_end: u32,
+    atoms_in: &[LexAtom],
     mode: LexMode,
     env: &mut BindingEnv,
     registry: &ElementRegistry,
 ) -> DirtyAlgebraSummary {
+    let mut atoms: std::borrow::Cow<'_, [LexAtom]> = std::borrow::Cow::Borrowed(atoms_in);
     let mut out = DirtyAlgebraSummary::default();
     let mut rel_brace_depth: i32 = 0;
     let mut idx = 0usize;
+    let mut trailing_live_comment: Option<LexAtom> = None;
 
     while idx < atoms.len() {
         let atom = atoms[idx];
         idx += 1;
+        if atom.kind == LexAtomKind::Comment {
+            trailing_live_comment = Some(atom);
+            continue;
+        }
+        trailing_live_comment = None;
         if atom.kind.is_trivia() {
             continue;
         }
@@ -164,10 +172,12 @@ pub(in crate::parse::core) fn evaluate_dirty_algebra(
                 let cs_name = text.strip_prefix('\\').unwrap_or(text);
                 classify_control_seq(
                     cs_name,
+                    atom.span().end(),
                     mode,
                     rope,
                     slice_base,
-                    atoms,
+                    slice_end,
+                    &mut atoms,
                     &mut idx,
                     &mut rel_brace_depth,
                     env,
@@ -179,31 +189,52 @@ pub(in crate::parse::core) fn evaluate_dirty_algebra(
         }
     }
 
+    // If the dirty slice ends in a live `%` comment without a line terminator before `slice_end`
+    // (or split right between `\r` and `\n`), that comment bleeds across `slice_end` into `right_tree`!
+    if slice_end < rope.byte_len()
+        && let Some(c_atom) = trailing_live_comment
+    {
+        let c_end = slice_base.saturating_add(c_atom.span().end());
+        if c_end >= slice_end {
+            let last_b = rope.byte_at(c_end.saturating_sub(1)).unwrap_or(0);
+            let split_crlf = last_b == b'\r' && rope.byte_at(slice_end) == Some(b'\n');
+            if (last_b != b'\n' && last_b != b'\r') || split_crlf {
+                out.dyck = DyckSummary::crossed();
+            }
+        }
+    }
+
     out
 }
 
 #[allow(clippy::too_many_arguments)]
 fn classify_control_seq(
     cs_name: &str,
+    cmd_rel_end: u32,
     mode: LexMode,
     rope: &TextRope,
     slice_base: u32,
-    atoms: &[LexAtom],
+    slice_end: u32,
+    atoms: &mut std::borrow::Cow<'_, [LexAtom]>,
     idx: &mut usize,
     rel_brace_depth: &mut i32,
     env: &mut BindingEnv,
     registry: &ElementRegistry,
     out: &mut DirtyAlgebraSummary,
 ) {
-    // Tier 2: Check user `BindingEnv` (`\def`, `\newcommand`, `\let`, tombstones) first!
+    // Tier 2: Check user `BindingEnv` first!
     if let Some(user_cs) = env.peek_control_seq_unrecorded(cs_name).cloned() {
         if let Some(frozen_id) = user_cs.frozen_element
             && let Some(spec) = registry.element_by_id(frozen_id)
         {
             apply_element_algebra(
                 spec.algebra,
+                spec.role,
+                cmd_rel_end,
+                mode,
                 rope,
                 slice_base,
+                slice_end,
                 atoms,
                 idx,
                 rel_brace_depth,
@@ -216,14 +247,18 @@ fn classify_control_seq(
         return;
     }
 
-    // Tier 3: Active package `ElementRegistry` lookup:
+    // Tier 3: Active package $O(1)$ `ElementRegistry` lookup:
     if let Some((spec, _)) =
-        registry.resolve_control_seq(cs_name, mode, env.pkg_order(), env.active_pkgs())
+        registry.resolve_control_seq(cs_name, mode, env.pkg_ranks(), env.active_pkgs())
     {
         apply_element_algebra(
             spec.algebra,
+            spec.role,
+            cmd_rel_end,
+            mode,
             rope,
             slice_base,
+            slice_end,
             atoms,
             idx,
             rel_brace_depth,
@@ -233,7 +268,7 @@ fn classify_control_seq(
         return;
     }
 
-    // Tier 4: Inactive `autoload` trigger mutates `BindingEnv` (activates a package!):
+    // Tier 4: Inactive $O(1)$ `autoload` trigger mutates `BindingEnv`:
     if registry
         .find_autoload_package(cs_name, mode, env.autoload_pkgs(), env.active_pkgs())
         .is_some()
@@ -245,9 +280,13 @@ fn classify_control_seq(
 #[allow(clippy::too_many_arguments)]
 fn apply_element_algebra(
     alg: crate::parse::element::ElementAlgebra,
+    role: crate::parse::element::ElementRole,
+    cmd_rel_end: u32,
+    mode: LexMode,
     rope: &TextRope,
     slice_base: u32,
-    atoms: &[LexAtom],
+    slice_end: u32,
+    atoms: &mut std::borrow::Cow<'_, [LexAtom]>,
     idx: &mut usize,
     rel_brace_depth: &mut i32,
     env: &mut BindingEnv,
@@ -259,11 +298,14 @@ fn apply_element_algebra(
     if alg.mutates_container_state {
         out.flags = out.flags.union(NodeFlags::HAS_CONTAINER_STATE);
     }
-    if alg.opaque_lex {
+    if alg.opaque_lex || alg.opaque_rule.is_some() {
         out.flags = out.flags.union(NodeFlags::OPAQUE_LEX);
     }
     if alg.peek_lookahead {
         out.flags = out.flags.union(NodeFlags::PEEKED_AHEAD);
+    }
+    if *rel_brace_depth == 0 && role == crate::parse::element::ElementRole::ScopeSwitch {
+        out.flags = out.flags.union(NodeFlags::HAS_STYLE_WRITE);
     }
     if *rel_brace_depth == 0 && !alg.barrier.is_empty() {
         out.barriers_depth0 = out.barriers_depth0.union(alg.barrier);
@@ -271,6 +313,45 @@ fn apply_element_algebra(
             out.flags = out.flags.union(NodeFlags::HAS_GROUP_SPLIT);
         }
     }
+
+    // If this element scans an opaque raw argument (`VerbDelimiter`, `BracedRawArg`, etc.),
+    // advance `idx` past the opaque span (re-lexing if the opaque terminator split a `%` comment
+    // or `\` token!) so raw characters inside it are neither miscounted nor allowed to swallow
+    // subsequent tokens (`Claude #4872751310`)!
+    if let Some(rule) = alg.opaque_rule {
+        let abs_after_cmd = slice_base.saturating_add(cmd_rel_end);
+        match AtomScanner::scan_opaque(rope, slice_base, abs_after_cmd, slice_end, rule) {
+            Ok((consumed_rel, _)) => {
+                advance_atoms_to_rel_byte(
+                    atoms,
+                    idx,
+                    consumed_rel.end(),
+                    rope,
+                    slice_base,
+                    slice_end,
+                    mode,
+                );
+            }
+            Err(crate::parse::core::lexer::OpaqueScanFailure::MissingDelimiter { at_rel })
+                if matches!(
+                    rule,
+                    crate::parse::core::lexer::OpaqueScanRule::BracedRawArg
+                ) && (slice_base.saturating_add(at_rel) < slice_end
+                    || slice_end >= rope.byte_len()) =>
+            {
+                // Stopped at a real non-`{` byte inside the slice (or at true EOF): advance past skipped trivia.
+                advance_atoms_to_rel_byte(atoms, idx, at_rel, rope, slice_base, slice_end, mode);
+            }
+            Err(_) => {
+                // Unterminated opaque span (or trailing `\color` at `slice_end`) reaches `slice_end`
+                // and may bleed across `slice_end` into `right_tree`!
+                out.dyck = DyckSummary::crossed();
+                *idx = atoms.len();
+                return;
+            }
+        }
+    }
+
     match alg.dyck {
         DyckContribution::Neutral => {}
         DyckContribution::OpenBrace => {
@@ -281,13 +362,11 @@ fn apply_element_algebra(
             out.dyck.push_close(GroupOpenTag::Brace);
             *rel_brace_depth = (*rel_brace_depth - 1).max(0);
         }
-        DyckContribution::OpenBeginGroup => out.dyck.push_open(GroupOpenTag::BeginGroup),
-        DyckContribution::CloseEndGroup => out.dyck.push_close(GroupOpenTag::BeginGroup),
-        DyckContribution::OpenLeft => out.dyck.push_open(GroupOpenTag::LeftRight),
-        DyckContribution::CloseRight => out.dyck.push_close(GroupOpenTag::LeftRight),
-        DyckContribution::OpenEnv => {
-            let sym = scan_braced_env_name(rope, slice_base, atoms, idx, env);
-            out.dyck.push_open(GroupOpenTag::Env(sym));
+        DyckContribution::OpenCustom(kind) => out.dyck.push_open(GroupOpenTag::Custom(kind)),
+        DyckContribution::CloseCustom(kind) => out.dyck.push_close(GroupOpenTag::Custom(kind)),
+        DyckContribution::OpenNamed(kind) => {
+            let sym = scan_braced_name(rope, slice_base, atoms, idx, env);
+            out.dyck.push_open(GroupOpenTag::Named(kind, sym));
             if env
                 .peek_env_by_id_unrecorded(sym)
                 .is_some_and(|u| u.shape.is_impure())
@@ -295,9 +374,38 @@ fn apply_element_algebra(
                 out.flags = out.flags.union(NodeFlags::HAS_ENV_WRITE);
             }
         }
-        DyckContribution::CloseEnv => {
-            let sym = scan_braced_env_name(rope, slice_base, atoms, idx, env);
-            out.dyck.push_close(GroupOpenTag::Env(sym));
+        DyckContribution::CloseNamed(kind) => {
+            let sym = scan_braced_name(rope, slice_base, atoms, idx, env);
+            out.dyck.push_close(GroupOpenTag::Named(kind, sym));
+        }
+    }
+}
+
+fn advance_atoms_to_rel_byte(
+    atoms: &mut std::borrow::Cow<'_, [LexAtom]>,
+    idx: &mut usize,
+    target_rel: u32,
+    rope: &TextRope,
+    slice_base: u32,
+    slice_end: u32,
+    mode: LexMode,
+) {
+    while *idx < atoms.len() {
+        let a = atoms[*idx];
+        if a.span().end() <= target_rel {
+            *idx += 1;
+        } else if a.rel_start < target_rel {
+            let abs_resume = slice_base.saturating_add(target_rel).min(slice_end);
+            let mut tail = AtomScanner::scan_rope_slice(rope, abs_resume..slice_end, mode);
+            for t in &mut tail {
+                t.rel_start += target_rel;
+            }
+            let vec = atoms.to_mut();
+            vec.truncate(*idx);
+            vec.extend(tail);
+            break;
+        } else {
+            break;
         }
     }
 }
@@ -337,7 +445,7 @@ fn apply_macro_shape(
     }
 }
 
-fn scan_braced_env_name(
+fn scan_braced_name(
     rope: &TextRope,
     slice_base: u32,
     atoms: &[LexAtom],

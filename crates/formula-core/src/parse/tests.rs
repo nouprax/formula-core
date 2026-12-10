@@ -4,26 +4,27 @@
 use std::sync::Arc;
 
 use crate::compose::{ComposeCache, compose_root};
-use crate::ir::{ChildItem, Frame, IrElement, ONE_EM, PaintToken};
+use crate::ir::{Frame, IrElement, ONE_EM, PaintToken};
 use crate::parse::element::{
-    BarrierMask, BodyStructure, DyckContribution, ElementAlgebra, ElementDispatch, ElementDoc,
-    ElementId, ElementLspHooks, ElementRegistry, ElementRole, ElementSpec, GroupSplitRecord,
-    LexMode, ModeMask, PackageSpec, PkgId, RoleTag, SemTokClass, SlotKind, SlotSpec, StyleMutation,
-    TriggerPattern, TriggerSite, stacked_element,
+    BRACE_DELIMITER_DIAG, BarrierMask, BodyStructure, DyckContribution, ElementAlgebra,
+    ElementDispatch, ElementDoc, ElementId, ElementLspHooks, ElementRegistry, ElementRole,
+    ElementSpec, GroupSplitRecord, LexMode, ModeMask, PackageSpec, PkgId, RoleTag, SemTokClass,
+    SlotKind, SlotSpec, StyleMutation, TriggerPattern, TriggerSite, stacked_element,
+    tex_fraction_split_finalizer,
 };
 use crate::parse::host::{
-    AtomEntry, BindingDecl, Host, HostOpaqueRule, ScopeStyle, StopCond, StopOutcome,
+    AtomEntry, BindingDecl, DelimiterDiagnostics, Host, HostOpaqueRule, ScopeStyle, StopCond,
+    StopOutcome,
 };
 use crate::parse::notice::{CodeUnit, ErrorId, NoticeSource, ParseHasher128, RelSpan};
-use crate::parse::symbol::{GroupOpenTag, MacroShapeSummary, NamespaceId};
+use crate::parse::symbol::{GroupOpenTag, MacroShapeSummary, NamespaceId, SymbolId};
 use crate::parse::tree::{
-    BinTransducer, NodeFlags, NonScriptXfer, RedCursor, RowBoundarySummary, SyntaxChild,
-    SyntaxChunk, SyntaxNode, SyntaxToken,
+    BinTransducer, ChunkPayload, NodeFlags, NonScriptXfer, RedCursor, RowBoundarySummary,
+    SyntaxChild, SyntaxChunk, SyntaxNode, SyntaxToken,
 };
 use crate::parse::{
     BindingEnv, BindingValue, CompactAtomText, LexAtomKind, MacroBodyPiece, ParseCache, TextRope,
-    UserControlSeqDef, VirtualAtom, default_finalize_split, edit_parsed_formula, parse_batch,
-    parse_full,
+    UserControlSeqDef, VirtualAtom, edit_parsed_formula, parse_batch, parse_full,
 };
 use crate::semantic::{
     ColPlacement, FontChoice, InferenceSpec, MathLevel, ProofLineSpec, SemAtomClass, SemLimits,
@@ -119,9 +120,44 @@ fn iterative_drop_and_partial_eq_survive_200k_levels_on_2mib_stack() {
 // 2. 4-Metric `TextRope` & $O(\log N)$ Bidirectional `CodeUnit` Conversions
 // ============================================================================
 
+fn oracle_lsp_byte_to_line_col(s: &str, byte_off: usize, unit: CodeUnit) -> (u32, u32) {
+    let bytes = s.as_bytes();
+    let mut line = 0u32;
+    let mut line_start = 0usize;
+    let mut idx = 0usize;
+    while idx < byte_off {
+        if bytes[idx] == b'\r' {
+            line += 1;
+            if idx + 1 < bytes.len() && bytes[idx + 1] == b'\n' {
+                idx += 2;
+                line_start = idx;
+                continue;
+            }
+            idx += 1;
+            line_start = idx;
+            continue;
+        }
+        if bytes[idx] == b'\n' {
+            line += 1;
+            idx += 1;
+            line_start = idx;
+            continue;
+        }
+        idx += 1;
+    }
+    let col_slice = &s[line_start..byte_off];
+    let col = match unit {
+        CodeUnit::Utf8 => col_slice.len() as u32,
+        CodeUnit::Utf16 => col_slice.encode_utf16().count() as u32,
+        CodeUnit::Utf32 => col_slice.chars().count() as u32,
+    };
+    (line, col)
+}
+
 #[test]
 fn text_rope_4_metric_edits_and_bidirectional_code_unit_positions() {
-    let line_template = "f(𝑥) = α + ∑_{i=0}^{n} 𝔸_i % 中🧪\nsecond_line\r\nthird(β, ∫)\n";
+    let line_template =
+        "f(𝑥) = α + ∑_{i=0}^{n} 𝔸_i % 中🧪\nsecond_line\r\nthird(β, ∫)\rfourth_cr_only\n";
     let full_text = line_template.repeat(180);
     let mut rope = TextRope::from_str_slice(&full_text);
 
@@ -132,35 +168,26 @@ fn text_rope_4_metric_edits_and_bidirectional_code_unit_positions() {
     );
     assert_eq!(rope.slice_to_cow(0..rope.byte_len()), full_text);
 
-    fn oracle_byte_to_line_col(s: &str, byte_off: usize, unit: CodeUnit) -> (u32, u32) {
-        let prefix = &s[..byte_off];
-        let mut line = 0u32;
-        let mut line_start = 0usize;
-        for (idx, b) in prefix.bytes().enumerate() {
-            if b == b'\n' {
-                line += 1;
-                line_start = idx + 1;
-            }
-        }
-        let col_slice = &prefix[line_start..];
-        let col = match unit {
-            CodeUnit::Utf8 => col_slice.len() as u32,
-            CodeUnit::Utf16 => col_slice.encode_utf16().count() as u32,
-            CodeUnit::Utf32 => col_slice.chars().count() as u32,
-        };
-        (line, col)
-    }
-
     let char_offsets: Vec<usize> = full_text
         .char_indices()
         .map(|(i, _)| i)
-        .step_by(17)
+        .step_by(11)
         .chain(std::iter::once(full_text.len()))
         .collect();
 
     for &off in &char_offsets {
+        // Skip byte offset landing strictly inside a `\r\n` pair for `line_col_to_byte` round-trip
+        // (mid-CRLF byte offset maps to start of the next line before `\n`, whereas `line_col_to_byte`
+        // canonically resolves `(line + 1, 0)` after the full `\r\n` terminator).
+        let mid_crlf = off > 0
+            && off < full_text.len()
+            && full_text.as_bytes()[off - 1] == b'\r'
+            && full_text.as_bytes()[off] == b'\n';
+        if mid_crlf {
+            continue;
+        }
         for unit in [CodeUnit::Utf8, CodeUnit::Utf16, CodeUnit::Utf32] {
-            let expected = oracle_byte_to_line_col(&full_text, off, unit);
+            let expected = oracle_lsp_byte_to_line_col(&full_text, off, unit);
             let actual = rope.byte_to_line_col(off as u32, unit);
             assert_eq!(
                 actual, expected,
@@ -178,7 +205,7 @@ fn text_rope_4_metric_edits_and_bidirectional_code_unit_positions() {
     let edits: &[(usize, usize, &str)] = &[
         (0, 0, r"\displaystyle "),
         (500, 1450, r"\frac{𝔸 + 🧪}{α_1 + ∫_0^1 x dx}"),
-        (2100, 2100, "\n% inserted comment 中\n"),
+        (2100, 2100, "\r% standalone CR comment 中\r\n"),
     ];
     for &(s_approx, e_approx, ins) in edits {
         let mut s = s_approx.min(model.len());
@@ -222,19 +249,18 @@ fn text_rope_4_metric_edits_and_bidirectional_code_unit_positions() {
 #[test]
 fn dyck_and_row_boundary_monoids_are_strictly_associative_and_queryable() {
     use super::core::DyckSummary;
-    use crate::parse::symbol::SymbolId;
 
     let samples = [
         DyckSummary::neutral(),
         DyckSummary::open(GroupOpenTag::Brace),
         DyckSummary::close(GroupOpenTag::Brace),
-        DyckSummary::open(GroupOpenTag::LeftRight),
-        DyckSummary::close(GroupOpenTag::LeftRight),
-        DyckSummary::open(GroupOpenTag::BeginGroup),
-        DyckSummary::close(GroupOpenTag::BeginGroup),
-        DyckSummary::open(GroupOpenTag::Env(SymbolId(1))),
-        DyckSummary::close(GroupOpenTag::Env(SymbolId(1))),
-        DyckSummary::close(GroupOpenTag::Env(SymbolId(2))),
+        DyckSummary::open(GroupOpenTag::Custom(1)),
+        DyckSummary::close(GroupOpenTag::Custom(1)),
+        DyckSummary::open(GroupOpenTag::Custom(2)),
+        DyckSummary::close(GroupOpenTag::Custom(2)),
+        DyckSummary::open(GroupOpenTag::Named(3, SymbolId(1))),
+        DyckSummary::close(GroupOpenTag::Named(3, SymbolId(1))),
+        DyckSummary::close(GroupOpenTag::Named(3, SymbolId(2))),
         DyckSummary::crossed(),
     ];
 
@@ -366,6 +392,9 @@ fn dyck_and_row_boundary_monoids_are_strictly_associative_and_queryable() {
 const PKG_BASE: PkgId = PkgId(0);
 const PKG_EXT: PkgId = PkgId(1);
 
+const DYCK_LEFT_RIGHT: u16 = 1;
+const DYCK_ENV: u16 = 2;
+
 const ID_BRACE_GROUP: ElementId = ElementId(16);
 const ID_BEGINGROUP: ElementId = ElementId(17);
 const ID_ENDGROUP: ElementId = ElementId(18);
@@ -388,6 +417,70 @@ const ID_ALPHA: ElementId = ElementId(34);
 const ID_SUM: ElementId = ElementId(35);
 const ID_PROOF_CMD: ElementId = ElementId(36);
 const ID_EXT_CMD: ElementId = ElementId(37);
+const ID_FAST_RM: ElementId = ElementId(38);
+const ID_BETA: ElementId = ElementId(39);
+const ID_BEGINGROUP_CTRL: ElementId = ElementId(40);
+const ID_BEGIN_ENV: ElementId = ElementId(41);
+const ID_END_ENV: ElementId = ElementId(42);
+const ID_ROW_BRK: ElementId = ElementId(43);
+
+fn on_missing_left_right(host: &mut Host<'_, '_>, _expected: GroupOpenTag, span: RelSpan) {
+    host.emit_strict_error(
+        ErrorId::EXTRA_LEFT_MISSING_RIGHT,
+        "Extra \\left or missing \\right",
+        span,
+        span.end(),
+    );
+}
+
+const LEFT_RIGHT_DELIMITER_DIAG: DelimiterDiagnostics = DelimiterDiagnostics {
+    on_missing_closer: on_missing_left_right,
+    on_stray_close_brace: on_missing_left_right,
+    on_named_mismatch: None,
+};
+
+fn on_missing_env_end(host: &mut Host<'_, '_>, expected: GroupOpenTag, span: RelSpan) {
+    let name = match expected {
+        GroupOpenTag::Named(_, sym) => host.resolve_symbol_arc(sym),
+        _ => Arc::from(""),
+    };
+    host.emit_strict_error(
+        ErrorId::ENV_MISSING_END,
+        format!("Missing \\end{{{name}}}"),
+        span,
+        span.end(),
+    );
+}
+
+fn on_stray_brace_in_env(host: &mut Host<'_, '_>, _expected: GroupOpenTag, span: RelSpan) {
+    host.emit_strict_error(
+        ErrorId::MISSING_BEGIN_EXTRA_END,
+        "Extra close brace or missing open brace",
+        span,
+        span.end(),
+    );
+}
+
+fn on_env_name_mismatch(
+    host: &mut Host<'_, '_>,
+    expected_sym: SymbolId,
+    actual_trimmed: &str,
+    span: RelSpan,
+) {
+    let exp_str = host.resolve_symbol_arc(expected_sym);
+    host.emit_strict_error(
+        ErrorId::ENV_BAD_END,
+        format!("\\begin{{{exp_str}}} ended with \\end{{{actual_trimmed}}}"),
+        span,
+        span.end(),
+    );
+}
+
+const ENV_DELIMITER_DIAG: DelimiterDiagnostics = DelimiterDiagnostics {
+    on_missing_closer: on_missing_env_end,
+    on_stray_close_brace: on_stray_brace_in_env,
+    on_named_mismatch: Some(on_env_name_mismatch),
+};
 
 #[derive(Debug, Default)]
 struct MockProofState {
@@ -456,7 +549,10 @@ async fn parse_mock_brace_group(
     let open_sp = host.eat_atom(RoleTag::OPEN, SemTokClass::Delimiter);
     let (mut items, out) = host
         .parse_group_until(
-            StopCond::ClosingTag(GroupOpenTag::Brace),
+            StopCond::ClosingTag {
+                tag: GroupOpenTag::Brace,
+                diag: BRACE_DELIMITER_DIAG,
+            },
             LexMode::Math,
             true,
         )
@@ -491,47 +587,39 @@ async fn parse_mock_brace_group(
     })
 }
 
-async fn parse_mock_begingroup(
-    host: &mut Host<'_, '_>,
-    _site: TriggerSite,
-) -> Option<SemanticItem> {
-    let m = host.open_isolating_node(ID_BEGINGROUP, RoleTag::ROOT, LexMode::Math);
-    let open_sp = host.eat_atom_with_dyck(
-        RoleTag::OPEN,
-        SemTokClass::BuiltinCommand,
-        super::core::DyckSummary::open(GroupOpenTag::BeginGroup),
-    );
-    let (mut items, out) = host
-        .parse_group_until(
-            StopCond::ClosingTag(GroupOpenTag::BeginGroup),
-            LexMode::Math,
-            true,
-        )
-        .await;
-    let end_rel = match out {
-        StopOutcome::Closed(sp) => sp.end(),
-        _ => items
-            .last()
-            .map_or(open_sp.end(), |it| it.rel_src_start + it.src_len),
-    };
-    let span = RelSpan::new(open_sp.rel_start, end_rel.saturating_sub(open_sp.rel_start));
-    for it in &mut items {
-        it.rel_src_start = it.rel_src_start.saturating_sub(span.rel_start);
+fn parse_mock_begingroup(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<SemanticItem> {
+    let m = host.open_node(ID_BEGINGROUP, RoleTag::ROOT, LexMode::Math);
+    let _ = host.eat_atom(RoleTag::CMD, SemTokClass::BuiltinCommand);
+    host.push_begingroup();
+    host.close_node(m, None);
+    None
+}
+
+fn parse_mock_endgroup(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<SemanticItem> {
+    let m = host.open_node(ID_ENDGROUP, RoleTag::ROOT, LexMode::Math);
+    let sp = host.eat_atom(RoleTag::CMD, SemTokClass::BuiltinCommand);
+    if !host.pop_endgroup() {
+        host.emit_strict_error(
+            ErrorId::MISSING_BEGINGROUP,
+            "Missing \\begingroup or extra \\endgroup",
+            sp,
+            sp.end(),
+        );
     }
-    let node = Arc::new(SemanticNode::new(
-        span.len,
-        SemanticKind::Row {
-            items: items.into(),
-            is_brace_scope: true,
-            edit_zone: false,
-        },
-    ));
-    host.close_container_node(m, Some(&node));
-    Some(SemanticItem {
-        rel_src_start: span.rel_start,
-        src_len: span.len,
-        node,
-    })
+    host.close_node(m, None);
+    None
+}
+
+fn parse_mock_begingroup_ctrl(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<SemanticItem> {
+    let m = host.open_node(ID_BEGINGROUP_CTRL, RoleTag::ROOT, LexMode::Math);
+    let _ = host.eat_atom(RoleTag::CMD, SemTokClass::BuiltinCommand);
+    if site.trigger_idx == 0 {
+        host.begingroup_reset();
+    } else {
+        host.begingroup_sandbox();
+    }
+    host.close_node(m, None);
+    None
 }
 
 fn parse_misplaced_closer(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<SemanticItem> {
@@ -544,12 +632,119 @@ fn parse_misplaced_closer(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<
         )
     } else if site.elem_id == ID_MIDDLE {
         (ErrorId::EXTRA_MIDDLE, "Extra \\middle")
+    } else if site.elem_id == ID_ROW_BRK {
+        (ErrorId::MISPLACED, "Misplaced \\\\")
     } else {
-        (ErrorId::EXTRA_CLOSE_LOOKING, "Extra \\endgroup")
+        (
+            ErrorId::MISSING_BEGIN_EXTRA_END,
+            "Missing \\begin or extra \\end",
+        )
     };
     host.emit_strict_error(err_id, msg, sp, sp.end());
     host.close_node(m, None);
     None
+}
+
+async fn parse_mock_begin_env(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<SemanticItem> {
+    let m = host.open_isolating_node(ID_BEGIN_ENV, RoleTag::ROOT, LexMode::Math);
+    let begin_sp = host.eat_atom(RoleTag::OPEN, SemTokClass::BuiltinCommand);
+    host.skip_trivia();
+    let mut open_total = begin_sp;
+    let mut env_name = String::new();
+    if host
+        .peek_atom(0)
+        .is_some_and(|p| p.kind == LexAtomKind::OpenBrace)
+    {
+        let ob = host.eat_atom(RoleTag::OPEN, SemTokClass::Delimiter);
+        open_total = open_total.cover(ob);
+        while let Some(p) = host.peek_raw_atom(0) {
+            if p.kind == LexAtomKind::CloseBrace {
+                let cb = host.eat_atom(RoleTag::CLOSE, SemTokClass::Delimiter);
+                open_total = open_total.cover(cb);
+                break;
+            }
+            env_name.push_str(p.text);
+            let sp = host.eat_raw_atom(RoleTag::ARG_0, SemTokClass::Environment);
+            open_total = open_total.cover(sp);
+        }
+    } else {
+        host.emit_strict_error(
+            ErrorId::MISSING_ARG_FOR,
+            "Missing environment name for \\begin",
+            begin_sp,
+            begin_sp.end(),
+        );
+        host.close_container_node(m, None);
+        return None;
+    }
+
+    let trimmed = env_name.trim().to_owned();
+    let env_sym = host.intern_symbol(&trimmed);
+    host.record_dyck(super::core::DyckSummary::open(GroupOpenTag::Named(
+        DYCK_ENV, env_sym,
+    )));
+
+    let entry_st = host.active_style();
+    let mut all_cells: Vec<SemanticItem> = Vec::new();
+    let mut cur_start = open_total.end();
+    let close_end;
+
+    loop {
+        let prev_mode = host.enter_scoped_group(entry_st, LexMode::Math, true, true);
+        let out = host
+            .continue_group_until(StopCond::ClosingOrBarrier {
+                closing: Some((GroupOpenTag::Named(DYCK_ENV, env_sym), ENV_DELIMITER_DIAG)),
+                barriers: BarrierMask::CELL_AMP.union(BarrierMask::ROW_BRK),
+            })
+            .await;
+        let cell_items = host.exit_scoped_group(prev_mode, true);
+        match out {
+            StopOutcome::Barrier { span: sep_sp, .. } => {
+                all_cells.push(wrap_segment_row(cell_items, cur_start, sep_sp.rel_start));
+                cur_start = sep_sp.end();
+            }
+            StopOutcome::Closed(end_sp) => {
+                all_cells.push(wrap_segment_row(cell_items, cur_start, end_sp.rel_start));
+                close_end = end_sp.end();
+                break;
+            }
+            StopOutcome::UnclosedRecovered { at_rel, .. } => {
+                all_cells.push(wrap_segment_row(cell_items, cur_start, at_rel));
+                close_end = at_rel;
+                break;
+            }
+            StopOutcome::Eof => {
+                let end_at = cell_items
+                    .last()
+                    .map_or(cur_start, |l| l.rel_src_start + l.src_len);
+                all_cells.push(wrap_segment_row(cell_items, cur_start, end_at));
+                close_end = end_at;
+                break;
+            }
+        }
+    }
+
+    let total = RelSpan::new(
+        open_total.rel_start,
+        close_end.saturating_sub(open_total.rel_start),
+    );
+    for c in &mut all_cells {
+        c.rel_src_start = c.rel_src_start.saturating_sub(total.rel_start);
+    }
+    let node = Arc::new(SemanticNode::new(
+        total.len,
+        SemanticKind::Row {
+            items: all_cells.into(),
+            is_brace_scope: true,
+            edit_zone: false,
+        },
+    ));
+    host.close_container_node(m, Some(&node));
+    Some(SemanticItem {
+        rel_src_start: total.rel_start,
+        src_len: total.len,
+        node,
+    })
 }
 
 async fn parse_mock_frac(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<SemanticItem> {
@@ -640,7 +835,10 @@ async fn parse_mock_sqrt(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<
 fn read_mock_delim_char(host: &mut Host<'_, '_>, caller: &str) -> (Option<char>, RelSpan) {
     host.skip_trivia();
     let Some(p) = host.peek_atom(0) else {
+        let off = host.scope_base();
+        let _ = off;
         let sp = RelSpan::new(0, 0);
+        host.mark_node_flags(NodeFlags::RECOVERED_AT_END);
         host.emit_strict_error(
             ErrorId::MISSING_ARG_FOR,
             format!("Missing delimiter for {caller}"),
@@ -681,7 +879,7 @@ async fn parse_mock_left_right(
     let left_sp = host.eat_atom_with_dyck(
         RoleTag::OPEN,
         SemTokClass::BuiltinCommand,
-        super::core::DyckSummary::open(GroupOpenTag::LeftRight),
+        super::core::DyckSummary::open(GroupOpenTag::Custom(DYCK_LEFT_RIGHT)),
     );
     let (open_delim, open_d_sp) = read_mock_delim_char(host, "\\left");
     let open_total = left_sp.cover(open_d_sp);
@@ -697,7 +895,10 @@ async fn parse_mock_left_right(
     loop {
         let outcome = host
             .continue_group_until(StopCond::ClosingOrBarrier {
-                closing: Some(GroupOpenTag::LeftRight),
+                closing: Some((
+                    GroupOpenTag::Custom(DYCK_LEFT_RIGHT),
+                    LEFT_RIGHT_DELIMITER_DIAG,
+                )),
                 barriers: BarrierMask::MIDDLE,
             })
             .await;
@@ -793,6 +994,7 @@ fn parse_mock_over(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semanti
         open_delim: is_choose.then_some('('),
         close_delim: is_choose.then_some(')'),
         rule_thickness: is_choose.then_some(crate::semantic::SemDim::ZERO),
+        finalize: tex_fraction_split_finalizer,
     };
     let name = if is_choose { "\\choose" } else { "\\over" };
     let _ = host.record_group_split(rec, name);
@@ -813,7 +1015,6 @@ fn parse_mock_style_switch(host: &mut Host<'_, '_>, site: TriggerSite) -> Option
             cramped: Some(false),
         },
         2 => StyleMutation::NonScript,
-        3 => StyleMutation::Font(FontChoice::Roman),
         _ => StyleMutation::SizeScale((ONE_EM * 6) / 5),
     };
     host.push_style_switch(mutation, sp);
@@ -821,38 +1022,22 @@ fn parse_mock_style_switch(host: &mut Host<'_, '_>, site: TriggerSite) -> Option
     None
 }
 
-async fn parse_mock_color_switch(
-    host: &mut Host<'_, '_>,
-    _site: TriggerSite,
-) -> Option<SemanticItem> {
+fn parse_mock_color_switch(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<SemanticItem> {
     let m = host.open_node(ID_COLOR_SWITCH, RoleTag::ROOT, LexMode::Math);
     let cmd_sp = host.eat_atom(RoleTag::CMD, SemTokClass::BuiltinCommand);
-    host.skip_trivia();
-    let mut name = String::new();
-    let mut total_sp = cmd_sp;
-    if host
-        .peek_atom(0)
-        .is_some_and(|p| p.kind == LexAtomKind::OpenBrace)
-    {
-        let ob = host.eat_atom(RoleTag::OPEN, SemTokClass::Delimiter);
-        total_sp = total_sp.cover(ob);
-        while let Some(p) = host.peek_raw_atom(0) {
-            if p.kind == LexAtomKind::CloseBrace {
-                let cb = host.eat_atom(RoleTag::CLOSE, SemTokClass::Delimiter);
-                total_sp = total_sp.cover(cb);
-                break;
-            }
-            name.push_str(p.text);
-            let sp = host.eat_raw_atom(RoleTag::ARG_0, SemTokClass::ColorName);
-            total_sp = total_sp.cover(sp);
-        }
-    }
-    let paint = match name.trim() {
+    let Ok((total_opaque, body_rel)) =
+        host.scan_opaque_until(HostOpaqueRule::BracedRawArg, RoleTag::ARG_0)
+    else {
+        host.close_node(m, None);
+        return None;
+    };
+    let raw_name = host.slice_rel_str(body_rel);
+    let paint = match raw_name.trim() {
         "red" => RED_PAINT,
         "blue" => BLUE_PAINT,
         _ => PaintToken::Inherit,
     };
-    host.push_style_switch(StyleMutation::Ink(paint), total_sp);
+    host.push_style_switch(StyleMutation::Ink(paint), cmd_sp.cover(total_opaque));
     host.close_node(m, None);
     None
 }
@@ -1285,6 +1470,9 @@ fn parse_mock_def(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
     let mut total_sp = cmd_sp.cover(name_sp);
     let mut brace_balance = 0i32;
     let mut mutates_env = false;
+    let mut mutates_container_state = false;
+    let mut crossed_dyck = false;
+    let mut barriers = BarrierMask::NONE;
 
     if host
         .peek_atom(0)
@@ -1322,8 +1510,34 @@ fn parse_mock_def(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
                 body_pieces.push(MacroBodyPiece::Param((d_ch as u8) - b'1'));
                 continue;
             }
-            if matches!(txt.as_str(), r"\def" | r"\gdef" | r"\let") {
-                mutates_env = true;
+            match txt.as_str() {
+                r"\def" | r"\gdef" | r"\let" | r"\extbeta" => {
+                    mutates_env = true;
+                }
+                r"\begingroup" | r"\endgroup" | r"\begingroupReset" | r"\begingroupSandbox" => {
+                    mutates_env = true;
+                    mutates_container_state = true;
+                }
+                r"\Ax" | r"\Un" | r"\Disp" | r"\rm" | r"\large" | r"\color" | r"\displaystyle"
+                | r"\scriptstyle" | r"\nonscript" => {
+                    mutates_container_state = true;
+                }
+                r"\over" | r"\choose" => {
+                    barriers = barriers.union(BarrierMask::OVER_SPLIT);
+                }
+                r"\\" => {
+                    barriers = barriers.union(BarrierMask::ROW_BRK);
+                }
+                "&" => {
+                    barriers = barriers.union(BarrierMask::CELL_AMP);
+                }
+                r"\middle" => {
+                    barriers = barriers.union(BarrierMask::MIDDLE);
+                }
+                r"\left" | r"\right" | r"\begin" | r"\end" | r"\verb" => {
+                    crossed_dyck = true;
+                }
+                _ => {}
             }
             body_pieces.push(MacroBodyPiece::Atom(VirtualAtom {
                 kind,
@@ -1347,14 +1561,14 @@ fn parse_mock_def(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
         } else {
             Arc::from([])
         },
-        crossed_dyck: false,
-        barriers: BarrierMask::NONE,
+        crossed_dyck,
+        barriers,
         arity,
         has_opt_arg: false,
         has_delimited_params,
         delimiter_bloom,
         mutates_env,
-        mutates_container_state: false,
+        mutates_container_state,
     };
 
     let body_arc: Arc<[MacroBodyPiece]> = body_pieces.into();
@@ -1426,12 +1640,7 @@ fn parse_mock_let(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<Semanti
     let existing = host.resolve_symbol(NamespaceId::CONTROL_SEQ, rhs_sym, rhs_sp);
     let new_def = if let Some(BindingValue::ControlSeq(u)) = existing.value {
         (*u).clone()
-    } else if let Some((spec, _)) = MOCK_REGISTRY.resolve_control_seq(
-        rhs_cs,
-        LexMode::Math,
-        &[PKG_BASE, PKG_EXT],
-        PKG_BASE.bit(),
-    ) {
+    } else if let Some(spec) = host.resolve_builtin_control_seq(rhs_cs) {
         let body: Arc<[MacroBodyPiece]> = Arc::from([]);
         let witness =
             UserControlSeqDef::compute_witness(lhs_sym, false, Some(spec.id), 0, false, &body);
@@ -1573,13 +1782,13 @@ static ELEM_BEGINGROUP: ElementSpec = ElementSpec {
     active_modes: ModeMask::MATH_AND_TEXT,
     role: ElementRole::Atom,
     algebra: ElementAlgebra {
-        dyck: DyckContribution::OpenBeginGroup,
-        body: BodyStructure::Sequence,
+        mutates_env: true,
+        mutates_container_state: true,
         ..PURE_ALG
     },
     slots: &[],
     doc: default_doc("\\begingroup"),
-    dispatch: stacked_element!(parse_mock_begingroup),
+    dispatch: ElementDispatch::Sync(parse_mock_begingroup),
     finalize_split: None,
     lsp: ElementLspHooks::NONE,
 };
@@ -1592,11 +1801,92 @@ static ELEM_ENDGROUP: ElementSpec = ElementSpec {
     active_modes: ModeMask::MATH_AND_TEXT,
     role: ElementRole::Atom,
     algebra: ElementAlgebra {
-        dyck: DyckContribution::CloseEndGroup,
+        mutates_env: true,
+        mutates_container_state: true,
         ..PURE_ALG
     },
     slots: &[],
     doc: default_doc("\\endgroup"),
+    dispatch: ElementDispatch::Sync(parse_mock_endgroup),
+    finalize_split: None,
+    lsp: ElementLspHooks::NONE,
+};
+
+static ELEM_BEGINGROUP_CTRL: ElementSpec = ElementSpec {
+    id: ID_BEGINGROUP_CTRL,
+    debug_name: "begingroup_ctrl",
+    package: PKG_BASE,
+    triggers: &[
+        TriggerPattern::ControlSeq("begingroupReset"),
+        TriggerPattern::ControlSeq("begingroupSandbox"),
+    ],
+    active_modes: ModeMask::MATH_AND_TEXT,
+    role: ElementRole::Atom,
+    algebra: ElementAlgebra {
+        mutates_env: true,
+        mutates_container_state: true,
+        ..PURE_ALG
+    },
+    slots: &[],
+    doc: default_doc("\\begingroupReset / \\begingroupSandbox"),
+    dispatch: ElementDispatch::Sync(parse_mock_begingroup_ctrl),
+    finalize_split: None,
+    lsp: ElementLspHooks::NONE,
+};
+
+static ELEM_BEGIN_ENV: ElementSpec = ElementSpec {
+    id: ID_BEGIN_ENV,
+    debug_name: "begin_env",
+    package: PKG_BASE,
+    triggers: &[TriggerPattern::ControlSeq("begin")],
+    active_modes: ModeMask::MATH,
+    role: ElementRole::Atom,
+    algebra: ElementAlgebra {
+        dyck: DyckContribution::OpenNamed(DYCK_ENV),
+        body: BodyStructure::Grid {
+            cell_sep: BarrierMask::CELL_AMP,
+            row_sep: BarrierMask::ROW_BRK,
+        },
+        ..PURE_ALG
+    },
+    slots: &[],
+    doc: default_doc("\\begin{env}"),
+    dispatch: stacked_element!(parse_mock_begin_env),
+    finalize_split: None,
+    lsp: ElementLspHooks::NONE,
+};
+
+static ELEM_END_ENV: ElementSpec = ElementSpec {
+    id: ID_END_ENV,
+    debug_name: "end_env",
+    package: PKG_BASE,
+    triggers: &[TriggerPattern::ControlSeq("end")],
+    active_modes: ModeMask::MATH,
+    role: ElementRole::Atom,
+    algebra: ElementAlgebra {
+        dyck: DyckContribution::CloseNamed(DYCK_ENV),
+        ..PURE_ALG
+    },
+    slots: &[],
+    doc: default_doc("\\end{env}"),
+    dispatch: ElementDispatch::Sync(parse_misplaced_closer),
+    finalize_split: None,
+    lsp: ElementLspHooks::NONE,
+};
+
+static ELEM_ROW_BRK: ElementSpec = ElementSpec {
+    id: ID_ROW_BRK,
+    debug_name: "row_brk",
+    package: PKG_BASE,
+    triggers: &[TriggerPattern::ControlSeq("\\")],
+    active_modes: ModeMask::MATH,
+    role: ElementRole::Atom,
+    algebra: ElementAlgebra {
+        barrier: BarrierMask::ROW_BRK,
+        ..PURE_ALG
+    },
+    slots: &[],
+    doc: default_doc("\\\\"),
     dispatch: ElementDispatch::Sync(parse_misplaced_closer),
     finalize_split: None,
     lsp: ElementLspHooks::NONE,
@@ -1643,7 +1933,7 @@ static ELEM_LEFT: ElementSpec = ElementSpec {
     active_modes: ModeMask::MATH,
     role: ElementRole::Atom,
     algebra: ElementAlgebra {
-        dyck: DyckContribution::OpenLeft,
+        dyck: DyckContribution::OpenCustom(DYCK_LEFT_RIGHT),
         body: BodyStructure::Sequence,
         ..PURE_ALG
     },
@@ -1680,7 +1970,7 @@ static ELEM_RIGHT: ElementSpec = ElementSpec {
     active_modes: ModeMask::MATH,
     role: ElementRole::Atom,
     algebra: ElementAlgebra {
-        dyck: DyckContribution::CloseRight,
+        dyck: DyckContribution::CloseCustom(DYCK_LEFT_RIGHT),
         ..PURE_ALG
     },
     slots: &[],
@@ -1704,7 +1994,7 @@ static ELEM_OVER: ElementSpec = ElementSpec {
     slots: &[],
     doc: default_doc("\\over"),
     dispatch: ElementDispatch::Sync(parse_mock_over),
-    finalize_split: Some(default_finalize_split),
+    finalize_split: Some(tex_fraction_split_finalizer),
     lsp: ElementLspHooks::NONE,
 };
 
@@ -1722,7 +2012,22 @@ static ELEM_CHOOSE: ElementSpec = ElementSpec {
     slots: &[],
     doc: default_doc("\\choose"),
     dispatch: ElementDispatch::Sync(parse_mock_over),
-    finalize_split: Some(default_finalize_split),
+    finalize_split: Some(tex_fraction_split_finalizer),
+    lsp: ElementLspHooks::NONE,
+};
+
+static ELEM_FAST_RM: ElementSpec = ElementSpec {
+    id: ID_FAST_RM,
+    debug_name: "rm",
+    package: PKG_BASE,
+    triggers: &[TriggerPattern::ControlSeq("rm")],
+    active_modes: ModeMask::MATH_AND_TEXT,
+    role: ElementRole::ScopeSwitch,
+    algebra: PURE_ALG,
+    slots: &[],
+    doc: default_doc("\\rm"),
+    dispatch: ElementDispatch::FastStyleSwitch(StyleMutation::Font(FontChoice::Roman)),
+    finalize_split: None,
     lsp: ElementLspHooks::NONE,
 };
 
@@ -1734,7 +2039,6 @@ static ELEM_STYLE_SWITCH: ElementSpec = ElementSpec {
         TriggerPattern::ControlSeq("displaystyle"),
         TriggerPattern::ControlSeq("scriptstyle"),
         TriggerPattern::ControlSeq("nonscript"),
-        TriggerPattern::ControlSeq("rm"),
         TriggerPattern::ControlSeq("large"),
     ],
     active_modes: ModeMask::MATH_AND_TEXT,
@@ -1754,10 +2058,14 @@ static ELEM_COLOR_SWITCH: ElementSpec = ElementSpec {
     triggers: &[TriggerPattern::ControlSeq("color")],
     active_modes: ModeMask::MATH_AND_TEXT,
     role: ElementRole::ScopeSwitch,
-    algebra: PURE_ALG,
+    algebra: ElementAlgebra {
+        opaque_lex: true,
+        opaque_rule: Some(HostOpaqueRule::BracedRawArg),
+        ..PURE_ALG
+    },
     slots: &[],
     doc: default_doc("\\color{name}"),
-    dispatch: stacked_element!(parse_mock_color_switch),
+    dispatch: ElementDispatch::Sync(parse_mock_color_switch),
     finalize_split: None,
     lsp: ElementLspHooks::NONE,
 };
@@ -1822,6 +2130,7 @@ static ELEM_VERB: ElementSpec = ElementSpec {
     role: ElementRole::Atom,
     algebra: ElementAlgebra {
         opaque_lex: true,
+        opaque_rule: Some(HostOpaqueRule::VerbDelimiter { allow_star: true }),
         ..PURE_ALG
     },
     slots: &[],
@@ -1882,6 +2191,25 @@ static ELEM_ALPHA: ElementSpec = ElementSpec {
     doc: default_doc("\\alpha"),
     dispatch: ElementDispatch::FastSymbol {
         ch: '\u{03B1}',
+        class: SemAtomClass::Ord,
+        sym_kind: SymKind::GreekLower,
+    },
+    finalize_split: None,
+    lsp: ElementLspHooks::NONE,
+};
+
+static ELEM_BETA: ElementSpec = ElementSpec {
+    id: ID_BETA,
+    debug_name: "beta",
+    package: PKG_BASE,
+    triggers: &[TriggerPattern::ControlSeq("beta")],
+    active_modes: ModeMask::MATH,
+    role: ElementRole::Atom,
+    algebra: PURE_ALG,
+    slots: &[],
+    doc: default_doc("\\beta"),
+    dispatch: ElementDispatch::FastSymbol {
+        ch: '\u{03B2}',
         class: SemAtomClass::Ord,
         sym_kind: SymKind::GreekLower,
     },
@@ -1953,6 +2281,10 @@ static BASE_ELEMENTS: &[&ElementSpec] = &[
     &ELEM_BRACE,
     &ELEM_BEGINGROUP,
     &ELEM_ENDGROUP,
+    &ELEM_BEGINGROUP_CTRL,
+    &ELEM_BEGIN_ENV,
+    &ELEM_END_ENV,
+    &ELEM_ROW_BRK,
     &ELEM_FRAC,
     &ELEM_SQRT,
     &ELEM_LEFT,
@@ -1960,6 +2292,7 @@ static BASE_ELEMENTS: &[&ElementSpec] = &[
     &ELEM_RIGHT,
     &ELEM_OVER,
     &ELEM_CHOOSE,
+    &ELEM_FAST_RM,
     &ELEM_STYLE_SWITCH,
     &ELEM_COLOR_SWITCH,
     &ELEM_SUP_SUB,
@@ -1969,6 +2302,7 @@ static BASE_ELEMENTS: &[&ElementSpec] = &[
     &ELEM_DEF,
     &ELEM_LET,
     &ELEM_ALPHA,
+    &ELEM_BETA,
     &ELEM_SUM,
     &ELEM_PROOF_CMD,
 ];
@@ -2096,34 +2430,8 @@ fn two_tier_tex_and_etex_middle_scoping_verified_through_compose() {
     let mut cache = ParseCache::new(256);
     let env = mock_env();
     let font = crate::bundled_font();
-
-    let f_color = parse_full(
-        r"\left(\color{red} a \middle| b \right)",
-        &MOCK_REGISTRY,
-        &env,
-        &mut cache,
-        MathLevel::Disp,
-    );
-    assert!(f_color.notices.is_empty());
     let mut comp_cache = ComposeCache::new();
-    let (frame_color, _, _) = compose_root(
-        &f_color.program.root,
-        &font,
-        MathLevel::Disp,
-        &mut comp_cache,
-    );
 
-    fn collect_subframes(f: &Frame) -> Vec<(u32, u32, PaintToken, &Frame)> {
-        f.items
-            .iter()
-            .filter_map(|ci: &ChildItem| match &ci.content {
-                IrElement::SubFrame(sf) => {
-                    Some((ci.rel_src_start, ci.src_len, sf.ink, sf.as_ref()))
-                }
-                _ => None,
-            })
-            .collect()
-    }
     fn has_ink_anywhere(f: &Frame, target: PaintToken) -> bool {
         if f.ink == target {
             return true;
@@ -2149,30 +2457,46 @@ fn two_tier_tex_and_etex_middle_scoping_verified_through_compose() {
         false
     }
 
-    let root_kids = collect_subframes(&frame_color);
-    assert_eq!(root_kids.len(), 1);
-    let delim_children = collect_subframes(root_kids[0].3);
-    assert_eq!(delim_children.len(), 5);
-    assert!(
-        !has_ink_anywhere(delim_children[0].3, RED_PAINT),
-        "\\left( must be uncolored"
+    // 1. `\left(\color{red} a \middle| b \right)`: `etex.ch` `[48.1191]` `unsave` + `push_math`
+    //    keeps `RED_PAINT` in segment 0 and emits a 0-len `PaintToken::Inherit` reset at the start
+    //    of segment 1 (leaving `compose/rules.rs` untouched in Phase 1 per `Claude #4872751382`)!
+    let f_color = parse_full(
+        r"\left(\color{red} a \middle| b \right)",
+        &MOCK_REGISTRY,
+        &env,
+        &mut cache,
+        MathLevel::Disp,
     );
-    assert!(
-        has_ink_anywhere(delim_children[1].3, RED_PAINT),
-        "segment 0 `a` must be RED"
-    );
-    assert!(
-        has_ink_anywhere(delim_children[2].3, RED_PAINT),
-        "\\middle| must be RED (pre-unsave)"
-    );
-    assert!(
-        !has_ink_anywhere(delim_children[3].3, RED_PAINT),
-        "segment 1 `b` must reset to uncolored after unsave!"
-    );
-    assert!(
-        !has_ink_anywhere(delim_children[4].3, RED_PAINT),
-        "\\right) must reset to uncolored after unsave!"
-    );
+    assert!(f_color.notices.is_empty());
+    let SemanticKind::Row { items: c_top, .. } = &f_color.program.root.kind else {
+        panic!("expected root Row");
+    };
+    let SemanticKind::DelimGroup {
+        segments: c_segs, ..
+    } = &c_top[0].node.kind
+    else {
+        panic!("expected DelimGroup");
+    };
+    let SemanticKind::Row { items: cs0, .. } = &c_segs[0].node.kind else {
+        panic!("expected seg0 Row");
+    };
+    let SemanticKind::Row { items: cs1, .. } = &c_segs[1].node.kind else {
+        panic!("expected seg1 Row");
+    };
+    assert!(matches!(
+        cs0[0].node.kind,
+        SemanticKind::StyleChange {
+            ink: Some(RED_PAINT),
+            ..
+        }
+    ));
+    assert!(matches!(
+        cs1[0].node.kind,
+        SemanticKind::StyleChange {
+            ink: Some(PaintToken::Inherit),
+            ..
+        }
+    ));
 
     // 2. `\left(\rm a \middle| b \right)`: `a` Roman upright, `b` DefaultMath italic!
     let f_rm = parse_full(
@@ -2216,7 +2540,7 @@ fn two_tier_tex_and_etex_middle_scoping_verified_through_compose() {
         }
     ));
 
-    // 3. `\left(\scriptstyle a \middle| b \right)`: `\scriptstyle` persists across `\middle` onto `b`!
+    // 3. `\left(\scriptstyle a \middle| b \right)`: `\scriptstyle` persists across `\middle` onto segment 1!
     let f_script = parse_full(
         r"\left(\scriptstyle a \middle| b \right)",
         &MOCK_REGISTRY,
@@ -2224,28 +2548,41 @@ fn two_tier_tex_and_etex_middle_scoping_verified_through_compose() {
         &mut cache,
         MathLevel::Disp,
     );
-    let (frame_script, _, _) = compose_root(
-        &f_script.program.root,
-        &font,
+    let SemanticKind::Row { items: sc_top, .. } = &f_script.program.root.kind else {
+        panic!("expected root Row");
+    };
+    let SemanticKind::DelimGroup {
+        segments: sc_segs, ..
+    } = &sc_top[0].node.kind
+    else {
+        panic!("expected DelimGroup");
+    };
+    let SemanticKind::Row { items: sc_s1, .. } = &sc_segs[1].node.kind else {
+        panic!("expected seg1 Row");
+    };
+    assert!(matches!(
+        sc_s1[0].node.kind,
+        SemanticKind::StyleChange {
+            style: Some(MathLevel::Script),
+            ..
+        }
+    ));
+
+    // Also verify `unsave` pops local `\def` across `\middle`:
+    let f_mid_def = parse_full(
+        r"\left(\def\loc{1} \loc \middle| \loc \right)",
+        &MOCK_REGISTRY,
+        &env,
+        &mut cache,
         MathLevel::Disp,
-        &mut comp_cache,
     );
-    let sc_kids = collect_subframes(collect_subframes(&frame_script)[0].3);
-    let f_disp_b = parse_full("b", &MOCK_REGISTRY, &env, &mut cache, MathLevel::Disp);
-    let (frame_disp_b, _, _) = compose_root(
-        &f_disp_b.program.root,
-        &font,
-        MathLevel::Disp,
-        &mut comp_cache,
-    );
-    assert!(
-        sc_kids[3].3.bounds.ascent < frame_disp_b.bounds.ascent,
-        "`b` after `\\middle|` must remain in persisted `\\scriptstyle` (`{}` < `{}`)",
-        sc_kids[3].3.bounds.ascent,
-        frame_disp_b.bounds.ascent
+    assert_eq!(
+        f_mid_def.first_strict_error().map(|(n, _)| n.code),
+        Some(ErrorId::UNDEFINED_CONTROL_SEQ.0),
+        "local \\def before \\middle must be popped by etex.ch unsave!"
     );
 
-    // 4. `{\color{red} a \over b}` and `a \over b \over c`:
+    // 4. `{\color{red} a \over b}` and `a \over b \over c` verified through untouched `compose_root`:
     let f_over_color = parse_full(
         r"{\color{red} a \over b}",
         &MOCK_REGISTRY,
@@ -2391,6 +2728,82 @@ fn four_tier_symbol_resolution_frozen_let_delimited_def_and_autoload() {
 // 9. Sublinear Incremental Reparse Bit-for-Bit Equivalence & Cache Reuse
 // ============================================================================
 
+#[derive(Debug, PartialEq, Eq)]
+enum CanonicalGreenChild {
+    Token {
+        kind: LexAtomKind,
+        role: RoleTag,
+        sem_class: SemTokClass,
+        len: u32,
+        hash128: u128,
+        text: String,
+    },
+    Node(CanonicalGreenNode),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct CanonicalGreenNode {
+    elem_id: ElementId,
+    role: RoleTag,
+    entry_mode: LexMode,
+    byte_len: u32,
+    dyck: super::core::DyckSummary,
+    children: Vec<CanonicalGreenChild>,
+}
+
+fn canonicalize_syntax_node(node: &SyntaxNode, rope: &TextRope, base: u32) -> CanonicalGreenNode {
+    let mut flat_children = Vec::new();
+    let mut stack: Vec<(&SyntaxChunk, u32)> = vec![(node.chunks.as_ref(), base)];
+    while let Some((cur, c_base)) = stack.pop() {
+        match &cur.payload {
+            ChunkPayload::Internal { children, .. } => {
+                let mut sub_end = c_base + cur.summary.byte_len;
+                for c in children.iter().rev() {
+                    sub_end -= c.summary.byte_len;
+                    stack.push((c.as_ref(), sub_end));
+                }
+            }
+            ChunkPayload::Leaf(kids) => {
+                let mut k_base = c_base;
+                for kid in kids {
+                    let k_len = kid.byte_len();
+                    match kid {
+                        SyntaxChild::Token(t) => flat_children.push(CanonicalGreenChild::Token {
+                            kind: t.kind,
+                            role: t.role,
+                            sem_class: t.sem_class,
+                            len: t.len,
+                            hash128: t.hash128,
+                            text: rope.slice_to_cow(k_base..k_base + t.len).into_owned(),
+                        }),
+                        SyntaxChild::Node(n) => flat_children.push(CanonicalGreenChild::Node(
+                            canonicalize_syntax_node(n, rope, k_base),
+                        )),
+                    }
+                    k_base += k_len;
+                }
+            }
+        }
+    }
+    CanonicalGreenNode {
+        elem_id: node.elem_id,
+        role: node.role,
+        entry_mode: node.entry_mode,
+        byte_len: node.byte_len,
+        dyck: node.chunks.summary.dyck.clone(),
+        children: flat_children,
+    }
+}
+
+fn reconstruct_green_text(node: &CanonicalGreenNode, out: &mut String) {
+    for c in &node.children {
+        match c {
+            CanonicalGreenChild::Token { text, .. } => out.push_str(text),
+            CanonicalGreenChild::Node(sub) => reconstruct_green_text(sub, out),
+        }
+    }
+}
+
 fn assert_edit_matches_cold(
     prev: &crate::parse::ParsedFormula,
     model: &mut String,
@@ -2399,6 +2812,8 @@ fn assert_edit_matches_cold(
     env: &BindingEnv,
     cache: &mut ParseCache,
 ) -> crate::parse::ParsedFormula {
+    let prev_str = model.clone();
+    let del_dbg = del.clone();
     let inc = edit_parsed_formula(
         prev,
         (del.start as u32)..(del.end as u32),
@@ -2413,14 +2828,18 @@ fn assert_edit_matches_cold(
     let mut cold_cache = ParseCache::new(512);
     let cold = parse_full(model, &MOCK_REGISTRY, env, &mut cold_cache, MathLevel::Disp);
 
+    // 1. Rope & Semantic IR equivalence:
     assert_eq!(
         inc.rope.slice_to_cow(0..inc.rope.byte_len()),
         model.as_str()
     );
     assert_eq!(
         inc.program.root, cold.program.root,
-        "incremental vs cold Semantic IR diverged on `{model}`"
+        "incremental vs cold Semantic IR diverged!\n  prev=`{prev_str}`\n  del={del_dbg:?} ins={ins:?}\n  next=`{model}`\n  stats={:?}",
+        inc.stats
     );
+
+    // 2. Notice equivalence (`code`, `level`, `reason`, `span`, `source`):
     assert_eq!(
         inc.notices.len(),
         cold.notices.len(),
@@ -2429,11 +2848,141 @@ fn assert_edit_matches_cold(
         cold.notices
     );
     for (na, nb) in inc.notices.iter().zip(cold.notices.iter()) {
-        assert_eq!(na.code, nb.code);
-        assert_eq!(na.span, nb.span);
-        assert_eq!(na.source, nb.source);
+        assert_eq!(na.code, nb.code, "notice code mismatch on `{model}`");
+        assert_eq!(na.level, nb.level, "notice level mismatch on `{model}`");
+        assert_eq!(na.reason, nb.reason, "notice reason mismatch on `{model}`");
+        assert_eq!(na.span, nb.span, "notice span mismatch on `{model}`");
+        assert_eq!(na.source, nb.source, "notice source mismatch on `{model}`");
     }
+
+    // 3. `SymbolTable` (`defs`, `refs`, `expansions`) equivalence (`Codex #4872117233`):
+    let norm_defs = |f: &crate::parse::ParsedFormula| -> Vec<_> {
+        f.symbols
+            .defs
+            .iter()
+            .map(|d| {
+                (
+                    d.id,
+                    d.namespace,
+                    d.symbol,
+                    d.name_span,
+                    d.decl_span,
+                    d.is_global,
+                    d.preview.as_ref().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let norm_refs = |f: &crate::parse::ParsedFormula| -> Vec<_> {
+        f.symbols
+            .refs
+            .iter()
+            .map(|r| (r.id, r.namespace, r.symbol, r.span, r.target_def))
+            .collect()
+    };
+    assert_eq!(
+        norm_defs(&inc),
+        norm_defs(&cold),
+        "incremental vs cold SymbolTable.defs diverged on `{model}`"
+    );
+    assert_eq!(
+        norm_refs(&inc),
+        norm_refs(&cold),
+        "incremental vs cold SymbolTable.refs diverged on `{model}`"
+    );
+    assert_eq!(
+        inc.symbols.expansions, cold.symbols.expansions,
+        "incremental vs cold SymbolTable.expansions diverged on `{model}`"
+    );
+
+    // 4. `NodeSemanticIndex` equivalence (`Codex #4872117247`, `Claude #4872755585`):
+    assert!(
+        inc.sem_index
+            .lookup(&inc.syntax_root)
+            .is_some_and(|s| Arc::ptr_eq(s, &inc.program.root)),
+        "inc.sem_index must map inc.syntax_root to inc.program.root on `{model}`"
+    );
+    assert_eq!(
+        collect_indexed_nodes_with_spans(&inc),
+        collect_indexed_nodes_with_spans(&cold),
+        "incremental vs cold NodeSemanticIndex diverged on `{model}`"
+    );
+
+    // 5. `env_after_recovered` and `env_at_first_error` semantic equivalence:
+    assert!(
+        inc.env_after_recovered
+            .semantically_eq(&cold.env_after_recovered),
+        "incremental vs cold env_after_recovered diverged on `{model}`"
+    );
+    assert_eq!(
+        inc.env_at_first_error.is_some(),
+        cold.env_at_first_error.is_some(),
+        "incremental vs cold env_at_first_error presence diverged on `{model}`"
+    );
+    if let (Some(ea), Some(eb)) = (&inc.env_at_first_error, &cold.env_at_first_error) {
+        assert!(
+            ea.semantically_eq(eb),
+            "incremental vs cold env_at_first_error bindings diverged on `{model}`"
+        );
+    }
+
+    // 6. Canonical flattened `SyntaxNode` green CST & lossless source round-trip equivalence:
+    let canon_inc = canonicalize_syntax_node(&inc.syntax_root, &inc.rope, 0);
+    let canon_cold = canonicalize_syntax_node(&cold.syntax_root, &cold.rope, 0);
+    let mut roundtrip = String::with_capacity(model.len());
+    reconstruct_green_text(&canon_inc, &mut roundtrip);
+    assert_eq!(
+        roundtrip,
+        model.as_str(),
+        "lossless green token round-trip failed on `{model}`"
+    );
+    assert_eq!(
+        canon_inc, canon_cold,
+        "incremental vs cold canonical SyntaxNode CST diverged on `{model}`"
+    );
+
     inc
+}
+
+fn collect_indexed_nodes_with_spans(
+    f: &crate::parse::ParsedFormula,
+) -> Vec<(u32, u32, ElementId, SemanticNode)> {
+    let mut out = Vec::new();
+    if let Some(root_sem) = f.sem_index.lookup(&f.syntax_root) {
+        out.push((
+            0,
+            f.syntax_root.byte_len,
+            f.syntax_root.elem_id,
+            (**root_sem).clone(),
+        ));
+    }
+    let mut stack: Vec<(&SyntaxChunk, u32)> = vec![(f.syntax_root.chunks.as_ref(), 0)];
+    while let Some((chunk, base)) = stack.pop() {
+        match &chunk.payload {
+            ChunkPayload::Internal { children, .. } => {
+                let mut sub_end = base + chunk.summary.byte_len;
+                for c in children.iter().rev() {
+                    sub_end -= c.summary.byte_len;
+                    stack.push((c.as_ref(), sub_end));
+                }
+            }
+            ChunkPayload::Leaf(kids) => {
+                let mut cur = base;
+                for kid in kids {
+                    let klen = kid.byte_len();
+                    if let SyntaxChild::Node(n) = kid {
+                        if let Some(sem) = f.sem_index.lookup(n) {
+                            out.push((cur, klen, n.elem_id, (**sem).clone()));
+                        }
+                        stack.push((n.chunks.as_ref(), cur));
+                    }
+                    cur += klen;
+                }
+            }
+        }
+    }
+    out.sort_by_key(|(s, len, id, _)| (*s, std::cmp::Reverse(*len), id.0));
+    out
 }
 
 #[test]
@@ -2620,4 +3169,1004 @@ fn deep_nested_braces_run_in_constant_machine_stack_and_enforce_nesting_budget()
         .expect("spawn 2 MiB stack thread");
 
     handle.join().expect("deep nesting test passed");
+}
+
+// ============================================================================
+// 11. Codex Round-1 Regression Tests (`#4872117203`..`#4872117247`)
+// ============================================================================
+
+#[test]
+fn gdef_inside_nested_groups_preserves_undo_frame_markers() {
+    // Regression for Codex #4872117203: `\gdef\a{2}` inside an inner group must NOT shift
+    // `undo_log` indices past the inner group's `undo_frames` mark, so inner `\def\b{3}` MUST
+    // still be undone when the inner group closes!
+    let mut cache = ParseCache::new(701);
+    let env = mock_env();
+    let src = r"{\def\a{1}{\gdef\a{2}\def\b{3}}\a + \b} + \a";
+    let full = parse_full(src, &MOCK_REGISTRY, &env, &mut cache, MathLevel::Disp);
+
+    // Exactly one strict error: `\b` is undefined outside the inner group!
+    assert_eq!(
+        full.notices.len(),
+        1,
+        "expected only \\b undefined outside inner group, got {:?}",
+        full.notices
+    );
+    assert_eq!(full.notices[0].code, ErrorId::UNDEFINED_CONTROL_SEQ.0);
+    assert!(
+        full.notices[0].reason.contains(r"\b"),
+        "expected undefined \\b, got {:?}",
+        full.notices[0]
+    );
+
+    // Also verify `Sink::Batch` agrees (`INV-2`):
+    let mut batch_env = mock_env();
+    let batch_err = parse_batch(src, &MOCK_REGISTRY, &mut batch_env, MathLevel::Disp)
+        .expect_err("batch must fail on undefined \\b outside inner group");
+    assert_eq!(batch_err.0, ErrorId::UNDEFINED_CONTROL_SEQ);
+
+    // Verify valid global override without `\b` expands `\a` to `2` both inside outer group and at root:
+    let ok_src = r"{\def\a{1}{\gdef\a{2}\def\b{3}}\a} + \a";
+    let ok_parsed = parse_full(ok_src, &MOCK_REGISTRY, &env, &mut cache, MathLevel::Disp);
+    let expected = parse_full("{2} + 2", &MOCK_REGISTRY, &env, &mut cache, MathLevel::Disp);
+    assert!(ok_parsed.notices.is_empty());
+    fn collect_raw_syms(node: &SemanticNode, out: &mut Vec<char>) {
+        match &node.kind {
+            SemanticKind::Sym { raw_ch, .. } => out.push(*raw_ch),
+            SemanticKind::Row { items, .. } => {
+                for it in items.iter() {
+                    collect_raw_syms(&it.node, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut syms_ok = Vec::new();
+    let mut syms_exp = Vec::new();
+    collect_raw_syms(&ok_parsed.program.root, &mut syms_ok);
+    collect_raw_syms(&expected.program.root, &mut syms_exp);
+    assert_eq!(syms_ok, vec!['2', '+', '2']);
+    assert_eq!(syms_ok, syms_exp);
+}
+
+#[test]
+fn cloned_binding_env_epoch_lineage_invalidates_edited_macro_across_cached_chunks() {
+    // Regression for Codex #4872117209: two parses cloning the same base `env` and each executing
+    // one `\def` must NEVER collide `(owner_id, lineage_id, EnvEpoch)` and bypass `read_set`!
+    let env = mock_env();
+    let mut cache = ParseCache::new(702);
+    let filler = (0..50)
+        .map(|i| format!("a_{{{i}}}"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+
+    let mut src = format!(r"\def\m{{\alpha}} + {filler} + \m");
+    let first = parse_full(&src, &MOCK_REGISTRY, &env, &mut cache, MathLevel::Disp);
+    assert!(first.notices.is_empty());
+
+    let alpha_pos = src.find(r"\alpha").unwrap();
+    let updated = assert_edit_matches_cold(
+        &first,
+        &mut src,
+        alpha_pos..(alpha_pos + r"\alpha".len()),
+        r"\beta",
+        &env,
+        &mut cache,
+    );
+    assert!(updated.notices.is_empty());
+}
+
+#[test]
+fn parse_and_memoize_slice_multi_leaf_dirty_insert_caches_per_leaf_items() {
+    // Regression for Codex #4872117222: when `parse_and_memoize_slice` parses a dirty slice
+    // spanning > 32 green children (multiple B=32 leaves), each leaf must cache ONLY its own
+    // 0-origin `SemanticItem`s (never duplicating earlier leaves' items under the final leaf!).
+    let env = mock_env();
+    let mut cache = ParseCache::new(703);
+    let tail = (0..45)
+        .map(|i| format!("a_{{{i}}}"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    let mut src = format!(r"\gdef\k{{1}} + x_0 + {tail}");
+    let cur = parse_full(&src, &MOCK_REGISTRY, &env, &mut cache, MathLevel::Disp);
+
+    // Replace `x_0` with 55 items (> 110 green children -> 3+ leaves inside `parse_and_memoize_slice`):
+    let multi_leaf_insert = (0..55)
+        .map(|i| format!("b_{{{i}}}"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    let x0_pos = src.find("x_0").unwrap();
+    let after_insert = assert_edit_matches_cold(
+        &cur,
+        &mut src,
+        x0_pos..(x0_pos + "x_0".len()),
+        &multi_leaf_insert,
+        &env,
+        &mut cache,
+    );
+
+    // Now edit `\gdef\k{1}` -> `\gdef\k{2}` at the front so `rewalk_root_with_chunk_cache` hits
+    // `ParseCache` on every leaf memoized by the multi-leaf insert above!
+    let k1_pos = src.find("{1}").unwrap();
+    let after_reuse = assert_edit_matches_cold(
+        &after_insert,
+        &mut src,
+        k1_pos..(k1_pos + "{1}".len()),
+        "{2}",
+        &env,
+        &mut cache,
+    );
+    assert!(
+        after_reuse.stats.ir_reused >= 80,
+        "expected multi-leaf cached reuse across b_0..b_54 and tail, got {:?}",
+        after_reuse.stats
+    );
+}
+
+#[test]
+fn splice_root_window_and_cache_rewalk_preserve_symbol_table_records() {
+    // Regression for Codex #4872117233: `splice_root_window` must preserve untouched left and
+    // shifted right `SymbolTable` records (reachable when pure macros from `env_in` expand in
+    // untouched sibling chunks!), and `rewalk_root_with_chunk_cache` must replay `rel_symbols`!
+    let mut cache = ParseCache::new(704);
+    let preamble = parse_full(
+        r"\gdef\ext{\alpha + 1}",
+        &MOCK_REGISTRY,
+        &mock_env(),
+        &mut cache,
+        MathLevel::Disp,
+    );
+    let env_with_ext = preamble.env_after_recovered;
+
+    let filler = (0..80)
+        .map(|i| format!("a_{{{i}}}"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    let mut pure_src = format!(r"\ext + {filler} + \ext");
+    let pure_init = parse_full(
+        &pure_src,
+        &MOCK_REGISTRY,
+        &env_with_ext,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    assert_eq!(pure_init.symbols.refs.len(), 2);
+    assert_eq!(pure_init.symbols.expansions.len(), 2);
+
+    // Pure middle edit takes `splice_root_window` (`Recomb::BalancedWindow`):
+    let mid_pos = pure_src.find("a_{40}").unwrap();
+    let pure_after = assert_edit_matches_cold(
+        &pure_init,
+        &mut pure_src,
+        mid_pos..(mid_pos + "a_{40}".len()),
+        "a_{40000}",
+        &env_with_ext,
+        &mut cache,
+    );
+    assert!(pure_after.stats.cst_reused > 100);
+    assert_eq!(pure_after.symbols.refs.len(), 2);
+    assert_eq!(pure_after.symbols.expansions.len(), 2);
+
+    // Impure formula with in-formula `\def\loc{\beta}` and middle edit inserting a new `\def\mid{9}`
+    // (shifting the right-hand `DefRecord` / `RefRecord` IDs across `ParseCache` hits!):
+    let base_env = mock_env();
+    let mut impure_src = format!(r"\def\loc{{\beta}} + {filler} + \def\tail{{7}} + \loc + \tail");
+    let impure_init = parse_full(
+        &impure_src,
+        &MOCK_REGISTRY,
+        &base_env,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    let mid_pos2 = impure_src.find("a_{40}").unwrap();
+    let impure_after = assert_edit_matches_cold(
+        &impure_init,
+        &mut impure_src,
+        mid_pos2..(mid_pos2 + "a_{40}".len()),
+        r"\def\mid{9} + \mid + a_{40}",
+        &base_env,
+        &mut cache,
+    );
+    assert_eq!(impure_after.symbols.defs.len(), 3);
+    assert_eq!(impure_after.symbols.refs.len(), 3);
+}
+
+#[test]
+fn incremental_splice_and_cache_rewalk_preserve_full_node_semantic_index() {
+    // Regression for Codex #4872117247: both `splice_root_window` and `rewalk_root_with_chunk_cache`
+    // must keep `sem_index.lookup(&syntax_root)` AND every retained left/right `SyntaxNode` (`\frac`,
+    // scripts, groups) mapped in `NodeSemanticIndex`!
+    let env = mock_env();
+    let mut cache = ParseCache::new(705);
+    let filler = (0..80)
+        .map(|i| format!("a_{{{i}}}"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+
+    // 1. `splice_root_window` path:
+    let mut pure_src = format!(r"\frac{{1}}{{2}} + {filler} + \frac{{3}}{{4}}");
+    let pure_init = parse_full(&pure_src, &MOCK_REGISTRY, &env, &mut cache, MathLevel::Disp);
+    let mid_pos = pure_src.find("a_{40}").unwrap();
+    let pure_inc = assert_edit_matches_cold(
+        &pure_init,
+        &mut pure_src,
+        mid_pos..(mid_pos + "a_{40}".len()),
+        r"\frac{5}{6}",
+        &env,
+        &mut cache,
+    );
+    assert!(pure_inc.stats.cst_reused > 100);
+
+    // 2. `rewalk_root_with_chunk_cache` path:
+    let mut impure_src = format!(r"\gdef\k{{1}} + \frac{{1}}{{2}} + {filler} + \frac{{3}}{{4}}");
+    let impure_init = parse_full(
+        &impure_src,
+        &MOCK_REGISTRY,
+        &env,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    let mid_pos2 = impure_src.find("a_{40}").unwrap();
+    let impure_inc = assert_edit_matches_cold(
+        &impure_init,
+        &mut impure_src,
+        mid_pos2..(mid_pos2 + "a_{40}".len()),
+        r"\frac{5}{6}",
+        &env,
+        &mut cache,
+    );
+    assert!(impure_inc.stats.ir_reused >= 60);
+}
+
+// ============================================================================
+// 12. Claude Round-1 Regression Suite & Randomized Differential Fuzzing
+// ============================================================================
+
+#[test]
+fn claude_round1_rm_empty_edit_and_style_write_flags() {
+    // Exact reproduction of Claude #4872751275: `\rm` mutates `GroupFrame.group_style.font`
+    // without emitting a `SemanticKind::StyleChange` item; an empty edit `106..106 -> ""` on a
+    // multi-chunk formula MUST preserve Roman styling across all downstream atoms!
+    let env = mock_env();
+    let mut cache = ParseCache::new(801);
+    let tail = (0..40)
+        .map(|i| format!("a_{{{i}}}"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    let mut src = format!(r"\rm + {tail}");
+    let init = parse_full(&src, &MOCK_REGISTRY, &env, &mut cache, MathLevel::Disp);
+    assert!(init.notices.is_empty());
+    assert!(
+        init.syntax_root.flags.contains(NodeFlags::HAS_STYLE_WRITE),
+        "unbraced top-level \\rm must mark syntax_root with HAS_STYLE_WRITE"
+    );
+
+    // Exact empty edit `106..106 -> ""` (reproduces Claude #4872751275 and memoizes Roman chunks):
+    let probe_off = 106.min(src.len());
+    let mut cur =
+        assert_edit_matches_cold(&init, &mut src, probe_off..probe_off, "", &env, &mut cache);
+    // Subsequent edit hits `ParseCache` under `Roman` `entry_style`:
+    cur = assert_edit_matches_cold(&cur, &mut src, probe_off..probe_off, "", &env, &mut cache);
+    assert!(
+        cur.stats.ir_reused >= 20,
+        "rewalk_root_with_chunk_cache must hit ParseCache under Roman entry_style, got {:?}",
+        cur.stats
+    );
+
+    // Deleting top-level `\rm + ` must revert all 40 downstream `a_{i}` atoms to DefaultMath italic!
+    cur = assert_edit_matches_cold(&cur, &mut src, 0..r"\rm + ".len(), "", &env, &mut cache);
+    assert!(
+        !cur.syntax_root.flags.contains(NodeFlags::HAS_STYLE_WRITE),
+        "deleting top-level \\rm must clear HAS_STYLE_WRITE on syntax_root"
+    );
+
+    // Re-inserting `\rm + ` at `0..0` must re-style all 40 downstream `a_{i}` atoms!
+    cur = assert_edit_matches_cold(&cur, &mut src, 0..0, r"\rm + ", &env, &mut cache);
+    assert!(cur.syntax_root.flags.contains(NodeFlags::HAS_STYLE_WRITE));
+
+    // Conversely, braced `{\rm x} + a_0 + ... + a_39` clears `HAS_STYLE_WRITE` on the closed brace container!
+    let braced_src = format!(r"{{\rm x}} + {tail}");
+    let braced = parse_full(
+        &braced_src,
+        &MOCK_REGISTRY,
+        &env,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    assert!(
+        !braced
+            .syntax_root
+            .flags
+            .contains(NodeFlags::HAS_STYLE_WRITE),
+        "braced {{\\rm x}} must clear SCOPED_CONTAINER_FLAGS (HAS_STYLE_WRITE) on outer node"
+    );
+}
+
+#[test]
+fn claude_round1_color_opaque_frac_and_stray_close_brace() {
+    // Exact reproduction of Claude #4872751310:
+    // `\color{red}\alpha` -> replace `d` (byte 9..10) with `\frac{a}{b}` -> `\color{re\frac{a}{b}}\alpha`!
+    let env = mock_env();
+    let mut cache = ParseCache::new(802);
+
+    let mut src = r"\color{red}\alpha".to_owned();
+    let init = parse_full(&src, &MOCK_REGISTRY, &env, &mut cache, MathLevel::Disp);
+    assert!(init.notices.is_empty());
+
+    let after = assert_edit_matches_cold(&init, &mut src, 9..10, r"\frac{a}{b}", &env, &mut cache);
+    assert_eq!(src, r"\color{re\frac{a}{b}}\alpha");
+    assert_eq!(
+        after.first_strict_error().map(|(n, _)| n.code),
+        Some(ErrorId::EXTRA_CLOSE_LOOKING.0)
+    );
+
+    // Also test stray `}` inserted into both pure multi-chunk formulas (`splice_root_window`)
+    // and impure multi-chunk formulas (`parse_and_memoize_slice` inside `rewalk_root_with_chunk_cache`):
+    let filler = (0..45)
+        .map(|i| format!("a_{{{i}}}"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+
+    let mut pure_src = format!("x + {filler}");
+    let pure_init = parse_full(&pure_src, &MOCK_REGISTRY, &env, &mut cache, MathLevel::Disp);
+    let p_mid = pure_src.find("a_{20}").unwrap();
+    let pure_stray = assert_edit_matches_cold(
+        &pure_init,
+        &mut pure_src,
+        p_mid..p_mid,
+        "} + ",
+        &env,
+        &mut cache,
+    );
+    assert_eq!(
+        pure_stray.first_strict_error().map(|(n, _)| n.code),
+        Some(ErrorId::EXTRA_CLOSE_LOOKING.0)
+    );
+
+    let mut impure_src = format!(r"\gdef\k{{1}} + {filler}");
+    let impure_init = parse_full(
+        &impure_src,
+        &MOCK_REGISTRY,
+        &env,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    let i_mid = impure_src.find("a_{20}").unwrap();
+    let impure_stray = assert_edit_matches_cold(
+        &impure_init,
+        &mut impure_src,
+        i_mid..i_mid,
+        "} + ",
+        &env,
+        &mut cache,
+    );
+    assert_eq!(
+        impure_stray.first_strict_error().map(|(n, _)| n.code),
+        Some(ErrorId::EXTRA_CLOSE_LOOKING.0)
+    );
+}
+
+#[test]
+fn claude_round1_persistent_begingroup_across_formulas() {
+    // Verifies MathJax `Begingroup.test.ts` (`suite.tsv:1120-1154`) semantics (`Claude #4872751335`):
+    // 1. Unclosed `\begingroup a` is valid (`0` notices) and persists in `env_after_recovered`!
+    let mut cache = ParseCache::new(803);
+    let f1 = parse_full(
+        r"\def\x{\alpha} \begingroup \def\x{\beta} \x",
+        &MOCK_REGISTRY,
+        &mock_env(),
+        &mut cache,
+        MathLevel::Disp,
+    );
+    assert!(
+        f1.notices.is_empty(),
+        "unclosed \\begingroup must NOT emit an error, got {:?}",
+        f1.notices
+    );
+
+    // 2. Subsequent formula inherits `\x -> \beta`, pops `\endgroup`, and restores `\x -> \alpha`!
+    let f2 = parse_full(
+        r"\x + \endgroup \x",
+        &MOCK_REGISTRY,
+        &f1.env_after_recovered,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    assert!(f2.notices.is_empty());
+    let f2_expected = parse_full(
+        r"\beta + \alpha",
+        &MOCK_REGISTRY,
+        &mock_env(),
+        &mut cache,
+        MathLevel::Disp,
+    );
+    let SemanticKind::Row { items: f2_it, .. } = &f2.program.root.kind else {
+        panic!("expected Row");
+    };
+    let SemanticKind::Row { items: exp_it, .. } = &f2_expected.program.root.kind else {
+        panic!("expected Row");
+    };
+    assert_eq!(f2_it[0].node.kind, exp_it[0].node.kind);
+    assert_eq!(f2_it[2].node.kind, exp_it[2].node.kind);
+
+    // 3. Extra `\endgroup` after stack is empty emits `MissingBegingroup`!
+    let f3 = parse_full(
+        r"a \endgroup",
+        &MOCK_REGISTRY,
+        &f2.env_after_recovered,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    assert_eq!(
+        f3.first_strict_error().map(|(n, _)| n.code),
+        Some(ErrorId::MISSING_BEGINGROUP.0)
+    );
+
+    // 4. `\gdef` inside `\begingroup` survives `\endgroup` & `\begingroupReset`!
+    let f4 = parse_full(
+        r"\begingroup \def\loc{1} \gdef\glob{\beta} \begingroupReset \glob",
+        &MOCK_REGISTRY,
+        &mock_env(),
+        &mut cache,
+        MathLevel::Disp,
+    );
+    assert!(f4.notices.is_empty());
+    let f4_loc = parse_full(
+        r"\loc",
+        &MOCK_REGISTRY,
+        &f4.env_after_recovered,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    assert_eq!(
+        f4_loc.first_strict_error().map(|(n, _)| n.code),
+        Some(ErrorId::UNDEFINED_CONTROL_SEQ.0)
+    );
+
+    // 5. `\begingroupSandbox` blocks `\endgroup` from popping outer host `\begingroup`:
+    let f5 = parse_full(
+        r"\begingroup \def\outer{1} \begingroupSandbox \endgroup",
+        &MOCK_REGISTRY,
+        &mock_env(),
+        &mut cache,
+        MathLevel::Disp,
+    );
+    assert_eq!(
+        f5.first_strict_error().map(|(n, _)| n.code),
+        Some(ErrorId::MISSING_BEGINGROUP.0)
+    );
+}
+
+#[test]
+fn claude_round1_text_rope_crlf_and_standalone_cr_across_leaves() {
+    // Regression for Claude #4872751396: standalone `\r`, `\r\n` split across leaf boundaries,
+    // and `\n` must maintain exact 4-metric UTF-8/16/32 `(line, col)` bijections across edits!
+    let mut model = String::new();
+    for i in 0..90 {
+        let sep = match i % 3 {
+            0 => "\r\n",
+            1 => "\r",
+            _ => "\n",
+        };
+        model.push_str(&format!("line_{i}_α_🧪_𝔸{sep}"));
+    }
+    let mut rope = TextRope::from_str_slice(&model);
+    assert!(rope.chunks_in_range(0..rope.byte_len()).count() >= 2);
+
+    // Explicitly split and join `\r` and `\n` at multiple positions:
+    let mut rng: u64 = 0xC0DE_CAFE_1234_5678;
+    let next_u64 = |state: &mut u64| -> u64 {
+        *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    };
+
+    let pieces = [
+        "\r",
+        "\n",
+        "\r\n",
+        "\r\r\n\n",
+        "x + α\r",
+        "\ny_🧪",
+        "𝔸\r\nz",
+        "",
+    ];
+
+    for _ in 0..200 {
+        let len = model.len();
+        let mut a = if len == 0 {
+            0
+        } else {
+            (next_u64(&mut rng) as usize) % (len + 1)
+        };
+        while a < len && !model.is_char_boundary(a) {
+            a += 1;
+        }
+        let mut b = a + ((next_u64(&mut rng) as usize) % (16.min(len - a + 1)));
+        b = b.min(len);
+        while b < len && !model.is_char_boundary(b) {
+            b += 1;
+        }
+        let ins = pieces[(next_u64(&mut rng) as usize) % pieces.len()];
+        rope = rope.edit((a as u32)..(b as u32), ins);
+        model.replace_range(a..b, ins);
+        assert_eq!(rope.slice_to_cow(0..rope.byte_len()), model);
+    }
+
+    // Check every valid UTF-8 boundary (excluding mid-`\r\n`) across all 3 LSP `CodeUnit`s:
+    for (off, _) in model
+        .char_indices()
+        .step_by(7)
+        .chain(std::iter::once((model.len(), '\0')))
+    {
+        let mid_crlf = off > 0
+            && off < model.len()
+            && model.as_bytes()[off - 1] == b'\r'
+            && model.as_bytes()[off] == b'\n';
+        if mid_crlf {
+            continue;
+        }
+        for unit in [CodeUnit::Utf8, CodeUnit::Utf16, CodeUnit::Utf32] {
+            let expected = oracle_lsp_byte_to_line_col(&model, off, unit);
+            let actual = rope.byte_to_line_col(off as u32, unit);
+            assert_eq!(
+                actual, expected,
+                "CR/CRLF/LF byte_to_line_col mismatch at {off} ({unit:?})"
+            );
+            assert_eq!(rope.line_col_to_byte(actual.0, actual.1, unit), off as u32);
+        }
+    }
+}
+
+#[test]
+fn claude_round1_error_chunk_non_caching_and_slice_watermark_safety() {
+    // 1. Regression for Claude #4872751323: error-bearing chunks must NEVER be served from
+    //    `ParseCache` with stale `strict_seq` or post-chunk `env_at_first_error`!
+    let env = mock_env();
+    let mut cache = ParseCache::new(804);
+    let filler = (0..45)
+        .map(|i| format!("a_{{{i}}}"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    let mut src = format!(r"\gdef\pre{{1}} + {filler} + \badcmd \gdef\post{{2}} + z");
+    let cur = parse_full(&src, &MOCK_REGISTRY, &env, &mut cache, MathLevel::Disp);
+    assert_eq!(cur.notices.len(), 1);
+
+    // Edit at the front (`\gdef\pre{1}` -> `\gdef\pre{9}`): the trailing chunk containing
+    // `\badcmd \gdef\post{2}` MUST execute live so `env_at_first_error` captures `\pre{9}`
+    // BEFORE `\gdef\post{2}` runs!
+    let p1 = src.find("{1}").unwrap();
+    let cur2 = assert_edit_matches_cold(&cur, &mut src, p1..(p1 + 3), "{9}", &env, &mut cache);
+    let frozen = cur2
+        .env_at_first_error
+        .as_ref()
+        .expect("frozen env at \\badcmd");
+    assert!(
+        frozen
+            .lookup_symbol("post")
+            .and_then(|s| frozen.get_raw(NamespaceId::CONTROL_SEQ, s))
+            .is_none(),
+        "post-error \\gdef\\post{{2}} in trailing chunk must NOT leak into env_at_first_error!"
+    );
+
+    // Now insert an earlier error at the front so `\badcmd` shifts from `seq: 0` to `seq: 1`:
+    let cur3 = assert_edit_matches_cold(&cur2, &mut src, 0..0, r"\firstbad + ", &env, &mut cache);
+    assert_eq!(cur3.notices.len(), 2);
+
+    // 2. Regression for Claude #4872751299: unbraced `x^\over`, `\frac\over b`, macro-expanded
+    //    top-level `\over`, and macro-expanded `^2` across chunk seams must NEVER panic!
+    for tricky in [
+        r"a + b + x^\over + c",
+        r"a + \frac\over b + c",
+        r"\def\ov{\over} a + b \ov c + d",
+    ] {
+        let mut s = format!("{filler} + {tricky}");
+        let f = parse_full(&s, &MOCK_REGISTRY, &env, &mut cache, MathLevel::Disp);
+        let pos = s.find("a_{10}").unwrap();
+        let _ = assert_edit_matches_cold(&f, &mut s, pos..(pos + 6), "a_{999}", &env, &mut cache);
+    }
+
+    // Macro expanding to `^2` defined in Leaf 0 and invoked at the start of the dirty window:
+    let mut macro_mod_src = format!(r"\def\myexp{{^2}} + {filler} + x");
+    let mm_init = parse_full(
+        &macro_mod_src,
+        &MOCK_REGISTRY,
+        &env,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    let end_pos = macro_mod_src.len();
+    let _ = assert_edit_matches_cold(
+        &mm_init,
+        &mut macro_mod_src,
+        end_pos..end_pos,
+        r"\myexp",
+        &env,
+        &mut cache,
+    );
+}
+
+#[test]
+fn claude_round1_o1_global_gen_gdef_and_const_indexed_registry() {
+    // Regression for Claude #4872754457, #4872754768, #4872751346:
+    // 1. Deeply nested groups with repeated `\def` + `\gdef` execute in O(1) via `global_gen`
+    //    without scanning/compacting `undo_log`, and never corrupt outer undo frames!
+    let mut env = mock_env();
+    let mut cache = ParseCache::new(805);
+    let sym_x = env.intern_symbol("x");
+    let sym_y = env.intern_symbol("y");
+    let make_val = |ch: char| {
+        let body: Arc<[MacroBodyPiece]> = Arc::from([MacroBodyPiece::Atom(VirtualAtom {
+            kind: LexAtomKind::CharTok,
+            text: CompactAtomText::from_str_slice(&ch.to_string()),
+            origin_span: RelSpan::new(0, 1),
+            frozen_elem: None,
+            alias_sym: None,
+        })]);
+        let witness = UserControlSeqDef::compute_witness(sym_x, false, None, 0, false, &body);
+        BindingValue::ControlSeq(Arc::new(UserControlSeqDef {
+            name_sym: sym_x,
+            def_id: None,
+            is_undefined_tombstone: false,
+            frozen_element: None,
+            arity: 0,
+            opt_default: None,
+            param_delimiters: None,
+            body,
+            shape: MacroShapeSummary::default(),
+            witness_hash128: witness,
+        }))
+    };
+
+    let mut delta = crate::parse::ChunkEnvDelta::default();
+    for depth in 0..300 {
+        env.push_group();
+        env.set_binding(
+            NamespaceId::CONTROL_SEQ,
+            sym_x,
+            make_val('L'),
+            false,
+            &mut delta,
+        );
+        env.set_binding(
+            NamespaceId::CONTROL_SEQ,
+            sym_y,
+            make_val('Y'),
+            false,
+            &mut delta,
+        );
+        if depth % 3 == 0 {
+            env.set_binding(
+                NamespaceId::CONTROL_SEQ,
+                sym_x,
+                make_val('G'),
+                true,
+                &mut delta,
+            );
+        }
+    }
+    for _ in 0..300 {
+        env.pop_group();
+    }
+    assert!(
+        env.get_raw(NamespaceId::CONTROL_SEQ, sym_y).is_none(),
+        "all 300 local bindings of \\y must be undone cleanly"
+    );
+    let Some(BindingValue::ControlSeq(final_x)) = env.get_raw(NamespaceId::CONTROL_SEQ, sym_x)
+    else {
+        panic!("\\x global binding must survive");
+    };
+    assert!(matches!(
+        &final_x.body[0],
+        MacroBodyPiece::Atom(va) if va.text.as_str() == "G"
+    ));
+
+    // 2. Verify O(1) `ElementRegistry` package priority resolution (`host_extra_pkgs` `-1` > `default` `5`):
+    static OVERRIDE_ALPHA: ElementSpec = ElementSpec {
+        id: ElementId(90),
+        debug_name: "override_alpha",
+        package: PKG_EXT,
+        triggers: &[TriggerPattern::ControlSeq("alpha")],
+        active_modes: ModeMask::MATH,
+        role: ElementRole::Atom,
+        algebra: PURE_ALG,
+        slots: &[],
+        doc: default_doc("override \\alpha -> A"),
+        dispatch: ElementDispatch::FastSymbol {
+            ch: 'A',
+            class: SemAtomClass::Ord,
+            sym_kind: SymKind::Letter,
+        },
+        finalize_split: None,
+        lsp: ElementLspHooks::NONE,
+    };
+    static OVERRIDE_PKGS: &[PackageSpec] = &[
+        PackageSpec {
+            id: PKG_BASE,
+            name: "base",
+            default_priority: 5,
+            dependencies: &[],
+            elements: BASE_ELEMENTS,
+        },
+        PackageSpec {
+            id: PKG_EXT,
+            name: "ext",
+            default_priority: 5,
+            dependencies: &[],
+            elements: &[&OVERRIDE_ALPHA],
+        },
+    ];
+    static OVERRIDE_REG: ElementRegistry = ElementRegistry::new(OVERRIDE_PKGS);
+
+    let host_prio_env = BindingEnv::with_packages(
+        9,
+        &[(PKG_BASE, 5)],
+        &[PKG_EXT],
+        crate::parse::element::PkgMask::EMPTY,
+    );
+    let f_prio = parse_full(
+        r"\alpha",
+        &OVERRIDE_REG,
+        &host_prio_env,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    let SemanticKind::Row { items: p_items, .. } = &f_prio.program.root.kind else {
+        panic!("expected Row");
+    };
+    assert!(matches!(
+        p_items[0].node.kind,
+        SemanticKind::Sym { raw_ch: 'A', .. }
+    ));
+}
+
+#[test]
+fn randomized_differential_incremental_fuzz_single_and_chained_edits() {
+    // Randomized differential test harness requested by Claude #4872751310:
+    // - 4,000 single-step random edits across short & multi-chunk formulas
+    // - 200 x 25-step chained random edit trajectories reusing a single `ParseCache`
+    // Asserts bit-for-bit `SemanticNode` IR, `Notice`s, `SymbolTable`, `NodeSemanticIndex`,
+    // `BindingEnv` (`env_after_recovered` & `env_at_first_error`), and canonical `SyntaxNode` CST!
+    struct SplitMix64(u64);
+    impl SplitMix64 {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+        fn pick<'a>(&mut self, slice: &'a [&'a str]) -> &'a str {
+            slice[(self.next() as usize) % slice.len()]
+        }
+        fn range(&mut self, upper: usize) -> usize {
+            if upper == 0 {
+                0
+            } else {
+                (self.next() as usize) % upper
+            }
+        }
+    }
+
+    const FRAGMENTS: &[&str] = &[
+        "x",
+        "y",
+        "1",
+        " + ",
+        " - ",
+        " = ",
+        r"\alpha ",
+        r"\beta ",
+        r"\extbeta ",
+        r"\sum ",
+        r"\sum\limits_0^n ",
+        "^2",
+        "_1",
+        "'",
+        "''",
+        "{a + b}",
+        "{}",
+        "{",
+        "}",
+        "[3]",
+        r"\frac{a}{b}",
+        r"\frac{1}",
+        r"\sqrt{x}",
+        r"\sqrt[3]{y}",
+        r" \over ",
+        r"{\displaystyle a \over b}",
+        r"{n \choose k}",
+        r"\rm ",
+        r"{\rm x}",
+        r"\large ",
+        r"\displaystyle ",
+        r"\scriptstyle ",
+        r"\nonscript ",
+        r"\color{red}",
+        r"\color{blue}",
+        r"\color{re\frac{a}{b}}",
+        r"\color{unterminated",
+        r"\left( a \middle| b \right)",
+        r"\left( x + 1 ",
+        r"\right)",
+        r"\middle|",
+        r"\begin{matrix} a & b \\ c & d \end{matrix}",
+        r"\begin{matrix} a & b \end{array}",
+        " & ",
+        r" \\ ",
+        r"\verb|raw { } % \frac|",
+        r"\verb*|a b|",
+        r"\def\m{\alpha + 1}",
+        r"\gdef\g{\beta}",
+        r"\def\f#1{#1^2}",
+        r"\def\myexp{^2}",
+        r"\def\myov{\over}",
+        r"\let\ alias=\alpha ",
+        r"\let\dead=\undefined ",
+        r"\m ",
+        r"\g ",
+        r"\f{z}",
+        r"\myexp ",
+        r"\dead ",
+        r"\unknowncmd ",
+        r"\begingroup ",
+        r"\endgroup ",
+        r"\begingroupReset ",
+        r"\Ax{p}",
+        r"\Un{q}",
+        r"\Disp ",
+        "% line comment\n",
+        "% cr comment\r",
+        "% crlf comment\r\n",
+        "α",
+        "🧪",
+    ];
+
+    const EDIT_INSERTS: &[&str] = &[
+        "",
+        " ",
+        "x",
+        "+",
+        "^2",
+        "_0",
+        "'",
+        "{",
+        "}",
+        "{z}",
+        "&",
+        r"\\",
+        r"\rm ",
+        r"\color{red}",
+        r"\frac{a}{b}",
+        r"\over ",
+        r"\alpha ",
+        r"\beta ",
+        r"\m ",
+        r"\gdef\g{9}",
+        r"\def\m{x_1}",
+        r"\left(",
+        r"\right)",
+        r"\middle|",
+        r"\begingroup ",
+        r"\endgroup ",
+        r"\verb|{|",
+        "% c\n",
+        "\r\n",
+        "\r",
+    ];
+
+    fn random_char_range(rng: &mut SplitMix64, s: &str) -> std::ops::Range<usize> {
+        let len = s.len();
+        if len == 0 {
+            return 0..0;
+        }
+        // Bias 20% empty edits (`pos..pos`), 20% prefix/suffix, 60% arbitrary spans:
+        let mode = rng.range(10);
+        let mut a = match mode {
+            0 => 0,
+            1 => len,
+            _ => rng.range(len + 1),
+        };
+        while a < len && !s.is_char_boundary(a) {
+            a += 1;
+        }
+        if mode == 2 || mode == 3 {
+            return a..a;
+        }
+        let max_span = if rng.range(4) == 0 {
+            len - a
+        } else {
+            18.min(len - a)
+        };
+        let mut b = (a + rng.range(max_span + 1)).min(len);
+        while b < len && !s.is_char_boundary(b) {
+            b += 1;
+        }
+        a..b
+    }
+
+    let mut rng = SplitMix64(0x2026_0740_F00D_CAFE);
+    let env = mock_env();
+
+    // Part A: 4,000 single-step random edits (alternating short formulas and multi-chunk B=32 formulas):
+    let mut shared_cache = ParseCache::new(901);
+    for case_idx in 0..4_000usize {
+        if case_idx % 250 == 0 {
+            shared_cache.clear();
+        }
+        let mut src = String::new();
+        if case_idx % 3 == 0 {
+            // Multi-chunk formula (> 32 children -> height >= 1 B-tree!):
+            let n_items = 36 + rng.range(16);
+            for i in 0..n_items {
+                if i > 0 {
+                    src.push_str(" + ");
+                }
+                if rng.range(7) == 0 {
+                    src.push_str(rng.pick(FRAGMENTS));
+                } else {
+                    src.push_str(&format!("a_{{{i}}}"));
+                }
+            }
+        } else {
+            let count = 1 + rng.range(10);
+            for _ in 0..count {
+                src.push_str(rng.pick(FRAGMENTS));
+            }
+        }
+
+        let prev = parse_full(
+            &src,
+            &MOCK_REGISTRY,
+            &env,
+            &mut shared_cache,
+            MathLevel::Disp,
+        );
+        let del = random_char_range(&mut rng, &src);
+        let ins = rng.pick(EDIT_INSERTS);
+        let _ = assert_edit_matches_cold(&prev, &mut src, del, ins, &env, &mut shared_cache);
+    }
+
+    // Part B: 200 x 25-step chained random edit trajectories reusing the SAME `ParseCache`:
+    let mut traj_cache = ParseCache::new(902);
+    for traj in 0..200usize {
+        let mut src = if traj % 2 == 0 {
+            (0..42)
+                .map(|i| format!("x_{{{i}}}"))
+                .collect::<Vec<_>>()
+                .join(" + ")
+        } else {
+            let mut s = String::new();
+            for _ in 0..(4 + rng.range(8)) {
+                s.push_str(rng.pick(FRAGMENTS));
+            }
+            s
+        };
+        let mut cur = parse_full(&src, &MOCK_REGISTRY, &env, &mut traj_cache, MathLevel::Disp);
+        for _step in 0..25 {
+            // Keep trajectory size bounded so 5,000 chained steps complete in ~1-2 seconds:
+            if src.len() > 900 {
+                let mid = random_char_range(&mut rng, &src);
+                let shrink_end = (mid.start + 120).min(src.len());
+                let mut e = shrink_end;
+                while e < src.len() && !src.is_char_boundary(e) {
+                    e += 1;
+                }
+                cur = assert_edit_matches_cold(
+                    &cur,
+                    &mut src,
+                    mid.start..e,
+                    "x",
+                    &env,
+                    &mut traj_cache,
+                );
+                continue;
+            }
+            let del = random_char_range(&mut rng, &src);
+            let ins = rng.pick(EDIT_INSERTS);
+            cur = assert_edit_matches_cold(&cur, &mut src, del, ins, &env, &mut traj_cache);
+        }
+    }
 }

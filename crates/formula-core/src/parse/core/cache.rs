@@ -9,8 +9,8 @@ use crate::parse::core::env::{BindingEnv, ChunkEnvDelta, CompactReadSet, EnvEpoc
 use crate::parse::element::{LexMode, StyleMutation};
 use crate::parse::notice::Notice;
 use crate::parse::symbol::RelSymbolDelta;
-use crate::parse::tree::{NodeFlags, SyntaxChunk};
-use crate::semantic::{FontChoice, MathLevel, SemanticItem};
+use crate::parse::tree::{NodeFlags, SyntaxChunk, SyntaxNode};
+use crate::semantic::{FontChoice, MathLevel, SemanticItem, SemanticNode};
 
 /// Maximum logical TeX group/argument nesting depth (`docs/mathjax-architecture.md:193`).
 pub(crate) const MAX_NESTING: u16 = 800;
@@ -156,6 +156,8 @@ struct CacheBucketKey {
 pub(crate) struct ParseCacheEntry {
     pub(crate) green: Arc<SyntaxChunk>,
     pub(crate) sem_items: Arc<[SemanticItem]>,
+    /// Retained `(Arc<SyntaxNode>, Arc<SemanticNode>)` entries inside `green` (`Claude #4872755585`).
+    pub(crate) sem_nodes: Arc<[(Arc<SyntaxNode>, Arc<SemanticNode>)]>,
     pub(crate) exit_style: ScopeStyle,
     pub(crate) max_rel_depth: u16,
     pub(crate) cost: BudgetCost,
@@ -165,6 +167,7 @@ pub(crate) struct ParseCacheEntry {
     pub(crate) rel_notices: Arc<[Notice]>,
     pub(crate) rel_symbols: Option<Arc<RelSymbolDelta>>,
     pub(crate) verified_owner_id: u64,
+    pub(crate) verified_lineage_id: usize,
     pub(crate) verified_epoch: EnvEpoch,
 }
 
@@ -209,10 +212,10 @@ impl ParseCache {
     }
 
     /// Probes `ParseCache` for `candidate`, enforcing:
-    /// 1. `!HAS_CONTAINER_STATE` exclusion (`Codex #4870608962`),
+    /// 1. `!(HAS_CONTAINER_STATE | HAS_NOTICE)` exclusion (`Codex #4870608962`, `Claude #4872751323`),
     /// 2. Full structural green collision verification (`Arc::ptr_eq` or iterative `PartialEq`),
     /// 3. `BudgetLedger` & `MAX_NESTING` bounds,
-    /// 4. $O(1)$ `(owner_id, EnvEpoch)` witness or `CompactReadSet::matches_exact` promotion!
+    /// 4. $O(1)$ `(owner_id, lineage_id, EnvEpoch)` witness or `CompactReadSet::matches_exact` promotion!
     pub(crate) fn probe(
         &mut self,
         candidate: &Arc<SyntaxChunk>,
@@ -222,7 +225,7 @@ impl ParseCache {
         budget: &BudgetLedger,
         env: &BindingEnv,
     ) -> Option<ParseCacheEntry> {
-        if candidate.flags().contains(NodeFlags::HAS_CONTAINER_STATE) {
+        if candidate.flags().intersects(NodeFlags::UNCACHEABLE_FLAGS) {
             return None;
         }
         let key = CacheBucketKey {
@@ -231,6 +234,7 @@ impl ParseCache {
             entry_style,
         };
         let list = self.buckets.get_mut(&key)?;
+        let cur_lineage = env.lineage_id();
         for entry in list.iter_mut() {
             if logical_depth.saturating_add(entry.max_rel_depth) > budget.max_nesting {
                 continue;
@@ -242,21 +246,24 @@ impl ParseCache {
             if !Arc::ptr_eq(&entry.green, candidate) && entry.green != *candidate {
                 continue;
             }
-            // O(1) `(owner_id, EnvEpoch)` witness check, falling back to `CompactReadSet::matches_exact`:
-            let env_ok =
-                if entry.verified_owner_id == env.owner_id && entry.verified_epoch == env.epoch {
-                    true
-                } else if entry.read_set.matches_exact(env) {
-                    // Only promote `verified_epoch` when this chunk itself does NOT mutate `env`
-                    // (if it mutates `env`, `replay_chunk_delta` will bump `env.epoch`).
-                    if entry.env_delta.is_none() {
-                        entry.verified_owner_id = env.owner_id;
-                        entry.verified_epoch = env.epoch;
-                    }
-                    true
-                } else {
-                    false
-                };
+            // O(1) `(owner_id, lineage_id, EnvEpoch)` witness check, falling back to `CompactReadSet::matches_exact`:
+            let env_ok = if entry.verified_owner_id == env.owner_id
+                && entry.verified_lineage_id == cur_lineage
+                && entry.verified_epoch == env.epoch
+            {
+                true
+            } else if entry.read_set.matches_exact(env) {
+                // Only promote `verified_epoch` when this chunk itself does NOT mutate `env`
+                // (if it mutates `env`, `replay_chunk_delta` will bump `env.epoch`).
+                if entry.env_delta.is_none() {
+                    entry.verified_owner_id = env.owner_id;
+                    entry.verified_lineage_id = cur_lineage;
+                    entry.verified_epoch = env.epoch;
+                }
+                true
+            } else {
+                false
+            };
             if env_ok {
                 return Some(entry.clone());
             }
@@ -271,7 +278,9 @@ impl ParseCache {
         entry_style: ScopeStyle,
         entry: ParseCacheEntry,
     ) {
-        if entry.green.flags().contains(NodeFlags::HAS_CONTAINER_STATE) {
+        if entry.green.flags().intersects(NodeFlags::UNCACHEABLE_FLAGS)
+            || !entry.rel_notices.is_empty()
+        {
             return;
         }
         if self.total_entries >= self.max_entries {
