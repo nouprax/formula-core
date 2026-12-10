@@ -154,6 +154,7 @@ impl BudgetLedger {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 struct CacheBucketKey {
     green_hash128: u128,
+    pkg_hash128: u128,
     mode: LexMode,
     entry_style: ScopeStyle,
 }
@@ -164,6 +165,7 @@ pub(crate) struct ParseCacheEntry {
     pub(crate) sem_items: Arc<[SemanticItem]>,
     /// Retained `(Arc<SyntaxNode>, Arc<SemanticNode>)` entries inside `green` (`Claude #4872755585`).
     pub(crate) sem_nodes: Arc<[(Arc<SyntaxNode>, Arc<SemanticNode>)]>,
+    pub(crate) entry_pkg_hash128: u128,
     pub(crate) exit_style: ScopeStyle,
     pub(crate) max_rel_depth: u16,
     pub(crate) cost: BudgetCost,
@@ -218,7 +220,7 @@ impl ParseCache {
 
     /// Probes `ParseCache` for `candidate`, enforcing:
     /// 1. `!(HAS_CONTAINER_STATE | HAS_NOTICE)` exclusion (`Codex #4870608962`, `Claude #4872751323`),
-    /// 2. Full structural green collision verification (`SyntaxChunk::green_eq`),
+    /// 2. Full structural green collision verification (`SyntaxChunk::green_eq`) & `pkg_hash128` precedence match,
     /// 3. `BudgetLedger` (including formula-wide `tail_bytes_after_chunk`) & `MAX_NESTING` bounds,
     /// 4. $O(1)$ `(owner_id, state_witness128)` witness or `CompactReadSet::matches_exact` promotion!
     #[allow(clippy::too_many_arguments)]
@@ -237,6 +239,7 @@ impl ParseCache {
         }
         let key = CacheBucketKey {
             green_hash128: candidate.hash128,
+            pkg_hash128: env.pkg_hash128(),
             mode,
             entry_style,
         };
@@ -293,6 +296,7 @@ impl ParseCache {
         }
         let key = CacheBucketKey {
             green_hash128: entry.green.hash128,
+            pkg_hash128: entry.entry_pkg_hash128,
             mode,
             entry_style,
         };

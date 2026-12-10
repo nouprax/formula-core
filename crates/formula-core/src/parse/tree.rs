@@ -1462,6 +1462,10 @@ pub(crate) struct ParsedFormula {
     pub(crate) program: LoweredProgram,
     pub(crate) sem_index: Arc<NodeSemanticIndex>,
     pub(crate) symbols: Arc<SymbolTable>,
+    /// 128-bit incoming `BindingEnv` witness under which `program` / `syntax_root` were evaluated (`Codex #4876095537`).
+    pub(crate) entry_env_witness128: u128,
+    /// Entry `MathLevel` under which `program` / `syntax_root` were evaluated.
+    pub(crate) entry_math_level: MathLevel,
     /// Frozen CoW snapshot captured at the exact instant `strict_seq == 0` fires (`INV-2`).
     pub(crate) env_at_first_error: Option<BindingEnv>,
     /// Post-recovery environment used for live editor completion after an earlier typo.

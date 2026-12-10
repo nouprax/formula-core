@@ -123,7 +123,7 @@ pub(crate) fn reparse_incremental(
 
         match regime {
             Recomb::BalancedWindow | Recomb::UnclosedTailHorizon if is_root => {
-                if can_splice_root_window(prev, &win, next_rope.byte_len()) {
+                if can_splice_root_window(prev, &win, env_in, math_level, next_rope.byte_len()) {
                     return splice_root_window(
                         prev,
                         next_rope,
@@ -588,8 +588,17 @@ fn plan_recombination(
 fn can_splice_root_window(
     prev: &ParsedFormula,
     win: &ChunkSplitWindow,
+    env_in: &BindingEnv,
+    math_level: MathLevel,
     next_total_len: u32,
 ) -> bool {
+    // Reject direct root-window splice whenever the caller supplies a modified incoming
+    // `BindingEnv` or `MathLevel`, routing through `rewalk_root_with_chunk_cache` so retained
+    // sibling chunks validate their `CompactReadSet`s against `env_in` (`Codex #4876095537`)!
+    if prev.entry_math_level != math_level || prev.entry_env_witness128 != env_in.state_witness128()
+    {
+        return false;
+    }
     // Reject direct root-window splice whenever `prev` had notices (`Claude #4872751323`),
     // `IMPURE_SHAPE`, or unbraced top-level style mutations (`HAS_STYLE_WRITE`, `Claude #4872751275`)!
     let root_disallow = NodeFlags::IMPURE_SHAPE
@@ -862,6 +871,8 @@ fn splice_root_window(
         program: (registry.hooks.build_root_program)(root_sem),
         sem_index: Arc::new(sem_index),
         symbols,
+        entry_env_witness128: env_in.state_witness128(),
+        entry_math_level: math_level,
         env_at_first_error: env_at_err,
         env_after_recovered: working_env,
         notices: merged_notices.into(),
@@ -1038,6 +1049,8 @@ fn rewalk_root_with_chunk_cache(
         program: (registry.hooks.build_root_program)(root_sem),
         sem_index: Arc::new(builder.sem_index),
         symbols: Arc::new(builder.symbols),
+        entry_env_witness128: env_in.state_witness128(),
+        entry_math_level: math_level,
         env_at_first_error: builder.env_at_first_error,
         env_after_recovered: working_env,
         notices: builder.notices.into(),

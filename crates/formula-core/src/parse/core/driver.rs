@@ -818,8 +818,11 @@ impl<'a, 's> Host<'a, 's> {
         &mut self,
         cs_name: &str,
     ) -> Option<&'static ElementSpec> {
-        self.active_read_set
-            .record_pkg_requirement(self.env.active_pkgs(), PkgMask::EMPTY);
+        self.active_read_set.record_pkg_requirement(
+            self.env.pkg_hash128(),
+            self.env.active_pkgs(),
+            PkgMask::EMPTY,
+        );
         self.registry
             .resolve_control_seq(
                 cs_name,
@@ -1414,8 +1417,11 @@ impl<'a, 's> Host<'a, 's> {
             let resolved_spec = if let Some(fid) = effective_frozen {
                 self.registry.element_by_id(fid)
             } else {
-                self.active_read_set
-                    .record_pkg_requirement(self.env.active_pkgs(), PkgMask::EMPTY);
+                self.active_read_set.record_pkg_requirement(
+                    self.env.pkg_hash128(),
+                    self.env.active_pkgs(),
+                    PkgMask::EMPTY,
+                );
                 self.registry
                     .resolve_control_seq(
                         &cs_owned,
@@ -1813,8 +1819,11 @@ impl<'a, 's> Host<'a, 's> {
 
         // Tier 3: Active package $O(1)$ priority lookup:
         let mode = self.cursor.lex_mode();
-        self.active_read_set
-            .record_pkg_requirement(self.env.active_pkgs(), PkgMask::EMPTY);
+        self.active_read_set.record_pkg_requirement(
+            self.env.pkg_hash128(),
+            self.env.active_pkgs(),
+            PkgMask::EMPTY,
+        );
         if let Some((spec, trig_idx)) = self.registry.resolve_control_seq(
             cs_name,
             mode,
@@ -2449,7 +2458,13 @@ impl<'a, 's> Host<'a, 's> {
             let leaf_entry_style = self.active_style();
             let leaf_owner = self.env.owner_id;
             let leaf_witness = self.env.state_witness128();
+            let leaf_pkg_hash128 = self.env.pkg_hash128();
             self.active_read_set = CompactReadSet::new();
+            self.active_read_set.record_pkg_requirement(
+                leaf_pkg_hash128,
+                self.env.active_pkgs(),
+                PkgMask::EMPTY,
+            );
             self.active_env_delta = ChunkEnvDelta::default();
             let leaf_exp0 = self.budget.used_expansions;
             let leaf_steps0 = self.budget.work_steps;
@@ -2595,6 +2610,7 @@ impl<'a, 's> Host<'a, 's> {
                                 green: green_leaf,
                                 sem_items: leaf_zero_items.into(),
                                 sem_nodes: sem_nodes.into(),
+                                entry_pkg_hash128: leaf_pkg_hash128,
                                 exit_style: leaf_exit_style,
                                 max_rel_depth: leaf_rel_depth,
                                 cost,
@@ -2905,6 +2921,8 @@ pub(crate) fn drive_full(
         program: (registry.hooks.build_root_program)(root_sem),
         sem_index: Arc::new(builder.sem_index),
         symbols: Arc::new(builder.symbols),
+        entry_env_witness128: env_in.state_witness128(),
+        entry_math_level: math_level,
         env_at_first_error: builder.env_at_first_error,
         env_after_recovered: working_env,
         notices: builder.notices.into(),
@@ -3032,7 +3050,7 @@ fn seed_cache_with_pure_root_leaves(
             }
             item_idx = scan;
             let mut rs = CompactReadSet::new();
-            rs.record_pkg_requirement(env_in.active_pkgs(), PkgMask::EMPTY);
+            rs.record_pkg_requirement(env_in.pkg_hash128(), env_in.active_pkgs(), PkgMask::EMPTY);
             let sem_nodes = sem_index.collect_for_chunk(&leaf);
             cache.insert(
                 syntax_root.entry_mode,
@@ -3041,6 +3059,7 @@ fn seed_cache_with_pure_root_leaves(
                     green: leaf,
                     sem_items: sub_items.into(),
                     sem_nodes: sem_nodes.into(),
+                    entry_pkg_hash128: env_in.pkg_hash128(),
                     exit_style: entry_style,
                     max_rel_depth: 4,
                     cost: BudgetCost::default(),

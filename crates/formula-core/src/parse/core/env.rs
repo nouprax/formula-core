@@ -46,14 +46,45 @@ pub(crate) struct UserControlSeqDef {
     pub(crate) witness_hash128: u128,
 }
 
+fn hash_virtual_atoms(h: &mut ParseHasher128, atoms: &[VirtualAtom]) {
+    h.write_u32(atoms.len() as u32);
+    for va in atoms {
+        h.write_u8(va.kind as u8);
+        h.write_bytes(va.text.as_str().as_bytes());
+        h.write_u16(va.frozen_elem.map_or(u16::MAX, |e| e.0));
+        h.write_u8(u8::from(va.alias_sym.is_some()));
+    }
+}
+
+fn hash_macro_body(h: &mut ParseHasher128, body: &[MacroBodyPiece]) {
+    h.write_u32(body.len() as u32);
+    for p in body {
+        match p {
+            MacroBodyPiece::Atom(va) => {
+                h.write_u8(1);
+                h.write_u8(va.kind as u8);
+                h.write_bytes(va.text.as_str().as_bytes());
+                h.write_u16(va.frozen_elem.map_or(u16::MAX, |e| e.0));
+                h.write_u8(u8::from(va.alias_sym.is_some()));
+            }
+            MacroBodyPiece::Param(idx) => {
+                h.write_u8(2);
+                h.write_u8(*idx);
+            }
+        }
+    }
+}
+
 impl UserControlSeqDef {
-    /// Computes an interner-independent 128-bit witness hash from `name_str` and body tokens.
+    /// Computes an interner-independent 128-bit witness hash from `name_str`, `opt_default`
+    /// tokens, `param_delimiters` sequences, and `body` tokens (`Codex #4876095616`).
     pub(crate) fn compute_witness(
         name_str: &str,
         tombstone: bool,
         frozen: Option<ElementId>,
         arity: u8,
-        has_opt: bool,
+        opt_default: Option<&[VirtualAtom]>,
+        param_delimiters: Option<&[Arc<str>]>,
         body: &[MacroBodyPiece],
     ) -> u128 {
         let mut h = ParseHasher128::new(0x5553_4552_4353_4446);
@@ -61,22 +92,24 @@ impl UserControlSeqDef {
         h.write_u8(u8::from(tombstone));
         h.write_u16(frozen.map_or(u16::MAX, |e| e.0));
         h.write_u8(arity);
-        h.write_u8(u8::from(has_opt));
-        h.write_u32(body.len() as u32);
-        for p in body {
-            match p {
-                MacroBodyPiece::Atom(va) => {
-                    h.write_u8(1);
-                    h.write_u8(va.kind as u8);
-                    h.write_bytes(va.text.as_str().as_bytes());
-                    h.write_u16(va.frozen_elem.map_or(u16::MAX, |e| e.0));
-                }
-                MacroBodyPiece::Param(idx) => {
-                    h.write_u8(2);
-                    h.write_u8(*idx);
+        match opt_default {
+            None => h.write_u8(0),
+            Some(toks) => {
+                h.write_u8(1);
+                hash_virtual_atoms(&mut h, toks);
+            }
+        }
+        match param_delimiters {
+            None => h.write_u8(0),
+            Some(delims) => {
+                h.write_u8(1);
+                h.write_u32(delims.len() as u32);
+                for d in delims {
+                    h.write_bytes(d.as_bytes());
                 }
             }
         }
+        hash_macro_body(&mut h, body);
         h.finish()
     }
 }
@@ -92,6 +125,31 @@ pub(crate) struct UserEnvDef {
     pub(crate) end_body: Arc<[VirtualAtom]>,
     pub(crate) shape: MacroShapeSummary,
     pub(crate) witness_hash128: u128,
+}
+
+impl UserEnvDef {
+    /// Computes an interner-independent 128-bit witness hash covering `opt_default`, `begin_body`, and `end_body`.
+    pub(crate) fn compute_witness(
+        name_str: &str,
+        arity: u8,
+        opt_default: Option<&[VirtualAtom]>,
+        begin_body: &[MacroBodyPiece],
+        end_body: &[VirtualAtom],
+    ) -> u128 {
+        let mut h = ParseHasher128::new(0x5553_4552_454E_5644);
+        h.write_bytes(name_str.as_bytes());
+        h.write_u8(arity);
+        match opt_default {
+            None => h.write_u8(0),
+            Some(toks) => {
+                h.write_u8(1);
+                hash_virtual_atoms(&mut h, toks);
+            }
+        }
+        hash_macro_body(&mut h, begin_body);
+        hash_virtual_atoms(&mut h, end_body);
+        h.finish()
+    }
 }
 
 /// User-defined named color (`\definecolor{name}{model}{spec}`).
@@ -582,6 +640,7 @@ pub(crate) enum ProbeWitness {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CompactReadSet {
     probes: Vec<(NamespaceId, SymKey, ProbeWitness)>,
+    expected_pkg_hash128: Option<u128>,
     required_active_pkgs: PkgMask,
     forbid_active_pkgs: PkgMask,
 }
@@ -612,14 +671,24 @@ impl CompactReadSet {
     #[inline]
     pub(crate) fn record_pkg_requirement(
         &mut self,
+        pkg_hash128: u128,
         active: PkgMask,
         autoload_checked_inactive: PkgMask,
     ) {
+        if self.expected_pkg_hash128.is_none() {
+            self.expected_pkg_hash128 = Some(pkg_hash128);
+        }
         self.required_active_pkgs = self.required_active_pkgs.union(active);
         self.forbid_active_pkgs = self.forbid_active_pkgs.union(autoload_checked_inactive);
     }
 
     pub(crate) fn merge_from_child(&mut self, child: &Self, prior_writes: &ChunkEnvDelta) {
+        if self.expected_pkg_hash128.is_none()
+            && prior_writes.global_delta.activated_pkgs.is_empty()
+            && prior_writes.local_delta.activated_pkgs.is_empty()
+        {
+            self.expected_pkg_hash128 = child.expected_pkg_hash128;
+        }
         self.required_active_pkgs = self.required_active_pkgs.union(child.required_active_pkgs);
         self.forbid_active_pkgs = self.forbid_active_pkgs.union(child.forbid_active_pkgs);
         for (ns, key, wit) in &child.probes {
@@ -632,8 +701,14 @@ impl CompactReadSet {
         }
     }
 
-    /// Verifies exact equality of every probed binding against `env` using `SymKey` + `Arc::ptr_eq`!
+    /// Verifies exact equality of package resolution precedence (`pkg_hash128`), active/forbidden
+    /// package masks, and every probed binding against `env` (`Codex #4876095636`)!
     pub(crate) fn matches_exact(&self, env: &BindingEnv) -> bool {
+        if let Some(exp_pkg_hash) = self.expected_pkg_hash128
+            && env.pkg_hash128 != exp_pkg_hash
+        {
+            return false;
+        }
         if (env.active_pkgs.0 & self.required_active_pkgs.0) != self.required_active_pkgs.0 {
             return false;
         }
@@ -881,6 +956,11 @@ impl BindingEnv {
     #[inline]
     pub(crate) fn pkg_order(&self) -> &[PkgId] {
         &self.pkg_order
+    }
+
+    #[inline]
+    pub(crate) fn pkg_hash128(&self) -> u128 {
+        self.pkg_hash128
     }
 
     #[inline]

@@ -16,7 +16,7 @@ use crate::parse::host::{
     AtomEntry, BindingDecl, DelimiterDiagnostics, Host, HostOpaqueRule, ScopeStyle, StopCond,
     StopOutcome,
 };
-use crate::parse::notice::{CodeUnit, ErrorId, NoticeSource, ParseHasher128, RelSpan};
+use crate::parse::notice::{CodeUnit, ErrorId, NoticeSource, RelSpan};
 use crate::parse::symbol::{GroupOpenTag, MacroShapeSummary, NamespaceId, SymbolId};
 use crate::parse::tree::{
     BinTransducer, ChunkPayload, NodeFlags, NonScriptXfer, RedCursor, RowBoundarySummary,
@@ -1579,12 +1579,15 @@ fn parse_mock_def(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
 
     let body_arc: Arc<[MacroBodyPiece]> = body_pieces.into();
     let delims_opt = has_delimited_params.then(|| Arc::<[Arc<str>]>::from(delimiters));
-    let mut h = ParseHasher128::new(0x4D4F_434B_4445_4631);
-    h.write_bytes(target_cs.as_bytes());
-    h.write_u8(arity);
-    h.write_u8(u8::from(has_delimited_params));
-    let witness_hash128 = h.finish()
-        ^ UserControlSeqDef::compute_witness(&target_cs, false, None, arity, false, &body_arc);
+    let witness_hash128 = UserControlSeqDef::compute_witness(
+        &target_cs,
+        false,
+        None,
+        arity,
+        None,
+        delims_opt.as_deref(),
+        &body_arc,
+    );
 
     let def = UserControlSeqDef {
         name_sym: sym,
@@ -1651,7 +1654,7 @@ fn parse_mock_let(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<Semanti
     } else if let Some(spec) = host.resolve_builtin_control_seq(rhs_cs) {
         let body: Arc<[MacroBodyPiece]> = Arc::from([]);
         let witness =
-            UserControlSeqDef::compute_witness(&lhs_cs, false, Some(spec.id), 0, false, &body);
+            UserControlSeqDef::compute_witness(&lhs_cs, false, Some(spec.id), 0, None, None, &body);
         UserControlSeqDef {
             name_sym: lhs_sym,
             def_id: None,
@@ -1666,7 +1669,7 @@ fn parse_mock_let(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<Semanti
         }
     } else {
         let body: Arc<[MacroBodyPiece]> = Arc::from([]);
-        let witness = UserControlSeqDef::compute_witness(&lhs_cs, true, None, 0, false, &body);
+        let witness = UserControlSeqDef::compute_witness(&lhs_cs, true, None, 0, None, None, &body);
         UserControlSeqDef {
             name_sym: lhs_sym,
             def_id: None,
@@ -3826,7 +3829,7 @@ fn claude_round1_o1_global_gen_gdef_and_const_indexed_registry() {
             frozen_elem: None,
             alias_sym: None,
         })]);
-        let witness = UserControlSeqDef::compute_witness("x", false, None, 0, false, &body);
+        let witness = UserControlSeqDef::compute_witness("x", false, None, 0, None, None, &body);
         BindingValue::ControlSeq(Arc::new(UserControlSeqDef {
             name_sym: sym_x,
             def_id: None,
@@ -4714,8 +4717,15 @@ fn round3_claude_and_codex_reproducers_and_60k_chained_differential_fuzz() {
             "d",
             RelSpan::new(0, 1),
         )]);
-        let opt_witness =
-            UserControlSeqDef::compute_witness("opt", false, None, 1, true, &opt_body);
+        let opt_witness = UserControlSeqDef::compute_witness(
+            "opt",
+            false,
+            None,
+            1,
+            Some(&opt_def_toks),
+            None,
+            &opt_body,
+        );
         let mut dummy_delta = crate::parse::ChunkEnvDelta::default();
         opt_env.set_binding(
             NamespaceId::CONTROL_SEQ,
@@ -5114,6 +5124,309 @@ fn round3_claude_and_codex_reproducers_and_60k_chained_differential_fuzz() {
                 &base_env,
                 &mut shared_lcg_cache,
             );
+        }
+    }
+}
+
+#[test]
+fn codex_round4_incoming_env_splice_opt_delim_witness_and_pkg_precedence_cache() {
+    let base_env = mock_env();
+    let mut cache = ParseCache::new(9950);
+    let ordinary_chunks: String = (0..45)
+        .map(|i| format!("t_{{{i}}}"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+
+    // ──────────────────────────────────────────────────────────────────────────
+    // 1. Codex #4876095537: `edit_parsed_formula` with an updated incoming `env_in`
+    //    (`\m = x` -> `\m = y`) must NOT retain stale `win.left_tree` semantics via
+    //    `splice_root_window`; it must route through `rewalk_root_with_chunk_cache`,
+    //    re-evaluating `\m -> y` while still reusing unaffected ordinary chunks!
+    // ──────────────────────────────────────────────────────────────────────────
+    {
+        let env_m_x = parse_full(
+            r"\gdef\m{x}",
+            &MOCK_REGISTRY,
+            &base_env,
+            &mut cache,
+            MathLevel::Disp,
+        )
+        .env_after_recovered;
+        let env_m_y = parse_full(
+            r"\gdef\m{y}",
+            &MOCK_REGISTRY,
+            &env_m_x,
+            &mut cache,
+            MathLevel::Disp,
+        )
+        .env_after_recovered;
+        assert_ne!(env_m_x.state_witness128(), env_m_y.state_witness128());
+
+        let mut src = format!(r"\m + {ordinary_chunks} + z_0");
+        let prev_under_x = parse_full(&src, &MOCK_REGISTRY, &env_m_x, &mut cache, MathLevel::Disp);
+        let z0 = src.rfind("z_0").unwrap();
+        let updated_under_y = assert_edit_matches_cold(
+            &prev_under_x,
+            &mut src,
+            z0..(z0 + 3),
+            "z_1",
+            &env_m_y,
+            &mut cache,
+        );
+        assert!(
+            updated_under_y.stats.ir_reused >= 20,
+            "expected unaffected ordinary leaves to still reuse ParseCache, got {:?}",
+            updated_under_y.stats
+        );
+        // Subsequent edit under the same `env_m_y` returns to direct root-window splicing:
+        let z1 = src.rfind("z_1").unwrap();
+        let next_under_y = assert_edit_matches_cold(
+            &updated_under_y,
+            &mut src,
+            z1..(z1 + 3),
+            "z_2",
+            &env_m_y,
+            &mut cache,
+        );
+        assert!(next_under_y.stats.cst_reused >= 30);
+
+        // Changing entry `MathLevel` (`Disp` -> `Inline`) must also invalidate retained root siblings:
+        let mut disp_src = format!(r"\sum_0^n + {ordinary_chunks} + z_0");
+        let prev_disp = parse_full(
+            &disp_src,
+            &MOCK_REGISTRY,
+            &base_env,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let dz0 = disp_src.rfind("z_0").unwrap();
+        let inc_inline = edit_parsed_formula(
+            &prev_disp,
+            (dz0 as u32)..((dz0 + 3) as u32),
+            "z_1",
+            &MOCK_REGISTRY,
+            &base_env,
+            &mut cache,
+            MathLevel::Inline,
+        );
+        disp_src.replace_range(dz0..(dz0 + 3), "z_1");
+        let cold_inline = parse_full(
+            &disp_src,
+            &MOCK_REGISTRY,
+            &base_env,
+            &mut cache,
+            MathLevel::Inline,
+        );
+        assert_eq!(inc_inline.program.root, cold_inline.program.root);
+    }
+
+    // ──────────────────────────────────────────────────────────────────────────
+    // 2. Codex #4876095616: `UserControlSeqDef::compute_witness` must hash both
+    //    `opt_default` tokens and `param_delimiters` sequences so changing only an
+    //    optional default or delimiter invalidates `state_witness128()` and `ParseCache`!
+    // ──────────────────────────────────────────────────────────────────────────
+    {
+        let make_opt_env = |mut env: BindingEnv, default_ch: &str| -> BindingEnv {
+            let sym = env.intern_symbol("opt");
+            let body: Arc<[MacroBodyPiece]> = Arc::from([MacroBodyPiece::Param(0)]);
+            let def_toks: Arc<[VirtualAtom]> = Arc::from([VirtualAtom::plain(
+                LexAtomKind::CharTok,
+                default_ch,
+                RelSpan::new(0, 1),
+            )]);
+            let witness = UserControlSeqDef::compute_witness(
+                "opt",
+                false,
+                None,
+                1,
+                Some(&def_toks),
+                None,
+                &body,
+            );
+            let mut delta = crate::parse::ChunkEnvDelta::default();
+            env.set_binding(
+                NamespaceId::CONTROL_SEQ,
+                sym,
+                BindingValue::ControlSeq(Arc::new(UserControlSeqDef {
+                    name_sym: sym,
+                    def_id: None,
+                    is_undefined_tombstone: false,
+                    frozen_element: None,
+                    arity: 1,
+                    opt_default: Some(def_toks),
+                    param_delimiters: None,
+                    body,
+                    shape: MacroShapeSummary {
+                        has_opt_arg: true,
+                        ..MacroShapeSummary::default()
+                    },
+                    witness_hash128: witness,
+                })),
+                true,
+                &mut delta,
+            );
+            env
+        };
+
+        let mut opt_cache = ParseCache::new(9951);
+        let env_opt_a = make_opt_env(base_env.clone(), "a");
+        let env_opt_b = make_opt_env(env_opt_a.clone(), "b");
+        assert_ne!(
+            env_opt_a.state_witness128(),
+            env_opt_b.state_witness128(),
+            "changing only optional default `a` -> `b` must change BindingEnv::state_witness128()"
+        );
+
+        let mut opt_src = format!(r"{{\opt}} + {ordinary_chunks} + z_0");
+        let oa0 = parse_full(
+            &opt_src,
+            &MOCK_REGISTRY,
+            &env_opt_a,
+            &mut opt_cache,
+            MathLevel::Disp,
+        );
+        // Warm `ParseCache` for Leaf 0 (`{\opt} + ...`) under `env_opt_a`:
+        let z0 = opt_src.rfind("z_0").unwrap();
+        let oa1 = assert_edit_matches_cold(
+            &oa0,
+            &mut opt_src,
+            z0..(z0 + 3),
+            "z_1",
+            &env_opt_a,
+            &mut opt_cache,
+        );
+        // Now edit under `env_opt_b` reusing the SAME `opt_cache` — Leaf 0 must NOT replay stale `"a"`!
+        let z1 = opt_src.rfind("z_1").unwrap();
+        let _ = assert_edit_matches_cold(
+            &oa1,
+            &mut opt_src,
+            z1..(z1 + 3),
+            "z_2",
+            &env_opt_b,
+            &mut opt_cache,
+        );
+
+        // Also verify `param_delimiters` (`->` vs `=>` with identical arity & body) change `compute_witness`:
+        let d_body: Arc<[MacroBodyPiece]> = Arc::from([MacroBodyPiece::Param(0)]);
+        let delims_1: [Arc<str>; 1] = [Arc::from("->")];
+        let delims_2: [Arc<str>; 1] = [Arc::from("=>")];
+        let w_d1 =
+            UserControlSeqDef::compute_witness("d", false, None, 1, None, Some(&delims_1), &d_body);
+        let w_d2 =
+            UserControlSeqDef::compute_witness("d", false, None, 1, None, Some(&delims_2), &d_body);
+        assert_ne!(w_d1, w_d2);
+    }
+
+    // ──────────────────────────────────────────────────────────────────────────
+    // 3. Codex #4876095636: Package resolution precedence changes (with identical
+    //    `owner_id` and identical `active_pkgs` bitmask!) must NOT match or promote
+    //    `ParseCache` entries cached under the previous precedence order!
+    // ──────────────────────────────────────────────────────────────────────────
+    {
+        static OVERRIDE_ALPHA2: ElementSpec = ElementSpec {
+            id: ElementId(92),
+            debug_name: "override_alpha_round4",
+            package: PKG_EXT,
+            triggers: &[TriggerPattern::ControlSeq("alpha")],
+            active_modes: ModeMask::MATH,
+            role: ElementRole::Atom,
+            algebra: PURE_ALG,
+            slots: &[],
+            doc: default_doc("override \\alpha -> A"),
+            dispatch: ElementDispatch::FastSymbol {
+                ch: 'A',
+                class: SemAtomClass::Ord,
+                sym_kind: SymKind::Letter,
+            },
+            finalize_split: None,
+            lsp: ElementLspHooks::NONE,
+        };
+        static PRIO_PKGS: &[PackageSpec] = &[
+            PackageSpec {
+                id: PKG_BASE,
+                name: "base",
+                default_priority: 5,
+                dependencies: &[],
+                elements: BASE_ELEMENTS,
+            },
+            PackageSpec {
+                id: PKG_EXT,
+                name: "ext",
+                default_priority: 5,
+                dependencies: &[],
+                elements: &[&OVERRIDE_ALPHA2],
+            },
+        ];
+        static PRIO_REG: ElementRegistry = ElementRegistry::new(PRIO_PKGS);
+
+        // Both environments share `owner_id = 77` and have the EXACT SAME `active_pkgs` bitmask
+        // (`PKG_BASE | PKG_EXT`), differing ONLY in precedence (`[BASE, EXT]` vs `[EXT, BASE]`)!
+        let env_base_wins = BindingEnv::with_packages(
+            77,
+            &[(PKG_BASE, 5), (PKG_EXT, 5)],
+            &[],
+            crate::parse::element::PkgMask::EMPTY,
+        );
+        let env_ext_wins = BindingEnv::with_packages(
+            77,
+            &[(PKG_BASE, 5)],
+            &[PKG_EXT],
+            crate::parse::element::PkgMask::EMPTY,
+        );
+        assert_eq!(env_base_wins.active_pkgs(), env_ext_wins.active_pkgs());
+        assert_ne!(env_base_wins.pkg_hash128(), env_ext_wins.pkg_hash128());
+
+        let mut prio_cache = ParseCache::new(9952);
+        let mut prio_src = format!(r"\alpha + {ordinary_chunks} + z_0");
+        let pb0 = parse_full(
+            &prio_src,
+            &PRIO_REG,
+            &env_base_wins,
+            &mut prio_cache,
+            MathLevel::Disp,
+        );
+        // Warm `ParseCache` for Leaf 0 (`\alpha + ...` -> `'α'`) via a tail edit under `env_base_wins`:
+        let z0 = prio_src.rfind("z_0").unwrap();
+        let pb1 = edit_parsed_formula(
+            &pb0,
+            (z0 as u32)..((z0 + 3) as u32),
+            "z_1",
+            &PRIO_REG,
+            &env_base_wins,
+            &mut prio_cache,
+            MathLevel::Disp,
+        );
+        prio_src.replace_range(z0..(z0 + 3), "z_1");
+
+        // Now edit under `env_ext_wins` reusing the SAME `prio_cache` — Leaf 0 MUST re-resolve `\alpha -> 'A'`!
+        let z1 = prio_src.rfind("z_1").unwrap();
+        let pe_inc = edit_parsed_formula(
+            &pb1,
+            (z1 as u32)..((z1 + 3) as u32),
+            "z_2",
+            &PRIO_REG,
+            &env_ext_wins,
+            &mut prio_cache,
+            MathLevel::Disp,
+        );
+        prio_src.replace_range(z1..(z1 + 3), "z_2");
+        let mut cold_prio_cache = ParseCache::new(9953);
+        let pe_cold = parse_full(
+            &prio_src,
+            &PRIO_REG,
+            &env_ext_wins,
+            &mut cold_prio_cache,
+            MathLevel::Disp,
+        );
+        assert_eq!(pe_inc.program.root, pe_cold.program.root);
+        if let SemanticKind::Row { items, .. } = &pe_inc.program.root.kind {
+            assert!(
+                matches!(items[0].node.kind, SemanticKind::Sym { raw_ch: 'A', .. }),
+                "expected PKG_EXT precedence override `A`, got {:?}",
+                items[0].node.kind
+            );
+        } else {
+            panic!("expected root Row");
         }
     }
 }
