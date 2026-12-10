@@ -2,7 +2,7 @@
 
 Status: **code-level architectural blueprint** unifying Stage 1 (`src/cst.rs`), Stage 2 (`src/semantic/`), and `mhchem` splicing (`src/mhchem/`) into a single **Syntax-Agnostic Parse Kernel (`parse::core`) + Self-Contained Stateless Syntax Elements (`parse::elements`)**.
 
-One unified parser — monomorphized over a zero-cost [`ParseSink`](#23-compile-time-parsesink-monomorphization-zero-lsp-overhead-in-batch-mode) (`BatchSink` for one-shot rendering, `FullSink` for stateful editing and LSP) — serves as the **sole source of truth** for:
+One unified parser — compiled **once** per element (`1×` WASM codegen) with a branch-predicted [`Sink`](#23-single-codegen-sink-dispatch-zero-batch-allocations-zero-2x-wasm-bloat) (`Sink::Batch` for one-shot rendering, `Sink::Full` for stateful editing and LSP) — serves as the **sole source of truth** for:
 
 1. **Output (`src/compose/`, `equations.rs`, `linebreak.rs`, `render.rs`, `session.rs`)**: Deterministic `Q16.16` TeX Appendix G layout, equation numbering, Knuth-Plass line breaking, `RenderTape` (`FCTP`), `ShapeOutlines` (`FCGO`), and `noerrors` recovery (`IR_VERSION = 1`, [docs/ir.md](ir.md)).
 2. **Full-Featured Editor & LSP (`src/lsp/` & `crates/formula-lsp`)**: Multi-error diagnostics with quick-fixes, semantic tokens (`full` / `range` / `delta`), lexical go-to-definition, find-references, safe scoped rename, context-exact completion, signature help, macro-expansion + live SVG hover previews, document/workspace outline, structural selection/folding/linked-editing spans, color swatches, inline hints, and lossless grid-aligning formatting across native stdio servers and WebAssembly/FFI hosts.
@@ -49,32 +49,33 @@ Stage 2 currently maintains **two parallel lowering mechanisms** side by side:
 
 ---
 
-## 2. Clean-Slate Architecture, Zero-Cost Sinks & Naming Conventions
+## 2. Clean-Slate Architecture, Single-Codegen `Sink` & Naming Conventions
 
-### 2.1 Nine Architectural Invariants (`INV-1` .. `INV-9`)
+### 2.1 Ten Architectural Invariants (`INV-1` .. `INV-10`)
 
 | Invariant | Mandate | Structural & Compile-Time Enforcement |
 |---|---|---|
-| **`INV-1` Single Grammar & Scheduler, Monomorphized `ParseSink`** | Batch rendering (`render_latex*`, `render_document*`, `render_latex_segments`) and stateful editing/LSP (`Session`, `Document`) execute the **exact same** scheduler and `Element` hooks, parameterized over `S: ParseSink` (`BatchSink` vs. `FullSink`). `is_strict()` does not exist; `BatchSink` incurs **zero** green-tree, hashing, or LSP allocation overhead. | Monomorphized `Host<'a, 's, S: ParseSink>`; differential test enforces `BatchSink == FullSink.strict_projection()`. |
-| **`INV-2` Syntax-Agnostic Kernel & Build-Time Tables** | `parse::core` knows **zero** specific TeX command names, environment headers, or package enums. Syntax nodes store `(ElementId(u16), RoleTag(u8))` resolved against a compile-time `&'static ElementRegistry` with build-time perfect-hash lookup and a per-instance `PkgMask(u64)` bitset (zero `OnceLock`/`LazyLock` globals). | `parse::core` imports nothing from `parse::elements`; build-time generated `element_index_data.rs`. |
-| **`INV-3` Core as Sole Owner, Scheduler & `stack::Calls` Driver** | Only `parse::core` owns `TextRope`, `AtomScanner`, `CoreCursor`, `SpliceStack`, `GroupFrame` stacks, `SyntaxChunk` B-trees, `ParseCache`, `BindingEnv`, and `BudgetLedger`. Element hooks access Core strictly via concrete `&mut Host<'a, 's, S>` (`pub(in crate::parse::core)` fields — 100% static inlining, zero `dyn` vtable cost) and recurse via `src/stack.rs` (`Calls` / `Arena`). | Private fields on `Host`; `MAX_NESTING = 800` counts logical TeX nesting levels; iterative $O(1)$-stack `Drop` & worklist walks everywhere. |
-| **`INV-4` Self-Contained Stateless Elements Covering Full TeX Algebra** | Every construct is a `const ElementSpec` declaring one of TeX's four exact roles — `Atom`, `NucleusModifier` (`^`, `_`, `'`, `\limits`), `ScopeSwitch` (`\color`, `\bf`, `\displaystyle`), or `GroupSplit` (`\over`, `\choose`) — plus Core-owned scoped container state (`host.group_state_mut::<T>()`). Elements own **zero** mutable state, buffers, lexers, or side stacks. | `#![forbid(unsafe_code)]` and zero static state in `parse::elements`. |
-| **`INV-5` Zero Re-Lexing Round-Trips & Provenance `SpliceFrame`s** | Macros, `\newenvironment`, `array` `>{...}`/`<{...}` templates, `\DeclarePairedDelimiter`, `physics`, and `mhchem` (`mhchemParser` + `texify` + `MhchemReplacements` augmented with `ProvenanceBuf`) push pre-tokenized `SpliceFrame`s onto `CoreCursor` preserving user byte spans. | `AtomScanner` private to `parse::core::lexer`; zero mid-lowering `reconstruct_text() + parse_cst()` calls. |
-| **`INV-6` Persistent `TextRope` & Position-Independent Green B-Trees** | Source text lives in an `Arc`-shared $B = 32$ `TextRope` (`<= 1024`-byte leaves summarizing `(byte_len, utf16_len, line_breaks)`), giving $O(1)$ snapshot cloning, sublinear prefix/middle/suffix edits without full-buffer `memmove`, and built-in $O(\log N)$ UTF-8 ↔ UTF-16 conversion. Green nodes/chunks store only parent-relative `u32` lengths. | Zero absolute byte offsets in green trees ($O(1)$ prefix-shift immunity). |
-| **`INV-7` Macro-Aware & Raw-Span-Safe $O(\log N + |\Delta|)$ Incremental Parse** | Dirty-window boundaries respect `NodeFlags::OPAQUE_LEX` (`\verb`, `%`, `\ce`, plain `\text`) and container `LexMode`, and classify Dyck/barrier/split behavior against **`BindingEnv` + `ElementRegistry`** (never static registry alone), with Right-Biased Unclosed Horizon and `BodyStructure::Grid` row B-trees. | Verified by 50,000-step macro/let/autoload/unbalanced differential fuzzing against cold parse. |
-| **`INV-8` Collision-Verified Cache, Exact `EnvEpoch`, Zero New Runtime Deps** | Cache hits on `hash128` buckets are always verified via `Arc::ptr_eq` or iterative structural `PartialEq`. `BindingEnv` uses exact monotonic `(session_id, epoch: u64)` + CoW `Arc::ptr_eq` verification in `&mut ParseCache` (zero hash-collision aliasing, zero interior mutability on `Send + Sync` snapshots). `formula-core` adds **zero** new runtime dependencies. | `Cargo.toml` audit (`ttf-parser` + optional `serde` only). |
-| **`INV-9` Unified Single-Word Public API (Zero `g/j/y` Identifiers)** | Consolidates onto existing `Session` (single formula), `Document` (multi-formula), and `Snapshot` (layout + optional syntax view), exposing concise single-word methods across Rust, C, Swift, Kotlin, C#, and TypeScript/WASM with zero `g`, `j`, or `y` letters in audited public identifiers. | Enforced by `zero_g_j_y_public_identifier_audit` in `tests/incremental.rs`. |
+| **`INV-1` Single Grammar & Single Codegen (`Sink` Enum)** | Batch rendering (`render_latex*`, `render_document*`, `render_latex_segments`) and stateful editing/LSP (`Session`, `Document`) execute the **exact same** scheduler and single-compiled `Element` hooks (`1×` WASM codegen), dispatching output construction through `Sink::{Batch, Full(&mut FullBuilder)}`. `is_strict()` does not exist; `Sink::Batch` allocates **zero** green nodes, hashes, or LSP tables. | Single `Host<'a, 's>` driver; WASM binary size & Callgrind `ir=1%` gates. |
+| **`INV-2` Exact Pre-Error State Equivalence** | **Before the first `DiagOrigin::Strict` (`seq == 0`) is emitted, `Sink::Full` executes the exact same control-flow and parser state transitions as `Sink::Batch`.** Recovery mutations (auto-closing unclosed groups, cell resynchronization) may run **only after** `seq == 0` is recorded and `env_at_first_error` is frozen (or emit pure side-effect-free `DiagOrigin::Recovery` lints). | Structural guarantee that `first_strict_error()` and `env_at_first_error` match `Sink::Batch` identically. |
+| **`INV-3` Syntax-Agnostic Kernel & Build-Time Tables** | `parse::core` knows **zero** specific TeX command names, environment headers, or package enums. Syntax nodes store `(ElementId(u16), RoleTag(u8))` resolved against a compile-time `&'static ElementRegistry` with build-time perfect-hash lookup and a per-instance `PkgMask(u64)` bitset (zero `OnceLock`/`LazyLock` globals). | `parse::core` imports nothing from `parse::elements`; build-time generated `element_index_data.rs`. |
+| **`INV-4` Core as Sole Owner, Scheduler & `stack::Calls` Driver** | Only `parse::core` owns `TextRope`, `AtomScanner`, `CoreCursor`, `SpliceStack`, `GroupFrame` stacks, `SyntaxChunk` B-trees, `ParseCache`, `BindingEnv`, and `BudgetLedger`. Element hooks access Core strictly via concrete `&mut Host<'a, 's>` (`pub(in crate::parse::core)` fields — 100% static inlining, zero `dyn` vtable cost) and recurse via `src/stack.rs` (`Calls` / `Arena`). | Private fields on `Host`; `MAX_NESTING = 800` counts logical TeX nesting levels; iterative $O(1)$-stack `Drop` & worklist walks everywhere. |
+| **`INV-5` Self-Contained Stateless Elements Covering Full TeX Algebra** | Every construct is a `const ElementSpec` declaring one of TeX's four exact roles — `Atom`, `NucleusModifier` (`^`, `_`, `'`, `\limits`), `ScopeSwitch` (`\color`, `\bf`, `\displaystyle` — recorded as list-segment style markers), or `GroupSplit` (`\over`, `\choose` — resetting denominator style to `group.entry_style`) — plus Core-owned container state (`host.group_state_mut::<T>()`). Elements own **zero** mutable state, buffers, lexers, or side stacks. | `#![forbid(unsafe_code)]` and zero static state in `parse::elements`. |
+| **`INV-6` Zero Re-Lexing Round-Trips & Provenance `SpliceFrame`s** | Macros, `\newenvironment`, `array` `>{...}`/`<{...}` templates, `\DeclarePairedDelimiter`, `physics`, and `mhchem` (`mhchemParser` + `texify` + `MhchemReplacements` augmented with `ProvenanceBuf`) push pre-tokenized `SpliceFrame`s onto `CoreCursor` preserving user byte spans. | `AtomScanner` private to `parse::core::lexer`; zero mid-lowering `reconstruct_text() + parse_cst()` calls. |
+| **`INV-7` Persistent 4-Metric `TextRope` & Position-Independent Green B-Trees** | Source text lives in an `Arc`-shared $B = 32$ `TextRope` (`<= 1024`-byte leaves summarizing `(byte_len, utf16_len, scalar_len, line_breaks)`), giving $O(1)$ snapshot cloning, sublinear prefix/middle/suffix edits without full-buffer `memmove`, and $O(\log N)$ UTF-8 / UTF-16 / UTF-32 conversion. Green nodes/chunks store only parent-relative `u32` lengths. | Zero absolute byte offsets in green trees ($O(1)$ prefix-shift immunity). |
+| **`INV-8` Call-Span, Macro-Aware & Raw-Span-Safe $O(\log N + |\Delta|)$ Incremental Parse** | Call nodes enclose their full consumed argument/delimiter span (`\def\x#1\stop`, `\f[9]`) as non-isolating nodes; dirty windows respect `NodeFlags::OPAQUE_LEX` (`\verb`, `%`, `\ce`, plain `\text`), `DELIMITED_ARGS`, `PEEKED_AHEAD`, brace-depth-0 grid row breaks, and classify Dyck/barrier/split behavior against **`BindingEnv` + `ELEMENT_INDEX`**. | Verified by 50,000-step delimited-`\def` / `\let` / `autoload` / unbalanced differential fuzzing. |
+| **`INV-9` Collision-Verified Cache, Exact `EnvEpoch`, Zero New Runtime Deps** | Cache hits on `hash128` buckets are always verified via `Arc::ptr_eq` or iterative structural `PartialEq`, keyed on chunk **entry** `ScopeStyle`. `BindingEnv` uses exact monotonic `(session_id, epoch: u64)` + CoW `Arc::ptr_eq` verification in `&mut ParseCache` (zero hash-collision aliasing, zero interior mutability on `Send + Sync` snapshots). `formula-core` adds **zero** new runtime dependencies. | `Cargo.toml` audit (`ttf-parser` + optional `serde` only). |
+| **`INV-10` Unified Single-Word Public API (Zero `g/j/y` Identifiers)** | Consolidates onto existing `Session` (single formula), `Document` (multi-formula), and `Snapshot` (layout + optional syntax view), exposing concise single-word methods across Rust, C, Swift, Kotlin, C#, and TypeScript/WASM with zero `g`, `j`, or `y` letters in audited public identifiers. | Enforced by `zero_g_j_y_public_identifier_audit` in `tests/incremental.rs`. |
 
 ### 2.2 Ownership & Dataflow Topology
 
 ```mermaid
 flowchart TB
     subgraph Kernel["1. Syntax-Agnostic Kernel (src/parse/core/) — CLOSED TO SYNTAX CHANGES"]
-        ROPE["TextRope (B=32, <=1 KiB leaves: byte_len + utf16_len + line_breaks)"]
+        ROPE["TextRope (B=32, <=1 KiB leaves: byte_len + utf16_len + scalar_len + line_breaks)"]
         CUR["AtomScanner + CoreCursor + Provenance SpliceStack"]
-        HOST["Concrete Host&lt;'a, 's, S: ParseSink&gt; on stack::Calls Arena"]
-        GRP["Core-Owned GroupFrame / RowFrame Stack (ScopeStyle + GroupSplit + Typed State Slots)"]
-        BTREE["SyntaxChunk B-Tree (B=32, Opaque-Lex & BindingEnv-Aware Dyck Horizon)"]
+        HOST["Concrete Host&lt;'a, 's&gt; on stack::Calls Arena (1x Compiled Element Bodies)"]
+        GRP["Core-Owned GroupFrame / RowFrame Stack (EntryStyle + StyleSegments + GroupSplit + State Slots)"]
+        BTREE["SyntaxChunk B-Tree (B=32, Call-Span, Opaque-Lex & BindingEnv-Aware Dyck Horizon)"]
         ENV["CoW BindingEnv (PkgMask u64 + EnvEpoch u64 + CompactReadSet)"]
         ROPE --> CUR --> HOST
         HOST <--> GRP
@@ -84,80 +85,86 @@ flowchart TB
 
     subgraph Elements["2. Self-Contained Stateless Elements (src/parse/elements/) — ADD SYNTAX HERE ONLY"]
         IDX["Build-Time ELEMENT_INDEX (Perfect Hash + FastDispatch Leaf Table)"]
-        SPEC["const ElementSpec { role, algebra, slots, doc, hooks, lsp }"]
+        SPEC["const ElementSpec { role, algebra, slots, doc, dispatch, lsp }"]
         IDX --> SPEC
     end
 
-    HOST -- "Static inline FastDispatch or async/sync hook(&mut Host)" --> SPEC
+    HOST -- "Static inline FastDispatch or single async/sync hook(&mut Host)" --> SPEC
     SPEC -- "Calls Host methods; zero owned state or side stacks" --> HOST
 
-    HOST -- "S = BatchSink (zero green/LSP allocs)" --> BATCH["LoweredProgram + First Strict Error\n(render_latex*, render_document*, ir <= 1% gate)"]
-    HOST -- "S = FullSink (lossless green B-tree + bindings)" --> FULL["ParsedFormula attached to Snapshot\n(Session & Document)"]
+    HOST -- "Sink::Batch (0 green/LSP allocs, halts on seq==0)" --> BATCH["LoweredProgram + First Strict Error\n(render_latex*, render_document*, ir <= 1% & 1x WASM size)"]
+    HOST -- "Sink::Full (lossless green B-tree + bindings)" --> FULL["ParsedFormula attached to Snapshot\n(Session & Document)"]
 
     BATCH --> COMP["Stage 3: compose / equations / linebreak -> Snapshot -> RenderTape (FCTP / FCGO)"]
     FULL --> COMP
     FULL --> LSP["Generic LSP Query Layer (src/lsp/) & Server (crates/formula-lsp/)"]
 ```
 
-### 2.3 Compile-Time `ParseSink` Monomorphization (Zero LSP Overhead in Batch Mode)
+### 2.3 Single-Codegen `Sink` Dispatch (Zero Batch Allocations, Zero `2x` WASM Bloat)
 
-To prevent cold batch rendering (`render_latex`, `render_document`) from paying a single instruction for green syntax trees, 128-bit node hashes, trivia tokens, `SymbolTable`, or `SemanticToken` runs while maintaining **strictly one parser implementation**:
+Because `formula-core-wasm`, `formula-core-ffi`, and `formula-core-uniffi` export **both** batch `Renderer` and interactive `Session`, monomorphizing every element hook twice (`(batch, full)`) would duplicate hundreds of grammar functions and bloat the `.wasm` binary (contrary to PR #71's single-codegen rule). Instead, `Host<'a, 's>` holds a two-variant `Sink<'s>` enum:
 
 ```rust
 // crates/formula-core/src/parse/core/sink.rs
 
-pub trait ParseSink {
-    const BUILD_SYNTAX_TREE: bool;
-    const ABORT_ON_FIRST_STRICT_ERR: bool;
+pub(crate) enum Sink<'s> {
+    /// One-shot batch mode (`render_latex*`, `render_document*`, `render_latex_segments`):
+    /// allocates zero green nodes, computes zero node hashes, and halts at `strict_seq == 0`.
+    Batch,
+    /// Stateful editor/LSP mode (`Session`, `Document`): builds lossless `SyntaxNode` B-trees,
+    /// `NodeSemanticIndex`, `SymbolTable`, `RelSemToken` runs, and multi-error `Notice`s.
+    Full(&'s mut FullBuilder),
+}
 
-    type NodeMarker: Copy;
-    type TokenHandle: Copy;
+impl<'a, 's> Host<'a, 's> {
+    #[inline(always)]
+    pub fn open_node(&mut self, elem: ElementId, role: RoleTag, mode: LexMode) -> NodeMarker {
+        match &mut self.sink {
+            Sink::Batch => NodeMarker::NONE,
+            Sink::Full(b) => b.open_node(elem, role, mode),
+        }
+    }
 
-    fn open_node(&mut self, elem: ElementId, role: RoleTag, mode: LexMode) -> Self::NodeMarker;
-    fn push_token(&mut self, role: RoleTag, class: SemTokClass, span: RelSpan);
-    fn close_node(&mut self, m: Self::NodeMarker, sem: Option<&Arc<SemanticNode>>);
-    fn record_def(&mut self, def: DefRecord);
-    fn record_ref(&mut self, r: RefRecord);
-    fn record_expansion(&mut self, exp: ExpansionRecord);
+    #[inline(always)]
+    pub fn close_node(&mut self, m: NodeMarker, sem: Option<&Arc<SemanticNode>>) {
+        if let Sink::Full(b) = &mut self.sink {
+            b.close_node(m, sem);
+        }
+    }
 }
 ```
 
-* **`BatchSink` (`BUILD_SYNTAX_TREE = false`, `ABORT_ON_FIRST_STRICT_ERR = true`)**:
-  All six trait methods are `#[inline(always)]` empty `()` no-ops (`type NodeMarker = ();`). Because current `main` (`compile_cst_strict`) allocates and hashes a full `Arc<CstNode>` tree only to flatten and discard it immediately (`flatten_cst_for_strict`), `BatchSink` actually performs **fewer** allocations and instructions than `main`, easily satisfying CI's `--callgrind-limits='ir=1%'` gate. Halting immediately on the first strict error also guarantees post-error `\def`, `\gdef`, `\label`, or `\require` tokens are never executed in batch `render_document*`.
-* **`FullSink` (`BUILD_SYNTAX_TREE = true`, `ABORT_ON_FIRST_STRICT_ERR = false`)**:
-  Materializes the lossless `SyntaxNode` B-tree, `NodeSemanticIndex`, `SymbolTable`, `RelSemToken` runs, and both `DiagOrigin::Strict` and `DiagOrigin::Recovery` notices for `Session`, `Document`, and `crates/formula-lsp`.
+* **`1×` Code Size**: Every element hook is compiled **once**.
+* **Zero-Allocation Batch Fast Path**: Throughout an entire `render_latex` call, `self.sink` is `Sink::Batch` 100% of the time (a single 100%-predicted branch-predictor check at `open_node` / `close_node` / `record_def`), avoiding all `Arc<CstNode>` allocations, `Hasher128` passes, and `flatten_cst_for_strict` traversals that `main` currently performs!
 
 ### 2.4 Public Naming & Zero-Deps Policy (`Session`, `Document`, `Snapshot`)
 
-1. **Unified Public Handles & Zero-`g/j/y` Naming (`INV-9`)**:
-   Instead of introducing parallel `ParseSession` / `DocumentSession` / `ParseSnapshot` / `LspEngine` / `EngineConfig` types (which fragment the FFI surface and contain forbidden `g`/`j`/`y` letters), public APIs unify onto:
-   * **`Session`** (`src/session.rs`): Single-formula stateful live editor owning `TextRope`, `ParseCache`, `ComposeCache`, ping-pong `RenderTape`s, and the current **`Snapshot`** (which carries both `Frame` layout and `ParsedFormula` syntax/symbol tables).
-   * **`Document`** (`src/document.rs`): Multi-formula incremental coordinator (matching `Renderer::document`) owning `Vec<FormulaSlot>` with cross-formula `BindingEnv`, equation-counter, and `\label` ↔ `\ref` early-cutoff propagation.
-   * **Audited Public Editor/LSP Types & Single-Word Binding Methods** (zero `g`, `j`, `y` across all Rust/FFI/UniFFI/WASM public identifiers):
+1. **Unified Public Handles & Zero-`g/j/y` Naming (`INV-10`)**:
+   Public APIs unify onto **`Session`** (single formula), **`Document`** (multi-formula, matching `Renderer::document`), and **`Snapshot`** (layout + optional `ParsedFormula` syntax view):
 
-     | LSP 3.17 Capability | `Session` / `Document` Method (Rust, Swift, Kotlin, C#, TS) | Public Return Type (Zero `g/j/y`) |
-     |---|---|---|
-     | Incremental Edit / Reset | `edit`, `reset`, `source` | `&Snapshot` / `&str` |
-     | Diagnostics (Push & Pull) | `issues`, `notices`, `revision` | `&[ParseIssue]`, `&[Notice]`, `u64` |
-     | Completion | `complete` | `Vec<Candidate>` |
-     | Signature Help | `help` | `Option<CallHelp>` (`Vec<ParamInfo>`) |
-     | Hover (+ Expansion & SVG) | `hover` | `Option<HoverInfo>` |
-     | Go to Definition / Decl | `definition` | `Option<SourceLoc>` |
-     | Find References | `references` | `Vec<SourceLoc>` |
-     | Prepare & Scoped Rename | `rename` | `Result<Vec<TextEdit>, &'static str>` |
-     | Semantic Tokens (Full/Delta) | `tokens`, `tokens_delta` | `Vec<TokenSpan>`, `TokenDelta` |
-     | Document / Workspace Symbols | `outline` | `Vec<OutlineItem>` |
-     | Code Actions & Quick-Fixes | `actions` | `Vec<EditAction>` (`Vec<Fix>`) |
-     | Lossless Grid Formatting | `format` | `Vec<TextEdit>` |
-     | Folding & Selection Ranges | `folds`, `expand` | `Vec<FoldSpan>`, `Vec<TextSpan>` |
-     | Highlights & Linked Editing | `occurrences`, `paired` | `Vec<TextSpan>`, `Option<LinkedSpans>` |
-     | Color Picker & Inlay Hints | `swatches`, `hints` | `Vec<ColorSwatch>`, `Vec<InlineHint>` |
+   | LSP 3.17 Capability | `Session` / `Document` Method (Rust, Swift, Kotlin, C#, TS) | Public Return Type (Zero `g/j/y`) |
+   |---|---|---|
+   | Incremental Edit / Reset | `edit`, `reset`, `source` | `&Snapshot` / `&str` |
+   | Diagnostics (Push & Pull) | `issues`, `notices`, `revision` | `&[ParseIssue]`, `&[Notice]`, `u64` |
+   | Completion | `complete` | `Vec<Candidate>` |
+   | Signature Help | `help` | `Option<CallHelp>` (`Vec<ParamInfo>`) |
+   | Hover (+ Expansion & SVG) | `hover` | `Option<HoverInfo>` |
+   | Go to Definition / Decl | `definition` | `Option<SourceLoc>` |
+   | Find References | `references` | `Vec<SourceLoc>` |
+   | Prepare & Scoped Rename | `rename` | `Result<Vec<TextEdit>, &'static str>` |
+   | Semantic Tokens (Full/Delta) | `tokens`, `tokens_delta` | `Vec<TokenSpan>`, `TokenDelta` |
+   | Document / Workspace Symbols | `outline` | `Vec<OutlineItem>` |
+   | Code Actions & Quick-Fixes | `actions` | `Vec<EditAction>` (`Vec<Fix>`) |
+   | Lossless Grid Formatting | `format` | `Vec<TextEdit>` |
+   | Folding & Selection Ranges | `folds`, `expand` | `Vec<FoldSpan>`, `Vec<TextSpan>` |
+   | Highlights & Linked Editing | `occurrences`, `paired` | `Vec<TextSpan>`, `Option<LinkedSpans>` |
+   | Color Picker & Inlay Hints | `swatches`, `hints` | `Vec<ColorSwatch>`, `Vec<InlineHint>` |
 
    Position unit negotiation uses `pub enum CodeUnit { Utf8 = 0, Utf16 = 1, Utf32 = 2 }`.
 
-2. **Runtime Dependency Policy (`INV-8`)**:
-   * **`crates/formula-core`**: **Zero new runtime dependencies** (`ttf-parser` + optional `serde` only). Small inline buffers use a safe 50-line in-crate `InlineSlice<T, const N: usize>` modeled on existing `CompactText` (`src/cst.rs:135-183`), and optional slices use `Option<Arc<[T]>>` (`None` = 8 bytes, zero heap alloc).
-   * **`crates/formula-lsp`**: Uses existing workspace `serde` + `serde_json` (`Cargo.toml:19-20`) over a synchronous `std::io::{BufRead, Write}` `Content-Length` JSON-RPC 2.0 loop — **zero async runtime (`tokio`), zero `tower-lsp`, and zero `lsp-types` dependency required** (whether to adopt `lsp-types` vs. lean internal wire structs is isolated in [§8 Open Decisions](#8-open-review-decisions)).
+2. **Runtime Dependency Policy (`INV-9`)**:
+   * **`crates/formula-core`**: **Zero new runtime dependencies** (`ttf-parser` + optional `serde` only). Small inline buffers use a safe 50-line in-crate `InlineSlice<T, const N: usize>` modeled on `CompactText` (`src/cst.rs:135-183`), and optional slices use `Option<Arc<[T]>>`.
+   * **`crates/formula-lsp`**: Uses existing workspace `serde` + `serde_json` (`Cargo.toml:19-20`) over synchronous `std::io::{BufRead, Write}` `Content-Length` JSON-RPC 2.0 framing — zero async runtime (`tokio`) or `tower-lsp` required (see [§8 Open Review Decisions](#8-open-review-decisions)).
 
 ### 2.5 Repository File Layout
 
@@ -165,22 +172,22 @@ pub trait ParseSink {
 crates/
 ├── formula-core/src/
 │   ├── parse/                          # Replaces src/cst.rs and src/semantic/ (atomic cutover in Phase 3)
-│   │   ├── mod.rs                      # Internal entry points driving BatchSink & FullSink
-│   │   ├── element.rs                  # ElementId, ElementRole, ElementSpec, SlotSpec, ElementHooks, ElementLspHooks
-│   │   ├── host.rs                     # Concrete Host<'a, 's, S: ParseSink> & GroupFrame state API
+│   │   ├── mod.rs                      # Internal entry points driving Sink::Batch & Sink::Full
+│   │   ├── element.rs                  # ElementId, ElementRole, ElementSpec, SlotSpec, ElementDispatch, ElementLspHooks
+│   │   ├── host.rs                     # Concrete Host<'a, 's> & GroupFrame / RowFrame state API
 │   │   ├── tree.rs                     # ParsedFormula, SyntaxNode, SyntaxChunk, RedCursor (iterative Drop/Eq)
 │   │   ├── symbol.rs                   # NamespaceId, SymbolId, MacroShapeSummary, DefRecord, RefRecord
-│   │   ├── notice.rs                   # ErrorId, DiagOrigin (Strict vs Recovery), Notice, Fix, TextEdit
+│   │   ├── notice.rs                   # ErrorId, DiagOrigin (Strict vs Recovery), NoticeLevel, Notice, Fix
 │   │   ├── core/                       # SYNTAX-AGNOSTIC KERNEL (pub(in crate::parse::core))
-│   │   │   ├── rope.rs                 # Persistent B=32 TextRope (bytes + UTF-16 + line summaries)
+│   │   │   ├── rope.rs                 # Persistent B=32 TextRope (byte + utf16 + scalar + line summaries)
 │   │   │   ├── lexer.rs                # Lossless AtomScanner parameterized by LexMode
 │   │   │   ├── cursor.rs               # CoreCursor + Provenance SpliceFrame virtual stream
-│   │   │   ├── dyck.rs                 # BindingEnv-aware & Opaque-Lex-safe incremental Dyck algebra
+│   │   │   ├── dyck.rs                 # BindingEnv-aware, Call-Span & Opaque-Lex-safe incremental Dyck algebra
 │   │   │   ├── incremental.rs          # B=32 SyntaxChunk split/join, prefix/mid/suffix/grid reparser
 │   │   │   ├── env.rs                  # CoW BindingEnv, PkgMask(u64), EnvEpoch(u64), CompactReadSet
-│   │   │   ├── cache.rs                # Collision-verified ParseCache (scope + chunk + mhchem splice)
-│   │   │   ├── sink.rs                 # ParseSink trait: BatchSink (0-cost) & FullSink
-│   │   │   └── driver.rs               # Core loop on src/stack.rs Calls + GroupFrame lifecycle
+│   │   │   ├── cache.rs                # Collision-verified ParseCache keyed on chunk entry ScopeStyle
+│   │   │   ├── sink.rs                 # Single-codegen Sink<'s> enum (Batch vs Full(&mut FullBuilder))
+│   │   │   └── driver.rs               # Core loop on src/stack.rs Calls + GroupFrame style-segment lifecycle
 │   │   └── elements/                   # SELF-CONTAINED STATELESS SYNTAX ELEMENTS
 │   │       ├── mod.rs                  # Static PackageCatalog & build-time element_index_data.rs
 │   │       ├── groups.rs               # `{...}`, `\begingroup..\endgroup`, `\left..\middle..\right`
@@ -209,9 +216,9 @@ crates/
 
 ## 3. The `Element` Hook Contract — Adding Syntax in One File with Zero Core Edits
 
-### 3.1 Four Exact TeX Algebraic Roles & Build-Time `FastDispatch`
+### 3.1 Four Exact TeX Algebraic Roles & Single-Codegen `ElementDispatch`
 
-Unlike expression languages where infix operators bind by Pratt precedence, TeX math lists (`tex.web` Parts 17–18, *The TeXbook* Ch. 17) have four distinct structural roles. `ElementRole` models them directly without distortion:
+TeX math lists (`tex.web` §§1181–1186, *The TeXbook* Ch. 17) have four distinct structural roles modeled directly by `ElementRole`:
 
 ```rust
 // crates/formula-core/src/parse/element.rs
@@ -230,41 +237,31 @@ pub enum ElementRole {
     /// Modifies the immediately preceding list item (`prev: Option<ListEntry>`), or synthesizes an
     /// empty nucleus if `prev.is_none()`: `^`, `_`, `'`, `\limits`, `\nolimits`.
     NucleusModifier,
-    /// Mutates the enclosing `GroupFrame`'s `ScopeStyle` (`ink`, `font`, `bold`, `level`, `scale`, `hsize`)
-    /// for all subsequent siblings until the enclosing group ends: `\color`, `\bf`, `\rm`, `\displaystyle`, `\large`.
+    /// Appends a style-segment marker (`ListEntry::StyleSwitch`) to the active math list segment
+    /// (`\color`, `\bf`, `\rm`, `\displaystyle`, `\large`, `\hsize`). Current style is derived from
+    /// `group.entry_style` + active segment switches, so a subsequent `GroupSplit` (`\over`) or
+    /// `\middle` closes the switch inside the numerator/left segment and resets the denominator/right
+    /// segment to `group.entry_style`!
     ScopeSwitch,
-    /// Partitions the ENTIRE enclosing `GroupFrame` list into `(preceding_items, split_op, trailing_items)`
-    /// at group close (`tex.web` `math_fraction`; at most one per group, else `AmbiguousUseOf`):
+    /// Partitions the enclosing `GroupFrame` list at the split point (`tex.web` `math_fraction`; at most
+    /// one per group, else `AmbiguousUseOf`), folding preceding style switches into the numerator and
+    /// resetting the denominator's initial style to `group.entry_style`:
     /// `\over`, `\atop`, `\choose`, `\brack`, `\brace`, `\above`, `\*withdelims`.
     GroupSplit,
 }
 
-/// Hot-path inline dispatch stored directly in `element_index_data.rs` so single-char atoms,
-/// symbol-table hits (`\alpha`, `\sum`), spaces (`\,`), and style switches execute WITHOUT an
-/// indirect `fn` call or `stack::Calls` frame allocation (`ir <= 1%` Callgrind guarantee).
+/// Hot-path inline table dispatch + single-compiled (`1x` WASM size) sync/async element callbacks.
 #[derive(Copy, Clone)]
 pub enum ElementDispatch {
     FastSymbol { ch: char, class: SemAtomClass, sym_kind: SymKind },
     FastLargeOp { large: char, small: char, limits: SemLimits },
     FastSpace { dim: SemDim },
     FastStyleSwitch(StyleMutation),
-    /// Synchronous leaf callback (no child recursion needed: e.g. `\ref`, `\label`, `\verb`, `\color`).
-    Sync {
-        batch: fn(&mut Host<'_, '_, BatchSink>, TriggerSite) -> Option<SemanticItem>,
-        full: fn(&mut Host<'_, '_, FullSink>, TriggerSite) -> Option<SemanticItem>,
-    },
-    /// Straight-line recursive callback executed on `src/stack.rs`'s explicit heap `Calls` arena!
-    Stacked {
-        batch: for<'p, 'a, 's> fn(&'p mut Host<'a, 's, BatchSink>, TriggerSite) -> crate::stack::Frame<'p>,
-        full: for<'p, 'a, 's> fn(&'p mut Host<'a, 's, FullSink>, TriggerSite) -> crate::stack::Frame<'p>,
-    },
+    /// Synchronous leaf callback (compiled ONCE; zero `stack::Calls` frame needed).
+    Sync(fn(&mut Host<'_, '_>, TriggerSite) -> Option<SemanticItem>),
+    /// Straight-line `async` callback compiled ONCE and executed on `src/stack.rs` `Calls` arena!
+    Stacked(for<'p, 'a, 's> fn(&'p mut Host<'a, 's>, TriggerSite) -> crate::stack::Frame<'p>),
 }
-```
-
-A single declarative macro `element_fn!(fn my_hook<S: ParseSink>(host: &mut Host<'_, '_, S>, site: TriggerSite) { ... })` stamps out the monomorphized `(batch, full)` pair from **one** generic function body (`async fn` wrapped in `host.calls().frame(...)` for `Stacked`, plain `fn` for `Sync`) — so element authors write **one straight-line function** with zero `step: u8` state machines and zero `regs: [u32; 5]` size ceilings!
-
-```rust
-// crates/formula-core/src/parse/element.rs
 
 pub struct ElementSpec {
     pub id: ElementId,
@@ -284,21 +281,21 @@ pub struct ElementSpec {
 #[derive(Copy, Clone, Debug)]
 pub struct ElementAlgebra {
     pub dyck: DyckContribution,         // Neutral | Open(GroupTag) | Close(GroupTag)
-    pub barrier: BarrierMask,           // CELL_AMP | ROW_BRK | MIDDLE | OF
+    pub barrier: BarrierMask,           // CELL_AMP | ROW_BRK (active at relative brace depth 0!) | MIDDLE | OF
     pub body: BodyStructure,            // Inline | Sequence | Grid { cell_sep, row_sep }
     pub mutates_env: bool,              // `\def`, `\newcommand`, `\let`, `\definecolor`, `\require`, `\setOptions`
     pub opaque_lex: bool,               // `\verb` and raw-scanned payloads (`NodeFlags::OPAQUE_LEX`)
 }
 ```
 
-### 3.2 Concrete `Host<'a, 's, S>` & Core-Owned Scoped Container State
+### 3.2 Concrete `Host<'a, 's>` & Core-Owned Style Segments / Container State
 
-`Host<'a, 's, S: ParseSink>` is a concrete struct whose internal fields are `pub(in crate::parse::core)`. Every method is statically dispatched and inlineable. Crucially, `Host` owns the stack of active `GroupFrame`s and `GridRowFrame`s, providing **typed container-scoped extension state slots** so elements with cross-sibling state (`bussproofs`, `align` row tags, `colortbl`, `multline` shoves) store their state **inside Core's group/row frame** (automatically finalized and dropped when the group or row exits):
+`Host<'a, 's>` is a concrete struct with `pub(in crate::parse::core)` fields (100% static dispatch, zero `dyn` indirect calls):
 
 ```rust
 // crates/formula-core/src/parse/host.rs
 
-pub struct Host<'a, 's, S: ParseSink> {
+pub struct Host<'a, 's> {
     pub(in crate::parse::core) calls: crate::stack::Calls,
     pub(in crate::parse::core) rope: &'a TextRope,
     pub(in crate::parse::core) cursor: CoreCursor<'a>,
@@ -306,11 +303,11 @@ pub struct Host<'a, 's, S: ParseSink> {
     pub(in crate::parse::core) groups: Vec<GroupFrame>,
     pub(in crate::parse::core) logical_depth: u16, // Counts TeX groups/args ONLY (MAX_NESTING = 800)
     pub(in crate::parse::core) budget: BudgetLedger,
-    pub(in crate::parse::core) sink: S,
-    // ...
+    pub(in crate::parse::core) strict_errored: bool, // Gates INV-2: no recovery mutation while false!
+    pub(in crate::parse::core) sink: Sink<'s>,
 }
 
-impl<'a, 's, S: ParseSink> Host<'a, 's, S> {
+impl<'a, 's> Host<'a, 's> {
     // ── 1. Atomic Cursor & Opaque Raw-Span Scanning ──
     #[inline] pub fn lex_mode(&self) -> LexMode { /* ... */ }
     #[inline] pub fn peek_atom(&mut self, k: usize) -> Option<LexAtomView<'_>> { /* ... */ }
@@ -322,16 +319,17 @@ impl<'a, 's, S: ParseSink> Host<'a, 's, S> {
     pub async fn parse_opt_bracket(&mut self, slot: &SlotSpec) -> Option<BracketSlice> { /* ... */ }
     pub async fn parse_group_until(&mut self, stop: StopCond, mode: LexMode) -> (Vec<SemanticItem>, StopOutcome) { /* ... */ }
 
-    // ── 3. Group-Scoped Style Switches, Whole-Group Splits & Cross-Sibling Container State ──
-    /// Mutates active `GroupFrame` style (`\color{red}`, `\bf`, `\displaystyle`, `\large`, `\hsize`)
-    /// for all subsequent items in the current group; automatically restored on group exit.
-    pub fn apply_scope_switch(&mut self, switch: StyleMutation);
+    // ── 3. List-Segment Style Switches, Whole-Group Splits & Container State Slots ──
+    /// Appends a `ListEntry::StyleSwitch` marker (`\color{red}`, `\bf`, `\displaystyle`, `\large`, `\hsize`)
+    /// to the active segment of the current `GroupFrame` and updates the derived segment style.
+    pub fn push_style_switch(&mut self, switch: StyleMutation, span: RelSpan);
 
-    /// Records a TeX whole-group split (`\over`, `\choose`, `\above`) at the current item index
-    /// of the active `GroupFrame`, emitting `ErrorId::AmbiguousUseOf` if one is already active.
+    /// Closes the current style segment into the numerator list, records the `GroupSplit` (`\over`,
+    /// `\choose`, `\above`), and resets the active segment style back to `group.entry_style`!
+    /// Emits `DiagOrigin::Strict` `ErrorId::AmbiguousUseOf` if a split already exists in this group.
     pub fn record_group_split(&mut self, spec: GroupSplitRecord) -> Result<(), Notice>;
 
-    /// Accesses Core-owned per-group or per-row accumulator state keyed by type `T: GroupExtState`
+    /// Accesses Core-owned per-group or per-row accumulator state keyed by `T: GroupExtState`
     /// (`bussproofs` proof stack, `align` `RowTagSpec`, `colortbl` `\rowcolor`/`\cellcolor`, `\shoveleft`).
     pub fn group_state_mut<T: GroupExtState>(&mut self) -> &mut T;
     pub fn row_state_mut<T: RowExtState>(&mut self) -> Option<&mut T>;
@@ -347,95 +345,93 @@ impl<'a, 's, S: ParseSink> Host<'a, 's, S> {
 
 ### 3.3 4-Tier Trigger Priority & Conflict Resolution Rules
 
-When multiple packages or user definitions declare the same trigger (for example, `\bra` in both `braket` and `physics`, or user `\renewcommand{\frac}`), `Host::resolve_control_seq` enforces MathJax 4.1.3's exact resolution order (`pkg_catalog.rs:30-119`):
+`Host::resolve_control_seq` enforces MathJax 4.1.3's exact priority semantics (`pkg_catalog.rs:30-119`):
 
-1. **Frozen `@builtin@` Token**: Produced when `\let\alias=\prim` captures a built-in primitive at `\let`-time; resolves directly to the captured `ElementSpec` regardless of later `\def\prim` overrides.
-2. **User `BindingEnv` (`NamespaceId::CONTROL_SEQ` / `ENVIRONMENT`)**: Group-local and global `\def`, `\gdef`, `\edef`, `\xdef`, `\newcommand`, `\renewcommand`, `\let`, `\DeclareMathOperator`, and `\DeclarePairedDelimiter` bindings shadow all package built-ins. An `\let\x=\undefined` tombstone stops lookup immediately and emits `UndefinedControlSequence`. Every lookup records a positive `Some(epoch_or_hash)` or negative `None` probe in `CompactReadSet`.
+1. **Frozen `@builtin@` Token**: Captured at `\let\alias=\prim` definition time; resolves directly to the captured `ElementSpec` regardless of later `\def\prim` overrides.
+2. **User `BindingEnv` (`NamespaceId::CONTROL_SEQ` / `ENVIRONMENT`)**: Group-local and global `\def`, `\gdef`, `\edef`, `\xdef`, `\newcommand`, `\renewcommand`, `\let`, `\DeclareMathOperator`, and `\DeclarePairedDelimiter` bindings shadow all package built-ins (`\let\x=\undefined` tombstones stop lookup immediately and emit `UndefinedControlSequence`). Every lookup records a positive or negative probe in `CompactReadSet`.
 3. **Active Package Priority (`PrioritizedPkgOrder` + `PkgMask(u64)`)**:
-   * `ELEMENT_INDEX` stores candidate `&'static ElementSpec`s for each trigger. Candidates whose `package` bit is set in `env.active_pkgs` compete by their active priority in `env.pkg_order`:
    * Host-configured extra packages (`RenderOptions::packages`) receive `ADDED_PRIORITY = -1`, overriding default packages (`DEFAULT_PRIORITY = 5`) — e.g., host-loaded `physics`'s `\bra` overrides default `braket`'s `\bra`.
-   * Packages loaded dynamically in-formula via `\require{pkg}` or `autoload` append **after** already-active packages without usurping commands an earlier active package (such as `braket`) already owns.
-4. **`autoload` Read-Triggers-Write Fallback**: If `autoload` is active and an unbound trigger maps to an unloaded package `P` (not disabled via `autoload: { P: [] }`), `Host` activates `P` (mutating `env.active_pkgs`, bumping `env.epoch`, and recording the probe in `CompactReadSet`) and dispatches to `P`'s `ElementSpec`.
+   * Packages loaded dynamically in-formula via `\require{pkg}` or `autoload` append **after** already-active packages without usurping commands an earlier active package already owns.
+4. **`autoload` Read-Triggers-Write Fallback**: If `autoload` is active and an unbound trigger maps to an unloaded package `P` (not emptied via `autoload: { P: [] }`), `Host` activates `P` (updating `env.active_pkgs`, bumping `env.epoch`, and recording the probe in `CompactReadSet`) and dispatches to `P`'s `ElementSpec`.
 
 ### 3.4 Seven Complete `Element` Archetype Walkthroughs
 
-#### 1. Prefix Command on `stack::Calls` (`\frac`, `\genfrac`) — Straight-Line `async`, Zero CPS Scratch
+#### 1. Prefix Command on `stack::Calls` (`\frac`, `\genfrac`) — `1×` Compiled Straight-Line `async`
 ```rust
 // crates/formula-core/src/parse/elements/fractions.rs
 
-element_stacked!(async fn parse_frac<S: ParseSink>(
-    host: &mut Host<'_, '_, S>,
+fn frac_frame<'p, 'a, 's>(
+    host: &'p mut Host<'a, 's>,
     site: TriggerSite,
-) -> Option<SemanticItem> {
-    let m = host.open_node(ELEM_FRAC.id, ROLE_ROOT, LexMode::Math);
-    let cmd_span = host.eat_atom(ROLE_CMD, SemTokClass::BuiltinCommand);
-    let cs = site.cs_display();
-    let num = host.parse_math_field(&ELEM_FRAC.slots[0], cs).await;
-    let den = host.parse_math_field(&ELEM_FRAC.slots[1], cs).await;
-    let total_span = cmd_span.cover(num.span()).cover(den.span());
-    let node = SemanticNode::arc(total_span.len, SemanticKind::Frac {
-        num: num.rebased(total_span.start),
-        den: den.rebased(total_span.start),
-        line_thickness: None,
-        open_delim: None,
-        close_delim: None,
-        style_override: FracStyle::from_trigger(site.trigger_idx),
-        align_num: ColPlacement::Mid,
-    });
-    host.close_node(m, Some(&node));
-    Some(SemanticItem::at(total_span, node))
-});
+) -> crate::stack::Frame<'p> {
+    let calls = host.calls();
+    calls.frame(|| async move {
+        let m = host.open_node(ELEM_FRAC.id, ROLE_ROOT, LexMode::Math);
+        let cmd_span = host.eat_atom(ROLE_CMD, SemTokClass::BuiltinCommand);
+        let cs = site.cs_display();
+        let num = host.parse_math_field(&ELEM_FRAC.slots[0], cs).await;
+        let den = host.parse_math_field(&ELEM_FRAC.slots[1], cs).await;
+        let total_span = cmd_span.cover(num.span()).cover(den.span());
+        let node = SemanticNode::arc(total_span.len, SemanticKind::Frac {
+            num: num.rebased(total_span.start),
+            den: den.rebased(total_span.start),
+            line_thickness: None,
+            open_delim: None,
+            close_delim: None,
+            style_override: FracStyle::from_trigger(site.trigger_idx),
+            align_num: ColPlacement::Mid,
+        });
+        host.close_node(m, Some(&node));
+        host.push_item(SemanticItem::at(total_span, node));
+    })
+}
 ```
+Notice that in `Sink::Full`, `ELEM_FRAC`'s `SyntaxNode` spans `[cmd_span.start .. total_span.end]`, covering **all consumed argument tokens** as a single node!
 
 #### 2. `ElementRole::NucleusModifier` (`^`, `_`, `'`, `\limits`, `\nolimits`)
-Invoked with `prev: Option<ListEntry>` popped from the current math list tail:
-* When `prev` is `None` (`^2` or `{}_1`), synthesizes an empty `SemanticKind::Placeholder` nucleus.
-* Loops over consecutive `'`, `^`, `_`, `\limits`, `\nolimits`: coalesces adjacent primes (`x'^2` → `x^{\prime 2}`), rejects a second superscript after primes closed or a duplicate `^`/`_` with `DiagOrigin::Strict` `DoubleExponent` (`x'\rm^2`, `x^a^b`) / `DoubleSubscripts` (`x_a_b`), and validates `is_limits_capable_operator(&nucleus)` on `\limits`/`\nolimits` (emitting `MoveLimits` otherwise).
+Pops `prev: Option<ListEntry>` from the active segment tail (`None` → empty `Placeholder` nucleus), coalesces prime runs (`x'^2` → `x^{\prime 2}`), emits `DiagOrigin::Strict` `DoubleExponent` (`x'\rm^2`, `x^a^b`) or `DoubleSubscripts` (`x_a_b`) on duplicate scripts, and validates `is_limits_capable_operator` on `\limits`/`\nolimits` (`MoveLimits` error otherwise).
 
-#### 3. `ElementRole::GroupSplit` (`\over`, `\atop`, `\choose`, `\above`)
-* Calls `host.record_group_split(GroupSplitRecord { elem: ELEM_OVER.id, delim_open, delim_close, rule_dim, span })`.
-* If a `GroupSplitRecord` is already set on the active `GroupFrame` (`a \over b \over c`), `record_group_split` emits `DiagOrigin::Strict` `ErrorId::AmbiguousUseOf` (`"Ambiguous use of \\over"`).
-* Otherwise parsing continues normally to the end of the enclosing `{...}`, `\left..\right`, cell, or root, so `{a + 1 \over b c}` collects the **entire** `a + 1` list before `\over` as numerator and the **entire** `b c` list up to `}` as denominator!
-* `ELEM_OVER.lsp.on_actions` offers the structural refactoring *"Convert `{num \over den}` to `\frac{num}{den}`"*.
-
-#### 4. `ElementRole::ScopeSwitch` (`\color{red} x + y`, `\bf`, `\displaystyle`)
+#### 3. `ElementRole::ScopeSwitch` + `ElementRole::GroupSplit` (`{\color{red} a \over b}`, `{\displaystyle a \over b}`)
 ```rust
 // crates/formula-core/src/parse/elements/symbols_switches.rs
 
-element_sync!(fn parse_color_switch<S: ParseSink>(
-    host: &mut Host<'_, '_, S>,
-    _site: TriggerSite,
-) -> Option<SemanticItem> {
+fn parse_color_switch(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<SemanticItem> {
     let m = host.open_node(ELEM_COLOR.id, ROLE_ROOT, host.lex_mode());
-    host.eat_atom(ROLE_CMD, SemTokClass::BuiltinCommand);
-    // Supports optional color model `\color[RGB]{255,0,0}` and named/hex `\color{red}`:
-    if let Some(paint) = read_color_spec_into(host, ROLE_MODEL, ROLE_COLOR_VAL) {
-        host.apply_scope_switch(StyleMutation::Ink(paint));
+    let cmd_span = host.eat_atom(ROLE_CMD, SemTokClass::BuiltinCommand);
+    if let Some((paint, arg_span)) = read_color_spec_into(host, ROLE_MODEL, ROLE_COLOR_VAL) {
+        // Appends `ListEntry::StyleSwitch(Ink(paint))` to the CURRENT list segment!
+        host.push_style_switch(StyleMutation::Ink(paint), cmd_span.cover(arg_span));
     }
     host.close_node(m, None);
-    None // Declaration emits zero immediate box; enclosing GroupFrame tints trailing siblings `x + y`!
-});
+    None
+}
 ```
+When `ELEM_OVER` (`ElementRole::GroupSplit`) subsequently runs `host.record_group_split(...)` inside `{\color{red} a \over b}` or `{\displaystyle a \over b}` or `{a \color{red} \over b}`:
+1. All items and `ListEntry::StyleSwitch` markers before `\over` fold into the **numerator** (`a` wrapped in `red` / `\displaystyle`; in `{a \color{red} \over b}`, `a` followed by an empty styled wrapper, matching MathJax's `<mrow><mi>a</mi><mstyle mathcolor="red"/></mrow>`).
+2. The active segment style **resets to `group.entry_style`** for the **denominator**, so `b` is neither red nor `\displaystyle`! (The exact same segment-close & style-reset rule applies at `\middle` inside `\left .. \middle .. \right`.)
+3. `ELEM_OVER.lsp.on_actions` offers *"Convert `{num \over den}` to `\frac{num}{den}`"*.
+
+#### 4. Brace-Depth-Exact Grid Environments (`\begin{array}{c} {a \\ b} \end{array}`)
+`ELEM_ENV_ARRAY` declares `body: BodyStructure::Grid { cell_sep: BarrierMask::CELL_AMP, row_sep: BarrierMask::ROW_BRK }` and header slots `[OptBracket("pos"), MandPreamble("cols")]`. Inside a grid cell:
+* **At relative brace depth `0` (`brace_depth_in_cell == 0`)**: `&` ends the cell, and `\\` (with optional `*` and `[dimen]`) or `\cr` ends the row (`ROW_BRK`).
+* **Inside `{...}` (`brace_depth_in_cell > 0`)**: Matching MathJax 4.1.3, `\\` is **not** a grid row separator — it is a valid in-brace newline (`SemanticKind::LineBreak`), so `\begin{array}{c} {a \\ b} \end{array}` produces **1 row, 1 cell** containing `a`, newline, `b`! Conversely, `&` at `brace_depth_in_cell > 0` immediately emits `DiagOrigin::Strict` `ErrorId::Misplaced` (`"Misplaced &"`).
 
 #### 5. Cross-Sibling Container State (`bussproofs` & Standalone `\fCenter`)
-* **`ProofStack` in `GroupFrame`**: `\AxiomC{A}`, `\LeftLabel{L}`, `\RightLabel{R}`, `\dashedLine`, `\BinaryInfC{C}`, and `\DisplayProof` access `let st = host.group_state_mut::<ProofGroupState>();` owned by the enclosing `prooftree` environment or current TeX group. `\AxiomC` pushes a premise; `\BinaryInfC` pops two premises (or emits `BadProofTree` if `< 2` premises exist) and pushes a `SemanticKind::Inference`; `prooftree` exit or `\DisplayProof` drains `st` into `SemanticKind::ProofTree`.
-* **Exact `\fCenter` Semantics**: Matching MathJax's `BussproofsMethods.FCenter` (`src/semantic/extra_pkgs.rs:1406-1407, 3285`), `ELEM_FCENTER` is an `ElementRole::Atom` no-op (`empty Row`) when evaluated in general math, while `\Axiom$...\fCenter...$` and `\UnaryInf$...\fCenter...$` scan their `$ ... $` token slice and split on the first top-level `\fCenter` control-word token into `(left_sequent, right_sequent)`.
+* `\AxiomC`, `\LeftLabel`, `\RightLabel`, `\dashedLine`, `\BinaryInfC`..`\QuinaryInfC`, and `\DisplayProof` store their proof stack in Core's enclosing `GroupFrame` via `host.group_state_mut::<ProofGroupState>()`, drained into `SemanticKind::ProofTree` on `\DisplayProof` or `prooftree` exit.
+* `ELEM_FCENTER` is a standalone no-op `ElementRole::Atom` (`empty Row`, matching `BussproofsMethods.FCenter`), while `\Axiom$...\fCenter...$` and `\*Inf$...\fCenter...$` split their `$...$` token slice on the first top-level `\fCenter` token.
 
 #### 6. Opaque Raw-Scan (`\verb`) & Provenance-Preserving `mhchem` (`\ce`, `\pu`)
-* **`ELEM_VERB` (`algebra.opaque_lex = true`)**: Calls `host.scan_opaque_until(OpaqueScanRule::VerbDelimiter, ROLE_BODY)` — zero `\verb` hardcoding in `AtomScanner`, and `NodeFlags::OPAQUE_LEX` prevents incremental dirty-window splitting inside `\verb|{|`!
-* **`ELEM_CHEM_CE` (`elements/mhchem.rs`)**: Preserves the verified `mhchemParser` 4.2.1 state-machine translation (`mhchem/parser.rs`, `machines.rs`, `machines_data.rs`), `texify.rs`, and all 6 build-time `REPLACEMENTS` regexes (`mhchem/mod.rs:188-248`) — guaranteeing 100% parity when regexes match across generated and user-written TeX boundaries such as `\ce{$\longrightleftharpoons$}` and `\ce{A ->[$\longrightarrow$] B}`! Instead of returning a bare `String` for `parse_cst`, `texify` + `replace` write into a `ProvenanceBuf` tracking `(out_range -> SourceOrigin::User(RelSpan) | SourceOrigin::Synthetic(RelSpan))`, scan once into a cached `Arc<[TemplateToken]>`, and push a `SpliceFrame` onto `CoreCursor`.
+* **`ELEM_VERB` (`algebra.opaque_lex = true`)**: Calls `host.scan_opaque_until(OpaqueScanRule::VerbDelimiter, ROLE_BODY)` — zero `\verb` special-casing in `AtomScanner`, and `NodeFlags::OPAQUE_LEX` prevents incremental dirty-window splitting inside `\verb|{|`.
+* **`ELEM_CHEM_CE`**: Retains `mhchemParser` 4.2.1 (`mhchem/parser.rs`, `machines.rs`, `machines_data.rs`) + `texify.rs` + all 6 build-time `REPLACEMENTS` regexes (`mhchem/mod.rs:188-248`) so cross-boundary rewrites like `\ce{$\longrightleftharpoons$}` and `\ce{A ->[$\longrightarrow$] B}` work identically to MathJax, writing into a `ProvenanceBuf` that tokenizes once into a cached `SpliceFrame` on `CoreCursor`.
 
 #### 7. In-Scope Extension Walkthrough (`mathtools` `\DeclarePairedDelimiter{\norm}{\lVert}{\rVert}`)
-Adding or extending an in-scope package command (e.g. `\DeclarePairedDelimiter` in `elements/mathtools.rs`):
-1. Define `pub static ELEM_DECLARE_PAIRED_DELIM: ElementSpec` with `role: ElementRole::Atom`, `algebra.mutates_env = true`, and 3 `SlotSpec`s (`cmd`, `left_delim`, `right_delim`).
-2. Its hook reads `\cmd`, `{left}`, `{right}`, pre-tokenizes `mathtools.dtx`'s starred (`\left...\right`) and sized (`\bigl...\bigr`) wrapper `TemplateToken` slice, and calls `host.define_symbol(NamespaceId::CONTROL_SEQ, ...)`.
-3. Register `&ELEM_DECLARE_PAIRED_DELIM` in `PKG_MATHTOOLS.elements`. **Zero edits in `parse::core`, `compose`, or `lsp`** — incremental `CompactReadSet` invalidation, `\norm*{x}` macro expansion hover traces, go-to-definition from `\norm{x}` back to `\DeclarePairedDelimiter{\norm}`, and scoped rename work automatically.
+Adding an in-scope command defines one static `ElementSpec` in `elements/mathtools.rs` (`algebra.mutates_env = true`, 3 `SlotSpec`s, calling `host.define_symbol(NamespaceId::CONTROL_SEQ, ...)`) and adds `&ELEM_DECLARE_PAIRED_DELIM` to `PKG_MATHTOOLS.elements` — **zero edits in `parse::core`, `compose`, or `lsp`**.
 
 ---
 
-## 4. `ParsedFormula`, Strict vs. Recovery Projections & Iterative `Drop`
+## 4. `ParsedFormula`, Pre-Error Equivalence (`INV-2`) & Iterative `Drop`
 
-When `FullSink` runs (in `Session` and `Document`), `Snapshot` attaches `Arc<ParsedFormula>`:
+In `Sink::Full` (`Session` and `Document`), `Snapshot` attaches `Arc<ParsedFormula>`:
 
 ```rust
 // crates/formula-core/src/parse/tree.rs
@@ -447,8 +443,7 @@ pub(crate) struct ParsedFormula {
     pub program: LoweredProgram,
     pub sem_index: Arc<NodeSemanticIndex>,
     pub symbols: Arc<SymbolTable>,
-    /// Frozen CoW snapshot captured at the exact moment the FIRST `DiagOrigin::Strict` error occurred
-    /// (`None` if zero strict errors occurred, in which case `env_after_strict() == &env_after_recovered`).
+    /// Frozen CoW snapshot captured when `strict_seq == 0` is emitted (`None` if error-free).
     /// Used by `render_document*` so post-error `\def`, `\gdef`, `\label`, `\require` NEVER leak!
     pub env_at_first_error: Option<BindingEnv>,
     /// Post-recovery environment used for best-effort live editor completion after a typo.
@@ -458,43 +453,37 @@ pub(crate) struct ParsedFormula {
 }
 ```
 
-### 4.1 Strict Error Ordering Fidelity vs. Multi-Error Recovery (`DiagOrigin`)
+### 4.1 Structural Proof of Strict Parity (`INV-2` & `DiagOrigin`)
 
-MathJax's recursive parser and live multi-error recovery differ sharply on **when** errors are detected inside nested structures (verified against MathJax 4.1.3):
-* `\begin{array}{c} {a \\ b \end{array}` → MathJax allows `\\` inside `{...}` and throws `MissingBeginExtraEnd` (`"Missing \begin{array} or extra \end{array}"`) at `\end{array}`.
-* `\begin{array}{cc} {a & b} \end{array}` → MathJax throws `Misplaced` (`"Misplaced &"`) immediately at `&` because `{` sits above the `Array` stack frame.
-
-To preserve **100% MathJax strict error parity** while still giving LSP users rich multi-error recovery and cell isolation:
-
-1. **`DiagOrigin::Strict { seq: u32, strict_offset: u32 }` vs. `DiagOrigin::Recovery`**:
-   * `Host::emit_strict_error` assigns a monotonic `seq` (`0, 1, ...`) and records MathJax's exact `strict_offset`.
-   * Inside a grid cell with an open `{`:
-     * Encountering `&` emits `DiagOrigin::Strict` (`ErrorId::Misplaced`, `"Misplaced &"`, `strict_offset = amp_end`) and *then* auto-closes `{` locally (`DiagOrigin::Recovery` quick-fix on `{`) so remaining cells still lay out for live preview!
-     * Encountering `\\` inside `{` does **not** emit a strict error at `\\`; instead the cell records `NodeFlags::UNCLOSED_BRACE_ACROSS_ROW`, so when `\end{array}` arrives, `\end{array}` emits `DiagOrigin::Strict` (`ErrorId::MissingBeginExtraEnd` at `\end{array}`'s `strict_offset`), matching MathJax identically while `DiagOrigin::Recovery` highlights the unclosed `{` in the editor!
-2. **`ParsedFormula::first_strict_error()`**:
-   Selects the unique `Notice` with `DiagOrigin::Strict { seq: 0, strict_offset }` and constructs `Error::parse(notice.message.clone(), strict_offset as usize)`. Recovery-only notices (`DiagOrigin::Recovery`) never participate in strict error selection.
-3. **Pre-Error Side-Effect Isolation**:
-   In `\def\foo{y} \undefinedcs \def\baz{x}`, emitting `seq == 0` on `\undefinedcs` freezes `env_at_first_error` (containing `\foo`, excluding `\baz`), freezes `strict_exported_labels`, and prevents equation-counter increment for that formula in `render_document*`.
+Because **zero recovery mutations are permitted while `host.strict_errored == false` (`INV-2`)**:
+* On `\begin{array}{c} {a \\ \undefinedcs \end{array}`, `brace_depth_in_cell == 1` at `\\`, so `\\` parses as an in-brace `LineBreak` (not a row break!), continues to `\undefinedcs`, and emits `DiagOrigin::Strict { seq: 0 }` `UndefinedControlSequence` — identical to `Sink::Batch` and MathJax 4.1.3!
+* On `\begin{array}{c} {a \\ b \end{array}`, `\\` parses as an in-brace `LineBreak`, `\end{array}` encounters the unclosed `{`, and emits `DiagOrigin::Strict { seq: 0 }` `MissingBeginExtraEnd` at `\end{array}`'s `strict_offset` — **only after** `seq == 0` is recorded and `env_at_first_error` is frozen does recovery heal the unclosed `{` and attach a `DiagOrigin::Recovery` quick-fix notice on `{`!
+* On `\def\foo{y} \undefinedcs \def\baz{x}`, `seq == 0` on `\undefinedcs` freezes `env_at_first_error` (preserving `\foo`, excluding `\baz`), freezes `strict_exported_labels`, and sets `strict_eq_increment = 0` for `render_document*`.
 
 ### 4.2 Iterative $O(1)$-Machine-Stack `Drop`, `PartialEq` & Worklist Traversals
 
-* **`SyntaxNode` and `SyntaxChunk` `Drop` & `PartialEq`**: Both implement explicit iterative destructors (unwrapping uniquely-owned `Arc` children onto a heap `Vec` worklist, matching `CstNode::drop` in `src/cst.rs:380-430`, `SemanticNode::drop`, and `Frame::drop`) and iterative `PartialEq` (fast-filtering by `(hash128, element, role, text_len)` and `Arc::ptr_eq`, then comparing child slices iteratively).
-* **Mandatory 200,000-Level `2 MiB`-Stack Test**: `tests/stress.rs` constructs a 200,000-level deep `SyntaxNode` chain on a `2 MiB` stack thread and verifies zero stack overflow on `PartialEq`, `RedCursor` walk, LSP passes (`format`, `tokens`, `outline`, `expand`), and `Drop`.
+`SyntaxNode` and `SyntaxChunk` implement iterative heap-worklist `Drop` and iterative `PartialEq` (verified at **200,000 nesting levels on a `2 MiB` thread stack** in `tests/stress.rs`), and all LSP queries (`format`, `tokens`, `outline`, `expand`, `RedCursor`) use explicit `Vec` worklists with zero machine-stack recursion.
 
 ---
 
 ## 5. Sublinear Incremental Engine, End-to-End Complexity & `Document` DAG
 
-### 5.1 Persistent `TextRope` ($B = 32$) & Ping-Pong `RenderTape`
+### 5.1 Persistent 4-Metric `TextRope` ($B = 32$) & Ping-Pong `RenderTape`
 
-1. **Persistent `TextRope` (Reconciling Immutable Snapshots with Sublinear Prefix/Middle Edits)**:
-   `TextRope` is an `Arc`-shared weight-balanced B-tree ($B = 16..32$) over `<= 1024`-byte UTF-8 leaf chunks, with each internal node storing `(byte_len: u32, utf16_len: u32, line_breaks: u32)`:
-   * Retaining an immutable snapshot in `Snapshot` / undo history costs **$O(1)$ (`Arc::clone`)** with zero full-string copy.
-   * Prefix, middle, and suffix edits copy at most one `<= 1 KiB` leaf + $O(\log N)$ internal nodes — completely eliminating `String::replace_range`'s $O(N)$ tail `memmove`.
-   * LSP UTF-8 ↔ UTF-16 / UTF-32 `(line, character)` conversion runs in **$O(\log N)$ directly over `TextRope` summaries** without building or updating a separate `LineIndex` vector.
+1. **Persistent `TextRope`**: Weight-balanced `Arc` B-tree ($B = 16..32$) over `<= 1024`-byte UTF-8 leaves, with each internal node storing a 16-byte summary `(byte_len: u32, utf16_len: u32, scalar_len: u32, line_breaks: u32)`:
+   * Snapshot retention in `Snapshot` / undo history is **$O(1)$ (`Arc::clone`)** with zero full-buffer copy.
+   * Prefix, middle, and suffix edits copy at most one `<= 1 KiB` leaf + $O(\log N)$ internal nodes (no `String::replace_range` tail `memmove`).
+   * All three `CodeUnit::{Utf8, Utf16, Utf32}` `(line, character)` ↔ byte offset conversions run in **$O(\log N)$ directly on `TextRope` summaries** (using `scalar_len` to distinguish 4-byte supplementary scalars from pairs of 2-byte BMP scalars without scanning leaves!).
 2. **Double-Buffered `RenderTape`**: `Session` swaps two reusable `RenderTape` buffers (`emit_tape_into`), eliminating per-keystroke `Vec<FlatCmd>` clones.
 
-### 5.2 `BindingEnv`-Aware & `OPAQUE_LEX`-Safe Incremental Reparser
+### 5.2 Call-Span, `BindingEnv`-Aware & `OPAQUE_LEX`-Safe Incremental Reparser
+
+To handle TeX's context-dependent argument ranges — including **delimited `\def` parameters** (`\def\x#1\stop{[#1]} \x a b c \stop d`), **9-argument macros spanning multiple leaves** (`\newcommand\f[9]{...}`), and **optional lookahead commands** (`\newcommand\opt[1][d]`, `\sqrt`, `\DeclarePairedDelimiter`, `physics` `\sin(x)`):
+
+* **Full Argument-Span Call Nodes (`!can_isolate_descent`)**: Every macro invocation and argument-reading `Element` produces a single `SyntaxNode` spanning from its trigger token through **all tokens and trailing trivia inspected up to its completion, lookahead, or recovery point** (`[\x .. \stop]`, `[\f .. {9}]`, or `[\f a   ]` when `#2` recovers at EOF), marked **non-isolating** (`!can_isolate_descent`). Any edit inside `a b c`, deleting `\stop`, or appending `b` after `[\f a   ]` lands inside or directly on the right boundary of that call node, ascending to its parent container so re-parsing always starts at or before `\x` / `\f`!
+* **Delimited-Argument & Lookahead Seam Flags (`DELIMITED_ARGS`, `PEEKED_AHEAD`, `RECOVERED_AT_END`)**:
+  * Calls to delimited `\def` templates set `NodeFlags::DELIMITED_ARGS` and record their delimiter token signature in the enclosing `SyntaxChunk` summary: if an edit inserts or exposes a matching delimiter token (or if an unclosed delimited call ran to the end of the scope), `split_chunk_btree` expands `dirty_range` leftward back to the delimited call start!
+  * Calls that peeked past their last consumed token (`\opt x` checking for `[`, `\sqrt x` checking for `[`, `\norm x` checking for `*`/`[`, `\sin x` checking for `(`) set `NodeFlags::PEEKED_AHEAD`, and incomplete recovered calls (`\sqrt` at EOF) set `NodeFlags::RECOVERED_AT_END`; any edit touching their right boundary (across trivia) pulls that call into `dirty_range`.
 
 ```rust
 // crates/formula-core/src/parse/core/incremental.rs
@@ -507,92 +496,82 @@ pub(crate) fn reparse_incremental(
     env_in: &BindingEnv,
     cache: &mut ParseCache,
 ) -> ParsedFormula {
-    // 1. O(log N) descent to innermost container strictly enclosing `del` that is NOT `OPAQUE_LEX`.
-    //    Reads the container's saved entry `LexMode` (`Math`, `PlainText`, `RichText`, ...).
-    let zipper = descend_outside_opaque_spans(prev_root, next_rope, del.clone(), ins_len);
+    // 1. O(log N) descent stopping ONLY at true isolating containers (`BraceGroup`, `CmdGroup`,
+    //    `EnvBlock`, `EnvRow`, `EnvCell`, `Root`) — NEVER stopping inside `OPAQUE_LEX` or a
+    //    macro/command call node (`\x a b c \stop`, `\f{1}..{9}`).
+    let zipper = descend_to_isolating_container(prev_root, next_rope, del.clone(), ins_len);
 
     // 2. O(log N) B-tree split around `del`:
-    //    - Expands `dirty_range` to fully cover any intersected or boundary-adjacent `OPAQUE_LEX`
-    //      child (`\verb|...|`, `%...\n`, `\ce{...}`, plain `\text{...}`) from its trigger token!
-    //    - Expands 1 leaf left/right if `ChunkSeamSummary` flags token coalescing (`\alp`+`ha`, `$$`),
-    //      incomplete trailing slot recovery (`NodeFlags::RECOVERED_AT_END`, e.g. `\sqrt` + `{x}` -> `\sqrt{x}`),
-    //      optional-bracket consumption, or right-side `NucleusModifier` attachment (`^`, `_`, `'`, `\limits`).
-    let win = split_chunk_btree_opaque_safe(&zipper.container, next_rope, del, ins_len);
+    //    - Expands to cover any intersected/adjacent `OPAQUE_LEX` node (`\verb|...|`, `%..\n`, `\ce{..}`).
+    //    - Expands leftward across any `RECOVERED_AT_END`, `PEEKED_AHEAD`, token-coalescing seam,
+    //      or active `DELIMITED_ARGS` call whose delimiter appears in the edited slice; expands
+    //      rightward across any adjacent `NucleusModifier` (`^`, `_`, `'`, `\limits`).
+    let win = split_chunk_btree(&zipper.container, next_rope, del, ins_len, env_in);
 
-    // 3. Scan ONLY `next_rope.slice(win.next_bytes)` under `zipper.container.lex_mode` -> O(|Δ|)!
-    let dirty_atoms = AtomScanner::scan_rope_slice(next_rope, win.next_bytes.clone(), zipper.lex_mode);
+    // 3. Scan ONLY `next_rope.slice(win.next_bytes)` under `zipper.entry_lex_mode` -> O(|Δ|)!
+    let dirty_atoms = AtomScanner::scan_rope_slice(next_rope, win.next_bytes.clone(), zipper.entry_lex_mode);
 
     // 4. Classify `dirty_atoms` against BOTH `env_in` (user macros, `\let`, `MacroShapeSummary`,
-    //    `autoload` triggers) AND `&'static ELEMENT_INDEX`!
-    //    Any macro with `MacroShapeSummary::MayAlterGroupOrBarrier`, any `ElementRole::GroupSplit`
-    //    (`\over`), any `mutates_env` command, or any `autoload` trigger sets `DirtyFlags::IMPURE_SHAPE`.
+    //    delimited `\def` patterns, `autoload` triggers) AND `&'static ELEMENT_INDEX`, tracking
+    //    brace depth so `\\` inside `{...}` is NOT misclassified as a `ROW_BRK`!
     let algebra = evaluate_dirty_algebra(&dirty_atoms, env_in);
 
     match plan_recombination(&zipper.container, &win, &algebra) {
-        // Regime 1 — Pure Balanced Window (`!IMPURE_SHAPE` & neutral Dyck & no crossed barrier):
+        // Regime 1 — Pure Balanced Window (`!IMPURE_SHAPE` & neutral Dyck & no depth-0 barrier):
         Recomb::BalancedWindow => { /* parse `dirty_atoms`, join B-trees in O(log N) */ }
 
         // Regime 2 — Right-Biased Unclosed-Opener Horizon (Suffix Live Typing Fix!):
-        //   Requires `!IMPURE_SHAPE` (so no `\over` GroupSplit or barrier-expanding macro!),
+        //   Requires `!IMPURE_SHAPE` (no `\over` GroupSplit or impure/delimited macro),
         //   `algebra.dyck.closes.is_empty()`, `algebra.dyck.opens` non-empty, and `win.right.is_empty()`.
-        //   Left chunks are provably closed and untouched -> 0 bytes of `win.left` re-lexed!
         Recomb::UnclosedTailHorizon => { /* parse tail horizon, join onto `win.left` in O(log N) */ }
 
-        // Regime 3 — Row-Granular `BodyStructure::Grid` Slice (`!IMPURE_SHAPE`, neutral `{..}`/`\begin..\end`):
+        // Regime 3 — Row-Granular `BodyStructure::Grid` Slice (`!IMPURE_SHAPE`, neutral `{..}`/`\begin..\end`,
+        //   splitting rows strictly at brace-depth-0 `\\` / `\cr` separators!):
         Recomb::GridRowSlice => { /* split grid row B-tree, reparse affected row(s) in O(log M) */ }
 
-        // Regime 4 — Impure Macro / `GroupSplit` `\over` / Crossed Scope Boundary:
-        //   Ascend one container level (reusing lowered `SemanticItem` chunks via `ParseCache`).
+        // Regime 4 — Impure/Delimited Macro, `GroupSplit` `\over`, or Crossed Container Delimiter:
         Recomb::AscendContainer => { /* pop 1 zipper frame and retry at parent container */ }
     }
 }
 ```
 
-### 5.3 Collision-Verified `ParseCache` & Exact `EnvEpoch` Witness
+### 5.3 Entry-Style `ParseCache`, Collision Verification & Exact `EnvEpoch`
 
-* **Structural Collision Verification**: Every `ParseCache` lookup keys on `(chunk.hash128, LexMode, ScopeStyle)` as a hash bucket and **always** verifies `Arc::ptr_eq(&entry.green, candidate) || entry.green == candidate` (iterative structural equality) before accepting a hit — eliminating silent 128-bit hash-collision aliasing.
-* **Exact `(session_id, EnvEpoch)` + CoW `Arc::ptr_eq` Witness**:
-  `ParseCache` lives exclusively inside `&mut Session` / `&mut Document` (never inside `Snapshot`, keeping `Snapshot: Send + Sync` with zero `Cell` / `RefCell`). Each `CachedChunk` stores `verified_session_id: u64` and `verified_epoch: u64` (mutated via `&mut ParseCache` on lookup):
-  * If `(env.session_id, env.epoch) == (entry.verified_session_id, entry.verified_epoch)`, `BindingEnv` is **provably identical** in **$O(1)$ (two `u64` comparisons, zero collision risk)**.
-  * Otherwise, `entry.read_set.matches_exact(env)` checks each `(NamespaceId, SymbolId)` probe via `Arc::ptr_eq` / exact payload equality on `DefRecord::payload` and updates `verified_epoch = env.epoch` on success.
+* **Keyed on Chunk Entry `ScopeStyle` + Structural Collision Verification**: `ParseCache` keys on `(chunk.hash128, LexMode, chunk_entry_style)` as a hash bucket and **always** confirms `Arc::ptr_eq(&entry.green, candidate) || entry.green == candidate` (iterative `PartialEq`) before accepting a hit, returning both the cached `Arc<[SemanticItem]>` and the chunk's **exit `ScopeStyle`** delta.
+* **Exact `(session_id, EnvEpoch)` + CoW `Arc::ptr_eq` Witness**: `ParseCache` lives in `&mut Session` / `&mut Document` (keeping `Snapshot: Send + Sync` with zero `Cell`). Matching `(env.session_id, env.epoch) == (entry.verified_session_id, entry.verified_epoch)` validates `BindingEnv` in **$O(1)$ (zero collision risk)**; otherwise `CompactReadSet::matches_exact(env)` checks `(NamespaceId, SymbolId)` probes via `Arc::ptr_eq` / exact payload equality.
 
-### 5.4 Parse-Stage vs. End-to-End Keystroke Complexity
-
-To be completely transparent about parse costs versus Stage-3 layout and flat FFI tape emission costs:
+### 5.4 Parse-Stage vs. End-to-End Keystroke Complexity & Boundary-Exact `ChunkedRow`
 
 | Edit Scenario (`N` terms, `M` rows) | Parse + Stage-2 Lowering Cost | Stage-3 Layout (`compose`) Cost | Flat FFI `RenderTape` (`emit_tape` + `diff`) |
 |---|---|---|---|
-| **Prefix edit** (`x_0 + ` at byte `0`, `N = 2,000`) | **$O(\log N)$** (`TextRope` + B-tree + `EnvEpoch` $O(1)$) | **$O(\log N)$** with chunked `Row` `SubFrame` cache* ($O(N)$ when `max_width` Knuth-Plass active) | $O(N_{\text{cmds}})$ linear flat-array write (`~200k` ir @ 200 terms) |
-| **Middle edit — braced** (`x_{500}` inside `{...}`) | **$O(\log N + |\text{scope}|)$** | **$O(\log N + |\text{scope}|)$** (`MemoSlot` + chunked `Row`*) | $O(N_{\text{cmds}})$ linear flat-array write |
-| **Middle edit — flat sum** (`a_500` in `a_1 + ... + a_2000`) | **$O(\log N + B)$** ($B \le 32$ leaf chunk) | **$O(\log N + B)$** via seam-only (**INV-4**) chunked `Row` `SubFrame`s* | $O(N_{\text{cmds}})$ linear flat-array write |
+| **Prefix edit** (`x_0 + ` at byte `0`, `N = 2,000`) | **$O(\log N)$** (`TextRope` + B-tree + `EnvEpoch` $O(1)$) | **$O(\log N)$** with context-keyed `ChunkedRow`* ($O(N)$ when `max_width` Knuth-Plass active) | $O(N_{\text{cmds}})$ linear flat-array write (`~200k` ir @ 200 terms) |
+| **Middle edit — braced** (`x_{500}` inside `{...}`) | **$O(\log N + |\text{scope}|)$** | **$O(\log N + |\text{scope}|)$** (`MemoSlot` + `ChunkedRow`*) | $O(N_{\text{cmds}})$ linear flat-array write |
+| **Middle edit — flat sum** (`a_500` in `a_1 + ... + a_2000`) | **$O(\log N + B)$** ($B \le 32$ leaf chunk) | **$O(\log N + B)$** via context-keyed `ChunkedRow`* | $O(N_{\text{cmds}})$ linear flat-array write |
 | **Suffix edit — unclosed typing** (`\frac{\sqrt{x + ` at tail) | **$O(\log N + |\text{tail}|)$** (`0` left bytes re-lexed) | **$O(\log N + |\text{tail}|)$*** | $O(N_{\text{cmds}})$ linear flat-array write |
 | **Grid row/cell edit** (row 25 of $50 \times 4$ `align`) | **$O(\log M + |\text{row}|)$** | **$O(M \cdot C)$** Tier-2 column solver; **`1` cell** Tier-1 composed (`199` reused) | $O(N_{\text{cmds}})$ linear flat-array write |
 | **Document edit** (formula #12 of 300 in `Document`) | **$O(\log n_{12})$** (`1` formula parsed; `299` untouched) | **`1` formula** composed when $\Delta_{\text{eq}} = 0$ and labels unchanged | **`1` formula** tape emitted (`299` tapes untouched) |
 
-*\*Stage-3 Companion (`ChunkedRow` `SubFrame` Caching)*: Because `Frame` is already hierarchical and origin-relative ([docs/ir.md §4](ir.md#4-hierarchical-frame-tree--irelement)) and `ComposedBox` spacing is strictly seam-local (**INV-4**: depends only on `(left.last_class, right.first_class)`), grouping unmodified B-tree `SyntaxChunk` slices of >32 top-level `Row` items into cached `ComposedChunk { frame: Arc<Frame>, first_class, last_class }` nodes reduces unbraced top-level `Row` composition (when `max_width: None`) from $O(N)$ to $O(\log N)$, leaving only the contiguous `#[repr(C)]` FFI `RenderTape` flatten pass linear in drawn primitives.
+*\*Boundary-Exact `ChunkedRow` `SubFrame` Caching (`Bin -> Ord` Preservation)*: In TeX Appendix G Rules 5 & 6 (`compose_row_sequence_ext` in `src/compose/rules.rs:2709-2757`), a leading `+` inside a chunk (`+ b`) converts from `Bin` to unary `Ord` (removing the internal `4mu` space before `b`) iff the immediately preceding non-glue atom outside the chunk is absent or in `{Bin, Op, Rel, Open, Punct}`, and a trailing `Bin` converts to `Ord` iff the next non-glue atom is absent or in `{Rel, Close, Punct}`. Each `SyntaxChunk` therefore caches a 2-bit non-glue boundary summary (`first_raw_class`, `last_raw_class`, `single_bin`), a fast $O(N/B)$ left-to-right pass resolves `(left_has_operand: bool, right_blocks_bin: bool)` at chunk boundaries (`leading_virtual_ord = left_has_operand`, `trailing_virtual_ord = !right_blocks_bin`), and `ComposeCache` keys `ComposedChunk` on `(chunk_ir_hash128, level, cramped, scale, ink, left_has_operand, right_blocks_bin)` — producing layout **bit-identical** to unchunked `compose_row_sequence_ext`!
 
-### 5.5 Multi-Formula `Document` Incremental Propagation DAG (Including Equation Counters)
+### 5.5 Multi-Formula `Document` Incremental Propagation DAG
 
-Each `FormulaSlot` in `Document` tracks **three independent cross-formula dependency channels** (using `env_at_first_error` in strict document mode and `env_after_recovered` in live editor mode):
+Each `FormulaSlot` in `Document` tracks **three independent channels** (committing `env_at_first_error` in strict mode and `env_after_recovered` in live editor mode):
 
-1. **`BindingEnv` Channel (`env_out`)**: If `slot[k].env_out` changes (`!BindingEnv::ptr_eq`), downstream formula `j > k` re-lowers **only** if `slot[j].union_read_set` intersects the changed `(NamespaceId, SymbolId)`s or `slot[j]` reads a newly activated package.
-2. **Equation Counter Channel (`eq_counter_in -> eq_counter_out`, `consumes_eq_counter: bool`)**: Tracked **independently of symbol reads**! If an edit adds or removes a numbered equation in `slot[k]` ($\Delta_{\text{eq}} = \text{new\_out} - \text{old\_out} \ne 0$), every downstream `slot[j]` (`j > k`) receives `eq_counter_in += Δ_eq`, and every `slot[j]` with `consumes_eq_counter == true` **re-runs Stage-3 `equations::display` layout** (reusing 100% of its `ParsedFormula` without re-parsing!). Any `\label` defined inside a renumbered `slot[j]` automatically inserts its `SymbolId` into `changed_labels`.
-3. **Label Cross-Reference Channel (`exported_labels` ↔ `referenced_labels`)**: Any formula `m` (backward *or* forward, `m < k` or `m > k`) whose `referenced_labels` intersects `changed_labels` re-runs Stage-3 layout with the updated label map (zero re-parsing).
+1. **`BindingEnv` Channel (`env_out`)**: Downstream `slot[j]` (`j > k`) re-lowers only if `slot[j].union_read_set` intersects changed `(NamespaceId, SymbolId)`s or newly activated packages.
+2. **Equation Counter Channel (`eq_counter_in -> eq_counter_out`, `consumes_eq_counter: bool`)**: Tracked independently of symbol reads. When $\Delta_{\text{eq}} \ne 0$, every downstream `slot[j]` with `consumes_eq_counter == true` updates `eq_counter_in` and re-runs Stage-3 `equations::display` layout (zero re-parsing), adding any renumbered `\label`s to `changed_labels`.
+3. **Label Cross-Reference Channel (`exported_labels` ↔ `referenced_labels`)**: Any formula referencing a `SymbolId` in `changed_labels` re-runs Stage-3 layout (zero re-parsing).
 
 ---
 
 ## 6. Generic Zero-I/O LSP Layer (`src/lsp/`) & `crates/formula-lsp`
 
-`src/lsp/` implements all 16 LSP 3.17 capabilities as pure methods on `Session` and `Document` without command-name `match` statements:
+`src/lsp/` implements all 16 LSP 3.17 capabilities on `Session` and `Document` with zero hardcoded command-name switches:
 
-* **Diagnostics (`notices`, `revision`)**: Streams all `DiagOrigin::Strict` and `DiagOrigin::Recovery` notices with `RelatedSpan`s and `Fix`es. Pull diagnostics (`textDocument/diagnostic`) return an exact, collision-free monotonic `resultId = format!("v{}:{}", doc.version, doc.revision())`.
-* **Completion & Call Help (`complete`, `help`)**: `RedCursor` locates `(SyntaxNode, active SlotSpec)` in $O(\log N)$:
-  * `SlotSyntax::BracedIdent(ns)` completes all visible `DefRecord`s in `ns` (e.g. `NamespaceId::LABEL` with rendered `(3)` tag preview; `NamespaceId::ENVIRONMENT` ranking the innermost open `\begin{name}` #1 inside `\end{|}`) + static `ELEMENT_INDEX` entries.
-  * `SlotSyntax::KeyVal(schema)` completes typed keys/values from `schema`.
-  * General cursor positions complete visible `BindingEnv` macros + active/autoload `ElementSpec`s valid in `cursor.lex_mode()`, synthesizing snippet tabstops (`\frac{$1}{$2}`) from `ElementSpec::slots` and attaching `\require{pkg}` `additionalTextEdits` for unloaded non-autoload packages.
-* **Hover with Expansion Trace & Instant Subtree SVG (`hover`)**: Renders `ElementSpec::doc` (package, signature, Unicode scalar, `SemAtomClass`), `DefRecord` + 1-step/full `ExpansionRecord` trace, optional `element.lsp.on_hover`, and an **inline `data:image/svg+xml` preview** by looking up the hovered `SyntaxNode` in `NodeSemanticIndex` and calling `compose_root` + `crate::svg::to_svg` on that cached `Arc<SemanticNode>`!
-* **Lexical Navigation & Safe Rename (`definition`, `references`, `rename`, `occurrences`, `paired`)**: Driven generically by `SymbolTable` (`DefId` ↔ `RefId` across all 7 `NamespaceId`s, respecting `{...}` and `\begingroup..\endgroup` shadowing vs. `\global`/`\gdef`, rejecting rename on built-in primitives, and checking for lexical capture collisions) + `element.lsp.on_linked_ranges` for simultaneous `\begin{env}` ↔ `\end{env}` editing.
-* **Chunk-Delta Semantic Tokens, Outline, Actions, Formatter, Folds, Swatches & Hints (`tokens`, `tokens_delta`, `outline`, `actions`, `format`, `folds`, `expand`, `swatches`, `hints`)**: All iterative worklist passes over `SyntaxChunk` / `SyntaxNode` (`O(1)` machine stack, WASM-safe), diffing unchanged `SyntaxChunk` pointers (`Arc::ptr_eq`) for $O(\log N + |\Delta|)$ `tokens_delta`.
+* **Diagnostics (`notices`, `revision`)**: Streams `DiagOrigin::Strict` and `DiagOrigin::Recovery` notices with `RelatedSpan`s and `Fix`es; pull diagnostics return collision-free `resultId = format!("v{}:{}", doc.version, doc.revision())`.
+* **Completion & Call Help (`complete`, `help`)**: `RedCursor` resolves `(SyntaxNode, active SlotSpec)` in $O(\log N)$ — completing `NamespaceId` definitions (`\label`s with `(3)` preview, matching open `\begin{name}` ranked #1 inside `\end{|}`), `KeyVal` schemas, and mode-valid macros/`ElementSpec`s with slot-generated snippets (`\frac{$1}{$2}`) and `\require{pkg}` `additionalTextEdits`.
+* **Hover with Expansion Trace & Instant Subtree SVG (`hover`)**: Combines `ElementSpec::doc`, `DefRecord` + 1-step/full `ExpansionRecord` traces, optional `element.lsp.on_hover`, and an **inline `data:image/svg+xml` preview** rendered directly from the hovered node's cached `Arc<SemanticNode>` via `compose_root` + `crate::svg::to_svg`.
+* **Lexical Navigation & Safe Rename (`definition`, `references`, `rename`, `occurrences`, `paired`)**: Driven by `SymbolTable` (`DefId` ↔ `RefId` across all 7 `NamespaceId`s, respecting group shadowing vs. `\global`/`\gdef`) + `on_linked_ranges` for simultaneous `\begin{env}` ↔ `\end{env}` editing.
+* **Chunk-Delta Tokens, Outline, Actions, Formatter, Folds, Swatches & Hints (`tokens*`, `outline`, `actions`, `format`, `folds`, `expand`, `swatches`, `hints`)**: Iterative $O(1)$-stack worklist passes diffing unchanged `SyntaxChunk` `Arc` pointers (`Arc::ptr_eq`) in $O(\log N + |\Delta|)$.
 
 ---
 
@@ -602,40 +581,45 @@ Each `FormulaSlot` in `Document` tracks **three independent cross-formula depend
 
 1. **Zero-Leak Compile-Time Boundary**: `Host` fields and `parse::core::*` modules are `pub(in crate::parse::core)`; `parse::core` and `src/lsp/` cannot import `parse::elements::*`.
 2. **Automated Source Audit (`tests/architecture_audit.rs`)**:
-   * Asserts zero `unsafe`, zero mutable `static` / `OnceLock` / `LazyLock` / `thread_local!`, zero `reconstruct_text`, and zero `is_strict` under `src/parse/elements/`.
-   * Asserts zero hardcoded TeX command branches (`"\\frac"`, `"\\verb"`, `"\\over"`, `"\\ce"`, `"align"`, `"array"`) under `src/parse/core/` and `src/lsp/`.
-   * Extends `zero_g_j_y_public_identifier_audit` (`tests/incremental.rs:470`) to `document.rs` and `lsp/mod.rs` + all FFI/UniFFI/WASM exports.
-   * Exercises every `ElementSpec` in `ELEMENT_INDEX` against truncated prefixes to verify panic-free `FullSink` recovery and valid `SlotSpec` snippet/help metadata.
+   * Forbids `unsafe`, mutable `static` / `OnceLock` / `LazyLock` / `thread_local!`, `reconstruct_text`, and `is_strict` under `src/parse/elements/`.
+   * Forbids hardcoded TeX command branches (`"\\frac"`, `"\\verb"`, `"\\over"`, `"\\ce"`, `"align"`, `"array"`) under `src/parse/core/` and `src/lsp/`.
+   * Enforces `zero_g_j_y_public_identifier_audit` (`tests/incremental.rs:470`) across `document.rs`, `lsp/mod.rs`, and all FFI/UniFFI/WASM exports.
 
 ### 7.2 Five-Phase Non-Breaking Migration Roadmap (`main` Always Green)
 
-Because `src/semantic/` directly depends on `src/cst.rs`, `src/parse/` is built and differential-tested **in parallel** during Phases 1–2 so `main` compiles and passes 100% of CI checks at every merge, followed by an **atomic cutover and legacy deletion** in Phase 3:
+`src/parse/` is built and differential-tested **in parallel** during Phases 1–2 so `main` stays 100% green at every commit, followed by an **atomic cutover and legacy deletion** in Phase 3:
 
 | Phase | Deliverables & Switch Point | CI Gate on Merge (`main` stays 100% operational) |
 |---|---|---|
-| **Phase 1: Parallel `parse::core` Kernel** | Land `src/parse/{element, host, tree, symbol, notice}.rs` and `src/parse/core/{rope, lexer, cursor, dyck, incremental, env, cache, sink, driver}.rs` alongside existing `cst.rs` + `semantic/`. | Unit tests + 200,000-level `2 MiB`-stack iterative `Drop`/`Eq` tests; existing public APIs untouched (`0%` Callgrind delta). |
-| **Phase 2: Core TeX & `amsmath` Elements + Differential Harness** | Land `groups`, `modifiers`, `fractions`, `radicals_accents`, `symbols_switches`, `boxes`, `text` (`\verb`), `defs`, `refs_tags`, and `grids` under `src/parse/elements/`. | Differential test asserts `BatchSink == FullSink.strict_projection() == main` across base + `ams` records of `suite.tsv` and `layout/formulas.tsv`. |
-| **Phase 3: Extension Elements, Atomic Cutover & Legacy Deletion** | Land `mathtools`, `physics`, `mhchem` (`ProvenanceBuf` splice), `bussproofs`, `amscd`, `pkg_control`, and `Document`. **Atomically switch** `render_latex*`, `render_document*`, `render_latex_segments`, `compile_math`, and `Session` to `src/parse/`, **and delete `src/cst.rs` (2,702 lines) and `src/semantic/` (45,250 lines) in the same PR**. | Full `suite.tsv`, `layout/formulas.tsv`, `mhchem/cases.tsv`, `100` SVG snapshots, all 5 platform SDKs, and Callgrind `--callgrind-limits='ir=1%'` vs. `main`. |
+| **Phase 1: Parallel `parse::core` Kernel** | Land `src/parse/{element, host, tree, symbol, notice}.rs` and `src/parse/core/{rope, lexer, cursor, dyck, incremental, env, cache, sink, driver}.rs` alongside existing `cst.rs` + `semantic/`. | Unit tests + 200,000-level `2 MiB`-stack iterative `Drop`/`Eq` tests; existing APIs untouched (`0%` Callgrind / WASM size delta). |
+| **Phase 2: Core TeX & `amsmath` Elements + Differential Harness** | Land `groups`, `modifiers`, `fractions`, `radicals_accents`, `symbols_switches`, `boxes`, `text` (`\verb`), `defs`, `refs_tags`, and `grids` under `src/parse/elements/`. | Differential test asserts `Sink::Batch == Sink::Full.strict_projection() == main` across base + `ams` records of `suite.tsv` and `layout/formulas.tsv`. |
+| **Phase 3: Extension Elements, Atomic Cutover & Legacy Deletion** | Land `mathtools`, `physics`, `mhchem` (`ProvenanceBuf` splice), `bussproofs`, `amscd`, `pkg_control`, and `Document`. **Atomically switch** `render_latex*`, `render_document*`, `render_latex_segments`, `compile_math`, and `Session` to `src/parse/`, **and delete `src/cst.rs` (2,702 lines) and `src/semantic/` (45,250 lines) in the same PR**. | Full `suite.tsv`, `layout/formulas.tsv`, `mhchem/cases.tsv`, `100` SVG snapshots, all 5 platform SDKs, `.wasm` release binary size check, and Callgrind `--callgrind-limits='ir=1%'` vs. `main`. |
 | **Phase 4: Generic `src/lsp/` Methods & Host Bindings** | Expose `complete`, `help`, `hover` (+ inline SVG), `definition`, `references`, `rename`, `tokens*`, `outline`, `actions`, `format`, `folds`, `expand`, `occurrences`, `paired`, `swatches`, `hints` on `Session` & `Document` across Rust, C ABI, UniFFI, C#, and WASM. | Binding smoke tests (`tests/c/smoke.c`, Swift, Kotlin, .NET, Playwright Web editor) + `zero_g_j_y_public_identifier_audit`. |
-| **Phase 5: `crates/formula-lsp` Binary & Keystroke Fuzz Target** | Ship `crates/formula-lsp` stdio server binary and `fuzz/fuzz_targets/parse_incremental_lsp.rs` fuzzing arbitrary local edits + all 16 LSP queries at every keystroke. | `cargo-fuzz` corpus seed sweep (including `\let`/`\def` delimiter/barrier aliases, `autoload`, `\verb`, `\ce`, and nested grids). |
+| **Phase 5: `crates/formula-lsp` Binary & Keystroke Fuzz Target** | Ship `crates/formula-lsp` stdio server binary and `fuzz/fuzz_targets/parse_incremental_lsp.rs` fuzzing arbitrary local edits + all 16 LSP queries at every keystroke. | `cargo-fuzz` corpus seed sweep. |
 
-### 7.3 Exact Repository Acceptance & Governance Gates
+### 7.3 Exact Repository Acceptance, Binary-Size & Fuzz Gates
 
 1. **MathJax 4.1.3 Testsuite Parity & Departures Governance**:
-   * On all **`2,910` of `2,949` inputs** in `crates/formula-core/testdata/mathjax-suite/suite.tsv`, `BatchSink` and `FullSink::first_strict_error()` match MathJax 4.1.3 identically except for the **`45` recorded departures** in `crates/formula-core/testdata/mathjax-suite/differences.tsv`.
+   * On all **`2,910` of `2,949` inputs** in `crates/formula-core/testdata/mathjax-suite/suite.tsv`, `Sink::Batch` and `Sink::Full::first_strict_error()` match MathJax 4.1.3 identically except for the **`45` recorded departures** in `crates/formula-core/testdata/mathjax-suite/differences.tsv`.
    * **Departures Rule**: `differences.tsv` may only stay unchanged or shrink; any intentional new behavioral departure from MathJax 4.1.3 must be justified by primary TeX / LaTeX sources (*The TeXbook*, `tex.web`, `.dtx` / `.sty`) and recorded in `docs/mathjax-architecture.md` §Departures in the same PR.
 2. **XeTeX Layout, `mhchem` & Gallery Snapshot Parity**:
    * All **`189` formulas** in `crates/formula-core/testdata/layout/formulas.tsv` match XeTeX except the recorded entries in `testdata/layout/differences.tsv`.
    * All **`3,073` cases** in `crates/formula-core/testdata/mhchem/cases.tsv` (and `165,144` generated `scripts/mhchem/cases.mjs` inputs) and all **`100` SVG snapshots** in `crates/formula-core/tests/snapshots/` pass unchanged.
-3. **Callgrind (`gungraun`) Cold-Batch & Incremental Instruction Gates (`benches/render.rs`)**:
-   * Cold batch benchmarks (`setup::*`, `common::*`, `long::*`, `mhchem::*`, `document::*`, `output::*`, `svg::*`) pass `--callgrind-limits='ir=1%'` against `main` (`BatchSink` zero-LSP-overhead verification).
-   * Incremental benchmarks verify sublinear instruction scaling at size $N$ vs. $4N$ across prefix, flat-middle, unclosed-tail (`\frac{\sqrt{x + `), grid-row (`50 × 4` `align`), and 300-formula `Document` edits.
-4. **50,000-Step Differential Equivalence Fuzz Gate**:
-   * Across randomized prefix, middle, suffix, undo/redo, macro/let-delimiter alias (`\newcommand{\lp}{\left(}`, `\let\lb=\left`, `\def\a{\over}`, `\newcommand\amp{&}`, `\def\b{\begin{array}{c}}`), `autoload`, `\verb`, and unclosed-delimiter traces, incremental `Session` / `Document` outputs match cold compilation bit-for-bit on `RenderTape` (`FCTP`), `Notice`s, `SymbolTable`, and `TokenSpan`s.
+3. **Callgrind (`gungraun`) Instruction Gate & `wasm32` Release Binary Size Gate**:
+   * Cold batch benchmarks (`benches/render.rs`) pass `--callgrind-limits='ir=1%'` against `main`.
+   * Release `formula_core_wasm_bg.wasm` (`wasm32-unknown-unknown`) byte size is measured and gated against `main` (verifying `1×` single-codegen `Sink` avoids duplicate grammar bloat, expected net reduction once duplicate legacy strict/non-strict lowerers are deleted in Phase 3).
+   * Incremental benchmarks verify sublinear scaling at size $N$ vs. $4N$ across prefix, flat-middle, unclosed-tail (`\frac{\sqrt{x + `), grid-row (`50 × 4` `align`), and 300-formula `Document` edits.
+4. **50,000-Step Differential Equivalence Corpus & Fuzz Gate**:
+   * Incremental `Session` / `Document` outputs must match cold compilation bit-for-bit on `RenderTape` (`FCTP`), `Notice`s, `SymbolTable`, and `TokenSpan`s across traces covering:
+     * Style-switch + `GroupSplit` interaction: `{\displaystyle a \over b}`, `{\color{red} a \over b}`, `{a \color{red} \over b}`, `\left(\color{red} a \middle| b\right)`;
+     * In-brace vs. depth-0 grid breaks: `\begin{array}{c} {a \\ b} \end{array}`, `\begin{array}{c} {a \\ b \end{array} c}`, `\begin{array}{c} {a \\ \undefinedcs \end{array}`, `\begin{array}{cc} {a & b} \end{array}`;
+     * Long-range delimited `\def` & multi-arg macro edits: inserting/deleting `\stop` in `\def\x#1\stop{[#1]} \x a b c \stop d`, editing across 9-arg `\newcommand\f[9]`, and optional-lookahead seams (`\newcommand\opt[1][d]`, `\sqrt`, `\DeclarePairedDelimiter`, `physics` `\sin(x)`);
+     * Macro/let delimiter & barrier aliases: `\newcommand{\lp}{\left(}`, `\let\lb=\left`, `\def\a{\over}`, `\newcommand\amp{&}`, `\def\b{\begin{array}{c}}`, `autoload`, `\verb|{|`, and `\ce{$\longrightleftharpoons$}`.
 
 ---
 
 ## 8. Open Review Decisions
 
-1. **`crates/formula-lsp` Wire Types**: Implement lean internal LSP 3.17 JSON-RPC request/response structs using existing workspace `serde` + `serde_json` (zero new dependencies in `Cargo.lock`), or add `lsp-types` as a standalone dependency restricted strictly to `crates/formula-lsp` (never `formula-core`)?
-2. **Stage-3 `ChunkedRow` `SubFrame` Threshold**: Enable automatic Stage-3 `ChunkedRow` `SubFrame` caching (§5.4) for all unbraced `Row` sequences with `> 32` items when `max_width.is_none()`, or gate behind `Session` / `Document` live-editing mode so batch `Frame` trees keep identical flat `Row` depth?
+1. **`crates/formula-lsp` Wire Types**: Implement lean internal LSP 3.17 JSON-RPC request/response structs using existing workspace `serde` + `serde_json` (zero new dependencies in `Cargo.lock`), or add `lsp-types` restricted strictly to `crates/formula-lsp` (never `formula-core`)?
+2. **Stage-3 `ChunkedRow` `SubFrame` Threshold**: Enable boundary-context-keyed `ChunkedRow` `SubFrame` caching (§5.4) for all unbraced `Row` sequences with `> 32` items when `max_width.is_none()`, or gate behind `Session` / `Document` live-editing mode so batch `Frame` trees keep identical flat `Row` depth?
+3. **`Sink` Dispatch vs. Render-Only Feature Flag**: Measure `Sink::Batch` enum tag checks in Phase 1–2 with Callgrind and `wasm32` release builds; if embedders who only call `render_latex*` want `FullBuilder` and `src/lsp/` compiled out completely, gate `FullBuilder` + `src/lsp/` behind a default-enabled Cargo feature (`editor`) so render-only builds pay zero code-size cost for LSP tables.
