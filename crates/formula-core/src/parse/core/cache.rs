@@ -133,9 +133,15 @@ impl Default for BudgetLedger {
 
 impl BudgetLedger {
     #[inline]
-    pub(crate) const fn can_reuse(&self, cost: &BudgetCost) -> bool {
+    pub(crate) const fn can_reuse(&self, cost: &BudgetCost, tail_bytes_after_chunk: u32) -> bool {
+        let peak_in_formula = if cost.expansions == 0 {
+            0
+        } else {
+            cost.peak_buffer_bytes
+                .saturating_add(tail_bytes_after_chunk)
+        };
         self.used_expansions.saturating_add(cost.expansions) <= self.max_macros
-            && cost.peak_buffer_bytes <= self.max_buffer
+            && peak_in_formula <= self.max_buffer
     }
 
     #[inline]
@@ -212,9 +218,10 @@ impl ParseCache {
 
     /// Probes `ParseCache` for `candidate`, enforcing:
     /// 1. `!(HAS_CONTAINER_STATE | HAS_NOTICE)` exclusion (`Codex #4870608962`, `Claude #4872751323`),
-    /// 2. Full structural green collision verification (`Arc::ptr_eq` or iterative `PartialEq`),
-    /// 3. `BudgetLedger` & `MAX_NESTING` bounds,
+    /// 2. Full structural green collision verification (`SyntaxChunk::green_eq`),
+    /// 3. `BudgetLedger` (including formula-wide `tail_bytes_after_chunk`) & `MAX_NESTING` bounds,
     /// 4. $O(1)$ `(owner_id, state_witness128)` witness or `CompactReadSet::matches_exact` promotion!
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn probe(
         &mut self,
         candidate: &Arc<SyntaxChunk>,
@@ -222,6 +229,7 @@ impl ParseCache {
         entry_style: ScopeStyle,
         logical_depth: u16,
         budget: &BudgetLedger,
+        tail_bytes_after_chunk: u32,
         env: &BindingEnv,
     ) -> Option<ParseCacheEntry> {
         if candidate.flags().intersects(NodeFlags::UNCACHEABLE_FLAGS) {
@@ -238,11 +246,11 @@ impl ParseCache {
             if logical_depth.saturating_add(entry.max_rel_depth) > budget.max_nesting {
                 continue;
             }
-            if !budget.can_reuse(&entry.cost) {
+            if !budget.can_reuse(&entry.cost, tail_bytes_after_chunk) {
                 continue;
             }
-            // Mandatory structural collision verification:
-            if !Arc::ptr_eq(&entry.green, candidate) && entry.green != *candidate {
+            // Mandatory structural green collision verification:
+            if !SyntaxChunk::green_eq(&entry.green, candidate) {
                 continue;
             }
             // O(1) `(owner_id, state_witness128)` witness check, falling back to `CompactReadSet::matches_exact`:

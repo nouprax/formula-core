@@ -354,13 +354,24 @@ impl<'a> CoreCursor<'a> {
         std::mem::replace(&mut self.peeked_past_consumed, false)
     }
 
+    #[inline]
+    pub(in crate::parse::core) fn progress_stamp(&self) -> (usize, usize, usize) {
+        let top_idx = self.splices.last().map_or(0, |f| f.idx);
+        (self.base_idx, self.splices.len(), top_idx)
+    }
+
+    #[inline]
+    pub(in crate::parse::core) fn remaining_splice_bytes(&self) -> u32 {
+        self.splices.iter().map(SpliceFrame::remaining_bytes).sum()
+    }
+
     pub(in crate::parse::core) fn remaining_buffer_bytes(&self) -> u32 {
-        let splice_b: u32 = self.splices.iter().map(SpliceFrame::remaining_bytes).sum();
-        let base_rem = if let Some(a) = self.base_atoms.get(self.base_idx) {
-            self.scope_len().saturating_sub(a.rel_start)
-        } else {
-            0
+        let splice_b = self.remaining_splice_bytes();
+        let next_abs = match self.base_atoms.get(self.base_idx) {
+            Some(a) => self.scope_base.saturating_add(a.rel_start),
+            None => self.scope_end,
         };
+        let base_rem = self.rope.byte_len().saturating_sub(next_abs);
         splice_b.saturating_add(base_rem)
     }
 

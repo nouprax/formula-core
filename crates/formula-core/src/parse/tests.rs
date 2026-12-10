@@ -4575,3 +4575,545 @@ fn claude_round2_reproducers_and_differential_fuzz() {
     );
     assert!(pc1.stats.ir_reused >= 30);
 }
+
+#[test]
+fn round3_claude_and_codex_reproducers_and_60k_chained_differential_fuzz() {
+    let base_env = mock_env();
+    let mut cache = ParseCache::new(9801);
+
+    // ──────────────────────────────────────────────────────────────────────────
+    // 1. Claude #4875408168: Bidirectional lexical & optional-follower seam coalescing
+    //    across pre-existing `SyntaxChunk` leaf boundaries (`\q` + `t` -> `\qt`,
+    //    solitary `\` + char, `%` comment without `\n`, `%..\r` + `\n`, whitespace,
+    //    `$` + `$`, complete middle-chunk deletion, and `\opt` + `[z]`).
+    // ──────────────────────────────────────────────────────────────────────────
+    let prefix35: String = (0..18).map(|i| format!("p_{i}+")).collect();
+    let suffix35: String = (0..18).map(|i| format!("+s_{i}")).collect();
+
+    // (a) Exact Claude #4875408168 pattern across a forced leaf boundary right between `q` and `t`:
+    //     Insert `"t(f\\k{w\\k}g"` via an earlier edit so `"t(..."` starts a retained right leaf,
+    //     then delete `"e\\"` two bytes before the seam so `\\q` + `t` becomes `\qt`!
+    {
+        let mut model = format!(
+            "{prefix35}{{a\\Disp}}q=\\alpha \\ve\\\\sqrt\\verb|{{|oort{{x}}rb\\\\def\\k{{z}}ght)|'de\\\\qX{suffix35}"
+        );
+        let p0 = parse_full(
+            &model,
+            &MOCK_REGISTRY,
+            &base_env,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let x_pos = model.find("\\\\qX").unwrap() + 3;
+        let p1 = assert_edit_matches_cold(
+            &p0,
+            &mut model,
+            x_pos..(x_pos + 1),
+            r"t(f\k{w\k}g",
+            &base_env,
+            &mut cache,
+        );
+        let del_pos = model.find("e\\\\qt").unwrap();
+        let p2 = assert_edit_matches_cold(
+            &p1,
+            &mut model,
+            del_pos..(del_pos + 2),
+            "",
+            &base_env,
+            &mut cache,
+        );
+        assert!(
+            p2.notices
+                .iter()
+                .any(|n| n.reason.contains(r"\qt") && n.span.len == 3),
+            "expected coalesced UndefinedControlSequence for `\\qt` (len 3), got {:?}",
+            p2.notices
+        );
+    }
+
+    // (b) Direct multi-leaf seam matrix: force Leaf 0 to end right before `right_head` and test
+    //     every `AtomScanner` multi-byte token seam (`ControlWord`, solitary `\`, `Comment`,
+    //     `CRLF` comment, `Whitespace`, `$$`) plus complete middle-leaf deletion!
+    for (left_tail, del_suffix_len, ins, right_head) in [
+        ("de\\\\q", 0usize, "", "t+y"), // delete "e\" via custom range below
+        ("abc", 1, "\\", "t+y"),        // solitary `\` + `t` -> `\t`
+        ("abc", 1, "\\", "{+y"),        // solitary `\` + `{` -> `\{`
+        ("abc", 1, "%rem", "t+y\nz"),   // unclosed `%` comment swallows into right leaf up to `\n`
+        ("abc", 1, "%rem\r", "\nz"),    // `%..\r` + `\n` CRLF comment seam
+        ("abc ", 0, " ", "  y"),        // contiguous whitespace coalescing
+        ("abc", 1, "$", "$y"),          // `$` + `$` -> `DoubleDollar`
+    ] {
+        // Choose exact prefix items so Leaf 0 (`MAX_CHUNK_FANOUT = 32` children) flushes right
+        // after `left_tail` and Leaf 1 starts immediately with `right_head`!
+        let mut model = format!("{prefix35}{left_tail}{right_head}{suffix35}");
+        let p0 = parse_full(
+            &model,
+            &MOCK_REGISTRY,
+            &base_env,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let seam = prefix35.len() + left_tail.len();
+        let del_range = if left_tail == "de\\\\q" {
+            let d = prefix35.len() + 1; // "e\\" inside "de\\q"
+            d..(d + 2)
+        } else {
+            (seam - del_suffix_len)..seam
+        };
+        let _ = assert_edit_matches_cold(&p0, &mut model, del_range, ins, &base_env, &mut cache);
+    }
+
+    // (c) Complete middle-chunk deletion (`0`-byte dirty window) coalescing `\q` (end of `left_tree`)
+    //     with `t` (start of `right_tree`), and `x` (end of `left_tree`) with `^2` (`right_tree`):
+    {
+        let mid_chunk: String = (0..34).map(|i| format!("m_{i}+")).collect();
+        let mut model1 = format!("{prefix35}\\q{mid_chunk}t{suffix35}");
+        let p0 = parse_full(
+            &model1,
+            &MOCK_REGISTRY,
+            &base_env,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let m_start = prefix35.len() + 2;
+        let _ = assert_edit_matches_cold(
+            &p0,
+            &mut model1,
+            m_start..(m_start + mid_chunk.len()),
+            "",
+            &base_env,
+            &mut cache,
+        );
+
+        let mut model2 = format!("{prefix35}x{mid_chunk}^2{suffix35}");
+        let q0 = parse_full(
+            &model2,
+            &MOCK_REGISTRY,
+            &base_env,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let x_end = prefix35.len() + 1;
+        let _ = assert_edit_matches_cold(
+            &q0,
+            &mut model2,
+            x_end..(x_end + mid_chunk.len()),
+            "",
+            &base_env,
+            &mut cache,
+        );
+    }
+
+    // (d) Optional `[...]` follower across right seam (`\opt` at end of dirty window + `[z]` in `right_tree`):
+    {
+        let mut opt_env = base_env.clone();
+        let sym_opt = opt_env.intern_symbol("opt");
+        let opt_body: Arc<[MacroBodyPiece]> = Arc::from([MacroBodyPiece::Param(0)]);
+        let opt_def_toks: Arc<[VirtualAtom]> = Arc::from([VirtualAtom::plain(
+            LexAtomKind::CharTok,
+            "d",
+            RelSpan::new(0, 1),
+        )]);
+        let opt_witness =
+            UserControlSeqDef::compute_witness("opt", false, None, 1, true, &opt_body);
+        let mut dummy_delta = crate::parse::ChunkEnvDelta::default();
+        opt_env.set_binding(
+            NamespaceId::CONTROL_SEQ,
+            sym_opt,
+            BindingValue::ControlSeq(Arc::new(UserControlSeqDef {
+                name_sym: sym_opt,
+                def_id: None,
+                is_undefined_tombstone: false,
+                frozen_element: None,
+                arity: 1,
+                opt_default: Some(opt_def_toks),
+                param_delimiters: None,
+                body: opt_body,
+                shape: MacroShapeSummary {
+                    has_opt_arg: true,
+                    ..MacroShapeSummary::default()
+                },
+                witness_hash128: opt_witness,
+            })),
+            true,
+            &mut dummy_delta,
+        );
+
+        let mut opt_model = format!("{prefix35}de\\\\opt[z]{suffix35}");
+        let op0 = parse_full(
+            &opt_model,
+            &MOCK_REGISTRY,
+            &opt_env,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let del_pos = opt_model.find("e\\\\opt").unwrap();
+        let _ = assert_edit_matches_cold(
+            &op0,
+            &mut opt_model,
+            del_pos..(del_pos + 2),
+            "",
+            &opt_env,
+            &mut cache,
+        );
+    }
+
+    // ──────────────────────────────────────────────────────────────────────────
+    // 2. Codex #4875411264: Charge retained macro expansions before accepting a root splice!
+    // ──────────────────────────────────────────────────────────────────────────
+    let env_with_m = parse_full(
+        r"\gdef\m{x}",
+        &MOCK_REGISTRY,
+        &base_env,
+        &mut cache,
+        MathLevel::Disp,
+    )
+    .env_after_recovered;
+    {
+        let mut m_cache = ParseCache::new(9802);
+        let thousand_m: String = (0..1000).map(|_| r"\m ").collect();
+        let p_1000 = parse_full(
+            &thousand_m,
+            &MOCK_REGISTRY,
+            &env_with_m,
+            &mut m_cache,
+            MathLevel::Disp,
+        );
+        assert!(
+            p_1000.notices.is_empty(),
+            "1,000 \\m expansions should succeed cleanly, got {:?}",
+            p_1000.notices
+        );
+        assert_eq!(p_1000.syntax_root.chunks.summary.expansions, 1000);
+
+        // Append 1,001st `\m` at tail (retained `left_tree` = ~968..1000 expansions):
+        let mut tail_src = thousand_m.clone();
+        let tail_len = tail_src.len();
+        let p_tail = assert_edit_matches_cold(
+            &p_1000,
+            &mut tail_src,
+            tail_len..tail_len,
+            r"\m ",
+            &env_with_m,
+            &mut m_cache,
+        );
+        assert!(
+            !p_tail.notices.is_empty(),
+            "1,001st \\m at tail must report macro-budget error"
+        );
+        assert_eq!(p_tail.notices[0].code, ErrorId::MAX_MACRO_SUB_1.0);
+        assert_eq!(
+            p_tail.notices[0].reason,
+            "MathJax maximum macro substitution count exceeded; is here a recursive macro call?"
+        );
+
+        // Verify `ErrorId::MAX_MACRO_SUB_2` ("MaxMacroSub2") for environment substitution budget exceeded (`Claude #4875427623`):
+        assert_eq!(ErrorId::MAX_MACRO_SUB_1.0, "MaxMacroSub1");
+        assert_eq!(ErrorId::MAX_MACRO_SUB_2.0, "MaxMacroSub2");
+        {
+            static REC_ENV_ELEM: ElementSpec = ElementSpec {
+                id: ElementId(91),
+                debug_name: "rec_env_splice",
+                package: PKG_BASE,
+                triggers: &[TriggerPattern::ControlSeq("recenv")],
+                active_modes: ModeMask::MATH,
+                role: ElementRole::Atom,
+                algebra: ElementAlgebra {
+                    mutates_env: true,
+                    ..PURE_ALG
+                },
+                slots: &[],
+                doc: default_doc("recursive env splice mock"),
+                dispatch: ElementDispatch::Sync(|host, _site| {
+                    let sp = host.eat_atom(RoleTag::CMD, SemTokClass::BuiltinCommand);
+                    let frame = crate::parse::core::SpliceFrame::from_virtual_atoms(
+                        Arc::from([VirtualAtom::plain(LexAtomKind::ControlWord, r"\recenv", sp)]),
+                        sp,
+                        None,
+                    );
+                    let _ = host.push_env_splice(frame, Some(r"\recenv"));
+                    None
+                }),
+                finalize_split: None,
+                lsp: ElementLspHooks::NONE,
+            };
+            static REC_ENV_PKGS: &[PackageSpec] = &[PackageSpec {
+                id: PKG_BASE,
+                name: "base",
+                default_priority: 5,
+                dependencies: &[],
+                elements: &[&REC_ENV_ELEM],
+            }];
+            static REC_ENV_REG: ElementRegistry = ElementRegistry::new(REC_ENV_PKGS);
+            let mut env_cache = ParseCache::new(9899);
+            let f_env_sub = parse_full(
+                r"\recenv",
+                &REC_ENV_REG,
+                &base_env,
+                &mut env_cache,
+                MathLevel::Disp,
+            );
+            assert_eq!(f_env_sub.notices.len(), 1);
+            assert_eq!(f_env_sub.notices[0].code, "MaxMacroSub2");
+            assert_eq!(
+                f_env_sub.notices[0].reason,
+                "MathJax maximum substitution count exceeded; is there a recursive latex environment?"
+            );
+        }
+
+        // Insert 1,001st `\m` at head (retained `right_tree` = ~968..1000 expansions):
+        let mut head_src = thousand_m.clone();
+        let p_head = assert_edit_matches_cold(
+            &p_1000,
+            &mut head_src,
+            0..0,
+            r"\m ",
+            &env_with_m,
+            &mut m_cache,
+        );
+        assert!(
+            !p_head.notices.is_empty(),
+            "1,001st \\m at head must report macro-budget error"
+        );
+
+        // Insert 1,001st `\m` in the middle (retained `left_tree` + `mid` + retained `right_tree` > 1,000):
+        let mut mid_src = thousand_m;
+        let mid_off = 500 * 3;
+        let p_mid = assert_edit_matches_cold(
+            &p_1000,
+            &mut mid_src,
+            mid_off..mid_off,
+            r"\m ",
+            &env_with_m,
+            &mut m_cache,
+        );
+        assert!(
+            !p_mid.notices.is_empty(),
+            "1,001st \\m in middle must report macro-budget error"
+        );
+    }
+
+    // ──────────────────────────────────────────────────────────────────────────
+    // 3. Codex #4875411281: Preserve formula-wide buffer size when parsing bounded slices,
+    //    probing `ParseCache`, and validating retained `left_tree` splices!
+    // ──────────────────────────────────────────────────────────────────────────
+    {
+        let mut buf_cache = ParseCache::new(9803);
+        let ordinary_chunks: String = (0..45)
+            .map(|i| format!("t_{{{i}}}"))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let long_suffix: String = " + x".repeat(1550); // 6,200 bytes > 5,120-byte max_buffer!
+
+        // (a) `\def\a{x}\a` + ordinary chunks (`rewalk_root_with_chunk_cache` + `ParseCache` + `parse_and_memoize_slice`):
+        let mut src_def = format!(r"\def\a{{x}}\a + {ordinary_chunks} + z_0");
+        let b0 = parse_full(
+            &src_def,
+            &MOCK_REGISTRY,
+            &base_env,
+            &mut buf_cache,
+            MathLevel::Disp,
+        );
+        assert!(b0.notices.is_empty());
+        // Warm `ParseCache` for Leaf 0 (`\def\a{x}\a + ...`) via a small tail edit first:
+        let z0 = src_def.rfind("z_0").unwrap();
+        let b1 = assert_edit_matches_cold(
+            &b0,
+            &mut src_def,
+            z0..(z0 + 3),
+            "z_1",
+            &base_env,
+            &mut buf_cache,
+        );
+        // Now append 6,200 bytes at the tail — must NOT accept cached Leaf 0 OR short bounded slice!
+        let end1 = src_def.len();
+        let b2 = assert_edit_matches_cold(
+            &b1,
+            &mut src_def,
+            end1..end1,
+            &long_suffix,
+            &base_env,
+            &mut buf_cache,
+        );
+        assert!(
+            !b2.notices.is_empty(),
+            "appending 6,200 bytes after \\def\\a{{x}}\\a must trigger 5,120-byte buffer-budget error"
+        );
+        // Deleting the 6,200-byte suffix must recover cleanly back to 0 notices:
+        let end2 = src_def.len();
+        let b3 =
+            assert_edit_matches_cold(&b2, &mut src_def, end1..end2, "", &base_env, &mut buf_cache);
+        assert!(b3.notices.is_empty());
+
+        // (b) Pure `\m` from `env_in` + ordinary chunks (`splice_root_window` retained `left_tree` check):
+        let mut src_pure_m = format!(r"\m + {ordinary_chunks}");
+        let pm0 = parse_full(
+            &src_pure_m,
+            &MOCK_REGISTRY,
+            &env_with_m,
+            &mut buf_cache,
+            MathLevel::Disp,
+        );
+        assert!(pm0.notices.is_empty());
+        let pm_end = src_pure_m.len();
+        let pm1 = assert_edit_matches_cold(
+            &pm0,
+            &mut src_pure_m,
+            pm_end..pm_end,
+            &long_suffix,
+            &env_with_m,
+            &mut buf_cache,
+        );
+        assert!(
+            !pm1.notices.is_empty(),
+            "appending 6,200 bytes after pure \\m must trigger 5,120-byte buffer-budget error"
+        );
+
+        // (c) Zero-byte `\def\empty{}\empty` expansion (`expansions == 1, peak_splice_buffer == 0` at leaf end):
+        let mut src_empty = format!(r"\def\empty{{}}\empty + {ordinary_chunks}");
+        let pe0 = parse_full(
+            &src_empty,
+            &MOCK_REGISTRY,
+            &base_env,
+            &mut buf_cache,
+            MathLevel::Disp,
+        );
+        assert!(pe0.notices.is_empty());
+        let pe_end = src_empty.len();
+        let pe1 = assert_edit_matches_cold(
+            &pe0,
+            &mut src_empty,
+            pe_end..pe_end,
+            &long_suffix,
+            &base_env,
+            &mut buf_cache,
+        );
+        assert!(
+            !pe1.notices.is_empty(),
+            "appending 6,200 bytes after zero-byte \\empty macro must also trigger buffer-budget error"
+        );
+
+        // (d) Recursive top-level macro (`\gdef\\\{w}rb|{|\\\ r x{p}}\\Dia`) hitting `max_buffer`
+        //     with >600 active virtual `SpliceFrame`s inside `parse_and_memoize_slice` must keep
+        //     draining all active splices identically to `run_sequence_loop`:
+        let mut rec_src = r"\\o\gdef\k{w}rb|{|\\\ r x{p}}\\Dia".to_owned();
+        let rec0 = parse_full(
+            &rec_src,
+            &MOCK_REGISTRY,
+            &base_env,
+            &mut buf_cache,
+            MathLevel::Disp,
+        );
+        let _ =
+            assert_edit_matches_cold(&rec0, &mut rec_src, 9..10, r"\\", &base_env, &mut buf_cache);
+    }
+
+    // ──────────────────────────────────────────────────────────────────────────
+    // 4. 2,000 x 30 = 60,000 multi-step chained differential fuzz steps using Claude's
+    //    LCG (`x = x*6364136223846793005 + 1442695040888963407`, `x >> 33`, `NTOK = 4`,
+    //    `STEPS = 30`, seeds `0..2000` including `seed = 1743`):
+    // ──────────────────────────────────────────────────────────────────────────
+    struct ClaudeLcg(u64);
+    impl ClaudeLcg {
+        #[inline]
+        fn next_u32(&mut self) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 33) as usize
+        }
+        #[inline]
+        fn range(&mut self, upper: usize) -> usize {
+            if upper == 0 {
+                0
+            } else {
+                self.next_u32() % upper
+            }
+        }
+        #[inline]
+        fn pick<'a>(&mut self, slice: &'a [&'a str]) -> &'a str {
+            slice[self.next_u32() % slice.len()]
+        }
+    }
+
+    const DENSE_TOKS: &[&str] = &[
+        "a",
+        "x",
+        "+",
+        "=",
+        "^",
+        "_",
+        "'",
+        "{",
+        "}",
+        "[3]",
+        " ",
+        r"\\",
+        r"\alpha ",
+        r"\Disp",
+        r"\sqrt",
+        r"\frac{a}{b}",
+        r"\left(",
+        r"\right)",
+        r"\middle|",
+        r"\over ",
+        r"\limits",
+        r"\rm ",
+        r"\color{red}",
+        r"\verb|{|",
+        r"\def\k{z}",
+        r"\gdef\k{w}",
+        r"\k",
+        r"\let\q=\alpha ",
+        r"\q",
+        r"\Ax{p}",
+        r"\undefined ",
+        "%c\n",
+        "%c\r",
+        "$",
+    ];
+
+    let mut shared_lcg_cache = ParseCache::new(9900);
+    for seed in 0..2_000u64 {
+        let mut rng = ClaudeLcg(seed);
+        if seed % 200 == 0 {
+            shared_lcg_cache.clear();
+        }
+        let mut model = String::with_capacity(256);
+        for _ in 0..4 {
+            model.push_str(rng.pick(DENSE_TOKS));
+        }
+        let mut cur = parse_full(
+            &model,
+            &MOCK_REGISTRY,
+            &base_env,
+            &mut shared_lcg_cache,
+            MathLevel::Disp,
+        );
+        for _step in 0..30 {
+            let mut s = rng.range(model.len() + 1);
+            while s > 0 && !model.is_char_boundary(s) {
+                s -= 1;
+            }
+            let del_len = rng.range(8);
+            let mut e = (s + del_len).min(model.len());
+            while e < model.len() && !model.is_char_boundary(e) {
+                e += 1;
+            }
+            let ins = if rng.range(4) == 0 {
+                ""
+            } else {
+                rng.pick(DENSE_TOKS)
+            };
+            cur = assert_edit_matches_cold(
+                &cur,
+                &mut model,
+                s..e,
+                ins,
+                &base_env,
+                &mut shared_lcg_cache,
+            );
+        }
+    }
+}

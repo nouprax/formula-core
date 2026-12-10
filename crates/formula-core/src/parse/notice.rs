@@ -343,6 +343,7 @@ impl ErrorId {
     pub(crate) const DOUBLE_SUBSCRIPTS: Self = Self("DoubleSubscripts");
     pub(crate) const MISPLACED_LIMITS: Self = Self("MisplacedLimits");
     pub(crate) const EXTRA_OPEN_MISSING_CLOSE: Self = Self("ExtraOpenMissingClose");
+    pub(crate) const EXTRA_CLOSE_MISSING_OPEN: Self = Self("ExtraCloseMissingOpen");
     pub(crate) const EXTRA_CLOSE_LOOKING: Self = Self("ExtraCloseLooking");
     pub(crate) const MISSING_LEFT_EXTRA_RIGHT: Self = Self("MissingLeftExtraRight");
     pub(crate) const EXTRA_LEFT_MISSING_RIGHT: Self = Self("ExtraLeftMissingRight");
@@ -354,7 +355,8 @@ impl ErrorId {
     pub(crate) const MISSING_ARG_FOR: Self = Self("MissingArgFor");
     pub(crate) const UNDEFINED_CONTROL_SEQ: Self = Self("UndefinedControlSequence");
     pub(crate) const NESTING_TOO_DEEP: Self = Self("FormulaNestedTooDeep");
-    pub(crate) const MAX_MACROS_EXCEEDED: Self = Self("MaxMacroSubtitutions");
+    pub(crate) const MAX_MACRO_SUB_1: Self = Self("MaxMacroSub1");
+    pub(crate) const MAX_MACRO_SUB_2: Self = Self("MaxMacroSub2");
     pub(crate) const BUFFER_EXCEEDED: Self = Self("MaxBufferSize");
     pub(crate) const MISSING_BEGINGROUP: Self = Self("MissingBegingroup");
 }

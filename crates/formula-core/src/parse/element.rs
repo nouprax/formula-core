@@ -661,6 +661,7 @@ pub(crate) struct GrammarHooks {
     pub(crate) on_missing_brace_field: fn(&mut Host<'_, '_>, &str, RelSpan),
     pub(crate) on_nesting_budget_exceeded: fn(&mut Host<'_, '_>, RelSpan),
     pub(crate) on_macro_budget_exceeded: fn(&mut Host<'_, '_>, RelSpan),
+    pub(crate) on_env_budget_exceeded: fn(&mut Host<'_, '_>, RelSpan),
     pub(crate) on_buffer_budget_exceeded: fn(&mut Host<'_, '_>, RelSpan),
     pub(crate) on_delimited_arg_mismatch: fn(&mut Host<'_, '_>, &str, &str, RelSpan, u32),
     pub(crate) on_missing_macro_arg: fn(&mut Host<'_, '_>, &str, RelSpan, u32),
@@ -698,6 +699,7 @@ impl GrammarHooks {
         on_missing_brace_field: tex_on_missing_brace_field,
         on_nesting_budget_exceeded: tex_on_nesting_budget_exceeded,
         on_macro_budget_exceeded: tex_on_macro_budget_exceeded,
+        on_env_budget_exceeded: tex_on_env_budget_exceeded,
         on_buffer_budget_exceeded: tex_on_buffer_budget_exceeded,
         on_delimited_arg_mismatch: tex_on_delimited_arg_mismatch,
         on_missing_macro_arg: tex_on_missing_macro_arg,
@@ -1155,8 +1157,17 @@ fn tex_on_nesting_budget_exceeded(host: &mut Host<'_, '_>, span: RelSpan) {
 
 fn tex_on_macro_budget_exceeded(host: &mut Host<'_, '_>, span: RelSpan) {
     host.emit_strict_error(
-        ErrorId::MAX_MACROS_EXCEEDED,
-        "MathJax maximum macro substitution count exceeded; is there a recursive macro call?",
+        ErrorId::MAX_MACRO_SUB_1,
+        "MathJax maximum macro substitution count exceeded; is here a recursive macro call?",
+        span,
+        span.end(),
+    );
+}
+
+fn tex_on_env_budget_exceeded(host: &mut Host<'_, '_>, span: RelSpan) {
+    host.emit_strict_error(
+        ErrorId::MAX_MACRO_SUB_2,
+        "MathJax maximum substitution count exceeded; is there a recursive latex environment?",
         span,
         span.end(),
     );

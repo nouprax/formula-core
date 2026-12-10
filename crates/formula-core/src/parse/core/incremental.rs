@@ -21,7 +21,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::parse::core::cache::{ParseCache, ScopeStyle};
+use crate::parse::core::cache::{BudgetLedger, ParseCache, ScopeStyle};
 use crate::parse::core::cursor::CoreCursor;
 use crate::parse::core::driver::{Host, ListEntry, collect_all_leaf_chunks, drive_full};
 use crate::parse::core::dyck::{DirtyAlgebraSummary, evaluate_dirty_algebra};
@@ -36,7 +36,7 @@ use crate::parse::host::{AtomEntry, StopCond};
 use crate::parse::notice::{Notice, NoticeSource};
 use crate::parse::symbol::SymbolTable;
 use crate::parse::tree::{
-    ChunkPayload, NodeFlags, ParsedFormula, SyntaxChild, SyntaxChunk, SyntaxNode,
+    ChunkPayload, NodeFlags, ParsedFormula, SyntaxChild, SyntaxChunk, SyntaxNode, SyntaxToken,
 };
 use crate::semantic::{MathLevel, SemanticItem};
 use crate::session::StepStats;
@@ -90,7 +90,7 @@ pub(crate) fn reparse_incremental(
         let rel_del_start = del.start.saturating_sub(frame.prev_abs_start);
         let rel_del_end = del.end.saturating_sub(frame.prev_abs_start);
 
-        let win = split_chunk_btree(
+        let (win, dirty_atoms) = split_chunk_btree(
             &frame.container,
             frame.prev_abs_start,
             rel_del_start..rel_del_end,
@@ -100,11 +100,6 @@ pub(crate) fn reparse_incremental(
             registry,
         );
 
-        let dirty_atoms = AtomScanner::scan_rope_slice(
-            next_rope,
-            win.next_abs_bytes.clone(),
-            frame.container.entry_mode,
-        );
         let algebra = evaluate_dirty_algebra(
             next_rope,
             win.next_abs_bytes.start,
@@ -128,7 +123,7 @@ pub(crate) fn reparse_incremental(
 
         match regime {
             Recomb::BalancedWindow | Recomb::UnclosedTailHorizon if is_root => {
-                if can_splice_root_window(prev, &win) {
+                if can_splice_root_window(prev, &win, next_rope.byte_len()) {
                     return splice_root_window(
                         prev,
                         next_rope,
@@ -230,8 +225,9 @@ fn descend_to_isolating_container(root: &Arc<SyntaxNode>, del: Range<u32>) -> Ve
     path
 }
 
-/// Splits `container.chunks` around `rel_del` in $O(\log N)$, expanding across token-coalescing,
-/// `PEEKED_AHEAD | RECOVERED_AT_END | OPAQUE_LEX`, and `NucleusModifier`/macro seams!
+/// Splits `container.chunks` around `rel_del` in $O(\log N)$, expanding across bidirectional
+/// lexical token-coalescing (`ControlWord`, `Comment`, `Whitespace`, `$$`), optional `[`/`*`
+/// lookahead followers, `PEEKED_AHEAD | RECOVERED_AT_END | OPAQUE_LEX`, and `NucleusModifier`/macro seams!
 fn split_chunk_btree(
     container: &Arc<SyntaxNode>,
     container_prev_abs: u32,
@@ -240,52 +236,28 @@ fn split_chunk_btree(
     next_rope: &TextRope,
     env: &BindingEnv,
     registry: &ElementRegistry,
-) -> ChunkSplitWindow {
+) -> (ChunkSplitWindow, Vec<LexAtom>) {
+    let mode = container.entry_mode;
+    let del_len = rel_del.end - rel_del.start;
     let exp_start = rel_del.start.saturating_sub(1);
     let exp_end = rel_del.end.saturating_add(1).min(container.byte_len);
 
     let (mut left_tree, mut left_bytes, mut mid_leaves, mut right_tree) =
         SyntaxChunk::split_around_byte_range(&container.chunks, exp_start, exp_end);
+    let mut replaced_bytes: u32 = mid_leaves.iter().map(|c| c.summary.byte_len).sum();
 
-    // Pull leading leaves of `right_tree` while `right_tree` starts with a `NucleusModifier` or
-    // user macro (which might expand to a `NucleusModifier` attaching to `mid_leaves`'s tail!).
-    while let Some(rt) = &right_tree {
-        let right_next_abs = container_prev_abs
-            .saturating_add(left_bytes)
-            .saturating_add(mid_leaves.iter().map(|c| c.summary.byte_len).sum::<u32>())
-            .saturating_add(ins_len)
-            .saturating_sub(rel_del.end - rel_del.start);
-        if !starts_with_nucleus_modifier_or_macro(
-            next_rope,
-            right_next_abs,
-            container.entry_mode,
-            env,
-            registry,
-        ) {
-            break;
-        }
-        let (first_r, _, mut pulled, rem_r) = SyntaxChunk::split_around_byte_range(rt, 0, 0);
-        debug_assert!(first_r.is_none());
-        if pulled.is_empty() {
-            break;
-        }
-        mid_leaves.append(&mut pulled);
-        right_tree = rem_r;
-    }
-
-    // Pull trailing leaves of `left_tree` while the rightmost leaf has `RECOVERED_AT_END | PEEKED_AHEAD | OPAQUE_LEX`,
-    // is trivia-only before a modifier, or the dirty window starts with a `NucleusModifier` / user macro!
+    // 1. Pull trailing leaves of `left_tree` while the rightmost leaf has
+    //    `RECOVERED_AT_END | PEEKED_AHEAD | OPAQUE_LEX`, coalesces lexically across `win_start`,
+    //    or precedes a `NucleusModifier` / user macro at `win_start`!
+    let mut satisfied_left_modifier = false;
     while let Some(lt) = &left_tree {
-        let win_next_abs = container_prev_abs.saturating_add(left_bytes);
-        let need_pull = rightmost_leaf_needs_reparse(lt)
-            || starts_with_nucleus_modifier_or_macro(
-                next_rope,
-                win_next_abs,
-                container.entry_mode,
-                env,
-                registry,
-            );
-        if !need_pull {
+        let win_start = container_prev_abs.saturating_add(left_bytes);
+        let need_reparse = rightmost_leaf_needs_reparse(lt);
+        let need_lex =
+            left_lexical_seam_coalesces(lt, next_rope, container_prev_abs, win_start, mode);
+        let need_mod = !satisfied_left_modifier
+            && starts_with_nucleus_modifier_or_macro(next_rope, win_start, mode, env, registry);
+        if !need_reparse && !need_lex && !need_mod {
             break;
         }
         let last_pos = lt.summary.byte_len.saturating_sub(1);
@@ -294,45 +266,216 @@ fn split_chunk_btree(
         if pulled.is_empty() {
             break;
         }
+        let pulled_bytes: u32 = pulled.iter().map(|c| c.summary.byte_len).sum();
         let pulled_has_non_trivia = pulled.iter().any(|c| chunk_has_non_trivia(c));
+        if need_mod && pulled_has_non_trivia {
+            satisfied_left_modifier = true;
+        }
         left_tree = new_l;
         left_bytes = new_l_bytes;
+        replaced_bytes = replaced_bytes.saturating_add(pulled_bytes);
         pulled.append(&mut mid_leaves);
         mid_leaves = pulled;
-        if pulled_has_non_trivia
-            && left_tree
-                .as_ref()
-                .is_none_or(|rem| !rightmost_leaf_needs_reparse(rem))
-        {
-            break;
-        }
     }
 
-    let mut replaced_bytes = 0u32;
+    let next_win_start = container_prev_abs.saturating_add(left_bytes);
+    let mut next_win_end = next_win_start
+        .saturating_add(
+            replaced_bytes
+                .saturating_add(ins_len)
+                .saturating_sub(del_len),
+        )
+        .min(next_rope.byte_len());
+    let mut dirty_atoms =
+        AtomScanner::scan_rope_slice(next_rope, next_win_start..next_win_end, mode);
+
+    // 2. Pull leading leaves of `right_tree` while the dirty window's final token coalesces across
+    //    `next_win_end` (`\q` + `t` -> `\qt`, `\` + char, `%` comment without `\n`, `%..\r` + `\n`,
+    //    contiguous whitespace, `$` + `$`), precedes an optional `[`/`*` command follower, or
+    //    `right_tree` starts with a `NucleusModifier` / user macro (`Claude #4875408168`)!
+    while let Some(rt) = &right_tree {
+        let need_lex = right_lexical_seam_coalesces(&dirty_atoms, next_rope, next_win_end, mode);
+        let need_opt = right_optional_follower_seam(&dirty_atoms, next_rope, next_win_end, mode);
+        let need_mod =
+            starts_with_nucleus_modifier_or_macro(next_rope, next_win_end, mode, env, registry);
+        if !need_lex && !need_opt && !need_mod {
+            break;
+        }
+        let (first_r, _, mut pulled, rem_r) = SyntaxChunk::split_around_byte_range(rt, 0, 0);
+        debug_assert!(first_r.is_none());
+        if pulled.is_empty() {
+            break;
+        }
+        let pulled_bytes: u32 = pulled.iter().map(|c| c.summary.byte_len).sum();
+        replaced_bytes = replaced_bytes.saturating_add(pulled_bytes);
+        mid_leaves.append(&mut pulled);
+        right_tree = rem_r;
+
+        next_win_end = next_win_start
+            .saturating_add(
+                replaced_bytes
+                    .saturating_add(ins_len)
+                    .saturating_sub(del_len),
+            )
+            .min(next_rope.byte_len());
+        let rescan_rel_start = dirty_atoms.pop().map_or(0, |last| last.rel_start);
+        let rescan_abs_start = next_win_start.saturating_add(rescan_rel_start);
+        let mut tail_atoms =
+            AtomScanner::scan_rope_slice(next_rope, rescan_abs_start..next_win_end, mode);
+        for a in &mut tail_atoms {
+            a.rel_start += rescan_rel_start;
+        }
+        dirty_atoms.extend(tail_atoms);
+    }
+
     let mut replaced_flags = NodeFlags::NONE;
     for c in &mid_leaves {
-        replaced_bytes += c.summary.byte_len;
         replaced_flags = replaced_flags.union(c.flags());
     }
 
-    let del_len = rel_del.end - rel_del.start;
-    let next_win_len = replaced_bytes
-        .saturating_add(ins_len)
-        .saturating_sub(del_len);
-    let next_win_start = container_prev_abs.saturating_add(left_bytes);
-    let next_win_end = next_win_start
-        .saturating_add(next_win_len)
-        .min(next_rope.byte_len());
+    (
+        ChunkSplitWindow {
+            left_tree,
+            left_byte_len: left_bytes,
+            replaced_leaves: mid_leaves,
+            replaced_byte_len: replaced_bytes,
+            replaced_flags,
+            right_tree,
+            next_abs_bytes: next_win_start..next_win_end,
+        },
+        dirty_atoms,
+    )
+}
 
-    ChunkSplitWindow {
-        left_tree,
-        left_byte_len: left_bytes,
-        replaced_leaves: mid_leaves,
-        replaced_byte_len: replaced_bytes,
-        replaced_flags,
-        right_tree,
-        next_abs_bytes: next_win_start..next_win_end,
+#[inline]
+fn token_coalesces_across_seam(
+    kind: LexAtomKind,
+    len: u32,
+    prev_b: Option<u8>,
+    next_b: Option<u8>,
+    mode: LexMode,
+) -> bool {
+    let Some(nb) = next_b else {
+        return false;
+    };
+    // Never split across UTF-8 continuation bytes:
+    if (nb & 0b1100_0000) == 0b1000_0000 {
+        return true;
     }
+    match kind {
+        LexAtomKind::Comment => match prev_b {
+            Some(b'\n') => false,
+            Some(b'\r') => nb == b'\n',
+            _ => true,
+        },
+        LexAtomKind::Whitespace => matches!(nb, b' ' | b'\t' | b'\r' | b'\n'),
+        LexAtomKind::ControlWord => {
+            len == 1
+                || nb.is_ascii_alphabetic()
+                || (mode == LexMode::InternalAtLetter && nb == b'@')
+        }
+        LexAtomKind::DollarMark => nb == b'$',
+        _ => false,
+    }
+}
+
+fn rightmost_syntax_token(chunk: &SyntaxChunk) -> Option<SyntaxToken> {
+    let mut stack: Vec<&SyntaxChunk> = vec![chunk];
+    while let Some(cur) = stack.pop() {
+        match &cur.payload {
+            ChunkPayload::Internal { children, .. } => {
+                for c in children.iter() {
+                    if c.summary.byte_len > 0 {
+                        stack.push(c.as_ref());
+                    }
+                }
+            }
+            ChunkPayload::Leaf(kids) => {
+                for k in kids.iter().rev() {
+                    if k.byte_len() == 0 {
+                        continue;
+                    }
+                    match k {
+                        SyntaxChild::Token(t) => return Some(*t),
+                        SyntaxChild::Node(n) => {
+                            stack.push(n.chunks.as_ref());
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn left_lexical_seam_coalesces(
+    left_tree: &SyntaxChunk,
+    rope: &TextRope,
+    container_abs_start: u32,
+    seam_abs: u32,
+    mode: LexMode,
+) -> bool {
+    if seam_abs <= container_abs_start || seam_abs >= rope.byte_len() {
+        return false;
+    }
+    let Some(tok) = rightmost_syntax_token(left_tree) else {
+        return false;
+    };
+    token_coalesces_across_seam(
+        tok.kind,
+        tok.len,
+        rope.byte_at(seam_abs - 1),
+        rope.byte_at(seam_abs),
+        mode,
+    )
+}
+
+fn right_lexical_seam_coalesces(
+    dirty_atoms: &[LexAtom],
+    rope: &TextRope,
+    seam_abs: u32,
+    mode: LexMode,
+) -> bool {
+    if seam_abs == 0 || seam_abs >= rope.byte_len() {
+        return false;
+    }
+    let Some(last) = dirty_atoms.last() else {
+        return false;
+    };
+    token_coalesces_across_seam(
+        last.kind,
+        last.len,
+        rope.byte_at(seam_abs - 1),
+        rope.byte_at(seam_abs),
+        mode,
+    )
+}
+
+fn right_optional_follower_seam(
+    dirty_atoms: &[LexAtom],
+    rope: &TextRope,
+    seam_abs: u32,
+    mode: LexMode,
+) -> bool {
+    if seam_abs >= rope.byte_len() {
+        return false;
+    }
+    let ends_with_cs = dirty_atoms
+        .iter()
+        .rev()
+        .find(|a| !a.kind.is_trivia())
+        .is_some_and(|a| matches!(a.kind, LexAtomKind::ControlWord | LexAtomKind::ControlChar));
+    if !ends_with_cs {
+        return false;
+    }
+    if rope.byte_at(seam_abs) == Some(b'*') {
+        return true;
+    }
+    AtomScanner::first_non_trivia_atom(rope, seam_abs, mode).is_some_and(|(s, first)| {
+        first.kind == LexAtomKind::OpenBracket
+            || (first.kind == LexAtomKind::CharTok && rope.byte_at(s) == Some(b'*'))
+    })
 }
 
 fn chunk_has_non_trivia(chunk: &SyntaxChunk) -> bool {
@@ -442,7 +585,11 @@ fn plan_recombination(
     Recomb::AscendContainer
 }
 
-fn can_splice_root_window(prev: &ParsedFormula, win: &ChunkSplitWindow) -> bool {
+fn can_splice_root_window(
+    prev: &ParsedFormula,
+    win: &ChunkSplitWindow,
+    next_total_len: u32,
+) -> bool {
     // Reject direct root-window splice whenever `prev` had notices (`Claude #4872751323`),
     // `IMPURE_SHAPE`, or unbraced top-level style mutations (`HAS_STYLE_WRITE`, `Claude #4872751275`)!
     let root_disallow = NodeFlags::IMPURE_SHAPE
@@ -462,7 +609,41 @@ fn can_splice_root_window(prev: &ParsedFormula, win: &ChunkSplitWindow) -> bool 
         .right_tree
         .as_ref()
         .is_none_or(|rt| !rt.flags().intersects(root_disallow) && rt.summary.dyck.is_neutral());
-    left_pure && right_pure
+    if !left_pure || !right_pure {
+        return false;
+    }
+
+    // Reject upfront if retained `left_tree` / `right_tree` expansions already exceed formula-wide
+    // `max_macros` or `max_buffer` against `next_total_len` (`Codex #4875411264`, `#4875411281`)!
+    let budget = BudgetLedger::default();
+    let left_exp = win.left_tree.as_ref().map_or(0, |lt| lt.summary.expansions);
+    let right_exp = win
+        .right_tree
+        .as_ref()
+        .map_or(0, |rt| rt.summary.expansions);
+    if left_exp.saturating_add(right_exp) > budget.max_macros {
+        return false;
+    }
+    if let Some(lt) = &win.left_tree
+        && lt.summary.expansions > 0
+    {
+        let tail_after_left = next_total_len.saturating_sub(win.next_abs_bytes.start);
+        if lt
+            .summary
+            .peak_splice_buffer
+            .saturating_add(tail_after_left)
+            > budget.max_buffer
+        {
+            return false;
+        }
+    }
+    if let Some(rt) = &win.right_tree
+        && rt.summary.expansions > 0
+        && rt.summary.peak_splice_buffer > budget.max_buffer
+    {
+        return false;
+    }
+    true
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -500,6 +681,11 @@ fn splice_root_window(
         .left_tree
         .as_ref()
         .map_or(0, |lt| lt.summary.scopes_opened);
+    let left_expansions = win.left_tree.as_ref().map_or(0, |lt| lt.summary.expansions);
+    let right_expansions = win
+        .right_tree
+        .as_ref()
+        .map_or(0, |rt| rt.summary.expansions);
     let replaced_scopes: u32 = win
         .replaced_leaves
         .iter()
@@ -508,7 +694,15 @@ fn splice_root_window(
     let mut mid_builder = FullBuilder::new();
     mid_builder.set_initial_next_scope_id(1u32.saturating_add(left_scopes));
 
-    let (mut mid_items, ir_rebuilt, exit_style, reached_left) = calls.run(async {
+    let (
+        mut mid_items,
+        ir_rebuilt,
+        exit_style,
+        reached_left,
+        used_expansions_after_mid,
+        max_macros,
+        max_buffer,
+    ) = calls.run(async {
         let mut host = Host::new(
             calls.clone(),
             next_rope,
@@ -519,6 +713,8 @@ fn splice_root_window(
             entry_style,
             Sink::Full(&mut mid_builder),
         );
+        // Charge macro expansions already executed in `win.left_tree` (`Codex #4875411264`):
+        host.budget.used_expansions = left_expansions;
         let root_m = host.open_isolating_node(ElementId::ROOT, RoleTag::ROOT, LexMode::Math);
         let _ = host.run_sequence_loop(StopCond::Eof).await;
         let ex_st = host.active_style();
@@ -534,11 +730,20 @@ fn splice_root_window(
         if let Sink::Full(fb) = &mut host.sink {
             let _ = fb.close_node(root_m, None, &built_items, false);
         }
-        (built_items, host.ir_rebuilt, ex_st, reached_left)
+        (
+            built_items,
+            host.ir_rebuilt,
+            ex_st,
+            reached_left,
+            host.budget.used_expansions,
+            host.budget.max_macros,
+            host.budget.max_buffer,
+        )
     });
 
     let mid_root = mid_builder.take_root();
     if mid_root.flags.intersects(NodeFlags::IMPURE_SHAPE)
+        || used_expansions_after_mid.saturating_add(right_expansions) > max_macros
         || (win.left_tree.is_some() && reached_left)
         || (win.right_tree.is_some()
             && (exit_style != entry_style
@@ -569,6 +774,11 @@ fn splice_root_window(
         }
         None => joined_left_mid,
     };
+    if joined_all.summary.expansions > max_macros
+        || (joined_all.summary.expansions > 0 && joined_all.summary.peak_splice_buffer > max_buffer)
+    {
+        return rewalk_root_with_chunk_cache(next_rope, win, registry, env_in, cache, math_level);
+    }
     let next_syntax_root = SyntaxNode::new(
         ElementId::ROOT,
         RoleTag::ROOT,

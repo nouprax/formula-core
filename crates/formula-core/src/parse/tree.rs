@@ -432,14 +432,35 @@ impl SyntaxChild {
             Self::Node(n) => n.chunks.summary.scopes_opened,
         }
     }
+
+    #[inline]
+    pub(crate) fn expansions(&self) -> u32 {
+        match self {
+            Self::Token(_) => 0,
+            Self::Node(n) => n.chunks.summary.expansions,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn peak_splice_buffer(&self) -> u32 {
+        match self {
+            Self::Token(_) => 0,
+            Self::Node(n) => n.chunks.summary.peak_splice_buffer,
+        }
+    }
 }
 
-/// Aggregated structural, algebraic, and Stage-3 boundary summary on every [`SyntaxChunk`].
+/// Aggregated structural, algebraic, budget, and Stage-3 boundary summary on every [`SyntaxChunk`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ChunkSummary {
     pub(crate) byte_len: u32,
     pub(crate) child_count: u32,
     pub(crate) scopes_opened: u32,
+    /// Total macro/template `push_splice` expansions executed inside this chunk subtree.
+    pub(crate) expansions: u32,
+    /// Peak `(active_splice_bytes + bytes_remaining_to_chunk_end)` across all `push_splice` calls
+    /// inside this chunk subtree (`0` when `expansions == 0`). Associative under `(len, exp, peak)`.
+    pub(crate) peak_splice_buffer: u32,
     pub(crate) flags: NodeFlags,
     pub(crate) dyck: DyckSummary,
     pub(crate) barriers_depth0: BarrierMask,
@@ -449,10 +470,22 @@ pub(crate) struct ChunkSummary {
 
 impl ChunkSummary {
     pub(crate) fn combine(&self, rhs: &Self) -> Self {
+        let shifted_left_peak = if self.expansions > 0 {
+            self.peak_splice_buffer.saturating_add(rhs.byte_len)
+        } else {
+            0
+        };
+        let peak_splice_buffer = if rhs.expansions > 0 {
+            shifted_left_peak.max(rhs.peak_splice_buffer)
+        } else {
+            shifted_left_peak
+        };
         Self {
             byte_len: self.byte_len.saturating_add(rhs.byte_len),
             child_count: self.child_count.saturating_add(rhs.child_count),
             scopes_opened: self.scopes_opened.saturating_add(rhs.scopes_opened),
+            expansions: self.expansions.saturating_add(rhs.expansions),
+            peak_splice_buffer,
             flags: self.flags.union(rhs.flags),
             dyck: self.dyck.combine(&rhs.dyck),
             barriers_depth0: self.barriers_depth0.union(rhs.barriers_depth0),
@@ -506,7 +539,24 @@ impl SyntaxChunk {
         row_boundary: RowBoundarySummary,
         extra_flags: NodeFlags,
     ) -> Arc<Self> {
-        Self::from_leaf_children_with_scopes(
+        let mut exp = 0u32;
+        let mut peak = 0u32;
+        for c in &children {
+            let clen = c.byte_len();
+            let cexp = c.expansions();
+            let shifted = if exp > 0 {
+                peak.saturating_add(clen)
+            } else {
+                0
+            };
+            exp = exp.saturating_add(cexp);
+            peak = if cexp > 0 {
+                shifted.max(c.peak_splice_buffer())
+            } else {
+                shifted
+            };
+        }
+        Self::from_leaf_children_exact(
             children,
             dyck,
             barriers_depth0,
@@ -514,10 +564,13 @@ impl SyntaxChunk {
             row_boundary,
             extra_flags,
             0,
+            exp,
+            peak,
         )
     }
 
-    pub(crate) fn from_leaf_children_with_scopes(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_leaf_children_exact(
         children: Vec<SyntaxChild>,
         dyck: DyckSummary,
         barriers_depth0: BarrierMask,
@@ -525,6 +578,8 @@ impl SyntaxChunk {
         row_boundary: RowBoundarySummary,
         extra_flags: NodeFlags,
         direct_scopes_opened: u32,
+        total_expansions: u32,
+        peak_splice_buffer: u32,
     ) -> Arc<Self> {
         let mut h = ParseHasher128::new(0x4348_554E_4B5F_4C46);
         let mut byte_len = 0u32;
@@ -541,6 +596,8 @@ impl SyntaxChunk {
             byte_len,
             child_count: children.len() as u32,
             scopes_opened,
+            expansions: total_expansions,
+            peak_splice_buffer,
             flags,
             dyck,
             barriers_depth0,
@@ -961,9 +1018,18 @@ enum EqPair<'a> {
     Chunks(&'a SyntaxChunk, &'a SyntaxChunk),
 }
 
+impl SyntaxChunk {
+    /// Verifies exact green token/node structural equality (`O(1)` via `Arc::ptr_eq`, otherwise
+    /// iterative $O(1)$-machine-stack walk ignoring `BindingEnv`-dependent summary fields).
+    #[inline]
+    pub(crate) fn green_eq(a: &Arc<Self>, b: &Arc<Self>) -> bool {
+        Arc::ptr_eq(a, b) || iterative_syntax_eq(EqPair::Chunks(a, b), false)
+    }
+}
+
 impl PartialEq for SyntaxChunk {
     fn eq(&self, other: &Self) -> bool {
-        iterative_syntax_eq(EqPair::Chunks(self, other))
+        iterative_syntax_eq(EqPair::Chunks(self, other), true)
     }
 }
 
@@ -971,13 +1037,13 @@ impl Eq for SyntaxChunk {}
 
 impl PartialEq for SyntaxNode {
     fn eq(&self, other: &Self) -> bool {
-        iterative_syntax_eq(EqPair::Nodes(self, other))
+        iterative_syntax_eq(EqPair::Nodes(self, other), true)
     }
 }
 
 impl Eq for SyntaxNode {}
 
-fn iterative_syntax_eq(start: EqPair<'_>) -> bool {
+fn iterative_syntax_eq(start: EqPair<'_>, check_summary: bool) -> bool {
     let mut stack = vec![start];
     while let Some(pair) = stack.pop() {
         match pair {
@@ -1002,7 +1068,16 @@ fn iterative_syntax_eq(start: EqPair<'_>) -> bool {
                 if std::ptr::eq(ca, cb) {
                     continue;
                 }
-                if ca.hash128 != cb.hash128 || ca.summary != cb.summary {
+                if ca.hash128 != cb.hash128 {
+                    return false;
+                }
+                if check_summary {
+                    if ca.summary != cb.summary {
+                        return false;
+                    }
+                } else if ca.summary.byte_len != cb.summary.byte_len
+                    || ca.summary.child_count != cb.summary.child_count
+                {
                     return false;
                 }
                 match (&ca.payload, &cb.payload) {

@@ -886,13 +886,35 @@ impl<'a, 's> Host<'a, 's> {
         def_id
     }
 
+    #[inline]
     pub(crate) fn push_splice(&mut self, frame: SpliceFrame, preview: Option<&str>) -> bool {
+        self.push_splice_inner(frame, preview, false)
+    }
+
+    #[inline]
+    pub(crate) fn push_env_splice(&mut self, frame: SpliceFrame, preview: Option<&str>) -> bool {
+        self.push_splice_inner(frame, preview, true)
+    }
+
+    fn push_splice_inner(
+        &mut self,
+        frame: SpliceFrame,
+        preview: Option<&str>,
+        is_env_substitution: bool,
+    ) -> bool {
         if self.budget.used_expansions >= self.budget.max_macros {
-            let cb = self.registry.hooks.on_macro_budget_exceeded;
+            let cb = if is_env_substitution {
+                self.registry.hooks.on_env_budget_exceeded
+            } else {
+                self.registry.hooks.on_macro_budget_exceeded
+            };
             cb(self, frame.call_span);
             return false;
         }
         self.budget.used_expansions += 1;
+        let splice_total = frame
+            .byte_len
+            .saturating_add(self.cursor.remaining_splice_bytes());
         let total_buf = frame
             .byte_len
             .saturating_add(self.cursor.remaining_buffer_bytes());
@@ -901,13 +923,16 @@ impl<'a, 's> Host<'a, 's> {
             cb(self, frame.call_span);
             return false;
         }
-        if let (Sink::Full(fb), Some(prev_txt)) = (&mut self.sink, preview) {
-            fb.record_expansion(
-                frame.call_span.to_abs(self.cursor.scope_base()),
-                frame.def_id,
-                self.cursor.splice_depth().saturating_add(1),
-                Arc::from(prev_txt),
-            );
+        if let Sink::Full(fb) = &mut self.sink {
+            fb.record_splice_push(splice_total);
+            if let Some(prev_txt) = preview {
+                fb.record_expansion(
+                    frame.call_span.to_abs(self.cursor.scope_base()),
+                    frame.def_id,
+                    self.cursor.splice_depth().saturating_add(1),
+                    Arc::from(prev_txt),
+                );
+            }
         }
         self.cursor.push_splice(frame);
         true
@@ -2260,6 +2285,10 @@ impl<'a, 's> Host<'a, 's> {
     ) -> Option<Vec<SemanticItem>> {
         let chunk_len = chunk.summary.byte_len;
         let entry_style = self.active_style();
+        let tail_bytes_after_chunk = self
+            .rope
+            .byte_len()
+            .saturating_sub(chunk_abs_start.saturating_add(chunk_len));
 
         // 1. Probe `ParseCache` (automatically rejects `HAS_CONTAINER_STATE | HAS_NOTICE` chunks):
         let hit = self.cache.as_deref_mut().and_then(|cache| {
@@ -2269,6 +2298,7 @@ impl<'a, 's> Host<'a, 's> {
                 entry_style,
                 self.logical_depth,
                 &self.budget,
+                tail_bytes_after_chunk,
                 self.env,
             )
         });
@@ -2452,7 +2482,10 @@ impl<'a, 's> Host<'a, 's> {
             }
 
             while self.peek_atom(0).is_some() {
-                if !self.step_one_item(true).await {
+                self.budget.work_steps = self.budget.work_steps.saturating_add(1);
+                let stamp_before = self.cursor.progress_stamp();
+                let ok = self.step_one_item(true).await;
+                if !ok && self.cursor.progress_stamp() == stamp_before {
                     break;
                 }
                 if self.cursor.splice_depth() == 0 {
@@ -2539,7 +2572,7 @@ impl<'a, 's> Host<'a, 's> {
                     {
                         let cost = BudgetCost {
                             expansions: self.budget.used_expansions.saturating_sub(leaf_exp0),
-                            peak_buffer_bytes: flushed_len,
+                            peak_buffer_bytes: green_leaf.summary.peak_splice_buffer,
                             work_steps: self.budget.work_steps.saturating_sub(leaf_steps0),
                         };
                         let rel_symbols = build_rel_symbol_delta(
@@ -2968,6 +3001,7 @@ fn seed_cache_with_pure_root_leaves(
         }
 
         if !has_symbols
+            && leaf.summary.expansions == 0
             && !leaf.flags().intersects(disallow)
             && !chunk_has_control_words(&leaf)
             && !chunk_starts_with_char_modifier(

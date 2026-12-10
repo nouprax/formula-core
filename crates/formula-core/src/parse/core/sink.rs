@@ -47,6 +47,8 @@ struct OpenSyntaxFrame {
     cur_leaf_bloom: u64,
     cur_leaf_flags: NodeFlags,
     cur_leaf_direct_scopes_opened: u32,
+    cur_leaf_expansions: u32,
+    cur_leaf_peak_buf: u32,
 }
 
 impl OpenSyntaxFrame {
@@ -63,11 +65,16 @@ impl OpenSyntaxFrame {
             cur_leaf_bloom: 0,
             cur_leaf_flags: NodeFlags::NONE,
             cur_leaf_direct_scopes_opened: 0,
+            cur_leaf_expansions: 0,
+            cur_leaf_peak_buf: 0,
         }
     }
 
     fn flush_current_leaf(&mut self, sem_slice_for_boundary: &[SemanticItem]) {
-        if self.cur_leaf_children.is_empty() && self.cur_leaf_direct_scopes_opened == 0 {
+        if self.cur_leaf_children.is_empty()
+            && self.cur_leaf_direct_scopes_opened == 0
+            && self.cur_leaf_expansions == 0
+        {
             return;
         }
         let boundary = if sem_slice_for_boundary.is_empty() {
@@ -75,7 +82,7 @@ impl OpenSyntaxFrame {
         } else {
             RowBoundarySummary::from_semantic_items(sem_slice_for_boundary)
         };
-        let leaf = SyntaxChunk::from_leaf_children_with_scopes(
+        let leaf = SyntaxChunk::from_leaf_children_exact(
             std::mem::take(&mut self.cur_leaf_children),
             std::mem::take(&mut self.cur_leaf_dyck),
             std::mem::replace(&mut self.cur_leaf_barriers, BarrierMask::NONE),
@@ -83,8 +90,16 @@ impl OpenSyntaxFrame {
             boundary,
             std::mem::replace(&mut self.cur_leaf_flags, NodeFlags::NONE),
             std::mem::replace(&mut self.cur_leaf_direct_scopes_opened, 0),
+            std::mem::replace(&mut self.cur_leaf_expansions, 0),
+            std::mem::replace(&mut self.cur_leaf_peak_buf, 0),
         );
         self.finished_leaves.push(leaf);
+    }
+
+    #[inline]
+    fn record_splice_push(&mut self, splice_total_bytes: u32) {
+        self.cur_leaf_expansions = self.cur_leaf_expansions.saturating_add(1);
+        self.cur_leaf_peak_buf = self.cur_leaf_peak_buf.max(splice_total_bytes);
     }
 
     fn push_child(
@@ -95,12 +110,19 @@ impl OpenSyntaxFrame {
         bloom: u64,
         flags: NodeFlags,
     ) {
-        // Hard safety cap for huge raw/trivia runs inside a single item; normal math-list items
-        // flush cleanly at `MAX_CHUNK_FANOUT` (32) via `maybe_flush_item_boundary` AFTER all
-        // trailing `NucleusModifier`s (`'`, `^`, `_`, `\limits`) have attached!
-        if self.cur_leaf_children.len() >= MAX_CHUNK_FANOUT * 4 {
-            self.flush_current_leaf(&[]);
-        }
+        let child_len = child.byte_len();
+        let child_exp = child.expansions();
+        let shifted_prev = if self.cur_leaf_expansions > 0 {
+            self.cur_leaf_peak_buf.saturating_add(child_len)
+        } else {
+            0
+        };
+        self.cur_leaf_expansions = self.cur_leaf_expansions.saturating_add(child_exp);
+        self.cur_leaf_peak_buf = if child_exp > 0 {
+            shifted_prev.max(child.peak_splice_buffer())
+        } else {
+            shifted_prev
+        };
         self.cur_leaf_dyck = self.cur_leaf_dyck.combine(dyck);
         self.cur_leaf_barriers = self.cur_leaf_barriers.union(barriers);
         self.cur_leaf_bloom |= bloom;
@@ -198,6 +220,13 @@ impl FullBuilder {
     pub(crate) fn pop_lexical_scope(&mut self) {
         if self.scope_stack.len() > 1 {
             self.scope_stack.pop();
+        }
+    }
+
+    #[inline]
+    pub(crate) fn record_splice_push(&mut self, splice_total_bytes: u32) {
+        if let Some(top) = self.open_frames.last_mut() {
+            top.record_splice_push(splice_total_bytes);
         }
     }
 
