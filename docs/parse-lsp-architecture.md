@@ -234,18 +234,19 @@ pub struct RoleTag(pub u8);
 pub enum ElementRole {
     /// Produces a math/text list item (`\frac`, `\sqrt`, `{...}`, `\left..\right`, `\begin{...}`, `\ce`).
     Atom,
-    /// Modifies the immediately preceding list item (`prev: Option<ListEntry>`), or synthesizes an
-    /// empty nucleus if `prev.is_none()`: `^`, `_`, `'`, `\limits`, `\nolimits`.
+    /// Modifies the preceding math-list atom (`prev: Option<AtomEntry>`, looking past non-atom
+    /// `StyleSwitch` markers so `x\rm^2` / `x'\rm^2` attach to `x` / `x'`), or synthesizes an empty
+    /// nucleus if none exists in the current segment: `^`, `_`, `'`, `\limits`, `\nolimits`, `\displaylimits`.
     NucleusModifier,
-    /// Appends a style-segment marker (`ListEntry::StyleSwitch`) to the active math list segment
-    /// (`\color`, `\bf`, `\rm`, `\displaystyle`, `\large`, `\hsize`). Current style is derived from
-    /// `group.entry_style` + active segment switches, so a subsequent `GroupSplit` (`\over`) or
-    /// `\middle` closes the switch inside the numerator/left segment and resets the denominator/right
-    /// segment to `group.entry_style`!
+    /// Mutates active style state in Two-Tier TeX scoping (`tests/render.rs:2329-2351, 2731-2774`):
+    /// (a) math-list `style_node`s (`\displaystyle`..`\scriptscriptstyle`) append `ListEntry::StyleSwitch`
+    /// to the active `mlist` (reset at `GroupSplit` `\over`, preserved across `\middle` in one `left_right` `mlist`);
+    /// (b) group-scoped declarations (`\color`, `\large`/size, `\rm`/`\bf` `\fam`, `\hsize`) update
+    /// `GroupFrame::group_style` (+ inline `StyleChange` marker) and restore only at group exit (`}`, `\right`, `\end`).
     ScopeSwitch,
-    /// Partitions the enclosing `GroupFrame` list at the split point (`tex.web` `math_fraction`; at most
-    /// one per group, else `AmbiguousUseOf`), folding preceding style switches into the numerator and
-    /// resetting the denominator's initial style to `group.entry_style`:
+    /// Partitions the enclosing `GroupFrame` `mlist` at the split point (`tex.web` `math_fraction`; at most
+    /// one per group, else `AmbiguousUseOf`), keeping `mlist` `style_node`s (`\displaystyle`) inside the
+    /// numerator while group-scoped `\color` / size / `\fam` declarations continue into the denominator:
     /// `\over`, `\atop`, `\choose`, `\brack`, `\brace`, `\above`, `\*withdelims`.
     GroupSplit,
 }
@@ -388,10 +389,10 @@ fn frac_frame<'p, 'a, 's>(
 ```
 Notice that in `Sink::Full`, `ELEM_FRAC`'s `SyntaxNode` spans `[cmd_span.start .. total_span.end]`, covering **all consumed argument tokens** as a single node!
 
-#### 2. `ElementRole::NucleusModifier` (`^`, `_`, `'`, `\limits`, `\nolimits`)
-Pops `prev: Option<ListEntry>` from the active segment tail (`None` → empty `Placeholder` nucleus), coalesces prime runs (`x'^2` → `x^{\prime 2}`), emits `DiagOrigin::Strict` `DoubleExponent` (`x'\rm^2`, `x^a^b`) or `DoubleSubscripts` (`x_a_b`) on duplicate scripts, and validates `is_limits_capable_operator` on `\limits`/`\nolimits` (`MoveLimits` error otherwise).
+#### 2. `ElementRole::NucleusModifier` (`^`, `_`, `'`, `\limits`, `\nolimits`, `\displaylimits`)
+Inspects the preceding `AtomEntry` in the active segment (looking past non-atom `StyleSwitch` markers; `None` → empty `Placeholder` nucleus) and coalesces contiguous prime runs with an immediately following `^` (`x'^2` → `x^{\prime 2}`). An intervening `ScopeSwitch` (`\rm`) or `_` commits the open prime run to `sup` without pushing an atom, so `x'\rm^2` attaches `^2` to `x'` and emits `DiagOrigin::Strict` `DoubleExponent` (`"Double exponent: use braces to clarify"`, preserving `main`'s recorded TeXbook Appendix B departure in `docs/mathjax-architecture.md:192`, alongside `x^a^b` and `x''_1^2`). A prime arriving after an already-closed superscript (`x^2'`, `x'_1'`) emits `DoubleExponentPrime` (`"Prime causes double exponent: use braces to clarify"`, `commands.rs:1894`), duplicate `_` (`x_a_b`) emits `DoubleSubscripts`, and `\limits`/`\nolimits`/`\displaylimits` on a non-operator emits `MisplacedLimits` (`commands.rs:2021`).
 
-#### 3. `ElementRole::ScopeSwitch` + `ElementRole::GroupSplit` (`{\color{red} a \over b}`, `{\displaystyle a \over b}`)
+#### 3. `ElementRole::ScopeSwitch` + `ElementRole::GroupSplit` vs. `\left..\middle..\right` Styling
 ```rust
 // crates/formula-core/src/parse/elements/symbols_switches.rs
 
@@ -399,16 +400,20 @@ fn parse_color_switch(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<Sem
     let m = host.open_node(ELEM_COLOR.id, ROLE_ROOT, host.lex_mode());
     let cmd_span = host.eat_atom(ROLE_CMD, SemTokClass::BuiltinCommand);
     if let Some((paint, arg_span)) = read_color_spec_into(host, ROLE_MODEL, ROLE_COLOR_VAL) {
-        // Appends `ListEntry::StyleSwitch(Ink(paint))` to the CURRENT list segment!
+        // Updates `GroupFrame::group_style` AND appends inline `StyleChange(Ink(paint))` to the active `mlist`!
         host.push_style_switch(StyleMutation::Ink(paint), cmd_span.cover(arg_span));
     }
     host.close_node(m, None);
     None
 }
 ```
-When `ELEM_OVER` (`ElementRole::GroupSplit`) subsequently runs `host.record_group_split(...)` inside `{\color{red} a \over b}` or `{\displaystyle a \over b}` or `{a \color{red} \over b}`:
-1. All items and `ListEntry::StyleSwitch` markers before `\over` fold into the **numerator** (`a` wrapped in `red` / `\displaystyle`; in `{a \color{red} \over b}`, `a` followed by an empty styled wrapper, matching MathJax's `<mrow><mi>a</mi><mstyle mathcolor="red"/></mrow>`).
-2. The active segment style **resets to `group.entry_style`** for the **denominator**, so `b` is neither red nor `\displaystyle`! (The exact same segment-close & style-reset rule applies at `\middle` inside `\left .. \middle .. \right`.)
+Preserving `main`'s exact TeX / e-TeX / `color.sty` semantics (`tests/render.rs:2329-2351, 2731-2774`, `tests/incremental.rs:2216-2276`; documented in `docs/mathjax-architecture.md` §Departures vs. MathJax's `StyleItem`/`ColorItem` stop-at-`\over`/`\middle`):
+1. **Segment Reset vs. Group Persistence**:
+   * At `ELEM_OVER` (`ElementRole::GroupSplit`), `host.record_group_split(...)` closes the numerator `mlist` and opens a fresh denominator `mlist`: math-list `style_node`s (`\displaystyle`..`\scriptscriptstyle`) stay confined to the numerator (`{\displaystyle a \over b}` sets `a` in display style and `b` in denominator style, `tests/render.rs:2350`), whereas group-scoped `\color`, `\large`/size, and `\rm`/`\bf` (`\fam`) persist across `\over` until the enclosing `}` (`{\large a \over b}` == `{\large{a \over b}}`, `{a \large b \over c}` scales `b`, the rule, and `c`; `{\color{red} x \over y}` and `{a \color{red} x \over y}` color `x`, the rule, and `y` red while leaving `a` uncolored, `tests/render.rs:2335-2349, 2734-2738`).
+   * Inside `\left .. \middle .. \right` (`etex.web` `left_right`, a single TeX group and single `mlist`), `\scriptstyle`, `\color`, `\large`, and `\rm`/`\bf` all persist across `\middle` onto subsequent segments until `\right` (`tests/render.rs:2769`, `tests/incremental.rs:2216-2276`, removing the legacy `is_strict` `\rm` reset split in `lower.rs:2719-2722`).
+2. **Delimiter & Rule Styling (`\middle`/`\right` vs. `\choose`/`\*withdelims`)**:
+   * **`\left .. \middle .. \right`**: `\left(` uses `group.entry_style`, while **`\middle` and `\right` delimiters take the active style/ink/scale immediately before their cut point** (`\left(\color{red} a \middle| b \right)` and `\left(\color{red} a \right)` draw `|` and `)` in `red`, `compose/rules.rs:4423-4466`).
+   * **`GroupSplit` (`\over`, `\choose`, `\atopwithdelims`, `\abovewithdelims`)**: TeX `fin_mlist` sizes both outer delimiters at end-of-group (`{\large a \choose b}`), whereas `\color{red}` pushes its color whatsit inside the numerator *after* group entry — so the **opening delimiter** (`(` in `{\color{red} a \choose b}` / `{\color{red} x \atopwithdelims() y}`) keeps **`group.entry_style` ink** (`None`), while the fraction rule, denominator, and **closing delimiter** (`)`) inherit the active group ink (`red`, `tests/render.rs:2739-2740`, `compose/rules.rs:4126-4199`).
 3. `ELEM_OVER.lsp.on_actions` offers *"Convert `{num \over den}` to `\frac{num}{den}`"*.
 
 #### 4. Brace-Depth-Exact Grid Environments (`\begin{array}{c} {a \\ b} \end{array}`)
@@ -535,23 +540,25 @@ pub(crate) fn reparse_incremental(
 }
 ```
 
-### 5.3 Entry-Style `ParseCache`, Collision Verification & Exact `EnvEpoch`
+### 5.3 Entry-Style `ParseCache`, `EnvDelta` Replay, Collision Verification & Exact `EnvEpoch`
 
-* **Keyed on Chunk Entry `ScopeStyle` + Structural Collision Verification**: `ParseCache` keys on `(chunk.hash128, LexMode, chunk_entry_style)` as a hash bucket and **always** confirms `Arc::ptr_eq(&entry.green, candidate) || entry.green == candidate` (iterative `PartialEq`) before accepting a hit, returning both the cached `Arc<[SemanticItem]>` and the chunk's **exit `ScopeStyle`** delta.
+* **Keyed on Chunk Entry `ScopeStyle` + Structural Collision Verification + `EnvDelta` Replay**: `ParseCache` keys on `(chunk.hash128, LexMode, chunk_entry_style)` as a hash bucket and **always** confirms `Arc::ptr_eq(&entry.green, candidate) || entry.green == candidate` (iterative `PartialEq`) plus `budget.can_reuse(&entry.cost) && depth + entry.max_rel_depth <= MAX_NESTING` (`lower.rs:531-534`) before accepting a hit. On a hit, `Host` replays:
+  1. `entry.sem_items: Arc<[SemanticItem]>`, `entry.exit_style: ScopeStyle`, `entry.cost`, and parent-relative `Notice` / `SymbolTable` records; and
+  2. **`entry.env_delta: Option<Arc<ChunkEnvDelta>>`** (`None` $O(1)$ fast path for declaration-free chunks), merging both `local_delta` (unbraced chunk-level `\def`/`\newcommand`/`\let` visible to subsequent chunks in the same group) and `global_delta` (`\gdef`, `\xdef`, `\global\def`, `\global\let`, `\definecolor`, `\require`, `autoload`, `\setOptions`, `\mathtoolsset`, `\newtagform`/`\usetagform`, matching `lower.rs:537-552`) into `Host.env` (bumping `EnvEpoch` when non-empty) so downstream chunks observe identical bindings!
 * **Exact `(session_id, EnvEpoch)` + CoW `Arc::ptr_eq` Witness**: `ParseCache` lives in `&mut Session` / `&mut Document` (keeping `Snapshot: Send + Sync` with zero `Cell`). Matching `(env.session_id, env.epoch) == (entry.verified_session_id, entry.verified_epoch)` validates `BindingEnv` in **$O(1)$ (zero collision risk)**; otherwise `CompactReadSet::matches_exact(env)` checks `(NamespaceId, SymbolId)` probes via `Arc::ptr_eq` / exact payload equality.
 
 ### 5.4 Parse-Stage vs. End-to-End Keystroke Complexity & Boundary-Exact `ChunkedRow`
 
-| Edit Scenario (`N` terms, `M` rows) | Parse + Stage-2 Lowering Cost | Stage-3 Layout (`compose`) Cost | Flat FFI `RenderTape` (`emit_tape` + `diff`) |
+| Edit Scenario (`N` terms, `M` rows; unchanged `exit_style` / `env_delta`) | Parse + Stage-2 Lowering Cost | Stage-3 Layout (`compose`) Cost | Flat FFI `RenderTape` (`emit_tape` + `diff`) |
 |---|---|---|---|
-| **Prefix edit** (`x_0 + ` at byte `0`, `N = 2,000`) | **$O(\log N)$** (`TextRope` + B-tree + `EnvEpoch` $O(1)$) | **$O(\log N)$** with context-keyed `ChunkedRow`* ($O(N)$ when `max_width` Knuth-Plass active) | $O(N_{\text{cmds}})$ linear flat-array write (`~200k` ir @ 200 terms) |
-| **Middle edit — braced** (`x_{500}` inside `{...}`) | **$O(\log N + |\text{scope}|)$** | **$O(\log N + |\text{scope}|)$** (`MemoSlot` + `ChunkedRow`*) | $O(N_{\text{cmds}})$ linear flat-array write |
-| **Middle edit — flat sum** (`a_500` in `a_1 + ... + a_2000`) | **$O(\log N + B)$** ($B \le 32$ leaf chunk) | **$O(\log N + B)$** via context-keyed `ChunkedRow`* | $O(N_{\text{cmds}})$ linear flat-array write |
+| **Prefix edit** (`x_0 + ` at byte `0`, `N = 2,000`) | **$O(\log N)$** (`TextRope` + B-tree + `EnvEpoch` $O(1)$) | **$O(\log N)$** with persistent `ComposedRowTree`* ($O(N)$ when `max_width` Knuth-Plass active) | $O(N_{\text{cmds}})$ linear flat-array write (`~200k` ir @ 200 terms) |
+| **Middle edit — braced** (`x_{500}` inside `{...}`) | **$O(\log N + |\text{scope}|)$** | **$O(\log N + |\text{scope}|)$** (`MemoSlot` + `ComposedRowTree`*) | $O(N_{\text{cmds}})$ linear flat-array write |
+| **Middle edit — flat sum** (`a_500` in `a_1 + ... + a_2000`) | **$O(\log N + B)$** ($B \le 32$ leaf chunk) | **$O(\log N + B)$** via persistent `ComposedRowTree`* | $O(N_{\text{cmds}})$ linear flat-array write |
 | **Suffix edit — unclosed typing** (`\frac{\sqrt{x + ` at tail) | **$O(\log N + |\text{tail}|)$** (`0` left bytes re-lexed) | **$O(\log N + |\text{tail}|)$*** | $O(N_{\text{cmds}})$ linear flat-array write |
 | **Grid row/cell edit** (row 25 of $50 \times 4$ `align`) | **$O(\log M + |\text{row}|)$** | **$O(M \cdot C)$** Tier-2 column solver; **`1` cell** Tier-1 composed (`199` reused) | $O(N_{\text{cmds}})$ linear flat-array write |
 | **Document edit** (formula #12 of 300 in `Document`) | **$O(\log n_{12})$** (`1` formula parsed; `299` untouched) | **`1` formula** composed when $\Delta_{\text{eq}} = 0$ and labels unchanged | **`1` formula** tape emitted (`299` tapes untouched) |
 
-*\*Boundary-Exact `ChunkedRow` `SubFrame` Caching (`Bin -> Ord` Preservation)*: In TeX Appendix G Rules 5 & 6 (`compose_row_sequence_ext` in `src/compose/rules.rs:2709-2757`), a leading `+` inside a chunk (`+ b`) converts from `Bin` to unary `Ord` (removing the internal `4mu` space before `b`) iff the immediately preceding non-glue atom outside the chunk is absent or in `{Bin, Op, Rel, Open, Punct}`, and a trailing `Bin` converts to `Ord` iff the next non-glue atom is absent or in `{Rel, Close, Punct}`. Each `SyntaxChunk` therefore caches a 2-bit non-glue boundary summary (`first_raw_class`, `last_raw_class`, `single_bin`), a fast $O(N/B)$ left-to-right pass resolves `(left_has_operand: bool, right_blocks_bin: bool)` at chunk boundaries (`leading_virtual_ord = left_has_operand`, `trailing_virtual_ord = !right_blocks_bin`), and `ComposeCache` keys `ComposedChunk` on `(chunk_ir_hash128, level, cramped, scale, ink, left_has_operand, right_blocks_bin)` — producing layout **bit-identical** to unchunked `compose_row_sequence_ext`!
+*\*Sublinear $O(\log N)$ Boundary-Exact `ChunkedRow` & `ComposedRowTree` (`Bin -> Ord` Preservation)*: In TeX Appendix G Rules 5 & 6 (`compose_row_sequence_ext` in `src/compose/rules.rs:2709-2757`), `followed_by_closer` (`right_blocks_bin`) inspects **only the raw `first_class`** of the next non-glue atom (`None | Some(Rel | Close | Punct)` — zero leftward cascade), while `preceded_by_non_operand` (`left_has_operand: bool`) propagates left-to-right as a **2-bit boolean transfer function** (`BinTransducer ∈ {ConstFalse, ConstTrue, Id, Not}`). Every `SyntaxChunk` leaf and B-tree internal node maintains the associative monoid summary `(first_raw_non_glue: Option<SemAtomClass>, transducer: BinTransducer)`: any chunk containing at least one non-`Bin` non-glue atom is synchronizing (`ConstFalse` or `ConstTrue`, bounding neighbor flips to `<= 1` right chunk), `(left_has_operand, right_blocks_bin)` for any chunk resolves in **$O(\log N)$** via B-tree prefix/successor queries (zero $O(N/B)$ pass!), leaf `ComposedChunk`s key in `ComposeCache` on `(chunk_ir_hash128, level, cramped, scale, ink, left_has_operand, right_blocks_bin)`, and Stage 3 mirrors the $B = 32$ B-tree as persistent relative-offset `ComposedRowTree` internal `SubFrame` nodes (memoizing both `left_has_operand` states on pure-`Bin` subtrees) — updating in strict **$O(\log N + B)$** with layout **bit-identical** to unchunked `compose_row_sequence_ext`!
 
 ### 5.5 Multi-Formula `Document` Incremental Propagation DAG
 
@@ -601,7 +608,7 @@ Each `FormulaSlot` in `Document` tracks **three independent channels** (committi
 
 1. **MathJax 4.1.3 Testsuite Parity & Departures Governance**:
    * On all **`2,910` of `2,949` inputs** in `crates/formula-core/testdata/mathjax-suite/suite.tsv`, `Sink::Batch` and `Sink::Full::first_strict_error()` match MathJax 4.1.3 identically except for the **`45` recorded departures** in `crates/formula-core/testdata/mathjax-suite/differences.tsv`.
-   * **Departures Rule**: `differences.tsv` may only stay unchanged or shrink; any intentional new behavioral departure from MathJax 4.1.3 must be justified by primary TeX / LaTeX sources (*The TeXbook*, `tex.web`, `.dtx` / `.sty`) and recorded in `docs/mathjax-architecture.md` §Departures in the same PR.
+   * **Departures Rule**: `differences.tsv` may only stay unchanged or shrink; any intentional behavioral departure from MathJax 4.1.3 (including `main`'s TeX / e-TeX / `color.sty` scoping across `\over`, `\*withdelims`/`\choose`, and `\middle` alongside `x'\rm^2` at `docs/mathjax-architecture.md:192`) must be justified by primary TeX / LaTeX sources (*The TeXbook*, `tex.web`, `etex.web`, `.dtx` / `.sty`) and recorded in `docs/mathjax-architecture.md` §Departures in the same PR.
 2. **XeTeX Layout, `mhchem` & Gallery Snapshot Parity**:
    * All **`189` formulas** in `crates/formula-core/testdata/layout/formulas.tsv` match XeTeX except the recorded entries in `testdata/layout/differences.tsv`.
    * All **`3,073` cases** in `crates/formula-core/testdata/mhchem/cases.tsv` (and `165,144` generated `scripts/mhchem/cases.mjs` inputs) and all **`100` SVG snapshots** in `crates/formula-core/tests/snapshots/` pass unchanged.
@@ -611,9 +618,10 @@ Each `FormulaSlot` in `Document` tracks **three independent channels** (committi
    * Incremental benchmarks verify sublinear scaling at size $N$ vs. $4N$ across prefix, flat-middle, unclosed-tail (`\frac{\sqrt{x + `), grid-row (`50 × 4` `align`), and 300-formula `Document` edits.
 4. **50,000-Step Differential Equivalence Corpus & Fuzz Gate**:
    * Incremental `Session` / `Document` outputs must match cold compilation bit-for-bit on `RenderTape` (`FCTP`), `Notice`s, `SymbolTable`, and `TokenSpan`s across traces covering:
-     * Style-switch + `GroupSplit` interaction: `{\displaystyle a \over b}`, `{\color{red} a \over b}`, `{a \color{red} \over b}`, `\left(\color{red} a \middle| b\right)`;
+     * Style-switch + `GroupSplit` / `\middle` delimiter & segment cases: `{\displaystyle a \over b}`, `{\large a \over b}`, `{a \large b \over c}`, `{\color{red} a \over b}`, `{a \color{red} x \over y}`, `{\color{red} a \choose b}`, `{\color{red} x \atopwithdelims() y}`, `\left(\color{red} a \middle| b\right)`, `\left(\color{red} a \right)`, `\left(\rm a \middle| b\right)`;
+     * Prime, script & `ScopeSwitch` interaction: `x'^2`, `x'\rm^2` (`DoubleExponent`), `x''_1^2` (`DoubleExponent`), `x^2'` and `x'_1'` (`DoubleExponentPrime`), `a\limits_0` (`MisplacedLimits`);
      * In-brace vs. depth-0 grid breaks: `\begin{array}{c} {a \\ b} \end{array}`, `\begin{array}{c} {a \\ b \end{array} c}`, `\begin{array}{c} {a \\ \undefinedcs \end{array}`, `\begin{array}{cc} {a & b} \end{array}`;
-     * Long-range delimited `\def` & multi-arg macro edits: inserting/deleting `\stop` in `\def\x#1\stop{[#1]} \x a b c \stop d`, editing across 9-arg `\newcommand\f[9]`, and optional-lookahead seams (`\newcommand\opt[1][d]`, `\sqrt`, `\DeclarePairedDelimiter`, `physics` `\sin(x)`);
+     * Long-range delimited `\def`, multi-arg macros & cached `EnvDelta` replay: inserting/deleting `\stop` in `\def\x#1\stop{[#1]} \x a b c \stop d`, editing across 9-arg `\newcommand\f[9]`, `ParseCache` `EnvDelta` replay across `{\gdef\x{1}} + a_1 + \cdots + a_n + \x` and `\def\x{1} + a_1 + \cdots + a_n + \x`, and optional-lookahead seams (`\newcommand\opt[1][d]`, `\sqrt`, `\DeclarePairedDelimiter`, `physics` `\sin(x)`);
      * Macro/let delimiter & barrier aliases: `\newcommand{\lp}{\left(}`, `\let\lb=\left`, `\def\a{\over}`, `\newcommand\amp{&}`, `\def\b{\begin{array}{c}}`, `autoload`, `\verb|{|`, and `\ce{$\longrightleftharpoons$}`.
 
 ---
@@ -621,5 +629,5 @@ Each `FormulaSlot` in `Document` tracks **three independent channels** (committi
 ## 8. Open Review Decisions
 
 1. **`crates/formula-lsp` Wire Types**: Implement lean internal LSP 3.17 JSON-RPC request/response structs using existing workspace `serde` + `serde_json` (zero new dependencies in `Cargo.lock`), or add `lsp-types` restricted strictly to `crates/formula-lsp` (never `formula-core`)?
-2. **Stage-3 `ChunkedRow` `SubFrame` Threshold**: Enable boundary-context-keyed `ChunkedRow` `SubFrame` caching (§5.4) for all unbraced `Row` sequences with `> 32` items when `max_width.is_none()`, or gate behind `Session` / `Document` live-editing mode so batch `Frame` trees keep identical flat `Row` depth?
+2. **Stage-3 `ComposedRowTree` Threshold**: Enable persistent $B = 32$ `ComposedRowTree` `SubFrame` caching (§5.4) for all unbraced `Row` sequences with `> 32` items when `max_width.is_none()`, or gate behind `Session` / `Document` live-editing mode so batch `Frame` trees keep identical flat `Row` depth?
 3. **`Sink` Dispatch vs. Render-Only Feature Flag**: Measure `Sink::Batch` enum tag checks in Phase 1–2 with Callgrind and `wasm32` release builds; if embedders who only call `render_latex*` want `FullBuilder` and `src/lsp/` compiled out completely, gate `FullBuilder` + `src/lsp/` behind a default-enabled Cargo feature (`editor`) so render-only builds pay zero code-size cost for LSP tables.
