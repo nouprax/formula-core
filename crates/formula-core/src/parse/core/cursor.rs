@@ -1,0 +1,1098 @@
+//! Provenance-preserving `CoreCursor`, `ProvenanceBuf`, and virtual `SpliceFrame` stack.
+//!
+//! Eliminates `reconstruct_text() -> lex_tokens() -> parse_cst()` round-trips (`§1.2`):
+//! user macros (`\def`, `\newcommand`), environments (`\newenvironment`), `array` `>{...}` / `<{...}`
+//! column templates, `physics` `xparse` expansions, and `mhchem` (`\ce`, `\pu`) push pre-tokenized
+//! or provenance-mapped [`SpliceFrame`]s directly onto [`CoreCursor`] while retaining exact
+//! 1-to-1 or call-site [`RelSpan`]s.
+
+use std::fmt;
+use std::sync::Arc;
+
+use crate::parse::core::lexer::{AtomScanner, LexAtom, LexAtomKind};
+use crate::parse::core::rope::TextRope;
+use crate::parse::element::{ElementId, LexMode};
+use crate::parse::notice::RelSpan;
+use crate::parse::symbol::{DefId, SymbolId};
+
+/// Inline-optimized token text (`<= 22` bytes inline, zero heap alloc for 99.9% of TeX tokens).
+#[derive(Clone)]
+pub(crate) enum CompactAtomText {
+    Inline { len: u8, buf: [u8; 22] },
+    Heap(Arc<str>),
+}
+
+impl CompactAtomText {
+    #[inline]
+    pub(crate) fn from_str_slice(s: &str) -> Self {
+        let bytes = s.as_bytes();
+        if bytes.len() <= 22 {
+            let mut buf = [0u8; 22];
+            buf[..bytes.len()].copy_from_slice(bytes);
+            Self::Inline {
+                len: bytes.len() as u8,
+                buf,
+            }
+        } else {
+            Self::Heap(Arc::from(s))
+        }
+    }
+
+    #[inline]
+    pub(crate) fn as_str(&self) -> &str {
+        match self {
+            Self::Inline { len, buf } => {
+                std::str::from_utf8(&buf[..usize::from(*len)]).unwrap_or("")
+            }
+            Self::Heap(arc) => arc,
+        }
+    }
+}
+
+impl fmt::Debug for CompactAtomText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl PartialEq for CompactAtomText {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for CompactAtomText {}
+
+/// Virtual lexical atom inside a [`SpliceFrame`] carrying exact source provenance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VirtualAtom {
+    pub(crate) kind: LexAtomKind,
+    pub(crate) text: CompactAtomText,
+    pub(crate) origin_span: RelSpan,
+    /// Set on `\let\alias=\prim` tokens so Tier-1 frozen builtin dispatch wins even if `\prim` is redefined!
+    pub(crate) frozen_elem: Option<ElementId>,
+    pub(crate) alias_sym: Option<SymbolId>,
+}
+
+impl VirtualAtom {
+    #[inline]
+    pub(crate) fn plain(kind: LexAtomKind, text: &str, origin_span: RelSpan) -> Self {
+        Self {
+            kind,
+            text: CompactAtomText::from_str_slice(text),
+            origin_span,
+            frozen_elem: None,
+            alias_sym: None,
+        }
+    }
+}
+
+/// Provenance-mapped buffer used by `mhchem` (`\ce`, `\pu`, including cross-boundary `REPLACEMENTS`)
+/// and template splices to map generated TeX byte ranges back to exact source [`RelSpan`]s.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ProvenanceBuf {
+    buf: String,
+    /// Sorted non-overlapping `(gen_start, gen_end, src_rel_span, one_to_one)` segments.
+    segments: Vec<(u32, u32, RelSpan, bool)>,
+}
+
+impl ProvenanceBuf {
+    #[inline]
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Appends literal generated TeX (e.g., `\mathrm{`, `\rightarrow`) mapped to `call_span`.
+    pub(crate) fn push_synthetic(&mut self, generated: &str, origin: RelSpan) {
+        if generated.is_empty() {
+            return;
+        }
+        let s = self.buf.len() as u32;
+        self.buf.push_str(generated);
+        let e = self.buf.len() as u32;
+        self.segments.push((s, e, origin, false));
+    }
+
+    /// Appends verbatim user source text (e.g., `$...$` escape inside `\ce{...}`) preserving 1-to-1 byte offsets!
+    pub(crate) fn push_verbatim(&mut self, raw_src: &str, src_rel_start: u32) {
+        if raw_src.is_empty() {
+            return;
+        }
+        let s = self.buf.len() as u32;
+        self.buf.push_str(raw_src);
+        let e = self.buf.len() as u32;
+        self.segments.push((
+            s,
+            e,
+            RelSpan::new(src_rel_start, raw_src.len() as u32),
+            true,
+        ));
+    }
+
+    #[inline]
+    pub(crate) fn as_str(&self) -> &str {
+        &self.buf
+    }
+
+    /// Maps `[gen_start, gen_start + gen_len)` back to its exact source [`RelSpan`].
+    pub(crate) fn map_span(&self, gen_start: u32, gen_len: u32, fallback: RelSpan) -> RelSpan {
+        let gen_end = gen_start.saturating_add(gen_len);
+        let mut first_span: Option<RelSpan> = None;
+        for &(seg_s, seg_e, src_span, one_to_one) in &self.segments {
+            if seg_e <= gen_start {
+                continue;
+            }
+            if seg_s >= gen_end && gen_len > 0 {
+                break;
+            }
+            let sub = if one_to_one {
+                let off_s = gen_start.max(seg_s) - seg_s;
+                let off_e = gen_end.min(seg_e) - seg_s;
+                RelSpan::new(
+                    src_span.rel_start.saturating_add(off_s),
+                    off_e.saturating_sub(off_s),
+                )
+            } else {
+                src_span
+            };
+            first_span = Some(match first_span {
+                Some(acc) => acc.cover(sub),
+                None => sub,
+            });
+            if gen_len == 0 {
+                break;
+            }
+        }
+        first_span.unwrap_or(fallback)
+    }
+
+    /// Tokenizes this `ProvenanceBuf` once into a ready-to-push [`SpliceFrame`].
+    pub(crate) fn into_splice_frame(
+        self,
+        mode: LexMode,
+        call_span: RelSpan,
+        def_id: Option<DefId>,
+    ) -> SpliceFrame {
+        let raw_atoms = AtomScanner::scan_str(&self.buf, mode);
+        let mut virtuals = Vec::with_capacity(raw_atoms.len());
+        let mut byte_total = 0u32;
+        for a in raw_atoms {
+            let txt = &self.buf[a.rel_start as usize..(a.rel_start + a.len) as usize];
+            byte_total = byte_total.saturating_add(a.len);
+            let mapped = self.map_span(a.rel_start, a.len, call_span);
+            virtuals.push(VirtualAtom::plain(a.kind, txt, mapped));
+        }
+        SpliceFrame {
+            atoms: virtuals.into(),
+            idx: 0,
+            byte_len: byte_total,
+            call_span,
+            def_id,
+        }
+    }
+}
+
+/// Active virtual expansion frame pushed onto [`CoreCursor`] without touching green source buffers.
+#[derive(Clone, Debug)]
+pub(crate) struct SpliceFrame {
+    pub(crate) atoms: Arc<[VirtualAtom]>,
+    pub(crate) idx: usize,
+    pub(crate) byte_len: u32,
+    pub(crate) call_span: RelSpan,
+    pub(crate) def_id: Option<DefId>,
+}
+
+impl SpliceFrame {
+    pub(crate) fn from_virtual_atoms(
+        atoms: Arc<[VirtualAtom]>,
+        call_span: RelSpan,
+        def_id: Option<DefId>,
+    ) -> Self {
+        let byte_len = atoms.iter().fold(0u32, |acc, a| {
+            acc.saturating_add(a.text.as_str().len() as u32)
+        });
+        Self {
+            atoms,
+            idx: 0,
+            byte_len,
+            call_span,
+            def_id,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn remaining_bytes(&self) -> u32 {
+        self.atoms[self.idx..].iter().fold(0u32, |acc, a| {
+            acc.saturating_add(a.text.as_str().len() as u32)
+        })
+    }
+}
+
+/// Read-only borrowed view of the next atom on [`CoreCursor`] (`source` or `virtual` splice).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LexAtomView<'a> {
+    pub(crate) kind: LexAtomKind,
+    pub(crate) text: &'a str,
+    pub(crate) span: RelSpan,
+    pub(crate) from_splice: bool,
+    pub(crate) frozen_elem: Option<ElementId>,
+    pub(crate) alias_sym: Option<SymbolId>,
+}
+
+/// Unified source + virtual-splice cursor owned exclusively by `parse::core`.
+#[derive(Debug)]
+pub(in crate::parse::core) struct CoreCursor<'a> {
+    rope: &'a TextRope,
+    /// Contiguous UTF-8 slice when `scope_range` fits in a single rope leaf, or owned fallback
+    /// so `peek_atom` always returns a direct `&'a str` / `&str` borrow with zero per-token allocation!
+    source_backing: SourceBacking<'a>,
+    scope_base: u32,
+    scope_end: u32,
+    mode: LexMode,
+    base_atoms: Vec<LexAtom>,
+    base_idx: usize,
+    splices: Vec<SpliceFrame>,
+    last_rel_end: u32,
+    peeked_past_consumed: bool,
+}
+
+#[derive(Debug)]
+enum SourceBacking<'a> {
+    Borrowed(&'a str),
+    Owned(Box<str>),
+}
+
+impl SourceBacking<'_> {
+    #[inline]
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Borrowed(s) => s,
+            Self::Owned(b) => b,
+        }
+    }
+}
+
+impl<'a> CoreCursor<'a> {
+    pub(in crate::parse::core) fn new(
+        rope: &'a TextRope,
+        scope_base: u32,
+        scope_end: u32,
+        mode: LexMode,
+        pre_scanned: Option<Vec<LexAtom>>,
+    ) -> Self {
+        let cow = rope.slice_to_cow(scope_base..scope_end);
+        let atoms = pre_scanned.unwrap_or_else(|| AtomScanner::scan_str(&cow, mode));
+        let backing = match cow {
+            std::borrow::Cow::Borrowed(s) => SourceBacking::Borrowed(s),
+            std::borrow::Cow::Owned(s) => SourceBacking::Owned(s.into_boxed_str()),
+        };
+        Self {
+            rope,
+            source_backing: backing,
+            scope_base,
+            scope_end,
+            mode,
+            base_atoms: atoms,
+            base_idx: 0,
+            splices: Vec::new(),
+            last_rel_end: 0,
+            peeked_past_consumed: false,
+        }
+    }
+
+    #[inline]
+    pub(in crate::parse::core) fn lex_mode(&self) -> LexMode {
+        self.mode
+    }
+
+    pub(in crate::parse::core) fn set_lex_mode(&mut self, next_mode: LexMode) {
+        if self.mode == next_mode {
+            return;
+        }
+        self.mode = next_mode;
+        // Re-tokenize only the unconsumed base tail if mode switched mid-stream!
+        if self.base_idx < self.base_atoms.len() {
+            let tail_rel = self.base_atoms[self.base_idx].rel_start;
+            let src = self.source_backing.as_str();
+            let mut rescanned = AtomScanner::scan_str(&src[tail_rel as usize..], next_mode);
+            for a in &mut rescanned {
+                a.rel_start += tail_rel;
+            }
+            self.base_atoms.truncate(self.base_idx);
+            self.base_atoms.extend(rescanned);
+        }
+    }
+
+    #[inline]
+    pub(in crate::parse::core) fn scope_base(&self) -> u32 {
+        self.scope_base
+    }
+
+    #[inline]
+    pub(in crate::parse::core) fn scope_len(&self) -> u32 {
+        self.scope_end.saturating_sub(self.scope_base)
+    }
+
+    #[inline]
+    pub(in crate::parse::core) fn last_rel_end(&self) -> u32 {
+        self.last_rel_end
+    }
+
+    #[inline]
+    pub(in crate::parse::core) fn in_splice(&self) -> bool {
+        self.splices.iter().any(|f| f.idx < f.atoms.len())
+    }
+
+    #[inline]
+    pub(in crate::parse::core) fn splice_depth(&self) -> u16 {
+        self.splices.len() as u16
+    }
+
+    #[inline]
+    pub(in crate::parse::core) fn take_peeked_flag(&mut self) -> bool {
+        std::mem::replace(&mut self.peeked_past_consumed, false)
+    }
+
+    #[inline]
+    pub(in crate::parse::core) fn progress_stamp(&self) -> (usize, usize, usize) {
+        let top_idx = self.splices.last().map_or(0, |f| f.idx);
+        (self.base_idx, self.splices.len(), top_idx)
+    }
+
+    #[inline]
+    pub(in crate::parse::core) fn remaining_splice_bytes(&self) -> u32 {
+        self.splices.iter().map(SpliceFrame::remaining_bytes).sum()
+    }
+
+    pub(in crate::parse::core) fn remaining_buffer_bytes(&self) -> u32 {
+        let splice_b = self.remaining_splice_bytes();
+        let next_abs = match self.base_atoms.get(self.base_idx) {
+            Some(a) => self.scope_base.saturating_add(a.rel_start),
+            None => self.scope_end,
+        };
+        let base_rem = self.rope.byte_len().saturating_sub(next_abs);
+        splice_b.saturating_add(base_rem)
+    }
+
+    pub(in crate::parse::core) fn prune_exhausted_splices(&mut self) {
+        while self
+            .splices
+            .last()
+            .is_some_and(|top| top.idx >= top.atoms.len())
+        {
+            self.splices.pop();
+        }
+    }
+
+    pub(in crate::parse::core) fn push_splice(&mut self, frame: SpliceFrame) {
+        self.prune_exhausted_splices();
+        if !frame.atoms.is_empty() {
+            self.splices.push(frame);
+        }
+    }
+
+    /// Peeks the `k`-th upcoming atom (0-indexed, including trivia if `include_trivia`, else skipping trivia).
+    pub(in crate::parse::core) fn peek_nth(
+        &mut self,
+        mut k: usize,
+        include_trivia: bool,
+    ) -> Option<LexAtomView<'_>> {
+        self.prune_exhausted_splices();
+        self.peeked_past_consumed = true;
+
+        for frame in self.splices.iter().rev() {
+            for va in &frame.atoms[frame.idx..] {
+                if !include_trivia && va.kind.is_trivia() {
+                    continue;
+                }
+                if k == 0 {
+                    return Some(LexAtomView {
+                        kind: va.kind,
+                        text: va.text.as_str(),
+                        span: va.origin_span,
+                        from_splice: true,
+                        frozen_elem: va.frozen_elem,
+                        alias_sym: va.alias_sym,
+                    });
+                }
+                k -= 1;
+            }
+        }
+
+        let src = self.source_backing.as_str();
+        for a in &self.base_atoms[self.base_idx..] {
+            if !include_trivia && a.kind.is_trivia() {
+                continue;
+            }
+            if k == 0 {
+                let s = a.rel_start as usize;
+                let e = (a.rel_start + a.len) as usize;
+                return Some(LexAtomView {
+                    kind: a.kind,
+                    text: &src[s..e],
+                    span: a.span(),
+                    from_splice: false,
+                    frozen_elem: None,
+                    alias_sym: None,
+                });
+            }
+            k -= 1;
+        }
+        None
+    }
+
+    /// Advances past the current front atom (`peek_nth(0, true)`), returning its owned snapshot.
+    pub(in crate::parse::core) fn bump_raw(&mut self) -> Option<ConsumedAtom> {
+        self.prune_exhausted_splices();
+        self.peeked_past_consumed = false;
+
+        if let Some(top) = self.splices.last_mut() {
+            let va = top.atoms[top.idx].clone();
+            top.idx += 1;
+            self.last_rel_end = self.last_rel_end.max(va.origin_span.end());
+            self.prune_exhausted_splices();
+            return Some(ConsumedAtom::Virtual(va));
+        }
+
+        if self.base_idx < self.base_atoms.len() {
+            let a = self.base_atoms[self.base_idx];
+            self.base_idx += 1;
+            self.last_rel_end = self.last_rel_end.max(a.span().end());
+            return Some(ConsumedAtom::Source(a));
+        }
+        None
+    }
+
+    #[inline]
+    pub(in crate::parse::core) fn source_text(&self, rel: RelSpan) -> &str {
+        let s = rel.rel_start as usize;
+        let e = rel.end() as usize;
+        let backing = self.source_backing.as_str();
+        if s <= e && e <= backing.len() {
+            &backing[s..e]
+        } else {
+            ""
+        }
+    }
+
+    fn skip_virtual_trivia(&mut self) {
+        loop {
+            self.prune_exhausted_splices();
+            let Some(top) = self.splices.last_mut() else {
+                break;
+            };
+            if top.atoms[top.idx].kind.is_trivia() {
+                let sp_end = top.atoms[top.idx].origin_span.end();
+                top.idx += 1;
+                self.last_rel_end = self.last_rel_end.max(sp_end);
+            } else {
+                break;
+            }
+        }
+        self.prune_exhausted_splices();
+    }
+
+    fn pop_front_virtual_atom(&mut self) -> Option<(VirtualAtom, Option<DefId>)> {
+        self.prune_exhausted_splices();
+        let top = self.splices.last_mut()?;
+        let def_id = top.def_id;
+        let va = top.atoms[top.idx].clone();
+        top.idx += 1;
+        self.last_rel_end = self.last_rel_end.max(va.origin_span.end());
+        self.prune_exhausted_splices();
+        Some((va, def_id))
+    }
+
+    fn push_virtual_remainder(
+        &mut self,
+        rem_txt: &str,
+        origin_span: RelSpan,
+        def_id: Option<DefId>,
+    ) {
+        if rem_txt.is_empty() {
+            return;
+        }
+        let rem_atoms = AtomScanner::scan_str(rem_txt, self.mode);
+        if rem_atoms.is_empty() {
+            return;
+        }
+        let one_to_one = origin_span.len as usize >= rem_txt.len()
+            && self.source_text(origin_span).ends_with(rem_txt);
+        let base_shift = if one_to_one {
+            Some(origin_span.end().saturating_sub(rem_txt.len() as u32))
+        } else {
+            None
+        };
+        let virtuals: Vec<VirtualAtom> = rem_atoms
+            .into_iter()
+            .map(|a| {
+                let piece = &rem_txt[a.rel_start as usize..(a.rel_start + a.len) as usize];
+                let sp = match base_shift {
+                    Some(b0) => RelSpan::new(b0.saturating_add(a.rel_start), a.len),
+                    None => origin_span,
+                };
+                VirtualAtom::plain(a.kind, piece, sp)
+            })
+            .collect();
+        self.splices.push(SpliceFrame::from_virtual_atoms(
+            virtuals.into(),
+            origin_span,
+            def_id,
+        ));
+    }
+
+    fn append_virtual_slice_to_prov(
+        &self,
+        prov: &mut ProvenanceBuf,
+        full_va_txt: &str,
+        slice_start: usize,
+        slice_end: usize,
+        origin_span: RelSpan,
+    ) -> RelSpan {
+        let sub = &full_va_txt[slice_start..slice_end];
+        if origin_span.len as usize == full_va_txt.len()
+            && self.source_text(origin_span) == full_va_txt
+        {
+            let rel_s = origin_span.rel_start.saturating_add(slice_start as u32);
+            prov.push_verbatim(sub, rel_s);
+            RelSpan::new(rel_s, sub.len() as u32)
+        } else {
+            prov.push_synthetic(sub, origin_span);
+            origin_span
+        }
+    }
+
+    /// Executes an element-requested opaque raw scan across active virtual `SpliceFrame`s and/or
+    /// the underlying source stream (`Codex #4876272197`), advancing `base_atoms` ONLY by actual
+    /// source bytes consumed so the lossless green tree never duplicates virtual tokens or drops
+    /// skipped source trivia bytes!
+    pub(in crate::parse::core) fn scan_opaque_source(
+        &mut self,
+        rule: crate::parse::core::lexer::OpaqueScanRule,
+    ) -> Result<OpaqueScanMatch, (RelSpan, crate::parse::core::lexer::OpaqueScanFailure)> {
+        if matches!(
+            rule,
+            crate::parse::core::lexer::OpaqueScanRule::BracedRawArg
+        ) {
+            self.skip_virtual_trivia();
+        }
+        self.prune_exhausted_splices();
+        let rel_cursor = self
+            .base_atoms
+            .get(self.base_idx)
+            .map_or(self.scope_len(), |a| a.rel_start);
+        if self.in_splice() {
+            return self.scan_opaque_in_splice(rule, rel_cursor);
+        }
+        let abs_cursor = self.scope_base.saturating_add(rel_cursor);
+        let res =
+            AtomScanner::scan_opaque(self.rope, self.scope_base, abs_cursor, self.scope_end, rule);
+        let consumed_end = match &res {
+            Ok((tot, _)) => tot.end().min(self.scope_len()),
+            Err(fail) => match *fail {
+                crate::parse::core::lexer::OpaqueScanFailure::MissingDelimiter { at_rel } => {
+                    at_rel.min(self.scope_len())
+                }
+                crate::parse::core::lexer::OpaqueScanFailure::WhitespaceDelimiter { span }
+                | crate::parse::core::lexer::OpaqueScanFailure::UnterminatedLine { span, .. }
+                | crate::parse::core::lexer::OpaqueScanFailure::UnterminatedByte { span, .. } => {
+                    span.end().min(self.scope_len())
+                }
+            },
+        };
+        let consumed_span = RelSpan::new(rel_cursor, consumed_end.saturating_sub(rel_cursor));
+        self.advance_base_to_rel_byte(consumed_end);
+        self.last_rel_end = self.last_rel_end.max(consumed_end);
+        res.map(|(total_span, body_span)| OpaqueScanMatch {
+            total_span,
+            body_span,
+            consumed_source_span: consumed_span,
+            virtual_body: None,
+        })
+        .map_err(|fail| (consumed_span, fail))
+    }
+
+    fn scan_opaque_in_splice(
+        &mut self,
+        rule: crate::parse::core::lexer::OpaqueScanRule,
+        rel_cursor: u32,
+    ) -> Result<OpaqueScanMatch, (RelSpan, crate::parse::core::lexer::OpaqueScanFailure)> {
+        use crate::parse::core::lexer::{OpaqueScanFailure, OpaqueScanRule};
+
+        match rule {
+            OpaqueScanRule::BracedRawArg => {
+                let top = self
+                    .splices
+                    .last()
+                    .expect("in_splice verified non-empty top splice");
+                let first_va = &top.atoms[top.idx];
+                if !first_va.text.as_str().starts_with('{') {
+                    return Err((
+                        RelSpan::new(rel_cursor, 0),
+                        OpaqueScanFailure::MissingDelimiter {
+                            at_rel: first_va.origin_span.rel_start.min(self.scope_len()),
+                        },
+                    ));
+                }
+                let (open_va, open_def) = self.pop_front_virtual_atom().unwrap();
+                let open_sp = open_va.origin_span;
+                self.scan_until_unescaped_byte_from_splice(
+                    b'}', true, open_va, 1, open_def, open_sp, rel_cursor,
+                )
+            }
+            OpaqueScanRule::UntilUnescapedByte(target) => {
+                let (first_va, first_def) = self.pop_front_virtual_atom().unwrap();
+                let init_sp = first_va.origin_span;
+                self.scan_until_unescaped_byte_from_splice(
+                    target, false, first_va, 0, first_def, init_sp, rel_cursor,
+                )
+            }
+            OpaqueScanRule::VerbDelimiter { allow_star } => {
+                self.scan_verb_from_splice(allow_star, rel_cursor)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scan_until_unescaped_byte_from_splice(
+        &mut self,
+        target: u8,
+        balance_braces: bool,
+        first_va: VirtualAtom,
+        first_off: usize,
+        first_def: Option<DefId>,
+        initial_total_span: RelSpan,
+        rel_cursor: u32,
+    ) -> Result<OpaqueScanMatch, (RelSpan, crate::parse::core::lexer::OpaqueScanFailure)> {
+        let mut prov = ProvenanceBuf::new();
+        let mut total_span = initial_total_span;
+        let mut body_span: Option<RelSpan> = None;
+        let mut escaped = false;
+        let mut brace_depth = 1u32;
+        let mut cur_opt = Some((first_va, first_off, first_def));
+
+        while let Some((va, start_off, def_id)) = cur_opt.take() {
+            let txt = va.text.as_str();
+            let bytes = txt.as_bytes();
+            if start_off < bytes.len() {
+                total_span = total_span.cover(va.origin_span);
+            }
+            let mut i = start_off;
+            while i < bytes.len() {
+                if escaped {
+                    i += utf8_step_at(bytes, i);
+                    escaped = false;
+                    continue;
+                }
+                if bytes[i] == b'\\' {
+                    escaped = true;
+                    i += 1;
+                    continue;
+                }
+                if balance_braces && bytes[i] == b'{' {
+                    brace_depth += 1;
+                    i += 1;
+                    continue;
+                }
+                let hit_end = if balance_braces {
+                    if bytes[i] == b'}' {
+                        brace_depth -= 1;
+                        brace_depth == 0
+                    } else {
+                        false
+                    }
+                } else {
+                    bytes[i] == target
+                };
+                if hit_end {
+                    if i > start_off {
+                        let piece_sp = self.append_virtual_slice_to_prov(
+                            &mut prov,
+                            txt,
+                            start_off,
+                            i,
+                            va.origin_span,
+                        );
+                        body_span = Some(body_span.map_or(piece_sp, |acc| acc.cover(piece_sp)));
+                    }
+                    total_span = total_span.cover(va.origin_span);
+                    if i + 1 < bytes.len() {
+                        self.push_virtual_remainder(&txt[i + 1..], va.origin_span, def_id);
+                    }
+                    let b_sp = body_span.unwrap_or_else(|| RelSpan::new(total_span.rel_start, 0));
+                    return Ok(OpaqueScanMatch {
+                        total_span,
+                        body_span: b_sp,
+                        consumed_source_span: RelSpan::new(rel_cursor, 0),
+                        virtual_body: Some(prov),
+                    });
+                }
+                i += 1;
+            }
+            if start_off < bytes.len() {
+                let piece_sp = self.append_virtual_slice_to_prov(
+                    &mut prov,
+                    txt,
+                    start_off,
+                    bytes.len(),
+                    va.origin_span,
+                );
+                body_span = Some(body_span.map_or(piece_sp, |acc| acc.cover(piece_sp)));
+            }
+            cur_opt = self
+                .pop_front_virtual_atom()
+                .map(|(nva, ndef)| (nva, 0, ndef));
+        }
+
+        // Virtual splices exhausted mid-payload: continue seamlessly into raw source `base_atoms`!
+        let src_tail_owned = self.source_backing.as_str()[rel_cursor as usize..].to_owned();
+        let tail_bytes = src_tail_owned.as_bytes();
+        let mut j = 0usize;
+        while j < tail_bytes.len() {
+            if escaped {
+                j += utf8_step_at(tail_bytes, j);
+                escaped = false;
+                continue;
+            }
+            if tail_bytes[j] == b'\\' {
+                escaped = true;
+                j += 1;
+                continue;
+            }
+            if balance_braces && tail_bytes[j] == b'{' {
+                brace_depth += 1;
+                j += 1;
+                continue;
+            }
+            let hit_end = if balance_braces {
+                if tail_bytes[j] == b'}' {
+                    brace_depth -= 1;
+                    brace_depth == 0
+                } else {
+                    false
+                }
+            } else {
+                tail_bytes[j] == target
+            };
+            if hit_end {
+                if j > 0 {
+                    prov.push_verbatim(&src_tail_owned[..j], rel_cursor);
+                    let src_sp = RelSpan::new(rel_cursor, j as u32);
+                    body_span = Some(body_span.map_or(src_sp, |acc| acc.cover(src_sp)));
+                }
+                let consumed_end = rel_cursor
+                    .saturating_add((j + 1) as u32)
+                    .min(self.scope_len());
+                let consumed_source_span =
+                    RelSpan::new(rel_cursor, consumed_end.saturating_sub(rel_cursor));
+                total_span = total_span.cover(consumed_source_span);
+                self.advance_base_to_rel_byte(consumed_end);
+                self.last_rel_end = self.last_rel_end.max(consumed_end);
+                let b_sp = body_span.unwrap_or_else(|| RelSpan::new(rel_cursor, 0));
+                return Ok(OpaqueScanMatch {
+                    total_span,
+                    body_span: b_sp,
+                    consumed_source_span,
+                    virtual_body: Some(prov),
+                });
+            }
+            j += 1;
+        }
+
+        let consumed_end = self.scope_len();
+        let consumed_source_span =
+            RelSpan::new(rel_cursor, consumed_end.saturating_sub(rel_cursor));
+        if consumed_source_span.len > 0 {
+            total_span = total_span.cover(consumed_source_span);
+        }
+        self.advance_base_to_rel_byte(consumed_end);
+        self.last_rel_end = self.last_rel_end.max(consumed_end);
+        Err((
+            consumed_source_span,
+            crate::parse::core::lexer::OpaqueScanFailure::UnterminatedByte {
+                target,
+                span: total_span,
+            },
+        ))
+    }
+
+    fn scan_verb_from_splice(
+        &mut self,
+        allow_star: bool,
+        rel_cursor: u32,
+    ) -> Result<OpaqueScanMatch, (RelSpan, crate::parse::core::lexer::OpaqueScanFailure)> {
+        use crate::parse::core::lexer::OpaqueScanFailure;
+
+        let (first_va, first_def) = self.pop_front_virtual_atom().unwrap();
+        let mut total_span = first_va.origin_span;
+        let mut cur_opt = Some((first_va, 0usize, first_def));
+
+        if allow_star
+            && let Some((ref va, ref mut off, _)) = cur_opt
+            && va.text.as_str()[*off..].starts_with('*')
+        {
+            *off += 1;
+            if *off >= va.text.as_str().len() {
+                cur_opt = self
+                    .pop_front_virtual_atom()
+                    .map(|(nva, ndef)| (nva, 0, ndef));
+            }
+        }
+
+        let mut source_consumed_prefix = 0usize;
+        let delim = if let Some((ref va, ref mut off, _)) = cur_opt {
+            let txt = va.text.as_str();
+            let ch = txt[*off..].chars().next().expect("non-empty virtual atom");
+            total_span = total_span.cover(va.origin_span);
+            if matches!(ch, ' ' | '\n' | '\r' | '\t') {
+                return Err((
+                    RelSpan::new(rel_cursor, 0),
+                    OpaqueScanFailure::WhitespaceDelimiter { span: total_span },
+                ));
+            }
+            *off += ch.len_utf8();
+            ch
+        } else {
+            let src_tail = &self.source_backing.as_str()[rel_cursor as usize..];
+            let Some(ch) = src_tail.chars().next() else {
+                return Err((
+                    RelSpan::new(rel_cursor, 0),
+                    OpaqueScanFailure::MissingDelimiter {
+                        at_rel: rel_cursor.min(self.scope_len()),
+                    },
+                ));
+            };
+            let dlen = ch.len_utf8();
+            if matches!(ch, ' ' | '\n' | '\r' | '\t') {
+                let c_end = rel_cursor.saturating_add(dlen as u32).min(self.scope_len());
+                let c_sp = RelSpan::new(rel_cursor, c_end.saturating_sub(rel_cursor));
+                self.advance_base_to_rel_byte(c_end);
+                self.last_rel_end = self.last_rel_end.max(c_end);
+                return Err((
+                    c_sp,
+                    OpaqueScanFailure::WhitespaceDelimiter {
+                        span: total_span.cover(c_sp),
+                    },
+                ));
+            }
+            source_consumed_prefix = dlen;
+            ch
+        };
+
+        let mut prov = ProvenanceBuf::new();
+        let mut body_span: Option<RelSpan> = None;
+
+        while let Some((va, start_off, def_id)) = cur_opt.take() {
+            let txt = va.text.as_str();
+            if start_off < txt.len() {
+                total_span = total_span.cover(va.origin_span);
+            }
+            for (rel_off, ch) in txt[start_off..].char_indices() {
+                let idx = start_off + rel_off;
+                if ch == delim {
+                    if idx > start_off {
+                        let piece_sp = self.append_virtual_slice_to_prov(
+                            &mut prov,
+                            txt,
+                            start_off,
+                            idx,
+                            va.origin_span,
+                        );
+                        body_span = Some(body_span.map_or(piece_sp, |acc| acc.cover(piece_sp)));
+                    }
+                    total_span = total_span.cover(va.origin_span);
+                    let after_delim = idx + ch.len_utf8();
+                    if after_delim < txt.len() {
+                        self.push_virtual_remainder(&txt[after_delim..], va.origin_span, def_id);
+                    }
+                    let b_sp = body_span.unwrap_or_else(|| RelSpan::new(total_span.rel_start, 0));
+                    return Ok(OpaqueScanMatch {
+                        total_span,
+                        body_span: b_sp,
+                        consumed_source_span: RelSpan::new(rel_cursor, 0),
+                        virtual_body: Some(prov),
+                    });
+                }
+                if ch == '\n' || ch == '\r' {
+                    self.push_virtual_remainder(&txt[idx..], va.origin_span, def_id);
+                    return Err((
+                        RelSpan::new(rel_cursor, 0),
+                        OpaqueScanFailure::UnterminatedLine {
+                            delim,
+                            span: total_span,
+                        },
+                    ));
+                }
+            }
+            if start_off < txt.len() {
+                let piece_sp = self.append_virtual_slice_to_prov(
+                    &mut prov,
+                    txt,
+                    start_off,
+                    txt.len(),
+                    va.origin_span,
+                );
+                body_span = Some(body_span.map_or(piece_sp, |acc| acc.cover(piece_sp)));
+            }
+            cur_opt = self
+                .pop_front_virtual_atom()
+                .map(|(nva, ndef)| (nva, 0, ndef));
+        }
+
+        let src_tail_owned = self.source_backing.as_str()[rel_cursor as usize..].to_owned();
+        let after_prefix = &src_tail_owned[source_consumed_prefix..];
+        let body_rel_start = rel_cursor.saturating_add(source_consumed_prefix as u32);
+        for (off, ch) in after_prefix.char_indices() {
+            if ch == delim {
+                if off > 0 {
+                    prov.push_verbatim(&after_prefix[..off], body_rel_start);
+                    let src_sp = RelSpan::new(body_rel_start, off as u32);
+                    body_span = Some(body_span.map_or(src_sp, |acc| acc.cover(src_sp)));
+                }
+                let consumed_len = (source_consumed_prefix + off + ch.len_utf8()) as u32;
+                let consumed_end = rel_cursor
+                    .saturating_add(consumed_len)
+                    .min(self.scope_len());
+                let consumed_source_span =
+                    RelSpan::new(rel_cursor, consumed_end.saturating_sub(rel_cursor));
+                total_span = total_span.cover(consumed_source_span);
+                self.advance_base_to_rel_byte(consumed_end);
+                self.last_rel_end = self.last_rel_end.max(consumed_end);
+                let b_sp = body_span.unwrap_or_else(|| RelSpan::new(body_rel_start, 0));
+                return Ok(OpaqueScanMatch {
+                    total_span,
+                    body_span: b_sp,
+                    consumed_source_span,
+                    virtual_body: Some(prov),
+                });
+            }
+            if ch == '\n' || ch == '\r' {
+                break;
+            }
+        }
+
+        let line_end = after_prefix
+            .find(['\n', '\r'])
+            .unwrap_or(after_prefix.len());
+        let consumed_len = (source_consumed_prefix + line_end) as u32;
+        let consumed_end = rel_cursor
+            .saturating_add(consumed_len)
+            .min(self.scope_len());
+        let consumed_source_span =
+            RelSpan::new(rel_cursor, consumed_end.saturating_sub(rel_cursor));
+        if consumed_source_span.len > 0 {
+            total_span = total_span.cover(consumed_source_span);
+        }
+        self.advance_base_to_rel_byte(consumed_end);
+        self.last_rel_end = self.last_rel_end.max(consumed_end);
+        Err((
+            consumed_source_span,
+            OpaqueScanFailure::UnterminatedLine {
+                delim,
+                span: total_span,
+            },
+        ))
+    }
+
+    fn advance_base_to_rel_byte(&mut self, target_rel: u32) {
+        let src = self.source_backing.as_str();
+        while self.base_idx < self.base_atoms.len() {
+            let a = self.base_atoms[self.base_idx];
+            if a.span().end() <= target_rel {
+                self.base_idx += 1;
+            } else if a.rel_start < target_rel {
+                // Re-lex the remainder of this split token from `target_rel`:
+                let mut tail = AtomScanner::scan_str(&src[target_rel as usize..], self.mode);
+                for t in &mut tail {
+                    t.rel_start += target_rel;
+                }
+                self.base_atoms.truncate(self.base_idx);
+                self.base_atoms.extend(tail);
+                break;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+#[inline]
+fn utf8_step_at(bytes: &[u8], idx: usize) -> usize {
+    let rem = bytes.len().saturating_sub(idx);
+    if rem == 0 {
+        return 0;
+    }
+    let b = bytes[idx];
+    let ch_len = if b < 0x80 {
+        1
+    } else if (b & 0xE0) == 0xC0 {
+        2
+    } else if (b & 0xF0) == 0xE0 {
+        3
+    } else {
+        4
+    };
+    ch_len.min(rem)
+}
+
+/// Provenance-preserving result of `host.scan_opaque_until(rule, role)` (`Codex #4876272197`).
+///
+/// Zero-alloc on direct source scans (`virtual_body == None`, borrowing directly from `CoreCursor`'s
+/// source slice), while seamlessly supporting macro-expanded `SpliceFrame` arguments with exact
+/// per-character / call-site provenance via [`ProvenanceBuf`].
+#[derive(Clone, Debug)]
+pub(crate) struct OpaqueScanMatch {
+    pub(crate) total_span: RelSpan,
+    pub(crate) body_span: RelSpan,
+    pub(in crate::parse::core) consumed_source_span: RelSpan,
+    pub(in crate::parse::core) virtual_body: Option<ProvenanceBuf>,
+}
+
+impl OpaqueScanMatch {
+    /// Borrows the raw payload text (`0` heap allocations on direct source scans).
+    #[inline]
+    pub(crate) fn as_str<'a>(
+        &'a self,
+        host: &'a crate::parse::core::driver::Host<'_, '_>,
+    ) -> &'a str {
+        match &self.virtual_body {
+            Some(pb) => pb.as_str(),
+            None => host.slice_rel_str(self.body_span),
+        }
+    }
+
+    /// Maps a byte sub-range `[rel_byte_off, rel_byte_off + byte_len)` inside `self.as_str(host)`
+    /// back to its exact source [`RelSpan`] (1-to-1 source bytes OR macro parameter / call-site span).
+    #[inline]
+    pub(crate) fn map_body_subspan(&self, rel_byte_off: u32, byte_len: u32) -> RelSpan {
+        match &self.virtual_body {
+            Some(pb) => pb.map_span(rel_byte_off, byte_len, self.body_span),
+            None => RelSpan::new(
+                self.body_span.rel_start.saturating_add(rel_byte_off),
+                byte_len,
+            ),
+        }
+    }
+
+    /// Converts this opaque scan payload into a [`ProvenanceBuf`] ready for `into_splice_frame(...)`.
+    pub(crate) fn into_provenance_buf(
+        self,
+        host: &crate::parse::core::driver::Host<'_, '_>,
+    ) -> ProvenanceBuf {
+        match self.virtual_body {
+            Some(pb) => pb,
+            None => {
+                let mut pb = ProvenanceBuf::new();
+                pb.push_verbatim(host.slice_rel_str(self.body_span), self.body_span.rel_start);
+                pb
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::parse::core) enum ConsumedAtom {
+    Source(LexAtom),
+    Virtual(VirtualAtom),
+}
