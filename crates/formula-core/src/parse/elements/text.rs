@@ -582,6 +582,7 @@ pub(crate) async fn parse_raw_str_in_text_mode(
     if !host.is_pkg_active(PKG_TEXTMACROS) {
         return parse_base_internal_math_text(host, raw_str, text_font, span).await;
     }
+    let errs_before = host.strict_error_count();
     let atoms = tokenize_virtual_atoms(raw_str, LexMode::Text, RelSpan::new(span.rel_start, 0));
     let text_style = ScopeStyle {
         in_text: true,
@@ -607,6 +608,9 @@ pub(crate) async fn parse_raw_str_in_text_mode(
         let _ = host.continue_group_until(StopCond::Eof).await;
     }
     let mut sub_items = host.exit_scoped_group(prev_mode, true);
+    if host.strict_error_count() > errs_before && !host.is_full_sink() {
+        return None;
+    }
     for it in &mut sub_items {
         it.rel_src_start = 0;
         it.src_len = 0;

@@ -246,6 +246,9 @@ impl ParseCache {
         let list = self.buckets.get_mut(&key)?;
         let cur_witness = env.state_witness128();
         for entry in list.iter_mut() {
+            if entry.read_set.is_unreusable() {
+                continue;
+            }
             if logical_depth.saturating_add(entry.max_rel_depth) > budget.max_nesting {
                 continue;
             }
@@ -286,6 +289,7 @@ impl ParseCache {
         entry: ParseCacheEntry,
     ) {
         if entry.green.flags().intersects(NodeFlags::UNCACHEABLE_FLAGS)
+            || entry.read_set.is_unreusable()
             || !entry.rel_notices.is_empty()
             || !entry.green.summary.dyck.is_neutral()
         {

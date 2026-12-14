@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use crate::cst::{CstToken, TokenKind};
 use crate::options::OptValue;
 use crate::parse::element::{
     ElementAlgebra, ElementDispatch, ElementDoc, ElementId, ElementLspHooks, ElementRole,
@@ -14,17 +15,20 @@ use crate::parse::host::{BindingDecl, Host};
 use crate::parse::notice::{ErrorId, ParseHasher128, RelSpan};
 use crate::parse::symbol::{NamespaceId, SymbolId};
 use crate::parse::tree::LoweredProgram;
-use crate::parse::{BindingEnv, BindingValue, LabelBinding, TagFormBinding};
+use crate::parse::{
+    BindingEnv, BindingValue, LabelBinding, LexAtomKind, MacroBodyPiece, TagFormBinding,
+    UserControlSeqDef, VirtualAtom, parse_batch, tokenize_virtual_atoms,
+};
 use crate::semantic::{
-    ColPlacement, EquationEnvSpec, EquationKindSpec, FontChoice, MacroEnv, MathLevel,
-    PairSpacingSpec, RowTagSpec, SemAtomClass, SemDim, SemanticItem, SemanticKind, SemanticNode,
-    TagFormSpec, TaggingSpec,
+    ColPlacement, DefPatPart, EquationEnvSpec, EquationKindSpec, FontChoice, MacroDef, MacroEnv,
+    MathLevel, PairSpacingSpec, RowTagSpec, SemAtomClass, SemDim, SemanticItem, SemanticKind,
+    SemanticNode, TagFormSpec, TaggingSpec, UserEnvDef as LegacyUserEnvDef,
 };
 
 use super::{
-    PKG_AMS, PKG_BASE, PKG_MATHTOOLS, PKG_TAGFORMAT, PKG_TEXT_BASE, SLOT_ARG_0, SLOT_ARG_1,
-    SLOT_ARG_2, SLOT_OPT_0, eat_optional_star, read_braced_dimen_checked,
-    read_raw_arg_text_checked, read_raw_opt_bracket_checked,
+    PKG_AMS, PKG_BASE, PKG_MATHTOOLS, PKG_TAGFORMAT, PKG_TEXT_BASE, PKG_TEXTMACROS, SLOT_ARG_0,
+    SLOT_ARG_1, SLOT_ARG_2, SLOT_OPT_0, TEX_ELEMENT_REGISTRY, eat_optional_star,
+    read_braced_dimen_checked, read_raw_arg_text_checked, read_raw_opt_bracket_checked,
 };
 
 const ID_LABEL: ElementId = ElementId(800);
@@ -82,7 +86,7 @@ pub(crate) struct EquationNestGuard {
 }
 
 // ============================================================================
-// 2. Tag-Form Construction & Lookup Helpers
+// 2. Tag-Form Construction, `MacroEnv` Snapshot & Lookup Helpers
 // ============================================================================
 
 pub(crate) fn make_plain_text_item(text: &str) -> SemanticItem {
@@ -133,6 +137,219 @@ pub(crate) fn make_plain_text_item(text: &str) -> SemanticItem {
     }
 }
 
+/// Lowers a tag-form delimiter fragment (`left` / `right` in `mathtools.tagforms`, `tagformat.tag`,
+/// or `tagformat.ref`) as a TeX text fragment supporting `$...$` / `\(...\)` inline math,
+/// text formatting commands, ligatures, and user macros (`Codex #4909274541`).
+pub(crate) fn parse_tag_delimiter_item(fragment: &str, env: &BindingEnv) -> SemanticItem {
+    if fragment.is_empty()
+        || (!env.has_any_bindings_in(NamespaceId::ACTIVE_CHAR)
+            && !fragment.bytes().any(|b| {
+                matches!(
+                    b,
+                    b'\\'
+                        | b'$'
+                        | b'{'
+                        | b'}'
+                        | b'~'
+                        | b'%'
+                        | b'^'
+                        | b'_'
+                        | b'&'
+                        | b'#'
+                        | b'`'
+                        | b'\''
+                        | b'-'
+                )
+            }))
+    {
+        return make_plain_text_item(fragment);
+    }
+    let src = format!(r"\text{{{fragment}}}");
+    let mut sub_env = env.clone();
+    sub_env.set_active_tag_form(None);
+    sub_env.set_config_options(Arc::new(crate::options::OptionList::new()));
+    sub_env.enable_package_unrecorded(PKG_TEXTMACROS);
+    sub_env.enable_package_unrecorded(PKG_TEXT_BASE);
+    match parse_batch(&src, &TEX_ELEMENT_REGISTRY, &mut sub_env, MathLevel::Inline) {
+        Ok(prog) => SemanticItem {
+            rel_src_start: 0,
+            src_len: prog.root.src_len,
+            node: prog.root,
+        },
+        Err(_) => make_plain_text_item(fragment),
+    }
+}
+
+fn lex_kind_to_cst_token_kind(k: LexAtomKind) -> TokenKind {
+    match k {
+        LexAtomKind::ControlWord => TokenKind::ControlWord,
+        LexAtomKind::ControlChar => TokenKind::ControlChar,
+        LexAtomKind::OpenBrace => TokenKind::OpenBrace,
+        LexAtomKind::CloseBrace => TokenKind::CloseBrace,
+        LexAtomKind::OpenBracket => TokenKind::OpenBracket,
+        LexAtomKind::CloseBracket => TokenKind::CloseBracket,
+        LexAtomKind::SuperMark => TokenKind::SuperMark,
+        LexAtomKind::SubMark => TokenKind::SubMark,
+        LexAtomKind::CellSep => TokenKind::CellSep,
+        LexAtomKind::HashMark => TokenKind::HashMark,
+        LexAtomKind::TildeSpace => TokenKind::TildeSpace,
+        LexAtomKind::DollarMark | LexAtomKind::DoubleDollar => TokenKind::DollarMark,
+        LexAtomKind::PrimeMark => TokenKind::PrimeMark,
+        LexAtomKind::Whitespace => TokenKind::Whitespace,
+        LexAtomKind::Comment => TokenKind::Comment,
+        LexAtomKind::OpaqueRaw => TokenKind::VerbSpan,
+        LexAtomKind::CharTok => TokenKind::CharTok,
+    }
+}
+
+fn virtual_atoms_to_cst_tokens(atoms: &[VirtualAtom]) -> Arc<[CstToken]> {
+    atoms
+        .iter()
+        .map(|va| CstToken::new(lex_kind_to_cst_token_kind(va.kind), va.text.as_str()))
+        .collect::<Vec<_>>()
+        .into()
+}
+
+fn macro_body_pieces_to_cst_tokens(pieces: &[MacroBodyPiece]) -> Arc<[CstToken]> {
+    let mut out = Vec::with_capacity(pieces.len() + 2);
+    for piece in pieces {
+        match piece {
+            MacroBodyPiece::Atom(va) => {
+                out.push(CstToken::new(
+                    lex_kind_to_cst_token_kind(va.kind),
+                    va.text.as_str(),
+                ));
+            }
+            MacroBodyPiece::Param(idx) => {
+                out.push(CstToken::new(TokenKind::HashMark, "#"));
+                let digit = char::from(b'1' + (*idx).min(8));
+                let mut buf = [0u8; 4];
+                out.push(CstToken::new(
+                    TokenKind::CharTok,
+                    digit.encode_utf8(&mut buf),
+                ));
+            }
+            MacroBodyPiece::IllegalParam => {
+                out.push(CstToken::new(TokenKind::HashMark, "#"));
+            }
+        }
+    }
+    out.into()
+}
+
+fn convert_user_cs_to_macro_def(def: &UserControlSeqDef) -> Option<MacroDef> {
+    if def.is_undefined_tombstone {
+        return Some(MacroDef::undefined_tombstone());
+    }
+    if let Some(fid) = def.frozen_element {
+        let spec = TEX_ELEMENT_REGISTRY.element_by_id(fid)?;
+        let tok = match spec.triggers.first().copied()? {
+            TriggerPattern::ControlSeq(cs) => {
+                let kind = if cs.bytes().all(|b| b.is_ascii_alphabetic()) {
+                    TokenKind::ControlWord
+                } else {
+                    TokenKind::ControlChar
+                };
+                CstToken::new(kind, &format!("\\{cs}"))
+            }
+            TriggerPattern::Char(ch) => {
+                let mut buf = [0u8; 4];
+                CstToken::new(TokenKind::CharTok, ch.encode_utf8(&mut buf))
+            }
+            TriggerPattern::Environment(_) => return None,
+        };
+        return Some(MacroDef::simple(0, None, Arc::from([tok])));
+    }
+
+    let opt_default = def.opt_default.as_deref().map(virtual_atoms_to_cst_tokens);
+    let body = macro_body_pieces_to_cst_tokens(&def.body);
+    let has_pfx = def.leading_prefix.as_ref().is_some_and(|s| !s.is_empty());
+    let has_delims = def
+        .param_delimiters
+        .as_ref()
+        .is_some_and(|ds| ds.iter().any(|d| !d.is_empty()));
+    let pattern: Option<Arc<[DefPatPart]>> = if has_pfx || has_delims {
+        let mut parts = Vec::new();
+        let push_lits = |parts: &mut Vec<DefPatPart>, s: &str| {
+            for va in tokenize_virtual_atoms(s, LexMode::Math, RelSpan::new(0, 0)) {
+                if !va.kind.is_trivia() {
+                    parts.push(DefPatPart::Literal(va.text.as_str().to_owned()));
+                }
+            }
+        };
+        if let Some(pfx) = def.leading_prefix.as_deref()
+            && !pfx.is_empty()
+        {
+            push_lits(&mut parts, pfx);
+        }
+        for i in 0..def.arity {
+            parts.push(DefPatPart::Param(i + 1));
+            if let Some(delims) = def.param_delimiters.as_deref()
+                && let Some(d) = delims.get(usize::from(i))
+                && !d.is_empty()
+            {
+                push_lits(&mut parts, d);
+            }
+        }
+        Some(parts.into())
+    } else {
+        None
+    };
+
+    let def_hash128 = MacroDef::compute_hash(def.arity, &opt_default, &pattern, &body);
+    Some(MacroDef {
+        num_params: def.arity,
+        opt_default,
+        pattern,
+        body,
+        def_hash128,
+    })
+}
+
+/// Converts active macro, environment, and color bindings in `BindingEnv` into a [`MacroEnv`]
+/// snapshot for Stage-3 `compose_ref` & `equations::display` (`Codex #4909274533`).
+pub(crate) fn snapshot_binding_env_to_macro_env(env: &BindingEnv) -> MacroEnv {
+    let mut out = MacroEnv::new();
+    for (_, name, val) in env.iter_namespace_unrecorded(NamespaceId::CONTROL_SEQ) {
+        if let BindingValue::ControlSeq(cs_def) = val
+            && let Some(mdef) = convert_user_cs_to_macro_def(cs_def)
+        {
+            out.define_macro(name.to_string(), mdef);
+        }
+    }
+    for (_, name, val) in env.iter_namespace_unrecorded(NamespaceId::ENVIRONMENT) {
+        if let BindingValue::Environment(edef) = val {
+            let opt_default = edef.opt_default.as_deref().map(virtual_atoms_to_cst_tokens);
+            let open_toks = macro_body_pieces_to_cst_tokens(&edef.begin_body);
+            let close_toks = virtual_atoms_to_cst_tokens(&edef.end_body);
+            out.define_env(
+                name.to_string(),
+                LegacyUserEnvDef {
+                    num_params: edef.arity,
+                    opt_default,
+                    open_toks,
+                    close_toks,
+                    def_hash128: edef.witness_hash128,
+                },
+            );
+        }
+    }
+    for (_, name, val) in env.iter_namespace_unrecorded(NamespaceId::COLOR) {
+        if let BindingValue::Color(cb) = val {
+            out.define_color(name.to_string(), cb.paint);
+        }
+    }
+    out
+}
+
+fn capture_ref_macro_env(host: &mut Host<'_, '_>) -> MacroEnv {
+    // Record a dependency on the full `BindingEnv` namespace digest (`ns_hash128`) so `ParseCache`
+    // invalidates chunks containing `\ref`/`\eqref` whenever any macro, environment, or color
+    // is added, modified, or removed in an earlier chunk (`Codex #4909274533`).
+    host.record_full_env_read();
+    snapshot_binding_env_to_macro_env(host.env_ref())
+}
+
 pub(crate) fn default_tag_form_spec() -> TagFormSpec {
     TagFormSpec {
         left_source: "(".to_owned(),
@@ -146,24 +363,28 @@ pub(crate) fn default_tag_form_spec() -> TagFormSpec {
 pub(crate) fn tag_form_binding_to_spec(tf: &TagFormBinding) -> TagFormSpec {
     TagFormSpec {
         left_source: tf.open.to_string(),
-        left: make_plain_text_item(&tf.open),
+        left: tf.open_item.clone(),
         right_source: tf.close.to_string(),
-        right: make_plain_text_item(&tf.close),
+        right: tf.close_item.clone(),
         format: tf.inner_cmd.as_deref().unwrap_or("").to_owned(),
     }
 }
 
-pub(crate) fn make_tag_form_binding(
+pub(crate) fn make_tag_form_binding_with_items(
     sym: SymbolId,
     open: &str,
+    open_item: SemanticItem,
     close: &str,
+    close_item: SemanticItem,
     inner_cmd: Option<&str>,
 ) -> TagFormBinding {
     let mut h = ParseHasher128::new(0x5441_475F_464F_524D);
     h.write_bytes(open.as_bytes());
     h.write_u8(0xFF);
+    h.write_u128(open_item.node.ir_hash128);
     h.write_bytes(close.as_bytes());
     h.write_u8(0xFF);
+    h.write_u128(close_item.node.ir_hash128);
     if let Some(ic) = inner_cmd {
         h.write_u8(1);
         h.write_bytes(ic.as_bytes());
@@ -173,11 +394,25 @@ pub(crate) fn make_tag_form_binding(
     TagFormBinding {
         sym,
         open: Arc::from(open),
+        open_item,
         close: Arc::from(close),
+        close_item,
         inner_cmd: inner_cmd.map(Arc::from),
         def_id: None,
         witness_hash128: h.finish(),
     }
+}
+
+pub(crate) fn make_tag_form_binding_from_env(
+    sym: SymbolId,
+    open: &str,
+    close: &str,
+    inner_cmd: Option<&str>,
+    env: &BindingEnv,
+) -> TagFormBinding {
+    let open_item = parse_tag_delimiter_item(open, env);
+    let close_item = parse_tag_delimiter_item(close, env);
+    make_tag_form_binding_with_items(sym, open, open_item, close, close_item, inner_cmd)
 }
 
 pub(crate) fn make_label_binding(sym: SymbolId, tag_text: &str) -> LabelBinding {
@@ -224,9 +459,9 @@ pub(crate) fn resolve_active_tag_form_spec_from_env(env: &BindingEnv) -> Tagging
         let (l, r) = tag_tmpl.split_once("{tag}").unwrap_or((tag_tmpl, ""));
         TagFormSpec {
             left_source: l.to_owned(),
-            left: make_plain_text_item(l),
+            left: parse_tag_delimiter_item(l, env),
             right_source: r.to_owned(),
-            right: make_plain_text_item(r),
+            right: parse_tag_delimiter_item(r, env),
             format: String::new(),
         }
     } else {
@@ -252,11 +487,12 @@ fn resolve_active_eqref_form(host: &mut Host<'_, '_>, span: RelSpan) -> TagFormS
         && !ref_tmpl.is_empty()
     {
         let (l, r) = ref_tmpl.split_once("{tag}").unwrap_or((&ref_tmpl, ""));
+        let env = host.env_ref();
         return TagFormSpec {
             left_source: l.to_owned(),
-            left: make_plain_text_item(l),
+            left: parse_tag_delimiter_item(l, env),
             right_source: r.to_owned(),
-            right: make_plain_text_item(r),
+            right: parse_tag_delimiter_item(r, env),
             format: String::new(),
         };
     }
@@ -415,12 +651,13 @@ async fn eval_ref(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
         None
     };
 
+    let env_snapshot = capture_ref_macro_env(host);
     let node = Arc::new(SemanticNode::new(
         tot_sp.len,
         SemanticKind::Ref {
             label: lbl_raw,
             eq_form,
-            env_snapshot: MacroEnv::default(),
+            env_snapshot,
         },
     ));
     host.close_node(marker, Some(&node));
@@ -657,11 +894,45 @@ async fn eval_new_or_renew_tagform(
         return None;
     }
 
+    let errs_before = host.strict_error_count();
+    let Some(mut open_item) = super::text::parse_raw_str_in_text_mode(
+        host,
+        &left_raw,
+        FontChoice::Roman,
+        RelSpan::new(0, 0),
+    )
+    .await
+    else {
+        host.close_node(marker, None);
+        return None;
+    };
+    let Some(mut close_item) = super::text::parse_raw_str_in_text_mode(
+        host,
+        &right_raw,
+        FontChoice::Roman,
+        RelSpan::new(0, 0),
+    )
+    .await
+    else {
+        host.close_node(marker, None);
+        return None;
+    };
+    if host.strict_error_count() > errs_before {
+        host.close_node(marker, None);
+        return None;
+    }
+    open_item.rel_src_start = 0;
+    open_item.src_len = 0;
+    close_item.rel_src_start = 0;
+    close_item.src_len = 0;
+
     let inner_fmt = fmt_opt
         .as_ref()
         .map(|(s, _)| s.trim())
         .filter(|s| !s.is_empty());
-    let tf = make_tag_form_binding(sym, &left_raw, &right_raw, inner_fmt);
+    let tf = make_tag_form_binding_with_items(
+        sym, &left_raw, open_item, &right_raw, close_item, inner_fmt,
+    );
     let decl_sp = cmd_sp.cover(right_sp);
     host.define_symbol(BindingDecl {
         namespace: NamespaceId::TAG_FORM,

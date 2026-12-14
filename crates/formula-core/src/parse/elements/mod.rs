@@ -1400,11 +1400,12 @@ fn apply_tagformat_and_mathtools_tagforms(
                 let right_src = text(1);
                 let fmt = text(2).trim().to_owned();
                 let sym = env.intern_symbol(id);
-                let tf = refs_tags::make_tag_form_binding(
+                let tf = refs_tags::make_tag_form_binding_from_env(
                     sym,
                     &left_src,
                     &right_src,
                     (!fmt.is_empty()).then_some(fmt.as_str()),
+                    env,
                 );
                 env.set_initial_binding(
                     NamespaceId::TAG_FORM,
@@ -1421,7 +1422,7 @@ fn apply_tagformat_and_mathtools_tagforms(
     {
         let (left, right) = tag_tmpl.split_once("{tag}").unwrap_or((tag_tmpl, ""));
         let def_sym = env.intern_symbol("default");
-        let tf = refs_tags::make_tag_form_binding(def_sym, left, right, None);
+        let tf = refs_tags::make_tag_form_binding_from_env(def_sym, left, right, None, env);
         env.set_initial_binding(
             NamespaceId::TAG_FORM,
             def_sym,

@@ -340,11 +340,30 @@ fn check_node_spans(node: &SemanticNode, max_len: u32) -> Result<(), String> {
 }
 
 fn lay_out_program(prog: LoweredProgram, font: &dyn MathFont, options: &RenderOptions) -> Snapshot {
+    lay_out_program_with_macro_env(prog, MacroEnv::default(), font, options)
+}
+
+fn lay_out_program_with_env(
+    prog: LoweredProgram,
+    env: &crate::parse::BindingEnv,
+    font: &dyn MathFont,
+    options: &RenderOptions,
+) -> Snapshot {
+    let env_after = super::refs_tags::snapshot_binding_env_to_macro_env(env);
+    lay_out_program_with_macro_env(prog, env_after, font, options)
+}
+
+fn lay_out_program_with_macro_env(
+    prog: LoweredProgram,
+    env_after: MacroEnv,
+    font: &dyn MathFont,
+    options: &RenderOptions,
+) -> Snapshot {
     let lowered = LoweredFormula {
         root: prog.root,
         equation: prog.equation,
         tagging: prog.tagging,
-        env_after: MacroEnv::default(),
+        env_after,
     };
     if options.style == Style::Display {
         equations::display(&lowered, font, options, &options.labels).0
@@ -1161,4 +1180,247 @@ fn edef_and_xdef_recursively_expand_replacement_tokens_with_budget_and_noexpand(
     )
     .expect_err("exponential \\edef doubling must hit buffer limit");
     assert_eq!(bomb_err.0, crate::parse::notice::ErrorId::BUFFER_EXCEEDED);
+}
+
+#[cfg(feature = "bundled-font")]
+#[test]
+fn ref_and_eqref_capture_definition_time_macro_env_snapshot() {
+    // Codex #4909274533: `\def\foo{x}\tag{$\foo$}\label{eq}\ref{eq}` (and parametrized / scoped macros)
+    // must capture `env_snapshot` at `\ref`/`\eqref` evaluation time so `compose_ref` expands `\foo`!
+    let font = &crate::bundled_font();
+    let options = RenderOptions {
+        style: Style::Display,
+        packages: vec!["begingroup".to_owned()],
+        ..RenderOptions::default()
+    };
+
+    for formula in [
+        r"\def\foo{x} a = b \tag{$\foo$}\label{eq} + \ref{eq} + \eqref{eq}",
+        r"\def\wrap#1{[#1]} a = b \tag{$\wrap{\alpha}$}\label{eq} + \ref{eq}",
+        r"\def\foo{x} a = b \tag{$\foo$}\label{eq} + \begingroup\def\foo{y}\ref{eq}\endgroup + \ref{eq}",
+    ] {
+        let main_snap = render_latex(formula, font, &options)
+            .unwrap_or_else(|e| panic!("main failed on {formula}: {e:?}"));
+
+        let mut env_batch = configure_binding_env_from_render_options(&options).unwrap();
+        let env_for_full = env_batch.clone();
+        let batch_prog = parse_batch(
+            formula,
+            &TEX_ELEMENT_REGISTRY,
+            &mut env_batch,
+            MathLevel::Disp,
+        )
+        .unwrap_or_else(|e| panic!("parse_batch failed on {formula}: {e:?}"));
+        let batch_snap = lay_out_program_with_env(batch_prog, &env_batch, font, &options);
+
+        let mut cache = ParseCache::new(30);
+        let full = parse_full(
+            formula,
+            &TEX_ELEMENT_REGISTRY,
+            &env_for_full,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(full.first_strict_error().is_none());
+        let full_snap =
+            lay_out_program_with_env(full.program, &full.env_after_recovered, font, &options);
+
+        let (main_chars, _) = collect_chars_and_rules(&main_snap);
+        let (batch_chars, _) = collect_chars_and_rules(&batch_snap);
+        let (full_chars, _) = collect_chars_and_rules(&full_snap);
+        assert_eq!(
+            batch_chars, main_chars,
+            "glyph mismatch vs main on {formula}"
+        );
+        assert_eq!(
+            full_chars, main_chars,
+            "Sink::Full glyph mismatch vs main on {formula}"
+        );
+        assert_eq!(
+            batch_snap.bounds(),
+            main_snap.bounds(),
+            "bounds mismatch on {formula}"
+        );
+        assert_eq!(
+            batch_snap, full_snap,
+            "Sink::Batch != Sink::Full on {formula}"
+        );
+    }
+
+    // Also verify unified TeX `{...}` brace-group scoping (`docs/parse-lsp-architecture.md` §3.3 #2):
+    // `{\def\foo{y}\ref{eq}}` snapshots `\foo -> y` inside the group while restoring `\foo -> x` after `}`.
+    let brace_scoped =
+        r"\def\foo{x} a = b \tag{$\foo$}\label{eq} + {\def\foo{y}\ref{eq}} + \ref{eq}";
+    let mut env_brace = configure_binding_env_from_render_options(&options).unwrap();
+    let env_brace_full = env_brace.clone();
+    let brace_batch = parse_batch(
+        brace_scoped,
+        &TEX_ELEMENT_REGISTRY,
+        &mut env_brace,
+        MathLevel::Disp,
+    )
+    .unwrap();
+    let brace_batch_snap = lay_out_program_with_env(brace_batch, &env_brace, font, &options);
+    let mut brace_cache = ParseCache::new(30);
+    let brace_full = parse_full(
+        brace_scoped,
+        &TEX_ELEMENT_REGISTRY,
+        &env_brace_full,
+        &mut brace_cache,
+        MathLevel::Disp,
+    );
+    assert!(brace_full.first_strict_error().is_none());
+    let brace_full_snap = lay_out_program_with_env(
+        brace_full.program,
+        &brace_full.env_after_recovered,
+        font,
+        &options,
+    );
+    assert_eq!(brace_batch_snap, brace_full_snap);
+    let (brace_chars, _) = collect_chars_and_rules(&brace_batch_snap);
+    let codepoints: Vec<char> = brace_chars
+        .iter()
+        .map(|&(cp, _, _)| char::from_u32(cp).unwrap())
+        .collect();
+    assert_eq!(
+        codepoints,
+        vec!['a', '=', 'b', '+', 'y', '+', 'x', '(', 'x', ')']
+    );
+
+    // Verify incremental `ParseCache` invalidates a cached `{\ref{eq}}` chunk when a brand-new
+    // `\def\foo{x}` is inserted in an earlier chunk (`CompactReadSet::expected_ns_hash128`).
+    let init_inc_src = r"a = b \tag{$\foo$}\label{eq} + {\ref{eq}}";
+    let env_inc = configure_binding_env_from_render_options(&options).unwrap();
+    let mut inc_cache = ParseCache::new(301);
+    let init_parsed = parse_full(
+        init_inc_src,
+        &TEX_ELEMENT_REGISTRY,
+        &env_inc,
+        &mut inc_cache,
+        MathLevel::Disp,
+    );
+    let edited_inc = edit_parsed_formula(
+        &init_parsed,
+        0..0,
+        r"\def\foo{x} ",
+        &TEX_ELEMENT_REGISTRY,
+        &env_inc,
+        &mut inc_cache,
+        MathLevel::Disp,
+    );
+    let mut cold_inc_cache = ParseCache::new(302);
+    let cold_inc = parse_full(
+        r"\def\foo{x} a = b \tag{$\foo$}\label{eq} + {\ref{eq}}",
+        &TEX_ELEMENT_REGISTRY,
+        &env_inc,
+        &mut cold_inc_cache,
+        MathLevel::Disp,
+    );
+    let edited_inc_snap = lay_out_program_with_env(
+        edited_inc.program,
+        &edited_inc.env_after_recovered,
+        font,
+        &options,
+    );
+    let cold_inc_snap = lay_out_program_with_env(
+        cold_inc.program,
+        &cold_inc.env_after_recovered,
+        font,
+        &options,
+    );
+    assert_eq!(edited_inc_snap, cold_inc_snap);
+}
+
+#[cfg(feature = "bundled-font")]
+#[test]
+fn tag_form_delimiters_parse_tex_text_fragments_in_tagformat_and_newtagform() {
+    // Codex #4909274541: `tagformat.tag = "\(L\){tag}\(R\)"`, `tagformat.ref`, and `\newtagform`
+    // delimiters must parse TeX inline-math/text fragments rather than emitting literal backslashes!
+    let font = &crate::bundled_font();
+    let mut pkg_opts = BTreeMap::new();
+    let mut tf_map = BTreeMap::new();
+    tf_map.insert("tag".to_owned(), r"\(L\){tag}\(R\)".to_owned());
+    tf_map.insert("ref".to_owned(), r"\(\langle\){tag}\(\rangle\)".to_owned());
+    pkg_opts.insert("tagformat".to_owned(), tf_map);
+
+    let options = RenderOptions {
+        style: Style::Display,
+        packages: vec!["tagformat".to_owned(), "mathtools".to_owned()],
+        package_options: pkg_opts,
+        ..RenderOptions::default()
+    };
+
+    for formula in [
+        r"x = 1 \tag{2}\label{eq} + \eqref{eq}",
+        r"\newtagform{fancy}{\(A\)}{\(B\)}\usetagform{fancy} x = 1 \tag{3}",
+        r"\def\L{\langle}\newtagform{ang}{$\L$}{$\rangle$}\def\L{X}\usetagform{ang} x = 1 \tag{4}",
+    ] {
+        let main_snap = render_latex(formula, font, &options)
+            .unwrap_or_else(|e| panic!("main failed on {formula}: {e:?}"));
+
+        let mut env_batch = configure_binding_env_from_render_options(&options).unwrap();
+        let env_for_full = env_batch.clone();
+        let batch_prog = parse_batch(
+            formula,
+            &TEX_ELEMENT_REGISTRY,
+            &mut env_batch,
+            MathLevel::Disp,
+        )
+        .unwrap_or_else(|e| panic!("parse_batch failed on {formula}: {e:?}"));
+        let batch_snap = lay_out_program_with_env(batch_prog, &env_batch, font, &options);
+
+        let mut cache = ParseCache::new(31);
+        let full = parse_full(
+            formula,
+            &TEX_ELEMENT_REGISTRY,
+            &env_for_full,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(full.first_strict_error().is_none());
+        let full_snap =
+            lay_out_program_with_env(full.program, &full.env_after_recovered, font, &options);
+
+        let (main_chars, _) = collect_chars_and_rules(&main_snap);
+        let (batch_chars, _) = collect_chars_and_rules(&batch_snap);
+        assert!(
+            !batch_chars.iter().any(|&(cp, _, _)| cp == '\\' as u32),
+            "tag-form delimiters must not emit literal backslashes: {batch_chars:?}"
+        );
+        assert_eq!(
+            batch_chars, main_chars,
+            "glyph mismatch vs main on {formula}"
+        );
+        assert_eq!(
+            batch_snap.bounds(),
+            main_snap.bounds(),
+            "bounds mismatch on {formula}"
+        );
+        assert_eq!(
+            batch_snap, full_snap,
+            "Sink::Batch != Sink::Full on {formula}"
+        );
+    }
+
+    // Malformed TeX inside `\newtagform` delimiters must report a strict error at definition time:
+    let bad_tf = r"\newtagform{bad}{$\undefined$}{)} x";
+    assert!(render_latex(bad_tf, font, &options).is_err());
+    let mut env_bad = configure_binding_env_from_render_options(&options).unwrap();
+    assert!(
+        parse_batch(bad_tf, &TEX_ELEMENT_REGISTRY, &mut env_bad, MathLevel::Disp).is_err(),
+        "malformed \\newtagform delimiter must report strict error"
+    );
+
+    // Ensure `\ref` inside `\newtagform` creates zero `Arc` reference cycles (`suite_tests.rs:218`):
+    let mut env_cycle = configure_binding_env_from_render_options(&options).unwrap();
+    let prog_cycle = parse_batch(
+        r"\newtagform{r}{$\ref{a}$}{}\usetagform{r}x",
+        &TEX_ELEMENT_REGISTRY,
+        &mut env_cycle,
+        MathLevel::Disp,
+    )
+    .expect("newtagform with ref compiles");
+    let weak = Arc::downgrade(&prog_cycle.root);
+    drop((prog_cycle, env_cycle));
+    assert!(weak.upgrade().is_none());
 }

@@ -185,6 +185,7 @@ pub(crate) struct Host<'a, 's> {
     pub(in crate::parse::core) max_observed_depth: u16,
     pub(in crate::parse::core) budget: BudgetLedger,
     pub(in crate::parse::core) strict_errored: bool,
+    pub(in crate::parse::core) strict_error_count: u32,
     pub(in crate::parse::core) active_read_set: CompactReadSet,
     pub(in crate::parse::core) active_env_delta: ChunkEnvDelta,
     pub(in crate::parse::core) env_scope_stack: Vec<(CompactReadSet, ChunkEnvDelta)>,
@@ -223,6 +224,7 @@ impl<'a, 's> Host<'a, 's> {
             max_observed_depth: 0,
             budget,
             strict_errored: false,
+            strict_error_count: 0,
             active_read_set: CompactReadSet::new(),
             active_env_delta: ChunkEnvDelta::default(),
             env_scope_stack: Vec::new(),
@@ -322,6 +324,11 @@ impl<'a, 's> Host<'a, 's> {
     #[inline]
     pub(crate) fn strict_errored(&self) -> bool {
         self.strict_errored
+    }
+
+    #[inline]
+    pub(crate) fn strict_error_count(&self) -> u32 {
+        self.strict_error_count
     }
 
     #[inline]
@@ -1319,6 +1326,14 @@ impl<'a, 's> Host<'a, 's> {
         true
     }
 
+    /// Records a dependency on the full `BindingEnv` namespace digest (`ns_hash128`) so `ParseCache`
+    /// invalidates chunks that snapshot `MacroEnv` whenever any binding is added, modified, or removed.
+    #[inline]
+    pub(crate) fn record_full_env_read(&mut self) {
+        self.active_read_set
+            .record_full_ns_read(self.env.ns_hash128(), &self.active_env_delta);
+    }
+
     /// Emits a strict error (`INV-2`: freezes `env_at_first_error` on `seq == 0`).
     pub(crate) fn emit_strict_error(
         &mut self,
@@ -1331,6 +1346,7 @@ impl<'a, 's> Host<'a, 's> {
         let base = self.cursor.scope_base();
         let abs_strict_off = base.saturating_add(rel_strict_offset);
         self.strict_errored = true;
+        self.strict_error_count = self.strict_error_count.saturating_add(1);
         match &mut self.sink {
             Sink::Batch(bs) => {
                 if bs.first_error.is_none() {

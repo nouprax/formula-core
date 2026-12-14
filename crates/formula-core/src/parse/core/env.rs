@@ -17,6 +17,7 @@ use crate::parse::notice::{ParseHasher128, RelSpan};
 use crate::parse::symbol::{
     DefId, MacroShapeSummary, NamespaceId, SymKey, SymbolId, SymbolInterner,
 };
+use crate::semantic::SemanticItem;
 
 /// Tokenizes `src` under `mode` into provenance-carrying [`VirtualAtom`]s without exposing `AtomScanner`.
 pub(crate) fn tokenize_virtual_atoms(src: &str, mode: LexMode, span: RelSpan) -> Vec<VirtualAtom> {
@@ -264,7 +265,9 @@ pub(crate) struct ColorBinding {
 pub(crate) struct TagFormBinding {
     pub(crate) sym: SymbolId,
     pub(crate) open: Arc<str>,
+    pub(crate) open_item: SemanticItem,
     pub(crate) close: Arc<str>,
+    pub(crate) close_item: SemanticItem,
     pub(crate) inner_cmd: Option<Arc<str>>,
     pub(crate) def_id: Option<DefId>,
     pub(crate) witness_hash128: u128,
@@ -846,6 +849,12 @@ pub(crate) struct CompactReadSet {
     /// Exact 128-bit digest of all non-binding entry state (`pkg_order`, `active_pkgs`,
     /// `autoload_pkgs`, `active_tag_form`) observed on entry (`Codex #4876682094`, `Claude #4876688346`).
     expected_config_hash128: Option<u128>,
+    /// Exact 128-bit digest of all active bindings across all namespaces when an element snapshots
+    /// the full `MacroEnv` (e.g. `\ref` / `\eqref`, `Codex #4909274533`), ensuring newly added
+    /// bindings in earlier chunks invalidate cached snapshots.
+    expected_ns_hash128: Option<u128>,
+    /// Set when a full-environment snapshot occurred after intra-chunk binding writes.
+    unreusable: bool,
     required_active_pkgs: PkgMask,
     forbid_active_pkgs: PkgMask,
     required_autoload_pkgs: PkgMask,
@@ -854,6 +863,8 @@ pub(crate) struct CompactReadSet {
 impl PartialEq for CompactReadSet {
     fn eq(&self, other: &Self) -> bool {
         self.expected_config_hash128 == other.expected_config_hash128
+            && self.expected_ns_hash128 == other.expected_ns_hash128
+            && self.unreusable == other.unreusable
             && self.required_active_pkgs == other.required_active_pkgs
             && self.forbid_active_pkgs == other.forbid_active_pkgs
             && self.required_autoload_pkgs == other.required_autoload_pkgs
@@ -867,6 +878,22 @@ impl CompactReadSet {
     #[inline]
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    #[inline]
+    pub(crate) const fn is_unreusable(&self) -> bool {
+        self.unreusable
+    }
+
+    /// Records a dependency on the entire binding namespace state (`ns_hash128`).
+    pub(crate) fn record_full_ns_read(&mut self, ns_hash128: u128, prior_writes: &ChunkEnvDelta) {
+        if !prior_writes.global_delta.entries.is_empty()
+            || !prior_writes.local_delta.entries.is_empty()
+        {
+            self.unreusable = true;
+        } else if self.expected_ns_hash128.is_none() {
+            self.expected_ns_hash128 = Some(ns_hash128);
+        }
     }
 
     /// Records the *initial* environment state observed before any chunk-local write to `(ns, key)`.
@@ -909,6 +936,18 @@ impl CompactReadSet {
     }
 
     pub(crate) fn merge_from_child(&mut self, child: &Self, prior_writes: &ChunkEnvDelta) {
+        if child.unreusable {
+            self.unreusable = true;
+        }
+        if let Some(child_ns) = child.expected_ns_hash128 {
+            if !prior_writes.global_delta.entries.is_empty()
+                || !prior_writes.local_delta.entries.is_empty()
+            {
+                self.unreusable = true;
+            } else if self.expected_ns_hash128.is_none() {
+                self.expected_ns_hash128 = Some(child_ns);
+            }
+        }
         let prior_mutated_config = !prior_writes.global_delta.activated_pkgs.is_empty()
             || !prior_writes.local_delta.activated_pkgs.is_empty()
             || prior_writes.global_delta.active_tag_form.is_some()
@@ -938,6 +977,14 @@ impl CompactReadSet {
     /// `autoload_pkgs`, `active_tag_form`), autoload permissions, and every probed binding against `env`
     /// (`Codex #4876095636`, `Codex #4876682094`, `Claude #4876688346`)!
     pub(crate) fn matches_exact(&self, env: &BindingEnv) -> bool {
+        if self.unreusable {
+            return false;
+        }
+        if let Some(exp_ns) = self.expected_ns_hash128
+            && env.ns_hash128() != exp_ns
+        {
+            return false;
+        }
         if let Some(exp_cfg) = self.expected_config_hash128
             && env.non_binding_config_hash128() != exp_cfg
         {
@@ -1047,7 +1094,9 @@ fn binding_values_fast_eq(a: &BindingValue, b: &BindingValue) -> bool {
                 || (ta.witness_hash128 == tb.witness_hash128
                     && ta.open == tb.open
                     && ta.close == tb.close
-                    && ta.inner_cmd == tb.inner_cmd)
+                    && ta.inner_cmd == tb.inner_cmd
+                    && ta.open_item == tb.open_item
+                    && ta.close_item == tb.close_item)
         }
         (BindingValue::Counter(va), BindingValue::Counter(vb)) => va == vb,
         (BindingValue::PackageActive(pa), BindingValue::PackageActive(pb)) => pa == pb,
@@ -1304,6 +1353,11 @@ impl BindingEnv {
         h.finish()
     }
 
+    #[inline]
+    pub(crate) const fn ns_hash128(&self) -> u128 {
+        self.ns_hash128
+    }
+
     /// $O(1)$ interner-independent 128-bit state witness distinguishing diverged clones without
     /// shared `AtomicU64` allocators (`Codex #4872117209`, `Claude #4874302324`).
     #[inline]
@@ -1545,6 +1599,33 @@ impl BindingEnv {
             BindingValue::Environment(def) => Some(def),
             _ => None,
         }
+    }
+
+    /// Iterates over all active `(sym, name, value)` entries in `ns` without recording probes.
+    pub(crate) fn iter_namespace_unrecorded(
+        &self,
+        ns: NamespaceId,
+    ) -> impl Iterator<Item = (SymbolId, Arc<str>, &BindingValue)> + '_ {
+        self.namespaces[ns.0 as usize]
+            .iter()
+            .map(|(&sym, slot)| (sym, self.interner.resolve_arc(sym), &slot.val))
+    }
+
+    /// Enables `pkg` on an isolated scratch `BindingEnv` clone without recording a `ChunkEnvDelta`.
+    pub(crate) fn enable_package_unrecorded(&mut self, pkg: PkgId) {
+        if self.active_pkgs.contains(pkg) {
+            return;
+        }
+        self.active_pkgs.insert(pkg);
+        if !self.pkg_order.contains(&pkg) {
+            let rank = self.pkg_order.len() as u16;
+            Arc::make_mut(&mut self.pkg_order).push(pkg);
+            if (pkg.0 as usize) < 64 {
+                self.pkg_ranks[pkg.0 as usize] = rank;
+            }
+            self.pkg_hash128 = compute_pkg_order_hash128(&self.pkg_order);
+        }
+        self.bump_epoch();
     }
 
     /// Probes `(ns, sym)` and records BOTH positive and negative hits into `read_set` (`INV-3`),
