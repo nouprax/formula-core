@@ -23,6 +23,7 @@ pub(crate) use dyck::DyckSummary;
 pub(crate) use env::{
     BindingEnv, BindingValue, ChunkEnvDelta, ColorBinding, CompactReadSet, EnvDeltaMap, EnvEpoch,
     LabelBinding, MacroBodyPiece, TagFormBinding, UserControlSeqDef, UserEnvDef,
+    tokenize_virtual_atoms,
 };
 pub(crate) use incremental::reparse_incremental;
 pub(crate) use lexer::{LexAtomKind, OpaqueScanFailure, OpaqueScanRule};

@@ -392,22 +392,34 @@ impl AtomScanner {
     }
 
     /// Executes an element-requested opaque raw scan starting at `abs_cursor_byte` in `rope[..limit_end]`.
-    /// Returns `(consumed_rel_span_from_scope_base, payload_rel_span)` or a syntax-agnostic [`OpaqueScanFailure`].
+    /// Returns `(consumed_rel_span_from_scope_base, payload_rel_span, starred)` or a syntax-agnostic [`OpaqueScanFailure`].
     pub(in crate::parse::core) fn scan_opaque(
         rope: &TextRope,
         scope_base: u32,
         abs_cursor_byte: u32,
         limit_end: u32,
         rule: OpaqueScanRule,
-    ) -> Result<(RelSpan, RelSpan), OpaqueScanFailure> {
+    ) -> Result<(RelSpan, RelSpan, bool), OpaqueScanFailure> {
         let tail = rope.slice_to_cow(abs_cursor_byte..limit_end);
         let rel_base = abs_cursor_byte.saturating_sub(scope_base);
 
         match rule {
             OpaqueScanRule::VerbDelimiter { allow_star } => {
+                let bytes = tail.as_bytes();
                 let mut idx = 0usize;
-                if allow_star && tail.as_bytes().first() == Some(&b'*') {
-                    idx += 1;
+                let mut starred = false;
+                if allow_star
+                    && bytes.first() == Some(&b'*')
+                    && bytes
+                        .get(1)
+                        .is_some_and(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+                {
+                    idx = 1;
+                    starred = true;
+                } else {
+                    while idx < bytes.len() && matches!(bytes[idx], b' ' | b'\t' | b'\r' | b'\n') {
+                        idx += 1;
+                    }
                 }
                 let rest = &tail[idx..];
                 let Some(delim) = rest.chars().next() else {
@@ -415,11 +427,6 @@ impl AtomScanner {
                         at_rel: rel_base + (idx as u32),
                     });
                 };
-                if delim == ' ' || delim == '\n' || delim == '\r' || delim == '\t' {
-                    return Err(OpaqueScanFailure::WhitespaceDelimiter {
-                        span: RelSpan::new(rel_base, idx as u32 + delim.len_utf8() as u32),
-                    });
-                }
                 let dlen = delim.len_utf8();
                 let body_start = idx + dlen;
                 let after_open = &tail[body_start..];
@@ -427,13 +434,14 @@ impl AtomScanner {
                     if ch == delim {
                         let total = (body_start + off + dlen) as u32;
                         let body_span = RelSpan::new(rel_base + body_start as u32, off as u32);
-                        return Ok((RelSpan::new(rel_base, total), body_span));
+                        return Ok((RelSpan::new(rel_base, total), body_span, starred));
                     }
                     if ch == '\n' || ch == '\r' {
                         break;
                     }
                 }
-                let consumed = tail.find(['\n', '\r']).unwrap_or(tail.len()) as u32;
+                let line_rem = after_open.find(['\n', '\r']).unwrap_or(after_open.len());
+                let consumed = (body_start + line_rem) as u32;
                 Err(OpaqueScanFailure::UnterminatedLine {
                     delim,
                     span: RelSpan::new(rel_base, consumed),
@@ -450,7 +458,7 @@ impl AtomScanner {
                     if bytes[i] == target {
                         let body = RelSpan::new(rel_base, i as u32);
                         let total = RelSpan::new(rel_base, (i + 1) as u32);
-                        return Ok((total, body));
+                        return Ok((total, body, false));
                     }
                     i += 1;
                 }
@@ -511,7 +519,7 @@ impl AtomScanner {
                                 (i - open_idx - 1) as u32,
                             );
                             let total = RelSpan::new(rel_base, (i + 1) as u32);
-                            return Ok((total, body));
+                            return Ok((total, body, false));
                         }
                     }
                     i += 1;

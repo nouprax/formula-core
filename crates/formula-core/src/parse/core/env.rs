@@ -1,4 +1,4 @@
-//! Pure CoW value-type 7-namespace `BindingEnv` (`INV-3`, `INV-8`, `INV-9`: zero process-global
+//! Pure CoW value-type 10-namespace `BindingEnv` (`INV-3`, `INV-8`, `INV-9`: zero process-global
 //! state, zero `RwLock`/`Mutex`/`Atomic*` interior mutability), $O(1)$ incremental 128-bit state
 //! witness, `SymKey`-keyed `CompactReadSet` & `ChunkEnvDelta` replay, and bounded interner compaction
 //! (`§3.3, §5.3`, `Claude #4874302324`).
@@ -8,24 +8,88 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use crate::ir::PaintToken;
+use crate::options::{OptValue, OptionList};
+use crate::parse::core::cache::{DEFAULT_MAX_BUFFER, DEFAULT_MAX_MACROS};
 use crate::parse::core::cursor::VirtualAtom;
-use crate::parse::element::{ElementId, PkgId, PkgMask};
-use crate::parse::notice::ParseHasher128;
+use crate::parse::core::lexer::AtomScanner;
+use crate::parse::element::{ElementId, LexMode, PkgId, PkgMask};
+use crate::parse::notice::{ParseHasher128, RelSpan};
 use crate::parse::symbol::{
     DefId, MacroShapeSummary, NamespaceId, SymKey, SymbolId, SymbolInterner,
 };
+
+/// Tokenizes `src` under `mode` into provenance-carrying [`VirtualAtom`]s without exposing `AtomScanner`.
+pub(crate) fn tokenize_virtual_atoms(src: &str, mode: LexMode, span: RelSpan) -> Vec<VirtualAtom> {
+    let raw = AtomScanner::scan_str(src, mode);
+    let mut out = Vec::with_capacity(raw.len());
+    for a in raw {
+        let s = a.rel_start as usize;
+        let e = (a.rel_start + a.len) as usize;
+        out.push(VirtualAtom::plain(a.kind, &src[s..e], span));
+    }
+    out
+}
+
+fn hash_opt_value(h: &mut ParseHasher128, val: &OptValue) {
+    match val {
+        OptValue::Null => h.write_u8(0),
+        OptValue::Bool(b) => {
+            h.write_u8(1);
+            h.write_u8(u8::from(*b));
+        }
+        OptValue::Num(n) => {
+            h.write_u8(2);
+            h.write_u64(n.to_bits());
+        }
+        OptValue::Str(s) => {
+            h.write_u8(3);
+            h.write_bytes(s.as_bytes());
+        }
+        OptValue::List(list) => {
+            h.write_u8(4);
+            h.write_u32(list.len() as u32);
+            for item in list.iter() {
+                hash_opt_value(h, item);
+            }
+        }
+        OptValue::Map(map) => {
+            h.write_u8(5);
+            h.write_u32(map.len() as u32);
+            for (k, v) in map.iter() {
+                h.write_bytes(k.as_bytes());
+                hash_opt_value(h, v);
+            }
+        }
+    }
+}
+
+fn compute_options_hash128(opts: &OptionList) -> u128 {
+    if opts.is_empty() {
+        return 0;
+    }
+    let mut h = ParseHasher128::new(0x4F50_545F_4C49_5354);
+    h.write_u32(opts.len() as u32);
+    for (k, v) in opts {
+        h.write_bytes(k.as_bytes());
+        hash_opt_value(&mut h, v);
+    }
+    h.finish()
+}
 
 /// Monotonic per-snapshot environment mutation counter (`INV-9`: pure value field).
 #[repr(transparent)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct EnvEpoch(pub(crate) u64);
 
-/// Parameter delimiter token in a delimited `\def\x#1\stop#2{...}` template.
+/// Replacement piece in a macro body (`\def`, `\newcommand`, `configmacros`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MacroBodyPiece {
     Atom(VirtualAtom),
     /// `#1`..`#9` (`param_idx` is `0..9`).
     Param(u8),
+    /// Out-of-range or malformed `#x` parameter reference in a macro with `arity > 0`
+    /// (checked at expansion time per MathJax `SubstituteArgs`).
+    IllegalParam,
 }
 
 /// User-defined control sequence (`\def`, `\gdef`, `\edef`, `\xdef`, `\newcommand`, `\let`).
@@ -39,6 +103,8 @@ pub(crate) struct UserControlSeqDef {
     pub(crate) frozen_element: Option<ElementId>,
     pub(crate) arity: u8,
     pub(crate) opt_default: Option<Arc<[VirtualAtom]>>,
+    /// Literal tokens required immediately after `\cs` before `#1` (or before body if `arity == 0`).
+    pub(crate) leading_prefix: Option<Arc<str>>,
     /// Literal delimiter texts following each parameter in delimited `\def` (`len == arity` when delimited).
     pub(crate) param_delimiters: Option<Arc<[Arc<str>]>>,
     pub(crate) body: Arc<[MacroBodyPiece]>,
@@ -71,6 +137,9 @@ fn hash_macro_body(h: &mut ParseHasher128, body: &[MacroBodyPiece]) {
                 h.write_u8(2);
                 h.write_u8(*idx);
             }
+            MacroBodyPiece::IllegalParam => {
+                h.write_u8(3);
+            }
         }
     }
 }
@@ -87,6 +156,29 @@ impl UserControlSeqDef {
         param_delimiters: Option<&[Arc<str>]>,
         body: &[MacroBodyPiece],
     ) -> u128 {
+        Self::compute_witness_ext(
+            name_str,
+            tombstone,
+            frozen,
+            arity,
+            opt_default,
+            None,
+            param_delimiters,
+            body,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn compute_witness_ext(
+        name_str: &str,
+        tombstone: bool,
+        frozen: Option<ElementId>,
+        arity: u8,
+        opt_default: Option<&[VirtualAtom]>,
+        leading_prefix: Option<&str>,
+        param_delimiters: Option<&[Arc<str>]>,
+        body: &[MacroBodyPiece],
+    ) -> u128 {
         let mut h = ParseHasher128::new(0x5553_4552_4353_4446);
         h.write_bytes(name_str.as_bytes());
         h.write_u8(u8::from(tombstone));
@@ -97,6 +189,13 @@ impl UserControlSeqDef {
             Some(toks) => {
                 h.write_u8(1);
                 hash_virtual_atoms(&mut h, toks);
+            }
+        }
+        match leading_prefix {
+            None => h.write_u8(0),
+            Some(pfx) => {
+                h.write_u8(1);
+                h.write_bytes(pfx.as_bytes());
             }
         }
         match param_delimiters {
@@ -194,7 +293,7 @@ impl Hasher for ParseStdHasher<'_> {
     }
 }
 
-/// Typed value stored in [`BindingEnv`] across all 7 TeX namespaces.
+/// Typed value stored in [`BindingEnv`] across all 10 namespaces.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BindingValue {
     ControlSeq(Arc<UserControlSeqDef>),
@@ -204,18 +303,24 @@ pub(crate) enum BindingValue {
     TagForm(Arc<TagFormBinding>),
     Counter(i32),
     PackageActive(PkgId),
+    Delimiter(Option<char>),
+    ColumnSpec { arity: u8, template: Arc<str> },
+    ActiveChar(Arc<UserControlSeqDef>),
 }
 
 impl BindingValue {
     #[inline]
     pub(crate) fn def_id(&self) -> Option<DefId> {
         match self {
-            Self::ControlSeq(c) => c.def_id,
+            Self::ControlSeq(c) | Self::ActiveChar(c) => c.def_id,
             Self::Environment(e) => e.def_id,
             Self::Label(l) => l.def_id,
             Self::Color(c) => c.def_id,
             Self::TagForm(t) => t.def_id,
-            Self::Counter(_) | Self::PackageActive(_) => None,
+            Self::Counter(_)
+            | Self::PackageActive(_)
+            | Self::Delimiter(_)
+            | Self::ColumnSpec { .. } => None,
         }
     }
 
@@ -228,6 +333,14 @@ impl BindingValue {
                 let mut cloned = (**c).clone();
                 cloned.def_id = new_def_id;
                 Self::ControlSeq(Arc::new(cloned))
+            }
+            Self::ActiveChar(c) => {
+                if c.def_id == new_def_id {
+                    return Self::ActiveChar(Arc::clone(c));
+                }
+                let mut cloned = (**c).clone();
+                cloned.def_id = new_def_id;
+                Self::ActiveChar(Arc::new(cloned))
             }
             Self::Environment(e) => {
                 if e.def_id == new_def_id {
@@ -260,6 +373,11 @@ impl BindingValue {
             }
             Self::Counter(v) => Self::Counter(*v),
             Self::PackageActive(p) => Self::PackageActive(*p),
+            Self::Delimiter(d) => Self::Delimiter(*d),
+            Self::ColumnSpec { arity, template } => Self::ColumnSpec {
+                arity: *arity,
+                template: Arc::clone(template),
+            },
         }
     }
 
@@ -274,6 +392,14 @@ impl BindingValue {
                 let mut cloned = (**c).clone();
                 cloned.name_sym = sym;
                 Self::ControlSeq(Arc::new(cloned))
+            }
+            Self::ActiveChar(c) => {
+                if c.name_sym == sym {
+                    return Self::ActiveChar(Arc::clone(c));
+                }
+                let mut cloned = (**c).clone();
+                cloned.name_sym = sym;
+                Self::ActiveChar(Arc::new(cloned))
             }
             Self::Environment(e) => {
                 if e.name_sym == sym {
@@ -306,6 +432,11 @@ impl BindingValue {
             }
             Self::Counter(v) => Self::Counter(*v),
             Self::PackageActive(p) => Self::PackageActive(*p),
+            Self::Delimiter(d) => Self::Delimiter(*d),
+            Self::ColumnSpec { arity, template } => Self::ColumnSpec {
+                arity: *arity,
+                template: Arc::clone(template),
+            },
         }
     }
 
@@ -341,7 +472,7 @@ impl BindingValue {
          -> Option<Arc<[MacroBodyPiece]>> {
             let has_alias = pieces.iter().any(|p| match p {
                 MacroBodyPiece::Atom(va) => va.alias_sym.is_some(),
-                MacroBodyPiece::Param(_) => false,
+                MacroBodyPiece::Param(_) | MacroBodyPiece::IllegalParam => false,
             });
             if !has_alias {
                 return None;
@@ -356,6 +487,7 @@ impl BindingValue {
                         ..va.clone()
                     }),
                     MacroBodyPiece::Param(idx) => MacroBodyPiece::Param(*idx),
+                    MacroBodyPiece::IllegalParam => MacroBodyPiece::IllegalParam,
                 })
                 .collect();
             Some(mapped.into())
@@ -381,6 +513,26 @@ impl BindingValue {
                     cloned.body = b;
                 }
                 Self::ControlSeq(Arc::new(cloned))
+            }
+            Self::ActiveChar(c) => {
+                let next_sym = remap_sym(c.name_sym);
+                let next_opt = c
+                    .opt_default
+                    .as_ref()
+                    .and_then(|s| remap_va_slice(s, old_interner, new_interner));
+                let next_body = remap_pieces(&c.body, old_interner, new_interner);
+                if next_sym == c.name_sym && next_opt.is_none() && next_body.is_none() {
+                    return Self::ActiveChar(Arc::clone(c));
+                }
+                let mut cloned = (**c).clone();
+                cloned.name_sym = next_sym;
+                if let Some(o) = next_opt {
+                    cloned.opt_default = Some(o);
+                }
+                if let Some(b) = next_body {
+                    cloned.body = b;
+                }
+                Self::ActiveChar(Arc::new(cloned))
             }
             Self::Environment(e) => {
                 let next_sym = remap_sym(e.name_sym);
@@ -437,6 +589,11 @@ impl BindingValue {
             }
             Self::Counter(v) => Self::Counter(*v),
             Self::PackageActive(p) => Self::PackageActive(*p),
+            Self::Delimiter(d) => Self::Delimiter(*d),
+            Self::ColumnSpec { arity, template } => Self::ColumnSpec {
+                arity: *arity,
+                template: Arc::clone(template),
+            },
         }
     }
 
@@ -444,7 +601,7 @@ impl BindingValue {
     #[inline]
     pub(crate) fn witness_hash128(&self) -> u128 {
         match self {
-            Self::ControlSeq(c) => c.witness_hash128,
+            Self::ControlSeq(c) | Self::ActiveChar(c) => c.witness_hash128,
             Self::Environment(e) => e.witness_hash128,
             Self::Label(l) => l.witness_hash128,
             Self::Color(c) => {
@@ -461,6 +618,23 @@ impl BindingValue {
             Self::PackageActive(p) => {
                 let mut h = ParseHasher128::new(0x504B_475F_5754_3031);
                 h.write_u8(p.0);
+                h.finish()
+            }
+            Self::Delimiter(d) => {
+                let mut h = ParseHasher128::new(0x4445_4C49_4D5F_5754);
+                match d {
+                    Some(ch) => {
+                        h.write_u8(1);
+                        h.write_u32(*ch as u32);
+                    }
+                    None => h.write_u8(0),
+                }
+                h.finish()
+            }
+            Self::ColumnSpec { arity, template } => {
+                let mut h = ParseHasher128::new(0x434F_4C53_5045_4357);
+                h.write_u8(*arity);
+                h.write_bytes(template.as_bytes());
                 h.finish()
             }
         }
@@ -839,13 +1013,15 @@ fn macro_body_sem_eq(a: &[MacroBodyPiece], b: &[MacroBodyPiece]) -> bool {
 
 fn binding_values_fast_eq(a: &BindingValue, b: &BindingValue) -> bool {
     match (a, b) {
-        (BindingValue::ControlSeq(ca), BindingValue::ControlSeq(cb)) => {
+        (BindingValue::ControlSeq(ca), BindingValue::ControlSeq(cb))
+        | (BindingValue::ActiveChar(ca), BindingValue::ActiveChar(cb)) => {
             Arc::ptr_eq(ca, cb)
                 || (ca.witness_hash128 == cb.witness_hash128
                     && ca.is_undefined_tombstone == cb.is_undefined_tombstone
                     && ca.frozen_element == cb.frozen_element
                     && ca.arity == cb.arity
                     && opt_virtual_atoms_sem_eq(&ca.opt_default, &cb.opt_default)
+                    && ca.leading_prefix == cb.leading_prefix
                     && ca.param_delimiters == cb.param_delimiters
                     && (Arc::ptr_eq(&ca.body, &cb.body) || macro_body_sem_eq(&ca.body, &cb.body))
                     && ca.shape == cb.shape)
@@ -875,13 +1051,24 @@ fn binding_values_fast_eq(a: &BindingValue, b: &BindingValue) -> bool {
         }
         (BindingValue::Counter(va), BindingValue::Counter(vb)) => va == vb,
         (BindingValue::PackageActive(pa), BindingValue::PackageActive(pb)) => pa == pb,
+        (BindingValue::Delimiter(da), BindingValue::Delimiter(db)) => da == db,
+        (
+            BindingValue::ColumnSpec {
+                arity: aa,
+                template: ta,
+            },
+            BindingValue::ColumnSpec {
+                arity: ab,
+                template: tb,
+            },
+        ) => aa == ab && (Arc::ptr_eq(ta, tb) || *ta == *tb),
         _ => false,
     }
 }
 
 type NamespaceMaps = [Arc<HashMap<SymbolId, NsSlot>>; NamespaceId::COUNT];
 
-/// Pure CoW value-type 7-namespace TeX / MathJax binding environment (`INV-3`, `INV-8`, `INV-9`:
+/// Pure CoW value-type 10-namespace binding environment (`INV-3`, `INV-8`, `INV-9`:
 /// zero `RwLock`, zero `Atomic*`, zero interior mutability on `Send + Sync` snapshots).
 #[derive(Clone, Debug)]
 pub(crate) struct BindingEnv {
@@ -894,15 +1081,17 @@ pub(crate) struct BindingEnv {
     ns_hash128: u128,
     active_pkgs: PkgMask,
     autoload_pkgs: PkgMask,
-    /// Priority-ordered package list: host-added extra packages (`ADDED_PRIORITY = -1`) precede
-    /// default packages (`DEFAULT_PRIORITY = 5`), and dynamically `\require`d / `autoload`ed
-    /// packages append at the end (`§3.3`).
+    /// Priority-ordered package list (`pkg_order[0]` = highest priority, rank `0`).
     pkg_order: Arc<Vec<PkgId>>,
     /// $O(1)$ priority rank table (`0..64` when active, `u16::MAX` when inactive) so multi-package
     /// trigger overrides resolve in $O(1)$ without linear scanning `pkg_order` (`Claude #4872751346`).
     pkg_ranks: [u16; 64],
     pkg_hash128: u128,
     active_tag_form: Option<SymbolId>,
+    config_options: Arc<OptionList>,
+    options_hash128: u128,
+    max_macros: u32,
+    max_buffer: u32,
     /// Formula-local TeX group save-stack (`{...}`, `\left..\middle..\right`, `\begin..\end`).
     undo_frames: Vec<usize>,
     undo_log: Vec<LocalUndoEntry>,
@@ -937,6 +1126,10 @@ impl BindingEnv {
             pkg_ranks,
             pkg_hash128,
             active_tag_form: None,
+            config_options: Arc::new(OptionList::new()),
+            options_hash128: 0,
+            max_macros: DEFAULT_MAX_MACROS,
+            max_buffer: DEFAULT_MAX_BUFFER,
             undo_frames: Vec::new(),
             undo_log: Vec::new(),
             begingroup_stack: Vec::new(),
@@ -945,40 +1138,52 @@ impl BindingEnv {
         }
     }
 
+    pub(crate) fn with_prioritized_packages(
+        owner_id: u64,
+        ordered_pkgs: &[PkgId],
+        autoload_pkgs: PkgMask,
+    ) -> Self {
+        let mut env = Self::new(owner_id);
+        env.autoload_pkgs = autoload_pkgs;
+        let mut deduped = Vec::with_capacity(ordered_pkgs.len());
+        let mut active = PkgMask::EMPTY;
+        let mut ranks = [u16::MAX; 64];
+        for &pkg in ordered_pkgs {
+            if !active.contains(pkg) {
+                let rank = deduped.len() as u16;
+                active.insert(pkg);
+                deduped.push(pkg);
+                if (pkg.0 as usize) < 64 {
+                    ranks[pkg.0 as usize] = rank;
+                }
+            }
+        }
+        env.pkg_hash128 = compute_pkg_order_hash128(&deduped);
+        env.active_pkgs = active;
+        env.pkg_order = Arc::new(deduped);
+        env.pkg_ranks = ranks;
+        env
+    }
+
     pub(crate) fn with_packages(
         owner_id: u64,
         default_pkgs: &[(PkgId, i16)],
         host_extra_pkgs: &[PkgId],
         autoload_pkgs: PkgMask,
     ) -> Self {
-        let mut env = Self::new(owner_id);
-        env.autoload_pkgs = autoload_pkgs;
         let mut entries: Vec<(i16, usize, PkgId)> = Vec::new();
-        let mut active = PkgMask::EMPTY;
         for (ord, &pkg) in host_extra_pkgs.iter().enumerate() {
-            active.insert(pkg);
             entries.push((-1, ord, pkg));
         }
         let offset = host_extra_pkgs.len();
         for (ord, &(pkg, prio)) in default_pkgs.iter().enumerate() {
-            active.insert(pkg);
             if !entries.iter().any(|(_, _, p)| *p == pkg) {
                 entries.push((prio, offset + ord, pkg));
             }
         }
         entries.sort_by_key(|&(prio, ord, _)| (prio, ord));
         let ordered: Vec<PkgId> = entries.into_iter().map(|(_, _, p)| p).collect();
-        let mut ranks = [u16::MAX; 64];
-        for (idx, &pkg) in ordered.iter().enumerate() {
-            if (pkg.0 as usize) < 64 {
-                ranks[pkg.0 as usize] = idx as u16;
-            }
-        }
-        env.pkg_hash128 = compute_pkg_order_hash128(&ordered);
-        env.active_pkgs = active;
-        env.pkg_order = Arc::new(ordered);
-        env.pkg_ranks = ranks;
-        env
+        Self::with_prioritized_packages(owner_id, &ordered, autoload_pkgs)
     }
 
     #[inline]
@@ -986,14 +1191,107 @@ impl BindingEnv {
         self.epoch = EnvEpoch(self.epoch.0.wrapping_add(1));
     }
 
+    pub(crate) fn set_config_options(&mut self, opts: Arc<OptionList>) {
+        self.options_hash128 = compute_options_hash128(&opts);
+        self.config_options = opts;
+        self.bump_epoch();
+    }
+
+    #[inline]
+    pub(crate) fn config_options(&self) -> &Arc<OptionList> {
+        &self.config_options
+    }
+
+    pub(crate) fn set_budget_limits(&mut self, max_macros: u32, max_buffer: u32) {
+        self.max_macros = max_macros;
+        self.max_buffer = max_buffer;
+        self.bump_epoch();
+    }
+
+    #[inline]
+    pub(crate) fn max_macros(&self) -> u32 {
+        self.max_macros
+    }
+
+    #[inline]
+    pub(crate) fn max_buffer(&self) -> u32 {
+        self.max_buffer
+    }
+
+    pub(crate) fn with_packages_and_ranks(
+        active_pkgs: PkgMask,
+        autoload_pkgs: PkgMask,
+        pkg_ranks: [u16; 64],
+    ) -> Self {
+        let mut env = Self::new(1);
+        let mut ordered: Vec<(u16, PkgId)> = (0u8..64)
+            .filter_map(|idx| {
+                let pkg = PkgId(idx);
+                let rank = pkg_ranks[idx as usize];
+                (active_pkgs.contains(pkg) && rank != u16::MAX).then_some((rank, pkg))
+            })
+            .collect();
+        ordered.sort_by_key(|&(rank, idx)| (rank, idx.0));
+        let ordered_pkgs: Vec<PkgId> = ordered.into_iter().map(|(_, p)| p).collect();
+        env.pkg_hash128 = compute_pkg_order_hash128(&ordered_pkgs);
+        env.active_pkgs = active_pkgs;
+        env.autoload_pkgs = autoload_pkgs;
+        env.pkg_order = Arc::new(ordered_pkgs);
+        env.pkg_ranks = pkg_ranks;
+        env
+    }
+
+    pub(crate) fn set_initial_binding(
+        &mut self,
+        ns: NamespaceId,
+        sym: SymbolId,
+        val: BindingValue,
+    ) {
+        self.next_global_gen += 1;
+        let global_gen = self.next_global_gen;
+        let _ = self.raw_put_slot(ns, sym, Some(NsSlot { val, global_gen }));
+        self.bump_epoch();
+    }
+
+    pub(crate) fn set_active_tag_form(&mut self, sym: Option<SymbolId>) {
+        self.active_tag_form = sym;
+        self.bump_epoch();
+    }
+
+    #[inline]
+    pub(crate) fn peek_unrecorded(&self, ns: NamespaceId, sym: SymbolId) -> Option<&BindingValue> {
+        self.get_raw(ns, sym)
+    }
+
+    pub(crate) fn set_active_tag_form_recorded(
+        &mut self,
+        sym: Option<SymbolId>,
+        delta: &mut ChunkEnvDelta,
+    ) {
+        self.active_tag_form = sym;
+        delta.global_delta.active_tag_form = Some(sym.map(|s| self.interner.sym_key(s)));
+        self.bump_epoch();
+    }
+
+    #[inline]
+    pub(crate) fn has_any_bindings_in(&self, ns: NamespaceId) -> bool {
+        self.namespaces
+            .get(ns.0 as usize)
+            .is_some_and(|m| !m.is_empty())
+    }
+
     /// 128-bit digest of all non-binding configuration (`pkg_order`, `active_pkgs`,
-    /// `autoload_pkgs`, `active_tag_form`) (`Codex #4876682094`, `Claude #4876688346`).
+    /// `autoload_pkgs`, `active_tag_form`, `options_hash128`, `max_macros`, `max_buffer`)
+    /// (`Codex #4876682094`, `Claude #4876688346`).
     #[inline]
     pub(crate) fn non_binding_config_hash128(&self) -> u128 {
         let mut h = ParseHasher128::new(0x454E_565F_4346_4731);
         h.write_u128(self.pkg_hash128);
         h.write_u64(self.active_pkgs.0);
         h.write_u64(self.autoload_pkgs.0);
+        h.write_u128(self.options_hash128);
+        h.write_u32(self.max_macros);
+        h.write_u32(self.max_buffer);
         match self.active_tag_form {
             Some(tf) => {
                 let key = self.interner.sym_key(tf);
@@ -1126,6 +1424,9 @@ impl BindingEnv {
     pub(crate) fn semantically_eq(&self, other: &Self) -> bool {
         if self.active_pkgs != other.active_pkgs
             || self.pkg_order != other.pkg_order
+            || self.options_hash128 != other.options_hash128
+            || self.max_macros != other.max_macros
+            || self.max_buffer != other.max_buffer
             || self.begingroup_stack.len() != other.begingroup_stack.len()
             || self.begingroup_sandbox_base != other.begingroup_sandbox_base
         {
@@ -1224,6 +1525,17 @@ impl BindingEnv {
         let sym = self.lookup_symbol(cs_name)?;
         match self.get_raw(NamespaceId::CONTROL_SEQ, sym)? {
             BindingValue::ControlSeq(def) => Some(def),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn peek_active_char_unrecorded(
+        &self,
+        ch_str: &str,
+    ) -> Option<&Arc<UserControlSeqDef>> {
+        let sym = self.lookup_symbol(ch_str)?;
+        match self.get_raw(NamespaceId::ACTIVE_CHAR, sym)? {
+            BindingValue::ActiveChar(def) => Some(def),
             _ => None,
         }
     }
@@ -1328,7 +1640,7 @@ impl BindingEnv {
         self.apply_global_overrides_onto(&mut restored, &mut restored_hash);
         self.namespaces = restored;
         self.ns_hash128 = restored_hash;
-        if self.begingroup_stack.is_empty() {
+        if self.begingroup_stack.len() <= self.begingroup_sandbox_base {
             self.global_since_begingroup.clear();
         }
         self.bump_epoch();
@@ -1346,14 +1658,22 @@ impl BindingEnv {
         self.apply_global_overrides_onto(&mut restored, &mut restored_hash);
         self.namespaces = restored;
         self.ns_hash128 = restored_hash;
-        if self.begingroup_stack.is_empty() {
-            self.global_since_begingroup.clear();
-        }
+        self.global_since_begingroup.clear();
         self.bump_epoch();
     }
 
     /// Implements MathJax `\begingroupSandbox` (`pkg_catalog.rs:4400`).
     pub(crate) fn begingroup_sandbox(&mut self) {
+        if self.begingroup_sandbox_base > 0 {
+            let (base, base_hash) = self.begingroup_stack[0].clone();
+            self.namespaces = base;
+            self.ns_hash128 = base_hash;
+            self.begingroup_stack.truncate(1);
+            self.global_since_begingroup.clear();
+            self.begingroup_sandbox_base = 1;
+            self.bump_epoch();
+            return;
+        }
         if !self.begingroup_stack.is_empty() {
             let (mut base, mut base_hash) = self.begingroup_stack[0].clone();
             self.apply_global_overrides_onto(&mut base, &mut base_hash);
@@ -1412,7 +1732,7 @@ impl BindingEnv {
                 global_gen: g,
             };
             let _ = self.raw_put_slot(ns, sym, Some(new_slot.clone()));
-            if !self.begingroup_stack.is_empty() {
+            if self.begingroup_stack.len() > self.begingroup_sandbox_base {
                 self.global_since_begingroup.push((ns, sym, Some(new_slot)));
             }
             delta
@@ -1483,13 +1803,13 @@ impl BindingEnv {
                         global_gen: g,
                     };
                     let _ = self.raw_put_slot(*ns, sym, Some(slot.clone()));
-                    if !self.begingroup_stack.is_empty() {
+                    if self.begingroup_stack.len() > self.begingroup_sandbox_base {
                         self.global_since_begingroup.push((*ns, sym, Some(slot)));
                     }
                 }
                 None => {
                     let _ = self.raw_put_slot(*ns, sym, None);
-                    if !self.begingroup_stack.is_empty() {
+                    if self.begingroup_stack.len() > self.begingroup_sandbox_base {
                         self.global_since_begingroup.push((*ns, sym, None));
                     }
                 }

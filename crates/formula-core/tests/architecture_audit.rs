@@ -378,6 +378,25 @@ fn parse_subsystem_and_elements_are_stateless_safe_and_dual_sink_unified() {
                 );
             }
         }
+        // `parse/elements/*.rs` (non-test production element modules) must never reach into
+        // `parse::core` internals or depend on legacy `semantic::{commands, env_grid, extra_pkgs, lower, pkg_catalog}`!
+        if !is_test_file && file.parent().is_some_and(|p| p.ends_with("elements")) {
+            for forbidden_dep in [
+                "parse::core",
+                "super::core",
+                "semantic::commands",
+                "semantic::env_grid",
+                "semantic::extra_pkgs",
+                "semantic::lower",
+                "semantic::pkg_catalog",
+            ] {
+                assert!(
+                    !code.contains(forbidden_dep),
+                    "forbidden internal/legacy dependency `{forbidden_dep}` found in syntax element module {}",
+                    file.display()
+                );
+            }
+        }
     }
 }
 

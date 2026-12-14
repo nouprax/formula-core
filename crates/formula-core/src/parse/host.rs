@@ -19,7 +19,7 @@ use crate::parse::symbol::{DefId, GroupOpenTag, NamespaceId, SymbolId};
 use crate::semantic::SemanticItem;
 
 #[allow(unused_imports)]
-pub(crate) use super::core::{Host, ScopeStyle};
+pub(crate) use super::core::{DyckSummary, Host, ScopeStyle};
 
 /// Typed per-group accumulator state owned by Core's `GroupFrame` (`bussproofs` `ProofGroupState`,
 /// `colortbl` cell state, etc.). Accessing via `host.group_state_mut::<T>()` automatically marks

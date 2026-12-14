@@ -185,7 +185,14 @@ pub(in crate::parse::core) fn evaluate_dirty_algebra(
                     &mut out,
                 );
             }
-            _ => {}
+            _ => {
+                if mode.recognizes_math_specials()
+                    && env.has_any_bindings_in(crate::parse::symbol::NamespaceId::ACTIVE_CHAR)
+                    && let Some(active_def) = env.peek_active_char_unrecorded(text).cloned()
+                {
+                    apply_macro_shape(&active_def.shape, rel_brace_depth, &mut out);
+                }
+            }
         }
     }
 
@@ -328,7 +335,7 @@ fn apply_element_algebra(
     if let Some(rule) = alg.opaque_rule {
         let abs_after_cmd = slice_base.saturating_add(cmd_rel_end);
         match AtomScanner::scan_opaque(rope, slice_base, abs_after_cmd, slice_end, rule) {
-            Ok((consumed_rel, _)) => {
+            Ok((consumed_rel, _, _)) => {
                 advance_atoms_to_rel_byte(
                     atoms,
                     idx,

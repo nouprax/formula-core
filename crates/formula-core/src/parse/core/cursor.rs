@@ -189,6 +189,8 @@ impl ProvenanceBuf {
             byte_len: byte_total,
             call_span,
             def_id,
+            isolated_eof: false,
+            after_eof_atom: None,
         }
     }
 }
@@ -201,6 +203,13 @@ pub(crate) struct SpliceFrame {
     pub(crate) byte_len: u32,
     pub(crate) call_span: RelSpan,
     pub(crate) def_id: Option<DefId>,
+    /// When `true`, `CoreCursor` treats the end of this splice frame as a local EOF fence
+    /// (preventing nested commands from stealing tokens past the call site) until the driving
+    /// sequence loop calls `release_exhausted_isolated_splice`.
+    pub(crate) isolated_eof: bool,
+    /// Optional synthetic post-fence atom emitted immediately when `release_exhausted_isolated_splice`
+    /// retires this isolated frame.
+    pub(crate) after_eof_atom: Option<VirtualAtom>,
 }
 
 impl SpliceFrame {
@@ -218,6 +227,28 @@ impl SpliceFrame {
             byte_len,
             call_span,
             def_id,
+            isolated_eof: false,
+            after_eof_atom: None,
+        }
+    }
+
+    pub(crate) fn from_isolated_virtual_atoms(
+        atoms: Arc<[VirtualAtom]>,
+        call_span: RelSpan,
+        def_id: Option<DefId>,
+        after_eof_atom: Option<VirtualAtom>,
+    ) -> Self {
+        let byte_len = atoms.iter().fold(0u32, |acc, a| {
+            acc.saturating_add(a.text.as_str().len() as u32)
+        });
+        Self {
+            atoms,
+            idx: 0,
+            byte_len,
+            call_span,
+            def_id,
+            isolated_eof: true,
+            after_eof_atom,
         }
     }
 
@@ -341,7 +372,19 @@ impl<'a> CoreCursor<'a> {
 
     #[inline]
     pub(in crate::parse::core) fn in_splice(&self) -> bool {
-        self.splices.iter().any(|f| f.idx < f.atoms.len())
+        self.splices
+            .iter()
+            .any(|f| f.isolated_eof || f.idx < f.atoms.len())
+    }
+
+    #[inline]
+    pub(in crate::parse::core) fn has_isolated_fence(&self) -> bool {
+        self.splices.iter().any(|f| f.isolated_eof)
+    }
+
+    #[inline]
+    pub(in crate::parse::core) fn isolated_fence_count(&self) -> usize {
+        self.splices.iter().filter(|f| f.isolated_eof).count()
     }
 
     #[inline]
@@ -379,15 +422,37 @@ impl<'a> CoreCursor<'a> {
         while self
             .splices
             .last()
-            .is_some_and(|top| top.idx >= top.atoms.len())
+            .is_some_and(|top| !top.isolated_eof && top.idx >= top.atoms.len())
         {
             self.splices.pop();
         }
     }
 
+    /// Retires the top `isolated_eof` splice frame once it is exhausted (`idx >= atoms.len()`),
+    /// emitting its optional `after_eof_atom` onto `splices` and returning `true` if a fence was released.
+    pub(in crate::parse::core) fn release_exhausted_isolated_splice(&mut self) -> bool {
+        self.prune_exhausted_splices();
+        if self
+            .splices
+            .last()
+            .is_some_and(|top| top.isolated_eof && top.idx >= top.atoms.len())
+        {
+            let retired = self.splices.pop().unwrap();
+            if let Some(after) = retired.after_eof_atom {
+                self.splices.push(SpliceFrame::from_virtual_atoms(
+                    Arc::from([after]),
+                    retired.call_span,
+                    retired.def_id,
+                ));
+            }
+            return true;
+        }
+        false
+    }
+
     pub(in crate::parse::core) fn push_splice(&mut self, frame: SpliceFrame) {
         self.prune_exhausted_splices();
-        if !frame.atoms.is_empty() {
+        if frame.isolated_eof || !frame.atoms.is_empty() {
             self.splices.push(frame);
         }
     }
@@ -417,6 +482,9 @@ impl<'a> CoreCursor<'a> {
                     });
                 }
                 k -= 1;
+            }
+            if frame.isolated_eof {
+                return None;
             }
         }
 
@@ -448,9 +516,23 @@ impl<'a> CoreCursor<'a> {
         self.peeked_past_consumed = false;
 
         if let Some(top) = self.splices.last_mut() {
+            if top.idx >= top.atoms.len() {
+                return None;
+            }
             let va = top.atoms[top.idx].clone();
             top.idx += 1;
             self.last_rel_end = self.last_rel_end.max(va.origin_span.end());
+            if self.mode == LexMode::Text
+                && va.kind == LexAtomKind::ControlWord
+                && top
+                    .atoms
+                    .get(top.idx)
+                    .is_some_and(|n| n.kind == LexAtomKind::Whitespace)
+            {
+                let ws_end = top.atoms[top.idx].origin_span.end();
+                top.idx += 1;
+                self.last_rel_end = self.last_rel_end.max(ws_end);
+            }
             self.prune_exhausted_splices();
             return Some(ConsumedAtom::Virtual(va));
         }
@@ -482,6 +564,9 @@ impl<'a> CoreCursor<'a> {
             let Some(top) = self.splices.last_mut() else {
                 break;
             };
+            if top.idx >= top.atoms.len() {
+                break;
+            }
             if top.atoms[top.idx].kind.is_trivia() {
                 let sp_end = top.atoms[top.idx].origin_span.end();
                 top.idx += 1;
@@ -496,6 +581,9 @@ impl<'a> CoreCursor<'a> {
     fn pop_front_virtual_atom(&mut self) -> Option<(VirtualAtom, Option<DefId>)> {
         self.prune_exhausted_splices();
         let top = self.splices.last_mut()?;
+        if top.idx >= top.atoms.len() {
+            return None;
+        }
         let def_id = top.def_id;
         let va = top.atoms[top.idx].clone();
         top.idx += 1;
@@ -589,7 +677,7 @@ impl<'a> CoreCursor<'a> {
         let res =
             AtomScanner::scan_opaque(self.rope, self.scope_base, abs_cursor, self.scope_end, rule);
         let consumed_end = match &res {
-            Ok((tot, _)) => tot.end().min(self.scope_len()),
+            Ok((tot, _, _)) => tot.end().min(self.scope_len()),
             Err(fail) => match *fail {
                 crate::parse::core::lexer::OpaqueScanFailure::MissingDelimiter { at_rel } => {
                     at_rel.min(self.scope_len())
@@ -604,9 +692,10 @@ impl<'a> CoreCursor<'a> {
         let consumed_span = RelSpan::new(rel_cursor, consumed_end.saturating_sub(rel_cursor));
         self.advance_base_to_rel_byte(consumed_end);
         self.last_rel_end = self.last_rel_end.max(consumed_end);
-        res.map(|(total_span, body_span)| OpaqueScanMatch {
+        res.map(|(total_span, body_span, starred)| OpaqueScanMatch {
             total_span,
             body_span,
+            starred,
             consumed_source_span: consumed_span,
             virtual_body: None,
         })
@@ -620,12 +709,30 @@ impl<'a> CoreCursor<'a> {
     ) -> Result<OpaqueScanMatch, (RelSpan, crate::parse::core::lexer::OpaqueScanFailure)> {
         use crate::parse::core::lexer::{OpaqueScanFailure, OpaqueScanRule};
 
+        let top = self
+            .splices
+            .last()
+            .expect("in_splice verified non-empty top splice");
+        if top.idx >= top.atoms.len() {
+            let at_rel = self.last_rel_end.min(self.scope_len());
+            return Err((
+                RelSpan::new(rel_cursor, 0),
+                match rule {
+                    OpaqueScanRule::UntilUnescapedByte(target) => {
+                        OpaqueScanFailure::UnterminatedByte {
+                            target,
+                            span: RelSpan::new(at_rel, 0),
+                        }
+                    }
+                    OpaqueScanRule::BracedRawArg | OpaqueScanRule::VerbDelimiter { .. } => {
+                        OpaqueScanFailure::MissingDelimiter { at_rel }
+                    }
+                },
+            ));
+        }
+
         match rule {
             OpaqueScanRule::BracedRawArg => {
-                let top = self
-                    .splices
-                    .last()
-                    .expect("in_splice verified non-empty top splice");
                 let first_va = &top.atoms[top.idx];
                 if !first_va.text.as_str().starts_with('{') {
                     return Err((
@@ -724,6 +831,7 @@ impl<'a> CoreCursor<'a> {
                     return Ok(OpaqueScanMatch {
                         total_span,
                         body_span: b_sp,
+                        starred: false,
                         consumed_source_span: RelSpan::new(rel_cursor, 0),
                         virtual_body: Some(prov),
                     });
@@ -743,6 +851,16 @@ impl<'a> CoreCursor<'a> {
             cur_opt = self
                 .pop_front_virtual_atom()
                 .map(|(nva, ndef)| (nva, 0, ndef));
+        }
+
+        if self.has_isolated_fence() {
+            return Err((
+                RelSpan::new(rel_cursor, 0),
+                crate::parse::core::lexer::OpaqueScanFailure::UnterminatedByte {
+                    target,
+                    span: total_span,
+                },
+            ));
         }
 
         // Virtual splices exhausted mid-payload: continue seamlessly into raw source `base_atoms`!
@@ -793,6 +911,7 @@ impl<'a> CoreCursor<'a> {
                 return Ok(OpaqueScanMatch {
                     total_span,
                     body_span: b_sp,
+                    starred: false,
                     consumed_source_span,
                     virtual_body: Some(prov),
                 });
@@ -827,13 +946,48 @@ impl<'a> CoreCursor<'a> {
         let (first_va, first_def) = self.pop_front_virtual_atom().unwrap();
         let mut total_span = first_va.origin_span;
         let mut cur_opt = Some((first_va, 0usize, first_def));
+        let mut starred = false;
 
         if allow_star
             && let Some((ref va, ref mut off, _)) = cur_opt
             && va.text.as_str()[*off..].starts_with('*')
         {
-            *off += 1;
-            if *off >= va.text.as_str().len() {
+            let after_star_byte = if *off + 1 < va.text.as_str().len() {
+                va.text.as_str().as_bytes().get(*off + 1).copied()
+            } else if let Some(next_view) = self.peek_nth(0, true) {
+                next_view.text.as_bytes().first().copied()
+            } else if self.has_isolated_fence() {
+                None
+            } else {
+                self.source_backing
+                    .as_str()
+                    .as_bytes()
+                    .get(rel_cursor as usize)
+                    .copied()
+            };
+            if after_star_byte.is_some_and(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n')) {
+                starred = true;
+                *off += 1;
+                if *off >= va.text.as_str().len() {
+                    cur_opt = self
+                        .pop_front_virtual_atom()
+                        .map(|(nva, ndef)| (nva, 0, ndef));
+                }
+            }
+        }
+
+        if !starred {
+            while let Some((va, mut off, def_id)) = cur_opt.take() {
+                let txt = va.text.as_str();
+                let bytes = txt.as_bytes();
+                while off < bytes.len() && matches!(bytes[off], b' ' | b'\t' | b'\r' | b'\n') {
+                    off += 1;
+                }
+                total_span = total_span.cover(va.origin_span);
+                if off < bytes.len() {
+                    cur_opt = Some((va, off, def_id));
+                    break;
+                }
                 cur_opt = self
                     .pop_front_virtual_atom()
                     .map(|(nva, ndef)| (nva, 0, ndef));
@@ -845,38 +999,40 @@ impl<'a> CoreCursor<'a> {
             let txt = va.text.as_str();
             let ch = txt[*off..].chars().next().expect("non-empty virtual atom");
             total_span = total_span.cover(va.origin_span);
-            if matches!(ch, ' ' | '\n' | '\r' | '\t') {
-                return Err((
-                    RelSpan::new(rel_cursor, 0),
-                    OpaqueScanFailure::WhitespaceDelimiter { span: total_span },
-                ));
-            }
             *off += ch.len_utf8();
             ch
+        } else if self.has_isolated_fence() {
+            return Err((
+                RelSpan::new(rel_cursor, 0),
+                OpaqueScanFailure::MissingDelimiter {
+                    at_rel: total_span.end().min(self.scope_len()),
+                },
+            ));
         } else {
             let src_tail = &self.source_backing.as_str()[rel_cursor as usize..];
-            let Some(ch) = src_tail.chars().next() else {
-                return Err((
-                    RelSpan::new(rel_cursor, 0),
-                    OpaqueScanFailure::MissingDelimiter {
-                        at_rel: rel_cursor.min(self.scope_len()),
-                    },
-                ));
-            };
-            let dlen = ch.len_utf8();
-            if matches!(ch, ' ' | '\n' | '\r' | '\t') {
-                let c_end = rel_cursor.saturating_add(dlen as u32).min(self.scope_len());
+            let mut ws_bytes = 0usize;
+            if !starred {
+                while ws_bytes < src_tail.len()
+                    && matches!(src_tail.as_bytes()[ws_bytes], b' ' | b'\t' | b'\r' | b'\n')
+                {
+                    ws_bytes += 1;
+                }
+            }
+            let Some(ch) = src_tail[ws_bytes..].chars().next() else {
+                let c_end = rel_cursor
+                    .saturating_add(ws_bytes as u32)
+                    .min(self.scope_len());
                 let c_sp = RelSpan::new(rel_cursor, c_end.saturating_sub(rel_cursor));
                 self.advance_base_to_rel_byte(c_end);
                 self.last_rel_end = self.last_rel_end.max(c_end);
                 return Err((
                     c_sp,
-                    OpaqueScanFailure::WhitespaceDelimiter {
-                        span: total_span.cover(c_sp),
+                    OpaqueScanFailure::MissingDelimiter {
+                        at_rel: c_end.min(self.scope_len()),
                     },
                 ));
-            }
-            source_consumed_prefix = dlen;
+            };
+            source_consumed_prefix = ws_bytes + ch.len_utf8();
             ch
         };
 
@@ -910,6 +1066,7 @@ impl<'a> CoreCursor<'a> {
                     return Ok(OpaqueScanMatch {
                         total_span,
                         body_span: b_sp,
+                        starred,
                         consumed_source_span: RelSpan::new(rel_cursor, 0),
                         virtual_body: Some(prov),
                     });
@@ -940,6 +1097,16 @@ impl<'a> CoreCursor<'a> {
                 .map(|(nva, ndef)| (nva, 0, ndef));
         }
 
+        if self.has_isolated_fence() {
+            return Err((
+                RelSpan::new(rel_cursor, 0),
+                OpaqueScanFailure::UnterminatedLine {
+                    delim,
+                    span: total_span,
+                },
+            ));
+        }
+
         let src_tail_owned = self.source_backing.as_str()[rel_cursor as usize..].to_owned();
         let after_prefix = &src_tail_owned[source_consumed_prefix..];
         let body_rel_start = rel_cursor.saturating_add(source_consumed_prefix as u32);
@@ -963,6 +1130,7 @@ impl<'a> CoreCursor<'a> {
                 return Ok(OpaqueScanMatch {
                     total_span,
                     body_span: b_sp,
+                    starred,
                     consumed_source_span,
                     virtual_body: Some(prov),
                 });
@@ -1045,6 +1213,7 @@ fn utf8_step_at(bytes: &[u8], idx: usize) -> usize {
 pub(crate) struct OpaqueScanMatch {
     pub(crate) total_span: RelSpan,
     pub(crate) body_span: RelSpan,
+    pub(crate) starred: bool,
     pub(in crate::parse::core) consumed_source_span: RelSpan,
     pub(in crate::parse::core) virtual_body: Option<ProvenanceBuf>,
 }

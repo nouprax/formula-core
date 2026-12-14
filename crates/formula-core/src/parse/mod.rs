@@ -9,6 +9,7 @@
 
 mod core;
 pub(crate) mod element;
+pub(crate) mod elements;
 pub(crate) mod host;
 pub(crate) mod notice;
 pub(crate) mod symbol;
@@ -25,6 +26,7 @@ pub(crate) use core::{
     BindingEnv, BindingValue, ChunkEnvDelta, ColorBinding, CompactAtomText, CompactReadSet,
     EnvDeltaMap, EnvEpoch, LabelBinding, LexAtomKind, MacroBodyPiece, ParseCache, RopeChunks,
     TagFormBinding, TextRope, TextSummary, UserControlSeqDef, UserEnvDef, VirtualAtom,
+    tokenize_virtual_atoms,
 };
 #[allow(unused_imports)]
 pub(crate) use element::tex_fraction_split_finalizer;

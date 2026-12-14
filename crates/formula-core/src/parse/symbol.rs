@@ -1,4 +1,4 @@
-//! TeX 7-namespace symbol interning, macro algebraic summaries, and lexical `SymbolTable`
+//! Multi-namespace TeX symbol interning, macro algebraic summaries, and lexical `SymbolTable`
 //! powering go-to-definition, find-references, safe scoped rename, and hover expansion traces.
 
 use std::collections::HashMap;
@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::element::BarrierMask;
 use super::notice::{ParseHasher128, RelSpan, TextSpan};
 
-/// Distinct TeX symbol namespace (`\foo` vs `\begin{foo}` vs `\label{foo}` vs `\color{foo}`).
+/// Distinct symbol namespace (`\foo` vs `\begin{foo}` vs `\label{foo}` vs `\color{foo}`).
 #[repr(transparent)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct NamespaceId(pub(crate) u8);
@@ -20,7 +20,10 @@ impl NamespaceId {
     pub(crate) const TAG_FORM: Self = Self(4);
     pub(crate) const COUNTER: Self = Self(5);
     pub(crate) const PACKAGE: Self = Self(6);
-    pub(crate) const COUNT: usize = 7;
+    pub(crate) const DELIMITER: Self = Self(7);
+    pub(crate) const COLUMN_SPEC: Self = Self(8);
+    pub(crate) const ACTIVE_CHAR: Self = Self(9);
+    pub(crate) const COUNT: usize = 10;
 }
 
 /// Instance-scoped interned symbol identifier (zero process-global interner state).

@@ -21,7 +21,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::parse::core::cache::{BudgetLedger, ParseCache, ScopeStyle};
+use crate::parse::core::cache::{ParseCache, ScopeStyle};
 use crate::parse::core::cursor::CoreCursor;
 use crate::parse::core::driver::{Host, ListEntry, collect_all_leaf_chunks, drive_full};
 use crate::parse::core::dyck::{DirtyAlgebraSummary, evaluate_dirty_algebra};
@@ -34,7 +34,7 @@ use crate::parse::element::{
 };
 use crate::parse::host::{AtomEntry, StopCond};
 use crate::parse::notice::{Notice, NoticeSource};
-use crate::parse::symbol::SymbolTable;
+use crate::parse::symbol::{NamespaceId, SymbolTable};
 use crate::parse::tree::{
     ChunkPayload, NodeFlags, ParsedFormula, SyntaxChild, SyntaxChunk, SyntaxNode, SyntaxToken,
 };
@@ -595,7 +595,9 @@ fn can_splice_root_window(
     // Reject direct root-window splice whenever the caller supplies a modified incoming
     // `BindingEnv` or `MathLevel`, routing through `rewalk_root_with_chunk_cache` so retained
     // sibling chunks validate their `CompactReadSet`s against `env_in` (`Codex #4876095537`)!
-    if prev.entry_math_level != math_level || prev.entry_env_witness128 != env_in.state_witness128()
+    if prev.entry_math_level != math_level
+        || prev.entry_env_witness128 != env_in.state_witness128()
+        || env_in.has_any_bindings_in(NamespaceId::ACTIVE_CHAR)
     {
         return false;
     }
@@ -624,13 +626,14 @@ fn can_splice_root_window(
 
     // Reject upfront if retained `left_tree` / `right_tree` expansions already exceed formula-wide
     // `max_macros` or `max_buffer` against `next_total_len` (`Codex #4875411264`, `#4875411281`)!
-    let budget = BudgetLedger::default();
+    let max_macros = env_in.max_macros();
+    let max_buffer = env_in.max_buffer();
     let left_exp = win.left_tree.as_ref().map_or(0, |lt| lt.summary.expansions);
     let right_exp = win
         .right_tree
         .as_ref()
         .map_or(0, |rt| rt.summary.expansions);
-    if left_exp.saturating_add(right_exp) > budget.max_macros {
+    if left_exp.saturating_add(right_exp) > max_macros {
         return false;
     }
     if let Some(lt) = &win.left_tree
@@ -641,14 +644,14 @@ fn can_splice_root_window(
             .summary
             .peak_splice_buffer
             .saturating_add(tail_after_left)
-            > budget.max_buffer
+            > max_buffer
         {
             return false;
         }
     }
     if let Some(rt) = &win.right_tree
         && rt.summary.expansions > 0
-        && rt.summary.peak_splice_buffer > budget.max_buffer
+        && rt.summary.peak_splice_buffer > max_buffer
     {
         return false;
     }
@@ -864,11 +867,12 @@ fn splice_root_window(
                 .env_at_first_error
                 .unwrap_or_else(|| env_in.clone())
         });
+    let program = (registry.hooks.build_root_program)(root_sem, &working_env);
 
     ParsedFormula {
         rope: next_rope.clone(),
         syntax_root: next_syntax_root,
-        program: (registry.hooks.build_root_program)(root_sem),
+        program,
         sem_index: Arc::new(sem_index),
         symbols,
         entry_env_witness128: env_in.state_witness128(),
@@ -1024,19 +1028,24 @@ fn rewalk_root_with_chunk_cache(
             return None;
         }
 
-        let final_items = host
+        let mut final_items = host
             .groups
-            .pop()
-            .map_or_else(Vec::new, |mut g| g.finalize_items(registry));
-        let root_sem = (registry.hooks.wrap_root_row)(total_len, final_items.clone());
+            .first_mut()
+            .map_or_else(Vec::new, |g| g.finalize_items(registry));
+        let program =
+            (registry.hooks.finalize_root_program)(&mut host, total_len, &mut final_items)
+                .unwrap_or_else(|| {
+                    let root_sem = (registry.hooks.wrap_root_row)(total_len, final_items.clone());
+                    (registry.hooks.build_root_program)(root_sem, host.env)
+                });
         // Pass `clears_scoped_flags: false` so `syntax_root.flags` preserves `HAS_STYLE_WRITE`!
         if let Sink::Full(fb) = &mut host.sink {
-            let _ = fb.close_node(root_m, Some(&root_sem), &final_items, false);
+            let _ = fb.close_node(root_m, Some(&program.root), &final_items, false);
         }
-        Some((root_sem, host.ir_rebuilt, host.ir_reused))
+        Some((program, host.ir_rebuilt, host.ir_reused))
     });
 
-    let Some((root_sem, ir_rebuilt, ir_reused)) = outcome else {
+    let Some((program, ir_rebuilt, ir_reused)) = outcome else {
         return drive_full(next_rope, registry, env_in, cache, math_level);
     };
 
@@ -1046,7 +1055,7 @@ fn rewalk_root_with_chunk_cache(
     ParsedFormula {
         rope: next_rope.clone(),
         syntax_root,
-        program: (registry.hooks.build_root_program)(root_sem),
+        program,
         sem_index: Arc::new(builder.sem_index),
         symbols: Arc::new(builder.symbols),
         entry_env_witness128: env_in.state_witness128(),

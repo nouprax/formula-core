@@ -1594,6 +1594,7 @@ fn parse_mock_def(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
         frozen_element: None,
         arity,
         opt_default: None,
+        leading_prefix: None,
         param_delimiters: delims_opt,
         body: body_arc,
         shape,
@@ -1660,6 +1661,7 @@ fn parse_mock_let(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<Semanti
             frozen_element: Some(spec.id),
             arity: 0,
             opt_default: None,
+            leading_prefix: None,
             param_delimiters: None,
             body,
             shape: MacroShapeSummary::default(),
@@ -1675,6 +1677,7 @@ fn parse_mock_let(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<Semanti
             frozen_element: None,
             arity: 0,
             opt_default: None,
+            leading_prefix: None,
             param_delimiters: None,
             body,
             shape: MacroShapeSummary::default(),
@@ -3042,7 +3045,7 @@ fn incremental_reparse_bit_for_bit_equivalence_and_cache_reuse() {
     assert_eq!(cur.notices.len(), 2);
     assert_eq!(
         cur.first_strict_error().map(|(n, _)| n.code),
-        Some(ErrorId::EXTRA_OPEN_MISSING_CLOSE.0)
+        Some(ErrorId::MISSING_CLOSE_BRACE.0)
     );
     assert_eq!(cur.notices[1].code, ErrorId::MISSING_ARG_FOR.0);
     let end1 = src.len();
@@ -3521,7 +3524,7 @@ fn claude_round1_color_opaque_frac_and_stray_close_brace() {
     assert_eq!(src, r"\color{re\frac{a}{b}}}\alpha");
     assert_eq!(
         after_stray.first_strict_error().map(|(n, _)| n.code),
-        Some(ErrorId::EXTRA_CLOSE_LOOKING.0)
+        Some(ErrorId::EXTRA_CLOSE_MISSING_OPEN.0)
     );
 
     // Also test stray `}` inserted into both pure multi-chunk formulas (`splice_root_window`)
@@ -3544,7 +3547,7 @@ fn claude_round1_color_opaque_frac_and_stray_close_brace() {
     );
     assert_eq!(
         pure_stray.first_strict_error().map(|(n, _)| n.code),
-        Some(ErrorId::EXTRA_CLOSE_LOOKING.0)
+        Some(ErrorId::EXTRA_CLOSE_MISSING_OPEN.0)
     );
 
     let mut impure_src = format!(r"\gdef\k{{1}} + {filler}");
@@ -3566,7 +3569,7 @@ fn claude_round1_color_opaque_frac_and_stray_close_brace() {
     );
     assert_eq!(
         impure_stray.first_strict_error().map(|(n, _)| n.code),
-        Some(ErrorId::EXTRA_CLOSE_LOOKING.0)
+        Some(ErrorId::EXTRA_CLOSE_MISSING_OPEN.0)
     );
 }
 
@@ -3837,6 +3840,7 @@ fn claude_round1_o1_global_gen_gdef_and_const_indexed_registry() {
             frozen_element: None,
             arity: 0,
             opt_default: None,
+            leading_prefix: None,
             param_delimiters: None,
             body,
             shape: MacroShapeSummary::default(),
@@ -4154,6 +4158,7 @@ fn randomized_differential_incremental_fuzz_single_and_chained_edits() {
                 frozen_element: None,
                 arity: 1,
                 opt_default: Some(def_d.clone()),
+                leading_prefix: None,
                 param_delimiters: None,
                 body: body_opt,
                 shape: MacroShapeSummary {
@@ -4196,6 +4201,7 @@ fn randomized_differential_incremental_fuzz_single_and_chained_edits() {
                 frozen_element: None,
                 arity: 2,
                 opt_default: Some(def_d),
+                leading_prefix: None,
                 param_delimiters: None,
                 body: body_pair,
                 shape: MacroShapeSummary {
@@ -4833,6 +4839,7 @@ fn round3_claude_and_codex_reproducers_and_60k_chained_differential_fuzz() {
                 frozen_element: None,
                 arity: 1,
                 opt_default: Some(opt_def_toks),
+                leading_prefix: None,
                 param_delimiters: None,
                 body: opt_body,
                 shape: MacroShapeSummary {
@@ -5350,6 +5357,7 @@ fn codex_round4_incoming_env_splice_opt_delim_witness_and_pkg_precedence_cache()
                     frozen_element: None,
                     arity: 1,
                     opt_default: Some(def_toks),
+                    leading_prefix: None,
                     param_delimiters: None,
                     body,
                     shape: MacroShapeSummary {
@@ -5959,7 +5967,7 @@ fn round6_claude_and_codex_reproducers() {
             MathLevel::Disp,
         )
         .expect_err("unbalanced `{` inside BracedRawArg must fail");
-        assert_eq!(unbal_err.0, ErrorId::EXTRA_OPEN_MISSING_CLOSE);
+        assert_eq!(unbal_err.0, ErrorId::MISSING_CLOSE_BRACE);
     }
 
     // 3. Codex #4876682094 & Claude #4876688346: Disabling `autoload_pkgs` invalidates cached chunks
@@ -6116,6 +6124,7 @@ fn round6_claude_and_codex_reproducers() {
                 frozen_element: None,
                 arity: 1,
                 opt_default: Some(default_d),
+                leading_prefix: None,
                 param_delimiters: None,
                 body: body_p0,
                 shape: shape_opt,
@@ -6256,6 +6265,7 @@ fn codex_round7_opt_default_span_rebase_and_frozen_alias_symbol_refs() {
                 frozen_element: None,
                 arity: 1,
                 opt_default: Some(default_d.clone()),
+                leading_prefix: None,
                 param_delimiters: None,
                 body: body_p0,
                 shape: MacroShapeSummary {
@@ -6298,6 +6308,7 @@ fn codex_round7_opt_default_span_rebase_and_frozen_alias_symbol_refs() {
                 frozen_element: None,
                 arity: 2,
                 opt_default: Some(default_d),
+                leading_prefix: None,
                 param_delimiters: None,
                 body: body_pair,
                 shape: MacroShapeSummary {
