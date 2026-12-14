@@ -637,21 +637,18 @@ fn can_splice_root_window(
         return false;
     }
     if let Some(lt) = &win.left_tree
-        && lt.summary.expansions > 0
+        && let Some(peak) = lt.summary.peak_splice_buffer
     {
         let tail_after_left = next_total_len.saturating_sub(win.next_abs_bytes.start);
-        if lt
-            .summary
-            .peak_splice_buffer
-            .saturating_add(tail_after_left)
-            > max_buffer
-        {
+        if peak.saturating_add(tail_after_left) > max_buffer {
             return false;
         }
     }
     if let Some(rt) = &win.right_tree
-        && rt.summary.expansions > 0
-        && rt.summary.peak_splice_buffer > max_buffer
+        && rt
+            .summary
+            .peak_splice_buffer
+            .is_some_and(|p| p > max_buffer)
     {
         return false;
     }
@@ -790,7 +787,10 @@ fn splice_root_window(
         None => joined_left_mid,
     };
     if joined_all.summary.expansions > max_macros
-        || (joined_all.summary.expansions > 0 && joined_all.summary.peak_splice_buffer > max_buffer)
+        || joined_all
+            .summary
+            .peak_splice_buffer
+            .is_some_and(|p| p > max_buffer)
     {
         return rewalk_root_with_chunk_cache(next_rope, win, registry, env_in, cache, math_level);
     }

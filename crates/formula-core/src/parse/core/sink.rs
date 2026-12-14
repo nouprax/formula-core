@@ -48,7 +48,7 @@ struct OpenSyntaxFrame {
     cur_leaf_flags: NodeFlags,
     cur_leaf_direct_scopes_opened: u32,
     cur_leaf_expansions: u32,
-    cur_leaf_peak_buf: u32,
+    cur_leaf_peak_buf: Option<u32>,
 }
 
 impl OpenSyntaxFrame {
@@ -66,7 +66,7 @@ impl OpenSyntaxFrame {
             cur_leaf_flags: NodeFlags::NONE,
             cur_leaf_direct_scopes_opened: 0,
             cur_leaf_expansions: 0,
-            cur_leaf_peak_buf: 0,
+            cur_leaf_peak_buf: None,
         }
     }
 
@@ -91,15 +91,17 @@ impl OpenSyntaxFrame {
             std::mem::replace(&mut self.cur_leaf_flags, NodeFlags::NONE),
             std::mem::replace(&mut self.cur_leaf_direct_scopes_opened, 0),
             std::mem::replace(&mut self.cur_leaf_expansions, 0),
-            std::mem::replace(&mut self.cur_leaf_peak_buf, 0),
+            std::mem::take(&mut self.cur_leaf_peak_buf),
         );
         self.finished_leaves.push(leaf);
     }
 
     #[inline]
-    fn record_splice_push(&mut self, splice_total_bytes: u32) {
+    fn record_splice_push(&mut self, unbounded_splice_total: Option<u32>) {
         self.cur_leaf_expansions = self.cur_leaf_expansions.saturating_add(1);
-        self.cur_leaf_peak_buf = self.cur_leaf_peak_buf.max(splice_total_bytes);
+        if let Some(bytes) = unbounded_splice_total {
+            self.cur_leaf_peak_buf = Some(self.cur_leaf_peak_buf.map_or(bytes, |p| p.max(bytes)));
+        }
     }
 
     fn push_child(
@@ -112,16 +114,13 @@ impl OpenSyntaxFrame {
     ) {
         let child_len = child.byte_len();
         let child_exp = child.expansions();
-        let shifted_prev = if self.cur_leaf_expansions > 0 {
-            self.cur_leaf_peak_buf.saturating_add(child_len)
-        } else {
-            0
-        };
+        let shifted_prev = self.cur_leaf_peak_buf.map(|p| p.saturating_add(child_len));
         self.cur_leaf_expansions = self.cur_leaf_expansions.saturating_add(child_exp);
-        self.cur_leaf_peak_buf = if child_exp > 0 {
-            shifted_prev.max(child.peak_splice_buffer())
-        } else {
-            shifted_prev
+        self.cur_leaf_peak_buf = match (shifted_prev, child.peak_splice_buffer()) {
+            (Some(l), Some(r)) => Some(l.max(r)),
+            (Some(l), None) => Some(l),
+            (None, Some(r)) => Some(r),
+            (None, None) => None,
         };
         self.cur_leaf_dyck = self.cur_leaf_dyck.combine(dyck);
         self.cur_leaf_barriers = self.cur_leaf_barriers.union(barriers);
@@ -224,9 +223,9 @@ impl FullBuilder {
     }
 
     #[inline]
-    pub(crate) fn record_splice_push(&mut self, splice_total_bytes: u32) {
+    pub(crate) fn record_splice_push(&mut self, unbounded_splice_total: Option<u32>) {
         if let Some(top) = self.open_frames.last_mut() {
-            top.record_splice_push(splice_total_bytes);
+            top.record_splice_push(unbounded_splice_total);
         }
     }
 

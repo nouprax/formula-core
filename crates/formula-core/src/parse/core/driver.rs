@@ -15,7 +15,7 @@ use crate::parse::core::cache::{
 };
 use crate::parse::core::cursor::{
     BracketScanOutcome, CompactAtomText, ConsumedAtom, CoreCursor, LexAtomView, OpaqueScanMatch,
-    SpliceFrame, VirtualAtom,
+    SpliceFrame, SubBufferCloser, VirtualAtom,
 };
 use crate::parse::core::dyck::DyckSummary;
 use crate::parse::core::env::{
@@ -1383,6 +1383,19 @@ impl<'a, 's> Host<'a, 's> {
             .unwind_to_isolated_fence_count(target_fence_count);
     }
 
+    /// Establishes an $O(1)$-bounded sub-parser buffer horizon on `CoreCursor` (`Claude #4915252103`).
+    #[inline]
+    pub(crate) fn push_sub_buffer_horizon(&mut self, closer: SubBufferCloser<'_>) -> bool {
+        let limit = self.budget.max_buffer.saturating_add(64);
+        self.cursor.push_sub_buffer_horizon(closer, limit)
+    }
+
+    /// Restores the outer buffer horizon previously pushed by [`Self::push_sub_buffer_horizon`].
+    #[inline]
+    pub(crate) fn pop_sub_buffer_horizon(&mut self, pushed: bool) {
+        self.cursor.pop_sub_buffer_horizon(pushed);
+    }
+
     /// Checks accumulated expansion output bytes against `max_buffer`, firing
     /// `on_buffer_budget_exceeded` when exceeded (`\edef\a{\a\a}` doubling guard).
     pub(crate) fn check_buffer_budget(&mut self, accumulated_bytes: u32, span: RelSpan) -> bool {
@@ -1422,8 +1435,9 @@ impl<'a, 's> Host<'a, 's> {
             cb(self, frame.call_span);
             return false;
         }
+        let unbounded_peak = (!self.cursor.is_buffer_bounded()).then_some(splice_total);
         if let Sink::Full(fb) = &mut self.sink {
-            fb.record_splice_push(splice_total);
+            fb.record_splice_push(unbounded_peak);
             if let Some(prev_txt) = preview {
                 fb.record_expansion(
                     frame.call_span.to_abs(self.cursor.scope_base()),

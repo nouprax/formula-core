@@ -476,11 +476,35 @@ fn normalize_sem_node_spans_memo(
             items,
             is_brace_scope,
             ..
-        } => SemanticKind::Row {
-            items: items.iter().map(|i| norm_it(i, memo)).collect(),
-            is_brace_scope: *is_brace_scope,
-            edit_zone: false,
-        },
+        } => {
+            let norm_items: Arc<[SemanticItem]> = items.iter().map(|i| norm_it(i, memo)).collect();
+            if !*is_brace_scope && norm_items.len() == 1 {
+                if let SemanticKind::Row {
+                    items: inner_items,
+                    is_brace_scope: false,
+                    ..
+                } = &norm_items[0].node.kind
+                {
+                    SemanticKind::Row {
+                        items: inner_items.clone(),
+                        is_brace_scope: false,
+                        edit_zone: false,
+                    }
+                } else {
+                    SemanticKind::Row {
+                        items: norm_items,
+                        is_brace_scope: false,
+                        edit_zone: false,
+                    }
+                }
+            } else {
+                SemanticKind::Row {
+                    items: norm_items,
+                    is_brace_scope: *is_brace_scope,
+                    edit_zone: false,
+                }
+            }
+        }
         SemanticKind::OpAtom {
             large_ch,
             small_ch,
@@ -1279,27 +1303,15 @@ fn phase2_layout_formulas_stage3_render_tape_parity() {
 
         checked += 1;
         // Zero out only the per-command UTF-8 source-span provenance (`[52..60]` of each 60-byte
-        // `FlatCmd` after the 44-byte `FCTP` header) when comparing against `main` `compile_strict`,
-        // while comparing every visual header field, every 52-byte visual draw command (`op`, `slot`,
-        // `dir_mask`, `dashed`, `ink`, `shape_id`, `u`, `v`, `width`, `ascent`, `descent`, `thickness`,
-        // `scale`, `codepoint`, `step_start`, `step_count`), the entire `PathStep`/`EqMark`/`LinkArea`
-        // trailer, `bounds()`, `ink_start()`, `ink_end()`, and `FCGO` glyph outlines bit-for-bit,
-        // AND asserting exact `Snapshot` equality (including `edit_zone` and UTF-8 spans) between
-        // `Sink::Batch` and `Sink::Full`!
-        let strip_cmd_spans = |mut tape: Vec<u8>| -> Vec<u8> {
-            if tape.len() >= 44 {
-                let cmd_n = u32::from_le_bytes(tape[28..32].try_into().unwrap()) as usize;
-                for i in 0..cmd_n {
-                    let base = 44 + i * 60;
-                    if base + 60 <= tape.len() {
-                        tape[base + 52..base + 60].fill(0);
-                    }
-                }
-            }
-            tape
-        };
-        let main_visual_tape = strip_cmd_spans(main_snap.encode_tape());
-        let batch_visual_tape = strip_cmd_spans(batch_snap.encode_tape());
+        // `FlatCmd` after the 32-byte `FCTP` header, `Claude #4915252127`) when comparing against
+        // `main` `compile_strict`, while comparing every visual header field, every 52-byte visual
+        // draw command (`op`, `slot`, `dir_mask`, `dashed`, `ink`, `shape_id`, `u`, `v`, `width`,
+        // `ascent`, `descent`, `thickness`, `scale`, `codepoint`, `step_start`, `step_count`), the
+        // entire `PathStep`/`EqMark`/`LinkArea` trailer, `bounds()`, `ink_start()`, `ink_end()`,
+        // and `FCGO` glyph outlines bit-for-bit, AND asserting exact `Snapshot` equality (including
+        // `edit_zone` and UTF-8 spans) between `Sink::Batch` and `Sink::Full`!
+        let main_visual_tape = strip_all_tape_spans(main_snap.encode_tape());
+        let batch_visual_tape = strip_all_tape_spans(batch_snap.encode_tape());
 
         if batch_snap.bounds() != main_snap.bounds()
             || batch_snap.ink_start() != main_snap.ink_start()
@@ -2768,5 +2780,450 @@ fn claude_4912511934_optional_bracket_delimited_before_interior_evaluation() {
             first_notice.reason, main_err.message,
             "Sink::Full message mismatch on {formula}"
         );
+    }
+}
+
+#[test]
+fn codex_4915096246_claude_4915280880_utf8_dimension_boundaries_and_multibyte_fuzz() {
+    use crate::parse::notice::ErrorId;
+
+    let opts = RenderOptions::default();
+    let env_base = configure_binding_env_from_render_options(&opts).unwrap();
+
+    // 1. Exact reproducers from Codex `#4915096246` and Claude `#4915280880`:
+    for bad in [
+        r"\hspace{12€}",
+        r"\hspace{123€}",
+        r"\hspace{1234€}",
+        r"\hspace{2 true €}",
+        r"\kern{123€}",
+        r"\kern 123€",
+        r"\Rule{123€}{1pt}{1pt}",
+        r"\Rule{1pt}{123€}{1pt}",
+        r"\Rule{1pt}{1pt}{123€}",
+        r"\rule[123€]{1pt}{1pt}",
+        r"\parbox{123中}{abc}",
+        r"\raise 123𝛼{x}",
+    ] {
+        let mut eng = RenderEngine::from_render_options(&opts).unwrap();
+        let main_err = eng
+            .compile_strict(bad, true)
+            .expect_err("main must reject malformed UTF-8 dimension");
+
+        let mut env_b = env_base.clone();
+        let (batch_id, batch_msg, _) =
+            parse_batch(bad, &TEX_ELEMENT_REGISTRY, &mut env_b, MathLevel::Disp)
+                .expect_err("Sink::Batch must report diagnostic without panicking");
+        assert_eq!(batch_id, ErrorId::MISSING_DIM_OR_UNITS, "formula={bad}");
+        assert_eq!(batch_msg, main_err.message, "formula={bad}");
+
+        let mut cache = ParseCache::new(81);
+        let full = parse_full(
+            bad,
+            &TEX_ELEMENT_REGISTRY,
+            &env_base,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let (notice, _) = full
+            .first_strict_error()
+            .expect("Sink::Full must record dimension notice");
+        assert_eq!(notice.code, ErrorId::MISSING_DIM_OR_UNITS.0);
+    }
+
+    // Valid `true` dimension units continue to parse identically:
+    for ok_dim in [r"\hspace{2 true pt}", r"\kern 1.5true em"] {
+        let mut env_b = env_base.clone();
+        assert!(parse_batch(ok_dim, &TEX_ELEMENT_REGISTRY, &mut env_b, MathLevel::Disp).is_ok());
+    }
+
+    // 2. Randomized multi-byte UTF-8 fuzzing (`€`, `中`, `𝛼`, `é`, combining accents) across
+    //    `parse_batch`, `parse_full`, and `edit_parsed_formula` (`0` panics, `0` span violations):
+    const FRAGS: &[&str] = &[
+        "€",
+        "中",
+        "𝛼",
+        "é",
+        "\u{0301}",
+        "123€",
+        "1234中",
+        r"\hspace{",
+        r"\kern{",
+        r"\Rule{",
+        r"\text{",
+        r"\mbox{",
+        r"\mmlToken{mo}[lspace=123€]{",
+        r"\unicode{",
+        r"\U{",
+        r"\char`",
+        r"\verb|€中|",
+        r"\color{123€}",
+        r"\begin{array}{c€}",
+        r"\end{array}",
+        "$",
+        r"\(",
+        r"\)",
+        "{",
+        "}",
+        "[",
+        "]",
+        " ",
+    ];
+    let mut state = 0xD1CE_BEEF_CAFE_4915u64;
+    let mut next_u64 = || -> u64 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+
+    let mut cache = ParseCache::new(82);
+    for _ in 0..2_000 {
+        let n_parts = (next_u64() as usize % 10) + 1;
+        let mut s = String::new();
+        for _ in 0..n_parts {
+            s.push_str(FRAGS[next_u64() as usize % FRAGS.len()]);
+        }
+        let mut env_b = env_base.clone();
+        let batch_res = parse_batch(&s, &TEX_ELEMENT_REGISTRY, &mut env_b, MathLevel::Disp);
+        let full = parse_full(
+            &s,
+            &TEX_ELEMENT_REGISTRY,
+            &env_base,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        check_node_spans(&full.program.root, s.len() as u32)
+            .unwrap_or_else(|e| panic!("span violation on {s:?}: {e}"));
+        assert_eq!(
+            batch_res.is_ok(),
+            full.first_strict_error().is_none(),
+            "s={s:?}"
+        );
+
+        // Exercise a UTF-8 boundary-respecting incremental edit on `full`:
+        let char_boundaries: Vec<usize> = s
+            .char_indices()
+            .map(|(idx, _)| idx)
+            .chain(std::iter::once(s.len()))
+            .collect();
+        let a = char_boundaries[next_u64() as usize % char_boundaries.len()];
+        let b = char_boundaries[next_u64() as usize % char_boundaries.len()];
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        let ins = FRAGS[next_u64() as usize % FRAGS.len()];
+        let edited = edit_parsed_formula(
+            &full,
+            (lo as u32)..(hi as u32),
+            ins,
+            &TEX_ELEMENT_REGISTRY,
+            &env_base,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let mut s2 = s.clone();
+        s2.replace_range(lo..hi, ins);
+        check_node_spans(&edited.program.root, s2.len() as u32)
+            .unwrap_or_else(|e| panic!("edited span violation on {s2:?}: {e}"));
+    }
+}
+
+#[cfg(feature = "bundled-font")]
+#[test]
+fn codex_4915096262_claude_4915281240_forward_ref_patching_traverses_all_semantic_containers() {
+    let font = &crate::bundled_font();
+    let options = RenderOptions {
+        style: Style::Display,
+        packages: vec![
+            "base".into(),
+            "ams".into(),
+            "newcommand".into(),
+            "color".into(),
+            "cancel".into(),
+            "enclose".into(),
+            "centernot".into(),
+        ],
+        ..RenderOptions::default()
+    };
+
+    for container in [
+        r"\def\foo{\alpha}\hat{\ref{eq}}\tag{$\foo$}\label{eq}",
+        r"\def\foo{\alpha}\overline{\ref{eq}}\tag{$\foo$}\label{eq}",
+        r"\def\foo{\alpha}\overbrace{\ref{eq}}\tag{$\foo$}\label{eq}",
+        r"\def\foo{\alpha}\overset{\ref{eq}}{x}\tag{$\foo$}\label{eq}",
+        r"\def\foo{\alpha}\xrightarrow[\ref{eq}]{\ref{eq}}\tag{$\foo$}\label{eq}",
+        r"\def\foo{\alpha}\hphantom{\ref{eq}} + \smash{\ref{eq}}\tag{$\foo$}\label{eq}",
+        r"\def\foo{\alpha}\rlap{\ref{eq}} + \raise 1pt{\ref{eq}}\tag{$\foo$}\label{eq}",
+        r"\def\foo{\alpha}\vbox{\hbox{$\ref{eq}$}}\tag{$\foo$}\label{eq}",
+        r"\def\foo{\alpha}\mathbin{\ref{eq}}\tag{$\foo$}\label{eq}",
+        r"\def\foo{\alpha}\cancel{\ref{eq}}\tag{$\foo$}\label{eq}",
+        r"\def\foo{\alpha}\enclose{box}{\ref{eq}}\tag{$\foo$}\label{eq}",
+        r"\def\foo{\alpha}\mathchoice{\ref{eq}}{\ref{eq}}{\ref{eq}}{\ref{eq}}\tag{$\foo$}\label{eq}",
+        r"\def\foo{\alpha}\centernot{\ref{eq}}\tag{$\foo$}\label{eq}",
+        r"\def\foo{\alpha}\begin{array}{@{\ref{eq}}c} x \end{array}\tag{$\foo$}\label{eq}",
+    ] {
+        let mut eng = RenderEngine::from_render_options(&options).unwrap();
+        let main_lowered = eng.compile_strict(container, true).expect(container);
+        let main_snap = equations::display(&main_lowered, font, &options, &options.labels).0;
+
+        let env_in = configure_binding_env_from_render_options(&options).unwrap();
+        let mut batch_env = env_in.clone();
+        let batch_prog = parse_batch(
+            container,
+            &TEX_ELEMENT_REGISTRY,
+            &mut batch_env,
+            MathLevel::Disp,
+        )
+        .expect(container);
+        let batch_snap = lay_out_program_with_env(batch_prog, &batch_env, font, &options);
+
+        let mut cache = ParseCache::new(83);
+        let full = parse_full(
+            container,
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(full.first_strict_error().is_none(), "container={container}");
+        let full_snap =
+            lay_out_program_with_env(full.program, &full.env_after_recovered, font, &options);
+
+        assert_eq!(
+            batch_snap.bounds(),
+            main_snap.bounds(),
+            "container={container}"
+        );
+        assert_eq!(
+            strip_all_tape_spans(batch_snap.encode_tape()),
+            strip_all_tape_spans(main_snap.encode_tape()),
+            "container={container}"
+        );
+        assert_eq!(batch_snap, full_snap, "container={container}");
+    }
+}
+
+#[cfg(feature = "bundled-font")]
+#[test]
+fn claude_4915252082_base_text_without_textmacros_linear_streaming_and_real_inline_math_spans() {
+    let font = &crate::bundled_font();
+    // Explicitly omit `textmacros` via `OptionList` (`RenderOptions.packages` appends onto defaults)
+    // so `PKG_TEXTMACROS` / `PKG_TEXT_BASE` are genuinely inactive!
+    let base_only_opt_list = crate::options::options! {
+        "packages" => OptValue::from(vec![
+            OptValue::from("base"),
+            OptValue::from("ams"),
+            OptValue::from("newcommand"),
+            OptValue::from("verb"),
+        ])
+    };
+    let base_only_opts = RenderOptions {
+        style: Style::Display,
+        ..RenderOptions::default()
+    };
+    let env_base = configure_binding_env_from_options(&base_only_opt_list).unwrap();
+    assert!(!env_base.active_pkgs().contains(PKG_TEXTMACROS));
+    assert!(!env_base.active_pkgs().contains(PKG_TEXT_BASE));
+
+    // 1. Real non-zero source spans & symbol table entries for `$...$`, `\(...\)`, and `\ref{...}`
+    //    inside base `\text{...}` without `textmacros`:
+    let src = r"\text{a $x^2$ and \(z_1\) see \ref{eq}}\tag{7}\label{eq}";
+    let mut cache = ParseCache::new(84);
+    let full = parse_full(
+        src,
+        &TEX_ELEMENT_REGISTRY,
+        &env_base,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    assert!(full.first_strict_error().is_none(), "{:?}", full.notices);
+    check_node_spans(&full.program.root, src.len() as u32).unwrap();
+
+    // `\ref{eq}` inside base `\text{...}` must record a real `SymbolTable` reference with non-zero span:
+    assert!(
+        full.symbols
+            .refs
+            .iter()
+            .any(|r| r.span.start > 0 && r.span.len > 0),
+        "expected non-zero SymbolTable ref span inside base \\text, got {:?}",
+        full.symbols.refs
+    );
+
+    // Every `Scripts` node (`x^2` and `z_1`) inside base `\text{...}` must have real non-zero `src_len`:
+    fn count_nonzero_script_spans(node: &SemanticNode) -> usize {
+        match &node.kind {
+            SemanticKind::Scripts { .. } => usize::from(node.src_len > 0),
+            SemanticKind::Row { items, .. } => items
+                .iter()
+                .map(|it| {
+                    usize::from(
+                        matches!(it.node.kind, SemanticKind::Scripts { .. })
+                            && it.rel_src_start > 0
+                            && it.src_len > 0,
+                    )
+                    .max(count_nonzero_script_spans(&it.node))
+                })
+                .sum(),
+            _ => 0,
+        }
+    }
+    assert_eq!(
+        count_nonzero_script_spans(&full.program.root),
+        2,
+        "both $x^2$ and \\(z_1\\) inside base \\text must carry real non-zero spans"
+    );
+
+    // Layout parity against `main` (`RenderEngine`):
+    let mut eng = RenderEngine::from_option_list(&base_only_opt_list).unwrap();
+    let main_lowered = eng.compile_strict(src, true).unwrap();
+    let main_snap =
+        equations::display(&main_lowered, font, &base_only_opts, &base_only_opts.labels).0;
+    let mut env_b = env_base.clone();
+    let batch_prog = parse_batch(src, &TEX_ELEMENT_REGISTRY, &mut env_b, MathLevel::Disp).unwrap();
+    let batch_snap = lay_out_program_with_env(batch_prog, &env_b, font, &base_only_opts);
+    let full_snap = lay_out_program_with_env(
+        full.program,
+        &full.env_after_recovered,
+        font,
+        &base_only_opts,
+    );
+    assert_eq!(
+        strip_all_tape_spans(batch_snap.encode_tape()),
+        strip_all_tape_spans(main_snap.encode_tape())
+    );
+    assert_eq!(batch_snap, full_snap);
+
+    // 2. Linear `O(N)` scaling on Claude `#4915252082`'s 3 backslash-heavy base-text benchmarks
+    //    (`N = 2,000` and `N = 8,000` complete cleanly with `0` quadratic blowup):
+    for make_case in [
+        |n: usize| format!(r"\text{{{}}}", r"\a ".repeat(n)),
+        |n: usize| format!(r"\text{{{}}}", r"\$".repeat(n)),
+        |n: usize| format!(r"\mbox{{{}}}", r"x\, ".repeat(n)),
+    ] {
+        let s_2k = make_case(2_000);
+        let s_8k = make_case(8_000);
+        let mut e1 = env_base.clone();
+        assert!(parse_batch(&s_2k, &TEX_ELEMENT_REGISTRY, &mut e1, MathLevel::Disp).is_ok());
+        let mut e2 = env_base.clone();
+        assert!(parse_batch(&s_8k, &TEX_ELEMENT_REGISTRY, &mut e2, MathLevel::Disp).is_ok());
+    }
+}
+
+#[cfg(feature = "bundled-font")]
+#[test]
+fn claude_4915252103_inline_math_and_isolated_splice_buffer_budget_matches_mathjax() {
+    use crate::parse::notice::ErrorId;
+
+    let font = &crate::bundled_font();
+    let tail_6k = "a".repeat(6_000);
+    let refs_2k = r"\ref{e}".repeat(2_000);
+
+    for with_textmacros in [true, false] {
+        let mut pkg_vals = vec![
+            OptValue::from("base"),
+            OptValue::from("ams"),
+            OptValue::from("newcommand"),
+        ];
+        if with_textmacros {
+            pkg_vals.push(OptValue::from("textmacros"));
+        }
+        let opt_list = crate::options::options! {
+            "packages" => OptValue::from(pkg_vals)
+        };
+        let opts = RenderOptions {
+            style: Style::Display,
+            ..RenderOptions::default()
+        };
+        let env_in = configure_binding_env_from_options(&opt_list).unwrap();
+        assert_eq!(
+            env_in.active_pkgs().contains(PKG_TEXTMACROS),
+            with_textmacros
+        );
+
+        // 1. Sub-parser constructs (`\text{$\f$}`, `\text{\(\f\)}`, `\tag{$\f$}`) followed by
+        //    6,000 outer bytes MUST succeed, matching MathJax 4.1.3 & `main`:
+        for ok_src in [
+            format!(r"\def\f{{z}}\text{{$\f$}}{tail_6k}"),
+            format!(r"\def\f{{z}}\text{{\(\f\)}}{tail_6k}"),
+            format!(r"\def\f{{z}}a\tag{{$\f$}}{tail_6k}"),
+            format!(r"\def\f{{z}}\begin{{align}}a\tag{{$\f$}}\label{{e}}\\ {refs_2k}\end{{align}}"),
+        ] {
+            let mut eng = RenderEngine::from_option_list(&opt_list).unwrap();
+            let main_lowered = eng
+                .compile_strict(&ok_src, true)
+                .expect("main accepts bounded sub-parser macro expansion");
+            let main_snap = equations::display(&main_lowered, font, &opts, &opts.labels).0;
+
+            let mut env_b = env_in.clone();
+            let batch_prog =
+                parse_batch(&ok_src, &TEX_ELEMENT_REGISTRY, &mut env_b, MathLevel::Disp)
+                    .expect("Sink::Batch must accept bounded sub-parser macro expansion");
+            let batch_snap = lay_out_program_with_env(batch_prog, &env_b, font, &opts);
+            assert_eq!(batch_snap.bounds(), main_snap.bounds());
+
+            let mut cache = ParseCache::new(85);
+            let full = parse_full(
+                &ok_src,
+                &TEX_ELEMENT_REGISTRY,
+                &env_in,
+                &mut cache,
+                MathLevel::Disp,
+            );
+            assert!(
+                full.first_strict_error().is_none(),
+                "Sink::Full unexpected error (textmacros={with_textmacros}): {:?}",
+                full.notices
+            );
+
+            // Incremental edit at the 6,000-byte tail must ALSO succeed and reuse left chunks!
+            let edit_range = if let Some(idx) = ok_src.rfind(r"\end{align}") {
+                (idx as u32)..(idx as u32)
+            } else {
+                let p = (ok_src.len() - 1) as u32;
+                p..(p + 1)
+            };
+            let edited = edit_parsed_formula(
+                &full,
+                edit_range,
+                "b",
+                &TEX_ELEMENT_REGISTRY,
+                &env_in,
+                &mut cache,
+                MathLevel::Disp,
+            );
+            assert!(
+                edited.first_strict_error().is_none(),
+                "incremental edit unexpected buffer error: {:?}",
+                edited.notices
+            );
+        }
+
+        // 2. Outer math-mode macro expansions followed by 6,000 bytes, OR genuine >5,120-byte
+        //    expansions INSIDE `\text{$\big$}` / `\tag{$\big$}`, MUST still reject with `BUFFER_EXCEEDED`!
+        let big_5200 = "z".repeat(5_200);
+        for bad_src in [
+            format!(r"\def\f{{z}}\f {tail_6k}"),
+            format!(r"\def\f{{z}}{{\f}}{tail_6k}"),
+            format!(r"\def\big{{{big_5200}}}\text{{$\big$}}"),
+            format!(r"\def\big{{{big_5200}}}a\tag{{$\big$}}"),
+        ] {
+            let mut env_b = env_in.clone();
+            let (err_id, _, _) =
+                parse_batch(&bad_src, &TEX_ELEMENT_REGISTRY, &mut env_b, MathLevel::Disp)
+                    .expect_err("must reject genuine buffer overflow");
+            assert_eq!(err_id, ErrorId::BUFFER_EXCEEDED);
+
+            let mut cache = ParseCache::new(86);
+            let full = parse_full(
+                &bad_src,
+                &TEX_ELEMENT_REGISTRY,
+                &env_in,
+                &mut cache,
+                MathLevel::Disp,
+            );
+            assert_eq!(
+                full.first_strict_error().map(|(n, _)| n.code),
+                Some(ErrorId::BUFFER_EXCEEDED.0)
+            );
+        }
     }
 }

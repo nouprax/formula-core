@@ -104,7 +104,7 @@ impl ScopeStyle {
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct BudgetCost {
     pub(crate) expansions: u32,
-    pub(crate) peak_buffer_bytes: u32,
+    pub(crate) peak_buffer_bytes: Option<u32>,
     pub(crate) work_steps: u32,
 }
 
@@ -134,14 +134,11 @@ impl Default for BudgetLedger {
 impl BudgetLedger {
     #[inline]
     pub(crate) const fn can_reuse(&self, cost: &BudgetCost, tail_bytes_after_chunk: u32) -> bool {
-        let peak_in_formula = if cost.expansions == 0 {
-            0
-        } else {
-            cost.peak_buffer_bytes
-                .saturating_add(tail_bytes_after_chunk)
+        let buf_ok = match cost.peak_buffer_bytes {
+            None => true,
+            Some(peak) => peak.saturating_add(tail_bytes_after_chunk) <= self.max_buffer,
         };
-        self.used_expansions.saturating_add(cost.expansions) <= self.max_macros
-            && peak_in_formula <= self.max_buffer
+        self.used_expansions.saturating_add(cost.expansions) <= self.max_macros && buf_ok
     }
 
     #[inline]

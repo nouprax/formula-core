@@ -4950,6 +4950,7 @@ static BASE_EXPLICIT_ELEMENTS: &[&ElementSpec] = &[
     &text::ELEM_TEXTSF,
     &text::ELEM_TEXTTT,
     &text::ELEM_PARBOX,
+    &text::ELEM_MATH_RPAREN_CLOSER,
     // `refs_tags.rs`
     &refs_tags::ELEM_LABEL,
     &refs_tags::ELEM_REF,

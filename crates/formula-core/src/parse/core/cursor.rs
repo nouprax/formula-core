@@ -284,6 +284,22 @@ pub(in crate::parse::core) enum BracketScanOutcome {
     UnclosedAtEof { raw_before: usize },
 }
 
+/// Syntax-agnostic closer descriptor for bounded sub-parser buffer horizons (`Claude #4915252103`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SubBufferCloser<'a> {
+    /// Closes at the matching `CloseBrace` (`}`) of the upcoming `OpenBrace` (`{`).
+    MatchingBrace,
+    /// Closes at the next depth-0 `DollarMark` (or first byte of `DoubleDollar`), or at an
+    /// unmatched outer `CloseBrace` when `stop_at_outer_brace` is `true`.
+    Dollar { stop_at_outer_brace: bool },
+    /// Closes at the next depth-0 `ControlChar` / `ControlWord` matching `raw_cs_text`, or at an
+    /// unmatched outer `CloseBrace` when `stop_at_outer_brace` is `true`.
+    ControlToken {
+        raw_cs_text: &'a str,
+        stop_at_outer_brace: bool,
+    },
+}
+
 /// Unified source + virtual-splice cursor owned exclusively by `parse::core`.
 #[derive(Debug)]
 pub(in crate::parse::core) struct CoreCursor<'a> {
@@ -297,6 +313,7 @@ pub(in crate::parse::core) struct CoreCursor<'a> {
     base_atoms: Vec<LexAtom>,
     base_idx: usize,
     splices: Vec<SpliceFrame>,
+    buffer_horizons: Vec<u32>,
     last_rel_end: u32,
     peeked_past_consumed: bool,
     hit_base_eof: bool,
@@ -341,6 +358,7 @@ impl<'a> CoreCursor<'a> {
             base_atoms: atoms,
             base_idx: 0,
             splices: Vec::new(),
+            buffer_horizons: Vec::new(),
             last_rel_end: 0,
             peeked_past_consumed: false,
             hit_base_eof: false,
@@ -424,18 +442,153 @@ impl<'a> CoreCursor<'a> {
     }
 
     #[inline]
+    pub(in crate::parse::core) fn is_buffer_bounded(&self) -> bool {
+        !self.buffer_horizons.is_empty() || self.splices.iter().any(|f| f.isolated_eof)
+    }
+
+    #[inline]
     pub(in crate::parse::core) fn remaining_splice_bytes(&self) -> u32 {
-        self.splices.iter().map(SpliceFrame::remaining_bytes).sum()
+        let mut total = 0u32;
+        for frame in self.splices.iter().rev() {
+            total = total.saturating_add(frame.remaining_bytes());
+            if frame.isolated_eof {
+                break;
+            }
+        }
+        total
     }
 
     pub(in crate::parse::core) fn remaining_buffer_bytes(&self) -> u32 {
-        let splice_b = self.remaining_splice_bytes();
+        let mut splice_b = 0u32;
+        for frame in self.splices.iter().rev() {
+            splice_b = splice_b.saturating_add(frame.remaining_bytes());
+            if frame.isolated_eof {
+                return splice_b;
+            }
+        }
         let next_abs = match self.base_atoms.get(self.base_idx) {
             Some(a) => self.scope_base.saturating_add(a.rel_start),
             None => self.scope_end,
         };
-        let base_rem = self.rope.byte_len().saturating_sub(next_abs);
+        let horizon_abs = self
+            .buffer_horizons
+            .last()
+            .copied()
+            .unwrap_or_else(|| self.rope.byte_len());
+        let base_rem = horizon_abs.saturating_sub(next_abs);
         splice_b.saturating_add(base_rem)
+    }
+
+    /// Scans at most `limit_bytes` ahead on `base_atoms` (when not inside a virtual splice) to
+    /// establish a sub-parser buffer horizon (`Claude #4915252103`) in $O(\min(k, \text{max\_buffer}))$
+    /// constant-bounded time.
+    pub(in crate::parse::core) fn push_sub_buffer_horizon(
+        &mut self,
+        closer: SubBufferCloser<'_>,
+        limit_bytes: u32,
+    ) -> bool {
+        self.prune_exhausted_splices();
+        if self.in_splice() {
+            return false;
+        }
+        let Some(&open_atom) = self.base_atoms.get(self.base_idx) else {
+            return false;
+        };
+        if matches!(closer, SubBufferCloser::Dollar { .. })
+            && open_atom.kind == LexAtomKind::DoubleDollar
+            && open_atom.len >= 2
+        {
+            let h = self
+                .scope_base
+                .saturating_add(open_atom.rel_start)
+                .saturating_add(2);
+            let clamped = self.buffer_horizons.last().map_or(h, |&outer| outer.min(h));
+            self.buffer_horizons.push(clamped);
+            return true;
+        }
+
+        let src = self.source_backing.as_str();
+        let mut brace_depth = 0u32;
+        let mut found_end_rel: Option<u32> = None;
+
+        for a in &self.base_atoms[self.base_idx + 1..] {
+            if a.rel_start.saturating_sub(open_atom.rel_start) > limit_bytes {
+                found_end_rel = Some(a.rel_start.saturating_add(a.len));
+                break;
+            }
+            match closer {
+                SubBufferCloser::MatchingBrace => match a.kind {
+                    LexAtomKind::OpenBrace => brace_depth += 1,
+                    LexAtomKind::CloseBrace => {
+                        if brace_depth == 0 {
+                            found_end_rel = Some(a.rel_start.saturating_add(a.len));
+                            break;
+                        }
+                        brace_depth -= 1;
+                    }
+                    _ => {}
+                },
+                SubBufferCloser::Dollar {
+                    stop_at_outer_brace,
+                } => match a.kind {
+                    LexAtomKind::OpenBrace => brace_depth += 1,
+                    LexAtomKind::CloseBrace => {
+                        if brace_depth > 0 {
+                            brace_depth -= 1;
+                        } else if stop_at_outer_brace {
+                            found_end_rel = Some(a.rel_start);
+                            break;
+                        }
+                    }
+                    LexAtomKind::DollarMark | LexAtomKind::DoubleDollar if brace_depth == 0 => {
+                        found_end_rel = Some(a.rel_start.saturating_add(1));
+                        break;
+                    }
+                    _ => {}
+                },
+                SubBufferCloser::ControlToken {
+                    raw_cs_text,
+                    stop_at_outer_brace,
+                } => match a.kind {
+                    LexAtomKind::OpenBrace => brace_depth += 1,
+                    LexAtomKind::CloseBrace => {
+                        if brace_depth > 0 {
+                            brace_depth -= 1;
+                        } else if stop_at_outer_brace {
+                            found_end_rel = Some(a.rel_start);
+                            break;
+                        }
+                    }
+                    LexAtomKind::ControlChar | LexAtomKind::ControlWord if brace_depth == 0 => {
+                        let s = a.rel_start as usize;
+                        let e = (a.rel_start + a.len) as usize;
+                        if &src[s..e] == raw_cs_text {
+                            found_end_rel = Some(a.rel_start.saturating_add(a.len));
+                            break;
+                        }
+                    }
+                    _ => {}
+                },
+            }
+        }
+
+        let end_abs = match found_end_rel {
+            Some(rel_end) => self.scope_base.saturating_add(rel_end),
+            None => self.scope_end,
+        };
+        let clamped = self
+            .buffer_horizons
+            .last()
+            .map_or(end_abs, |&outer| outer.min(end_abs));
+        self.buffer_horizons.push(clamped);
+        true
+    }
+
+    #[inline]
+    pub(in crate::parse::core) fn pop_sub_buffer_horizon(&mut self, pushed: bool) {
+        if pushed {
+            self.buffer_horizons.pop();
+        }
     }
 
     pub(in crate::parse::core) fn prune_exhausted_splices(&mut self) {

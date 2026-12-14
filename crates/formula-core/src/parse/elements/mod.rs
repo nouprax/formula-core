@@ -2631,19 +2631,27 @@ pub(crate) fn parse_tex_dimen_str(raw: &str) -> Option<SemDim> {
     if trimmed.is_empty() {
         return None;
     }
-    // Strip optional TeX `true` keyword before the 2-letter unit (`2 true pt` -> `2 pt`):
-    let cleaned = if trimmed.len() >= 6 {
-        let (head, tail) = trimmed.split_at(trimmed.len() - 2);
+    // Strip optional TeX `true` keyword before a 2-letter ASCII unit (`2 true pt` -> `2 pt`),
+    // guarding `split_at` on ASCII unit bytes so multi-byte UTF-8 input never splits mid-codepoint
+    // (`Codex #4915096246`, `Claude #4915280880`):
+    let b = trimmed.as_bytes();
+    let cleaned;
+    let to_parse = if b.len() >= 6
+        && b[b.len() - 2].is_ascii_alphabetic()
+        && b[b.len() - 1].is_ascii_alphabetic()
+    {
+        let (head, tail) = trimmed.split_at(b.len() - 2);
         let head_t = head.trim_end();
         if let Some(before_true) = head_t.strip_suffix("true") {
-            format!("{}{tail}", before_true.trim_end())
+            cleaned = format!("{}{tail}", before_true.trim_end());
+            cleaned.as_str()
         } else {
-            trimmed.to_owned()
+            trimmed
         }
     } else {
-        trimmed.to_owned()
+        trimmed
     };
-    unit_util::parse_sem_dim(&cleaned)
+    unit_util::parse_sem_dim(to_parse)
 }
 
 /// Reads a braced `{1em}` (or single-token) dimension (`\hspace{1cm}`, `\mspace{1em}`, `\rule{1em}{1pt}`, `\raisetag{2pt}`).
@@ -2737,6 +2745,9 @@ pub(crate) async fn read_dimen_checked(
     host.skip_trivia();
     let mut unit_letters = String::new();
     while unit_letters.len() < 6 {
+        if unit_letters == "true" {
+            host.skip_trivia();
+        }
         let is_alpha = host.peek_raw_atom(0).is_some_and(|p| {
             p.kind == LexAtomKind::CharTok
                 && p.text.len() == 1

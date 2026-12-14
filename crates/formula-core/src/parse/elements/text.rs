@@ -11,11 +11,11 @@ use crate::parse::element::{
 };
 use crate::parse::host::{
     DelimiterDiagnostics, DyckSummary, Host, HostOpaqueRule, HostSpliceFrame, ScopeStyle, StopCond,
-    StopOutcome,
+    StopOutcome, SubBufferCloser,
 };
 use crate::parse::notice::{ErrorId, RelSpan};
 use crate::parse::symbol::GroupOpenTag;
-use crate::parse::{LexAtomKind, VirtualAtom, tokenize_virtual_atoms};
+use crate::parse::{LexAtomKind, tokenize_virtual_atoms};
 use crate::semantic::{
     FontChoice, MathLevel, SemAtomClass, SemanticItem, SemanticKind, SemanticNode, VertAnchor,
 };
@@ -132,91 +132,6 @@ const INLINE_MATH_PLAIN_BRACE_DIAG: DelimiterDiagnostics = DelimiterDiagnostics 
     on_named_mismatch: None,
 };
 
-/// Reads a `{...}` or single-token raw text argument ONLY when `!PKG_TEXTMACROS` (`base` `internalMath`).
-async fn read_base_text_arg_raw(
-    host: &mut Host<'_, '_>,
-    caller_display: &str,
-    role: RoleTag,
-) -> Option<(String, RelSpan, bool)> {
-    if !expand_leading_macros_for_arg(host).await {
-        return None;
-    }
-    host.skip_trivia();
-    let Some(peek) = host.peek_atom(0) else {
-        let off = host.last_rel_end();
-        host.emit_strict_error(
-            ErrorId::MISSING_ARG_FOR,
-            format!("Missing argument for {caller_display}"),
-            RelSpan::new(off, 0),
-            off,
-        );
-        return None;
-    };
-    let peek_kind = peek.kind;
-    if peek_kind == LexAtomKind::CloseBrace {
-        let sp = host.eat_atom(RoleTag::CLOSE, SemTokClass::Delimiter);
-        host.emit_strict_error(
-            ErrorId::EXTRA_CLOSE_MISSING_OPEN,
-            "Extra close brace or missing open brace",
-            sp,
-            sp.end(),
-        );
-        return None;
-    }
-    if peek_kind != LexAtomKind::OpenBrace {
-        let txt = peek.text.to_owned();
-        let sp = host.eat_atom(role, SemTokClass::Plain);
-        return Some((txt, sp, false));
-    }
-
-    let open_sp = host.eat_atom(RoleTag::OPEN, SemTokClass::Delimiter);
-    let mut total_sp = open_sp;
-    let mut raw_str = String::new();
-    let mut depth = 1u32;
-    let mut prev_was_cw = false;
-
-    while let Some(p) = host.peek_raw_atom(0) {
-        let kind = p.kind;
-        let txt = p.text.to_owned();
-        if kind == LexAtomKind::Comment {
-            let _ = host.eat_raw_atom(RoleTag::TRIVIA, SemTokClass::Comment);
-            prev_was_cw = false;
-            continue;
-        }
-        if kind == LexAtomKind::OpenBrace {
-            depth += 1;
-        } else if kind == LexAtomKind::CloseBrace {
-            depth -= 1;
-            if depth == 0 {
-                let close_sp = host.eat_raw_atom(RoleTag::CLOSE, SemTokClass::Delimiter);
-                total_sp = total_sp.cover(close_sp);
-                return Some((raw_str, total_sp, true));
-            }
-        }
-        let sp = host.eat_raw_atom(role, SemTokClass::Plain);
-        total_sp = total_sp.cover(sp);
-
-        if prev_was_cw
-            && !host.in_splice()
-            && sp.len == 0
-            && txt.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
-        {
-            raw_str.push(' ');
-        }
-        raw_str.push_str(&txt);
-        prev_was_cw = kind == LexAtomKind::ControlWord;
-    }
-
-    let off = host.last_rel_end();
-    host.emit_strict_error(
-        ErrorId::MISSING_CLOSE_BRACE,
-        "Missing close brace",
-        total_sp,
-        off,
-    );
-    None
-}
-
 fn wrap_inline_math_items(math_items: Vec<SemanticItem>, tot_sp: RelSpan) -> SemanticItem {
     let mut row_items = Vec::with_capacity(math_items.len() + 1);
     row_items.push(SemanticItem {
@@ -250,11 +165,45 @@ fn wrap_inline_math_items(math_items: Vec<SemanticItem>, tot_sp: RelSpan) -> Sem
     }
 }
 
-async fn parse_inline_math_atoms_in_text(
+async fn run_streaming_inline_math(
     host: &mut Host<'_, '_>,
-    math_atoms: Vec<VirtualAtom>,
-    call_sp: RelSpan,
+    elem_id: ElementId,
+    is_paren: bool,
+    in_plain_brace: bool,
 ) -> Option<SemanticItem> {
+    let custom_tag = if is_paren {
+        DYCK_TEXT_PAREN
+    } else {
+        DYCK_TEXT_DOLLAR
+    };
+    let stop_at_outer_brace = !in_plain_brace;
+    let closer = if is_paren {
+        SubBufferCloser::ControlToken {
+            raw_cs_text: "\\)",
+            stop_at_outer_brace,
+        }
+    } else {
+        SubBufferCloser::Dollar {
+            stop_at_outer_brace,
+        }
+    };
+    let h_pushed = host.push_sub_buffer_horizon(closer);
+
+    let marker = host.open_isolating_node(elem_id, RoleTag::ROOT, LexMode::Text);
+    let open_sp = if is_paren {
+        host.eat_atom_with_dyck(
+            RoleTag::OPEN,
+            SemTokClass::BuiltinCommand,
+            DyckSummary::open(GroupOpenTag::Custom(custom_tag)),
+        )
+    } else {
+        host.eat_single_char_atom_with_dyck(
+            RoleTag::OPEN,
+            SemTokClass::Delimiter,
+            DyckSummary::open(GroupOpenTag::Custom(custom_tag)),
+        )
+    };
+
     let math_style = ScopeStyle {
         in_text: false,
         math_level: MathLevel::Inline,
@@ -263,254 +212,430 @@ async fn parse_inline_math_atoms_in_text(
         bold_mode: false,
         ..host.active_style()
     };
-    let prev_mode = host.enter_scoped_group(math_style, LexMode::Math, true, false);
-    let fence = host.enter_isolated_splice(math_atoms.into(), call_sp);
-    let _ = host.continue_group_until(StopCond::Eof).await;
-    host.unwind_isolated_splice(fence);
-    let math_items = host.exit_scoped_group(prev_mode, true);
-    if host.strict_errored() && !host.is_full_sink() {
-        return None;
-    }
-    Some(wrap_inline_math_items(math_items, call_sp))
-}
-
-/// Base `internalMath` scanner (`!host.is_pkg_active(PKG_TEXTMACROS)`):
-/// interprets ONLY `$...$`, `\(...\)`, `\ref{...}`, `\eqref{...}`, `\U{hex}`, and escaped `\$`, `\{`, `\}`, `\\`.
-async fn parse_base_internal_math_text(
-    host: &mut Host<'_, '_>,
-    raw: &str,
-    text_font: FontChoice,
-    arg_sp: RelSpan,
-) -> Option<SemanticItem> {
-    let mut chars: Vec<char> = raw.chars().collect();
-    let mut items: Vec<SemanticItem> = Vec::new();
-    let emit_plain = |slice: &[char], items: &mut Vec<SemanticItem>| {
-        let mut escaped = false;
-        let mut prev_ws = false;
-        for &ch in slice {
-            let norm = if matches!(ch, '\n' | '\r' | '\t') {
-                ' '
-            } else {
-                ch
-            };
-            if !escaped {
-                if matches!(norm, '{' | '}') {
-                    prev_ws = false;
-                    continue;
-                }
-                if norm == '~' || norm == '\u{00A0}' {
-                    items.push(SemanticItem {
-                        rel_src_start: 0,
-                        src_len: 0,
-                        node: Arc::new(SemanticNode::new(
-                            0,
-                            SemanticKind::WordSpace { breakable: false },
-                        )),
-                    });
-                    prev_ws = false;
-                    continue;
-                }
-                if norm == ' ' {
-                    if !prev_ws {
-                        items.push(SemanticItem {
-                            rel_src_start: 0,
-                            src_len: 0,
-                            node: Arc::new(SemanticNode::new(
-                                0,
-                                SemanticKind::WordSpace { breakable: true },
-                            )),
-                        });
-                    }
-                    prev_ws = true;
-                    continue;
-                }
-            }
-            prev_ws = false;
-            items.push(build_text_mode_sym(norm, text_font, RelSpan::new(0, 0)));
-            escaped = norm == '\\' && !escaped;
+    let stop = if in_plain_brace {
+        StopCond::ClosingTag {
+            tag: GroupOpenTag::Custom(custom_tag),
+            diag: INLINE_MATH_PLAIN_BRACE_DIAG,
+        }
+    } else {
+        StopCond::ClosingTagLeaveBrace {
+            tag: GroupOpenTag::Custom(custom_tag),
+            diag: INLINE_MATH_OUTER_DIAG,
         }
     };
 
-    let zero_rel = RelSpan::new(0, 0);
-    let mut i = 0usize;
-    let mut k = 0usize;
-    let mut matching: &str = "";
-    let mut braces = 0usize;
+    let prev_mode = host.enter_scoped_group(math_style, LexMode::Math, true, false);
+    let outcome = host.continue_group_until(stop).await;
+    let math_items = host.exit_scoped_group(prev_mode, true);
+    host.pop_sub_buffer_horizon(h_pushed);
 
-    while i < chars.len() {
-        let c = chars[i];
-        i += 1;
-        match c {
-            '$' => {
-                if matching == "$" && braces == 0 {
-                    let math_src: String = chars[k..i - 1].iter().collect();
-                    let atoms = tokenize_virtual_atoms(&math_src, LexMode::Math, zero_rel);
-                    let mut sub_it = parse_inline_math_atoms_in_text(host, atoms, zero_rel).await?;
-                    sub_it.rel_src_start = 0;
-                    sub_it.src_len = 0;
-                    items.push(sub_it);
-                    matching = "";
-                    k = i;
-                } else if matching.is_empty() {
-                    if k + 1 < i {
-                        emit_plain(&chars[k..i - 1], &mut items);
-                    }
-                    matching = "$";
-                    k = i;
-                }
+    if host.strict_errored() && !host.is_full_sink() {
+        host.close_container_node(marker, None);
+        return None;
+    }
+
+    let end_rel = match outcome {
+        StopOutcome::Closed(c_sp) => c_sp.end(),
+        StopOutcome::UnclosedRecovered { at_rel, .. } => at_rel.max(open_sp.end()),
+        _ => host.last_rel_end().max(open_sp.end()),
+    };
+    let tot_sp = RelSpan::new(open_sp.rel_start, end_rel.saturating_sub(open_sp.rel_start));
+    let item = wrap_inline_math_items(math_items, tot_sp);
+    host.close_container_node(marker, Some(&item.node));
+    Some(item)
+}
+
+fn push_base_plain_char(
+    host: &mut Host<'_, '_>,
+    ch: char,
+    text_font: FontChoice,
+    sp: RelSpan,
+    prev_was_space: &mut bool,
+) {
+    if ch == '\u{00A0}' {
+        let item = (host.registry().hooks.build_word_space)(false, sp);
+        host.push_item(item);
+        *prev_was_space = false;
+    } else if matches!(ch, ' ' | '\t' | '\r' | '\n') {
+        if !*prev_was_space {
+            let item = (host.registry().hooks.build_word_space)(true, sp);
+            host.push_item(item);
+            *prev_was_space = true;
+        }
+    } else {
+        host.push_item(build_text_mode_sym(ch, text_font, sp));
+        *prev_was_space = false;
+    }
+}
+
+/// Streams base `internalMath` (`!host.is_pkg_active(PKG_TEXTMACROS)`) directly on the live
+/// `CoreCursor` in `LexMode::Text` in strict $O(N)$ time with real UTF-8 source spans
+/// (`Claude #4915252082`): interprets `$...$`, `\(...\)`, `\ref{...}`, `\eqref{...}`, `\U{hex}`,
+/// `~`, silent `{...}` grouping, and escaped `\$`, `\{`, `\}`, `\\`, while treating all other
+/// tokens as literal plain text.
+async fn stream_base_text_items_on_cursor(
+    host: &mut Host<'_, '_>,
+    text_font: FontChoice,
+    outer_open_brace: Option<(RelSpan, bool)>,
+    single_token_only: bool,
+) -> Option<RelSpan> {
+    let mut brace_depth = 0u32;
+    let mut prev_was_space = false;
+    let mut prev_was_cw = false;
+
+    while let Some((kind, span, raw_txt)) = host
+        .peek_raw_atom(0)
+        .map(|p| (p.kind, p.span, p.text.to_owned()))
+    {
+        match kind {
+            LexAtomKind::Comment => {
+                let _ = host.eat_raw_atom(RoleTag::TRIVIA, SemTokClass::Comment);
+                prev_was_cw = false;
+                continue;
             }
-            '{' if !matching.is_empty() => braces += 1,
-            '}' => {
-                if matching == "}" && braces == 0 {
-                    let math_src: String = chars[k..i].iter().collect();
-                    let atoms = tokenize_virtual_atoms(&math_src, LexMode::Math, zero_rel);
-                    let mut sub_it = parse_inline_math_atoms_in_text(host, atoms, zero_rel).await?;
-                    sub_it.rel_src_start = 0;
-                    sub_it.src_len = 0;
-                    items.push(sub_it);
-                    matching = "";
-                    k = i;
-                } else if !matching.is_empty() && braces > 0 {
-                    braces -= 1;
-                }
-            }
-            '\\' => {
-                if matching.is_empty() {
-                    let rest: String = chars[i..].iter().collect();
-                    let ref_kw = rest
-                        .strip_prefix("eqref")
-                        .or_else(|| rest.strip_prefix("ref"));
-                    if let Some(after_kw) = ref_kw {
-                        let ws_trimmed = after_kw.trim_start();
-                        if ws_trimmed.starts_with('{') {
-                            let consumed_bytes = rest.len() - ws_trimmed.len() + 1;
-                            let consumed_chars = rest[..consumed_bytes].chars().count();
-                            if k + 1 < i {
-                                emit_plain(&chars[k..i - 1], &mut items);
-                            }
-                            matching = "}";
-                            k = i - 1;
-                            i += consumed_chars;
+            LexAtomKind::Whitespace => {
+                let mut ws_sp = host.eat_raw_atom(RoleTag::BODY, SemTokClass::Plain);
+                prev_was_cw = false;
+                if !single_token_only {
+                    loop {
+                        if host
+                            .peek_raw_atom(0)
+                            .is_some_and(|p| p.kind == LexAtomKind::Comment)
+                        {
+                            let _ = host.eat_raw_atom(RoleTag::TRIVIA, SemTokClass::Comment);
                             continue;
+                        }
+                        if host
+                            .peek_raw_atom(0)
+                            .is_some_and(|p| p.kind == LexAtomKind::Whitespace)
+                        {
+                            let next_sp = host.eat_raw_atom(RoleTag::BODY, SemTokClass::Plain);
+                            ws_sp = ws_sp.cover(next_sp);
+                        } else {
+                            break;
                         }
                     }
                 }
-                let Some(&nc) = chars.get(i) else {
-                    continue;
-                };
-                i += 1;
-                if nc == '(' && matching.is_empty() {
-                    if k + 2 < i {
-                        emit_plain(&chars[k..i - 2], &mut items);
+                if !prev_was_space {
+                    let item = (host.registry().hooks.build_word_space)(true, ws_sp);
+                    host.push_item(item);
+                    prev_was_space = true;
+                }
+            }
+            LexAtomKind::OpenBrace => {
+                let _ = host.eat_raw_atom(RoleTag::OPEN, SemTokClass::Delimiter);
+                brace_depth += 1;
+                prev_was_space = false;
+                prev_was_cw = false;
+                continue;
+            }
+            LexAtomKind::CloseBrace => {
+                if brace_depth > 0 {
+                    let _ = host.eat_raw_atom(RoleTag::CLOSE, SemTokClass::Delimiter);
+                    brace_depth -= 1;
+                    prev_was_space = false;
+                    prev_was_cw = false;
+                    if single_token_only && brace_depth == 0 {
+                        return None;
                     }
-                    matching = ")";
-                    k = i;
-                } else if nc == ')' && matching == ")" && braces == 0 {
-                    let math_src: String = chars[k..i - 2].iter().collect();
-                    let atoms = tokenize_virtual_atoms(&math_src, LexMode::Math, zero_rel);
-                    let mut sub_it = parse_inline_math_atoms_in_text(host, atoms, zero_rel).await?;
-                    sub_it.rel_src_start = 0;
-                    sub_it.src_len = 0;
-                    items.push(sub_it);
-                    matching = "";
-                    k = i;
-                } else if matches!(nc, '$' | '{' | '}' | '\\') && matching.is_empty() {
-                    i -= 1;
-                    chars.remove(i - 1);
-                } else if nc == 'U' {
-                    let rest: String = chars[i..].iter().collect();
-                    let trimmed = rest.trim_start();
-                    let ws_len = rest.len() - trimmed.len();
-                    let parsed = if let Some(after_open) = trimmed.strip_prefix('{') {
-                        after_open.find('}').and_then(|close_idx| {
-                            let hex = after_open[..close_idx].trim();
-                            ((1..=6).contains(&hex.len())
-                                && hex.bytes().all(|b| b.is_ascii_hexdigit()))
-                            .then(|| {
-                                u32::from_str_radix(hex, 16)
-                                    .ok()
-                                    .and_then(char::from_u32)
-                                    .map(|ch| (ch, ws_len + 1 + close_idx + 1))
-                            })
-                            .flatten()
-                        })
-                    } else {
-                        trimmed
-                            .chars()
-                            .next()
-                            .filter(|c| c.is_ascii_hexdigit())
-                            .and_then(|c| {
-                                u32::from_str_radix(&c.to_string(), 16)
-                                    .ok()
-                                    .and_then(char::from_u32)
-                                    .map(|ch| (ch, ws_len + c.len_utf8()))
-                            })
+                    continue;
+                }
+                if let Some((_, open_from_source)) = outer_open_brace
+                    && (!open_from_source || !host.in_splice())
+                {
+                    let close_sp = host.eat_raw_atom(RoleTag::CLOSE, SemTokClass::Delimiter);
+                    return Some(close_sp);
+                }
+                let _ = host.eat_raw_atom(RoleTag::BODY, SemTokClass::Plain);
+                prev_was_space = false;
+                prev_was_cw = false;
+            }
+            LexAtomKind::TildeSpace => {
+                let sp = host.eat_raw_atom(RoleTag::BODY, SemTokClass::BuiltinCommand);
+                let item = (host.registry().hooks.build_word_space)(false, sp);
+                host.push_item(item);
+                prev_was_space = false;
+                prev_was_cw = false;
+            }
+            LexAtomKind::DollarMark | LexAtomKind::DoubleDollar => {
+                prev_was_space = false;
+                prev_was_cw = false;
+                if let Some(math_item) =
+                    run_streaming_inline_math(host, ID_TEXT_DOLLAR, false, false).await
+                {
+                    host.push_item(math_item);
+                } else if host.strict_errored() && !host.is_full_sink() {
+                    return None;
+                }
+            }
+            LexAtomKind::ControlChar => {
+                prev_was_cw = false;
+                match raw_txt.as_str() {
+                    "\\(" => {
+                        prev_was_space = false;
+                        if let Some(math_item) =
+                            run_streaming_inline_math(host, ID_TEXT_LPAREN_MATH, true, false).await
+                        {
+                            host.push_item(math_item);
+                        } else if host.strict_errored() && !host.is_full_sink() {
+                            return None;
+                        }
+                    }
+                    "\\$" | "\\{" | "\\}" | "\\\\" => {
+                        let sp = host.eat_raw_atom(RoleTag::BODY, SemTokClass::BuiltinCommand);
+                        let ch = raw_txt.as_bytes()[1] as char;
+                        host.push_item(build_text_mode_sym(ch, text_font, sp));
+                        prev_was_space = false;
+                    }
+                    _ => {
+                        let sp = host.eat_raw_atom(RoleTag::BODY, SemTokClass::Plain);
+                        let exact = sp.len as usize == raw_txt.len() && sp.len >= 2;
+                        let sp_slash = if exact {
+                            RelSpan::new(sp.rel_start, 1)
+                        } else {
+                            sp
+                        };
+                        host.push_item(build_text_mode_sym('\\', text_font, sp_slash));
+                        if let Some(ch) = raw_txt.strip_prefix('\\').and_then(|s| s.chars().next())
+                        {
+                            let norm = if matches!(ch, '\n' | '\r' | '\t') {
+                                ' '
+                            } else {
+                                ch
+                            };
+                            let sp_ch = if exact {
+                                RelSpan::new(sp.rel_start + 1, sp.len - 1)
+                            } else {
+                                sp
+                            };
+                            host.push_item(build_text_mode_sym(norm, text_font, sp_ch));
+                        }
+                        prev_was_space = false;
+                    }
+                }
+            }
+            LexAtomKind::ControlWord => {
+                let cs_name = raw_txt.strip_prefix('\\').unwrap_or(&raw_txt);
+                if matches!(cs_name, "ref" | "eqref") {
+                    let mut look = 1usize;
+                    while host
+                        .peek_raw_atom(look)
+                        .is_some_and(|np| np.kind.is_trivia())
+                    {
+                        look += 1;
+                    }
+                    let has_brace_arg = host
+                        .peek_raw_atom(look)
+                        .is_some_and(|np| np.kind == LexAtomKind::OpenBrace);
+                    if has_brace_arg {
+                        prev_was_space = false;
+                        prev_was_cw = false;
+                        let math_style = ScopeStyle {
+                            in_text: false,
+                            math_level: MathLevel::Inline,
+                            cramped: false,
+                            font: FontChoice::DefaultMath,
+                            bold_mode: false,
+                            ..host.active_style()
+                        };
+                        let prev_m =
+                            host.enter_scoped_group(math_style, LexMode::Math, true, false);
+                        let _ = host.step_single_item().await;
+                        let ref_items = host.exit_scoped_group(prev_m, true);
+                        if host.strict_errored() && !host.is_full_sink() {
+                            return None;
+                        }
+                        let end_rel = host.last_rel_end().max(span.end());
+                        let tot_sp =
+                            RelSpan::new(span.rel_start, end_rel.saturating_sub(span.rel_start));
+                        host.push_item(wrap_inline_math_items(ref_items, tot_sp));
+                        if single_token_only && brace_depth == 0 {
+                            return None;
+                        }
+                        continue;
+                    }
+                }
+
+                if cs_name == "U" {
+                    let u_sp = host.eat_raw_atom(RoleTag::CMD, SemTokClass::BuiltinCommand);
+                    let mut u_tot = u_sp;
+                    while host.peek_raw_atom(0).is_some_and(|np| np.kind.is_trivia()) {
+                        let s = host.eat_raw_atom(RoleTag::TRIVIA, SemTokClass::Plain);
+                        u_tot = u_tot.cover(s);
+                    }
+                    let parsed_u: Option<char> = match host
+                        .peek_raw_atom(0)
+                        .map(|np| (np.kind, np.text.to_owned()))
+                    {
+                        Some((LexAtomKind::OpenBrace, _)) => {
+                            let open_s = host.eat_raw_atom(RoleTag::OPEN, SemTokClass::Delimiter);
+                            u_tot = u_tot.cover(open_s);
+                            let mut hex_buf = String::new();
+                            let mut closed_u = false;
+                            while let Some(hp) = host.peek_raw_atom(0) {
+                                if hp.kind == LexAtomKind::CloseBrace {
+                                    let close_s =
+                                        host.eat_raw_atom(RoleTag::CLOSE, SemTokClass::Delimiter);
+                                    u_tot = u_tot.cover(close_s);
+                                    closed_u = true;
+                                    break;
+                                }
+                                if hp.kind == LexAtomKind::OpenBrace || hex_buf.len() > 16 {
+                                    break;
+                                }
+                                hex_buf.push_str(hp.text);
+                                let hs = host.eat_raw_atom(RoleTag::ARG_0, SemTokClass::Number);
+                                u_tot = u_tot.cover(hs);
+                            }
+                            let hex = hex_buf.trim();
+                            if closed_u
+                                && (1..=6).contains(&hex.len())
+                                && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                            {
+                                u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
+                            } else {
+                                None
+                            }
+                        }
+                        Some((_, ref d_txt))
+                            if d_txt.chars().next().is_some_and(|c| c.is_ascii_hexdigit()) =>
+                        {
+                            let c = d_txt.chars().next().unwrap();
+                            let ds = host.eat_raw_atom(RoleTag::ARG_0, SemTokClass::Number);
+                            u_tot = u_tot.cover(ds);
+                            let mut c_buf = [0u8; 4];
+                            let decoded = u32::from_str_radix(c.encode_utf8(&mut c_buf), 16)
+                                .ok()
+                                .and_then(char::from_u32);
+                            for rem_c in d_txt[c.len_utf8()..].chars() {
+                                push_base_plain_char(
+                                    host,
+                                    rem_c,
+                                    text_font,
+                                    ds,
+                                    &mut prev_was_space,
+                                );
+                            }
+                            decoded
+                        }
+                        _ => None,
                     };
-                    let Some((uch, byte_len)) = parsed else {
-                        let off = host.last_rel_end();
+                    let Some(uch) = parsed_u else {
+                        let err_sp = outer_open_brace.map_or(u_tot, |(osp, _)| osp.cover(u_tot));
                         host.emit_strict_error(
                             ErrorId::BAD_RAW_UNICODE,
                             "Argument to \\U must a hexadecimal number with 1 to 6 digits",
-                            arg_sp,
-                            off,
+                            err_sp,
+                            host.last_rel_end(),
                         );
                         return None;
                     };
-                    let ch_count = rest[..byte_len].chars().count();
-                    chars.splice(i - 2..i + ch_count, [uch]);
-                    i -= 1;
+                    push_base_plain_char(host, uch, text_font, u_tot, &mut prev_was_space);
+                    prev_was_cw = false;
+                } else if cs_name.starts_with('U') && cs_name.len() >= 2 {
+                    let sp = host.eat_raw_atom(RoleTag::CMD, SemTokClass::BuiltinCommand);
+                    let hex_b = cs_name.as_bytes()[1];
+                    if !hex_b.is_ascii_hexdigit() {
+                        let err_sp = outer_open_brace.map_or(sp, |(osp, _)| osp.cover(sp));
+                        host.emit_strict_error(
+                            ErrorId::BAD_RAW_UNICODE,
+                            "Argument to \\U must a hexadecimal number with 1 to 6 digits",
+                            err_sp,
+                            host.last_rel_end(),
+                        );
+                        return None;
+                    }
+                    let c_str = &cs_name[1..2];
+                    let uch = u32::from_str_radix(c_str, 16)
+                        .ok()
+                        .and_then(char::from_u32)
+                        .unwrap_or('\u{FFFD}');
+                    let exact = sp.len as usize == raw_txt.len();
+                    let u_sp = if exact {
+                        RelSpan::new(sp.rel_start, 3)
+                    } else {
+                        sp
+                    };
+                    push_base_plain_char(host, uch, text_font, u_sp, &mut prev_was_space);
+                    for (off, ch) in cs_name[2..].char_indices() {
+                        let ch_sp = if exact {
+                            RelSpan::new(sp.rel_start + 3 + (off as u32), ch.len_utf8() as u32)
+                        } else {
+                            sp
+                        };
+                        push_base_plain_char(host, ch, text_font, ch_sp, &mut prev_was_space);
+                    }
+                    prev_was_cw = false;
+                } else {
+                    let sp = host.eat_raw_atom(RoleTag::BODY, SemTokClass::Plain);
+                    let exact = sp.len as usize == raw_txt.len();
+                    for (off, ch) in raw_txt.char_indices() {
+                        let ch_sp = if exact {
+                            RelSpan::new(sp.rel_start + (off as u32), ch.len_utf8() as u32)
+                        } else {
+                            sp
+                        };
+                        host.push_item(build_text_mode_sym(ch, text_font, ch_sp));
+                    }
+                    prev_was_space = false;
+                    prev_was_cw = true;
                 }
             }
-            _ => {}
+            _ => {
+                let sp = host.eat_raw_atom(RoleTag::BODY, SemTokClass::Plain);
+                if prev_was_cw
+                    && !host.in_splice()
+                    && sp.len == 0
+                    && raw_txt
+                        .bytes()
+                        .next()
+                        .is_some_and(|b| b.is_ascii_alphabetic())
+                    && !prev_was_space
+                {
+                    let ws_it = (host.registry().hooks.build_word_space)(true, sp);
+                    host.push_item(ws_it);
+                    prev_was_space = true;
+                }
+                let exact = sp.len as usize == raw_txt.len();
+                for (off, ch) in raw_txt.char_indices() {
+                    let ch_sp = if exact {
+                        RelSpan::new(sp.rel_start + (off as u32), ch.len_utf8() as u32)
+                    } else {
+                        sp
+                    };
+                    push_base_plain_char(host, ch, text_font, ch_sp, &mut prev_was_space);
+                }
+                prev_was_cw = false;
+            }
+        }
+
+        if single_token_only && brace_depth == 0 {
+            return None;
         }
     }
 
-    if !matching.is_empty() {
-        let off = host.last_rel_end();
-        host.emit_strict_error(
-            ErrorId::MATH_NOT_TERMINATED,
-            "Math mode is not properly terminated",
-            arg_sp,
-            off,
+    if let Some((open_sp, _)) = outer_open_brace {
+        on_missing_text_arg_brace(host, GroupOpenTag::Brace, open_sp);
+    } else if brace_depth > 0 {
+        on_missing_text_arg_brace(
+            host,
+            GroupOpenTag::Brace,
+            RelSpan::new(host.last_rel_end(), 0),
         );
-        return None;
     }
-    if k < chars.len() {
-        emit_plain(&chars[k..], &mut items);
-    }
-
-    let raw_len = raw.len() as u32;
-    let piece_len = raw_len.min(arg_sp.len);
-    Some(SemanticItem {
-        rel_src_start: arg_sp.rel_start,
-        src_len: piece_len,
-        node: Arc::new(SemanticNode::new(
-            piece_len,
-            SemanticKind::Row {
-                items: items.into(),
-                is_brace_scope: false,
-                edit_zone: false,
-            },
-        )),
-    })
+    None
 }
 
 /// Streams a text argument (`{...}` or single token) directly on `CoreCursor` in `LexMode::Text`
-/// when `PKG_TEXTMACROS` is active (`0` raw-string re-lexing, `0` `push_splice`, `Claude #4912511921`),
-/// returning `(item, was_braced, arg_end_rel)`.
+/// for BOTH `PKG_TEXTMACROS` and base `!PKG_TEXTMACROS` (`0` raw-string re-lexing, `0` `push_splice`,
+/// bounded sub-parser buffer horizon, and real UTF-8 source spans, `Claude #4912511921`,
+/// `#4915252082`, `#4915252103`), returning `(item, was_braced, arg_end_rel)`.
 async fn parse_text_field_streaming(
     host: &mut Host<'_, '_>,
     caller_display: &str,
     text_font: FontChoice,
-    role: RoleTag,
+    _role: RoleTag,
 ) -> Option<(SemanticItem, bool, u32)> {
-    if !host.is_pkg_active(PKG_TEXTMACROS) {
-        let (raw_str, arg_sp, was_braced) =
-            read_base_text_arg_raw(host, caller_display, role).await?;
-        let item = parse_base_internal_math_text(host, &raw_str, text_font, arg_sp).await?;
-        return Some((item, was_braced, arg_sp.end()));
-    }
-
     if !expand_leading_macros_for_arg(host).await {
         return None;
     }
@@ -544,25 +669,43 @@ async fn parse_text_field_streaming(
         bold_mode: false,
         ..host.active_style()
     };
+    let use_textmacros = host.is_pkg_active(PKG_TEXTMACROS);
 
     if peek_kind == LexAtomKind::OpenBrace {
+        let h_pushed = host.push_sub_buffer_horizon(SubBufferCloser::MatchingBrace);
+        let open_from_source = !host.in_splice();
         let open_sp = host.eat_atom(RoleTag::OPEN, SemTokClass::Delimiter);
         let prev_mode = host.enter_scoped_group(text_style, LexMode::Text, true, false);
         host.forbid_active_group_inner_splice_close();
-        let outcome = host
-            .continue_group_until(StopCond::ClosingTag {
-                tag: GroupOpenTag::Brace,
-                diag: TEXT_ARG_BRACE_DIAG,
-            })
+        let end_rel = if use_textmacros {
+            let outcome = host
+                .continue_group_until(StopCond::ClosingTag {
+                    tag: GroupOpenTag::Brace,
+                    diag: TEXT_ARG_BRACE_DIAG,
+                })
+                .await;
+            match outcome {
+                StopOutcome::Closed(close_sp) => close_sp.end(),
+                _ => host.last_rel_end().max(open_sp.end()),
+            }
+        } else {
+            let closed_sp = stream_base_text_items_on_cursor(
+                host,
+                text_font,
+                Some((open_sp, open_from_source)),
+                false,
+            )
             .await;
+            match closed_sp {
+                Some(close_sp) => close_sp.end(),
+                None => host.last_rel_end().max(open_sp.end()),
+            }
+        };
         let mut sub_items = host.exit_scoped_group(prev_mode, true);
+        host.pop_sub_buffer_horizon(h_pushed);
         if host.strict_errored() && !host.is_full_sink() {
             return None;
         }
-        let end_rel = match outcome {
-            StopOutcome::Closed(close_sp) => close_sp.end(),
-            _ => host.last_rel_end().max(open_sp.end()),
-        };
         let arg_len = end_rel.saturating_sub(open_sp.rel_start);
         for it in &mut sub_items {
             it.rel_src_start = it.rel_src_start.saturating_sub(open_sp.rel_start);
@@ -586,15 +729,19 @@ async fn parse_text_field_streaming(
         return Some((item, true, end_rel));
     }
 
-    // Unbraced single token in `LexMode::Text` (`\textit a`, `\textbf\x`, `\'e`):
+    // Unbraced single token in `LexMode::Text` (`\textit a`, `\textbf\x`, `\'e`, `\text a`):
     let prev_mode = host.enter_scoped_group(text_style, LexMode::Text, true, false);
-    let _ = host.step_single_item().await;
+    if use_textmacros {
+        let _ = host.step_single_item().await;
+    } else {
+        let _ = stream_base_text_items_on_cursor(host, text_font, None, true).await;
+    }
     let mut sub_items = host.exit_scoped_group(prev_mode, true);
     if host.strict_errored() && !host.is_full_sink() {
         return None;
     }
     let end_rel = host.last_rel_end().max(peek_sp.end());
-    if sub_items.len() == 1 {
+    if sub_items.len() == 1 && use_textmacros {
         let single = sub_items.pop().unwrap();
         let e = (single.rel_src_start + single.src_len).max(end_rel);
         return Some((single, false, e));
@@ -631,89 +778,42 @@ pub(crate) async fn parse_math_text_arg(
     role: RoleTag,
     outer_rel_start: u32,
 ) -> Option<(SemanticItem, u32)> {
-    let (item, was_braced, txt_end) =
+    let (item, _was_braced, txt_end) =
         parse_text_field_streaming(host, caller_display, text_font, role).await?;
     let total_len = txt_end.saturating_sub(outer_rel_start);
-
-    if host.is_pkg_active(PKG_TEXTMACROS) && was_braced {
-        let shift = item.rel_src_start.saturating_sub(outer_rel_start);
-        let shifted = match &item.node.kind {
-            SemanticKind::Row { items, .. } => items
-                .iter()
-                .map(|it| {
-                    let mut c = it.clone();
-                    c.rel_src_start = c.rel_src_start.saturating_add(shift).min(total_len);
-                    c.src_len = c.src_len.min(total_len.saturating_sub(c.rel_src_start));
-                    c
-                })
-                .collect::<Vec<_>>(),
-            _ => vec![rebind_child(item, outer_rel_start)],
-        };
-        return Some((
-            SemanticItem {
-                rel_src_start: 0,
-                src_len: total_len,
-                node: Arc::new(SemanticNode::new(
-                    total_len,
-                    SemanticKind::Row {
-                        items: shifted.into(),
-                        is_brace_scope: false,
-                        edit_zone: false,
-                    },
-                )),
-            },
-            txt_end,
-        ));
-    }
-
-    // `!PKG_TEXTMACROS || !was_braced`: wrap single-token `Sym` in inner `Row { is_brace_scope: false }`,
-    // then wrap in outer `Row { is_brace_scope: false }` when `piece_len != total_len`.
-    let mut lowered = match &item.node.kind {
-        SemanticKind::Row { items, .. } => SemanticItem {
-            rel_src_start: 0,
-            src_len: item.src_len,
-            node: Arc::new(SemanticNode::new(
-                item.src_len,
-                SemanticKind::Row {
-                    items: items.clone(),
-                    is_brace_scope: false,
-                    edit_zone: false,
-                },
-            )),
-        },
+    let shift = item.rel_src_start.saturating_sub(outer_rel_start);
+    let shifted = match &item.node.kind {
+        SemanticKind::Row { items, .. } => items
+            .iter()
+            .map(|it| {
+                let mut c = it.clone();
+                c.rel_src_start = c.rel_src_start.saturating_add(shift).min(total_len);
+                c.src_len = c.src_len.min(total_len.saturating_sub(c.rel_src_start));
+                c
+            })
+            .collect::<Vec<_>>(),
         _ => {
-            let mut inner_sym = item;
-            inner_sym.rel_src_start = 0;
-            let sl = inner_sym.src_len;
-            SemanticItem {
-                rel_src_start: 0,
-                src_len: sl,
-                node: Arc::new(SemanticNode::new(
-                    sl,
-                    SemanticKind::Row {
-                        items: Arc::from([inner_sym]),
-                        is_brace_scope: false,
-                        edit_zone: false,
-                    },
-                )),
-            }
+            let mut c = rebind_child(item, outer_rel_start);
+            c.rel_src_start = c.rel_src_start.min(total_len);
+            c.src_len = c.src_len.min(total_len.saturating_sub(c.rel_src_start));
+            vec![c]
         }
     };
-    if lowered.node.src_len != total_len {
-        lowered = SemanticItem {
+    Some((
+        SemanticItem {
             rel_src_start: 0,
             src_len: total_len,
             node: Arc::new(SemanticNode::new(
                 total_len,
                 SemanticKind::Row {
-                    items: Arc::from([lowered]),
+                    items: shifted.into(),
                     is_brace_scope: false,
                     edit_zone: false,
                 },
             )),
-        };
-    }
-    Some((lowered, txt_end))
+        },
+        txt_end,
+    ))
 }
 
 /// Parses a single `{text}` argument for text accents (`\'`, `\"`, etc.).
@@ -728,16 +828,13 @@ pub(crate) async fn parse_text_argument(
 }
 
 /// Parses a raw string fragment in text mode (used by `\intertext`, `\tag`, `\newtagform`, and text columns)
-/// via an isolated splice without charging `maxMacros` or `maxBuffer` (`Claude #4912511921`).
+/// via an isolated splice without charging `maxMacros` or outer `maxBuffer` (`Claude #4912511921`, `#4915252103`).
 pub(crate) async fn parse_raw_str_in_text_mode(
     host: &mut Host<'_, '_>,
     raw_str: &str,
     text_font: FontChoice,
     span: RelSpan,
 ) -> Option<SemanticItem> {
-    if !host.is_pkg_active(PKG_TEXTMACROS) {
-        return parse_base_internal_math_text(host, raw_str, text_font, span).await;
-    }
     let errs_before = host.strict_error_count();
     let atoms = tokenize_virtual_atoms(raw_str, LexMode::Text, RelSpan::new(span.rel_start, 0));
     let text_style = ScopeStyle {
@@ -746,9 +843,14 @@ pub(crate) async fn parse_raw_str_in_text_mode(
         bold_mode: false,
         ..host.active_style()
     };
+    let use_textmacros = host.is_pkg_active(PKG_TEXTMACROS);
     let prev_mode = host.enter_scoped_group(text_style, LexMode::Text, true, false);
     let fence = host.enter_isolated_splice(atoms.into(), span);
-    let _ = host.continue_group_until(StopCond::Eof).await;
+    if use_textmacros {
+        let _ = host.continue_group_until(StopCond::Eof).await;
+    } else {
+        let _ = stream_base_text_items_on_cursor(host, text_font, None, false).await;
+    }
     host.unwind_isolated_splice(fence);
     let mut sub_items = host.exit_scoped_group(prev_mode, true);
     if host.strict_error_count() > errs_before && !host.is_full_sink() {
@@ -952,24 +1054,14 @@ async fn eval_parbox(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Seman
         host.close_node(marker, None);
         return None;
     };
-    if !host.is_pkg_active(PKG_TEXTMACROS)
+    if !was_braced
         && let SemanticKind::Row { items, .. } = &body.node.kind
+        && items.len() == 1
     {
-        if was_braced {
-            body.node = Arc::new(SemanticNode::new(
-                body.src_len,
-                SemanticKind::Row {
-                    items: items.clone(),
-                    is_brace_scope: true,
-                    edit_zone: true,
-                },
-            ));
-        } else if items.len() == 1 {
-            let mut single = items[0].clone();
-            single.rel_src_start = body.rel_src_start;
-            single.src_len = body.src_len;
-            body = single;
-        }
+        let mut single = items[0].clone();
+        single.rel_src_start = body.rel_src_start;
+        single.src_len = body.src_len;
+        body = single;
     }
 
     let total_len = end_rel.max(cmd_sp.end()).saturating_sub(cmd_sp.rel_start);
@@ -996,64 +1088,8 @@ async fn eval_parbox(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Seman
 
 async fn eval_text_inline_math(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<SemanticItem> {
     let is_paren = site.elem_id == ID_TEXT_LPAREN_MATH;
-    let custom_tag = if is_paren {
-        DYCK_TEXT_PAREN
-    } else {
-        DYCK_TEXT_DOLLAR
-    };
     let in_plain_brace = host.active_group_is_plain_brace();
-    let marker = host.open_isolating_node(site.elem_id, RoleTag::ROOT, LexMode::Text);
-    let open_sp = if is_paren {
-        host.eat_atom_with_dyck(
-            RoleTag::OPEN,
-            SemTokClass::BuiltinCommand,
-            DyckSummary::open(GroupOpenTag::Custom(custom_tag)),
-        )
-    } else {
-        host.eat_single_char_atom_with_dyck(
-            RoleTag::OPEN,
-            SemTokClass::Delimiter,
-            DyckSummary::open(GroupOpenTag::Custom(custom_tag)),
-        )
-    };
-
-    let math_style = ScopeStyle {
-        in_text: false,
-        math_level: MathLevel::Inline,
-        cramped: false,
-        font: FontChoice::DefaultMath,
-        bold_mode: false,
-        ..host.active_style()
-    };
-    let stop = if in_plain_brace {
-        StopCond::ClosingTag {
-            tag: GroupOpenTag::Custom(custom_tag),
-            diag: INLINE_MATH_PLAIN_BRACE_DIAG,
-        }
-    } else {
-        StopCond::ClosingTagLeaveBrace {
-            tag: GroupOpenTag::Custom(custom_tag),
-            diag: INLINE_MATH_OUTER_DIAG,
-        }
-    };
-
-    let prev_mode = host.enter_scoped_group(math_style, LexMode::Math, true, false);
-    let outcome = host.continue_group_until(stop).await;
-    let math_items = host.exit_scoped_group(prev_mode, true);
-    if host.strict_errored() && !host.is_full_sink() {
-        host.close_container_node(marker, None);
-        return None;
-    }
-
-    let end_rel = match outcome {
-        StopOutcome::Closed(c_sp) => c_sp.end(),
-        StopOutcome::UnclosedRecovered { at_rel, .. } => at_rel.max(open_sp.end()),
-        _ => host.last_rel_end().max(open_sp.end()),
-    };
-    let tot_sp = RelSpan::new(open_sp.rel_start, end_rel.saturating_sub(open_sp.rel_start));
-    let item = wrap_inline_math_items(math_items, tot_sp);
-    host.close_container_node(marker, Some(&item.node));
-    Some(item)
+    run_streaming_inline_math(host, site.elem_id, is_paren, in_plain_brace).await
 }
 
 fn eval_math_rparen_fallback(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<SemanticItem> {
@@ -2431,10 +2467,10 @@ static ELEM_TEXT_LPAREN_MATH: ElementSpec = ElementSpec {
     lsp: ElementLspHooks::NONE,
 };
 
-static ELEM_MATH_RPAREN_CLOSER: ElementSpec = ElementSpec {
+pub(crate) static ELEM_MATH_RPAREN_CLOSER: ElementSpec = ElementSpec {
     id: ID_MATH_RPAREN_CLOSER,
     debug_name: ")",
-    package: PKG_TEXT_BASE,
+    package: PKG_BASE,
     triggers: &[TriggerPattern::ControlSeq(")")],
     active_modes: ModeMask::MATH,
     role: ElementRole::Atom,
@@ -2709,7 +2745,6 @@ pub(crate) static TEXT_BASE_ELEMENTS: &[&ElementSpec] = &[
     &ELEM_EMPH,
     &ELEM_TEXT_DOLLAR,
     &ELEM_TEXT_LPAREN_MATH,
-    &ELEM_MATH_RPAREN_CLOSER,
     &ELEM_TEXT_LINEBREAK,
     &ELEM_TEXT_TILDE_CHAR_ONLY,
     &ELEM_TEXT_SUPER_ERR,

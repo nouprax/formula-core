@@ -21,9 +21,10 @@ use crate::parse::{
     UserControlSeqDef, VirtualAtom, parse_batch, tokenize_virtual_atoms,
 };
 use crate::semantic::{
-    ColPlacement, DefPatPart, EquationEnvSpec, EquationKindSpec, FontChoice, MacroDef, MacroEnv,
-    MathLevel, PairSpacingSpec, RowTagSpec, SemAtomClass, SemDim, SemanticItem, SemanticKind,
-    SemanticNode, TableSpec, TagFormSpec, TaggingSpec, UserEnvDef as LegacyUserEnvDef,
+    ColPlacement, DefPatPart, EncloseSpec, EquationEnvSpec, EquationKindSpec, FontChoice,
+    InferenceSpec, MacroDef, MacroEnv, MathLevel, PairSpacingSpec, RowTagSpec, SemAtomClass,
+    SemDim, SemanticItem, SemanticKind, SemanticNode, TableSlot, TableSpec, TagFormSpec,
+    TaggingSpec, UserEnvDef as LegacyUserEnvDef,
 };
 
 use super::{
@@ -1016,7 +1017,7 @@ async fn eval_label(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semant
 }
 
 async fn eval_ref(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<SemanticItem> {
-    let is_eqref = site.elem_id == ID_EQREF;
+    let is_eqref = matches!(site.elem_id, ID_EQREF | ElementId(811));
     let spec = if is_eqref { &ELEM_EQREF } else { &ELEM_REF };
     let cs_display = site.display_name(spec, host);
     let marker = host.open_node(site.elem_id, RoleTag::ROOT, host.lex_mode());
@@ -1441,6 +1442,31 @@ fn patch_forward_ref_slice(env: &BindingEnv, items: &[SemanticItem]) -> Option<V
     out
 }
 
+fn patch_forward_ref_tag_form(env: &BindingEnv, tf: &TagFormSpec) -> Option<Box<TagFormSpec>> {
+    let pl = patch_forward_ref_item(env, &tf.left);
+    let pr = patch_forward_ref_item(env, &tf.right);
+    if pl.is_none() && pr.is_none() {
+        return None;
+    }
+    Some(Box::new(TagFormSpec {
+        left_source: tf.left_source.clone(),
+        left: pl.unwrap_or_else(|| tf.left.clone()),
+        right_source: tf.right_source.clone(),
+        right: pr.unwrap_or_else(|| tf.right.clone()),
+        format: tf.format.clone(),
+    }))
+}
+
+fn patch_forward_ref_row_tags(env: &BindingEnv, tags: &mut [RowTagSpec]) {
+    for t in tags.iter_mut() {
+        if let Some((_, ref mut tag_it, _)) = t.explicit_tag
+            && let Some(patched) = patch_forward_ref_item(env, tag_it)
+        {
+            *tag_it = patched;
+        }
+    }
+}
+
 fn patch_forward_ref_table(env: &BindingEnv, spec: &TableSpec) -> Option<Box<TableSpec>> {
     let mut changed = false;
     let mut new_rows = Vec::with_capacity(spec.rows.len());
@@ -1469,6 +1495,35 @@ fn patch_forward_ref_table(env: &BindingEnv, spec: &TableSpec) -> Option<Box<Tab
     } else {
         None
     };
+    let new_slots = if let Some(slots) = &spec.array_slots {
+        let mut slot_out: Option<Vec<TableSlot>> = None;
+        for (i, slot) in slots.iter().enumerate() {
+            let patched_slot = match slot {
+                TableSlot::ExtraCol {
+                    min_user_cols,
+                    item: Some(sep_it),
+                    left_pad_em,
+                    right_pad_em,
+                } => patch_forward_ref_item(env, sep_it).map(|it| TableSlot::ExtraCol {
+                    min_user_cols: *min_user_cols,
+                    item: Some(it),
+                    left_pad_em: *left_pad_em,
+                    right_pad_em: *right_pad_em,
+                }),
+                _ => None,
+            };
+            if let Some(ps) = patched_slot {
+                changed = true;
+                let buf = slot_out.get_or_insert_with(|| slots[..i].to_vec());
+                buf.push(ps);
+            } else if let Some(buf) = &mut slot_out {
+                buf.push(slot.clone());
+            }
+        }
+        slot_out.map(Arc::<[TableSlot]>::from)
+    } else {
+        None
+    };
     if !changed {
         return None;
     }
@@ -1477,9 +1532,14 @@ fn patch_forward_ref_table(env: &BindingEnv, spec: &TableSpec) -> Option<Box<Tab
     if let Some(sides) = new_sides {
         new_spec.sides = Some(sides);
     }
+    if let Some(slots) = new_slots {
+        new_spec.array_slots = Some(slots);
+    }
     Some(Box::new(new_spec))
 }
 
+/// Exhaustive, compiler-enforced (zero `_ =>` wildcard) forward-reference macro patcher across
+/// every `SemanticKind` variant (`Codex #4915096262`, `Claude #4915281240`).
 fn patch_forward_ref_node(env: &BindingEnv, node: &Arc<SemanticNode>) -> Option<Arc<SemanticNode>> {
     match &node.kind {
         SemanticKind::Ref {
@@ -1487,27 +1547,33 @@ fn patch_forward_ref_node(env: &BindingEnv, node: &Arc<SemanticNode>) -> Option<
             eq_form,
             env_snapshot,
         } => {
-            if let Some(sym) = env.lookup_symbol(label)
+            let patched_form = eq_form
+                .as_deref()
+                .and_then(|tf| patch_forward_ref_tag_form(env, tf));
+            let patched_env = if let Some(sym) = env.lookup_symbol(label)
                 && let Some(BindingValue::Label(lb)) = env.peek_unrecorded(NamespaceId::LABEL, sym)
                 && lb.tag_text.contains('\\')
             {
                 let fmt_slice = eq_form.as_ref().map_or("", |f| f.format.as_str());
-                if let Some(patched_env) = fill_missing_referenced_macro_env_from_env(
+                fill_missing_referenced_macro_env_from_env(
                     env_snapshot,
                     env,
                     &[&lb.tag_text, fmt_slice],
-                ) {
-                    return Some(Arc::new(SemanticNode::new(
-                        node.src_len,
-                        SemanticKind::Ref {
-                            label: label.clone(),
-                            eq_form: eq_form.clone(),
-                            env_snapshot: patched_env,
-                        },
-                    )));
-                }
+                )
+            } else {
+                None
+            };
+            if patched_form.is_none() && patched_env.is_none() {
+                return None;
             }
-            None
+            Some(Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::Ref {
+                    label: label.clone(),
+                    eq_form: patched_form.or_else(|| eq_form.clone()),
+                    env_snapshot: patched_env.unwrap_or_else(|| env_snapshot.clone()),
+                },
+            )))
         }
         SemanticKind::Row {
             items,
@@ -1523,32 +1589,83 @@ fn patch_forward_ref_node(env: &BindingEnv, node: &Arc<SemanticNode>) -> Option<
                 },
             ))
         }),
-        SemanticKind::Table(spec) => patch_forward_ref_table(env, spec).map(|new_spec| {
-            Arc::new(SemanticNode::new(
+        SemanticKind::OpAtom {
+            large_ch,
+            small_ch,
+            label,
+            body,
+            limits,
+        } => body
+            .as_ref()
+            .and_then(|b| patch_forward_ref_item(env, b))
+            .map(|b| {
+                Arc::new(SemanticNode::new(
+                    node.src_len,
+                    SemanticKind::OpAtom {
+                        large_ch: *large_ch,
+                        small_ch: *small_ch,
+                        label: label.clone(),
+                        body: Some(b),
+                        limits: *limits,
+                    },
+                ))
+            }),
+        SemanticKind::Scripts {
+            base,
+            sup,
+            sub,
+            is_prescript,
+        } => {
+            let pb = patch_forward_ref_item(env, base);
+            let psup = sup.as_ref().and_then(|s| patch_forward_ref_item(env, s));
+            let psub = sub.as_ref().and_then(|s| patch_forward_ref_item(env, s));
+            if pb.is_none() && psup.is_none() && psub.is_none() {
+                return None;
+            }
+            Some(Arc::new(SemanticNode::new(
                 node.src_len,
-                SemanticKind::Table(new_spec),
-            ))
-        }),
-        SemanticKind::DelimGroup {
-            open_delim,
-            open_span,
-            segments,
-            middles,
-            close_delim,
-            close_span,
-        } => patch_forward_ref_slice(env, segments).map(|new_segs| {
-            Arc::new(SemanticNode::new(
-                node.src_len,
-                SemanticKind::DelimGroup {
-                    open_delim: *open_delim,
-                    open_span: *open_span,
-                    segments: new_segs.into(),
-                    middles: middles.clone(),
-                    close_delim: *close_delim,
-                    close_span: *close_span,
+                SemanticKind::Scripts {
+                    base: pb.unwrap_or_else(|| base.clone()),
+                    sup: psup.or_else(|| sup.clone()),
+                    sub: psub.or_else(|| sub.clone()),
+                    is_prescript: *is_prescript,
                 },
-            ))
-        }),
+            )))
+        }
+        SemanticKind::SideSet {
+            left_sup,
+            left_sub,
+            right_sup,
+            right_sub,
+            op,
+        } => {
+            let lsp = left_sup
+                .as_ref()
+                .and_then(|s| patch_forward_ref_item(env, s));
+            let lsb = left_sub
+                .as_ref()
+                .and_then(|s| patch_forward_ref_item(env, s));
+            let rsp = right_sup
+                .as_ref()
+                .and_then(|s| patch_forward_ref_item(env, s));
+            let rsb = right_sub
+                .as_ref()
+                .and_then(|s| patch_forward_ref_item(env, s));
+            let pop = patch_forward_ref_item(env, op);
+            if lsp.is_none() && lsb.is_none() && rsp.is_none() && rsb.is_none() && pop.is_none() {
+                return None;
+            }
+            Some(Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::SideSet {
+                    left_sup: lsp.or_else(|| left_sup.clone()),
+                    left_sub: lsb.or_else(|| left_sub.clone()),
+                    right_sup: rsp.or_else(|| right_sup.clone()),
+                    right_sub: rsb.or_else(|| right_sub.clone()),
+                    op: pop.unwrap_or_else(|| op.clone()),
+                },
+            )))
+        }
         SemanticKind::Frac {
             num,
             den,
@@ -1584,28 +1701,6 @@ fn patch_forward_ref_node(env: &BindingEnv, node: &Arc<SemanticNode>) -> Option<
                 },
             )))
         }
-        SemanticKind::Scripts {
-            base,
-            sup,
-            sub,
-            is_prescript,
-        } => {
-            let pb = patch_forward_ref_item(env, base);
-            let psup = sup.as_ref().and_then(|s| patch_forward_ref_item(env, s));
-            let psub = sub.as_ref().and_then(|s| patch_forward_ref_item(env, s));
-            if pb.is_none() && psup.is_none() && psub.is_none() {
-                return None;
-            }
-            Some(Arc::new(SemanticNode::new(
-                node.src_len,
-                SemanticKind::Scripts {
-                    base: pb.unwrap_or_else(|| base.clone()),
-                    sup: psup.or_else(|| sup.clone()),
-                    sub: psub.or_else(|| sub.clone()),
-                    is_prescript: *is_prescript,
-                },
-            )))
-        }
         SemanticKind::Radical { deg, body } => {
             let pd = deg.as_ref().and_then(|d| patch_forward_ref_item(env, d));
             let pb = patch_forward_ref_item(env, body);
@@ -1617,6 +1712,116 @@ fn patch_forward_ref_node(env: &BindingEnv, node: &Arc<SemanticNode>) -> Option<
                 SemanticKind::Radical {
                     deg: pd.or_else(|| deg.clone()),
                     body: pb.unwrap_or_else(|| body.clone()),
+                },
+            )))
+        }
+        SemanticKind::DelimGroup {
+            open_delim,
+            open_span,
+            segments,
+            middles,
+            close_delim,
+            close_span,
+        } => patch_forward_ref_slice(env, segments).map(|new_segs| {
+            Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::DelimGroup {
+                    open_delim: *open_delim,
+                    open_span: *open_span,
+                    segments: new_segs.into(),
+                    middles: middles.clone(),
+                    close_delim: *close_delim,
+                    close_span: *close_span,
+                },
+            ))
+        }),
+        SemanticKind::Accent {
+            accent_ch,
+            wide,
+            body,
+        } => patch_forward_ref_item(env, body).map(|b| {
+            Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::Accent {
+                    accent_ch: *accent_ch,
+                    wide: *wide,
+                    body: b,
+                },
+            ))
+        }),
+        SemanticKind::BarLine { over, body } => patch_forward_ref_item(env, body).map(|b| {
+            Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::BarLine {
+                    over: *over,
+                    body: b,
+                },
+            ))
+        }),
+        SemanticKind::HorizBrace {
+            ch,
+            over,
+            is_square_bracket,
+            limits,
+            rule_thickness,
+            arm_len,
+            body,
+        } => patch_forward_ref_item(env, body).map(|b| {
+            Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::HorizBrace {
+                    ch: *ch,
+                    over: *over,
+                    is_square_bracket: *is_square_bracket,
+                    limits: *limits,
+                    rule_thickness: *rule_thickness,
+                    arm_len: *arm_len,
+                    body: b,
+                },
+            ))
+        }),
+        SemanticKind::Stack {
+            base,
+            over,
+            under,
+            class,
+        } => {
+            let pb = patch_forward_ref_item(env, base);
+            let po = over.as_ref().and_then(|o| patch_forward_ref_item(env, o));
+            let pu = under.as_ref().and_then(|u| patch_forward_ref_item(env, u));
+            if pb.is_none() && po.is_none() && pu.is_none() {
+                return None;
+            }
+            Some(Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::Stack {
+                    base: pb.unwrap_or_else(|| base.clone()),
+                    over: po.or_else(|| over.clone()),
+                    under: pu.or_else(|| under.clone()),
+                    class: *class,
+                },
+            )))
+        }
+        SemanticKind::ExtArrow {
+            arrow_ch,
+            over,
+            under,
+            min_width_em,
+            custom_kerns_mu,
+        } => {
+            let po = over.as_ref().and_then(|o| patch_forward_ref_item(env, o));
+            let pu = under.as_ref().and_then(|u| patch_forward_ref_item(env, u));
+            if po.is_none() && pu.is_none() {
+                return None;
+            }
+            Some(Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::ExtArrow {
+                    arrow_ch: *arrow_ch,
+                    over: po.or_else(|| over.clone()),
+                    under: pu.or_else(|| under.clone()),
+                    min_width_em: *min_width_em,
+                    custom_kerns_mu: *custom_kerns_mu,
                 },
             )))
         }
@@ -1650,7 +1855,252 @@ fn patch_forward_ref_node(env: &BindingEnv, node: &Arc<SemanticNode>) -> Option<
                 },
             ))
         }),
-        _ => None,
+        SemanticKind::Phantom {
+            body,
+            keep_w,
+            keep_v,
+        } => patch_forward_ref_item(env, body).map(|b| {
+            Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::Phantom {
+                    body: b,
+                    keep_w: *keep_w,
+                    keep_v: *keep_v,
+                },
+            ))
+        }),
+        SemanticKind::Smash {
+            body,
+            zero_ascent,
+            zero_descent,
+        } => patch_forward_ref_item(env, body).map(|b| {
+            Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::Smash {
+                    body: b,
+                    zero_ascent: *zero_ascent,
+                    zero_descent: *zero_descent,
+                },
+            ))
+        }),
+        SemanticKind::Lap { align, body } => patch_forward_ref_item(env, body).map(|b| {
+            Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::Lap {
+                    align: *align,
+                    body: b,
+                },
+            ))
+        }),
+        SemanticKind::Shift { du, dv, body } => patch_forward_ref_item(env, body).map(|b| {
+            Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::Shift {
+                    du: *du,
+                    dv: *dv,
+                    body: b,
+                },
+            ))
+        }),
+        SemanticKind::VBox {
+            body,
+            anchor,
+            width,
+            is_text_par,
+        } => patch_forward_ref_item(env, body).map(|b| {
+            Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::VBox {
+                    body: b,
+                    anchor: *anchor,
+                    width: *width,
+                    is_text_par: *is_text_par,
+                },
+            ))
+        }),
+        SemanticKind::Strike {
+            dir_mask,
+            body,
+            tip,
+            stroke_thickness,
+            stroke_ink,
+            surface,
+            padding,
+            class,
+        } => {
+            let pb = patch_forward_ref_item(env, body);
+            let pt = tip.as_ref().and_then(|t| patch_forward_ref_item(env, t));
+            if pb.is_none() && pt.is_none() {
+                return None;
+            }
+            Some(Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::Strike {
+                    dir_mask: *dir_mask,
+                    body: pb.unwrap_or_else(|| body.clone()),
+                    tip: pt.or_else(|| tip.clone()),
+                    stroke_thickness: *stroke_thickness,
+                    stroke_ink: *stroke_ink,
+                    surface: *surface,
+                    padding: *padding,
+                    class: *class,
+                },
+            )))
+        }
+        SemanticKind::ClassOverride { class, body } => patch_forward_ref_item(env, body).map(|b| {
+            Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::ClassOverride {
+                    class: *class,
+                    body: b,
+                },
+            ))
+        }),
+        SemanticKind::MathChoice { choices } => {
+            let c0 = patch_forward_ref_item(env, &choices[0]);
+            let c1 = patch_forward_ref_item(env, &choices[1]);
+            let c2 = patch_forward_ref_item(env, &choices[2]);
+            let c3 = patch_forward_ref_item(env, &choices[3]);
+            if c0.is_none() && c1.is_none() && c2.is_none() && c3.is_none() {
+                return None;
+            }
+            Some(Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::MathChoice {
+                    choices: Box::new([
+                        c0.unwrap_or_else(|| choices[0].clone()),
+                        c1.unwrap_or_else(|| choices[1].clone()),
+                        c2.unwrap_or_else(|| choices[2].clone()),
+                        c3.unwrap_or_else(|| choices[3].clone()),
+                    ]),
+                },
+            )))
+        }
+        SemanticKind::CenterOver { base, over, class } => {
+            let pb = patch_forward_ref_item(env, base);
+            let po = patch_forward_ref_item(env, over);
+            if pb.is_none() && po.is_none() {
+                return None;
+            }
+            Some(Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::CenterOver {
+                    base: pb.unwrap_or_else(|| base.clone()),
+                    over: po.unwrap_or_else(|| over.clone()),
+                    class: *class,
+                },
+            )))
+        }
+        SemanticKind::Table(spec) => patch_forward_ref_table(env, spec).map(|new_spec| {
+            Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::Table(new_spec),
+            ))
+        }),
+        SemanticKind::Discretionary(body) => patch_forward_ref_item(env, body).map(|b| {
+            Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::Discretionary(b),
+            ))
+        }),
+        SemanticKind::IndentAlign {
+            body,
+            aligns,
+            shifts,
+        } => patch_forward_ref_item(env, body).map(|b| {
+            Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::IndentAlign {
+                    body: b,
+                    aligns: *aligns,
+                    shifts: *shifts,
+                },
+            ))
+        }),
+        SemanticKind::ProofTree { proofs } => patch_forward_ref_slice(env, proofs).map(|ps| {
+            Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::ProofTree { proofs: ps.into() },
+            ))
+        }),
+        SemanticKind::Inference(inf) => {
+            let pp = patch_forward_ref_slice(env, &inf.premises);
+            let pc = patch_forward_ref_item(env, &inf.conclusion);
+            let pl = inf
+                .left
+                .as_ref()
+                .and_then(|l| patch_forward_ref_item(env, l));
+            let pr = inf
+                .right
+                .as_ref()
+                .and_then(|r| patch_forward_ref_item(env, r));
+            if pp.is_none() && pc.is_none() && pl.is_none() && pr.is_none() {
+                return None;
+            }
+            Some(Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::Inference(Box::new(InferenceSpec {
+                    premises: pp.map_or_else(|| inf.premises.clone(), Arc::from),
+                    conclusion: pc.unwrap_or_else(|| inf.conclusion.clone()),
+                    left: pl.or_else(|| inf.left.clone()),
+                    right: pr.or_else(|| inf.right.clone()),
+                    line: inf.line,
+                    root_at_top: inf.root_at_top,
+                })),
+            )))
+        }
+        SemanticKind::Sequent { parts } => {
+            let p0 = patch_forward_ref_item(env, &parts[0]);
+            let p1 = patch_forward_ref_item(env, &parts[1]);
+            let p2 = patch_forward_ref_item(env, &parts[2]);
+            if p0.is_none() && p1.is_none() && p2.is_none() {
+                return None;
+            }
+            Some(Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::Sequent {
+                    parts: Box::new([
+                        p0.unwrap_or_else(|| parts[0].clone()),
+                        p1.unwrap_or_else(|| parts[1].clone()),
+                        p2.unwrap_or_else(|| parts[2].clone()),
+                    ]),
+                },
+            )))
+        }
+        SemanticKind::HalfPhantom(body) => patch_forward_ref_item(env, body).map(|b| {
+            Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::HalfPhantom(b),
+            ))
+        }),
+        SemanticKind::Enclose(enc) => patch_forward_ref_item(env, &enc.body).map(|b| {
+            Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::Enclose(Box::new(EncloseSpec {
+                    notations: enc.notations.clone(),
+                    body: b,
+                    padding: enc.padding,
+                    thickness: enc.thickness,
+                    arrowhead: enc.arrowhead,
+                    stroke_ink: enc.stroke_ink,
+                    surface: enc.surface,
+                    class: enc.class,
+                })),
+            ))
+        }),
+        SemanticKind::Sym { .. }
+        | SemanticKind::FixedDelim { .. }
+        | SemanticKind::StyleChange { .. }
+        | SemanticKind::Kern(_)
+        | SemanticKind::Rule { .. }
+        | SemanticKind::XMathStrut { .. }
+        | SemanticKind::LineBreak
+        | SemanticKind::WordSpace { .. }
+        | SemanticKind::Penalty(_)
+        | SemanticKind::DotsFor { .. }
+        | SemanticKind::DisplayDelimiter { .. }
+        | SemanticKind::Placeholder
+        | SemanticKind::Malformed { .. } => None,
     }
 }
 
@@ -1728,11 +2178,13 @@ pub(crate) fn finalize_tex_root_program(
         if eq_spec.tag_forms.is_empty() {
             eq_spec.tag_forms.push(tagging.form.clone());
         }
-        if root_eq_st.has_macro_bearing_label
-            && let Some(ref tbl) = eq_spec.table
-            && let Some(patched_tbl) = patch_forward_ref_table(host.env_ref(), tbl)
-        {
-            eq_spec.table = Some(patched_tbl);
+        if root_eq_st.has_macro_bearing_label {
+            if let Some(ref tbl) = eq_spec.table
+                && let Some(patched_tbl) = patch_forward_ref_table(host.env_ref(), tbl)
+            {
+                eq_spec.table = Some(patched_tbl);
+            }
+            patch_forward_ref_row_tags(host.env_ref(), &mut eq_spec.tags);
         }
         let consumes_eq_counter = eq_spec.numbered;
         let root = build_root_node(host, root_items, root_eq_st.has_macro_bearing_label);
@@ -1745,7 +2197,7 @@ pub(crate) fn finalize_tex_root_program(
     }
 
     // 3. Top-level display formula with `\tag`, `\notag`, `\label`, `\raisetag`, or `tags == "all"`:
-    let rt = root_eq_st.root_tag;
+    let mut rt = root_eq_st.root_tag;
 
     if let Some(ref lbl) = rt.label
         && let Some((ref explicit_txt, _, _)) = rt.explicit_tag
@@ -1757,6 +2209,9 @@ pub(crate) fn finalize_tex_root_program(
             .root_label_span
             .unwrap_or(RelSpan::new(0, root_byte_len));
         update_existing_label_tag_text(host, lbl, explicit_txt, sp);
+    }
+    if root_eq_st.has_macro_bearing_label {
+        patch_forward_ref_row_tags(host.env_ref(), std::slice::from_mut(&mut rt));
     }
 
     let equation = if rt.explicit_tag.is_some()
