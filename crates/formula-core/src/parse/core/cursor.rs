@@ -271,6 +271,19 @@ pub(crate) struct LexAtomView<'a> {
     pub(crate) alias_sym: Option<SymbolId>,
 }
 
+/// Linear lookahead outcome for `CoreCursor::scan_matching_bracket` (`Claude #4912511934`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(in crate::parse::core) enum BracketScanOutcome {
+    /// Found a matching `]` at `{...}` brace depth `0` after `raw_before` raw atoms.
+    Closed { raw_before: usize },
+    /// Hit an unmatched `}` at `{...}` brace depth `0` after `raw_before` raw atoms.
+    StrayCloseBrace { raw_before: usize },
+    /// Hit an `isolated_eof: true` virtual fence before finding `]`.
+    UnclosedAtIsolatedFence { raw_before: usize },
+    /// Exhausted `base_atoms` (`EOF`) before finding `]`.
+    UnclosedAtEof { raw_before: usize },
+}
+
 /// Unified source + virtual-splice cursor owned exclusively by `parse::core`.
 #[derive(Debug)]
 pub(in crate::parse::core) struct CoreCursor<'a> {
@@ -286,6 +299,7 @@ pub(in crate::parse::core) struct CoreCursor<'a> {
     splices: Vec<SpliceFrame>,
     last_rel_end: u32,
     peeked_past_consumed: bool,
+    hit_base_eof: bool,
 }
 
 #[derive(Debug)]
@@ -329,6 +343,7 @@ impl<'a> CoreCursor<'a> {
             splices: Vec::new(),
             last_rel_end: 0,
             peeked_past_consumed: false,
+            hit_base_eof: false,
         }
     }
 
@@ -395,6 +410,11 @@ impl<'a> CoreCursor<'a> {
     #[inline]
     pub(in crate::parse::core) fn take_peeked_flag(&mut self) -> bool {
         std::mem::replace(&mut self.peeked_past_consumed, false)
+    }
+
+    #[inline]
+    pub(in crate::parse::core) fn take_hit_base_eof(&mut self) -> bool {
+        std::mem::replace(&mut self.hit_base_eof, false)
     }
 
     #[inline]
@@ -515,7 +535,62 @@ impl<'a> CoreCursor<'a> {
             }
             k -= 1;
         }
+        self.hit_base_eof = true;
         None
+    }
+
+    /// Scans upcoming raw atoms in a single $O(k)$ linear pass to check whether an optional `[...]`
+    /// bracket argument is properly closed by `]` at `{...}` brace depth `0` (`Claude #4912511934`).
+    pub(in crate::parse::core) fn scan_matching_bracket(&mut self) -> BracketScanOutcome {
+        self.prune_exhausted_splices();
+        self.peeked_past_consumed = true;
+        let mut brace_depth = 0u32;
+        let mut raw_before = 0usize;
+
+        for frame in self.splices.iter().rev() {
+            for va in &frame.atoms[frame.idx..] {
+                match va.kind {
+                    LexAtomKind::OpenBrace => {
+                        brace_depth += 1;
+                    }
+                    LexAtomKind::CloseBrace => {
+                        if brace_depth == 0 {
+                            return BracketScanOutcome::StrayCloseBrace { raw_before };
+                        }
+                        brace_depth -= 1;
+                    }
+                    LexAtomKind::CloseBracket if brace_depth == 0 => {
+                        return BracketScanOutcome::Closed { raw_before };
+                    }
+                    _ => {}
+                }
+                raw_before += 1;
+            }
+            if frame.isolated_eof {
+                return BracketScanOutcome::UnclosedAtIsolatedFence { raw_before };
+            }
+        }
+
+        for a in &self.base_atoms[self.base_idx..] {
+            match a.kind {
+                LexAtomKind::OpenBrace => {
+                    brace_depth += 1;
+                }
+                LexAtomKind::CloseBrace => {
+                    if brace_depth == 0 {
+                        return BracketScanOutcome::StrayCloseBrace { raw_before };
+                    }
+                    brace_depth -= 1;
+                }
+                LexAtomKind::CloseBracket if brace_depth == 0 => {
+                    return BracketScanOutcome::Closed { raw_before };
+                }
+                _ => {}
+            }
+            raw_before += 1;
+        }
+        self.hit_base_eof = true;
+        BracketScanOutcome::UnclosedAtEof { raw_before }
     }
 
     /// Advances past the current front atom (`peek_nth(0, true)`), returning its owned snapshot.
@@ -551,6 +626,67 @@ impl<'a> CoreCursor<'a> {
             self.last_rel_end = self.last_rel_end.max(a.span().end());
             return Some(ConsumedAtom::Source(a));
         }
+        self.hit_base_eof = true;
+        None
+    }
+
+    /// Consumes a single-character front delimiter atom, splitting a 2-byte `DoubleDollar` (`$$`)
+    /// in-place into two 1-byte `DollarMark` (`$`) atoms with zero loss of source provenance.
+    pub(in crate::parse::core) fn bump_single_char_raw(&mut self) -> Option<ConsumedAtom> {
+        self.prune_exhausted_splices();
+        self.peeked_past_consumed = false;
+
+        if let Some(top) = self.splices.last() {
+            if top.idx >= top.atoms.len() {
+                return None;
+            }
+            if top.atoms[top.idx].kind == LexAtomKind::DoubleDollar {
+                let (va, def_id) = self.pop_front_virtual_atom().unwrap();
+                let sp = va.origin_span;
+                let first_sp = if sp.len >= 2 {
+                    RelSpan::new(sp.rel_start, 1)
+                } else {
+                    sp
+                };
+                let rem_sp = if sp.len >= 2 {
+                    RelSpan::new(sp.rel_start + 1, sp.len - 1)
+                } else {
+                    sp
+                };
+                self.splices.push(SpliceFrame::from_virtual_atoms(
+                    Arc::from([VirtualAtom::plain(LexAtomKind::DollarMark, "$", rem_sp)]),
+                    rem_sp,
+                    def_id,
+                ));
+                self.last_rel_end = self.last_rel_end.max(first_sp.end());
+                return Some(ConsumedAtom::Virtual(VirtualAtom::plain(
+                    LexAtomKind::DollarMark,
+                    "$",
+                    first_sp,
+                )));
+            }
+            return self.bump_raw();
+        }
+
+        if self.base_idx < self.base_atoms.len() {
+            let a = self.base_atoms[self.base_idx];
+            if a.kind == LexAtomKind::DoubleDollar && a.len >= 2 {
+                let first = LexAtom {
+                    kind: LexAtomKind::DollarMark,
+                    rel_start: a.rel_start,
+                    len: 1,
+                };
+                self.base_atoms[self.base_idx] = LexAtom {
+                    kind: LexAtomKind::DollarMark,
+                    rel_start: a.rel_start + 1,
+                    len: a.len - 1,
+                };
+                self.last_rel_end = self.last_rel_end.max(first.span().end());
+                return Some(ConsumedAtom::Source(first));
+            }
+            return self.bump_raw();
+        }
+        self.hit_base_eof = true;
         None
     }
 
@@ -688,11 +824,22 @@ impl<'a> CoreCursor<'a> {
             Ok((tot, _, _)) => tot.end().min(self.scope_len()),
             Err(fail) => match *fail {
                 crate::parse::core::lexer::OpaqueScanFailure::MissingDelimiter { at_rel } => {
+                    if at_rel >= self.scope_len() {
+                        self.hit_base_eof = true;
+                    }
                     at_rel.min(self.scope_len())
                 }
-                crate::parse::core::lexer::OpaqueScanFailure::WhitespaceDelimiter { span }
-                | crate::parse::core::lexer::OpaqueScanFailure::UnterminatedLine { span, .. }
-                | crate::parse::core::lexer::OpaqueScanFailure::UnterminatedByte { span, .. } => {
+                crate::parse::core::lexer::OpaqueScanFailure::WhitespaceDelimiter { span } => {
+                    span.end().min(self.scope_len())
+                }
+                crate::parse::core::lexer::OpaqueScanFailure::UnterminatedLine { span, .. } => {
+                    if span.end() >= self.scope_len() {
+                        self.hit_base_eof = true;
+                    }
+                    span.end().min(self.scope_len())
+                }
+                crate::parse::core::lexer::OpaqueScanFailure::UnterminatedByte { span, .. } => {
+                    self.hit_base_eof = true;
                     span.end().min(self.scope_len())
                 }
             },
@@ -927,6 +1074,7 @@ impl<'a> CoreCursor<'a> {
             j += 1;
         }
 
+        self.hit_base_eof = true;
         let consumed_end = self.scope_len();
         let consumed_source_span =
             RelSpan::new(rel_cursor, consumed_end.saturating_sub(rel_cursor));
@@ -1027,6 +1175,7 @@ impl<'a> CoreCursor<'a> {
                 }
             }
             let Some(ch) = src_tail[ws_bytes..].chars().next() else {
+                self.hit_base_eof = true;
                 let c_end = rel_cursor
                     .saturating_add(ws_bytes as u32)
                     .min(self.scope_len());
@@ -1148,9 +1297,11 @@ impl<'a> CoreCursor<'a> {
             }
         }
 
-        let line_end = after_prefix
-            .find(['\n', '\r'])
-            .unwrap_or(after_prefix.len());
+        let nl_pos = after_prefix.find(['\n', '\r']);
+        if nl_pos.is_none() {
+            self.hit_base_eof = true;
+        }
+        let line_end = nl_pos.unwrap_or(after_prefix.len());
         let consumed_len = (source_consumed_prefix + line_end) as u32;
         let consumed_end = rel_cursor
             .saturating_add(consumed_len)

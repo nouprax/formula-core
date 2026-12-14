@@ -363,25 +363,10 @@ async fn eval_root_of(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Sema
     };
     let prev_mode = host.enter_scoped_group(deg_style, LexMode::Math, true, false);
     host.group_state_mut::<RadicalDegreeState>().active = true;
-    let byte_len: u32 = raw_deg_atoms
-        .iter()
-        .map(|a| a.text.as_str().len() as u32)
-        .sum();
-    let pushed = host.push_splice(
-        HostSpliceFrame {
-            atoms: raw_deg_atoms.into(),
-            idx: 0,
-            call_span: RelSpan::new(cmd_sp.end(), of_sp.rel_start.saturating_sub(cmd_sp.end())),
-            def_id: None,
-            byte_len,
-            isolated_eof: true,
-            after_eof_atom: None,
-        },
-        None,
-    );
-    if pushed {
-        let _ = host.continue_group_until(StopCond::Eof).await;
-    }
+    let deg_call_sp = RelSpan::new(cmd_sp.end(), of_sp.rel_start.saturating_sub(cmd_sp.end()));
+    let fence = host.enter_isolated_splice(raw_deg_atoms.into(), deg_call_sp);
+    let _ = host.continue_group_until(StopCond::Eof).await;
+    host.unwind_isolated_splice(fence);
     let (up_mu, left_mu) = host
         .group_state::<RadicalDegreeState>()
         .map_or((0, 0), |st| {
@@ -640,7 +625,7 @@ async fn eval_skew(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semanti
             total_len,
             SemanticKind::Row {
                 items: Arc::from([cur_item, neg_kern]),
-                is_brace_scope: false,
+                is_brace_scope: true,
                 edit_zone: true,
             },
         ));
@@ -680,18 +665,15 @@ async fn eval_skew(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semanti
 
     let byte_len: u32 = spliced.iter().map(|a| a.text.as_str().len() as u32).sum();
     host.close_node(marker, None);
-    let _ = host.push_splice(
-        HostSpliceFrame {
-            atoms: spliced.into(),
-            idx: 0,
-            call_span: tot_sp,
-            def_id: None,
-            byte_len,
-            isolated_eof: false,
-            after_eof_atom: None,
-        },
-        None,
-    );
+    host.push_continuation_splice(HostSpliceFrame {
+        atoms: spliced.into(),
+        idx: 0,
+        call_span: tot_sp,
+        def_id: None,
+        byte_len,
+        isolated_eof: false,
+        after_eof_atom: None,
+    });
     None
 }
 
@@ -1060,31 +1042,98 @@ async fn eval_ext_arrow(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Se
 }
 
 fn extract_first_scripts(
-    node: &SemanticNode,
-    acc_rel: u32,
+    mut cur: &SemanticNode,
+    mut acc_rel: u32,
 ) -> Option<(Option<SemanticItem>, Option<SemanticItem>)> {
-    match &node.kind {
-        SemanticKind::Scripts { sup, sub, .. } => {
-            let shift = |opt: &Option<SemanticItem>| {
-                opt.as_ref().map(|s| SemanticItem {
-                    rel_src_start: acc_rel.saturating_add(s.rel_src_start),
-                    src_len: s.src_len,
-                    node: Arc::clone(&s.node),
-                })
-            };
-            Some((shift(sup), shift(sub)))
-        }
-        SemanticKind::Row { items, .. } => {
-            for it in items.iter() {
-                if let Some(found) =
-                    extract_first_scripts(&it.node, acc_rel.saturating_add(it.rel_src_start))
-                {
-                    return Some(found);
-                }
+    #[derive(Copy, Clone)]
+    struct BoxWrap {
+        ink: crate::ir::PaintToken,
+        surface: crate::ir::PaintToken,
+        border_ink: crate::ir::PaintToken,
+        border_thickness: SemDim,
+        border_dashed: bool,
+        border_sides: u8,
+        padding: SemDim,
+        width_override: Option<SemDim>,
+        placement: crate::semantic::ColPlacement,
+        class: SemAtomClass,
+    }
+    let mut wraps: Vec<BoxWrap> = Vec::new();
+    loop {
+        match &cur.kind {
+            SemanticKind::Scripts { sup, sub, .. } => {
+                let shift = |opt: &Option<SemanticItem>| {
+                    opt.as_ref().map(|s| {
+                        let mut item = SemanticItem {
+                            rel_src_start: acc_rel.saturating_add(s.rel_src_start),
+                            src_len: s.src_len,
+                            node: Arc::clone(&s.node),
+                        };
+                        for w in wraps.iter().rev() {
+                            let rel = item.rel_src_start;
+                            let len = item.src_len;
+                            let mut inner = item;
+                            inner.rel_src_start = 0;
+                            item = SemanticItem {
+                                rel_src_start: rel,
+                                src_len: len,
+                                node: Arc::new(SemanticNode::new(
+                                    len,
+                                    SemanticKind::Boxed {
+                                        body: inner,
+                                        ink: w.ink,
+                                        surface: w.surface,
+                                        border_ink: w.border_ink,
+                                        border_thickness: w.border_thickness,
+                                        border_dashed: w.border_dashed,
+                                        border_sides: w.border_sides,
+                                        padding: w.padding,
+                                        width_override: w.width_override,
+                                        placement: w.placement,
+                                        class: w.class,
+                                    },
+                                )),
+                            };
+                        }
+                        item
+                    })
+                };
+                return Some((shift(sup), shift(sub)));
             }
-            None
+            SemanticKind::Boxed {
+                body,
+                ink,
+                surface,
+                border_ink,
+                border_thickness,
+                border_dashed,
+                border_sides,
+                padding,
+                width_override,
+                placement,
+                class,
+            } => {
+                wraps.push(BoxWrap {
+                    ink: *ink,
+                    surface: *surface,
+                    border_ink: *border_ink,
+                    border_thickness: *border_thickness,
+                    border_dashed: *border_dashed,
+                    border_sides: *border_sides,
+                    padding: *padding,
+                    width_override: *width_override,
+                    placement: *placement,
+                    class: *class,
+                });
+                acc_rel = acc_rel.saturating_add(body.rel_src_start);
+                cur = &body.node;
+            }
+            SemanticKind::Row { items, .. } if items.len() == 1 => {
+                acc_rel = acc_rel.saturating_add(items[0].rel_src_start);
+                cur = &items[0].node;
+            }
+            _ => return None,
         }
-        _ => None,
     }
 }
 
@@ -1144,7 +1193,7 @@ async fn eval_center_over(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<
     let over = if is_not {
         make_sym_item(
             host,
-            '\u{0338}',
+            '\u{29F8}',
             SemAtomClass::Ord,
             SymKind::Fixed,
             RelSpan::new(cmd_sp.rel_start, 0),

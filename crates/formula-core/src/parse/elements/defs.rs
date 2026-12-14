@@ -336,18 +336,15 @@ fn eval_gdef(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<SemanticItem>
         VirtualAtom::plain(LexAtomKind::ControlWord, "\\def", sp),
     ];
     host.close_node(marker, None);
-    let _ = host.push_splice(
-        HostSpliceFrame {
-            atoms: atoms.into(),
-            idx: 0,
-            call_span: sp,
-            def_id: None,
-            byte_len: 11,
-            isolated_eof: false,
-            after_eof_atom: None,
-        },
-        None,
-    );
+    host.push_continuation_splice(HostSpliceFrame {
+        atoms: atoms.into(),
+        idx: 0,
+        call_span: sp,
+        def_id: None,
+        byte_len: 11,
+        isolated_eof: false,
+        after_eof_atom: None,
+    });
     None
 }
 
@@ -715,6 +712,101 @@ fn eval_def(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<SemanticItem> 
 // 2. `\let` & `\futurelet`
 // ============================================================================
 
+fn is_delim_only_builtin_cs(cs: &str) -> bool {
+    matches!(
+        cs,
+        "lvert"
+            | "rvert"
+            | "vert"
+            | "lVert"
+            | "rVert"
+            | "Vert"
+            | "langle"
+            | "rangle"
+            | "lfloor"
+            | "rfloor"
+            | "lceil"
+            | "rceil"
+            | "lbrace"
+            | "rbrace"
+            | "lbrack"
+            | "rbrack"
+            | "lparen"
+            | "rparen"
+            | "lgroup"
+            | "rgroup"
+            | "lmoustache"
+            | "rmoustache"
+            | "ulcorner"
+            | "urcorner"
+            | "llcorner"
+            | "lrcorner"
+            | "{"
+            | "}"
+            | "|"
+    )
+}
+
+fn build_delim_alias_cs_def(
+    host: &mut Host<'_, '_>,
+    lhs_name: &str,
+    lhs_sym: crate::parse::symbol::SymbolId,
+    dch: char,
+    rhs_sp: RelSpan,
+) -> UserControlSeqDef {
+    let frozen_cs = match dch {
+        '{' => Some("{"),
+        '}' => Some("}"),
+        '\u{2016}' => Some("|"),
+        '\\' => Some("backslash"),
+        _ => None,
+    };
+    if let Some(fcs) = frozen_cs
+        && let Some(bspec) = host.resolve_builtin_control_seq(fcs)
+    {
+        let witness =
+            UserControlSeqDef::compute_witness(lhs_name, false, Some(bspec.id), 0, None, None, &[]);
+        return UserControlSeqDef {
+            name_sym: lhs_sym,
+            def_id: None,
+            is_undefined_tombstone: false,
+            frozen_element: Some(bspec.id),
+            arity: 0,
+            opt_default: None,
+            leading_prefix: None,
+            param_delimiters: None,
+            body: Arc::from([]),
+            shape: MacroShapeSummary::default(),
+            witness_hash128: witness,
+        };
+    }
+    let atoms: Vec<VirtualAtom> = if dch == '\0' {
+        Vec::new()
+    } else {
+        let mut buf = [0u8; 4];
+        vec![VirtualAtom::plain(
+            LexAtomKind::CharTok,
+            dch.encode_utf8(&mut buf),
+            rhs_sp,
+        )]
+    };
+    let (pieces, shape) = compile_macro_body_pieces(&atoms, 0);
+    let witness = UserControlSeqDef::compute_witness(lhs_name, false, None, 0, None, None, &pieces);
+    UserControlSeqDef {
+        name_sym: lhs_sym,
+        def_id: None,
+        is_undefined_tombstone: false,
+        frozen_element: None,
+        arity: 0,
+        opt_default: None,
+        leading_prefix: None,
+        param_delimiters: None,
+        body: pieces,
+        shape,
+        witness_hash128: witness,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn bind_let_target(
     host: &mut Host<'_, '_>,
@@ -744,17 +836,37 @@ fn bind_let_target(
         } else {
             rhs_cs_raw
         };
+        if lhs_name == rhs_cs && rhs_frozen.is_none() {
+            return;
+        }
 
         // Case A: RHS is already a frozen `@builtin@` token:
         if let Some(fid) = rhs_frozen {
-            let delim_ch = host.registry().element_by_id(fid).and_then(|s| {
+            let orig_cs = host.registry().element_by_id(fid).and_then(|s| {
                 match s.triggers.first().copied() {
-                    Some(TriggerPattern::ControlSeq(orig)) => {
-                        lookup_builtin_delimiter_raw(host, &format!("\\{orig}"))
-                    }
+                    Some(TriggerPattern::ControlSeq(orig)) => Some(orig),
                     _ => None,
                 }
             });
+            if let Some(orig) = orig_cs
+                && is_delim_only_builtin_cs(orig)
+                && let Some(dch) = lookup_builtin_delimiter_raw(host, &format!("\\{orig}"))
+            {
+                let def = build_delim_alias_cs_def(host, lhs_name, lhs_sym, dch, rhs_sp);
+                install_user_cs_and_delim(
+                    host,
+                    lhs_name,
+                    def,
+                    Some(dch),
+                    name_sp,
+                    decl_sp,
+                    is_global,
+                    preview,
+                );
+                return;
+            }
+            let delim_ch =
+                orig_cs.and_then(|orig| lookup_builtin_delimiter_raw(host, &format!("\\{orig}")));
             let witness =
                 UserControlSeqDef::compute_witness(lhs_name, false, Some(fid), 0, None, None, &[]);
             let def = UserControlSeqDef {
@@ -831,6 +943,22 @@ fn bind_let_target(
             host.activate_package(auto_pkg);
             builtin_spec = host.resolve_builtin_control_seq(rhs_cs);
         }
+        if is_delim_only_builtin_cs(rhs_cs)
+            && let Some(dch) = lookup_builtin_delimiter_raw(host, &format!("\\{rhs_cs}"))
+        {
+            let def = build_delim_alias_cs_def(host, lhs_name, lhs_sym, dch, rhs_sp);
+            install_user_cs_and_delim(
+                host,
+                lhs_name,
+                def,
+                Some(dch),
+                name_sp,
+                decl_sp,
+                is_global,
+                preview,
+            );
+            return;
+        }
         if let Some(bspec) = builtin_spec {
             let delim_ch = lookup_builtin_delimiter_raw(host, &format!("\\{rhs_cs}"));
             let witness = UserControlSeqDef::compute_witness(
@@ -860,6 +988,20 @@ fn bind_let_target(
             );
             return;
         }
+        if let Some(dch) = lookup_builtin_delimiter_raw(host, &format!("\\{rhs_cs}")) {
+            let def = build_delim_alias_cs_def(host, lhs_name, lhs_sym, dch, rhs_sp);
+            install_user_cs_and_delim(
+                host,
+                lhs_name,
+                def,
+                Some(dch),
+                name_sp,
+                decl_sp,
+                is_global,
+                preview,
+            );
+            return;
+        }
 
         // Case D: RHS is undefined (`\let\x=\undefined` or `\let\aa\bb`): install tombstone!
         let witness = UserControlSeqDef::compute_witness(lhs_name, true, None, 0, None, None, &[]);
@@ -882,7 +1024,21 @@ fn bind_let_target(
         return;
     }
 
-    // Case E: RHS is a character token (`\let\x=B`, `\let\x=|`, `\let\x={`, `\let\x=}`):
+    // Case E: RHS is a character token (`\let\x=B`, `\let\x=<`, `\let\x=|`, `\let\x={`, `\let\x=}`):
+    if let Some(dch) = lookup_builtin_delimiter_raw(host, rhs_txt) {
+        let def = build_delim_alias_cs_def(host, lhs_name, lhs_sym, dch, rhs_sp);
+        install_user_cs_and_delim(
+            host,
+            lhs_name,
+            def,
+            Some(dch),
+            name_sp,
+            decl_sp,
+            is_global,
+            preview,
+        );
+        return;
+    }
     let va = VirtualAtom {
         kind: rhs_kind,
         text: CompactAtomText::from_str_slice(rhs_txt),
@@ -891,7 +1047,6 @@ fn bind_let_target(
         alias_sym: None,
     };
     let (pieces, shape) = compile_macro_body_pieces(&[va], 0);
-    let delim_ch = lookup_builtin_delimiter_raw(host, rhs_txt);
     let witness = UserControlSeqDef::compute_witness(lhs_name, false, None, 0, None, None, &pieces);
     let def = UserControlSeqDef {
         name_sym: lhs_sym,
@@ -907,7 +1062,7 @@ fn bind_let_target(
         witness_hash128: witness,
     };
     install_user_cs_and_delim(
-        host, lhs_name, def, delim_ch, name_sp, decl_sp, is_global, preview,
+        host, lhs_name, def, None, name_sp, decl_sp, is_global, preview,
     );
 }
 
@@ -1017,18 +1172,15 @@ fn eval_futurelet(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
 
     let byte_len = mid_va.text.as_str().len() as u32;
     host.close_node(marker, None);
-    let _ = host.push_splice(
-        HostSpliceFrame {
-            atoms: Arc::from([mid_va]),
-            idx: 0,
-            call_span: mid_sp,
-            def_id: None,
-            byte_len,
-            isolated_eof: false,
-            after_eof_atom: None,
-        },
-        None,
-    );
+    host.push_continuation_splice(HostSpliceFrame {
+        atoms: Arc::from([mid_va]),
+        idx: 0,
+        call_span: mid_sp,
+        def_id: None,
+        byte_len,
+        isolated_eof: false,
+        after_eof_atom: None,
+    });
     None
 }
 

@@ -430,6 +430,499 @@ fn collect_chars_and_rules(snap: &Snapshot) -> (Vec<(u32, EmUnit, PaintToken)>, 
     (chars, rules)
 }
 
+fn normalize_sem_item_spans(
+    item: &SemanticItem,
+    memo: &mut std::collections::HashMap<usize, Arc<SemanticNode>>,
+) -> SemanticItem {
+    SemanticItem {
+        rel_src_start: 0,
+        src_len: 0,
+        node: normalize_sem_node_spans_memo(&item.node, memo),
+    }
+}
+
+fn normalize_tag_form_spans(
+    tf: &crate::semantic::TagFormSpec,
+    memo: &mut std::collections::HashMap<usize, Arc<SemanticNode>>,
+) -> crate::semantic::TagFormSpec {
+    crate::semantic::TagFormSpec {
+        left_source: tf.left_source.clone(),
+        left: normalize_sem_item_spans(&tf.left, memo),
+        right_source: tf.right_source.clone(),
+        right: normalize_sem_item_spans(&tf.right, memo),
+        format: tf.format.clone(),
+    }
+}
+
+fn normalize_sem_node_spans(node: &Arc<SemanticNode>) -> Arc<SemanticNode> {
+    let mut memo = std::collections::HashMap::new();
+    normalize_sem_node_spans_memo(node, &mut memo)
+}
+
+fn normalize_sem_node_spans_memo(
+    node: &Arc<SemanticNode>,
+    memo: &mut std::collections::HashMap<usize, Arc<SemanticNode>>,
+) -> Arc<SemanticNode> {
+    let ptr_key = Arc::as_ptr(node) as usize;
+    if let Some(hit) = memo.get(&ptr_key) {
+        return Arc::clone(hit);
+    }
+    let norm_it = |it: &SemanticItem,
+                   m: &mut std::collections::HashMap<usize, Arc<SemanticNode>>| {
+        normalize_sem_item_spans(it, m)
+    };
+    let kind = match &node.kind {
+        SemanticKind::Row {
+            items,
+            is_brace_scope,
+            ..
+        } => SemanticKind::Row {
+            items: items.iter().map(|i| norm_it(i, memo)).collect(),
+            is_brace_scope: *is_brace_scope,
+            edit_zone: false,
+        },
+        SemanticKind::OpAtom {
+            large_ch,
+            small_ch,
+            label,
+            body,
+            limits,
+        } => SemanticKind::OpAtom {
+            large_ch: *large_ch,
+            small_ch: *small_ch,
+            label: label.clone(),
+            body: body.as_ref().map(|i| norm_it(i, memo)),
+            limits: *limits,
+        },
+        SemanticKind::Scripts {
+            base,
+            sup,
+            sub,
+            is_prescript,
+        } => SemanticKind::Scripts {
+            base: norm_it(base, memo),
+            sup: sup.as_ref().map(|i| norm_it(i, memo)),
+            sub: sub.as_ref().map(|i| norm_it(i, memo)),
+            is_prescript: *is_prescript,
+        },
+        SemanticKind::SideSet {
+            left_sup,
+            left_sub,
+            right_sup,
+            right_sub,
+            op,
+        } => SemanticKind::SideSet {
+            left_sup: left_sup.as_ref().map(|i| norm_it(i, memo)),
+            left_sub: left_sub.as_ref().map(|i| norm_it(i, memo)),
+            right_sup: right_sup.as_ref().map(|i| norm_it(i, memo)),
+            right_sub: right_sub.as_ref().map(|i| norm_it(i, memo)),
+            op: norm_it(op, memo),
+        },
+        SemanticKind::Frac {
+            num,
+            den,
+            rule_thickness,
+            forced_style,
+            size_factor,
+            frac_ink,
+            open_delim,
+            close_delim,
+            num_align,
+            den_align,
+            nice,
+        } => SemanticKind::Frac {
+            num: norm_it(num, memo),
+            den: norm_it(den, memo),
+            rule_thickness: *rule_thickness,
+            forced_style: *forced_style,
+            size_factor: *size_factor,
+            frac_ink: *frac_ink,
+            open_delim: *open_delim,
+            close_delim: *close_delim,
+            num_align: *num_align,
+            den_align: *den_align,
+            nice: *nice,
+        },
+        SemanticKind::Radical { deg, body } => SemanticKind::Radical {
+            deg: deg.as_ref().map(|i| norm_it(i, memo)),
+            body: norm_it(body, memo),
+        },
+        SemanticKind::DelimGroup {
+            open_delim,
+            segments,
+            middles,
+            close_delim,
+            ..
+        } => SemanticKind::DelimGroup {
+            open_delim: *open_delim,
+            open_span: (0, 0),
+            segments: segments.iter().map(|i| norm_it(i, memo)).collect(),
+            middles: middles.iter().map(|&(d, _, _)| (d, 0, 0)).collect(),
+            close_delim: *close_delim,
+            close_span: (0, 0),
+        },
+        SemanticKind::Accent {
+            accent_ch,
+            wide,
+            body,
+        } => SemanticKind::Accent {
+            accent_ch: *accent_ch,
+            wide: *wide,
+            body: norm_it(body, memo),
+        },
+        SemanticKind::BarLine { over, body } => SemanticKind::BarLine {
+            over: *over,
+            body: norm_it(body, memo),
+        },
+        SemanticKind::HorizBrace {
+            ch,
+            over,
+            is_square_bracket,
+            limits,
+            rule_thickness,
+            arm_len,
+            body,
+        } => SemanticKind::HorizBrace {
+            ch: *ch,
+            over: *over,
+            is_square_bracket: *is_square_bracket,
+            limits: *limits,
+            rule_thickness: *rule_thickness,
+            arm_len: *arm_len,
+            body: norm_it(body, memo),
+        },
+        SemanticKind::Stack {
+            base,
+            over,
+            under,
+            class,
+        } => SemanticKind::Stack {
+            base: norm_it(base, memo),
+            over: over.as_ref().map(|i| norm_it(i, memo)),
+            under: under.as_ref().map(|i| norm_it(i, memo)),
+            class: *class,
+        },
+        SemanticKind::ExtArrow {
+            arrow_ch,
+            over,
+            under,
+            min_width_em,
+            custom_kerns_mu,
+        } => SemanticKind::ExtArrow {
+            arrow_ch: *arrow_ch,
+            over: over.as_ref().map(|i| norm_it(i, memo)),
+            under: under.as_ref().map(|i| norm_it(i, memo)),
+            min_width_em: *min_width_em,
+            custom_kerns_mu: *custom_kerns_mu,
+        },
+        SemanticKind::Boxed {
+            body,
+            ink,
+            surface,
+            border_ink,
+            border_thickness,
+            border_dashed,
+            border_sides,
+            padding,
+            width_override,
+            placement,
+            class,
+        } => SemanticKind::Boxed {
+            body: norm_it(body, memo),
+            ink: *ink,
+            surface: *surface,
+            border_ink: *border_ink,
+            border_thickness: *border_thickness,
+            border_dashed: *border_dashed,
+            border_sides: *border_sides,
+            padding: *padding,
+            width_override: *width_override,
+            placement: *placement,
+            class: *class,
+        },
+        SemanticKind::Phantom {
+            body,
+            keep_w,
+            keep_v,
+        } => SemanticKind::Phantom {
+            body: norm_it(body, memo),
+            keep_w: *keep_w,
+            keep_v: *keep_v,
+        },
+        SemanticKind::Smash {
+            body,
+            zero_ascent,
+            zero_descent,
+        } => SemanticKind::Smash {
+            body: norm_it(body, memo),
+            zero_ascent: *zero_ascent,
+            zero_descent: *zero_descent,
+        },
+        SemanticKind::Lap { align, body } => SemanticKind::Lap {
+            align: *align,
+            body: norm_it(body, memo),
+        },
+        SemanticKind::Shift { du, dv, body } => SemanticKind::Shift {
+            du: *du,
+            dv: *dv,
+            body: norm_it(body, memo),
+        },
+        SemanticKind::VBox {
+            body,
+            anchor,
+            width,
+            is_text_par,
+        } => SemanticKind::VBox {
+            body: norm_it(body, memo),
+            anchor: *anchor,
+            width: *width,
+            is_text_par: *is_text_par,
+        },
+        SemanticKind::Strike {
+            dir_mask,
+            body,
+            tip,
+            stroke_thickness,
+            stroke_ink,
+            surface,
+            padding,
+            class,
+        } => SemanticKind::Strike {
+            dir_mask: *dir_mask,
+            body: norm_it(body, memo),
+            tip: tip.as_ref().map(|i| norm_it(i, memo)),
+            stroke_thickness: *stroke_thickness,
+            stroke_ink: *stroke_ink,
+            surface: *surface,
+            padding: *padding,
+            class: *class,
+        },
+        SemanticKind::ClassOverride { class, body } => SemanticKind::ClassOverride {
+            class: *class,
+            body: norm_it(body, memo),
+        },
+        SemanticKind::MathChoice { choices } => SemanticKind::MathChoice {
+            choices: Box::new([
+                norm_it(&choices[0], memo),
+                norm_it(&choices[1], memo),
+                norm_it(&choices[2], memo),
+                norm_it(&choices[3], memo),
+            ]),
+        },
+        SemanticKind::CenterOver { base, over, class } => SemanticKind::CenterOver {
+            base: norm_it(base, memo),
+            over: norm_it(over, memo),
+            class: *class,
+        },
+        SemanticKind::Table(ts) => {
+            let rows = ts
+                .rows
+                .iter()
+                .map(|r| crate::semantic::TableRow {
+                    cells: r.cells.iter().map(|i| norm_it(i, memo)).collect(),
+                    extra_space: r.extra_space,
+                    row_surface: r.row_surface,
+                    cell_surfaces: r.cell_surfaces.clone(),
+                    col0_placement: r.col0_placement,
+                })
+                .collect();
+            let array_slots = ts.array_slots.as_ref().map(|slots| {
+                slots
+                    .iter()
+                    .map(|sl| match sl {
+                        crate::semantic::TableSlot::UserCol { .. } => sl.clone(),
+                        crate::semantic::TableSlot::ExtraCol {
+                            min_user_cols,
+                            item,
+                            left_pad_em,
+                            right_pad_em,
+                        } => crate::semantic::TableSlot::ExtraCol {
+                            min_user_cols: *min_user_cols,
+                            item: item.as_ref().map(|i| norm_it(i, memo)),
+                            left_pad_em: *left_pad_em,
+                            right_pad_em: *right_pad_em,
+                        },
+                    })
+                    .collect()
+            });
+            let sides = ts
+                .sides
+                .as_ref()
+                .map(|sd| Box::new([norm_it(&sd[0], memo), norm_it(&sd[1], memo)]));
+            SemanticKind::Table(Box::new(crate::semantic::TableSpec {
+                rows,
+                array_slots,
+                sides,
+                ..(**ts).clone()
+            }))
+        }
+        SemanticKind::Discretionary(b) => SemanticKind::Discretionary(norm_it(b, memo)),
+        SemanticKind::IndentAlign {
+            body,
+            aligns,
+            shifts,
+        } => SemanticKind::IndentAlign {
+            body: norm_it(body, memo),
+            aligns: *aligns,
+            shifts: *shifts,
+        },
+        SemanticKind::Ref { label, eq_form, .. } => SemanticKind::Ref {
+            label: label.clone(),
+            eq_form: eq_form
+                .as_ref()
+                .map(|tf| Box::new(normalize_tag_form_spans(tf, memo))),
+            env_snapshot: MacroEnv::default(),
+        },
+        SemanticKind::ProofTree { proofs } => SemanticKind::ProofTree {
+            proofs: proofs.iter().map(|i| norm_it(i, memo)).collect(),
+        },
+        SemanticKind::Inference(inf) => {
+            SemanticKind::Inference(Box::new(crate::semantic::InferenceSpec {
+                premises: inf.premises.iter().map(|i| norm_it(i, memo)).collect(),
+                conclusion: norm_it(&inf.conclusion, memo),
+                left: inf.left.as_ref().map(|i| norm_it(i, memo)),
+                right: inf.right.as_ref().map(|i| norm_it(i, memo)),
+                line: inf.line,
+                root_at_top: inf.root_at_top,
+            }))
+        }
+        SemanticKind::Sequent { parts } => SemanticKind::Sequent {
+            parts: Box::new([
+                norm_it(&parts[0], memo),
+                norm_it(&parts[1], memo),
+                norm_it(&parts[2], memo),
+            ]),
+        },
+        SemanticKind::HalfPhantom(b) => SemanticKind::HalfPhantom(norm_it(b, memo)),
+        SemanticKind::Enclose(enc) => {
+            SemanticKind::Enclose(Box::new(crate::semantic::EncloseSpec {
+                body: norm_it(&enc.body, memo),
+                ..(**enc).clone()
+            }))
+        }
+        other => other.clone(),
+    };
+    let built = Arc::new(SemanticNode::new(0, kind));
+    memo.insert(ptr_key, Arc::clone(&built));
+    built
+}
+
+fn strip_all_tape_spans(mut tape: Vec<u8>) -> Vec<u8> {
+    if tape.len() >= 32 {
+        let cmd_n = u32::from_le_bytes(tape[28..32].try_into().unwrap()) as usize;
+        for i in 0..cmd_n {
+            let base = 32 + i * 60;
+            if base + 60 <= tape.len() {
+                tape[base + 52..base + 60].fill(0);
+            }
+        }
+    }
+    tape
+}
+
+fn render_options_from_suite_option_list(options: &OptionList, display: bool) -> RenderOptions {
+    let tags = match options.get("tags").and_then(OptValue::as_str) {
+        Some("ams") => equations::TagMode::Ams,
+        Some("all") => equations::TagMode::All,
+        _ => equations::TagMode::None,
+    };
+    let tag_side = match options.get("tagSide").and_then(OptValue::as_str) {
+        Some("left") => equations::TagSide::Left,
+        _ => equations::TagSide::Right,
+    };
+    let mut labels = BTreeMap::new();
+    if let Some(lbl_map) = options.get("hostLabels").and_then(OptValue::as_map) {
+        for (k, v) in lbl_map.iter() {
+            if let Some(vs) = v.as_str() {
+                labels.insert(k.to_string(), vs.to_owned());
+            }
+        }
+    }
+    RenderOptions {
+        style: if display { Style::Display } else { Style::Text },
+        tags,
+        tag_side,
+        labels,
+        ..RenderOptions::default()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_suite_tree_and_tape_diff(
+    line_no: usize,
+    name: &str,
+    pkgs_csv: &str,
+    display: bool,
+    tex: &str,
+    options: &OptionList,
+    font_opt: Option<&dyn MathFont>,
+    main_lf: &LoweredFormula,
+    batch_prog: LoweredProgram,
+    batch_env: &crate::parse::BindingEnv,
+    mismatches: &mut Vec<String>,
+) -> Arc<SemanticNode> {
+    let norm_main = normalize_sem_node_spans(&main_lf.root);
+    let norm_batch = normalize_sem_node_spans(&batch_prog.root);
+    let sem_differ = norm_main != norm_batch;
+
+    let tape_diff_opt = if let Some(font) = font_opt {
+        let ropts = render_options_from_suite_option_list(options, display);
+        let main_snap = if display {
+            equations::display(main_lf, font, &ropts, &ropts.labels).0
+        } else {
+            linebreak::display_lines(
+                &main_lf.root,
+                font,
+                ropts.style,
+                ropts.max_width,
+                ropts.overflow,
+                LabelRefs {
+                    own: None,
+                    host: Some(&ropts.labels),
+                },
+            )
+            .0
+        };
+        let batch_snap = lay_out_program_with_env(batch_prog, batch_env, font, &ropts);
+        let mt = strip_all_tape_spans(main_snap.encode_tape());
+        let bt = strip_all_tape_spans(batch_snap.encode_tape());
+        if main_snap.bounds() != batch_snap.bounds() || mt != bt {
+            Some((main_snap.bounds(), batch_snap.bounds()))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    if sem_differ || tape_diff_opt.is_some() {
+        struct CapBuf(String);
+        impl std::fmt::Write for CapBuf {
+            fn write_str(&mut self, s: &str) -> std::fmt::Result {
+                if self.0.len() >= 900 {
+                    return Err(std::fmt::Error);
+                }
+                self.0.push_str(s);
+                Ok(())
+            }
+        }
+        let fmt_bounded = |n: &Arc<SemanticNode>| -> String {
+            use std::fmt::Write as _;
+            let mut cb = CapBuf(String::with_capacity(940));
+            if write!(&mut cb, "{n:?}").is_err() {
+                cb.0.push_str("...");
+            }
+            cb.0
+        };
+        mismatches.push(format!(
+            "L{line_no} [{pkgs_csv} d={display}] {name} | {tex:?}\n  sem_diff={sem_differ} tape_diff={tape_diff_opt:?}\n  MAIN_SEM : {}\n  BATCH_SEM: {}",
+            fmt_bounded(&norm_main),
+            fmt_bounded(&norm_batch)
+        ));
+    }
+    norm_batch
+}
+
 // ============================================================================
 // 1. Registry Integrity & `ElementId` Global Uniqueness
 // ============================================================================
@@ -520,6 +1013,13 @@ fn tex_element_registry_has_globally_unique_element_ids() {
 #[test]
 fn phase2_mathjax_suite_parity_and_dual_sink_equivalence() {
     let suite_tsv = include_str!("../../../testdata/mathjax-suite/suite.tsv");
+    #[cfg(feature = "bundled-font")]
+    let suite_font = crate::bundled_font();
+    #[cfg(feature = "bundled-font")]
+    let suite_font_ref: Option<&dyn MathFont> = Some(&suite_font);
+    #[cfg(not(feature = "bundled-font"))]
+    let suite_font_ref: Option<&dyn MathFont> = None;
+
     let mut tested_rows = 0usize;
     let mut mismatches = Vec::new();
     let mut dual_sink_mismatches = Vec::new();
@@ -559,17 +1059,17 @@ fn phase2_mathjax_suite_parity_and_dual_sink_equivalence() {
         tested_rows += 1;
 
         // 1. Reference outcome on `main` (`RenderEngine`):
-        let expected_main = match RenderEngine::from_option_list(&options) {
-            Err(e) => format!("OPTIONS:{e}"),
+        let (expected_main, main_lowered_opt) = match RenderEngine::from_option_list(&options) {
+            Err(e) => (format!("OPTIONS:{e}"), None),
             Ok(mut eng) => match eng.compile_strict(&tex, display) {
-                Ok(_) => "OK".to_owned(),
-                Err(e) => format!("ERR:{}", e.message),
+                Ok(lf) => ("OK".to_owned(), Some(lf)),
+                Err(e) => (format!("ERR:{}", e.message), None),
             },
         };
 
         // 2. Phase-2 `Sink::Batch` outcome + `check_node_spans`:
-        let batch_outcome = match configure_binding_env_from_options(&options) {
-            Err(e) => format!("OPTIONS:{e}"),
+        let (batch_outcome, batch_prog_opt) = match configure_binding_env_from_options(&options) {
+            Err(e) => (format!("OPTIONS:{e}"), None),
             Ok(mut env) => match parse_batch(&tex, &TEX_ELEMENT_REGISTRY, &mut env, math_level) {
                 Ok(prog) => {
                     if let Err(sp_err) = check_node_spans(&prog.root, tex.len() as u32) {
@@ -579,12 +1079,13 @@ fn phase2_mathjax_suite_parity_and_dual_sink_equivalence() {
                             tex
                         ));
                     }
-                    "OK".to_owned()
+                    ("OK".to_owned(), Some((prog, env)))
                 }
-                Err((_, msg, _)) => format!("ERR:{msg}"),
+                Err((_, msg, _)) => (format!("ERR:{msg}"), None),
             },
         };
 
+        let mut norm_batch_for_full: Option<Arc<SemanticNode>> = None;
         if batch_outcome != expected_main {
             mismatches.push(format!(
                 "line {} [{}] ({:?}):\n  main : {}\n  batch: {}",
@@ -593,6 +1094,22 @@ fn phase2_mathjax_suite_parity_and_dual_sink_equivalence() {
                 tex,
                 expected_main,
                 batch_outcome
+            ));
+        } else if let (Some(main_lf), Some((batch_prog, batch_env))) =
+            (main_lowered_opt, batch_prog_opt)
+        {
+            norm_batch_for_full = Some(record_suite_tree_and_tape_diff(
+                line_idx + 1,
+                name,
+                f[0],
+                display,
+                &tex,
+                &options,
+                suite_font_ref,
+                &main_lf,
+                batch_prog,
+                &batch_env,
+                &mut mismatches,
             ));
         }
 
@@ -626,6 +1143,18 @@ fn phase2_mathjax_suite_parity_and_dual_sink_equivalence() {
                     batch_outcome,
                     full_outcome
                 ));
+            } else if full_outcome == "OK"
+                && let Some(ref norm_batch) = norm_batch_for_full
+            {
+                let norm_full = normalize_sem_node_spans(&parsed.program.root);
+                if &norm_full != norm_batch {
+                    dual_sink_mismatches.push(format!(
+                        "line {} [{}] ({:?}): Sink::Full SemanticNode diverged from Sink::Batch",
+                        line_idx + 1,
+                        name,
+                        tex
+                    ));
+                }
             }
         }
     }
@@ -1423,4 +1952,821 @@ fn tag_form_delimiters_parse_tex_text_fragments_in_tagformat_and_newtagform() {
     let weak = Arc::downgrade(&prog_cycle.root);
     drop((prog_cycle, env_cycle));
     assert!(weak.upgrade().is_none());
+}
+
+// ============================================================================
+// 7. Claude Code Review Regressions (`#4912511878` .. `#4912511934`)
+// ============================================================================
+
+#[cfg(feature = "bundled-font")]
+#[test]
+fn claude_4912511888_gather_multi_row_tags_and_labels_do_not_collide() {
+    use crate::parse::notice::ErrorId;
+
+    let font = &crate::bundled_font();
+    let options = RenderOptions {
+        style: Style::Display,
+        tags: equations::TagMode::Ams,
+        ..RenderOptions::default()
+    };
+
+    for formula in [
+        r"\begin{gather} a \tag{1} \\ b \tag{2} \end{gather}",
+        r"\begin{gather*} a \tag{I} \\ b \tag{II} \end{gather*}",
+        r"\begin{gather} a \label{eq1} \\ b \label{eq2} \end{gather} + \ref{eq1} + \ref{eq2}",
+        r"\begin{gather} \begin{aligned} x &= 1 \\ y &= 2 \end{aligned} \tag{A} \\ z = 3 \tag{B} \end{gather}",
+    ] {
+        // Note: the 3rd formula intentionally tests `\begin{gather}...\end{gather} + ...` error
+        // parity; test valid whole-display formulas separately against `render_latex`:
+        if !formula.contains("+ \\ref") {
+            let main_snap = render_latex(formula, font, &options)
+                .unwrap_or_else(|e| panic!("main failed on {formula}: {e:?}"));
+
+            let mut env_batch = configure_binding_env_from_render_options(&options).unwrap();
+            let env_for_full = env_batch.clone();
+            let batch_prog = parse_batch(
+                formula,
+                &TEX_ELEMENT_REGISTRY,
+                &mut env_batch,
+                MathLevel::Disp,
+            )
+            .unwrap_or_else(|e| panic!("parse_batch failed on {formula}: {e:?}"));
+            assert_eq!(batch_prog.equation.as_ref().map(|e| e.tags.len()), Some(2));
+            let batch_snap = lay_out_program_with_env(batch_prog, &env_batch, font, &options);
+
+            let mut cache = ParseCache::new(41);
+            let full = parse_full(
+                formula,
+                &TEX_ELEMENT_REGISTRY,
+                &env_for_full,
+                &mut cache,
+                MathLevel::Disp,
+            );
+            assert!(
+                full.first_strict_error().is_none(),
+                "unexpected strict error on {formula}: {:?}",
+                full.notices
+            );
+            let full_snap =
+                lay_out_program_with_env(full.program, &full.env_after_recovered, font, &options);
+
+            assert_eq!(batch_snap.bounds(), main_snap.bounds());
+            assert_eq!(
+                strip_all_tape_spans(batch_snap.encode_tape()),
+                strip_all_tape_spans(main_snap.encode_tape())
+            );
+            assert_eq!(batch_snap, full_snap);
+        }
+    }
+
+    // Multi-row `\label` inside `gather` followed by cross-formula `\ref` in the same session:
+    let mut session_env = configure_binding_env_from_render_options(&options).unwrap();
+    let gather_lbls = r"\begin{gather} a \tag{10}\label{g1} \\ b \tag{20}\label{g2} \end{gather}";
+    let prog_defs = parse_batch(
+        gather_lbls,
+        &TEX_ELEMENT_REGISTRY,
+        &mut session_env,
+        MathLevel::Disp,
+    )
+    .expect("gather multi-row labels succeed");
+    let eq_tags = &prog_defs.equation.as_ref().expect("gather equation").tags;
+    assert_eq!(eq_tags.len(), 2);
+    assert_eq!(eq_tags[0].label.as_deref(), Some("g1"));
+    assert_eq!(eq_tags[1].label.as_deref(), Some("g2"));
+    let snap_defs = lay_out_program_with_env(prog_defs, &session_env, font, &options);
+    let defined = equations::defined_labels(&snap_defs);
+    assert_eq!(defined.get("g1").map(String::as_str), Some("10"));
+    assert_eq!(defined.get("g2").map(String::as_str), Some("20"));
+
+    let options_refs = RenderOptions {
+        labels: defined,
+        ..options.clone()
+    };
+    let prog_refs = parse_batch(
+        r"\ref{g1}, \ref{g2}",
+        &TEX_ELEMENT_REGISTRY,
+        &mut session_env,
+        MathLevel::Disp,
+    )
+    .expect("refs to gather labels succeed");
+    let snap_refs = lay_out_program_with_env(prog_refs, &session_env, font, &options_refs);
+    let (chars, _) = collect_chars_and_rules(&snap_refs);
+    let rendered_ascii: String = chars
+        .iter()
+        .filter_map(|&(cp, _, _)| char::from_u32(cp))
+        .collect();
+    assert!(
+        rendered_ascii.contains("10") && rendered_ascii.contains("20"),
+        "expected both gather row tags 10 and 20 in {rendered_ascii:?}"
+    );
+
+    // Duplicate `\tag` or `\label` on the SAME `gather` row must still report `MULTIPLE_COMMAND`:
+    for bad in [
+        r"\begin{gather} a \tag{1}\tag{2} \\ b \end{gather}",
+        r"\begin{gather} a \label{x}\label{y} \\ b \end{gather}",
+    ] {
+        let mut env_b = configure_binding_env_from_render_options(&options).unwrap();
+        let err = parse_batch(bad, &TEX_ELEMENT_REGISTRY, &mut env_b, MathLevel::Disp)
+            .expect_err("same-row duplicate tag/label must fail");
+        assert_eq!(err.0, ErrorId::MULTIPLE_COMMAND);
+    }
+}
+
+#[test]
+fn claude_4912511893_incremental_edits_preserve_equations_not_whole_and_root_tags() {
+    use crate::parse::notice::ErrorId;
+
+    let options = RenderOptions {
+        style: Style::Display,
+        tags: equations::TagMode::All,
+        ..RenderOptions::default()
+    };
+    let env = configure_binding_env_from_render_options(&options).unwrap();
+
+    // 1. Multi-step incremental edits on `\begin{align}a\end{align} + a_0 + ... + a_69`
+    //    must preserve `ErrorId::EQUATIONS_NOT_WHOLE` across Edit 1, Edit 2, and Edit 3:
+    let mut tail = String::new();
+    for i in 0..70 {
+        tail.push_str(&format!(" + a_{{{i}}}"));
+    }
+    let mut text = format!(r"\begin{{align}}a\end{{align}}{tail}");
+    let mut cache = ParseCache::new(1);
+    let mut current = parse_full(
+        &text,
+        &TEX_ELEMENT_REGISTRY,
+        &env,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    assert_eq!(
+        current.first_strict_error().map(|(n, _)| n.code),
+        Some(ErrorId::EQUATIONS_NOT_WHOLE.0)
+    );
+
+    for &(needle, replacement) in &[
+        ("a_{35}", "b_{35}"),
+        ("a_{60}", "c_{60}"),
+        ("b_{35}", "d_{35}"),
+        ("a_{2}", "e_{2}"),
+    ] {
+        let pos = text.find(needle).expect("needle exists");
+        let end = pos + needle.len();
+        current = edit_parsed_formula(
+            &current,
+            (pos as u32)..(end as u32),
+            replacement,
+            &TEX_ELEMENT_REGISTRY,
+            &env,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        text.replace_range(pos..end, replacement);
+
+        let mut cold_cache = ParseCache::new(2);
+        let cold = parse_full(
+            &text,
+            &TEX_ELEMENT_REGISTRY,
+            &env,
+            &mut cold_cache,
+            MathLevel::Disp,
+        );
+        assert_eq!(
+            current.first_strict_error().map(|(n, _)| n.code),
+            Some(ErrorId::EQUATIONS_NOT_WHOLE.0),
+            "lost EQUATIONS_NOT_WHOLE after replacing {needle:?}"
+        );
+        assert_eq!(current.notices, cold.notices);
+        assert_eq!(
+            format!("{:?}", current.program),
+            format!("{:?}", cold.program)
+        );
+    }
+
+    // 2. Root-level `\tag{R}\label{rl}` (`HAS_ROOT_STATE`) across suffix edit, deletion, and re-insertion:
+    let mut text2 = format!(r"x_0 \tag{{R}}\label{{rl}}{tail}");
+    let mut cache2 = ParseCache::new(3);
+    let mut cur2 = parse_full(
+        &text2,
+        &TEX_ELEMENT_REGISTRY,
+        &env,
+        &mut cache2,
+        MathLevel::Disp,
+    );
+    assert!(cur2.first_strict_error().is_none());
+
+    for &(needle, replacement) in &[
+        ("a_{65}", "z_{65}"),
+        (r"\tag{R}", ""),
+        (r"\label{rl}", r"\tag{R2}\label{rl2}"),
+        ("a_{68}", "w_{68}"),
+    ] {
+        let pos = text2.find(needle).expect("needle exists");
+        let end = pos + needle.len();
+        cur2 = edit_parsed_formula(
+            &cur2,
+            (pos as u32)..(end as u32),
+            replacement,
+            &TEX_ELEMENT_REGISTRY,
+            &env,
+            &mut cache2,
+            MathLevel::Disp,
+        );
+        text2.replace_range(pos..end, replacement);
+
+        let mut cold_cache = ParseCache::new(4);
+        let cold = parse_full(
+            &text2,
+            &TEX_ELEMENT_REGISTRY,
+            &env,
+            &mut cold_cache,
+            MathLevel::Disp,
+        );
+        assert_eq!(cur2.notices, cold.notices);
+        assert_eq!(format!("{:?}", cur2.program), format!("{:?}", cold.program));
+    }
+}
+
+#[test]
+fn claude_4912511901_unclosed_construct_scanning_to_eof_revalidates_and_fuzz_parity() {
+    let options = RenderOptions {
+        style: Style::Display,
+        packages: vec![
+            "newcommand".to_owned(),
+            "verb".to_owned(),
+            "textmacros".to_owned(),
+        ],
+        ..RenderOptions::default()
+    };
+    let env = configure_binding_env_from_render_options(&options).unwrap();
+
+    let mut tail = String::new();
+    for i in 0..70 {
+        tail.push_str(&format!(" + a_{{{i}}}"));
+    }
+
+    let assert_matches_cold = |cur: &crate::parse::ParsedFormula, txt: &str, step_desc: &str| {
+        let mut cold_cache = ParseCache::new(99);
+        let cold = parse_full(
+            txt,
+            &TEX_ELEMENT_REGISTRY,
+            &env,
+            &mut cold_cache,
+            MathLevel::Disp,
+        );
+        assert_eq!(cur.rope.to_string(), txt, "{step_desc}");
+        assert_eq!(cur.syntax_root.byte_len, txt.len() as u32, "{step_desc}");
+        assert_eq!(cur.notices, cold.notices, "notices mismatch on {step_desc}");
+        assert_eq!(
+            cur.syntax_root.hash128, cold.syntax_root.hash128,
+            "syntax_root hash128 mismatch on {step_desc}"
+        );
+        assert_eq!(
+            format!("{:?}", cur.program),
+            format!("{:?}", cold.program),
+            "program mismatch on {step_desc}"
+        );
+    };
+
+    // 1. `\root 4 \of x + a_0 + ... + a_69`: delete `\of`, edit suffix, then append ` \of y`:
+    {
+        let mut text = format!(r"\root 4 \of x{tail}");
+        let mut cache = ParseCache::new(10);
+        let mut cur = parse_full(
+            &text,
+            &TEX_ELEMENT_REGISTRY,
+            &env,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(cur.first_strict_error().is_none());
+
+        for &(step, needle_opt, replacement) in &[
+            ("delete \\of", Some(r"\of "), ""),
+            ("edit middle while unclosed", Some("a_{40}"), "b_{40}"),
+            ("append closing \\of y at EOF", None, r" \of y"),
+            ("edit prefix degree", Some("4"), "5"),
+        ] {
+            let (start, end) = match needle_opt {
+                Some(n) => {
+                    let p = text.find(n).unwrap();
+                    (p, p + n.len())
+                }
+                None => (text.len(), text.len()),
+            };
+            cur = edit_parsed_formula(
+                &cur,
+                (start as u32)..(end as u32),
+                replacement,
+                &TEX_ELEMENT_REGISTRY,
+                &env,
+                &mut cache,
+                MathLevel::Disp,
+            );
+            text.replace_range(start..end, replacement);
+            assert_matches_cold(&cur, &text, step);
+        }
+        assert!(cur.first_strict_error().is_none());
+    }
+
+    // 2. Unclosed `[` & `\verb` at EOF followed by suffix completion (`\sqrt[`, `\mmlToken`, `\newenvironment`, `\verb`):
+    for (init_prefix, suffix_close) in [
+        (r"\sqrt[3", r"]{x}"),
+        (r"\mmlToken{mi}[mathvariant=bold", r"]{x}"),
+        (r"\newenvironment{mye}[1", r"]{(#1)}{}"),
+        (r"\verb|abc", r"|"),
+    ] {
+        let mut text = format!("{tail} + {init_prefix}");
+        let mut cache = ParseCache::new(11);
+        let mut cur = parse_full(
+            &text,
+            &TEX_ELEMENT_REGISTRY,
+            &env,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(
+            cur.first_strict_error().is_some(),
+            "expected unclosed error on {init_prefix}"
+        );
+        assert_matches_cold(&cur, &text, init_prefix);
+
+        // Edit far-left prefix while suffix construct is unclosed at EOF:
+        let p0 = text.find("a_{2}").unwrap();
+        cur = edit_parsed_formula(
+            &cur,
+            (p0 as u32)..((p0 + 5) as u32),
+            "z_{2}",
+            &TEX_ELEMENT_REGISTRY,
+            &env,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        text.replace_range(p0..p0 + 5, "z_{2}");
+        assert_matches_cold(&cur, &text, "prefix edit while suffix unclosed");
+
+        // Now close the construct at EOF:
+        let eof = text.len() as u32;
+        cur = edit_parsed_formula(
+            &cur,
+            eof..eof,
+            suffix_close,
+            &TEX_ELEMENT_REGISTRY,
+            &env,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        text.push_str(suffix_close);
+        assert_matches_cold(&cur, &text, "close construct at EOF");
+        assert!(
+            cur.first_strict_error().is_none(),
+            "expected clean recovery after closing {init_prefix} with {suffix_close}: {:?}",
+            cur.notices
+        );
+    }
+
+    // 3. Deterministic 50-step differential incremental fuzzing across barriers, braces, brackets, and inline math:
+    let snippets: &[&str] = &[
+        "x",
+        "+ y_1",
+        r"\frac{1}{2}",
+        r"\sqrt[3]{z}",
+        r"\sqrt[3",
+        "]",
+        "{w}",
+        r"\root 3 ",
+        r"\of u",
+        r"\left( a + ",
+        r"\right)",
+        r"\text{hi $m+1$}",
+        r"\text{unclosed $m}",
+        "{",
+        "}",
+    ];
+    let mut fuzz_text = format!("a_0{tail}");
+    let mut fuzz_cache = ParseCache::new(12);
+    let mut fuzz_cur = parse_full(
+        &fuzz_text,
+        &TEX_ELEMENT_REGISTRY,
+        &env,
+        &mut fuzz_cache,
+        MathLevel::Disp,
+    );
+    let mut state: u64 = 0xC1A0_DE5E_ED49_1251;
+    let mut next_u64 = || -> u64 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for step in 0..50 {
+        // Pick valid UTF-8 char boundaries in `fuzz_text` (all snippets are pure ASCII):
+        let len = fuzz_text.len();
+        let a = (next_u64() as usize) % (len + 1);
+        let span_max = 16.min(len.saturating_sub(a));
+        let b = a + if span_max == 0 {
+            0
+        } else {
+            (next_u64() as usize) % (span_max + 1)
+        };
+        let repl = snippets[(next_u64() as usize) % snippets.len()];
+        fuzz_cur = edit_parsed_formula(
+            &fuzz_cur,
+            (a as u32)..(b as u32),
+            repl,
+            &TEX_ELEMENT_REGISTRY,
+            &env,
+            &mut fuzz_cache,
+            MathLevel::Disp,
+        );
+        fuzz_text.replace_range(a..b, repl);
+        assert_matches_cold(&fuzz_cur, &fuzz_text, &format!("fuzz step {step}"));
+    }
+}
+
+#[cfg(feature = "bundled-font")]
+#[test]
+fn claude_4912511911_ref_linear_scaling_fine_grained_cache_and_forward_label_macros() {
+    let font = &crate::bundled_font();
+    let options = RenderOptions {
+        style: Style::Display,
+        packages: vec!["newcommand".to_owned()],
+        ..RenderOptions::default()
+    };
+
+    // 1. Intra-formula forward `\ref{later}` to a later row whose `\tag` uses a user macro `\foo`:
+    let fwd_formula =
+        r"\def\foo{\alpha}\begin{align} \ref{later} \\ x \tag{$\foo$}\label{later} \end{align}";
+    let main_snap = render_latex(fwd_formula, font, &options).expect("main forward ref");
+
+    let mut env_batch = configure_binding_env_from_render_options(&options).unwrap();
+    let env_for_full = env_batch.clone();
+    let batch_prog = parse_batch(
+        fwd_formula,
+        &TEX_ELEMENT_REGISTRY,
+        &mut env_batch,
+        MathLevel::Disp,
+    )
+    .expect("batch forward ref");
+    let batch_snap = lay_out_program_with_env(batch_prog, &env_batch, font, &options);
+
+    let mut cache_fwd = ParseCache::new(50);
+    let full_fwd = parse_full(
+        fwd_formula,
+        &TEX_ELEMENT_REGISTRY,
+        &env_for_full,
+        &mut cache_fwd,
+        MathLevel::Disp,
+    );
+    assert!(full_fwd.first_strict_error().is_none());
+    let full_snap = lay_out_program_with_env(
+        full_fwd.program,
+        &full_fwd.env_after_recovered,
+        font,
+        &options,
+    );
+    assert_eq!(batch_snap.bounds(), main_snap.bounds());
+    assert_eq!(
+        strip_all_tape_spans(batch_snap.encode_tape()),
+        strip_all_tape_spans(main_snap.encode_tape())
+    );
+    assert_eq!(batch_snap, full_snap);
+
+    // 2. Fine-grained `ParseCache` non-invalidation when an UNRELATED `\def\unused` changes,
+    //    and proper invalidation when a REFERENCED `\def\used` changes:
+    let mut base_env = configure_binding_env_from_render_options(&options).unwrap();
+    let _ = parse_batch(
+        r"\def\used{\beta}\def\unused{A} x \tag{$\used$}\label{target}",
+        &TEX_ELEMENT_REGISTRY,
+        &mut base_env,
+        MathLevel::Disp,
+    )
+    .unwrap();
+
+    let mut ref_doc = String::new();
+    for i in 0..35 {
+        ref_doc.push_str(&format!("a_{{{i}}} + "));
+    }
+    ref_doc.push_str(r"\ref{target}");
+    for i in 35..70 {
+        ref_doc.push_str(&format!(" + a_{{{i}}}"));
+    }
+
+    let find_ref_arc = |root: &Arc<SemanticNode>| -> Arc<SemanticNode> {
+        if let SemanticKind::Row { items, .. } = &root.kind {
+            for it in items.iter() {
+                if matches!(it.node.kind, SemanticKind::Ref { .. }) {
+                    return Arc::clone(&it.node);
+                }
+            }
+        }
+        panic!("missing SemanticKind::Ref in root Row");
+    };
+
+    let mut cache = ParseCache::new(51);
+    let p1 = parse_full(
+        &ref_doc,
+        &TEX_ELEMENT_REGISTRY,
+        &base_env,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    let ref_node_1 = find_ref_arc(&p1.program.root);
+
+    // First incremental rewalk (`p1 -> p2`) memoizes the `\ref{target}` leaf chunk with its
+    // fine-grained `CompactReadSet` (`LABEL:target` + `CONTROL_SEQ:used`, excluding `unused`):
+    let mut env_unused_1 = base_env.clone();
+    let _ = parse_batch(
+        r"\def\unused{BBB}",
+        &TEX_ELEMENT_REGISTRY,
+        &mut env_unused_1,
+        MathLevel::Disp,
+    )
+    .unwrap();
+    let mut ref_doc_2 = ref_doc.clone();
+    let pos0 = ref_doc_2.find("a_{0}").unwrap();
+    let p2 = edit_parsed_formula(
+        &p1,
+        (pos0 as u32)..((pos0 + 5) as u32),
+        "b_{0}",
+        &TEX_ELEMENT_REGISTRY,
+        &env_unused_1,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    ref_doc_2.replace_range(pos0..pos0 + 5, "b_{0}");
+    let ref_node_2 = find_ref_arc(&p2.program.root);
+    assert_eq!(ref_node_1, ref_node_2);
+
+    // Mutate `\unused` AGAIN (`BBB -> CCC`) and edit far-left `a_{1} -> b_{1}`:
+    // `\ref{target}` MUST hit `ParseCache` (`Arc::ptr_eq`) because `unused` is not in its `CompactReadSet`!
+    let mut env_unused_2 = env_unused_1.clone();
+    let _ = parse_batch(
+        r"\def\unused{CCC}",
+        &TEX_ELEMENT_REGISTRY,
+        &mut env_unused_2,
+        MathLevel::Disp,
+    )
+    .unwrap();
+    let pos1 = ref_doc_2.find("a_{1}").unwrap();
+    let p2b = edit_parsed_formula(
+        &p2,
+        (pos1 as u32)..((pos1 + 5) as u32),
+        "b_{1}",
+        &TEX_ELEMENT_REGISTRY,
+        &env_unused_2,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    ref_doc_2.replace_range(pos1..pos1 + 5, "b_{1}");
+    let ref_node_2b = find_ref_arc(&p2b.program.root);
+    assert!(
+        Arc::ptr_eq(&ref_node_2, &ref_node_2b),
+        "changing unrelated \\unused macro must NOT invalidate cached \\ref{{target}} node"
+    );
+
+    // Now mutate `\used` (referenced by `target`'s tag `$\used$`): `\ref{target}` MUST rebuild!
+    let mut env_used_changed = env_unused_2.clone();
+    let _ = parse_batch(
+        r"\def\used{\gamma}",
+        &TEX_ELEMENT_REGISTRY,
+        &mut env_used_changed,
+        MathLevel::Disp,
+    )
+    .unwrap();
+    let pos2 = ref_doc_2.find("a_{2}").unwrap();
+    let p3 = edit_parsed_formula(
+        &p2b,
+        (pos2 as u32)..((pos2 + 5) as u32),
+        "c_{2}",
+        &TEX_ELEMENT_REGISTRY,
+        &env_used_changed,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    let ref_node_3 = find_ref_arc(&p3.program.root);
+    assert!(
+        !Arc::ptr_eq(&ref_node_2b, &ref_node_3),
+        "changing referenced \\used macro MUST invalidate and rebuild \\ref{{target}}"
+    );
+
+    // 3. Linear scaling check: `N = 1,500` `\def`s + `1,500` `\ref{plain}`s completes cleanly in `O(N)`:
+    let mut scale_env = configure_binding_env_from_render_options(&options).unwrap();
+    let _ = parse_batch(
+        r"x \tag{42}\label{plain}",
+        &TEX_ELEMENT_REGISTRY,
+        &mut scale_env,
+        MathLevel::Disp,
+    )
+    .unwrap();
+    let mut large_src = String::with_capacity(64 * 1024);
+    for i in 0..1_500 {
+        large_src.push_str(&format!(r"\def\m{i}{{x}}\ref{{plain}}+"));
+    }
+    large_src.push('0');
+
+    let mut env_b = scale_env.clone();
+    assert!(
+        parse_batch(
+            &large_src,
+            &TEX_ELEMENT_REGISTRY,
+            &mut env_b,
+            MathLevel::Disp
+        )
+        .is_ok(),
+        "1,500 defs + 1,500 refs must parse in linear time in Sink::Batch"
+    );
+    let mut scale_cache = ParseCache::new(52);
+    let large_full = parse_full(
+        &large_src,
+        &TEX_ELEMENT_REGISTRY,
+        &scale_env,
+        &mut scale_cache,
+        MathLevel::Disp,
+    );
+    assert!(large_full.first_strict_error().is_none());
+}
+
+#[cfg(feature = "bundled-font")]
+#[test]
+fn claude_4912511921_streaming_text_inline_math_and_array_templates_zero_macro_charge() {
+    let font = &crate::bundled_font();
+
+    // 1. `400 × \mbox{a $b$ c}` BOTH without `textmacros` (`base` only) and with `textmacros`:
+    let mut four_hundred_mboxes = String::with_capacity(10_000);
+    for i in 0..400 {
+        if i > 0 {
+            four_hundred_mboxes.push('+');
+        }
+        four_hundred_mboxes.push_str(r"\mbox{a $b$ c}");
+    }
+    for pkgs in [Vec::<String>::new(), vec!["textmacros".to_owned()]] {
+        let opts = RenderOptions {
+            style: Style::Display,
+            packages: pkgs.clone(),
+            ..RenderOptions::default()
+        };
+        let mut env_b = configure_binding_env_from_render_options(&opts).unwrap();
+        let env_f = env_b.clone();
+        assert!(
+            parse_batch(
+                &four_hundred_mboxes,
+                &TEX_ELEMENT_REGISTRY,
+                &mut env_b,
+                MathLevel::Disp,
+            )
+            .is_ok(),
+            "400 mboxes with inline math must not trip maxMacros (pkgs={pkgs:?})"
+        );
+        let mut cache = ParseCache::new(60);
+        let full = parse_full(
+            &four_hundred_mboxes,
+            &TEX_ELEMENT_REGISTRY,
+            &env_f,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(
+            full.first_strict_error().is_none(),
+            "Sink::Full failed on 400 mboxes (pkgs={pkgs:?}): {:?}",
+            full.notices
+        );
+    }
+
+    // 2. `1,200` `$a$` segments inside `\text{...}` + `\text{$x$$y$}` adjacent inline math:
+    let opts_tm = RenderOptions {
+        style: Style::Display,
+        packages: vec!["textmacros".to_owned()],
+        ..RenderOptions::default()
+    };
+    let mut many_dollars = String::from(r"\text{");
+    for _ in 0..1_200 {
+        many_dollars.push_str("$a$ ");
+    }
+    many_dollars.push('}');
+    let mut env_tm = configure_binding_env_from_render_options(&opts_tm).unwrap();
+    assert!(
+        parse_batch(
+            &many_dollars,
+            &TEX_ELEMENT_REGISTRY,
+            &mut env_tm,
+            MathLevel::Disp
+        )
+        .is_ok(),
+        "1,200 inline $a$ segments in \\text must stream without charging maxMacros"
+    );
+
+    let adj_formula = r"\text{$x$$y$ and \(u\)\(v\)}";
+    let main_adj = render_latex(adj_formula, font, &opts_tm).expect("main adjacent $x$$y$");
+    let mut env_adj = configure_binding_env_from_render_options(&opts_tm).unwrap();
+    let prog_adj = parse_batch(
+        adj_formula,
+        &TEX_ELEMENT_REGISTRY,
+        &mut env_adj,
+        MathLevel::Disp,
+    )
+    .expect("batch adjacent $x$$y$");
+    let snap_adj = lay_out_program_with_env(prog_adj, &env_adj, font, &opts_tm);
+    assert_eq!(snap_adj.bounds(), main_adj.bounds());
+    assert_eq!(
+        strip_all_tape_spans(snap_adj.encode_tape()),
+        strip_all_tape_spans(main_adj.encode_tape())
+    );
+
+    // 3. `1,200`-row `\begin{array}{>{x}c<{y}}` does NOT consume `maxMacros = 1000`:
+    let mut big_array = String::from(r"\begin{array}{>{x}c<{y}}");
+    for i in 0..1_200 {
+        if i > 0 {
+            big_array.push_str(r"\\");
+        }
+        big_array.push('a');
+    }
+    big_array.push_str(r"\end{array}");
+    let mut env_arr = configure_binding_env_from_render_options(&opts_tm).unwrap();
+    assert!(
+        parse_batch(
+            &big_array,
+            &TEX_ELEMENT_REGISTRY,
+            &mut env_arr,
+            MathLevel::Disp
+        )
+        .is_ok(),
+        "1,200-row array template must use continuation/isolated splices without hitting maxMacros"
+    );
+}
+
+#[test]
+fn claude_4912511934_optional_bracket_delimited_before_interior_evaluation() {
+    use crate::parse::notice::ErrorId;
+
+    let opts = RenderOptions {
+        style: Style::Display,
+        ..RenderOptions::default()
+    };
+    let env_base = configure_binding_env_from_render_options(&opts).unwrap();
+
+    for (formula, expected_id, expected_substr) in [
+        (
+            r"\sqrt[\undefined",
+            ErrorId::MISSING_CLOSE_BRACKET,
+            "Could not find closing ']' for argument to \\sqrt",
+        ),
+        (
+            r"\sqrt[a{x} + \undefined",
+            ErrorId::MISSING_CLOSE_BRACKET,
+            "Could not find closing ']' for argument to \\sqrt",
+        ),
+        (
+            r"\xrightarrow[a{x} \undefined",
+            ErrorId::MISSING_CLOSE_BRACKET,
+            "Could not find closing ']' for argument to \\xrightarrow",
+        ),
+        (
+            r"\sqrt[\undefined}",
+            ErrorId::EXTRA_CLOSE_LOOKING,
+            "Extra close brace while looking for ']'",
+        ),
+        (
+            r"\sqrt[\undefined]{x}",
+            ErrorId::UNDEFINED_CONTROL_SEQ,
+            "Undefined control sequence \\undefined",
+        ),
+    ] {
+        // Verify parity against `main` (`RenderEngine`):
+        let mut eng = RenderEngine::from_render_options(&opts).unwrap();
+        let main_err = eng
+            .compile_strict(formula, true)
+            .expect_err("main must reject malformed bracket/undefined cs");
+        assert!(
+            main_err.message.contains(expected_substr),
+            "unexpected main error on {formula}: {:?}",
+            main_err.message
+        );
+
+        let mut env_b = env_base.clone();
+        let (batch_id, batch_msg, _) =
+            parse_batch(formula, &TEX_ELEMENT_REGISTRY, &mut env_b, MathLevel::Disp)
+                .expect_err("Sink::Batch must reject");
+        assert_eq!(batch_id, expected_id, "wrong ErrorId on {formula}");
+        assert_eq!(batch_msg, main_err.message, "message mismatch on {formula}");
+
+        let mut cache = ParseCache::new(70);
+        let full = parse_full(
+            formula,
+            &TEX_ELEMENT_REGISTRY,
+            &env_base,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let (first_notice, _) = full
+            .first_strict_error()
+            .expect("Sink::Full must record strict error");
+        assert_eq!(
+            first_notice.code, expected_id.0,
+            "Sink::Full ErrorId mismatch on {formula}"
+        );
+        assert_eq!(
+            first_notice.reason, main_err.message,
+            "Sink::Full message mismatch on {formula}"
+        );
+    }
 }

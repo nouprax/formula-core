@@ -714,6 +714,7 @@ fn splice_root_window(
         used_expansions_after_mid,
         max_macros,
         max_buffer,
+        hit_construct_eof,
     ) = calls.run(async {
         let mut host = Host::new(
             calls.clone(),
@@ -750,6 +751,7 @@ fn splice_root_window(
             host.budget.used_expansions,
             host.budget.max_macros,
             host.budget.max_buffer,
+            host.hit_construct_eof,
         )
     });
 
@@ -758,7 +760,8 @@ fn splice_root_window(
         || used_expansions_after_mid.saturating_add(right_expansions) > max_macros
         || (win.left_tree.is_some() && reached_left)
         || (win.right_tree.is_some()
-            && (exit_style != entry_style
+            && (hit_construct_eof
+                || exit_style != entry_style
                 || mid_root
                     .flags
                     .intersects(NodeFlags::HAS_STYLE_WRITE.union(NodeFlags::RECOVERED_AT_END))
@@ -826,9 +829,28 @@ fn splice_root_window(
         }
     }
 
+    // Route root finalization through the single `GrammarHooks::finalize_root_program` entry point
+    // (`Claude #4912511893`):
+    let mut fin_builder = FullBuilder::new();
+    let program = {
+        let fin_cursor = CoreCursor::new(next_rope, 0, 0, LexMode::Math, Some(Vec::new()));
+        let mut fin_host = Host::new(
+            calls,
+            next_rope,
+            registry,
+            fin_cursor,
+            &mut working_env,
+            None,
+            entry_style,
+            Sink::Full(&mut fin_builder),
+        );
+        (registry.hooks.finalize_root_program)(&mut fin_host, next_rope.byte_len(), &final_items)
+    };
+
     // Because `can_splice_root_window` rejected `prev` with any notices, `mid_builder.notices`
-    // is the exact complete notice list for the spliced formula!
+    // plus any root-finalizer notices form the complete notice list for the spliced formula!
     let mut merged_notices: Vec<Notice> = mid_builder.notices;
+    merged_notices.extend(fin_builder.notices);
     resequence_strict_notices(&mut merged_notices);
 
     let mid_scopes = mid_root.chunks.summary.scopes_opened;
@@ -849,15 +871,13 @@ fn splice_root_window(
         ))
     };
 
-    let root_sem = (registry.hooks.wrap_root_row)(next_rope.byte_len(), final_items);
-
     let mut sem_index = (*prev.sem_index).clone();
     sem_index.remove_node(&prev.syntax_root);
     for replaced in &win.replaced_leaves {
         sem_index.remove_chunk_subtree(replaced);
     }
     sem_index.extend_from(mid_builder.sem_index);
-    sem_index.record(&next_syntax_root, Arc::clone(&root_sem));
+    sem_index.record(&next_syntax_root, Arc::clone(&program.root));
 
     let env_at_err = merged_notices
         .iter()
@@ -865,9 +885,9 @@ fn splice_root_window(
         .then(|| {
             mid_builder
                 .env_at_first_error
+                .or(fin_builder.env_at_first_error)
                 .unwrap_or_else(|| env_in.clone())
         });
-    let program = (registry.hooks.build_root_program)(root_sem, &working_env, math_level);
 
     ParsedFormula {
         rope: next_rope.clone(),
@@ -905,7 +925,7 @@ fn resequence_strict_notices(notices: &mut [Notice]) {
 
 /// Re-walks the root container using `ParseCache` on every untouched left & right leaf chunk
 /// (replaying `ChunkEnvDelta` and `exit_style` on cache hits, while bypassing `ParseCache` on
-/// `HAS_CONTAINER_STATE | HAS_NOTICE` chunks so container state and strict errors execute live).
+/// `HAS_CONTAINER_STATE | HAS_ROOT_STATE | HAS_NOTICE` chunks so state and strict errors execute live).
 fn rewalk_root_with_chunk_cache(
     next_rope: &TextRope,
     win: &ChunkSplitWindow,
@@ -1028,16 +1048,11 @@ fn rewalk_root_with_chunk_cache(
             return None;
         }
 
-        let mut final_items = host
+        let final_items = host
             .groups
             .first_mut()
             .map_or_else(Vec::new, |g| g.finalize_items(registry));
-        let program =
-            (registry.hooks.finalize_root_program)(&mut host, total_len, &mut final_items)
-                .unwrap_or_else(|| {
-                    let root_sem = (registry.hooks.wrap_root_row)(total_len, final_items.clone());
-                    (registry.hooks.build_root_program)(root_sem, host.env, math_level)
-                });
+        let program = (registry.hooks.finalize_root_program)(&mut host, total_len, &final_items);
         // Pass `clears_scoped_flags: false` so `syntax_root.flags` preserves `HAS_STYLE_WRITE`!
         if let Sink::Full(fb) = &mut host.sink {
             let _ = fb.close_node(root_m, Some(&program.root), &final_items, false);

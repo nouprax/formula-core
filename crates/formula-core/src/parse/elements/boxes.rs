@@ -134,12 +134,19 @@ async fn eval_standard_box(host: &mut Host<'_, '_>, site: TriggerSite) -> Option
             FontChoice::DefaultMath => FontChoice::Roman,
             other => other,
         };
-        let Some(b) =
-            super::text::parse_text_argument(host, &cs_display, font, RoleTag::ARG_0).await
+        let Some((mut b, _)) = super::text::parse_math_text_arg(
+            host,
+            &cs_display,
+            font,
+            RoleTag::ARG_0,
+            cmd_sp.rel_start,
+        )
+        .await
         else {
             host.close_node(marker, None);
             return None;
         };
+        b.rel_src_start = cmd_sp.rel_start;
         b
     };
 
@@ -161,25 +168,15 @@ async fn eval_standard_box(host: &mut Host<'_, '_>, site: TriggerSite) -> Option
                 },
             )),
         };
-        let mut seq = Vec::new();
-        match &body.node.kind {
-            SemanticKind::Row { items, .. } => {
-                seq.push(dsw);
-                seq.extend(items.iter().cloned());
-            }
-            _ => {
-                seq.push(dsw);
-                seq.push(SemanticItem {
-                    rel_src_start: 0,
-                    src_len: body.src_len,
-                    node: Arc::clone(&body.node),
-                });
-            }
-        }
+        let inner = SemanticItem {
+            rel_src_start: 0,
+            src_len: body.src_len,
+            node: Arc::clone(&body.node),
+        };
         body.node = Arc::new(SemanticNode::new(
             body.src_len,
             SemanticKind::Row {
-                items: seq.into(),
+                items: Arc::from([dsw, inner]),
                 is_brace_scope: true,
                 edit_zone: true,
             },
@@ -276,20 +273,25 @@ async fn eval_colorbox(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Sem
         (PaintToken::Inherit, bgp, SemDim::ZERO)
     };
 
-    let Some(body) =
-        super::text::parse_text_argument(host, &cs_display, FontChoice::Roman, RoleTag::ARG_2)
-            .await
+    let Some((body, txt_end)) = super::text::parse_math_text_arg(
+        host,
+        &cs_display,
+        FontChoice::Roman,
+        RoleTag::ARG_2,
+        cmd_sp.rel_start,
+    )
+    .await
     else {
         host.close_node(marker, None);
         return None;
     };
 
-    let end_rel = (body.rel_src_start + body.src_len).max(cmd_sp.end());
+    let end_rel = txt_end.max(cmd_sp.end());
     let total_len = end_rel.saturating_sub(cmd_sp.rel_start);
     let node = Arc::new(SemanticNode::new(
         total_len,
         SemanticKind::Boxed {
-            body: rebind_child(body, cmd_sp.rel_start),
+            body,
             ink: PaintToken::Inherit,
             surface: bg_paint,
             border_ink: border_paint,
@@ -571,7 +573,7 @@ async fn eval_cancel(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Seman
             surface: enc_opts
                 .background
                 .map_or(PaintToken::Inherit, color_to_paint_token),
-            padding: enc_opts.padding,
+            padding: None,
             class: SemAtomClass::Ord,
         },
     ));

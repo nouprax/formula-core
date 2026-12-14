@@ -198,6 +198,7 @@ async fn eval_inline_tex_item(
 const ID_MATH_TILDE: ElementId = ElementId(1000);
 const ID_MATH_HASH_ERR: ElementId = ElementId(1001);
 const ID_MATH_DOLLAR_ERR: ElementId = ElementId(1002);
+const ID_MATH_NBSP: ElementId = ElementId(347);
 const ID_DISPLAYSTYLE: ElementId = ElementId(1003);
 const ID_TEXTSTYLE: ElementId = ElementId(1004);
 const ID_SCRIPTSTYLE: ElementId = ElementId(1005);
@@ -220,46 +221,35 @@ fn eval_math_hash_err(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<Sem
 
 fn eval_math_dollar_err(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<SemanticItem> {
     let m = host.open_node(ID_MATH_DOLLAR_ERR, RoleTag::ROOT, LexMode::Math);
-    let tok = host
-        .peek_atom(0)
-        .map(|p| p.text.to_owned())
-        .unwrap_or_else(|| "$".to_owned());
-    let sp = host.eat_atom(RoleTag::CMD, SemTokClass::Plain);
-    let count = tok.chars().count();
-    let item = if count <= 1 {
-        make_sym_item(host, '$', SemAtomClass::Ord, SymKind::Fixed, sp)
-    } else {
-        let mut syms = Vec::with_capacity(count);
-        for idx in 0..count {
-            let sub_sp = if sp.len as usize >= count {
-                RelSpan::new(idx as u32, 1)
-            } else {
-                RelSpan::new(0, 0)
-            };
-            syms.push(make_sym_item(
-                host,
-                '$',
-                SemAtomClass::Ord,
-                SymKind::Fixed,
-                sub_sp,
-            ));
-        }
-        let node = Arc::new(SemanticNode::new(
-            sp.len,
-            SemanticKind::Row {
-                items: syms.into(),
-                is_brace_scope: false,
-                edit_zone: false,
-            },
-        ));
-        SemanticItem {
-            rel_src_start: sp.rel_start,
-            src_len: sp.len,
-            node,
-        }
-    };
+    let sp = host.eat_single_char_atom_with_dyck(
+        RoleTag::CMD,
+        SemTokClass::Plain,
+        crate::parse::host::DyckSummary::neutral(),
+    );
+    let item = make_sym_item(host, '$', SemAtomClass::Ord, SymKind::Fixed, sp);
     host.close_node(m, Some(&item.node));
     Some(item)
+}
+
+fn eval_math_tilde(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<SemanticItem> {
+    let m = host.open_node(ID_MATH_TILDE, RoleTag::ROOT, LexMode::Math);
+    let sp = host.eat_atom(RoleTag::CMD, SemTokClass::BuiltinCommand);
+    let pen_node = Arc::new(SemanticNode::new(0, SemanticKind::Penalty(10_000)));
+    host.push_item(SemanticItem {
+        rel_src_start: sp.rel_start,
+        src_len: 0,
+        node: pen_node,
+    });
+    let item = (host.registry().hooks.build_space)(SemDim::font_em(ONE_EM / 4), sp);
+    host.close_node(m, Some(&item.node));
+    Some(item)
+}
+
+fn eval_math_nbsp(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<SemanticItem> {
+    let m = host.open_node(ID_MATH_NBSP, RoleTag::ROOT, LexMode::Math);
+    let _ = host.eat_atom(RoleTag::TRIVIA, SemTokClass::Plain);
+    host.close_node(m, None);
+    None
 }
 
 static ELEM_MATH_TILDE: ElementSpec = ElementSpec {
@@ -272,9 +262,22 @@ static ELEM_MATH_TILDE: ElementSpec = ElementSpec {
     algebra: ElementAlgebra::PURE_ATOM,
     slots: &[],
     doc: ElementDoc::EMPTY,
-    dispatch: ElementDispatch::FastSpace {
-        dim: SemDim::font_em(ONE_EM / 4),
-    },
+    dispatch: ElementDispatch::Sync(eval_math_tilde),
+    finalize_split: None,
+    lsp: ElementLspHooks::NONE,
+};
+
+static ELEM_MATH_NBSP: ElementSpec = ElementSpec {
+    id: ID_MATH_NBSP,
+    debug_name: "\u{00a0}",
+    package: PKG_BASE,
+    triggers: &[TriggerPattern::Char('\u{00A0}')],
+    active_modes: ModeMask::MATH,
+    role: ElementRole::Atom,
+    algebra: ElementAlgebra::PURE_ATOM,
+    slots: &[],
+    doc: ElementDoc::EMPTY,
+    dispatch: ElementDispatch::Sync(eval_math_nbsp),
     finalize_split: None,
     lsp: ElementLspHooks::NONE,
 };
@@ -301,7 +304,10 @@ static ELEM_MATH_DOLLAR_ERR: ElementSpec = ElementSpec {
     triggers: &[TriggerPattern::Char('$')],
     active_modes: ModeMask::MATH,
     role: ElementRole::Atom,
-    algebra: ElementAlgebra::PURE_ATOM,
+    algebra: ElementAlgebra {
+        dyck: crate::parse::element::DyckContribution::CloseCustom(super::DYCK_TEXT_DOLLAR),
+        ..ElementAlgebra::PURE_ATOM
+    },
     slots: &[],
     doc: ElementDoc::EMPTY,
     dispatch: ElementDispatch::Sync(eval_math_dollar_err),
@@ -1142,7 +1148,7 @@ def_fast_space!(
     PKG_BASE,
     "hfil",
     ModeMask::MATH,
-    SemDim::ZERO
+    SemDim::math_mu(0)
 );
 def_fast_space!(
     ELEM_SP_HFILL,
@@ -1150,7 +1156,7 @@ def_fast_space!(
     PKG_BASE,
     "hfill",
     ModeMask::MATH,
-    SemDim::ZERO
+    SemDim::math_mu(0)
 );
 def_fast_space!(
     ELEM_SP_HFILLL,
@@ -1158,7 +1164,7 @@ def_fast_space!(
     PKG_BASE,
     "hfilll",
     ModeMask::MATH,
-    SemDim::ZERO
+    SemDim::math_mu(0)
 );
 
 fn eval_backslash_space(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<SemanticItem> {
@@ -1875,12 +1881,15 @@ async fn eval_vbox(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semanti
     let marker = host.open_node(site.elem_id, RoleTag::ROOT, LexMode::Math);
     let cmd_sp = host.eat_atom(RoleTag::CMD, SemTokClass::BuiltinCommand);
 
+    let outer_w = host
+        .group_state::<VBoxHsizeCapture>()
+        .and_then(|st| st.width);
     let entry_st = host.active_style();
     let prev_mode = host.enter_scoped_group(entry_st, LexMode::Math, false, false);
     {
         let st = host.group_state_mut::<VBoxHsizeCapture>();
         st.active = true;
-        st.width = None;
+        st.width = outer_w;
     }
     let body = host.parse_math_field(&SLOT_ARG_0, &cs_display, None).await;
     let captured_w = host
@@ -3593,7 +3602,7 @@ async fn eval_compound_symbol(host: &mut Host<'_, '_>, site: TriggerSite) -> Opt
         1186 => r"\mathrm{T\kern-.14em\lower.5ex{E}\kern-.115em X}",
         1187 => r"\mathrm{L\kern-.325em\raise.21em{\scriptstyle{A}}\kern-.17em\TeX}",
         1188 => r"\;\text{\&}\;",
-        1189 => r"\mskip2mu\mathpunct{}\nonscript\mkern-3mu{:}\mskip6mu",
+        1189 | 1198 => r"\mskip2mu\mathpunct{}\nonscript\mkern-3mu{:}\mskip6mu",
         1190 => r"\;\Longleftrightarrow\;",
         1191 => r"\;\Longrightarrow\;",
         1192 => r"\;\Longleftarrow\;",
@@ -3638,25 +3647,7 @@ def_compound_spec!(ELEM_VARLIMINF, 1194, PKG_AMS, "varliminf");
 def_compound_spec!(ELEM_VARLIMSUP, 1195, PKG_AMS, "varlimsup");
 def_compound_spec!(ELEM_VARINJLIM, 1196, PKG_AMS, "varinjlim");
 def_compound_spec!(ELEM_VARPROJLIM, 1197, PKG_AMS, "varprojlim");
-
-static ELEM_COLON_BASE: ElementSpec = ElementSpec {
-    id: ElementId(1198),
-    debug_name: "colon",
-    package: PKG_BASE,
-    triggers: &[TriggerPattern::ControlSeq("colon")],
-    active_modes: ModeMask::MATH,
-    role: ElementRole::Atom,
-    algebra: ElementAlgebra::PURE_ATOM,
-    slots: &[],
-    doc: ElementDoc::EMPTY,
-    dispatch: ElementDispatch::FastSymbol {
-        ch: ':',
-        class: SemAtomClass::Punct,
-        sym_kind: SymKind::Fixed,
-    },
-    finalize_split: None,
-    lsp: ElementLspHooks::NONE,
-};
+def_compound_spec!(ELEM_COLON_BASE, 1198, PKG_BASE, "colon");
 
 static ELEM_SMALLINT: ElementSpec = ElementSpec {
     id: ElementId(1199),
@@ -4058,11 +4049,38 @@ fn eval_bboldx_math_sym(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Se
     let spec = host.registry().element_by_id(site.elem_id)?;
     let m = host.open_node(site.elem_id, RoleTag::ROOT, LexMode::Math);
     let sp = host.eat_atom(RoleTag::CMD, SemTokClass::BuiltinCommand);
-    let (s, cls, _) = font_pkgs::lookup_bboldx_math_symbol(spec.debug_name, false, false)?;
+    let (bfbb, light) = {
+        let sub = host
+            .config_options()
+            .get("bboldx")
+            .and_then(OptValue::as_map);
+        let b = sub
+            .and_then(|o| o.get("bfbb"))
+            .is_some_and(OptValue::truthy);
+        let l = sub
+            .and_then(|o| o.get("light"))
+            .is_some_and(OptValue::truthy);
+        (b, l)
+    };
+    let (s, cls, _) = font_pkgs::lookup_bboldx_math_symbol(spec.debug_name, bfbb, light)?;
     let ch = s.chars().next().unwrap_or('\u{FFFD}');
-    let item = make_sym_item(host, ch, cls, SymKind::Fixed, sp);
-    host.close_node(m, Some(&item.node));
-    Some(item)
+    let node = Arc::new(SemanticNode::new(
+        sp.len,
+        SemanticKind::Sym {
+            raw_ch: ch,
+            styled_ch: ch,
+            font: FontChoice::DoubleStruck,
+            bold_mode: false,
+            in_text: false,
+            class: cls,
+        },
+    ));
+    host.close_node(m, Some(&node));
+    Some(SemanticItem {
+        rel_src_start: sp.rel_start,
+        src_len: sp.len,
+        node,
+    })
 }
 
 const fn build_bboldx_triggers() -> [[TriggerPattern; 1]; 88] {
@@ -5080,6 +5098,7 @@ static BASE_EXPLICIT_ELEMENTS: &[&ElementSpec] = &[
     &ELEM_SMALLINT,
     &ELEM_ESC_DOLLAR,
     &ELEM_ESC_UNDERSCORE,
+    &ELEM_MATH_NBSP,
 ];
 
 const BASE_TOTAL_COUNT: usize = BASE_EXPLICIT_ELEMENTS.len()

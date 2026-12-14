@@ -38,7 +38,8 @@ use crate::semantic::{
 };
 
 use super::refs_tags::{
-    ActiveRowTagState, EquationNestGuard, RootEquationState, resolve_active_tag_form_spec_from_env,
+    ActiveRowTagState, DirectParentNestAllow, EquationNestGuard, RootEquationState,
+    resolve_active_tag_form_spec_from_env,
 };
 use super::{
     DYCK_ENV_NAMED, PKG_AMS, PKG_BASE, SLOT_ARG_0, SLOT_ARG_1, SLOT_OPT_0, eat_optional_star,
@@ -336,10 +337,11 @@ pub(crate) fn on_tex_named_close(
             host.root_state_mut::<RootUserEnvState>().open_count = open_cnt - 1;
             let mut end_atoms: Vec<VirtualAtom> = Vec::with_capacity(uenv.end_body.len());
             let mut preview = String::new();
+            let zero_end_sp = RelSpan::new(tot_sp.end(), 0);
             for va in uenv.end_body.iter() {
                 preview.push_str(va.text.as_str());
                 end_atoms.push(VirtualAtom {
-                    origin_span: tot_sp,
+                    origin_span: zero_end_sp,
                     ..va.clone()
                 });
             }
@@ -454,7 +456,7 @@ async fn eval_begin(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semant
     let cs_display = site.display_name(&ELEM_BEGIN, host);
     let was_at_root = host.is_at_root_group();
     let root_had_items = host.active_group_has_items();
-    let parent_nest_guard = host.group_state::<EquationNestGuard>().cloned();
+    let parent_nest_guard = host.group_state::<DirectParentNestAllow>().cloned();
 
     let marker = host.open_node(ID_BEGIN, RoleTag::ROOT, LexMode::Math);
     let cmd_sp = host.eat_atom(RoleTag::OPEN, SemTokClass::BuiltinCommand);
@@ -648,7 +650,7 @@ struct EnvEntryContext<'a> {
     hdr_sp: RelSpan,
     was_at_root: bool,
     parent_had_items: bool,
-    parent_nest_guard: Option<EquationNestGuard>,
+    parent_nest_guard: Option<DirectParentNestAllow>,
 }
 
 fn check_equation_nesting(
@@ -1428,13 +1430,11 @@ async fn parse_math_snippet(
     if atoms.is_empty() {
         return Vec::new();
     }
-    let frame = HostSpliceFrame::from_isolated_virtual_atoms(atoms.into(), span, None, None);
-    if !host.push_splice(frame, None) {
-        return Vec::new();
-    }
+    let fence = host.enter_isolated_splice(atoms.into(), span);
     let (items, _) = host
         .parse_group_until(StopCond::Eof, LexMode::Math, true)
         .await;
+    host.unwind_isolated_splice(fence);
     items
 }
 
@@ -2198,16 +2198,14 @@ async fn eval_grid_environment(
                     let at_sp = RelSpan::new(host.last_rel_end(), 0);
                     let atoms = tokenize_virtual_atoms(&m.pre_decl, LexMode::Math, at_sp);
                     let frame = HostSpliceFrame::from_virtual_atoms(atoms.into(), at_sp, None);
-                    if !host.push_splice(frame, None) {
-                        break;
-                    }
+                    host.push_continuation_splice(frame);
                 }
             }
 
             let cell_prev_mode =
                 host.enter_scoped_group(base_cell_style, LexMode::Math, true, false);
             if is_gather && col_idx == 0 {
-                host.group_state_mut::<EquationNestGuard>()
+                host.group_state_mut::<DirectParentNestAllow>()
                     .allow_nestable_inner_eqn = true;
             }
 
@@ -2219,15 +2217,9 @@ async fn eval_grid_environment(
                 {
                     let at_sp = RelSpan::new(host.last_rel_end(), 0);
                     let atoms = tokenize_virtual_atoms(&m.pre_decl, LexMode::Math, at_sp);
-                    let frame = HostSpliceFrame::from_isolated_virtual_atoms(
-                        atoms.into(),
-                        at_sp,
-                        None,
-                        None,
-                    );
-                    if host.push_splice(frame, None) {
-                        let _ = host.continue_group_until(StopCond::Eof).await;
-                    }
+                    let fence = host.enter_isolated_splice(atoms.into(), at_sp);
+                    let _ = host.continue_group_until(StopCond::Eof).await;
+                    host.unwind_isolated_splice(fence);
                 }
 
                 // Scan raw cell tokens up to depth-0 `&`, `\\`, `\cr`, `\newline`, `\end`, or `}`:
@@ -2336,6 +2328,33 @@ async fn eval_grid_environment(
                         sp_for_text,
                         None,
                     ));
+                } else if !is_cases_col2 {
+                    // `p{w}` / `m{w}` / `b{w}` text columns wrap cell content in `\text{...}`
+                    // (`Row { items: [inner_row], is_brace_scope: true }`):
+                    if let Some(mut txt_it) = super::text::parse_raw_str_in_text_mode(
+                        host,
+                        trimmed,
+                        FontChoice::Roman,
+                        sp_for_text,
+                    )
+                    .await
+                    {
+                        let sl = txt_it.src_len;
+                        let rs = txt_it.rel_src_start;
+                        txt_it.rel_src_start = 0;
+                        host.push_item(SemanticItem {
+                            rel_src_start: rs,
+                            src_len: sl,
+                            node: Arc::new(SemanticNode::new(
+                                sl,
+                                SemanticKind::Row {
+                                    items: Arc::from([txt_it]),
+                                    is_brace_scope: true,
+                                    edit_zone: true,
+                                },
+                            )),
+                        });
+                    }
                 } else if !trimmed.is_empty()
                     && let Some(txt_it) = super::text::parse_raw_str_in_text_mode(
                         host,
@@ -2366,11 +2385,9 @@ async fn eval_grid_environment(
             {
                 let at_sp = RelSpan::new(host.last_rel_end(), 0);
                 let atoms = tokenize_virtual_atoms(&m.post_decl, LexMode::Math, at_sp);
-                let frame =
-                    HostSpliceFrame::from_isolated_virtual_atoms(atoms.into(), at_sp, None, None);
-                if host.push_splice(frame, None) {
-                    let _ = host.continue_group_until(StopCond::Eof).await;
-                }
+                let fence = host.enter_isolated_splice(atoms.into(), at_sp);
+                let _ = host.continue_group_until(StopCond::Eof).await;
+                host.unwind_isolated_splice(fence);
             }
 
             let mut cell_items = host.exit_scoped_group(cell_prev_mode, true);
@@ -3361,7 +3378,7 @@ async fn eval_grid_environment(
 /// `\eqalignno`, `\leqalignno`, `\displaylines`) and `amsmath` `\substack`.
 async fn eval_brace_grid_cmd(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<SemanticItem> {
     let (spec, mapped_env): (&ElementSpec, &str) = match site.elem_id {
-        ID_PLAIN_ARRAY => (&ELEM_PLAIN_ARRAY, "plainarray"),
+        ID_PLAIN_ARRAY => (&ELEM_PLAIN_ARRAY, "plainmatrix"),
         ID_PLAIN_MATRIX => (&ELEM_PLAIN_MATRIX, "plainmatrix"),
         ID_PLAIN_PMATRIX => (&ELEM_PLAIN_PMATRIX, "plainpmatrix"),
         ID_PLAIN_CASES => (&ELEM_PLAIN_CASES, "plaincases"),
@@ -3374,7 +3391,7 @@ async fn eval_brace_grid_cmd(host: &mut Host<'_, '_>, site: TriggerSite) -> Opti
     let cs_display = site.display_name(spec, host);
     let was_at_root = host.is_at_root_group();
     let parent_had_items = host.active_group_has_items();
-    let parent_nest_guard = host.group_state::<EquationNestGuard>().cloned();
+    let parent_nest_guard = host.group_state::<DirectParentNestAllow>().cloned();
 
     let marker = host.open_node(site.elem_id, RoleTag::ROOT, LexMode::Math);
     let cmd_sp = host.eat_atom(RoleTag::CMD, SemTokClass::BuiltinCommand);

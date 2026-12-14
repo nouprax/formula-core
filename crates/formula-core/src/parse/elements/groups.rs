@@ -88,16 +88,16 @@ async fn eval_open_brace(host: &mut Host<'_, '_>, _site: TriggerSite) -> Option<
     let cur_mode = host.lex_mode();
     let marker = host.open_isolating_node(ID_OPEN_BRACE, RoleTag::ROOT, cur_mode);
     let open_sp = host.eat_atom(RoleTag::OPEN, SemTokClass::Delimiter);
-    let (mut items, outcome) = host
-        .parse_group_until(
-            StopCond::ClosingTag {
-                tag: GroupOpenTag::Brace,
-                diag: BRACE_GROUP_DIAG,
-            },
-            cur_mode,
-            true,
-        )
+    let entry_st = host.active_style();
+    let prev_mode = host.enter_scoped_group(entry_st, cur_mode, true, false);
+    host.mark_active_group_plain_brace();
+    let outcome = host
+        .continue_group_until(StopCond::ClosingTag {
+            tag: GroupOpenTag::Brace,
+            diag: BRACE_GROUP_DIAG,
+        })
         .await;
+    let mut items = host.exit_scoped_group(prev_mode, true);
 
     let end_rel = match outcome {
         StopOutcome::Closed(close_sp) => close_sp.end(),

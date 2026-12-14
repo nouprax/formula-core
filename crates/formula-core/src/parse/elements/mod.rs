@@ -102,9 +102,11 @@ pub(crate) const PKG_TEXHTML: PkgId = PkgId(43);
 pub(crate) const PKG_NOUNDEFINED: PkgId = PkgId(44);
 pub(crate) const PKG_NOERRORS: PkgId = PkgId(45);
 
-/// Custom Dyck tags shared across `groups.rs` and `grids.rs`.
+/// Custom Dyck tags shared across `groups.rs`, `grids.rs`, and `text.rs`.
 pub(crate) const DYCK_BEGINGROUP: u16 = 1;
 pub(crate) const DYCK_LEFT_RIGHT: u16 = 2;
+pub(crate) const DYCK_TEXT_DOLLAR: u16 = 3;
+pub(crate) const DYCK_TEXT_PAREN: u16 = 4;
 pub(crate) const DYCK_ENV_NAMED: u16 = 1;
 
 pub(crate) const SLOT_OPT_0: SlotSpec = SlotSpec {
@@ -503,7 +505,6 @@ fn build_tex_middle_style_transition(
 
 pub(crate) const TEX_GRAMMAR_HOOKS: GrammarHooks = GrammarHooks {
     build_middle_style_transition: build_tex_middle_style_transition,
-    build_root_program: refs_tags::build_tex_root_program,
     finalize_root_program: refs_tags::finalize_tex_root_program,
     on_named_close: grids::on_tex_named_close,
     ..GrammarHooks::TEX_DEFAULT
@@ -1698,7 +1699,17 @@ pub(crate) fn configure_binding_env_from_render_options(
         }
     }
 
-    configure_binding_env_from_options(&user).map_err(Error::Options)
+    let mut env = configure_binding_env_from_options(&user).map_err(Error::Options)?;
+    if !options.labels.is_empty() {
+        let mut opts = Arc::clone(env.config_options());
+        let mut lbl_map = OptionList::new();
+        for (k, v) in &options.labels {
+            lbl_map.insert(k.clone().into(), OptValue::from(v.clone()));
+        }
+        Arc::make_mut(&mut opts).insert("hostLabels".into(), OptValue::from(lbl_map));
+        env.set_config_options(opts);
+    }
+    Ok(env)
 }
 
 // ============================================================================

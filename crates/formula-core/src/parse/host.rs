@@ -75,6 +75,11 @@ pub(crate) enum StopCond {
         tag: GroupOpenTag,
         diag: DelimiterDiagnostics,
     },
+    /// Parse until matching closing delimiter, leaving an unmatched `}` unconsumed for an enclosing `{...}` scope.
+    ClosingTagLeaveBrace {
+        tag: GroupOpenTag,
+        diag: DelimiterDiagnostics,
+    },
     /// Parse until matching closing delimiter OR any depth-0 barrier in `barriers`.
     ClosingOrBarrier {
         closing: Option<(GroupOpenTag, DelimiterDiagnostics)>,

@@ -51,6 +51,9 @@ impl NodeFlags {
     pub(crate) const HAS_STYLE_WRITE: Self = Self(1 << 9);
     /// Mutates persistent cross-group / cross-formula `BindingEnv` scope stack (`\begingroup`, `\endgroup`).
     pub(crate) const HAS_PERSISTENT_SCOPE: Self = Self(1 << 10);
+    /// Accesses formula-root `GroupExtState` on `groups[0]` (`RootEquationState`, top-level tags/labels).
+    /// Never cleared when an inner isolating container closes (`Claude #4912511893`).
+    pub(crate) const HAS_ROOT_STATE: Self = Self(1 << 11);
 
     /// Flags scoped strictly to an enclosing group/container (`{...}`, `\frac`, `\left..\right`, `\begin..\end`),
     /// cleared on the outer closed `SyntaxNode` once its `GroupFrame` has drained (`Claude #4872751275`).
@@ -58,8 +61,12 @@ impl NodeFlags {
         Self(Self::HAS_CONTAINER_STATE.0 | Self::HAS_GROUP_SPLIT.0 | Self::HAS_STYLE_WRITE.0);
 
     /// Flags that must execute live against `Host` / `BindingEnv` rather than replaying from `ParseCache`.
-    pub(crate) const UNCACHEABLE_FLAGS: Self =
-        Self(Self::HAS_CONTAINER_STATE.0 | Self::HAS_NOTICE.0 | Self::HAS_PERSISTENT_SCOPE.0);
+    pub(crate) const UNCACHEABLE_FLAGS: Self = Self(
+        Self::HAS_CONTAINER_STATE.0
+            | Self::HAS_ROOT_STATE.0
+            | Self::HAS_NOTICE.0
+            | Self::HAS_PERSISTENT_SCOPE.0,
+    );
 
     /// Union of flags that prohibit unascended local window recombination (`§5.2`).
     pub(crate) const IMPURE_SHAPE: Self = Self(
@@ -67,6 +74,7 @@ impl NodeFlags {
             | Self::DELIMITED_ARGS.0
             | Self::HAS_GROUP_SPLIT.0
             | Self::HAS_CONTAINER_STATE.0
+            | Self::HAS_ROOT_STATE.0
             | Self::HAS_PERSISTENT_SCOPE.0,
     );
 

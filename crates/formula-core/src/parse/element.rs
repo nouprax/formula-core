@@ -652,7 +652,7 @@ pub(crate) type FormatOpaqueErrorFn =
     fn(OpaqueScanFailure, &str, u32) -> (ErrorId, String, RelSpan, u32, Notice);
 
 pub(crate) type FinalizeRootProgramFn =
-    fn(&mut Host<'_, '_>, u32, &mut Vec<SemanticItem>) -> Option<LoweredProgram>;
+    fn(&mut Host<'_, '_>, u32, &[SemanticItem]) -> LoweredProgram;
 
 /// Action returned by `GrammarHooks::on_named_close` when a `DyckContribution::CloseNamed`
 /// closer is encountered inside a named container.
@@ -690,8 +690,6 @@ pub(crate) struct GrammarHooks {
     pub(crate) malformed_recovery: fn(&str, RelSpan) -> SemanticItem,
     pub(crate) wrap_brace_group_row: fn(u32, Vec<SemanticItem>) -> Arc<SemanticNode>,
     pub(crate) wrap_root_row: fn(u32, Vec<SemanticItem>) -> Arc<SemanticNode>,
-    pub(crate) build_root_program:
-        fn(Arc<SemanticNode>, &crate::parse::core::BindingEnv, MathLevel) -> LoweredProgram,
     pub(crate) finalize_root_program: FinalizeRootProgramFn,
     pub(crate) extract_root_items: fn(&SemanticNode) -> Option<&[SemanticItem]>,
     pub(crate) format_opaque_error: FormatOpaqueErrorFn,
@@ -737,8 +735,7 @@ impl GrammarHooks {
         malformed_recovery: tex_malformed_recovery,
         wrap_brace_group_row: tex_wrap_brace_group_row,
         wrap_root_row: tex_wrap_root_row,
-        build_root_program: tex_build_root_program,
-        finalize_root_program: tex_finalize_root_program_none,
+        finalize_root_program: tex_default_finalize_root_program,
         extract_root_items: tex_extract_root_items,
         format_opaque_error: tex_format_opaque_error,
         on_named_close: tex_default_on_named_close,
@@ -782,6 +779,53 @@ fn font_choice_to_variant(fc: FontChoice) -> Option<Variant> {
     })
 }
 
+pub(crate) fn build_text_mode_sym(ch: char, st_font: FontChoice, sp: RelSpan) -> SemanticItem {
+    if ch == '\u{00A0}' {
+        return SemanticItem {
+            rel_src_start: sp.rel_start,
+            src_len: sp.len,
+            node: Arc::new(SemanticNode::new(
+                sp.len,
+                SemanticKind::WordSpace { breakable: false },
+            )),
+        };
+    }
+    if ch == ' ' {
+        return SemanticItem {
+            rel_src_start: sp.rel_start,
+            src_len: sp.len,
+            node: Arc::new(SemanticNode::new(
+                sp.len,
+                SemanticKind::WordSpace { breakable: true },
+            )),
+        };
+    }
+    let font = if st_font == FontChoice::DefaultMath {
+        FontChoice::Roman
+    } else {
+        st_font
+    };
+    let styled_ch = match font_choice_to_variant(font) {
+        Some(v) if v != Variant::Normal => crate::variants::styled(ch, v),
+        _ => ch,
+    };
+    SemanticItem {
+        rel_src_start: sp.rel_start,
+        src_len: sp.len,
+        node: Arc::new(SemanticNode::new(
+            sp.len,
+            SemanticKind::Sym {
+                raw_ch: ch,
+                styled_ch,
+                font,
+                bold_mode: false,
+                in_text: true,
+                class: SemAtomClass::Ord,
+            },
+        )),
+    }
+}
+
 fn tex_build_styled_symbol(
     ch: char,
     class: SemAtomClass,
@@ -790,25 +834,7 @@ fn tex_build_styled_symbol(
     span: RelSpan,
 ) -> SemanticItem {
     if st.in_text {
-        return SemanticItem {
-            rel_src_start: span.rel_start,
-            src_len: span.len,
-            node: Arc::new(SemanticNode::new(
-                span.len,
-                SemanticKind::Sym {
-                    raw_ch: ch,
-                    styled_ch: ch,
-                    font: if st.font == FontChoice::DefaultMath {
-                        FontChoice::Roman
-                    } else {
-                        st.font
-                    },
-                    bold_mode: st.bold_mode,
-                    in_text: true,
-                    class: SemAtomClass::Ord,
-                },
-            )),
-        };
+        return build_text_mode_sym(ch, st.font, span);
     }
     let var = font_choice_to_variant(st.font);
     let styled_ch = style_math_char(ch, sym_kind, var, st.bold_mode);
@@ -848,29 +874,7 @@ fn tex_build_default_char(ch: char, mode: LexMode, st: ScopeStyle, sp: RelSpan) 
         if ch == ' ' {
             return tex_build_word_space(true, sp);
         }
-        let node = Arc::new(SemanticNode::new(
-            sp.len,
-            SemanticKind::Sym {
-                raw_ch: ch,
-                styled_ch: ch,
-                font: if st.font == FontChoice::DefaultMath {
-                    FontChoice::Roman
-                } else {
-                    st.font
-                },
-                bold_mode: st.bold_mode,
-                in_text: true,
-                class: SemAtomClass::Ord,
-            },
-        ));
-        return SemanticItem {
-            rel_src_start: sp.rel_start,
-            src_len: sp.len,
-            node,
-        };
-    }
-    if ch == '\u{00A0}' {
-        return tex_build_space(SemDim::font_em(crate::ir::ONE_EM / 4), sp);
+        return build_text_mode_sym(ch, st.font, sp);
     }
     let (mapped_ch, ac, sym_kind) = classify_char(ch);
     let sem_cls = match ac {
@@ -1140,25 +1144,18 @@ pub(crate) fn default_tex_tagging_spec() -> TaggingSpec {
     }
 }
 
-fn tex_build_root_program(
-    root: Arc<SemanticNode>,
-    _env: &crate::parse::core::BindingEnv,
-    _math_level: MathLevel,
+fn tex_default_finalize_root_program(
+    _host: &mut Host<'_, '_>,
+    total_len: u32,
+    items: &[SemanticItem],
 ) -> LoweredProgram {
+    let root = tex_wrap_root_row(total_len, items.to_vec());
     LoweredProgram {
         root,
         equation: None,
         tagging: default_tex_tagging_spec(),
         consumes_eq_counter: false,
     }
-}
-
-fn tex_finalize_root_program_none(
-    _host: &mut Host<'_, '_>,
-    _total_len: u32,
-    _items: &mut Vec<SemanticItem>,
-) -> Option<LoweredProgram> {
-    None
 }
 
 fn tex_default_on_named_close(

@@ -2,6 +2,7 @@
 //! `LoweredProgram` finalization (`\label`, `\ref`, `\eqref`, `\tag[*]`, `\notag`, `\nonumber`,
 //! `\raisetag`, `\newtagform`, `\renewtagform`, `\usetagform`) (`ElementId` `800..850`).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::cst::{CstToken, TokenKind};
@@ -22,7 +23,7 @@ use crate::parse::{
 use crate::semantic::{
     ColPlacement, DefPatPart, EquationEnvSpec, EquationKindSpec, FontChoice, MacroDef, MacroEnv,
     MathLevel, PairSpacingSpec, RowTagSpec, SemAtomClass, SemDim, SemanticItem, SemanticKind,
-    SemanticNode, TagFormSpec, TaggingSpec, UserEnvDef as LegacyUserEnvDef,
+    SemanticNode, TableSpec, TagFormSpec, TaggingSpec, UserEnvDef as LegacyUserEnvDef,
 };
 
 use super::{
@@ -66,23 +67,33 @@ pub(crate) struct RootEquationState {
     pub(crate) produced_equation_node: bool,
     /// True when inside `subequations` (`sub_numbered = true`).
     pub(crate) in_subequations: bool,
+    /// True when at least one intra-formula `\label` was assigned an explicit tag containing `\`
+    /// (enabling $O(1)$ lazy patching of any intra-formula forward `\ref`/`\eqref` in `finalize_tex_root_program`).
+    pub(crate) has_macro_bearing_label: bool,
     /// Tag forms encountered during the formula (for `EquationEnvSpec::tag_forms`).
     pub(crate) tag_forms: Vec<TagFormSpec>,
 }
 
-/// Active container equation-nesting guard attached to `GroupFrame`s (`grids.rs` & `groups.rs`).
+/// Active container equation-nesting guard attached to grid/environment `GroupFrame`s (`grids.rs`).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct EquationNestGuard {
-    /// True if this group is a `gather[*]` environment (allows nested `align`/`equation`/`multline`, NOT `gather`!).
-    pub(crate) allow_nestable_inner_eqn: bool,
-    /// True if this group is `subequations` (allows a numbered equation child!).
-    pub(crate) is_subequations_body: bool,
     /// True if this group is a grid row that forbids `\tag` / `\notag` / `\nonumber` (`Some("split")`, `Some("aligned")`, etc.).
     pub(crate) forbid_tag_env_name: Option<Arc<str>>,
     /// True if this group is a grid environment that owns per-row `ActiveRowTagState`.
     pub(crate) owns_row_tags: bool,
     /// True if this grid environment numbers rows by default (`align`, `gather`, `multline`, `eqnarray`, `eqalignno`, `leqalignno`).
     pub(crate) env_is_numbered: bool,
+}
+
+/// Immediate-parent group marker (`host.group_state::<DirectParentNestAllow>()`) indicating
+/// whether the active cell or `subequations` body permits an immediately nested equation environment
+/// without shadowing enclosing grid `EquationNestGuard` state (`Claude #4912511888`).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DirectParentNestAllow {
+    /// True if the active cell belongs to `gather[*]` (allows nested `align`/`equation`/`multline`, NOT `gather`!).
+    pub(crate) allow_nestable_inner_eqn: bool,
+    /// True if the active group is a `subequations` body (allows a numbered equation child!).
+    pub(crate) is_subequations_body: bool,
 }
 
 // ============================================================================
@@ -141,29 +152,6 @@ pub(crate) fn make_plain_text_item(text: &str) -> SemanticItem {
 /// or `tagformat.ref`) as a TeX text fragment supporting `$...$` / `\(...\)` inline math,
 /// text formatting commands, ligatures, and user macros (`Codex #4909274541`).
 pub(crate) fn parse_tag_delimiter_item(fragment: &str, env: &BindingEnv) -> SemanticItem {
-    if fragment.is_empty()
-        || (!env.has_any_bindings_in(NamespaceId::ACTIVE_CHAR)
-            && !fragment.bytes().any(|b| {
-                matches!(
-                    b,
-                    b'\\'
-                        | b'$'
-                        | b'{'
-                        | b'}'
-                        | b'~'
-                        | b'%'
-                        | b'^'
-                        | b'_'
-                        | b'&'
-                        | b'#'
-                        | b'`'
-                        | b'\''
-                        | b'-'
-                )
-            }))
-    {
-        return make_plain_text_item(fragment);
-    }
     let src = format!(r"\text{{{fragment}}}");
     let mut sub_env = env.clone();
     sub_env.set_active_tag_form(None);
@@ -171,11 +159,64 @@ pub(crate) fn parse_tag_delimiter_item(fragment: &str, env: &BindingEnv) -> Sema
     sub_env.enable_package_unrecorded(PKG_TEXTMACROS);
     sub_env.enable_package_unrecorded(PKG_TEXT_BASE);
     match parse_batch(&src, &TEX_ELEMENT_REGISTRY, &mut sub_env, MathLevel::Inline) {
-        Ok(prog) => SemanticItem {
-            rel_src_start: 0,
-            src_len: prog.root.src_len,
-            node: prog.root,
-        },
+        Ok(prog) => {
+            let root = if let SemanticKind::Row {
+                items: root_items, ..
+            } = &prog.root.kind
+                && root_items.len() == 1
+                && let SemanticKind::Row {
+                    items: box_items,
+                    is_brace_scope: true,
+                    edit_zone: box_ez,
+                } = &root_items[0].node.kind
+                && box_items.len() == 1
+                && let SemanticKind::Row {
+                    items: txt_items,
+                    is_brace_scope: false,
+                    edit_zone: txt_ez,
+                } = &box_items[0].node.kind
+            {
+                let inner_it = SemanticItem {
+                    rel_src_start: box_items[0].rel_src_start,
+                    src_len: box_items[0].src_len,
+                    node: Arc::new(SemanticNode::new(
+                        box_items[0].node.src_len,
+                        SemanticKind::Row {
+                            items: txt_items.clone(),
+                            is_brace_scope: true,
+                            edit_zone: *txt_ez,
+                        },
+                    )),
+                };
+                let mid_it = SemanticItem {
+                    rel_src_start: root_items[0].rel_src_start,
+                    src_len: root_items[0].src_len,
+                    node: Arc::new(SemanticNode::new(
+                        root_items[0].node.src_len,
+                        SemanticKind::Row {
+                            items: Arc::from([inner_it]),
+                            is_brace_scope: true,
+                            edit_zone: *box_ez,
+                        },
+                    )),
+                };
+                Arc::new(SemanticNode::new(
+                    prog.root.src_len,
+                    SemanticKind::Row {
+                        items: Arc::from([mid_it]),
+                        is_brace_scope: false,
+                        edit_zone: false,
+                    },
+                ))
+            } else {
+                prog.root
+            };
+            SemanticItem {
+                rel_src_start: 0,
+                src_len: root.src_len,
+                node: root,
+            }
+        }
         Err(_) => make_plain_text_item(fragment),
     }
 }
@@ -342,12 +383,322 @@ pub(crate) fn snapshot_binding_env_to_macro_env(env: &BindingEnv) -> MacroEnv {
     out
 }
 
-fn capture_ref_macro_env(host: &mut Host<'_, '_>) -> MacroEnv {
-    // Record a dependency on the full `BindingEnv` namespace digest (`ns_hash128`) so `ParseCache`
-    // invalidates chunks containing `\ref`/`\eqref` whenever any macro, environment, or color
-    // is added, modified, or removed in an earlier chunk (`Codex #4909274533`).
-    host.record_full_env_read();
-    snapshot_binding_env_to_macro_env(host.env_ref())
+fn read_braced_ident_from_atoms(atoms: &[VirtualAtom], mut idx: usize) -> Option<(String, usize)> {
+    while idx < atoms.len() && atoms[idx].kind.is_trivia() {
+        idx += 1;
+    }
+    if idx >= atoms.len() || atoms[idx].kind != LexAtomKind::OpenBrace {
+        return None;
+    }
+    idx += 1;
+    let mut depth = 1u32;
+    let mut out = String::new();
+    while idx < atoms.len() {
+        match atoms[idx].kind {
+            LexAtomKind::OpenBrace => {
+                depth += 1;
+                out.push('{');
+            }
+            LexAtomKind::CloseBrace => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((out.trim().to_owned(), idx + 1));
+                }
+                out.push('}');
+            }
+            LexAtomKind::Comment => {}
+            _ => out.push_str(atoms[idx].text.as_str()),
+        }
+        idx += 1;
+    }
+    None
+}
+
+fn collect_triggers_from_atoms(
+    atoms: &[VirtualAtom],
+    cs_queue: &mut Vec<String>,
+    env_queue: &mut Vec<String>,
+    color_queue: &mut Vec<String>,
+) {
+    for (i, va) in atoms.iter().enumerate() {
+        if !matches!(va.kind, LexAtomKind::ControlWord | LexAtomKind::ControlChar) {
+            continue;
+        }
+        let raw = va.text.as_str();
+        let cs = raw.strip_prefix('\\').unwrap_or(raw);
+        if cs.is_empty() {
+            continue;
+        }
+        cs_queue.push(cs.to_owned());
+        if matches!(cs, "begin" | "end") {
+            if let Some((ename, _)) = read_braced_ident_from_atoms(atoms, i + 1)
+                && !ename.is_empty()
+            {
+                env_queue.push(ename);
+            }
+        } else if matches!(
+            cs,
+            "color" | "textcolor" | "colorbox" | "cellcolor" | "rowcolor" | "columncolor"
+        ) {
+            if let Some((cname, _)) = read_braced_ident_from_atoms(atoms, i + 1)
+                && !cname.is_empty()
+            {
+                color_queue.push(cname);
+            }
+        } else if cs == "fcolorbox"
+            && let Some((c1, next_i)) = read_braced_ident_from_atoms(atoms, i + 1)
+        {
+            if !c1.is_empty() {
+                color_queue.push(c1);
+            }
+            if let Some((c2, _)) = read_braced_ident_from_atoms(atoms, next_i)
+                && !c2.is_empty()
+            {
+                color_queue.push(c2);
+            }
+        }
+    }
+}
+
+fn collect_triggers_from_macro_pieces(
+    pieces: &[MacroBodyPiece],
+    cs_queue: &mut Vec<String>,
+    env_queue: &mut Vec<String>,
+    color_queue: &mut Vec<String>,
+) {
+    let atoms: Vec<VirtualAtom> = pieces
+        .iter()
+        .filter_map(|p| match p {
+            MacroBodyPiece::Atom(va) => Some(va.clone()),
+            _ => None,
+        })
+        .collect();
+    collect_triggers_from_atoms(&atoms, cs_queue, env_queue, color_queue);
+}
+
+/// Demand-driven $O(1)$ extraction of ONLY the macros, environments, and colors transitively
+/// referenced by `fragments`, recording fine-grained symbol probes in `CompactReadSet` (`Claude #4912511911`).
+fn extract_referenced_macro_env_recording_reads(
+    host: &mut Host<'_, '_>,
+    fragments: &[&str],
+) -> MacroEnv {
+    if !fragments.iter().any(|s| s.contains('\\')) {
+        return MacroEnv::new();
+    }
+
+    let mut cs_queue = Vec::new();
+    let mut env_queue = Vec::new();
+    let mut color_queue = Vec::new();
+    for &frag in fragments {
+        if frag.contains('\\') {
+            let atoms = tokenize_virtual_atoms(frag, LexMode::Math, RelSpan::new(0, 0));
+            collect_triggers_from_atoms(&atoms, &mut cs_queue, &mut env_queue, &mut color_queue);
+        }
+    }
+
+    let mut out = MacroEnv::new();
+    let mut visited_cs = HashSet::new();
+    let mut visited_env = HashSet::new();
+    let mut visited_color = HashSet::new();
+
+    while !cs_queue.is_empty() || !env_queue.is_empty() || !color_queue.is_empty() {
+        while let Some(cs_name) = cs_queue.pop() {
+            if !visited_cs.insert(cs_name.clone()) {
+                continue;
+            }
+            let sym = host.intern_symbol(&cs_name);
+            if let Some(BindingValue::ControlSeq(cs_def)) =
+                host.probe_symbol(NamespaceId::CONTROL_SEQ, sym)
+            {
+                if let Some(mdef) = convert_user_cs_to_macro_def(&cs_def) {
+                    out.define_macro(cs_name, mdef);
+                }
+                if let Some(opt_atoms) = cs_def.opt_default.as_deref() {
+                    collect_triggers_from_atoms(
+                        opt_atoms,
+                        &mut cs_queue,
+                        &mut env_queue,
+                        &mut color_queue,
+                    );
+                }
+                collect_triggers_from_macro_pieces(
+                    &cs_def.body,
+                    &mut cs_queue,
+                    &mut env_queue,
+                    &mut color_queue,
+                );
+            }
+        }
+        while let Some(env_name) = env_queue.pop() {
+            if !visited_env.insert(env_name.clone()) {
+                continue;
+            }
+            let sym = host.intern_symbol(&env_name);
+            if let Some(BindingValue::Environment(edef)) =
+                host.probe_symbol(NamespaceId::ENVIRONMENT, sym)
+            {
+                let opt_default = edef.opt_default.as_deref().map(virtual_atoms_to_cst_tokens);
+                let open_toks = macro_body_pieces_to_cst_tokens(&edef.begin_body);
+                let close_toks = virtual_atoms_to_cst_tokens(&edef.end_body);
+                out.define_env(
+                    env_name,
+                    LegacyUserEnvDef {
+                        num_params: edef.arity,
+                        opt_default,
+                        open_toks,
+                        close_toks,
+                        def_hash128: edef.witness_hash128,
+                    },
+                );
+                if let Some(opt_atoms) = edef.opt_default.as_deref() {
+                    collect_triggers_from_atoms(
+                        opt_atoms,
+                        &mut cs_queue,
+                        &mut env_queue,
+                        &mut color_queue,
+                    );
+                }
+                collect_triggers_from_macro_pieces(
+                    &edef.begin_body,
+                    &mut cs_queue,
+                    &mut env_queue,
+                    &mut color_queue,
+                );
+                collect_triggers_from_atoms(
+                    &edef.end_body,
+                    &mut cs_queue,
+                    &mut env_queue,
+                    &mut color_queue,
+                );
+            }
+        }
+        while let Some(color_name) = color_queue.pop() {
+            if !visited_color.insert(color_name.clone()) {
+                continue;
+            }
+            let sym = host.intern_symbol(&color_name);
+            if let Some(BindingValue::Color(cb)) = host.probe_symbol(NamespaceId::COLOR, sym) {
+                out.define_color(color_name, cb.paint);
+            }
+        }
+    }
+
+    out
+}
+
+fn fill_missing_referenced_macro_env_from_env(
+    base: &MacroEnv,
+    env: &BindingEnv,
+    fragments: &[&str],
+) -> Option<MacroEnv> {
+    if !fragments.iter().any(|s| s.contains('\\')) {
+        return None;
+    }
+
+    let mut cs_queue = Vec::new();
+    let mut env_queue = Vec::new();
+    let mut color_queue = Vec::new();
+    for &frag in fragments {
+        if frag.contains('\\') {
+            let atoms = tokenize_virtual_atoms(frag, LexMode::Math, RelSpan::new(0, 0));
+            collect_triggers_from_atoms(&atoms, &mut cs_queue, &mut env_queue, &mut color_queue);
+        }
+    }
+
+    let mut out = base.clone();
+    let mut changed = false;
+    let mut visited_cs = HashSet::new();
+    let mut visited_env = HashSet::new();
+    let mut visited_color = HashSet::new();
+
+    while !cs_queue.is_empty() || !env_queue.is_empty() || !color_queue.is_empty() {
+        while let Some(cs_name) = cs_queue.pop() {
+            if !visited_cs.insert(cs_name.clone()) || base.lookup_macro(&cs_name).is_some() {
+                continue;
+            }
+            if let Some(sym) = env.lookup_symbol(&cs_name)
+                && let Some(BindingValue::ControlSeq(cs_def)) =
+                    env.peek_unrecorded(NamespaceId::CONTROL_SEQ, sym)
+            {
+                if let Some(mdef) = convert_user_cs_to_macro_def(cs_def) {
+                    out.define_macro(cs_name, mdef);
+                    changed = true;
+                }
+                if let Some(opt_atoms) = cs_def.opt_default.as_deref() {
+                    collect_triggers_from_atoms(
+                        opt_atoms,
+                        &mut cs_queue,
+                        &mut env_queue,
+                        &mut color_queue,
+                    );
+                }
+                collect_triggers_from_macro_pieces(
+                    &cs_def.body,
+                    &mut cs_queue,
+                    &mut env_queue,
+                    &mut color_queue,
+                );
+            }
+        }
+        while let Some(env_name) = env_queue.pop() {
+            if !visited_env.insert(env_name.clone()) || base.lookup_env(&env_name).is_some() {
+                continue;
+            }
+            if let Some(sym) = env.lookup_symbol(&env_name)
+                && let Some(BindingValue::Environment(edef)) =
+                    env.peek_unrecorded(NamespaceId::ENVIRONMENT, sym)
+            {
+                let opt_default = edef.opt_default.as_deref().map(virtual_atoms_to_cst_tokens);
+                let open_toks = macro_body_pieces_to_cst_tokens(&edef.begin_body);
+                let close_toks = virtual_atoms_to_cst_tokens(&edef.end_body);
+                out.define_env(
+                    env_name,
+                    LegacyUserEnvDef {
+                        num_params: edef.arity,
+                        opt_default,
+                        open_toks,
+                        close_toks,
+                        def_hash128: edef.witness_hash128,
+                    },
+                );
+                changed = true;
+                if let Some(opt_atoms) = edef.opt_default.as_deref() {
+                    collect_triggers_from_atoms(
+                        opt_atoms,
+                        &mut cs_queue,
+                        &mut env_queue,
+                        &mut color_queue,
+                    );
+                }
+                collect_triggers_from_macro_pieces(
+                    &edef.begin_body,
+                    &mut cs_queue,
+                    &mut env_queue,
+                    &mut color_queue,
+                );
+                collect_triggers_from_atoms(
+                    &edef.end_body,
+                    &mut cs_queue,
+                    &mut env_queue,
+                    &mut color_queue,
+                );
+            }
+        }
+        while let Some(color_name) = color_queue.pop() {
+            if !visited_color.insert(color_name.clone()) || base.lookup_color(&color_name).is_some()
+            {
+                continue;
+            }
+            if let Some(sym) = env.lookup_symbol(&color_name)
+                && let Some(BindingValue::Color(cb)) = env.peek_unrecorded(NamespaceId::COLOR, sym)
+            {
+                out.define_color(color_name, cb.paint);
+                changed = true;
+            }
+        }
+    }
+
+    changed.then_some(out)
 }
 
 pub(crate) fn default_tag_form_spec() -> TagFormSpec {
@@ -503,7 +854,7 @@ fn resolve_active_eqref_form(host: &mut Host<'_, '_>, span: RelSpan) -> TagFormS
     {
         return tag_form_binding_to_spec(&tf);
     }
-    default_tag_form_spec()
+    resolve_active_tag_form_spec_from_env(host.env_ref()).form
 }
 
 /// Registers a label definition in `BindingEnv` (`NamespaceId::LABEL`), checking `ignoreDuplicateLabels`.
@@ -532,6 +883,10 @@ pub(crate) fn register_equation_label(
         );
         return false;
     }
+    if tag_text.contains('\\') {
+        host.root_state_mut::<RootEquationState>()
+            .has_macro_bearing_label = true;
+    }
     let lb = make_label_binding(sym, tag_text);
     host.define_symbol(BindingDecl {
         namespace: NamespaceId::LABEL,
@@ -543,6 +898,29 @@ pub(crate) fn register_equation_label(
         preview: Arc::from(format!("\\label{{{label_name}}}")),
     });
     true
+}
+
+fn update_existing_label_tag_text(
+    host: &mut Host<'_, '_>,
+    label_name: &str,
+    tag_text: &str,
+    span: RelSpan,
+) {
+    if tag_text.contains('\\') {
+        host.root_state_mut::<RootEquationState>()
+            .has_macro_bearing_label = true;
+    }
+    let sym = host.intern_symbol(label_name);
+    let lb = make_label_binding(sym, tag_text);
+    host.define_symbol(BindingDecl {
+        namespace: NamespaceId::LABEL,
+        symbol: sym,
+        value: BindingValue::Label(Arc::new(lb)),
+        name_span: span,
+        decl_span: span,
+        is_global: true,
+        preview: Arc::from(format!("\\label{{{label_name}}}")),
+    });
 }
 
 // ============================================================================
@@ -569,14 +947,18 @@ async fn eval_label(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semant
         .enclosing_group_state::<EquationNestGuard>()
         .is_some_and(|g| g.owns_row_tags);
 
-    let grid_row_has_lbl = if in_grid_row {
-        host.row_state_mut::<ActiveRowTagState>()
-            .map(|r| r.spec.label.is_some())
+    let grid_row_info = if in_grid_row {
+        host.row_state_mut::<ActiveRowTagState>().map(|r| {
+            (
+                r.spec.label.is_some(),
+                r.spec.explicit_tag.as_ref().map(|(t, _, _)| t.clone()),
+            )
+        })
     } else {
         None
     };
 
-    if let Some(already) = grid_row_has_lbl {
+    if let Some((already, explicit_txt)) = grid_row_info {
         if !lbl_trimmed.is_empty() && already {
             let off = host.last_rel_end();
             host.emit_strict_error(
@@ -589,7 +971,8 @@ async fn eval_label(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semant
             return None;
         }
         if !lbl_trimmed.is_empty() {
-            if !register_equation_label(host, &lbl_trimmed, "1", tot_sp) {
+            let tag_str = explicit_txt.as_deref().unwrap_or("1");
+            if !register_equation_label(host, &lbl_trimmed, tag_str, tot_sp) {
                 host.close_node(marker, None);
                 return None;
             }
@@ -599,9 +982,14 @@ async fn eval_label(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semant
             }
         }
     } else if !lbl_trimmed.is_empty() {
-        let already = host
-            .root_state::<RootEquationState>()
-            .is_some_and(|st| st.root_tag.label.is_some());
+        let (already, explicit_txt) =
+            host.root_state::<RootEquationState>()
+                .map_or((false, None), |st| {
+                    (
+                        st.root_tag.label.is_some(),
+                        st.root_tag.explicit_tag.as_ref().map(|(t, _, _)| t.clone()),
+                    )
+                });
         if already {
             let off = host.last_rel_end();
             host.emit_strict_error(
@@ -613,7 +1001,8 @@ async fn eval_label(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semant
             host.close_node(marker, None);
             return None;
         }
-        if !register_equation_label(host, &lbl_trimmed, "1", tot_sp) {
+        let tag_str = explicit_txt.as_deref().unwrap_or("1");
+        if !register_equation_label(host, &lbl_trimmed, tag_str, tot_sp) {
             host.close_node(marker, None);
             return None;
         }
@@ -643,7 +1032,17 @@ async fn eval_ref(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
 
     // Record symbol reference in `NamespaceId::LABEL` for LSP go-to-def / find-references & cache `CompactReadSet`:
     let sym = host.intern_symbol(&lbl_raw);
-    let _ = host.resolve_symbol(NamespaceId::LABEL, sym, lbl_sp);
+    let lbl_lookup = host.resolve_symbol(NamespaceId::LABEL, sym, lbl_sp);
+    let known_tag: Option<String> = match lbl_lookup.value {
+        Some(BindingValue::Label(lb)) => Some(lb.tag_text.to_string()),
+        _ => host
+            .config_options()
+            .get("hostLabels")
+            .and_then(OptValue::as_map)
+            .and_then(|m| m.get(lbl_raw.as_str()))
+            .and_then(OptValue::as_str)
+            .map(str::to_owned),
+    };
 
     let eq_form = if is_eqref {
         Some(Box::new(resolve_active_eqref_form(host, tot_sp)))
@@ -651,7 +1050,9 @@ async fn eval_ref(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
         None
     };
 
-    let env_snapshot = capture_ref_macro_env(host);
+    let tag_slice = known_tag.as_deref().unwrap_or("");
+    let fmt_slice = eq_form.as_ref().map_or("", |f| f.format.as_str());
+    let env_snapshot = extract_referenced_macro_env_recording_reads(host, &[tag_slice, fmt_slice]);
     let node = Arc::new(SemanticNode::new(
         tot_sp.len,
         SemanticKind::Ref {
@@ -725,11 +1126,27 @@ async fn eval_tag(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
             host.close_node(marker, None);
             return None;
         }
-        row_st.spec.explicit_tag = Some((tag_plain, tag_item, starred));
+        let existing_lbl = row_st
+            .spec
+            .label
+            .clone()
+            .map(|l| (l, row_st.label_span.unwrap_or(tot_sp)));
+        row_st.spec.explicit_tag = Some((tag_plain.clone(), tag_item, starred));
+        if let Some((lbl, lbl_span)) = existing_lbl {
+            update_existing_label_tag_text(host, &lbl, &tag_plain, lbl_span);
+        }
     } else {
-        let dup = host
-            .root_state::<RootEquationState>()
-            .is_some_and(|st| st.root_tag.explicit_tag.is_some());
+        let (dup, existing_lbl) =
+            host.root_state::<RootEquationState>()
+                .map_or((false, None), |st| {
+                    (
+                        st.root_tag.explicit_tag.is_some(),
+                        st.root_tag
+                            .label
+                            .clone()
+                            .map(|l| (l, st.root_label_span.unwrap_or(tot_sp))),
+                    )
+                });
         if dup {
             let off = host.last_rel_end();
             host.emit_strict_error(
@@ -743,7 +1160,10 @@ async fn eval_tag(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
         }
         host.root_state_mut::<RootEquationState>()
             .root_tag
-            .explicit_tag = Some((tag_plain, tag_item, starred));
+            .explicit_tag = Some((tag_plain.clone(), tag_item, starred));
+        if let Some((lbl, lbl_span)) = existing_lbl {
+            update_existing_label_tag_text(host, &lbl, &tag_plain, lbl_span);
+        }
     }
 
     host.close_node(marker, None);
@@ -997,27 +1417,264 @@ async fn eval_usetagform(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<S
 }
 
 // ============================================================================
-// 5. Root `LoweredProgram` Finalizer & Builder (`GrammarHooks`)
+// 5. Unified Root `LoweredProgram` Finalizer (`GrammarHooks::finalize_root_program`)
 // ============================================================================
 
-/// Builds `LoweredProgram` on zero-state formulas and incremental root-splice recombination,
-/// preserving `tags == "all"` display equation numbering (`Codex #4909083611`).
-pub(crate) fn build_tex_root_program(
-    root: Arc<SemanticNode>,
-    env: &BindingEnv,
-    math_level: MathLevel,
+fn patch_forward_ref_item(env: &BindingEnv, item: &SemanticItem) -> Option<SemanticItem> {
+    patch_forward_ref_node(env, &item.node).map(|node| SemanticItem {
+        rel_src_start: item.rel_src_start,
+        src_len: item.src_len,
+        node,
+    })
+}
+
+fn patch_forward_ref_slice(env: &BindingEnv, items: &[SemanticItem]) -> Option<Vec<SemanticItem>> {
+    let mut out: Option<Vec<SemanticItem>> = None;
+    for (i, it) in items.iter().enumerate() {
+        if let Some(patched) = patch_forward_ref_item(env, it) {
+            let buf = out.get_or_insert_with(|| items[..i].to_vec());
+            buf.push(patched);
+        } else if let Some(buf) = &mut out {
+            buf.push(it.clone());
+        }
+    }
+    out
+}
+
+fn patch_forward_ref_table(env: &BindingEnv, spec: &TableSpec) -> Option<Box<TableSpec>> {
+    let mut changed = false;
+    let mut new_rows = Vec::with_capacity(spec.rows.len());
+    for row in spec.rows.iter() {
+        if let Some(new_cells) = patch_forward_ref_slice(env, &row.cells) {
+            changed = true;
+            let mut r = row.clone();
+            r.cells = new_cells.into();
+            new_rows.push(r);
+        } else {
+            new_rows.push(row.clone());
+        }
+    }
+    let new_sides = if let Some(sides) = &spec.sides {
+        let s0 = patch_forward_ref_item(env, &sides[0]);
+        let s1 = patch_forward_ref_item(env, &sides[1]);
+        if s0.is_some() || s1.is_some() {
+            changed = true;
+            Some(Box::new([
+                s0.unwrap_or_else(|| sides[0].clone()),
+                s1.unwrap_or_else(|| sides[1].clone()),
+            ]))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if !changed {
+        return None;
+    }
+    let mut new_spec = spec.clone();
+    new_spec.rows = new_rows.into();
+    if let Some(sides) = new_sides {
+        new_spec.sides = Some(sides);
+    }
+    Some(Box::new(new_spec))
+}
+
+fn patch_forward_ref_node(env: &BindingEnv, node: &Arc<SemanticNode>) -> Option<Arc<SemanticNode>> {
+    match &node.kind {
+        SemanticKind::Ref {
+            label,
+            eq_form,
+            env_snapshot,
+        } => {
+            if let Some(sym) = env.lookup_symbol(label)
+                && let Some(BindingValue::Label(lb)) = env.peek_unrecorded(NamespaceId::LABEL, sym)
+                && lb.tag_text.contains('\\')
+            {
+                let fmt_slice = eq_form.as_ref().map_or("", |f| f.format.as_str());
+                if let Some(patched_env) = fill_missing_referenced_macro_env_from_env(
+                    env_snapshot,
+                    env,
+                    &[&lb.tag_text, fmt_slice],
+                ) {
+                    return Some(Arc::new(SemanticNode::new(
+                        node.src_len,
+                        SemanticKind::Ref {
+                            label: label.clone(),
+                            eq_form: eq_form.clone(),
+                            env_snapshot: patched_env,
+                        },
+                    )));
+                }
+            }
+            None
+        }
+        SemanticKind::Row {
+            items,
+            is_brace_scope,
+            edit_zone,
+        } => patch_forward_ref_slice(env, items).map(|new_items| {
+            Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::Row {
+                    items: new_items.into(),
+                    is_brace_scope: *is_brace_scope,
+                    edit_zone: *edit_zone,
+                },
+            ))
+        }),
+        SemanticKind::Table(spec) => patch_forward_ref_table(env, spec).map(|new_spec| {
+            Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::Table(new_spec),
+            ))
+        }),
+        SemanticKind::DelimGroup {
+            open_delim,
+            open_span,
+            segments,
+            middles,
+            close_delim,
+            close_span,
+        } => patch_forward_ref_slice(env, segments).map(|new_segs| {
+            Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::DelimGroup {
+                    open_delim: *open_delim,
+                    open_span: *open_span,
+                    segments: new_segs.into(),
+                    middles: middles.clone(),
+                    close_delim: *close_delim,
+                    close_span: *close_span,
+                },
+            ))
+        }),
+        SemanticKind::Frac {
+            num,
+            den,
+            rule_thickness,
+            forced_style,
+            size_factor,
+            frac_ink,
+            open_delim,
+            close_delim,
+            num_align,
+            den_align,
+            nice,
+        } => {
+            let pn = patch_forward_ref_item(env, num);
+            let pd = patch_forward_ref_item(env, den);
+            if pn.is_none() && pd.is_none() {
+                return None;
+            }
+            Some(Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::Frac {
+                    num: pn.unwrap_or_else(|| num.clone()),
+                    den: pd.unwrap_or_else(|| den.clone()),
+                    rule_thickness: *rule_thickness,
+                    forced_style: *forced_style,
+                    size_factor: *size_factor,
+                    frac_ink: *frac_ink,
+                    open_delim: *open_delim,
+                    close_delim: *close_delim,
+                    num_align: *num_align,
+                    den_align: *den_align,
+                    nice: *nice,
+                },
+            )))
+        }
+        SemanticKind::Scripts {
+            base,
+            sup,
+            sub,
+            is_prescript,
+        } => {
+            let pb = patch_forward_ref_item(env, base);
+            let psup = sup.as_ref().and_then(|s| patch_forward_ref_item(env, s));
+            let psub = sub.as_ref().and_then(|s| patch_forward_ref_item(env, s));
+            if pb.is_none() && psup.is_none() && psub.is_none() {
+                return None;
+            }
+            Some(Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::Scripts {
+                    base: pb.unwrap_or_else(|| base.clone()),
+                    sup: psup.or_else(|| sup.clone()),
+                    sub: psub.or_else(|| sub.clone()),
+                    is_prescript: *is_prescript,
+                },
+            )))
+        }
+        SemanticKind::Radical { deg, body } => {
+            let pd = deg.as_ref().and_then(|d| patch_forward_ref_item(env, d));
+            let pb = patch_forward_ref_item(env, body);
+            if pd.is_none() && pb.is_none() {
+                return None;
+            }
+            Some(Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::Radical {
+                    deg: pd.or_else(|| deg.clone()),
+                    body: pb.unwrap_or_else(|| body.clone()),
+                },
+            )))
+        }
+        SemanticKind::Boxed {
+            body,
+            ink,
+            surface,
+            border_ink,
+            border_thickness,
+            border_dashed,
+            border_sides,
+            padding,
+            width_override,
+            placement,
+            class,
+        } => patch_forward_ref_item(env, body).map(|b| {
+            Arc::new(SemanticNode::new(
+                node.src_len,
+                SemanticKind::Boxed {
+                    body: b,
+                    ink: *ink,
+                    surface: *surface,
+                    border_ink: *border_ink,
+                    border_thickness: *border_thickness,
+                    border_dashed: *border_dashed,
+                    border_sides: *border_sides,
+                    padding: *padding,
+                    width_override: *width_override,
+                    placement: *placement,
+                    class: *class,
+                },
+            ))
+        }),
+        _ => None,
+    }
+}
+
+/// Single unified root `LoweredProgram` finalizer invoked across cold batch, cold full,
+/// incremental root-window splices, and full root re-walks (`Claude #4912511893`).
+pub(crate) fn finalize_tex_root_program(
+    host: &mut Host<'_, '_>,
+    root_byte_len: u32,
+    root_items: &[SemanticItem],
 ) -> LoweredProgram {
-    let tagging = resolve_active_tag_form_spec_from_env(env);
-    let tags_mode = env
+    let tagging = resolve_active_tag_form_spec_from_env(host.env_ref());
+    let tags_mode = host
         .config_options()
         .get("tags")
         .and_then(OptValue::as_str)
-        .unwrap_or("none");
-    if tags_mode == "all" && math_level == MathLevel::Disp {
-        let tags_left = tagging.side_left.unwrap_or(false);
-        return LoweredProgram {
-            root,
-            equation: Some(EquationEnvSpec {
+        .unwrap_or("none")
+        .to_owned();
+    let auto_all = tags_mode == "all" && host.entry_math_level() == MathLevel::Disp;
+
+    let Some(mut root_eq_st) = host.root_state::<RootEquationState>().cloned() else {
+        let root = (host.registry().hooks.wrap_root_row)(root_byte_len, root_items.to_vec());
+        let equation = if auto_all {
+            let tags_left = tagging.side_left.unwrap_or(false);
+            Some(EquationEnvSpec {
                 kind: EquationKindSpec::Display,
                 numbered: true,
                 sub_numbered: false,
@@ -1027,33 +1684,18 @@ pub(crate) fn build_tex_root_program(
                 tags: vec![RowTagSpec::default()],
                 tag_forms: vec![tagging.form.clone()],
                 shoves: vec![None],
-            }),
-            tagging,
-            consumes_eq_counter: true,
+            })
+        } else {
+            None
         };
-    }
-    LoweredProgram {
-        root,
-        equation: None,
-        tagging,
-        consumes_eq_counter: false,
-    }
-}
-
-/// Runs right after root items are collected on live `Host`, validating top-level equation
-/// whole-formula rules (`EquationsNotWhole`), top-level `\label` tag-text binding,
-/// and assembling `LoweredProgram` (`equation` + `tagging`).
-pub(crate) fn finalize_tex_root_program(
-    host: &mut Host<'_, '_>,
-    root_byte_len: u32,
-    root_items: &mut Vec<SemanticItem>,
-) -> Option<LoweredProgram> {
-    let Some(mut root_eq_st) = host.root_state::<RootEquationState>().cloned() else {
-        // Zero root container state: fall through to `build_tex_root_program` (which also handles
-        // `tags == "all"` in display mode identically across cold and incremental parses!).
-        return None;
+        let consumes_eq_counter = equation.as_ref().is_some_and(|e| e.numbered);
+        return LoweredProgram {
+            root,
+            equation,
+            tagging,
+            consumes_eq_counter,
+        };
     };
-    let tagging = resolve_active_tag_form_spec_from_env(host.env_ref());
 
     // 1. `differences.tsv` row 17..39: `a numbered environment must be the whole formula`!
     if root_eq_st.top_equation.is_some()
@@ -1069,48 +1711,52 @@ pub(crate) fn finalize_tex_root_program(
         );
     }
 
+    let build_root_node = |host_ref: &Host<'_, '_>,
+                           items: &[SemanticItem],
+                           has_macro_lbl: bool|
+     -> Arc<SemanticNode> {
+        let final_vec = if has_macro_lbl {
+            patch_forward_ref_slice(host_ref.env_ref(), items).unwrap_or_else(|| items.to_vec())
+        } else {
+            items.to_vec()
+        };
+        (host_ref.registry().hooks.wrap_root_row)(root_byte_len, final_vec)
+    };
+
     // 2. If a top-level equation environment (`align`, `equation`, `gather`, `multline`, `eqnarray`, ...) ran:
     if let Some(mut eq_spec) = root_eq_st.top_equation.take() {
         if eq_spec.tag_forms.is_empty() {
             eq_spec.tag_forms.push(tagging.form.clone());
         }
+        if root_eq_st.has_macro_bearing_label
+            && let Some(ref tbl) = eq_spec.table
+            && let Some(patched_tbl) = patch_forward_ref_table(host.env_ref(), tbl)
+        {
+            eq_spec.table = Some(patched_tbl);
+        }
         let consumes_eq_counter = eq_spec.numbered;
-        let root = (host.registry().hooks.wrap_root_row)(root_byte_len, std::mem::take(root_items));
-        return Some(LoweredProgram {
+        let root = build_root_node(host, root_items, root_eq_st.has_macro_bearing_label);
+        return LoweredProgram {
             root,
             equation: Some(eq_spec),
             tagging,
             consumes_eq_counter,
-        });
+        };
     }
 
     // 3. Top-level display formula with `\tag`, `\notag`, `\label`, `\raisetag`, or `tags == "all"`:
-    let tags_mode = host
-        .config_options()
-        .get("tags")
-        .and_then(OptValue::as_str)
-        .unwrap_or("none")
-        .to_owned();
-    let auto_all = tags_mode == "all" && host.entry_math_level() == MathLevel::Disp;
     let rt = root_eq_st.root_tag;
 
     if let Some(ref lbl) = rt.label
         && let Some((ref explicit_txt, _, _)) = rt.explicit_tag
     {
-        let sym = host.intern_symbol(lbl);
+        if explicit_txt.contains('\\') {
+            root_eq_st.has_macro_bearing_label = true;
+        }
         let sp = root_eq_st
             .root_label_span
             .unwrap_or(RelSpan::new(0, root_byte_len));
-        let lb = make_label_binding(sym, explicit_txt);
-        host.define_symbol(BindingDecl {
-            namespace: NamespaceId::LABEL,
-            symbol: sym,
-            value: BindingValue::Label(Arc::new(lb)),
-            name_span: sp,
-            decl_span: sp,
-            is_global: true,
-            preview: Arc::from(format!("\\label{{{lbl}}}")),
-        });
+        update_existing_label_tag_text(host, lbl, explicit_txt, sp);
     }
 
     let equation = if rt.explicit_tag.is_some()
@@ -1137,13 +1783,13 @@ pub(crate) fn finalize_tex_root_program(
     };
 
     let consumes_eq_counter = equation.as_ref().is_some_and(|e| e.numbered);
-    let root = (host.registry().hooks.wrap_root_row)(root_byte_len, std::mem::take(root_items));
-    Some(LoweredProgram {
+    let root = build_root_node(host, root_items, root_eq_st.has_macro_bearing_label);
+    LoweredProgram {
         root,
         equation,
         tagging,
         consumes_eq_counter,
-    })
+    }
 }
 
 // ============================================================================
