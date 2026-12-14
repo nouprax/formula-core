@@ -691,7 +691,7 @@ pub(crate) struct GrammarHooks {
     pub(crate) wrap_brace_group_row: fn(u32, Vec<SemanticItem>) -> Arc<SemanticNode>,
     pub(crate) wrap_root_row: fn(u32, Vec<SemanticItem>) -> Arc<SemanticNode>,
     pub(crate) build_root_program:
-        fn(Arc<SemanticNode>, &crate::parse::core::BindingEnv) -> LoweredProgram,
+        fn(Arc<SemanticNode>, &crate::parse::core::BindingEnv, MathLevel) -> LoweredProgram,
     pub(crate) finalize_root_program: FinalizeRootProgramFn,
     pub(crate) extract_root_items: fn(&SemanticNode) -> Option<&[SemanticItem]>,
     pub(crate) format_opaque_error: FormatOpaqueErrorFn,
@@ -1143,6 +1143,7 @@ pub(crate) fn default_tex_tagging_spec() -> TaggingSpec {
 fn tex_build_root_program(
     root: Arc<SemanticNode>,
     _env: &crate::parse::core::BindingEnv,
+    _math_level: MathLevel,
 ) -> LoweredProgram {
     LoweredProgram {
         root,

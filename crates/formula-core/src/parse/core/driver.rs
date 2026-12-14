@@ -1234,6 +1234,49 @@ impl<'a, 's> Host<'a, 's> {
         self.cursor.push_splice(frame);
     }
 
+    /// Pushes an `isolated_eof: true` virtual token fence (without charging a macro expansion)
+    /// and returns the previous isolated fence count for `unwind_isolated_splice`.
+    pub(crate) fn enter_isolated_splice(
+        &mut self,
+        atoms: Arc<[VirtualAtom]>,
+        call_span: RelSpan,
+    ) -> usize {
+        let prev_fences = self.cursor.isolated_fence_count();
+        let byte_len: u32 = atoms
+            .iter()
+            .map(|a| a.text.as_str().len() as u32)
+            .fold(0u32, u32::saturating_add);
+        self.cursor.push_splice(SpliceFrame {
+            atoms,
+            idx: 0,
+            call_span,
+            def_id: None,
+            byte_len,
+            isolated_eof: true,
+            after_eof_atom: None,
+        });
+        prev_fences
+    }
+
+    /// Unwinds the cursor's splice stack back down to `target_fence_count` isolated fences.
+    #[inline]
+    pub(crate) fn unwind_isolated_splice(&mut self, target_fence_count: usize) {
+        self.cursor
+            .unwind_to_isolated_fence_count(target_fence_count);
+    }
+
+    /// Checks accumulated expansion output bytes against `max_buffer`, firing
+    /// `on_buffer_budget_exceeded` when exceeded (`\edef\a{\a\a}` doubling guard).
+    pub(crate) fn check_buffer_budget(&mut self, accumulated_bytes: u32, span: RelSpan) -> bool {
+        let total_buf = accumulated_bytes.saturating_add(self.cursor.remaining_buffer_bytes());
+        if total_buf > self.budget.max_buffer {
+            let cb = self.registry.hooks.on_buffer_budget_exceeded;
+            cb(self, span);
+            return false;
+        }
+        true
+    }
+
     fn push_splice_inner(
         &mut self,
         frame: SpliceFrame,
@@ -3568,7 +3611,7 @@ pub(crate) fn drive_batch(
         }
         Some(finalized.unwrap_or_else(|| {
             let root = (registry.hooks.wrap_root_row)(total_len, items);
-            (registry.hooks.build_root_program)(root, host.env)
+            (registry.hooks.build_root_program)(root, host.env, math_level)
         }))
     });
 
@@ -3578,7 +3621,7 @@ pub(crate) fn drive_batch(
 
     Ok(maybe_program.unwrap_or_else(|| {
         let root = (registry.hooks.wrap_root_row)(total_len, Vec::new());
-        (registry.hooks.build_root_program)(root, env)
+        (registry.hooks.build_root_program)(root, env, math_level)
     }))
 }
 
@@ -3621,7 +3664,7 @@ pub(crate) fn drive_full(
             (registry.hooks.finalize_root_program)(&mut host, total_len, &mut final_items)
                 .unwrap_or_else(|| {
                     let root_sem = (registry.hooks.wrap_root_row)(total_len, final_items.clone());
-                    (registry.hooks.build_root_program)(root_sem, host.env)
+                    (registry.hooks.build_root_program)(root_sem, host.env, math_level)
                 });
         // Pass `clears_scoped_flags: false` on `ElementId::ROOT` so root-level
         // `HAS_STYLE_WRITE | HAS_GROUP_SPLIT | HAS_CONTAINER_STATE` remain recorded on `syntax_root`!

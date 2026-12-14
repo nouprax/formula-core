@@ -729,12 +729,42 @@ async fn eval_usetagform(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<S
 // 5. Root `LoweredProgram` Finalizer & Builder (`GrammarHooks`)
 // ============================================================================
 
-/// Builds `LoweredProgram` on zero-state formulas (and incremental fast-path recombination).
-pub(crate) fn build_tex_root_program(root: Arc<SemanticNode>, env: &BindingEnv) -> LoweredProgram {
+/// Builds `LoweredProgram` on zero-state formulas and incremental root-splice recombination,
+/// preserving `tags == "all"` display equation numbering (`Codex #4909083611`).
+pub(crate) fn build_tex_root_program(
+    root: Arc<SemanticNode>,
+    env: &BindingEnv,
+    math_level: MathLevel,
+) -> LoweredProgram {
+    let tagging = resolve_active_tag_form_spec_from_env(env);
+    let tags_mode = env
+        .config_options()
+        .get("tags")
+        .and_then(OptValue::as_str)
+        .unwrap_or("none");
+    if tags_mode == "all" && math_level == MathLevel::Disp {
+        let tags_left = tagging.side_left.unwrap_or(false);
+        return LoweredProgram {
+            root,
+            equation: Some(EquationEnvSpec {
+                kind: EquationKindSpec::Display,
+                numbered: true,
+                sub_numbered: false,
+                tags_left,
+                spacing: PairSpacingSpec::Natural,
+                table: None,
+                tags: vec![RowTagSpec::default()],
+                tag_forms: vec![tagging.form.clone()],
+                shoves: vec![None],
+            }),
+            tagging,
+            consumes_eq_counter: true,
+        };
+    }
     LoweredProgram {
         root,
         equation: None,
-        tagging: resolve_active_tag_form_spec_from_env(env),
+        tagging,
         consumes_eq_counter: false,
     }
 }
@@ -747,38 +777,12 @@ pub(crate) fn finalize_tex_root_program(
     root_byte_len: u32,
     root_items: &mut Vec<SemanticItem>,
 ) -> Option<LoweredProgram> {
-    let tagging = resolve_active_tag_form_spec_from_env(host.env_ref());
-
     let Some(mut root_eq_st) = host.root_state::<RootEquationState>().cloned() else {
-        // Still check `tags == "all"` in display mode even when no `\tag`/`\label` was written!
-        let tags_mode = host
-            .config_options_unrecorded()
-            .get("tags")
-            .and_then(OptValue::as_str)
-            .unwrap_or("none");
-        if tags_mode == "all" && host.entry_math_level() == MathLevel::Disp {
-            let root =
-                (host.registry().hooks.wrap_root_row)(root_byte_len, std::mem::take(root_items));
-            let tags_left = tagging.side_left.unwrap_or(false);
-            return Some(LoweredProgram {
-                root,
-                equation: Some(EquationEnvSpec {
-                    kind: EquationKindSpec::Display,
-                    numbered: true,
-                    sub_numbered: false,
-                    tags_left,
-                    spacing: PairSpacingSpec::Natural,
-                    table: None,
-                    tags: vec![RowTagSpec::default()],
-                    tag_forms: vec![tagging.form.clone()],
-                    shoves: vec![None],
-                }),
-                tagging,
-                consumes_eq_counter: true,
-            });
-        }
+        // Zero root container state: fall through to `build_tex_root_program` (which also handles
+        // `tags == "all"` in display mode identically across cold and incremental parses!).
         return None;
     };
+    let tagging = resolve_active_tag_form_spec_from_env(host.env_ref());
 
     // 1. `differences.tsv` row 17..39: `a numbered environment must be the whole formula`!
     if root_eq_st.top_equation.is_some()

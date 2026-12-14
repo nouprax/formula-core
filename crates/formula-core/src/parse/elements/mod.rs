@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::color::Color;
-use crate::equations::TagSide;
+use crate::equations::{TagMode, TagSide};
 use crate::error::Error;
 use crate::ir::{EmUnit, PaintToken, ThemeSlot};
 use crate::options::{
@@ -1642,6 +1642,14 @@ pub(crate) fn configure_binding_env_from_render_options(
         OptValue::from(packages.iter().map(entry).collect::<Vec<_>>()),
     );
     user.insert(
+        "tags".into(),
+        OptValue::from(match options.tags {
+            TagMode::None => "none",
+            TagMode::Ams => "ams",
+            TagMode::All => "all",
+        }),
+    );
+    user.insert(
         "tagSide".into(),
         OptValue::from(match options.tag_side {
             TagSide::Right => "right",
@@ -1809,14 +1817,14 @@ pub(crate) async fn expand_leading_macros_for_arg(host: &mut Host<'_, '_>) -> bo
         if user_def.is_undefined_tombstone || user_def.frozen_element.is_some() {
             return true;
         }
-        if !expand_user_def_inline(host, &cs_name, &user_def).await {
+        if !expand_user_def_inline(host, &cs_name, &user_def) {
             return false;
         }
     }
 }
 
 /// Expands a single `UserControlSeqDef` invocation at the front of `host` onto a `SpliceFrame`.
-pub(crate) async fn expand_user_def_inline(
+pub(crate) fn expand_user_def_inline(
     host: &mut Host<'_, '_>,
     cs_name: &str,
     user_def: &UserControlSeqDef,
@@ -2546,7 +2554,7 @@ pub(crate) async fn read_delimiter_token_checked(
                 && !user_def.is_undefined_tombstone
                 && user_def.frozen_element.is_none()
             {
-                if !expand_user_def_inline(host, cs, &user_def).await {
+                if !expand_user_def_inline(host, cs, &user_def) {
                     return None;
                 }
                 continue;

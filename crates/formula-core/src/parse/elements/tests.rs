@@ -994,3 +994,171 @@ fn phase2_incremental_edit_equivalence_across_elements() {
     let pkg_set: BTreeSet<&str> = TEX_PACKAGES.iter().map(|p| p.name).collect();
     assert!(pkg_set.contains("base") && pkg_set.contains("ams"));
 }
+
+// ============================================================================
+// 6. Codex Review Regressions (`#4909083611` & `#4909083616`)
+// ============================================================================
+
+#[cfg(feature = "bundled-font")]
+#[test]
+fn incremental_root_splice_preserves_tags_all_display_equation_metadata() {
+    let font = &crate::bundled_font();
+    let render_options = RenderOptions {
+        style: Style::Display,
+        tags: equations::TagMode::All,
+        ..RenderOptions::default()
+    };
+    let env = configure_binding_env_from_render_options(&render_options).expect("valid options");
+
+    // Multi-chunk balanced display formula with no explicit `\tag`/`\label` so incremental edit
+    // takes the fast `splice_root_window` path (`Codex #4909083611`):
+    let mut terms: Vec<String> = (0..40).map(|i| format!("a_{{{i}}}")).collect();
+    terms[20] = "x".to_owned();
+    let base_src = terms.join(" + ");
+
+    let mut cache = ParseCache::new(10);
+    let initial = parse_full(
+        &base_src,
+        &TEX_ELEMENT_REGISTRY,
+        &env,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    assert!(initial.program.consumes_eq_counter);
+    assert!(
+        initial
+            .program
+            .equation
+            .as_ref()
+            .is_some_and(|eq| eq.numbered),
+        "cold display formula with tags=\"all\" must produce a numbered equation"
+    );
+
+    let x_pos = base_src.find(" + x + ").expect("middle `x` term") + 3;
+    let edited = edit_parsed_formula(
+        &initial,
+        (x_pos as u32)..((x_pos + 1) as u32),
+        "y",
+        &TEX_ELEMENT_REGISTRY,
+        &env,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    assert!(
+        edited.stats.cst_reused > 0,
+        "balanced middle edit should exercise incremental root splicing"
+    );
+
+    let mut next_src = base_src;
+    next_src.replace_range(x_pos..(x_pos + 1), "y");
+    let mut cold_cache = ParseCache::new(11);
+    let cold = parse_full(
+        &next_src,
+        &TEX_ELEMENT_REGISTRY,
+        &env,
+        &mut cold_cache,
+        MathLevel::Disp,
+    );
+
+    assert_eq!(
+        edited.program.consumes_eq_counter,
+        cold.program.consumes_eq_counter
+    );
+    assert!(edited.program.consumes_eq_counter);
+    assert_eq!(
+        format!("{:?}", edited.program),
+        format!("{:?}", cold.program),
+        "incremental LoweredProgram with tags=\"all\" must match cold parse"
+    );
+    let inc_snap = lay_out_program(edited.program, font, &render_options);
+    let cold_snap = lay_out_program(cold.program, font, &render_options);
+    assert_eq!(inc_snap, cold_snap);
+}
+
+#[cfg(feature = "bundled-font")]
+#[test]
+fn edef_and_xdef_recursively_expand_replacement_tokens_with_budget_and_noexpand() {
+    let font = &crate::bundled_font();
+    let options = RenderOptions {
+        style: Style::Display,
+        ..RenderOptions::default()
+    };
+    let env_base = configure_binding_env_from_render_options(&options).unwrap();
+
+    // 1. Exact Codex #4909083616 reproducer: `\baz -> \foo -> x` frozen at `\edef` time!
+    for (formula, expected_equiv) in [
+        (
+            r"\def\foo{x}\def\baz{\foo}\edef\quux{\baz}\def\foo{y}\quux",
+            "x",
+        ),
+        // Parametrized macro inside `\edef`: `\wrap{\baz} -> [\baz] -> [\foo] -> [x]`
+        (
+            r"\def\foo{x}\def\baz{\foo}\def\wrap#1{[#1]}\edef\quux{\wrap{\baz}}\def\foo{y}\quux",
+            "[x]",
+        ),
+        // `\noexpand\baz` defers expansion of `\baz` until `\quux` call time (`y`)!
+        (
+            r"\def\foo{x}\def\baz{\foo}\edef\quux{\noexpand\baz}\def\foo{y}\quux",
+            "y",
+        ),
+        // `\xdef` inside brace group freezes multi-level expansion globally:
+        (
+            r"\def\foo{x}\def\baz{\foo}{\def\foo{z}\xdef\quux{\baz}}\def\foo{y}\quux",
+            "z",
+        ),
+    ] {
+        let mut env1 = env_base.clone();
+        let prog = parse_batch(formula, &TEX_ELEMENT_REGISTRY, &mut env1, MathLevel::Disp)
+            .unwrap_or_else(|e| panic!("{formula} failed: {e:?}"));
+        let snap = lay_out_program(prog, font, &options);
+
+        let mut cache = ParseCache::new(20);
+        let full = parse_full(
+            formula,
+            &TEX_ELEMENT_REGISTRY,
+            &env_base,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(
+            full.first_strict_error().is_none(),
+            "unexpected error on {formula}: {:?}",
+            full.notices
+        );
+        assert_eq!(full.rope.byte_len(), full.syntax_root.byte_len);
+        let full_snap = lay_out_program(full.program, font, &options);
+        assert_eq!(snap, full_snap, "Sink::Batch != Sink::Full on {formula}");
+
+        let expected_snap = render_latex(expected_equiv, font, &options).unwrap();
+        let (got_chars, _) = collect_chars_and_rules(&snap);
+        let (exp_chars, _) = collect_chars_and_rules(&expected_snap);
+        assert_eq!(got_chars, exp_chars, "mismatch on {formula}");
+    }
+
+    // 2. Recursive loop inside `\edef` hits `max_macros` budget cleanly instead of hanging:
+    let mut env_loop = env_base.clone();
+    let err = parse_batch(
+        r"\def\loop{\loop}\edef\bad{\loop}",
+        &TEX_ELEMENT_REGISTRY,
+        &mut env_loop,
+        MathLevel::Disp,
+    )
+    .expect_err("recursive \\edef must hit macro substitution limit");
+    assert_eq!(err.0, crate::parse::notice::ErrorId::MAX_MACRO_SUB_1);
+
+    // 3. Exponential `\edef\a{\a\a}` doubling hits `max_buffer` cleanly (`tests/incremental.rs` #39):
+    let mut edef_bomb = String::from(r"\def\a{xx}");
+    for _ in 0..20 {
+        edef_bomb.push_str(r"\edef\a{\a\a}");
+    }
+    edef_bomb.push_str(r"\a");
+    let mut env_bomb = env_base;
+    let bomb_err = parse_batch(
+        &edef_bomb,
+        &TEX_ELEMENT_REGISTRY,
+        &mut env_bomb,
+        MathLevel::Disp,
+    )
+    .expect_err("exponential \\edef doubling must hit buffer limit");
+    assert_eq!(bomb_err.0, crate::parse::notice::ErrorId::BUFFER_EXCEEDED);
+}

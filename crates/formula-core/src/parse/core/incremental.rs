@@ -867,7 +867,7 @@ fn splice_root_window(
                 .env_at_first_error
                 .unwrap_or_else(|| env_in.clone())
         });
-    let program = (registry.hooks.build_root_program)(root_sem, &working_env);
+    let program = (registry.hooks.build_root_program)(root_sem, &working_env, math_level);
 
     ParsedFormula {
         rope: next_rope.clone(),
@@ -1036,7 +1036,7 @@ fn rewalk_root_with_chunk_cache(
             (registry.hooks.finalize_root_program)(&mut host, total_len, &mut final_items)
                 .unwrap_or_else(|| {
                     let root_sem = (registry.hooks.wrap_root_row)(total_len, final_items.clone());
-                    (registry.hooks.build_root_program)(root_sem, host.env)
+                    (registry.hooks.build_root_program)(root_sem, host.env, math_level)
                 });
         // Pass `clears_scoped_flags: false` so `syntax_root.flags` preserves `HAS_STYLE_WRITE`!
         if let Sink::Full(fb) = &mut host.sink {

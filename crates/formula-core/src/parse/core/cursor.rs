@@ -457,6 +457,14 @@ impl<'a> CoreCursor<'a> {
         }
     }
 
+    /// Pops splice frames down to `target` active `isolated_eof` fences and prunes exhausted frames.
+    pub(in crate::parse::core) fn unwind_to_isolated_fence_count(&mut self, target: usize) {
+        while self.isolated_fence_count() > target {
+            self.splices.pop();
+        }
+        self.prune_exhausted_splices();
+    }
+
     /// Peeks the `k`-th upcoming atom (0-indexed, including trivia if `include_trivia`, else skipping trivia).
     pub(in crate::parse::core) fn peek_nth(
         &mut self,

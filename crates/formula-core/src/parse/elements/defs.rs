@@ -15,8 +15,8 @@ use crate::parse::host::{BindingDecl, Host, HostSpliceFrame};
 use crate::parse::notice::{ErrorId, RelSpan};
 use crate::parse::symbol::{MacroShapeSummary, NamespaceId};
 use crate::parse::{
-    BindingValue, ColorBinding, CompactAtomText, LexAtomKind, MacroBodyPiece, UserControlSeqDef,
-    UserEnvDef, VirtualAtom, tokenize_virtual_atoms,
+    BindingValue, ColorBinding, CompactAtomText, LexAtomKind, UserControlSeqDef, UserEnvDef,
+    VirtualAtom, tokenize_virtual_atoms,
 };
 use crate::semantic::SemanticItem;
 
@@ -274,7 +274,7 @@ async fn eval_global(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Seman
             && !user_def.is_undefined_tombstone
             && user_def.frozen_element.is_none()
         {
-            if !expand_user_def_inline(host, &next_cs, &user_def).await {
+            if !expand_user_def_inline(host, &next_cs, &user_def) {
                 host.close_node(marker, None);
                 return None;
             }
@@ -351,38 +351,135 @@ fn eval_gdef(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<SemanticItem>
     None
 }
 
-fn expand_edef_raw_atoms(host: &mut Host<'_, '_>, raw_atoms: Vec<VirtualAtom>) -> Vec<VirtualAtom> {
-    let mut out = Vec::with_capacity(raw_atoms.len());
-    for va in raw_atoms {
-        if matches!(va.kind, LexAtomKind::ControlWord | LexAtomKind::ControlChar)
-            && va.frozen_elem.is_none()
-        {
-            let cs = va
-                .text
-                .as_str()
-                .strip_prefix('\\')
-                .unwrap_or(va.text.as_str());
-            if cs != "noexpand" {
-                let sym = host.intern_symbol(cs);
-                if let Some(BindingValue::ControlSeq(user_def)) = host
-                    .resolve_symbol(NamespaceId::CONTROL_SEQ, sym, va.origin_span)
+fn is_unexpandable_def_command_in_edef(cs: &str) -> bool {
+    matches!(
+        cs,
+        "def"
+            | "gdef"
+            | "edef"
+            | "xdef"
+            | "newcommand"
+            | "renewcommand"
+            | "providecommand"
+            | "let"
+            | "futurelet"
+            | "global"
+            | "DeclareMathOperator"
+            | "DeclarePairedDelimiter"
+            | "DeclarePairedDelimiters"
+            | "DeclarePairedDelimiterX"
+            | "DeclarePairedDelimitersX"
+            | "DeclarePairedDelimiterXPP"
+            | "DeclarePairedDelimitersXPP"
+            | "Newextarrow"
+            | "MakeAboxedCommand"
+            | "newcolumntype"
+            | "newtagform"
+            | "renewtagform"
+            | "usetagform"
+            | "mathtoolsset"
+            | "newenvironment"
+            | "renewenvironment"
+            | "definecolor"
+    )
+}
+
+/// Recursively expands expandable user macros inside `\edef` / `\xdef` replacement token lists
+/// against definition-time `Host` bindings under `max_macros` & `max_buffer` budgets, while
+/// honoring `\noexpand` and leaving `#1`..`#9` and primitives unexpanded (`Codex #4909083616`).
+fn expand_edef_raw_atoms(
+    host: &mut Host<'_, '_>,
+    raw_atoms: Vec<VirtualAtom>,
+    call_span: RelSpan,
+) -> Option<Vec<VirtualAtom>> {
+    if raw_atoms.is_empty() {
+        return Some(raw_atoms);
+    }
+    let cap = raw_atoms.len();
+    let fence_depth = host.enter_isolated_splice(raw_atoms.into(), call_span);
+    let mut out = Vec::with_capacity(cap);
+    let mut out_bytes = 0u32;
+
+    while let Some(p) = host.peek_raw_atom(0) {
+        let kind = p.kind;
+        let txt = p.text.to_owned();
+        let sp = p.span;
+        let frozen = p.frozen_elem;
+        let alias = p.alias_sym;
+
+        if matches!(kind, LexAtomKind::ControlWord | LexAtomKind::ControlChar) && frozen.is_none() {
+            let cs = txt.strip_prefix('\\').unwrap_or(&txt);
+
+            // `\noexpand <tok>`: emit the immediately following token without expanding it.
+            if kind == LexAtomKind::ControlWord && cs == "noexpand" {
+                let ne_sym = host.intern_symbol("noexpand");
+                let shadowed = host
+                    .resolve_symbol(NamespaceId::CONTROL_SEQ, ne_sym, sp)
                     .value
+                    .is_some_and(
+                        |v| matches!(v, BindingValue::ControlSeq(d) if !d.is_undefined_tombstone),
+                    );
+                if !shadowed {
+                    let _ = host.eat_raw_atom(RoleTag::BODY, SemTokClass::BuiltinCommand);
+                    while host.peek_raw_atom(0).is_some_and(|np| np.kind.is_trivia()) {
+                        let _ = host.eat_raw_atom(RoleTag::TRIVIA, SemTokClass::Plain);
+                    }
+                    if let Some(np) = host.peek_raw_atom(0) {
+                        let n_len = np.text.len() as u32;
+                        let next_va = VirtualAtom {
+                            kind: np.kind,
+                            text: CompactAtomText::from_str_slice(np.text),
+                            origin_span: np.span,
+                            frozen_elem: np.frozen_elem,
+                            alias_sym: np.alias_sym,
+                        };
+                        out_bytes = out_bytes.saturating_add(n_len);
+                        if !host.check_buffer_budget(out_bytes, call_span) {
+                            host.unwind_isolated_splice(fence_depth);
+                            return None;
+                        }
+                        let _ = host.eat_raw_atom(RoleTag::BODY, SemTokClass::Plain);
+                        out.push(next_va);
+                    }
+                    continue;
+                }
+            }
+
+            if !cs.is_empty()
+                && !(kind == LexAtomKind::ControlWord && is_unexpandable_def_command_in_edef(cs))
+            {
+                let sym = host.intern_symbol(cs);
+                if let Some(BindingValue::ControlSeq(user_def)) =
+                    host.resolve_symbol(NamespaceId::CONTROL_SEQ, sym, sp).value
                     && !user_def.is_undefined_tombstone
                     && user_def.frozen_element.is_none()
-                    && user_def.arity == 0
                 {
-                    for piece in user_def.body.iter() {
-                        if let MacroBodyPiece::Atom(inner) = piece {
-                            out.push(inner.clone());
-                        }
+                    if !expand_user_def_inline(host, cs, &user_def) {
+                        host.unwind_isolated_splice(fence_depth);
+                        return None;
                     }
                     continue;
                 }
             }
         }
-        out.push(va);
+
+        let _ = host.eat_raw_atom(RoleTag::BODY, SemTokClass::Plain);
+        out_bytes = out_bytes.saturating_add(txt.len() as u32);
+        if !host.check_buffer_budget(out_bytes, call_span) {
+            host.unwind_isolated_splice(fence_depth);
+            return None;
+        }
+        out.push(VirtualAtom {
+            kind,
+            text: CompactAtomText::from_str_slice(&txt),
+            origin_span: sp,
+            frozen_elem: frozen,
+            alias_sym: alias,
+        });
     }
-    out
+
+    host.unwind_isolated_splice(fence_depth);
+    Some(out)
 }
 
 fn eval_def(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<SemanticItem> {
@@ -543,7 +640,13 @@ fn eval_def(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<SemanticItem> 
         return None;
     };
     if is_expanding {
-        raw_body_atoms = expand_edef_raw_atoms(host, raw_body_atoms);
+        let Some(expanded_atoms) =
+            expand_edef_raw_atoms(host, raw_body_atoms, cmd_sp.cover(body_sp))
+        else {
+            host.close_node(marker, None);
+            return None;
+        };
+        raw_body_atoms = expanded_atoms;
     }
 
     let (pieces, mut shape) = compile_macro_body_pieces(&raw_body_atoms, expected_param);
