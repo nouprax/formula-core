@@ -39,7 +39,7 @@ use crate::semantic::{
 
 use super::refs_tags::{
     ActiveRowTagState, DirectParentNestAllow, EquationNestGuard, RootEquationState,
-    resolve_active_tag_form_spec_from_env,
+    resolve_active_tag_form_spec_recording_reads,
 };
 use super::{
     DYCK_ENV_NAMED, PKG_AMS, PKG_BASE, SLOT_ARG_0, SLOT_ARG_1, SLOT_OPT_0, eat_optional_star,
@@ -820,7 +820,7 @@ async fn eval_equation_wrapper_env(
             .as_ref()
             .is_some_and(|g| g.is_subequations_body);
     if is_top_eqn && !host.strict_errored() {
-        let tagging = resolve_active_tag_form_spec_from_env(host.env_ref());
+        let tagging = resolve_active_tag_form_spec_recording_reads(host).await;
         let sub_num = host
             .root_state::<RootEquationState>()
             .is_some_and(|st| st.in_subequations);
@@ -2089,9 +2089,6 @@ async fn eval_grid_environment(
         max_cols = 1;
     } else {
         loop {
-            if host.strict_errored() && !host.is_full_sink() {
-                break;
-            }
             let col_idx = row_cells.len();
             if let Some(gst) = host.group_state_mut::<ActiveGridEnvState>().into() {
                 gst.row_idx = rows_out.len();
@@ -2394,9 +2391,6 @@ async fn eval_grid_environment(
             if run_as_text_cell {
                 trim_text_cell_whitespace(&mut cell_items);
             }
-            if host.strict_errored() && !host.is_full_sink() {
-                break;
-            }
 
             let finalize_cell = |mut items: Vec<SemanticItem>,
                                  c_idx: usize,
@@ -2634,8 +2628,11 @@ async fn eval_grid_environment(
                                 .map(|s| s.spec.clone())
                                 .unwrap_or_default();
                             row_tags.push(r_tag);
-                            row_forms
-                                .push(resolve_active_tag_form_spec_from_env(host.env_ref()).form);
+                            row_forms.push(
+                                resolve_active_tag_form_spec_recording_reads(host)
+                                    .await
+                                    .form,
+                            );
                         }
                         host.reset_active_row_states();
                     }
@@ -2683,7 +2680,11 @@ async fn eval_grid_environment(
                             no_tag: true,
                             ..RowTagSpec::default()
                         });
-                        row_forms.push(resolve_active_tag_form_spec_from_env(host.env_ref()).form);
+                        row_forms.push(
+                            resolve_active_tag_form_spec_recording_reads(host)
+                                .await
+                                .form,
+                        );
                     }
                     host.reset_active_row_states();
                 }
@@ -2746,7 +2747,11 @@ async fn eval_grid_environment(
                             }
                         };
                         row_tags.push(r_tag);
-                        row_forms.push(resolve_active_tag_form_spec_from_env(host.env_ref()).form);
+                        row_forms.push(
+                            resolve_active_tag_form_spec_recording_reads(host)
+                                .await
+                                .form,
+                        );
                     }
 
                     if let Some(p) = pairs_limit
@@ -2806,7 +2811,11 @@ async fn eval_grid_environment(
                             .map(|s| s.spec.clone())
                             .unwrap_or_default();
                         row_tags.push(r_tag);
-                        row_forms.push(resolve_active_tag_form_spec_from_env(host.env_ref()).form);
+                        row_forms.push(
+                            resolve_active_tag_form_spec_recording_reads(host)
+                                .await
+                                .form,
+                        );
                         host.reset_active_row_states();
                     } else if let Some(rst) = host.row_state_mut::<ActiveGridRowState>() {
                         *rst = ActiveGridRowState::default();
@@ -2888,8 +2897,11 @@ async fn eval_grid_environment(
                                 }
                             };
                             row_tags.push(r_tag);
-                            row_forms
-                                .push(resolve_active_tag_form_spec_from_env(host.env_ref()).form);
+                            row_forms.push(
+                                resolve_active_tag_form_spec_recording_reads(host)
+                                    .await
+                                    .form,
+                            );
                         }
 
                         if let Some(p) = pairs_limit
@@ -2944,8 +2956,11 @@ async fn eval_grid_environment(
                                 .map(|s| s.spec.clone())
                                 .unwrap_or_default();
                             row_tags.push(r_tag);
-                            row_forms
-                                .push(resolve_active_tag_form_spec_from_env(host.env_ref()).form);
+                            row_forms.push(
+                                resolve_active_tag_form_spec_recording_reads(host)
+                                    .await
+                                    .form,
+                            );
                         }
                     } else if row_jot_extra_em != 0
                         && let Some(last_r) = rows_out.last_mut()
@@ -2960,7 +2975,11 @@ async fn eval_grid_environment(
                             .map(|s| s.spec.clone())
                             .unwrap_or_default();
                         row_tags.push(r_tag);
-                        row_forms.push(resolve_active_tag_form_spec_from_env(host.env_ref()).form);
+                        row_forms.push(
+                            resolve_active_tag_form_spec_recording_reads(host)
+                                .await
+                                .form,
+                        );
                     }
                     break;
                 }
@@ -2969,9 +2988,6 @@ async fn eval_grid_environment(
     }
 
     let _ = host.exit_scoped_group(outer_prev_mode, true);
-    if host.strict_errored() && !host.is_full_sink() {
-        return None;
-    }
 
     let total_len = grid_end_rel.saturating_sub(ctx.hdr_sp.rel_start);
 
@@ -3129,9 +3145,6 @@ async fn eval_grid_environment(
                             return None;
                         }
                         let mut sep_items = parse_math_snippet(host, &src, sep_sp).await;
-                        if host.strict_errored() && !host.is_full_sink() {
-                            return None;
-                        }
                         for si in &mut sep_items {
                             si.rel_src_start = 0;
                             si.src_len = 0;

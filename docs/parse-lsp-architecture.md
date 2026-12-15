@@ -2,7 +2,7 @@
 
 Status: **code-level architectural blueprint** unifying Stage 1 (`src/cst.rs`), Stage 2 (`src/semantic/`), and `mhchem` splicing (`src/mhchem/`) into a single **Syntax-Agnostic Parse Kernel (`parse::core`) + Self-Contained Stateless Syntax Elements (`parse::elements`)**.
 
-One unified parser — compiled **once** per element (`1×` WASM codegen) with a branch-predicted [`Sink`](#23-single-codegen-sink-dispatch-zero-batch-allocations-zero-2x-wasm-bloat) (`Sink::Batch` for one-shot rendering, `Sink::Full` for stateful editing and LSP) — serves as the **sole source of truth** for:
+One unified parser — compiled **once** per element (`1×` WASM codegen) over a single [`FullBuilder`](#23-single-path-fullbuilder--transactional-host-sandboxing-zero-dual-path-drift) (`parse_full` for cold parses, `edit_parsed_formula` for incremental edits, with zero oneshot `BatchSink` / `parse_batch` shadow pipeline) — serves as the **sole source of truth** for:
 
 1. **Output (`src/compose/`, `equations.rs`, `linebreak.rs`, `render.rs`, `session.rs`)**: Deterministic `Q16.16` TeX Appendix G layout, equation numbering, Knuth-Plass line breaking, `RenderTape` (`FCTP`), `ShapeOutlines` (`FCGO`), and `noerrors` recovery (`IR_VERSION = 1`, [docs/ir.md](ir.md)).
 2. **Full-Featured Editor & LSP (`src/lsp/` & `crates/formula-lsp`)**: Multi-error diagnostics with quick-fixes, semantic tokens (`full` / `range` / `delta`), lexical go-to-definition, find-references, safe scoped rename, context-exact completion, signature help, macro-expansion + live SVG hover previews, document/workspace outline, structural selection/folding/linked-editing spans, color swatches, inline hints, and lossless grid-aligning formatting across native stdio servers and WebAssembly/FFI hosts.
@@ -49,14 +49,14 @@ Stage 2 currently maintains **two parallel lowering mechanisms** side by side:
 
 ---
 
-## 2. Clean-Slate Architecture, Single-Codegen `Sink` & Naming Conventions
+## 2. Clean-Slate Architecture, Single-Path `FullBuilder` & Naming Conventions
 
 ### 2.1 Ten Architectural Invariants (`INV-1` .. `INV-10`)
 
 | Invariant | Mandate | Structural & Compile-Time Enforcement |
-|---|---|---|
-| **`INV-1` Single Grammar & Single Codegen (`Sink` Enum)** | Batch rendering (`render_latex*`, `render_document*`, `render_latex_segments`) and stateful editing/LSP (`Session`, `Document`) execute the **exact same** scheduler and single-compiled `Element` hooks (`1×` WASM codegen), dispatching output construction through `Sink::{Batch, Full(&mut FullBuilder)}`. `is_strict()` does not exist; `Sink::Batch` allocates **zero** green nodes, hashes, or LSP tables. | Single `Host<'a, 's>` driver; WASM binary size & Callgrind `ir=1%` gates. |
-| **`INV-2` Exact Pre-Error State Equivalence** | **Before the first `DiagOrigin::Strict` (`seq == 0`) is emitted, `Sink::Full` executes the exact same control-flow and parser state transitions as `Sink::Batch`.** Recovery mutations (auto-closing unclosed groups, cell resynchronization) may run **only after** `seq == 0` is recorded and `env_at_first_error` is frozen (or emit pure side-effect-free `DiagOrigin::Recovery` lints). | Structural guarantee that `first_strict_error()` and `env_at_first_error` match `Sink::Batch` identically. |
+|---|---|---|---|
+| **`INV-1` Single Grammar, Single Path & Single Codegen (`FullBuilder`)** | Rendering (`render_latex*`, `render_document*`, `render_latex_segments`) and stateful editing/LSP (`Session`, `Document`) execute the **exact same** scheduler, single-compiled `Element` hooks (`1×` WASM codegen), and concrete `&mut FullBuilder` (`parse_full` / `edit_parsed_formula`). Neither `is_strict()` nor a separate oneshot `BatchSink` / `parse_batch` path exists; sandboxed sub-fragment probes (`tagformat` delimiters, `\ref` dependency probes) execute directly on the live `Host` via `Host::eval_sandboxed_fragment`. | Single `Host<'a, 's>` driver; `tests/architecture_audit.rs` bans `BatchSink` / `parse_batch` / sub-parsers in `elements/`. |
+| **`INV-2` Exact Pre-Error Strict Projection** | **Before the first `NoticeSource::Strict` (`seq == 0`) is emitted, `Host` executes pure TeX/MathJax control-flow with zero recovery mutations.** Recovery mutations (auto-closing unclosed groups, cell resynchronization) run **only after** `seq == 0` is recorded and `env_at_first_error` is frozen (or emit pure side-effect-free `NoticeSource::Recover` diagnostics). | Structural guarantee that `ParsedFormula::first_strict_error()` and `env_at_first_error` are exact strict projections of `ParsedFormula`. |
 | **`INV-3` Syntax-Agnostic Kernel & Build-Time Tables** | `parse::core` knows **zero** specific TeX command names, environment headers, or package enums. Syntax nodes store `(ElementId(u16), RoleTag(u8))` resolved against a compile-time `&'static ElementRegistry` with build-time perfect-hash lookup and a per-instance `PkgMask(u64)` bitset (zero `OnceLock`/`LazyLock` globals). | `parse::core` imports nothing from `parse::elements`; build-time generated `element_index_data.rs`. |
 | **`INV-4` Core as Sole Owner, Scheduler & `stack::Calls` Driver** | Only `parse::core` owns `TextRope`, `AtomScanner`, `CoreCursor`, `SpliceStack`, `GroupFrame` stacks, `SyntaxChunk` B-trees, `ParseCache`, `BindingEnv`, and `BudgetLedger`. Element hooks access Core strictly via concrete `&mut Host<'a, 's>` (`pub(in crate::parse::core)` fields — 100% static inlining, zero `dyn` vtable cost) and recurse via `src/stack.rs` (`Calls` / `Arena`). | Private fields on `Host`; `MAX_NESTING = 800` counts logical TeX nesting levels; iterative $O(1)$-stack `Drop` & worklist walks everywhere. |
 | **`INV-5` Self-Contained Stateless Elements Covering Full TeX Algebra** | Every construct is a `const ElementSpec` declaring one of TeX's four exact roles — `Atom`, `NucleusModifier` (`^`, `_`, `'`, `\limits`), `ScopeSwitch` (`\color`, `\bf`, `\displaystyle` — recorded as list-segment style markers), or `GroupSplit` (`\over`, `\choose` — resetting denominator style to `group.entry_style`) — plus Core-owned container state (`host.group_state_mut::<T>()`). Elements own **zero** mutable state, buffers, lexers, or side stacks. | `#![forbid(unsafe_code)]` and zero static state in `parse::elements`. |
@@ -73,7 +73,7 @@ flowchart TB
     subgraph Kernel["1. Syntax-Agnostic Kernel (src/parse/core/) — CLOSED TO SYNTAX CHANGES"]
         ROPE["TextRope (B=32, <=1 KiB leaves: byte_len + utf16_len + scalar_len + line_breaks)"]
         CUR["AtomScanner + CoreCursor + Provenance SpliceStack"]
-        HOST["Concrete Host&lt;'a, 's&gt; on stack::Calls Arena (1x Compiled Element Bodies)"]
+        HOST["Concrete Host&lt;'a, 's&gt; on stack::Calls Arena (Single FullBuilder + Transactional Sandbox)"]
         GRP["Core-Owned GroupFrame / RowFrame Stack (EntryStyle + StyleSegments + GroupSplit + State Slots)"]
         BTREE["SyntaxChunk B-Tree (B=32, Call-Span, Opaque-Lex & BindingEnv-Aware Dyck Horizon)"]
         ENV["CoW BindingEnv (PkgMask u64 + EnvEpoch u64 + CompactReadSet)"]
@@ -90,52 +90,49 @@ flowchart TB
     end
 
     HOST -- "Static inline FastDispatch or single async/sync hook(&mut Host)" --> SPEC
-    SPEC -- "Calls Host methods; zero owned state or side stacks" --> HOST
+    SPEC -- "Calls Host methods; zero owned state, side stacks, or sub-parsers" --> HOST
 
-    HOST -- "Sink::Batch (0 green/LSP allocs, halts on seq==0)" --> BATCH["LoweredProgram + First Strict Error\n(render_latex*, render_document*, ir <= 1% & 1x WASM size)"]
-    HOST -- "Sink::Full (lossless green B-tree + bindings)" --> FULL["ParsedFormula attached to Snapshot\n(Session & Document)"]
+    HOST -- "Single FullBuilder (lossless green B-tree + bindings + strict projection)" --> FULL["ParsedFormula\n(parse_full & edit_parsed_formula)"]
 
-    BATCH --> COMP["Stage 3: compose / equations / linebreak -> Snapshot -> RenderTape (FCTP / FCGO)"]
-    FULL --> COMP
+    FULL --> COMP["Stage 3: compose / equations / linebreak -> Snapshot -> RenderTape (FCTP / FCGO)"]
     FULL --> LSP["Generic LSP Query Layer (src/lsp/) & Server (crates/formula-lsp/)"]
 ```
 
-### 2.3 Single-Codegen `Sink` Dispatch (Zero Batch Allocations, Zero `2x` WASM Bloat)
+### 2.3 Single-Path `FullBuilder` & Transactional `Host` Sandboxing (Zero Dual-Path Drift)
 
-Because `formula-core-wasm`, `formula-core-ffi`, and `formula-core-uniffi` export **both** batch `Renderer` and interactive `Session`, monomorphizing every element hook twice (`(batch, full)`) would duplicate hundreds of grammar functions and bloat the `.wasm` binary (contrary to PR #71's single-codegen rule). Instead, `Host<'a, 's>` holds a two-variant `Sink<'s>` enum:
+Maintaining even a lightweight oneshot `BatchSink` / `parse_batch` path alongside `FullBuilder` introduces a second driver entry point, risks `CompactReadSet` / diagnostic drift whenever an element sub-evaluates a synthetic fragment (such as `tagformat` delimiters or `\ref` macro dependency probes), and encourages `is_full_sink()` branches inside element handlers. Instead, `Host<'a, 's>` holds a single concrete `&'s mut FullBuilder`:
 
 ```rust
 // crates/formula-core/src/parse/core/sink.rs
 
-pub(crate) enum Sink<'s> {
-    /// One-shot batch mode (`render_latex*`, `render_document*`, `render_latex_segments`):
-    /// allocates zero green nodes, computes zero node hashes, and halts at `strict_seq == 0`.
-    Batch,
-    /// Stateful editor/LSP mode (`Session`, `Document`): builds lossless `SyntaxNode` B-trees,
-    /// `NodeSemanticIndex`, `SymbolTable`, `RelSemToken` runs, and multi-error `Notice`s.
-    Full(&'s mut FullBuilder),
+pub(crate) struct FullBuilder {
+    // Lossless SyntaxChunk B-tree frames, NodeSemanticIndex, SymbolTable,
+    // multi-error Notices, and frozen env_at_first_error.
+    sandbox_depth: u32,
+    sandbox_first_error: Option<(ErrorId, String, u32)>,
+    /* ... */
 }
 
 impl<'a, 's> Host<'a, 's> {
-    #[inline(always)]
-    pub fn open_node(&mut self, elem: ElementId, role: RoleTag, mode: LexMode) -> NodeMarker {
-        match &mut self.sink {
-            Sink::Batch => NodeMarker::NONE,
-            Sink::Full(b) => b.open_node(elem, role, mode),
-        }
+    #[inline]
+    pub(crate) fn open_node(&mut self, elem: ElementId, role: RoleTag, mode: LexMode) -> NodeMarker {
+        self.builder.open_node(elem, role, mode, false)
     }
 
-    #[inline(always)]
-    pub fn close_node(&mut self, m: NodeMarker, sem: Option<&Arc<SemanticNode>>) {
-        if let Sink::Full(b) = &mut self.sink {
-            b.close_node(m, sem);
-        }
+    #[inline]
+    pub(crate) fn close_node(&mut self, m: NodeMarker, sem: Option<&Arc<SemanticNode>>) {
+        let _ = self.builder.close_node(m, sem, &[], false);
     }
+
+    /// Evaluates a virtual TeX fragment (`tagformat` delimiter or `\ref` probe) directly on this
+    /// single live `Host`: suppresses CST / LSP / outer `Notice` writes via `builder.enter_sandbox()`,
+    /// rolls back `BindingEnv` on exit, and merges all probed dependencies directly into `active_read_set`.
+    pub(crate) async fn eval_sandboxed_fragment<F, G>(/* ... */)
+        -> (Vec<SemanticItem>, CompactReadSet, Option<(ErrorId, String, u32)>) { /* ... */ }
 }
 ```
 
-* **`1×` Code Size**: Every element hook is compiled **once**.
-* **Zero-Allocation Batch Fast Path**: Throughout an entire `render_latex` call, `self.sink` is `Sink::Batch` 100% of the time (a single 100%-predicted branch-predictor check at `open_node` / `close_node` / `record_def`), avoiding all `Arc<CstNode>` allocations, `Hasher128` passes, and `flatten_cst_for_strict` traversals that `main` currently performs!
+* **Zero Dual-Path Drift & `1×` Code Size**: Every element hook is compiled **once** and executes through **one** driver (`parse_full` / `edit_parsed_formula`), with **zero** `BatchSink` / `parse_batch` / `is_full_sink` branches anywhere in `src/parse/**` and **zero** top-level sub-parser calls inside `src/parse/elements/**`.
 
 ### 2.4 Public Naming & Zero-Deps Policy (`Session`, `Document`, `Snapshot`)
 
@@ -172,12 +169,12 @@ impl<'a, 's> Host<'a, 's> {
 crates/
 ├── formula-core/src/
 │   ├── parse/                          # Replaces src/cst.rs and src/semantic/ (atomic cutover in Phase 3)
-│   │   ├── mod.rs                      # Internal entry points driving Sink::Batch & Sink::Full
+│   │   ├── mod.rs                      # Unified entry points: parse_full & edit_parsed_formula
 │   │   ├── element.rs                  # ElementId, ElementRole, ElementSpec, SlotSpec, ElementDispatch, ElementLspHooks
 │   │   ├── host.rs                     # Concrete Host<'a, 's> & GroupFrame / RowFrame state API
 │   │   ├── tree.rs                     # ParsedFormula, SyntaxNode, SyntaxChunk, RedCursor (iterative Drop/Eq)
 │   │   ├── symbol.rs                   # NamespaceId, SymbolId, MacroShapeSummary, DefRecord, RefRecord
-│   │   ├── notice.rs                   # ErrorId, DiagOrigin (Strict vs Recovery), NoticeLevel, Notice, Fix
+│   │   ├── notice.rs                   # ErrorId, NoticeSource (Strict vs Recover), NoticeLevel, Notice, Fix
 │   │   ├── core/                       # SYNTAX-AGNOSTIC KERNEL (pub(in crate::parse::core))
 │   │   │   ├── rope.rs                 # Persistent B=32 TextRope (byte + utf16 + scalar + line summaries)
 │   │   │   ├── lexer.rs                # Lossless AtomScanner parameterized by LexMode
@@ -186,7 +183,7 @@ crates/
 │   │   │   ├── incremental.rs          # B=32 SyntaxChunk split/join, prefix/mid/suffix/grid reparser
 │   │   │   ├── env.rs                  # CoW BindingEnv, PkgMask(u64), EnvEpoch(u64), CompactReadSet
 │   │   │   ├── cache.rs                # Collision-verified ParseCache keyed on chunk entry ScopeStyle
-│   │   │   ├── sink.rs                 # Single-codegen Sink<'s> enum (Batch vs Full(&mut FullBuilder))
+│   │   │   ├── sink.rs                 # Single FullBuilder + transactional sandbox guards
 │   │   │   └── driver.rs               # Core loop on src/stack.rs Calls + GroupFrame style-segment lifecycle
 │   │   └── elements/                   # SELF-CONTAINED STATELESS SYNTAX ELEMENTS
 │   │       ├── mod.rs                  # Static PackageCatalog & build-time element_index_data.rs
@@ -306,7 +303,7 @@ pub struct Host<'a, 's> {
     pub(in crate::parse::core) logical_depth: u16, // Counts TeX groups/args ONLY (MAX_NESTING = 800)
     pub(in crate::parse::core) budget: BudgetLedger,
     pub(in crate::parse::core) strict_errored: bool, // Gates INV-2: no recovery mutation while false!
-    pub(in crate::parse::core) sink: Sink<'s>,
+    pub(in crate::parse::core) builder: &'s mut FullBuilder,
 }
 
 impl<'a, 's> Host<'a, 's> {
@@ -462,10 +459,10 @@ pub(crate) struct ParsedFormula {
 }
 ```
 
-### 4.1 Structural Proof of Strict Parity (`INV-2` & `DiagOrigin`)
+### 4.1 Structural Proof of Strict Parity (`INV-2` & `NoticeSource`)
 
 Because **zero recovery mutations are permitted while `host.strict_errored == false` (`INV-2`)**:
-* On `\begin{array}{c} {a \\ \undefinedcs \end{array}`, `brace_depth_in_cell == 1` at `\\`, so `\\` parses as an in-brace `LineBreak` (not a row break!), continues to `\undefinedcs`, and emits `DiagOrigin::Strict { seq: 0 }` `UndefinedControlSequence` — identical to `Sink::Batch` and MathJax 4.1.3!
+* On `\begin{array}{c} {a \\ \undefinedcs \end{array}`, `brace_depth_in_cell == 1` at `\\`, so `\\` parses as an in-brace `LineBreak` (not a row break!), continues to `\undefinedcs`, and emits `NoticeSource::Strict { seq: 0 }` `UndefinedControlSequence` — identical to MathJax 4.1.3!
 * On `\begin{array}{c} {a \\ b \end{array}`, `\\` parses as an in-brace `LineBreak`, `\end{array}` encounters the unclosed `{`, and emits `DiagOrigin::Strict { seq: 0 }` `MissingBeginExtraEnd` at `\end{array}`'s `strict_offset` — **only after** `seq == 0` is recorded and `env_at_first_error` is frozen does recovery heal the unclosed `{` and attach a `DiagOrigin::Recovery` quick-fix notice on `{`!
 * On `\def\foo{y} \undefinedcs \def\baz{x}`, `seq == 0` on `\undefinedcs` freezes `env_at_first_error` (preserving `\foo`, excluding `\baz`), freezes `strict_exported_labels`, and sets `strict_eq_increment = 0` for `render_document*`.
 
@@ -606,7 +603,7 @@ Each `FormulaSlot` in `Document` tracks **three independent channels** (committi
 | Phase | Deliverables & Switch Point | CI Gate on Merge (`main` stays 100% operational) |
 |---|---|---|
 | **Phase 1: Parallel `parse::core` Kernel** | Land `src/parse/{element, host, tree, symbol, notice}.rs` and `src/parse/core/{rope, lexer, cursor, dyck, incremental, env, cache, sink, driver}.rs` alongside existing `cst.rs` + `semantic/`. | Unit tests + 200,000-level `2 MiB`-stack iterative `Drop`/`Eq` tests; existing APIs untouched (`0%` Callgrind / WASM size delta). |
-| **Phase 2: Core TeX & `amsmath` Elements + Differential Harness** | Land `groups` (`etex.ch` `[48.1191]` `\middle`), `modifiers`, `fractions`, `radicals_accents`, `symbols_switches`, `boxes`, `text` (`\verb`), `defs`, `refs_tags`, and `grids` under `src/parse/elements/`, and add `\left(\scriptstyle a\middle|b\right)` to `docs/mathjax-architecture.md` §Departures. | Differential test asserts `Sink::Batch == Sink::Full.strict_projection() == main` across base + `ams` records of `suite.tsv` and `layout/formulas.tsv`, plus `etex.ch` `[48.1191]` `\middle` scoping tests. |
+| **Phase 2: Core TeX & `amsmath` Elements + Differential Harness** | Land `groups` (`etex.ch` `[48.1191]` `\middle`), `modifiers`, `fractions`, `radicals_accents`, `symbols_switches`, `boxes`, `text` (`\verb`), `defs`, `refs_tags`, and `grids` under `src/parse/elements/`, and add `\left(\scriptstyle a\middle|b\right)` to `docs/mathjax-architecture.md` §Departures. | Differential test asserts unified `parse_full` (`first_strict_error()`, `LoweredProgram`, lossless `SyntaxNode`, and `RenderTape`) matches `main` across base + `ams` records of `suite.tsv` and `layout/formulas.tsv`, plus `etex.ch` `[48.1191]` `\middle` scoping tests. |
 | **Phase 3: Extension Elements, Atomic Cutover & Legacy Deletion** | Land `mathtools`, `physics`, `mhchem` (`ProvenanceBuf` splice), `bussproofs`, `amscd`, `pkg_control`, and `Document`. **Atomically switch** `render_latex*`, `render_document*`, `render_latex_segments`, `compile_math`, and `Session` to `src/parse/` (aligning `tests/incremental.rs` #57 & `tests/render.rs:2769` to `etex.ch` `[48.1191]`), **and delete `src/cst.rs` (2,702 lines) and `src/semantic/` (45,250 lines) in the same PR**. | Full `suite.tsv`, `layout/formulas.tsv`, `mhchem/cases.tsv`, `100` SVG snapshots, all 5 platform SDKs, `.wasm` release binary size check, and Callgrind `--callgrind-limits='ir=1%'` vs. `main`. |
 | **Phase 4: Generic `src/lsp/` Methods & Host Bindings** | Expose `complete`, `help`, `hover` (+ inline SVG), `definition`, `references`, `rename`, `tokens*`, `outline`, `actions`, `format`, `folds`, `expand`, `occurrences`, `paired`, `swatches`, `hints` on `Session` & `Document` across Rust, C ABI, UniFFI, C#, and WASM. | Binding smoke tests (`tests/c/smoke.c`, Swift, Kotlin, .NET, Playwright Web editor) + `zero_g_j_y_public_identifier_audit`. |
 | **Phase 5: `crates/formula-lsp` Binary & Keystroke Fuzz Target** | Ship `crates/formula-lsp` stdio server binary and `fuzz/fuzz_targets/parse_incremental_lsp.rs` fuzzing arbitrary local edits + all 16 LSP queries at every keystroke. | `cargo-fuzz` corpus seed sweep. |
@@ -614,14 +611,14 @@ Each `FormulaSlot` in `Document` tracks **three independent channels** (committi
 ### 7.3 Exact Repository Acceptance, Binary-Size & Fuzz Gates
 
 1. **MathJax 4.1.3 Testsuite Parity & Departures Governance**:
-   * On all **`2,910` of `2,949` inputs** in `crates/formula-core/testdata/mathjax-suite/suite.tsv`, `Sink::Batch` and `Sink::Full::first_strict_error()` match MathJax 4.1.3 identically except for the **`45` recorded departures** in `crates/formula-core/testdata/mathjax-suite/differences.tsv`.
+   * On all **`2,910` of `2,949` inputs** in `crates/formula-core/testdata/mathjax-suite/suite.tsv`, unified `parse_full` (`first_strict_error()` and `LoweredProgram`) matches MathJax 4.1.3 identically except for the **`45` recorded departures** in `crates/formula-core/testdata/mathjax-suite/differences.tsv`.
    * **Departures Rule**: `differences.tsv` may only stay unchanged or shrink; any intentional behavioral departure from MathJax 4.1.3 (with `main`'s `\over` and `\*withdelims`/`\choose` scoping now recorded at `docs/mathjax-architecture.md:276-277` alongside `x'\rm^2` at `:192`, and `\left(\scriptstyle a\middle|b\right)` added in Phase 2) must be justified by primary TeX / LaTeX sources (*The TeXbook*, `tex.web`, `etex.ch`, `.dtx` / `.sty`) and recorded in `docs/mathjax-architecture.md` §Departures in the same PR.
 2. **XeTeX Layout, `mhchem` & Gallery Snapshot Parity**:
    * All **`189` formulas** in `crates/formula-core/testdata/layout/formulas.tsv` match XeTeX except the recorded entries in `testdata/layout/differences.tsv`.
    * All **`3,073` cases** in `crates/formula-core/testdata/mhchem/cases.tsv` (and `165,144` generated `scripts/mhchem/cases.mjs` inputs) and all **`100` SVG snapshots** in `crates/formula-core/tests/snapshots/` pass unchanged.
 3. **Callgrind (`gungraun`) Instruction Gate & `wasm32` Release Binary Size Gate**:
    * Cold batch benchmarks (`benches/render.rs`) pass `--callgrind-limits='ir=1%'` against `main`.
-   * Release `formula_core_wasm_bg.wasm` (`wasm32-unknown-unknown`) byte size is measured and gated against `main` (verifying `1×` single-codegen `Sink` avoids duplicate grammar bloat, expected net reduction once duplicate legacy strict/non-strict lowerers are deleted in Phase 3).
+   * Release `formula_core_wasm_bg.wasm` (`wasm32-unknown-unknown`) byte size is measured and gated against `main` (verifying `1×` single-codegen unified `FullBuilder` avoids duplicate grammar bloat, expected net reduction once duplicate legacy strict/non-strict lowerers are deleted in Phase 3).
    * Incremental benchmarks verify sublinear scaling at size $N$ vs. $4N$ across prefix, flat-middle, unclosed-tail (`\frac{\sqrt{x + `), grid-row (`50 × 4` `align`), and 300-formula `Document` edits.
 4. **50,000-Step Differential Equivalence Corpus & Fuzz Gate**:
    * Incremental `Session` / `Document` outputs must match cold compilation bit-for-bit on `RenderTape` (`FCTP`), `Notice`s, `SymbolTable`, and `TokenSpan`s across traces covering:
@@ -637,4 +634,4 @@ Each `FormulaSlot` in `Document` tracks **three independent channels** (committi
 
 1. **`crates/formula-lsp` Wire Types**: Implement lean internal LSP 3.17 JSON-RPC request/response structs using existing workspace `serde` + `serde_json` (zero new dependencies in `Cargo.lock`), or add `lsp-types` restricted strictly to `crates/formula-lsp` (never `formula-core`)?
 2. **Stage-3 `ComposedRowTree` Threshold**: Enable persistent $B = 32$ `ComposedRowTree` `SubFrame` caching (§5.4) for all unbraced `Row` sequences with `> 32` items when `max_width.is_none()`, or gate behind `Session` / `Document` live-editing mode so batch `Frame` trees keep identical flat `Row` depth?
-3. **`Sink` Dispatch vs. Render-Only Feature Flag**: Measure `Sink::Batch` enum tag checks in Phase 1–2 with Callgrind and `wasm32` release builds; if embedders who only call `render_latex*` want `FullBuilder` and `src/lsp/` compiled out completely, gate `FullBuilder` + `src/lsp/` behind a default-enabled Cargo feature (`editor`) so render-only builds pay zero code-size cost for LSP tables.
+3. **Optional Render-Only Cargo Feature Flag**: If embedders who only call `render_latex*` want `src/lsp/` query code compiled out completely, gate `src/lsp/` behind a default-enabled Cargo feature (`editor`) while keeping the single unified `FullBuilder` parse kernel.

@@ -651,8 +651,31 @@ pub(crate) type MiddleStyleTransitionFn = fn(
 pub(crate) type FormatOpaqueErrorFn =
     fn(OpaqueScanFailure, &str, u32) -> (ErrorId, String, RelSpan, u32, Notice);
 
-pub(crate) type FinalizeRootProgramFn =
-    fn(&mut Host<'_, '_>, u32, &[SemanticItem]) -> LoweredProgram;
+pub(crate) type FinalizeRootProgramFn = for<'p, 'a, 's> fn(
+    &'p mut Host<'a, 's>,
+    u32,
+    &'p [SemanticItem],
+    crate::stack::Out<LoweredProgram>,
+) -> crate::stack::Frame<'p>;
+
+macro_rules! stacked_root_finalizer {
+    ($async_fn:path) => {{
+        fn __stacked_finalize<'p, 'a, 's>(
+            host: &'p mut $crate::parse::host::Host<'a, 's>,
+            total_len: u32,
+            items: &'p [$crate::semantic::SemanticItem],
+            out: $crate::stack::Out<$crate::parse::tree::LoweredProgram>,
+        ) -> $crate::stack::Frame<'p> {
+            let calls = host.calls();
+            calls.frame(|| async move {
+                out.set($async_fn(host, total_len, items).await);
+            })
+        }
+        __stacked_finalize
+    }};
+}
+#[allow(unused_imports)]
+pub(crate) use stacked_root_finalizer;
 
 /// Action returned by `GrammarHooks::on_named_close` when a `DyckContribution::CloseNamed`
 /// closer is encountered inside a named container.
@@ -735,7 +758,7 @@ impl GrammarHooks {
         malformed_recovery: tex_malformed_recovery,
         wrap_brace_group_row: tex_wrap_brace_group_row,
         wrap_root_row: tex_wrap_root_row,
-        finalize_root_program: tex_default_finalize_root_program,
+        finalize_root_program: stacked_root_finalizer!(tex_default_finalize_root_program),
         extract_root_items: tex_extract_root_items,
         format_opaque_error: tex_format_opaque_error,
         on_named_close: tex_default_on_named_close,
@@ -1144,7 +1167,7 @@ pub(crate) fn default_tex_tagging_spec() -> TaggingSpec {
     }
 }
 
-fn tex_default_finalize_root_program(
+async fn tex_default_finalize_root_program(
     _host: &mut Host<'_, '_>,
     total_len: u32,
     items: &[SemanticItem],

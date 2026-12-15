@@ -296,9 +296,9 @@ pub(crate) struct ColorBinding {
 pub(crate) struct TagFormBinding {
     pub(crate) sym: SymbolId,
     pub(crate) open: Arc<str>,
-    pub(crate) open_item: SemanticItem,
+    pub(crate) open_item: Option<SemanticItem>,
     pub(crate) close: Arc<str>,
-    pub(crate) close_item: SemanticItem,
+    pub(crate) close_item: Option<SemanticItem>,
     pub(crate) inner_cmd: Option<Arc<str>>,
     pub(crate) def_id: Option<DefId>,
     pub(crate) witness_hash128: u128,
@@ -960,6 +960,11 @@ impl CompactReadSet {
     }
 
     #[inline]
+    pub(crate) fn full_ns_mask(&self) -> u16 {
+        self.full_ns_mask
+    }
+
+    #[inline]
     pub(crate) fn iter_probes(&self) -> impl Iterator<Item = (NamespaceId, &str)> + '_ {
         self.probes
             .iter()
@@ -1021,6 +1026,29 @@ impl CompactReadSet {
         self.full_ns_mask |= child.full_ns_mask;
         for (ns, key, wit) in &child.probes {
             // Do not hoist probes of symbols already written earlier inside this chunk!
+            let lookup_key = (*ns, key.clone());
+            if !prior_writes.contains_binding(*ns, key)
+                && !self.probe_index.contains_key(&lookup_key)
+            {
+                let idx = self.probes.len();
+                self.probe_index.insert(lookup_key, idx);
+                self.probes.push((*ns, key.clone(), wit.clone()));
+            }
+        }
+    }
+
+    /// Merges symbol probes, whole-namespace snapshots, and autoload requirements from a
+    /// sandboxed sub-evaluation on `Host` without adopting synthetic sandbox config overrides.
+    pub(crate) fn merge_sandbox_reads_from_child(
+        &mut self,
+        child: &Self,
+        prior_writes: &ChunkEnvDelta,
+    ) {
+        self.required_autoload_pkgs = self
+            .required_autoload_pkgs
+            .union(child.required_autoload_pkgs);
+        self.full_ns_mask |= child.full_ns_mask;
+        for (ns, key, wit) in &child.probes {
             let lookup_key = (*ns, key.clone());
             if !prior_writes.contains_binding(*ns, key)
                 && !self.probe_index.contains_key(&lookup_key)
@@ -1779,6 +1807,14 @@ impl BindingEnv {
         }
         if mutated {
             self.bump_epoch();
+        }
+    }
+
+    /// Unwinds any remaining formula-local `{...}` save-stack frames (preserving `\gdef` globals).
+    #[allow(dead_code)]
+    pub(crate) fn unwind_formula_groups(&mut self) {
+        while !self.undo_frames.is_empty() {
+            self.pop_group();
         }
     }
 

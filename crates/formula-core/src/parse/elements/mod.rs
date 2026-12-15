@@ -505,7 +505,9 @@ fn build_tex_middle_style_transition(
 
 pub(crate) const TEX_GRAMMAR_HOOKS: GrammarHooks = GrammarHooks {
     build_middle_style_transition: build_tex_middle_style_transition,
-    finalize_root_program: refs_tags::finalize_tex_root_program,
+    finalize_root_program: crate::parse::element::stacked_root_finalizer!(
+        refs_tags::finalize_tex_root_program
+    ),
     on_named_close: grids::on_tex_named_close,
     ..GrammarHooks::TEX_DEFAULT
 };
@@ -1397,6 +1399,13 @@ fn apply_tagformat_and_mathtools_tagforms(
     opts: &OptionList,
     active_pkgs: PkgMask,
 ) {
+    let has_custom_tagformat_tag = active_pkgs.contains(PKG_TAGFORMAT)
+        && opts
+            .get("tagformat")
+            .and_then(OptValue::as_map)
+            .and_then(|m| m.get("tag"))
+            .and_then(OptValue::as_str)
+            .is_some_and(|t| t != "({tag})");
     if active_pkgs.contains(PKG_MATHTOOLS)
         && let Some(forms) = opts
             .get("mathtools")
@@ -1405,7 +1414,7 @@ fn apply_tagformat_and_mathtools_tagforms(
             .and_then(OptValue::as_map)
     {
         for (id, val) in forms.iter() {
-            if id == EXPANDABLE {
+            if id == EXPANDABLE || (id == "default" && has_custom_tagformat_tag) {
                 continue;
             }
             if let OptValue::List(list) = val {
@@ -1419,35 +1428,22 @@ fn apply_tagformat_and_mathtools_tagforms(
                 let right_src = text(1);
                 let fmt = text(2).trim().to_owned();
                 let sym = env.intern_symbol(id);
-                let tf = refs_tags::make_tag_form_binding_from_env(
+                let tf = refs_tags::make_unparsed_tag_form_binding(
                     sym,
                     &left_src,
                     &right_src,
                     (!fmt.is_empty()).then_some(fmt.as_str()),
-                    env,
                 );
                 env.set_initial_binding(
                     NamespaceId::TAG_FORM,
                     sym,
                     BindingValue::TagForm(Arc::new(tf)),
                 );
+                if id == "default" {
+                    env.set_active_tag_form(Some(sym));
+                }
             }
         }
-    }
-    if active_pkgs.contains(PKG_TAGFORMAT)
-        && let Some(tf_map) = opts.get("tagformat").and_then(OptValue::as_map)
-        && let Some(tag_tmpl) = tf_map.get("tag").and_then(OptValue::as_str)
-        && tag_tmpl != "({tag})"
-    {
-        let (left, right) = tag_tmpl.split_once("{tag}").unwrap_or((tag_tmpl, ""));
-        let def_sym = env.intern_symbol("default");
-        let tf = refs_tags::make_tag_form_binding_from_env(def_sym, left, right, None, env);
-        env.set_initial_binding(
-            NamespaceId::TAG_FORM,
-            def_sym,
-            BindingValue::TagForm(Arc::new(tf)),
-        );
-        env.set_active_tag_form(Some(def_sym));
     }
 }
 

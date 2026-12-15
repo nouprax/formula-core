@@ -229,11 +229,6 @@ async fn run_streaming_inline_math(
     let math_items = host.exit_scoped_group(prev_mode, true);
     host.pop_sub_buffer_horizon(h_pushed);
 
-    if host.strict_errored() && !host.is_full_sink() {
-        host.close_container_node(marker, None);
-        return None;
-    }
-
     let end_rel = match outcome {
         StopOutcome::Closed(c_sp) => c_sp.end(),
         StopOutcome::UnclosedRecovered { at_rel, .. } => at_rel.max(open_sp.end()),
@@ -364,8 +359,6 @@ async fn stream_base_text_items_on_cursor(
                     run_streaming_inline_math(host, ID_TEXT_DOLLAR, false, false).await
                 {
                     host.push_item(math_item);
-                } else if host.strict_errored() && !host.is_full_sink() {
-                    return None;
                 }
             }
             LexAtomKind::ControlChar => {
@@ -377,8 +370,6 @@ async fn stream_base_text_items_on_cursor(
                             run_streaming_inline_math(host, ID_TEXT_LPAREN_MATH, true, false).await
                         {
                             host.push_item(math_item);
-                        } else if host.strict_errored() && !host.is_full_sink() {
-                            return None;
                         }
                     }
                     "\\$" | "\\{" | "\\}" | "\\\\" => {
@@ -442,9 +433,6 @@ async fn stream_base_text_items_on_cursor(
                             host.enter_scoped_group(math_style, LexMode::Math, true, false);
                         let _ = host.step_single_item().await;
                         let ref_items = host.exit_scoped_group(prev_m, true);
-                        if host.strict_errored() && !host.is_full_sink() {
-                            return None;
-                        }
                         let end_rel = host.last_rel_end().max(span.end());
                         let tot_sp =
                             RelSpan::new(span.rel_start, end_rel.saturating_sub(span.rel_start));
@@ -703,9 +691,6 @@ async fn parse_text_field_streaming(
         };
         let mut sub_items = host.exit_scoped_group(prev_mode, true);
         host.pop_sub_buffer_horizon(h_pushed);
-        if host.strict_errored() && !host.is_full_sink() {
-            return None;
-        }
         let arg_len = end_rel.saturating_sub(open_sp.rel_start);
         for it in &mut sub_items {
             it.rel_src_start = it.rel_src_start.saturating_sub(open_sp.rel_start);
@@ -737,9 +722,6 @@ async fn parse_text_field_streaming(
         let _ = stream_base_text_items_on_cursor(host, text_font, None, true).await;
     }
     let mut sub_items = host.exit_scoped_group(prev_mode, true);
-    if host.strict_errored() && !host.is_full_sink() {
-        return None;
-    }
     let end_rel = host.last_rel_end().max(peek_sp.end());
     if sub_items.len() == 1 && use_textmacros {
         let single = sub_items.pop().unwrap();
@@ -913,7 +895,6 @@ pub(crate) async fn parse_raw_str_in_text_mode(
     text_font: FontChoice,
     span: RelSpan,
 ) -> Option<SemanticItem> {
-    let errs_before = host.strict_error_count();
     let atoms = tokenize_virtual_atoms(raw_str, LexMode::Text, RelSpan::new(span.rel_start, 0));
     let text_style = ScopeStyle {
         in_text: true,
@@ -931,9 +912,6 @@ pub(crate) async fn parse_raw_str_in_text_mode(
     }
     host.unwind_isolated_splice(fence);
     let mut sub_items = host.exit_scoped_group(prev_mode, true);
-    if host.strict_error_count() > errs_before && !host.is_full_sink() {
-        return None;
-    }
     for it in &mut sub_items {
         it.rel_src_start = 0;
         it.src_len = 0;

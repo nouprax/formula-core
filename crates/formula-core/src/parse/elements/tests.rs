@@ -11,13 +11,40 @@ use crate::ir::{EmUnit, Frame, IrElement, PaintToken};
 use crate::linebreak;
 use crate::options::{OptValue, OptionList};
 use crate::parse::element::ElementId;
-use crate::parse::{LoweredProgram, ParseCache, edit_parsed_formula, parse_batch, parse_full};
+use crate::parse::{LoweredProgram, ParseCache, edit_parsed_formula, parse_full};
 use crate::render::{RenderOptions, Style, render_latex};
 use crate::semantic::packages::RenderEngine;
 use crate::semantic::{
     LoweredFormula, MacroEnv, MathLevel, SemanticItem, SemanticKind, SemanticNode,
 };
 use crate::tape::Snapshot;
+
+fn parse_strict_via_full(
+    latex: &str,
+    registry: &crate::parse::element::ElementRegistry,
+    env: &mut crate::parse::BindingEnv,
+    math_level: MathLevel,
+) -> Result<LoweredProgram, (crate::parse::notice::ErrorId, String, u32)> {
+    let mut cache = ParseCache::new(1);
+    let full = parse_full(latex, registry, env, &mut cache, math_level);
+    assert_eq!(full.rope.byte_len(), full.syntax_root.byte_len);
+    let first_err = full.first_strict_error().map(|(notice, strict_off)| {
+        (
+            crate::parse::notice::ErrorId(notice.code),
+            notice.reason.to_string(),
+            strict_off,
+        )
+    });
+    if let Some(err) = first_err {
+        let mut strict_env = full.env_at_first_error.unwrap_or(full.env_after_recovered);
+        strict_env.unwind_formula_groups();
+        *env = strict_env;
+        Err(err)
+    } else {
+        *env = full.env_after_recovered;
+        Ok(full.program)
+    }
+}
 
 use super::{
     PKG_AMS, PKG_AUTOLOAD, PKG_BASE, PKG_BBM, PKG_BBOLDX, PKG_BBOX, PKG_BEGINGROUP, PKG_BOLDSYMBOL,
@@ -1336,7 +1363,6 @@ fn phase2_mathjax_suite_parity_and_dual_sink_equivalence() {
 
     let mut tested_rows = 0usize;
     let mut mismatches = Vec::new();
-    let mut dual_sink_mismatches = Vec::new();
     let mut span_errors = Vec::new();
 
     for (line_idx, line) in suite_tsv.lines().enumerate() {
@@ -1381,38 +1407,59 @@ fn phase2_mathjax_suite_parity_and_dual_sink_equivalence() {
             },
         };
 
-        // 2. Phase-2 `Sink::Batch` outcome + `check_node_spans`:
-        let (batch_outcome, batch_prog_opt) = match configure_binding_env_from_options(&options) {
+        // 2. Phase-2 unified `parse_full` outcome + lossless CST (`INV-5`) + `check_node_spans`:
+        let (full_outcome, full_prog_opt) = match configure_binding_env_from_options(&options) {
             Err(e) => (format!("OPTIONS:{e}"), None),
-            Ok(mut env) => match parse_batch(&tex, &TEX_ELEMENT_REGISTRY, &mut env, math_level) {
-                Ok(prog) => {
-                    if let Err(sp_err) = check_node_spans(&prog.root, tex.len() as u32) {
-                        span_errors.push(format!(
-                            "line {} ({name}): {sp_err} on {:?}",
-                            line_idx + 1,
-                            tex
-                        ));
+            Ok(env_full) => {
+                let mut cache = ParseCache::new(1);
+                let parsed = parse_full(
+                    &tex,
+                    &TEX_ELEMENT_REGISTRY,
+                    &env_full,
+                    &mut cache,
+                    math_level,
+                );
+                assert_eq!(
+                    parsed.rope.byte_len(),
+                    parsed.syntax_root.byte_len,
+                    "lossless green tree byte_len mismatch at line {} ({name}): {:?}",
+                    line_idx + 1,
+                    tex
+                );
+                match parsed.first_strict_error() {
+                    None => {
+                        if let Err(sp_err) =
+                            check_node_spans(&parsed.program.root, tex.len() as u32)
+                        {
+                            span_errors.push(format!(
+                                "line {} ({name}): {sp_err} on {:?}",
+                                line_idx + 1,
+                                tex
+                            ));
+                        }
+                        (
+                            "OK".to_owned(),
+                            Some((parsed.program, parsed.env_after_recovered)),
+                        )
                     }
-                    ("OK".to_owned(), Some((prog, env)))
+                    Some((n, _)) => (format!("ERR:{}", n.reason), None),
                 }
-                Err((_, msg, _)) => (format!("ERR:{msg}"), None),
-            },
+            }
         };
 
-        let mut norm_batch_for_full: Option<NormalizedProgramForParity> = None;
-        if batch_outcome != expected_main {
+        if full_outcome != expected_main {
             mismatches.push(format!(
-                "line {} [{}] ({:?}):\n  main : {}\n  batch: {}",
+                "line {} [{}] ({:?}):\n  main: {}\n  full: {}",
                 line_idx + 1,
                 name,
                 tex,
                 expected_main,
-                batch_outcome
+                full_outcome
             ));
-        } else if let (Some(main_lf), Some((batch_prog, batch_env))) =
-            (main_lowered_opt, batch_prog_opt)
+        } else if let (Some(main_lf), Some((full_prog, full_env))) =
+            (main_lowered_opt, full_prog_opt)
         {
-            norm_batch_for_full = Some(record_suite_tree_and_tape_diff(
+            let _ = record_suite_tree_and_tape_diff(
                 line_idx + 1,
                 name,
                 f[0],
@@ -1421,64 +1468,10 @@ fn phase2_mathjax_suite_parity_and_dual_sink_equivalence() {
                 &options,
                 suite_font_ref,
                 &main_lf,
-                batch_prog,
-                &batch_env,
+                full_prog,
+                &full_env,
                 &mut mismatches,
-            ));
-        }
-
-        // 3. Phase-2 `Sink::Full` dual-sink equivalence (`INV-2`) + lossless CST (`INV-5`):
-        if let Ok(env_full) = configure_binding_env_from_options(&options) {
-            let mut cache = ParseCache::new(1);
-            let parsed = parse_full(
-                &tex,
-                &TEX_ELEMENT_REGISTRY,
-                &env_full,
-                &mut cache,
-                math_level,
             );
-            assert_eq!(
-                parsed.rope.byte_len(),
-                parsed.syntax_root.byte_len,
-                "lossless green tree byte_len mismatch at line {} ({name}): {:?}",
-                line_idx + 1,
-                tex
-            );
-            let full_outcome = match parsed.first_strict_error() {
-                None => "OK".to_owned(),
-                Some((n, _)) => format!("ERR:{}", n.reason),
-            };
-            if full_outcome != batch_outcome {
-                dual_sink_mismatches.push(format!(
-                    "line {} [{}] ({:?}):\n  batch: {}\n  full : {}",
-                    line_idx + 1,
-                    name,
-                    tex,
-                    batch_outcome,
-                    full_outcome
-                ));
-            } else if full_outcome == "OK"
-                && let Some(ref norm_batch) = norm_batch_for_full
-            {
-                let norm_full_root = normalize_sem_node_spans(&parsed.program.root);
-                let norm_full_eq = parsed
-                    .program
-                    .equation
-                    .as_ref()
-                    .map(normalize_equation_spans);
-                let norm_full_tag = normalize_tagging_spans(&parsed.program.tagging);
-                if norm_full_root != norm_batch.root
-                    || format!("{norm_full_eq:?}") != format!("{:?}", norm_batch.equation)
-                    || format!("{norm_full_tag:?}") != format!("{:?}", norm_batch.tagging)
-                {
-                    dual_sink_mismatches.push(format!(
-                        "line {} [{}] ({:?}): Sink::Full LoweredProgram diverged from Sink::Batch",
-                        line_idx + 1,
-                        name,
-                        tex
-                    ));
-                }
-            }
         }
     }
 
@@ -1491,17 +1484,6 @@ fn phase2_mathjax_suite_parity_and_dual_sink_equivalence() {
         "{} Phase-2 suite.tsv parity mismatches (out of {tested_rows} rows):\n{}",
         mismatches.len(),
         mismatches
-            .iter()
-            .take(25)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n")
-    );
-    assert!(
-        dual_sink_mismatches.is_empty(),
-        "{} Batch vs Full dual-sink mismatches:\n{}",
-        dual_sink_mismatches.len(),
-        dual_sink_mismatches
             .iter()
             .take(25)
             .cloned()
@@ -1574,13 +1556,16 @@ fn phase2_layout_formulas_stage3_render_tape_parity() {
             .unwrap_or_else(|e| panic!("{id}: configure_binding_env failed: {e:?}"));
         let env_for_full = env.clone();
 
-        let batch_prog = match parse_batch(&formula, &TEX_ELEMENT_REGISTRY, &mut env, math_level) {
-            Ok(p) => p,
-            Err((eid, msg, off)) => {
-                tape_diffs.push(format!("{id}: parse_batch failed ({eid:?} @ {off}): {msg}"));
-                continue;
-            }
-        };
+        let batch_prog =
+            match parse_strict_via_full(&formula, &TEX_ELEMENT_REGISTRY, &mut env, math_level) {
+                Ok(p) => p,
+                Err((eid, msg, off)) => {
+                    tape_diffs.push(format!(
+                        "{id}: parse_strict_via_full failed ({eid:?} @ {off}): {msg}"
+                    ));
+                    continue;
+                }
+            };
         let batch_snap = lay_out_program(batch_prog, font, &options);
 
         let mut cache = ParseCache::new(1);
@@ -1671,7 +1656,7 @@ fn etex_middle_and_over_two_tier_scoping_departures() {
     //    `mlist` `style_node` (`\scriptstyle`) persists across `\middle|` (`etex.ch` `[48.1191]`)
     //    so `b` has the same script glyph scale as `a`, while `c` outside `\right)` returns to `1.0em`.
     let mut env1 = env_base.clone();
-    let prog1 = parse_batch(
+    let prog1 = parse_strict_via_full(
         r"\left(\scriptstyle a\middle|b\right) c",
         &TEX_ELEMENT_REGISTRY,
         &mut env1,
@@ -1705,7 +1690,7 @@ fn etex_middle_and_over_two_tier_scoping_departures() {
     //    declarations (`\color{red}`, `\large`) apply to `a` and `\middle|`, while `b` and `\right)`
     //    reset back to `\left`'s entry color and scale!
     let mut env2 = env_base.clone();
-    let prog2 = parse_batch(
+    let prog2 = parse_strict_via_full(
         r"\left(\color{red}\large a\middle|b\right) c",
         &TEX_ELEMENT_REGISTRY,
         &mut env2,
@@ -1746,7 +1731,7 @@ fn etex_middle_and_over_two_tier_scoping_departures() {
     // 3. `{\color{red} x \over y} z`:
     //    Group-scoped `\color{red}` covers `x`, the fraction rule, and `y`, restoring before `z`.
     let mut env3 = env_base;
-    let prog3 = parse_batch(
+    let prog3 = parse_strict_via_full(
         r"{\color{red} x \over y} z",
         &TEX_ELEMENT_REGISTRY,
         &mut env3,
@@ -1975,8 +1960,9 @@ fn edef_and_xdef_recursively_expand_replacement_tokens_with_budget_and_noexpand(
     ] {
         let active_env = if use_bg { &env_bg } else { &env_base };
         let mut env1 = active_env.clone();
-        let prog = parse_batch(formula, &TEX_ELEMENT_REGISTRY, &mut env1, MathLevel::Disp)
-            .unwrap_or_else(|e| panic!("{formula} failed: {e:?}"));
+        let prog =
+            parse_strict_via_full(formula, &TEX_ELEMENT_REGISTRY, &mut env1, MathLevel::Disp)
+                .unwrap_or_else(|e| panic!("{formula} failed: {e:?}"));
         let snap = lay_out_program(prog, font, &options);
 
         let mut cache = ParseCache::new(20);
@@ -2004,7 +1990,7 @@ fn edef_and_xdef_recursively_expand_replacement_tokens_with_budget_and_noexpand(
 
     // 2. Recursive loop inside `\edef` hits `max_macros` budget cleanly instead of hanging:
     let mut env_loop = env_base.clone();
-    let err = parse_batch(
+    let err = parse_strict_via_full(
         r"\def\loop{\loop}\edef\bad{\loop}",
         &TEX_ELEMENT_REGISTRY,
         &mut env_loop,
@@ -2020,7 +2006,7 @@ fn edef_and_xdef_recursively_expand_replacement_tokens_with_budget_and_noexpand(
     }
     edef_bomb.push_str(r"\a");
     let mut env_bomb = env_base;
-    let bomb_err = parse_batch(
+    let bomb_err = parse_strict_via_full(
         &edef_bomb,
         &TEX_ELEMENT_REGISTRY,
         &mut env_bomb,
@@ -2051,13 +2037,13 @@ fn ref_and_eqref_capture_definition_time_macro_env_snapshot() {
 
         let mut env_batch = configure_binding_env_from_render_options(&options).unwrap();
         let env_for_full = env_batch.clone();
-        let batch_prog = parse_batch(
+        let batch_prog = parse_strict_via_full(
             formula,
             &TEX_ELEMENT_REGISTRY,
             &mut env_batch,
             MathLevel::Disp,
         )
-        .unwrap_or_else(|e| panic!("parse_batch failed on {formula}: {e:?}"));
+        .unwrap_or_else(|e| panic!("parse_strict_via_full failed on {formula}: {e:?}"));
         let batch_snap = lay_out_program_with_env(batch_prog, &env_batch, font, &options);
 
         let mut cache = ParseCache::new(30);
@@ -2103,7 +2089,7 @@ fn ref_and_eqref_capture_definition_time_macro_env_snapshot() {
     ] {
         let mut env_brace = configure_binding_env_from_render_options(&options).unwrap();
         let env_brace_full = env_brace.clone();
-        let brace_batch = parse_batch(
+        let brace_batch = parse_strict_via_full(
             scoped_formula,
             &TEX_ELEMENT_REGISTRY,
             &mut env_brace,
@@ -2212,13 +2198,13 @@ fn tag_form_delimiters_parse_tex_text_fragments_in_tagformat_and_newtagform() {
 
         let mut env_batch = configure_binding_env_from_render_options(&options).unwrap();
         let env_for_full = env_batch.clone();
-        let batch_prog = parse_batch(
+        let batch_prog = parse_strict_via_full(
             formula,
             &TEX_ELEMENT_REGISTRY,
             &mut env_batch,
             MathLevel::Disp,
         )
-        .unwrap_or_else(|e| panic!("parse_batch failed on {formula}: {e:?}"));
+        .unwrap_or_else(|e| panic!("parse_strict_via_full failed on {formula}: {e:?}"));
         let batch_snap = lay_out_program_with_env(batch_prog, &env_batch, font, &options);
 
         let mut cache = ParseCache::new(31);
@@ -2259,13 +2245,14 @@ fn tag_form_delimiters_parse_tex_text_fragments_in_tagformat_and_newtagform() {
     assert!(render_latex(bad_tf, font, &options).is_err());
     let mut env_bad = configure_binding_env_from_render_options(&options).unwrap();
     assert!(
-        parse_batch(bad_tf, &TEX_ELEMENT_REGISTRY, &mut env_bad, MathLevel::Disp).is_err(),
+        parse_strict_via_full(bad_tf, &TEX_ELEMENT_REGISTRY, &mut env_bad, MathLevel::Disp)
+            .is_err(),
         "malformed \\newtagform delimiter must report strict error"
     );
 
     // Ensure `\ref` inside `\newtagform` creates zero `Arc` reference cycles (`suite_tests.rs:218`):
     let mut env_cycle = configure_binding_env_from_render_options(&options).unwrap();
-    let prog_cycle = parse_batch(
+    let prog_cycle = parse_strict_via_full(
         r"\newtagform{r}{$\ref{a}$}{}\usetagform{r}x",
         &TEX_ELEMENT_REGISTRY,
         &mut env_cycle,
@@ -2307,13 +2294,13 @@ fn claude_4912511888_gather_multi_row_tags_and_labels_do_not_collide() {
 
             let mut env_batch = configure_binding_env_from_render_options(&options).unwrap();
             let env_for_full = env_batch.clone();
-            let batch_prog = parse_batch(
+            let batch_prog = parse_strict_via_full(
                 formula,
                 &TEX_ELEMENT_REGISTRY,
                 &mut env_batch,
                 MathLevel::Disp,
             )
-            .unwrap_or_else(|e| panic!("parse_batch failed on {formula}: {e:?}"));
+            .unwrap_or_else(|e| panic!("parse_strict_via_full failed on {formula}: {e:?}"));
             assert_eq!(batch_prog.equation.as_ref().map(|e| e.tags.len()), Some(2));
             let batch_snap = lay_out_program_with_env(batch_prog, &env_batch, font, &options);
 
@@ -2345,7 +2332,7 @@ fn claude_4912511888_gather_multi_row_tags_and_labels_do_not_collide() {
     // Multi-row `\label` inside `gather` followed by cross-formula `\ref` in the same session:
     let mut session_env = configure_binding_env_from_render_options(&options).unwrap();
     let gather_lbls = r"\begin{gather} a \tag{10}\label{g1} \\ b \tag{20}\label{g2} \end{gather}";
-    let prog_defs = parse_batch(
+    let prog_defs = parse_strict_via_full(
         gather_lbls,
         &TEX_ELEMENT_REGISTRY,
         &mut session_env,
@@ -2365,7 +2352,7 @@ fn claude_4912511888_gather_multi_row_tags_and_labels_do_not_collide() {
         labels: defined,
         ..options.clone()
     };
-    let prog_refs = parse_batch(
+    let prog_refs = parse_strict_via_full(
         r"\ref{g1}, \ref{g2}",
         &TEX_ELEMENT_REGISTRY,
         &mut session_env,
@@ -2389,7 +2376,7 @@ fn claude_4912511888_gather_multi_row_tags_and_labels_do_not_collide() {
         r"\begin{gather} a \label{x}\label{y} \\ b \end{gather}",
     ] {
         let mut env_b = configure_binding_env_from_render_options(&options).unwrap();
-        let err = parse_batch(bad, &TEX_ELEMENT_REGISTRY, &mut env_b, MathLevel::Disp)
+        let err = parse_strict_via_full(bad, &TEX_ELEMENT_REGISTRY, &mut env_b, MathLevel::Disp)
             .expect_err("same-row duplicate tag/label must fail");
         assert_eq!(err.0, ErrorId::MULTIPLE_COMMAND);
     }
@@ -2723,7 +2710,7 @@ fn claude_4912511911_ref_linear_scaling_fine_grained_cache_and_forward_label_mac
 
     let mut env_batch = configure_binding_env_from_render_options(&options).unwrap();
     let env_for_full = env_batch.clone();
-    let batch_prog = parse_batch(
+    let batch_prog = parse_strict_via_full(
         fwd_formula,
         &TEX_ELEMENT_REGISTRY,
         &mut env_batch,
@@ -2757,7 +2744,7 @@ fn claude_4912511911_ref_linear_scaling_fine_grained_cache_and_forward_label_mac
     // 2. Fine-grained `ParseCache` non-invalidation when an UNRELATED `\def\unused` changes,
     //    and proper invalidation when a REFERENCED `\def\used` changes:
     let mut base_env = configure_binding_env_from_render_options(&options).unwrap();
-    let _ = parse_batch(
+    let _ = parse_strict_via_full(
         r"\def\used{\beta}\def\unused{A} x \tag{$\used$}\label{target}",
         &TEX_ELEMENT_REGISTRY,
         &mut base_env,
@@ -2798,7 +2785,7 @@ fn claude_4912511911_ref_linear_scaling_fine_grained_cache_and_forward_label_mac
     // First incremental rewalk (`p1 -> p2`) memoizes the `\ref{target}` leaf chunk with its
     // fine-grained `CompactReadSet` (`LABEL:target` + `CONTROL_SEQ:used`, excluding `unused`):
     let mut env_unused_1 = base_env.clone();
-    let _ = parse_batch(
+    let _ = parse_strict_via_full(
         r"\def\unused{BBB}",
         &TEX_ELEMENT_REGISTRY,
         &mut env_unused_1,
@@ -2823,7 +2810,7 @@ fn claude_4912511911_ref_linear_scaling_fine_grained_cache_and_forward_label_mac
     // Mutate `\unused` AGAIN (`BBB -> CCC`) and edit far-left `a_{1} -> b_{1}`:
     // `\ref{target}` MUST hit `ParseCache` (`Arc::ptr_eq`) because `unused` is not in its `CompactReadSet`!
     let mut env_unused_2 = env_unused_1.clone();
-    let _ = parse_batch(
+    let _ = parse_strict_via_full(
         r"\def\unused{CCC}",
         &TEX_ELEMENT_REGISTRY,
         &mut env_unused_2,
@@ -2850,7 +2837,7 @@ fn claude_4912511911_ref_linear_scaling_fine_grained_cache_and_forward_label_mac
     // Now mutate `\used` upstream where `target` is labeled (`$\used$`): `LabelBinding`'s
     // `witness_hash128` incorporates `captured_bindings`, so `\ref{target}` MUST rebuild!
     let mut env_used_changed = configure_binding_env_from_render_options(&options).unwrap();
-    let _ = parse_batch(
+    let _ = parse_strict_via_full(
         r"\def\used{\gamma}\def\unused{CCC} x \tag{$\used$}\label{target}",
         &TEX_ELEMENT_REGISTRY,
         &mut env_used_changed,
@@ -2875,7 +2862,7 @@ fn claude_4912511911_ref_linear_scaling_fine_grained_cache_and_forward_label_mac
 
     // 3. Linear scaling check: `N = 1,500` `\def`s + `1,500` `\ref{plain}`s completes cleanly in `O(N)`:
     let mut scale_env = configure_binding_env_from_render_options(&options).unwrap();
-    let _ = parse_batch(
+    let _ = parse_strict_via_full(
         r"x \tag{42}\label{plain}",
         &TEX_ELEMENT_REGISTRY,
         &mut scale_env,
@@ -2890,7 +2877,7 @@ fn claude_4912511911_ref_linear_scaling_fine_grained_cache_and_forward_label_mac
 
     let mut env_b = scale_env.clone();
     assert!(
-        parse_batch(
+        parse_strict_via_full(
             &large_src,
             &TEX_ELEMENT_REGISTRY,
             &mut env_b,
@@ -2932,7 +2919,7 @@ fn claude_4912511921_streaming_text_inline_math_and_array_templates_zero_macro_c
         let mut env_b = configure_binding_env_from_render_options(&opts).unwrap();
         let env_f = env_b.clone();
         assert!(
-            parse_batch(
+            parse_strict_via_full(
                 &four_hundred_mboxes,
                 &TEX_ELEMENT_REGISTRY,
                 &mut env_b,
@@ -2969,7 +2956,7 @@ fn claude_4912511921_streaming_text_inline_math_and_array_templates_zero_macro_c
     many_dollars.push('}');
     let mut env_tm = configure_binding_env_from_render_options(&opts_tm).unwrap();
     assert!(
-        parse_batch(
+        parse_strict_via_full(
             &many_dollars,
             &TEX_ELEMENT_REGISTRY,
             &mut env_tm,
@@ -2982,7 +2969,7 @@ fn claude_4912511921_streaming_text_inline_math_and_array_templates_zero_macro_c
     let adj_formula = r"\text{$x$$y$ and \(u\)\(v\)}";
     let main_adj = render_latex(adj_formula, font, &opts_tm).expect("main adjacent $x$$y$");
     let mut env_adj = configure_binding_env_from_render_options(&opts_tm).unwrap();
-    let prog_adj = parse_batch(
+    let prog_adj = parse_strict_via_full(
         adj_formula,
         &TEX_ELEMENT_REGISTRY,
         &mut env_adj,
@@ -3007,7 +2994,7 @@ fn claude_4912511921_streaming_text_inline_math_and_array_templates_zero_macro_c
     big_array.push_str(r"\end{array}");
     let mut env_arr = configure_binding_env_from_render_options(&opts_tm).unwrap();
     assert!(
-        parse_batch(
+        parse_strict_via_full(
             &big_array,
             &TEX_ELEMENT_REGISTRY,
             &mut env_arr,
@@ -3068,7 +3055,7 @@ fn claude_4912511934_optional_bracket_delimited_before_interior_evaluation() {
 
         let mut env_b = env_base.clone();
         let (batch_id, batch_msg, _) =
-            parse_batch(formula, &TEX_ELEMENT_REGISTRY, &mut env_b, MathLevel::Disp)
+            parse_strict_via_full(formula, &TEX_ELEMENT_REGISTRY, &mut env_b, MathLevel::Disp)
                 .expect_err("Sink::Batch must reject");
         assert_eq!(batch_id, expected_id, "wrong ErrorId on {formula}");
         assert_eq!(batch_msg, main_err.message, "message mismatch on {formula}");
@@ -3124,7 +3111,7 @@ fn codex_4915096246_claude_4915280880_utf8_dimension_boundaries_and_multibyte_fu
 
         let mut env_b = env_base.clone();
         let (batch_id, batch_msg, _) =
-            parse_batch(bad, &TEX_ELEMENT_REGISTRY, &mut env_b, MathLevel::Disp)
+            parse_strict_via_full(bad, &TEX_ELEMENT_REGISTRY, &mut env_b, MathLevel::Disp)
                 .expect_err("Sink::Batch must report diagnostic without panicking");
         assert_eq!(batch_id, ErrorId::MISSING_DIM_OR_UNITS, "formula={bad}");
         assert_eq!(batch_msg, main_err.message, "formula={bad}");
@@ -3146,11 +3133,14 @@ fn codex_4915096246_claude_4915280880_utf8_dimension_boundaries_and_multibyte_fu
     // Valid `true` dimension units continue to parse identically:
     for ok_dim in [r"\hspace{2 true pt}", r"\kern 1.5true em"] {
         let mut env_b = env_base.clone();
-        assert!(parse_batch(ok_dim, &TEX_ELEMENT_REGISTRY, &mut env_b, MathLevel::Disp).is_ok());
+        assert!(
+            parse_strict_via_full(ok_dim, &TEX_ELEMENT_REGISTRY, &mut env_b, MathLevel::Disp)
+                .is_ok()
+        );
     }
 
     // 2. Randomized multi-byte UTF-8 fuzzing (`€`, `中`, `𝛼`, `é`, combining accents) across
-    //    `parse_batch`, `parse_full`, and `edit_parsed_formula` (`0` panics, `0` span violations):
+    //    `parse_strict_via_full`, `parse_full`, and `edit_parsed_formula` (`0` panics, `0` span violations):
     const FRAGS: &[&str] = &[
         "€",
         "中",
@@ -3197,7 +3187,8 @@ fn codex_4915096246_claude_4915280880_utf8_dimension_boundaries_and_multibyte_fu
             s.push_str(FRAGS[next_u64() as usize % FRAGS.len()]);
         }
         let mut env_b = env_base.clone();
-        let batch_res = parse_batch(&s, &TEX_ELEMENT_REGISTRY, &mut env_b, MathLevel::Disp);
+        let batch_res =
+            parse_strict_via_full(&s, &TEX_ELEMENT_REGISTRY, &mut env_b, MathLevel::Disp);
         let full = parse_full(
             &s,
             &TEX_ELEMENT_REGISTRY,
@@ -3279,7 +3270,7 @@ fn codex_4915096262_claude_4915281240_forward_ref_patching_traverses_all_semanti
 
         let env_in = configure_binding_env_from_render_options(&options).unwrap();
         let mut batch_env = env_in.clone();
-        let batch_prog = parse_batch(
+        let batch_prog = parse_strict_via_full(
             container,
             &TEX_ELEMENT_REGISTRY,
             &mut batch_env,
@@ -3390,7 +3381,8 @@ fn claude_4915252082_base_text_without_textmacros_linear_streaming_and_real_inli
     let main_snap =
         equations::display(&main_lowered, font, &base_only_opts, &base_only_opts.labels).0;
     let mut env_b = env_base.clone();
-    let batch_prog = parse_batch(src, &TEX_ELEMENT_REGISTRY, &mut env_b, MathLevel::Disp).unwrap();
+    let batch_prog =
+        parse_strict_via_full(src, &TEX_ELEMENT_REGISTRY, &mut env_b, MathLevel::Disp).unwrap();
     let batch_snap = lay_out_program_with_env(batch_prog, &env_b, font, &base_only_opts);
     let full_snap = lay_out_program_with_env(
         full.program,
@@ -3414,9 +3406,13 @@ fn claude_4915252082_base_text_without_textmacros_linear_streaming_and_real_inli
         let s_2k = make_case(2_000);
         let s_8k = make_case(8_000);
         let mut e1 = env_base.clone();
-        assert!(parse_batch(&s_2k, &TEX_ELEMENT_REGISTRY, &mut e1, MathLevel::Disp).is_ok());
+        assert!(
+            parse_strict_via_full(&s_2k, &TEX_ELEMENT_REGISTRY, &mut e1, MathLevel::Disp).is_ok()
+        );
         let mut e2 = env_base.clone();
-        assert!(parse_batch(&s_8k, &TEX_ELEMENT_REGISTRY, &mut e2, MathLevel::Disp).is_ok());
+        assert!(
+            parse_strict_via_full(&s_8k, &TEX_ELEMENT_REGISTRY, &mut e2, MathLevel::Disp).is_ok()
+        );
     }
 }
 
@@ -3467,7 +3463,7 @@ fn claude_4915252103_inline_math_and_isolated_splice_buffer_budget_matches_mathj
 
             let mut env_b = env_in.clone();
             let batch_prog =
-                parse_batch(&ok_src, &TEX_ELEMENT_REGISTRY, &mut env_b, MathLevel::Disp)
+                parse_strict_via_full(&ok_src, &TEX_ELEMENT_REGISTRY, &mut env_b, MathLevel::Disp)
                     .expect("Sink::Batch must accept bounded sub-parser macro expansion");
             let batch_snap = lay_out_program_with_env(batch_prog, &env_b, font, &opts);
             assert_eq!(batch_snap.bounds(), main_snap.bounds());
@@ -3520,7 +3516,7 @@ fn claude_4915252103_inline_math_and_isolated_splice_buffer_budget_matches_mathj
         ] {
             let mut env_b = env_in.clone();
             let (err_id, _, _) =
-                parse_batch(&bad_src, &TEX_ELEMENT_REGISTRY, &mut env_b, MathLevel::Disp)
+                parse_strict_via_full(&bad_src, &TEX_ELEMENT_REGISTRY, &mut env_b, MathLevel::Disp)
                     .expect_err("must reject genuine buffer overflow");
             assert_eq!(err_id, ErrorId::BUFFER_EXCEEDED);
 
@@ -3586,7 +3582,7 @@ fn codex_4921313414_parameterized_macro_color_and_env_dependencies_in_ref_snapsh
         let main_snap = equations::display(&main_lowered, font, &options, &options.labels).0;
 
         let mut batch_env = env_in.clone();
-        let batch_prog = parse_batch(
+        let batch_prog = parse_strict_via_full(
             formula,
             &TEX_ELEMENT_REGISTRY,
             &mut batch_env,
@@ -3621,7 +3617,8 @@ fn codex_4921313414_parameterized_macro_color_and_env_dependencies_in_ref_snapsh
         let equiv_src =
             r"\definecolor{mine}{rgb}{0.7,0,0.7}\tag{$\color{mine}x$}\label{eq}\ref{eq}";
         let mut e1 = env_in.clone();
-        let p1 = parse_batch(edef_src, &TEX_ELEMENT_REGISTRY, &mut e1, MathLevel::Disp).unwrap();
+        let p1 = parse_strict_via_full(edef_src, &TEX_ELEMENT_REGISTRY, &mut e1, MathLevel::Disp)
+            .unwrap();
         let s1 = lay_out_program_with_env(p1, &e1, font, &options);
         let mut c1 = ParseCache::new(90);
         let f1 = parse_full(
@@ -3636,7 +3633,8 @@ fn codex_4921313414_parameterized_macro_color_and_env_dependencies_in_ref_snapsh
         assert_eq!(s1, s1_full);
 
         let mut e2 = env_in.clone();
-        let p2 = parse_batch(equiv_src, &TEX_ELEMENT_REGISTRY, &mut e2, MathLevel::Disp).unwrap();
+        let p2 = parse_strict_via_full(equiv_src, &TEX_ELEMENT_REGISTRY, &mut e2, MathLevel::Disp)
+            .unwrap();
         let s2 = lay_out_program_with_env(p2, &e2, font, &options);
         assert_eq!(s1.bounds(), s2.bounds());
         let t1 = strip_all_tape_spans(s1.encode_tape());
@@ -3813,7 +3811,7 @@ fn claude_4921446839_linear_on_demand_lex_mode_switching_scaling() {
         ] {
             let mut batch_env = env_in.clone();
             let batch_prog =
-                parse_batch(src, &TEX_ELEMENT_REGISTRY, &mut batch_env, MathLevel::Disp)
+                parse_strict_via_full(src, &TEX_ELEMENT_REGISTRY, &mut batch_env, MathLevel::Disp)
                     .expect("linear LexMode-switching batch parse must succeed");
             assert!(!matches!(
                 &batch_prog.root.kind,
@@ -3878,7 +3876,7 @@ fn codex_4922338104_frozen_builtin_identity_preserved_in_ref_snapshots() {
         let main_snap = equations::display(&main_lowered, font, &options, &options.labels).0;
 
         let mut batch_env = env_in.clone();
-        let batch_prog = parse_batch(
+        let batch_prog = parse_strict_via_full(
             formula,
             &TEX_ELEMENT_REGISTRY,
             &mut batch_env,
@@ -3913,10 +3911,12 @@ fn codex_4922338104_frozen_builtin_identity_preserved_in_ref_snapshots() {
             r"\let\saved\alpha\edef\foo{\saved}\def\alpha{y}\tag{$\foo+\alpha$}\label{eq}\ref{eq}";
         let equiv_src = r"\tag{$\alpha+y$}\label{eq}\ref{eq}";
         let mut e1 = env_in.clone();
-        let p1 = parse_batch(edef_src, &TEX_ELEMENT_REGISTRY, &mut e1, MathLevel::Disp).unwrap();
+        let p1 = parse_strict_via_full(edef_src, &TEX_ELEMENT_REGISTRY, &mut e1, MathLevel::Disp)
+            .unwrap();
         let s1 = lay_out_program_with_env(p1, &e1, font, &options);
         let mut e2 = env_in.clone();
-        let p2 = parse_batch(equiv_src, &TEX_ELEMENT_REGISTRY, &mut e2, MathLevel::Disp).unwrap();
+        let p2 = parse_strict_via_full(equiv_src, &TEX_ELEMENT_REGISTRY, &mut e2, MathLevel::Disp)
+            .unwrap();
         let s2 = lay_out_program_with_env(p2, &e2, font, &options);
         assert_eq!(s1.bounds(), s2.bounds());
     }
@@ -3952,8 +3952,8 @@ fn claude_4922388701_linear_peek_nth_scaling_across_raw_and_nontrivia_lookahead(
     let t0 = std::time::Instant::now();
     for src in [&opname_src, &dots_src, &delim_src, &splice_src] {
         let mut eb = env_in.clone();
-        let bp = parse_batch(src, &TEX_ELEMENT_REGISTRY, &mut eb, MathLevel::Disp)
-            .expect("parse_batch must succeed in O(N)");
+        let bp = parse_strict_via_full(src, &TEX_ELEMENT_REGISTRY, &mut eb, MathLevel::Disp)
+            .expect("parse_strict_via_full must succeed in O(N)");
         let mut cache = ParseCache::new(93);
         let fp = parse_full(
             src,
@@ -4031,8 +4031,8 @@ fn claude_4922388710_label_time_scoped_tag_bindings_and_linear_forward_ref_scali
         ),
     ] {
         let mut eb = env_in.clone();
-        let bp =
-            parse_batch(formula, &TEX_ELEMENT_REGISTRY, &mut eb, MathLevel::Disp).expect(formula);
+        let bp = parse_strict_via_full(formula, &TEX_ELEMENT_REGISTRY, &mut eb, MathLevel::Disp)
+            .expect(formula);
         let bs = lay_out_program_with_env(bp, &eb, font, &options);
 
         let mut cache = ParseCache::new(94);
@@ -4053,7 +4053,7 @@ fn claude_4922388710_label_time_scoped_tag_bindings_and_linear_forward_ref_scali
         assert_eq!(bs, fs, "Batch != Full on {formula}");
 
         let mut ee = env_in.clone();
-        let ep = parse_batch(
+        let ep = parse_strict_via_full(
             equiv_expected,
             &TEX_ELEMENT_REGISTRY,
             &mut ee,
@@ -4148,7 +4148,8 @@ fn claude_4922388710_label_time_scoped_tag_bindings_and_linear_forward_ref_scali
 
     let t0 = std::time::Instant::now();
     let mut eb = env_in.clone();
-    let bp = parse_batch(&big_align, &TEX_ELEMENT_REGISTRY, &mut eb, MathLevel::Disp).unwrap();
+    let bp =
+        parse_strict_via_full(&big_align, &TEX_ELEMENT_REGISTRY, &mut eb, MathLevel::Disp).unwrap();
     let mut cache = ParseCache::new(98);
     let fp = parse_full(
         &big_align,
@@ -4195,7 +4196,7 @@ fn codex_4922694313_custom_column_types_and_delim_aliases_in_ref_snapshots() {
         let main_snap = equations::display(&main_lowered, font, &options, &options.labels).0;
 
         let mut batch_env = env_in.clone();
-        let batch_prog = parse_batch(
+        let batch_prog = parse_strict_via_full(
             formula,
             &TEX_ELEMENT_REGISTRY,
             &mut batch_env,
@@ -4260,8 +4261,8 @@ fn codex_4922694313_custom_column_types_and_delim_aliases_in_ref_snapshots() {
         ),
     ] {
         let mut eb = env_in.clone();
-        let bp =
-            parse_batch(formula, &TEX_ELEMENT_REGISTRY, &mut eb, MathLevel::Disp).expect(formula);
+        let bp = parse_strict_via_full(formula, &TEX_ELEMENT_REGISTRY, &mut eb, MathLevel::Disp)
+            .expect(formula);
         let bs = lay_out_program_with_env(bp, &eb, font, &options);
 
         let mut cache = ParseCache::new(99);
@@ -4277,7 +4278,7 @@ fn codex_4922694313_custom_column_types_and_delim_aliases_in_ref_snapshots() {
         assert_eq!(bs, fs, "Batch != Full on {formula}");
 
         let mut ee = env_in.clone();
-        let ep = parse_batch(
+        let ep = parse_strict_via_full(
             equiv_inline_preamble,
             &TEX_ELEMENT_REGISTRY,
             &mut ee,
@@ -4326,8 +4327,8 @@ fn claude_4922732138_linear_opaque_verb_scaling_across_rope_leaves_and_increment
     let t0 = std::time::Instant::now();
     for src in [&verb_16k, &verb_utf8_8k, &verb_pct_8k, &verb_splice_4k] {
         let mut eb = env_in.clone();
-        let bp = parse_batch(src, &TEX_ELEMENT_REGISTRY, &mut eb, MathLevel::Disp)
-            .expect("parse_batch must scale linearly on repeated \\verb");
+        let bp = parse_strict_via_full(src, &TEX_ELEMENT_REGISTRY, &mut eb, MathLevel::Disp)
+            .expect("parse_strict_via_full must scale linearly on repeated \\verb");
         let mut cache = ParseCache::new(100);
         let fp = parse_full(
             src,
@@ -4417,7 +4418,7 @@ fn claude_4922973976_and_4922974077_tex_edef_xdef_package_gating_and_unexpandabl
         (r"\futurelet\a\b x", &env_bg),
     ] {
         let mut e = env.clone();
-        let err = parse_batch(formula, &TEX_ELEMENT_REGISTRY, &mut e, MathLevel::Disp)
+        let err = parse_strict_via_full(formula, &TEX_ELEMENT_REGISTRY, &mut e, MathLevel::Disp)
             .expect_err(&format!("expected UndefinedControlSequence on {formula}"));
         assert_eq!(
             err.0,
@@ -4441,8 +4442,9 @@ fn claude_4922973976_and_4922974077_tex_edef_xdef_package_gating_and_unexpandabl
         .unwrap();
         for formula in [r"\xdef\a{x}\a", r"\global\edef\a{x}\a"] {
             let mut e = restricted_bg_env.clone();
-            let err = parse_batch(formula, &TEX_ELEMENT_REGISTRY, &mut e, MathLevel::Disp)
-                .expect_err(&format!("expected IllegalGlobal on {formula}"));
+            let err =
+                parse_strict_via_full(formula, &TEX_ELEMENT_REGISTRY, &mut e, MathLevel::Disp)
+                    .expect_err(&format!("expected IllegalGlobal on {formula}"));
             assert_eq!(err.0, crate::parse::notice::ErrorId::ILLEGAL_GLOBAL);
         }
     }
@@ -4512,7 +4514,7 @@ fn claude_4922973976_and_4922974077_tex_edef_xdef_package_gating_and_unexpandabl
         let opts = if use_bg { &bg_opts } else { &default_opts };
 
         let mut e_batch = env.clone();
-        let prog = parse_batch(
+        let prog = parse_strict_via_full(
             formula,
             &TEX_ELEMENT_REGISTRY,
             &mut e_batch,
@@ -4624,7 +4626,7 @@ fn codex_4923195319_delimiter_macros_expand_across_left_middle_right_big_and_wit
         (r"\def\lbrace{[}\left\lbrace x\right]", r"\left[ x\right]"),
     ] {
         let mut e_batch = env.clone();
-        let prog = parse_batch(
+        let prog = parse_strict_via_full(
             formula,
             &TEX_ELEMENT_REGISTRY,
             &mut e_batch,
@@ -4674,7 +4676,7 @@ fn codex_4923195319_delimiter_macros_expand_across_left_middle_right_big_and_wit
         r"\let\lbrace=\undefined{a\overwithdelims\lbrace ) b}",
     ] {
         let mut e = env.clone();
-        let err = parse_batch(bad, &TEX_ELEMENT_REGISTRY, &mut e, MathLevel::Disp)
+        let err = parse_strict_via_full(bad, &TEX_ELEMENT_REGISTRY, &mut e, MathLevel::Disp)
             .expect_err(&format!("expected MissingOrUnrecognizedDelim on {bad}"));
         assert_eq!(
             err.0,
@@ -4717,5 +4719,324 @@ fn codex_4923195319_delimiter_macros_expand_across_left_middle_right_big_and_wit
             MathLevel::Disp,
         );
         assert_eq!(p1.program.root.ir_hash128, cold.program.root.ir_hash128);
+    }
+}
+
+#[cfg(feature = "bundled-font")]
+#[test]
+fn codex_4923314360_tagformat_delimiter_macros_record_live_read_set_for_incremental_cache() {
+    let font = &crate::bundled_font();
+    let filler: String = (0..80).map(|i| format!("x_{{{i}}} + ")).collect();
+
+    let assert_matches_cold = |parsed: &crate::parse::ParsedFormula,
+                               env_in: &crate::parse::BindingEnv,
+                               render_opts: &RenderOptions,
+                               ctx_msg: &str| {
+        let src = parsed.rope.to_string();
+        let mut cold_cache = ParseCache::new(99_991);
+        let cold = parse_full(
+            &src,
+            &TEX_ELEMENT_REGISTRY,
+            env_in,
+            &mut cold_cache,
+            MathLevel::Disp,
+        );
+        assert_eq!(
+            parsed.program.root.ir_hash128, cold.program.root.ir_hash128,
+            "root ir_hash128 mismatch vs cold parse ({ctx_msg}) on `{src}`"
+        );
+        let inc_snap = lay_out_program_with_env(
+            parsed.program.clone(),
+            &parsed.env_after_recovered,
+            font,
+            render_opts,
+        );
+        let cold_snap =
+            lay_out_program_with_env(cold.program, &cold.env_after_recovered, font, render_opts);
+        assert_eq!(
+            inc_snap, cold_snap,
+            "Stage-3 tape mismatch vs cold parse ({ctx_msg}) on `{src}`"
+        );
+        inc_snap
+    };
+
+    // 1. Exact Codex #4923314360 scenario: `tagformat.ref = "$\\foo${tag}"` (left delimiter macro)
+    //    and right delimiter macro `"({tag}$\\bar$)"`, with a warmed multi-chunk `ParseCache`
+    //    covering Present->Present (`a -> b -> c`), Present->Absent (delete `\def`), and
+    //    Absent->Present (re-insert `\def` upgrading fallback plain text to math)!
+    for (ref_tmpl, use_bar) in [(r"$\foo${tag}", false), (r"({tag}$\bar$)", true)] {
+        let mut pkg_opts = BTreeMap::new();
+        let mut tf_map = BTreeMap::new();
+        tf_map.insert("ref".to_owned(), ref_tmpl.to_owned());
+        pkg_opts.insert("tagformat".to_owned(), tf_map);
+        let mut host_labels = BTreeMap::new();
+        host_labels.insert("eq".to_owned(), "1".to_owned());
+
+        let render_opts = RenderOptions {
+            style: Style::Display,
+            packages: vec!["tagformat".to_owned()],
+            package_options: pkg_opts,
+            labels: host_labels,
+            ..RenderOptions::default()
+        };
+        let env_in =
+            configure_binding_env_from_render_options(&render_opts).expect("build_tex_env");
+        let mac = if use_bar { r"\bar" } else { r"\foo" };
+
+        let mut cache = ParseCache::new(4923);
+        let src0 = format!("y + \\def{mac}{{a}} + {filler}\\eqref{{eq}}");
+        let p0 = parse_full(
+            &src0,
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(
+            matches!(
+                p0.syntax_root.chunks.payload,
+                crate::parse::tree::ChunkPayload::Internal { .. }
+            ),
+            "formula must span multiple chunks so \\eqref{{eq}} lives in a cached tail chunk"
+        );
+
+        // Warm `ParseCache` for the `\eqref{eq}` tail chunk via an unrelated prefix edit `y -> z`:
+        let p_warm = edit_parsed_formula(
+            &p0,
+            0..1,
+            "z",
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let snap_a = assert_matches_cold(&p_warm, &env_in, &render_opts, "warmed a");
+
+        // Present -> Present (`\def\foo{a}` -> `\def\foo{b}`): cached `\eqref{eq}` chunk MUST invalidate!
+        let val_a_off = p_warm.rope.to_string().find("{a}").unwrap() as u32 + 1;
+        let p_b = edit_parsed_formula(
+            &p_warm,
+            val_a_off..(val_a_off + 1),
+            "b",
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let snap_b = assert_matches_cold(&p_b, &env_in, &render_opts, "edited a -> b");
+        assert_ne!(
+            snap_a, snap_b,
+            "editing {mac} from a to b must change rendered \\eqref{{eq}} output"
+        );
+
+        // Second Present -> Present (`b -> c`) against the newly re-cached `\eqref{eq}` chunk:
+        let p_c = edit_parsed_formula(
+            &p_b,
+            val_a_off..(val_a_off + 1),
+            "c",
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let snap_c = assert_matches_cold(&p_c, &env_in, &render_opts, "edited b -> c");
+        assert_ne!(snap_b, snap_c);
+
+        // Present -> Absent: delete `\def\foo{c} + ` so delimiter sub-parse falls back cleanly:
+        let cur_s = p_c.rope.to_string();
+        let def_start = cur_s.find("\\def").unwrap() as u32;
+        let def_end = def_start + format!("\\def{mac}{{c}} + ").len() as u32;
+        let p_absent = edit_parsed_formula(
+            &p_c,
+            def_start..def_end,
+            "",
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let snap_absent =
+            assert_matches_cold(&p_absent, &env_in, &render_opts, "deleted macro def");
+        assert_ne!(snap_c, snap_absent);
+
+        // Warm `ParseCache` while macro is Absent (`z -> w`), then Absent -> Present re-insertion!
+        let p_absent_warm = edit_parsed_formula(
+            &p_absent,
+            0..1,
+            "w",
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let _ = assert_matches_cold(&p_absent_warm, &env_in, &render_opts, "absent warm");
+        let p_reinserted = edit_parsed_formula(
+            &p_absent_warm,
+            def_start..def_start,
+            &format!("\\def{mac}{{d}} + "),
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let snap_d = assert_matches_cold(
+            &p_reinserted,
+            &env_in,
+            &render_opts,
+            "Absent -> Present re-insertion",
+        );
+        assert_ne!(snap_absent, snap_d);
+    }
+
+    // 2. Inherited `tagformat.tag = "[$\\foo${tag}$\\bar$]"` (no `tagformat.ref`) on `\eqref{eq}`:
+    {
+        let mut pkg_opts = BTreeMap::new();
+        let mut tf_map = BTreeMap::new();
+        tf_map.insert("tag".to_owned(), r"[$\foo${tag}$\bar$]".to_owned());
+        pkg_opts.insert("tagformat".to_owned(), tf_map);
+        let mut host_labels = BTreeMap::new();
+        host_labels.insert("eq".to_owned(), "2".to_owned());
+        let render_opts = RenderOptions {
+            style: Style::Display,
+            packages: vec!["tagformat".to_owned()],
+            package_options: pkg_opts,
+            labels: host_labels,
+            ..RenderOptions::default()
+        };
+        let env_in =
+            configure_binding_env_from_render_options(&render_opts).expect("build_tex_env");
+        let mut cache = ParseCache::new(4924);
+        let src0 = format!(r"y + \def\foo{{a}} + \def\bar{{u}} + {filler}\eqref{{eq}}");
+        let p0 = parse_full(
+            &src0,
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let p_warm = edit_parsed_formula(
+            &p0,
+            0..1,
+            "z",
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let snap0 = assert_matches_cold(&p_warm, &env_in, &render_opts, "tagformat.tag warm");
+        let bar_off = p_warm.rope.to_string().find("{u}").unwrap() as u32 + 1;
+        let p1 = edit_parsed_formula(
+            &p_warm,
+            bar_off..(bar_off + 1),
+            "v",
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let snap1 = assert_matches_cold(&p1, &env_in, &render_opts, "tagformat.tag edit bar");
+        assert_ne!(snap0, snap1);
+    }
+
+    // 3. `\newtagform` + `\usetagform` macro dependency chain (`\def\foo{a}` ->
+    //    `\newtagform{myf}{$\foo$[}{]}` -> `\usetagform{myf}` -> 80 intervening atoms -> `\tag{1}`
+    //    and `\begin{align}` in `grids.rs`):
+    {
+        let render_opts = RenderOptions {
+            style: Style::Display,
+            packages: vec!["mathtools".to_owned()],
+            ..RenderOptions::default()
+        };
+        let env_in =
+            configure_binding_env_from_render_options(&render_opts).expect("build_tex_env");
+        let mut cache = ParseCache::new(4925);
+        let src0 = format!(
+            r"y + \def\foo{{a}}\newtagform{{myf}}{{$\foo$[}}{{]}}\usetagform{{myf}} + {filler}u = v \tag{{1}}"
+        );
+        let p0 = parse_full(
+            &src0,
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let p_warm = edit_parsed_formula(
+            &p0,
+            0..1,
+            "z",
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let snap0 = assert_matches_cold(&p_warm, &env_in, &render_opts, "newtagform tag warm");
+        let foo_off = p_warm.rope.to_string().find("{a}").unwrap() as u32 + 1;
+        let p1 = edit_parsed_formula(
+            &p_warm,
+            foo_off..(foo_off + 1),
+            "b",
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let snap1 = assert_matches_cold(&p1, &env_in, &render_opts, "newtagform tag edit foo");
+        assert_ne!(snap0, snap1);
+
+        // Also test `grids.rs` `\begin{align}` with `mathtools.tagforms` macro-bearing delimiters:
+        let align_opts = crate::options::options! {
+            "packages" => OptValue::from(vec![
+                OptValue::from("base".to_owned()),
+                OptValue::from("ams".to_owned()),
+                OptValue::from("newcommand".to_owned()),
+                OptValue::from("textmacros".to_owned()),
+                OptValue::from("tagformat".to_owned()),
+            ]),
+            "mathtools" => OptValue::from(crate::options::options! {
+                "tagforms" => OptValue::from(crate::options::options! {
+                    "default" => OptValue::from(vec![
+                        OptValue::from(r"$\foo$(".to_owned()),
+                        OptValue::from(")".to_owned()),
+                        OptValue::from(String::new()),
+                    ])
+                })
+            })
+        };
+        let env_align =
+            configure_binding_env_from_options(&align_opts).expect("configure_binding_env");
+        let mut align_cache = ParseCache::new(4926);
+        let align_src0 = format!(
+            r"\begin{{align}} \gdef\foo{{a}} u &= v \tag{{1}} \\ {filler} &= t \end{{align}}"
+        );
+        let a0 = parse_full(
+            &align_src0,
+            &TEX_ELEMENT_REGISTRY,
+            &env_align,
+            &mut align_cache,
+            MathLevel::Disp,
+        );
+        let t_off = a0.rope.to_string().rfind("&= t").unwrap() as u32 + 3;
+        let a_warm = edit_parsed_formula(
+            &a0,
+            t_off..(t_off + 1),
+            "w",
+            &TEX_ELEMENT_REGISTRY,
+            &env_align,
+            &mut align_cache,
+            MathLevel::Disp,
+        );
+        let snap_a0 = assert_matches_cold(&a_warm, &env_align, &render_opts, "align warm");
+        let a_foo_off = a_warm.rope.to_string().find("{a}").unwrap() as u32 + 1;
+        let a1 = edit_parsed_formula(
+            &a_warm,
+            a_foo_off..(a_foo_off + 1),
+            "b",
+            &TEX_ELEMENT_REGISTRY,
+            &env_align,
+            &mut align_cache,
+            MathLevel::Disp,
+        );
+        let snap_a1 = assert_matches_cold(&a1, &env_align, &render_opts, "align edit foo");
+        assert_ne!(snap_a0, snap_a1);
     }
 }

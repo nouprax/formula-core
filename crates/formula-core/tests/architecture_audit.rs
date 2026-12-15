@@ -343,21 +343,35 @@ fn core_and_lsp_are_100_percent_syntax_free() {
 }
 
 #[test]
-fn parse_subsystem_and_elements_are_stateless_safe_and_dual_sink_unified() {
+fn parse_subsystem_and_elements_are_stateless_safe_and_single_path_unified() {
     let parse_dir = formula_core_src_dir().join("parse");
     let mut files = Vec::new();
     collect_rs_files(&parse_dir, &mut files);
     assert!(!files.is_empty(), "expected src/parse/*.rs files");
 
     for file in &files {
-        // Skip test-only harness file when checking production module identifiers,
-        // while STILL requiring zero `unsafe` and zero process globals everywhere in `src/parse/`!
+        // Skip test-only harness file when checking `reconstruct_text` / `is_strict`,
+        // while STILL requiring zero `unsafe`, zero process globals, and zero oneshot
+        // `BatchSink` / `parse_batch` / `drive_batch` paths everywhere in `src/parse/`!
         let is_test_file = file.file_name().is_some_and(|n| n == "tests.rs");
         let raw = fs::read_to_string(file)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", file.display()));
         let code = strip_comments_preserve_strings(&raw);
 
-        for ident in ["unsafe", "OnceLock", "LazyLock", "thread_local"] {
+        for ident in [
+            "unsafe",
+            "OnceLock",
+            "LazyLock",
+            "thread_local",
+            "BatchSink",
+            "drive_batch",
+            "drive_batch_with_reads",
+            "drive_batch_probes_with_guard",
+            "parse_batch",
+            "parse_batch_with_reads",
+            "probe_batch_reads_with_guard",
+            "is_full_sink",
+        ] {
             assert!(
                 !contains_ident_token(&code, ident),
                 "forbidden `{ident}` found in {}",
@@ -373,14 +387,22 @@ fn parse_subsystem_and_elements_are_stateless_safe_and_dual_sink_unified() {
             for anti_pattern in ["reconstruct_text", "is_strict"] {
                 assert!(
                     !contains_ident_token(&code, anti_pattern),
-                    "legacy dual-parser anti-pattern `{anti_pattern}` found in {}",
+                    "legacy dual-path anti-pattern `{anti_pattern}` found in {}",
                     file.display()
                 );
             }
         }
         // `parse/elements/*.rs` (non-test production element modules) must never reach into
-        // `parse::core` internals or depend on legacy `semantic::{commands, env_grid, extra_pkgs, lower, pkg_catalog}`!
+        // `parse::core` internals, spawn top-level sub-parsers (`parse_full` / `edit_parsed_formula`),
+        // or depend on legacy `semantic::{commands, env_grid, extra_pkgs, lower, pkg_catalog}`!
         if !is_test_file && file.parent().is_some_and(|p| p.ends_with("elements")) {
+            for subparser_call in ["parse_full", "edit_parsed_formula"] {
+                assert!(
+                    !contains_ident_token(&code, subparser_call),
+                    "element module {} spawned top-level sub-parser `{subparser_call}` outside `Host`",
+                    file.display()
+                );
+            }
             for forbidden_dep in [
                 "parse::core",
                 "super::core",

@@ -2911,7 +2911,7 @@ static ELEM_NOT_CHAR: ElementSpec = ElementSpec {
 // ── `\operatorname[*]{name}` (`1174`) ───────────────────────────────────────
 
 fn try_eat_plain_opname(host: &mut Host<'_, '_>) -> Option<(String, RelSpan)> {
-    if host.env_ref().has_any_bindings_in(NamespaceId::ACTIVE_CHAR) {
+    if host.has_any_bindings_in_recording_reads(NamespaceId::ACTIVE_CHAR) {
         return None;
     }
     host.skip_trivia();

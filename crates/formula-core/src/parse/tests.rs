@@ -19,18 +19,41 @@ use crate::parse::host::{
 use crate::parse::notice::{CodeUnit, ErrorId, NoticeSource, RelSpan};
 use crate::parse::symbol::{GroupOpenTag, MacroShapeSummary, NamespaceId, SymbolId};
 use crate::parse::tree::{
-    BinTransducer, ChunkPayload, NodeFlags, NonScriptXfer, RedCursor, RowBoundarySummary,
-    SyntaxChild, SyntaxChunk, SyntaxNode, SyntaxToken,
+    BinTransducer, ChunkPayload, LoweredProgram, NodeFlags, NonScriptXfer, RedCursor,
+    RowBoundarySummary, SyntaxChild, SyntaxChunk, SyntaxNode, SyntaxToken,
 };
 use crate::parse::{
     BindingEnv, BindingValue, CompactAtomText, LexAtomKind, MacroBodyPiece, ParseCache, TextRope,
-    UserControlSeqDef, VirtualAtom, edit_parsed_formula, parse_batch, parse_full,
+    UserControlSeqDef, VirtualAtom, edit_parsed_formula, parse_full,
 };
 use crate::semantic::{
     ColPlacement, FontChoice, InferenceSpec, MathLevel, ProofLineSpec, SemAtomClass, SemLimits,
     SemanticItem, SemanticKind, SemanticNode,
 };
 use crate::symbols::Kind as SymKind;
+
+fn parse_strict_via_full(
+    latex: &str,
+    registry: &ElementRegistry,
+    env: &mut BindingEnv,
+    math_level: MathLevel,
+) -> Result<LoweredProgram, (ErrorId, String, u32)> {
+    let mut cache = ParseCache::new(1);
+    let full = parse_full(latex, registry, env, &mut cache, math_level);
+    assert_eq!(full.rope.byte_len(), full.syntax_root.byte_len);
+    let first_err = full
+        .first_strict_error()
+        .map(|(notice, strict_off)| (ErrorId(notice.code), notice.reason.to_string(), strict_off));
+    if let Some(err) = first_err {
+        let mut strict_env = full.env_at_first_error.unwrap_or(full.env_after_recovered);
+        strict_env.unwind_formula_groups();
+        *env = strict_env;
+        Err(err)
+    } else {
+        *env = full.env_after_recovered;
+        Ok(full.program)
+    }
+}
 
 // ============================================================================
 // 1. 200,000-Level Iterative `Drop` & `PartialEq` on a `2 MiB` Thread Stack
@@ -2366,7 +2389,7 @@ fn inv2_batch_vs_full_pre_error_equivalence_and_env_at_first_error_freeze() {
     for src in valid_cases {
         let mut batch_env = mock_env();
         let batch_prog =
-            parse_batch(src, &MOCK_REGISTRY, &mut batch_env, MathLevel::Disp).expect(src);
+            parse_strict_via_full(src, &MOCK_REGISTRY, &mut batch_env, MathLevel::Disp).expect(src);
         let mut cache = ParseCache::new(256);
         let full = parse_full(
             src,
@@ -2388,7 +2411,7 @@ fn inv2_batch_vs_full_pre_error_equivalence_and_env_at_first_error_freeze() {
 
     let err_src = r"\gdef\a{1} \undefinedone \gdef\b{2} \undefinedtwo";
     let mut batch_env = mock_env();
-    let batch_err = parse_batch(err_src, &MOCK_REGISTRY, &mut batch_env, MathLevel::Disp)
+    let batch_err = parse_strict_via_full(err_src, &MOCK_REGISTRY, &mut batch_env, MathLevel::Disp)
         .expect_err("expected strict error");
 
     let mut cache = ParseCache::new(256);
@@ -3225,7 +3248,7 @@ fn gdef_inside_nested_groups_preserves_undo_frame_markers() {
 
     // Also verify `Sink::Batch` agrees (`INV-2`):
     let mut batch_env = mock_env();
-    let batch_err = parse_batch(src, &MOCK_REGISTRY, &mut batch_env, MathLevel::Disp)
+    let batch_err = parse_strict_via_full(src, &MOCK_REGISTRY, &mut batch_env, MathLevel::Disp)
         .expect_err("batch must fail on undefined \\b outside inner group");
     assert_eq!(batch_err.0, ErrorId::UNDEFINED_CONTROL_SEQ);
 
@@ -5567,9 +5590,9 @@ fn codex_round5_opt_bracket_braced_group_macro_raw_arg_and_linear_env_delta() {
         ];
         for src in bracket_cases {
             let mut b_env = base_env.clone();
-            let batch = parse_batch(src, &MOCK_REGISTRY, &mut b_env, MathLevel::Disp)
+            let batch = parse_strict_via_full(src, &MOCK_REGISTRY, &mut b_env, MathLevel::Disp)
                 .unwrap_or_else(|e| {
-                    panic!("expected `{src}` to succeed in parse_batch, got {e:?}")
+                    panic!("expected `{src}` to succeed in parse_strict_via_full, got {e:?}")
                 });
             let mut cache = ParseCache::new(10501);
             let full = parse_full(src, &MOCK_REGISTRY, &base_env, &mut cache, MathLevel::Disp);
@@ -5626,7 +5649,7 @@ fn codex_round5_opt_bracket_braced_group_macro_raw_arg_and_linear_env_delta() {
 
         // Direct Codex reproducer: `\def\red{\color{red}}\red x` vs `\color{red}x`
         let mut env_lit = base_env.clone();
-        let lit_prog = parse_batch(
+        let lit_prog = parse_strict_via_full(
             r"\color{red}x",
             &MOCK_REGISTRY,
             &mut env_lit,
@@ -5636,7 +5659,7 @@ fn codex_round5_opt_bracket_braced_group_macro_raw_arg_and_linear_env_delta() {
 
         let macro_color_src = r"\def\red{\color{red}}\red x";
         let mut env_mac = base_env.clone();
-        let mac_prog = parse_batch(
+        let mac_prog = parse_strict_via_full(
             macro_color_src,
             &MOCK_REGISTRY,
             &mut env_mac,
@@ -5674,9 +5697,9 @@ fn codex_round5_opt_bracket_braced_group_macro_raw_arg_and_linear_env_delta() {
         for (m_src, ref_src) in extra_macro_raw_cases {
             let mut e1 = base_env.clone();
             let mut e2 = base_env.clone();
-            let p1 = parse_batch(m_src, &MOCK_REGISTRY, &mut e1, MathLevel::Disp)
+            let p1 = parse_strict_via_full(m_src, &MOCK_REGISTRY, &mut e1, MathLevel::Disp)
                 .unwrap_or_else(|e| panic!("expected `{m_src}` to succeed, got {e:?}"));
-            let p2 = parse_batch(ref_src, &MOCK_REGISTRY, &mut e2, MathLevel::Disp)
+            let p2 = parse_strict_via_full(ref_src, &MOCK_REGISTRY, &mut e2, MathLevel::Disp)
                 .unwrap_or_else(|e| panic!("expected `{ref_src}` to succeed, got {e:?}"));
             let f1 = parse_full(
                 m_src,
@@ -5706,8 +5729,9 @@ fn codex_round5_opt_bracket_braced_group_macro_raw_arg_and_linear_env_delta() {
         // identically across `parse_batch` and `parse_full` (`INV-2`):
         let bad_src = r"\def\bad{\color red}\bad x";
         let mut bad_env = base_env.clone();
-        let bad_batch = parse_batch(bad_src, &MOCK_REGISTRY, &mut bad_env, MathLevel::Disp)
-            .expect_err("expected MissingArgFor on `\\def\\bad{\\color red}\\bad x`");
+        let bad_batch =
+            parse_strict_via_full(bad_src, &MOCK_REGISTRY, &mut bad_env, MathLevel::Disp)
+                .expect_err("expected MissingArgFor on `\\def\\bad{\\color red}\\bad x`");
         assert_eq!(bad_batch.0, ErrorId::MISSING_ARG_FOR);
         let bad_full = parse_full(
             bad_src,
@@ -5786,8 +5810,9 @@ fn codex_round5_opt_bracket_braced_group_macro_raw_arg_and_linear_env_delta() {
         many_defs.push_str(r" \d0 + \d1250 + \d2499");
 
         let mut batch_env = base_env.clone();
-        let batch_many = parse_batch(&many_defs, &MOCK_REGISTRY, &mut batch_env, MathLevel::Disp)
-            .expect("2,500 top-level definitions must parse cleanly in O(N)");
+        let batch_many =
+            parse_strict_via_full(&many_defs, &MOCK_REGISTRY, &mut batch_env, MathLevel::Disp)
+                .expect("2,500 top-level definitions must parse cleanly in O(N)");
         let mut many_cache = ParseCache::new(10505);
         let full_many = parse_full(
             &many_defs,
@@ -5922,7 +5947,7 @@ fn round6_claude_and_codex_reproducers() {
         }
 
         let mut b_env = base_env.clone();
-        let b_open_br = parse_batch(
+        let b_open_br = parse_strict_via_full(
             r"\sqrt[a[b]{x}",
             &MOCK_REGISTRY,
             &mut b_env,
@@ -5950,7 +5975,7 @@ fn round6_claude_and_codex_reproducers() {
             r"\def\p#1{\color{#1}}\p{r{e}d}x",
         ] {
             let mut e = base_env.clone();
-            let b = parse_batch(ok_raw, &MOCK_REGISTRY, &mut e, MathLevel::Disp)
+            let b = parse_strict_via_full(ok_raw, &MOCK_REGISTRY, &mut e, MathLevel::Disp)
                 .unwrap_or_else(|err| panic!("expected `{ok_raw}` to succeed, got {err:?}"));
             let f = parse_full(
                 ok_raw,
@@ -5968,7 +5993,7 @@ fn round6_claude_and_codex_reproducers() {
         }
 
         let mut unbal_env = base_env.clone();
-        let unbal_err = parse_batch(
+        let unbal_err = parse_strict_via_full(
             r"\color{r{ed}x",
             &MOCK_REGISTRY,
             &mut unbal_env,
@@ -6067,7 +6092,8 @@ fn round6_claude_and_codex_reproducers() {
                     let ok_800 = build_nested(800, kind);
                     let mut e_ok = env.clone();
                     assert!(
-                        parse_batch(&ok_800, &MOCK_REGISTRY, &mut e_ok, MathLevel::Disp).is_ok(),
+                        parse_strict_via_full(&ok_800, &MOCK_REGISTRY, &mut e_ok, MathLevel::Disp)
+                            .is_ok(),
                         "depth=800 must succeed for kind={kind}"
                     );
                     let mut c_ok = ParseCache::new(10604);
@@ -6080,8 +6106,13 @@ fn round6_claude_and_codex_reproducers() {
 
                     let err_801 = build_nested(801, kind);
                     let mut e_err = env.clone();
-                    let b_err = parse_batch(&err_801, &MOCK_REGISTRY, &mut e_err, MathLevel::Disp)
-                        .expect_err("depth=801 must trigger FormulaNestedTooDeep");
+                    let b_err = parse_strict_via_full(
+                        &err_801,
+                        &MOCK_REGISTRY,
+                        &mut e_err,
+                        MathLevel::Disp,
+                    )
+                    .expect_err("depth=801 must trigger FormulaNestedTooDeep");
                     assert_eq!(b_err.0, ErrorId::NESTING_TOO_DEEP, "kind={kind}");
                     let f_err =
                         parse_full(&err_801, &MOCK_REGISTRY, &env, &mut c_ok, MathLevel::Disp);
@@ -6147,7 +6178,7 @@ fn round6_claude_and_codex_reproducers() {
         let mut cache = ParseCache::new(10605);
         for ok_opt in [r"\opt", r"\opt[a]", r"\opt[{a]b}]"] {
             let mut eb = env_opt.clone();
-            let b = parse_batch(ok_opt, &MOCK_REGISTRY, &mut eb, MathLevel::Disp)
+            let b = parse_strict_via_full(ok_opt, &MOCK_REGISTRY, &mut eb, MathLevel::Disp)
                 .unwrap_or_else(|e| panic!("expected `{ok_opt}` to succeed, got {e:?}"));
             let f = parse_full(
                 ok_opt,
@@ -6163,7 +6194,7 @@ fn round6_claude_and_codex_reproducers() {
         // Unterminated `\opt[a` and `\opt[a b c` -> `MissingCloseBracket` + `RECOVERED_AT_END`:
         for bad_eof in [r"\opt[a", r"\opt[a b c"] {
             let mut eb = env_opt.clone();
-            let b_err = parse_batch(bad_eof, &MOCK_REGISTRY, &mut eb, MathLevel::Disp)
+            let b_err = parse_strict_via_full(bad_eof, &MOCK_REGISTRY, &mut eb, MathLevel::Disp)
                 .expect_err("unterminated optional macro argument must fail");
             assert_eq!(b_err.0, ErrorId::MISSING_CLOSE_BRACKET);
             let f_err = parse_full(
@@ -6188,7 +6219,7 @@ fn round6_claude_and_codex_reproducers() {
         // Stray `}` inside `\opt[a}` -> `ExtraCloseLooking`:
         for bad_brace in [r"\opt[a}", r"{\opt[a}"] {
             let mut eb = env_opt.clone();
-            let b_err = parse_batch(bad_brace, &MOCK_REGISTRY, &mut eb, MathLevel::Disp)
+            let b_err = parse_strict_via_full(bad_brace, &MOCK_REGISTRY, &mut eb, MathLevel::Disp)
                 .expect_err("stray `}` in optional macro argument must fail");
             assert_eq!(b_err.0, ErrorId::EXTRA_CLOSE_LOOKING);
             let f_err = parse_full(

@@ -1,12 +1,12 @@
-//! Single-codegen `Sink<'s>` (`Sink::Batch` vs. `Sink::Full(&mut FullBuilder)`).
+//! Unified concrete syntax, symbol-table, semantic-index, and diagnostic builder ([`FullBuilder`]).
 //!
-//! Architectural guarantee (`§2.3`, `INV-2`, `INV-9`):
-//! - Every `Element` hook is compiled **once** (`1x` WASM binary size).
-//! - In `Sink::Batch`, green `SyntaxToken` / `SyntaxNode` / `SymbolTable` / `Fix` /
-//!   `NodeSemanticIndex` builders compile to branch-predicted no-ops (`0` extra allocations).
-//! - In `Sink::Full`, `FullBuilder` assembles $B = 32$ `SyntaxChunk` B-trees, `SymbolTable`,
-//!   `NodeSemanticIndex`, and multi-error `Notice`s while freezing `env_at_first_error` at the
-//!   exact instant `strict_seq == 0` fires!
+//! Architectural guarantee:
+//! - There is **one** parse execution path and **one** concrete builder across all rendering,
+//!   incremental editing, and LSP operations (`0` dual-sink branching, `0` `BatchSink`).
+//! - Transactional sandboxed sub-evaluations on [`crate::parse::host::Host`] increment
+//!   `sandbox_depth` on [`FullBuilder`] so virtual delimiter/reference sub-fragments never mutate
+//!   the outer formula's green `SyntaxChunk` tree, `SymbolTable`, or `Notice` stream while still
+//!   executing on the single live `Host`.
 
 use std::sync::Arc;
 
@@ -26,12 +26,6 @@ use crate::parse::tree::{
     SyntaxNode, SyntaxToken,
 };
 use crate::semantic::{SemanticItem, SemanticNode};
-
-/// Minimal zero-allocation strict error capture for `Sink::Batch` (`render_latex`).
-#[derive(Clone, Debug, Default)]
-pub(crate) struct BatchSink {
-    pub(crate) first_error: Option<(ErrorId, String, u32)>,
-}
 
 /// Active open node frame inside [`FullBuilder`].
 #[derive(Debug)]
@@ -146,8 +140,8 @@ impl OpenSyntaxFrame {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NodeMarker(pub(in crate::parse::core) u32);
 
-/// Full green-tree, symbol-table, semantic-index, and multi-error builder for `Session`,
-/// `Document`, and LSP (`Sink::Full`).
+/// Unified green-tree, symbol-table, semantic-index, and multi-error builder carried directly by
+/// [`crate::parse::host::Host`].
 #[derive(Debug)]
 pub(crate) struct FullBuilder {
     open_frames: Vec<OpenSyntaxFrame>,
@@ -161,6 +155,8 @@ pub(crate) struct FullBuilder {
     pub(crate) env_at_first_error: Option<BindingEnv>,
     pub(crate) cst_rebuilt: u32,
     pub(crate) cst_reused: u32,
+    sandbox_depth: u32,
+    sandbox_first_error: Option<(ErrorId, String, u32)>,
 }
 
 impl Default for FullBuilder {
@@ -183,7 +179,29 @@ impl FullBuilder {
             env_at_first_error: None,
             cst_rebuilt: 0,
             cst_reused: 0,
+            sandbox_depth: 0,
+            sandbox_first_error: None,
         }
+    }
+
+    #[inline]
+    pub(crate) fn in_sandbox(&self) -> bool {
+        self.sandbox_depth > 0
+    }
+
+    #[inline]
+    pub(crate) fn enter_sandbox(&mut self) -> Option<(ErrorId, String, u32)> {
+        self.sandbox_depth = self.sandbox_depth.saturating_add(1);
+        self.sandbox_first_error.take()
+    }
+
+    #[inline]
+    pub(crate) fn exit_sandbox(
+        &mut self,
+        prev_error: Option<(ErrorId, String, u32)>,
+    ) -> Option<(ErrorId, String, u32)> {
+        self.sandbox_depth = self.sandbox_depth.saturating_sub(1);
+        std::mem::replace(&mut self.sandbox_first_error, prev_error)
     }
 
     #[inline]
@@ -207,6 +225,9 @@ impl FullBuilder {
     }
 
     pub(crate) fn push_lexical_scope(&mut self) -> ScopeId {
+        if self.sandbox_depth > 0 {
+            return self.current_scope_id();
+        }
         let id = ScopeId(self.next_scope_id);
         self.next_scope_id += 1;
         self.scope_stack.push(id);
@@ -217,6 +238,9 @@ impl FullBuilder {
     }
 
     pub(crate) fn pop_lexical_scope(&mut self) {
+        if self.sandbox_depth > 0 {
+            return;
+        }
         if self.scope_stack.len() > 1 {
             self.scope_stack.pop();
         }
@@ -224,6 +248,9 @@ impl FullBuilder {
 
     #[inline]
     pub(crate) fn record_splice_push(&mut self, unbounded_splice_total: Option<u32>) {
+        if self.sandbox_depth > 0 {
+            return;
+        }
         if let Some(top) = self.open_frames.last_mut() {
             top.record_splice_push(unbounded_splice_total);
         }
@@ -236,6 +263,9 @@ impl FullBuilder {
         entry_mode: LexMode,
         flags: NodeFlags,
     ) -> NodeMarker {
+        if self.sandbox_depth > 0 {
+            return NodeMarker(0);
+        }
         let depth = self.open_frames.len() as u32;
         self.open_frames
             .push(OpenSyntaxFrame::new(elem_id, role, entry_mode, flags));
@@ -243,6 +273,9 @@ impl FullBuilder {
     }
 
     pub(crate) fn add_flags_to_active(&mut self, flags: NodeFlags) {
+        if self.sandbox_depth > 0 {
+            return;
+        }
         if let Some(top) = self.open_frames.last_mut() {
             top.flags = top.flags.union(flags);
             top.cur_leaf_flags = top.cur_leaf_flags.union(flags);
@@ -250,12 +283,18 @@ impl FullBuilder {
     }
 
     pub(crate) fn record_dyck_on_active(&mut self, dyck: &DyckSummary) {
+        if self.sandbox_depth > 0 {
+            return;
+        }
         if let Some(top) = self.open_frames.last_mut() {
             top.cur_leaf_dyck = top.cur_leaf_dyck.combine(dyck);
         }
     }
 
     pub(crate) fn record_barrier_on_active(&mut self, barrier: BarrierMask) {
+        if self.sandbox_depth > 0 {
+            return;
+        }
         if let Some(top) = self.open_frames.last_mut() {
             top.cur_leaf_barriers = top.cur_leaf_barriers.union(barrier);
         }
@@ -264,6 +303,9 @@ impl FullBuilder {
     /// Clears `SCOPED_CONTAINER_FLAGS` on the closing nested container frame once its owned
     /// `GroupFrame` has been drained (`Codex #4870608962`, `Claude #4872751275`).
     pub(crate) fn clear_container_state_on_closing_frame(&mut self, marker: NodeMarker) {
+        if self.sandbox_depth > 0 {
+            return;
+        }
         if let Some(frame) = self.open_frames.get_mut(marker.0 as usize) {
             frame.flags = frame.flags.without(NodeFlags::SCOPED_CONTAINER_FLAGS);
         }
@@ -281,6 +323,9 @@ impl FullBuilder {
         bloom: u64,
         flags: NodeFlags,
     ) {
+        if self.sandbox_depth > 0 {
+            return;
+        }
         if let Some(top) = self.open_frames.last_mut() {
             let tok = SyntaxToken::new(kind, role, sem_class, text);
             top.push_child(SyntaxChild::Token(tok), dyck, barriers, bloom, flags);
@@ -288,6 +333,9 @@ impl FullBuilder {
     }
 
     pub(crate) fn append_reused_chunk(&mut self, chunk: Arc<SyntaxChunk>) {
+        if self.sandbox_depth > 0 {
+            return;
+        }
         self.cst_reused = self
             .cst_reused
             .saturating_add(chunk.summary.child_count.max(1));
@@ -315,6 +363,9 @@ impl FullBuilder {
     /// ONLY at complete math/text item boundaries (after trailing `NucleusModifier`s and outside
     /// macro splices) so `SyntaxChunk` seams always align 1:1 with `SemanticItem` seams!
     pub(crate) fn maybe_flush_item_boundary(&mut self) {
+        if self.sandbox_depth > 0 {
+            return;
+        }
         if let Some(top) = self.open_frames.last_mut()
             && top.cur_leaf_children.len() >= MAX_CHUNK_FANOUT
         {
@@ -326,6 +377,9 @@ impl FullBuilder {
         &mut self,
         sem_slice: &[SemanticItem],
     ) -> Option<Arc<SyntaxChunk>> {
+        if self.sandbox_depth > 0 {
+            return None;
+        }
         let top = self.open_frames.last_mut()?;
         if top.cur_leaf_children.is_empty() {
             return None;
@@ -341,6 +395,9 @@ impl FullBuilder {
         tail_sem_items: &[SemanticItem],
         clears_scoped_flags: bool,
     ) -> Option<Arc<SyntaxNode>> {
+        if self.sandbox_depth > 0 {
+            return None;
+        }
         if self.open_frames.len() != (marker.0 as usize) + 1 {
             return None;
         }
@@ -397,6 +454,9 @@ impl FullBuilder {
         is_global: bool,
         preview: Arc<str>,
     ) -> DefId {
+        if self.sandbox_depth > 0 {
+            return DefId(0);
+        }
         let cur_scope = if is_global {
             ScopeId(0)
         } else {
@@ -427,6 +487,9 @@ impl FullBuilder {
         is_global: bool,
         preview: Arc<str>,
     ) -> DefId {
+        if self.sandbox_depth > 0 {
+            return DefId(0);
+        }
         let id = DefId(self.symbols.defs.len() as u32);
         self.symbols.defs.push(DefRecord {
             id,
@@ -449,6 +512,9 @@ impl FullBuilder {
         span: TextSpan,
         target_def: Option<DefId>,
     ) -> RefId {
+        if self.sandbox_depth > 0 {
+            return RefId(0);
+        }
         let scope = self.current_scope_id();
         self.record_symbol_ref_with_scope(ns, symbol, span, scope, target_def)
     }
@@ -461,6 +527,9 @@ impl FullBuilder {
         scope: ScopeId,
         target_def: Option<DefId>,
     ) -> RefId {
+        if self.sandbox_depth > 0 {
+            return RefId(0);
+        }
         let id = RefId(self.symbols.refs.len() as u32);
         self.symbols.refs.push(RefRecord {
             id,
@@ -480,6 +549,9 @@ impl FullBuilder {
         depth: u16,
         one_step: Arc<str>,
     ) {
+        if self.sandbox_depth > 0 {
+            return;
+        }
         self.symbols.expansions.push(ExpansionRecord {
             call_span,
             def_id,
@@ -496,6 +568,12 @@ impl FullBuilder {
         strict_offset: u32,
         env_snapshot_fn: impl FnOnce() -> BindingEnv,
     ) {
+        if self.sandbox_depth > 0 {
+            if self.sandbox_first_error.is_none() {
+                self.sandbox_first_error = Some((id, reason, strict_offset));
+            }
+            return;
+        }
         let seq = self.strict_seq;
         self.strict_seq += 1;
         if seq == 0 && self.env_at_first_error.is_none() {
@@ -522,6 +600,9 @@ impl FullBuilder {
         related: Option<Arc<[RelatedSpan]>>,
         fixes: Option<Arc<[Fix]>>,
     ) {
+        if self.sandbox_depth > 0 {
+            return;
+        }
         self.add_flags_to_active(NodeFlags::HAS_NOTICE);
         self.notices.push(Notice {
             code: id.0,
@@ -532,19 +613,5 @@ impl FullBuilder {
             related,
             fixes,
         });
-    }
-}
-
-/// Single-codegen sink enum carried inside [`crate::parse::host::Host`].
-#[derive(Debug)]
-pub(in crate::parse::core) enum Sink<'s> {
-    Batch(&'s mut BatchSink),
-    Full(&'s mut FullBuilder),
-}
-
-impl Sink<'_> {
-    #[inline]
-    pub(in crate::parse::core) fn is_full(&self) -> bool {
-        matches!(self, Self::Full(_))
     }
 }

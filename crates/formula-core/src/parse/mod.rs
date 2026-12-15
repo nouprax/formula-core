@@ -30,37 +30,11 @@ pub(crate) use core::{
 };
 #[allow(unused_imports)]
 pub(crate) use element::tex_fraction_split_finalizer;
+#[allow(unused_imports)]
 pub(crate) use tree::{LoweredProgram, ParsedFormula};
 
-/// One-shot batch parse (`Sink::Batch`: zero `SyntaxNode` / `SymbolTable` / `Fix` allocations).
-#[inline]
-pub(crate) fn parse_batch(
-    latex: &str,
-    registry: &element::ElementRegistry,
-    env: &mut BindingEnv,
-    math_level: MathLevel,
-) -> Result<LoweredProgram, (notice::ErrorId, String, u32)> {
-    let rope = TextRope::from_str_slice(latex);
-    core::drive_batch(&rope, registry, env, math_level, None)
-}
-
-/// Evaluates `latex` in `Sink::Batch` with `root_guard` installed on root `groups[0]`, returning
-/// the kernel's exact [`CompactReadSet`] probes and any first strict error without reaching into
-/// `parse::core` internals from syntax elements (`Claude #4921447940`).
-#[inline]
-pub(crate) fn probe_batch_reads_with_guard<G: host::GroupExtState>(
-    latex: &str,
-    registry: &element::ElementRegistry,
-    env: &BindingEnv,
-    math_level: MathLevel,
-    root_guard: G,
-) -> (CompactReadSet, Option<(notice::ErrorId, String, u32)>) {
-    let rope = TextRope::from_str_slice(latex);
-    core::drive_batch_probes_with_guard(&rope, registry, env, math_level, root_guard)
-}
-
-/// Cold full parse (`Sink::Full`: builds persistent `TextRope`, $B = 32$ `SyntaxChunk` B-trees,
-/// `SymbolTable`, `NodeSemanticIndex`, multi-error `Notice`s, and populates `ParseCache`).
+/// Cold unified parse: builds persistent `TextRope`, $B = 32$ `SyntaxChunk` B-trees,
+/// `SymbolTable`, `NodeSemanticIndex`, multi-error `Notice`s, `LoweredProgram`, and `ParseCache`.
 #[inline]
 pub(crate) fn parse_full(
     latex: &str,

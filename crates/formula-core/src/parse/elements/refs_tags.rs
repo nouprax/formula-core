@@ -18,7 +18,7 @@ use crate::parse::tree::LoweredProgram;
 use crate::parse::{
     BindingEnv, BindingValue, CapturedTagBindings, ChunkEnvDelta, CompactReadSet, LabelBinding,
     LexAtomKind, MacroBodyPiece, TagFormBinding, UserControlSeqDef, UserEnvDef, VirtualAtom,
-    parse_batch, probe_batch_reads_with_guard, tokenize_virtual_atoms,
+    tokenize_virtual_atoms,
 };
 use crate::semantic::{
     DefPatPart, EncloseSpec, EquationEnvSpec, EquationKindSpec, FontChoice, InferenceSpec,
@@ -149,22 +149,34 @@ pub(crate) fn make_plain_text_item(text: &str) -> SemanticItem {
 }
 
 /// Lowers a tag-form delimiter fragment (`left` / `right` in `mathtools.tagforms`, `tagformat.tag`,
-/// or `tagformat.ref`) as a TeX text fragment supporting `$...$` / `\(...\)` inline math,
-/// text formatting commands, ligatures, and user macros (`Codex #4909274541`).
-pub(crate) fn parse_tag_delimiter_item(fragment: &str, env: &BindingEnv) -> SemanticItem {
+/// or `tagformat.ref`) as a TeX text fragment inside a transactional sandbox on the single live
+/// `Host`, supporting `$...$` / `\(...\)` inline math, text formatting commands, ligatures, and
+/// user macros while recording all probed dependencies directly in `host`'s `CompactReadSet`
+/// (`Codex #4909274541`, `Codex #4923314360`).
+pub(crate) async fn parse_tag_delimiter_item_on_host(
+    host: &mut Host<'_, '_>,
+    fragment: &str,
+) -> SemanticItem {
     let src = format!(r"\text{{{fragment}}}");
-    let mut sub_env = env.clone();
-    sub_env.set_active_tag_form(None);
-    sub_env.set_config_options(Arc::new(crate::options::OptionList::new()));
-    sub_env.enable_package_unrecorded(PKG_TEXTMACROS);
-    sub_env.enable_package_unrecorded(PKG_TEXT_BASE);
-    match parse_batch(&src, &TEX_ELEMENT_REGISTRY, &mut sub_env, MathLevel::Inline) {
-        Ok(prog) => SemanticItem {
+    let src_len = src.len() as u32;
+    let inherited_probe = host.root_state::<InRefDepProbe>().copied();
+    let (items, _reads, err) = host
+        .eval_sandboxed_fragment(&src, MathLevel::Inline, inherited_probe, |sub_env| {
+            sub_env.set_active_tag_form(None);
+            sub_env.set_config_options(Arc::new(crate::options::OptionList::new()));
+            sub_env.enable_package_unrecorded(PKG_TEXTMACROS);
+            sub_env.enable_package_unrecorded(PKG_TEXT_BASE);
+        })
+        .await;
+    if err.is_none() {
+        let root = (host.registry().hooks.wrap_root_row)(src_len, items);
+        SemanticItem {
             rel_src_start: 0,
-            src_len: prog.root.src_len,
-            node: prog.root,
-        },
-        Err(_) => make_plain_text_item(fragment),
+            src_len: root.src_len,
+            node: root,
+        }
+    } else {
+        make_plain_text_item(fragment)
     }
 }
 
@@ -528,26 +540,21 @@ fn convert_user_env_to_legacy(edef: &UserEnvDef) -> LegacyUserEnvDef {
     }
 }
 
-/// Recursion guard installed on scratch `Host` passes inside [`probe_ref_fragment_reads`] so
-/// self-referential tags (`\tag{\ref{self}}\label{self}\ref{self}`) never recurse infinitely.
+/// Recursion guard installed on sandboxed `Host` root frames inside [`probe_ref_fragment_reads_on_host`]
+/// so self-referential tags (`\tag{\ref{self}}\label{self}\ref{self}`) never recurse infinitely.
 #[derive(Clone, Copy, Debug, Default)]
 struct InRefDepProbe(bool);
 
 /// Evaluates the exact TeX text fragment that Stage-3 `compose_ref` (`lower_text_fragment`) will
-/// compile, using the real parse kernel (`drive_batch_probes_with_guard`) so parameter substitution,
+/// compile inside a transactional sandbox on the single live [`Host`], so parameter substitution,
 /// `\let` aliases, user environments, custom colors, custom column types, `\csname`, and package
-/// autoloads are captured via the kernel's own [`CompactReadSet`] with zero duplicate syntax
-/// scanning (`Claude #4921447940`, `Codex #4922694313`).
-fn probe_ref_fragment_reads(
-    env: &BindingEnv,
+/// autoloads are captured via the kernel's own [`CompactReadSet`] with zero secondary `Host`s
+/// (`Claude #4921447940`, `Codex #4922694313`, `Codex #4923314360`).
+async fn probe_ref_fragment_reads_on_host(
+    host: &mut Host<'_, '_>,
     tag_slice: &str,
     fmt_slice: &str,
 ) -> (CompactReadSet, Option<(ErrorId, String, u32)>) {
-    let mut scratch_env = env.clone();
-    scratch_env.set_active_tag_form(None);
-    scratch_env.enable_package_unrecorded(PKG_TEXTMACROS);
-    scratch_env.enable_package_unrecorded(PKG_TEXT_BASE);
-
     let trimmed = fmt_slice.trim();
     let primary_src = match trimmed {
         "" => format!(r"\text{{{tag_slice}}}"),
@@ -555,13 +562,17 @@ fn probe_ref_fragment_reads(
             format!(r"{trimmed}{{{tag_slice}}}")
         }
         other => {
-            let is_user_macro = other
-                .strip_prefix('\\')
-                .and_then(|cs| scratch_env.lookup_symbol(cs))
-                .and_then(|sym| scratch_env.peek_unrecorded(NamespaceId::CONTROL_SEQ, sym))
-                .is_some_and(
-                    |v| matches!(v, BindingValue::ControlSeq(d) if !d.is_undefined_tombstone),
-                );
+            let is_user_macro = if let Some(cs) = other.strip_prefix('\\')
+                && !cs.is_empty()
+            {
+                let sym = host.intern_symbol(cs);
+                matches!(
+                    host.probe_symbol(NamespaceId::CONTROL_SEQ, sym),
+                    Some(BindingValue::ControlSeq(d)) if !d.is_undefined_tombstone
+                )
+            } else {
+                false
+            };
             if is_user_macro {
                 format!(r"{other}{{\text{{{tag_slice}}}}}")
             } else {
@@ -570,24 +581,31 @@ fn probe_ref_fragment_reads(
         }
     };
 
-    let (mut reads, err) = probe_batch_reads_with_guard(
-        &primary_src,
-        &TEX_ELEMENT_REGISTRY,
-        &scratch_env,
-        MathLevel::Inline,
-        InRefDepProbe(true),
-    );
+    let setup = |sub_env: &mut BindingEnv| {
+        sub_env.set_active_tag_form(None);
+        sub_env.enable_package_unrecorded(PKG_TEXTMACROS);
+        sub_env.enable_package_unrecorded(PKG_TEXT_BASE);
+    };
+    let (_items, mut reads, err) = host
+        .eval_sandboxed_fragment(
+            &primary_src,
+            MathLevel::Inline,
+            Some(InRefDepProbe(true)),
+            setup,
+        )
+        .await;
     if err.is_some() && !trimmed.is_empty() {
         let fallback_src = format!(r"\text{{{tag_slice}}}");
         if fallback_src != primary_src {
-            let (reads2, _err2) = probe_batch_reads_with_guard(
-                &fallback_src,
-                &TEX_ELEMENT_REGISTRY,
-                &scratch_env,
-                MathLevel::Inline,
-                InRefDepProbe(true),
-            );
-            reads.merge_from_child(&reads2, &ChunkEnvDelta::default());
+            let (_items2, reads2, _err2) = host
+                .eval_sandboxed_fragment(
+                    &fallback_src,
+                    MathLevel::Inline,
+                    Some(InRefDepProbe(true)),
+                    setup,
+                )
+                .await;
+            reads.merge_sandbox_reads_from_child(&reads2, &ChunkEnvDelta::default());
         }
     }
     (reads, err)
@@ -697,14 +715,14 @@ fn fill_missing_from_captured_bindings(
 /// `\begingroup...\endgroup` / cell group is still open, matching LaTeX2e `ltxref.dtx`
 /// `\protected@write` label-time semantics) and records fine-grained probes in `host`'s
 /// `CompactReadSet` (`Claude #4922388710`, `Codex #4922694313`).
-fn capture_tag_bindings_recording_reads(
+async fn capture_tag_bindings_recording_reads(
     host: &mut Host<'_, '_>,
     tag_slice: &str,
 ) -> CapturedTagBindings {
     if !tag_slice.contains('\\') || host.root_state::<InRefDepProbe>().is_some_and(|g| g.0) {
         return Arc::from([]);
     }
-    let (reads, _) = probe_ref_fragment_reads(host.env_ref(), tag_slice, "");
+    let (reads, _) = probe_ref_fragment_reads_on_host(host, tag_slice, "").await;
     let mut captured = Vec::new();
     for (ns, name) in reads.iter_probes() {
         if !is_ref_snapshot_namespace(ns) {
@@ -722,7 +740,7 @@ fn capture_tag_bindings_recording_reads(
 /// delimiter aliases actually probed by the kernel when evaluating `(tag_slice, fmt_slice)`,
 /// recording fine-grained symbol probes in the live `Host`'s `CompactReadSet`
 /// (`Claude #4912511911`, `Codex #4921313414`, `Claude #4921447940`, `Codex #4922694313`).
-fn extract_referenced_macro_env_recording_reads(
+async fn extract_referenced_macro_env_recording_reads(
     host: &mut Host<'_, '_>,
     tag_slice: &str,
     fmt_slice: &str,
@@ -745,7 +763,7 @@ fn extract_referenced_macro_env_recording_reads(
         let _ = host.probe_symbol(NamespaceId::CONTROL_SEQ, sym);
     }
 
-    let (reads, err) = probe_ref_fragment_reads(host.env_ref(), tag_slice, fmt_slice);
+    let (reads, err) = probe_ref_fragment_reads_on_host(host, tag_slice, fmt_slice).await;
     let mut probed = Vec::new();
     for (ns, name) in reads.iter_probes() {
         if !is_ref_snapshot_namespace(ns) {
@@ -770,12 +788,23 @@ pub(crate) fn default_tag_form_spec() -> TagFormSpec {
     }
 }
 
-pub(crate) fn tag_form_binding_to_spec(tf: &TagFormBinding) -> TagFormSpec {
+async fn tag_form_binding_to_spec_on_host(
+    host: &mut Host<'_, '_>,
+    tf: &TagFormBinding,
+) -> TagFormSpec {
+    let left = match &tf.open_item {
+        Some(it) => it.clone(),
+        None => parse_tag_delimiter_item_on_host(host, &tf.open).await,
+    };
+    let right = match &tf.close_item {
+        Some(it) => it.clone(),
+        None => parse_tag_delimiter_item_on_host(host, &tf.close).await,
+    };
     TagFormSpec {
         left_source: tf.open.to_string(),
-        left: tf.open_item.clone(),
+        left,
         right_source: tf.close.to_string(),
-        right: tf.close_item.clone(),
+        right,
         format: tf.inner_cmd.as_deref().unwrap_or("").to_owned(),
     }
 }
@@ -791,9 +820,11 @@ pub(crate) fn make_tag_form_binding_with_items(
     let mut h = ParseHasher128::new(0x5441_475F_464F_524D);
     h.write_bytes(open.as_bytes());
     h.write_u8(0xFF);
+    h.write_u8(1);
     h.write_u128(open_item.node.ir_hash128);
     h.write_bytes(close.as_bytes());
     h.write_u8(0xFF);
+    h.write_u8(1);
     h.write_u128(close_item.node.ir_hash128);
     if let Some(ic) = inner_cmd {
         h.write_u8(1);
@@ -804,25 +835,44 @@ pub(crate) fn make_tag_form_binding_with_items(
     TagFormBinding {
         sym,
         open: Arc::from(open),
-        open_item,
+        open_item: Some(open_item),
         close: Arc::from(close),
-        close_item,
+        close_item: Some(close_item),
         inner_cmd: inner_cmd.map(Arc::from),
         def_id: None,
         witness_hash128: h.finish(),
     }
 }
 
-pub(crate) fn make_tag_form_binding_from_env(
+pub(crate) fn make_unparsed_tag_form_binding(
     sym: SymbolId,
     open: &str,
     close: &str,
     inner_cmd: Option<&str>,
-    env: &BindingEnv,
 ) -> TagFormBinding {
-    let open_item = parse_tag_delimiter_item(open, env);
-    let close_item = parse_tag_delimiter_item(close, env);
-    make_tag_form_binding_with_items(sym, open, open_item, close, close_item, inner_cmd)
+    let mut h = ParseHasher128::new(0x5441_475F_464F_524D);
+    h.write_bytes(open.as_bytes());
+    h.write_u8(0xFF);
+    h.write_u8(0);
+    h.write_bytes(close.as_bytes());
+    h.write_u8(0xFF);
+    h.write_u8(0);
+    if let Some(ic) = inner_cmd {
+        h.write_u8(1);
+        h.write_bytes(ic.as_bytes());
+    } else {
+        h.write_u8(0);
+    }
+    TagFormBinding {
+        sym,
+        open: Arc::from(open),
+        open_item: None,
+        close: Arc::from(close),
+        close_item: None,
+        inner_cmd: inner_cmd.map(Arc::from),
+        def_id: None,
+        witness_hash128: h.finish(),
+    }
 }
 
 pub(crate) fn make_label_binding(
@@ -849,14 +899,17 @@ pub(crate) fn make_label_binding(
     }
 }
 
-pub(crate) fn resolve_active_tag_form_spec_from_env(env: &BindingEnv) -> TaggingSpec {
-    let opts = env.config_options();
+pub(crate) async fn resolve_active_tag_form_spec_recording_reads(
+    host: &mut Host<'_, '_>,
+) -> TaggingSpec {
+    let opts = host.config_options().clone();
+    let tagformat_active = host.is_pkg_active(PKG_TAGFORMAT);
     let side_left = match opts.get("tagSide").and_then(OptValue::as_str) {
         Some("left") => Some(true),
         Some("right") => Some(false),
         _ => None,
     };
-    let number_template = if env.active_pkgs().contains(PKG_TAGFORMAT) {
+    let number_template = if tagformat_active {
         opts.get("tagformat")
             .and_then(OptValue::as_map)
             .and_then(|m| m.get("number"))
@@ -867,12 +920,12 @@ pub(crate) fn resolve_active_tag_form_spec_from_env(env: &BindingEnv) -> Tagging
         None
     };
 
-    let form = if let Some(active_sym) = env.active_tag_form()
+    let form = if let Some(active_sym) = host.active_tag_form()
         && let Some(BindingValue::TagForm(tf)) =
-            env.peek_unrecorded(NamespaceId::TAG_FORM, active_sym)
+            host.probe_symbol(NamespaceId::TAG_FORM, active_sym)
     {
-        tag_form_binding_to_spec(tf)
-    } else if env.active_pkgs().contains(PKG_TAGFORMAT)
+        tag_form_binding_to_spec_on_host(host, &tf).await
+    } else if tagformat_active
         && let Some(tag_tmpl) = opts
             .get("tagformat")
             .and_then(OptValue::as_map)
@@ -883,9 +936,9 @@ pub(crate) fn resolve_active_tag_form_spec_from_env(env: &BindingEnv) -> Tagging
         let (l, r) = tag_tmpl.split_once("{tag}").unwrap_or((tag_tmpl, ""));
         TagFormSpec {
             left_source: l.to_owned(),
-            left: parse_tag_delimiter_item(l, env),
+            left: parse_tag_delimiter_item_on_host(host, l).await,
             right_source: r.to_owned(),
-            right: parse_tag_delimiter_item(r, env),
+            right: parse_tag_delimiter_item_on_host(host, r).await,
             format: String::new(),
         }
     } else {
@@ -899,7 +952,7 @@ pub(crate) fn resolve_active_tag_form_spec_from_env(env: &BindingEnv) -> Tagging
     }
 }
 
-fn resolve_active_eqref_form(host: &mut Host<'_, '_>, span: RelSpan) -> TagFormSpec {
+async fn resolve_active_eqref_form(host: &mut Host<'_, '_>, span: RelSpan) -> TagFormSpec {
     if host.is_pkg_active(PKG_TAGFORMAT)
         && let Some(ref_tmpl) = host
             .config_options()
@@ -911,12 +964,11 @@ fn resolve_active_eqref_form(host: &mut Host<'_, '_>, span: RelSpan) -> TagFormS
         && !ref_tmpl.is_empty()
     {
         let (l, r) = ref_tmpl.split_once("{tag}").unwrap_or((&ref_tmpl, ""));
-        let env = host.env_ref();
         return TagFormSpec {
             left_source: l.to_owned(),
-            left: parse_tag_delimiter_item(l, env),
+            left: parse_tag_delimiter_item_on_host(host, l).await,
             right_source: r.to_owned(),
-            right: parse_tag_delimiter_item(r, env),
+            right: parse_tag_delimiter_item_on_host(host, r).await,
             format: String::new(),
         };
     }
@@ -925,9 +977,11 @@ fn resolve_active_eqref_form(host: &mut Host<'_, '_>, span: RelSpan) -> TagFormS
             .resolve_symbol(NamespaceId::TAG_FORM, active_sym, span)
             .value
     {
-        return tag_form_binding_to_spec(&tf);
+        return tag_form_binding_to_spec_on_host(host, &tf).await;
     }
-    resolve_active_tag_form_spec_from_env(host.env_ref()).form
+    resolve_active_tag_form_spec_recording_reads(host)
+        .await
+        .form
 }
 
 /// Registers a label definition in `BindingEnv` (`NamespaceId::LABEL`), checking `ignoreDuplicateLabels`.
@@ -1121,7 +1175,7 @@ async fn eval_ref(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
     let sym = host.intern_symbol(&lbl_raw);
     let lbl_lookup = host.resolve_symbol(NamespaceId::LABEL, sym, lbl_sp);
     let eq_form = if is_eqref {
-        Some(Box::new(resolve_active_eqref_form(host, tot_sp)))
+        Some(Box::new(resolve_active_eqref_form(host, tot_sp).await))
     } else {
         None
     };
@@ -1133,7 +1187,7 @@ async fn eval_ref(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
         Some(BindingValue::Label(lb)) => {
             if !fmt_owned.trim().is_empty() {
                 let (mut env_out, err) =
-                    extract_referenced_macro_env_recording_reads(host, "", &fmt_owned);
+                    extract_referenced_macro_env_recording_reads(host, "", &fmt_owned).await;
                 let col_lookup = |c: char| lookup_col_in_captured(&lb.captured_bindings, c);
                 for (ns, name, val) in lb.captured_bindings.iter() {
                     insert_binding_into_macro_env(&mut env_out, *ns, name, val, &col_lookup);
@@ -1155,9 +1209,9 @@ async fn eval_ref(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
                 .and_then(OptValue::as_str)
                 .map(str::to_owned);
             if let Some(host_tag_str) = host_tag {
-                extract_referenced_macro_env_recording_reads(host, &host_tag_str, &fmt_owned)
+                extract_referenced_macro_env_recording_reads(host, &host_tag_str, &fmt_owned).await
             } else if !fmt_owned.trim().is_empty() {
-                extract_referenced_macro_env_recording_reads(host, "", &fmt_owned)
+                extract_referenced_macro_env_recording_reads(host, "", &fmt_owned).await
             } else {
                 (MacroEnv::new(), None)
             }
@@ -1229,7 +1283,7 @@ async fn eval_tag(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
     };
     tag_item.rel_src_start = 0;
     tag_item.src_len = 0;
-    let captured = capture_tag_bindings_recording_reads(host, &tag_plain);
+    let captured = capture_tag_bindings_recording_reads(host, &tag_plain).await;
 
     let in_grid_row = host
         .enclosing_group_state::<EquationNestGuard>()
@@ -1499,6 +1553,9 @@ async fn eval_new_or_renew_tagform(
         is_global: false,
         preview: Arc::from(format!("{cs_display}{{{form_name}}}")),
     });
+    if form_name == "default" && host.active_tag_form().is_none() {
+        host.set_active_tag_form(Some(sym));
+    }
 
     host.close_node(marker, None);
     None
@@ -2234,14 +2291,14 @@ fn patch_forward_ref_node(env: &BindingEnv, node: &Arc<SemanticNode>) -> Option<
     }
 }
 
-/// Single unified root `LoweredProgram` finalizer invoked across cold batch, cold full,
+/// Single unified root `LoweredProgram` finalizer invoked across cold parses,
 /// incremental root-window splices, and full root re-walks (`Claude #4912511893`).
-pub(crate) fn finalize_tex_root_program(
+pub(crate) async fn finalize_tex_root_program(
     host: &mut Host<'_, '_>,
     root_byte_len: u32,
     root_items: &[SemanticItem],
 ) -> LoweredProgram {
-    let mut tagging = resolve_active_tag_form_spec_from_env(host.env_ref());
+    let mut tagging = resolve_active_tag_form_spec_recording_reads(host).await;
     let is_disp = host.entry_math_level() == MathLevel::Disp;
     let auto_all =
         is_disp && host.config_options().get("tags").and_then(OptValue::as_str) == Some("all");

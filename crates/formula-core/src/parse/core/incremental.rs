@@ -28,7 +28,7 @@ use crate::parse::core::dyck::{DirtyAlgebraSummary, evaluate_dirty_algebra};
 use crate::parse::core::env::BindingEnv;
 use crate::parse::core::lexer::{AtomScanner, LexAtom, LexAtomKind};
 use crate::parse::core::rope::TextRope;
-use crate::parse::core::sink::{FullBuilder, Sink};
+use crate::parse::core::sink::FullBuilder;
 use crate::parse::element::{
     BarrierMask, BodyStructure, ElementId, ElementRegistry, ElementRole, LexMode, RoleTag,
 };
@@ -721,7 +721,7 @@ fn splice_root_window(
             &mut working_env,
             Some(cache),
             entry_style,
-            Sink::Full(&mut mid_builder),
+            &mut mid_builder,
         );
         // Charge macro expansions already executed in `win.left_tree` (`Codex #4875411264`):
         host.budget.used_expansions = left_expansions;
@@ -737,9 +737,7 @@ fn splice_root_window(
             .pop()
             .map_or_else(Vec::new, |mut g| g.finalize_items(registry));
         // Pass `clears_scoped_flags: false` so `mid_root.flags` retains `HAS_STYLE_WRITE | IMPURE_SHAPE`!
-        if let Sink::Full(fb) = &mut host.sink {
-            let _ = fb.close_node(root_m, None, &built_items, false);
-        }
+        let _ = host.builder.close_node(root_m, None, &built_items, false);
         (
             built_items,
             host.ir_rebuilt,
@@ -832,20 +830,29 @@ fn splice_root_window(
     // Route root finalization through the single `GrammarHooks::finalize_root_program` entry point
     // (`Claude #4912511893`):
     let mut fin_builder = FullBuilder::new();
-    let program = {
+    let program = calls.run(async {
         let fin_cursor = CoreCursor::new(next_rope, 0, 0, LexMode::Math, Some(Vec::new()));
         let mut fin_host = Host::new(
-            calls,
+            calls.clone(),
             next_rope,
             registry,
             fin_cursor,
             &mut working_env,
             None,
             entry_style,
-            Sink::Full(&mut fin_builder),
+            &mut fin_builder,
         );
-        (registry.hooks.finalize_root_program)(&mut fin_host, next_rope.byte_len(), &final_items)
-    };
+        calls
+            .call_with(|out| {
+                (registry.hooks.finalize_root_program)(
+                    &mut fin_host,
+                    next_rope.byte_len(),
+                    &final_items,
+                    out,
+                )
+            })
+            .await
+    });
 
     // Because `can_splice_root_window` rejected `prev` with any notices, `mid_builder.notices`
     // plus any root-finalizer notices form the complete notice list for the spliced formula!
@@ -992,7 +999,7 @@ fn rewalk_root_with_chunk_cache(
             &mut working_env,
             Some(cache),
             entry_style,
-            Sink::Full(&mut builder),
+            &mut builder,
         );
         let root_m = host.open_isolating_node(ElementId::ROOT, RoleTag::ROOT, LexMode::Math);
         let mut cur_abs = 0u32;
@@ -1052,11 +1059,15 @@ fn rewalk_root_with_chunk_cache(
             .groups
             .first_mut()
             .map_or_else(Vec::new, |g| g.finalize_items(registry));
-        let program = (registry.hooks.finalize_root_program)(&mut host, total_len, &final_items);
+        let program = calls
+            .call_with(|out| {
+                (registry.hooks.finalize_root_program)(&mut host, total_len, &final_items, out)
+            })
+            .await;
         // Pass `clears_scoped_flags: false` so `syntax_root.flags` preserves `HAS_STYLE_WRITE`!
-        if let Sink::Full(fb) = &mut host.sink {
-            let _ = fb.close_node(root_m, Some(&program.root), &final_items, false);
-        }
+        let _ = host
+            .builder
+            .close_node(root_m, Some(&program.root), &final_items, false);
         Some((program, host.ir_rebuilt, host.ir_reused))
     });
 
