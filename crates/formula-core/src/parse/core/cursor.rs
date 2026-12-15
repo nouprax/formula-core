@@ -1085,9 +1085,11 @@ impl<'a> CoreCursor<'a> {
         if self.in_splice() {
             return self.scan_opaque_in_splice(rule, rel_cursor);
         }
-        let abs_cursor = self.scope_base.saturating_add(rel_cursor);
-        let res =
-            AtomScanner::scan_opaque(self.rope, self.scope_base, abs_cursor, self.scope_end, rule);
+        let res = {
+            let backing = self.source_backing.as_str();
+            let tail = backing.get(rel_cursor as usize..).unwrap_or("");
+            AtomScanner::scan_opaque_str(tail, rel_cursor, rule)
+        };
         let consumed_end = match &res {
             Ok((tot, _, _)) => tot.end().min(self.scope_len()),
             Err(fail) => match *fail {
@@ -1286,60 +1288,74 @@ impl<'a> CoreCursor<'a> {
             ));
         }
 
-        // Virtual splices exhausted mid-payload: continue seamlessly into raw source `base_atoms`!
-        let src_tail_owned = self.source_backing.as_str()[rel_cursor as usize..].to_owned();
-        let tail_bytes = src_tail_owned.as_bytes();
-        let mut j = 0usize;
-        while j < tail_bytes.len() {
-            if escaped {
-                j += utf8_step_at(tail_bytes, j);
-                escaped = false;
-                continue;
-            }
-            if tail_bytes[j] == b'\\' {
-                escaped = true;
-                j += 1;
-                continue;
-            }
-            if balance_braces && tail_bytes[j] == b'{' {
-                brace_depth += 1;
-                j += 1;
-                continue;
-            }
-            let hit_end = if balance_braces {
-                if tail_bytes[j] == b'}' {
-                    brace_depth -= 1;
-                    brace_depth == 0
+        // Virtual splices exhausted mid-payload: continue seamlessly into raw source `base_atoms`
+        // without copying the remaining document tail (`Claude #4922732138`)!
+        let found_j = {
+            let src_tail = self
+                .source_backing
+                .as_str()
+                .get(rel_cursor as usize..)
+                .unwrap_or("");
+            let tail_bytes = src_tail.as_bytes();
+            let mut j = 0usize;
+            let mut matched = None;
+            while j < tail_bytes.len() {
+                if escaped {
+                    j += utf8_step_at(tail_bytes, j);
+                    escaped = false;
+                    continue;
+                }
+                if tail_bytes[j] == b'\\' {
+                    escaped = true;
+                    j += 1;
+                    continue;
+                }
+                if balance_braces && tail_bytes[j] == b'{' {
+                    brace_depth += 1;
+                    j += 1;
+                    continue;
+                }
+                let hit_end = if balance_braces {
+                    if tail_bytes[j] == b'}' {
+                        brace_depth -= 1;
+                        brace_depth == 0
+                    } else {
+                        false
+                    }
                 } else {
-                    false
+                    tail_bytes[j] == target
+                };
+                if hit_end {
+                    if j > 0 {
+                        prov.push_verbatim(&src_tail[..j], rel_cursor);
+                        let src_sp = RelSpan::new(rel_cursor, j as u32);
+                        body_span = Some(body_span.map_or(src_sp, |acc| acc.cover(src_sp)));
+                    }
+                    matched = Some(j);
+                    break;
                 }
-            } else {
-                tail_bytes[j] == target
-            };
-            if hit_end {
-                if j > 0 {
-                    prov.push_verbatim(&src_tail_owned[..j], rel_cursor);
-                    let src_sp = RelSpan::new(rel_cursor, j as u32);
-                    body_span = Some(body_span.map_or(src_sp, |acc| acc.cover(src_sp)));
-                }
-                let consumed_end = rel_cursor
-                    .saturating_add((j + 1) as u32)
-                    .min(self.scope_len());
-                let consumed_source_span =
-                    RelSpan::new(rel_cursor, consumed_end.saturating_sub(rel_cursor));
-                total_span = total_span.cover(consumed_source_span);
-                self.advance_base_to_rel_byte(consumed_end);
-                self.last_rel_end = self.last_rel_end.max(consumed_end);
-                let b_sp = body_span.unwrap_or_else(|| RelSpan::new(rel_cursor, 0));
-                return Ok(OpaqueScanMatch {
-                    total_span,
-                    body_span: b_sp,
-                    starred: false,
-                    consumed_source_span,
-                    virtual_body: Some(prov),
-                });
+                j += 1;
             }
-            j += 1;
+            matched
+        };
+
+        if let Some(j) = found_j {
+            let consumed_end = rel_cursor
+                .saturating_add((j + 1) as u32)
+                .min(self.scope_len());
+            let consumed_source_span =
+                RelSpan::new(rel_cursor, consumed_end.saturating_sub(rel_cursor));
+            total_span = total_span.cover(consumed_source_span);
+            self.advance_base_to_rel_byte(consumed_end);
+            self.last_rel_end = self.last_rel_end.max(consumed_end);
+            let b_sp = body_span.unwrap_or_else(|| RelSpan::new(rel_cursor, 0));
+            return Ok(OpaqueScanMatch {
+                total_span,
+                body_span: b_sp,
+                starred: false,
+                consumed_source_span,
+                virtual_body: Some(prov),
+            });
         }
 
         self.hit_base_eof = true;
@@ -1433,7 +1449,11 @@ impl<'a> CoreCursor<'a> {
                 },
             ));
         } else {
-            let src_tail = &self.source_backing.as_str()[rel_cursor as usize..];
+            let src_tail = self
+                .source_backing
+                .as_str()
+                .get(rel_cursor as usize..)
+                .unwrap_or("");
             let mut ws_bytes = 0usize;
             if !starred {
                 while ws_bytes < src_tail.len()
@@ -1532,17 +1552,40 @@ impl<'a> CoreCursor<'a> {
             ));
         }
 
-        let src_tail_owned = self.source_backing.as_str()[rel_cursor as usize..].to_owned();
-        let after_prefix = &src_tail_owned[source_consumed_prefix..];
         let body_rel_start = rel_cursor.saturating_add(source_consumed_prefix as u32);
-        for (off, ch) in after_prefix.char_indices() {
-            if ch == delim {
-                if off > 0 {
-                    prov.push_verbatim(&after_prefix[..off], body_rel_start);
-                    let src_sp = RelSpan::new(body_rel_start, off as u32);
-                    body_span = Some(body_span.map_or(src_sp, |acc| acc.cover(src_sp)));
+        let outcome = {
+            let src_tail = self
+                .source_backing
+                .as_str()
+                .get(rel_cursor as usize..)
+                .unwrap_or("");
+            let after_prefix = &src_tail[source_consumed_prefix..];
+            let mut matched = None;
+            let mut hit_nl_at = None;
+            for (off, ch) in after_prefix.char_indices() {
+                if ch == delim {
+                    if off > 0 {
+                        prov.push_verbatim(&after_prefix[..off], body_rel_start);
+                        let src_sp = RelSpan::new(body_rel_start, off as u32);
+                        body_span = Some(body_span.map_or(src_sp, |acc| acc.cover(src_sp)));
+                    }
+                    matched = Some(off + ch.len_utf8());
+                    break;
                 }
-                let consumed_len = (source_consumed_prefix + off + ch.len_utf8()) as u32;
+                if ch == '\n' || ch == '\r' {
+                    hit_nl_at = Some(off);
+                    break;
+                }
+            }
+            match matched {
+                Some(body_plus_delim_len) => Ok(body_plus_delim_len),
+                None => Err((hit_nl_at, after_prefix.len())),
+            }
+        };
+
+        match outcome {
+            Ok(body_plus_delim_len) => {
+                let consumed_len = (source_consumed_prefix + body_plus_delim_len) as u32;
                 let consumed_end = rel_cursor
                     .saturating_add(consumed_len)
                     .min(self.scope_len());
@@ -1552,42 +1595,39 @@ impl<'a> CoreCursor<'a> {
                 self.advance_base_to_rel_byte(consumed_end);
                 self.last_rel_end = self.last_rel_end.max(consumed_end);
                 let b_sp = body_span.unwrap_or_else(|| RelSpan::new(body_rel_start, 0));
-                return Ok(OpaqueScanMatch {
+                Ok(OpaqueScanMatch {
                     total_span,
                     body_span: b_sp,
                     starred,
                     consumed_source_span,
                     virtual_body: Some(prov),
-                });
+                })
             }
-            if ch == '\n' || ch == '\r' {
-                break;
+            Err((nl_pos, tail_len)) => {
+                if nl_pos.is_none() {
+                    self.hit_base_eof = true;
+                }
+                let line_end = nl_pos.unwrap_or(tail_len);
+                let consumed_len = (source_consumed_prefix + line_end) as u32;
+                let consumed_end = rel_cursor
+                    .saturating_add(consumed_len)
+                    .min(self.scope_len());
+                let consumed_source_span =
+                    RelSpan::new(rel_cursor, consumed_end.saturating_sub(rel_cursor));
+                if consumed_source_span.len > 0 {
+                    total_span = total_span.cover(consumed_source_span);
+                }
+                self.advance_base_to_rel_byte(consumed_end);
+                self.last_rel_end = self.last_rel_end.max(consumed_end);
+                Err((
+                    consumed_source_span,
+                    OpaqueScanFailure::UnterminatedLine {
+                        delim,
+                        span: total_span,
+                    },
+                ))
             }
         }
-
-        let nl_pos = after_prefix.find(['\n', '\r']);
-        if nl_pos.is_none() {
-            self.hit_base_eof = true;
-        }
-        let line_end = nl_pos.unwrap_or(after_prefix.len());
-        let consumed_len = (source_consumed_prefix + line_end) as u32;
-        let consumed_end = rel_cursor
-            .saturating_add(consumed_len)
-            .min(self.scope_len());
-        let consumed_source_span =
-            RelSpan::new(rel_cursor, consumed_end.saturating_sub(rel_cursor));
-        if consumed_source_span.len > 0 {
-            total_span = total_span.cover(consumed_source_span);
-        }
-        self.advance_base_to_rel_byte(consumed_end);
-        self.last_rel_end = self.last_rel_end.max(consumed_end);
-        Err((
-            consumed_source_span,
-            OpaqueScanFailure::UnterminatedLine {
-                delim,
-                span: total_span,
-            },
-        ))
     }
 
     fn advance_base_to_rel_byte(&mut self, target_rel: u32) {

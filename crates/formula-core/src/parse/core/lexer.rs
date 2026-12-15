@@ -335,7 +335,9 @@ impl AtomScanner {
         out
     }
 
-    /// Executes an element-requested opaque raw scan starting at `abs_cursor_byte` in `rope[..limit_end]`.
+    /// Executes an element-requested opaque raw scan starting at `abs_cursor_byte` in `rope[..limit_end]`
+    /// by streaming lazily over `TextRope` leaf chunks (`O(\log N + |\text{matched}|)`, zero tail copy,
+    /// `Claude #4922732138`).
     /// Returns `(consumed_rel_span_from_scope_base, payload_rel_span, starred)` or a syntax-agnostic [`OpaqueScanFailure`].
     pub(in crate::parse::core) fn scan_opaque(
         rope: &TextRope,
@@ -344,136 +346,194 @@ impl AtomScanner {
         limit_end: u32,
         rule: OpaqueScanRule,
     ) -> Result<(RelSpan, RelSpan, bool), OpaqueScanFailure> {
-        let tail = rope.slice_to_cow(abs_cursor_byte..limit_end);
+        let total = rope.byte_len();
+        let start = abs_cursor_byte.min(total);
+        let end = limit_end.min(total).max(start);
         let rel_base = abs_cursor_byte.saturating_sub(scope_base);
+        Self::scan_opaque_from_chunks(
+            rope.chunks_in_range(start..end),
+            (end - start) as usize,
+            rel_base,
+            rule,
+        )
+    }
 
+    /// Executes an opaque raw scan directly over an already-materialized contiguous `&str` tail
+    /// starting at `rel_base` in $O(|\text{matched}|)$ with zero allocation (`Claude #4922732138`).
+    #[inline]
+    pub(in crate::parse::core) fn scan_opaque_str(
+        tail: &str,
+        rel_base: u32,
+        rule: OpaqueScanRule,
+    ) -> Result<(RelSpan, RelSpan, bool), OpaqueScanFailure> {
+        Self::scan_opaque_from_chunks(std::iter::once(tail), tail.len(), rel_base, rule)
+    }
+
+    fn scan_opaque_from_chunks<'a, I>(
+        chunks: I,
+        total_len: usize,
+        rel_base: u32,
+        rule: OpaqueScanRule,
+    ) -> Result<(RelSpan, RelSpan, bool), OpaqueScanFailure>
+    where
+        I: Iterator<Item = &'a str>,
+    {
         match rule {
             OpaqueScanRule::VerbDelimiter { allow_star } => {
-                let bytes = tail.as_bytes();
-                let mut idx = 0usize;
+                let mut byte_off = 0usize;
+                let mut chars = chunks
+                    .flat_map(str::chars)
+                    .map(|ch| {
+                        let cur = byte_off;
+                        byte_off += ch.len_utf8();
+                        (cur, ch)
+                    })
+                    .peekable();
+
                 let mut starred = false;
-                if allow_star
-                    && bytes.first() == Some(&b'*')
-                    && bytes
-                        .get(1)
-                        .is_some_and(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
-                {
-                    idx = 1;
-                    starred = true;
-                } else {
-                    while idx < bytes.len() && matches!(bytes[idx], b' ' | b'\t' | b'\r' | b'\n') {
-                        idx += 1;
-                    }
-                }
-                let rest = &tail[idx..];
-                let Some(delim) = rest.chars().next() else {
-                    return Err(OpaqueScanFailure::MissingDelimiter {
-                        at_rel: rel_base + (idx as u32),
-                    });
-                };
+                let (delim, body_start) =
+                    if allow_star && chars.peek().is_some_and(|&(_, ch)| ch == '*') {
+                        chars.next();
+                        if let Some(&(_, second_ch)) = chars.peek()
+                            && !matches!(second_ch, ' ' | '\t' | '\r' | '\n')
+                        {
+                            let (_, d) = chars.next().unwrap();
+                            starred = true;
+                            (d, 1 + d.len_utf8())
+                        } else {
+                            ('*', 1)
+                        }
+                    } else {
+                        while chars
+                            .peek()
+                            .is_some_and(|&(_, ch)| matches!(ch, ' ' | '\t' | '\r' | '\n'))
+                        {
+                            chars.next();
+                        }
+                        let Some((idx, d)) = chars.next() else {
+                            return Err(OpaqueScanFailure::MissingDelimiter {
+                                at_rel: rel_base + (total_len as u32),
+                            });
+                        };
+                        (d, idx + d.len_utf8())
+                    };
+
                 let dlen = delim.len_utf8();
-                let body_start = idx + dlen;
-                let after_open = &tail[body_start..];
-                for (off, ch) in after_open.char_indices() {
+                for (off, ch) in chars {
                     if ch == delim {
-                        let total = (body_start + off + dlen) as u32;
-                        let body_span = RelSpan::new(rel_base + body_start as u32, off as u32);
+                        let total = (off + dlen) as u32;
+                        let body_span =
+                            RelSpan::new(rel_base + (body_start as u32), (off - body_start) as u32);
                         return Ok((RelSpan::new(rel_base, total), body_span, starred));
                     }
                     if ch == '\n' || ch == '\r' {
-                        break;
+                        return Err(OpaqueScanFailure::UnterminatedLine {
+                            delim,
+                            span: RelSpan::new(rel_base, off as u32),
+                        });
                     }
                 }
-                let line_rem = after_open.find(['\n', '\r']).unwrap_or(after_open.len());
-                let consumed = (body_start + line_rem) as u32;
                 Err(OpaqueScanFailure::UnterminatedLine {
                     delim,
-                    span: RelSpan::new(rel_base, consumed),
+                    span: RelSpan::new(rel_base, total_len as u32),
                 })
             }
             OpaqueScanRule::UntilUnescapedByte(target) => {
-                let bytes = tail.as_bytes();
                 let mut i = 0usize;
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' {
-                        i = (i + 2).min(bytes.len());
-                        continue;
+                let mut skip_next = false;
+                for chunk in chunks {
+                    for &b in chunk.as_bytes() {
+                        if skip_next {
+                            skip_next = false;
+                            i += 1;
+                            continue;
+                        }
+                        if b == b'\\' {
+                            skip_next = true;
+                            i += 1;
+                            continue;
+                        }
+                        if b == target {
+                            let body = RelSpan::new(rel_base, i as u32);
+                            let total = RelSpan::new(rel_base, (i + 1) as u32);
+                            return Ok((total, body, false));
+                        }
+                        i += 1;
                     }
-                    if bytes[i] == target {
-                        let body = RelSpan::new(rel_base, i as u32);
-                        let total = RelSpan::new(rel_base, (i + 1) as u32);
-                        return Ok((total, body, false));
-                    }
-                    i += 1;
                 }
                 Err(OpaqueScanFailure::UnterminatedByte {
                     target,
-                    span: RelSpan::new(rel_base, bytes.len() as u32),
+                    span: RelSpan::new(rel_base, total_len as u32),
                 })
             }
             OpaqueScanRule::BracedRawArg => {
-                let bytes = tail.as_bytes();
-                let mut i = 0usize;
-                while i < bytes.len() {
-                    if bytes[i].is_ascii_whitespace() {
-                        i += 1;
-                    } else if bytes[i] == b'%' {
-                        i += 1;
-                        while i < bytes.len() {
-                            let c = bytes[i];
-                            i += 1;
-                            if c == b'\r' {
-                                if i < bytes.len() && bytes[i] == b'\n' {
-                                    i += 1;
+                let mut byte_off = 0usize;
+                let mut chars = chunks
+                    .flat_map(str::chars)
+                    .map(|ch| {
+                        let cur = byte_off;
+                        byte_off += ch.len_utf8();
+                        (cur, ch)
+                    })
+                    .peekable();
+
+                let mut open_idx = None;
+                while let Some(&(off, ch)) = chars.peek() {
+                    if ch.is_ascii_whitespace() {
+                        chars.next();
+                    } else if ch == '%' {
+                        chars.next();
+                        while let Some((_, c)) = chars.next() {
+                            if c == '\r' {
+                                if chars.peek().is_some_and(|&(_, nc)| nc == '\n') {
+                                    chars.next();
                                 }
                                 break;
                             }
-                            if c == b'\n' {
+                            if c == '\n' {
                                 break;
                             }
                         }
                     } else {
+                        if ch == '{' {
+                            open_idx = Some(off);
+                            chars.next();
+                        }
                         break;
                     }
                 }
-                if i >= bytes.len() || bytes[i] != b'{' {
+                let Some(open_off) = open_idx else {
+                    let at_off = chars.peek().map_or(total_len, |&(off, _)| off);
                     return Err(OpaqueScanFailure::MissingDelimiter {
-                        at_rel: rel_base + (i as u32),
+                        at_rel: rel_base + (at_off as u32),
                     });
-                }
-                let open_idx = i;
+                };
+
                 let mut depth = 1u32;
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' {
-                        if i + 1 >= bytes.len() {
+                while let Some((off, ch)) = chars.next() {
+                    if ch == '\\' {
+                        if chars.next().is_none() {
                             break;
                         }
-                        let step = utf8_char_len(bytes[i + 1]);
-                        i = (i + 1 + step).min(bytes.len());
                         continue;
                     }
-                    if bytes[i] == b'{' {
+                    if ch == '{' {
                         depth += 1;
-                    } else if bytes[i] == b'}' {
+                    } else if ch == '}' {
                         depth -= 1;
                         if depth == 0 {
                             let body = RelSpan::new(
-                                rel_base + (open_idx as u32) + 1,
-                                (i - open_idx - 1) as u32,
+                                rel_base + (open_off as u32) + 1,
+                                (off - open_off - 1) as u32,
                             );
-                            let total = RelSpan::new(rel_base, (i + 1) as u32);
+                            let total = RelSpan::new(rel_base, (off + 1) as u32);
                             return Ok((total, body, false));
                         }
                     }
-                    i += 1;
                 }
                 Err(OpaqueScanFailure::UnterminatedByte {
                     target: b'}',
-                    span: RelSpan::new(
-                        rel_base + (open_idx as u32),
-                        (bytes.len() - open_idx) as u32,
-                    ),
+                    span: RelSpan::new(rel_base + (open_off as u32), (total_len - open_off) as u32),
                 })
             }
         }

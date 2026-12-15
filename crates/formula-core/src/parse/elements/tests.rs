@@ -4153,3 +4153,217 @@ fn claude_4922388710_label_time_scoped_tag_bindings_and_linear_forward_ref_scali
         "forward \\ref scaling regression across N={n} labels: took {elapsed:?}"
     );
 }
+
+#[cfg(feature = "bundled-font")]
+#[test]
+fn codex_4922694313_custom_column_types_and_delim_aliases_in_ref_snapshots() {
+    let font = &crate::bundled_font();
+    let options = RenderOptions {
+        style: Style::Display,
+        packages: vec![
+            "base".into(),
+            "ams".into(),
+            "newcommand".into(),
+            "begingroup".into(),
+            "color".into(),
+            "textmacros".into(),
+            "mathtools".into(),
+        ],
+        ..RenderOptions::default()
+    };
+    let env_in = configure_binding_env_from_render_options(&options).unwrap();
+
+    // 1. Delimiter aliases (`NamespaceId::DELIMITER`) inside `\left...\right` in `\tag` vs `main` tape:
+    for formula in [
+        r"\let\lp=(\let\rp=)\tag{$\left\lp\frac{1}{2}\right\rp$}\label{eq}\ref{eq}",
+        r"\let\myv=\|\tag{$\left\myv\frac{1}{2}\right\myv$}\label{eq}\ref{eq}",
+    ] {
+        let mut eng = RenderEngine::from_render_options(&options).unwrap();
+        let main_lowered = eng.compile_strict(formula, true).expect(formula);
+        let main_snap = equations::display(&main_lowered, font, &options, &options.labels).0;
+
+        let mut batch_env = env_in.clone();
+        let batch_prog = parse_batch(
+            formula,
+            &TEX_ELEMENT_REGISTRY,
+            &mut batch_env,
+            MathLevel::Disp,
+        )
+        .expect(formula);
+        let batch_snap = lay_out_program_with_env(batch_prog, &batch_env, font, &options);
+
+        let mut cache = ParseCache::new(99);
+        let full = parse_full(
+            formula,
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(full.first_strict_error().is_none(), "formula={formula}");
+        let full_snap =
+            lay_out_program_with_env(full.program, &full.env_after_recovered, font, &options);
+
+        assert_eq!(
+            strip_all_tape_spans(batch_snap.encode_tape()),
+            strip_all_tape_spans(main_snap.encode_tape()),
+            "delimiter alias tape mismatch on formula={formula}"
+        );
+        assert_eq!(batch_snap, full_snap, "formula={formula}");
+    }
+
+    // 2. Custom column types (`NamespaceId::COLUMN_SPEC`, `Codex #4922694313`, `Claude #4922737657`)
+    //    across backward `\ref`, forward `\ref`/`\eqref`, parameterized `>{...}` with custom color,
+    //    chained column types, and group-scoped `\newcolumntype`:
+    for (formula, equiv_inline_preamble, expected_min_rules) in [
+        (
+            r"\newcolumntype{C}{|c|}\tag{$\begin{array}{C}x\end{array}$}\label{eq}\ref{eq}",
+            r"\tag{$\begin{array}{|c|}x\end{array}$}\label{eq}\ref{eq}",
+            4usize,
+        ),
+        (
+            r"\newcolumntype{C}{|c|}\ref{eq}+\eqref{eq}\tag{$\begin{array}{C}x\end{array}$}\label{eq}",
+            r"\ref{eq}+\eqref{eq}\tag{$\begin{array}{|c|}x\end{array}$}\label{eq}",
+            6usize,
+        ),
+        (
+            r"\definecolor{mine}{rgb}{1,0,0}\newcolumntype{C}[1]{>{\color{#1}}|c|}\tag{$\begin{array}{C{mine}}x\end{array}$}\label{eq}\ref{eq}",
+            r"\definecolor{mine}{rgb}{1,0,0}\tag{$\begin{array}{>{\color{mine}}|c|}x\end{array}$}\label{eq}\ref{eq}",
+            4usize,
+        ),
+        (
+            r"\newcolumntype{D}{|c|}\newcolumntype{E}{DD}\tag{$\begin{array}{E}x&y\end{array}$}\label{eq}\ref{eq}",
+            r"\tag{$\begin{array}{|c||c|}x&y\end{array}$}\label{eq}\ref{eq}",
+            8usize,
+        ),
+        (
+            r"{\newcolumntype{C}{|c|}\tag{$\begin{array}{C}x\end{array}$}\label{eq}}\ref{eq}",
+            r"{\tag{$\begin{array}{|c|}x\end{array}$}\label{eq}}\ref{eq}",
+            4usize,
+        ),
+        (
+            r"{\let\lp=(\let\rp=)\tag{$\left\lp x\right\rp$}\label{eq}}\ref{eq}",
+            r"{\tag{$\left(x\right)$}\label{eq}}\ref{eq}",
+            0usize,
+        ),
+    ] {
+        let mut eb = env_in.clone();
+        let bp =
+            parse_batch(formula, &TEX_ELEMENT_REGISTRY, &mut eb, MathLevel::Disp).expect(formula);
+        let bs = lay_out_program_with_env(bp, &eb, font, &options);
+
+        let mut cache = ParseCache::new(99);
+        let fp = parse_full(
+            formula,
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(fp.first_strict_error().is_none(), "formula={formula}");
+        let fs = lay_out_program_with_env(fp.program, &fp.env_after_recovered, font, &options);
+        assert_eq!(bs, fs, "Batch != Full on {formula}");
+
+        let mut ee = env_in.clone();
+        let ep = parse_batch(
+            equiv_inline_preamble,
+            &TEX_ELEMENT_REGISTRY,
+            &mut ee,
+            MathLevel::Disp,
+        )
+        .expect(equiv_inline_preamble);
+        let es = lay_out_program_with_env(ep, &ee, font, &options);
+        assert_eq!(bs.bounds(), es.bounds(), "bounds mismatch on {formula}");
+        let (b_chars, b_rules) = collect_chars_and_rules(&bs);
+        let (e_chars, e_rules) = collect_chars_and_rules(&es);
+        assert_eq!(b_chars, e_chars, "glyphs mismatch on {formula}");
+        assert_eq!(b_rules, e_rules, "rules mismatch on {formula}");
+        assert!(
+            b_rules.len() >= expected_min_rules,
+            "expected at least {expected_min_rules} vertical rules on {formula}, got {}",
+            b_rules.len()
+        );
+    }
+}
+
+#[test]
+fn claude_4922732138_linear_opaque_verb_scaling_across_rope_leaves_and_incremental_edits() {
+    let options = RenderOptions {
+        style: Style::Display,
+        packages: vec![
+            "base".into(),
+            "ams".into(),
+            "newcommand".into(),
+            "verb".into(),
+            "color".into(),
+        ],
+        ..RenderOptions::default()
+    };
+    let mut env_in = configure_binding_env_from_render_options(&options).unwrap();
+    env_in.set_budget_limits(20_000, 256 * 1024);
+
+    // 1. `\verb|ab|` x 16,000 (~144 KiB across ~150 TextRope leaves):
+    let verb_16k = r"\verb|ab|".repeat(16_000);
+    // 2. `\verb*+a b+` + multi-byte UTF-8 delimiter `\verb★αβ★` crossing 1024-byte leaf boundaries:
+    let verb_utf8_8k = r"\verb*+a b+\verb★αβ★".repeat(4_000);
+    // 3. `\verb|%ab|` x 8,000 on a single line (raw `%` inside `\verb` splitting comment lexing!):
+    let verb_pct_8k = r"\verb|%ab|".repeat(8_000);
+    // 4. Macro-spliced `\def\v{\verb|}\v ab|` x 4,000 (`scan_verb_from_splice` zero-copy tail scan!):
+    let verb_splice_4k = format!(r"\def\v{{\verb|}}{}", r"\v ab|".repeat(4_000));
+
+    let t0 = std::time::Instant::now();
+    for src in [&verb_16k, &verb_utf8_8k, &verb_pct_8k, &verb_splice_4k] {
+        let mut eb = env_in.clone();
+        let bp = parse_batch(src, &TEX_ELEMENT_REGISTRY, &mut eb, MathLevel::Disp)
+            .expect("parse_batch must scale linearly on repeated \\verb");
+        let mut cache = ParseCache::new(100);
+        let fp = parse_full(
+            src,
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(fp.first_strict_error().is_none());
+        assert_eq!(bp.root.ir_hash128, fp.program.root.ir_hash128);
+    }
+
+    // Also exercise `DirtyAtomStream` in `dyck.rs` via an incremental edit in the middle of `verb_pct_8k`:
+    {
+        let mut cache = ParseCache::new(101);
+        let p0 = parse_full(
+            &verb_pct_8k,
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let mid = (4_000 * r"\verb|%ab|".len()) as u32;
+        let p1 = edit_parsed_formula(
+            &p0,
+            mid..mid,
+            r"+x+",
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        let edited_str = p1.rope.to_string();
+        let mut cold_cache = ParseCache::new(102);
+        let cold = parse_full(
+            &edited_str,
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cold_cache,
+            MathLevel::Disp,
+        );
+        assert!(p1.first_strict_error().is_none());
+        assert_eq!(p1.program.root.ir_hash128, cold.program.root.ir_hash128);
+    }
+
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed.as_secs_f64() < 4.0,
+        "opaque \\verb scaling regression: took {elapsed:?}"
+    );
+}

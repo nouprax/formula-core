@@ -118,11 +118,172 @@ impl DirtyAlgebraSummary {
     }
 }
 
+struct DirtyAtomStream<'a> {
+    rope: &'a TextRope,
+    slice_base: u32,
+    slice_end: u32,
+    mode: LexMode,
+    pre: &'a [LexAtom],
+    pre_idx: usize,
+    on_demand_src: Option<std::borrow::Cow<'a, str>>,
+    on_demand_rel: u32,
+    buf: std::collections::VecDeque<LexAtom>,
+    exhausted: bool,
+}
+
+impl<'a> DirtyAtomStream<'a> {
+    #[inline]
+    fn new(
+        rope: &'a TextRope,
+        slice_base: u32,
+        slice_end: u32,
+        mode: LexMode,
+        pre: &'a [LexAtom],
+    ) -> Self {
+        Self {
+            rope,
+            slice_base,
+            slice_end,
+            mode,
+            pre,
+            pre_idx: 0,
+            on_demand_src: None,
+            on_demand_rel: 0,
+            buf: std::collections::VecDeque::new(),
+            exhausted: false,
+        }
+    }
+
+    #[inline]
+    fn peek(&mut self, k: usize) -> Option<LexAtom> {
+        if self.exhausted {
+            return None;
+        }
+        if let Some(src) = &self.on_demand_src {
+            while self.buf.len() <= k {
+                let a = AtomScanner::scan_next_in_str(src, self.on_demand_rel, self.mode)?;
+                self.on_demand_rel = a.span().end();
+                self.buf.push_back(a);
+            }
+            self.buf.get(k).copied()
+        } else {
+            self.pre.get(self.pre_idx + k).copied()
+        }
+    }
+
+    #[inline]
+    fn next_atom(&mut self) -> Option<LexAtom> {
+        let a = self.peek(0)?;
+        self.consume_n(1);
+        Some(a)
+    }
+
+    #[inline]
+    fn consume_n(&mut self, n: usize) {
+        if self.exhausted {
+            return;
+        }
+        if self.on_demand_src.is_some() {
+            for _ in 0..n {
+                if self.buf.pop_front().is_none() {
+                    let _ = self.peek(0);
+                    let _ = self.buf.pop_front();
+                }
+            }
+        } else {
+            self.pre_idx = (self.pre_idx + n).min(self.pre.len());
+        }
+    }
+
+    #[inline]
+    fn exhaust(&mut self) {
+        self.exhausted = true;
+        self.buf.clear();
+    }
+
+    #[inline]
+    fn slice_text(&self, a: LexAtom) -> std::borrow::Cow<'_, str> {
+        if let Some(src) = &self.on_demand_src {
+            let s = a.rel_start as usize;
+            let e = a.span().end() as usize;
+            std::borrow::Cow::Borrowed(src.get(s..e).unwrap_or(""))
+        } else {
+            let abs_s = self.slice_base + a.rel_start;
+            self.rope.slice_to_cow(abs_s..abs_s + a.len)
+        }
+    }
+
+    #[inline]
+    fn scan_opaque_from(
+        &self,
+        cmd_rel_end: u32,
+        rule: crate::parse::core::lexer::OpaqueScanRule,
+    ) -> Result<
+        (
+            crate::parse::notice::RelSpan,
+            crate::parse::notice::RelSpan,
+            bool,
+        ),
+        crate::parse::core::lexer::OpaqueScanFailure,
+    > {
+        if let Some(src) = &self.on_demand_src {
+            let tail = src.get(cmd_rel_end as usize..).unwrap_or("");
+            AtomScanner::scan_opaque_str(tail, cmd_rel_end, rule)
+        } else {
+            let abs_after_cmd = self.slice_base.saturating_add(cmd_rel_end);
+            AtomScanner::scan_opaque(
+                self.rope,
+                self.slice_base,
+                abs_after_cmd,
+                self.slice_end,
+                rule,
+            )
+        }
+    }
+
+    fn advance_to_rel_byte(&mut self, target_rel: u32) {
+        if self.exhausted {
+            return;
+        }
+        if self.on_demand_src.is_none() {
+            while self.pre_idx < self.pre.len() {
+                let a = self.pre[self.pre_idx];
+                if a.span().end() <= target_rel {
+                    self.pre_idx += 1;
+                } else if a.rel_start < target_rel {
+                    self.on_demand_src =
+                        Some(self.rope.slice_to_cow(self.slice_base..self.slice_end));
+                    self.on_demand_rel = target_rel;
+                    return;
+                } else {
+                    return;
+                }
+            }
+        } else {
+            while let Some(&front) = self.buf.front() {
+                if front.span().end() <= target_rel {
+                    self.buf.pop_front();
+                } else if front.rel_start < target_rel {
+                    self.buf.clear();
+                    self.on_demand_rel = target_rel;
+                    return;
+                } else {
+                    return;
+                }
+            }
+            if self.on_demand_rel < target_rel {
+                self.on_demand_rel = target_rel;
+            }
+        }
+    }
+}
+
 /// Classifies `atoms` (scanned from `rope[slice_base..]`) against BOTH `env` and `registry`.
 ///
 /// Tracks `rel_brace_depth` so barriers inside `{...}` (`rel_brace_depth > 0`) are not
-/// misclassified as depth-0 barriers, and skips opaque payloads (`OpaqueScanRule`) so raw
-/// characters inside opaque arguments are never miscounted as `{` or `}` (`Claude #4872751310`)!
+/// misclassified as depth-0 barriers, and skips opaque payloads (`OpaqueScanRule`) lazily in
+/// $O(N)$ time so raw characters inside opaque arguments are never miscounted as `{` or `}`
+/// (`Claude #4872751310`, `Claude #4922732138`)!
 pub(in crate::parse::core) fn evaluate_dirty_algebra(
     rope: &TextRope,
     slice_base: u32,
@@ -132,15 +293,12 @@ pub(in crate::parse::core) fn evaluate_dirty_algebra(
     env: &mut BindingEnv,
     registry: &ElementRegistry,
 ) -> DirtyAlgebraSummary {
-    let mut atoms: std::borrow::Cow<'_, [LexAtom]> = std::borrow::Cow::Borrowed(atoms_in);
+    let mut stream = DirtyAtomStream::new(rope, slice_base, slice_end, mode, atoms_in);
     let mut out = DirtyAlgebraSummary::default();
     let mut rel_brace_depth: i32 = 0;
-    let mut idx = 0usize;
     let mut trailing_live_comment: Option<LexAtom> = None;
 
-    while idx < atoms.len() {
-        let atom = atoms[idx];
-        idx += 1;
+    while let Some(atom) = stream.next_atom() {
         if atom.kind == LexAtomKind::Comment {
             trailing_live_comment = Some(atom);
             continue;
@@ -149,50 +307,51 @@ pub(in crate::parse::core) fn evaluate_dirty_algebra(
         if atom.kind.is_trivia() {
             continue;
         }
-        let abs_s = slice_base + atom.rel_start;
-        let cow = rope.slice_to_cow(abs_s..abs_s + atom.len);
-        let text = cow.as_ref();
-        out.token_bloom |= MacroShapeSummary::token_bloom_bit(text);
-
-        match atom.kind {
-            LexAtomKind::OpenBrace => {
-                out.dyck.push_open(GroupOpenTag::Brace);
-                rel_brace_depth = rel_brace_depth.saturating_add(1);
-            }
-            LexAtomKind::CloseBrace => {
-                out.dyck.push_close(GroupOpenTag::Brace);
-                rel_brace_depth = (rel_brace_depth - 1).max(0);
-            }
-            LexAtomKind::CellSep => {
-                if rel_brace_depth == 0 {
-                    out.barriers_depth0 = out.barriers_depth0.union(BarrierMask::CELL_AMP);
+        let cs_or_tok: Option<String> = {
+            let cow = stream.slice_text(atom);
+            let text = cow.as_ref();
+            out.token_bloom |= MacroShapeSummary::token_bloom_bit(text);
+            match atom.kind {
+                LexAtomKind::OpenBrace => {
+                    out.dyck.push_open(GroupOpenTag::Brace);
+                    rel_brace_depth = rel_brace_depth.saturating_add(1);
+                    None
+                }
+                LexAtomKind::CloseBrace => {
+                    out.dyck.push_close(GroupOpenTag::Brace);
+                    rel_brace_depth = (rel_brace_depth - 1).max(0);
+                    None
+                }
+                LexAtomKind::CellSep => {
+                    if rel_brace_depth == 0 {
+                        out.barriers_depth0 = out.barriers_depth0.union(BarrierMask::CELL_AMP);
+                    }
+                    None
+                }
+                LexAtomKind::ControlWord | LexAtomKind::ControlChar => {
+                    Some(text.strip_prefix('\\').unwrap_or(text).to_owned())
+                }
+                _ => {
+                    if mode.recognizes_math_specials()
+                        && env.has_any_bindings_in(crate::parse::symbol::NamespaceId::ACTIVE_CHAR)
+                        && let Some(active_def) = env.peek_active_char_unrecorded(text).cloned()
+                    {
+                        apply_macro_shape(&active_def.shape, rel_brace_depth, &mut out);
+                    }
+                    None
                 }
             }
-            LexAtomKind::ControlWord | LexAtomKind::ControlChar => {
-                let cs_name = text.strip_prefix('\\').unwrap_or(text);
-                classify_control_seq(
-                    cs_name,
-                    atom.span().end(),
-                    mode,
-                    rope,
-                    slice_base,
-                    slice_end,
-                    &mut atoms,
-                    &mut idx,
-                    &mut rel_brace_depth,
-                    env,
-                    registry,
-                    &mut out,
-                );
-            }
-            _ => {
-                if mode.recognizes_math_specials()
-                    && env.has_any_bindings_in(crate::parse::symbol::NamespaceId::ACTIVE_CHAR)
-                    && let Some(active_def) = env.peek_active_char_unrecorded(text).cloned()
-                {
-                    apply_macro_shape(&active_def.shape, rel_brace_depth, &mut out);
-                }
-            }
+        };
+        if let Some(cs_name) = cs_or_tok {
+            classify_control_seq(
+                &cs_name,
+                atom.span().end(),
+                &mut stream,
+                &mut rel_brace_depth,
+                env,
+                registry,
+                &mut out,
+            );
         }
     }
 
@@ -214,16 +373,10 @@ pub(in crate::parse::core) fn evaluate_dirty_algebra(
     out
 }
 
-#[allow(clippy::too_many_arguments)]
 fn classify_control_seq(
     cs_name: &str,
     cmd_rel_end: u32,
-    mode: LexMode,
-    rope: &TextRope,
-    slice_base: u32,
-    slice_end: u32,
-    atoms: &mut std::borrow::Cow<'_, [LexAtom]>,
-    idx: &mut usize,
+    stream: &mut DirtyAtomStream<'_>,
     rel_brace_depth: &mut i32,
     env: &mut BindingEnv,
     registry: &ElementRegistry,
@@ -238,12 +391,7 @@ fn classify_control_seq(
                 spec.algebra,
                 spec.role,
                 cmd_rel_end,
-                mode,
-                rope,
-                slice_base,
-                slice_end,
-                atoms,
-                idx,
+                stream,
                 rel_brace_depth,
                 env,
                 out,
@@ -256,18 +404,13 @@ fn classify_control_seq(
 
     // Tier 3: Active package $O(1)$ `ElementRegistry` lookup:
     if let Some((spec, _)) =
-        registry.resolve_control_seq(cs_name, mode, env.pkg_ranks(), env.active_pkgs())
+        registry.resolve_control_seq(cs_name, stream.mode, env.pkg_ranks(), env.active_pkgs())
     {
         apply_element_algebra(
             spec.algebra,
             spec.role,
             cmd_rel_end,
-            mode,
-            rope,
-            slice_base,
-            slice_end,
-            atoms,
-            idx,
+            stream,
             rel_brace_depth,
             env,
             out,
@@ -277,24 +420,18 @@ fn classify_control_seq(
 
     // Tier 4: Inactive $O(1)$ `autoload` trigger mutates `BindingEnv`:
     if registry
-        .find_autoload_package(cs_name, mode, env.autoload_pkgs(), env.active_pkgs())
+        .find_autoload_package(cs_name, stream.mode, env.autoload_pkgs(), env.active_pkgs())
         .is_some()
     {
         out.flags = out.flags.union(NodeFlags::HAS_ENV_WRITE);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn apply_element_algebra(
     alg: crate::parse::element::ElementAlgebra,
     role: crate::parse::element::ElementRole,
     cmd_rel_end: u32,
-    mode: LexMode,
-    rope: &TextRope,
-    slice_base: u32,
-    slice_end: u32,
-    atoms: &mut std::borrow::Cow<'_, [LexAtom]>,
-    idx: &mut usize,
+    stream: &mut DirtyAtomStream<'_>,
     rel_brace_depth: &mut i32,
     env: &mut BindingEnv,
     out: &mut DirtyAlgebraSummary,
@@ -311,12 +448,12 @@ fn apply_element_algebra(
     if alg.peek_lookahead {
         out.flags = out.flags.union(NodeFlags::PEEKED_AHEAD);
     }
-    if let Some(raw_rule) = alg.raw_arg_rule {
-        if !advance_raw_arg_rule(rope, slice_base, atoms, idx, raw_rule, out) {
-            out.dyck = DyckSummary::crossed();
-            *idx = atoms.len();
-            return;
-        }
+    if let Some(raw_rule) = alg.raw_arg_rule
+        && !advance_raw_arg_rule(stream, raw_rule, out)
+    {
+        out.dyck = DyckSummary::crossed();
+        stream.exhaust();
+        return;
     }
     if *rel_brace_depth == 0 && role == crate::parse::element::ElementRole::ScopeSwitch {
         out.flags = out.flags.union(NodeFlags::HAS_STYLE_WRITE);
@@ -329,38 +466,29 @@ fn apply_element_algebra(
     }
 
     // If this element scans an opaque raw argument (`VerbDelimiter`, `BracedRawArg`, etc.),
-    // advance `idx` past the opaque span (re-lexing if the opaque terminator split a `%` comment
-    // or `\` token!) so raw characters inside it are neither miscounted nor allowed to swallow
-    // subsequent tokens (`Claude #4872751310`)!
+    // advance `stream` past the opaque span (switching lazily to on-demand scanning if the opaque
+    // terminator split a `%` comment or `\` token!) so raw characters inside it are neither
+    // miscounted nor allowed to swallow subsequent tokens (`Claude #4872751310`, `#4922732138`)!
     if let Some(rule) = alg.opaque_rule {
-        let abs_after_cmd = slice_base.saturating_add(cmd_rel_end);
-        match AtomScanner::scan_opaque(rope, slice_base, abs_after_cmd, slice_end, rule) {
+        match stream.scan_opaque_from(cmd_rel_end, rule) {
             Ok((consumed_rel, _, _)) => {
-                advance_atoms_to_rel_byte(
-                    atoms,
-                    idx,
-                    consumed_rel.end(),
-                    rope,
-                    slice_base,
-                    slice_end,
-                    mode,
-                );
+                stream.advance_to_rel_byte(consumed_rel.end());
             }
             Err(crate::parse::core::lexer::OpaqueScanFailure::MissingDelimiter { at_rel })
                 if matches!(
                     rule,
                     crate::parse::core::lexer::OpaqueScanRule::BracedRawArg
-                ) && (slice_base.saturating_add(at_rel) < slice_end
-                    || slice_end >= rope.byte_len()) =>
+                ) && (stream.slice_base.saturating_add(at_rel) < stream.slice_end
+                    || stream.slice_end >= stream.rope.byte_len()) =>
             {
                 // Stopped at a real non-`{` byte inside the slice (or at true EOF): advance past skipped trivia.
-                advance_atoms_to_rel_byte(atoms, idx, at_rel, rope, slice_base, slice_end, mode);
+                stream.advance_to_rel_byte(at_rel);
             }
             Err(_) => {
                 // Unterminated opaque span (or trailing `\color` at `slice_end`) reaches `slice_end`
                 // and may bleed across `slice_end` into `right_tree`!
                 out.dyck = DyckSummary::crossed();
-                *idx = atoms.len();
+                stream.exhaust();
                 return;
             }
         }
@@ -379,7 +507,7 @@ fn apply_element_algebra(
         DyckContribution::OpenCustom(kind) => out.dyck.push_open(GroupOpenTag::Custom(kind)),
         DyckContribution::CloseCustom(kind) => out.dyck.push_close(GroupOpenTag::Custom(kind)),
         DyckContribution::OpenNamed(kind) => {
-            let sym = scan_braced_name(rope, slice_base, atoms, idx, env);
+            let sym = scan_braced_name(stream, env);
             out.dyck.push_open(GroupOpenTag::Named(kind, sym));
             if env
                 .peek_env_by_id_unrecorded(sym)
@@ -389,37 +517,8 @@ fn apply_element_algebra(
             }
         }
         DyckContribution::CloseNamed(kind) => {
-            let sym = scan_braced_name(rope, slice_base, atoms, idx, env);
+            let sym = scan_braced_name(stream, env);
             out.dyck.push_close(GroupOpenTag::Named(kind, sym));
-        }
-    }
-}
-
-fn advance_atoms_to_rel_byte(
-    atoms: &mut std::borrow::Cow<'_, [LexAtom]>,
-    idx: &mut usize,
-    target_rel: u32,
-    rope: &TextRope,
-    slice_base: u32,
-    slice_end: u32,
-    mode: LexMode,
-) {
-    while *idx < atoms.len() {
-        let a = atoms[*idx];
-        if a.span().end() <= target_rel {
-            *idx += 1;
-        } else if a.rel_start < target_rel {
-            let abs_resume = slice_base.saturating_add(target_rel).min(slice_end);
-            let mut tail = AtomScanner::scan_rope_slice(rope, abs_resume..slice_end, mode);
-            for t in &mut tail {
-                t.rel_start += target_rel;
-            }
-            let vec = atoms.to_mut();
-            vec.truncate(*idx);
-            vec.extend(tail);
-            break;
-        } else {
-            break;
         }
     }
 }
@@ -460,116 +559,111 @@ fn apply_macro_shape(
 }
 
 fn scan_braced_name(
-    rope: &TextRope,
-    slice_base: u32,
-    atoms: &[LexAtom],
-    idx: &mut usize,
+    stream: &mut DirtyAtomStream<'_>,
     env: &mut BindingEnv,
 ) -> crate::parse::symbol::SymbolId {
-    let mut scan = *idx;
-    while scan < atoms.len() && atoms[scan].kind.is_trivia() {
+    let mut scan = 0usize;
+    while stream.peek(scan).is_some_and(|a| a.kind.is_trivia()) {
         scan += 1;
     }
-    if scan >= atoms.len() || atoms[scan].kind != LexAtomKind::OpenBrace {
+    if !stream
+        .peek(scan)
+        .is_some_and(|a| a.kind == LexAtomKind::OpenBrace)
+    {
         return env.intern_symbol("");
     }
     scan += 1;
     let mut name = String::new();
-    while scan < atoms.len() {
-        let a = atoms[scan];
+    while let Some(a) = stream.peek(scan) {
         scan += 1;
         if a.kind == LexAtomKind::CloseBrace {
-            *idx = scan;
+            stream.consume_n(scan);
             return env.intern_symbol(name.trim());
         }
-        let abs_s = slice_base + a.rel_start;
-        name.push_str(&rope.slice_to_cow(abs_s..abs_s + a.len));
+        name.push_str(&stream.slice_text(a));
     }
-    *idx = scan;
+    stream.consume_n(scan);
     env.intern_symbol(name.trim())
 }
 
 fn advance_raw_arg_rule(
-    rope: &TextRope,
-    slice_base: u32,
-    atoms: &[LexAtom],
-    idx: &mut usize,
+    stream: &mut DirtyAtomStream<'_>,
     rule: crate::parse::element::RawArgScanRule,
     out: &mut DirtyAlgebraSummary,
 ) -> bool {
-    let mut record_tok = |a: LexAtom| {
+    let record_tok = |s: &DirtyAtomStream<'_>, a: LexAtom, out_ref: &mut DirtyAlgebraSummary| {
         if !a.kind.is_trivia() {
-            let abs_s = slice_base + a.rel_start;
-            let cow = rope.slice_to_cow(abs_s..abs_s + a.len);
-            out.token_bloom |= MacroShapeSummary::token_bloom_bit(&cow);
+            let cow = s.slice_text(a);
+            out_ref.token_bloom |= MacroShapeSummary::token_bloom_bit(&cow);
         }
     };
 
-    let mut scan = *idx;
-    while scan < atoms.len() && atoms[scan].kind.is_trivia() {
+    let mut scan = 0usize;
+    while stream.peek(scan).is_some_and(|a| a.kind.is_trivia()) {
         scan += 1;
     }
-    if scan >= atoms.len() {
-        *idx = scan;
+    let Some(lhs_tok) = stream.peek(scan) else {
+        stream.consume_n(scan);
         return false;
-    }
+    };
     // 1. Target LHS token:
-    record_tok(atoms[scan]);
+    record_tok(stream, lhs_tok, out);
     scan += 1;
 
     match rule {
         crate::parse::element::RawArgScanRule::HeadParamsAndBracedBody => {
             // 2. Raw parameter template tokens up to `{`:
-            while scan < atoms.len() && atoms[scan].kind != LexAtomKind::OpenBrace {
-                record_tok(atoms[scan]);
+            while let Some(a) = stream.peek(scan) {
+                if a.kind == LexAtomKind::OpenBrace {
+                    break;
+                }
+                record_tok(stream, a, out);
                 scan += 1;
             }
-            if scan >= atoms.len() {
-                *idx = scan;
+            let Some(open_tok) = stream.peek(scan) else {
+                stream.consume_n(scan);
                 return false;
-            }
+            };
             // 3. Balanced `{ ... }` body:
-            record_tok(atoms[scan]);
+            record_tok(stream, open_tok, out);
             scan += 1;
             let mut depth = 1u32;
-            while scan < atoms.len() {
-                let a = atoms[scan];
-                record_tok(a);
+            while let Some(a) = stream.peek(scan) {
+                record_tok(stream, a, out);
                 scan += 1;
                 if a.kind == LexAtomKind::OpenBrace {
                     depth += 1;
                 } else if a.kind == LexAtomKind::CloseBrace {
                     depth -= 1;
                     if depth == 0 {
-                        *idx = scan;
+                        stream.consume_n(scan);
                         return true;
                     }
                 }
             }
-            *idx = scan;
+            stream.consume_n(scan);
             false
         }
         crate::parse::element::RawArgScanRule::AliasAssignment => {
-            while scan < atoms.len() && atoms[scan].kind.is_trivia() {
+            while stream.peek(scan).is_some_and(|a| a.kind.is_trivia()) {
                 scan += 1;
             }
-            if scan < atoms.len() {
-                let abs_s = slice_base + atoms[scan].rel_start;
-                if rope.slice_to_cow(abs_s..abs_s + atoms[scan].len).as_ref() == "=" {
-                    record_tok(atoms[scan]);
+            if let Some(eq_tok) = stream.peek(scan)
+                && stream.slice_text(eq_tok).as_ref() == "="
+            {
+                record_tok(stream, eq_tok, out);
+                scan += 1;
+                while stream.peek(scan).is_some_and(|a| a.kind.is_trivia()) {
                     scan += 1;
-                    while scan < atoms.len() && atoms[scan].kind.is_trivia() {
-                        scan += 1;
-                    }
                 }
             }
-            if scan >= atoms.len() {
-                *idx = scan;
+            let Some(rhs_tok) = stream.peek(scan) else {
+                stream.consume_n(scan);
                 return false;
-            }
+            };
             // RHS token (even if `{` or `}`!):
-            record_tok(atoms[scan]);
-            *idx = scan + 1;
+            record_tok(stream, rhs_tok, out);
+            stream.consume_n(scan + 1);
             true
         }
     }

@@ -304,26 +304,213 @@ fn convert_user_cs_to_macro_def(def: &UserControlSeqDef) -> Option<MacroDef> {
     })
 }
 
-/// Converts active macro, environment, and color bindings in `BindingEnv` into a [`MacroEnv`]
-/// snapshot for Stage-3 `compose_ref` & `equations::display` (`Codex #4909274533`).
+fn read_col_spec_arg(src: &str, pos: &mut usize) -> Option<String> {
+    while src[*pos..].starts_with(|c: char| c.is_ascii_whitespace()) {
+        *pos += 1;
+    }
+    if *pos >= src.len() {
+        return None;
+    }
+    if !src[*pos..].starts_with('{') {
+        let c = src[*pos..].chars().next()?;
+        *pos += c.len_utf8();
+        return Some(c.to_string());
+    }
+    *pos += 1;
+    let start = *pos;
+    let mut braces = 1usize;
+    let mut chars = src[start..].char_indices();
+    while let Some((k, c)) = chars.next() {
+        match c {
+            '\\' => {
+                let _ = chars.next();
+            }
+            '{' => braces += 1,
+            '}' => {
+                braces -= 1;
+                if braces == 0 {
+                    *pos = start + k + 1;
+                    return Some(src[start..start + k].to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    *pos = src.len();
+    None
+}
+
+fn substitute_col_spec_args(body: &str, args: &[String]) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '#' {
+            match chars.peek().copied() {
+                Some('#') => {
+                    let _ = chars.next();
+                    out.push('#');
+                }
+                Some(d) if ('1'..='9').contains(&d) => {
+                    let idx = (d as usize) - ('1' as usize);
+                    if let Some(val) = args.get(idx) {
+                        let _ = chars.next();
+                        out.push_str(val);
+                    } else {
+                        out.push('#');
+                    }
+                }
+                _ => out.push('#'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn flatten_column_spec_template<F>(template: &str, lookup_col: &F) -> String
+where
+    F: Fn(char) -> Option<(u8, Arc<str>)>,
+{
+    const MAX_STEPS: usize = 256;
+    const MAX_LEN: usize = 4096;
+
+    let mut cur = template.to_owned();
+    let mut out = String::with_capacity(cur.len());
+    let mut pos = 0usize;
+    let mut steps = 0usize;
+
+    while pos < cur.len() {
+        let c = cur[pos..].chars().next().expect("pos < len");
+        if c == '{' {
+            let group_start = pos;
+            if read_col_spec_arg(&cur, &mut pos).is_some() {
+                out.push_str(&cur[group_start..pos]);
+            } else {
+                out.push_str(&cur[group_start..]);
+                break;
+            }
+            continue;
+        }
+        pos += c.len_utf8();
+        if c == '\\' {
+            out.push('\\');
+            if pos < cur.len() {
+                let next_c = cur[pos..].chars().next().expect("pos < len");
+                pos += next_c.len_utf8();
+                out.push(next_c);
+            }
+            continue;
+        }
+        if steps < MAX_STEPS
+            && let Some((n_args, sub_body)) = lookup_col(c)
+        {
+            let saved_pos = pos;
+            let mut args = Vec::with_capacity(usize::from(n_args));
+            let mut ok = true;
+            for _ in 0..n_args {
+                if let Some(a) = read_col_spec_arg(&cur, &mut pos) {
+                    args.push(a);
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok {
+                let sub = substitute_col_spec_args(&sub_body, &args);
+                let rest = &cur[pos..];
+                if out.len() + sub.len() + rest.len() <= MAX_LEN {
+                    cur = format!("{sub}{rest}");
+                    pos = 0;
+                    steps += 1;
+                    continue;
+                }
+            }
+            pos = saved_pos;
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn convert_column_spec_to_macro_def<F>(arity: u8, template: &str, lookup_col: &F) -> MacroDef
+where
+    F: Fn(char) -> Option<(u8, Arc<str>)>,
+{
+    let flattened = flatten_column_spec_template(template, lookup_col);
+    let atoms = tokenize_virtual_atoms(&flattened, LexMode::Math, RelSpan::new(0, 0));
+    let body = virtual_atoms_to_cst_tokens(&atoms);
+    MacroDef::simple(arity.min(9), None, body)
+}
+
+fn convert_delim_to_macro_def(ch: char) -> MacroDef {
+    let body: Vec<CstToken> = match ch {
+        '\0' => Vec::new(),
+        '{' => vec![CstToken::new(TokenKind::ControlChar, "\\@builtin@{")],
+        '}' => vec![CstToken::new(TokenKind::ControlChar, "\\@builtin@}")],
+        '\u{2016}' => vec![CstToken::new(TokenKind::ControlChar, "\\@builtin@|")],
+        '\\' => vec![CstToken::new(
+            TokenKind::ControlWord,
+            "\\@builtin@backslash",
+        )],
+        other => {
+            let mut buf = [0u8; 4];
+            vec![CstToken::new(
+                TokenKind::CharTok,
+                other.encode_utf8(&mut buf),
+            )]
+        }
+    };
+    MacroDef::simple(0, None, body.into())
+}
+
+fn lookup_col_in_binding_env(env: &BindingEnv, c: char) -> Option<(u8, Arc<str>)> {
+    let mut buf = [0u8; 4];
+    let sym = env.lookup_symbol(c.encode_utf8(&mut buf))?;
+    match env.peek_unrecorded(NamespaceId::COLUMN_SPEC, sym)? {
+        BindingValue::ColumnSpec { arity, template } => Some((*arity, Arc::clone(template))),
+        _ => None,
+    }
+}
+
+fn lookup_col_in_captured(
+    captured: &[(NamespaceId, Arc<str>, BindingValue)],
+    c: char,
+) -> Option<(u8, Arc<str>)> {
+    let mut buf = [0u8; 4];
+    let target = c.encode_utf8(&mut buf);
+    captured.iter().rev().find_map(|(ns, name, val)| {
+        if *ns == NamespaceId::COLUMN_SPEC
+            && name.as_ref() == target
+            && let BindingValue::ColumnSpec { arity, template } = val
+        {
+            Some((*arity, Arc::clone(template)))
+        } else {
+            None
+        }
+    })
+}
+
+/// Converts active macro, environment, color, column-type, and delimiter bindings in `BindingEnv`
+/// into a [`MacroEnv`] snapshot for Stage-3 `compose_ref` & `equations::display`
+/// (`Codex #4909274533`, `Codex #4922694313`).
 pub(crate) fn snapshot_binding_env_to_macro_env(env: &BindingEnv) -> MacroEnv {
     let mut out = MacroEnv::new();
+    let col_lookup = |c: char| lookup_col_in_binding_env(env, c);
     for (_, name, val) in env.iter_namespace_unrecorded(NamespaceId::CONTROL_SEQ) {
-        if let BindingValue::ControlSeq(cs_def) = val
-            && let Some(mdef) = convert_user_cs_to_macro_def(cs_def)
-        {
-            out.define_macro(name.to_string(), mdef);
-        }
+        insert_binding_into_macro_env(&mut out, NamespaceId::CONTROL_SEQ, &name, val, &col_lookup);
+    }
+    for (_, name, val) in env.iter_namespace_unrecorded(NamespaceId::DELIMITER) {
+        insert_binding_into_macro_env(&mut out, NamespaceId::DELIMITER, &name, val, &col_lookup);
+    }
+    for (_, name, val) in env.iter_namespace_unrecorded(NamespaceId::COLUMN_SPEC) {
+        insert_binding_into_macro_env(&mut out, NamespaceId::COLUMN_SPEC, &name, val, &col_lookup);
     }
     for (_, name, val) in env.iter_namespace_unrecorded(NamespaceId::ENVIRONMENT) {
-        if let BindingValue::Environment(edef) = val {
-            out.define_env(name.to_string(), convert_user_env_to_legacy(edef));
-        }
+        insert_binding_into_macro_env(&mut out, NamespaceId::ENVIRONMENT, &name, val, &col_lookup);
     }
     for (_, name, val) in env.iter_namespace_unrecorded(NamespaceId::COLOR) {
-        if let BindingValue::Color(cb) = val {
-            out.define_color(name.to_string(), cb.paint);
-        }
+        insert_binding_into_macro_env(&mut out, NamespaceId::COLOR, &name, val, &col_lookup);
     }
     out
 }
@@ -348,8 +535,9 @@ struct InRefDepProbe(bool);
 
 /// Evaluates the exact TeX text fragment that Stage-3 `compose_ref` (`lower_text_fragment`) will
 /// compile, using the real parse kernel (`drive_batch_probes_with_guard`) so parameter substitution,
-/// `\let` aliases, user environments, custom colors, `\csname`, and package autoloads are captured
-/// via the kernel's own [`CompactReadSet`] with zero duplicate syntax scanning (`Claude #4921447940`).
+/// `\let` aliases, user environments, custom colors, custom column types, `\csname`, and package
+/// autoloads are captured via the kernel's own [`CompactReadSet`] with zero duplicate syntax
+/// scanning (`Claude #4921447940`, `Codex #4922694313`).
 fn probe_ref_fragment_reads(
     env: &BindingEnv,
     tag_slice: &str,
@@ -405,12 +593,27 @@ fn probe_ref_fragment_reads(
     (reads, err)
 }
 
-fn insert_binding_into_macro_env(
+#[inline]
+const fn is_ref_snapshot_namespace(ns: NamespaceId) -> bool {
+    matches!(
+        ns,
+        NamespaceId::CONTROL_SEQ
+            | NamespaceId::ENVIRONMENT
+            | NamespaceId::COLOR
+            | NamespaceId::COLUMN_SPEC
+            | NamespaceId::DELIMITER
+    )
+}
+
+fn insert_binding_into_macro_env<F>(
     out: &mut MacroEnv,
     ns: NamespaceId,
     name: &str,
     val: &BindingValue,
-) {
+    lookup_col: &F,
+) where
+    F: Fn(char) -> Option<(u8, Arc<str>)>,
+{
     match (ns, val) {
         (NamespaceId::CONTROL_SEQ, BindingValue::ControlSeq(cs_def)) => {
             if let Some(mdef) = convert_user_cs_to_macro_def(cs_def) {
@@ -423,6 +626,17 @@ fn insert_binding_into_macro_env(
         (NamespaceId::COLOR, BindingValue::Color(cb)) => {
             out.define_color(name.to_owned(), cb.paint);
         }
+        (NamespaceId::COLUMN_SPEC, BindingValue::ColumnSpec { arity, template }) => {
+            out.define_macro(
+                format!("@coltype@{name}"),
+                convert_column_spec_to_macro_def(*arity, template, lookup_col),
+            );
+        }
+        (NamespaceId::DELIMITER, BindingValue::Delimiter(Some(ch)))
+            if out.lookup_macro(name).is_none() =>
+        {
+            out.define_macro(name.to_owned(), convert_delim_to_macro_def(*ch));
+        }
         _ => {}
     }
 }
@@ -434,11 +648,15 @@ fn is_binding_present_in_macro_env(
     val: &BindingValue,
 ) -> bool {
     match (ns, val) {
-        (NamespaceId::CONTROL_SEQ, BindingValue::ControlSeq(_)) => {
+        (NamespaceId::CONTROL_SEQ, BindingValue::ControlSeq(_))
+        | (NamespaceId::DELIMITER, BindingValue::Delimiter(Some(_))) => {
             base.lookup_macro(name).is_some()
         }
         (NamespaceId::ENVIRONMENT, BindingValue::Environment(_)) => base.lookup_env(name).is_some(),
         (NamespaceId::COLOR, BindingValue::Color(_)) => base.lookup_color(name).is_some(),
+        (NamespaceId::COLUMN_SPEC, BindingValue::ColumnSpec { .. }) => {
+            base.lookup_macro(&format!("@coltype@{name}")).is_some()
+        }
         _ => true,
     }
 }
@@ -447,8 +665,9 @@ fn macro_env_from_captured_bindings(
     captured: &[(NamespaceId, Arc<str>, BindingValue)],
 ) -> MacroEnv {
     let mut out = MacroEnv::new();
+    let col_lookup = |c: char| lookup_col_in_captured(captured, c);
     for (ns, name, val) in captured {
-        insert_binding_into_macro_env(&mut out, *ns, name, val);
+        insert_binding_into_macro_env(&mut out, *ns, name, val, &col_lookup);
     }
     out
 }
@@ -464,18 +683,20 @@ fn fill_missing_from_captured_bindings(
         return None;
     }
     let mut out = base.clone();
+    let col_lookup = |c: char| lookup_col_in_captured(captured, c);
     for (ns, name, val) in captured {
         if !is_binding_present_in_macro_env(base, *ns, name, val) {
-            insert_binding_into_macro_env(&mut out, *ns, name, val);
+            insert_binding_into_macro_env(&mut out, *ns, name, val, &col_lookup);
         }
     }
     Some(out)
 }
 
-/// Captures the active macro, environment, and color bindings referenced by `tag_slice` at the
-/// `\tag` evaluation site (while any enclosing local `{...}` / `\begingroup...\endgroup` / cell
-/// group is still open, matching LaTeX2e `ltxref.dtx` `\protected@write` label-time semantics)
-/// and records fine-grained probes in `host`'s `CompactReadSet` (`Claude #4922388710`).
+/// Captures the active macro, environment, color, column-type, and delimiter bindings referenced
+/// by `tag_slice` at the `\tag` evaluation site (while any enclosing local `{...}` /
+/// `\begingroup...\endgroup` / cell group is still open, matching LaTeX2e `ltxref.dtx`
+/// `\protected@write` label-time semantics) and records fine-grained probes in `host`'s
+/// `CompactReadSet` (`Claude #4922388710`, `Codex #4922694313`).
 fn capture_tag_bindings_recording_reads(
     host: &mut Host<'_, '_>,
     tag_slice: &str,
@@ -486,10 +707,7 @@ fn capture_tag_bindings_recording_reads(
     let (reads, _) = probe_ref_fragment_reads(host.env_ref(), tag_slice, "");
     let mut captured = Vec::new();
     for (ns, name) in reads.iter_probes() {
-        if !matches!(
-            ns,
-            NamespaceId::CONTROL_SEQ | NamespaceId::ENVIRONMENT | NamespaceId::COLOR
-        ) {
+        if !is_ref_snapshot_namespace(ns) {
             continue;
         }
         let sym = host.intern_symbol(name);
@@ -500,9 +718,10 @@ fn capture_tag_bindings_recording_reads(
     captured.into()
 }
 
-/// Demand-driven $O(1)$ extraction of ONLY the macros, environments, and colors actually probed by
-/// the kernel when evaluating `(tag_slice, fmt_slice)`, recording fine-grained symbol probes in the
-/// live `Host`'s `CompactReadSet` (`Claude #4912511911`, `Codex #4921313414`, `Claude #4921447940`).
+/// Demand-driven $O(1)$ extraction of ONLY the macros, environments, colors, column types, and
+/// delimiter aliases actually probed by the kernel when evaluating `(tag_slice, fmt_slice)`,
+/// recording fine-grained symbol probes in the live `Host`'s `CompactReadSet`
+/// (`Claude #4912511911`, `Codex #4921313414`, `Claude #4921447940`, `Codex #4922694313`).
 fn extract_referenced_macro_env_recording_reads(
     host: &mut Host<'_, '_>,
     tag_slice: &str,
@@ -527,19 +746,17 @@ fn extract_referenced_macro_env_recording_reads(
     }
 
     let (reads, err) = probe_ref_fragment_reads(host.env_ref(), tag_slice, fmt_slice);
-    let mut out = MacroEnv::new();
+    let mut probed = Vec::new();
     for (ns, name) in reads.iter_probes() {
-        if !matches!(
-            ns,
-            NamespaceId::CONTROL_SEQ | NamespaceId::ENVIRONMENT | NamespaceId::COLOR
-        ) {
+        if !is_ref_snapshot_namespace(ns) {
             continue;
         }
         let sym = host.intern_symbol(name);
         if let Some(val) = host.probe_symbol(ns, sym) {
-            insert_binding_into_macro_env(&mut out, ns, name, &val);
+            probed.push((ns, Arc::from(name), val));
         }
     }
+    let out = macro_env_from_captured_bindings(&probed);
     (out, err)
 }
 
@@ -917,8 +1134,9 @@ async fn eval_ref(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
             if !fmt_owned.trim().is_empty() {
                 let (mut env_out, err) =
                     extract_referenced_macro_env_recording_reads(host, "", &fmt_owned);
+                let col_lookup = |c: char| lookup_col_in_captured(&lb.captured_bindings, c);
                 for (ns, name, val) in lb.captured_bindings.iter() {
-                    insert_binding_into_macro_env(&mut env_out, *ns, name, val);
+                    insert_binding_into_macro_env(&mut env_out, *ns, name, val, &col_lookup);
                 }
                 (env_out, err)
             } else {
