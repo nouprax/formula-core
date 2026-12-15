@@ -2,7 +2,6 @@
 //! `LoweredProgram` finalization (`\label`, `\ref`, `\eqref`, `\tag[*]`, `\notag`, `\nonumber`,
 //! `\raisetag`, `\newtagform`, `\renewtagform`, `\usetagform`) (`ElementId` `800..850`).
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::cst::{CstToken, TokenKind};
@@ -13,18 +12,19 @@ use crate::parse::element::{
     stacked_element,
 };
 use crate::parse::host::{BindingDecl, Host};
-use crate::parse::notice::{ErrorId, ParseHasher128, RelSpan};
+use crate::parse::notice::{ErrorId, NoticeLevel, ParseHasher128, RelSpan};
 use crate::parse::symbol::{NamespaceId, SymbolId};
 use crate::parse::tree::LoweredProgram;
 use crate::parse::{
-    BindingEnv, BindingValue, LabelBinding, LexAtomKind, MacroBodyPiece, TagFormBinding,
-    UserControlSeqDef, VirtualAtom, parse_batch, tokenize_virtual_atoms,
+    BindingEnv, BindingValue, ChunkEnvDelta, CompactReadSet, LabelBinding, LexAtomKind,
+    MacroBodyPiece, TagFormBinding, UserControlSeqDef, UserEnvDef, VirtualAtom, parse_batch,
+    probe_batch_reads_with_guard, tokenize_virtual_atoms,
 };
 use crate::semantic::{
-    ColPlacement, DefPatPart, EncloseSpec, EquationEnvSpec, EquationKindSpec, FontChoice,
-    InferenceSpec, MacroDef, MacroEnv, MathLevel, PairSpacingSpec, RowTagSpec, SemAtomClass,
-    SemDim, SemanticItem, SemanticKind, SemanticNode, TableSlot, TableSpec, TagFormSpec,
-    TaggingSpec, UserEnvDef as LegacyUserEnvDef,
+    DefPatPart, EncloseSpec, EquationEnvSpec, EquationKindSpec, FontChoice, InferenceSpec,
+    MacroDef, MacroEnv, MathLevel, PairSpacingSpec, RowTagSpec, SemAtomClass, SemDim, SemanticItem,
+    SemanticKind, SemanticNode, TableSlot, TableSpec, TagFormSpec, TaggingSpec,
+    UserEnvDef as LegacyUserEnvDef,
 };
 
 use super::{
@@ -71,6 +71,9 @@ pub(crate) struct RootEquationState {
     /// True when at least one intra-formula `\label` was assigned an explicit tag containing `\`
     /// (enabling $O(1)$ lazy patching of any intra-formula forward `\ref`/`\eqref` in `finalize_tex_root_program`).
     pub(crate) has_macro_bearing_label: bool,
+    /// Lexical `\ref`-site `(node_ptr, label_name, eq_fmt, env_at_ref, ref_span)` snapshots for
+    /// unresolved forward `\ref` / `\eqref` nodes (`Codex #4921313414`, `Claude #4921447940`).
+    pub(crate) forward_ref_sites: Vec<(usize, String, String, BindingEnv, RelSpan)>,
     /// Tag forms encountered during the formula (for `EquationEnvSpec::tag_forms`).
     pub(crate) tag_forms: Vec<TagFormSpec>,
 }
@@ -102,44 +105,36 @@ pub(crate) struct DirectParentNestAllow {
 // ============================================================================
 
 pub(crate) fn make_plain_text_item(text: &str) -> SemanticItem {
-    let items: Vec<SemanticItem> = text
-        .chars()
-        .map(|ch| {
-            let node = if ch == ' ' {
-                Arc::new(SemanticNode::new(
-                    0,
-                    SemanticKind::WordSpace { breakable: true },
-                ))
-            } else if ch == '\u{00A0}' || ch == '~' {
-                Arc::new(SemanticNode::new(
-                    0,
-                    SemanticKind::WordSpace { breakable: false },
-                ))
-            } else {
-                Arc::new(SemanticNode::new(
-                    0,
-                    SemanticKind::Sym {
-                        raw_ch: ch,
-                        styled_ch: ch,
-                        font: FontChoice::Roman,
-                        bold_mode: false,
-                        in_text: true,
-                        class: SemAtomClass::Ord,
-                    },
-                ))
-            };
-            SemanticItem {
-                rel_src_start: 0,
-                src_len: 0,
-                node,
+    let mut items = Vec::with_capacity(text.len());
+    let mut offset = 0u32;
+    for ch in text.chars() {
+        let len = ch.len_utf8() as u32;
+        let kind = if ch == ' ' {
+            SemanticKind::WordSpace { breakable: true }
+        } else if ch == '\u{00A0}' || ch == '~' {
+            SemanticKind::WordSpace { breakable: false }
+        } else {
+            SemanticKind::Sym {
+                raw_ch: ch,
+                styled_ch: ch,
+                font: FontChoice::Roman,
+                bold_mode: false,
+                in_text: true,
+                class: SemAtomClass::Ord,
             }
-        })
-        .collect();
+        };
+        items.push(SemanticItem {
+            rel_src_start: offset,
+            src_len: len,
+            node: Arc::new(SemanticNode::new(len, kind)),
+        });
+        offset += len;
+    }
     SemanticItem {
         rel_src_start: 0,
-        src_len: 0,
+        src_len: offset,
         node: Arc::new(SemanticNode::new(
-            0,
+            offset,
             SemanticKind::Row {
                 items: items.into(),
                 is_brace_scope: false,
@@ -160,64 +155,11 @@ pub(crate) fn parse_tag_delimiter_item(fragment: &str, env: &BindingEnv) -> Sema
     sub_env.enable_package_unrecorded(PKG_TEXTMACROS);
     sub_env.enable_package_unrecorded(PKG_TEXT_BASE);
     match parse_batch(&src, &TEX_ELEMENT_REGISTRY, &mut sub_env, MathLevel::Inline) {
-        Ok(prog) => {
-            let root = if let SemanticKind::Row {
-                items: root_items, ..
-            } = &prog.root.kind
-                && root_items.len() == 1
-                && let SemanticKind::Row {
-                    items: box_items,
-                    is_brace_scope: true,
-                    edit_zone: box_ez,
-                } = &root_items[0].node.kind
-                && box_items.len() == 1
-                && let SemanticKind::Row {
-                    items: txt_items,
-                    is_brace_scope: false,
-                    edit_zone: txt_ez,
-                } = &box_items[0].node.kind
-            {
-                let inner_it = SemanticItem {
-                    rel_src_start: box_items[0].rel_src_start,
-                    src_len: box_items[0].src_len,
-                    node: Arc::new(SemanticNode::new(
-                        box_items[0].node.src_len,
-                        SemanticKind::Row {
-                            items: txt_items.clone(),
-                            is_brace_scope: true,
-                            edit_zone: *txt_ez,
-                        },
-                    )),
-                };
-                let mid_it = SemanticItem {
-                    rel_src_start: root_items[0].rel_src_start,
-                    src_len: root_items[0].src_len,
-                    node: Arc::new(SemanticNode::new(
-                        root_items[0].node.src_len,
-                        SemanticKind::Row {
-                            items: Arc::from([inner_it]),
-                            is_brace_scope: true,
-                            edit_zone: *box_ez,
-                        },
-                    )),
-                };
-                Arc::new(SemanticNode::new(
-                    prog.root.src_len,
-                    SemanticKind::Row {
-                        items: Arc::from([mid_it]),
-                        is_brace_scope: false,
-                        edit_zone: false,
-                    },
-                ))
-            } else {
-                prog.root
-            };
-            SemanticItem {
-                rel_src_start: 0,
-                src_len: root.src_len,
-                node: root,
-            }
-        }
+        Ok(prog) => SemanticItem {
+            rel_src_start: 0,
+            src_len: prog.root.src_len,
+            node: prog.root,
+        },
         Err(_) => make_plain_text_item(fragment),
     }
 }
@@ -361,19 +303,7 @@ pub(crate) fn snapshot_binding_env_to_macro_env(env: &BindingEnv) -> MacroEnv {
     }
     for (_, name, val) in env.iter_namespace_unrecorded(NamespaceId::ENVIRONMENT) {
         if let BindingValue::Environment(edef) = val {
-            let opt_default = edef.opt_default.as_deref().map(virtual_atoms_to_cst_tokens);
-            let open_toks = macro_body_pieces_to_cst_tokens(&edef.begin_body);
-            let close_toks = virtual_atoms_to_cst_tokens(&edef.end_body);
-            out.define_env(
-                name.to_string(),
-                LegacyUserEnvDef {
-                    num_params: edef.arity,
-                    opt_default,
-                    open_toks,
-                    close_toks,
-                    def_hash128: edef.witness_hash128,
-                },
-            );
+            out.define_env(name.to_string(), convert_user_env_to_legacy(edef));
         }
     }
     for (_, name, val) in env.iter_namespace_unrecorded(NamespaceId::COLOR) {
@@ -384,321 +314,191 @@ pub(crate) fn snapshot_binding_env_to_macro_env(env: &BindingEnv) -> MacroEnv {
     out
 }
 
-fn read_braced_ident_from_atoms(atoms: &[VirtualAtom], mut idx: usize) -> Option<(String, usize)> {
-    while idx < atoms.len() && atoms[idx].kind.is_trivia() {
-        idx += 1;
-    }
-    if idx >= atoms.len() || atoms[idx].kind != LexAtomKind::OpenBrace {
-        return None;
-    }
-    idx += 1;
-    let mut depth = 1u32;
-    let mut out = String::new();
-    while idx < atoms.len() {
-        match atoms[idx].kind {
-            LexAtomKind::OpenBrace => {
-                depth += 1;
-                out.push('{');
-            }
-            LexAtomKind::CloseBrace => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some((out.trim().to_owned(), idx + 1));
-                }
-                out.push('}');
-            }
-            LexAtomKind::Comment => {}
-            _ => out.push_str(atoms[idx].text.as_str()),
-        }
-        idx += 1;
-    }
-    None
-}
-
-fn collect_triggers_from_atoms(
-    atoms: &[VirtualAtom],
-    cs_queue: &mut Vec<String>,
-    env_queue: &mut Vec<String>,
-    color_queue: &mut Vec<String>,
-) {
-    for (i, va) in atoms.iter().enumerate() {
-        if !matches!(va.kind, LexAtomKind::ControlWord | LexAtomKind::ControlChar) {
-            continue;
-        }
-        let raw = va.text.as_str();
-        let cs = raw.strip_prefix('\\').unwrap_or(raw);
-        if cs.is_empty() {
-            continue;
-        }
-        cs_queue.push(cs.to_owned());
-        if matches!(cs, "begin" | "end") {
-            if let Some((ename, _)) = read_braced_ident_from_atoms(atoms, i + 1)
-                && !ename.is_empty()
-            {
-                env_queue.push(ename);
-            }
-        } else if matches!(
-            cs,
-            "color" | "textcolor" | "colorbox" | "cellcolor" | "rowcolor" | "columncolor"
-        ) {
-            if let Some((cname, _)) = read_braced_ident_from_atoms(atoms, i + 1)
-                && !cname.is_empty()
-            {
-                color_queue.push(cname);
-            }
-        } else if cs == "fcolorbox"
-            && let Some((c1, next_i)) = read_braced_ident_from_atoms(atoms, i + 1)
-        {
-            if !c1.is_empty() {
-                color_queue.push(c1);
-            }
-            if let Some((c2, _)) = read_braced_ident_from_atoms(atoms, next_i)
-                && !c2.is_empty()
-            {
-                color_queue.push(c2);
-            }
-        }
+fn convert_user_env_to_legacy(edef: &UserEnvDef) -> LegacyUserEnvDef {
+    let opt_default = edef.opt_default.as_deref().map(virtual_atoms_to_cst_tokens);
+    let open_toks = macro_body_pieces_to_cst_tokens(&edef.begin_body);
+    let close_toks = virtual_atoms_to_cst_tokens(&edef.end_body);
+    LegacyUserEnvDef {
+        num_params: edef.arity,
+        opt_default,
+        open_toks,
+        close_toks,
+        def_hash128: edef.witness_hash128,
     }
 }
 
-fn collect_triggers_from_macro_pieces(
-    pieces: &[MacroBodyPiece],
-    cs_queue: &mut Vec<String>,
-    env_queue: &mut Vec<String>,
-    color_queue: &mut Vec<String>,
-) {
-    let atoms: Vec<VirtualAtom> = pieces
-        .iter()
-        .filter_map(|p| match p {
-            MacroBodyPiece::Atom(va) => Some(va.clone()),
-            _ => None,
-        })
-        .collect();
-    collect_triggers_from_atoms(&atoms, cs_queue, env_queue, color_queue);
+/// Recursion guard installed on scratch `Host` passes inside [`probe_ref_fragment_reads`] so
+/// self-referential tags (`\tag{\ref{self}}\label{self}\ref{self}`) never recurse infinitely.
+#[derive(Clone, Copy, Debug, Default)]
+struct InRefDepProbe(bool);
+
+/// Evaluates the exact TeX text fragment that Stage-3 `compose_ref` (`lower_text_fragment`) will
+/// compile, using the real parse kernel (`drive_batch_probes_with_guard`) so parameter substitution,
+/// `\let` aliases, user environments, custom colors, `\csname`, and package autoloads are captured
+/// via the kernel's own [`CompactReadSet`] with zero duplicate syntax scanning (`Claude #4921447940`).
+fn probe_ref_fragment_reads(
+    env: &BindingEnv,
+    tag_slice: &str,
+    fmt_slice: &str,
+) -> (CompactReadSet, Option<(ErrorId, String, u32)>) {
+    let mut scratch_env = env.clone();
+    scratch_env.set_active_tag_form(None);
+    scratch_env.enable_package_unrecorded(PKG_TEXTMACROS);
+    scratch_env.enable_package_unrecorded(PKG_TEXT_BASE);
+
+    let trimmed = fmt_slice.trim();
+    let primary_src = match trimmed {
+        "" => format!(r"\text{{{tag_slice}}}"),
+        r"\textbf" | r"\textit" | r"\emph" | r"\textsf" | r"\texttt" | r"\textrm" | r"\textup" => {
+            format!(r"{trimmed}{{{tag_slice}}}")
+        }
+        other => {
+            let is_user_macro = other
+                .strip_prefix('\\')
+                .and_then(|cs| scratch_env.lookup_symbol(cs))
+                .and_then(|sym| scratch_env.peek_unrecorded(NamespaceId::CONTROL_SEQ, sym))
+                .is_some_and(
+                    |v| matches!(v, BindingValue::ControlSeq(d) if !d.is_undefined_tombstone),
+                );
+            if is_user_macro {
+                format!(r"{other}{{\text{{{tag_slice}}}}}")
+            } else {
+                format!(r"\text{{{tag_slice}}}")
+            }
+        }
+    };
+
+    let (mut reads, err) = probe_batch_reads_with_guard(
+        &primary_src,
+        &TEX_ELEMENT_REGISTRY,
+        &scratch_env,
+        MathLevel::Inline,
+        InRefDepProbe(true),
+    );
+    if err.is_some() && !trimmed.is_empty() {
+        let fallback_src = format!(r"\text{{{tag_slice}}}");
+        if fallback_src != primary_src {
+            let (reads2, _err2) = probe_batch_reads_with_guard(
+                &fallback_src,
+                &TEX_ELEMENT_REGISTRY,
+                &scratch_env,
+                MathLevel::Inline,
+                InRefDepProbe(true),
+            );
+            reads.merge_from_child(&reads2, &ChunkEnvDelta::default());
+        }
+    }
+    (reads, err)
 }
 
-/// Demand-driven $O(1)$ extraction of ONLY the macros, environments, and colors transitively
-/// referenced by `fragments`, recording fine-grained symbol probes in `CompactReadSet` (`Claude #4912511911`).
+/// Demand-driven $O(1)$ extraction of ONLY the macros, environments, and colors actually probed by
+/// the kernel when evaluating `(tag_slice, fmt_slice)`, recording fine-grained symbol probes in the
+/// live `Host`'s `CompactReadSet` (`Claude #4912511911`, `Codex #4921313414`, `Claude #4921447940`).
 fn extract_referenced_macro_env_recording_reads(
     host: &mut Host<'_, '_>,
-    fragments: &[&str],
-) -> MacroEnv {
-    if !fragments.iter().any(|s| s.contains('\\')) {
-        return MacroEnv::new();
+    tag_slice: &str,
+    fmt_slice: &str,
+) -> (MacroEnv, Option<(ErrorId, String, u32)>) {
+    if (!tag_slice.contains('\\') && !fmt_slice.contains('\\'))
+        || host.root_state::<InRefDepProbe>().is_some_and(|g| g.0)
+    {
+        return (MacroEnv::new(), None);
     }
 
-    let mut cs_queue = Vec::new();
-    let mut env_queue = Vec::new();
-    let mut color_queue = Vec::new();
-    for &frag in fragments {
-        if frag.contains('\\') {
-            let atoms = tokenize_virtual_atoms(frag, LexMode::Math, RelSpan::new(0, 0));
-            collect_triggers_from_atoms(&atoms, &mut cs_queue, &mut env_queue, &mut color_queue);
-        }
+    let trimmed = fmt_slice.trim();
+    if let Some(cs) = trimmed.strip_prefix('\\')
+        && !cs.is_empty()
+        && !matches!(
+            trimmed,
+            r"\textbf" | r"\textit" | r"\emph" | r"\textsf" | r"\texttt" | r"\textrm" | r"\textup"
+        )
+    {
+        let sym = host.intern_symbol(cs);
+        let _ = host.probe_symbol(NamespaceId::CONTROL_SEQ, sym);
     }
 
+    let (reads, err) = probe_ref_fragment_reads(host.env_ref(), tag_slice, fmt_slice);
     let mut out = MacroEnv::new();
-    let mut visited_cs = HashSet::new();
-    let mut visited_env = HashSet::new();
-    let mut visited_color = HashSet::new();
-
-    while !cs_queue.is_empty() || !env_queue.is_empty() || !color_queue.is_empty() {
-        while let Some(cs_name) = cs_queue.pop() {
-            if !visited_cs.insert(cs_name.clone()) {
-                continue;
-            }
-            let sym = host.intern_symbol(&cs_name);
-            if let Some(BindingValue::ControlSeq(cs_def)) =
-                host.probe_symbol(NamespaceId::CONTROL_SEQ, sym)
-            {
-                if let Some(mdef) = convert_user_cs_to_macro_def(&cs_def) {
-                    out.define_macro(cs_name, mdef);
+    for (ns, name) in reads.iter_probes() {
+        match ns {
+            NamespaceId::CONTROL_SEQ => {
+                let sym = host.intern_symbol(name);
+                if let Some(BindingValue::ControlSeq(cs_def)) = host.probe_symbol(ns, sym)
+                    && let Some(mdef) = convert_user_cs_to_macro_def(&cs_def)
+                {
+                    out.define_macro(name.to_owned(), mdef);
                 }
-                if let Some(opt_atoms) = cs_def.opt_default.as_deref() {
-                    collect_triggers_from_atoms(
-                        opt_atoms,
-                        &mut cs_queue,
-                        &mut env_queue,
-                        &mut color_queue,
-                    );
+            }
+            NamespaceId::ENVIRONMENT => {
+                let sym = host.intern_symbol(name);
+                if let Some(BindingValue::Environment(edef)) = host.probe_symbol(ns, sym) {
+                    out.define_env(name.to_owned(), convert_user_env_to_legacy(&edef));
                 }
-                collect_triggers_from_macro_pieces(
-                    &cs_def.body,
-                    &mut cs_queue,
-                    &mut env_queue,
-                    &mut color_queue,
-                );
             }
-        }
-        while let Some(env_name) = env_queue.pop() {
-            if !visited_env.insert(env_name.clone()) {
-                continue;
-            }
-            let sym = host.intern_symbol(&env_name);
-            if let Some(BindingValue::Environment(edef)) =
-                host.probe_symbol(NamespaceId::ENVIRONMENT, sym)
-            {
-                let opt_default = edef.opt_default.as_deref().map(virtual_atoms_to_cst_tokens);
-                let open_toks = macro_body_pieces_to_cst_tokens(&edef.begin_body);
-                let close_toks = virtual_atoms_to_cst_tokens(&edef.end_body);
-                out.define_env(
-                    env_name,
-                    LegacyUserEnvDef {
-                        num_params: edef.arity,
-                        opt_default,
-                        open_toks,
-                        close_toks,
-                        def_hash128: edef.witness_hash128,
-                    },
-                );
-                if let Some(opt_atoms) = edef.opt_default.as_deref() {
-                    collect_triggers_from_atoms(
-                        opt_atoms,
-                        &mut cs_queue,
-                        &mut env_queue,
-                        &mut color_queue,
-                    );
+            NamespaceId::COLOR => {
+                let sym = host.intern_symbol(name);
+                if let Some(BindingValue::Color(cb)) = host.probe_symbol(ns, sym) {
+                    out.define_color(name.to_owned(), cb.paint);
                 }
-                collect_triggers_from_macro_pieces(
-                    &edef.begin_body,
-                    &mut cs_queue,
-                    &mut env_queue,
-                    &mut color_queue,
-                );
-                collect_triggers_from_atoms(
-                    &edef.end_body,
-                    &mut cs_queue,
-                    &mut env_queue,
-                    &mut color_queue,
-                );
             }
-        }
-        while let Some(color_name) = color_queue.pop() {
-            if !visited_color.insert(color_name.clone()) {
-                continue;
-            }
-            let sym = host.intern_symbol(&color_name);
-            if let Some(BindingValue::Color(cb)) = host.probe_symbol(NamespaceId::COLOR, sym) {
-                out.define_color(color_name, cb.paint);
-            }
+            _ => {}
         }
     }
-
-    out
+    (out, err)
 }
 
 fn fill_missing_referenced_macro_env_from_env(
     base: &MacroEnv,
     env: &BindingEnv,
-    fragments: &[&str],
+    tag_slice: &str,
+    fmt_slice: &str,
 ) -> Option<MacroEnv> {
-    if !fragments.iter().any(|s| s.contains('\\')) {
+    if !tag_slice.contains('\\') && !fmt_slice.contains('\\') {
         return None;
     }
-
-    let mut cs_queue = Vec::new();
-    let mut env_queue = Vec::new();
-    let mut color_queue = Vec::new();
-    for &frag in fragments {
-        if frag.contains('\\') {
-            let atoms = tokenize_virtual_atoms(frag, LexMode::Math, RelSpan::new(0, 0));
-            collect_triggers_from_atoms(&atoms, &mut cs_queue, &mut env_queue, &mut color_queue);
-        }
-    }
-
+    let (reads, _) = probe_ref_fragment_reads(env, tag_slice, fmt_slice);
     let mut out = base.clone();
     let mut changed = false;
-    let mut visited_cs = HashSet::new();
-    let mut visited_env = HashSet::new();
-    let mut visited_color = HashSet::new();
 
-    while !cs_queue.is_empty() || !env_queue.is_empty() || !color_queue.is_empty() {
-        while let Some(cs_name) = cs_queue.pop() {
-            if !visited_cs.insert(cs_name.clone()) || base.lookup_macro(&cs_name).is_some() {
-                continue;
-            }
-            if let Some(sym) = env.lookup_symbol(&cs_name)
-                && let Some(BindingValue::ControlSeq(cs_def)) =
-                    env.peek_unrecorded(NamespaceId::CONTROL_SEQ, sym)
-            {
-                if let Some(mdef) = convert_user_cs_to_macro_def(cs_def) {
-                    out.define_macro(cs_name, mdef);
+    for (ns, name) in reads.iter_probes() {
+        match ns {
+            NamespaceId::CONTROL_SEQ => {
+                if base.lookup_macro(name).is_some() {
+                    continue;
+                }
+                if let Some(sym) = env.lookup_symbol(name)
+                    && let Some(BindingValue::ControlSeq(cs_def)) = env.peek_unrecorded(ns, sym)
+                    && let Some(mdef) = convert_user_cs_to_macro_def(cs_def)
+                {
+                    out.define_macro(name.to_owned(), mdef);
                     changed = true;
                 }
-                if let Some(opt_atoms) = cs_def.opt_default.as_deref() {
-                    collect_triggers_from_atoms(
-                        opt_atoms,
-                        &mut cs_queue,
-                        &mut env_queue,
-                        &mut color_queue,
-                    );
+            }
+            NamespaceId::ENVIRONMENT => {
+                if base.lookup_env(name).is_some() {
+                    continue;
                 }
-                collect_triggers_from_macro_pieces(
-                    &cs_def.body,
-                    &mut cs_queue,
-                    &mut env_queue,
-                    &mut color_queue,
-                );
-            }
-        }
-        while let Some(env_name) = env_queue.pop() {
-            if !visited_env.insert(env_name.clone()) || base.lookup_env(&env_name).is_some() {
-                continue;
-            }
-            if let Some(sym) = env.lookup_symbol(&env_name)
-                && let Some(BindingValue::Environment(edef)) =
-                    env.peek_unrecorded(NamespaceId::ENVIRONMENT, sym)
-            {
-                let opt_default = edef.opt_default.as_deref().map(virtual_atoms_to_cst_tokens);
-                let open_toks = macro_body_pieces_to_cst_tokens(&edef.begin_body);
-                let close_toks = virtual_atoms_to_cst_tokens(&edef.end_body);
-                out.define_env(
-                    env_name,
-                    LegacyUserEnvDef {
-                        num_params: edef.arity,
-                        opt_default,
-                        open_toks,
-                        close_toks,
-                        def_hash128: edef.witness_hash128,
-                    },
-                );
-                changed = true;
-                if let Some(opt_atoms) = edef.opt_default.as_deref() {
-                    collect_triggers_from_atoms(
-                        opt_atoms,
-                        &mut cs_queue,
-                        &mut env_queue,
-                        &mut color_queue,
-                    );
+                if let Some(sym) = env.lookup_symbol(name)
+                    && let Some(BindingValue::Environment(edef)) = env.peek_unrecorded(ns, sym)
+                {
+                    out.define_env(name.to_owned(), convert_user_env_to_legacy(edef));
+                    changed = true;
                 }
-                collect_triggers_from_macro_pieces(
-                    &edef.begin_body,
-                    &mut cs_queue,
-                    &mut env_queue,
-                    &mut color_queue,
-                );
-                collect_triggers_from_atoms(
-                    &edef.end_body,
-                    &mut cs_queue,
-                    &mut env_queue,
-                    &mut color_queue,
-                );
             }
-        }
-        while let Some(color_name) = color_queue.pop() {
-            if !visited_color.insert(color_name.clone()) || base.lookup_color(&color_name).is_some()
-            {
-                continue;
+            NamespaceId::COLOR => {
+                if base.lookup_color(name).is_some() {
+                    continue;
+                }
+                if let Some(sym) = env.lookup_symbol(name)
+                    && let Some(BindingValue::Color(cb)) = env.peek_unrecorded(ns, sym)
+                {
+                    out.define_color(name.to_owned(), cb.paint);
+                    changed = true;
+                }
             }
-            if let Some(sym) = env.lookup_symbol(&color_name)
-                && let Some(BindingValue::Color(cb)) = env.peek_unrecorded(NamespaceId::COLOR, sym)
-            {
-                out.define_color(color_name, cb.paint);
-                changed = true;
-            }
+            _ => {}
         }
     }
-
     changed.then_some(out)
 }
 
@@ -780,10 +580,11 @@ pub(crate) fn make_label_binding(sym: SymbolId, tag_text: &str) -> LabelBinding 
 
 pub(crate) fn resolve_active_tag_form_spec_from_env(env: &BindingEnv) -> TaggingSpec {
     let opts = env.config_options();
-    let side_left = opts
-        .get("tagSide")
-        .and_then(OptValue::as_str)
-        .map(|s| s == "left");
+    let side_left = match opts.get("tagSide").and_then(OptValue::as_str) {
+        Some("left") => Some(true),
+        Some("right") => Some(false),
+        _ => None,
+    };
     let number_template = if env.active_pkgs().contains(PKG_TAGFORMAT) {
         opts.get("tagformat")
             .and_then(OptValue::as_map)
@@ -1051,9 +852,22 @@ async fn eval_ref(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
         None
     };
 
+    let fmt_owned = eq_form
+        .as_ref()
+        .map_or_else(String::new, |f| f.format.clone());
     let tag_slice = known_tag.as_deref().unwrap_or("");
-    let fmt_slice = eq_form.as_ref().map_or("", |f| f.format.as_str());
-    let env_snapshot = extract_referenced_macro_env_recording_reads(host, &[tag_slice, fmt_slice]);
+    let (env_snapshot, fallback_err) =
+        extract_referenced_macro_env_recording_reads(host, tag_slice, &fmt_owned);
+    if let Some((err_id, err_msg, _)) = fallback_err {
+        host.emit_recovery_notice(
+            err_id,
+            NoticeLevel::Warn,
+            format!("Referenced tag fallback to literal text: {err_msg}"),
+            tot_sp,
+            &[],
+        );
+    }
+    let lbl_for_fwd = known_tag.is_none().then(|| lbl_raw.clone());
     let node = Arc::new(SemanticNode::new(
         tot_sp.len,
         SemanticKind::Ref {
@@ -1062,6 +876,18 @@ async fn eval_ref(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
             env_snapshot,
         },
     ));
+    if let Some(fwd_lbl) = lbl_for_fwd {
+        let env_at_ref = host.env_ref().clone();
+        host.root_state_mut::<RootEquationState>()
+            .forward_ref_sites
+            .push((
+                Arc::as_ptr(&node) as usize,
+                fwd_lbl,
+                fmt_owned,
+                env_at_ref,
+                tot_sp,
+            ));
+    }
     host.close_node(marker, Some(&node));
     Some(SemanticItem {
         rel_src_start: tot_sp.rel_start,
@@ -1133,6 +959,7 @@ async fn eval_tag(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
             .clone()
             .map(|l| (l, row_st.label_span.unwrap_or(tot_sp)));
         row_st.spec.explicit_tag = Some((tag_plain.clone(), tag_item, starred));
+        row_st.spec.no_tag = false;
         if let Some((lbl, lbl_span)) = existing_lbl {
             update_existing_label_tag_text(host, &lbl, &tag_plain, lbl_span);
         }
@@ -1159,9 +986,9 @@ async fn eval_tag(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<Semantic
             host.close_node(marker, None);
             return None;
         }
-        host.root_state_mut::<RootEquationState>()
-            .root_tag
-            .explicit_tag = Some((tag_plain.clone(), tag_item, starred));
+        let rt = &mut host.root_state_mut::<RootEquationState>().root_tag;
+        rt.explicit_tag = Some((tag_plain.clone(), tag_item, starred));
+        rt.no_tag = false;
         if let Some((lbl, lbl_span)) = existing_lbl {
             update_existing_label_tag_text(host, &lbl, &tag_plain, lbl_span);
         }
@@ -1199,9 +1026,12 @@ fn eval_notag(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<SemanticItem
         .enclosing_group_state::<EquationNestGuard>()
         .is_some_and(|g| g.owns_row_tags);
     if in_grid_row && let Some(row_st) = host.row_state_mut::<ActiveRowTagState>() {
+        row_st.spec.explicit_tag = None;
         row_st.spec.no_tag = true;
     } else {
-        host.root_state_mut::<RootEquationState>().root_tag.no_tag = true;
+        let rt = &mut host.root_state_mut::<RootEquationState>().root_tag;
+        rt.explicit_tag = None;
+        rt.no_tag = true;
     }
 
     host.close_node(marker, None);
@@ -1421,7 +1251,25 @@ async fn eval_usetagform(host: &mut Host<'_, '_>, site: TriggerSite) -> Option<S
 // 5. Unified Root `LoweredProgram` Finalizer (`GrammarHooks::finalize_root_program`)
 // ============================================================================
 
-fn patch_forward_ref_item(env: &BindingEnv, item: &SemanticItem) -> Option<SemanticItem> {
+struct ForwardRefPatchCtx<'a> {
+    label_env: &'a BindingEnv,
+    forward_ref_sites: &'a [(usize, String, String, BindingEnv, RelSpan)],
+}
+
+impl<'a> ForwardRefPatchCtx<'a> {
+    fn lexical_env_for(&self, node: &Arc<SemanticNode>) -> &'a BindingEnv {
+        let key = Arc::as_ptr(node) as usize;
+        self.forward_ref_sites
+            .iter()
+            .find(|(ptr, ..)| *ptr == key)
+            .map_or(self.label_env, |(_, _, _, env_at_ref, _)| env_at_ref)
+    }
+}
+
+fn patch_forward_ref_item(
+    env: &ForwardRefPatchCtx<'_>,
+    item: &SemanticItem,
+) -> Option<SemanticItem> {
     patch_forward_ref_node(env, &item.node).map(|node| SemanticItem {
         rel_src_start: item.rel_src_start,
         src_len: item.src_len,
@@ -1429,7 +1277,10 @@ fn patch_forward_ref_item(env: &BindingEnv, item: &SemanticItem) -> Option<Seman
     })
 }
 
-fn patch_forward_ref_slice(env: &BindingEnv, items: &[SemanticItem]) -> Option<Vec<SemanticItem>> {
+fn patch_forward_ref_slice(
+    env: &ForwardRefPatchCtx<'_>,
+    items: &[SemanticItem],
+) -> Option<Vec<SemanticItem>> {
     let mut out: Option<Vec<SemanticItem>> = None;
     for (i, it) in items.iter().enumerate() {
         if let Some(patched) = patch_forward_ref_item(env, it) {
@@ -1442,7 +1293,10 @@ fn patch_forward_ref_slice(env: &BindingEnv, items: &[SemanticItem]) -> Option<V
     out
 }
 
-fn patch_forward_ref_tag_form(env: &BindingEnv, tf: &TagFormSpec) -> Option<Box<TagFormSpec>> {
+fn patch_forward_ref_tag_form(
+    env: &ForwardRefPatchCtx<'_>,
+    tf: &TagFormSpec,
+) -> Option<Box<TagFormSpec>> {
     let pl = patch_forward_ref_item(env, &tf.left);
     let pr = patch_forward_ref_item(env, &tf.right);
     if pl.is_none() && pr.is_none() {
@@ -1457,7 +1311,7 @@ fn patch_forward_ref_tag_form(env: &BindingEnv, tf: &TagFormSpec) -> Option<Box<
     }))
 }
 
-fn patch_forward_ref_row_tags(env: &BindingEnv, tags: &mut [RowTagSpec]) {
+fn patch_forward_ref_row_tags(env: &ForwardRefPatchCtx<'_>, tags: &mut [RowTagSpec]) {
     for t in tags.iter_mut() {
         if let Some((_, ref mut tag_it, _)) = t.explicit_tag
             && let Some(patched) = patch_forward_ref_item(env, tag_it)
@@ -1467,7 +1321,10 @@ fn patch_forward_ref_row_tags(env: &BindingEnv, tags: &mut [RowTagSpec]) {
     }
 }
 
-fn patch_forward_ref_table(env: &BindingEnv, spec: &TableSpec) -> Option<Box<TableSpec>> {
+fn patch_forward_ref_table(
+    env: &ForwardRefPatchCtx<'_>,
+    spec: &TableSpec,
+) -> Option<Box<TableSpec>> {
     let mut changed = false;
     let mut new_rows = Vec::with_capacity(spec.rows.len());
     for row in spec.rows.iter() {
@@ -1540,7 +1397,10 @@ fn patch_forward_ref_table(env: &BindingEnv, spec: &TableSpec) -> Option<Box<Tab
 
 /// Exhaustive, compiler-enforced (zero `_ =>` wildcard) forward-reference macro patcher across
 /// every `SemanticKind` variant (`Codex #4915096262`, `Claude #4915281240`).
-fn patch_forward_ref_node(env: &BindingEnv, node: &Arc<SemanticNode>) -> Option<Arc<SemanticNode>> {
+fn patch_forward_ref_node(
+    env: &ForwardRefPatchCtx<'_>,
+    node: &Arc<SemanticNode>,
+) -> Option<Arc<SemanticNode>> {
     match &node.kind {
         SemanticKind::Ref {
             label,
@@ -1550,15 +1410,18 @@ fn patch_forward_ref_node(env: &BindingEnv, node: &Arc<SemanticNode>) -> Option<
             let patched_form = eq_form
                 .as_deref()
                 .and_then(|tf| patch_forward_ref_tag_form(env, tf));
-            let patched_env = if let Some(sym) = env.lookup_symbol(label)
-                && let Some(BindingValue::Label(lb)) = env.peek_unrecorded(NamespaceId::LABEL, sym)
-                && lb.tag_text.contains('\\')
+            let fmt_slice = eq_form.as_ref().map_or("", |f| f.format.as_str());
+            let patched_env = if let Some(sym) = env.label_env.lookup_symbol(label)
+                && let Some(BindingValue::Label(lb)) =
+                    env.label_env.peek_unrecorded(NamespaceId::LABEL, sym)
+                && (lb.tag_text.contains('\\') || fmt_slice.contains('\\'))
             {
-                let fmt_slice = eq_form.as_ref().map_or("", |f| f.format.as_str());
+                let lexical_env = env.lexical_env_for(node);
                 fill_missing_referenced_macro_env_from_env(
                     env_snapshot,
-                    env,
-                    &[&lb.tag_text, fmt_slice],
+                    lexical_env,
+                    &lb.tag_text,
+                    fmt_slice,
                 )
             } else {
                 None
@@ -2112,38 +1975,17 @@ pub(crate) fn finalize_tex_root_program(
     root_items: &[SemanticItem],
 ) -> LoweredProgram {
     let tagging = resolve_active_tag_form_spec_from_env(host.env_ref());
-    let tags_mode = host
-        .config_options()
-        .get("tags")
-        .and_then(OptValue::as_str)
-        .unwrap_or("none")
-        .to_owned();
-    let auto_all = tags_mode == "all" && host.entry_math_level() == MathLevel::Disp;
+    let is_disp = host.entry_math_level() == MathLevel::Disp;
+    let auto_all =
+        is_disp && host.config_options().get("tags").and_then(OptValue::as_str) == Some("all");
 
     let Some(mut root_eq_st) = host.root_state::<RootEquationState>().cloned() else {
         let root = (host.registry().hooks.wrap_root_row)(root_byte_len, root_items.to_vec());
-        let equation = if auto_all {
-            let tags_left = tagging.side_left.unwrap_or(false);
-            Some(EquationEnvSpec {
-                kind: EquationKindSpec::Display,
-                numbered: true,
-                sub_numbered: false,
-                tags_left,
-                spacing: PairSpacingSpec::Natural,
-                table: None,
-                tags: vec![RowTagSpec::default()],
-                tag_forms: vec![tagging.form.clone()],
-                shoves: vec![None],
-            })
-        } else {
-            None
-        };
-        let consumes_eq_counter = equation.as_ref().is_some_and(|e| e.numbered);
         return LoweredProgram {
             root,
-            equation,
+            equation: None,
             tagging,
-            consumes_eq_counter,
+            consumes_eq_counter: auto_all,
         };
     };
 
@@ -2161,12 +2003,46 @@ pub(crate) fn finalize_tex_root_program(
         );
     }
 
+    let emit_forward_ref_fallback_warnings =
+        |host_mut: &mut Host<'_, '_>,
+         fwd_sites: &[(usize, String, String, BindingEnv, RelSpan)]| {
+            let mut pending = Vec::new();
+            {
+                let label_env = host_mut.env_ref();
+                for (_, lbl, fmt_s, ref_env, ref_sp) in fwd_sites {
+                    if let Some(sym) = label_env.lookup_symbol(lbl)
+                        && let Some(BindingValue::Label(lb)) =
+                            label_env.peek_unrecorded(NamespaceId::LABEL, sym)
+                        && (lb.tag_text.contains('\\') || fmt_s.contains('\\'))
+                        && let (_, Some((err_id, err_msg, _))) =
+                            probe_ref_fragment_reads(ref_env, &lb.tag_text, fmt_s)
+                    {
+                        pending.push((err_id, err_msg, *ref_sp));
+                    }
+                }
+            }
+            for (err_id, err_msg, ref_sp) in pending {
+                host_mut.emit_recovery_notice(
+                    err_id,
+                    NoticeLevel::Warn,
+                    format!("Referenced tag fallback to literal text: {err_msg}"),
+                    ref_sp,
+                    &[],
+                );
+            }
+        };
+
     let build_root_node = |host_ref: &Host<'_, '_>,
+                           fwd_sites: &[(usize, String, String, BindingEnv, RelSpan)],
                            items: &[SemanticItem],
                            has_macro_lbl: bool|
      -> Arc<SemanticNode> {
         let final_vec = if has_macro_lbl {
-            patch_forward_ref_slice(host_ref.env_ref(), items).unwrap_or_else(|| items.to_vec())
+            let patch_ctx = ForwardRefPatchCtx {
+                label_env: host_ref.env_ref(),
+                forward_ref_sites: fwd_sites,
+            };
+            patch_forward_ref_slice(&patch_ctx, items).unwrap_or_else(|| items.to_vec())
         } else {
             items.to_vec()
         };
@@ -2175,19 +2051,29 @@ pub(crate) fn finalize_tex_root_program(
 
     // 2. If a top-level equation environment (`align`, `equation`, `gather`, `multline`, `eqnarray`, ...) ran:
     if let Some(mut eq_spec) = root_eq_st.top_equation.take() {
-        if eq_spec.tag_forms.is_empty() {
-            eq_spec.tag_forms.push(tagging.form.clone());
-        }
-        if root_eq_st.has_macro_bearing_label {
+        let need_fwd_patch =
+            root_eq_st.has_macro_bearing_label && !root_eq_st.forward_ref_sites.is_empty();
+        if need_fwd_patch {
+            emit_forward_ref_fallback_warnings(host, &root_eq_st.forward_ref_sites);
+            let patch_ctx = ForwardRefPatchCtx {
+                label_env: host.env_ref(),
+                forward_ref_sites: &root_eq_st.forward_ref_sites,
+            };
             if let Some(ref tbl) = eq_spec.table
-                && let Some(patched_tbl) = patch_forward_ref_table(host.env_ref(), tbl)
+                && let Some(patched_tbl) = patch_forward_ref_table(&patch_ctx, tbl)
             {
                 eq_spec.table = Some(patched_tbl);
             }
-            patch_forward_ref_row_tags(host.env_ref(), &mut eq_spec.tags);
+            patch_forward_ref_row_tags(&patch_ctx, &mut eq_spec.tags);
         }
-        let consumes_eq_counter = eq_spec.numbered;
-        let root = build_root_node(host, root_items, root_eq_st.has_macro_bearing_label);
+        let consumes_eq_counter =
+            eq_spec.numbered || (auto_all && eq_spec.kind == EquationKindSpec::Display);
+        let root = build_root_node(
+            host,
+            &root_eq_st.forward_ref_sites,
+            root_items,
+            need_fwd_patch,
+        );
         return LoweredProgram {
             root,
             equation: Some(eq_spec),
@@ -2196,7 +2082,7 @@ pub(crate) fn finalize_tex_root_program(
         };
     }
 
-    // 3. Top-level display formula with `\tag`, `\notag`, `\label`, `\raisetag`, or `tags == "all"`:
+    // 3. Bare display formula with `\tag`, `\notag`, `\label`, or `\raisetag` (`semantic/lower.rs:356-374`):
     let mut rt = root_eq_st.root_tag;
 
     if let Some(ref lbl) = rt.label
@@ -2210,35 +2096,42 @@ pub(crate) fn finalize_tex_root_program(
             .unwrap_or(RelSpan::new(0, root_byte_len));
         update_existing_label_tag_text(host, lbl, explicit_txt, sp);
     }
-    if root_eq_st.has_macro_bearing_label {
-        patch_forward_ref_row_tags(host.env_ref(), std::slice::from_mut(&mut rt));
+    let need_fwd_patch =
+        root_eq_st.has_macro_bearing_label && !root_eq_st.forward_ref_sites.is_empty();
+    if need_fwd_patch {
+        emit_forward_ref_fallback_warnings(host, &root_eq_st.forward_ref_sites);
+        let patch_ctx = ForwardRefPatchCtx {
+            label_env: host.env_ref(),
+            forward_ref_sites: &root_eq_st.forward_ref_sites,
+        };
+        patch_forward_ref_row_tags(&patch_ctx, std::slice::from_mut(&mut rt));
     }
 
-    let equation = if rt.explicit_tag.is_some()
-        || rt.no_tag
-        || rt.raise.is_some()
-        || rt.label.is_some()
-        || auto_all
+    let consumes_eq_counter = auto_all && !rt.no_tag && rt.explicit_tag.is_none();
+    let equation = if is_disp
+        && (rt.explicit_tag.is_some() || rt.no_tag || rt.raise.is_some() || rt.label.is_some())
     {
-        let tags_left = tagging.side_left.unwrap_or(false);
-        let shoves: Vec<Option<ColPlacement>> = vec![None];
         Some(EquationEnvSpec {
             kind: EquationKindSpec::Display,
-            numbered: auto_all && !rt.no_tag,
-            sub_numbered: false,
-            tags_left,
+            numbered: false,
+            sub_numbered: root_eq_st.in_subequations,
+            tags_left: false,
             spacing: PairSpacingSpec::Natural,
             table: None,
             tags: vec![rt],
             tag_forms: vec![tagging.form.clone()],
-            shoves,
+            shoves: Vec::new(),
         })
     } else {
         None
     };
 
-    let consumes_eq_counter = equation.as_ref().is_some_and(|e| e.numbered);
-    let root = build_root_node(host, root_items, root_eq_st.has_macro_bearing_label);
+    let root = build_root_node(
+        host,
+        &root_eq_st.forward_ref_sites,
+        root_items,
+        need_fwd_patch,
+    );
     LoweredProgram {
         root,
         equation,

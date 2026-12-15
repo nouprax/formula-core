@@ -203,191 +203,135 @@ impl AtomScanner {
         Self::scan_str(&cow, mode)
     }
 
-    pub(in crate::parse::core) fn scan_str(src: &str, mode: LexMode) -> Vec<LexAtom> {
+    /// Scans a single [`LexAtom`] starting at byte offset `start_rel` in `src` under `mode`
+    /// in $O(\text{token\_len})$ time (`Claude #4921446839`).
+    pub(in crate::parse::core) fn scan_next_in_str(
+        src: &str,
+        start_rel: u32,
+        mode: LexMode,
+    ) -> Option<LexAtom> {
         let bytes = src.as_bytes();
         let n = bytes.len();
-        let mut out = Vec::with_capacity(n / 2 + 1);
-        let mut i = 0usize;
-
-        while i < n {
-            let start = i;
-            let b = bytes[i];
-
-            match b {
-                b'%' => {
+        let start = start_rel as usize;
+        if start >= n {
+            return None;
+        }
+        let mut i = start;
+        let kind = match bytes[i] {
+            b'%' => {
+                i += 1;
+                while i < n && bytes[i] != b'\n' && bytes[i] != b'\r' {
                     i += 1;
-                    while i < n && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                }
+                if i < n {
+                    if bytes[i] == b'\r' {
                         i += 1;
-                    }
-                    if i < n {
-                        if bytes[i] == b'\r' {
-                            i += 1;
-                            if i < n && bytes[i] == b'\n' {
-                                i += 1;
-                            }
-                        } else if bytes[i] == b'\n' {
+                        if i < n && bytes[i] == b'\n' {
                             i += 1;
                         }
-                    }
-                    out.push(LexAtom {
-                        kind: LexAtomKind::Comment,
-                        rel_start: start as u32,
-                        len: (i - start) as u32,
-                    });
-                }
-                b' ' | b'\t' | b'\r' | b'\n' => {
-                    i += 1;
-                    while i < n && matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n') {
+                    } else if bytes[i] == b'\n' {
                         i += 1;
                     }
-                    out.push(LexAtom {
-                        kind: LexAtomKind::Whitespace,
-                        rel_start: start as u32,
-                        len: (i - start) as u32,
-                    });
                 }
-                b'\\' => {
+                LexAtomKind::Comment
+            }
+            b' ' | b'\t' | b'\r' | b'\n' => {
+                i += 1;
+                while i < n && matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n') {
                     i += 1;
-                    if i >= n {
-                        out.push(LexAtom {
-                            kind: LexAtomKind::ControlWord,
-                            rel_start: start as u32,
-                            len: 1,
-                        });
-                    } else if bytes[i].is_ascii_alphabetic()
-                        || (mode == LexMode::InternalAtLetter && bytes[i] == b'@')
+                }
+                LexAtomKind::Whitespace
+            }
+            b'\\' => {
+                i += 1;
+                if i >= n {
+                    LexAtomKind::ControlWord
+                } else if bytes[i].is_ascii_alphabetic()
+                    || (mode == LexMode::InternalAtLetter && bytes[i] == b'@')
+                {
+                    i += 1;
+                    while i < n
+                        && (bytes[i].is_ascii_alphabetic()
+                            || (mode == LexMode::InternalAtLetter && bytes[i] == b'@'))
                     {
                         i += 1;
-                        while i < n
-                            && (bytes[i].is_ascii_alphabetic()
-                                || (mode == LexMode::InternalAtLetter && bytes[i] == b'@'))
-                        {
-                            i += 1;
-                        }
-                        out.push(LexAtom {
-                            kind: LexAtomKind::ControlWord,
-                            rel_start: start as u32,
-                            len: (i - start) as u32,
-                        });
-                    } else {
-                        let ch_len = utf8_char_len(bytes[i]);
-                        i = (i + ch_len).min(n);
-                        out.push(LexAtom {
-                            kind: LexAtomKind::ControlChar,
-                            rel_start: start as u32,
-                            len: (i - start) as u32,
-                        });
                     }
-                }
-                b'{' => {
-                    i += 1;
-                    out.push(LexAtom {
-                        kind: LexAtomKind::OpenBrace,
-                        rel_start: start as u32,
-                        len: 1,
-                    });
-                }
-                b'}' => {
-                    i += 1;
-                    out.push(LexAtom {
-                        kind: LexAtomKind::CloseBrace,
-                        rel_start: start as u32,
-                        len: 1,
-                    });
-                }
-                b'[' => {
-                    i += 1;
-                    out.push(LexAtom {
-                        kind: LexAtomKind::OpenBracket,
-                        rel_start: start as u32,
-                        len: 1,
-                    });
-                }
-                b']' => {
-                    i += 1;
-                    out.push(LexAtom {
-                        kind: LexAtomKind::CloseBracket,
-                        rel_start: start as u32,
-                        len: 1,
-                    });
-                }
-                b'^' if mode.recognizes_math_specials() => {
-                    i += 1;
-                    out.push(LexAtom {
-                        kind: LexAtomKind::SuperMark,
-                        rel_start: start as u32,
-                        len: 1,
-                    });
-                }
-                b'_' if mode.recognizes_math_specials() => {
-                    i += 1;
-                    out.push(LexAtom {
-                        kind: LexAtomKind::SubMark,
-                        rel_start: start as u32,
-                        len: 1,
-                    });
-                }
-                b'\'' if mode.recognizes_math_specials() => {
-                    i += 1;
-                    out.push(LexAtom {
-                        kind: LexAtomKind::PrimeMark,
-                        rel_start: start as u32,
-                        len: 1,
-                    });
-                }
-                b'&' => {
-                    i += 1;
-                    out.push(LexAtom {
-                        kind: LexAtomKind::CellSep,
-                        rel_start: start as u32,
-                        len: 1,
-                    });
-                }
-                b'#' => {
-                    i += 1;
-                    out.push(LexAtom {
-                        kind: LexAtomKind::HashMark,
-                        rel_start: start as u32,
-                        len: 1,
-                    });
-                }
-                b'~' => {
-                    i += 1;
-                    out.push(LexAtom {
-                        kind: LexAtomKind::TildeSpace,
-                        rel_start: start as u32,
-                        len: 1,
-                    });
-                }
-                b'$' => {
-                    if i + 1 < n && bytes[i + 1] == b'$' {
-                        i += 2;
-                        out.push(LexAtom {
-                            kind: LexAtomKind::DoubleDollar,
-                            rel_start: start as u32,
-                            len: 2,
-                        });
-                    } else {
-                        i += 1;
-                        out.push(LexAtom {
-                            kind: LexAtomKind::DollarMark,
-                            rel_start: start as u32,
-                            len: 1,
-                        });
-                    }
-                }
-                _ => {
-                    let ch_len = utf8_char_len(b);
+                    LexAtomKind::ControlWord
+                } else {
+                    let ch_len = utf8_char_len(bytes[i]);
                     i = (i + ch_len).min(n);
-                    out.push(LexAtom {
-                        kind: LexAtomKind::CharTok,
-                        rel_start: start as u32,
-                        len: (i - start) as u32,
-                    });
+                    LexAtomKind::ControlChar
                 }
             }
-        }
+            b'{' => {
+                i += 1;
+                LexAtomKind::OpenBrace
+            }
+            b'}' => {
+                i += 1;
+                LexAtomKind::CloseBrace
+            }
+            b'[' => {
+                i += 1;
+                LexAtomKind::OpenBracket
+            }
+            b']' => {
+                i += 1;
+                LexAtomKind::CloseBracket
+            }
+            b'^' if mode.recognizes_math_specials() => {
+                i += 1;
+                LexAtomKind::SuperMark
+            }
+            b'_' if mode.recognizes_math_specials() => {
+                i += 1;
+                LexAtomKind::SubMark
+            }
+            b'\'' if mode.recognizes_math_specials() => {
+                i += 1;
+                LexAtomKind::PrimeMark
+            }
+            b'&' => {
+                i += 1;
+                LexAtomKind::CellSep
+            }
+            b'#' => {
+                i += 1;
+                LexAtomKind::HashMark
+            }
+            b'~' => {
+                i += 1;
+                LexAtomKind::TildeSpace
+            }
+            b'$' => {
+                if i + 1 < n && bytes[i + 1] == b'$' {
+                    i += 2;
+                    LexAtomKind::DoubleDollar
+                } else {
+                    i += 1;
+                    LexAtomKind::DollarMark
+                }
+            }
+            b => {
+                let ch_len = utf8_char_len(b);
+                i = (i + ch_len).min(n);
+                LexAtomKind::CharTok
+            }
+        };
+        Some(LexAtom {
+            kind,
+            rel_start: start_rel,
+            len: (i - start) as u32,
+        })
+    }
 
+    pub(in crate::parse::core) fn scan_str(src: &str, mode: LexMode) -> Vec<LexAtom> {
+        let mut out = Vec::with_capacity(src.len() / 2 + 1);
+        let mut pos = 0u32;
+        while let Some(atom) = Self::scan_next_in_str(src, pos, mode) {
+            pos = atom.rel_start.saturating_add(atom.len);
+            out.push(atom);
+        }
         out
     }
 

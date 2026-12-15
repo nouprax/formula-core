@@ -778,42 +778,120 @@ pub(crate) async fn parse_math_text_arg(
     role: RoleTag,
     outer_rel_start: u32,
 ) -> Option<(SemanticItem, u32)> {
-    let (item, _was_braced, txt_end) =
+    let (item, was_braced, txt_end) =
         parse_text_field_streaming(host, caller_display, text_font, role).await?;
     let total_len = txt_end.saturating_sub(outer_rel_start);
-    let shift = item.rel_src_start.saturating_sub(outer_rel_start);
-    let shifted = match &item.node.kind {
-        SemanticKind::Row { items, .. } => items
-            .iter()
-            .map(|it| {
-                let mut c = it.clone();
-                c.rel_src_start = c.rel_src_start.saturating_add(shift).min(total_len);
+
+    if host.is_pkg_active(PKG_TEXTMACROS) && was_braced {
+        let shift = item.rel_src_start.saturating_sub(outer_rel_start);
+        let shifted = match &item.node.kind {
+            SemanticKind::Row { items, .. } => items
+                .iter()
+                .map(|it| {
+                    let mut c = it.clone();
+                    c.rel_src_start = c.rel_src_start.saturating_add(shift).min(total_len);
+                    c.src_len = c.src_len.min(total_len.saturating_sub(c.rel_src_start));
+                    c
+                })
+                .collect::<Vec<_>>(),
+            _ => {
+                let mut c = rebind_child(item, outer_rel_start);
+                c.rel_src_start = c.rel_src_start.min(total_len);
                 c.src_len = c.src_len.min(total_len.saturating_sub(c.rel_src_start));
-                c
-            })
-            .collect::<Vec<_>>(),
+                vec![c]
+            }
+        };
+        return Some((
+            SemanticItem {
+                rel_src_start: 0,
+                src_len: total_len,
+                node: Arc::new(SemanticNode::new(
+                    total_len,
+                    SemanticKind::Row {
+                        items: shifted.into(),
+                        is_brace_scope: false,
+                        edit_zone: false,
+                    },
+                )),
+            },
+            txt_end,
+        ));
+    }
+
+    // `!PKG_TEXTMACROS || !was_braced`: preserve real child source spans inside `inner_row`
+    // while keeping `main`'s exact two-level `Row` shape (`Claude #4921446855`).
+    let inner_rel = item
+        .rel_src_start
+        .saturating_sub(outer_rel_start)
+        .min(total_len);
+    let inner_len = item.src_len.min(total_len.saturating_sub(inner_rel));
+    let mut lowered = match &item.node.kind {
+        SemanticKind::Row { items, .. } => {
+            let clamped_kids: Arc<[SemanticItem]> = if inner_len < item.src_len {
+                items
+                    .iter()
+                    .map(|it| {
+                        let mut c = it.clone();
+                        if c.rel_src_start.saturating_add(c.src_len) > inner_len {
+                            c.rel_src_start = 0;
+                            c.src_len = 0;
+                        }
+                        c
+                    })
+                    .collect::<Vec<_>>()
+                    .into()
+            } else {
+                items.clone()
+            };
+            SemanticItem {
+                rel_src_start: inner_rel,
+                src_len: inner_len,
+                node: Arc::new(SemanticNode::new(
+                    inner_len,
+                    SemanticKind::Row {
+                        items: clamped_kids,
+                        is_brace_scope: false,
+                        edit_zone: false,
+                    },
+                )),
+            }
+        }
         _ => {
-            let mut c = rebind_child(item, outer_rel_start);
-            c.rel_src_start = c.rel_src_start.min(total_len);
-            c.src_len = c.src_len.min(total_len.saturating_sub(c.rel_src_start));
-            vec![c]
+            let mut inner_sym = item;
+            inner_sym.rel_src_start = 0;
+            let sl = inner_sym.src_len.min(inner_len);
+            inner_sym.src_len = sl;
+            SemanticItem {
+                rel_src_start: inner_rel,
+                src_len: sl,
+                node: Arc::new(SemanticNode::new(
+                    sl,
+                    SemanticKind::Row {
+                        items: Arc::from([inner_sym]),
+                        is_brace_scope: false,
+                        edit_zone: false,
+                    },
+                )),
+            }
         }
     };
-    Some((
-        SemanticItem {
+    if total_len > 0 {
+        lowered = SemanticItem {
             rel_src_start: 0,
             src_len: total_len,
             node: Arc::new(SemanticNode::new(
                 total_len,
                 SemanticKind::Row {
-                    items: shifted.into(),
+                    items: Arc::from([lowered]),
                     is_brace_scope: false,
                     edit_zone: false,
                 },
             )),
-        },
-        txt_end,
-    ))
+        };
+    } else {
+        lowered.rel_src_start = 0;
+    }
+    Some((lowered, txt_end))
 }
 
 /// Parses a single `{text}` argument for text accents (`\'`, `\"`, etc.).

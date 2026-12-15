@@ -829,7 +829,7 @@ async fn eval_equation_wrapper_env(
             kind: EquationKindSpec::Equation,
             numbered,
             sub_numbered: sub_num,
-            tags_left: tagging.side_left.unwrap_or(false),
+            tags_left: false,
             spacing: PairSpacingSpec::Natural,
             table: None,
             tags: vec![row_tag],
@@ -3254,21 +3254,15 @@ async fn eval_grid_environment(
             .as_ref()
             .is_some_and(|g| g.is_subequations_body);
     if is_eqn_display && is_top_eqn && !host.strict_errored() {
-        let tagging = resolve_active_tag_form_spec_from_env(host.env_ref());
         let sub_num = host
             .root_state::<RootEquationState>()
             .is_some_and(|st| st.in_subequations);
-        let tags_left = if is_plain_eqalignno {
-            eqn_tags_left
-        } else {
-            tagging.side_left.unwrap_or(false)
-        };
         let root_st = host.root_state_mut::<RootEquationState>();
         root_st.top_equation = Some(EquationEnvSpec {
             kind: eqn_kind,
             numbered: eqn_numbered,
             sub_numbered: sub_num,
-            tags_left,
+            tags_left: eqn_tags_left,
             spacing: eqn_spacing,
             table: Some(Box::new(spec.clone())),
             tags: row_tags,

@@ -218,6 +218,7 @@ impl<'a, 's> Host<'a, 's> {
             max_buffer: env.max_buffer(),
             ..BudgetLedger::default()
         };
+        let entry_hashes = env.per_ns_hashes();
         Self {
             calls,
             rope,
@@ -231,7 +232,7 @@ impl<'a, 's> Host<'a, 's> {
             budget,
             strict_errored: false,
             strict_error_count: 0,
-            active_read_set: CompactReadSet::new(),
+            active_read_set: CompactReadSet::with_entry_ns_hashes(entry_hashes),
             active_env_delta: ChunkEnvDelta::default(),
             env_scope_stack: Vec::new(),
             memoized_slice_frame_depth: None,
@@ -281,7 +282,11 @@ impl<'a, 's> Host<'a, 's> {
     }
 
     fn push_env_delta_scope(&mut self) {
-        let saved_reads = std::mem::take(&mut self.active_read_set);
+        let entry_hashes = self.env.per_ns_hashes();
+        let saved_reads = std::mem::replace(
+            &mut self.active_read_set,
+            CompactReadSet::with_entry_ns_hashes(entry_hashes),
+        );
         let saved_delta = std::mem::take(&mut self.active_env_delta);
         self.env_scope_stack.push((saved_reads, saved_delta));
     }
@@ -1458,6 +1463,19 @@ impl<'a, 's> Host<'a, 's> {
         self.env
             .probe(ns, sym, &mut self.active_read_set, &self.active_env_delta)
             .cloned()
+    }
+
+    /// Snapshots all active bindings in `ns`, recording a whole-namespace read witness in
+    /// `CompactReadSet` so upstream additions or mutations in `ns` invalidate cached chunks (`Codex #4921313414`).
+    pub(crate) fn snapshot_namespace_recording_reads(
+        &mut self,
+        ns: NamespaceId,
+    ) -> Vec<(String, BindingValue)> {
+        self.active_read_set.record_namespace_snapshot(ns);
+        self.env
+            .iter_namespace_unrecorded(ns)
+            .map(|(_, name, val)| (name.to_string(), val.clone()))
+            .collect()
     }
 
     /// Emits a strict error (`INV-2`: freezes `env_at_first_error` on `seq == 0`).
@@ -3528,7 +3546,7 @@ impl<'a, 's> Host<'a, 's> {
         let parent_cursor = std::mem::replace(&mut self.cursor, sub_cursor);
         let parent_base = parent_cursor.scope_base();
 
-        let mut acc_reads = CompactReadSet::new();
+        let mut acc_reads = CompactReadSet::with_entry_ns_hashes(self.env.per_ns_hashes());
         let mut acc_delta = ChunkEnvDelta::default();
         let mut leaf_rel_start: u32 = 0;
         let mut max_depth_across_slice = self.logical_depth;
@@ -3545,7 +3563,7 @@ impl<'a, 's> Host<'a, 's> {
             let leaf_owner = self.env.owner_id;
             let leaf_witness = self.env.state_witness128();
             let leaf_config_hash128 = self.env.non_binding_config_hash128();
-            self.active_read_set = CompactReadSet::new();
+            self.active_read_set = CompactReadSet::with_entry_ns_hashes(self.env.per_ns_hashes());
             self.active_read_set.record_pkg_requirement(
                 leaf_config_hash128,
                 self.env.active_pkgs(),
@@ -3960,6 +3978,45 @@ pub(crate) fn drive_batch(
     }
 
     Ok(maybe_program.expect("non-errored batch parse always returns finalized LoweredProgram"))
+}
+
+/// Evaluates `rope` in an isolated scratch `Sink::Batch` pass over a CoW clone of `env` ($O(1)$
+/// clone), installing `guard_state` on the root `GroupFrame` and returning the exact
+/// [`CompactReadSet`] of bindings probed by the kernel plus any strict error (`Claude #4921447940`).
+pub(crate) fn drive_batch_probes_with_guard<G: GroupExtState>(
+    rope: &TextRope,
+    registry: &ElementRegistry,
+    env: &BindingEnv,
+    math_level: MathLevel,
+    guard_state: G,
+) -> (CompactReadSet, Option<(ErrorId, String, u32)>) {
+    let mut scratch_env = env.clone();
+    let calls = Calls::new();
+    let entry_style = ScopeStyle::for_math_level(math_level);
+    let total_len = rope.byte_len();
+    let cursor = CoreCursor::new(rope, 0, total_len, LexMode::Math, None);
+    let mut batch_sink = BatchSink::default();
+
+    let read_set = calls.run(async {
+        let mut host = Host::new(
+            calls.clone(),
+            rope,
+            registry,
+            cursor,
+            &mut scratch_env,
+            None,
+            entry_style,
+            Sink::Batch(&mut batch_sink),
+        );
+        *host.root_state_mut::<G>() = guard_state;
+        let _ = host.run_sequence_loop(StopCond::Eof).await;
+        while !host.env_scope_stack.is_empty() {
+            host.pop_env_delta_scope();
+        }
+        std::mem::take(&mut host.active_read_set)
+    });
+
+    (read_set, batch_sink.first_error)
 }
 
 /// Cold full parse (`Sink::Full`, building $B = 32$ `SyntaxChunk` B-trees, `SymbolTable`,

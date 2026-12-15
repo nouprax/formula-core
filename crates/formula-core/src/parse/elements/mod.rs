@@ -2258,15 +2258,8 @@ pub(crate) fn read_raw_arg_text_no_expand(
         if prev_was_control_word && txt.bytes().next().is_some_and(|b| b.is_ascii_alphabetic()) {
             out.push(' ');
         }
-        if kind == LexAtomKind::Whitespace {
-            if !prev_was_control_word {
-                out.push(' ');
-            }
-            prev_was_control_word = false;
-        } else {
-            out.push_str(&txt);
-            prev_was_control_word = kind == LexAtomKind::ControlWord;
-        }
+        out.push_str(&txt);
+        prev_was_control_word = kind == LexAtomKind::ControlWord;
     }
     let off = host.last_rel_end();
     host.emit_strict_error(
@@ -2330,15 +2323,8 @@ pub(crate) fn read_raw_opt_bracket_checked(
         if prev_was_control_word && txt.bytes().next().is_some_and(|b| b.is_ascii_alphabetic()) {
             out.push(' ');
         }
-        if kind == LexAtomKind::Whitespace {
-            if !prev_was_control_word {
-                out.push(' ');
-            }
-            prev_was_control_word = false;
-        } else {
-            out.push_str(&txt);
-            prev_was_control_word = kind == LexAtomKind::ControlWord;
-        }
+        out.push_str(&txt);
+        prev_was_control_word = kind == LexAtomKind::ControlWord;
     }
     let off = host.last_rel_end();
     if brace_depth > 0 {

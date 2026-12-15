@@ -441,19 +441,6 @@ fn normalize_sem_item_spans(
     }
 }
 
-fn normalize_tag_form_spans(
-    tf: &crate::semantic::TagFormSpec,
-    memo: &mut std::collections::HashMap<usize, Arc<SemanticNode>>,
-) -> crate::semantic::TagFormSpec {
-    crate::semantic::TagFormSpec {
-        left_source: tf.left_source.clone(),
-        left: normalize_sem_item_spans(&tf.left, memo),
-        right_source: tf.right_source.clone(),
-        right: normalize_sem_item_spans(&tf.right, memo),
-        format: tf.format.clone(),
-    }
-}
-
 fn normalize_sem_node_spans(node: &Arc<SemanticNode>) -> Arc<SemanticNode> {
     let mut memo = std::collections::HashMap::new();
     normalize_sem_node_spans_memo(node, &mut memo)
@@ -476,35 +463,11 @@ fn normalize_sem_node_spans_memo(
             items,
             is_brace_scope,
             ..
-        } => {
-            let norm_items: Arc<[SemanticItem]> = items.iter().map(|i| norm_it(i, memo)).collect();
-            if !*is_brace_scope && norm_items.len() == 1 {
-                if let SemanticKind::Row {
-                    items: inner_items,
-                    is_brace_scope: false,
-                    ..
-                } = &norm_items[0].node.kind
-                {
-                    SemanticKind::Row {
-                        items: inner_items.clone(),
-                        is_brace_scope: false,
-                        edit_zone: false,
-                    }
-                } else {
-                    SemanticKind::Row {
-                        items: norm_items,
-                        is_brace_scope: false,
-                        edit_zone: false,
-                    }
-                }
-            } else {
-                SemanticKind::Row {
-                    items: norm_items,
-                    is_brace_scope: *is_brace_scope,
-                    edit_zone: false,
-                }
-            }
-        }
+        } => SemanticKind::Row {
+            items: items.iter().map(|i| norm_it(i, memo)).collect(),
+            is_brace_scope: *is_brace_scope,
+            edit_zone: false,
+        },
         SemanticKind::OpAtom {
             large_ch,
             small_ch,
@@ -794,7 +757,7 @@ fn normalize_sem_node_spans_memo(
             label: label.clone(),
             eq_form: eq_form
                 .as_ref()
-                .map(|tf| Box::new(normalize_tag_form_spans(tf, memo))),
+                .map(|tf| Box::new(normalize_tag_form_spans(tf))),
             env_snapshot: MacroEnv::default(),
         },
         SemanticKind::ProofTree { proofs } => SemanticKind::ProofTree {
@@ -871,6 +834,306 @@ fn render_options_from_suite_option_list(options: &OptionList, display: bool) ->
     }
 }
 
+fn normalize_tag_form_spans(tf: &crate::semantic::TagFormSpec) -> crate::semantic::TagFormSpec {
+    let mut memo = std::collections::HashMap::new();
+    crate::semantic::TagFormSpec {
+        left_source: tf.left_source.clone(),
+        left: normalize_sem_item_spans(&tf.left, &mut memo),
+        right_source: tf.right_source.clone(),
+        right: normalize_sem_item_spans(&tf.right, &mut memo),
+        format: tf.format.clone(),
+    }
+}
+
+fn normalize_tagging_spans(ts: &crate::semantic::TaggingSpec) -> crate::semantic::TaggingSpec {
+    crate::semantic::TaggingSpec {
+        form: normalize_tag_form_spans(&ts.form),
+        number_template: ts.number_template.clone(),
+        side_left: ts.side_left,
+    }
+}
+
+fn normalize_equation_spans(
+    eq: &crate::semantic::EquationEnvSpec,
+) -> crate::semantic::EquationEnvSpec {
+    let mut memo = std::collections::HashMap::new();
+    let table = eq.table.as_ref().map(|tbl| {
+        let tmp = Arc::new(SemanticNode::new(0, SemanticKind::Table(tbl.clone())));
+        let norm_tmp = normalize_sem_node_spans_memo(&tmp, &mut memo);
+        match &norm_tmp.kind {
+            SemanticKind::Table(norm_tbl) => norm_tbl.clone(),
+            _ => unreachable!(),
+        }
+    });
+    let tags = eq
+        .tags
+        .iter()
+        .map(|rt| crate::semantic::RowTagSpec {
+            explicit_tag: rt.explicit_tag.as_ref().map(|(src, it, starred)| {
+                (
+                    src.clone(),
+                    normalize_sem_item_spans(it, &mut memo),
+                    *starred,
+                )
+            }),
+            no_tag: rt.no_tag,
+            label: rt.label.clone(),
+            raise: rt.raise,
+        })
+        .collect();
+    let tag_forms = eq.tag_forms.iter().map(normalize_tag_form_spans).collect();
+    crate::semantic::EquationEnvSpec {
+        kind: eq.kind,
+        numbered: eq.numbered,
+        sub_numbered: eq.sub_numbered,
+        tags_left: eq.tags_left,
+        spacing: eq.spacing,
+        table,
+        tags,
+        tag_forms,
+        shoves: eq.shoves.clone(),
+    }
+}
+
+/// Compares a single `TagFormSpec` delimiter (`left` or `right`) between `main` and Phase 2.
+///
+/// On `main`, `pkg_catalog::build_tag_form_spec` (`pkg_catalog.rs:3747`) lowered custom
+/// `tagformat` / `mathtools` delimiters via `lower_text_fragment` -> `lower_cst_with_env`
+/// (legacy non-strict editor-recovery lowering, `commands.rs:9036-9060`), whose 3rd-level `\text`
+/// `Row` set `is_brace_scope: true` and emitted `[Placeholder]` when `source == ""`. Phase 2
+/// lowers delimiters via strict `parse_batch(r"\text{...}")` (`is_brace_scope: false`, `[]` when empty).
+fn tag_form_delim_nodes_eq_modulo_legacy_nonstrict(
+    source: &str,
+    main_node: &Arc<SemanticNode>,
+    batch_node: &Arc<SemanticNode>,
+) -> bool {
+    let nm = normalize_sem_node_spans(main_node);
+    let nb = normalize_sem_node_spans(batch_node);
+    if nm == nb {
+        return true;
+    }
+    if let (
+        SemanticKind::Row {
+            items: m1,
+            is_brace_scope: false,
+            ..
+        },
+        SemanticKind::Row {
+            items: b1,
+            is_brace_scope: false,
+            ..
+        },
+    ) = (&nm.kind, &nb.kind)
+        && m1.len() == 1
+        && b1.len() == 1
+        && let (
+            SemanticKind::Row {
+                items: m2,
+                is_brace_scope: true,
+                ..
+            },
+            SemanticKind::Row {
+                items: b2,
+                is_brace_scope: true,
+                ..
+            },
+        ) = (&m1[0].node.kind, &b1[0].node.kind)
+        && m2.len() == 1
+        && b2.len() == 1
+        && let (
+            SemanticKind::Row {
+                items: m3,
+                is_brace_scope: true,
+                ..
+            },
+            SemanticKind::Row {
+                items: b3,
+                is_brace_scope: false,
+                ..
+            },
+        ) = (&m2[0].node.kind, &b2[0].node.kind)
+    {
+        if source.is_empty() {
+            return m3.len() == 1
+                && matches!(m3[0].node.kind, SemanticKind::Placeholder)
+                && b3.is_empty();
+        }
+        return m3 == b3;
+    }
+    false
+}
+
+fn tag_form_specs_eq_modulo_legacy_nonstrict_text_fragment(
+    main_tf: &crate::semantic::TagFormSpec,
+    batch_tf: &crate::semantic::TagFormSpec,
+) -> bool {
+    main_tf.left_source == batch_tf.left_source
+        && main_tf.right_source == batch_tf.right_source
+        && main_tf.format == batch_tf.format
+        && tag_form_delim_nodes_eq_modulo_legacy_nonstrict(
+            &main_tf.left_source,
+            &main_tf.left.node,
+            &batch_tf.left.node,
+        )
+        && tag_form_delim_nodes_eq_modulo_legacy_nonstrict(
+            &main_tf.right_source,
+            &main_tf.right.node,
+            &batch_tf.right.node,
+        )
+}
+
+/// Checks exact `SemanticNode` structural parity against `main` without generic `Row` collapsing,
+/// allowing ONLY the two documented legacy `main` artifacts:
+/// 1. `Claude #4915252082` / `Claude #4921446855`: on `main`, a text box nested inside base-`\mbox`
+///    `$...$` inline math had `main_raw.src_len == 0`, causing `commands.rs:10649` `src_len != total_len`
+///    to skip its outer span-rebinding `Row` wrapper, whereas Phase 2 preserves real non-zero spans.
+/// 2. `pkg_catalog.rs:3747`: `main`'s custom `TagFormSpec` inside `SemanticKind::Ref::eq_form` lowered
+///    via legacy non-strict `lower_cst_with_env`.
+fn sem_nodes_eq_modulo_legacy_zero_span_textbox(
+    main_raw: &Arc<SemanticNode>,
+    batch_raw: &Arc<SemanticNode>,
+) -> bool {
+    if normalize_sem_node_spans(main_raw) == normalize_sem_node_spans(batch_raw) {
+        return true;
+    }
+    match (&main_raw.kind, &batch_raw.kind) {
+        (
+            SemanticKind::Row {
+                items: m_items,
+                is_brace_scope: m_brace,
+                ..
+            },
+            SemanticKind::Row {
+                items: b_items,
+                is_brace_scope: b_brace,
+                ..
+            },
+        ) if m_brace == b_brace => {
+            if *m_brace
+                && main_raw.src_len == 0
+                && batch_raw.src_len > 0
+                && m_items.len() == 1
+                && b_items.len() == 1
+                && let SemanticKind::Row {
+                    items: b_outer_kids,
+                    is_brace_scope: false,
+                    ..
+                } = &b_items[0].node.kind
+                && b_outer_kids.len() == 1
+                && matches!(
+                    b_outer_kids[0].node.kind,
+                    SemanticKind::Row {
+                        is_brace_scope: false,
+                        ..
+                    }
+                )
+            {
+                return sem_nodes_eq_modulo_legacy_zero_span_textbox(
+                    &m_items[0].node,
+                    &b_outer_kids[0].node,
+                );
+            }
+            m_items.len() == b_items.len()
+                && m_items.iter().zip(b_items.iter()).all(|(mi, bi)| {
+                    sem_nodes_eq_modulo_legacy_zero_span_textbox(&mi.node, &bi.node)
+                })
+        }
+        (
+            SemanticKind::Ref {
+                label: ml,
+                eq_form: mf,
+                ..
+            },
+            SemanticKind::Ref {
+                label: bl,
+                eq_form: bf,
+                ..
+            },
+        ) => {
+            ml == bl
+                && match (mf.as_deref(), bf.as_deref()) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => {
+                        tag_form_specs_eq_modulo_legacy_nonstrict_text_fragment(a, b)
+                    }
+                    _ => false,
+                }
+        }
+        (SemanticKind::Table(mt), SemanticKind::Table(bt)) => table_specs_eq_modulo_legacy(mt, bt),
+        _ => false,
+    }
+}
+
+fn table_specs_eq_modulo_legacy(
+    mt: &crate::semantic::TableSpec,
+    bt: &crate::semantic::TableSpec,
+) -> bool {
+    if mt.rows.len() != bt.rows.len() {
+        return false;
+    }
+    let rows_ok =
+        mt.rows.iter().zip(bt.rows.iter()).all(|(mr, br)| {
+            mr.extra_space == br.extra_space
+                && mr.row_surface == br.row_surface
+                && mr.cell_surfaces == br.cell_surfaces
+                && mr.col0_placement == br.col0_placement
+                && mr.cells.len() == br.cells.len()
+                && mr.cells.iter().zip(br.cells.iter()).all(|(mc, bc)| {
+                    sem_nodes_eq_modulo_legacy_zero_span_textbox(&mc.node, &bc.node)
+                })
+        });
+    if !rows_ok {
+        return false;
+    }
+    let mut mt_shell = mt.clone();
+    mt_shell.rows = Arc::from([]);
+    let mut bt_shell = bt.clone();
+    bt_shell.rows = Arc::from([]);
+    let norm_ms = normalize_sem_node_spans(&Arc::new(SemanticNode::new(
+        0,
+        SemanticKind::Table(Box::new(mt_shell)),
+    )));
+    let norm_bs = normalize_sem_node_spans(&Arc::new(SemanticNode::new(
+        0,
+        SemanticKind::Table(Box::new(bt_shell)),
+    )));
+    norm_ms == norm_bs
+}
+
+fn equation_specs_eq_modulo_legacy(
+    me: Option<&crate::semantic::EquationEnvSpec>,
+    be: Option<&crate::semantic::EquationEnvSpec>,
+) -> bool {
+    match (me, be) {
+        (None, None) => true,
+        (Some(m), Some(b)) => {
+            let table_ok = match (m.table.as_deref(), b.table.as_deref()) {
+                (None, None) => true,
+                (Some(mt), Some(bt)) => table_specs_eq_modulo_legacy(mt, bt),
+                _ => false,
+            };
+            let forms_ok = m.tag_forms.len() == b.tag_forms.len()
+                && m.tag_forms.iter().zip(b.tag_forms.iter()).all(|(mf, bf)| {
+                    tag_form_specs_eq_modulo_legacy_nonstrict_text_fragment(mf, bf)
+                });
+            let mut m_norm = normalize_equation_spans(m);
+            m_norm.table = None;
+            m_norm.tag_forms.clear();
+            let mut b_norm = normalize_equation_spans(b);
+            b_norm.table = None;
+            b_norm.tag_forms.clear();
+            table_ok && forms_ok && format!("{m_norm:?}") == format!("{b_norm:?}")
+        }
+        _ => false,
+    }
+}
+
+struct NormalizedProgramForParity {
+    root: Arc<SemanticNode>,
+    equation: Option<crate::semantic::EquationEnvSpec>,
+    tagging: crate::semantic::TaggingSpec,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn record_suite_tree_and_tape_diff(
     line_no: usize,
@@ -884,10 +1147,29 @@ fn record_suite_tree_and_tape_diff(
     batch_prog: LoweredProgram,
     batch_env: &crate::parse::BindingEnv,
     mismatches: &mut Vec<String>,
-) -> Arc<SemanticNode> {
+) -> NormalizedProgramForParity {
     let norm_main = normalize_sem_node_spans(&main_lf.root);
     let norm_batch = normalize_sem_node_spans(&batch_prog.root);
-    let sem_differ = norm_main != norm_batch;
+    let sem_differ = !sem_nodes_eq_modulo_legacy_zero_span_textbox(&main_lf.root, &batch_prog.root);
+
+    let norm_main_eq = main_lf.equation.as_ref().map(normalize_equation_spans);
+    let norm_batch_eq = batch_prog.equation.as_ref().map(normalize_equation_spans);
+    let eq_differ =
+        !equation_specs_eq_modulo_legacy(main_lf.equation.as_ref(), batch_prog.equation.as_ref());
+
+    let norm_main_tagging = normalize_tagging_spans(&main_lf.tagging);
+    let norm_batch_tagging = normalize_tagging_spans(&batch_prog.tagging);
+    let default_tag_span_differ = (main_lf.tagging.form.left_source == "("
+        && batch_prog.tagging.form.left.src_len != main_lf.tagging.form.left.src_len)
+        || (main_lf.tagging.form.right_source == ")"
+            && batch_prog.tagging.form.right.src_len != main_lf.tagging.form.right.src_len);
+    let tagging_differ = default_tag_span_differ
+        || main_lf.tagging.number_template != batch_prog.tagging.number_template
+        || main_lf.tagging.side_left != batch_prog.tagging.side_left
+        || !tag_form_specs_eq_modulo_legacy_nonstrict_text_fragment(
+            &main_lf.tagging.form,
+            &batch_prog.tagging.form,
+        );
 
     let tape_diff_opt = if let Some(font) = font_opt {
         let ropts = render_options_from_suite_option_list(options, display);
@@ -919,7 +1201,7 @@ fn record_suite_tree_and_tape_diff(
         None
     };
 
-    if sem_differ || tape_diff_opt.is_some() {
+    if sem_differ || eq_differ || tagging_differ || tape_diff_opt.is_some() {
         struct CapBuf(String);
         impl std::fmt::Write for CapBuf {
             fn write_str(&mut self, s: &str) -> std::fmt::Result {
@@ -930,21 +1212,29 @@ fn record_suite_tree_and_tape_diff(
                 Ok(())
             }
         }
-        let fmt_bounded = |n: &Arc<SemanticNode>| -> String {
+        let fmt_bounded = |s: &dyn std::fmt::Debug| -> String {
             use std::fmt::Write as _;
             let mut cb = CapBuf(String::with_capacity(940));
-            if write!(&mut cb, "{n:?}").is_err() {
+            if write!(&mut cb, "{s:?}").is_err() {
                 cb.0.push_str("...");
             }
             cb.0
         };
         mismatches.push(format!(
-            "L{line_no} [{pkgs_csv} d={display}] {name} | {tex:?}\n  sem_diff={sem_differ} tape_diff={tape_diff_opt:?}\n  MAIN_SEM : {}\n  BATCH_SEM: {}",
+            "L{line_no} [{pkgs_csv} d={display}] {name} | {tex:?}\n  sem_diff={sem_differ} eq_diff={eq_differ} tagging_diff={tagging_differ} tape_diff={tape_diff_opt:?}\n  MAIN_SEM : {}\n  BATCH_SEM: {}\n  MAIN_EQ  : {}\n  BATCH_EQ : {}\n  MAIN_TAG : {}\n  BATCH_TAG: {}",
             fmt_bounded(&norm_main),
-            fmt_bounded(&norm_batch)
+            fmt_bounded(&norm_batch),
+            fmt_bounded(&norm_main_eq),
+            fmt_bounded(&norm_batch_eq),
+            fmt_bounded(&norm_main_tagging),
+            fmt_bounded(&norm_batch_tagging),
         ));
     }
-    norm_batch
+    NormalizedProgramForParity {
+        root: norm_batch,
+        equation: norm_batch_eq,
+        tagging: norm_batch_tagging,
+    }
 }
 
 // ============================================================================
@@ -1109,7 +1399,7 @@ fn phase2_mathjax_suite_parity_and_dual_sink_equivalence() {
             },
         };
 
-        let mut norm_batch_for_full: Option<Arc<SemanticNode>> = None;
+        let mut norm_batch_for_full: Option<NormalizedProgramForParity> = None;
         if batch_outcome != expected_main {
             mismatches.push(format!(
                 "line {} [{}] ({:?}):\n  main : {}\n  batch: {}",
@@ -1170,10 +1460,19 @@ fn phase2_mathjax_suite_parity_and_dual_sink_equivalence() {
             } else if full_outcome == "OK"
                 && let Some(ref norm_batch) = norm_batch_for_full
             {
-                let norm_full = normalize_sem_node_spans(&parsed.program.root);
-                if &norm_full != norm_batch {
+                let norm_full_root = normalize_sem_node_spans(&parsed.program.root);
+                let norm_full_eq = parsed
+                    .program
+                    .equation
+                    .as_ref()
+                    .map(normalize_equation_spans);
+                let norm_full_tag = normalize_tagging_spans(&parsed.program.tagging);
+                if norm_full_root != norm_batch.root
+                    || format!("{norm_full_eq:?}") != format!("{:?}", norm_batch.equation)
+                    || format!("{norm_full_tag:?}") != format!("{:?}", norm_batch.tagging)
+                {
                     dual_sink_mismatches.push(format!(
-                        "line {} [{}] ({:?}): Sink::Full SemanticNode diverged from Sink::Batch",
+                        "line {} [{}] ({:?}): Sink::Full LoweredProgram diverged from Sink::Batch",
                         line_idx + 1,
                         name,
                         tex
@@ -1586,12 +1885,8 @@ fn incremental_root_splice_preserves_tags_all_display_equation_metadata() {
     );
     assert!(initial.program.consumes_eq_counter);
     assert!(
-        initial
-            .program
-            .equation
-            .as_ref()
-            .is_some_and(|eq| eq.numbered),
-        "cold display formula with tags=\"all\" must produce a numbered equation"
+        initial.program.equation.is_none(),
+        "render-option-independent LoweredProgram leaves bare display `tags=\"all\"` wrapping to `equations::display` at layout time"
     );
 
     let x_pos = base_src.find(" + x + ").expect("middle `x` term") + 3;
@@ -3225,5 +3520,295 @@ fn claude_4915252103_inline_math_and_isolated_splice_buffer_budget_matches_mathj
                 Some(ErrorId::BUFFER_EXCEEDED.0)
             );
         }
+    }
+}
+
+#[cfg(feature = "bundled-font")]
+#[test]
+fn codex_4921313414_parameterized_macro_color_and_env_dependencies_in_ref_snapshots() {
+    let font = &crate::bundled_font();
+    let options = RenderOptions {
+        style: Style::Display,
+        packages: vec![
+            "base".into(),
+            "ams".into(),
+            "newcommand".into(),
+            "begingroup".into(),
+            "color".into(),
+            "tagformat".into(),
+            "mathtools".into(),
+        ],
+        ..RenderOptions::default()
+    };
+    let env_in = configure_binding_env_from_render_options(&options).unwrap();
+
+    for formula in [
+        // 1. Codex #4921313414 exact backward `\ref`:
+        r"\definecolor{mine}{rgb}{1,0,0}\def\paint#1{\color{#1}x}\tag{$\paint{mine}$}\label{eq}\ref{eq}",
+        // 2. Forward `\ref` (both color & macro before `\ref`, or after `\ref` before `\label`):
+        r"\definecolor{mine}{rgb}{1,0,0}\def\paint#1{\color{#1}x}\ref{eq}\tag{$\paint{mine}$}\label{eq}",
+        r"\ref{eq}\definecolor{mine}{rgb}{1,0,0}\def\paint#1{\color{#1}x}\tag{$\paint{mine}$}\label{eq}",
+        r"\def\paint#1{\color{#1}x}\ref{eq}\definecolor{mine}{rgb}{1,0,0}\tag{$\paint{mine}$}\label{eq}",
+        // 3. Optional parameter default & explicit override:
+        r"\definecolor{mine}{rgb}{0.8,0.1,0.2}\newcommand{\paint}[2][mine]{\textcolor{#1}{#2}}\tag{$\paint{x}$}\label{eq}\ref{eq}",
+        r"\definecolor{mine}{rgb}{0.8,0.1,0.2}\newcommand{\paint}[2][red]{\textcolor{#1}{#2}}\tag{$\paint[mine]{x}$}\label{eq}\ref{eq}",
+        // 4. Delimited `\def` passing two custom colors to `\fcolorbox`:
+        r"\definecolor{c1}{rgb}{1,0,0}\definecolor{c2}{rgb}{0,1,0}\def\paint[#1->#2]{\fcolorbox{#1}{#2}{x}}\tag{$\paint[c1->c2]$}\label{eq}\ref{eq}",
+        // 5. Parameterized user environment name + transitive custom color:
+        r"\definecolor{mine}{rgb}{0,0.4,0.9}\newenvironment{colored}{\color{mine}[}{]}\def\wrap#1{\begin{#1}x\end{#1}}\tag{$\wrap{colored}$}\label{eq}\ref{eq}",
+        // 6. Two-level nested `#1 -> #1` forwarding + lexical `\ref`-site macro binding before later redefinition:
+        r"\definecolor{mine}{rgb}{0.7,0,0.7}\def\applycol#1{\color{#1}}\def\paint#1{\applycol{#1}x}\tag{$\paint{mine}$}\label{eq}\ref{eq}",
+        r"\def\paint{A}\ref{eq}\def\paint{B}\tag{$\paint$}\label{eq}",
+        // 7. Custom `\newtagform` format macro with custom color on backward & forward `\eqref`:
+        r"\definecolor{mine}{rgb}{0.9,0.3,0}\def\fmt#1{\textcolor{mine}{#1}}\newtagform{c}[\fmt]{(}{)}\usetagform{c}a\tag{7}\label{eq}\eqref{eq}",
+        r"\definecolor{mine}{rgb}{0.9,0.3,0}\def\fmt#1{\textcolor{mine}{#1}}\newtagform{c}[\fmt]{(}{)}\usetagform{c}\eqref{eq}\tag{7}\label{eq}",
+        // 8. Claude #4921447940 `\let\c=\color` frozen primitive alias + parameterized `\begin{#1}` + self-referential tag recursion guard:
+        r"\definecolor{mine}{rgb}{1,0,0}\let\c=\color\def\paint{\c{mine}x}\tag{$\paint$}\label{eq}\ref{eq}",
+        r"\newenvironment{E}{[}{]}\def\w#1{\begin{#1}x\end{#1}}\tag{$\w{E}$}\label{eq}\ref{eq}",
+        r"a\tag{\ref{self}}\label{self} + \ref{self}",
+    ] {
+        let mut eng = RenderEngine::from_render_options(&options).unwrap();
+        let main_lowered = eng.compile_strict(formula, true).expect(formula);
+        let main_snap = equations::display(&main_lowered, font, &options, &options.labels).0;
+
+        let mut batch_env = env_in.clone();
+        let batch_prog = parse_batch(
+            formula,
+            &TEX_ELEMENT_REGISTRY,
+            &mut batch_env,
+            MathLevel::Disp,
+        )
+        .expect(formula);
+        let batch_snap = lay_out_program_with_env(batch_prog, &batch_env, font, &options);
+
+        let mut cache = ParseCache::new(87);
+        let full = parse_full(
+            formula,
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(full.first_strict_error().is_none(), "formula={formula}");
+        let full_snap =
+            lay_out_program_with_env(full.program, &full.env_after_recovered, font, &options);
+
+        assert_eq!(
+            strip_all_tape_spans(batch_snap.encode_tape()),
+            strip_all_tape_spans(main_snap.encode_tape()),
+            "tape mismatch (including RGBA paint) on formula={formula}"
+        );
+        assert_eq!(batch_snap, full_snap, "formula={formula}");
+    }
+
+    // Also verify Phase-2 `\edef` + `\noexpand` color-name synthesis inside `\tag` -> `\ref`:
+    {
+        let edef_src = r"\definecolor{mine}{rgb}{0.7,0,0.7}\def\mycol{mine}\edef\usecol{\noexpand\color{\mycol}}\tag{$\usecol x$}\label{eq}\ref{eq}";
+        let equiv_src =
+            r"\definecolor{mine}{rgb}{0.7,0,0.7}\tag{$\color{mine}x$}\label{eq}\ref{eq}";
+        let mut e1 = env_in.clone();
+        let p1 = parse_batch(edef_src, &TEX_ELEMENT_REGISTRY, &mut e1, MathLevel::Disp).unwrap();
+        let s1 = lay_out_program_with_env(p1, &e1, font, &options);
+        let mut c1 = ParseCache::new(90);
+        let f1 = parse_full(
+            edef_src,
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut c1,
+            MathLevel::Disp,
+        );
+        assert!(f1.first_strict_error().is_none());
+        let s1_full = lay_out_program_with_env(f1.program, &f1.env_after_recovered, font, &options);
+        assert_eq!(s1, s1_full);
+
+        let mut e2 = env_in.clone();
+        let p2 = parse_batch(equiv_src, &TEX_ELEMENT_REGISTRY, &mut e2, MathLevel::Disp).unwrap();
+        let s2 = lay_out_program_with_env(p2, &e2, font, &options);
+        assert_eq!(s1.bounds(), s2.bounds());
+        let t1 = strip_all_tape_spans(s1.encode_tape());
+        let t2 = strip_all_tape_spans(s2.encode_tape());
+        // Compare the entire 4-item rendered glyph + RGBA paint command stream (bytes 0..276,
+        // before the raw tag-source annotation trailer `($\usecol x$)` vs `($\color{mine}x$)`):
+        assert_eq!(&t1[..276], &t2[..276]);
+    }
+
+    // 9. Claude #4921447940 `Sink::Full` fallback diagnostic: when a referenced tag's math fragment
+    //    fails lowering at `\ref` time (e.g. a macro used in `\tag{$\foo$}` was later undefined via
+    //    `\let\foo=\undefined`) and falls back to literal tag text (matching MathJax), `Sink::Full`
+    //    remains strict-error-free (`first_strict_error().is_none()`) AND surfaces a `Warn` notice!
+    {
+        let fallback_src = r"\def\foo{x}a\tag{$\foo$}\label{eq}\let\foo=\undefined\ref{eq}";
+        let mut cache = ParseCache::new(89);
+        let full = parse_full(
+            fallback_src,
+            &TEX_ELEMENT_REGISTRY,
+            &env_in,
+            &mut cache,
+            MathLevel::Disp,
+        );
+        assert!(
+            full.first_strict_error().is_none(),
+            "literal tag fallback must remain non-fatal in strict parity"
+        );
+        assert!(
+            full.notices
+                .iter()
+                .any(|n| n.level == crate::parse::notice::NoticeLevel::Warn),
+            "expected Sink::Full Warn diagnostic when referenced tag fragment falls back to plain text, got {:?}",
+            full.notices
+        );
+    }
+
+    // 10. Incremental `ParseCache` precision across multi-leaf `TextRope` chunks:
+    //     - First incremental rewalk (`f0 -> f1`) populates `ParseCache` for the `{\ref{eq}}` leaf;
+    //     - Editing an UNUSED color (`f1 -> f2`) keeps `{\ref{eq}}` cached (`Arc::ptr_eq`);
+    //     - Editing the USED color `mine` (`f2 -> f3`) invalidates `{\ref{eq}}` and updates rendered ink!
+    let padding: String = (0..35).map(|i| format!(" + a_{{{i}}}")).collect();
+    let base_src = format!(
+        r"\definecolor{{unused}}{{rgb}}{{0,1,0}}\definecolor{{mine}}{{rgb}}{{1,0,0}}\def\paint#1{{\color{{#1}}x}}a\tag{{$\paint{{mine}}$}}\label{{eq}}{padding} + {{\ref{{eq}}}}"
+    );
+    let mut cache = ParseCache::new(88);
+    let f0 = parse_full(
+        &base_src,
+        &TEX_ELEMENT_REGISTRY,
+        &env_in,
+        &mut cache,
+        MathLevel::Disp,
+    );
+
+    // Warmup edit (`0,1,0` -> `0,0,1`) populates `ParseCache` with `{\ref{eq}}`'s `CompactReadSet`:
+    let unused_off_0 = base_src.find("0,1,0").unwrap() as u32;
+    let f1 = edit_parsed_formula(
+        &f0,
+        unused_off_0..(unused_off_0 + 5),
+        "0,0,1",
+        &TEX_ELEMENT_REGISTRY,
+        &env_in,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    let ref_node_1 = match &f1.program.root.kind {
+        SemanticKind::Row { items, .. } => Arc::clone(&items.last().unwrap().node),
+        _ => panic!("expected root Row"),
+    };
+
+    // Second edit on `\definecolor{unused}` (`0,0,1` -> `0,1,1`) MUST hit `ParseCache` (`Arc::ptr_eq`)!
+    let s1 = f1.rope.to_string();
+    let unused_off_1 = s1.find("0,0,1").unwrap() as u32;
+    let f2 = edit_parsed_formula(
+        &f1,
+        unused_off_1..(unused_off_1 + 5),
+        "0,1,1",
+        &TEX_ELEMENT_REGISTRY,
+        &env_in,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    let ref_node_2 = match &f2.program.root.kind {
+        SemanticKind::Row { items, .. } => Arc::clone(&items.last().unwrap().node),
+        _ => panic!("expected root Row"),
+    };
+    assert!(
+        Arc::ptr_eq(&ref_node_1, &ref_node_2),
+        "editing unused color must hit ParseCache for concrete parameterized \\ref"
+    );
+
+    // Edit `\definecolor{mine}{rgb}{1,0,0}` -> `{0,0,1}`: MUST invalidate `{\ref{eq}}` and update ink!
+    let s2 = f2.rope.to_string();
+    let mine_off = s2.find("1,0,0").unwrap() as u32;
+    let f3 = edit_parsed_formula(
+        &f2,
+        mine_off..(mine_off + 5),
+        "0,0,1",
+        &TEX_ELEMENT_REGISTRY,
+        &env_in,
+        &mut cache,
+        MathLevel::Disp,
+    );
+    let ref_node_3 = match &f3.program.root.kind {
+        SemanticKind::Row { items, .. } => Arc::clone(&items.last().unwrap().node),
+        _ => panic!("expected root Row"),
+    };
+    assert!(
+        !Arc::ptr_eq(&ref_node_2, &ref_node_3),
+        "editing used color `mine` must invalidate cached \\ref node"
+    );
+    let snap_before = lay_out_program_with_env(f2.program, &f2.env_after_recovered, font, &options);
+    let snap_after = lay_out_program_with_env(f3.program, &f3.env_after_recovered, font, &options);
+    assert_ne!(
+        strip_all_tape_spans(snap_before.encode_tape()),
+        strip_all_tape_spans(snap_after.encode_tape()),
+        "editing used color `mine` must update rendered \\ref ink"
+    );
+}
+
+#[test]
+fn claude_4921446839_linear_on_demand_lex_mode_switching_scaling() {
+    for packages in [
+        vec!["base".into(), "ams".into()],
+        vec!["base".into(), "ams".into(), "textmacros".into()],
+    ] {
+        let options = RenderOptions {
+            style: Style::Display,
+            packages,
+            ..RenderOptions::default()
+        };
+        let env_in = configure_binding_env_from_render_options(&options).unwrap();
+
+        let mbox_math_src: String = (0..4_000)
+            .map(|_| r"\mbox{a $b$ c}")
+            .collect::<Vec<_>>()
+            .join("+");
+        let single_text_segments: String = {
+            let mut s = String::from(r"\text{");
+            for _ in 0..4_000 {
+                s.push_str("ab $x$ ");
+            }
+            s.push('}');
+            s
+        };
+        let gather_tags_src: String = {
+            let rows = (0..3_000)
+                .map(|i| format!(r"a_{{{i}}}\tag{{{i}}}"))
+                .collect::<Vec<_>>()
+                .join(r"\\");
+            format!(r"\begin{{gather}}{rows}\end{{gather}}")
+        };
+        let plain_mbox_src: String = (0..4_000)
+            .map(|_| r"\mbox{a}")
+            .collect::<Vec<_>>()
+            .join("+");
+
+        let t0 = std::time::Instant::now();
+        for src in [
+            &mbox_math_src,
+            &single_text_segments,
+            &gather_tags_src,
+            &plain_mbox_src,
+        ] {
+            let mut batch_env = env_in.clone();
+            let batch_prog =
+                parse_batch(src, &TEX_ELEMENT_REGISTRY, &mut batch_env, MathLevel::Disp)
+                    .expect("linear LexMode-switching batch parse must succeed");
+            assert!(!matches!(
+                &batch_prog.root.kind,
+                SemanticKind::Row { items, .. } if items.is_empty()
+            ));
+
+            let mut cache = ParseCache::new(91);
+            let full = parse_full(
+                src,
+                &TEX_ELEMENT_REGISTRY,
+                &env_in,
+                &mut cache,
+                MathLevel::Disp,
+            );
+            assert!(full.first_strict_error().is_none());
+        }
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "on-demand LexMode switching regressed to super-linear runtime: {elapsed:?}"
+        );
     }
 }

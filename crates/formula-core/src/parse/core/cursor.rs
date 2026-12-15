@@ -6,6 +6,7 @@
 //! or provenance-mapped [`SpliceFrame`]s directly onto [`CoreCursor`] while retaining exact
 //! 1-to-1 or call-site [`RelSpan`]s.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Arc;
 
@@ -310,8 +311,12 @@ pub(in crate::parse::core) struct CoreCursor<'a> {
     scope_base: u32,
     scope_end: u32,
     mode: LexMode,
-    base_atoms: Vec<LexAtom>,
-    base_idx: usize,
+    /// Small on-demand unconsumed lookahead window (`Claude #4921446839`); `set_lex_mode` discards
+    /// only this lookahead in $O(1)$ rather than re-lexing the entire remaining tail.
+    base_lookahead: VecDeque<LexAtom>,
+    /// Byte offset relative to `scope_base` immediately past the last atom in `base_lookahead`
+    /// (or current unconsumed byte offset when `base_lookahead` is empty).
+    base_scan_rel: u32,
     splices: Vec<SpliceFrame>,
     buffer_horizons: Vec<u32>,
     last_rel_end: u32,
@@ -344,10 +349,14 @@ impl<'a> CoreCursor<'a> {
         pre_scanned: Option<Vec<LexAtom>>,
     ) -> Self {
         let cow = rope.slice_to_cow(scope_base..scope_end);
-        let atoms = pre_scanned.unwrap_or_else(|| AtomScanner::scan_str(&cow, mode));
+        let slice_len = cow.len() as u32;
         let backing = match cow {
             std::borrow::Cow::Borrowed(s) => SourceBacking::Borrowed(s),
             std::borrow::Cow::Owned(s) => SourceBacking::Owned(s.into_boxed_str()),
+        };
+        let (base_lookahead, base_scan_rel) = match pre_scanned {
+            Some(atoms) => (VecDeque::from(atoms), slice_len),
+            None => (VecDeque::with_capacity(8), 0),
         };
         Self {
             rope,
@@ -355,8 +364,8 @@ impl<'a> CoreCursor<'a> {
             scope_base,
             scope_end,
             mode,
-            base_atoms: atoms,
-            base_idx: 0,
+            base_lookahead,
+            base_scan_rel,
             splices: Vec::new(),
             buffer_horizons: Vec::new(),
             last_rel_end: 0,
@@ -366,25 +375,37 @@ impl<'a> CoreCursor<'a> {
     }
 
     #[inline]
+    fn next_base_rel(&self) -> u32 {
+        self.base_lookahead
+            .front()
+            .map_or(self.base_scan_rel, |a| a.rel_start)
+    }
+
+    #[inline]
+    fn fill_base_to(&mut self, idx: usize) -> Option<LexAtom> {
+        let src = self.source_backing.as_str();
+        while self.base_lookahead.len() <= idx {
+            let a = AtomScanner::scan_next_in_str(src, self.base_scan_rel, self.mode)?;
+            self.base_scan_rel = a.rel_start.saturating_add(a.len);
+            self.base_lookahead.push_back(a);
+        }
+        self.base_lookahead.get(idx).copied()
+    }
+
+    #[inline]
     pub(in crate::parse::core) fn lex_mode(&self) -> LexMode {
         self.mode
     }
 
+    #[inline]
     pub(in crate::parse::core) fn set_lex_mode(&mut self, next_mode: LexMode) {
         if self.mode == next_mode {
             return;
         }
         self.mode = next_mode;
-        // Re-tokenize only the unconsumed base tail if mode switched mid-stream!
-        if self.base_idx < self.base_atoms.len() {
-            let tail_rel = self.base_atoms[self.base_idx].rel_start;
-            let src = self.source_backing.as_str();
-            let mut rescanned = AtomScanner::scan_str(&src[tail_rel as usize..], next_mode);
-            for a in &mut rescanned {
-                a.rel_start += tail_rel;
-            }
-            self.base_atoms.truncate(self.base_idx);
-            self.base_atoms.extend(rescanned);
+        if let Some(front) = self.base_lookahead.front() {
+            self.base_scan_rel = front.rel_start;
+            self.base_lookahead.clear();
         }
     }
 
@@ -438,7 +459,7 @@ impl<'a> CoreCursor<'a> {
     #[inline]
     pub(in crate::parse::core) fn progress_stamp(&self) -> (usize, usize, usize) {
         let top_idx = self.splices.last().map_or(0, |f| f.idx);
-        (self.base_idx, self.splices.len(), top_idx)
+        (self.next_base_rel() as usize, self.splices.len(), top_idx)
     }
 
     #[inline]
@@ -466,10 +487,10 @@ impl<'a> CoreCursor<'a> {
                 return splice_b;
             }
         }
-        let next_abs = match self.base_atoms.get(self.base_idx) {
-            Some(a) => self.scope_base.saturating_add(a.rel_start),
-            None => self.scope_end,
-        };
+        let next_abs = self
+            .scope_base
+            .saturating_add(self.next_base_rel())
+            .min(self.scope_end);
         let horizon_abs = self
             .buffer_horizons
             .last()
@@ -479,7 +500,7 @@ impl<'a> CoreCursor<'a> {
         splice_b.saturating_add(base_rem)
     }
 
-    /// Scans at most `limit_bytes` ahead on `base_atoms` (when not inside a virtual splice) to
+    /// Scans at most `limit_bytes` ahead on `base_lookahead` (when not inside a virtual splice) to
     /// establish a sub-parser buffer horizon (`Claude #4915252103`) in $O(\min(k, \text{max\_buffer}))$
     /// constant-bounded time.
     pub(in crate::parse::core) fn push_sub_buffer_horizon(
@@ -491,7 +512,7 @@ impl<'a> CoreCursor<'a> {
         if self.in_splice() {
             return false;
         }
-        let Some(&open_atom) = self.base_atoms.get(self.base_idx) else {
+        let Some(open_atom) = self.fill_base_to(0) else {
             return false;
         };
         if matches!(closer, SubBufferCloser::Dollar { .. })
@@ -507,11 +528,12 @@ impl<'a> CoreCursor<'a> {
             return true;
         }
 
-        let src = self.source_backing.as_str();
         let mut brace_depth = 0u32;
         let mut found_end_rel: Option<u32> = None;
+        let mut look_idx = 1usize;
 
-        for a in &self.base_atoms[self.base_idx + 1..] {
+        while let Some(a) = self.fill_base_to(look_idx) {
+            look_idx += 1;
             if a.rel_start.saturating_sub(open_atom.rel_start) > limit_bytes {
                 found_end_rel = Some(a.rel_start.saturating_add(a.len));
                 break;
@@ -562,7 +584,7 @@ impl<'a> CoreCursor<'a> {
                     LexAtomKind::ControlChar | LexAtomKind::ControlWord if brace_depth == 0 => {
                         let s = a.rel_start as usize;
                         let e = (a.rel_start + a.len) as usize;
-                        if &src[s..e] == raw_cs_text {
+                        if &self.source_backing.as_str()[s..e] == raw_cs_text {
                             found_end_rel = Some(a.rel_start.saturating_add(a.len));
                             break;
                         }
@@ -647,30 +669,40 @@ impl<'a> CoreCursor<'a> {
         self.prune_exhausted_splices();
         self.peeked_past_consumed = true;
 
-        for frame in self.splices.iter().rev() {
-            for va in &frame.atoms[frame.idx..] {
+        let mut hit_splice = None;
+        for (f_idx, frame) in self.splices.iter().enumerate().rev() {
+            for (v_off, va) in frame.atoms[frame.idx..].iter().enumerate() {
                 if !include_trivia && va.kind.is_trivia() {
                     continue;
                 }
                 if k == 0 {
-                    return Some(LexAtomView {
-                        kind: va.kind,
-                        text: va.text.as_str(),
-                        span: va.origin_span,
-                        from_splice: true,
-                        frozen_elem: va.frozen_elem,
-                        alias_sym: va.alias_sym,
-                    });
+                    hit_splice = Some((f_idx, frame.idx + v_off));
+                    break;
                 }
                 k -= 1;
+            }
+            if hit_splice.is_some() {
+                break;
             }
             if frame.isolated_eof {
                 return None;
             }
         }
+        if let Some((f_idx, a_idx)) = hit_splice {
+            let va = &self.splices[f_idx].atoms[a_idx];
+            return Some(LexAtomView {
+                kind: va.kind,
+                text: va.text.as_str(),
+                span: va.origin_span,
+                from_splice: true,
+                frozen_elem: va.frozen_elem,
+                alias_sym: va.alias_sym,
+            });
+        }
 
-        let src = self.source_backing.as_str();
-        for a in &self.base_atoms[self.base_idx..] {
+        let mut look_idx = 0usize;
+        while let Some(a) = self.fill_base_to(look_idx) {
+            look_idx += 1;
             if !include_trivia && a.kind.is_trivia() {
                 continue;
             }
@@ -679,7 +711,7 @@ impl<'a> CoreCursor<'a> {
                 let e = (a.rel_start + a.len) as usize;
                 return Some(LexAtomView {
                     kind: a.kind,
-                    text: &src[s..e],
+                    text: &self.source_backing.as_str()[s..e],
                     span: a.span(),
                     from_splice: false,
                     frozen_elem: None,
@@ -724,7 +756,9 @@ impl<'a> CoreCursor<'a> {
             }
         }
 
-        for a in &self.base_atoms[self.base_idx..] {
+        let mut look_idx = 0usize;
+        while let Some(a) = self.fill_base_to(look_idx) {
+            look_idx += 1;
             match a.kind {
                 LexAtomKind::OpenBrace => {
                     brace_depth += 1;
@@ -773,9 +807,8 @@ impl<'a> CoreCursor<'a> {
             return Some(ConsumedAtom::Virtual(va));
         }
 
-        if self.base_idx < self.base_atoms.len() {
-            let a = self.base_atoms[self.base_idx];
-            self.base_idx += 1;
+        if let Some(a) = self.fill_base_to(0) {
+            self.base_lookahead.pop_front();
             self.last_rel_end = self.last_rel_end.max(a.span().end());
             return Some(ConsumedAtom::Source(a));
         }
@@ -821,15 +854,14 @@ impl<'a> CoreCursor<'a> {
             return self.bump_raw();
         }
 
-        if self.base_idx < self.base_atoms.len() {
-            let a = self.base_atoms[self.base_idx];
+        if let Some(a) = self.fill_base_to(0) {
             if a.kind == LexAtomKind::DoubleDollar && a.len >= 2 {
                 let first = LexAtom {
                     kind: LexAtomKind::DollarMark,
                     rel_start: a.rel_start,
                     len: 1,
                 };
-                self.base_atoms[self.base_idx] = LexAtom {
+                self.base_lookahead[0] = LexAtom {
                     kind: LexAtomKind::DollarMark,
                     rel_start: a.rel_start + 1,
                     len: a.len - 1,
@@ -963,10 +995,7 @@ impl<'a> CoreCursor<'a> {
             self.skip_virtual_trivia();
         }
         self.prune_exhausted_splices();
-        let rel_cursor = self
-            .base_atoms
-            .get(self.base_idx)
-            .map_or(self.scope_len(), |a| a.rel_start);
+        let rel_cursor = self.next_base_rel().min(self.scope_len());
         if self.in_splice() {
             return self.scan_opaque_in_splice(rule, rel_cursor);
         }
@@ -1476,23 +1505,20 @@ impl<'a> CoreCursor<'a> {
     }
 
     fn advance_base_to_rel_byte(&mut self, target_rel: u32) {
-        let src = self.source_backing.as_str();
-        while self.base_idx < self.base_atoms.len() {
-            let a = self.base_atoms[self.base_idx];
-            if a.span().end() <= target_rel {
-                self.base_idx += 1;
-            } else if a.rel_start < target_rel {
-                // Re-lex the remainder of this split token from `target_rel`:
-                let mut tail = AtomScanner::scan_str(&src[target_rel as usize..], self.mode);
-                for t in &mut tail {
-                    t.rel_start += target_rel;
-                }
-                self.base_atoms.truncate(self.base_idx);
-                self.base_atoms.extend(tail);
-                break;
+        let clamped = target_rel.min(self.scope_len());
+        while let Some(&a) = self.base_lookahead.front() {
+            if a.span().end() <= clamped {
+                self.base_lookahead.pop_front();
+            } else if a.rel_start < clamped {
+                self.base_lookahead.clear();
+                self.base_scan_rel = clamped;
+                return;
             } else {
-                break;
+                return;
             }
+        }
+        if self.base_scan_rel < clamped {
+            self.base_scan_rel = clamped;
         }
     }
 }

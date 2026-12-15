@@ -852,15 +852,33 @@ pub(crate) struct CompactReadSet {
     required_active_pkgs: PkgMask,
     forbid_active_pkgs: PkgMask,
     required_autoload_pkgs: PkgMask,
+    /// Bitmask of namespaces (`1u16 << ns.0`) read in full on scope entry (`Codex #4921313414`).
+    full_ns_mask: u16,
+    /// Per-namespace Zobrist hashes observed at the entry of this scope.
+    entry_ns_hashes: [u128; NamespaceId::COUNT],
 }
 
 impl PartialEq for CompactReadSet {
     fn eq(&self, other: &Self) -> bool {
-        self.expected_config_hash128 == other.expected_config_hash128
-            && self.required_active_pkgs == other.required_active_pkgs
-            && self.forbid_active_pkgs == other.forbid_active_pkgs
-            && self.required_autoload_pkgs == other.required_autoload_pkgs
-            && self.probes == other.probes
+        if self.expected_config_hash128 != other.expected_config_hash128
+            || self.required_active_pkgs != other.required_active_pkgs
+            || self.forbid_active_pkgs != other.forbid_active_pkgs
+            || self.required_autoload_pkgs != other.required_autoload_pkgs
+            || self.full_ns_mask != other.full_ns_mask
+            || self.probes != other.probes
+        {
+            return false;
+        }
+        if self.full_ns_mask != 0 {
+            for ns_idx in 0..NamespaceId::COUNT {
+                if (self.full_ns_mask & (1u16 << ns_idx)) != 0
+                    && self.entry_ns_hashes[ns_idx] != other.entry_ns_hashes[ns_idx]
+                {
+                    return false;
+                }
+            }
+        }
+        true
     }
 }
 
@@ -870,6 +888,26 @@ impl CompactReadSet {
     #[inline]
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    #[inline]
+    pub(crate) fn with_entry_ns_hashes(entry_ns_hashes: [u128; NamespaceId::COUNT]) -> Self {
+        Self {
+            entry_ns_hashes,
+            ..Self::default()
+        }
+    }
+
+    #[inline]
+    pub(crate) fn record_namespace_snapshot(&mut self, ns: NamespaceId) {
+        self.full_ns_mask |= 1u16 << ns.0;
+    }
+
+    #[inline]
+    pub(crate) fn iter_probes(&self) -> impl Iterator<Item = (NamespaceId, &str)> + '_ {
+        self.probes
+            .iter()
+            .map(|(ns, key, _)| (*ns, key.name.as_ref()))
     }
 
     /// Records the *initial* environment state observed before any chunk-local write to `(ns, key)`.
@@ -924,6 +962,7 @@ impl CompactReadSet {
         self.required_autoload_pkgs = self
             .required_autoload_pkgs
             .union(child.required_autoload_pkgs);
+        self.full_ns_mask |= child.full_ns_mask;
         for (ns, key, wit) in &child.probes {
             // Do not hoist probes of symbols already written earlier inside this chunk!
             let lookup_key = (*ns, key.clone());
@@ -938,8 +977,8 @@ impl CompactReadSet {
     }
 
     /// Verifies exact equality of non-binding environment configuration (`pkg_order`, `active_pkgs`,
-    /// `autoload_pkgs`, `active_tag_form`), autoload permissions, and every probed binding against `env`
-    /// (`Codex #4876095636`, `Codex #4876682094`, `Claude #4876688346`)!
+    /// `autoload_pkgs`, `active_tag_form`), autoload permissions, whole-namespace snapshots, and
+    /// every probed binding against `env` (`Codex #4876095636`, `Codex #4876682094`, `Claude #4876688346`)!
     pub(crate) fn matches_exact(&self, env: &BindingEnv) -> bool {
         if let Some(exp_cfg) = self.expected_config_hash128
             && env.non_binding_config_hash128() != exp_cfg
@@ -954,6 +993,18 @@ impl CompactReadSet {
         }
         if (env.autoload_pkgs.0 & self.required_autoload_pkgs.0) != self.required_autoload_pkgs.0 {
             return false;
+        }
+        if self.full_ns_mask != 0 {
+            let cur_hashes = env.per_ns_hashes();
+            for (ns_idx, (&cur_h, &exp_h)) in cur_hashes
+                .iter()
+                .zip(self.entry_ns_hashes.iter())
+                .enumerate()
+            {
+                if (self.full_ns_mask & (1u16 << ns_idx)) != 0 && cur_h != exp_h {
+                    return false;
+                }
+            }
         }
         for (ns, key, expected) in &self.probes {
             let current = env
@@ -974,9 +1025,10 @@ impl CompactReadSet {
 
     #[inline]
     pub(crate) fn intersects_changed_symbols(&self, changed: &[(NamespaceId, SymKey)]) -> bool {
-        changed
-            .iter()
-            .any(|(cn, ck)| self.probe_index.contains_key(&(*cn, ck.clone())))
+        changed.iter().any(|(cn, ck)| {
+            (self.full_ns_mask & (1u16 << cn.0)) != 0
+                || self.probe_index.contains_key(&(*cn, ck.clone()))
+        })
     }
 }
 
@@ -1084,6 +1136,8 @@ pub(crate) struct BindingEnv {
     namespaces: NamespaceMaps,
     /// Incremental $O(1)$ Zobrist sum over active `(NamespaceId, SymKey, witness_hash128)` bindings.
     ns_hash128: u128,
+    /// Incremental $O(1)$ per-namespace Zobrist sums for whole-namespace read witnesses (`Codex #4921313414`).
+    per_ns_hash128: [u128; NamespaceId::COUNT],
     active_pkgs: PkgMask,
     autoload_pkgs: PkgMask,
     /// Priority-ordered package list (`pkg_order[0]` = highest priority, rank `0`).
@@ -1100,8 +1154,8 @@ pub(crate) struct BindingEnv {
     /// Formula-local TeX group save-stack (`{...}`, `\left..\middle..\right`, `\begin..\end`).
     undo_frames: Vec<usize>,
     undo_log: Vec<LocalUndoEntry>,
-    /// Persistent MathJax `begingroup` snapshots `(namespaces, ns_hash128)` surviving across formulas.
-    begingroup_stack: Vec<(NamespaceMaps, u128)>,
+    /// Persistent MathJax `begingroup` snapshots `(namespaces, ns_hash128, per_ns_hash128)` surviving across formulas.
+    begingroup_stack: Vec<(NamespaceMaps, u128, [u128; NamespaceId::COUNT])>,
     begingroup_sandbox_base: usize,
     global_since_begingroup: Vec<(NamespaceId, SymbolId, Option<NsSlot>)>,
 }
@@ -1125,6 +1179,7 @@ impl BindingEnv {
             interner: SymbolInterner::new(),
             namespaces: std::array::from_fn(|_| Arc::new(HashMap::new())),
             ns_hash128: 0,
+            per_ns_hash128: [0; NamespaceId::COUNT],
             active_pkgs: PkgMask::BASE_ONLY,
             autoload_pkgs: PkgMask::EMPTY,
             pkg_order: Arc::new(base_order),
@@ -1141,6 +1196,11 @@ impl BindingEnv {
             begingroup_sandbox_base: 0,
             global_since_begingroup: Vec::new(),
         }
+    }
+
+    #[inline]
+    pub(crate) fn per_ns_hashes(&self) -> [u128; NamespaceId::COUNT] {
+        self.per_ns_hash128
     }
 
     pub(crate) fn with_prioritized_packages(
@@ -1368,7 +1428,7 @@ impl BindingEnv {
         let bg_slots: usize = self
             .begingroup_stack
             .iter()
-            .map(|(ms, _)| ms.iter().map(|m| m.len()).sum::<usize>())
+            .map(|(ms, _, _)| ms.iter().map(|m| m.len()).sum::<usize>())
             .sum();
         let live_upper = active_slots
             .saturating_add(bg_slots)
@@ -1408,7 +1468,7 @@ impl BindingEnv {
         };
 
         self.namespaces = remap_maps(&self.namespaces, &old_interner, &mut new_interner);
-        for (bg_maps, _) in &mut self.begingroup_stack {
+        for (bg_maps, _, _) in &mut self.begingroup_stack {
             *bg_maps = remap_maps(bg_maps, &old_interner, &mut new_interner);
         }
         for (_, sym, slot_opt) in &mut self.global_since_begingroup {
@@ -1604,20 +1664,21 @@ impl BindingEnv {
         new_slot: Option<NsSlot>,
     ) -> Option<NsSlot> {
         let key = self.interner.sym_key(sym);
-        let map = Arc::make_mut(&mut self.namespaces[ns.0 as usize]);
+        let ns_idx = ns.0 as usize;
+        let map = Arc::make_mut(&mut self.namespaces[ns_idx]);
         let old_slot = match new_slot {
             Some(ref next) => {
-                self.ns_hash128 = self
-                    .ns_hash128
-                    .wrapping_add(slot_zobrist128(ns, &key, &next.val));
+                let z = slot_zobrist128(ns, &key, &next.val);
+                self.ns_hash128 = self.ns_hash128.wrapping_add(z);
+                self.per_ns_hash128[ns_idx] = self.per_ns_hash128[ns_idx].wrapping_add(z);
                 map.insert(sym, next.clone())
             }
             None => map.remove(&sym),
         };
         if let Some(ref old) = old_slot {
-            self.ns_hash128 = self
-                .ns_hash128
-                .wrapping_sub(slot_zobrist128(ns, &key, &old.val));
+            let z_old = slot_zobrist128(ns, &key, &old.val);
+            self.ns_hash128 = self.ns_hash128.wrapping_sub(z_old);
+            self.per_ns_hash128[ns_idx] = self.per_ns_hash128[ns_idx].wrapping_sub(z_old);
         }
         old_slot
     }
@@ -1657,8 +1718,11 @@ impl BindingEnv {
     /// Pushes a persistent MathJax `\begingroup` snapshot (`suite.tsv:1120-1154`, `Claude #4872751335`).
     /// Unclosed `\begingroup` frames persist across formulas without error.
     pub(crate) fn push_begingroup(&mut self) {
-        self.begingroup_stack
-            .push((self.namespaces.clone(), self.ns_hash128));
+        self.begingroup_stack.push((
+            self.namespaces.clone(),
+            self.ns_hash128,
+            self.per_ns_hash128,
+        ));
         self.bump_epoch();
     }
 
@@ -1668,10 +1732,12 @@ impl BindingEnv {
         if self.begingroup_stack.len() <= self.begingroup_sandbox_base {
             return false;
         }
-        let (mut restored, mut restored_hash) = self.begingroup_stack.pop().unwrap();
-        self.apply_global_overrides_onto(&mut restored, &mut restored_hash);
+        let (mut restored, mut restored_hash, mut restored_per_ns) =
+            self.begingroup_stack.pop().unwrap();
+        self.apply_global_overrides_onto(&mut restored, &mut restored_hash, &mut restored_per_ns);
         self.namespaces = restored;
         self.ns_hash128 = restored_hash;
+        self.per_ns_hash128 = restored_per_ns;
         if self.begingroup_stack.len() <= self.begingroup_sandbox_base {
             self.global_since_begingroup.clear();
         }
@@ -1684,12 +1750,13 @@ impl BindingEnv {
         if self.begingroup_stack.len() <= self.begingroup_sandbox_base {
             return;
         }
-        let (mut restored, mut restored_hash) =
+        let (mut restored, mut restored_hash, mut restored_per_ns) =
             self.begingroup_stack[self.begingroup_sandbox_base].clone();
         self.begingroup_stack.truncate(self.begingroup_sandbox_base);
-        self.apply_global_overrides_onto(&mut restored, &mut restored_hash);
+        self.apply_global_overrides_onto(&mut restored, &mut restored_hash, &mut restored_per_ns);
         self.namespaces = restored;
         self.ns_hash128 = restored_hash;
+        self.per_ns_hash128 = restored_per_ns;
         self.global_since_begingroup.clear();
         self.bump_epoch();
     }
@@ -1697,9 +1764,10 @@ impl BindingEnv {
     /// Implements MathJax `\begingroupSandbox` (`pkg_catalog.rs:4400`).
     pub(crate) fn begingroup_sandbox(&mut self) {
         if self.begingroup_sandbox_base > 0 {
-            let (base, base_hash) = self.begingroup_stack[0].clone();
+            let (base, base_hash, base_per_ns) = self.begingroup_stack[0].clone();
             self.namespaces = base;
             self.ns_hash128 = base_hash;
+            self.per_ns_hash128 = base_per_ns;
             self.begingroup_stack.truncate(1);
             self.global_since_begingroup.clear();
             self.begingroup_sandbox_base = 1;
@@ -1707,38 +1775,51 @@ impl BindingEnv {
             return;
         }
         if !self.begingroup_stack.is_empty() {
-            let (mut base, mut base_hash) = self.begingroup_stack[0].clone();
-            self.apply_global_overrides_onto(&mut base, &mut base_hash);
+            let (mut base, mut base_hash, mut base_per_ns) = self.begingroup_stack[0].clone();
+            self.apply_global_overrides_onto(&mut base, &mut base_hash, &mut base_per_ns);
             self.namespaces = base;
             self.ns_hash128 = base_hash;
+            self.per_ns_hash128 = base_per_ns;
             self.begingroup_stack.clear();
             self.global_since_begingroup.clear();
         }
-        self.begingroup_stack
-            .push((self.namespaces.clone(), self.ns_hash128));
+        self.begingroup_stack.push((
+            self.namespaces.clone(),
+            self.ns_hash128,
+            self.per_ns_hash128,
+        ));
         self.begingroup_sandbox_base = self.begingroup_stack.len();
         self.bump_epoch();
     }
 
-    fn apply_global_overrides_onto(&self, target: &mut NamespaceMaps, target_hash: &mut u128) {
+    fn apply_global_overrides_onto(
+        &self,
+        target: &mut NamespaceMaps,
+        target_hash: &mut u128,
+        target_per_ns: &mut [u128; NamespaceId::COUNT],
+    ) {
         for (ns, sym, slot_opt) in &self.global_since_begingroup {
             let key = self.interner.sym_key(*sym);
-            let saved_gen = target[ns.0 as usize].get(sym).map_or(0, |s| s.global_gen);
+            let ns_idx = ns.0 as usize;
+            let saved_gen = target[ns_idx].get(sym).map_or(0, |s| s.global_gen);
             match slot_opt {
                 Some(g_slot) if g_slot.global_gen > saved_gen => {
-                    *target_hash =
-                        target_hash.wrapping_add(slot_zobrist128(*ns, &key, &g_slot.val));
+                    let z_add = slot_zobrist128(*ns, &key, &g_slot.val);
+                    *target_hash = target_hash.wrapping_add(z_add);
+                    target_per_ns[ns_idx] = target_per_ns[ns_idx].wrapping_add(z_add);
                     if let Some(old) =
-                        Arc::make_mut(&mut target[ns.0 as usize]).insert(*sym, g_slot.clone())
+                        Arc::make_mut(&mut target[ns_idx]).insert(*sym, g_slot.clone())
                     {
-                        *target_hash =
-                            target_hash.wrapping_sub(slot_zobrist128(*ns, &key, &old.val));
+                        let z_sub = slot_zobrist128(*ns, &key, &old.val);
+                        *target_hash = target_hash.wrapping_sub(z_sub);
+                        target_per_ns[ns_idx] = target_per_ns[ns_idx].wrapping_sub(z_sub);
                     }
                 }
                 None => {
-                    if let Some(old) = Arc::make_mut(&mut target[ns.0 as usize]).remove(sym) {
-                        *target_hash =
-                            target_hash.wrapping_sub(slot_zobrist128(*ns, &key, &old.val));
+                    if let Some(old) = Arc::make_mut(&mut target[ns_idx]).remove(sym) {
+                        let z_sub = slot_zobrist128(*ns, &key, &old.val);
+                        *target_hash = target_hash.wrapping_sub(z_sub);
+                        target_per_ns[ns_idx] = target_per_ns[ns_idx].wrapping_sub(z_sub);
                     }
                 }
                 _ => {}

@@ -19,7 +19,7 @@ pub(crate) use cursor::{
     CompactAtomText, LexAtomView, OpaqueScanMatch, ProvenanceBuf, SpliceFrame, SubBufferCloser,
     VirtualAtom,
 };
-pub(crate) use driver::{Host, drive_batch, drive_full};
+pub(crate) use driver::{Host, drive_batch, drive_batch_probes_with_guard, drive_full};
 pub(crate) use dyck::DyckSummary;
 pub(crate) use env::{
     BindingEnv, BindingValue, ChunkEnvDelta, ColorBinding, CompactReadSet, EnvDeltaMap, EnvEpoch,
